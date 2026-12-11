@@ -30,11 +30,11 @@ After installation, the same check can be run against `Token Monitor.exe` in the
 
 ## Windows update migration
 
-Windows installations on versions through v0.108.0 use the legacy `latest.yml` and require the SignPath Foundation publisher. Windows v0.109.0 signs the application executable before packaging, then signs the NSIS installer using the [installer-only configuration](../.github/signpath/installer-only-artifact-configuration.xml). The release omits the portable build. It introduces `windows-v2.yml`, whose Ed25519 signature binds the release version, installer SHA-512 and byte size, and whether Authenticode is required. The app verifies the installed update channel's signature and checks the pending installer again before launch.
+Windows installations on versions through v0.108.0 use the top-level fields in `latest.yml` and require the SignPath Foundation publisher. Windows v0.109.0 signs the application executable before packaging, then signs the NSIS installer using the [installer-only configuration](../.github/signpath/installer-only-artifact-configuration.xml). The release omits the portable build. Installations from v0.109.0 onward read the `tokenMonitorUpdate` section of `latest.yml`. Its Ed25519 signature binds the release version, installer SHA-512 and byte size, and whether Authenticode is required. The app checks the pending installer again before launch.
 
 Register the configuration under the slug `installer-only` in the SignPath project before releasing v0.109.0. When using the local approval watcher, pass `--expect application,installer-only`.
 
-Keep the original v0.109.0 release published with its installer and blockmap. Later releases carry the bridge's `latest.yml`, whose pinned tag directs older clients to the original installer and lets them resolve differential blockmaps from their release tags. Installations from v0.109.0 onward check `windows-v2.yml` for the current release.
+Keep the original v0.109.0 release published with its installer and blockmap. In later releases, the top-level fields of `latest.yml` pin the bridge tag so older clients resolve its original installer and the differential blockmaps. The `tokenMonitorUpdate` section describes the current release.
 
 Set the repository variable `WINDOWS_UPDATE_PUBLIC_KEY` to the base64 Ed25519 SPKI DER public key and the repository secret `WINDOWS_UPDATE_SIGNING_KEY` to the base64 PKCS#8 DER private key. Build preflight checks the pair and verifies the public key in the packaged app before submitting to SignPath. Preserve the key across releases. Changing it requires a migration from installations that already trust it.
 

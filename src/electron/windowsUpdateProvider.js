@@ -4,7 +4,6 @@
 const { rm } = require('node:fs/promises');
 const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider');
 const {
-  WINDOWS_UPDATE_CHANNEL,
   verifyWindowsInstaller,
   verifyWindowsUpdateManifest,
   windowsInstallerName,
@@ -38,7 +37,7 @@ function configureWindowsUpdateProvider(updater, publicKeyText) {
      * @param {import('electron-updater/out/providers/Provider').ProviderRuntimeOptions} runtimeOptions
      */
     constructor(options, updater, runtimeOptions) {
-      super({ provider: 'github', channel: WINDOWS_UPDATE_CHANNEL, owner: options.owner, repo: options.repo }, updater, runtimeOptions);
+      super({ provider: 'github', owner: options.owner, repo: options.repo }, updater, runtimeOptions);
     }
 
     /** @type {GitHubProvider['httpRequest']} */
@@ -55,7 +54,8 @@ function configureWindowsUpdateProvider(updater, publicKeyText) {
     async getLatestVersion() {
       this.discoveredTag = undefined;
       const release = await super.getLatestVersion();
-      const manifest = verifyWindowsUpdateManifest(release, publicKey);
+      const { tokenMonitorUpdate } = /** @type {typeof release & {tokenMonitorUpdate?: {releaseDate?: unknown}}} */ (release);
+      const manifest = verifyWindowsUpdateManifest(tokenMonitorUpdate, publicKey);
       const tag = `v${manifest.version}`;
       if (this.discoveredTag !== tag) throw new Error('Windows update manifest version differs from the release tag');
       currentManifest = manifest;
@@ -65,7 +65,7 @@ function configureWindowsUpdateProvider(updater, publicKeyText) {
         files: [{ url: windowsInstallerName(manifest.version), size: manifest.size, sha512: manifest.sha512 }],
         path: windowsInstallerName(manifest.version),
         sha512: manifest.sha512,
-        releaseDate: release.releaseDate || '',
+        releaseDate: typeof tokenMonitorUpdate?.releaseDate === 'string' ? tokenMonitorUpdate.releaseDate : '',
         releaseName: release.releaseName,
         releaseNotes: release.releaseNotes
       };

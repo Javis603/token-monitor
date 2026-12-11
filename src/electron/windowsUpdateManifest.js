@@ -9,8 +9,6 @@ const semver = /** @type {{valid: (version: string) => string | null, lt: (a: st
 );
 
 const BRIDGE_VERSION = '0.109.0';
-const WINDOWS_UPDATE_CHANNEL = 'windows-v2';
-const WINDOWS_UPDATE_METADATA = WINDOWS_UPDATE_CHANNEL + '.yml';
 const SIGNED_CONTEXT = Buffer.from('Token Monitor Windows update manifest v1\0');
 
 /** @typedef {{version: string, size: number, sha512: string, authenticode: boolean}} WindowsUpdateManifest */
@@ -95,8 +93,6 @@ async function verifyWindowsInstaller(path, expected) {
 
 module.exports = {
   BRIDGE_VERSION,
-  WINDOWS_UPDATE_CHANNEL,
-  WINDOWS_UPDATE_METADATA,
   signWindowsUpdateManifest,
   verifyWindowsInstaller,
   verifyWindowsUpdateManifest,

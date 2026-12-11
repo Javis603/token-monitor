@@ -441,7 +441,7 @@ jobs:
           fi
           gh release download v0.109.0 --repo "$GITHUB_REPOSITORY" \
             --dir "$RUNNER_TEMP/windows-bridge" \
-            --pattern latest.yml --pattern windows-v2.yml \
+            --pattern latest.yml \
             --pattern 'Token-Monitor-Setup-0.109.0.exe' \
             --pattern 'Token-Monitor-Setup-0.109.0.exe.blockmap'
       - name: Sign Windows update metadata
@@ -459,7 +459,6 @@ jobs:
             release-artifacts/*.exe
             release-artifacts/*.AppImage
             release-artifacts/latest.yml
-            release-artifacts/windows-v2.yml
             release-artifacts/latest-mac.yml
             release-artifacts/latest-linux.yml
             release-artifacts/*.blockmap

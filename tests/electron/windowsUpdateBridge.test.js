@@ -6,18 +6,20 @@ const { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/p
 const { tmpdir } = require('node:os');
 const { basename, join } = require('node:path');
 const { test } = require('node:test');
+const { serializeToYaml } = require('builder-util');
 const { NsisUpdater } = require('electron-updater/out/NsisUpdater');
+const { parseUpdateInfo } = require('electron-updater/out/providers/Provider');
 const { configureWindowsUpdateProvider } = require('../../src/electron/windowsUpdateProvider');
 const {
   signWindowsUpdateManifest,
   verifyWindowsUpdateManifest,
   windowsInstallerDigest,
-  windowsInstallerName,
-  WINDOWS_UPDATE_METADATA
+  windowsInstallerName
 } = require('../../src/electron/windowsUpdateManifest');
 const { releaseKeys, releasePolicy, stageWindowsUpdate } = require('../../scripts/windows-update-release');
 
 const ownerRepo = 'Javis603/token-monitor';
+const channel = 'latest.yml';
 const keyPair = generateKeyPairSync('ed25519');
 const publicKey = keyPair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
 const privateKey = keyPair.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
@@ -52,7 +54,7 @@ async function makeRelease(directory, version, mode, bridgeDirectory) {
 }
 
 async function createUpdater(t, {
-  version, latestVersion, release, channel, download = copyFile,
+  version, latestVersion, release, download = copyFile,
   assetVersion = latestVersion, assets = release
 }) {
   const directory = await tempDir(t);
@@ -111,7 +113,7 @@ test('a delayed Windows 0.108 client follows later metadata to the original sign
   await assert.rejects(readFile(join(release, basename(original))), { code: 'ENOENT' });
   await assert.rejects(readFile(join(release, basename(original) + '.blockmap')), { code: 'ENOENT' });
   const { updater, requested } = await createUpdater(t, {
-    version: '0.108.0', latestVersion: '0.112.0', release, channel: 'latest.yml',
+    version: '0.108.0', latestVersion: '0.112.0', release,
     assetVersion: '0.109.0', assets: bridge
   });
   let checks = 0;
@@ -133,17 +135,20 @@ test('a delayed Windows 0.108 client follows later metadata to the original sign
   assert.equal(checks, 1);
   assert.ok(requested.includes(`${releaseBase}/v0.112.0/latest.yml`));
   assert.ok(requested.includes(`${releaseBase}/v0.109.0/Token-Monitor-Setup-0.109.0.exe`));
-  assert.equal(await readFile(join(release, 'latest.yml'), 'utf8'), await readFile(join(bridge, 'latest.yml'), 'utf8'));
+  const { tokenMonitorUpdate, ...legacy } = parseUpdateInfo(await readFile(join(release, channel), 'utf8'), channel, release);
+  assert.equal(legacy.path, basename(original));
+  assert.equal(verifyWindowsUpdateManifest(tokenMonitorUpdate, keyPair.publicKey).version, '0.112.0');
+  await assert.rejects(readFile(join(release, 'windows-v2.yml')), { code: 'ENOENT' });
 });
 
-test('0.109 follows the signed channel directly and verifies a cached installer before starting it', async (t) => {
+test('0.109 reads the signed update in latest.yml and verifies a cached installer before starting it', async (t) => {
   const root = await tempDir(t);
   const bridge = join(root, 'bridge');
   const release = join(root, 'later');
   await makeRelease(bridge, '0.109.0', 'signpath');
   await makeRelease(release, '0.112.0', 'manifest-only', bridge);
   const { updater, requested } = await createUpdater(t, {
-    version: '0.109.0', latestVersion: '0.112.0', release, channel: WINDOWS_UPDATE_METADATA
+    version: '0.109.0', latestVersion: '0.112.0', release
   });
   updater.verifyUpdateCodeSignature = async () => assert.fail('Manifest-only release should not require Authenticode');
   const verifyPending = configureWindowsUpdateProvider(updater, publicKey);
@@ -170,12 +175,11 @@ test('the signed channel rejects stale versions, wrong signatures, and modified 
   const release = join(root, 'later');
   await makeRelease(bridge, '0.109.0', 'signpath');
   await makeRelease(release, '0.112.0', 'signpath', bridge);
-  const channel = WINDOWS_UPDATE_METADATA;
-  const { updater: newer } = await createUpdater(t, { version: '0.113.0', latestVersion: '0.112.0', release, channel });
+  const { updater: newer } = await createUpdater(t, { version: '0.113.0', latestVersion: '0.112.0', release });
   configureWindowsUpdateProvider(newer, publicKey);
   assert.equal((await newer.checkForUpdates()).isUpdateAvailable, false);
 
-  const matching = { version: '0.109.0', latestVersion: '0.112.0', release, channel };
+  const matching = { version: '0.109.0', latestVersion: '0.112.0', release };
   const { updater } = await createUpdater(t, {
     ...matching,
     download: async (_source, destination) => writeFile(destination, 'modified bytes')
@@ -194,11 +198,12 @@ test('the signed channel rejects stale versions, wrong signatures, and modified 
   assert.equal(signedChecks, 1);
 
   const file = join(release, channel);
-  const envelope = JSON.parse(await readFile(file, 'utf8'));
-  await writeFile(file, JSON.stringify({ ...envelope, signature: Buffer.alloc(64).toString('base64') }));
+  const { tokenMonitorUpdate, ...legacy } = parseUpdateInfo(await readFile(file, 'utf8'), channel, file);
+  const invalid = { ...tokenMonitorUpdate, signature: Buffer.alloc(64).toString('base64') };
+  await writeFile(file, serializeToYaml({ ...legacy, tokenMonitorUpdate: invalid }));
   await assert.rejects(signed.checkForUpdates(), /Invalid Windows update manifest signature/);
-  await rm(file);
-  await assert.rejects(signed.checkForUpdates(), /ENOENT/);
+  await writeFile(file, serializeToYaml(legacy));
+  await assert.rejects(signed.checkForUpdates(), /Invalid Windows update encoding/);
 });
 
 test('rejects a valid manifest when its version differs from the discovered GitHub tag', async (t) => {
@@ -207,12 +212,11 @@ test('rejects a valid manifest when its version differs from the discovered GitH
   const release = join(root, 'later');
   await makeRelease(bridge, '0.109.0', 'signpath');
   await makeRelease(release, '0.112.0', 'manifest-only', bridge);
-  const channel = WINDOWS_UPDATE_METADATA;
   const file = join(release, channel);
-  const envelope = JSON.parse(await readFile(file, 'utf8'));
-  await writeFile(file, JSON.stringify({ ...envelope, tag: 'v0.112.0' }));
+  const envelope = parseUpdateInfo(await readFile(file, 'utf8'), channel, file);
+  await writeFile(file, serializeToYaml({ ...envelope, tag: 'v0.112.0' }));
   const { updater } = await createUpdater(t, {
-    version: '0.109.0', latestVersion: '0.113.0', release, channel
+    version: '0.109.0', latestVersion: '0.113.0', release
   });
   configureWindowsUpdateProvider(updater, publicKey);
   await assert.rejects(updater.checkForUpdates(), /manifest version differs from the release tag/);
