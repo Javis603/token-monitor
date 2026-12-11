@@ -30,11 +30,11 @@ After installation, the same check can be run against `Token Monitor.exe` in the
 
 ## Windows update migration
 
-Windows installations on versions through v0.108.0 use the legacy `latest.yml` and require the SignPath Foundation publisher. Windows v0.109.0 publishes the Authenticode-signed NSIS installer and leaves the bundled application executable unsigned. The release omits the portable build and makes one SignPath request using the [installer-only configuration](../.github/signpath/installer-only-artifact-configuration.xml). It introduces `windows-v2.yml`, whose Ed25519 signature binds the release version, installer SHA-512 and byte size, and whether Authenticode is required. The app verifies the installed update channel's signature and checks the pending installer again before launch.
+Windows installations on versions through v0.108.0 use the legacy `latest.yml` and require the SignPath Foundation publisher. Windows v0.109.0 signs the application executable before packaging, then signs the NSIS installer using the [installer-only configuration](../.github/signpath/installer-only-artifact-configuration.xml). The release omits the portable build. It introduces `windows-v2.yml`, whose Ed25519 signature binds the release version, installer SHA-512 and byte size, and whether Authenticode is required. The app verifies the installed update channel's signature and checks the pending installer again before launch.
 
-Register the configuration under the slug `installer-only` in the SignPath project before releasing v0.109.0. When using the local approval watcher, pass `--expect installer-only`.
+Register the configuration under the slug `installer-only` in the SignPath project before releasing v0.109.0. When using the local approval watcher, pass `--expect application,installer-only`.
 
-Every later release mirrors the original v0.109.0 installer, its blockmap, and its `latest.yml`. Keep the original release published. Old clients still see v0.109.0 first after a long absence, while installations from v0.109.0 onward check the new channel. Windows differential updates continue to use the installer blockmaps.
+Every later release mirrors the original v0.109.0 installer, its blockmap, and its `latest.yml`. Keep the original release published. Older clients see v0.109.0 in the mirrored metadata and use its pinned tag to resolve the installer and differential blockmaps. Installations from v0.109.0 onward check the new channel.
 
 Set the repository variable `WINDOWS_UPDATE_PUBLIC_KEY` to the base64 Ed25519 SPKI DER public key and the repository secret `WINDOWS_UPDATE_SIGNING_KEY` to the base64 PKCS#8 DER private key. Build preflight checks the pair and verifies the public key in the packaged app before submitting to SignPath. Preserve the key across releases. Changing it requires a migration from installations that already trust it.
 

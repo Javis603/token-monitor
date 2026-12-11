@@ -24,7 +24,7 @@ function releasePolicy(version, tag, mode = '') {
   const authenticode = mode !== 'manifest-only';
   const isBridge = version === BRIDGE_VERSION;
   if (isBridge && !authenticode) throw new Error('The Windows bridge requires SignPath Authenticode');
-  return { authenticode, isBridge, signApplication: authenticode && !isBridge };
+  return { authenticode, isBridge, signApplication: authenticode };
 }
 
 function releaseKeys(env) {
@@ -43,7 +43,9 @@ function releaseKeys(env) {
 
 async function readWindowsUpdaterMetadata(directory) {
   const name = 'latest.yml';
-  return parseUpdateInfo(await readFile(join(directory, name), 'utf8'), name, join(directory, name));
+  const path = join(directory, name);
+  const yaml = await readFile(path, 'utf8');
+  return { yaml, metadata: parseUpdateInfo(yaml, name, path) };
 }
 
 function verifyLegacyMetadata(metadata, manifest) {
@@ -52,7 +54,8 @@ function verifyLegacyMetadata(metadata, manifest) {
   if (metadata.version !== manifest.version || metadata.files?.length !== 1
       || file?.url !== installer || file.sha512 !== manifest.sha512 || file.size !== manifest.size
       || metadata.path !== installer || metadata.sha512 !== manifest.sha512 || metadata.packages
-      || metadata.stagingPercentage != null || metadata.minimumSystemVersion != null) {
+      || metadata.stagingPercentage != null || metadata.minimumSystemVersion != null
+      || (metadata.tag !== undefined && metadata.tag !== `v${manifest.version}`)) {
     throw new Error('latest.yml does not identify the verified Windows installer');
   }
 }
@@ -61,11 +64,13 @@ async function stageWindowsUpdate({ directory, bridgeDirectory, version, policy,
   const installer = windowsInstallerName(version);
   const digest = await windowsInstallerDigest(join(directory, installer));
   const manifest = { version, ...digest, authenticode: policy.authenticode };
-  const metadata = await readWindowsUpdaterMetadata(directory);
+  const current = await readWindowsUpdaterMetadata(directory);
+  const { metadata } = current;
   verifyLegacyMetadata(metadata, manifest);
   const signed = signWindowsUpdateManifest(manifest, keys.privateKey);
   verifyWindowsUpdateManifest(signed, keys.publicKey);
 
+  let legacy = current;
   if (!policy.isBridge) {
     const bridgeInstaller = windowsInstallerName(BRIDGE_VERSION);
     const bridge = verifyWindowsUpdateManifest(
@@ -76,11 +81,17 @@ async function stageWindowsUpdate({ directory, bridgeDirectory, version, policy,
       throw new Error('The original signed Windows bridge is required');
     }
     await verifyWindowsInstaller(join(bridgeDirectory, bridgeInstaller), bridge);
-    verifyLegacyMetadata(await readWindowsUpdaterMetadata(bridgeDirectory), bridge);
+    legacy = await readWindowsUpdaterMetadata(bridgeDirectory);
+    verifyLegacyMetadata(legacy.metadata, bridge);
     await copyFile(join(bridgeDirectory, bridgeInstaller), join(directory, bridgeInstaller));
     await copyFile(join(bridgeDirectory, bridgeInstaller + '.blockmap'), join(directory, bridgeInstaller + '.blockmap'));
-    await copyFile(join(bridgeDirectory, 'latest.yml'), join(directory, 'latest.yml'));
   }
+
+  // Older GitHub updaters derive both blockmap URLs from the installer's tag.
+  // Keep the original bridge tag even when latest.yml is fetched from a later release.
+  const bridgeTag = `v${BRIDGE_VERSION}`;
+  const legacyYaml = legacy.metadata.tag === bridgeTag ? legacy.yaml : `${legacy.yaml.trimEnd()}\ntag: ${bridgeTag}\n`;
+  await writeFile(join(directory, 'latest.yml'), legacyYaml);
 
   // JSON is valid YAML and keeps signature encoding independent of the emitter.
   // Electron-updater still reads the full changelog from the release feed.

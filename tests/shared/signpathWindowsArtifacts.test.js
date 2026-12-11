@@ -111,8 +111,10 @@ test('release workflow signs the application before packaging and signs public a
     'utf8'
   );
   const unpacked = workflow.indexOf('npm run dist:win:dir');
+  const compressBridgeApplication = workflow.indexOf('name: Compress the Windows bridge application signing artifact');
   const uploadApplication = workflow.indexOf('name: Upload unsigned Windows application');
   const signApplication = workflow.indexOf('artifact-configuration-slug: application');
+  const extractBridgeApplication = workflow.indexOf('name: Extract the signed Windows bridge application');
   const applyApplication = workflow.indexOf('name: Apply signed Windows application');
   const prepackaged = workflow.indexOf('name: Package Windows application');
   const signArtifacts = workflow.indexOf('name: Code-sign Windows artifacts (SignPath)');
@@ -140,9 +142,13 @@ test('release workflow signs the application before packaging and signs public a
   );
   assert.match(workflow, /installer_only == 'true' && 'dist:win:prepackaged:installer' \|\| 'dist:win:prepackaged'/);
   assert.match(workflow, /path: \$\{\{ runner\.temp \}\}\/signpath-artifact-input\s/);
-  assert.ok(unpacked < uploadApplication);
+  assert.match(workflow, /archive: \$\{\{ steps\.windows-update-policy\.outputs\.installer_only != 'true' \}\}/);
+  assert.match(workflow, /skip-decompress: \$\{\{ steps\.windows-update-policy\.outputs\.installer_only == 'true' \}\}/);
+  assert.ok(unpacked < compressBridgeApplication);
+  assert.ok(compressBridgeApplication < uploadApplication);
   assert.ok(uploadApplication < signApplication);
-  assert.ok(signApplication < applyApplication);
+  assert.ok(signApplication < extractBridgeApplication);
+  assert.ok(extractBridgeApplication < applyApplication);
   assert.ok(applyApplication < prepackaged);
   assert.ok(prepackaged < signArtifacts);
   assert.ok(signArtifacts < rebuildBlockmap);

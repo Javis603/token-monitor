@@ -187,8 +187,6 @@ jobs:
       - name: Write Windows updater configuration
         if: matrix.target == 'win'
         run: node scripts/signpath-windows-artifacts.js write-update-config dist/win-unpacked
-      # The bridge only submits the NSIS installer to stay within the signing
-      # data quota. Other Authenticode releases sign the unpacked app first.
       - name: Prepare Windows application for signing
         if: matrix.target == 'win' && steps.windows-update-policy.outputs.sign_application == 'true'
         id: prepare-unsigned-win-app
@@ -197,6 +195,24 @@ jobs:
           set -euo pipefail
           node scripts/signpath-windows-artifacts.js prepare-application \
             dist/win-unpacked "$RUNNER_TEMP/signpath-application-input" >> "$GITHUB_OUTPUT"
+      # Deflate the bridge application before upload to reduce SignPath quota
+      # usage and preserve the expected path inside the ZIP.
+      - name: Compress the Windows bridge application signing artifact
+        if: matrix.target == 'win' && steps.windows-update-policy.outputs.installer_only == 'true'
+        shell: powershell
+        env:
+          APPLICATION_EXE: ${{ steps.prepare-unsigned-win-app.outputs.application }}
+        run: |
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          $entry = "application/$env:APPLICATION_EXE"
+          $archivePath = Join-Path $env:RUNNER_TEMP 'signpath-bridge-application.zip'
+          Push-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'signpath-application-input')
+          try {
+            & $sevenZip a -tzip -mm=Deflate -mx=9 -mpass=1 $archivePath $entry
+            if ($LASTEXITCODE -ne 0) { throw "7-Zip exited with code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
       - name: Upload unsigned Windows application
         if: matrix.target == 'win' && steps.windows-update-policy.outputs.sign_application == 'true'
         id: upload-unsigned-win-app
@@ -206,7 +222,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 6
-          path: ${{ runner.temp }}/signpath-application-input
+          archive: ${{ steps.windows-update-policy.outputs.installer_only != 'true' }}
+          path: ${{ steps.windows-update-policy.outputs.installer_only == 'true' && format('{0}/signpath-bridge-application.zip', runner.temp) || format('{0}/signpath-application-input', runner.temp) }}
       # The run's artifact listing can lag upload finalization.
       - name: Wait for unsigned Windows application to be listed
         if: matrix.target == 'win' && steps.windows-update-policy.outputs.sign_application == 'true'
@@ -226,8 +243,32 @@ jobs:
           github-artifact-id: ${{ steps.upload-unsigned-win-app.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: dist/signpath-application-output
+          skip-decompress: ${{ steps.windows-update-policy.outputs.installer_only == 'true' }}
           parameters: |
             version: ${{ toJSON(steps.prepare-unsigned-win-app.outputs.product_version) }}
+      - name: Extract the signed Windows bridge application
+        if: matrix.target == 'win' && steps.windows-update-policy.outputs.installer_only == 'true'
+        shell: powershell
+        env:
+          APPLICATION_EXE: ${{ steps.prepare-unsigned-win-app.outputs.application }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+          $root = (Resolve-Path -LiteralPath 'dist/signpath-application-output').ProviderPath
+          $archives = @(Get-ChildItem -LiteralPath $root -File -Filter '*.zip')
+          if ($archives.Count -ne 1) { throw 'Expected exactly one signed Windows application ZIP' }
+          $entry = "application/$env:APPLICATION_EXE"
+          $archive = [IO.Compression.ZipFile]::OpenRead($archives[0].FullName)
+          try {
+            $files = @($archive.Entries | Where-Object { $_.Name })
+            if ($files.Count -ne 1 -or $files[0].FullName -cne $entry) {
+              throw "Expected only $entry inside the signed Windows application ZIP"
+            }
+            $destination = Join-Path $root $entry
+            New-Item -ItemType Directory -Force -Path (Split-Path $destination) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($files[0], $destination)
+          } finally {
+            $archive.Dispose()
+          }
       - name: Apply signed Windows application
         if: matrix.target == 'win' && steps.windows-update-policy.outputs.sign_application == 'true'
         shell: bash

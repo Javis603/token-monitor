@@ -35,19 +35,26 @@ async function makeRelease(directory, version, mode, bridgeDirectory) {
   await writeFile(installer, `Installer bytes for ${version}`);
   await writeFile(installer + '.blockmap', `Blockmap for ${version}`);
   const digest = await windowsInstallerDigest(installer);
-  await writeFile(join(directory, 'latest.yml'), JSON.stringify({
-    version,
-    path: name,
-    sha512: digest.sha512,
-    files: [{ url: name, ...digest }]
-  }));
+  await writeFile(join(directory, 'latest.yml'), [
+    `version: ${version}`,
+    'files:',
+    `  - url: ${name}`,
+    `    sha512: ${digest.sha512}`,
+    `    size: ${digest.size}`,
+    `path: ${name}`,
+    `sha512: ${digest.sha512}`,
+    ''
+  ].join('\n'));
   const policy = releasePolicy(version, 'v' + version, mode);
   const keys = releaseKeys({ WINDOWS_UPDATE_PUBLIC_KEY: publicKey, WINDOWS_UPDATE_SIGNING_KEY: privateKey });
   await stageWindowsUpdate({ directory, bridgeDirectory, version, policy, keys });
   return installer;
 }
 
-async function createUpdater(t, { version, latestVersion, release, channel, download = copyFile }) {
+async function createUpdater(t, {
+  version, latestVersion, release, channel, download = copyFile,
+  assetVersion = latestVersion, assets = release
+}) {
   const directory = await tempDir(t);
   const updater = new NsisUpdater(null, {
     version,
@@ -88,8 +95,8 @@ async function createUpdater(t, { version, latestVersion, release, channel, down
     },
     async download(url, destination) {
       requested.push(url.pathname);
-      assert.ok(url.pathname.startsWith(`${base}/download/${latestTag}/`));
-      await download(join(release, basename(url.pathname)), destination);
+      assert.ok(url.pathname.startsWith(`${base}/download/v${assetVersion}/`));
+      await download(join(assets, basename(url.pathname)), destination);
     }
   };
   return { updater, requested };
@@ -102,7 +109,8 @@ test('a delayed Windows 0.108 client gets the signed 0.109 installer from a late
   const original = await makeRelease(bridge, '0.109.0', '');
   await makeRelease(release, '0.112.0', 'manifest-only', bridge);
   const { updater, requested } = await createUpdater(t, {
-    version: '0.108.0', latestVersion: '0.112.0', release, channel: 'latest.yml'
+    version: '0.108.0', latestVersion: '0.112.0', release, channel: 'latest.yml',
+    assetVersion: '0.109.0', assets: bridge
   });
   let checks = 0;
   updater.verifyUpdateCodeSignature = async (names, installer) => {
@@ -111,10 +119,19 @@ test('a delayed Windows 0.108 client gets the signed 0.109 installer from a late
     assert.deepEqual(await readFile(installer), await readFile(original));
     return null;
   };
-  assert.equal((await updater.checkForUpdates()).updateInfo.version, '0.109.0');
+  const { updateInfo } = await updater.checkForUpdates();
+  assert.equal(updateInfo.version, '0.109.0');
+  const { provider } = updater.updateInfoAndProvider;
+  const [{ url }] = provider.resolveFiles(updateInfo);
+  const releaseBase = `/${ownerRepo}/releases/download`;
+  const [previousBlockmap, bridgeBlockmap] = await provider.getBlockMapFiles(url, '0.108.0', '0.109.0');
+  assert.equal(previousBlockmap.pathname, `${releaseBase}/v0.108.0/Token-Monitor-Setup-0.108.0.exe.blockmap`);
+  assert.equal(bridgeBlockmap.pathname, `${releaseBase}/v0.109.0/Token-Monitor-Setup-0.109.0.exe.blockmap`);
   await updater.downloadUpdate();
   assert.equal(checks, 1);
-  assert.ok(requested.includes(`/${ownerRepo}/releases/download/v0.112.0/Token-Monitor-Setup-0.109.0.exe`));
+  assert.ok(requested.includes(`${releaseBase}/v0.112.0/latest.yml`));
+  assert.ok(requested.includes(`${releaseBase}/v0.109.0/Token-Monitor-Setup-0.109.0.exe`));
+  assert.equal(await readFile(join(release, 'latest.yml'), 'utf8'), await readFile(join(bridge, 'latest.yml'), 'utf8'));
   assert.deepEqual(await readFile(join(release, basename(original) + '.blockmap')), await readFile(original + '.blockmap'));
 });
 
@@ -200,9 +217,9 @@ test('rejects a valid manifest when its version differs from the discovered GitH
   await assert.rejects(updater.checkForUpdates(), /manifest version differs from the release tag/);
 });
 
-test('Windows v0.109.0 signs the installer in one request and later releases keep both signing modes', () => {
+test('Windows v0.109.0 signs its application and installer and later releases support manifest-only mode', () => {
   assert.deepEqual(releasePolicy('0.109.0', 'v0.109.0', 'signpath'), {
-    authenticode: true, isBridge: true, signApplication: false
+    authenticode: true, isBridge: true, signApplication: true
   });
   assert.deepEqual(releasePolicy('0.110.0', 'v0.110.0', ''), {
     authenticode: true, isBridge: false, signApplication: true
