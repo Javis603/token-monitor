@@ -12575,7 +12575,7 @@ button[data-icon=""]::before { content: none; }
   cursor: pointer;
 }
 .subs-editor-icon-reset:hover { color: var(--red); }
-@media (hover: hover) {
+@media (hover: hover) and (not (any-pointer: coarse)) {
   .subs-editor-icon-actions:not(:hover, :focus-within) .subs-editor-icon-reset {
     opacity: 0;
     pointer-events: none;
