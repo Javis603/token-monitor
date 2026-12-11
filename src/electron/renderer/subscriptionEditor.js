@@ -1475,7 +1475,10 @@
         setError(t('subscriptions.editor.recordChanged'));
         return;
       }
-      const appearanceChanged = appearance.color !== initialColor || appearance.icon !== initialIcon
+      // A color pinned during a rename also belongs to the rest of the same service.
+      const pinWithinGroup = existingService && !service.customColor && result.record.customColor
+        && subscriptionApi.serviceGroupKey(service) === subscriptionApi.serviceGroupKey(result.record);
+      const appearanceChanged = Boolean(pinWithinGroup) || appearance.color !== initialColor || appearance.icon !== initialIcon
         || appearance.monochrome !== initialMonochrome;
       const next = replaceRecord(current, result.record, appearanceChanged, currencyApi, today);
       await finishSave(next);
