@@ -4707,16 +4707,16 @@ test('a refused write says which problem it was', () => {
 
 test('a hub without the version 2 route is never sent a list it would strip', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const write = async (status, customIcon = '', previousIcon = '') => {
+  const write = async (status, customIcon = '') => {
     const context = vm.createContext({
       settings: { hubMode: 'client' },
       hubSubscriptions: null,
       hubSubscriptionsHub: '',
       sent: [],
-      subscriptionsDocumentFor: () => previousIcon ? { updatedAt: '', subscriptions: [{ customIcon: previousIcon }] } : null,
+      subscriptionsDocumentFor: () => null,
       subscriptionsEndpoint: () => ({
         url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions',
-        v3Url: 'https://hub.example/api/v3/subscriptions', headers: {}
+        headers: {}
       }),
       fetchFromHub: async (url) => {
         context.sent.push(url);
@@ -4739,8 +4739,8 @@ test('a hub without the version 2 route is never sent a list it would strip', as
   // An older hub has no such route and stores nothing; its old route is never
   // tried, because it would keep the latest plan only.
   assert.deepEqual(await write(404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
-  assert.deepEqual(await write(404, 'symbol:zap'), { sent: ['https://hub.example/api/v3/subscriptions'], error: 'hub_outdated' });
-  assert.deepEqual(await write(200, '', 'symbol:zap'), { sent: ['https://hub.example/api/v3/subscriptions'], error: null });
+  assert.deepEqual(await write(404, 'symbol:zap'), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
+  assert.deepEqual(await write(200, 'symbol:zap'), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
   // A refused seed puts back only the document it installed, never another hub's.
   assert.match(main, /if \(hubSubscriptions === doc\) \{\s*hubSubscriptions = previous;\s*hubSubscriptionsHub = previousHub;\s*\}/);
 });

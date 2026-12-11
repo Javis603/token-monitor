@@ -608,7 +608,7 @@ test('custom service icons accept bounded PNG thumbnails and known choices witho
   }
   assert.equal(normalizeSubscription({ ...record, customIcon: png, customIconMonochrome: 'true' }).customIconMonochrome, undefined);
   const stored = subscriptions.subscriptionDocument([{ ...record, customIcon: png, customIconMonochrome: true }]);
-  assert.equal(stored.version, 3);
+  assert.equal(stored.version, 2);
   assert.equal(stored.subscriptions[0].customIcon, png);
   assert.equal(stored.subscriptions[0].customIconMonochrome, true);
 });

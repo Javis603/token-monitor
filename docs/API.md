@@ -507,7 +507,7 @@ Subscription endpoints sit behind the same `secret` gate as every other data rou
 
 `topUps[]` entries are `{ id, date, amountMinor }`, newest first. Amounts are integer hundredths of a unit in the record's own `currency`. Dates are plain `YYYY-MM-DD` calendar days, never timestamps.
 
-`version` describes the stored shape. Version 2 includes plan history (`periods[]`), explicit unbinding (`bindingMode: "none"`), custom services (`customName`, `customColor`), and credited top-ups (`creditAmountMinor`, `creditCurrency`). Lists with a `customIcon` are version 3. Custom service colors use six-digit HEX. Optional icons use a supported `symbol:<id>` or `emoji:<glyph>`, or a 64 × 64 PNG data URL limited to 24 KiB. The desktop app imports PNG and SVG as PNG thumbnails. The optional `customIconMonochrome: true` displays a PNG thumbnail in the theme's text color while preserving its original pixels and alpha. An omitted flag displays the original colors.
+`version` describes the stored shape. Version 2 includes plan history (`periods[]`), explicit unbinding (`bindingMode: "none"`), custom services (`customName`, `customColor`, `customIcon`, `customIconMonochrome`), and credited top-ups (`creditAmountMinor`, `creditCurrency`). Custom service colors use six-digit HEX. Optional icons use a supported `symbol:<id>` or `emoji:<glyph>`, or a 64 × 64 PNG data URL limited to 24 KiB. The desktop app imports PNG and SVG as PNG thumbnails. The optional `customIconMonochrome: true` displays a PNG thumbnail in the theme's text color while preserving its original pixels and alpha. An omitted flag displays the original colors.
 
 ## `PUT /api/v2/subscriptions`
 
@@ -520,7 +520,7 @@ Replaces the shared list.
 }
 ```
 
-Use the v2 route for lists without icons. Use v3 when the stored list or the proposed replacement contains an icon, including when removing the last one. A v2 write at the current revision receives `426` if it would add or overwrite icons. An older Hub returns `404` for an unknown write route. The client reports that the Hub needs an update.
+This route accepts version 2 writes, including additions, changes and removal of custom icons. A version 1 Hub returns `404` for this route before storing anything, and the client reports that the Hub needs an update.
 
 `subscriptions` must be an array; anything else responds `400` and stores nothing. An empty array is a valid clear, but a malformed or truncated body would otherwise normalize to an empty list and be stored as a perfectly successful replacement.
 
@@ -533,10 +533,6 @@ Because `updatedAt` doubles as the concurrency token, it is guaranteed to increa
 Records are re-normalized on ingest exactly as `POST /api/ingest` normalizes device records; unknown fields are dropped and malformed records are discarded rather than stored. `currency` is validated against the display currencies the app carries rates for, listed in [the shared currency catalogue](../src/shared/currency.js); a record naming anything else responds `400` and stores nothing, because coercing it would report an amount the user never entered. A successful write responds `200` with the stored document in the same shape as `GET`.
 
 An accepted write also broadcasts stats to connected stream clients with `reason: "subscriptions"`, the same way an ingest does. That frame carries the new `subscriptionsUpdatedAt`, which is how the other devices learn their copy has been overtaken.
-
-## `PUT /api/v3/subscriptions`
-
-Replaces the shared list with support for custom icons. It uses the same request body, concurrency checks and change notifications as [the v2 route](#put-apiv2subscriptions).
 
 ## `GET /api/sync/content`
 

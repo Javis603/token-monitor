@@ -648,7 +648,7 @@
       },
       {
         "revision": 162,
-        "buildId": "sha256:8a85dbcddcccfbd5d4fd09a6751c94f62a64f8b6b70142eed117b40c448c397d"
+        "buildId": "sha256:deb1abe37069882594281a6e586d3210adb66a534c9bd55540c9e8199e26d8ac"
       }
     ],
     "node-hub": [
@@ -735,10 +735,6 @@
       {
         "revision": 21,
         "buildId": "sha256:cbbc1e7eae13580279998c882fa1c1a2b5ffee4d6f1552ca0cc734eeff624219"
-      },
-      {
-        "revision": 22,
-        "buildId": "sha256:c69e2f8e3e693e01ead2b53a93d312dba01e355a5478e4c585d5be931c48cf26"
       }
     ],
     "cloudflare-worker": [
@@ -848,7 +844,7 @@
       },
       {
         "revision": 27,
-        "buildId": "sha256:d11efcb6cadc6a654314b76df4a720273cff8c28acde3d1b491f0024a3331b75"
+        "buildId": "sha256:0a7d926344cc4d0eddffcee175e60cd10036c77c6e62c7337b81910bfa5330a8"
       }
     ]
   }

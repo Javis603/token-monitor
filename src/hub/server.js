@@ -28,7 +28,6 @@ const { deviceHistoryRevision, historyPreview, historyRevision } = require('../s
 const {
   emptySubscriptionDocument,
   findUnsupportedCurrency,
-  hasCustomSubscriptionIcons,
   isStaleSubscriptionWrite,
   subscriptionDocument
 } = require('../shared/subscriptionDisplay');
@@ -480,7 +479,7 @@ function createHub({
 
   // Transport-agnostic like ingest(), so a host-mode widget writes its own hub
   // in-process instead of looping back over HTTP to itself.
-  function setSubscriptions(subscriptions, baseUpdatedAt, { iconSupport = true } = {}) {
+  function setSubscriptions(subscriptions, baseUpdatedAt) {
     // A non-array would normalize to an empty list and be stored as a perfectly
     // successful replacement, wiping records that exist nowhere else. An
     // intentional clear still sends [].
@@ -494,9 +493,6 @@ function createHub({
       error.code = 'stale_write';
       error.current = store.subscriptions;
       throw error;
-    }
-    if (!iconSupport && (hasCustomSubscriptionIcons(store.subscriptions?.subscriptions) || hasCustomSubscriptionIcons(subscriptions))) {
-      throw Object.assign(new Error('update Token Monitor on this device to edit subscriptions with custom icons'), { code: 'client_outdated' });
     }
     // A currency with no exchange rate would be coerced to USD and reported as
     // an amount the user never entered. The endpoint says it validates, so it
@@ -759,23 +755,22 @@ function createHub({
       return sendJson(res, 200, { ok: true, ...getSubscriptions() });
     }
 
-    // The unversioned writer strips plan history and custom services. The v2
-    // writer can still edit a list without custom icons.
+    // Writes are taken on the version 2 route only. A hub without it answers a
+    // newer device 404 and stores nothing; an older device's write to the old
+    // route would put every record back without plan history, unbinding, custom
+    // services and credits, so it is refused and that device stays read-only.
     if (req.method === 'PUT' && url.pathname === '/api/subscriptions') {
       return sendJson(res, 426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions' });
     }
 
-    if (req.method === 'PUT' && ['/api/v2/subscriptions', '/api/v3/subscriptions'].includes(url.pathname)) {
+    if (req.method === 'PUT' && url.pathname === '/api/v2/subscriptions') {
       try {
         const payload = await readJsonBody(req);
-        const stored = setSubscriptions(payload?.subscriptions, payload?.baseUpdatedAt, { iconSupport: url.pathname === '/api/v3/subscriptions' });
+        const stored = setSubscriptions(payload?.subscriptions, payload?.baseUpdatedAt);
         return sendJson(res, 200, { ok: true, ...stored });
       } catch (error) {
         if (error.code === 'stale_write') {
           return sendJson(res, 409, { error: 'stale_write', ...error.current });
-        }
-        if (error.code === 'client_outdated') {
-          return sendJson(res, 426, { error: error.code, message: error.message });
         }
         if (error.code === 'bad_subscriptions') {
           return sendJson(res, 400, { error: 'bad_request', message: error.message });

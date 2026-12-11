@@ -463,7 +463,7 @@ test('the shared subscription list survives a hub restart and needs the secret',
   }
 });
 
-test('custom icons survive Node hub reads and an older writer cannot drop them', async () => {
+test('the Node hub stores and resets custom icons through the version 2 endpoint', async () => {
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
   await hub.start();
@@ -472,7 +472,7 @@ test('custom icons survive Node hub reads and an older writer cannot drop them',
     const get = () => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
       headers: { authorization: 'Bearer shh' }
     });
-    const put = (version, body) => fetch(`http://127.0.0.1:${port}/api/v${version}/subscriptions`, {
+    const put = (body, route = '/api/v2/subscriptions') => fetch(`http://127.0.0.1:${port}${route}`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       body: JSON.stringify(body)
@@ -482,18 +482,18 @@ test('custom icons survive Node hub reads and an older writer cannot drop them',
       id: 'sub_1', provider: 'custom', customName: 'Mosaic', customColor: '#36c7ab', customIcon, customIconMonochrome: true,
       amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31'
     };
-    const first = { subscriptions: [record], baseUpdatedAt: '' };
-    assert.equal((await put(2, first)).status, 426);
-    const written = await (await put(3, first)).json();
-    assert.equal(written.version, 3);
+    const response = await put({ subscriptions: [record], baseUpdatedAt: '' });
+    assert.equal(response.status, 200);
+    const written = await response.json();
+    assert.equal(written.version, 2);
     const read = await (await get()).json();
     assert.equal(read.subscriptions[0].customIcon, customIcon);
     assert.equal(read.subscriptions[0].customColor, record.customColor);
     assert.equal(read.subscriptions[0].customIconMonochrome, true);
-    const unchanged = { subscriptions: [{ ...record, customIcon: '' }], baseUpdatedAt: written.updatedAt };
-    assert.equal((await put(2, unchanged)).status, 426);
+    const resetIcon = { subscriptions: [{ ...record, customIcon: '' }], baseUpdatedAt: written.updatedAt };
+    assert.equal((await put(resetIcon, '/api/subscriptions')).status, 426);
     assert.equal((await (await get()).json()).subscriptions[0].customIcon, customIcon);
-    const reset = await (await put(3, unchanged)).json();
+    const reset = await (await put(resetIcon)).json();
     assert.equal(reset.version, 2);
     assert.equal(reset.subscriptions[0].customIcon, undefined);
     assert.equal(reset.subscriptions[0].customIconMonochrome, undefined);

@@ -3766,7 +3766,6 @@ function subscriptionsEndpoint() {
   return {
     url: `${base}/api/subscriptions`,
     v2Url: `${base}/api/v2/subscriptions`,
-    v3Url: `${base}/api/v3/subscriptions`,
     headers: secret ? { authorization: `Bearer ${secret}` } : {}
   };
 }
@@ -3821,8 +3820,7 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   // re-read and redo. Held nothing for this hub and the caller claims a version,
   // and they read it somewhere else — another hub, before a switch back to this
   // one — which is not a version of this list at all.
-  const current = subscriptionsDocumentFor(hub);
-  if (baseUpdatedAt !== (current?.updatedAt || '')) {
+  if (baseUpdatedAt !== (subscriptionsDocumentFor(hub)?.updatedAt || '')) {
     throw Object.assign(new Error('stale_write'), { code: 'stale_write' });
   }
   if (settings.hubMode === 'host' && embeddedHub) {
@@ -3837,10 +3835,11 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   const endpoint = subscriptionsEndpoint();
   if (!endpoint) throw new Error('hub not configured');
-  // Use the icon-aware route when adding or removing an icon. An older Hub
-  // replies 404 before writing, instead of silently dropping the icon.
-  const needsIconSupport = current?.subscriptions?.some((entry) => entry.customIcon) || list.some((entry) => entry.customIcon);
-  const response = await fetchFromHub(needsIconSupport ? endpoint.v3Url : endpoint.v2Url, {
+  // Written through the version 2 route. A hub built before plan history,
+  // unbinding, custom services and credits does not have it and stores nothing
+  // (its old route would store the list without them and still answer 200), so
+  // it has to be updated before this device can write.
+  const response = await fetchFromHub(endpoint.v2Url, {
     method: 'PUT',
     headers: { 'content-type': 'application/json', ...endpoint.headers },
     body: JSON.stringify({ subscriptions: list, baseUpdatedAt }),

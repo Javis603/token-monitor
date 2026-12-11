@@ -937,13 +937,14 @@ export class HubDO {
       return jsonResponse(200, { ok: true, ...(await this.getSubscriptions()) });
     }
 
-    // The unversioned writer strips plan history and custom services. The v2
-    // writer can still edit a list without custom icons.
+    // Writes are taken on the version 2 route only, matching the Node hub: an
+    // older device's write to the old route would put every record back without
+    // plan history, unbinding, custom services and credits.
     if (request.method === 'PUT' && url.pathname === '/api/subscriptions') {
       return jsonResponse(426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions' });
     }
 
-    if (request.method === 'PUT' && ['/api/v2/subscriptions', '/api/v3/subscriptions'].includes(url.pathname)) {
+    if (request.method === 'PUT' && url.pathname === '/api/v2/subscriptions') {
       let payload;
       try { payload = await readBoundedJson(request); }
       catch (error) {
@@ -962,11 +963,6 @@ export class HubDO {
         // 400 for a request that is both stale and malformed would withhold it.
         if (subscriptionDisplay.isStaleSubscriptionWrite(stored, payload?.baseUpdatedAt)) {
           return jsonResponse(409, { error: 'stale_write', ...stored });
-        }
-        if (url.pathname === '/api/v2/subscriptions' && (
-          subscriptionDisplay.hasCustomSubscriptionIcons(stored.subscriptions) || subscriptionDisplay.hasCustomSubscriptionIcons(payload.subscriptions)
-        )) {
-          return jsonResponse(426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions with custom icons' });
         }
         // A currency with no exchange rate would be coerced to USD and reported as
         // an amount the user never entered.

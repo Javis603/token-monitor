@@ -19,7 +19,6 @@ const {
   admitFixedRangePage, decodeFixedRangePeriod, rangesMatchDeviceDay
 } = require('../shared/fixedRangeSync');
 const {
-  hasCustomSubscriptionIcons,
   normalizeSubscription,
   normalizeSubscriptions
 } = require('../shared/subscriptionDisplay');
@@ -31,7 +30,6 @@ const ICLOUD_SCHEMA_VERSION = 1;
 // it cannot publish a list without them; version 1 snapshots are still read, and
 // any version 2 snapshot outranks them.
 const SUBSCRIPTION_SCHEMA_VERSION = 2;
-const SUBSCRIPTION_ICON_SCHEMA_VERSION = 3;
 const ICLOUD_SYNC_DIR = 'Token Monitor';
 const ICLOUD_SYNC_VERSION_DIR = 'sync-v1';
 const CONTENT_FIXED_RANGES = 'content-v1';
@@ -408,8 +406,7 @@ function compareSubscriptionRevision(left, right) {
 function validSubscriptionDocument(document, expectedFilename) {
   if (!document || typeof document !== 'object' || Array.isArray(document)) return null;
   const schemaVersion = document.schemaVersion;
-  if (![ICLOUD_SCHEMA_VERSION, SUBSCRIPTION_SCHEMA_VERSION, SUBSCRIPTION_ICON_SCHEMA_VERSION].includes(schemaVersion)
-    || document.kind !== 'subscriptions') return null;
+  if (![ICLOUD_SCHEMA_VERSION, SUBSCRIPTION_SCHEMA_VERSION].includes(schemaVersion) || document.kind !== 'subscriptions') return null;
   const writerId = cleanId(document.writerId, MAX_WRITER_ID_LENGTH);
   if (!writerId || writerFilenameForId(writerId) !== expectedFilename) return null;
   const counter = Number(document.revision?.counter);
@@ -482,8 +479,6 @@ function emptyRevisionLedger() {
     devices: Object.create(null),
     subscriptionCounter: 0,
     publishedSubscriptionCounter: 0,
-    publishedSubscriptionSchema: SUBSCRIPTION_SCHEMA_VERSION,
-    observedIconSubscriptionRevision: null,
     pendingSubscriptionCounter: 0,
     pendingSubscriptionDocument: null,
     deletionCounter: 0,
@@ -506,8 +501,6 @@ function validRevisionLedger(document) {
   }
   const subscriptionCounter = Number(document.subscriptionCounter || 0);
   const publishedSubscriptionCounter = Number(document.publishedSubscriptionCounter || 0);
-  const publishedSubscriptionSchema = document.publishedSubscriptionSchema ?? SUBSCRIPTION_SCHEMA_VERSION;
-  const observedIconSubscriptionRevision = document.observedIconSubscriptionRevision ?? null;
   const pendingSubscriptionCounter = Number(document.pendingSubscriptionCounter || 0);
   const pendingSubscriptionDocument = document.pendingSubscriptionDocument ?? null;
   const deletionCounter = Number(document.deletionCounter || 0);
@@ -515,11 +508,6 @@ function validRevisionLedger(document) {
     !Number.isSafeInteger(subscriptionCounter) || subscriptionCounter < 0
     || !Number.isSafeInteger(publishedSubscriptionCounter) || publishedSubscriptionCounter < 0
     || publishedSubscriptionCounter > subscriptionCounter
-    || ![SUBSCRIPTION_SCHEMA_VERSION, SUBSCRIPTION_ICON_SCHEMA_VERSION].includes(publishedSubscriptionSchema)
-    || (observedIconSubscriptionRevision !== null && (
-      !Number.isSafeInteger(observedIconSubscriptionRevision.counter) || observedIconSubscriptionRevision.counter < 1
-      || !cleanId(observedIconSubscriptionRevision.writerId, MAX_WRITER_ID_LENGTH)
-    ))
     || !Number.isSafeInteger(pendingSubscriptionCounter) || pendingSubscriptionCounter < 0
     || pendingSubscriptionCounter > subscriptionCounter
     || (pendingSubscriptionDocument !== null && (
@@ -539,8 +527,6 @@ function validRevisionLedger(document) {
     devices,
     subscriptionCounter,
     publishedSubscriptionCounter,
-    publishedSubscriptionSchema,
-    observedIconSubscriptionRevision,
     pendingSubscriptionCounter,
     pendingSubscriptionDocument,
     deletionCounter,
@@ -857,9 +843,6 @@ function createIcloudSyncStore(options = {}) {
       devices,
       subscriptionCounter: Math.max(current.subscriptionCounter, disk.subscriptionCounter),
       publishedSubscriptionCounter: Math.max(current.publishedSubscriptionCounter, disk.publishedSubscriptionCounter),
-      publishedSubscriptionSchema: Math.max(current.publishedSubscriptionSchema, disk.publishedSubscriptionSchema),
-      observedIconSubscriptionRevision: compareSubscriptionRevision(current.observedIconSubscriptionRevision, disk.observedIconSubscriptionRevision) >= 0
-        ? current.observedIconSubscriptionRevision : disk.observedIconSubscriptionRevision,
       // Zero is a completed/failed reservation, not a missing counter. Do not
       // resurrect an in-memory pending marker after disk has cleared it.
       pendingSubscriptionCounter: disk.pendingSubscriptionCounter,
@@ -874,13 +857,11 @@ function createIcloudSyncStore(options = {}) {
     const task = revisionLedgerQueue.then(async () => {
       const current = await refreshRevisionLedger();
       const next = await update(current);
-      if (next.ledger !== current) {
-        await atomicWriteJson(fsApi, revisionLedgerPath, next.ledger, {
-          platform,
-          hostPlatform,
-          maxBytes: MAX_REVISION_LEDGER_BYTES
-        });
-      }
+      await atomicWriteJson(fsApi, revisionLedgerPath, next.ledger, {
+        platform,
+        hostPlatform,
+        maxBytes: MAX_REVISION_LEDGER_BYTES
+      });
       revisionLedger = next.ledger;
       return next.revision;
     });
@@ -900,11 +881,11 @@ function createIcloudSyncStore(options = {}) {
     });
   }
 
-  async function reserveSubscriptionDocument(observedCounter, schemaVersion, subscriptions) {
+  async function reserveSubscriptionDocument(observedCounter, subscriptions) {
     return allocateRevision(async (ledger) => {
       const counter = Math.max(ledger.subscriptionCounter, observedCounter) + 1;
       const document = {
-        schemaVersion,
+        schemaVersion: SUBSCRIPTION_SCHEMA_VERSION,
         kind: 'subscriptions',
         writerId,
         revision: { counter, writerId },
@@ -925,13 +906,12 @@ function createIcloudSyncStore(options = {}) {
     });
   }
 
-  async function markPublishedSubscription({ revision: { counter }, schemaVersion }) {
+  async function markPublishedSubscription(counter) {
     await allocateRevision(async (ledger) => ({
       revision: counter,
       ledger: {
         ...ledger,
         publishedSubscriptionCounter: Math.max(ledger.publishedSubscriptionCounter, counter),
-        publishedSubscriptionSchema: Math.max(ledger.publishedSubscriptionSchema, schemaVersion),
         pendingSubscriptionCounter: ledger.pendingSubscriptionCounter === counter ? 0 : ledger.pendingSubscriptionCounter,
         pendingSubscriptionDocument: ledger.pendingSubscriptionCounter === counter ? null : ledger.pendingSubscriptionDocument
       }
@@ -1310,7 +1290,7 @@ function createIcloudSyncStore(options = {}) {
         throw Object.assign(new Error('The pending iCloud subscription snapshot differs from the visible copy'), { code: 'subscription-snapshot-unavailable' });
       }
       subscriptionCache.set(filename, visible);
-      await markPublishedSubscription(pending);
+      await markPublishedSubscription(pending.revision.counter);
       return;
     }
     if (!visible && result.reason !== 'missing') {
@@ -1327,7 +1307,7 @@ function createIcloudSyncStore(options = {}) {
       platform, hostPlatform, maxBytes: MAX_ICLOUD_DOCUMENT_BYTES
     });
     subscriptionCache.set(filename, candidate);
-    await markPublishedSubscription(pending);
+    await markPublishedSubscription(pending.revision.counter);
   }
 
   async function discoverSubscriptions() {
@@ -1377,39 +1357,13 @@ function createIcloudSyncStore(options = {}) {
     // marker. A failed write clears it; an interrupted write stays conservative
     // until its own snapshot is visible again.
     const ledger = await loadRevisionLedger();
-    let observedIconRevision = ledger.observedIconSubscriptionRevision;
-    // Keep the newest icon-capable winner across restarts, including versions
-    // published by other Macs. An absent remote file can otherwise expose an
-    // older ledger and let the user save changes that will disappear later.
-    if (winner?.schemaVersion === SUBSCRIPTION_ICON_SCHEMA_VERSION
-      && compareSubscriptionRevision(winner.revision, observedIconRevision) > 0) {
-      try {
-        observedIconRevision = await allocateRevision((current) => {
-          const previous = current.observedIconSubscriptionRevision;
-          if (compareSubscriptionRevision(winner.revision, previous) <= 0) {
-            return { revision: previous, ledger: current };
-          }
-          return { revision: winner.revision, ledger: { ...current, observedIconSubscriptionRevision: winner.revision } };
-        });
-      } catch (error) {
-        errors.push({ category: error.code || 'subscription-revision-write-failed' });
-        return { documents, winner: null, revisionToken: '', status: status(), errors };
-      }
-    }
-    if (observedIconRevision && (winner?.schemaVersion !== SUBSCRIPTION_ICON_SCHEMA_VERSION
-      || compareSubscriptionRevision(winner.revision, observedIconRevision) < 0)) {
-      errors.push({ category: 'subscription-snapshot-unavailable' });
-      return { documents, winner: null, revisionToken: '', status: status(), errors };
-    }
     const ownCounter = Math.max(ledger.publishedSubscriptionCounter, ledger.pendingSubscriptionCounter);
-    const ownSchema = Math.max(ledger.publishedSubscriptionSchema, ledger.pendingSubscriptionDocument?.schemaVersion || 0);
     if (ownCounter > 0
       && !documents.some((document) => document.writerId === writerId
-        && document.schemaVersion >= ownSchema
         && document.revision.counter >= ownCounter)
-      // A snapshot without the published fields cannot stand in for this
-      // writer's own, regardless of its counter.
-      && compareSubscriptionDocuments(winner, { schemaVersion: ownSchema, revision: { counter: ownCounter, writerId } }) < 0) {
+      // Only a current snapshot can stand in for this writer's own: a version 1
+      // one, whatever its counter, may be a list without plan history.
+      && compareSubscriptionDocuments(winner, { schemaVersion: SUBSCRIPTION_SCHEMA_VERSION, revision: { counter: ownCounter, writerId } }) < 0) {
       errors.push({ category: 'subscription-snapshot-unavailable' });
       return { documents, winner: null, revisionToken: '', status: status(), errors };
     }
@@ -1445,14 +1399,11 @@ function createIcloudSyncStore(options = {}) {
       throw error;
     }
     const maxCounter = current.documents.reduce((max, document) => Math.max(max, document.revision.counter), 0);
-    const schemaVersion = hasCustomSubscriptionIcons(normalized)
-      ? SUBSCRIPTION_ICON_SCHEMA_VERSION
-      : Math.max(current.winner?.schemaVersion || 0, SUBSCRIPTION_SCHEMA_VERSION);
     // An empty array is an explicit, valid snapshot. Absence of files is not.
     publishingSubscription = true;
     let document;
     try {
-      document = await reserveSubscriptionDocument(maxCounter, schemaVersion, normalized);
+      document = await reserveSubscriptionDocument(maxCounter, normalized);
       const counter = document.revision.counter;
       const filename = writerFilenameForId(writerId);
       try {
@@ -1471,7 +1422,7 @@ function createIcloudSyncStore(options = {}) {
         throw error;
       }
       subscriptionCache.set(filename, validSubscriptionDocument(document, filename));
-      await markPublishedSubscription(document);
+      await markPublishedSubscription(counter);
     } finally {
       publishingSubscription = false;
     }

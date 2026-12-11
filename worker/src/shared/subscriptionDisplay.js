@@ -196,11 +196,6 @@
     return '';
   }
 
-  function hasCustomSubscriptionIcons(subscriptions) {
-    return Array.isArray(subscriptions) && subscriptions.some((entry) =>
-      isCustomProvider(entry?.provider) && Boolean(normalizeCustomIcon(entry.customIcon)));
-  }
-
   // Legacy records written before `bindingMode` existed were always created
   // against a provider account, so an omitted mode defaults to `'account'` for
   // built-in providers and `'none'` for custom services. Explicit `'none'` is
@@ -450,10 +445,9 @@
   // is a delete, with no tombstone needed to stop another device resurrecting it.
   // ---------------------------------------------------------------------------
 
-  // A list with custom icons needs the version 3 writer. Lists without them
-  // remain editable by version 2 clients (see docs/API.md).
+  // The version 2 writer preserves plan history, custom service appearance,
+  // explicit unbinding and credited top-ups (see docs/API.md).
   const SUBSCRIPTION_DOCUMENT_VERSION = 2;
-  const SUBSCRIPTION_ICON_DOCUMENT_VERSION = 3;
 
   // A hub that has never been written to. The empty `updatedAt` is meaningful:
   // it is what lets the very first write through the staleness check below.
@@ -480,9 +474,7 @@
       const bumped = Date.parse(previous) + 1;
       if (Number.isFinite(bumped)) updatedAt = new Date(bumped).toISOString();
     }
-    const normalized = normalizeSubscriptions(subscriptions, options);
-    const version = normalized.some((entry) => entry.customIcon) ? SUBSCRIPTION_ICON_DOCUMENT_VERSION : SUBSCRIPTION_DOCUMENT_VERSION;
-    return { version, updatedAt, subscriptions: normalized };
+    return { version: SUBSCRIPTION_DOCUMENT_VERSION, updatedAt, subscriptions: normalizeSubscriptions(subscriptions, options) };
   }
 
   // Optimistic concurrency, and the reason writes are a full list rather than a
@@ -1659,7 +1651,6 @@
     normalizeBindingMode,
     normalizeCustomColor,
     normalizeCustomIcon,
-    hasCustomSubscriptionIcons,
     normalizePeriod,
     normalizePeriods,
     normalizeSubscription,
