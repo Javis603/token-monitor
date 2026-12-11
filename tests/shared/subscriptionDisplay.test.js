@@ -597,7 +597,8 @@ test('custom service icons accept bounded PNG thumbnails and known choices witho
     assert.equal(normalizeSubscription({ ...record, customIcon: icon }).customIcon, icon);
   }
   for (const icon of ['symbol:unknown', 'emoji:some text', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.com/logo.png',
-    png.replace('AAAEAAAABA', 'AAACAAAABA'), png + 'A'.repeat(24 * 1024)]) {
+    png.replace('AAAEAAAABA', 'AAACAAAABA'), png + 'A'.repeat(24 * 1024),
+    png.slice(0, 'data:image/png;base64,'.length + 48), png.slice(0, -16)]) {
     assert.equal(normalizeSubscription({ ...record, customIcon: icon }).customIcon, undefined);
   }
   assert.equal(normalizeSubscription({ ...record, provider: 'codex', customIcon: png }).customIcon, undefined);

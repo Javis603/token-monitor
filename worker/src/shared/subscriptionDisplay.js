@@ -180,7 +180,20 @@
     if (CUSTOM_SERVICE_EMOJI.some((emoji) => value === `emoji:${emoji}`)) return value;
     if (value.length > MAX_CUSTOM_ICON_LENGTH || !value.startsWith(PNG_DATA_PREFIX + CUSTOM_ICON_PNG_HEADER)) return '';
     const encoded = value.slice(PNG_DATA_PREFIX.length);
-    return encoded.length > 44 && encoded.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(encoded) ? value : '';
+    if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return '';
+    const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+    const data = new DataView(bytes.buffer);
+    let hasImageData = false;
+    // Skip the signature and IHDR. A valid header alone cannot render a logo.
+    for (let offset = 33; offset + 12 <= bytes.length;) {
+      const length = data.getUint32(offset);
+      const type = data.getUint32(offset + 4);
+      offset += length + 12; // Header, chunk data and CRC.
+      if (offset > bytes.length) return '';
+      if (type === 0x49444154 && length > 0) hasImageData = true; // IDAT
+      if (type === 0x49454e44) return hasImageData && length === 0 && offset === bytes.length ? value : ''; // IEND
+    }
+    return '';
   }
 
   function hasCustomSubscriptionIcons(subscriptions) {

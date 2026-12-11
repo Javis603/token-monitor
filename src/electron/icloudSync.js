@@ -483,6 +483,7 @@ function emptyRevisionLedger() {
     subscriptionCounter: 0,
     publishedSubscriptionCounter: 0,
     publishedSubscriptionSchema: SUBSCRIPTION_SCHEMA_VERSION,
+    observedIconSubscriptionRevision: null,
     pendingSubscriptionCounter: 0,
     pendingSubscriptionDocument: null,
     deletionCounter: 0,
@@ -506,6 +507,7 @@ function validRevisionLedger(document) {
   const subscriptionCounter = Number(document.subscriptionCounter || 0);
   const publishedSubscriptionCounter = Number(document.publishedSubscriptionCounter || 0);
   const publishedSubscriptionSchema = document.publishedSubscriptionSchema ?? SUBSCRIPTION_SCHEMA_VERSION;
+  const observedIconSubscriptionRevision = document.observedIconSubscriptionRevision ?? null;
   const pendingSubscriptionCounter = Number(document.pendingSubscriptionCounter || 0);
   const pendingSubscriptionDocument = document.pendingSubscriptionDocument ?? null;
   const deletionCounter = Number(document.deletionCounter || 0);
@@ -514,6 +516,10 @@ function validRevisionLedger(document) {
     || !Number.isSafeInteger(publishedSubscriptionCounter) || publishedSubscriptionCounter < 0
     || publishedSubscriptionCounter > subscriptionCounter
     || ![SUBSCRIPTION_SCHEMA_VERSION, SUBSCRIPTION_ICON_SCHEMA_VERSION].includes(publishedSubscriptionSchema)
+    || (observedIconSubscriptionRevision !== null && (
+      !Number.isSafeInteger(observedIconSubscriptionRevision.counter) || observedIconSubscriptionRevision.counter < 1
+      || !cleanId(observedIconSubscriptionRevision.writerId, MAX_WRITER_ID_LENGTH)
+    ))
     || !Number.isSafeInteger(pendingSubscriptionCounter) || pendingSubscriptionCounter < 0
     || pendingSubscriptionCounter > subscriptionCounter
     || (pendingSubscriptionDocument !== null && (
@@ -534,6 +540,7 @@ function validRevisionLedger(document) {
     subscriptionCounter,
     publishedSubscriptionCounter,
     publishedSubscriptionSchema,
+    observedIconSubscriptionRevision,
     pendingSubscriptionCounter,
     pendingSubscriptionDocument,
     deletionCounter,
@@ -851,6 +858,8 @@ function createIcloudSyncStore(options = {}) {
       subscriptionCounter: Math.max(current.subscriptionCounter, disk.subscriptionCounter),
       publishedSubscriptionCounter: Math.max(current.publishedSubscriptionCounter, disk.publishedSubscriptionCounter),
       publishedSubscriptionSchema: Math.max(current.publishedSubscriptionSchema, disk.publishedSubscriptionSchema),
+      observedIconSubscriptionRevision: compareSubscriptionRevision(current.observedIconSubscriptionRevision, disk.observedIconSubscriptionRevision) >= 0
+        ? current.observedIconSubscriptionRevision : disk.observedIconSubscriptionRevision,
       // Zero is a completed/failed reservation, not a missing counter. Do not
       // resurrect an in-memory pending marker after disk has cleared it.
       pendingSubscriptionCounter: disk.pendingSubscriptionCounter,
@@ -865,11 +874,13 @@ function createIcloudSyncStore(options = {}) {
     const task = revisionLedgerQueue.then(async () => {
       const current = await refreshRevisionLedger();
       const next = await update(current);
-      await atomicWriteJson(fsApi, revisionLedgerPath, next.ledger, {
-        platform,
-        hostPlatform,
-        maxBytes: MAX_REVISION_LEDGER_BYTES
-      });
+      if (next.ledger !== current) {
+        await atomicWriteJson(fsApi, revisionLedgerPath, next.ledger, {
+          platform,
+          hostPlatform,
+          maxBytes: MAX_REVISION_LEDGER_BYTES
+        });
+      }
       revisionLedger = next.ledger;
       return next.revision;
     });
@@ -1366,6 +1377,30 @@ function createIcloudSyncStore(options = {}) {
     // marker. A failed write clears it; an interrupted write stays conservative
     // until its own snapshot is visible again.
     const ledger = await loadRevisionLedger();
+    let observedIconRevision = ledger.observedIconSubscriptionRevision;
+    // Keep the newest icon-capable winner across restarts, including versions
+    // published by other Macs. An absent remote file can otherwise expose an
+    // older ledger and let the user save changes that will disappear later.
+    if (winner?.schemaVersion === SUBSCRIPTION_ICON_SCHEMA_VERSION
+      && compareSubscriptionRevision(winner.revision, observedIconRevision) > 0) {
+      try {
+        observedIconRevision = await allocateRevision((current) => {
+          const previous = current.observedIconSubscriptionRevision;
+          if (compareSubscriptionRevision(winner.revision, previous) <= 0) {
+            return { revision: previous, ledger: current };
+          }
+          return { revision: winner.revision, ledger: { ...current, observedIconSubscriptionRevision: winner.revision } };
+        });
+      } catch (error) {
+        errors.push({ category: error.code || 'subscription-revision-write-failed' });
+        return { documents, winner: null, revisionToken: '', status: status(), errors };
+      }
+    }
+    if (observedIconRevision && (winner?.schemaVersion !== SUBSCRIPTION_ICON_SCHEMA_VERSION
+      || compareSubscriptionRevision(winner.revision, observedIconRevision) < 0)) {
+      errors.push({ category: 'subscription-snapshot-unavailable' });
+      return { documents, winner: null, revisionToken: '', status: status(), errors };
+    }
     const ownCounter = Math.max(ledger.publishedSubscriptionCounter, ledger.pendingSubscriptionCounter);
     const ownSchema = Math.max(ledger.publishedSubscriptionSchema, ledger.pendingSubscriptionDocument?.schemaVersion || 0);
     if (ownCounter > 0

@@ -340,6 +340,42 @@ test('iCloud custom icons promote the list and an older snapshot cannot win afte
   }
 });
 
+test('iCloud remembers a remote icon snapshot across restart and refuses a temporary fallback', async () => {
+  const root = makeRoot();
+  try {
+    fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+    const alpha = storeFor(root.root, 'alpha');
+    const beta = storeFor(root.root, 'beta');
+    const service = { ...subscription('custom', 'custom'), customName: 'Mosaic', customIcon: 'emoji:🎨' };
+    const fallback = await beta.writeSubscriptions([subscription('fallback')]);
+    const beforeIcon = await alpha.discoverSubscriptions();
+    await alpha.writeSubscriptions([service], { baseRevision: beforeIcon.revisionToken });
+    const observed = await beta.discoverSubscriptions();
+    assert.equal(observed.winner.schemaVersion, 3);
+    const filename = path.join(alpha.status().subscriptionsRoot, writerFilenameForId('alpha'));
+    const hidden = path.join(root.root, 'unavailable-alpha.json');
+    fs.renameSync(filename, hidden);
+
+    const restarted = storeFor(root.root, 'beta');
+    const unavailable = await restarted.discoverSubscriptions();
+    assert.equal(unavailable.winner, null);
+    assert.ok(unavailable.errors.some(({category}) => category === 'subscription-snapshot-unavailable'));
+    await assert.rejects(
+      () => restarted.writeSubscriptions([subscription('overwritten')], { baseRevision: fallback.revisionToken }),
+      { code: 'subscription_discovery_incomplete' }
+    );
+
+    fs.renameSync(hidden, filename);
+    const resumed = await restarted.discoverSubscriptions();
+    assert.equal(resumed.revisionToken, observed.revisionToken);
+    assert.equal(resumed.winner.subscriptions[0].customIcon, service.customIcon);
+    const saved = await restarted.writeSubscriptions([{ ...service, customName: 'Updated' }], { baseRevision: resumed.revisionToken });
+    assert.equal(saved.winner.subscriptions[0].customName, 'Updated');
+  } finally {
+    root.cleanup();
+  }
+});
+
 test('iCloud storage performs core read/write/reconcile through injected async filesystem APIs', async () => {
   const root = makeRoot();
   try {
