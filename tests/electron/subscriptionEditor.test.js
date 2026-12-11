@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 const editor = require('../../src/electron/renderer/subscriptionEditor');
 const currencyApi = require('../../src/shared/currency');
 const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
@@ -47,6 +48,27 @@ function plan(fields = {}) {
 }
 
 const build = (fields, extra = {}) => editor.buildRecord({ fields, list: [], choices, currencyApi, today, ...extra });
+
+test('changing a custom service icon through one plan updates its service group', () => {
+  const custom = { provider: 'custom', customName: '🎨 Mosaic', customColor: '#6366f1' };
+  const plus = build(plan(custom)).record;
+  const lite = build(plan({ ...custom, planName: 'Lite', amount: '10' })).record;
+  const other = build(plan({ ...custom, customName: 'Metric' })).record;
+  const updatedLite = { ...lite, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' };
+  const saved = editor.replaceRecord([plus, lite, other], updatedLite, true, currencyApi, today);
+  assert.deepEqual(saved[0], { ...plus, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' });
+  assert.deepEqual(saved[1], updatedLite);
+  assert.equal(saved[2], other);
+
+  const added = build(plan({ ...custom, planName: 'Pro', amount: '30' })).record;
+  const expanded = editor.replaceRecord(saved, added, false, currencyApi, today);
+  assert.deepEqual(expanded.slice(0, 3), saved);
+  assert.deepEqual(expanded[3], { ...added, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' });
+
+  const reset = editor.replaceRecord(expanded, { ...updatedLite, customIcon: undefined, customIconMonochrome: undefined }, true, currencyApi, today);
+  assert.ok([reset[0], reset[1], reset[3]].every((record) => !record.customIcon && !record.customIconMonochrome));
+  assert.equal(reset[2], other);
+});
 
 test('the account picker tells two address-only accounts apart', () => {
   const value = editor.accountValue;

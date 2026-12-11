@@ -12138,7 +12138,6 @@ button.subs-row:focus-visible,
   grid-template-columns: minmax(0, 1fr) auto;
   padding: 7px var(--subs-acc-edge);
 }
-.subs-acc:has(> .subs-tile) { grid-template-columns: auto minmax(0, 1fr) auto; }
 .subs-service-head + .subs-acc { margin-top: 2px; }
 .subs-acc:last-child { padding-bottom: 11px; }
 .subs-acc + .subs-acc::before {

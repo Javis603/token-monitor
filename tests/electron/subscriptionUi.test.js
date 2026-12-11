@@ -36,16 +36,13 @@ class FakeElement {
 global.document = { createElement: (tag) => new FakeElement(tag), createElementNS: (_, tag) => new FakeElement(tag) };
 const subscriptionUi = require('../../src/electron/renderer/subscriptionUi');
 
-test('individual subscription tiles are needed only when records differ in appearance', () => {
-  const lead = { provider: 'custom', customIcon: uploadedIcon, customColor: '#6366f1' };
-  const distinct = (...subscriptions) => subscriptionUi.hasDistinctRecordAppearance({
-    records: subscriptions.map((subscription) => ({ subscription }))
-  });
-  assert.equal(distinct(lead), false);
-  assert.equal(distinct(lead, { ...lead }), false);
-  assert.equal(distinct(lead, { ...lead, customIcon: '' }), true);
-  assert.equal(distinct(lead, { ...lead, customColor: '#10b981' }), true);
-  assert.equal(distinct(lead, { ...lead, customIconMonochrome: true }), true);
+test('the service name supplies a complete leading character until an icon is uploaded', () => {
+  for (const [label, initial] of [['mosaic', 'M'], ['👩🏽‍💻 Mosaic', '👩🏽‍💻'], ['✦ Mosaic', '✦']]) {
+    assert.equal(subscriptionUi.brandTile({ label }).children[0].textContent, initial);
+    const image = subscriptionUi.brandTile({ label, customIcon: uploadedIcon }).children[0];
+    assert.equal(image.tagName, 'IMG');
+    assert.equal(image.src, uploadedIcon);
+  }
 });
 
 test('custom tiles fall back to the service initial for preview icon values', () => {
@@ -54,14 +51,6 @@ test('custom tiles fall back to the service initial for preview icon values', ()
     assert.equal(tile.children[0].className, 'subs-tile-initial');
     assert.equal(tile.children[0].textContent, 'M');
   }
-});
-
-test('unnamed subscriptions compare the palette colors derived from their IDs', () => {
-  const lead = { id: 'a', provider: 'custom', customName: '', customColor: '' };
-  const other = { ...lead, id: 'b' };
-  const group = (second) => ({ records: [{ subscription: lead }, { subscription: second }] });
-  assert.equal(subscriptionUi.hasDistinctRecordAppearance(group(other)), true);
-  assert.equal(subscriptionUi.hasDistinctRecordAppearance(group({ ...other, customColor: '#10b981' })), false);
 });
 
 test('an account that already holds a record leads to it instead of being a choice', () => {

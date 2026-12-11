@@ -795,7 +795,7 @@
       return peers.length + unbound;
     }
 
-    function recordRow(record, accounts, today, peers = null, showRecordTile = false) {
+    function recordRow(record, accounts, today, peers = null) {
       const t = deps.t;
       const { subscription: sub, status } = record;
       const locale = deps.getLocale();
@@ -843,7 +843,6 @@
         ? reading(price(sub.currency, subscriptionApi.topUpTotalMinor(sub)), t('subscriptions.record.topUpTotal'))
         : reading(price(plan.currency, plan.amountMinor), `/ ${subscriptionText.cadenceText(t, plan)}`));
       end.append(recordRing(sub, status, today, balance) || el('span', 'subs-ring-spacer'));
-      if (showRecordTile) row.append(tile(sub, 'sm'));
       row.append(main, end);
       return row;
     }
@@ -942,10 +941,9 @@
       // Finished records of a live service fold under a count, as on the
       // widget page; the Ended filter opens them.
       const peers = groupAccountPeers(group, accounts);
-      const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group, deps.brandColors);
       const ended = group.ended ? [] : group.records.filter(({ status }) => status === 'ended');
       for (const record of group.records) {
-        if (!ended.includes(record)) card.append(recordRow(record, accounts, today, peers, showRecordTiles));
+        if (!ended.includes(record)) card.append(recordRow(record, accounts, today, peers));
       }
       if (ended.length) {
         const { toggle, body } = subscriptionUi.foldSection({
@@ -958,7 +956,7 @@
             else viewState.endedOpen.delete(group.key);
           }
         });
-        for (const record of ended) body.append(recordRow(record, accounts, today, peers, showRecordTiles));
+        for (const record of ended) body.append(recordRow(record, accounts, today, peers));
         card.append(toggle, body);
       }
       return card;

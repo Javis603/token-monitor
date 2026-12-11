@@ -369,6 +369,32 @@
     }
   }
 
+  /** @param {any[]} list @param {any} service @param {any} currencyApi @param {string} today */
+  function serviceLead(list, service, currencyApi, today) {
+    const key = subscriptionApi.serviceGroupKey(service);
+    const peers = list.filter((entry) => subscriptionApi.serviceGroupKey(entry) === key);
+    return subscriptionApi.groupSubscriptionsByService(peers, currencyApi, today)[0]?.records[0].subscription;
+  }
+
+  /** @param {any[]} current @param {any} record @param {boolean} appearanceChanged @param {any} currencyApi @param {string} today */
+  function replaceRecord(current, record, appearanceChanged, currencyApi, today) {
+    const next = current.some((entry) => entry.id === record.id)
+      ? current.map((entry) => (entry.id === record.id ? record : entry))
+      : [...current, record];
+    if (!subscriptionApi.isCustomProvider(record.provider)) return next;
+
+    const key = subscriptionApi.serviceGroupKey(record);
+    const lead = serviceLead(current, record, currencyApi, today);
+    if (!lead) return next;
+
+    // A plan added to an existing service inherits its appearance. An explicit
+    // appearance edit updates the service through whichever plan was opened.
+    const { customColor, customIcon, customIconMonochrome } = appearanceChanged ? record : lead;
+    return next.map((entry) => entry.id === record.id || (appearanceChanged && subscriptionApi.serviceGroupKey(entry) === key)
+      ? { ...entry, customColor, customIcon, customIconMonochrome }
+      : entry);
+  }
+
   /**
    * Builds the editor into `container` (replacing what is there).
    *
@@ -407,9 +433,12 @@
     const choices = options.getChoices();
     const accounts = choices.map((choice) => choice.provider);
     const editing = start.id ? list.find((entry) => entry.id === start.id) || null : null;
-    const initialColor = editing?.customColor || start.customColor || subscriptionApi.CUSTOM_SERVICE_COLORS[0];
-    const initialIcon = editing?.customIcon || start.customIcon || '';
-    const initialMonochrome = (editing?.customIconMonochrome ?? start.customIconMonochrome) === true;
+    const service = editing && subscriptionApi.isCustomProvider(editing.provider)
+      ? (serviceLead(list, editing, currencyApi, today) || editing)
+      : (editing || start);
+    const initialColor = service.customColor || subscriptionApi.CUSTOM_SERVICE_COLORS[0];
+    const initialIcon = service.customIcon || '';
+    const initialMonochrome = service.customIconMonochrome === true;
     /** @type {{ provider: string, kind: string, periods: any[], openId: string, topUps: any[] }} */
     const draft = {
       provider: editing?.provider || start.provider || '',
@@ -1332,7 +1361,7 @@
         actions,
         plans,
         plansLabel: t('subscriptions.summary.history'),
-        color: options.serviceColor(editing)
+        color: options.serviceColor(service)
       }));
     };
 
@@ -1430,9 +1459,9 @@
         setError(t('subscriptions.editor.recordChanged'));
         return;
       }
-      const next = editing
-        ? current.map((entry) => (entry.id === editing.id ? result.record : entry))
-        : [...current, result.record];
+      const appearanceChanged = appearance.color !== initialColor || appearance.icon !== initialIcon
+        || appearance.monochrome !== initialMonochrome;
+      const next = replaceRecord(current, result.record, appearanceChanged, currencyApi, today);
       await finishSave(next);
     });
 
@@ -1499,5 +1528,5 @@
     };
   }
 
-  return { accountChoices, accountValue, boundChoice, buildRecord, mount, recordForAccount, topUpEntry };
+  return { accountChoices, accountValue, boundChoice, buildRecord, mount, recordForAccount, replaceRecord, topUpEntry };
 });
