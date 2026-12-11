@@ -1,33 +1,15 @@
 // @ts-check
 'use strict';
 
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
 const { normalizeSessionContext } = require('../../sessionContext');
 const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
-const { catpawDataSources } = require('./paths');
-
-const CATPAW_SESSION_PATTERN = /^catpaw:([0-9a-f]{12}:[^:]+:[0-9a-f]{12}):(.+)$/;
+const { catpawDatabases, databaseStamp, parseCatpawSessionId } = require('./db');
 
 /** @typedef {{ contextTokens: number, contextWindow: number }} SessionContext */
 /** @typedef {{ stamp: string, entries: Map<string, SessionContext | null> }} CachedDatabase */
 
 /** @type {Map<string, CachedDatabase>} */
 const dbContextCache = new Map();
-
-/** @param {string} dbPath */
-function databaseStamp(dbPath) {
-  /** @param {string} target */
-  const statStamp = (target) => {
-    try {
-      const stat = fs.statSync(target);
-      return `${stat.size}:${stat.mtimeMs}`;
-    } catch (_) { return ''; }
-  };
-  const main = statStamp(dbPath);
-  return main ? `${main}|${statStamp(`${dbPath}-wal`)}` : '';
-}
 
 /**
  * @param {unknown} payload
@@ -113,12 +95,11 @@ function readCatPawSessionContexts(sessionIds, options = {}) {
   /** @type {Map<string, Array<{ sessionId: string, conversationId: string }>>} */
   const wantedByDbKey = new Map();
   for (const sessionId of sessionIds || []) {
-    const match = CATPAW_SESSION_PATTERN.exec(String(sessionId || ''));
-    if (!match) continue;
-    const dbKey = match[1];
-    const list = wantedByDbKey.get(dbKey) || [];
-    list.push({ sessionId, conversationId: match[2] });
-    wantedByDbKey.set(dbKey, list);
+    const parsed = parseCatpawSessionId(String(sessionId || ''));
+    if (!parsed) continue;
+    const list = wantedByDbKey.get(parsed.dbKey) || [];
+    list.push({ sessionId, conversationId: parsed.conversationId });
+    wantedByDbKey.set(parsed.dbKey, list);
   }
   if (!wantedByDbKey.size) return result;
 
@@ -126,20 +107,9 @@ function readCatPawSessionContexts(sessionIds, options = {}) {
   const sqliteMod = resolveSqlite(deps);
   if (typeof sqliteMod?.DatabaseSync !== 'function') return result;
 
-  /** @param {string} value */
-  const shortHash = (value) => crypto.createHash('sha256').update(value).digest('hex').slice(0, 12);
-  const sources = catpawDataSources({
-    homeDir: options.home,
-    platform: deps.platform,
-    env: deps.env,
-    useEnvRoots: deps.scopedHome !== true,
-    windowsFolders: deps.windowsFolders
-  });
   const cache = deps.catpawDbCache || dbContextCache;
-  for (const dbPath of sources.dbPaths) {
-    const edition = path.basename(path.dirname(dbPath));
-    const support = path.dirname(path.dirname(dbPath));
-    const targets = wantedByDbKey.get(`${shortHash(support)}:${edition}:${shortHash(dbPath)}`);
+  for (const { dbPath, dbKey } of catpawDatabases({ home: options.home }, deps)) {
+    const targets = wantedByDbKey.get(dbKey);
     if (!targets) continue;
     const entries = readConversations(dbPath, targets.map((item) => item.conversationId), sqliteMod, cache);
     if (!entries) continue;

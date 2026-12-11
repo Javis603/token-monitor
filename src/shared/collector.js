@@ -99,6 +99,7 @@ const { readT3Activities } = require('./t3/sessionActivity');
 const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
+const { correctCatpawScanModels } = require('./providers/catpaw/db');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
@@ -1329,7 +1330,29 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
   const scanTitleClears = new Set();
+  // The day range a scan window covers, in the bucket timezone the scan ran
+  // with. CatPaw rows are corrected per window day range; a window this
+  // cannot name keeps the scan's labels untouched.
+  const catpawCorrectionWindow = (period) => {
+    const todayKey = localTodayKey(collectedAt);
+    if (period === 'today') return { sinceDay: todayKey, untilDay: todayKey };
+    if (period === 'month') return { sinceDay: `${todayKey.slice(0, 7)}-01`, untilDay: todayKey };
+    if (period === 'allTime') return { sinceDay: isTokscaleWindowDay(allTimeSince) ? String(allTimeSince) : '', untilDay: '' };
+    const day = /^d(\d{4}-\d{2}-\d{2})$/.exec(String(period || ''))?.[1];
+    return day ? { sinceDay: day, untilDay: day } : null;
+  };
   const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
+    const correctionWindow = catpawCorrectionWindow(period);
+    if (correctionWindow) {
+      try {
+        correctCatpawScanModels(json, {
+          home: options.homeDir || os.homedir(),
+          ...correctionWindow,
+          timeZone: periodWindows.timeZone,
+          deps: { env: options.env, platform: options.platform }
+        });
+      } catch (_) { /* A failed correction keeps the scan's own labels. */ }
+    }
     applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled });
     if (period === 'today') {
       for (const session of Array.isArray(json?.sessions) ? json.sessions : []) {
