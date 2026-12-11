@@ -1417,11 +1417,15 @@
         topUps = subscriptionApi.normalizeTopUps([...topUps, pending.entry], { currencyApi });
       }
       const autoRenew = !earlierOpen && renewing;
+      const customName = customNameInput.value.trim();
+      // Keep automatic color when it still matches the preview after a rename.
+      const keepAutomaticColor = existingService && !service.customColor && appearance.color === initialColor
+        && options.serviceColor({ ...service, customName }) === initialColor;
       const fields = {
         provider: draft.provider,
-        customName: customNameInput.value,
+        customName,
         customAccountName: customAccountInput.value,
-        customColor: existingService && appearance.color === initialColor ? service.customColor : appearance.color,
+        customColor: keepAutomaticColor ? '' : appearance.color,
         customIcon: appearance.icon,
         customIconMonochrome: appearance.monochrome,
         account: accountChoice,
