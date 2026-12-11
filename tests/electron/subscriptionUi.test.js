@@ -36,7 +36,7 @@ global.document = { createElement: (tag) => new FakeElement(tag), createElementN
 const subscriptionUi = require('../../src/electron/renderer/subscriptionUi');
 
 test('individual subscription tiles are needed only when records differ in appearance', () => {
-  const lead = { customIcon: 'emoji:🎨', customColor: '#6366f1' };
+  const lead = { provider: 'custom', customIcon: 'emoji:🎨', customColor: '#6366f1' };
   const distinct = (...subscriptions) => subscriptionUi.hasDistinctRecordAppearance({
     records: subscriptions.map((subscription) => ({ subscription }))
   });
@@ -45,6 +45,14 @@ test('individual subscription tiles are needed only when records differ in appea
   assert.equal(distinct(lead, { ...lead, customIcon: '' }), true);
   assert.equal(distinct(lead, { ...lead, customColor: '#10b981' }), true);
   assert.equal(distinct(lead, { ...lead, customIconMonochrome: true }), true);
+});
+
+test('unnamed subscriptions compare the palette colors derived from their IDs', () => {
+  const lead = { id: 'a', provider: 'custom', customName: '', customColor: '' };
+  const other = { ...lead, id: 'b' };
+  const group = (second) => ({ records: [{ subscription: lead }, { subscription: second }] });
+  assert.equal(subscriptionUi.hasDistinctRecordAppearance(group(other)), true);
+  assert.equal(subscriptionUi.hasDistinctRecordAppearance(group({ ...other, customColor: '#10b981' })), false);
 });
 
 test('an account that already holds a record leads to it instead of being a choice', () => {

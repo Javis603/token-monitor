@@ -4361,7 +4361,7 @@ function renderSubscriptionRows() {
     const records = group.records.filter(({ subscription, status }) => subscriptionSettingsShowsRecord(subscription, status));
     if (records.length === 0) continue;
     const peers = subscriptionGroupAccountPeers(group, displayAccounts);
-    const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group);
+    const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group, clientColors);
     listEl.append(subscriptionSettingsGroupLabel(group, records));
     for (const { subscription, status } of records) {
       const account = subscriptionApi.isBoundSubscription(subscription)
@@ -9439,7 +9439,7 @@ function subscriptionServiceCard(group, accounts, today, paidUsd = 0) {
   // A live service folds its finished records under a count at its foot, as
   // the page folds finished services; a finished service shows them all.
   const peers = subscriptionGroupAccountPeers(group, accounts);
-  const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group);
+  const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group, clientColors);
   const ended = group.ended ? [] : group.records.filter(({ status }) => status === 'ended');
   for (const record of group.records) {
     if (!ended.includes(record)) card.append(subscriptionAccountRow(record, accounts, today, peers, showRecordTiles));

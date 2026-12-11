@@ -6,10 +6,11 @@
 // calendar, a plan-history bar and a service picker. Builders only; every
 // caller owns its own data, text and actions.
 (function exposeSubscriptionUi(root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('../../shared/subscriptionText') : root.TokenMonitorSubscriptionText);
+  if (node) module.exports = api;
   if (root) root.TokenMonitorSubscriptionUi = api;
-})(typeof window !== 'undefined' ? window : globalThis, function createSubscriptionUi() {
+})(typeof window !== 'undefined' ? window : globalThis, function createSubscriptionUi(subscriptionText) {
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const graphemes = new Intl.Segmenter();
 
@@ -84,12 +85,14 @@
   }
 
   // A single heading tile is enough until the records have different looks.
-  function hasDistinctRecordAppearance(group) {
+  function hasDistinctRecordAppearance(group, brandColors) {
+    if (group.records.length < 2) return false;
     const lead = group.records[0].subscription;
+    const leadColor = subscriptionText.serviceColor(lead, brandColors);
     return group.records.some(({ subscription }) =>
       subscription.customIcon !== lead.customIcon
       || subscription.customIconMonochrome !== lead.customIconMonochrome
-      || subscription.customColor !== lead.customColor);
+      || subscriptionText.serviceColor(subscription, brandColors) !== leadColor);
   }
 
   // Overlapping tiles for a day that holds several services.

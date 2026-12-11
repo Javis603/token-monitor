@@ -942,7 +942,7 @@
       // Finished records of a live service fold under a count, as on the
       // widget page; the Ended filter opens them.
       const peers = groupAccountPeers(group, accounts);
-      const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group);
+      const showRecordTiles = subscriptionUi.hasDistinctRecordAppearance(group, deps.brandColors);
       const ended = group.ended ? [] : group.records.filter(({ status }) => status === 'ended');
       for (const record of group.records) {
         if (!ended.includes(record)) card.append(recordRow(record, accounts, today, peers, showRecordTiles));
