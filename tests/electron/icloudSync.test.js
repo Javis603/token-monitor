@@ -17,6 +17,7 @@ const {
   syncDirectory,
   writerFilenameForId
 } = require('../../src/electron/icloudSync');
+const { encodeFixedRangeSnapshot, FIXED_RANGE_PAGE_BYTES } = require('../../src/shared/fixedRangeSync');
 
 function makeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-icloud-'));
@@ -1311,6 +1312,92 @@ test('iCloud selected range pages are bound to the visible device revision', asy
   assert.deepEqual(second.fixedRangeRevisions(), {});
 });
 
+test('iCloud migrates legacy ranges and reuses unchanged pages across revisions and restarts', async (t) => {
+  const fixture = makeRoot();
+  t.after(fixture.cleanup);
+  const cloudDocsRoot = path.join(fixture.root, 'CloudDocs');
+  fs.mkdirSync(cloudDocsRoot);
+  const makeRecord = tokens => ({
+    ...device('mac-a', tokens),
+    periodWindows: { today: { key: '2026-09-06', endsAt: '2026-09-07T00:00:00.000Z' }, timeZone: 'UTC' },
+    nativeRangeWindows: {
+      yesterday: { start: '2026-09-05', end: '2026-09-05' },
+      last7: { start: '2026-08-31', end: '2026-09-06' }
+    },
+    nativeRanges: {
+      yesterday: { totalTokens: 10, sessions: { 'codex:past': { client: 'codex', sessionId: 'past', totalTokens: 10 } } },
+      last7: { totalTokens: tokens + 10, sessions: { 'codex:live': { client: 'codex', sessionId: 'live', totalTokens: tokens } } }
+    }
+  });
+  const first = storeFor(fixture.root, 'writer');
+  const { nativeRanges, nativeRangeWindows, ...record } = makeRecord(1);
+  const legacy = await first.writeDevice(record);
+  const { devicesRoot, fixedRangesRoot } = first.paths();
+  const filename = deviceFilenameForId(record.deviceId);
+  const target = path.join(devicesRoot, filename);
+  const indexPath = revision => path.join(fixedRangesRoot, `${filename.slice(0, -5)}-${revision}-index.json`);
+  const contentPath = hash => path.join(fixedRangesRoot, `${filename.slice(0, -5)}-sha256-${hash}.json`);
+  const indexFor = revision => JSON.parse(fs.readFileSync(indexPath(revision), 'utf8'));
+  const legacyDoc = JSON.parse(fs.readFileSync(target, 'utf8'));
+  const { ranges, pages } = encodeFixedRangeSnapshot({ nativeRanges, nativeRangeWindows }, { maxPageBytes: FIXED_RANGE_PAGE_BYTES });
+  fs.mkdirSync(fixedRangesRoot, { recursive: true });
+  const bound = { deviceId: record.deviceId, revision: legacy.revision };
+  fs.writeFileSync(indexPath(legacy.revision), JSON.stringify({ ...bound, ranges, totalPages: pages.length }));
+  for (const [i, rows] of pages.entries()) {
+    fs.writeFileSync(path.join(fixedRangesRoot, `${filename.slice(0, -5)}-${legacy.revision}-${i}.json`), JSON.stringify({ ...bound, rows }));
+  }
+  fs.writeFileSync(target, JSON.stringify({ ...legacyDoc, fixedRanges: true }));
+  await first.close();
+
+  const reader = storeFor(fixture.root, 'reader');
+  t.after(() => reader.close());
+  await reader.discoverDevices();
+  const readLast7 = revision => reader.readFixedRange(record.deviceId, 'last7', nativeRangeWindows.last7, String(revision));
+  assert.equal((await readLast7(legacy.revision)).totalTokens, 11);
+
+  const writer = storeFor(fixture.root, 'writer');
+  const migrated = await writer.writeDevice(makeRecord(2));
+  const migratedIndex = indexFor(migrated.revision);
+  const migratedDoc = JSON.parse(fs.readFileSync(target, 'utf8'));
+  assert.equal(migratedDoc.schemaVersion, legacyDoc.schemaVersion);
+  assert.equal(migratedDoc.fixedRanges, 'content-v1');
+  assert.equal(fs.existsSync(indexPath(legacy.revision)), true);
+  const unchangedPath = contentPath(migratedIndex.pageHashes[0]);
+  const unchangedStat = fs.statSync(unchangedPath);
+  await writer.close();
+
+  const restarted = storeFor(fixture.root, 'writer');
+  t.after(() => restarted.close());
+  const changed = await restarted.writeDevice(makeRecord(3));
+  const changedIndex = indexFor(changed.revision);
+  assert.equal(changedIndex.pageHashes[0], migratedIndex.pageHashes[0]);
+  assert.notEqual(changedIndex.pageHashes[1], migratedIndex.pageHashes[1]);
+  assert.equal(fs.statSync(unchangedPath).ino, unchangedStat.ino);
+  assert.equal(fs.statSync(unchangedPath).mtimeMs, unchangedStat.mtimeMs);
+  assert.equal(fs.existsSync(indexPath(legacy.revision)), false);
+  assert.equal(fs.existsSync(contentPath(migratedIndex.pageHashes[1])), true, 'previous revision remains readable');
+
+  await reader.discoverDevices();
+  const changedPath = contentPath(changedIndex.pageHashes[1]);
+  const changedPage = fs.readFileSync(changedPath);
+  fs.renameSync(changedPath, `${changedPath}.waiting`);
+  assert.equal(await readLast7(changed.revision), null);
+  fs.writeFileSync(changedPath, fs.readFileSync(contentPath(migratedIndex.pageHashes[1])));
+  assert.equal(await readLast7(changed.revision), null, 'different content under the correct filename is rejected');
+  fs.writeFileSync(changedPath, changedPage);
+  assert.equal((await readLast7(changed.revision)).totalTokens, 13);
+
+  // Keep shared pages when the previous manifest is temporarily unavailable.
+  fs.unlinkSync(indexPath(changed.revision));
+  const next = await restarted.writeDevice(makeRecord(4));
+  assert.equal(fs.existsSync(changedPath), true);
+  assert.equal(fs.existsSync(unchangedPath), true);
+  await restarted.writeDevice(makeRecord(5));
+  assert.equal(fs.existsSync(indexPath(next.revision)), true);
+  assert.equal(fs.existsSync(changedPath), false);
+  assert.equal(fs.existsSync(unchangedPath), true);
+});
+
 test('an interrupted iCloud range publication leaves the previous device revision readable', async (t) => {
   const root = makeRoot();
   t.after(root.cleanup);
@@ -1339,10 +1426,13 @@ test('an interrupted iCloud range publication leaves the previous device revisio
     } } } }
   });
   const rangeFiles = () => fs.readdirSync(path.join(cloudDocsRoot, 'Token Monitor', 'sync-v1', 'fixed-ranges')).sort();
+  const indexes = () => rangeFiles().filter(name => name.endsWith('-index.json'));
   rejectRangeIndex = true;
   const partial = await first.writeDevice(makeRecord(5));
   assert.equal(partial.fixedRanges, false);
-  assert.deepEqual(rangeFiles(), []);
+  assert.deepEqual(indexes(), []);
+  const [orphan] = rangeFiles();
+  assert.match(orphan, /-sha256-/);
   rejectRangeIndex = false;
 
   const record = makeRecord(10);
@@ -1351,9 +1441,14 @@ test('an interrupted iCloud range publication leaves the previous device revisio
   const range = record.nativeRangeWindows.yesterday;
   await second.discoverDevices();
   const publishedFiles = rangeFiles();
+  const publishedIndexes = indexes();
+  assert.ok(!publishedFiles.includes(orphan));
   rejectDeviceWrite = true;
   await assert.rejects(first.writeDevice(makeRecord(20)), /device write interrupted/);
-  assert.deepEqual(rangeFiles(), publishedFiles);
+  assert.deepEqual(indexes(), publishedIndexes);
+  assert.ok(publishedFiles.every(file => rangeFiles().includes(file)));
+  const failedPage = rangeFiles().find(file => !publishedFiles.includes(file));
+  assert.match(failedPage, /-sha256-/);
   assert.deepEqual(second.fixedRangeRevisions(), { 'mac-a': revision });
   const retained = await second.readFixedRange('mac-a', 'yesterday', range, revision);
   assert.equal(retained.totalTokens, 10);
@@ -1361,6 +1456,7 @@ test('an interrupted iCloud range publication leaves the previous device revisio
   assert.equal(retained.projects.project.tokens, 10);
   rejectDeviceWrite = false;
   const retried = await first.writeDevice(makeRecord(30));
+  assert.ok(!rangeFiles().includes(failedPage));
   await second.discoverDevices();
   assert.equal((await second.readFixedRange('mac-a', 'yesterday', range, String(retried.revision))).totalTokens, 30);
 });
