@@ -264,6 +264,7 @@
       id: editing?.id,
       provider: providerId,
       customName,
+      customAccountName: fields.customAccountName,
       customColor: fields.customColor || '',
       customIcon: fields.customIcon || '',
       customIconMonochrome: fields.customIconMonochrome,
@@ -412,6 +413,7 @@
    *   getList: () => any[],
    *   getChoices: () => any[],
    *   defaultCurrency?: string,
+   *   maskAccountEmails?: boolean,
    *   tile: (record: any, size: string) => HTMLElement,
    *   serviceColor: (record: any) => string,
    *   colorPicker: ReturnType<typeof import('./appearanceColorPicker').create>,
@@ -516,6 +518,9 @@
     const customNameInput = field('text');
     customNameInput.value = editing?.customName || start.customName || '';
     customNameInput.placeholder = t('settings.subscriptions.customNamePlaceholder');
+    const customAccountInput = field('text');
+    customAccountInput.value = editing?.customAccountName || '';
+    customAccountInput.placeholder = t('settings.subscriptions.customAccountNamePlaceholder');
     const appearance = subscriptionAppearance.create({
       t, colorPicker: options.colorPicker, color: initialColor, icon: initialIcon, monochrome: initialMonochrome,
       onChange: () => renderHead()
@@ -523,6 +528,7 @@
     const iconStyleRow = sheetRow(t('subscriptions.appearance.iconStyle'), appearance.iconStyle);
     const customSheet = sheet(
       sheetRow(t('settings.subscriptions.customName'), customNameInput),
+      sheetRow(t('settings.subscriptions.customAccountName'), customAccountInput),
       sheetRow(t('settings.subscriptions.customColor'), appearance.swatches),
       iconStyleRow
     );
@@ -1329,7 +1335,10 @@
     const renderSummary = () => {
       if (!editing) return;
       const selected = choices.find((choice) => choice.value === accountChoice);
-      const accountLabel = subscriptionApi.isBoundSubscription(editing) && selected ? selected.label : '';
+      const bound = subscriptionApi.isBoundSubscription(editing);
+      const accountLabel = subscriptionApi.isCustomProvider(editing.provider)
+        ? accountIdentityApi.customSubscriptionAccountLabel(editing, options.maskAccountEmails)
+        : (bound && selected ? selected.label : '');
       const { rows, plans } = subscriptionText.recordSummary(t, currencyApi, locale, editing, today, accountLabel);
       /** @type {Record<string, any>} */
       const actions = {};
@@ -1349,7 +1358,7 @@
       // One account can hold a plan and a top-up ledger, each its own record;
       // the other kind starts here, on this service and account, until it has one.
       const otherKind = subscriptionApi.isTopUp(editing) ? 'subscription' : 'topup';
-      if (accountLabel && !recordForAccount(list, editing.provider, selected.provider, editing.id, otherKind, accounts)) {
+      if (bound && selected && accountLabel && !recordForAccount(list, editing.provider, selected.provider, editing.id, otherKind, accounts)) {
         actions.account = {
           label: t(otherKind === 'topup' ? 'subscriptions.summary.addTopUp' : 'subscriptions.summary.addSubscription'),
           icon: 'plus',
@@ -1409,6 +1418,7 @@
       const fields = {
         provider: draft.provider,
         customName: customNameInput.value,
+        customAccountName: customAccountInput.value,
         customColor: appearance.color,
         customIcon: appearance.icon,
         customIconMonochrome: appearance.monochrome,

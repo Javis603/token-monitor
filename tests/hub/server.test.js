@@ -479,7 +479,8 @@ test('the Node hub stores and resets custom icons through the version 2 endpoint
       body: JSON.stringify(body)
     });
     const record = {
-      id: 'sub_1', provider: 'custom', customName: 'Mosaic', customColor: '#36c7ab', customIcon, customIconMonochrome: true,
+      id: 'sub_1', provider: 'custom', customName: 'Mosaic', customAccountName: 'Personal',
+      customColor: '#36c7ab', customIcon, customIconMonochrome: true,
       amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31'
     };
     const response = await put({ subscriptions: [record], baseUpdatedAt: '' });
@@ -489,6 +490,7 @@ test('the Node hub stores and resets custom icons through the version 2 endpoint
     const read = await (await get()).json();
     assert.equal(read.subscriptions[0].customIcon, customIcon);
     assert.equal(read.subscriptions[0].customColor, record.customColor);
+    assert.equal(read.subscriptions[0].customAccountName, 'Personal');
     assert.equal(read.subscriptions[0].customIconMonochrome, true);
     const resetIcon = { subscriptions: [{ ...record, customIcon: '' }], baseUpdatedAt: written.updatedAt };
     assert.equal((await put(resetIcon, '/api/subscriptions')).status, 426);

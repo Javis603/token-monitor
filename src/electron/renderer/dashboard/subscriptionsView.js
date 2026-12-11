@@ -180,10 +180,11 @@
     }
 
     function accountLabel(sub, account, peerGroup = null) {
+      const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
+      if (subscriptionApi.isCustomProvider(sub.provider)) return accountIdentityApi.customSubscriptionAccountLabel(sub, maskEmail);
       if (!subscriptionApi.isBoundSubscription(sub)) return '';
       const entry = peerGroup?.bySubId?.get(sub.id);
       const identity = entry?.identity || accountIdentityFor(sub, account);
-      const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
       const resolvedPeers = peerGroup?.peers?.length ? peerGroup.peers : [identity];
       const index = entry?.index;
       if (accountIdentityApi?.accountTitleLabel) {
@@ -804,10 +805,10 @@
       const unbound = !subscriptionApi.isBoundSubscription(sub) && !subscriptionApi.isCustomProvider(sub.provider);
       // The plan it is on today, not a switch still to come.
       const plan = subscriptionApi.currentPeriod(sub, today) || sub;
-      const name = unbound ? t('subscriptions.binding.unbound') : (label || plan.planName || subscriptionText.serviceLabel(sub, t));
+      const name = subscriptionText.recordRowTitle(sub, label, plan.planName, t);
       const tags = [];
       if (plan.planName && name !== plan.planName) tags.push(subscriptionUi.planTag(plan.planName));
-      if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+      if (status === 'topup' && name !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
       if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
       const parts = [];
       let urgent = false;

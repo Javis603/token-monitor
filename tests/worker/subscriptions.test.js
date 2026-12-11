@@ -103,7 +103,7 @@ test('the Worker refuses subscription reads without the secret and never publish
 test('the Worker stores custom icons through the version 2 endpoint', async () => {
   const { hub } = await hubDO();
   const custom = {
-    ...RECORD, provider: 'custom', customName: 'Mosaic', customColor: '#36c7ab',
+    ...RECORD, provider: 'custom', customName: 'Mosaic', customAccountName: 'Personal', customColor: '#36c7ab',
     customIcon: uploadedIcon, customIconMonochrome: true
   };
   const response = await hub.fetch(request('PUT', { subscriptions: [custom], baseUpdatedAt: '' }));
@@ -113,6 +113,7 @@ test('the Worker stores custom icons through the version 2 endpoint', async () =
   assert.equal(written.subscriptions[0].customIcon, custom.customIcon);
   assert.equal(written.subscriptions[0].customIconMonochrome, true);
   assert.equal(written.subscriptions[0].customColor, custom.customColor);
+  assert.equal(written.subscriptions[0].customAccountName, 'Personal');
   assert.equal((await hub.fetch(request('PUT', { subscriptions: [] }))).status, 409);
   const cleared = { subscriptions: [], baseUpdatedAt: written.updatedAt };
   assert.equal((await hub.fetch(request('PUT', cleared, '/api/subscriptions'))).status, 426);

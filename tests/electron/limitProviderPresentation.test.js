@@ -4054,8 +4054,9 @@ test('the settings row is titled by account and carries the plan name in its met
       state: { settings: {} },
       t: (key) => key,
       subscriptionApi: require('../../src/shared/subscriptionDisplay'),
-      subscriptionText: { serviceLabel: (entry) => entry.provider },
+      subscriptionText: require('../../src/shared/subscriptionText'),
       accountIdentityApi: {
+        customSubscriptionAccountLabel: accountIdentityApi.customSubscriptionAccountLabel,
         accountTitleLabel: (entry) => entry?.accountName || entry?.accountEmail || ''
       }
     }
@@ -4068,6 +4069,9 @@ test('the settings row is titled by account and carries the plan name in its met
   assert.equal(run(record, null), 'b@example.com');
   assert.equal(run({ provider: 'codex', planName: 'Plus', binding: {} }, null), 'Plus');
   assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none' }, null), 'subscriptions.binding.unbound');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro', customAccountName: 'Studio' }, null), 'Studio');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro' }, null), 'Pro');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic' }, null), 'subscriptions.plans.untitled');
 
   // Which leaves the plan name a place of its own — except on the row where the
   // title already spent itself on it. The second line is the one that runs out of

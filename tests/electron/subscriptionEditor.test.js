@@ -11,6 +11,8 @@ const uploadedIcon = require('../fixtures/subscriptionIcon');
 const editor = require('../../src/electron/renderer/subscriptionEditor');
 const currencyApi = require('../../src/shared/currency');
 const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
+const subscriptionText = require('../../src/shared/subscriptionText');
+const { customSubscriptionAccountLabel } = require('../../src/electron/renderer/accountIdentity');
 
 const renderer = path.join(__dirname, '../../src/electron/renderer');
 const source = fs.readFileSync(path.join(renderer, 'subscriptionEditor.js'), 'utf8');
@@ -48,6 +50,21 @@ function plan(fields = {}) {
 }
 
 const build = (fields, extra = {}) => editor.buildRecord({ fields, list: [], choices, currencyApi, today, ...extra });
+
+test('an optional custom account name is display text and can be cleared', () => {
+  const fields = plan({ provider: 'custom', customName: 'Mosaic', customAccountName: '  personal@example.com  ' });
+  const { record } = build(fields);
+  assert.equal(record.customAccountName, 'personal@example.com');
+  assert.equal(record.bindingMode, 'none');
+  assert.equal(customSubscriptionAccountLabel(record, true), 'p***l@example.com');
+  const summary = subscriptionText.recordSummary((key) => key, currencyApi, 'en', record, today, record.customAccountName);
+  assert.equal(summary.rows.find((row) => row.key === 'account').value, 'personal@example.com');
+
+  const cleared = build({ ...fields, customAccountName: '  ' }, { editing: record, list: [record] }).record;
+  assert.equal(cleared.customAccountName, undefined);
+  assert.equal(subscriptionText.recordSummary((key) => key, currencyApi, 'en', cleared, today, '').rows.some((row) => row.key === 'account'), false);
+  assert.equal(build(plan({ customAccountName: 'Personal' })).record.customAccountName, undefined);
+});
 
 test('changing a custom service icon through one plan updates its service group', () => {
   const custom = { provider: 'custom', customName: '🎨 Mosaic', customColor: '#6366f1' };

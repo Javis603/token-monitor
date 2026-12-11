@@ -4147,7 +4147,10 @@ function subscriptionSuggestedPlanName(provider) {
 }
 
 function subscriptionRowAccountLabel(subscription, account, peerGroup = null) {
-  if (subscription?.bindingMode === 'none' || subscription?.provider === 'custom') return '';
+  if (subscriptionApi.isCustomProvider(subscription?.provider)) {
+    return accountIdentityApi.customSubscriptionAccountLabel(subscription, state.settings?.maskLimitAccountEmails === true);
+  }
+  if (subscription?.bindingMode === 'none') return '';
   const entry = peerGroup?.bySubId?.get(subscription.id);
   const identity = entry?.identity || {
     ...(account || {}),
@@ -4170,7 +4173,8 @@ function subscriptionRowMeta(subscription, account, peers = null) {
   // to it. An account with no label of its own would otherwise spend both lines
   // saying "Go" twice, and the second line is the one that runs out of room.
   const plan = subscriptionApi.currentPeriod(subscription, today) || subscription;
-  const parts = subscriptionRowAccountLabel(subscription, account, peers) && plan.planName
+  const accountLabel = subscriptionRowAccountLabel(subscription, account, peers);
+  const parts = accountLabel && plan.planName && accountLabel !== plan.planName
     ? [plan.planName]
     : [];
   if (subscriptionApi.isTopUp(subscription)) {
@@ -4316,9 +4320,9 @@ function subscriptionSettingsGroupLabel(group, records = group.records) {
   return label;
 }
 
-function subscriptionRowTags(subscription, status) {
+function subscriptionRowTags(subscription, status, title) {
   const tags = [];
-  if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+  if (status === 'topup' && title !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
   if (status === 'ended' || status === 'scheduled') tags.push(subscriptionUi.planTag(t(`subscriptions.status.${status}`), 'ended'));
   if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
     tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
@@ -4381,7 +4385,7 @@ function renderSubscriptionRows() {
       const titleText = document.createElement('span');
       titleText.textContent = subscriptionRecordTitle(subscription, account, today, peers);
       if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) titleText.className = 'is-unbound';
-      title.append(titleText, ...subscriptionRowTags(subscription, status));
+      title.append(titleText, ...subscriptionRowTags(subscription, status, titleText.textContent));
       const meta = document.createElement('span');
       meta.className = 'subscription-row-meta';
       const metaParts = [subscriptionRowMeta(subscription, account, peers)];
@@ -4808,6 +4812,7 @@ function mountSubscriptionEditor(start = {}) {
     getList: subscriptionList,
     getChoices: subscriptionAccountChoices,
     defaultCurrency: state.settings?.currency,
+    maskAccountEmails: state.settings?.maskLimitAccountEmails === true,
     tile: subscriptionTile,
     colorPicker: appearanceColorPicker,
     serviceColor: (record) => subscriptionText.serviceColor(record, clientColors),
@@ -9091,14 +9096,8 @@ function subscriptionSectionHead(label, meta = '', action = null) {
 // What a record's own line says: the account it is paid from, or the plan when
 // there is no account to name.
 function subscriptionRecordTitle(subscription, account, today, peers = null) {
-  if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
-    return t('subscriptions.binding.unbound');
-  }
-  return subscriptionRowAccountLabel(subscription, account, peers) || subscriptionCurrentPlan(subscription, today).planName || subscriptionText.serviceLabel(subscription, t);
-}
-
-function subscriptionTitleIsPlan(subscription, account, peers = null) {
-  return !subscriptionRowAccountLabel(subscription, account, peers) && subscriptionApi.isBoundSubscription(subscription);
+  return subscriptionText.recordRowTitle(subscription, subscriptionRowAccountLabel(subscription, account, peers),
+    subscriptionCurrentPlan(subscription, today).planName, t);
 }
 
 // The plan a record is on today; its top-level fields are the latest plan,
@@ -9368,9 +9367,10 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
   row.classList.add('subs-acc', `is-${status}`);
   row.dataset.key = subscription.id;
   const tags = [];
+  const title = subscriptionRecordTitle(subscription, account, today, peers);
   const planName = subscriptionCurrentPlan(subscription, today).planName;
-  if (planName && !subscriptionTitleIsPlan(subscription, account, peers)) tags.push(subscriptionUi.planTag(planName));
-  if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+  if (planName && planName !== title) tags.push(subscriptionUi.planTag(planName));
+  if (status === 'topup' && title !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
   if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
   const detail = subscriptionRecordDetail(subscription, status, account, today);
   let detailText = detail.text;
@@ -9379,7 +9379,7 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
     detailText = [t('subscriptions.record.balance', { balance: balance.text }),
       balance.days !== null ? t('subscriptions.record.lastsDays', { days: balance.days }) : ''].filter(Boolean).join(' · ');
   }
-  const main = subscriptionRowText(subscriptionRecordTitle(subscription, account, today, peers), detailText, {
+  const main = subscriptionRowText(title, detailText, {
     nameClass: unbound ? 'is-unbound' : '',
     tags,
     urgent: detail.urgent

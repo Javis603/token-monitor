@@ -356,12 +356,15 @@
       ? { profileName: '', accountKey: '', accountEmail: '' }
       : normalizeBinding(input.binding);
 
-    const customIcon = isCustomProvider(provider) ? normalizeCustomIcon(input.customIcon) : '';
+    const isCustom = isCustomProvider(provider);
+    const customIcon = isCustom ? normalizeCustomIcon(input.customIcon) : '';
+    const customAccountName = isCustom && typeof input.customAccountName === 'string' ? input.customAccountName.trim() : '';
     return {
       id: cleanText(input.id) || `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       provider,
-      customName: isCustomProvider(provider) ? cleanText(input.customName) : '',
-      customColor: isCustomProvider(provider) ? normalizeCustomColor(input.customColor) : '',
+      customName: isCustom ? cleanText(input.customName) : '',
+      customColor: isCustom ? normalizeCustomColor(input.customColor) : '',
+      ...(customAccountName ? { customAccountName } : {}),
       ...(customIcon ? { customIcon } : {}),
       ...(customIcon && input.customIconMonochrome === true ? { customIconMonochrome: true } : {}),
       kind,

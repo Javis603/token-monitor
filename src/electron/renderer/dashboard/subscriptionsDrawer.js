@@ -43,6 +43,7 @@
       getList: deps.getList,
       getChoices: deps.getAccountChoices,
       defaultCurrency: settings?.currency,
+      maskAccountEmails: settings?.maskLimitAccountEmails === true,
       tile: (record, size) => subscriptionUi.brandTile({
         iconClass: !subscriptionApi.isCustomProvider(record.provider) && catalog.includes(record.provider) ? `row-icon row-icon-${record.provider}` : '',
         customIcon: record.customIcon,

@@ -321,7 +321,7 @@ test('iCloud carries custom icons in version 2 snapshots', async () => {
     const alpha = storeFor(root.root, 'alpha');
     const beta = storeFor(root.root, 'beta');
     const service = {
-      ...subscription('custom', 'custom'), customName: 'Mosaic', customColor: '#36c7ab',
+      ...subscription('custom', 'custom'), customName: 'Mosaic', customAccountName: 'Personal', customColor: '#36c7ab',
       customIcon: uploadedIcon, customIconMonochrome: true
     };
     await alpha.writeSubscriptions([service]);
@@ -330,6 +330,7 @@ test('iCloud carries custom icons in version 2 snapshots', async () => {
     assert.equal(read.winner.subscriptions[0].customIcon, service.customIcon);
     assert.equal(read.winner.subscriptions[0].customIconMonochrome, true);
     assert.equal(read.winner.subscriptions[0].customColor, service.customColor);
+    assert.equal(read.winner.subscriptions[0].customAccountName, 'Personal');
     await beta.writeSubscriptions([{ ...service, customIcon: '' }], { baseRevision: read.revisionToken });
     const result = await storeFor(root.root, 'alpha').discoverSubscriptions();
     assert.equal(result.winner.schemaVersion, 2);
