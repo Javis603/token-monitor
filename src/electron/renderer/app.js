@@ -4324,7 +4324,7 @@ function subscriptionRowTags(subscription, status, title) {
   if (status === 'topup' && title !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
   if (status === 'ended' || status === 'scheduled') tags.push(subscriptionUi.planTag(t(`subscriptions.status.${status}`), 'ended'));
   if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
-    tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
+    tags.push(subscriptionUi.planTag(t('subscriptions.summary.unbound')));
   }
   return tags;
 }
@@ -4383,7 +4383,6 @@ function renderSubscriptionRows() {
       title.className = 'subscription-row-title';
       const titleText = document.createElement('span');
       titleText.textContent = subscriptionRecordTitle(subscription, account, today, peers);
-      if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) titleText.className = 'is-unbound';
       title.append(titleText, ...subscriptionRowTags(subscription, status, titleText.textContent));
       const meta = document.createElement('span');
       meta.className = 'subscription-row-meta';
@@ -9219,14 +9218,13 @@ function subscriptionRowNode(interactive) {
   return row;
 }
 
-function subscriptionRowText(nameText, subText, { nameClass = '', tags = [], urgent = false } = {}) {
+function subscriptionRowText(nameText, subText, { tags = [], urgent = false } = {}) {
   const main = document.createElement('span');
   main.className = 'subs-row-main';
   const name = document.createElement('span');
   name.className = 'subs-row-name';
   const label = document.createElement('span');
   label.textContent = nameText;
-  if (nameClass) label.className = nameClass;
   name.append(label, ...tags);
   main.append(name);
   if (subText) {
@@ -9359,7 +9357,7 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
   const planName = subscriptionCurrentPlan(subscription, today).planName;
   if (planName && planName !== title) tags.push(subscriptionUi.planTag(planName));
   if (status === 'topup' && title !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
-  if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
+  if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.summary.unbound')));
   const detail = subscriptionRecordDetail(subscription, status, account, today);
   let detailText = detail.text;
   const balance = status === 'topup' ? subscriptionBalanceReading(subscription, account, today) : null;
@@ -9367,11 +9365,7 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
     detailText = [t('subscriptions.record.balance', { balance: balance.text }),
       balance.days !== null ? t('subscriptions.record.lastsDays', { days: balance.days }) : ''].filter(Boolean).join(' · ');
   }
-  const main = subscriptionRowText(title, detailText, {
-    nameClass: unbound ? 'is-unbound' : '',
-    tags,
-    urgent: detail.urgent
-  });
+  const main = subscriptionRowText(title, detailText, { tags, urgent: detail.urgent });
   if (subscription.note) {
     const note = document.createElement('span');
     note.className = 'subs-row-sub';

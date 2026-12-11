@@ -242,10 +242,10 @@
       return subscriptionApi.amountUsd({ amountMinor, currency }, deps.currencyApi);
     }
 
-    function textRow(nameText, subText, { tags = [], nameClass = '', urgent = false } = {}) {
+    function textRow(nameText, subText, { tags = [], urgent = false } = {}) {
       const main = el('span', 'subs-row-main');
       const name = el('span', 'subs-row-name');
-      name.append(el('span', nameClass, nameText), ...tags);
+      name.append(el('span', '', nameText), ...tags);
       main.append(name);
       if (subText) {
         const sub = el('span', 'subs-row-sub');
@@ -809,7 +809,7 @@
       const tags = [];
       if (plan.planName && name !== plan.planName) tags.push(subscriptionUi.planTag(plan.planName));
       if (status === 'topup' && name !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
-      if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
+      if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.summary.unbound')));
       const parts = [];
       let urgent = false;
       const balance = status === 'topup' ? topUpBalance(sub, account, today) : null;
@@ -835,7 +835,7 @@
       row.type = 'button';
       row.dataset.subscriptionId = sub.id;
       row.addEventListener('click', () => deps.openSubscriptionDrawer({ id: sub.id }));
-      const main = textRow(name, parts.join(' · '), { tags, nameClass: unbound ? 'is-unbound' : '', urgent });
+      const main = textRow(name, parts.join(' · '), { tags, urgent });
       if (subscriptionApi.isBoundSubscription(sub) && subscriptionApi.needsRebinding(sub, accounts)) {
         main.append(el('span', 'subs-row-sub dash-subs-warn', t('settings.subscriptions.needsRebind')));
       }

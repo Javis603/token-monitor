@@ -44,13 +44,9 @@
   }
 
   function recordRowTitle(subscription, accountLabel, planName, t) {
-    if (accountLabel) return accountLabel;
-    if (subscriptionApi.isCustomProvider(subscription.provider)) {
-      return planName || t(subscriptionApi.isTopUp(subscription)
-        ? 'settings.subscriptions.kindTopUp' : 'subscriptions.plans.untitled');
-    }
-    if (!subscriptionApi.isBoundSubscription(subscription)) return t('subscriptions.binding.unbound');
-    return planName || serviceLabel(subscription, t);
+    if (accountLabel || planName) return accountLabel || planName;
+    if (subscriptionApi.isBoundSubscription(subscription)) return serviceLabel(subscription, t);
+    return t(subscriptionApi.isTopUp(subscription) ? 'settings.subscriptions.kindTopUp' : 'subscriptions.plans.untitled');
   }
 
   function serviceColor(subscription, brandColors) {

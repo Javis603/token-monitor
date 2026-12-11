@@ -4076,7 +4076,9 @@ test('the settings row is titled by account and carries the plan name in its met
   // where the plan name would have made all three of them read "Plus".
   assert.equal(run(record, null), 'b@example.com');
   assert.equal(run({ provider: 'codex', planName: 'Plus', binding: {} }, null), 'Plus');
-  assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none' }, null), 'subscriptions.binding.unbound');
+  assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none' }, null), 'Plus');
+  assert.equal(run({ provider: 'codex', bindingMode: 'none' }, null), 'subscriptions.plans.untitled');
+  assert.equal(run({ provider: 'codex', kind: 'topup', bindingMode: 'none' }, null), 'settings.subscriptions.kindTopUp');
   assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none', customAccountName: 'Work' }, null), 'Work');
   assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro', customAccountName: 'Studio' }, null), 'Studio');
   assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro' }, null), 'Pro');
