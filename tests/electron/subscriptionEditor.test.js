@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const uploadedIcon = require('../fixtures/subscriptionIcon');
 const editor = require('../../src/electron/renderer/subscriptionEditor');
+const { configuredAccounts } = require('../../src/electron/renderer/accountIdentity');
 const currencyApi = require('../../src/shared/currency');
 const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
 const subscriptionText = require('../../src/shared/subscriptionText');
@@ -123,9 +124,107 @@ test('the account picker tells two address-only accounts apart', () => {
   assert.notEqual(value({ provider: 'codex', email: 'a@example.com' }), value({ provider: 'codex', accountEmail: 'b@example.com' }));
 });
 
+test('Subscriptions keeps the remembered Antigravity binding alongside anonymous quota or a different linked account', () => {
+  const local = { provider: 'antigravity', accountKey: 'local', accountEmail: 'local@example.com' };
+  const linked = { provider: 'antigravity', accountKey: 'linked', accountEmail: 'linked@example.com', status: 'ok' };
+  const anonymous = { provider: 'antigravity', accountKey: 'anonymous', accountEmail: '', status: 'ok' };
+  const saved = [{ provider: 'antigravity', bindingMode: 'account', binding: subscriptionDisplay.bindingFromAccount(local) }];
+  const configured = configuredAccounts({ antigravityLocalAccount: local });
+
+  for (const live of [linked, anonymous]) {
+    for (const configuredAccounts of [configured, []]) {
+      const choices = editor.accountChoices({ observed: [live], configured: configuredAccounts, saved });
+      assert.deepEqual(choices.map(({ provider }) => provider.accountEmail), [live.accountEmail, local.accountEmail]);
+      assert.equal(editor.boundChoice(saved[0], choices), editor.accountValue(local));
+    }
+  }
+
+  const sameLinkedAccount = configuredAccounts({
+    antigravityLocalAccount: local,
+    antigravityManagedAccounts: [{ ...local, enabled: false }]
+  });
+  assert.equal(sameLinkedAccount.length, 1);
+  assert.equal(sameLinkedAccount[0].paused, true);
+});
+
+test('the remembered Antigravity account combines with a saved binding using its old key', () => {
+  const remembered = { provider: 'antigravity', accountKey: 'new-key', accountEmail: 'local@example.com' };
+  const saved = { id: 'saved', provider: 'antigravity', kind: 'subscription', bindingMode: 'account',
+    binding: { ...subscriptionDisplay.bindingFromAccount(remembered), accountKey: 'old-key' } };
+  const configured = configuredAccounts({ antigravityLocalAccount: remembered });
+  const choices = editor.accountChoices({ configured, saved: [saved] });
+  assert.deepEqual(choices.map(choice => choice.value), [editor.accountValue(remembered)]);
+  assert.equal(editor.boundChoice(saved, choices), editor.accountValue(remembered));
+  const duplicate = build(plan({ provider: 'antigravity', account: choices[0].value }), { list: [saved], choices });
+  assert.equal(duplicate.error, 'settings.subscriptions.errorDuplicate');
+});
+
+test('editing an Antigravity subscription with an empty legacy binding preserves it until an account is chosen', () => {
+  const remembered = { provider: 'antigravity', accountKey: 'local', accountEmail: 'local@example.com' };
+  const saved = { id: 'saved', provider: 'antigravity', kind: 'subscription', bindingMode: 'account',
+    binding: subscriptionDisplay.bindingFromAccount() };
+  const configured = configuredAccounts({ antigravityLocalAccount: remembered });
+  const anonymous = { provider: 'antigravity', accountKey: 'rpc-slot', status: 'ok' };
+  const live = { ...remembered, status: 'ok' };
+  const notSignedIn = { provider: 'antigravity', source: 'cli', status: 'notConfigured' };
+  assert.deepEqual(editor.accountChoices({ observed: [notSignedIn], saved: [saved] }), []);
+  for (const observed of [[], [anonymous], [live]]) {
+    const choices = editor.accountChoices({ observed, configured, saved: [saved] });
+    const extra = { editing: saved, list: [saved], choices };
+    assert.ok(choices.every(({ provider }) => provider.accountKey));
+    const account = editor.boundChoice(saved, choices);
+    assert.equal(account, null);
+    const update = build(plan({ provider: 'antigravity', account, note: 'Updated note' }), extra);
+    assert.deepEqual(update.record.binding, saved.binding);
+    assert.equal(update.record.bindingMode, 'account');
+    assert.equal(subscriptionDisplay.matchProviderAccount(update.record, [live]), live);
+    const rebound = build(plan({ provider: 'antigravity', account: editor.accountValue(remembered) }), extra);
+    assert.deepEqual(rebound.record.binding, subscriptionDisplay.bindingFromAccount(remembered));
+    const detached = build(plan({ provider: 'antigravity' }), extra);
+    assert.equal(detached.record.bindingMode, 'none');
+  }
+});
+
+test('an Antigravity legacy binding blocks a second subscription for the sole live CLI account even with a remembered RPC account', () => {
+  const live = { provider: 'antigravity', source: 'cli', accountKey: 'device-cli', status: 'ok' };
+  const remembered = { provider: 'antigravity', accountKey: 'rpc', accountEmail: 'remembered@example.com' };
+  const saved = { id: 'saved', provider: 'antigravity', kind: 'subscription', bindingMode: 'account',
+    binding: subscriptionDisplay.bindingFromAccount() };
+  const configured = configuredAccounts({ antigravityLocalAccount: remembered });
+  const choices = editor.accountChoices({ observed: [live], configured, saved: [saved] });
+  assert.equal(choices.length, 2);
+  const duplicate = build(plan({ provider: 'antigravity', account: editor.accountValue(live) }), { list: [saved], choices });
+  assert.equal(duplicate.error, 'settings.subscriptions.errorDuplicate');
+  const rebound = build(plan({ provider: 'antigravity', account: editor.accountValue(live) }), { editing: saved, list: [saved], choices });
+  assert.deepEqual(rebound.record.binding, subscriptionDisplay.bindingFromAccount(live));
+});
+
+test('editing an Antigravity subscription after a local account switch keeps its original binding', () => {
+  const old = { provider: 'antigravity', accountKey: 'local-a', accountEmail: 'a@example.com', source: 'rpc', status: 'unavailable' };
+  const active = { ...old, accountKey: 'local-b', accountEmail: 'b@example.com', status: 'ok' };
+  const saved = {
+    id: 'saved', provider: 'antigravity', kind: 'subscription', bindingMode: 'account',
+    binding: subscriptionDisplay.bindingFromAccount(old)
+  };
+  const configured = configuredAccounts({ antigravityLocalAccount: active });
+
+  for (const observed of [[old, active], [active]]) {
+    const choices = editor.accountChoices({ observed, configured, saved: [saved] });
+    const account = editor.boundChoice(saved, choices);
+    assert.equal(account, editor.accountValue(old));
+    assert.equal(editor.recordForAccount([saved], 'antigravity', active, undefined, 'subscription', choices), null);
+
+    const extra = { editing: saved, list: [saved], choices };
+    const unchanged = build(plan({ provider: 'antigravity', account }), extra);
+    assert.deepEqual(unchanged.record.binding, saved.binding);
+    const rebound = build(plan({ provider: 'antigravity', account: editor.accountValue(active) }), extra);
+    assert.deepEqual(rebound.record.binding, subscriptionDisplay.bindingFromAccount(active));
+  }
+});
+
 test('one account holds one record of each kind', () => {
   const existing = [{ id: 's1', provider: 'codex', kind: 'subscription', binding: { accountEmail: 'b@example.com' } }];
-  const clash = (target, excludeId, kind) => editor.recordForAccount(existing, 'codex', target, excludeId, kind, accounts)?.id || null;
+  const clash = (target, excludeId, kind) => editor.recordForAccount(existing, 'codex', target, excludeId, kind, choices)?.id || null;
 
   assert.equal(clash(accounts[1]), 's1');
   // A sibling account is free, and editing the record does not clash with itself.

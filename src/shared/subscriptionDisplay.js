@@ -1170,7 +1170,9 @@
     const accounts = providerAccounts(providers, subscription?.provider);
     if (accounts.length === 0) return null;
     const binding = normalizeBinding(subscription?.binding);
-    const isDevin = cleanText(subscription?.provider).toLowerCase() === 'devin';
+    const provider = cleanText(subscription?.provider).toLowerCase();
+    const isDevin = provider === 'devin';
+    const isAntigravity = provider === 'antigravity';
 
     // Exact identifiers first. A key that has rotated simply fails to match and
     // falls through to the rungs below, so the healing this ladder exists for is
@@ -1191,6 +1193,9 @@
       );
       if (byEmail) return byEmail;
     }
+    // Antigravity's account keys and emails identify an account (or a device's
+    // CLI slot). A different sole account cannot stand in for that binding.
+    if (isAntigravity && (binding.accountKey || binding.accountEmail)) return null;
     // A named profile is the user's own label for the account, so it survives
     // credential changes that every hashed key does not — but only when it names
     // exactly one account. Two profiles called "work" is a real ambiguity, and
@@ -1199,7 +1204,7 @@
     if (binding.profileName) {
       const named = accounts.filter((account) => cleanText(account?.accountName) === binding.profileName);
       if (named.length === 1) return named[0];
-      if (isDevin) return null;
+      if (isDevin || isAntigravity) return null;
     }
     // Nothing matched, but the provider has exactly one account, so there is no
     // ambiguity about what the user meant. This is the case that silently heals

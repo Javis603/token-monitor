@@ -290,6 +290,28 @@ test('WorkBuddy stable context bindings never heal onto a sibling with matching 
   assert.equal(matchProviderAccount(sub, [sibling, unavailable]), unavailable);
 });
 
+test('Antigravity subscriptions keep their saved identity when only a different account is live', () => {
+  const old = { provider: 'antigravity', accountKey: 'saved', accountName: 'Work', accountEmail: 'work@example.com' };
+  const sibling = { ...old, accountKey: 'different', accountEmail: 'other@example.com' };
+  const sameEmail = { ...old, accountKey: 'legacy-key' };
+  const sub = subscription({ provider: 'antigravity', binding: bindingFromAccount(old) });
+  assert.equal(matchProviderAccount(sub, [sibling]), null);
+  assert.equal(matchProviderAccount(sub, [sibling, old]), old);
+  assert.equal(matchProviderAccount(sub, [sameEmail]), sameEmail);
+
+  const keyOnly = subscription({ provider: 'antigravity', binding: { accountKey: old.accountKey } });
+  const emailOnly = subscription({ provider: 'antigravity', binding: { accountEmail: old.accountEmail } });
+  for (const saved of [keyOnly, emailOnly]) {
+    assert.equal(matchProviderAccount(saved, [sibling]), null);
+    assert.equal(matchProviderAccount(saved, [sibling, old]), old);
+  }
+
+  const profileOnly = subscription({ provider: 'antigravity', binding: { profileName: 'Work' } });
+  assert.equal(matchProviderAccount(profileOnly, [{ ...sibling, accountName: 'Other' }]), null);
+  assert.equal(matchProviderAccount(profileOnly, [old]), old);
+  assert.equal(matchProviderAccount(profileOnly, [old, sibling]), null);
+});
+
 test('needsRebinding only fires on a genuine ambiguity', () => {
   const sub = subscription({ provider: 'qoder', binding: { accountKey: 'sha256:stale' } });
 
