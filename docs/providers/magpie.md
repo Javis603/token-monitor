@@ -55,6 +55,7 @@ The fork parser splits `reasoning` out of `out` (`output = out - reasoning`, `re
 
 ```bash
 npm run verify
+npm run ensure:tokscale
 node scripts/verify-vendored-tokscale.js
 node scripts/verify-vendored-tokscale-clients.js
 ```

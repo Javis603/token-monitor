@@ -748,8 +748,9 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-(?:wal|shm)$/, ''))));
   // Magpie's config directory also holds quotas, routing logs, and plugins; watch only the ledger file itself.
-  const magpieUsageNames = new Set((rootsByClient.magpie || []).map((entry) => path.basename(entry.sourcePath || 'usage.jsonl')));
-  bound('magpie', candidates.magpie || [], directChildOnly((name) => magpieUsageNames.has(name)));
+  const magpieFileName = (name) => (options.platform || process.platform) === 'win32' ? name.toLowerCase() : name;
+  const magpieUsageNames = new Set((rootsByClient.magpie || []).map((entry) => magpieFileName(path.basename(entry.sourcePath || 'usage.jsonl'))));
+  bound('magpie', candidates.magpie || [], directChildOnly((name) => magpieUsageNames.has(magpieFileName(name))));
   bound('unsloth', candidates.unsloth || [], directChildOnly((name) => UNSLOTH_DB_WATCH_PATTERN.test(name)));
   bound('devin', sourceRoots('devin', 'devin-cli-db'), (parts) => {
     if (parts[0] === 'sessions') {
