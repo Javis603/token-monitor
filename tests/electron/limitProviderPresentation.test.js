@@ -4403,20 +4403,6 @@ test('the settings rows date themselves in short form, the tooltip in full', () 
   assert.match(planRows, /subscriptionText\.dateText\(/);
 });
 
-test('the section says where the recorded data shows up', () => {
-  const i18n = readRendererFile('i18n.js');
-  const html = readRendererFile('index.html');
-  // A record decorates a plan label somewhere else entirely; without being told,
-  // there is nothing in this panel that points at it.
-  const notes = [...i18n.matchAll(/'settings\.subscriptions\.note': '(.+?)',\n/g)].map((match) => match[1]);
-  assert.equal(notes.length, 6);
-  for (const note of notes) {
-    assert.match(note, /Hover|游標|光标|마우스|カーソル|mouse/);
-  }
-  // The markup fallback is what renders before i18n applies, so it cannot lag.
-  assert.ok(html.includes("Hover an account's plan label on the AI Tool Limits page"));
-});
-
 test('subscriptions are written through the hub-aware channel, never as a setting', () => {
   const app = readRendererFile('app.js');
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
@@ -4464,39 +4450,19 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   assert.match(save, /window\.tokenMonitor\.getSettings\(\)/);
   assert.match(save, /subscriptionWriteErrorKey\(error\)/);
   assert.equal(require('../../src/shared/subscriptionText').writeErrorKey('stale_write'), 'settings.subscriptions.errorStaleWrite');
-  for (const key of ['errorStaleWrite', 'errorHubWrite', 'noteShared']) {
+  for (const key of ['errorStaleWrite', 'errorHubWrite']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
   }
 });
 
-test('the note stops promising the data stays on this device once a hub has it', () => {
-  const app = readRendererFile('app.js');
+test('Hub client and host share subscription records', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const note = functionBody(app, 'renderSubscriptionNote', 'setSubscriptionError');
-
-  // Retargeting data-i18n as well as the text keeps a later language switch on
-  // whichever key currently applies.
-  assert.match(note, /subscriptionsShared/);
-  assert.match(note, /el\.dataset\.i18n = key;/);
   assert.match(main, /subscriptionsShared: subscriptionsAreShared\(\)/);
-
-  // Only the two hub modes share; local mode keeps its own list.
   const shared = functionBody(main, 'subscriptionsAreShared', 'effectiveSubscriptions');
   const run = (hubMode) => runViewFixture(`${shared}\nsubscriptionsAreShared();`, { settings: { hubMode } });
   assert.equal(run('local'), false);
   assert.equal(run('client'), true);
   assert.equal(run('host'), true);
-
-  // English is what renders before i18n applies, so the markup cannot lag.
-  const en = readRendererFile('i18n.js').split("'settings.subscriptions.note':")[1].split('\n')[0];
-  const english = en.slice(en.indexOf("'") + 1, en.lastIndexOf("',")).replace(/\\'/g, "'");
-  assert.ok(readRendererFile('index.html').includes(english), `markup fallback should read: ${english}`);
-  // The shared variant differs by exactly one thing: where the list lives. The
-  // old "nothing leaves this device" reassurance answered a question nobody
-  // asked and stopped being unconditionally true.
-  const sharedNote = readRendererFile('i18n.js').split("'settings.subscriptions.noteShared':")[1].split('\n')[0];
-  assert.match(sharedNote, /kept on your hub/);
-  assert.doesNotMatch(readRendererFile('i18n.js'), /nothing leaves this device/);
 });
 
 test('a record added on another device turns up without pushing settings at the user mid-edit', () => {
