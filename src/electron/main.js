@@ -460,6 +460,7 @@ const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
   normalizeEdgeDockCustomScale,
   normalizeEdgeDockDisplayId,
+  normalizeEdgeDockDisplayPlacements,
   normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
@@ -738,6 +739,7 @@ function defaultSettings() {
     edgeDockCustomScale: 1,
     edgeDockSide: 'right',
     edgeDockAllDisplaysSide: null,
+    edgeDockDisplayPlacements: {},
     edgeDockFloatingX: null,
     edgeDockOffset: null,
     edgeDockDisplayId: null,
@@ -2370,6 +2372,7 @@ function readSettings() {
     merged.edgeDockRunningIndicatorEnabled = parseBoolean(merged.edgeDockRunningIndicatorEnabled, true);
     merged.edgeDockSide = normalizeEdgeDockSide(merged.edgeDockSide);
     merged.edgeDockAllDisplaysSide = merged.edgeDockAllDisplaysSide == null ? null : normalizeEdgeDockSide(merged.edgeDockAllDisplaysSide);
+    merged.edgeDockDisplayPlacements = normalizeEdgeDockDisplayPlacements(merged.edgeDockDisplayPlacements);
     merged.edgeDockFloatingX = normalizeEdgeDockFloatingX(merged.edgeDockFloatingX);
     merged.edgeDockOffset = normalizeEdgeDockOffset(merged.edgeDockOffset);
     merged.edgeDockDisplayId = normalizeEdgeDockDisplayId(merged.edgeDockDisplayId);
@@ -5597,6 +5600,7 @@ function settingsForRenderer() {
   const rendererSettings = { ...settings };
   rendererSettings.edgeDockSide = edgeDockSideForMode(settings);
   delete rendererSettings.edgeDockAllDisplaysSide;
+  delete rendererSettings.edgeDockDisplayPlacements;
   delete rendererSettings.icloudRetiredDeviceIds;
   delete rendererSettings.icloudWriterId;
   delete rendererSettings.limitAccountPresentationCacheIdentity;
@@ -6516,7 +6520,12 @@ function ensureEdgeDockController() {
     },
     // The same setting the widget's rate readout toggles, so both stay in step.
     onToggleRateMode: toggleDockRateMode,
-    onPlacementChange: ({ side, offset, displayId, floatingX }) => {
+    onPlacementChange: ({ side, offset, displayId, floatingX }, { allDisplays }) => {
+      if (allDisplays) {
+        settings.edgeDockDisplayPlacements[displayId] = { side, offset, floatingX };
+        saveSettings();
+        return;
+      }
       settings.edgeDockSide = normalizeEdgeDockSide(side);
       settings.edgeDockFloatingX = normalizeEdgeDockFloatingX(floatingX);
       settings.edgeDockOffset = normalizeEdgeDockOffset(offset);
@@ -9066,6 +9075,7 @@ app.whenReady().then(() => {
       edgeDockSide: normalizeEdgeDockSide((edgeDockAllDisplays ? undefined : patch.edgeDockSide) ?? settings.edgeDockSide),
       edgeDockAllDisplaysSide: edgeDockAllDisplays && patch.edgeDockSide != null
         ? normalizeEdgeDockSide(patch.edgeDockSide) : settings.edgeDockAllDisplaysSide,
+      edgeDockDisplayPlacements: settings.edgeDockDisplayPlacements,
       edgeDockFloatingX: patch.edgeDockSide !== undefined && !edgeDockAllDisplays ? null : normalizeEdgeDockFloatingX(settings.edgeDockFloatingX),
       edgeDockOffset: normalizeEdgeDockOffset(patch.edgeDockOffset ?? settings.edgeDockOffset),
       edgeDockDisplayId: normalizeEdgeDockDisplayId(patch.edgeDockDisplayId ?? settings.edgeDockDisplayId),

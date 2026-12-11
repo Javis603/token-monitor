@@ -419,11 +419,19 @@ function createDisplayDock(deps, fixedDisplay) {
   function placement() {
     if (placementOverride) return placementOverride;
     const current = settings();
+    if (fixedDisplay) {
+      const displayId = String(fixedDisplay.id);
+      return {
+        side: edgeDockSideForMode(current, true), offset: null, floatingX: null,
+        ...current.edgeDockDisplayPlacements?.[displayId],
+        displayId
+      };
+    }
     return {
-      side: edgeDockSideForMode(current, Boolean(fixedDisplay)),
-      offset: fixedDisplay ? null : normalizeEdgeDockOffset(current.edgeDockOffset),
-      floatingX: fixedDisplay ? null : normalizeEdgeDockFloatingX(current.edgeDockFloatingX),
-      displayId: normalizeEdgeDockDisplayId(fixedDisplay?.id ?? current.edgeDockDisplayId)
+      side: edgeDockSideForMode(current, false),
+      offset: normalizeEdgeDockOffset(current.edgeDockOffset),
+      floatingX: normalizeEdgeDockFloatingX(current.edgeDockFloatingX),
+      displayId: normalizeEdgeDockDisplayId(current.edgeDockDisplayId)
     };
   }
 
@@ -791,7 +799,6 @@ function createDisplayDock(deps, fixedDisplay) {
       return {
         ...base,
         cells,
-        draggable: !fixedDisplay,
         focusCellId: bubbleCell !== null ? cells[bubbleCell]?.id || null : null,
         always: alwaysVisible(),
         // The renderer plays the entrance when this count moves on, so a push that
@@ -1619,8 +1626,10 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function followDrag(point, current) {
-    let targetDisplay;
-    try { targetDisplay = screen.getDisplayNearestPoint?.(point) || display(); } catch (_) { targetDisplay = display(); }
+    let targetDisplay = fixedDisplay;
+    if (!targetDisplay) {
+      try { targetDisplay = screen.getDisplayNearestPoint?.(point) || display(); } catch (_) { targetDisplay = display(); }
+    }
     // Sized for the display the rail is landing on, which can fit a different
     // size than the one it is leaving; the grab point is kept in page units so
     // it stays under the pointer at either size.
@@ -1647,7 +1656,7 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function handleDragStart(grabOffsetY, grabOffsetX, gestureId) {
-    if (fixedDisplay || !railVisible) return;
+    if (!railVisible) return;
     drag = { gestureId, grabOffsetX: Number.isFinite(grabOffsetX) ? Math.max(0, grabOffsetX) : EDGE_DOCK_METRICS.railWidth / 2, grabOffsetY: Math.max(0, Number(grabOffsetY) || 0), startedAt: Date.now() };
     placementOverride = placement();
     hideBubble();
@@ -1669,7 +1678,7 @@ function createDisplayDock(deps, fixedDisplay) {
     if (platform === 'darwin') keepStationaryAcrossSpaces(windows.rail);
     if (cancelled) cancelRailMotion();
     if (final) {
-      try { onPlacementChange?.(final); } catch (error) { logger(`[edge-dock] placement save failed: ${error.message}`); }
+      try { onPlacementChange?.(final, { allDisplays: Boolean(fixedDisplay) }); } catch (error) { logger(`[edge-dock] placement save failed: ${error.message}`); }
     }
     applyEffects(intent.setAlways(alwaysVisible()));
     send('rail', 'edgeDock:dragEnded', cancelled ? { gestureId, cancelled: true } : { gestureId });

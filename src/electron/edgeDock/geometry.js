@@ -175,6 +175,17 @@ function normalizeEdgeDockDisplayId(value) {
   return id || null;
 }
 
+function normalizeEdgeDockDisplayPlacements(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value)
+    .filter(([id, placement]) => /^-?\d+$/.test(id) && placement && typeof placement === 'object' && !Array.isArray(placement))
+    .map(([id, { side, offset, floatingX }]) => [id, {
+      side: normalizeEdgeDockSide(side),
+      offset: normalizeEdgeDockOffset(offset),
+      floatingX: normalizeEdgeDockFloatingX(floatingX)
+    }]));
+}
+
 function rectContains(rect, point) {
   if (!rect || !point) return false;
   return point.x >= rect.x && point.x < rect.x + rect.width
@@ -632,6 +643,7 @@ module.exports = {
   edgeDockTriggerBounds,
   normalizeEdgeDockCustomScale,
   normalizeEdgeDockDisplayId,
+  normalizeEdgeDockDisplayPlacements,
   normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,

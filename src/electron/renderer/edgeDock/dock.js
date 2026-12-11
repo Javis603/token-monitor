@@ -1670,10 +1670,6 @@ function bindRailGestures(rail) {
     }
     if (gesture.dragging) return;
     if (Math.hypot(event.screenX - gesture.startX, event.screenY - gesture.startY) < DRAG_THRESHOLD_PX) return;
-    if (state.payload?.draggable === false) {
-      gesture = null;
-      return;
-    }
     gesture.dragging = true;
     rail.classList.add('is-dragging');
     bridge.dragStart(gesture.grabOffsetY, gesture.grabOffsetX, gesture.id);
