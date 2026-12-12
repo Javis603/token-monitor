@@ -3002,16 +3002,14 @@
     return daily.map(row => {
       const series = Object.entries(trendSeriesMap(row, axis));
       const entries = series.filter(([id]) => selected.has(id));
-      // Absence means zero only when the remaining series account for the day.
+      // Unattributed usage can belong to a selected series even if it has a row.
       /** @param {'tokens'|'cost'} key */
       const amount = key => {
         // Known costs can reconcile even when unpriced usage has no owner.
         if (key === 'cost' && row.unpricedTokens > 0
           && series.reduce((sum, [, value]) => sum + n(value?.unpricedTokens), 0) < row.unpricedTokens) return null;
-        if (entries.length < selected.size || entries.some(([, value]) => value?.[key] == null)) {
-          const accounted = series.reduce((sum, [, value]) => sum + n(value?.[key]), 0);
-          if (Math.abs(n(row[key]) - accounted) > 1e-8) return null;
-        }
+        const accounted = series.reduce((sum, [, value]) => sum + n(value?.[key]), 0);
+        if (Math.abs(n(row[key]) - accounted) > 1e-8) return null;
         return entries.reduce((sum, [, value]) => sum + n(value?.[key]), 0);
       };
       const tokens = amount('tokens');

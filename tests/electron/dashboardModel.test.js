@@ -158,10 +158,13 @@ test('workspace attribution follows each member of a cross-project session group
 
 test('cost-only attribution survives empty token maps without adding Live Flow nodes', () => {
   const today = { totalTokens: 0, costUsd: 2.5, clients: {}, clientCosts: { codex: 2.5 }, modelCosts: { GPT: 2.5 } };
-  const overview = model.buildScopedOverview({ stats: { periods: { today } }, periodKey: 'today' });
+  const stats = { periods: { today }, devices: [{ deviceId: 'mac', periods: { today } }] };
+  const overview = model.buildScopedOverview({ stats, periodKey: 'today' });
   assert.deepEqual(overview.tools.map(r => [r.id, r.tokens, r.cost]), [['codex', 0, 2.5]]);
   assert.deepEqual(overview.models.map(r => [r.id, r.tokens, r.cost]), [['GPT', 0, 2.5]]);
+  assert.equal(overview.topology.devices.length, 1);
   assert.equal(overview.topology.hubs.length, 0);
+  assert.equal(overview.topology.endpoints.length, 0);
 });
 
 test('workspace model fallback uses the selected device project coverage', () => {
@@ -2991,15 +2994,25 @@ test('cost trends rank and compare by cost and account for added and removed too
   assert.equal(model.buildDailyLedger(history)[0].previous, null);
 });
 
-test('daily changes use the selected models and keep unattributed totals separate', () => {
+test('daily changes keep unattributed totals separate and skip partially attributed selections', () => {
   const daily = [
     { date: '2026-12-09', tokens: 100, perModel: { A: { tokens: 90 } } },
     { date: '2026-12-10', tokens: 140, perModel: { A: { tokens: 120 } } }
   ];
   const [day] = model.buildDailyLedger(daily, 'model');
   assert.deepEqual(model.dailyChanges(day, 'model', 'tokens').map(r => [r.id, r.value]), [['A', 30], [null, 10]]);
-  const [selected] = model.buildDailyLedger(model.filterTrendDaily(daily, 'model', new Set(['A'])), 'model');
-  assert.deepEqual(model.dailyChanges(selected, 'model', 'tokens').map(r => r.value), [30]);
+  const selected = model.filterTrendDaily(daily, 'model', new Set(['A']));
+  assert.equal(model.buildDailyLedger(selected, 'model').length, 0);
+  for (const metric of ['tokens', 'cost']) {
+    const days = [
+      { date: '2026-12-09', tokens: 100, cost: 10, perModel: { A: { tokens: 100, cost: 10 } } },
+      { date: '2026-12-10', tokens: 100, cost: 10, perModel: { A: { tokens: 40, cost: 4 } } }
+    ];
+    const filtered = model.filterTrendDaily(days, 'model', new Set(['A']), metric);
+    assert.equal(filtered[1].hasRecord, false);
+    const ledger = model.buildDailyLedger(filtered, 'model', metric);
+    assert.equal(model.largestDailyChanges(ledger, metric, '2026-12-11').comparable, false);
+  }
 });
 
 test('attribution anatomy folds tool aliases, counts prompt tokens only and preserves missing data', () => {

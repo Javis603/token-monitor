@@ -1004,6 +1004,14 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
   const endDate = calendarWindow.at(-1)?.date;
   let rows = calendarWindow.length ? allRows.filter(row => row.date >= startDate && row.date <= endDate) : [];
   if (selection?.size && !rows.some(row => row.tokens > 0 || row.cost > 0)) rows = [];
+  const first = rows.at(-1);
+  if (first?.previous && first.previous.date < startDate) {
+    rows[rows.length - 1] = { ...first, previous: null, deltaPercent: null };
+  }
+  if (state.drawer?.kind === 'day') {
+    const pick = els.drawerBody.querySelector('[data-pick-day]');
+    if (pick) pick.disabled = !rows.some(row => row.date === pick.dataset.pickDay);
+  }
   // Only confirmed empty history claims "no usage history yet"; pending loads,
   // active filters, and ranges outside older history leave the head blank.
   const confirmedEmpty = rows.length === 0 && !selection?.size && allRows.length === 0 && Boolean(state.history);
@@ -2536,12 +2544,14 @@ function renderWorkPanel(overview) {
     visibleSessions.forEach((s) => {
       const row = rowMap.get(s.key);
       if (!row) return;
-      row.className = `dash-session-row state-${s.activityState}`;
       const lead = row.querySelector('.dash-session-lead');
       const stateNode = lead?.querySelector('.home-session-state');
       // Every state shares one markup, so only the attribute changes: keeping the
       // node lets the ring close, fold or unfold instead of popping to the new state.
-      if (stateNode && stateNode.dataset.state !== s.activityState) stateNode.dataset.state = s.activityState;
+      if (stateNode && stateNode.dataset.state !== s.activityState) {
+        row.classList.replace(`state-${stateNode.dataset.state}`, `state-${s.activityState}`);
+        stateNode.dataset.state = s.activityState;
+      }
       const titleEl = row.querySelector('.dash-session-title-text');
       if (titleEl) titleEl.textContent = s.title;
       const subEl = row.querySelector('.dash-session-sub');
@@ -4094,7 +4104,7 @@ function openDrawer(payload) {
 
 function refreshActiveHover() {
   const isOpen = els.tooltip.matches?.(':popover-open') || !els.tooltip.classList?.contains('hidden');
-  if (!activeHover || activeHover.timer != null || !isOpen) return;
+  if (!activeHover || (!isOpen && activeHover.kind !== 'topo')) return;
   if (activeHover.kind === 'heat' && activeHover.date) {
     const day = state.dayMap?.get(activeHover.date);
     const hit = findByDataset(els.heatmap, '.heat[data-d], .iso-col[data-d]', (el) => el.getAttribute('data-d') === activeHover.date);
@@ -4119,7 +4129,7 @@ function refreshActiveHover() {
     );
     if (node) {
       applyTopologyFocus(activeHover.nodeKind, activeHover.nodeId);
-      showTopologyTooltip(activeHover.nodeKind, activeHover.nodeId, node);
+      if (isOpen && activeHover.timer == null) showTopologyTooltip(activeHover.nodeKind, activeHover.nodeId, node);
     } else {
       clearTopologyFocus();
       hideTooltip();
@@ -4926,9 +4936,10 @@ function handleDashboardVisibilityChange() {
 
 document.addEventListener('visibilitychange', handleDashboardVisibilityChange);
 
-function hideTooltip() {
+function hideTooltip({ keepPath = false } = {}) {
   if (activeHover?.timer != null) clearTimeout(activeHover.timer);
-  activeHover = null;
+  if (keepPath && activeHover?.kind === 'topo') activeHover.timer = null;
+  else activeHover = null;
   if (els.tooltip.dataset) els.tooltip.dataset.visible = 'false';
   els.tooltip.setAttribute?.('aria-hidden', 'true');
   if (typeof els.tooltip.hidePopover === 'function' && els.tooltip.matches?.(':popover-open')) {
@@ -5570,7 +5581,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   }
   if (next.dashboardShowFlowTooltips === false && previousSettings?.dashboardShowFlowTooltips !== false) {
     state.flowTooltipWarmUntil = 0;
-    if (activeHover?.kind === 'topo') hideTooltip();
+    if (activeHover?.kind === 'topo') hideTooltip({ keepPath: true });
   }
   if ('dashboardFlowMode' in next) {
     const nextFlowMode = next.dashboardFlowMode === 'stagger' ? 'stagger' : 'sync';
@@ -5846,7 +5857,7 @@ els.ledgerBack.addEventListener('click', () => {
 
 function pickComparisonDay(ev) {
   const pick = ev.target.closest('[data-pick-day]');
-  if (!pick) return;
+  if (!pick || pick.disabled) return;
   if (state.drawer?.kind === 'day') closeDrawer({ restoreFocus: false });
   state.ledgerMode = 'changes';
   state.selectedDay = pick.dataset.pickDay;
@@ -6153,8 +6164,13 @@ function previewTopologyNode(ev) {
     return;
   }
   hover.timer = setTimeout(() => {
-    if (activeHover !== hover || state.tab !== 'activity' || state.stageView !== 'flow') return;
-    if (!node.isConnected || node.dataset.topoId !== id) return;
+    if (activeHover !== hover) return;
+    if (state.tab !== 'activity' || state.stageView !== 'flow' || !node.isConnected
+      || node.dataset.topoId !== id || node.dataset.topoKind !== kind) {
+      clearTopologyFocus();
+      hideTooltip();
+      return;
+    }
     showTopologyTooltip(kind, id, node);
   }, 350);
 }

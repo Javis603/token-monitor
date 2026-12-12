@@ -2036,15 +2036,22 @@ test('a device one day ahead keeps filtered daily changes inside the chart windo
   ], 'model', selection);
   const calendarWindow = charts.dailyWindow(projected, { days: 7, todayKey: todayKey() });
   assert.equal(calendarWindow[0].date, '2026-12-06');
+  const compare = { dataset: { pickDay: '2026-12-05' }, disabled: false };
   const renderLedger = dashboardFunction('renderDailyLedger', '\nfunction patchDashboardMarkup(', {
-    els: { dailyLedger: {}, dailyChanges: {} }, state: { range: '7' }, charts, todayKey,
+    els: { dailyLedger: {}, dailyChanges: {}, drawerBody: { querySelector: () => compare } },
+    state: { range: '7', drawer: { kind: 'day' } }, charts, todayKey,
     renderDailyChanges(rows) {
       assert.deepEqual(rows.map(row => row.date), ['2026-12-06']);
+      assert.equal(rows[0].previous, null);
+      assert.equal(rows[0].deltaPercent, null);
       assert.equal(model.largestDailyChanges(rows, 'tokens', todayKey()).comparable, false);
       return true;
     }
   });
-  renderLedger({ dailyLedger: model.buildDailyLedger(projected, 'model'), calendarWindow }, 'model', selection);
+  const dailyLedger = model.buildDailyLedger(projected, 'model');
+  renderLedger({ dailyLedger, calendarWindow }, 'model', selection);
+  assert.equal(compare.disabled, true);
+  assert.equal(dailyLedger[0].previous.date, '2026-12-05', 'wider ranges retain the original baseline');
 });
 
 test('Dashboard Trends renders static ghost bars/candles when empty while keeping filter empty states', () => {
@@ -4477,6 +4484,7 @@ test('renderWorkPanel updates running group subagent badge in place and rebuilds
     const row = {
       dataset: { sessionKey: 'codex:p1' },
       className: 'dash-session-row state-running',
+      classList: { replace(from, to) { row.className = row.className.replace(from, to); } },
       querySelector(sel) {
         if (sel === '.dash-session-lead') return { querySelector: () => stateNode };
         if (sel === '.dash-session-title-text') return titleEl;
@@ -4486,7 +4494,7 @@ test('renderWorkPanel updates running group subagent badge in place and rebuilds
         return null;
       }
     };
-    return { row, subEl, badgeEl };
+    return { row, subEl, badgeEl, stateNode };
   };
 
   let mockRows = [];
@@ -4538,7 +4546,12 @@ test('renderWorkPanel updates running group subagent badge in place and rebuilds
   context.renderWorkPanel(mkOverview(1));
   const noBadgeRow = makeBadgeRow({ withInitialBadge: false });
   mockRows = [noBadgeRow.row];
-  context.renderWorkPanel(mkOverview(2));
+  noBadgeRow.row.className += ' is-linked';
+  const updated = mkOverview(2);
+  updated.sessions[0].activityState = 'waiting';
+  context.renderWorkPanel(updated);
+  assert.equal(noBadgeRow.row.className, 'dash-session-row state-waiting is-linked');
+  assert.equal(noBadgeRow.stateNode.dataset.state, 'waiting');
   assert.match(noBadgeRow.subEl.innerHTML, /1 subagents/, '0-to-1 subagent transition must insert subagent badge');
 
   // 1 -> 2 subagents with existing badge & context meter updates badge text in place
@@ -5574,6 +5587,8 @@ test('keyboard activation opens a ledger day once and hands focus to the compari
     state, closeDrawer: () => events.push('close'), render: () => events.push('render'),
     requestAnimationFrame: cb => cb(), els: { ledgerBack: { focus: () => events.push('focus') } }
   });
+  pick({ target: { closest: () => ({ disabled: true, dataset: { pickDay: '2026-12-08' } }) } });
+  assert.deepEqual(events, ['prevent', 'open']);
   pick({ target: { closest: () => ({ dataset: { pickDay: '2026-12-09' } }) } });
   assert.deepEqual(events, ['prevent', 'open', 'close', 'render', 'focus']);
   assert.equal(state.ledgerMode, 'changes');
@@ -5726,6 +5741,13 @@ test('Live Flow highlights immediately and only previews a settled, enabled hove
   });
   const first = node('first');
   const second = node('second');
+  context.findByDataset = (_, _selector, match) => [first, second].find(n => n.isConnected && match(n));
+  preview({ target: first, type: 'pointerover' });
+  first.isConnected = false;
+  pending();
+  assert.equal(focused, null);
+  assert.equal(context.activeHover, null);
+  first.isConnected = true;
   preview({ target: first, type: 'pointerover' });
   assert.equal(focused, 'first');
   context.refreshActiveHover();
@@ -5756,6 +5778,13 @@ test('Live Flow highlights immediately and only previews a settled, enabled hove
   preview({ target: first, type: 'focusin' });
   assert.deepEqual(shown, ['first']);
   context.state.settings.dashboardShowFlowTooltips = false;
+  context.hideTooltip({ keepPath: true });
+  assert.equal(context.activeHover.nodeId, 'first');
+  assert.equal(context.els.tooltip.dataset.visible, 'false');
+  first.isConnected = false;
+  context.refreshActiveHover();
+  assert.equal(focused, null);
+  assert.equal(context.activeHover, null);
   for (const type of ['pointerover', 'focusin']) {
     preview({ target: second, type });
     assert.equal(focused, 'second');
