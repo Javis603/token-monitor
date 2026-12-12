@@ -1235,3 +1235,92 @@ test('MSIX discovery failures reuse cached roots without crossing scoped homes',
   fs.rmSync(file);
   assert.equal(readDesktopSessionTitles(home, ids).titles.has('session'), false);
 });
+
+test('Cowork Desktop metadata resolves titles and userSelectedFolders without a ~/.claude transcript', async (t) => {
+  const { collectUsageOnce } = require('../../src/shared/collector');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-cowork-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const coworkStore = path.join(home, 'Library', 'Application Support', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
+  fs.mkdirSync(coworkStore, { recursive: true });
+  fs.writeFileSync(path.join(coworkStore, 'local_cw1.json'), JSON.stringify({
+    cliSessionId: 'cowork-single',
+    title: '  Audit API routes  ',
+    cwd: '/Users/dev/.claude/cowork/outputs',
+    userSelectedFolders: ['/Users/dev/work/my-service']
+  }));
+  fs.writeFileSync(path.join(coworkStore, 'local_cw2.json'), JSON.stringify({
+    cliSessionId: 'cowork-multi',
+    title: 'Cross-repo migration',
+    cwd: '/Users/dev/.claude/cowork/outputs',
+    userSelectedFolders: [
+      '/Users/dev/.claude/cowork/outputs',
+      '/Users/dev/work/frontend-app',
+      '/Users/dev/work/backend-api',
+      '/Users/dev/work/shared-types'
+    ]
+  }));
+
+  const summary = await collectUsageOnce({
+    clients: 'claude',
+    homeDir: home,
+    projectsEnabled: true,
+    historyEnabled: false,
+    wslScanEnabled: false,
+    osInfo: {},
+    sessionMetadataDeps: { scopedHome: true, claudeMetadataDeps: { cache: new Map() } },
+    runTokscale: async () => ({
+      entries: [
+        {
+          client: 'claude',
+          sessionId: 'cowork-single',
+          model: 'claude-sonnet-4-6',
+          input: 100,
+          output: 20,
+          cost: 0.01,
+          workspaceKey: 'ws-outputs'
+        },
+        {
+          client: 'claude',
+          sessionId: 'cowork-multi',
+          model: 'claude-sonnet-4-6',
+          input: 50,
+          output: 10,
+          cost: 0.005,
+          workspaceKey: 'ws-outputs'
+        }
+      ],
+      workspaces: [
+        { workspaceKey: 'ws-outputs', path: '/Users/dev/.claude/cowork/outputs', label: 'outputs' }
+      ]
+    })
+  });
+
+  const single = summary.today.sessions['claude:cowork-single'];
+  assert.equal(single.title, 'Audit API routes');
+  assert.equal(single.projectLabel, 'my-service');
+  assert.ok(single.projectId);
+  assert.doesNotMatch(JSON.stringify(single), /\/Users\/dev\/work\/my-service/);
+
+  const multi = summary.today.sessions['claude:cowork-multi'];
+  assert.equal(multi.title, 'Cross-repo migration');
+  assert.equal(multi.projectLabel, 'frontend-app +2');
+  assert.ok(multi.projectId);
+  assert.doesNotMatch(JSON.stringify(multi), /\/Users\/dev\/work\/frontend-app/);
+});
+
+test('Claude-3p Desktop app root metadata is discovered alongside official Claude root', (t) => {
+  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-3p-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = path.join(home, 'AppData', 'Roaming', 'Claude-3p', 'local-agent-mode-sessions', 'account', 'org');
+  fs.mkdirSync(store, { recursive: true });
+  fs.writeFileSync(path.join(store, 'local_3p.json'), JSON.stringify({
+    cliSessionId: 'session-3p',
+    title: 'Enterprise Cowork',
+    userSelectedFolders: ['C:\\Projects\\alpha']
+  }));
+
+  const res = readDesktopSessionMetadata(home, new Set(['session-3p']));
+  assert.equal(res.titles.get('session-3p'), 'Enterprise Cowork');
+  assert.deepEqual(res.metadata.get('session-3p')?.userSelectedFolders, ['C:\\Projects\\alpha']);
+});
