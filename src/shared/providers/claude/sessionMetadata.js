@@ -762,6 +762,14 @@ function resolveSessionMetadata(sessionIds, context) {
       : '';
     return { projectId: first.projectId, projectLabel: label };
   };
+  const hasRealScanProject = (sessionId) => {
+    const key = `claude:${sessionId}`;
+    for (const period of Object.values(context.periods || {})) {
+      const row = period?.sessions?.[key];
+      if (row?.projectId && !/^outputs$/i.test(String(row.projectLabel || ''))) return true;
+    }
+    return false;
+  };
   const applyFile = (sessionId, filePath) => {
     const cached = metadata.get(`claude:${sessionId}`);
     let nativeMetadata = cached;
@@ -785,7 +793,8 @@ function resolveSessionMetadata(sessionIds, context) {
     const transcriptTitle = readSessionTitle(filePath, deps.claudeMetadataDeps);
     const fallbackTitle = transcriptTitle ? '' : desktopTitle(sessionId);
     const title = transcriptTitle || fallbackTitle;
-    const selectedProject = (!meta.projectId || /^outputs$/i.test(String(meta.projectLabel || '')))
+    const selectedProject = (!hasRealScanProject(sessionId)
+      && (!meta.projectId || /^outputs$/i.test(String(meta.projectLabel || ''))))
       ? desktopProject(sessionId)
       : null;
     // A Desktop title rides the catalog-title ledger. Once it is gone with
@@ -841,22 +850,18 @@ function resolveSessionMetadata(sessionIds, context) {
     const fallbackTitle = desktopTitle(sessionId);
     const selectedProject = desktopProject(sessionId);
     const key = `claude:${sessionId}`;
-    if (!fallbackTitle && !selectedProject) {
-      if (!t3Metadata.has(sessionId) && deps.t3Titles?.[key]
-        && deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE) {
-        invalidatedSessionIds.add(sessionId);
-        deps.invalidatedTitleKeys?.add(key);
-        result.set(sessionId, {
-          catalogOnly: true,
-          catalogTitle: null,
-          catalogTitleSource: DESKTOP_TITLE_SOURCE
-        });
-      }
-      continue;
+    const invalidateDesktopTitle = !fallbackTitle && !t3Metadata.has(sessionId)
+      && Boolean(deps.t3Titles?.[key])
+      && deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE;
+    if (invalidateDesktopTitle) {
+      invalidatedSessionIds.add(sessionId);
+      deps.invalidatedTitleKeys?.add(key);
     }
+    if (!fallbackTitle && !selectedProject && !invalidateDesktopTitle) continue;
     result.set(sessionId, {
       catalogOnly: true,
       ...(fallbackTitle ? { title: fallbackTitle, catalogTitle: fallbackTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
+      ...(invalidateDesktopTitle ? { catalogTitle: null, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
       ...(selectedProject ? {
         projectId: selectedProject.projectId,
         projectLabel: selectedProject.projectLabel,
