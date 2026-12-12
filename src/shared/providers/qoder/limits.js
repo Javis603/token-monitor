@@ -206,7 +206,11 @@ function parseQoderUsage(body, sharedBody, options = {}) {
       ? read(payload, 'sharedQuota', 'shared_quota')
       : read(sharedPayload, 'sharedQuota', 'shared_quota')
   ));
-  if (sharedBody !== undefined && !shared) throw new Error('missing sharedQuota.quotaSummary');
+  // Personal accounts can return HTTP 200 with both fields explicitly empty.
+  // Missing fields alone must not clear a previously reported team allowance.
+  const noOrganization = read(sharedPayload, 'organizationId', 'organization_id') === ''
+    && (sharedPayload.sharedQuota === null || sharedPayload.shared_quota === null);
+  if (sharedBody !== undefined && !shared && !noOrganization) throw new Error('missing sharedQuota.quotaSummary');
   // Personal and team allowances are independent pools with their own resets,
   // so they stay separate windows the user can show or hide independently. A
   // zero-limit allowance is omitted rather than drawn as "100% remaining".

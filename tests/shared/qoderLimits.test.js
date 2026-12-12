@@ -149,6 +149,14 @@ for (const scenario of [
     ]
   },
   {
+    name: 'keeps personal credits when the shared endpoint explicitly reports no organization',
+    personal: { total_quota: quota(20, 100, 80) },
+    shared: { organization_id: '', shared_quota: null },
+    expectedWindows: [
+      { label: 'Credits', used: 20, limit: 100, remaining: 80, resetsAt: null }
+    ]
+  },
+  {
     name: 'treats a forbidden shared quota as a personal account',
     personal: { total_quota: quota(20, 100, 80), nextResetAt: '2026-11-01T00:00:00Z' },
     sharedStatus: 403,
@@ -281,9 +289,13 @@ for (const scenario of [
   { name: '401', status: 401, partialPersonal: true },
   { name: '401 with inline shared quota', status: 401, partialPersonal: true, inlineShared: true },
   { name: 'missing quota', body: {} },
+  { name: 'missing quota with empty organization ID', body: { organization_id: '' } },
+  { name: 'null quota without an organization ID field', body: { shared_quota: null } },
+  { name: 'null quota for an organization', body: { organization_id: 'org-1', shared_quota: null } },
   { name: 'invalid quota', body: { shared_quota: { quota_summary: { used_value: 'invalid', limit_value: 50 } } } },
   { name: 'null payload', body: null },
   { name: 'explicit zero quota', body: { shared_quota: quota(0, 0, 0) }, clearsTeam: true },
+  { name: 'explicitly absent organization', body: { data: { organizationId: '', sharedQuota: null } }, clearsTeam: true },
   { name: 'personal-only account', status: 404, clearsTeam: true }
 ]) {
   test(`Qoder runtime handles ${scenario.name} after a successful team reading`, async () => {
