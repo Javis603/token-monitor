@@ -672,6 +672,7 @@ function defaultSettings() {
     dashboardWindowBehavior: 'normal',
     dashboardWindowBounds: null,
     dashboardFlowMode: 'sync',
+    dashboardShowFlowTooltips: true,
     dashboardRibbonMode: 'tools',
     dashboardFollowPeriodTabs: false,
     dashboardVisiblePeriods: [],
@@ -2284,6 +2285,7 @@ function readSettings() {
     merged.dashboardBackdrop = normalizeDashboardBackdrop(saved.dashboardBackdrop ?? (saved.dashboardFlat === true ? 'solid' : 'inherit'));
     merged.dashboardWindowBehavior = normalizeWindowBehavior(merged.dashboardWindowBehavior, 'normal');
     merged.dashboardFlowMode = normalizeDashboardFlowMode(merged.dashboardFlowMode);
+    merged.dashboardShowFlowTooltips = parseBoolean(merged.dashboardShowFlowTooltips, true);
     merged.dashboardRibbonMode = normalizeDashboardRibbonMode(merged.dashboardRibbonMode);
     merged.dashboardVisiblePeriods = normalizeDashboardPeriods(merged.dashboardVisiblePeriods);
     merged.dashboardFollowPeriodTabs = parseBoolean(merged.dashboardFollowPeriodTabs, false);
@@ -9013,7 +9015,7 @@ app.whenReady().then(() => {
       );
     }
     if (patch.dashboardVisiblePeriods !== undefined) normalizedPatch.dashboardVisiblePeriods = normalizeDashboardPeriods(patch.dashboardVisiblePeriods);
-    for (const key of ['dashboardFollowPeriodTabs', 'dashboardShowVelocity', 'dashboardShowQuotas', 'dashboardHighlightLowLimits']) {
+    for (const key of ['dashboardFollowPeriodTabs', 'dashboardShowVelocity', 'dashboardShowQuotas', 'dashboardShowFlowTooltips', 'dashboardHighlightLowLimits']) {
       if (patch[key] !== undefined) normalizedPatch[key] = parseBoolean(patch[key], settings[key]);
     }
     if (patch.homeActiveDaysWindow !== undefined) normalizedPatch.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(patch.homeActiveDaysWindow, settings.homeActiveDaysWindow);

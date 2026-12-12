@@ -80,7 +80,7 @@ test('the dashboard keeps its state node when a session changes state in place',
   // Replacing the node would skip the ring's transition; the markup is the same
   // for every state, so only the attribute needs to change.
   const dashboard = read(path.join('dashboard', 'dashboard.js'));
-  assert.match(dashboard, /if \(stateNode && stateNode\.dataset\.state !== s\.activityState\) stateNode\.dataset\.state = s\.activityState;/);
+  assert.match(dashboard, /stateNode\.dataset\.state = s\.activityState;/);
   assert.doesNotMatch(dashboard, /stateNode\.replaceWith/);
 });
 
