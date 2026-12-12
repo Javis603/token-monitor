@@ -3,8 +3,6 @@
 const { createPrivateKey, createPublicKey } = require('node:crypto');
 const { readFile, stat, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
-const { serializeToYaml } = require('builder-util');
-const { parseUpdateInfo } = require('electron-updater/out/providers/Provider');
 const {
   BRIDGE_VERSION,
   signWindowsUpdateManifest,
@@ -42,6 +40,7 @@ function releaseKeys(env) {
 }
 
 async function readWindowsUpdaterMetadata(directory) {
+  const { parseUpdateInfo } = require('electron-updater/out/providers/Provider');
   const name = 'latest.yml';
   const path = join(directory, name);
   return parseUpdateInfo(await readFile(path, 'utf8'), name, path);
@@ -60,6 +59,7 @@ function verifyLegacyMetadata(metadata, manifest) {
 }
 
 async function stageWindowsUpdate({ directory, bridgeDirectory, version, policy, keys }) {
+  const { serializeToYaml } = require('builder-util');
   const installer = windowsInstallerName(version);
   const digest = await windowsInstallerDigest(join(directory, installer));
   const manifest = { version, ...digest, authenticode: policy.authenticode };
@@ -93,10 +93,10 @@ async function stageWindowsUpdate({ directory, bridgeDirectory, version, policy,
 }
 
 async function main() {
-  const { extractFile } = require('@electron/asar');
   const [command, directory, bridgeDirectory] = process.argv.slice(2);
   const { version } = require('../package.json');
   if (command === 'verify-package') {
+    const { extractFile } = require('@electron/asar');
     const packaged = JSON.parse(extractFile(directory, 'package.json').toString('utf8'));
     windowsUpdatePublicKey(process.env.WINDOWS_UPDATE_PUBLIC_KEY);
     if (packaged.windowsUpdatePublicKey !== process.env.WINDOWS_UPDATE_PUBLIC_KEY || packaged.version !== version) {
@@ -110,8 +110,7 @@ async function main() {
   if (command === 'preflight') {
     console.log(`authenticode=${policy.authenticode}`);
     console.log(`sign_application=${policy.signApplication}`);
-    console.log(`installer_only=${policy.isBridge}`);
-    console.log(`artifact_configuration=${policy.isBridge ? 'installer-only' : 'initial'}`);
+    console.log(`is_bridge=${policy.isBridge}`);
   } else if (command === 'stage' && directory && (policy.isBridge || bridgeDirectory)) {
     await stageWindowsUpdate({ directory, bridgeDirectory, version, policy, keys });
   } else {

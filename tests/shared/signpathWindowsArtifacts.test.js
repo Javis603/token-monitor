@@ -105,7 +105,7 @@ test('SignPath configurations restrict every signed PE to the release product me
   assert.equal(pkg.build.win.signtoolOptions.publisherName, 'SignPath Foundation');
 });
 
-test('release workflow signs the application before packaging and signs public artifacts last', () => {
+test('release workflow signs the application before packaging and publishes only the Windows installer', () => {
   const workflow = fs.readFileSync(
     path.join(PROJECT_ROOT, '.github', 'workflows', 'release.yml'),
     'utf8'
@@ -138,12 +138,15 @@ test('release workflow signs the application before packaging and signs public a
   );
   assert.match(
     workflow,
-    /artifact-configuration-slug: \$\{\{ steps\.windows-update-policy\.outputs\.artifact_configuration \}\}[\s\S]*?version: \$\{\{ toJSON\(steps\.prepare-unsigned-win\.outputs\.version\) \}\}/
+    /artifact-configuration-slug: installer-only[\s\S]*?version: \$\{\{ toJSON\(steps\.prepare-unsigned-win\.outputs\.version\) \}\}/
   );
-  assert.match(workflow, /installer_only == 'true' && 'dist:win:prepackaged:installer' \|\| 'dist:win:prepackaged'/);
+  assert.match(workflow, /run: npm run dist:win:prepackaged:installer\n/);
+  assert.doesNotMatch(workflow, /dist:win:prepackaged(?!:installer)|outputs\.portable/);
+  assert.match(workflow, /dist\/Token-Monitor-Setup-\*\.exe\n/);
+  assert.match(workflow, /release-artifacts\/Token-Monitor-Setup-\*\.exe\n/);
   assert.match(workflow, /path: \$\{\{ runner\.temp \}\}\/signpath-artifact-input\s/);
-  assert.match(workflow, /archive: \$\{\{ steps\.windows-update-policy\.outputs\.installer_only != 'true' \}\}/);
-  assert.match(workflow, /skip-decompress: \$\{\{ steps\.windows-update-policy\.outputs\.installer_only == 'true' \}\}/);
+  assert.match(workflow, /archive: \$\{\{ steps\.windows-update-policy\.outputs\.is_bridge != 'true' \}\}/);
+  assert.match(workflow, /skip-decompress: \$\{\{ steps\.windows-update-policy\.outputs\.is_bridge == 'true' \}\}/);
   assert.ok(unpacked < compressBridgeApplication);
   assert.ok(compressBridgeApplication < uploadApplication);
   assert.ok(uploadApplication < signApplication);
