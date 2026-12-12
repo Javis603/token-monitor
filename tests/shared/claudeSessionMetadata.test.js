@@ -1845,16 +1845,23 @@ test('Desktop misses discover in-place relinks without requesting the old ID', (
 
 test('a repaired Desktop entry cannot hide a later replacement for the same ID', (t) => {
   const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
-  const { home, file } = coworkFixture(t);
-  const dir = path.dirname(file);
-  const lookup = id => readDesktopSessionTitles(home, new Set([id])).titles.get(id);
-  for (const name of ['local_a.json', 'local_b.json']) fs.writeFileSync(path.join(dir, name), '{}');
-  const [first, last] = fs.readdirSync(dir).map(name => path.join(dir, name));
-  fs.writeFileSync(last, JSON.stringify({ cliSessionId: 'old', title: 'Old' }));
-  fs.utimesSync(dir, 1, 1);
-  assert.equal(lookup('old'), 'Old');
-  fs.writeFileSync(first, JSON.stringify({ cliSessionId: 'new', title: 'Repaired' }));
-  fs.writeFileSync(last + '.tmp', JSON.stringify({ cliSessionId: 'new', title: 'Replacement' }));
-  fs.renameSync(last + '.tmp', last);
-  assert.equal(lookup('new'), 'Replacement');
+  for (const known of [false, true]) {
+    const { home, file } = coworkFixture(t);
+    const dir = path.dirname(file);
+    const lookup = id => readDesktopSessionTitles(home, new Set([id])).titles.get(id);
+    for (const name of ['local_a.json', 'local_b.json']) fs.writeFileSync(path.join(dir, name), '{}');
+    const [first, last] = fs.readdirSync(dir).map(name => path.join(dir, name));
+    fs.writeFileSync(last, JSON.stringify({ cliSessionId: 'old', title: 'Old' }));
+    if (known) fs.writeFileSync(first, JSON.stringify({ cliSessionId: 'new', title: 'Initial' }));
+    fs.utimesSync(dir, 1, 1);
+    assert.equal(lookup('old'), 'Old');
+    if (known) {
+      fs.writeFileSync(first, '{');
+      assert.equal(lookup('new'), 'Initial');
+    }
+    fs.writeFileSync(first, JSON.stringify({ cliSessionId: 'new', title: 'Repaired' }));
+    fs.writeFileSync(last + '.tmp', JSON.stringify({ cliSessionId: 'new', title: 'Replacement' }));
+    fs.renameSync(last + '.tmp', last);
+    assert.equal(lookup('new'), 'Replacement');
+  }
 });

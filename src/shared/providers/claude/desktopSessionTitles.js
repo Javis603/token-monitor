@@ -140,14 +140,15 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
   const rebuild = changed || directories.size !== previous?.directories.size;
   const entries = rebuild ? new Map() : previous.entries;
   let byId = rebuild ? null : previous.byId;
-  let relinked = false;
+  let recovered = false;
   const refresh = (file, cached) => {
     const entry = readEntry(file, cached, onReadError);
     entries.set(file, entry);
     if (cached?.cliSessionId && cached.cliSessionId !== entry?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
-    const idChanged = entry?.cliSessionId !== cached?.cliSessionId;
-    if (idChanged && sessionIds.has(entry?.cliSessionId) && previous?.entries.has(file)) relinked = true;
-    if (idChanged || entry?.retry !== cached?.retry) byId = null;
+    if (entry?.cliSessionId !== cached?.cliSessionId || entry?.retry !== cached?.retry) {
+      byId = null;
+      if (entry && !entry.retry && sessionIds.has(entry.cliSessionId) && previous?.entries.has(file)) recovered = true;
+    }
   };
   const unrequested = entry => entry?.cliSessionId && !sessionIds.has(entry.cliSessionId);
   if (rebuild) {
@@ -177,7 +178,7 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
   const recheck = [...directories.values()].filter(dir => dir.recheck);
   const missing = [...sessionIds].some(id => !byId.has(id));
   let probe = rebuild ? entries.keys() : previous.probe;
-  if (recheck.length && (missing || relinked)) {
+  if (recheck.length && (missing || recovered)) {
     for (const changedDir of recheck) {
       for (const file of changedDir.files) {
         const cached = previous.entries.get(file);
