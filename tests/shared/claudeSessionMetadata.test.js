@@ -1554,7 +1554,8 @@ test('Desktop indexes unrelated history once and refreshes requested sessions wi
     return readdirSync(target, ...args);
   });
   assert.equal(lookup('unrelated-cli'), undefined);
-  assert.deepEqual(checked, []);
+  assert.ok(checked.length <= 1, 'a miss must not scan the history');
+  checked.length = 0;
   write('different', 'active', 'Renamed in place');
   assert.equal(lookup('active'), 'Renamed in place');
   assert.deepEqual(checked, [file('different')]);
@@ -1741,7 +1742,7 @@ test('a Code record does not replace a saved Cowork title while Cowork is unread
   assert.equal((await cold.collect()).title, 'Desktop');
 });
 
-test('Today transcript recovery leaves retained Cowork selections editable and clearable', async (t) => {
+test('Today transcript recovery leaves retained Cowork selections editable and restores their scan on clear', async (t) => {
   const { home, write, collect, periods, anchor } = coworkFixture(t, { transcript: true });
   const cwd = '/sessions/one/mnt/outputs';
   write(['/work/alpha'], 'Desktop', cwd);
@@ -1752,7 +1753,7 @@ test('Today transcript recovery leaves retained Cowork selections editable and c
     write(name ? ['/work/' + name] : [], 'Desktop', cwd);
     await collect();
     const rows = periods().map(p => p.sessions['claude:matched']);
-    assert.deepEqual(rows.map(row => row.projectLabel || ''), ['real', name, name]);
+    assert.deepEqual(rows.map(row => row.projectLabel), ['real', name || 'outputs', name || 'outputs']);
     assert.ok(!anchor().catalogProjects.today['claude:matched']);
     assert.equal(anchor().catalogProjects.month['claude:matched'], rows[1].projectId || undefined);
     assert.equal(anchor().catalogProjects.allTime['claude:matched'], rows[2].projectId || undefined);
@@ -1814,4 +1815,46 @@ test('a repaired Code record does not keep an unrelated saved Cowork title alive
   assert.ok(read().unavailableSessionIds.has('other'));
   fs.writeFileSync(other, JSON.stringify({ cliSessionId: 'other', title: 'Repaired' }));
   assert.equal((await collect()).title, 'Code');
+});
+
+test('a Code title remains a fallback when Cowork supplies only a project', async (t) => {
+  for (const transcript of [true, false]) {
+    const { file, write, collect, anchor } = coworkFixture(t, { transcript });
+    const code = file.replace('local-agent-mode-sessions', 'claude-code-sessions');
+    fs.mkdirSync(path.dirname(code), { recursive: true });
+    fs.writeFileSync(code, JSON.stringify({ cliSessionId: 'matched', title: 'Code' }));
+    write(['/work/selected'], '');
+    const row = await collect();
+    assert.equal(row.title, transcript ? 'Native' : 'Code');
+    assert.equal(row.projectLabel, 'selected');
+    assert.equal(anchor().catalogTitleSources['claude:matched'], transcript ? undefined : 'claude-desktop');
+  }
+});
+
+test('Desktop misses discover in-place relinks without requesting the old ID', (t) => {
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { home, file } = coworkFixture(t);
+  const lookup = id => readDesktopSessionTitles(home, new Set([id])).titles.get(id);
+  fs.writeFileSync(file, JSON.stringify({ cliSessionId: 'a', title: 'Old' }));
+  fs.utimesSync(path.dirname(file), 1, 1);
+  assert.equal(lookup('a'), 'Old');
+  fs.writeFileSync(file, JSON.stringify({ cliSessionId: 'b', title: 'Relinked' }));
+  assert.equal(lookup('b'), 'Relinked');
+  assert.equal(lookup('a'), undefined);
+});
+
+test('a repaired Desktop entry cannot hide a later replacement for the same ID', (t) => {
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { home, file } = coworkFixture(t);
+  const dir = path.dirname(file);
+  const lookup = id => readDesktopSessionTitles(home, new Set([id])).titles.get(id);
+  for (const name of ['local_a.json', 'local_b.json']) fs.writeFileSync(path.join(dir, name), '{}');
+  const [first, last] = fs.readdirSync(dir).map(name => path.join(dir, name));
+  fs.writeFileSync(last, JSON.stringify({ cliSessionId: 'old', title: 'Old' }));
+  fs.utimesSync(dir, 1, 1);
+  assert.equal(lookup('old'), 'Old');
+  fs.writeFileSync(first, JSON.stringify({ cliSessionId: 'new', title: 'Repaired' }));
+  fs.writeFileSync(last + '.tmp', JSON.stringify({ cliSessionId: 'new', title: 'Replacement' }));
+  fs.renameSync(last + '.tmp', last);
+  assert.equal(lookup('new'), 'Replacement');
 });

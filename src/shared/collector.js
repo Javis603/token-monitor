@@ -1496,6 +1496,9 @@ async function collectUsageOnce(options) {
       localSessionMetadataDeps.catalogProjects[period] = { ...sessionMetadataFallback.catalogProjects?.[period] };
     }
     localSessionMetadataDeps.catalogProjects.labels = { ...sessionMetadataFallback.catalogProjects?.labels };
+    if (anchorUsed && anchor.catalogProjects?.scanProjects) {
+      localSessionMetadataDeps.catalogProjects.scanProjects = { ...anchor.catalogProjects.scanProjects };
+    }
     localSessionMetadataDeps.catalogProjectFallbacks = sessionMetadataFallback;
   }
   const emitProgress = (periods) => {

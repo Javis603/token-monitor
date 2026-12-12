@@ -761,7 +761,6 @@ function resolveSessionMetadata(sessionIds, context) {
       delete meta.projectId;
       delete meta.projectLabel;
     }
-    const today = context.periods?.today?.sessions?.[key];
     for (const [period, data] of projectPeriods) {
       const row = data?.sessions?.[key];
       if (!row) continue;
@@ -775,7 +774,14 @@ function resolveSessionMetadata(sessionIds, context) {
         if (ledger) delete ledger[key];
         continue;
       }
-      const project = selected || (owned && outputId && today?.projectId === outputId ? today : null);
+      // Only broader rows survive a Today refresh. Remember the workspace
+      // actually displaced on this row, without retaining a filesystem path.
+      const scanKey = period + ':' + key;
+      if (ledger && period !== 'today' && outputId && row.projectId === outputId && !owned) {
+        sources.scanProjects ||= {};
+        sources.scanProjects[scanKey] = { projectId: outputId, projectLabel: row.projectLabel };
+      }
+      const project = selected || sources?.scanProjects?.[scanKey];
       if (!resolved && savedId) {
         row.projectId = savedId;
         row.projectLabel = sources.labels?.[savedId] || deps.catalogProjectFallbacks?.[period]?.sessions?.[key]?.projectLabel;
@@ -844,7 +850,7 @@ function resolveSessionMetadata(sessionIds, context) {
     const source = deps.catalogTitleSources?.[key];
     // A readable Code duplicate cannot invalidate a saved Cowork title.
     const savedCowork = unavailable && !entry?.cowork && source === COWORK_TITLE_SOURCE;
-    const cowork = entry?.cowork || savedCowork;
+    const cowork = !!entry?.coworkTitle || savedCowork;
     let title = entry?.title;
     if (savedCowork || (unavailable && !entry)) {
       title = isDesktopSource(cached?.catalogTitleSource) ? cached.catalogTitle

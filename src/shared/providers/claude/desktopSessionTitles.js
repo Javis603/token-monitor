@@ -140,11 +140,14 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
   const rebuild = changed || directories.size !== previous?.directories.size;
   const entries = rebuild ? new Map() : previous.entries;
   let byId = rebuild ? null : previous.byId;
+  let relinked = false;
   const refresh = (file, cached) => {
     const entry = readEntry(file, cached, onReadError);
     entries.set(file, entry);
     if (cached?.cliSessionId && cached.cliSessionId !== entry?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
-    if (entry?.cliSessionId !== cached?.cliSessionId || entry?.retry !== cached?.retry) byId = null;
+    const idChanged = entry?.cliSessionId !== cached?.cliSessionId;
+    if (idChanged && sessionIds.has(entry?.cliSessionId) && previous?.entries.has(file)) relinked = true;
+    if (idChanged || entry?.retry !== cached?.retry) byId = null;
   };
   const unrequested = entry => entry?.cliSessionId && !sessionIds.has(entry.cliSessionId);
   if (rebuild) {
@@ -172,7 +175,9 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
   // Resolve all same-name replacements before choosing among duplicate IDs.
   byId ||= indexFiles(entries, removedSessionIds);
   const recheck = [...directories.values()].filter(dir => dir.recheck);
-  if (recheck.length && [...sessionIds].some(id => !byId.has(id))) {
+  const missing = [...sessionIds].some(id => !byId.has(id));
+  let probe = rebuild ? entries.keys() : previous.probe;
+  if (recheck.length && (missing || relinked)) {
     for (const changedDir of recheck) {
       for (const file of changedDir.files) {
         const cached = previous.entries.get(file);
@@ -180,9 +185,19 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
       }
       changedDir.recheck = false;
     }
-    byId ||= indexFiles(entries, removedSessionIds);
+  } else if (missing && !rebuild && entries.size) {
+    // In-place ID changes leave no directory signal. Advance one file per
+    // miss, regardless of how many CLI sessions have no Desktop record.
+    let file = probe.next().value;
+    if (!file) {
+      probe = entries.keys();
+      file = probe.next().value;
+    }
+    const cached = entries.get(file);
+    if (unrequested(cached) && !cached.retry) refresh(file, cached);
   }
-  return { directories, entries, byId, removedSessionIds };
+  byId ||= indexFiles(entries, removedSessionIds);
+  return { directories, entries, byId, removedSessionIds, probe };
 }
 
 function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
@@ -213,11 +228,16 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
       if (store.removedSessionIds.has(id)) removedSessionIds.add(id);
       for (const file of store.byId.get(id) || []) {
         const entry = store.entries.get(file);
-        const existing = metadata.get(id);
-        if (existing?.cowork && !cowork) break;
-        const title = entry.title || existing?.title || '';
-        const userSelectedFolders = cowork ? entry.userSelectedFolders : undefined;
-        metadata.set(id, { title, userSelectedFolders, cowork, outputCwd: cowork ? entry.outputCwd : '' });
+        const match = metadata.get(id) || { title: '', cowork: false };
+        const title = entry.title.trim();
+        if (cowork) {
+          match.cowork = true;
+          match.outputCwd = entry.outputCwd;
+          match.userSelectedFolders = entry.userSelectedFolders;
+          if (title) match.coworkTitle = title;
+        }
+        match.title = match.coworkTitle || title || match.title;
+        metadata.set(id, match);
       }
     }
   }
