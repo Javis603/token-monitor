@@ -292,6 +292,7 @@ const {
 } = require('../shared/usage/sessionUsageArchiveStore');
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
 const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
+const { createLimitsUploadBatcher } = require('../shared/usage/limitsUploadBatcher');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
 const { aggregateDevices, aggregateHistory, isPeriodExpired, normalizePeriod } = require('../shared/usage');
 const {
@@ -3348,12 +3349,16 @@ async function startEmbeddedHub() {
       }
       getSyncContentRuntime().invalidate();
     }
+    // Batch live embedded Hub persistence to avoid rewriting hub-devices.json on
+    // every watch/quota tick while keeping in-memory reads, SSE and quit flushes live.
+    const persistIntervalMs = 60_000;
     const hub = createHub({
       port,
       deployment: 'app',
       host: '0.0.0.0',
       secret: settings.hubHostSecret,
       syncSessionTitles: settings.hubSyncSessionTitles === true,
+      persistIntervalMs,
       dataFile: hubDataFile(),
       logger: { error: (err) => console.log(`[hub] ${err?.message || err}`) }
     });
@@ -4530,74 +4535,88 @@ function startSyncCollector() {
 // Monitor's own outbound connections can't zero out the widget's own usage (#17).
 function startHostCollector() {
   stopSyncCollector();
-  const sink = {
-    enqueue(summary) {
-      seedInitialLimitProviders(summary);
-      if (isExternalAgentActive()) { usageTransform.forget(); return; }
-      const visibleSummary = summary;
-      lastCollectedDevice = { ...visibleSummary, receivedAt: new Date().toISOString() };
-      if (!embeddedHub) return;
+  let stopped = false;
+  let uploadChain = Promise.resolve();
+  const ingestHostSummary = (visibleSummary) => {
+    const task = uploadChain.catch(() => {}).then(async () => {
+      if (stopped || !embeddedHub) return;
       const handle = embeddedHub;
       const uploadIdentity = getSyncContentRuntime().status().identity;
       const uploadContext = syncContentContext();
-      void (async () => {
-        const options = await getSyncContentRuntime().prepareUpload();
-        if (handle !== embeddedHub || options.identity !== uploadIdentity || options.signal.aborted
-          || options.identity !== getSyncContentRuntime().status().identity
-          || !sameDestination(uploadContext, syncContentContext())
-          || visibleSummary.deviceId !== syncContentContext().deviceId) return;
-        const stale = settings.lastPostedDeviceId;
-        if (stale && stale !== visibleSummary.deviceId) {
-          handle.hub.deleteDevice(stale);
-        }
-        let projects;
-        const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
-        const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
-        const accepted = embeddedHub.hub.ingest(payload);
-        if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
-          try {
-            for (const page of projectUploadPages(projects)) {
-              const result = handle.hub.acceptProjectPage(payload.deviceId, page);
-              if (result.status !== 200) throw new Error(`Hub returned ${result.status}`);
-              if (result.complete) break;
-            }
-          } catch (error) {
-            console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
+      const options = await getSyncContentRuntime().prepareUpload();
+      if (stopped || handle !== embeddedHub || options.identity !== uploadIdentity || options.signal.aborted
+        || options.identity !== getSyncContentRuntime().status().identity
+        || !sameDestination(uploadContext, syncContentContext())
+        || visibleSummary.deviceId !== syncContentContext().deviceId) return;
+      const stale = settings.lastPostedDeviceId;
+      if (stale && stale !== visibleSummary.deviceId) {
+        handle.hub.deleteDevice(stale);
+      }
+      let projects;
+      const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
+      const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
+      const accepted = embeddedHub.hub.ingest(payload);
+      if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
+        try {
+          for (const page of projectUploadPages(projects)) {
+            const result = handle.hub.acceptProjectPage(payload.deviceId, page);
+            if (result.status !== 200) throw new Error(`Hub returned ${result.status}`);
+            if (result.complete) break;
           }
+        } catch (error) {
+          console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
         }
-        const fixedRangeAt = JSON.stringify([visibleSummary.updatedAt, options.sessionTitleSyncGeneration, visibleSummary.projectsEnabled !== false, visibleSummary.nativeRangeWindows, Boolean(visibleSummary.dailySessionPeriods)]);
-        if (visibleSummary.nativeRanges && handle.fixedRangeAt !== fixedRangeAt) {
-          try {
-            const publish = record => {
-              try {
-                for (const page of fixedRangeUploadPages(record, options)) {
-                  const accepted = handle.hub.acceptFixedRange(record.deviceId, page);
-                  if (accepted.status !== 200) return false;
-                  if (accepted.complete) return true;
-                }
-              } catch (error) {
-                if (!record.dailySessionPeriods || !(error instanceof RangeError)) throw error;
+      }
+      const fixedRangeAt = JSON.stringify([visibleSummary.updatedAt, options.sessionTitleSyncGeneration, visibleSummary.projectsEnabled !== false, visibleSummary.nativeRangeWindows, Boolean(visibleSummary.dailySessionPeriods)]);
+      if (visibleSummary.nativeRanges && handle.fixedRangeAt !== fixedRangeAt) {
+        try {
+          const publish = record => {
+            try {
+              for (const page of fixedRangeUploadPages(record, options)) {
+                const acceptedPage = handle.hub.acceptFixedRange(record.deviceId, page);
+                if (acceptedPage.status !== 200) return false;
+                if (acceptedPage.complete) return true;
               }
-              return false;
-            };
-            if (publish(visibleSummary)) handle.fixedRangeAt = fixedRangeAt;
-            else if (visibleSummary.dailySessionPeriods) publish({ ...visibleSummary, dailySessionPeriods: undefined });
-          } catch (error) {
-            console.log(`[host-ingest] fixed range upload deferred: ${error.message}`);
-          }
+            } catch (error) {
+              if (!record.dailySessionPeriods || !(error instanceof RangeError)) throw error;
+            }
+            return false;
+          };
+          if (publish(visibleSummary)) handle.fixedRangeAt = fixedRangeAt;
+          else if (visibleSummary.dailySessionPeriods) publish({ ...visibleSummary, dailySessionPeriods: undefined });
+        } catch (error) {
+          console.log(`[host-ingest] fixed range upload deferred: ${error.message}`);
         }
-        if (visibleSummary.dailySessionPeriods && handle.fixedRangeAt === fixedRangeAt
-          && payload.history?.dailyTotalsOmitted > 0 && accepted.history?.summary?.activeDaysComplete !== true) {
-          embeddedHub.hub.restoreHistory(syncPayload(visibleSummary, { ...options, pagedSessions: true }));
-        }
-        if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
-          settings.lastPostedDeviceId = visibleSummary.deviceId;
-          saveSettings();
-        }
-      })().catch((error) => {
-        console.log(`[host-ingest] failed: ${error.message}`);
-      });
-    }
+      }
+      if (visibleSummary.dailySessionPeriods && handle.fixedRangeAt === fixedRangeAt
+        && payload.history?.dailyTotalsOmitted > 0 && accepted.history?.summary?.activeDaysComplete !== true) {
+        embeddedHub.hub.restoreHistory(syncPayload(visibleSummary, { ...options, pagedSessions: true }));
+      }
+      if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
+        settings.lastPostedDeviceId = visibleSummary.deviceId;
+        saveSettings();
+      }
+    });
+    uploadChain = task;
+    return task;
+  };
+  const hostUploadBatcher = createLimitsUploadBatcher({
+    enqueue: (visibleSummary) => ingestHostSummary(visibleSummary).catch((error) => {
+      console.log(`[host-ingest] failed: ${error.message}`);
+    }),
+    flush: () => uploadChain.catch(() => {}),
+    stop: () => { stopped = true; }
+  });
+  const sink = {
+    enqueue(summary, revision, deferUpload) {
+      seedInitialLimitProviders(summary);
+      if (isExternalAgentActive()) { usageTransform.forget(); return Promise.resolve(); }
+      lastCollectedDevice = { ...summary, receivedAt: new Date().toISOString() };
+      if (!embeddedHub) return Promise.resolve();
+      return hostUploadBatcher.enqueue(summary, revision, deferUpload);
+    },
+    flush: () => hostUploadBatcher.flush(),
+    stop: () => hostUploadBatcher.stop()
   };
   const usageOptions = electronUsageConfig('host-collector', { synced: true });
   deviceRuntimeHandle = createDeviceRuntime({

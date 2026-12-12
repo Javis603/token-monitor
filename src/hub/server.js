@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
 
 const http = require('node:http');
 const {
@@ -49,6 +50,45 @@ const { loadDotEnv, parseArgs, projectRoot, readJson, writeJsonAtomic } = requir
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 5000;
+const HEX64_RE = /^[a-f0-9]{64}$/;
+
+function deviceStorageKey(deviceId) {
+  return createHash('sha256').update(String(deviceId)).digest('hex');
+}
+
+function hashFixedRangePage(rows) {
+  const json = JSON.stringify(rows, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+  });
+  return createHash('sha256').update(json).digest('hex');
+}
+
+function sameJsonValue(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  if (Array.isArray(left)) {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+      if (!sameJsonValue(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  const leftKeys = Object.keys(left).filter((key) => left[key] !== undefined);
+  const rightKeys = Object.keys(right).filter((key) => right[key] !== undefined);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => Object.hasOwn(right, key) && right[key] !== undefined && sameJsonValue(left[key], right[key]));
+}
+
+function sameDeviceRecordIgnoringReceipt(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const leftKeys = Object.keys(left).filter((key) => key !== 'receivedAt' && left[key] !== undefined);
+  const rightKeys = Object.keys(right).filter((key) => key !== 'receivedAt' && right[key] !== undefined);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => Object.hasOwn(right, key) && right[key] !== undefined && sameJsonValue(left[key], right[key]));
+}
 
 // Without a secret the hub cannot tell its own widget from any other caller, so it
 // must not expose account identity (email/plan/key) to the network. Binding to
@@ -75,20 +115,115 @@ function createHub({
   if (!Number.isFinite(persistIntervalMs) || persistIntervalMs < 0 || persistIntervalMs > 2147483647) {
     throw new RangeError('persistIntervalMs must be a finite number between 0 and 2147483647 milliseconds');
   }
-  const store = readJson(dataFile, { version: 1, devices: {} }) || { version: 1, devices: {} };
-  if (!store.devices || typeof store.devices !== 'object') store.devices = {};
-  // Subscriptions are shared by every device on this hub rather than owned by one
-  // of them, so they sit beside the device map rather than inside it.
-  if (!store.subscriptions || typeof store.subscriptions !== 'object') {
-    store.subscriptions = emptySubscriptionDocument();
-  }
+  const rawStore = readJson(dataFile, { version: 1, devices: {} }) || { version: 1, devices: {} };
+  const store = {
+    version: 1,
+    devices: Object.assign(Object.create(null), rawStore.devices && typeof rawStore.devices === 'object' ? rawStore.devices : {}),
+    // Subscriptions are shared by every device on this hub rather than owned by one
+    // of them, so they sit beside the device map rather than inside it.
+    subscriptions: rawStore.subscriptions && typeof rawStore.subscriptions === 'object'
+      ? rawStore.subscriptions
+      : emptySubscriptionDocument(),
+    syncTitlePolicies: Object.assign(Object.create(null), rawStore.syncTitlePolicies || {}),
+    syncSettings: Object.assign(Object.create(null), rawStore.syncSettings || {}),
+    fixedRanges: Object.create(null),
+    projectPages: Object.create(null),
+    ...(rawStore.savedAt ? { savedAt: rawStore.savedAt } : {})
+  };
   const serverTitlesEnabled = syncSessionTitlesEnabled(syncSessionTitles);
-  store.devices = Object.assign(Object.create(null), store.devices);
-  store.syncTitlePolicies = Object.assign(Object.create(null), store.syncTitlePolicies || {});
-  store.syncSettings = Object.assign(Object.create(null), store.syncSettings || {});
-  store.fixedRanges = Object.assign(Object.create(null), store.fixedRanges || {});
+  const fixedRangesDir = `${dataFile}.fixed-ranges`;
+  const projectPagesDir = `${dataFile}.project-pages`;
+  const fixedRangeHashesCache = new WeakMap();
+  const persistedFixedRangeHashes = new Map();
+  const lastPersistedDeviceReceiptAt = new Map();
+  const dirtyFixedRanges = new Set();
+  const dirtyProjectPages = new Set();
+  let coreDirty = false;
+  const heartbeatPersistMs = Number.isFinite(staleAfterMs) && staleAfterMs > 0
+    ? Math.max(1000, Math.min(300_000, Math.floor(staleAfterMs / 2)))
+    : 300_000;
+
+  function loadSidecars() {
+    let fixedEntries = [];
+    try { fixedEntries = fs.readdirSync(fixedRangesDir, { withFileTypes: true }); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    for (const entry of fixedEntries) {
+      if (!entry.isFile()) continue;
+      const match = entry.name.match(/^([a-f0-9]{64})\.json$/);
+      if (!match) continue;
+      const index = readJson(path.join(fixedRangesDir, entry.name), null);
+      if (!index || typeof index.deviceId !== 'string' || deviceStorageKey(index.deviceId) !== match[1]
+        || typeof index.observedAt !== 'string') continue;
+      if (index.revision === null) {
+        store.fixedRanges[index.deviceId] = {
+          observedAt: index.observedAt,
+          revision: null,
+          pageCount: 0,
+          pages: [],
+          retiredRevisions: Array.isArray(index.retiredRevisions) ? index.retiredRevisions : []
+        };
+        continue;
+      }
+      if (typeof index.revision !== 'string' || !index.ranges || typeof index.ranges !== 'object'
+        || !Array.isArray(index.pageHashes) || !index.pageHashes.every((hash) => typeof hash === 'string' && HEX64_RE.test(hash))) {
+        continue;
+      }
+      const pages = index.pageHashes.map((hash) => readJson(path.join(fixedRangesDir, `${match[1]}-sha256-${hash}.json`), null));
+      if (pages.some((rows) => !Array.isArray(rows))) continue;
+      const snapshot = {
+        observedAt: index.observedAt,
+        revision: index.revision,
+        ranges: index.ranges,
+        pages,
+        titleGeneration: index.titleGeneration ?? null,
+        retiredRevisions: Array.isArray(index.retiredRevisions) ? index.retiredRevisions : []
+      };
+      fixedRangeHashesCache.set(snapshot, index.pageHashes);
+      persistedFixedRangeHashes.set(index.deviceId, new Set(index.pageHashes));
+      store.fixedRanges[index.deviceId] = snapshot;
+    }
+
+    let projectEntries = [];
+    try { projectEntries = fs.readdirSync(projectPagesDir, { withFileTypes: true }); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    for (const entry of projectEntries) {
+      if (!entry.isFile()) continue;
+      const match = entry.name.match(/^([a-f0-9]{64})\.json$/);
+      if (!match) continue;
+      const record = readJson(path.join(projectPagesDir, entry.name), null);
+      if (!record || typeof record.deviceId !== 'string' || deviceStorageKey(record.deviceId) !== match[1]
+        || !record.snapshot || typeof record.snapshot !== 'object') continue;
+      store.projectPages[record.deviceId] = record.snapshot;
+    }
+
+    if (rawStore.fixedRanges && typeof rawStore.fixedRanges === 'object') {
+      coreDirty = true;
+      for (const [id, legacy] of Object.entries(rawStore.fixedRanges)) {
+        if (!legacy || typeof legacy !== 'object') continue;
+        const existing = store.fixedRanges[id];
+        const existingTime = Date.parse(existing?.observedAt);
+        const legacyTime = Date.parse(legacy.observedAt);
+        if (!existing || (Number.isFinite(legacyTime) && (!Number.isFinite(existingTime) || legacyTime > existingTime))) {
+          store.fixedRanges[id] = legacy;
+          dirtyFixedRanges.add(id);
+        }
+      }
+    }
+    if (rawStore.projectPages && typeof rawStore.projectPages === 'object') {
+      coreDirty = true;
+      for (const [id, legacy] of Object.entries(rawStore.projectPages)) {
+        if (!legacy || typeof legacy !== 'object') continue;
+        if (!store.projectPages[id]) {
+          store.projectPages[id] = legacy;
+          dirtyProjectPages.add(id);
+        }
+      }
+    }
+  }
+  loadSidecars();
   const fixedRangeUploads = createFixedRangeUploads();
-  store.projectPages = Object.assign(Object.create(null), store.projectPages || {});
   const projectUploads = createProjectUploads();
   function getProjectPages(id) {
     const snapshot = store.projectPages[id];
@@ -105,10 +240,13 @@ function createHub({
       return { status: 400 };
     }
     const previous = store.projectPages[id];
+    const wasDirty = dirtyProjectPages.has(id);
     store.projectPages[id] = result.snapshot;
+    dirtyProjectPages.add(id);
     try { queuePersist(); } catch (error) {
       if (previous) store.projectPages[id] = previous;
       else delete store.projectPages[id];
+      if (!wasDirty) dirtyProjectPages.delete(id);
       throw error;
     }
     if (statsListeners.size > 0) notifyStatsListeners('all-time-projects');
@@ -163,10 +301,13 @@ function createHub({
 
   function publishFixedRanges(id, snapshot) {
     const previous = store.fixedRanges[id];
+    const wasDirty = dirtyFixedRanges.has(id);
     store.fixedRanges[id] = snapshot;
+    dirtyFixedRanges.add(id);
     try { queuePersist(); } catch (error) {
       if (previous) store.fixedRanges[id] = previous;
       else delete store.fixedRanges[id];
+      if (!wasDirty) dirtyFixedRanges.delete(id);
       throw error;
     }
     if (statsListeners.size > 0) notifyStatsListeners('fixed-ranges');
@@ -181,7 +322,7 @@ function createHub({
 
   // Apply the permission at startup, including records from offline devices.
   // Keep disabled policies as tombstones so re-enabling cannot reuse old tokens.
-  const beforeCleanup = JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]);
+  const beforeCleanup = JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges, store.projectPages]);
   for (const [id, policy] of Object.entries(store.syncTitlePolicies)) {
     if (!serverTitlesEnabled && policy?.enabled === true) store.syncTitlePolicies[id] = suspendTitlePolicy(policy);
   }
@@ -195,20 +336,135 @@ function createHub({
     if (snapshot.titleGeneration && !acceptsSessionTitles(serverTitlesEnabled, store.syncTitlePolicies[id], snapshot.titleGeneration)) {
       store.fixedRanges[id] = redactDailyRangeSnapshot(snapshot, store.devices[id]?.periodWindows?.today?.key)
         || retireFixedRangeSnapshot(snapshot);
+      dirtyFixedRanges.add(id);
     }
   }
-  if (JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]) !== beforeCleanup) persist();
+  for (const [id, record] of Object.entries(store.devices)) {
+    const ts = Date.parse(record?.receivedAt);
+    if (Number.isFinite(ts)) lastPersistedDeviceReceiptAt.set(id, ts);
+  }
+  if (JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges, store.projectPages]) !== beforeCleanup) {
+    coreDirty = true;
+    persist();
+  }
+
+  function pruneDeviceFixedRangePages(deviceKey, keepHashes) {
+    let entries;
+    try { entries = fs.readdirSync(fixedRangesDir, { withFileTypes: true }); } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    const prefix = `${deviceKey}-sha256-`;
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.startsWith(prefix) || !entry.name.endsWith('.json')) continue;
+      const hash = entry.name.slice(prefix.length, -5);
+      if (!keepHashes.has(hash)) fs.rmSync(path.join(fixedRangesDir, entry.name), { force: true });
+    }
+  }
+
+  function persistFixedRangeDevice(id) {
+    const snapshot = store.fixedRanges[id];
+    const key = deviceStorageKey(id);
+    const indexFile = path.join(fixedRangesDir, `${key}.json`);
+    if (!snapshot) {
+      fs.rmSync(indexFile, { force: true });
+      pruneDeviceFixedRangePages(key, new Set());
+      persistedFixedRangeHashes.delete(id);
+      return;
+    }
+    if (snapshot.revision === null) {
+      writeJsonAtomic(indexFile, {
+        version: 1,
+        deviceId: id,
+        observedAt: snapshot.observedAt,
+        revision: null,
+        pageCount: 0,
+        pageHashes: [],
+        retiredRevisions: snapshot.retiredRevisions || []
+      }, 0);
+      pruneDeviceFixedRangePages(key, new Set());
+      persistedFixedRangeHashes.delete(id);
+      return;
+    }
+    let pageHashes = fixedRangeHashesCache.get(snapshot);
+    if (!pageHashes) {
+      pageHashes = snapshot.pages.map(hashFixedRangePage);
+      fixedRangeHashesCache.set(snapshot, pageHashes);
+    }
+    const known = persistedFixedRangeHashes.get(id) || new Set();
+    const written = new Set();
+    for (let i = 0; i < snapshot.pages.length; i += 1) {
+      const hash = pageHashes[i];
+      if (written.has(hash)) continue;
+      const pagePath = path.join(fixedRangesDir, `${key}-sha256-${hash}.json`);
+      if (!known.has(hash) || !fs.existsSync(pagePath)) {
+        writeJsonAtomic(pagePath, snapshot.pages[i], 0);
+      }
+      written.add(hash);
+    }
+    writeJsonAtomic(indexFile, {
+      version: 1,
+      deviceId: id,
+      observedAt: snapshot.observedAt,
+      revision: snapshot.revision,
+      ranges: snapshot.ranges,
+      pageCount: snapshot.pages.length,
+      pageHashes,
+      titleGeneration: snapshot.titleGeneration ?? null,
+      retiredRevisions: snapshot.retiredRevisions || []
+    }, 0);
+    const activeHashes = new Set(pageHashes);
+    pruneDeviceFixedRangePages(key, activeHashes);
+    persistedFixedRangeHashes.set(id, activeHashes);
+  }
+
+  function persistProjectPagesDevice(id) {
+    const snapshot = store.projectPages[id];
+    const filePath = path.join(projectPagesDir, `${deviceStorageKey(id)}.json`);
+    if (!snapshot) {
+      fs.rmSync(filePath, { force: true });
+      return;
+    }
+    writeJsonAtomic(filePath, { version: 1, deviceId: id, snapshot }, 0);
+  }
 
   function persist() {
     store.version = 1;
-    store.savedAt = new Date().toISOString();
-    writeJsonAtomic(dataFile, store, 0);
+    if (coreDirty) {
+      store.savedAt = new Date().toISOString();
+      writeJsonAtomic(dataFile, {
+        version: 1,
+        devices: store.devices,
+        subscriptions: store.subscriptions,
+        syncTitlePolicies: store.syncTitlePolicies,
+        syncSettings: store.syncSettings,
+        savedAt: store.savedAt
+      }, 0);
+      coreDirty = false;
+      for (const [id, record] of Object.entries(store.devices)) {
+        const ts = Date.parse(record?.receivedAt);
+        if (Number.isFinite(ts)) lastPersistedDeviceReceiptAt.set(id, ts);
+        else lastPersistedDeviceReceiptAt.delete(id);
+      }
+      for (const id of [...lastPersistedDeviceReceiptAt.keys()]) {
+        if (!Object.hasOwn(store.devices, id)) lastPersistedDeviceReceiptAt.delete(id);
+      }
+    }
+    for (const id of [...dirtyFixedRanges]) {
+      persistFixedRangeDevice(id);
+      dirtyFixedRanges.delete(id);
+    }
+    for (const id of [...dirtyProjectPages]) {
+      persistProjectPagesDevice(id);
+      dirtyProjectPages.delete(id);
+    }
     clearTimeout(persistTimer);
     persistTimer = null;
     persistPending = false;
   }
 
   function queuePersist() {
+    if (!coreDirty && dirtyFixedRanges.size === 0 && dirtyProjectPages.size === 0) return;
     if (persistIntervalMs === 0) return persist();
     persistPending = true;
     // Admitted HTTP uploads can finish during stop; its final flush owns them.
@@ -376,11 +632,24 @@ function createHub({
     const dayChanged = previous?.periodWindows?.today?.key !== record.periodWindows?.today?.key;
     if (previous?.updatedAt !== record.updatedAt || dayChanged || projectsChanged) fixedRangeUploads.discard(deviceId);
     const snapshot = store.fixedRanges[deviceId];
-    if (projectsChanged && snapshot?.revision) store.fixedRanges[deviceId] = retireFixedRangeSnapshot(snapshot);
+    if (projectsChanged && snapshot?.revision) {
+      store.fixedRanges[deviceId] = retireFixedRangeSnapshot(snapshot);
+      dirtyFixedRanges.add(deviceId);
+    }
     if (previous?.allTimeProjectsRevision !== record.allTimeProjectsRevision) projectUploads.discard(deviceId);
-    if (record.projectsEnabled === false) delete store.projectPages[deviceId];
+    if (record.projectsEnabled === false && Object.hasOwn(store.projectPages, deviceId)) {
+      delete store.projectPages[deviceId];
+      dirtyProjectPages.add(deviceId);
+    }
     store.devices[record.deviceId] = record;
-    queuePersist();
+    const recordChanged = !previous || !sameDeviceRecordIgnoringReceipt(previous, record);
+    const receiptTime = Date.parse(record.receivedAt);
+    const lastPersistedReceipt = lastPersistedDeviceReceiptAt.get(record.deviceId);
+    const heartbeatNeeded = !historyOnly && (!Number.isFinite(lastPersistedReceipt)
+      || !Number.isFinite(receiptTime)
+      || receiptTime - lastPersistedReceipt >= heartbeatPersistMs);
+    if (recordChanged || heartbeatNeeded) coreDirty = true;
+    if (coreDirty || dirtyFixedRanges.size > 0 || dirtyProjectPages.size > 0) queuePersist();
     if (statsListeners.size > 0) notifyStatsListeners('ingest');
     queueStatsBroadcast();
     return withoutFixedRangeObservation(record);
@@ -394,10 +663,16 @@ function createHub({
     const previousRanges = store.fixedRanges[deviceId];
     const previousProjects = store.projectPages[deviceId];
     const previousSavedAt = store.savedAt;
+    const wasCoreDirty = coreDirty;
+    const wasFixedDirty = dirtyFixedRanges.has(deviceId);
+    const wasProjectDirty = dirtyProjectPages.has(deviceId);
     store.syncTitlePolicies[deviceId] = nextTitlePolicy(previousPolicy, false);
     delete store.devices[deviceId];
     delete store.fixedRanges[deviceId];
     delete store.projectPages[deviceId];
+    coreDirty = true;
+    if (previousRanges) dirtyFixedRanges.add(deviceId);
+    if (previousProjects) dirtyProjectPages.add(deviceId);
     try { persist(); } catch (error) {
       if (previousPolicy) store.syncTitlePolicies[deviceId] = previousPolicy;
       else delete store.syncTitlePolicies[deviceId];
@@ -405,6 +680,9 @@ function createHub({
       if (previousRanges) store.fixedRanges[deviceId] = previousRanges;
       if (previousProjects) store.projectPages[deviceId] = previousProjects;
       store.savedAt = previousSavedAt;
+      coreDirty = coreDirty ? wasCoreDirty : true;
+      if (!wasFixedDirty) dirtyFixedRanges.delete(deviceId);
+      if (!wasProjectDirty) dirtyProjectPages.delete(deviceId);
       throw error;
     }
     fixedRangeUploads.discard(deviceId);
@@ -429,11 +707,14 @@ function createHub({
     const next = nextSharedSyncDocument(kind, getSyncSettings(kind), payload);
     const previous = store.syncSettings[kind];
     const previousSavedAt = store.savedAt;
+    const wasCoreDirty = coreDirty;
     store.syncSettings[kind] = next;
+    coreDirty = true;
     try { persist(); } catch (error) {
       if (previous) store.syncSettings[kind] = previous;
       else delete store.syncSettings[kind];
       store.savedAt = previousSavedAt;
+      coreDirty = wasCoreDirty;
       throw error;
     }
     broadcastStats('sync-settings');
@@ -453,19 +734,25 @@ function createHub({
     const previousDevice = store.devices[deviceId];
     const previousRanges = store.fixedRanges[deviceId];
     const previousSavedAt = store.savedAt;
+    const wasCoreDirty = coreDirty;
+    const wasFixedDirty = dirtyFixedRanges.has(deviceId);
     store.syncTitlePolicies[deviceId] = next;
     const scrubTitles = !enabled || (claim && previous?.owner !== owner);
     if (scrubTitles && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
     if (scrubTitles && previousRanges?.titleGeneration) {
       store.fixedRanges[deviceId] = redactDailyRangeSnapshot(previousRanges, previousDevice?.periodWindows?.today?.key)
         || retireFixedRangeSnapshot(previousRanges);
+      dirtyFixedRanges.add(deviceId);
     }
+    coreDirty = true;
     try { persist(); } catch (error) {
       if (previous) store.syncTitlePolicies[deviceId] = previous;
       else delete store.syncTitlePolicies[deviceId];
       if (previousDevice) store.devices[deviceId] = previousDevice;
       if (previousRanges) store.fixedRanges[deviceId] = previousRanges;
       store.savedAt = previousSavedAt;
+      coreDirty = coreDirty ? wasCoreDirty : true;
+      if (!wasFixedDirty) dirtyFixedRanges.delete(deviceId);
       throw error;
     }
     fixedRangeUploads.discard(deviceId);
@@ -512,12 +799,15 @@ function createHub({
     // reverts to the old ones — the worst shape for data that exists nowhere else.
     const previous = store.subscriptions;
     const previousSavedAt = store.savedAt;
+    const wasCoreDirty = coreDirty;
     store.subscriptions = next;
+    coreDirty = true;
     try {
       persist();
     } catch (error) {
       store.subscriptions = previous;
       store.savedAt = previousSavedAt;
+      coreDirty = wasCoreDirty;
       throw error;
     }
     // Same reason ingest() broadcasts: the other devices are holding a copy that
