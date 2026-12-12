@@ -857,7 +857,7 @@ function resolveSessionMetadata(sessionIds, context) {
     const savedCowork = coworkUnavailable && !entry?.cowork && source === COWORK_TITLE_SOURCE;
     const cowork = !!entry?.coworkTitle || savedCowork;
     let title = entry?.title;
-    const savedCode = !entry && source !== COWORK_TITLE_SOURCE && store.codeUnavailable(sessionId);
+    const savedCode = title === undefined && source !== COWORK_TITLE_SOURCE && store.codeUnavailable(sessionId);
     if (savedCowork || savedCode) {
       title = isDesktopSource(cached?.catalogTitleSource) ? cached.catalogTitle
         : isDesktopSource(source) ? deps.t3Titles?.[key] : '';

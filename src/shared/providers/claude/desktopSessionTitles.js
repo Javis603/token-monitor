@@ -140,7 +140,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcrip
     for (const entry of entries.values()) {
       const id = entry.cliSessionId;
       if (!ids.has(id)) continue;
-      const match = metadata.get(id) || { title: '', cowork: false };
+      const match = metadata.get(id) || { cowork: false };
       const title = entry.title.trim();
       if (cowork) {
         match.cowork = true;
@@ -148,6 +148,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcrip
         match.userSelectedFolders = entry.userSelectedFolders;
         if (title) match.coworkTitle = title;
       }
+      // An empty Code title is a clear. A project-only Cowork match leaves the title absent.
       if (!cowork || title) match.title = title;
       metadata.set(id, match);
     }
@@ -181,7 +182,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcrip
 function readDesktopSessionTitles(homeDir, sessionIds, localAppData) {
   const { metadata, unavailableSessionIds } = readDesktopSessionMetadata(homeDir, sessionIds, localAppData);
   const titles = new Map();
-  for (const [id, entry] of metadata) titles.set(id, entry.title);
+  for (const [id, entry] of metadata) titles.set(id, entry.title ?? '');
   return { titles, unavailableSessionIds };
 }
 

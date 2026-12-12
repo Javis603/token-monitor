@@ -1826,6 +1826,23 @@ test('a Code title remains a fallback when Cowork supplies only a project', asyn
   }
 });
 
+test('a Cowork project keeps a saved Code title through a cold read error but not a clear', async (t) => {
+  const key = 'claude:matched';
+  const fallback = { t3Titles: { [key]: 'Saved' }, catalogTitleSources: { [key]: 'claude-desktop' } };
+  const { file, write, collect, anchor } = coworkFixture(t, { fallback });
+  write(['/work/selected'], '');
+  const code = file.replace('local-agent-mode-sessions', 'claude-code-sessions');
+  fs.mkdirSync(path.dirname(code), { recursive: true });
+  fs.writeFileSync(code, '{');
+  const row = await collect();
+  assert.deepEqual([row.title, row.projectLabel], ['Saved', 'selected']);
+  assert.equal(anchor().t3Titles[key], 'Saved');
+  fs.writeFileSync(path.join(path.dirname(code), 'local_other_broken.json'), '{');
+  fs.writeFileSync(code, JSON.stringify({ cliSessionId: 'matched', title: '' }));
+  assert.ok(!(await collect()).title);
+  assert.equal(anchor().t3Titles[key], null);
+});
+
 test('Desktop misses discover in-place relinks without requesting the old ID', (t) => {
   const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
   const { home, file } = coworkFixture(t);
