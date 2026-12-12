@@ -150,8 +150,13 @@ test('Worker clears cached stream records on title revocation and last disconnec
   }, { 'x-token-monitor-response': 'minimal' }));
   await hub.flushBroadcast();
   assert.match(JSON.stringify(await hub.listDevices()), /private session/);
+  const originalBytes = hub.deviceHeads.get('a').bytes;
+  assert.equal(originalBytes, Buffer.byteLength(JSON.stringify(await hub.state.storage.get('dev:a'))));
   await hub.setSyncTitlePolicy('a', false);
   assert.doesNotMatch(JSON.stringify(await hub.listDevices()), /private session/);
+  const stored = await hub.state.storage.get('dev:a');
+  assert.equal(hub.deviceHeads.get('a').bytes, Buffer.byteLength(JSON.stringify(stored)));
+  assert.ok(hub.deviceHeads.get('a').bytes < originalBytes);
   hub.dropClient(client);
   assert.equal(hub.streamDevices, null);
 });

@@ -30,7 +30,7 @@ const MAX_STREAM_DEVICE_BYTES = 4 * 1024 * 1024;
 
 // Page admission only needs the committed observation and feature flags.
 // Keep these separate from session details, history and title consent.
-function deviceHead(record, bytes) {
+function deviceHead(record, bytes = new TextEncoder().encode(JSON.stringify(record)).byteLength) {
   const { updatedAt, fixedRangeObservedAt, periodWindows, projectsEnabled,
     allTimeProjectsOmitted, allTimeProjectsRevision } = record;
   return { updatedAt, fixedRangeObservedAt, periodWindows, projectsEnabled,
@@ -467,8 +467,7 @@ export class HubDO {
   }
 
   async setSyncTitlePolicy(deviceId, enabled, owner, claim) {
-    let changed = false;
-    const policy = await this.mutate(() => this.withStorageTransaction(async (storage) => {
+    const { policy, changed } = await this.mutate(() => this.withStorageTransaction(async (storage) => {
       if (enabled === true && !this.syncSessionTitles) {
         const error = new Error('session title sync is disabled on the server');
         error.code = 'forbidden';
@@ -477,13 +476,17 @@ export class HubDO {
       const key = `${TITLE_POLICY_PREFIX}${deviceId}`;
       const previous = await storage.get(key);
       const { current: next, changed: policyChanged } = syncContent.updateTitlePolicy(previous, enabled, owner, claim);
-      if (!policyChanged) return next;
+      if (!policyChanged) return { policy: next, changed: false };
       this.uploadBaselines.forget(deviceId);
       await storage.put(key, next);
+      let head;
       if (!enabled || (claim && previous?.owner !== owner)) {
-        this.streamDevices = null;
         const record = await storage.get(`dev:${deviceId}`);
-        if (record) await storage.put(`dev:${deviceId}`, stripSessionTextFromDeviceRecord(record));
+        if (record) {
+          const safe = stripSessionTextFromDeviceRecord(record);
+          await storage.put(`dev:${deviceId}`, safe);
+          head = deviceHead(safe);
+        }
         const rangeKey = `fixedRanges:${deviceId}`;
         const rangeIndex = await storage.get(rangeKey);
         if (rangeIndex?.titleGeneration) {
@@ -491,8 +494,13 @@ export class HubDO {
         }
       }
       this.fixedRangeUploads.discard(deviceId);
-      changed = true;
-      return next;
+      return { policy: next, changed: true, head };
+    }).then(result => {
+      if (result.head) {
+        this.deviceHeads.set(deviceId, result.head);
+        this.streamDevices = null;
+      }
+      return result;
     }));
     // Agents revalidate an enabled policy every minute; that stores nothing, so
     // only a stored change broadcasts, matching the Node Hub.
@@ -908,8 +916,8 @@ export class HubDO {
             && next.history.summary?.activeDaysComplete === true;
           const storageKey = `dev:${next.deviceId}`;
           const encoder = new TextEncoder();
-          const storageBytes = encoder.encode(storageKey).byteLength
-            + encoder.encode(JSON.stringify(next)).byteLength;
+          const bodyBytes = encoder.encode(JSON.stringify(next)).byteLength;
+          const storageBytes = encoder.encode(storageKey).byteLength + bodyBytes;
           if (storageBytes > MAX_DEVICE_STORAGE_BYTES) {
             throw Object.assign(new Error('payload_too_large'), { status: 413, code: 'payload_too_large' });
           }
@@ -936,7 +944,7 @@ export class HubDO {
           } else {
             await this.state.storage.put(storageKey, next);
           }
-          this.deviceHeads.set(next.deviceId, deviceHead(next, storageBytes));
+          this.deviceHeads.set(next.deviceId, deviceHead(next, next.fixedRangeObservedAt ? undefined : bodyBytes));
           if (this.streamDevices) {
             if (this.streamDevices.has(storageKey) && this.streamFits()) this.streamDevices.set(storageKey, next);
             else this.streamDevices = null;
