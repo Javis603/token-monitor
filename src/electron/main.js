@@ -3044,6 +3044,7 @@ function exportIntervalMs() {
 let suppressNextBlurHide = false;
 let recentPopoverBlur = null;
 const providerTrayIcons = {};
+const trayIconSources = new WeakMap();
 let registeredWindowToggleShortcut = '';
 let windowToggleShortcutRegistered = false;
 let defaultTrayIcon = null;
@@ -5174,8 +5175,6 @@ function updateTrayDisplay({ wakeRenderer = true } = {}) {
     && providerTrayIcons[mode];
   const customImageMode = mode === 'custom' && providerTrayIcons.custom;
   const text = trayImageMode || customImageMode ? '' : limitText;
-  if (trayShowsTitle(process.platform)) tray.setTitle(text);
-  tray.setToolTip('');
   // Icon: rendered bars image in bar modes, otherwise the app icon.
   let icon = null;
   if (barsImageMode || trayImageMode || customImageMode) {
@@ -5184,8 +5183,22 @@ function updateTrayDisplay({ wakeRenderer = true } = {}) {
     const usageIconId = pickUsageTrayIconId(visibleStats, mode, Object.keys(providerTrayIcons));
     if (usageIconId) icon = providerTrayIcons[usageIconId];
   }
-  tray.setImage(icon || getDefaultTrayIcon());
+  icon ||= getDefaultTrayIcon();
+  if (process.platform === 'darwin') {
+    const previous = appliedMacTrayAppearance.get(tray);
+    if (previous && previous.text === text && previous.icon === icon) return;
+    if (previous?.text !== text) tray.setTitle(text);
+    if (!previous) tray.setToolTip('');
+    if (!previous || previous.icon !== icon) tray.setImage(icon);
+    appliedMacTrayAppearance.set(tray, { text, icon });
+    return;
+  }
+  if (trayShowsTitle(process.platform)) tray.setTitle(text);
+  tray.setToolTip('');
+  tray.setImage(icon);
 }
+
+const appliedMacTrayAppearance = new WeakMap();
 
 function recordDiagnosticEvent(event) {
   diagnosticJournal.record({
@@ -9495,6 +9508,9 @@ app.whenReady().then(() => {
         continue;
       }
       if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png')) continue;
+      const template = shouldUseTemplateTrayIcon(id, process.platform, settings?.showTrayProviderBadge);
+      const previous = trayIconSources.get(providerTrayIcons[id]);
+      if (process.platform === 'darwin' && previous?.dataUrl === dataUrl && previous.template === template) continue;
       const img = nativeImage.createFromDataURL(dataUrl);
       if (img.isEmpty()) continue;
       // Resize by height only; aspect ratio is preserved, so wide bar-style
@@ -9508,7 +9524,8 @@ app.whenReady().then(() => {
         platform: process.platform,
         scaleFactor: screen.getPrimaryDisplay().scaleFactor
       });
-      if (shouldUseTemplateTrayIcon(id, process.platform, settings?.showTrayProviderBadge)) sized.setTemplateImage(true);
+      if (template) sized.setTemplateImage(true);
+      if (process.platform === 'darwin') trayIconSources.set(sized, { dataUrl, template });
       providerTrayIcons[id] = sized;
     }
     updateTrayDisplay();
