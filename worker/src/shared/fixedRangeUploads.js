@@ -152,6 +152,7 @@ function createFixedRangeUploads() {
       catch (_) { return { status: 400 }; }
     }
     let rowsInput = payload.rows;
+    let baseHash;
     if (payload.delta !== undefined) {
       const delta = payload.delta;
       if (!delta || typeof delta !== 'object' || rowsInput !== undefined
@@ -162,9 +163,16 @@ function createFixedRangeUploads() {
         return { status: 409 };
       }
       const baseRows = published.pages?.[delta.basePage] ?? published.baseRows;
-      if (!Array.isArray(baseRows)) return { status: 409 };
-      rowsInput = applyFixedRangePageDelta(delta, baseRows);
-      if (!rowsInput) return { status: 400 };
+      if (Array.isArray(baseRows)) {
+        rowsInput = applyFixedRangePageDelta(delta, baseRows);
+        if (!rowsInput) return { status: 400 };
+      } else {
+        if (published.revision === revision || !Number.isInteger(published.pageCount)
+          || delta.basePage >= published.pageCount) return { status: 409 };
+        baseHash = published.pageHashes?.[delta.basePage];
+        if (!Array.isArray(delta.upsert) || !Array.isArray(delta.remove)) return { status: 400 };
+        if (!baseHash || delta.upsert.length || delta.remove.length) return { status: 409, needsBaseRows: true };
+      }
     }
     const admitPage = (/** @type {number} */ totalPages) => {
       if (totalPages === 0) return Array.isArray(rowsInput) && rowsInput.length === 0 ? [] : null;
@@ -203,7 +211,22 @@ function createFixedRangeUploads() {
       || stage.titleGeneration !== titleGeneration || stage.projectsEnabled !== projectsEnabled) {
       return { status: 409 };
     }
-    const page = admitPage(stage.totalPages);
+    // Only a whole, previously admitted range proves row identity and uniqueness
+    // without reading any rows. Mixed pages still need cross-page validation.
+    let page;
+    if (baseHash && published) {
+      const name = Object.keys(stage.ranges).find(key => stage.ranges[key].firstPage === payload.page
+        && stage.ranges[key].pageCount === 1);
+      const before = name && published.ranges[name];
+      const after = name && stage.ranges[name];
+      if (!before || before.pageCount !== 1 || before.firstPage !== payload.delta.basePage
+        || before.start !== after.start || before.end !== after.end
+        || before.sessions !== after.sessions || before.projects !== after.projects
+        || (!projectsEnabled && before.projects)) return { status: 409, needsBaseRows: true };
+      page = { hash: baseHash };
+    } else {
+      page = admitPage(stage.totalPages);
+    }
     if (payload.page < stage.pages.length) {
       if (!indexMatches(stage.ranges, stage.totalPages) || !page || !sameJson(page, stage.pages[payload.page])) {
         return { status: 409 };
@@ -218,6 +241,7 @@ function createFixedRangeUploads() {
     }
     for (const [name, entry] of Object.entries(stage.ranges)) {
       const rangePages = pages.slice(entry.firstPage, entry.firstPage + entry.pageCount);
+      if (rangePages.length === 1 && rangePages[0].hash) continue;
       if (!decodeFixedRangePeriod(stage.ranges, rangePages, name)) return { status: 400 };
     }
     stages.delete(deviceId);

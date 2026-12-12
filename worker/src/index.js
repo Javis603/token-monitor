@@ -26,6 +26,16 @@ const CORS_HEADERS = {
 // SQLite Durable Object storage allows 8 MB for the key and its value. Keep
 // headroom for the serializer's per-value overhead.
 const MAX_DEVICE_STORAGE_BYTES = 7 * 1024 * 1024;
+const MAX_STREAM_DEVICE_BYTES = 4 * 1024 * 1024;
+
+// Page admission only needs the committed observation and feature flags.
+// Keep these separate from session details, history and title consent.
+function deviceHead(record, bytes) {
+  const { updatedAt, fixedRangeObservedAt, periodWindows, projectsEnabled,
+    allTimeProjectsOmitted, allTimeProjectsRevision } = record;
+  return { updatedAt, fixedRangeObservedAt, periodWindows, projectsEnabled,
+    allTimeProjectsOmitted, allTimeProjectsRevision, bytes };
+}
 
 function jsonResponse(status, payload, extra = {}, request = null) {
   const body = JSON.stringify(payload);
@@ -147,6 +157,7 @@ export class HubDO {
     this.uploadBaselines = uploadDelta.createUploadBaselines();
     this.fixedRangeUploads = fixedRangeUploads.createFixedRangeUploads();
     this.projectUploads = projectPages.createProjectUploads();
+    this.unchangedProjectPages = new WeakMap();
     this.env = env;
     this.sseClients = new Set();
     this.heartbeatTimer = null;
@@ -180,6 +191,10 @@ export class HubDO {
     const existingHashes = new Set(previous?.pageHashes);
     const pageHashes = [];
     for (const rows of pages) {
+      if (rows.hash) {
+        pageHashes.push(rows.hash);
+        continue;
+      }
       const digest = await crypto.subtle.digest('SHA-256', this.encoder.encode(JSON.stringify(rows, sortJsonObjectKeys)));
       const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
       if (!existingHashes.has(hash)) {
@@ -231,13 +246,15 @@ export class HubDO {
       catch (error) { return jsonResponse(error.status === 413 ? 413 : 400, { error: 'bad_project_page' }); }
       const result = await this.mutate(async () => {
         const storage = this.state.storage;
-        const device = await storage.get(`dev:${id}`);
+        const device = this.deviceHeads.get(id);
         const previous = await storage.get(key);
         const baseRows = payload?.baseRevision && previous?.revision === payload.baseRevision
           && Number.isInteger(payload.page) && payload.page >= 0 && payload.page < previous.pageCount
           ? await storage.get(`projectPage:${id}:${payload.page}`) : undefined;
         const expanded = projectPages.expandProjectPage(payload, previous?.revision, baseRows);
         if (!expanded) return { status: 409 };
+        // Track only server-expanded arrays. The upload stage owns their lifetime.
+        if (baseRows && !payload.changes.length) this.unchangedProjectPages.set(expanded.rows, previous.revision);
         const result = this.projectUploads.accept(id, expanded, device, previous);
         if (result.snapshot) {
           const { pages, ...index } = result.snapshot;
@@ -245,8 +262,13 @@ export class HubDO {
           const revision = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
           if (revision !== index.revision) return { status: 400 };
           await this.withStorageTransaction(async storage => {
-            await this.clearProjectPages(storage, id, previous);
-            for (const [page, rows] of pages.entries()) await storage.put(`projectPage:${id}:${page}`, rows);
+            for (const [page, rows] of pages.entries()) {
+              if (previous && this.unchangedProjectPages.get(rows) === previous.revision) continue;
+              await storage.put(`projectPage:${id}:${page}`, rows);
+            }
+            for (let page = pages.length; page < previous?.pageCount; page++) {
+              await storage.delete(`projectPage:${id}:${page}`);
+            }
             await storage.put(key, index);
           });
         }
@@ -258,7 +280,7 @@ export class HubDO {
     if (request.method === 'GET') {
       return this.mutate(async () => {
         const storage = this.state.storage;
-        const device = await storage.get(`dev:${id}`);
+        const device = this.deviceHeads.get(id);
         const index = await storage.get(key);
         const snapshot = projectPages.projectSnapshotMatches(device, index) ? index : undefined;
         const { status, body, page } = projectPages.projectPageResponse(snapshot, url.searchParams.get('revision'), url.searchParams.get('page'));
@@ -282,7 +304,7 @@ export class HubDO {
       const result = await this.mutate(() => this.withStorageTransaction(async (storage) => {
         const pages = fixedRangeUploads.fixedRangeRequestPages(payload);
         if (!pages) return jsonResponse(400, { error: 'bad_fixed_range_page' });
-        const device = await storage.get(`dev:${deviceId}`);
+        const device = this.deviceHeads.get(deviceId);
         const policy = await storage.get(`${TITLE_POLICY_PREFIX}${deviceId}`);
         const preserveTitles = syncContent.acceptsSessionTitles(this.syncSessionTitles, policy, pages[0]?.sessionTitleSyncGeneration);
         const previous = await storage.get(key);
@@ -294,13 +316,13 @@ export class HubDO {
               : page.page < previous.pageCount
                 ? await storage.get(fixedRangePageKey(deviceId, previous, page.page)) : undefined;
             published = { ...previous, rows };
-          } else if (previous?.revision && previous.revision === page?.delta?.baseRevision
-            && Number.isSafeInteger(page.delta.basePage) && page.delta.basePage >= 0
-            && page.delta.basePage < previous.pageCount) {
-            const baseRows = await storage.get(fixedRangePageKey(deviceId, previous, page.delta.basePage));
-            published = { ...previous, baseRows };
           }
           accepted = this.fixedRangeUploads.accept(deviceId, page, device, preserveTitles, published);
+          if (accepted.needsBaseRows) {
+            const baseRows = await storage.get(fixedRangePageKey(deviceId, previous, page.delta.basePage));
+            if (!baseRows) return jsonResponse(409, { error: 'fixed_range_revision_mismatch' });
+            accepted = this.fixedRangeUploads.accept(deviceId, page, device, preserveTitles, { ...previous, baseRows });
+          }
           if (accepted.status !== 200) return jsonResponse(accepted.status, {
             error: accepted.status === 409 ? 'fixed_range_revision_mismatch' : 'bad_fixed_range_page'
           });
@@ -315,9 +337,8 @@ export class HubDO {
       return result;
     }
     if (request.method !== 'GET') return jsonResponse(405, { error: 'method_not_allowed' });
-    const [index, device] = await Promise.all([
-      this.state.storage.get(key), this.state.storage.get(`dev:${deviceId}`)
-    ]);
+    const index = await this.state.storage.get(key);
+    const device = this.deviceHeads.get(deviceId);
     if (!index?.revision || !fixedRangeUploads.hasCurrentFixedRangeObservation(device) || index.observedAt !== device.updatedAt
       || !rangesMatchDeviceDay(index.ranges, device.periodWindows?.today?.key)) {
       return jsonResponse(404, { error: 'not_found' });
@@ -380,7 +401,8 @@ export class HubDO {
   async cleanTitlePrivacy() {
     this.uploadBaselines.clear();
     const enabled = this.syncSessionTitles;
-    await this.withStorageTransaction(async (storage) => {
+    this.deviceHeads = await this.withStorageTransaction(async (storage) => {
+      const heads = new Map();
       const policies = await storage.list({ prefix: TITLE_POLICY_PREFIX });
       for (const [key, policy] of policies) {
         if (key.startsWith(TITLE_POLICY_PREFIX) && !enabled && policy?.enabled === true) {
@@ -402,9 +424,13 @@ export class HubDO {
         const safe = stripSessionTextFromDeviceRecord(record, {
           preserveSessionTitles: enabled && syncContent.normalizeTitlePolicy(policy).enabled
         });
-        if (JSON.stringify(safe) !== JSON.stringify(record)) await storage.put(key, safe);
+        const body = JSON.stringify(safe);
+        if (body !== JSON.stringify(record)) await storage.put(key, safe);
+        heads.set(key.slice(4), deviceHead(safe, this.encoder.encode(body).length));
       }
+      return heads;
     });
+    this.streamDevices = null;
     this.titlePrivacyServerEnabled = enabled;
   }
 
@@ -455,6 +481,7 @@ export class HubDO {
       this.uploadBaselines.forget(deviceId);
       await storage.put(key, next);
       if (!enabled || (claim && previous?.owner !== owner)) {
+        this.streamDevices = null;
         const record = await storage.get(`dev:${deviceId}`);
         if (record) await storage.put(`dev:${deviceId}`, stripSessionTextFromDeviceRecord(record));
         const rangeKey = `fixedRanges:${deviceId}`;
@@ -494,8 +521,27 @@ export class HubDO {
 
   async listDevices() {
     await this.ensureTitlePrivacy();
+    if (this.streamDevices) return Array.from(this.streamDevices.values());
+    // Warm the stream snapshot in the write lane so a late list cannot undo
+    // a concurrent ingest or title scrub. Preserve storage's device ordering.
+    if (this.sseClients.size && this.streamFits()) {
+      return this.mutate(async () => {
+        const entries = this.streamDevices || await this.state.storage.list({ prefix: 'dev:' });
+        if (this.sseClients.size && this.streamFits()) this.streamDevices = entries;
+        return Array.from(entries.values());
+      });
+    }
     const entries = await this.state.storage.list({ prefix: 'dev:' });
     return Array.from(entries.values());
+  }
+
+  streamFits() {
+    let total = 0;
+    for (const { bytes } of this.deviceHeads.values()) {
+      total += bytes;
+      if (total > MAX_STREAM_DEVICE_BYTES) return false;
+    }
+    return true;
   }
 
   async getStats(devices) {
@@ -577,6 +623,7 @@ export class HubDO {
       this.heartbeatTimer = null;
     }
     if (this.sseClients.size === 0) {
+      this.streamDevices = null;
       this.lastSseContentKey = '';
       this.lastSseStats = null;
       this.sseGeneration++;
@@ -699,14 +746,13 @@ export class HubDO {
     await this.ensureTitlePrivacy();
 
     if (url.pathname === '/api/health') {
-      const devices = await this.listDevices();
       return jsonResponse(200, {
         ok: true,
         role: 'hub',
         runtime: 'cloudflare-worker',
         version: 1,
         hubBuild: hubBuildIdentity.currentHubBuild('cloudflare-worker'),
-        deviceCount: devices.length,
+        deviceCount: this.deviceHeads.size,
         secretRequired: Boolean(this.secret),
         now: new Date().toISOString()
       }, {}, request);
@@ -890,6 +936,11 @@ export class HubDO {
           } else {
             await this.state.storage.put(storageKey, next);
           }
+          this.deviceHeads.set(next.deviceId, deviceHead(next, storageBytes));
+          if (this.streamDevices) {
+            if (this.streamDevices.has(storageKey) && this.streamFits()) this.streamDevices.set(storageKey, next);
+            else this.streamDevices = null;
+          }
           if (existing?.allTimeProjectsRevision !== next.allTimeProjectsRevision) this.projectUploads.discard(deviceId);
           if (next.allTimeProjectsRevision) {
             const index = await this.state.storage.get(`projectIndex:${deviceId}`);
@@ -1003,6 +1054,9 @@ export class HubDO {
         await storage.delete(rangeKey);
         await storage.delete(`fixedRangeRevision:${deviceId}`);
         this.fixedRangeUploads.discard(deviceId);
+      }).then(() => {
+        this.deviceHeads.delete(deviceId);
+        this.streamDevices?.delete(`dev:${deviceId}`);
       }));
       this.broadcast('delete').catch(() => {});
       return jsonResponse(200, { ok: true, deviceId });

@@ -110,6 +110,52 @@ function collectSse(response, events) {
   })();
 }
 
+test('Worker keeps health and live broadcasts off full device scans between writes', async t => {
+  const hub = await createHub();
+  await hub.ready;
+  const lists = t.mock.method(hub.state.storage, 'list');
+  const scans = () => lists.mock.calls.filter(call => call.arguments[0]?.prefix === 'dev:').length;
+  const count = async () => (await (await hub.fetch(new Request('https://hub.example/api/health'))).json()).deviceCount;
+  const post = totalTokens => hub.fetch(ingestRequest({ deviceId: 'a', today: { totalTokens } },
+    { 'x-token-monitor-response': 'minimal' }));
+  await post(3);
+  assert.equal(await count(), 1);
+  assert.equal(scans(), 0);
+  const client = { writer: { write() {}, close() {} } };
+  hub.sseClients.add(client);
+  t.after(() => hub.dropClient(client));
+  await hub.flushBroadcast();
+  const before = scans();
+  await post(5);
+  await hub.flushBroadcast();
+  assert.equal(hub.lastSseStats.devices[0].periods.today.totalTokens, 5);
+  assert.equal(scans(), before);
+  await hub.fetch(new Request('https://hub.example/api/devices/a', {
+    method: 'DELETE', headers: { authorization: 'Bearer shh' }
+  }));
+  assert.equal(await count(), 0);
+  assert.deepEqual(await hub.listDevices(), []);
+});
+
+test('Worker clears cached stream records on title revocation and last disconnect', async t => {
+  const hub = await createHub();
+  hub.env.TOKEN_MONITOR_SYNC_SESSION_TITLES = 'true';
+  await hub.ensureTitlePrivacy();
+  const policy = await hub.setSyncTitlePolicy('a', true);
+  const client = { writer: { write() {}, close() {} } };
+  hub.sseClients.add(client);
+  t.after(() => hub.dropClient(client));
+  await hub.fetch(ingestRequest({ deviceId: 'a', sessionTitleSyncGeneration: policy.generation,
+    today: { sessions: { 'codex:x': { client: 'codex', sessionId: 'x', title: 'private session' } } }
+  }, { 'x-token-monitor-response': 'minimal' }));
+  await hub.flushBroadcast();
+  assert.match(JSON.stringify(await hub.listDevices()), /private session/);
+  await hub.setSyncTitlePolicy('a', false);
+  assert.doesNotMatch(JSON.stringify(await hub.listDevices()), /private session/);
+  hub.dropClient(client);
+  assert.equal(hub.streamDevices, null);
+});
+
 test('the Worker negotiates compact ingest acknowledgements and gzip JSON', async () => {
   const hub = await createHub();
   const sampleAt = utcTodayAt('10:00:00.000');
