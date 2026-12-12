@@ -95,9 +95,6 @@ const els = {
   breakdown: document.getElementById('dashBreakdown'),
   breakdownSummary: document.getElementById('dashBreakdownSummary'),
   dailyLedger: document.getElementById('dashDailyLedger'),
-  dailyChanges: document.getElementById('dashDailyChanges'),
-  ledgerBack: document.getElementById('dashLedgerBack'),
-  ledgerModeBtns: Array.from(document.querySelectorAll('[data-ledger]')),
   ledgerMeta: document.getElementById('dashLedgerMeta'),
   rangeSelect: document.getElementById('rangeSelect'),
   chart: document.getElementById('dashChart'),
@@ -186,8 +183,6 @@ const state = {
   rateMode: 'speed',
   breakdownMode: 'both',
   breakdownMetric: 'tokens',
-  ledgerMode: 'changes',
-  selectedDay: null,
   workMode: 'sessions',
   soloKey: null,
   trendSelection: { client: new Set(), model: new Set() },
@@ -780,7 +775,6 @@ function populateRangeSelect() {
       if (state.range === nextRange) return;
       hideTooltip();
       state.range = nextRange;
-      state.selectedDay = null;
       state.motion = 'range';
       activateSegButton(buttons, btn);
       render();
@@ -895,134 +889,34 @@ function renderLegend(model, daily) {
   });
 }
 
-function renderDailyChanges(rows, axis) {
-  const mode = rows.length ? state.ledgerMode : 'table';
-  els.ledgerModeBtns.forEach(button => {
-    const active = button.dataset.ledger === mode;
-    setSegmentPressed(button, active);
-    button.disabled = !rows.length && !active;
-  });
-  els.dailyChanges.classList.toggle('hidden', mode !== 'changes');
-  els.ledgerBack?.classList.toggle('hidden', mode !== 'changes' || !rows.some(row => row.date === state.selectedDay));
-  els.dailyLedger.classList.toggle('hidden', mode === 'changes');
-  els.chart.querySelector('.bar-hover.is-selected')?.classList.remove('is-selected');
-  if (mode !== 'changes') return false;
-
-  const today = todayKey();
-  const day = rows.find(row => row.date === state.selectedDay);
-  if (!day) {
-    state.selectedDay = null;
-    renderChangeHighlights(rows, axis, today);
-    return true;
-  }
-  const index = rows.indexOf(day);
-  const bar = state.chartModel?.bars?.find(entry => entry.label === day.date);
-  if (bar) els.chart.querySelector(`.bar-hover[data-i="${bar.index}"]`)?.classList.add('is-selected');
-
-  const previous = day.previous;
-  const metric = state.trendMetric;
-  const incomplete = day.unpricedTokens > 0 || previous?.unpricedTokens > 0;
-  const compare = previous && (metric !== 'cost' || !incomplete);
-  const changes = compare ? modelApi.dailyChanges(day, axis, metric)
-    : Object.entries(modelApi.trendSeriesMap(day.raw, axis))
-      .map(([id, entry]) => ({ id, value: entry[metric] }))
-      .filter(row => row.value > 0).sort((a, b) => b.value - a.value);
-  const peak = Math.abs(changes[0]?.value || 0);
-  const formatChange = value => {
-    const sign = !compare || !value ? '' : value > 0 ? '+' : '−';
-    const amount = metric === 'cost' ? formatCost(Math.abs(value)) : formatCompact(Math.abs(value));
-    return sign + amount;
-  };
-  const changeRows = changes.map(({ id, value }) => {
-    const label = id == null ? t('dashboard.tooltip.unclassified') : axis === 'model' ? id : modelApi.clientDisplayLabel(id);
-    const color = id == null ? 'var(--muted)' : colorFor(id);
-    return `<div class="dash-change-row"><span class="dash-bd-name-text">${escapeHtml(label)}</span>`
-      + `<div class="dash-change-track${value < 0 ? ' is-negative' : ''}"><i data-c="${color}" data-w="${Math.abs(value) / peak}"></i></div>`
-      + `<span class="dash-bd-val">${escapeHtml(formatChange(value))}</span></div>`;
-  }).join('');
-  const metricRow = key => {
-    const format = row => row[key] == null ? '—' : key === 'cost' ? formatCost(row.cost, row.unpricedTokens) : formatCompact(row.tokens);
-    const delta = previous?.[key] > 0 && day[key] != null && !(key === 'cost' && incomplete) ? (day[key] / previous[key] - 1) * 100 : null;
-    const change = delta == null ? '—' : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
-    return `<div class="dash-change-stat"><span>${escapeHtml(t('dashboard.heatmap.' + key))}</span>`
-      + `<span>${previous ? escapeHtml(format(previous)) : '—'}</span><strong>${escapeHtml(format(day))}</strong><span>${change}</span></div>`;
-  };
-  const step = (row, dir) => `<button type="button" class="dash-change-step" data-step="${dir}"`
-    + ` aria-label="${escapeHtml(row?.date || t(dir === 1 ? 'sessions.pagePrevious' : 'sessions.pageNext'))}"${row ? '' : ' disabled'}`
-    + `><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M8 2L4 6L8 10" stroke="currentColor" fill="none" stroke-width="1.5"/></svg></button>`;
-  els.ledgerMeta.textContent = day.date === today ? `${day.date} · ${t('dashboard.ledger.partial')}` : day.date;
-  const title = compare ? t(axis === 'model' ? 'dashboard.ledger.byModel' : 'dashboard.ledger.byTool') : t('dashboard.stack.' + axis);
-  const net = compare ? formatChange(day[metric] - (previous[metric] || 0)) : '';
-  const html = `<div class="dash-change-summary"><div class="dash-change-stat is-head">`
-    + `<div>${step(rows[index + 1], 1)}${step(rows[index - 1], -1)}</div>`
-    + `<span>${previous ? escapeHtml(shortDate(previous.date)) : '—'}</span><span>${escapeHtml(shortDate(day.date))}</span><span>${escapeHtml(t('dashboard.ledger.delta'))}</span></div>`
-    + metricRow(metric) + metricRow(metric === 'tokens' ? 'cost' : 'tokens') + '</div>'
-    + `<div class="dash-change-series${compare ? '' : ' is-total'}"><div class="dash-change-heading"><span>${escapeHtml(title)} · ${escapeHtml(t('dashboard.heatmap.' + metric))}</span><strong>${escapeHtml(net)}</strong></div>`
-    + (changeRows || (compare ? escapeHtml(t('dashboard.ledger.noChange')) : '—')) + '</div>';
-  if (patchDashboardMarkup(els.dailyChanges, html)) applySwatchColors(els.dailyChanges);
-  els.dailyChanges.querySelectorAll('[data-step]').forEach(button => {
-    button.onclick = () => {
-      state.selectedDay = rows[index + Number(button.dataset.step)].date;
-      renderDailyChanges(rows, axis);
-    };
-  });
-  return true;
-}
-
-function renderChangeHighlights(rows, axis, today) {
-  const metric = state.trendMetric;
-  const { rises, falls, comparable } = modelApi.largestDailyChanges(rows, metric, today);
-  const signed = value => (value > 0 ? '+' : '−') + (metric === 'cost'
-    ? formatCost(Math.abs(value)) : formatCompact(Math.abs(value)));
-  const group = (key, list) => {
-    const items = list.map(({ row, delta }) => {
-      const driver = modelApi.dailyChanges(row, axis, metric).find(change => change.value * delta > 0);
-      const id = driver?.id;
-      const label = id == null ? t('dashboard.tooltip.unclassified') : axis === 'model' ? id : modelApi.clientDisplayLabel(id);
-      const date = state.range === 'all' || Number(state.range) >= 365 ? row.date : shortDate(row.date);
-      const source = driver
-        ? `<span class="dash-bd-name"><i class="dash-bd-swatch" data-c="${id == null ? 'var(--muted)' : colorFor(id)}"></i>`
-          + `<span class="dash-bd-name-text">${escapeHtml(label)}</span>${escapeHtml(signed(driver.value))}</span>`
-        : '<span></span>';
-      return `<button type="button" class="dash-change-pick" data-pick-day="${escapeHtml(row.date)}">`
-        + `<span>${escapeHtml(date)}</span><strong>${escapeHtml(signed(delta))}</strong>${source}</button>`;
-    }).join('');
-    const header = t('dashboard.ledger.driver');
-    return `<div><div class="dash-change-heading"><span>${escapeHtml(t('dashboard.ledger.' + key))} · ${escapeHtml(t('dashboard.heatmap.' + metric))}</span>`
-      + `<span>${escapeHtml(header)}</span></div>${items || '<div class="dash-surface-sub">—</div>'}</div>`;
-  };
-  const html = rises.length || falls.length ? group('rises', rises) + group('falls', falls)
-    : `<div class="dash-surface-sub">${escapeHtml(t(comparable ? 'dashboard.ledger.noChange' : 'dashboard.ledger.noComparison'))}</div>`;
-  if (patchDashboardMarkup(els.dailyChanges, html)) applySwatchColors(els.dailyChanges);
-}
-
 function renderDailyLedger(overview, axis = 'client', selection = null) {
   if (!els.dailyLedger) return;
-  // An unattributed day can anchor the chart even though it has no ledger row.
-  const { dailyLedger: allRows, calendarWindow } = overview;
-  const startDate = calendarWindow[0]?.date;
-  const endDate = calendarWindow.at(-1)?.date;
-  let rows = calendarWindow.length ? allRows.filter(row => row.date >= startDate && row.date <= endDate) : [];
+  const allRows = overview?.dailyLedger || [];
+  let rows = allRows;
+  if (state.range !== 'all') {
+    const rangeDays = Math.max(1, Number(state.range) || 0);
+    const calendarWindow = charts.dailyWindow
+      ? charts.dailyWindow(allRows, { days: rangeDays, todayKey: todayKey() })
+      : [];
+    if (calendarWindow.length > 0) {
+      const startDate = calendarWindow[0].date;
+      const endDate = calendarWindow[calendarWindow.length - 1].date;
+      rows = allRows.filter((r) => r.date >= startDate && r.date <= endDate);
+    } else {
+      rows = [];
+    }
+  }
   if (selection?.size && !rows.some(row => row.tokens > 0 || row.cost > 0)) rows = [];
-  const first = rows.at(-1);
-  if (first?.previous && first.previous.date < startDate) {
-    rows[rows.length - 1] = { ...first, previous: null, deltaPercent: null };
-  }
-  if (state.drawer?.kind === 'day') {
-    const pick = els.drawerBody.querySelector('[data-pick-day]');
-    if (pick) pick.disabled = !rows.some(row => row.date === pick.dataset.pickDay);
-  }
   // Only confirmed empty history claims "no usage history yet"; pending loads,
   // active filters, and ranges outside older history leave the head blank.
   const confirmedEmpty = rows.length === 0 && !selection?.size && allRows.length === 0 && Boolean(state.history);
   if (els.ledgerMeta) els.ledgerMeta.textContent = rows.length ? `${rows.length}d` : (confirmedEmpty ? t('dashboard.empty') : '');
-  if (els.dailyChanges && renderDailyChanges(rows, axis)) return;
   const head = `<div class="dash-ledger-row is-head">`
     + `<span>${escapeHtml(t('dashboard.ledger.date'))}</span>`
     + `<span>${escapeHtml(t(axis === 'model' ? 'dashboard.filter.topModel' : 'dashboard.ledger.topTool'))}</span>`
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.tokens'))}</span>`
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.cost'))}</span>`
-    + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.' + state.trendMetric))} · ${escapeHtml(t('dashboard.ledger.delta'))}</span>`
+    + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.ledger.delta'))}</span>`
     + `</div>`;
   if (rows.length === 0) {
     if (selection?.size) {
@@ -1053,8 +947,8 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
     return `<div class="dash-ledger-row" data-day="${escapeHtml(row.date)}" tabindex="0" role="button">`
       + `<span>${escapeHtml(shortDate(row.date))}</span>`
       + `<span class="dash-ledger-tool">${toolHtml}</span>`
-      + `<span class="dash-ledger-num">${row.tokens == null ? '—' : escapeHtml(formatCompact(row.tokens))}</span>`
-      + `<span class="dash-ledger-num">${row.cost == null ? '—' : escapeHtml(formatCost(row.cost, row.unpricedTokens))}</span>`
+      + `<span class="dash-ledger-num">${escapeHtml(formatCompact(row.tokens))}</span>`
+      + `<span class="dash-ledger-num">${escapeHtml(formatCost(row.cost, row.unpricedTokens))}</span>`
       + `<span class="dash-ledger-delta${deltaCls}">${escapeHtml(deltaText)}</span>`
       + `</div>`;
   }).join('');
@@ -1077,7 +971,7 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
     els.dailyLedger.querySelectorAll('.dash-ledger-row[data-day]').forEach((row) => {
       row.addEventListener('click', () => {
         const target = rows.find((d) => d.date === row.dataset.day);
-        if (target) openDrawer({ kind: 'day', day: target, axis, metric: state.trendMetric });
+        if (target) openDrawer({ kind: 'day', day: target, axis });
       });
     });
   });
@@ -3964,28 +3858,21 @@ function openDrawer(payload) {
     els.drawerTitle.textContent = longDate(day.date);
     els.drawerSubtitle.textContent = day.date;
     const axis = payload.axis || 'client';
-    const cost = payload.metric === 'cost';
-    const total = cost ? day.cost : day.tokens;
     const breakdown = Object.entries(modelApi.trendSeriesMap(day.raw, axis))
       .map(([id, v]) => ({
         label: axis === 'model' ? id : modelApi.clientDisplayLabel(id),
-        value: Number((cost ? v?.cost : v?.tokens) || 0),
+        tokens: Number(v?.tokens || 0),
         color: axis === 'model' ? charts.modelColor(id) : (Object.hasOwn(charts.clientColors, id) ? charts.clientColors[id] : charts.clientColors.default)
       }))
-      .filter((c) => c.value > 0)
-      .sort((a, b) => b.value - a.value);
-    const breakdownHtml = breakdown.map(c =>
-      '<div class="dash-bd-row">' + breakdownRowContent({
-        label: c.label, color: displayColor(c.color),
-        width: (total > 0 ? c.value / total : 0).toFixed(4),
-        value: cost ? formatCost(c.value) : formatCompact(c.value)
-      }) + '</div>'
+      .filter((c) => c.tokens > 0)
+      .sort((a, b) => b.tokens - a.tokens);
+    const breakdownHtml = breakdown.map((c) =>
+      `<div class="dash-bd-row"><span class="dash-bd-name"><span class="dash-bd-swatch" data-c="${displayColor(c.color)}"></span><span class="dash-bd-name-text">${escapeHtml(c.label)}</span></span><div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${(day.tokens > 0 ? c.tokens / day.tokens : 0).toFixed(4)}" data-c="${displayColor(c.color)}"></div></div><span class="dash-bd-val">${escapeHtml(formatCompact(c.tokens))}</span><span class="dash-bd-pct"></span></div>`
     ).join('');
     els.drawerBody.innerHTML = drawerStatGrid([
-      [t('dashboard.hero.tokens'), day.tokens == null ? '—' : formatCompact(day.tokens)],
-      [t('dashboard.hero.cost'), day.cost == null ? '—' : formatCost(day.cost, day.unpricedTokens)]
-    ]) + (breakdownHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t(axis === 'model' ? 'dashboard.stack.model' : 'dashboard.stack.client'))}</div>${breakdownHtml}</div>` : '')
-      + (state.tab === 'trends' ? `<button type="button" class="seg-btn dash-day-compare" data-pick-day="${escapeHtml(day.date)}">${escapeHtml(t('dashboard.ledger.changes'))} →</button>` : '');
+      [t('dashboard.hero.tokens'), formatCompact(day.tokens)],
+      [t('dashboard.hero.cost'), formatCost(day.cost, day.unpricedTokens)]
+    ]) + (breakdownHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t(axis === 'model' ? 'dashboard.stack.model' : 'dashboard.stack.client'))}</div>${breakdownHtml}</div>` : '');
     applySwatchColors(els.drawerBody);
     return;
   }
@@ -4859,14 +4746,14 @@ function renderNow() {
     const history = trendHistory();
     const selection = state.trendSelection[state.stackBy];
     renderTrendFilter(history);
-    const projected = modelApi.filterTrendDaily(history, state.stackBy, selection, state.trendMetric);
+    const projected = modelApi.filterTrendDaily(history, state.stackBy, selection);
     // Pad after projecting the selected series so missing days keep their meaning.
     const daily = charts.dailyWindow(projected, { days: state.range === 'all' ? 0 : Number(state.range) });
     renderTrends(daily);
-    const dailyLedger = state.stackBy === 'client' && !selection.size && state.trendMetric === 'tokens'
+    const dailyLedger = state.stackBy === 'client' && !selection.size
       ? overview.dailyLedger
-      : modelApi.buildDailyLedger(projected, state.stackBy, state.trendMetric);
-    renderDailyLedger({ dailyLedger, calendarWindow: daily }, state.stackBy, selection);
+      : modelApi.buildDailyLedger(projected, state.stackBy);
+    renderDailyLedger({ dailyLedger }, state.stackBy, selection);
   } else {
     renderActivity(overview, cardRateSamples);
   }
@@ -5787,7 +5674,6 @@ els.tabs.forEach((tab) => tab.addEventListener('click', () => {
   if (state.tab === tab.dataset.tab) return;
   hideTooltip();
   state.tab = tab.dataset.tab;
-  state.selectedDay = null;
   state.motion = 'entry';
   els.tabs.forEach((x) => x.classList.toggle('active', x === tab));
   syncSegIndicator(els.tabsContainer);
@@ -5836,47 +5722,10 @@ els.modeBtns.forEach((b) => b.addEventListener('click', () => {
   if (state.mode === b.dataset.mode) return;
   hideTooltip();
   state.mode = b.dataset.mode;
-  state.selectedDay = null;
   state.motion = 'update';
   activateSegButton(els.modeBtns, b);
   render();
 }));
-
-els.ledgerModeBtns.forEach(button => button.addEventListener('click', () => {
-  state.ledgerMode = button.dataset.ledger;
-  state.selectedDay = null;
-  activateSegButton(els.ledgerModeBtns, button);
-  render();
-}));
-
-els.ledgerBack.addEventListener('click', () => {
-  state.selectedDay = null;
-  render();
-  els.ledgerModeBtns[0].focus({ preventScroll: true });
-});
-
-function pickComparisonDay(ev) {
-  const pick = ev.target.closest('[data-pick-day]');
-  if (!pick || pick.disabled) return;
-  if (state.drawer?.kind === 'day') closeDrawer({ restoreFocus: false });
-  state.ledgerMode = 'changes';
-  state.selectedDay = pick.dataset.pickDay;
-  render();
-  requestAnimationFrame(() => els.ledgerBack.focus({ preventScroll: true }));
-}
-
-els.dailyChanges.addEventListener('click', pickComparisonDay);
-els.drawerBody.addEventListener('click', pickComparisonDay);
-
-els.chart.addEventListener('click', ev => {
-  const hit = ev.target.closest('.bar-hover');
-  const bar = hit && state.chartModel?.bars?.[Number(hit.dataset.i)];
-  if (!bar || bar.hasRecord === false) return;
-  hideTooltip();
-  state.selectedDay = state.selectedDay === bar.label ? null : bar.label;
-  state.ledgerMode = 'changes';
-  render();
-});
 
 els.trendMetricBtns.forEach((b) => b.addEventListener('click', () => {
   if (state.trendMetric === b.dataset.tmetric) return;
@@ -6130,7 +5979,6 @@ function selectDashboardDevice(id) {
   hideTooltip();
   closeDrawer();
   state.selectedDeviceId = id;
-  state.selectedDay = null;
   state.motion = 'update';
   render();
 }

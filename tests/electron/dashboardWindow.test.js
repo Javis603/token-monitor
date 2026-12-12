@@ -1969,9 +1969,7 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     t: (k) => k
   };
   vm.runInNewContext(js.slice(js.indexOf('function findByDataset'), js.indexOf('\nfunction renderTrends')), uiContext);
-  const calendarWindow = charts.dailyWindow([{ date: '2026-11-26' }], { days: 7, todayKey: uiContext.todayKey() });
   uiContext.renderDailyLedger({
-    calendarWindow,
     dailyLedger: [
       { date: '2026-11-26', tokens: 300, cost: 1, deltaPercent: null },
       { date: '2026-11-10', tokens: 100, cost: 0.5, deltaPercent: null }
@@ -1986,7 +1984,6 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   assert.equal(focusCalls, 2, 'keyboard focus should restore onto matching rebuilt legend row');
 
   uiContext.renderDailyLedger({
-    calendarWindow,
     dailyLedger: [
       { date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: -100 },
       { date: '2026-11-25', tokens: 100, cost: 0.5, deltaPercent: null }
@@ -1996,14 +1993,13 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   assert.match(ledgerEl.innerHTML, /-100%/);
 
   uiContext.renderDailyLedger({
-    calendarWindow,
     dailyLedger: [{ date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: null }]
   }, 'model', new Set(['gpt-5']));
   assert.match(ledgerEl.innerHTML, /dashboard.filter.empty/);
 
   // Pending history load renders ghost rows without claiming no history yet.
   uiContext.state.history = null;
-  uiContext.renderDailyLedger({ dailyLedger: [], calendarWindow: [] });
+  uiContext.renderDailyLedger({ dailyLedger: [] });
   assert.equal(uiContext.els.ledgerMeta.textContent, '');
   assert.match(ledgerEl.innerHTML, /dash-ledger-row is-head/);
   assert.match(ledgerEl.innerHTML, /dash-ghost-list--ledger/);
@@ -2011,47 +2007,16 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
 
   // Confirmed empty history shows the quiet empty status in the ledger head beside the ghosts.
   uiContext.state.history = { daily: [] };
-  uiContext.renderDailyLedger({ dailyLedger: [], calendarWindow: [] });
+  uiContext.renderDailyLedger({ dailyLedger: [] });
   assert.equal(uiContext.els.ledgerMeta.textContent, 'dashboard.empty');
   assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
 
   // History outside the selected 7-day window also renders the ghost ledger without falsely claiming no history.
   uiContext.renderDailyLedger({
-    calendarWindow,
     dailyLedger: [{ date: '2026-09-01', tokens: 500, cost: 2, deltaPercent: null }]
   });
   assert.equal(uiContext.els.ledgerMeta.textContent, '');
   assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
-});
-
-test('a device one day ahead keeps filtered daily changes inside the chart window', () => {
-  const charts = require('../../src/electron/renderer/usageCharts');
-  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
-  const todayKey = () => '2026-12-11';
-  const selection = new Set(['GPT']);
-  const projected = model.filterTrendDaily([
-    { date: '2026-12-05', tokens: 10, perModel: { GPT: { tokens: 10 } } },
-    { date: '2026-12-06', tokens: 100, perModel: { GPT: { tokens: 100 } } },
-    { date: '2026-12-12', tokens: 50 }
-  ], 'model', selection);
-  const calendarWindow = charts.dailyWindow(projected, { days: 7, todayKey: todayKey() });
-  assert.equal(calendarWindow[0].date, '2026-12-06');
-  const compare = { dataset: { pickDay: '2026-12-05' }, disabled: false };
-  const renderLedger = dashboardFunction('renderDailyLedger', '\nfunction patchDashboardMarkup(', {
-    els: { dailyLedger: {}, dailyChanges: {}, drawerBody: { querySelector: () => compare } },
-    state: { range: '7', drawer: { kind: 'day' } }, charts, todayKey,
-    renderDailyChanges(rows) {
-      assert.deepEqual(rows.map(row => row.date), ['2026-12-06']);
-      assert.equal(rows[0].previous, null);
-      assert.equal(rows[0].deltaPercent, null);
-      assert.equal(model.largestDailyChanges(rows, 'tokens', todayKey()).comparable, false);
-      return true;
-    }
-  });
-  const dailyLedger = model.buildDailyLedger(projected, 'model');
-  renderLedger({ dailyLedger, calendarWindow }, 'model', selection);
-  assert.equal(compare.disabled, true);
-  assert.equal(dailyLedger[0].previous.date, '2026-12-05', 'wider ranges retain the original baseline');
 });
 
 test('Dashboard Trends renders static ghost bars/candles when empty while keeping filter empty states', () => {
@@ -5575,60 +5540,6 @@ test('a multi-tool Live Flow link passes every tool to its beam and traces them 
   assert.deepEqual(Array.from(beams[0].colors), ['#aa0000', '#00aa00', '#0000aa']);
   const stops = [...markup.matchAll(/<stop offset="([\d.]+)"(?: class="topo-rail-neutral")?(?: stop-color="([^"]+)")?/g)].map((m) => [Number(m[1]), m[2] || 'neutral']);
   assert.deepEqual(stops, [[0, 'neutral'], [0.28, '#0000aa'], [0.64, '#00aa00'], [1, '#aa0000']]);
-});
-
-test('keyboard activation opens a ledger day once and hands focus to the comparison return button', () => {
-  const state = { ledgerMode: 'table', selectedDay: null };
-  const events = [];
-  const activate = dashboardFunction('handleKeyboardClick', '\nfunction renderLegend(', {});
-  const row = { click() { events.push('open'); state.drawer = { kind: 'day' }; } };
-  activate({ key: 'Enter', target: { closest: () => row }, preventDefault: () => events.push('prevent') });
-  const pick = dashboardFunction('pickComparisonDay', '\nels.dailyChanges.addEventListener(\'click\'', {
-    state, closeDrawer: () => events.push('close'), render: () => events.push('render'),
-    requestAnimationFrame: cb => cb(), els: { ledgerBack: { focus: () => events.push('focus') } }
-  });
-  pick({ target: { closest: () => ({ disabled: true, dataset: { pickDay: '2026-12-08' } }) } });
-  assert.deepEqual(events, ['prevent', 'open']);
-  pick({ target: { closest: () => ({ dataset: { pickDay: '2026-12-09' } }) } });
-  assert.deepEqual(events, ['prevent', 'open', 'close', 'render', 'focus']);
-  assert.equal(state.ledgerMode, 'changes');
-  assert.equal(state.selectedDay, '2026-12-09');
-});
-
-test('daily changes start without a selection, follow selected bars and leave missing prices uncomputed', () => {
-  const modelApi = require('../../src/electron/renderer/dashboard/dashboardModel');
-  const rows = modelApi.buildDailyLedger([
-    { date: '2026-12-09', tokens: 60, cost: 2, perClient: { codex: { tokens: 60, cost: 2 } } },
-    { date: '2026-12-10', tokens: 90, cost: 8, perClient: { codex: { tokens: 90, cost: 8 } } },
-    { date: '2026-12-11', tokens: 20, cost: 1, unpricedTokens: 4, perClient: { claude: { tokens: 20, cost: 1 } } }
-  ]);
-  const state = { ledgerMode: 'changes', trendMetric: 'cost' };
-  const pane = { classList: { toggle() {} }, querySelectorAll: () => [] };
-  const els = { dailyChanges: pane, dailyLedger: pane, ledgerMeta: {}, chart: { querySelector: () => null }, ledgerModeBtns: [] };
-  let html;
-  const render = dashboardFunction('renderDailyChanges', '\nfunction renderDailyLedger(', {
-    state, els, modelApi, todayKey: () => '2026-12-11', shortDate: String,
-    escapeHtml: String, formatCost: n => '$' + n, formatCompact: String, t: String,
-    colorFor: () => '#fff', patchDashboardMarkup: (_, next) => { html = next; }
-  });
-  render(rows, 'client');
-  assert.equal(els.ledgerMeta.textContent, undefined);
-  assert.match(html, /data-pick-day="2026-12-10"/);
-  assert.doesNotMatch(html, /is-selected|data-step|2026-12-11/);
-  state.selectedDay = '2026-12-10';
-  render(rows, 'client');
-  assert.equal(els.ledgerMeta.textContent, '2026-12-10');
-  assert.match(html, /\+300\.0%/);
-  assert.match(html, /\+50\.0%/);
-  assert.match(html, /Codex/);
-  assert.match(html, /\+\$6/);
-  state.selectedDay = '2026-12-11';
-  render(rows, 'client');
-  assert.match(els.ledgerMeta.textContent, /dashboard.ledger.partial/);
-  assert.doesNotMatch(html, /-87\.5%|−\$7/);
-  assert.match(html, /Claude/);
-  state.ledgerMode = 'table';
-  assert.equal(render(rows, 'client'), false);
 });
 
 test('hero and drawer ribbons share segment geometry, with hover data only on the hero', () => {

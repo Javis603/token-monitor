@@ -2929,92 +2929,6 @@ test('Trends model selection uses model accounting and recalculates the ledger d
   assert.deepEqual(usageCharts.dailyBarsChart(selected, { stackBy: 'model', metric: 'cost' }).bars.map(row => row.total), [1, 2, 0]);
 });
 
-test('filtered day comparisons distinguish an unknown series from a confirmed zero', () => {
-  const days = [
-    { date: '2026-12-08', tokens: 100, cost: 5 },
-    { date: '2026-12-09', tokens: 100, cost: 5, perModel: { GPT: { tokens: 100, cost: 5 } } },
-    { date: '2026-12-10', tokens: 100, cost: 5, perModel: { B: { tokens: 60, cost: 5 } } },
-    { date: '2026-12-11', tokens: 100, cost: 5, perModel: { B: { tokens: 100, cost: 5 } } }
-  ];
-  const ledger = metric => model.buildDailyLedger(model.filterTrendDaily(days, 'model', new Set(['GPT']), metric), 'model', metric);
-  const changes = metric => model.largestDailyChanges(ledger(metric), metric, '2026-12-12');
-  assert.equal(changes('tokens').comparable, false);
-  assert.equal(changes('cost').rises.length, 0);
-  assert.equal(changes('cost').falls[0].delta, -5);
-  assert.equal(ledger('tokens').find(d => d.date === '2026-12-09').previous, null);
-  assert.equal(ledger('tokens')[0].tokens, 0);
-});
-
-test('filtered cost changes require attribution of unpriced tokens', () => {
-  const days = [
-    { date: '2026-12-09', tokens: 100, cost: 10, perModel: { GPT: { tokens: 100, cost: 10 } } },
-    { date: '2026-12-10', tokens: 100, cost: 0, unpricedTokens: 100 }
-  ];
-  const changes = () => {
-    const filtered = model.filterTrendDaily(days, 'model', new Set(['GPT']), 'cost');
-    return model.largestDailyChanges(model.buildDailyLedger(filtered, 'model', 'cost'), 'cost', '2026-12-12');
-  };
-  assert.equal(changes().comparable, false);
-  days[1].perModel = { GPT: { tokens: 0, cost: 0 } };
-  assert.equal(changes().comparable, false);
-  days[1].perModel = { B: { tokens: 100, cost: 0, unpricedTokens: 100 } };
-  assert.equal(changes().falls[0].delta, -10);
-});
-
-test('filtered All range keeps unknown boundary dates as gaps outside the ledger', () => {
-  const days = [
-    { date: '2026-10-31', tokens: 100 },
-    { date: '2026-12-09', tokens: 100, perModel: { GPT: { tokens: 100 } } },
-    { date: '2026-12-12', tokens: 50 }
-  ];
-  const filtered = model.filterTrendDaily(days, 'model', new Set(['GPT']));
-  const points = usageCharts.dailyWindow(filtered, { days: 0, todayKey: '2026-12-11' });
-  assert.equal(points.length, 43);
-  assert.equal(points[0].hasRecord, false);
-  assert.equal(points.at(-1).hasRecord, false);
-  assert.deepEqual(model.buildDailyLedger(filtered, 'model').map(row => row.date), ['2026-12-09']);
-});
-
-test('cost trends rank and compare by cost and account for added and removed tools', () => {
-  const history = [
-    { date: '2026-12-09', tokens: 90, cost: 10, perClient: { codex: { tokens: 90, cost: 10 } } },
-    { date: '2026-12-10', tokens: 80, cost: 15, perClient: {
-      claude: { tokens: 10, cost: 12 }, 'antigravity-cli': { tokens: 70, cost: 3 }
-    } }
-  ];
-  const [day] = model.buildDailyLedger(history, 'client', 'cost');
-  assert.equal(day.topClient.label, 'Claude');
-  assert.equal(day.deltaPercent, 50);
-  assert.deepEqual(model.dailyChanges(day, 'client', 'cost').map(r => [r.id, r.value]), [
-    ['claude', 12], ['codex', -10], ['antigravity', 3]
-  ]);
-  history[0].unpricedTokens = 8;
-  assert.equal(model.buildDailyLedger(history, 'client', 'cost')[0].deltaPercent, null);
-  history[0].date = '2026-12-08';
-  assert.equal(model.buildDailyLedger(history)[0].previous, null);
-});
-
-test('daily changes keep unattributed totals separate and skip partially attributed selections', () => {
-  const daily = [
-    { date: '2026-12-09', tokens: 100, perModel: { A: { tokens: 90 } } },
-    { date: '2026-12-10', tokens: 140, perModel: { A: { tokens: 120 } } }
-  ];
-  const [day] = model.buildDailyLedger(daily, 'model');
-  assert.deepEqual(model.dailyChanges(day, 'model', 'tokens').map(r => [r.id, r.value]), [['A', 30], [null, 10]]);
-  const selected = model.filterTrendDaily(daily, 'model', new Set(['A']));
-  assert.equal(model.buildDailyLedger(selected, 'model').length, 0);
-  for (const metric of ['tokens', 'cost']) {
-    const days = [
-      { date: '2026-12-09', tokens: 100, cost: 10, perModel: { A: { tokens: 100, cost: 10 } } },
-      { date: '2026-12-10', tokens: 100, cost: 10, perModel: { A: { tokens: 40, cost: 4 } } }
-    ];
-    const filtered = model.filterTrendDaily(days, 'model', new Set(['A']), metric);
-    assert.equal(filtered[1].hasRecord, false);
-    const ledger = model.buildDailyLedger(filtered, 'model', metric);
-    assert.equal(model.largestDailyChanges(ledger, metric, '2026-12-11').comparable, false);
-  }
-});
-
 test('attribution anatomy folds tool aliases, counts prompt tokens only and preserves missing data', () => {
   const period = {
     capabilities: { tokenComponents: true },
@@ -3043,17 +2957,4 @@ test('linked sessions use just the model portion of mixed sessions and exclude o
   const overview = { periodKey: 'today', sessions };
   assert.deepEqual(model.attributionSessions(overview, 'model', 'A').map(r => [r.key, r.tokens]), [['b', 50], ['a', 5]]);
   assert.deepEqual(model.attributionSessions(overview, 'client', 'codex').map(r => r.tokens), [100, 50]);
-});
-
-test('range highlights compare completed days within the window by absolute change', () => {
-  const rows = model.buildDailyLedger([1000, 1, 11, 31, 20, 0, 99].map((tokens, i) => ({
-    date: '2026-12-0' + (i + 1), tokens, cost: tokens, unpricedTokens: i === 3 ? 2 : 0
-  }))).slice(0, 6);
-  const top = model.largestDailyChanges(rows, 'tokens', '2026-12-07');
-  assert.deepEqual(top.rises.map(item => item.delta), [20, 10]);
-  assert.deepEqual(top.falls.map(item => item.delta), [-20, -11]);
-  const priced = model.largestDailyChanges(rows, 'cost', '2026-12-07');
-  assert.deepEqual(priced.rises.map(item => item.delta), [10]);
-  assert.deepEqual(priced.falls.map(item => item.delta), [-20]);
-  assert.equal(model.largestDailyChanges(rows.slice(0, 2), 'tokens', '2026-12-07').comparable, false);
 });

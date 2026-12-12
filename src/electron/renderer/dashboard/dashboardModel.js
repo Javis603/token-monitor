@@ -2994,29 +2994,20 @@
    * @param {any[]} daily
    * @param {'client' | 'model'} axis
    * @param {Set<string>} selected
-   * @param {'tokens'|'cost'} [metric]
    */
-  function filterTrendDaily(daily, axis, selected, metric = 'tokens') {
+  function filterTrendDaily(daily, axis, selected) {
     if (!selected.size) return daily;
     const field = axis === 'model' ? 'perModel' : 'perClient';
     return daily.map(row => {
-      const series = Object.entries(trendSeriesMap(row, axis));
-      const entries = series.filter(([id]) => selected.has(id));
-      // Unattributed usage can belong to a selected series even if it has a row.
-      /** @param {'tokens'|'cost'} key */
-      const amount = key => {
-        // Known costs can reconcile even when unpriced usage has no owner.
-        if (key === 'cost' && row.unpricedTokens > 0
-          && series.reduce((sum, [, value]) => sum + n(value?.unpricedTokens), 0) < row.unpricedTokens) return null;
-        const accounted = series.reduce((sum, [, value]) => sum + n(value?.[key]), 0);
-        if (Math.abs(n(row[key]) - accounted) > 1e-8) return null;
-        return entries.reduce((sum, [, value]) => sum + n(value?.[key]), 0);
-      };
-      const tokens = amount('tokens');
-      const cost = amount('cost');
-      // Preserve calendar bounds even if the selected series is unknown.
-      if ((metric === 'cost' ? cost : tokens) == null) return { date: row.date, hasRecord: false };
-      const unpricedTokens = entries.reduce((sum, [, value]) => sum + n(value?.unpricedTokens), 0);
+      const entries = Object.entries(trendSeriesMap(row, axis)).filter(([id]) => selected.has(id));
+      let tokens = 0;
+      let cost = 0;
+      let unpricedTokens = 0;
+      for (const [, value] of entries) {
+        tokens += n(value?.tokens);
+        cost += n(value?.cost);
+        unpricedTokens += n(value?.unpricedTokens);
+      }
       return { date: row.date, tokens, cost, unpricedTokens, [field]: Object.fromEntries(entries) };
     });
   }
@@ -3024,11 +3015,10 @@
   /**
    * @param {any[]} daily
    * @param {'client' | 'model'} [axis]
-   * @param {'tokens' | 'cost'} [metric]
    */
-  function buildDailyLedger(daily, axis = 'client', metric = 'tokens') {
+  function buildDailyLedger(daily, axis = 'client') {
     return daily
-      .filter(row => row.hasRecord !== false)
+      .slice()
       .sort(/** @param {any} a @param {any} b */ (a, b) => String(b?.date || '').localeCompare(String(a?.date || '')))
       .map(/** @param {any} row @param {number} index @param {any[]} list */ (row, index, list) => {
         const curDate = String(row?.date || '').slice(0, 10);
@@ -3036,12 +3026,12 @@
         const prevDate = String(prev?.date || '').slice(0, 10);
         const expectedPrevDate = fixedPeriodRanges?.dayKeyAddDays ? fixedPeriodRanges.dayKeyAddDays(curDate, -1) : '';
         const isConsecutiveDay = Boolean(expectedPrevDate && prevDate === expectedPrevDate);
-        const previous = isConsecutiveDay ? prev : null;
-        const base = n(previous?.[metric]);
-        const missingPrice = metric === 'cost' && (row.unpricedTokens > 0 || previous?.unpricedTokens > 0);
-        const deltaPercent = base > 0 && !missingPrice ? ((n(row[metric]) - base) / base) * 100 : null;
-        const topEntry = Object.entries(trendSeriesMap(row, axis))
-          .map(/** @returns {[string, number]} */ ([id, value]) => [id, n(value[metric])])
+        const prevTokens = n(prev?.tokens);
+        const curTokens = n(row?.tokens);
+        const deltaPercent = isConsecutiveDay && prev && prevTokens > 0 ? ((curTokens - prevTokens) / prevTokens) * 100 : null;
+        const tokensBySeries = Object.fromEntries(Object.entries(axis === 'model' ? row?.perModel || {} : row?.perClient || {})
+          .map(([id, value]) => [id, n(/** @type {any} */ (value)?.tokens)]));
+        const topEntry = Object.entries(axis === 'model' ? tokensBySeries : foldClientNumbers(tokensBySeries))
           .sort(([, a], [, b]) => b - a)[0];
         const topId = topEntry && topEntry[1] > 0 ? topEntry[0] : '';
         const topClient = topId ? {
@@ -3051,53 +3041,14 @@
         } : null;
         return {
           date: curDate,
-          previous,
-          tokens: row.tokens === null ? null : n(row.tokens),
-          cost: row.cost === null ? null : n(row.cost),
+          tokens: curTokens,
+          cost: n(row?.cost),
           unpricedTokens: n(row?.unpricedTokens),
           topClient,
           deltaPercent,
           raw: row
         };
       });
-  }
-
-  /** @param {any} day @param {'client'|'model'} axis @param {'tokens'|'cost'} metric */
-  function dailyChanges(day, axis, metric) {
-    const previous = day.previous;
-    if (!previous || (metric === 'cost' && (day.unpricedTokens > 0 || previous.unpricedTokens > 0))) return [];
-    const before = trendSeriesMap(previous, axis);
-    const after = trendSeriesMap(day.raw, axis);
-    const changes = [];
-    let remainder = day[metric] - n(previous[metric]);
-    for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      const value = n(ownValue(after, id)?.[metric]) - n(ownValue(before, id)?.[metric]);
-      if (value) changes.push({ id, value });
-      remainder -= value;
-    }
-    // Some older days retain only the day total or a partial breakdown.
-    if (Math.abs(remainder) > 1e-8) changes.push({ id: null, value: remainder });
-    return changes.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
-  }
-
-  /**
-   * Only compare consecutive, completed days inside this range. Rank by
-   * absolute volume so a tiny baseline cannot dominate the results.
-   * @param {any[]} rows newest first
-   * @param {'tokens'|'cost'} metric
-   * @param {string} today
-   */
-  function largestDailyChanges(rows, metric, today) {
-    const first = rows.at(-1)?.date;
-    const days = rows.flatMap(row => {
-      const previous = row.previous;
-      if (!previous || previous.date < first || row.date >= today) return [];
-      if (metric === 'cost' && (row.unpricedTokens > 0 || previous.unpricedTokens > 0)) return [];
-      return [{ row, delta: row[metric] - n(previous[metric]) }];
-    });
-    const rises = days.filter(day => day.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 3);
-    const falls = days.filter(day => day.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 3);
-    return { rises, falls, comparable: days.length > 0 };
   }
 
   /**
@@ -3448,8 +3399,6 @@
     attributionAnatomy,
     attributionSessions,
     attributedTokens,
-    dailyChanges,
-    largestDailyChanges,
     computeTokenAnatomy,
     computeSessionDetailAnatomy,
     computeSessionGroupAnatomy,
