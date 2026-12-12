@@ -6116,10 +6116,13 @@ function updateDesktopLiveRate(
   // A repaint can carry counters from before a manual refresh or under an old
   // client selection. Seed from the accepted snapshot for this source only.
   const source = JSON.stringify([hubModeGeneration, mode, settings?.hubMode, settings?.hubUrl, settings?.deviceId, settings?.clients]);
-  if (accounting) desktopLiveRateAccounting = stats ? { source, stats } : null;
+  // A saved anchor or first-scan preview can restore old timing counters in
+  // stages. The first complete local record establishes the rate baseline.
+  const acceptAccounting = accounting && !(mode === 'local' && stats?.nativeRangesPending === true);
+  if (acceptAccounting) desktopLiveRateAccounting = stats ? { source, stats } : null;
   else if (!stats || desktopLiveRateAccounting?.source !== source) desktopLiveRateAccounting = null;
   const dashboardEnabled = settings?.dashboardShowVelocity !== false && dashboardWindow && !dashboardWindow.isDestroyed();
-  const { desktop, dashboard } = projectDesktopLiveRates(desktopLiveRateAccounting?.stats, source, accounting, dashboardEnabled);
+  const { desktop, dashboard } = projectDesktopLiveRates(desktopLiveRateAccounting?.stats, source, acceptAccounting, dashboardEnabled);
   const key = JSON.stringify(desktop);
   const changed = key !== desktopLiveRateKey;
   if (changed) {
