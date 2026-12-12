@@ -998,21 +998,11 @@ function renderChangeHighlights(rows, axis, today) {
 
 function renderDailyLedger(overview, axis = 'client', selection = null) {
   if (!els.dailyLedger) return;
-  const allRows = overview?.dailyLedger || [];
-  let rows = allRows;
-  if (state.range !== 'all') {
-    const rangeDays = Math.max(1, Number(state.range) || 0);
-    const calendarWindow = charts.dailyWindow
-      ? charts.dailyWindow(allRows, { days: rangeDays, todayKey: todayKey() })
-      : [];
-    if (calendarWindow.length > 0) {
-      const startDate = calendarWindow[0].date;
-      const endDate = calendarWindow[calendarWindow.length - 1].date;
-      rows = allRows.filter((r) => r.date >= startDate && r.date <= endDate);
-    } else {
-      rows = [];
-    }
-  }
+  // An unattributed day can anchor the chart even though it has no ledger row.
+  const { dailyLedger: allRows, calendarWindow } = overview;
+  const startDate = calendarWindow[0]?.date;
+  const endDate = calendarWindow.at(-1)?.date;
+  let rows = calendarWindow.length ? allRows.filter(row => row.date >= startDate && row.date <= endDate) : [];
   if (selection?.size && !rows.some(row => row.tokens > 0 || row.cost > 0)) rows = [];
   // Only confirmed empty history claims "no usage history yet"; pending loads,
   // active filters, and ranges outside older history leave the head blank.
@@ -4866,7 +4856,7 @@ function renderNow() {
     const dailyLedger = state.stackBy === 'client' && !selection.size && state.trendMetric === 'tokens'
       ? overview.dailyLedger
       : modelApi.buildDailyLedger(projected, state.stackBy, state.trendMetric);
-    renderDailyLedger({ dailyLedger }, state.stackBy, selection);
+    renderDailyLedger({ dailyLedger, calendarWindow: daily }, state.stackBy, selection);
   } else {
     renderActivity(overview, cardRateSamples);
   }

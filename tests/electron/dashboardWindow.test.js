@@ -1969,7 +1969,9 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     t: (k) => k
   };
   vm.runInNewContext(js.slice(js.indexOf('function findByDataset'), js.indexOf('\nfunction renderTrends')), uiContext);
+  const calendarWindow = charts.dailyWindow([{ date: '2026-11-26' }], { days: 7, todayKey: uiContext.todayKey() });
   uiContext.renderDailyLedger({
+    calendarWindow,
     dailyLedger: [
       { date: '2026-11-26', tokens: 300, cost: 1, deltaPercent: null },
       { date: '2026-11-10', tokens: 100, cost: 0.5, deltaPercent: null }
@@ -1984,6 +1986,7 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   assert.equal(focusCalls, 2, 'keyboard focus should restore onto matching rebuilt legend row');
 
   uiContext.renderDailyLedger({
+    calendarWindow,
     dailyLedger: [
       { date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: -100 },
       { date: '2026-11-25', tokens: 100, cost: 0.5, deltaPercent: null }
@@ -1993,13 +1996,14 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   assert.match(ledgerEl.innerHTML, /-100%/);
 
   uiContext.renderDailyLedger({
+    calendarWindow,
     dailyLedger: [{ date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: null }]
   }, 'model', new Set(['gpt-5']));
   assert.match(ledgerEl.innerHTML, /dashboard.filter.empty/);
 
   // Pending history load renders ghost rows without claiming no history yet.
   uiContext.state.history = null;
-  uiContext.renderDailyLedger({ dailyLedger: [] });
+  uiContext.renderDailyLedger({ dailyLedger: [], calendarWindow: [] });
   assert.equal(uiContext.els.ledgerMeta.textContent, '');
   assert.match(ledgerEl.innerHTML, /dash-ledger-row is-head/);
   assert.match(ledgerEl.innerHTML, /dash-ghost-list--ledger/);
@@ -2007,16 +2011,40 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
 
   // Confirmed empty history shows the quiet empty status in the ledger head beside the ghosts.
   uiContext.state.history = { daily: [] };
-  uiContext.renderDailyLedger({ dailyLedger: [] });
+  uiContext.renderDailyLedger({ dailyLedger: [], calendarWindow: [] });
   assert.equal(uiContext.els.ledgerMeta.textContent, 'dashboard.empty');
   assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
 
   // History outside the selected 7-day window also renders the ghost ledger without falsely claiming no history.
   uiContext.renderDailyLedger({
+    calendarWindow,
     dailyLedger: [{ date: '2026-09-01', tokens: 500, cost: 2, deltaPercent: null }]
   });
   assert.equal(uiContext.els.ledgerMeta.textContent, '');
   assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
+});
+
+test('a device one day ahead keeps filtered daily changes inside the chart window', () => {
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const todayKey = () => '2026-12-11';
+  const selection = new Set(['GPT']);
+  const projected = model.filterTrendDaily([
+    { date: '2026-12-05', tokens: 10, perModel: { GPT: { tokens: 10 } } },
+    { date: '2026-12-06', tokens: 100, perModel: { GPT: { tokens: 100 } } },
+    { date: '2026-12-12', tokens: 50 }
+  ], 'model', selection);
+  const calendarWindow = charts.dailyWindow(projected, { days: 7, todayKey: todayKey() });
+  assert.equal(calendarWindow[0].date, '2026-12-06');
+  const renderLedger = dashboardFunction('renderDailyLedger', '\nfunction patchDashboardMarkup(', {
+    els: { dailyLedger: {}, dailyChanges: {} }, state: { range: '7' }, charts, todayKey,
+    renderDailyChanges(rows) {
+      assert.deepEqual(rows.map(row => row.date), ['2026-12-06']);
+      assert.equal(model.largestDailyChanges(rows, 'tokens', todayKey()).comparable, false);
+      return true;
+    }
+  });
+  renderLedger({ dailyLedger: model.buildDailyLedger(projected, 'model'), calendarWindow }, 'model', selection);
 });
 
 test('Dashboard Trends renders static ghost bars/candles when empty while keeping filter empty states', () => {
