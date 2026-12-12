@@ -755,12 +755,13 @@ function resolveSessionMetadata(sessionIds, context) {
         break;
       }
     }
-    const native = outputId && meta.projectId === outputId
-      ? { projectId: outputId, projectLabel: meta.projectLabel } : null;
-    if (native) {
+    // Keep the internal workspace as a fallback, never a transcript override.
+    if (outputId && meta.projectId === outputId) {
+      selected ||= { projectId: outputId, projectLabel: meta.projectLabel };
       delete meta.projectId;
       delete meta.projectLabel;
     }
+    const today = context.periods?.today?.sessions?.[key];
     for (const [period, data] of projectPeriods) {
       const row = data?.sessions?.[key];
       if (!row) continue;
@@ -774,16 +775,13 @@ function resolveSessionMetadata(sessionIds, context) {
         if (ledger) delete ledger[key];
         continue;
       }
-      if (selected) {
-        Object.assign(row, selected);
-      } else if (!resolved && savedId) {
+      const project = selected || (owned && outputId && today?.projectId === outputId ? today : null);
+      if (!resolved && savedId) {
         row.projectId = savedId;
         row.projectLabel = sources.labels?.[savedId] || deps.catalogProjectFallbacks?.[period]?.sessions?.[key]?.projectLabel;
-      } else if (native) {
-        Object.assign(row, native);
-      } else if (owned && outputId && context.periods.today?.sessions?.[key]?.projectId === outputId) {
-        row.projectId = outputId;
-        row.projectLabel = context.periods.today.sessions[key].projectLabel;
+      } else if (project) {
+        row.projectId = project.projectId;
+        row.projectLabel = project.projectLabel;
       } else if (owned && row.projectId !== outputId) {
         delete row.projectId;
         delete row.projectLabel;

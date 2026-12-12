@@ -1529,6 +1529,10 @@ test('Desktop indexes unrelated history once and refreshes requested sessions wi
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dir = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
   fs.mkdirSync(dir, { recursive: true });
+  const sibling = path.join(path.dirname(dir), 'second-org');
+  fs.mkdirSync(sibling);
+  fs.writeFileSync(path.join(sibling, 'local_sibling.json'), JSON.stringify({ cliSessionId: 'sibling' }));
+  fs.utimesSync(sibling, 1, 1);
   const file = name => path.join(dir, `local_${name}.json`);
   const write = (name, cliSessionId, title) => fs.writeFileSync(file(name), JSON.stringify({ cliSessionId, title }));
   for (let i = 0; i < 32; i++) write(i, `old-${i}`, 'History');
@@ -1561,6 +1565,7 @@ test('Desktop indexes unrelated history once and refreshes requested sessions wi
   write('new', 'unrelated-cli', 'New session');
   assert.equal(lookup('unrelated-cli'), 'New session');
   assert.deepEqual(checked, [file('new')]);
+  assert.ok(!fs.readdirSync.mock.calls.some(call => call.arguments[0] === sibling), 'unchanged sibling directory was relisted');
   fs.unlinkSync(file('new'));
   assert.equal(lookup('unrelated-cli'), undefined);
 });

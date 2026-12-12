@@ -18,18 +18,15 @@ const MAX_METADATA_FILE_BYTES = 2 * 1024 * 1024;
 
 function sanitizeSelectedFolders(value) {
   if (!Array.isArray(value)) return undefined;
-  const seen = new Set();
-  const folders = [];
+  const folders = new Set();
   for (const item of value) {
     if (typeof item !== 'string') continue;
     const trimmed = item.trim();
     if (!path.posix.isAbsolute(trimmed) && !/^(?:[a-z]:[\\/]|\\\\)/i.test(trimmed)) continue;
-    if (seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    folders.push(trimmed);
+    folders.add(trimmed);
   }
   // Only an explicit empty list confirms removal. Invalid data is a read miss.
-  return value.length && !folders.length ? undefined : folders;
+  return value.length && !folders.size ? undefined : [...folders];
 }
 
 function childDirs(dir) {
@@ -54,25 +51,21 @@ function sessionFiles(dir) {
   }
 }
 
-function readEntry(file, previous, pending, onReadError) {
-  // Preserve the old identity for display, but retry on a miss until the
-  // replacement is readable or its removal is confirmed.
+function readEntry(file, previous, onReadError) {
   const unavailable = () => {
-    if (previous?.cliSessionId) pending.add(file);
     onReadError();
-    return previous;
+    // A torn replacement still belongs to the old ID until it can be read.
+    return previous && { ...previous, retry: true };
   };
   try {
     const stat = fs.statSync(file);
-    if (previous && previous.ino === stat.ino && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) {
-      pending.delete(file);
+    if (previous && !previous.retry && previous.ino === stat.ino && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) {
       return previous;
     }
     if (stat.size > MAX_METADATA_FILE_BYTES) return unavailable();
     const session = JSON.parse(fs.readFileSync(file, 'utf8'));
     const cliSessionId = typeof session?.cliSessionId === 'string' ? session.cliSessionId.trim() : '';
     if (!cliSessionId && previous?.cliSessionId) return unavailable();
-    pending.delete(file);
     return {
       ino: stat.ino,
       size: stat.size,
@@ -86,7 +79,6 @@ function readEntry(file, previous, pending, onReadError) {
     // Missing files confirm removal; other failures cannot invalidate a saved
     // title, including after restart when no parsed entry is cached yet.
     if (error?.code !== 'ENOENT') return unavailable();
-    pending.delete(file);
     return undefined;
   }
 }
@@ -112,12 +104,16 @@ function sessionRoots(homeDir, localAppData, onReadError) {
 
 function indexFiles(entries, removedSessionIds) {
   const byId = new Map();
-  for (const [file, entry] of entries) {
-    const id = entry?.cliSessionId || '';
-    // Only a matching record can supersede a confirmed deletion.
-    if (removedSessionIds.size) removedSessionIds.delete(id);
+  const add = (id, file) => {
     if (!byId.has(id)) byId.set(id, []);
     byId.get(id).push(file);
+  };
+  for (const [file, entry] of entries) {
+    const id = entry?.cliSessionId || '';
+    if (removedSessionIds.size) removedSessionIds.delete(id);
+    add(id, file);
+    // Keep the last usable ID visible while a replacement is unreadable.
+    if (id && entry.retry) add('', file);
   }
   return byId;
 }
@@ -125,69 +121,72 @@ function indexFiles(entries, removedSessionIds) {
 function refreshStore(accounts, previous, sessionIds, onReadError) {
   const removedSessionIds = previous?.removedSessionIds || new Set();
   const directories = new Map();
+  let changed = false;
   for (const account of accounts) {
     for (const dir of childDirs(account) || []) {
       const stat = fs.statSync(dir, { bigint: true });
       // Windows can give consecutive directory mutations the same timestamp.
-      // Recheck a listing made within one clock tick before trusting its stamp.
       const recent = process.platform === 'win32' && Date.now() - Number(stat.mtimeMs) < 20;
-      directories.set(dir, recent ? Symbol() : `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`);
-    }
-  }
-  const unchanged = previous && directories.size === previous.directories.size
-    && [...directories].every(([dir, stamp]) => previous.directories.get(dir) === stamp);
-  if (!unchanged) {
-    const entries = new Map();
-    const pending = new Set();
-    for (const dir of directories.keys()) {
-      const changed = previous?.directories.get(dir) !== directories.get(dir);
-      for (const file of sessionFiles(dir)) {
-        const cached = previous?.entries.get(file);
-        if (cached?.cliSessionId && !sessionIds.has(cached.cliSessionId)) {
-          entries.set(file, cached);
-          if (changed || previous.pending.has(file)) pending.add(file);
-        } else {
-          entries.set(file, readEntry(file, cached, pending, onReadError));
-        }
+      const stamp = recent ? Symbol() : `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      const old = previous?.directories.get(dir);
+      if (old?.stamp === stamp) directories.set(dir, old);
+      else {
+        changed = true;
+        directories.set(dir, { stamp, files: sessionFiles(dir), recheck: !!old });
       }
     }
-    if (previous) {
-      for (const [file, entry] of previous.entries) {
-        if (entry?.cliSessionId && entries.get(file)?.cliSessionId !== entry.cliSessionId) {
-          removedSessionIds.add(entry.cliSessionId);
-        }
-      }
-    }
-    previous = { directories, entries, byId: indexFiles(entries, removedSessionIds), pending, removedSessionIds };
   }
 
-  // A torn write or an initially absent cliSessionId can recover without
-  // creating a new directory entry. Retry those files alongside known hits.
-  let relinked = false;
-  const refresh = file => {
-    const cached = previous.entries.get(file);
-    const entry = readEntry(file, cached, previous.pending, onReadError);
-    previous.entries.set(file, entry);
-    if (entry?.cliSessionId !== cached?.cliSessionId) {
-      if (cached?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
-      relinked = true;
-    }
+  const rebuild = changed || directories.size !== previous?.directories.size;
+  const entries = rebuild ? new Map() : previous.entries;
+  let byId = rebuild ? null : previous.byId;
+  const refresh = (file, cached) => {
+    const entry = readEntry(file, cached, onReadError);
+    entries.set(file, entry);
+    if (cached?.cliSessionId && cached.cliSessionId !== entry?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
+    if (entry?.cliSessionId !== cached?.cliSessionId || entry?.retry !== cached?.retry) byId = null;
   };
-  if (unchanged) {
-    for (const file of previous.byId.get('') || []) refresh(file);
+  const hasMiss = index => [...sessionIds].some(id => !index.has(id));
+  const unrequested = entry => entry?.cliSessionId && !sessionIds.has(entry.cliSessionId);
+  if (rebuild) {
+    for (const { files } of directories.values()) {
+      for (const file of files) {
+        const cached = previous?.entries.get(file);
+        if (unrequested(cached) && !cached.retry) entries.set(file, cached);
+        else refresh(file, cached);
+      }
+    }
+    for (const [file, entry] of previous?.entries || []) {
+      if (entry?.cliSessionId && !entries.has(file)) removedSessionIds.add(entry.cliSessionId);
+    }
+  } else {
+    // An unreadable replacement may acquire a different ID on repair.
+    const unknown = previous.byId.get('');
+    if (unknown) {
+      const miss = hasMiss(previous.byId);
+      for (const file of unknown) {
+        const cached = entries.get(file);
+        if (!cached?.cliSessionId || (miss && unrequested(cached))) refresh(file, cached);
+      }
+    }
     for (const id of sessionIds) {
-      for (const file of previous.byId.get(id) || []) refresh(file);
+      for (const file of previous.byId.get(id) || []) refresh(file, entries.get(file));
     }
   }
-  // A new file and an atomic replacement can land together. On the first
-  // unresolved lookup check the skipped identities once, even on a later tick.
-  if (previous.pending.size && [...sessionIds].some(id => !previous.byId.has(id))) {
-    for (const file of previous.pending) {
-      if (!sessionIds.has(previous.entries.get(file)?.cliSessionId)) refresh(file);
+
+  // On a miss, check for same-name replacements once per changed directory.
+  // Other directories keep their listings and need no extra file stats.
+  byId ||= indexFiles(entries, removedSessionIds);
+  for (const dir of directories.values()) {
+    if (!dir.recheck || !hasMiss(byId)) continue;
+    for (const file of dir.files) {
+      const cached = previous.entries.get(file);
+      if (unrequested(cached) && !cached.retry) refresh(file, cached);
     }
+    dir.recheck = false;
+    byId ||= indexFiles(entries, removedSessionIds);
   }
-  if (relinked) previous.byId = indexFiles(previous.entries, removedSessionIds);
-  return previous;
+  return { directories, entries, byId, removedSessionIds };
 }
 
 function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
