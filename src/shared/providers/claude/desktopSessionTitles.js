@@ -57,7 +57,8 @@ function readEntry(file, previous, onReadError) {
     const stat = fs.statSync(file);
     if (previous && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) return previous;
     if (stat.size > MAX_METADATA_FILE_BYTES) {
-      return { size: stat.size, mtimeMs: stat.mtimeMs, cliSessionId: '', title: '', userSelectedFolders: [] };
+      onReadError();
+      return previous;
     }
     const session = JSON.parse(fs.readFileSync(file, 'utf8'));
     return {
