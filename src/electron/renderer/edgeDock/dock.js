@@ -2354,14 +2354,19 @@ function fitCardTotal(card, scale = 1) {
 let bubblePaintRequest;
 function bubbleReadingKey(payload) {
   return JSON.stringify([payload.cell, payload.appearance, payload.reveal, payload.side, payload.zoom,
-    payload.cardWidth, payload.maxCardHeight]);
+    payload.cardWidth, payload.maxCardHeight, payload.glass, payload.liquidGlass, payload.style]);
+}
+function awaitingSwitchConfirmation(payload) {
+  // Main sends the latest reading again when it clears the accepted revision.
+  return payload.switchRevision !== undefined && bubblePaintRequest?.reported === true
+    && bubblePaintRequest.switchRevision === payload.switchRevision;
 }
 function confirmsPaintedSwitch(payload, previous) {
   const request = bubblePaintRequest;
   return request?.switchRevision !== undefined && request.switchRevision === previous?.switchRevision
     && payload.switchRevision === undefined && payload.placed?.cellId === payload.cell?.id
     && payload.placed?.height === request.height && request.card.parentNode === contentLayer
-    && request.readingKey === bubbleReadingKey(payload);
+    && !request.needsRender && request.readingKey === bubbleReadingKey(payload);
 }
 const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
   measure({ card, payload }) {
@@ -2385,6 +2390,11 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     if (!(height > 0)) return;
     const cellId = payload.cell.id;
     const historyExpanded = card.dataset.historyExpanded === 'true';
+    if (awaitingSwitchConfirmation(payload)) {
+      bubblePaintRequest.needsRender ||= height !== bubblePaintRequest.height
+        || historyExpanded !== bubblePaintRequest.historyExpanded;
+      return;
+    }
     const placed = payload.placed?.cellId === cellId && payload.placed.height === height
       && (payload.placed.historyAnchor !== undefined) === historyExpanded;
     const switchRevision = payload.switchRevision;
@@ -2400,17 +2410,16 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     if ((!payload.opening && switchRevision === undefined) || !shapeKey || card.parentNode !== contentLayer) return;
     const key = JSON.stringify([payload.reveal, cellId, switchRevision,
       switchRevision === undefined ? shapeKey : height, historyExpanded]);
-    const readingKey = switchRevision === undefined ? undefined : bubbleReadingKey(payload);
+    const readingKey = bubbleReadingKey(payload);
     if (bubblePaintRequest?.key === key && bubblePaintRequest.readingKey === readingKey) return;
-    const request = { key, card, height, switchRevision, readingKey };
+    const request = { key, card, height, historyExpanded, switchRevision, readingKey, reported: false, needsRender: false };
     bubblePaintRequest = request;
     // Start the fallback only after the reading commits. A stalled Chromium
     // frame callback must not leave a committed card hidden or clipped.
-    let reported = false;
     const reportPaint = () => {
       // The shape key can recur after another measurement invalidates it.
-      if (reported || bubblePaintRequest !== request) return;
-      reported = true;
+      if (request.reported || bubblePaintRequest !== request) return;
+      request.reported = true;
       clearTimeout(fallback);
       if (switchRevision !== undefined) reportSize();
       else bridge.bubblePainted(payload.reveal, cellId, shapeKey);
@@ -2421,6 +2430,10 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
 });
 
 function renderBubble(payload) {
+  if (awaitingSwitchConfirmation(payload)) {
+    bubblePaintRequest.needsRender = true;
+    return;
+  }
   const contentTransform = '';
   root.dataset.side = payload.side;
   root.style.setProperty('--edge-dock-card-width', `${payload.cardWidth || 280}px`);
@@ -2592,6 +2605,7 @@ const notchRenderer = surface === 'notch'
 
 function render(payload) {
   if (!payload || payload.surface !== surface) return;
+  if (surface === 'bubble' && awaitingSwitchConfirmation(payload)) return;
   if (payload.reveal !== state.payload?.reveal || payload.cell?.id !== state.payload?.cell?.id
       || payload.appearance?.limitsHistoryOpenMode !== state.payload?.appearance?.limitsHistoryOpenMode) {
     inlineHistory = pendingHistory = null;

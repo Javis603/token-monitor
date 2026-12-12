@@ -145,7 +145,7 @@ test('a long detail total shrinks beside its compact reading instead of wrapping
 
 test('a card commits after its reported height is clamped to the work area', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const source = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
+  const source = dock.slice(dock.indexOf('let bubblePaintRequest;'), dock.indexOf('const bubbleSizeObserver ='));
   for (const kind of ['provider', 'stat']) {
     for (const { measured, maxCardHeight, expected } of [
       // Chromium at 175% scaling can measure a max-height: 851px card this way.
@@ -197,7 +197,7 @@ test('a card commits after its reported height is clamped to the work area', () 
 
 test('folding history measures natural content before clamping the card height', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const source = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('function renderBubble('));
+  const source = dock.slice(dock.indexOf('let bubblePaintRequest;'), dock.indexOf('function renderBubble('));
   const { measure } = Function('window', 'dockHistory', 'settledHistoryDelta', `${source}; return bubbleLayout;`)(
     { TokenMonitorCardLayout: { createCardLayout: layout => layout } }, true, () => -110
   );
@@ -269,12 +269,14 @@ test('card paint acknowledgements wait for committed content and survive stalled
   const document = { createElement: tag => new Element(tag, document) };
   const contentLayer = document.createElement('div'), stagingLayer = document.createElement('div');
   const root = document.createElement('main'); root.append(contentLayer, stagingLayer);
-  const reports = [], switches = [], painted = [], growthReady = [], frames = [], fallbacks = new Set();
+  const reports = [], switches = [], painted = [], switchReports = [], frames = [], fallbacks = new Set();
+  const resizedHeights = new Map();
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const commitSource = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
   const renderSource = dock.slice(dock.indexOf('let bubblePaintRequest;'), dock.indexOf('const bubbleSizeObserver ='));
-  const renderBubble = Function('deps', `
-    const { document, root, contentLayer, stagingLayer, reports, switches, painted, growthReady, frames, fallbacks } = deps;
+  const wiringSource = dock.slice(dock.indexOf('function render(payload)'), dock.indexOf('bridge.onRender(render);'));
+  const { render, renderBubble, measureCurrent } = Function('deps', `
+    const { document, root, contentLayer, stagingLayer, reports, switches, painted, switchReports, frames, fallbacks, resizedHeights } = deps;
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
     const CARD_SCROLL_SELECTOR = '.scroll';
     const overflowText = { refresh() {}, preserveReading() {} };
@@ -285,7 +287,7 @@ test('card paint acknowledgements wait for committed content and survive stalled
     const animateSessionActivity = () => {};
     const providerCard = cell => {
       const node = document.createElement('section'); node.className = 'edge-dock-card';
-      node.getBoundingClientRect = () => ({ height: cell.height });
+      node.getBoundingClientRect = () => ({ height: resizedHeights.get(cell.id) ?? cell.height });
       return node;
     };
     const statCard = providerCard;
@@ -293,7 +295,7 @@ test('card paint acknowledgements wait for committed content and survive stalled
     const bridge = {
       reportBubbleSize: (cellId, height, _expanded, _animating, revision) => {
         if (revision === undefined) reports.push({ cellId, height });
-        else growthReady.push(revision);
+        else switchReports.push({ cellId, height, revision });
       },
       bubblePainted: (...args) => painted.push(args)
     };
@@ -305,14 +307,21 @@ test('card paint acknowledgements wait for committed content and survive stalled
     const dockHistory = null;
     let observedResizableCard = null;
     const detachedSpendTooltip = null;
+    const surface = 'bubble', state = {}, notchRenderer = null;
+    const applyAppearance = payload => { root.dataset.glassOpacity = String(payload.appearance?.glassOpacity); };
+    const updateShape = () => {}, scheduleSelfRepaint = () => {};
+    const codexAccountControl = { deferRender: () => false };
+    let inlineHistory, pendingHistory;
     ${commitSource}
     ${renderSource}
-    return renderBubble;
-  `)({ document, root, contentLayer, stagingLayer, reports, switches, painted, growthReady, frames, fallbacks, cardLayoutApi });
+    ${wiringSource}
+    const measureCurrent = () => bubbleLayout.prepare({ card: contentLayer.children[0], payload: state.payload });
+    return { render, renderBubble, measureCurrent };
+  `)({ document, root, contentLayer, stagingLayer, reports, switches, painted, switchReports, frames, fallbacks, resizedHeights, cardLayoutApi });
   const today = { id: 'today', kind: 'stat', height: 180 };
   const month = { id: 'month', kind: 'stat', height: 240 };
-  const paint = (cell, reveal, placed, opening = false, switchRevision, shapeKey = placed.cellId) => renderBubble({
-    side: 'right', cell, reveal, placed, opening, switchRevision, shape: { key: shapeKey }
+  const paint = (cell, reveal, placed, opening = false, switchRevision, shapeKey = placed.cellId, appearance) => render({
+    surface: 'bubble', side: 'right', cell, reveal, placed, opening, switchRevision, shape: { key: shapeKey }, appearance
   });
   const placed = cell => ({ cellId: cell.id, height: cell.height });
   paint(today, 1, placed(today));
@@ -349,12 +358,17 @@ test('card paint acknowledgements wait for committed content and survive stalled
   paint(today, 3, placed(today));
   paint(month, 3, placed(today), false, 4);
   assert.equal(fallbacks.size, 1, 'a visible switch queues one paint acknowledgement after committing');
-  assert.deepEqual(growthReady, [], 'the switch still waits for a paint opportunity');
+  assert.deepEqual(switchReports, [], 'the switch still waits for a paint opportunity');
   assert.equal(contentLayer.children[0].dataset.cellId, 'month');
   for (const fallback of fallbacks) fallback();
   frames.shift()();
   frames.shift()();
-  assert.deepEqual(growthReady, [4], 'the timer acknowledges the committed long card once');
+  const firstSwitch = { cellId: 'month', height: 240, revision: 4 };
+  assert.deepEqual(switchReports, [firstSwitch], 'the timer reports the committed long card’s measured height once');
+  const reportedMonth = contentLayer.children[0];
+  measureCurrent();
+  paint(month, 3, placed(month));
+  assert.ok(contentLayer.children[0] === reportedMonth, 'an unchanged measurement keeps the committed card');
   assert.equal(painted.length, 3, 'an invalidated placement can be acknowledged again at the same size');
 
   const taller = { ...today, height: 220 };
@@ -382,14 +396,58 @@ test('card paint acknowledgements wait for committed content and survive stalled
   paint(updatedMonth, 4, placed(today), false, 5);
   previousReadingFrame();
   previousReadingFallback();
-  assert.deepEqual(growthReady, [4], 'the previous reading cannot acknowledge a same-height replacement');
+  assert.deepEqual(switchReports, [firstSwitch], 'the previous reading cannot acknowledge a same-height replacement');
 
   frames.shift()();
   paint({ ...updatedMonth }, 4, placed(today), false, 5);
   frames.shift()();
-  assert.deepEqual(growthReady, [4, 5], 'an identical update does not restart the replacement reading’s paint wait');
+  const secondSwitch = { ...firstSwitch, revision: 5 };
+  assert.deepEqual(switchReports, [firstSwitch, secondSwitch], 'an identical update does not restart the replacement reading’s paint wait');
   for (const fallback of fallbacks) fallback();
-  assert.deepEqual(growthReady, [4, 5], 'the replacement reading acknowledges only once');
+  assert.deepEqual(switchReports, [firstSwitch, secondSwitch], 'the replacement reading acknowledges only once');
+
+  const committed = contentLayer.children[0];
+  const latest = { ...updatedMonth, total: 26 };
+  paint(latest, 4, placed(today), false, 5, 'today', { glassOpacity: 75 });
+  assert.equal(contentLayer.children[0], committed, 'a stats update waits while the current size report is in flight');
+  assert.notEqual(root.dataset.glassOpacity, '75', 'appearance also waits for the report to be accepted');
+  renderBubble({ cell: latest, reveal: 4, placed: placed(today), switchRevision: 5, shape: { key: 'today' } });
+  assert.equal(contentLayer.children[0], committed, 'a local repaint cannot replace the reported reading either');
+  paint(latest, 4, placed(month), false, undefined, 'month', { glassOpacity: 75 });
+  assert.notEqual(contentLayer.children[0], committed, 'the update commits when main clears the switch revision');
+  assert.equal(root.dataset.glassOpacity, '75');
+
+  paint(today, 5, placed(today), true, undefined, 'today', { glassOpacity: 75 });
+  frames.shift()();
+  const staleOpeningFrame = frames.shift();
+  paint(today, 5, placed(today), true, undefined, 'today', { glassOpacity: 85 });
+  staleOpeningFrame();
+  assert.equal(painted.length, 4, 'an older appearance cannot acknowledge the opening');
+  frames.shift()();
+  paint(today, 5, placed(today), true, undefined, 'today', { glassOpacity: 85 });
+  frames.shift()();
+  assert.deepEqual(painted.at(-1), [5, 'today', 'today'], 'the opening acknowledges the current appearance');
+  assert.equal(painted.length, 5);
+
+  paint(month, 5, placed(today), false, 6);
+  frames.shift()();
+  frames.shift()();
+  const awaitingRepaint = contentLayer.children[0];
+  renderBubble({ cell: month, reveal: 5, placed: placed(today), switchRevision: 6, shape: { key: 'today' } });
+  assert.ok(contentLayer.children[0] === awaitingRepaint, 'the local repaint waits for the pending switch');
+  paint(month, 5, placed(month));
+  assert.ok(contentLayer.children[0] !== awaitingRepaint, 'an unchanged confirmation replays the local repaint');
+
+  paint(today, 5, placed(month), false, 7);
+  frames.shift()();
+  frames.shift()();
+  const priorSizeReports = reports.length;
+  resizedHeights.set(today.id, 200);
+  measureCurrent();
+  assert.equal(reports.length, priorSizeReports, 'a resize waits for the pending switch');
+  paint(today, 5, placed(today));
+  assert.deepEqual(reports.slice(priorSizeReports), [{ cellId: 'today', height: 200 }],
+    'an unchanged confirmation reports the deferred size');
 });
 
 test('a no-cell payload unmounts committed and staged plugin cards and removes their header actions', async () => {
@@ -414,7 +472,7 @@ test('a no-cell payload unmounts committed and staged plugin cards and removes t
   }
   const retained = [], unobserved = [];
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const source = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
+  const source = dock.slice(dock.indexOf('let bubblePaintRequest;'), dock.indexOf('const bubbleSizeObserver ='));
   const { renderBubble, observed } = Function('deps', `
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
     const { root, contentLayer, stagingLayer, pluginHost, pluginContent, bubbleSizeObserver } = deps;
