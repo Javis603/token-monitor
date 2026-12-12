@@ -180,9 +180,9 @@ const {
   projectModelAliasSessions,
   projectModelAliasHistory
 } = require('./modelAliasPresentation');
-const { createHub } = require('../hub/server');
-const { fetchProjectPages, projectPageUpload, projectUploadPages } = require('../shared/projectPageClient');
-const { fetchFixedRange, fixedRangeUploadPages } = require('../shared/fixedRangeClient');
+const { createHub } = require('./embeddedHub');
+const { fetchProjectPages } = require('../shared/projectPageClient');
+const { fetchFixedRange } = require('../shared/fixedRangeClient');
 const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
 const { createFixedRangeReadCache, resolveSyncedFixedPeriod, resolveSyncedSessionPeriod, historyFallbackForDevices } = require('./syncedFixedPeriod');
 const { probeHubBuild } = require('./hubBuildStatus');
@@ -301,7 +301,7 @@ const {
   HUB_STREAM_VERSION,
   createStatsStreamReceiver
 } = require('../shared/hubProtocol');
-const { createSyncPayloadUploader, syncPayload } = require('../shared/syncPayload');
+const { createSyncPayloadUploader } = require('../shared/syncPayload');
 const postSyncPayload = createSyncPayloadUploader();
 const { mergedLocalAllTimeSessions } = require('../shared/localSessions');
 const { createLocalArchivedSessionCounter } = require('./localArchivedSessionCount');
@@ -3355,7 +3355,14 @@ async function startEmbeddedHub() {
       secret: settings.hubHostSecret,
       syncSessionTitles: settings.hubSyncSessionTitles === true,
       dataFile: hubDataFile(),
-      logger: { error: (err) => console.log(`[hub] ${err?.message || err}`) }
+      onFailure(error) {
+        if (embeddedHub?.hub !== hub) return;
+        embeddedHub = null;
+        embeddedHubError = { code: error.code || 'error', message: error.message, port };
+        stopHostStats();
+        sendHubPush({ type: 'error', info: getHubInfo() });
+        if (settings.hubMode === 'host') startLocalCollector();
+      }
     });
     await hub.start();
     embeddedHub = { hub, port, secret: settings.hubHostSecret };
@@ -3499,13 +3506,13 @@ async function requestSyncContent(context, pathname, method, body) {
       || (method === 'PUT' && /^\/api\/sync\/titles\//.test(pathname) && body?.enabled === false))) {
     const hub = embeddedHub.hub;
     try {
-      if (pathname === '/api/sync/content') return { status: 200, body: hub.getSyncContent() };
+      if (pathname === '/api/sync/content') return { status: 200, body: await hub.getSyncContent() };
       const match = pathname.match(/^\/api\/sync\/settings\/(modelAliases|customPricing|limitAccountPresentation)$/);
       if (match) return { status: 200, body: { ok: true, ...(method === 'PUT'
-        ? hub.setSyncSettings(match[1], body) : hub.getSyncSettings(match[1])) } };
+        ? await hub.setSyncSettings(match[1], body) : await hub.getSyncSettings(match[1])) } };
       const titleMatch = pathname.match(/^\/api\/sync\/titles\/([^/]+)$/);
       if (titleMatch && method === 'PUT') return { status: 200,
-        body: { ok: true, ...hub.setSyncTitlePolicy(decodeURIComponent(titleMatch[1]), body.enabled, body.owner, body.claim) } };
+        body: { ok: true, ...await hub.setSyncTitlePolicy(decodeURIComponent(titleMatch[1]), body.enabled, body.owner, body.claim) } };
       return { status: 404, body: null };
     } catch (error) {
       if (error.code === 'forbidden' || error.code === 'title_owner_changed') return { status: 403, body: { error: error.code } };
@@ -3834,7 +3841,7 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   if (settings.hubMode === 'host' && embeddedHub) {
     try {
-      const stored = embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
+      const stored = await embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
       if (subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(stored, hub);
       return;
     } catch (error) {
@@ -4546,50 +4553,15 @@ function startHostCollector() {
           || options.identity !== getSyncContentRuntime().status().identity
           || !sameDestination(uploadContext, syncContentContext())
           || visibleSummary.deviceId !== syncContentContext().deviceId) return;
-        const stale = settings.lastPostedDeviceId;
-        if (stale && stale !== visibleSummary.deviceId) {
-          handle.hub.deleteDevice(stale);
-        }
-        let projects;
-        const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
-        const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
-        const accepted = embeddedHub.hub.ingest(payload);
-        if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
-          try {
-            for (const page of projectUploadPages(projects)) {
-              const result = handle.hub.acceptProjectPage(payload.deviceId, page);
-              if (result.status !== 200) throw new Error(`Hub returned ${result.status}`);
-              if (result.complete) break;
-            }
-          } catch (error) {
-            console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
-          }
-        }
-        const fixedRangeAt = JSON.stringify([visibleSummary.updatedAt, options.sessionTitleSyncGeneration, visibleSummary.projectsEnabled !== false, visibleSummary.nativeRangeWindows, Boolean(visibleSummary.dailySessionPeriods)]);
-        if (visibleSummary.nativeRanges && handle.fixedRangeAt !== fixedRangeAt) {
-          try {
-            const publish = record => {
-              try {
-                for (const page of fixedRangeUploadPages(record, options)) {
-                  const accepted = handle.hub.acceptFixedRange(record.deviceId, page);
-                  if (accepted.status !== 200) return false;
-                  if (accepted.complete) return true;
-                }
-              } catch (error) {
-                if (!record.dailySessionPeriods || !(error instanceof RangeError)) throw error;
-              }
-              return false;
-            };
-            if (publish(visibleSummary)) handle.fixedRangeAt = fixedRangeAt;
-            else if (visibleSummary.dailySessionPeriods) publish({ ...visibleSummary, dailySessionPeriods: undefined });
-          } catch (error) {
-            console.log(`[host-ingest] fixed range upload deferred: ${error.message}`);
-          }
-        }
-        if (visibleSummary.dailySessionPeriods && handle.fixedRangeAt === fixedRangeAt
-          && payload.history?.dailyTotalsOmitted > 0 && accepted.history?.summary?.activeDaysComplete !== true) {
-          embeddedHub.hub.restoreHistory(syncPayload(visibleSummary, { ...options, pagedSessions: true }));
-        }
+        const { nativeSessions: _sessions, nativeProjects: _projects, ...summary } = visibleSummary;
+        if (summary.allTime?.sessions) summary.allTime = { ...summary.allTime, sessions: undefined };
+        const payload = {
+          summary,
+          stale: settings.lastPostedDeviceId,
+          options: { syncSessionTitles: options.syncSessionTitles, sessionTitleSyncGeneration: options.sessionTitleSyncGeneration }
+        };
+        await embeddedHub.hub.ingest(payload);
+        if (handle !== embeddedHub || options.signal.aborted || !sameDestination(uploadContext, syncContentContext())) return;
         if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
           settings.lastPostedDeviceId = visibleSummary.deviceId;
           saveSettings();
@@ -4643,7 +4615,8 @@ function startHostStats() {
   embeddedHubUnsub = embeddedHub.hub.onStats((stats, reason) => emit(stats, reason || 'hub'));
   // Prime the renderer with the current snapshot so it isn't blank until the
   // first collector tick lands.
-  emit(embeddedHub.hub.getStats(), 'snapshot');
+  embeddedHub.hub.getStats().then(stats => emit(stats, 'snapshot'))
+    .catch(error => console.log('[hub] snapshot failed:', error.message));
 }
 
 // Detection status is about this machine's local files, so stamp the freshly
@@ -7416,7 +7389,13 @@ async function fetchStats(options = {}) {
     return localDevice ? stats : { ...stats, nativeRangesPending: true, pendingPeriods: LOCAL_USAGE_WINDOWS };
   }
   if (settings.hubMode === 'host' && embeddedHub) {
-    return injectLocalDeviceStatus(embeddedHub.hub.getStats());
+    const handle = embeddedHub;
+    const stats = await handle.hub.getStats();
+    if (handle !== embeddedHub || !hubModeRequestIsCurrent(requestGeneration, 'host')) {
+      await modeQueue;
+      return fetchStats({ ...options, force: false, forceHistory: false, forceSelfSync: false });
+    }
+    return injectLocalDeviceStatus(stats);
   }
   if (settings.hubMode === 'icloud') {
     const stats = icloudRuntimeHandle?.getStats?.()
@@ -7500,6 +7479,8 @@ let appUpdateLastAttemptAt = null;
 let appUpdateBackgroundTimer = null;
 let appUpdateNativeBusy = false;
 let appUpdateNativeConfigured = false;
+let appUpdateInstallerChecking = false;
+let verifyPendingWindowsInstaller = null;
 let appUpdateNativeState = {
   phase: 'idle',
   version: null,
@@ -7536,16 +7517,21 @@ function setNativeAppUpdateState(patch = {}) {
 
 function configureNativeAppUpdater() {
   if (appUpdateNativeConfigured) return;
-  appUpdateNativeConfigured = true;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
-  if (process.platform === 'win32' && appUpdateInstallSupport({
-    isPackaged: app.isPackaged, platform: process.platform, env: process.env
-  }).supported) {
-    // Keep NSIS updates in the running installation even if its registry records
-    // are missing. NsisUpdater forwards this through the installer's /D= option.
-    autoUpdater.installDirectory = path.dirname(process.execPath);
+  if (process.platform === 'win32' && app.isPackaged) {
+    if (appUpdateInstallSupport({ isPackaged: app.isPackaged, platform: process.platform, env: process.env }).supported) {
+      // Keep NSIS updates in the running installation even if its registry records
+      // are missing. NsisUpdater forwards this through the installer's /D= option.
+      autoUpdater.installDirectory = path.dirname(process.execPath);
+    }
+    const { windowsUpdatePublicKey } = require('../../package.json');
+    if (windowsUpdatePublicKey) {
+      const { configureWindowsUpdateProvider } = require('./windowsUpdateProvider');
+      verifyPendingWindowsInstaller = configureWindowsUpdateProvider(autoUpdater, windowsUpdatePublicKey);
+    }
   }
+  appUpdateNativeConfigured = true;
   // Notes for every release between this version and the latest, not only the
   // latest's, so the update card covers everything the user is about to receive.
   autoUpdater.fullChangelog = true;
@@ -7715,7 +7701,10 @@ async function runAppUpdateCheck({ force = false, bypassCooldown = false } = {})
   // owning the exit -- the one outcome this whole path exists to prevent. Checking
   // is worth less than that: after a spent attempt it can only find a version this
   // process is already refusing to download.
-  if (updateInstallQuit.isOutstanding()) return deriveAppUpdateState();
+  if (updateInstallQuit.isOutstanding() || appUpdateInstallerChecking) return deriveAppUpdateState();
+  // A signed Windows download uses the provider's current manifest until it
+  // finishes verification. A separate check could replace that manifest.
+  if (verifyPendingWindowsInstaller && appUpdateNativeBusy) return deriveAppUpdateState();
   if (appUpdateCheckPromise) {
     if (force) sendAppUpdatePush();
     const activeResult = await appUpdateCheckPromise;
@@ -7841,7 +7830,7 @@ async function downloadAndPrepareAppUpdate() {
   // Every entry point uses the same rule, for the same reason (see
   // runAppUpdateCheck): while the guard holds anything, nothing else drives the
   // updater.
-  if (updateInstallQuit.isOutstanding()) return deriveAppUpdateState();
+  if (updateInstallQuit.isOutstanding() || appUpdateInstallerChecking) return deriveAppUpdateState();
   if (appUpdateCheckPromise) await appUpdateCheckPromise;
   if (appUpdateNativeBusy) return deriveAppUpdateState();
   const latest = settings?.appUpdate?.lastKnownLatest || null;
@@ -7886,12 +7875,24 @@ async function installDownloadedAppUpdate() {
   // Waiting rather than refusing, since this one is a button press: the checks
   // below are read afterwards, when the update it is about to install is settled.
   if (appUpdateCheckPromise) await appUpdateCheckPromise;
+  if (appUpdateInstallerChecking) return deriveAppUpdateState();
   const latest = settings?.appUpdate?.lastKnownLatest || null;
   if (!downloadedAppUpdateMatchesLatest({
     phase: appUpdateNativeState.phase,
     downloadedVersion: appUpdateNativeState.version,
     latest
   })) return deriveAppUpdateState();
+  if (verifyPendingWindowsInstaller && !updateInstallQuit.isOutstanding()) {
+    appUpdateInstallerChecking = true;
+    try {
+      await verifyPendingWindowsInstaller(appUpdateNativeState.version);
+    } catch (error) {
+      setNativeAppUpdateState({ phase: 'error', progress: null, error: error?.message || String(error) });
+      return deriveAppUpdateState();
+    } finally {
+      appUpdateInstallerChecking = false;
+    }
+  }
   // quitAndInstall goes through before-quit, and electron-updater owns the
   // restart from there. Stand the forced exit down or the installer never runs.
   // Refused while an earlier request is still outstanding, and permanently once an
@@ -8437,7 +8438,7 @@ async function resolveAllTimeProjects(stats, source, id) {
   try {
     let projects;
     if (config.hubMode === 'host') {
-      const snapshot = config.embeddedHub?.hub.getProjectPages(id);
+      const snapshot = await config.embeddedHub?.hub.getProjectPages(id);
       if (snapshot?.revision === revision) projects = Object.fromEntries(snapshot.pages.flat());
     } else if (config.hubUrl) {
       const key = JSON.stringify([source, currentHubStatsIdentity(config.hubMode), 'allTimeProjects', id, revision]);

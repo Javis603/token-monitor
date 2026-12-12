@@ -351,7 +351,7 @@ brew install --cask token-monitor
 
 - **macOS（Apple Silicon）** — `.dmg`，已签名并 notarize
 - **macOS（Intel）** — x64 `.dmg`，已签名并 notarize
-- **Windows 10/11** — 安装版和便携版 `.exe`，均[已签名](docs/code-signing.md)
+- **Windows 10/11** — 安装版 `.exe`，[已签名](docs/code-signing.md)
 - **Linux x64** — `.AppImage`
 
 打包版会自动检查 GitHub Releases。有新版本时，界面会显示更新提示；受支持的平台也可在 设置 → 常规 中安装更新。

@@ -2282,6 +2282,28 @@ function commitCard(card, cellId) {
   overflowText.refresh();
   cardResetAnimator.animate(card, resetSnapshot);
   animateCardSwitch(card, switchMotion);
+  reportCardPainted(card);
+}
+
+// Main keeps an opening card transparent until its reading has painted, and
+// ignores the report once the card is visible. Every commit reports, so a card
+// main hides and re-places within one reveal is still revealed; only the latest
+// commit may report, since a retained plugin card is reused in place. Windows can
+// withhold animation frames from a transparent window, so a timer bounds it.
+let cardPaintReport = 0;
+function reportCardPainted(card) {
+  const report = ++cardPaintReport;
+  const { reveal } = card.dataset;
+  let fallback = null;
+  const send = () => {
+    if (fallback === null) return;
+    clearTimeout(fallback);
+    fallback = null;
+    if (report !== cardPaintReport || contentLayer.querySelector('.edge-dock-card') !== card) return;
+    bridge.bubblePainted?.(Number(reveal), card.dataset.cellId);
+  };
+  fallback = setTimeout(send, 50);
+  requestAnimationFrame(() => requestAnimationFrame(send));
 }
 
 // The period card and cache-hit card stay compact even with many tools, models or
@@ -2359,7 +2381,12 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     const placed = payload.placed?.cellId === cellId && payload.placed.height === height
       && (payload.placed.historyAnchor !== undefined) === historyExpanded;
     if (commit && placed) commitCard(card, cellId);
-    else if (!placed) bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+    else if (!placed) {
+      // Main re-places the card on this size, so a pending paint report for the
+      // reading it replaces must not reveal the new placement.
+      cardPaintReport += 1;
+      bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+    }
   }
 });
 
@@ -2396,7 +2423,7 @@ function renderBubble(payload) {
     const view = pluginHost?.state('edgeDock', cell.ref);
     const caption = retained.querySelector('.edge-dock-stat-caption'); if (caption) caption.textContent = view?.title || cell.ref;
     retained.style.maxHeight = payload.maxCardHeight ? `${payload.maxCardHeight}px` : '';
-    bubbleLayout.prepare({ card: retained, payload });
+    bubbleLayout.prepare({ card: retained, payload, commit: true });
     return;
   }
   let card = cell.kind === 'stat' ? statCard(cell) : cell.kind === 'plugin' ? pluginCard(cell) : providerCard(cell);

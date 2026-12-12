@@ -184,15 +184,14 @@ function applicationSigningInputPath(names) {
   return path.posix.join('application', names.application);
 }
 
-function signingInputPaths(names) {
-  return {
-    installer: path.posix.join('installer', names.installer),
-    portable: path.posix.join('portable', names.portable)
-  };
+function signingInputPaths(names, installerOnly = false) {
+  const paths = { installer: path.posix.join('installer', names.installer) };
+  if (!installerOnly) paths.portable = path.posix.join('portable', names.portable);
+  return paths;
 }
 
-function assertExactTopLevelWindowsArtifacts(distDir, names) {
-  const expected = [names.installer, names.portable].sort();
+function assertExactTopLevelWindowsArtifacts(distDir, names, installerOnly = false) {
+  const expected = Object.keys(signingInputPaths(names, installerOnly)).map((kind) => names[kind]).sort();
   const actual = fs
     .readdirSync(distDir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.exe'))
@@ -223,13 +222,13 @@ function prepareUnsignedWindowsApplication({ appDir, inputDir, packageJsonPath }
   return { ...names, relativePath };
 }
 
-function prepareUnsignedWindowsArtifacts({ distDir, inputDir, packageJsonPath }) {
+function prepareUnsignedWindowsArtifacts({ distDir, inputDir, packageJsonPath, installerOnly = false }) {
   const names = expectedWindowsArtifacts(packageJsonPath);
-  const relativePaths = signingInputPaths(names);
-  assertExactTopLevelWindowsArtifacts(distDir, names);
+  const relativePaths = signingInputPaths(names, installerOnly);
+  assertExactTopLevelWindowsArtifacts(distDir, names, installerOnly);
 
   fs.rmSync(inputDir, { recursive: true, force: true });
-  for (const kind of ['installer', 'portable']) {
+  for (const kind of Object.keys(relativePaths)) {
     const destination = path.join(inputDir, ...relativePaths[kind].split('/'));
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.copyFileSync(path.join(distDir, names[kind]), destination);
@@ -346,9 +345,9 @@ function applySignedWindowsApplication({ appDir, signedDir, packageJsonPath }) {
   return { ...names, relativePath };
 }
 
-async function applySignedWindowsArtifacts({ distDir, signedDir, packageJsonPath }) {
+async function applySignedWindowsArtifacts({ distDir, signedDir, packageJsonPath, installerOnly = false }) {
   const names = expectedWindowsArtifacts(packageJsonPath);
-  const relativePaths = signingInputPaths(names);
+  const relativePaths = signingInputPaths(names, installerOnly);
   const expectedExePaths = Object.values(relativePaths).sort();
   const actualExePaths = listExeFiles(signedDir).sort();
 
@@ -358,9 +357,9 @@ async function applySignedWindowsArtifacts({ distDir, signedDir, packageJsonPath
         (actualExePaths.length ? actualExePaths.join(', ') : 'no executable files')
     );
   }
-  assertExactTopLevelWindowsArtifacts(distDir, names);
+  assertExactTopLevelWindowsArtifacts(distDir, names, installerOnly);
 
-  for (const kind of ['installer', 'portable']) {
+  for (const kind of Object.keys(relativePaths)) {
     const source = path.join(signedDir, ...relativePaths[kind].split('/'));
     fs.copyFileSync(source, path.join(distDir, names[kind]));
   }
@@ -395,7 +394,7 @@ async function applySignedWindowsArtifacts({ distDir, signedDir, packageJsonPath
     );
   }
 
-  return { ...names, sha512, size, patchedYmlFiles };
+  return { ...names, relativePaths, sha512, size, patchedYmlFiles };
 }
 
 if (require.main === module) {
@@ -408,6 +407,7 @@ if (require.main === module) {
     'apply-artifacts'
   ];
   const signingDirRequired = command !== 'write-update-config';
+  const installerOnly = process.env.WINDOWS_INSTALLER_ONLY === 'true';
   if (
     !commands.includes(command) ||
     !sourceDirArg ||
@@ -442,13 +442,15 @@ if (require.main === module) {
         prepareUnsignedWindowsArtifacts({
           distDir: sourceDir,
           inputDir: signingDir,
-          packageJsonPath
+          packageJsonPath,
+          installerOnly
         }),
       'apply-artifacts': () =>
         applySignedWindowsArtifacts({
           distDir: sourceDir,
           signedDir: signingDir,
-          packageJsonPath
+          packageJsonPath,
+          installerOnly
         })
     };
     const operation = Promise.resolve().then(operations[command]);
@@ -464,12 +466,12 @@ if (require.main === module) {
         } else if (command === 'prepare-artifacts') {
           console.log(`version=${result.version}`);
           console.log(`installer=${result.installer}`);
-          console.log(`portable=${result.portable}`);
+          if (result.relativePaths.portable) console.log(`portable=${result.portable}`);
         } else if (command === 'apply-application') {
           console.log(`Applied signed ${result.application} to the unpacked application`);
         } else {
           console.log(
-            `Applied signed ${result.installer} and ${result.portable}; updated ${result.patchedYmlFiles.join(', ')}`
+            `Applied signed ${Object.keys(result.relativePaths).map((kind) => result[kind]).join(', ')}; updated ${result.patchedYmlFiles.join(', ')}`
           );
         }
       })

@@ -351,7 +351,7 @@ brew install --cask token-monitor
 
 - **macOS (Apple Silicon)** — `.dmg`、署名および notarize 済み
 - **macOS (Intel)** — x64 `.dmg`、署名および notarize 済み
-- **Windows 10/11** — インストーラー版とポータブル版の `.exe`、[署名済み](docs/code-signing.md)
+- **Windows 10/11** — インストーラー版の `.exe`、[署名済み](docs/code-signing.md)
 - **Linux x64** — `.AppImage`
 
 パッケージ版は GitHub Releases を自動確認します。新しいバージョンがある場合は画面に更新インジケーターが表示され、対応プラットフォームでは 設定 → 一般 からもインストールできます。

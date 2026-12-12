@@ -1,0 +1,128 @@
+'use strict';
+
+const { createPrivateKey, createPublicKey } = require('node:crypto');
+const { readFile, stat, writeFile } = require('node:fs/promises');
+const { join } = require('node:path');
+const {
+  BRIDGE_VERSION,
+  signWindowsUpdateManifest,
+  verifyWindowsInstaller,
+  verifyWindowsUpdateManifest,
+  windowsInstallerDigest,
+  windowsInstallerName,
+  windowsUpdatePublicKey
+} = require('../src/electron/windowsUpdateManifest');
+
+function releasePolicy(version, tag, mode = '') {
+  windowsInstallerName(version);
+  if (tag !== `v${version}`) throw new Error('Windows release tag does not match package.json');
+  if (!['', 'signpath', 'manifest-only'].includes(mode)) {
+    throw new Error('WINDOWS_AUTHENTICODE_MODE must be signpath or manifest-only');
+  }
+  const authenticode = mode !== 'manifest-only';
+  const isBridge = version === BRIDGE_VERSION;
+  if (isBridge && !authenticode) throw new Error('The Windows bridge requires SignPath Authenticode');
+  return { authenticode, isBridge, signApplication: authenticode };
+}
+
+function releaseKeys(env) {
+  const publicKey = windowsUpdatePublicKey(env.WINDOWS_UPDATE_PUBLIC_KEY);
+  if (!env.WINDOWS_UPDATE_SIGNING_KEY) throw new Error('WINDOWS_UPDATE_SIGNING_KEY is required');
+  const privateKey = createPrivateKey({
+    key: Buffer.from(env.WINDOWS_UPDATE_SIGNING_KEY, 'base64'),
+    format: 'der',
+    type: 'pkcs8'
+  });
+  if (privateKey.asymmetricKeyType !== 'ed25519' || !publicKey.equals(createPublicKey(privateKey))) {
+    throw new Error('Windows update signing key does not match the packaged public key');
+  }
+  return { publicKey, privateKey };
+}
+
+async function readWindowsUpdaterMetadata(directory) {
+  const { parseUpdateInfo } = require('electron-updater/out/providers/Provider');
+  const name = 'latest.yml';
+  const path = join(directory, name);
+  return parseUpdateInfo(await readFile(path, 'utf8'), name, path);
+}
+
+function verifyLegacyMetadata(metadata, manifest) {
+  const installer = windowsInstallerName(manifest.version);
+  const file = metadata.files?.[0];
+  if (metadata.version !== manifest.version || metadata.files?.length !== 1
+      || file?.url !== installer || file.sha512 !== manifest.sha512 || file.size !== manifest.size
+      || metadata.path !== installer || metadata.sha512 !== manifest.sha512 || metadata.packages
+      || metadata.stagingPercentage != null || metadata.minimumSystemVersion != null
+      || (metadata.tag !== undefined && metadata.tag !== `v${manifest.version}`)) {
+    throw new Error('latest.yml does not identify the verified Windows installer');
+  }
+}
+
+async function stageWindowsUpdate({ directory, bridgeDirectory, version, policy, keys }) {
+  const { serializeToYaml } = require('builder-util');
+  const installer = windowsInstallerName(version);
+  const digest = await windowsInstallerDigest(join(directory, installer));
+  const manifest = { version, ...digest, authenticode: policy.authenticode };
+  const metadata = await readWindowsUpdaterMetadata(directory);
+  verifyLegacyMetadata(metadata, manifest);
+  const signed = signWindowsUpdateManifest(manifest, keys.privateKey);
+  verifyWindowsUpdateManifest(signed, keys.publicKey);
+
+  let legacy = metadata;
+  if (!policy.isBridge) {
+    const bridgeInstaller = windowsInstallerName(BRIDGE_VERSION);
+    legacy = await readWindowsUpdaterMetadata(bridgeDirectory);
+    const bridge = verifyWindowsUpdateManifest(legacy.tokenMonitorUpdate, keys.publicKey);
+    if (bridge.version !== BRIDGE_VERSION || !bridge.authenticode) {
+      throw new Error('The original signed Windows bridge is required');
+    }
+    await verifyWindowsInstaller(join(bridgeDirectory, bridgeInstaller), bridge);
+    verifyLegacyMetadata(legacy, bridge);
+    const blockmap = await stat(join(bridgeDirectory, bridgeInstaller + '.blockmap'));
+    if (!blockmap.isFile() || blockmap.size === 0) throw new Error('The original Windows bridge blockmap is required');
+  }
+
+  // Older GitHub updaters derive both blockmap URLs from the installer's tag.
+  // Keep the original bridge tag even when latest.yml is fetched from a later release.
+  // Newer clients use the signed version under tokenMonitorUpdate.
+  await writeFile(join(directory, 'latest.yml'), serializeToYaml({
+    ...legacy,
+    tag: `v${BRIDGE_VERSION}`,
+    tokenMonitorUpdate: { ...signed, releaseDate: metadata.releaseDate }
+  }, false, true));
+}
+
+async function main() {
+  const [command, directory, bridgeDirectory] = process.argv.slice(2);
+  const { version } = require('../package.json');
+  if (command === 'verify-package') {
+    const { extractFile } = require('@electron/asar');
+    const packaged = JSON.parse(extractFile(directory, 'package.json').toString('utf8'));
+    windowsUpdatePublicKey(process.env.WINDOWS_UPDATE_PUBLIC_KEY);
+    if (packaged.windowsUpdatePublicKey !== process.env.WINDOWS_UPDATE_PUBLIC_KEY || packaged.version !== version) {
+      throw new Error('Windows app.asar is missing the expected update public key or version');
+    }
+    return;
+  }
+
+  const policy = releasePolicy(version, process.env.GITHUB_REF_NAME, process.env.WINDOWS_AUTHENTICODE_MODE);
+  const keys = releaseKeys(process.env);
+  if (command === 'preflight') {
+    console.log(`authenticode=${policy.authenticode}`);
+    console.log(`sign_application=${policy.signApplication}`);
+    console.log(`is_bridge=${policy.isBridge}`);
+  } else if (command === 'stage' && directory && (policy.isBridge || bridgeDirectory)) {
+    await stageWindowsUpdate({ directory, bridgeDirectory, version, policy, keys });
+  } else {
+    throw new Error('Expected preflight, verify-package <app.asar> or stage <directory> [bridge-directory]');
+  }
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { releaseKeys, releasePolicy, stageWindowsUpdate };
