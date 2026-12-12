@@ -621,6 +621,10 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
         amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-10-20'
       },
       {
+        id: 'cx-unnamed', provider: 'codex', bindingMode: 'none', planName: 'Plus',
+        amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-11-09'
+      },
+      {
         id: 'gemini-manual', provider: 'gemini', bindingMode: 'none', customAccountName: 'personal@example.com', planName: 'Pro',
         amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-10-20'
       },
@@ -722,7 +726,20 @@ test('multi-account upcoming rows, email masking, key-first counting, ending lab
       assert.equal(cardRows.get('cx-topup').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
       assert.equal(cardRows.get('cx-plan').querySelector('.subs-row-name').children[0].textContent, 'a***e@example.com');
       assert.equal(cardRows.get('cx-other').querySelector('.subs-row-name').children[0].textContent, 'j***s@example.com');
-      assert.equal(cardRows.get('cx-manual').querySelector('.subs-row-name').children[0].textContent, 'w***k@example.com');
+      const manualName = cardRows.get('cx-manual').querySelector('.subs-row-name');
+      assert.equal(manualName.children[0].textContent, 'w***k@example.com');
+      assert.equal(manualName.children[0].classList.contains('is-unbound'), false);
+      const unboundTag = manualName.querySelectorAll('.subs-tag').find(tag => tag.textContent === 'subscriptions.summary.unbound');
+      assert.ok(unboundTag);
+      assert.equal(unboundTag.classList.contains('is-warn'), false);
+      const unnamedRow = cardRows.get('cx-unnamed');
+      const unnamedName = unnamedRow.querySelector('.subs-row-name');
+      assert.equal(unnamedName.children[0].textContent, 'Plus');
+      assert.equal(unnamedName.children[0].classList.contains('is-unbound'), false);
+      assert.deepEqual(unnamedName.querySelectorAll('.subs-tag').map(tag => [tag.textContent, tag.classList.contains('is-warn')]), [
+        ['subscriptions.summary.unbound', false]
+      ]);
+      assert.ok(unnamedRow.querySelector('.is-urgent'));
       // Cadence sits on the right beside the price, not repeated in the left subtitle.
       const ag1SubText = cardRows.get('ag-1').querySelector('.subs-row-sub').children[0].textContent;
       assert.match(ag1SubText, /settings\.subscriptions\.renewsOn/);

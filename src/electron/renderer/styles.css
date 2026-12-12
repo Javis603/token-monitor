@@ -11533,7 +11533,6 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   white-space: nowrap;
 }
 .subs-tag.is-topup { color: var(--blue); box-shadow: inset 0 0 0 1px rgba(var(--blue-rgb), 0.3); }
-.subs-tag.is-warn { color: var(--yellow); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yellow) 40%, transparent); }
 .subs-tag.is-ended { font-weight: 500; opacity: 0.8; }
 .subs-ring {
   position: relative;
@@ -12155,7 +12154,6 @@ button.subs-row:focus-visible,
 .subs-acc .subs-ring-spacer { width: 22px; height: 22px; }
 .subs-acc.is-ended,
 .subs-acc.is-scheduled { opacity: 0.5; }
-.subs-acc .is-unbound { color: var(--yellow); }
 .subs-ring-spacer { width: 26px; }
 .subs-fold {
   display: flex;
@@ -12343,7 +12341,6 @@ button.subs-row:focus-visible,
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.subscription-row .is-unbound { color: var(--yellow); }
 .subscription-row.is-ended .subscription-row-main,
 .subscription-row.is-scheduled .subscription-row-main { opacity: 0.5; }
 
