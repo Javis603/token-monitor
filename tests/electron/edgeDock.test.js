@@ -371,6 +371,25 @@ test('card paint acknowledgements wait for committed content and survive stalled
   assert.equal(painted.length, 3, 'the old frame cannot acknowledge the restored height');
   for (const fallback of fallbacks) fallback();
   assert.deepEqual(painted.slice(3), [[4, 'today', 'today']], 'the latest commit acknowledges its own paint once');
+
+  while (frames.length) frames.shift()();
+  fallbacks.clear();
+  paint(month, 4, placed(today), false, 5);
+  const [previousReadingFallback] = fallbacks;
+  frames.shift()();
+  const previousReadingFrame = frames.shift();
+  const updatedMonth = { ...month, total: 25 };
+  paint(updatedMonth, 4, placed(today), false, 5);
+  previousReadingFrame();
+  previousReadingFallback();
+  assert.deepEqual(growthReady, [4], 'the previous reading cannot acknowledge a same-height replacement');
+
+  frames.shift()();
+  paint({ ...updatedMonth }, 4, placed(today), false, 5);
+  frames.shift()();
+  assert.deepEqual(growthReady, [4, 5], 'an identical update does not restart the replacement reading’s paint wait');
+  for (const fallback of fallbacks) fallback();
+  assert.deepEqual(growthReady, [4, 5], 'the replacement reading acknowledges only once');
 });
 
 test('a no-cell payload unmounts committed and staged plugin cards and removes their header actions', async () => {

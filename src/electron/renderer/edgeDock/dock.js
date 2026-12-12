@@ -2400,9 +2400,9 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     if ((!payload.opening && switchRevision === undefined) || !shapeKey || card.parentNode !== contentLayer) return;
     const key = JSON.stringify([payload.reveal, cellId, switchRevision,
       switchRevision === undefined ? shapeKey : height, historyExpanded]);
-    if (bubblePaintRequest?.key === key) return;
-    const request = { key, card, height, switchRevision,
-      readingKey: switchRevision === undefined ? undefined : bubbleReadingKey(payload) };
+    const readingKey = switchRevision === undefined ? undefined : bubbleReadingKey(payload);
+    if (bubblePaintRequest?.key === key && bubblePaintRequest.readingKey === readingKey) return;
+    const request = { key, card, height, switchRevision, readingKey };
     bubblePaintRequest = request;
     // Start the fallback only after the reading commits. A stalled Chromium
     // frame callback must not leave a committed card hidden or clipped.

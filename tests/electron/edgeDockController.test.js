@@ -3861,6 +3861,7 @@ test('a superseded paint report cannot move the outline after returning to the s
   assert.ok(active > abandoned);
   report('cursor', 630, abandoned);
   report('cursor', 590, active, rail.webContents);
+  report('cursor', 610);
   advance(150);
   assert.deepEqual(paintedCardBounds(card), initial);
 
