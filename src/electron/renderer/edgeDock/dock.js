@@ -732,51 +732,68 @@ bridge.onLimitProbes?.((probes) => {
 
 // The path arrives from the main process, which derived it together with the
 // native mask, so the painted tint and the clipped glass cannot disagree.
+let shapeParts = null;
 function updateShape(payload) {
   const shape = payload.shape;
   const key = shape?.key || '';
   if (shapeLayer.dataset.key === key) return;
   shapeLayer.dataset.key = key;
-  shapeLayer.replaceChildren();
+  const zoom = payload.zoom || 1;
   if (surface === 'rail') {
     // While the rail unfurls, its cells fade in at the body's growing ends
     // rather than sitting past the silhouette's edge on bare desktop.
     const body = shape?.body;
-    const zoom = payload.zoom || 1;
     contentLayer.classList.toggle('is-unfurling', Boolean(body));
     contentLayer.style.setProperty('--edge-dock-unfurl-top', body ? `${body.top / zoom}px` : '');
     contentLayer.style.setProperty('--edge-dock-unfurl-bottom', body ? `${body.bottom / zoom}px` : '');
   }
+  const card = surface === 'bubble' ? shape?.contentBounds : null;
   if (surface === 'bubble') {
     // The whole reading travels with the painted frame. The clip is offset
     // into the same local space, so content cannot vanish between distant cells.
-    contentLayer.style.transform = shape?.contentBounds ? `translateY(${shape.contentBounds.y / (payload.zoom || 1)}px)` : '';
+    contentLayer.style.transform = card ? `translateY(${card.y / zoom}px)` : '';
     contentLayer.style.height = '';
     contentLayer.style.overflow = '';
-    contentLayer.style.clipPath = shape?.contentBounds ? 'url(#edge-dock-card-clip)' : '';
-    if (shape?.contentBounds) {
+    contentLayer.style.clipPath = card ? 'url(#edge-dock-card-clip)' : '';
+  }
+  if (!shape?.d) {
+    shapeLayer.replaceChildren();
+    shapeParts = null;
+    return;
+  }
+  if (!shapeParts) {
+    // Retain the clip and outline during motion. Replacing a referenced SVG
+    // clip every frame makes Chromium rebuild the card's paint properties.
+    const fill = document.createElementNS(SVG_NS, 'path');
+    fill.setAttribute('class', 'edge-dock-shape-fill');
+    const line = document.createElementNS(SVG_NS, 'path');
+    line.setAttribute('class', 'edge-dock-shape-line');
+    let clipPath = null;
+    if (surface === 'bubble') {
       const defs = document.createElementNS(SVG_NS, 'defs');
       const clip = document.createElementNS(SVG_NS, 'clipPath');
       clip.setAttribute('id', 'edge-dock-card-clip');
       clip.setAttribute('clipPathUnits', 'userSpaceOnUse');
-      const path = document.createElementNS(SVG_NS, 'path');
-      path.setAttribute('d', shape.d);
-      path.setAttribute('transform', `translate(0 ${-shape.contentBounds.y / (payload.zoom || 1)}) scale(${1 / (payload.zoom || 1)})`);
-      clip.append(path);
+      clipPath = document.createElementNS(SVG_NS, 'path');
+      clip.append(clipPath);
       defs.append(clip);
       shapeLayer.append(defs);
     }
+    shapeLayer.append(fill, line);
+    shapeLayer.setAttribute('preserveAspectRatio', 'none');
+    shapeParts = { fill, line, clipPath, viewBox: '' };
   }
-  if (!shape?.d) return;
-  shapeLayer.setAttribute('viewBox', `0 0 ${shape.width} ${shape.height}`);
-  shapeLayer.setAttribute('preserveAspectRatio', 'none');
-  const fill = document.createElementNS(SVG_NS, 'path');
-  fill.setAttribute('class', 'edge-dock-shape-fill');
-  fill.setAttribute('d', shape.d);
-  const line = document.createElementNS(SVG_NS, 'path');
-  line.setAttribute('class', 'edge-dock-shape-line');
-  line.setAttribute('d', shape.outline || shape.d);
-  shapeLayer.append(fill, line);
+  const viewBox = `0 0 ${shape.width} ${shape.height}`;
+  if (shapeParts.viewBox !== viewBox) {
+    shapeLayer.setAttribute('viewBox', viewBox);
+    shapeParts.viewBox = viewBox;
+  }
+  if (card) {
+    shapeParts.clipPath.setAttribute('d', shape.d);
+    shapeParts.clipPath.setAttribute('transform', `translate(0 ${-card.y / zoom}) scale(${1 / zoom})`);
+  }
+  shapeParts.fill.setAttribute('d', shape.d);
+  shapeParts.line.setAttribute('d', shape.outline || shape.d);
 }
 
 // ---- Peek ----------------------------------------------------------------
@@ -2335,6 +2352,17 @@ function fitCardTotal(card, scale = 1) {
 }
 
 let bubblePaintRequest;
+function bubbleReadingKey(payload) {
+  return JSON.stringify([payload.cell, payload.appearance, payload.reveal, payload.side, payload.zoom,
+    payload.cardWidth, payload.maxCardHeight]);
+}
+function confirmsPaintedSwitch(payload, previous) {
+  const request = bubblePaintRequest;
+  return request?.switchRevision !== undefined && request.switchRevision === previous?.switchRevision
+    && payload.switchRevision === undefined && payload.placed?.cellId === payload.cell?.id
+    && payload.placed?.height === request.height && request.card.parentNode === contentLayer
+    && request.readingKey === bubbleReadingKey(payload);
+}
 const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
   measure({ card, payload }) {
     const limit = payload.maxCardHeight || Infinity;
@@ -2359,18 +2387,22 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     const historyExpanded = card.dataset.historyExpanded === 'true';
     const placed = payload.placed?.cellId === cellId && payload.placed.height === height
       && (payload.placed.historyAnchor !== undefined) === historyExpanded;
-    if (!placed) {
+    const switchRevision = payload.switchRevision;
+    const reportSize = () => bridge.reportBubbleSize(cellId, height, historyExpanded,
+      historyExpanded && historyMotions.size > 0, switchRevision);
+    if (!placed && switchRevision === undefined) {
       bubblePaintRequest = undefined;
-      bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+      reportSize();
       return;
     }
     if (commit) commitCard(card, cellId);
     const shapeKey = payload.shape?.key;
-    const growthRevision = payload.growthRevision;
-    if ((!payload.opening && !growthRevision) || !shapeKey || card.parentNode !== contentLayer) return;
-    const key = JSON.stringify([payload.reveal, cellId, shapeKey, growthRevision]);
+    if ((!payload.opening && switchRevision === undefined) || !shapeKey || card.parentNode !== contentLayer) return;
+    const key = JSON.stringify([payload.reveal, cellId, switchRevision,
+      switchRevision === undefined ? shapeKey : height, historyExpanded]);
     if (bubblePaintRequest?.key === key) return;
-    const request = { key };
+    const request = { key, card, height, switchRevision,
+      readingKey: switchRevision === undefined ? undefined : bubbleReadingKey(payload) };
     bubblePaintRequest = request;
     // Start the fallback only after the reading commits. A stalled Chromium
     // frame callback must not leave a committed card hidden or clipped.
@@ -2380,7 +2412,7 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
       if (reported || bubblePaintRequest !== request) return;
       reported = true;
       clearTimeout(fallback);
-      if (growthRevision) bridge.bubbleGrowReady(growthRevision);
+      if (switchRevision !== undefined) reportSize();
       else bridge.bubblePainted(payload.reveal, cellId, shapeKey);
     };
     const fallback = setTimeout(reportPaint, 50);
@@ -2398,6 +2430,7 @@ function renderBubble(payload) {
     clearCardSwitch();
     if (dockHistory) clearHistoryMotions();
     bubbleLayout.cancel();
+    bubblePaintRequest = undefined;
     if (observedResizableCard) bubbleSizeObserver?.unobserve(observedResizableCard);
     observedResizableCard = null;
     for (const body of root.querySelectorAll('.edge-dock-plugin-card')) pluginHost?.unmount(body);
@@ -2563,6 +2596,7 @@ function render(payload) {
       || payload.appearance?.limitsHistoryOpenMode !== state.payload?.appearance?.limitsHistoryOpenMode) {
     inlineHistory = pendingHistory = null;
   }
+  const confirmsSwitch = surface === 'bubble' && confirmsPaintedSwitch(payload, state.payload);
   state.payload = payload;
   applyAppearance(payload);
   notchRenderer?.applyAppearance(payload);
@@ -2571,7 +2605,7 @@ function render(payload) {
   if (surface === 'peek') renderPeek(payload);
   else if (surface === 'rail') renderRail(payload);
   else if (surface === 'notch' && !deferBubbleRender()) notchRenderer.render(payload);
-  else if (!deferBubbleRender()) renderBubble(payload);
+  else if (!deferBubbleRender() && !confirmsSwitch) renderBubble(payload);
   // A push carries fresh expiry times, so the self-repaint is re-armed from what
   // was just painted rather than left on the schedule the previous payload set.
   scheduleSelfRepaint();

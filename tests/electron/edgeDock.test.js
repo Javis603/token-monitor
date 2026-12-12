@@ -291,9 +291,11 @@ test('card paint acknowledgements wait for committed content and survive stalled
     const statCard = providerCard;
     const fitCardTotal = () => {}, clampBreakdownList = () => {}, reserveAccountHeight = () => {};
     const bridge = {
-      reportBubbleSize: (cellId, height) => reports.push({ cellId, height }),
-      bubblePainted: (...args) => painted.push(args),
-      bubbleGrowReady: (revision) => growthReady.push(revision)
+      reportBubbleSize: (cellId, height, _expanded, _animating, revision) => {
+        if (revision === undefined) reports.push({ cellId, height });
+        else growthReady.push(revision);
+      },
+      bubblePainted: (...args) => painted.push(args)
     };
     const requestAnimationFrame = callback => frames.push(callback);
     const setTimeout = callback => { fallbacks.add(callback); return callback; };
@@ -309,8 +311,8 @@ test('card paint acknowledgements wait for committed content and survive stalled
   `)({ document, root, contentLayer, stagingLayer, reports, switches, painted, growthReady, frames, fallbacks, cardLayoutApi });
   const today = { id: 'today', kind: 'stat', height: 180 };
   const month = { id: 'month', kind: 'stat', height: 240 };
-  const paint = (cell, reveal, placed, opening = false, growthRevision, shapeKey = placed.cellId) => renderBubble({
-    side: 'right', cell, reveal, placed, opening, growthRevision, shape: { key: shapeKey }
+  const paint = (cell, reveal, placed, opening = false, switchRevision, shapeKey = placed.cellId) => renderBubble({
+    side: 'right', cell, reveal, placed, opening, switchRevision, shape: { key: shapeKey }
   });
   const placed = cell => ({ cellId: cell.id, height: cell.height });
   paint(today, 1, placed(today));
@@ -346,8 +348,8 @@ test('card paint acknowledgements wait for committed content and survive stalled
   assert.deepEqual(painted.at(-1), [3, 'month', 'month']);
   paint(today, 3, placed(today));
   paint(month, 3, placed(today), false, 4);
-  assert.equal(fallbacks.size, 0, 'growth cannot be acknowledged before placement');
-  paint(month, 3, placed(month), false, 4);
+  assert.equal(fallbacks.size, 1, 'a visible switch queues one paint acknowledgement after committing');
+  assert.deepEqual(growthReady, [], 'the switch still waits for a paint opportunity');
   assert.equal(contentLayer.children[0].dataset.cellId, 'month');
   for (const fallback of fallbacks) fallback();
   frames.shift()();
@@ -3670,7 +3672,7 @@ test('macOS rail forwards pointer reports using the existing bridge without affe
 
 test('bubble silhouette moves content and clips it in the same local coordinates', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const source = dock.slice(dock.indexOf('function updateShape('), dock.indexOf('// ---- Peek'));
+  const source = dock.slice(dock.indexOf('let shapeParts = null;'), dock.indexOf('// ---- Peek'));
   const style = {}, nodes = [];
   const shapeLayer = { dataset: {}, setAttribute() {}, replaceChildren() {}, append() {} };
   const document = { createElementNS(_namespace, name) {
@@ -3685,13 +3687,15 @@ test('bubble silhouette moves content and clips it in the same local coordinates
   assert.equal(style.height, '');
   assert.equal(style.clipPath, 'url(#edge-dock-card-clip)');
   assert.equal(nodes.find(node => node.name === 'clipPath').attributes.clipPathUnits, 'userSpaceOnUse');
-  assert.equal(nodes.find(node => node.name === 'path').attributes.transform, 'translate(0 -80) scale(0.8)');
-  assert.equal(nodes.find(node => node.name === 'path').attributes.d, 'M 0 100 Z');
-  nodes.length = 0;
+  const clip = nodes.find(node => node.name === 'path' && node.attributes.transform);
+  assert.equal(clip.attributes.transform, 'translate(0 -80) scale(0.8)');
+  assert.equal(clip.attributes.d, 'M 0 100 Z');
+  const nodeCount = nodes.length;
   update({ zoom: 1.25, shape: { key: 'frame-b', width: 365, height: 900, d: 'M 0 150 Z', contentBounds: { y: 150, height: 300 } } });
   assert.equal(style.transform, 'translateY(120px)', 'the complete reading follows the painted frame');
   assert.equal(style.height, '');
-  assert.equal(nodes.find(node => node.name === 'path').attributes.d, 'M 0 150 Z');
+  assert.equal(nodes.length, nodeCount, 'shape frames reuse the existing outline and clip nodes');
+  assert.equal(clip.attributes.d, 'M 0 150 Z');
 });
 
 test('shape-only frames preserve the reading destination until its full payload arrives', () => {

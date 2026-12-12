@@ -108,13 +108,13 @@ class FakeIpcMain extends EventEmitter {
   removeHandler(channel) { this.handlers.delete(channel); }
 
   emit(channel, event, payload) {
+    if (channel === 'edgeDock:bubbleSize' && !this.deferBubbleSwitch && payload.switchRevision === undefined) {
+      const current = sentPayload({ webContents: event.sender }, 'bubble');
+      if (current?.switchRevision !== undefined) payload = { ...payload, switchRevision: current.switchRevision };
+    }
     const handled = super.emit(channel, event, payload);
     if (channel === 'edgeDock:bubbleSize' && !this.deferBubblePaint) {
       this.paintBubble(event.sender);
-    }
-    if (channel === 'edgeDock:bubbleSize' && !this.deferBubbleGrowth) {
-      const pending = sentPayload({ webContents: event.sender }, 'bubble')?.growthRevision;
-      if (pending) this.emit('edgeDock:bubbleGrowReady', event, pending);
     }
     return handled;
   }
@@ -3517,7 +3517,8 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
     open(0, 'claude', 180);
     advance(160);
     const from = paintedCardBounds(card);
-    assert.deepEqual(card.getBounds(), from, 'a window screenshot contains only the visible card');
+    const host = card.getBounds();
+    if (platform === 'darwin') assert.deepEqual(host, from, 'a window screenshot contains only the visible card');
     const opacity = card.opacity;
     open(2, 'cursor', 300);
     const transitionBounds = card.getBounds();
@@ -3557,7 +3558,7 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
     assert.equal(final.height, 220);
     assert.equal(sentPayload(card, 'bubble').cell.id, 'codex');
     if (platform === 'darwin') assert.ok(fixture.maskWindows.length > masks, 'native material follows the animated silhouette');
-    assert.deepEqual(card.getBounds(), final, 'settled screenshots have no transparent canvas above or below');
+    assert.deepEqual(card.getBounds(), platform === 'win32' ? host : final, 'the host follows the platform geometry');
     const frames = card.webContents.messages.filter(m => m.channel === 'edgeDock:shapeFrame').length;
     fixture.screen.point = { x: final.x + 20, y: final.y + 20 };
     advance(160);
@@ -3587,6 +3588,7 @@ for (const side of ['left', 'right']) {
     };
     open(0);
     advance(160);
+    const host = card.getBounds();
     for (const next of [7, 0, 5, 2, 7]) {
       const previous = paintedCardBounds(card);
       open(next);
@@ -3596,14 +3598,14 @@ for (const side of ['left', 'right']) {
       assert.notEqual(paintedCardBounds(card).y, previous.y, 'distant cards also move instead of jumping');
       advance(720);
       assert.equal(paintedCardBounds(card).y, targetY);
-      assert.deepEqual(card.getBounds(), paintedCardBounds(card));
+      assert.deepEqual(card.getBounds(), host);
     }
     open(0);advance(32);
     const moving = paintedCardBounds(card);
     open(7);
     assert.deepEqual(paintedCardBounds(card), moving, 'rapid reversal retains position continuity');
     advance(720);
-    assert.deepEqual(card.getBounds(), paintedCardBounds(card), 'the native window remains fitted after a reversal');
+    assert.deepEqual(card.getBounds(), host, 'the native window stays fixed after a reversal');
   });
 }
 
@@ -3680,7 +3682,7 @@ test('hovering a different card after dismissal waits for its placed frame to pa
   assert.equal(card.ignoreMouse, false);
 });
 
-test('Windows reserves the return to a dismissed tall card even when native bounds round differently', (t) => {
+test('Windows keeps the fixed host on return to a dismissed tall card even when native bounds round differently', (t) => {
   const advance = mockDockClock(t);
   const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
   t.after(() => fixture.controller.stop());
@@ -3728,7 +3730,7 @@ test('Windows reserves the return to a dismissed tall card even when native boun
 });
 
 for (const sequence of ['same-display drag', 'interrupted contraction', 'interrupted expansion']) {
-  test(`Windows reserves the return to a tall card after ${sequence}`, (t) => {
+  test(`Windows keeps the fixed host on return to a tall card after ${sequence}`, (t) => {
     const advance = mockDockClock(t);
     const fixture = createFixture({ prefersReducedMotion: () => false, settings: { edgeDockOffset: 0.8 } });
     t.after(() => fixture.controller.stop());
@@ -3753,7 +3755,7 @@ for (const sequence of ['same-display drag', 'interrupted contraction', 'interru
     (expands ? short : tall)();
     advance(160);
     const initialRailY = rail.bounds.y;
-    const initialBottom = card.bounds.y + card.bounds.height;
+    const initialCard = paintedCardBounds(card);
     if (sequence === 'same-display drag') {
       ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetY: 30 });
       screen.point = { x: 1198, y: 70 };
@@ -3766,7 +3768,8 @@ for (const sequence of ['same-display drag', 'interrupted contraction', 'interru
       assert.ok(midMotion > 220 && midMotion < 560);
     }
     screen.point = { x: 100, y: 800 };
-    advance(520);
+    ipcMain.emit('edgeDock:dismiss', { sender: card.webContents });
+    advance(200);
     assert.equal(card.opacity, 0);
     if (!expands && sequence !== 'same-display drag') {
       assert.ok(paintedCardBounds(card).height > 220, 'dismissal stops the spring before it reaches the short destination');
@@ -3778,7 +3781,7 @@ for (const sequence of ['same-display drag', 'interrupted contraction', 'interru
     assert.equal(card.opacity, 1);
     assert.equal(paintedCardBounds(card).height, 220);
     if (sequence === 'same-display drag') {
-      assert.ok(reserved.y + reserved.height < initialBottom, 'the reserve excludes the old rail position');
+      assert.ok(paintedCardBounds(card).y < initialCard.y, 'the painted card uses the new rail position');
     }
     boundsWrites.length = 0;
     tall();
@@ -3830,57 +3833,44 @@ for (const route of ['reconnect', 'drag']) test(`Windows discards the dismissed 
     'the short card host stays on the saved display');
 });
 
-test('Windows grows a measured card after renderer readiness or a bounded wait', (t) => {
+test('a superseded paint report cannot move the outline after returning to the same cell', (t) => {
   const advance = mockDockClock(t);
-  const fixture = createFixture({ platform: 'win32', prefersReducedMotion: () => false });
+  const fixture = createFixture({ prefersReducedMotion: () => false });
   t.after(() => fixture.controller.stop());
   const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
   const { ipcMain, screen } = fixture;
-  ipcMain.deferBubbleGrowth = true;
+  ipcMain.deferBubbleSwitch = true;
   const select = (cellIndex) => {
     const layout = sentPayload(rail, 'rail').cellLayout;
-    screen.point = { x: rail.bounds.x + rail.bounds.width / 2, y: rail.bounds.y + layout.tops[cellIndex] + layout.heights[cellIndex] / 2 };
+    screen.point = { x: rail.bounds.x + rail.bounds.width / 2,
+      y: rail.bounds.y + layout.tops[cellIndex] + layout.heights[cellIndex] / 2 };
     ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex });
+    return sentPayload(card, 'bubble').switchRevision;
   };
-  const measure = (cellId, height) => {
-    ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId, height });
-    return sentPayload(card, 'bubble').growthRevision;
+  const report = (cellId, height, switchRevision, sender = card.webContents) => {
+    ipcMain.emit('edgeDock:bubbleSize', { sender }, { cellId, height, switchRevision });
   };
   select(0);
-  measure('claude', 180);
-  advance(160);
-  const short = paintedCardBounds(card);
+  report('claude', 220);
+  advance(165);
+  const initial = paintedCardBounds(card);
 
-  select(1);
-  const stale = measure('codex', 420);
-  advance(100);
-  const current = measure('codex', 440);
-  ipcMain.emit('edgeDock:bubbleGrowReady', { sender: card.webContents }, stale);
-  ipcMain.emit('edgeDock:bubbleGrowReady', { sender: rail.webContents }, current);
-  advance(399);
-  assert.deepEqual(paintedCardBounds(card), short, 'the old outline holds until paint or the original deadline');
-  advance(61);
-  assert.ok(paintedCardBounds(card).height > short.height, 'missing readiness starts the spring at the original deadline');
-  assert.ok(paintedCardBounds(card).height < 440, 'the timeout still animates');
-  advance(650);
-  assert.equal(paintedCardBounds(card).height, 440, 'the latest measurement wins');
+  const abandoned = select(2);
+  select(0);
+  const active = select(2);
+  assert.ok(active > abandoned);
+  report('cursor', 630, abandoned);
+  report('cursor', 590, active, rail.webContents);
+  advance(150);
+  assert.deepEqual(paintedCardBounds(card), initial);
 
-  select(0);
-  measure('claude', 180);
-  advance(720);
-  select(1);
-  const ready = measure('codex', 440);
-  ipcMain.emit('edgeDock:bubbleGrowReady', { sender: card.webContents }, ready);
-  advance(64);
-  assert.ok(paintedCardBounds(card).height > 180, 'a valid paint starts before the deadline');
-  select(2);
-  const superseded = measure('cursor', 600);
-  assert.ok(superseded > ready);
-  select(0);
-  measure('claude', 180);
-  ipcMain.emit('edgeDock:bubbleGrowReady', { sender: card.webContents }, superseded);
-  advance(720);
-  assert.equal(paintedCardBounds(card).height, 180, 'a superseded card cannot expand by paint or timeout');
+  report('cursor', 560, active);
+  advance(85);
+  const height = paintedCardBounds(card).height;
+  assert.ok(height > 220 && height < 560);
+  report('cursor', 630, active);
+  advance(620);
+  assert.equal(paintedCardBounds(card).height, 560);
 });
 
 test('detail card motion stops on dismissal and reduced motion switches directly', (t) => {
@@ -3936,16 +3926,16 @@ test('rapid card reversal carries velocity instead of restarting from rest', (t)
   advance(160);
   open(2, 'cursor', 300);
   advanceCardFrames(16);
-  assert.equal(paintedCardBounds(card).height, 182, 'the first spring sample uses the initial resting velocity');
+  assert.equal(paintedCardBounds(card).height, 184, 'the first spring sample uses the initial resting velocity');
   advanceCardFrames(16);
-  assert.equal(paintedCardBounds(card).height, 188);
+  assert.equal(paintedCardBounds(card).height, 193);
   advanceCardFrames(16);
   const moving = paintedCardBounds(card).height;
-  assert.equal(moving, 195);
+  assert.equal(moving, 205);
   open(0, 'claude', 180);
   assert.equal(paintedCardBounds(card).height, moving, 'retargeting has no position discontinuity');
   advanceCardFrames(16);
-  assert.equal(paintedCardBounds(card).height, 202, 'the retarget uses the sampled velocity once instead of feeding it back');
+  assert.equal(paintedCardBounds(card).height, 214, 'the retarget uses the sampled velocity once instead of feeding it back');
   advance(720);
   assert.equal(paintedCardBounds(card).height, 180, 'the spring settles at the latest destination');
 });
