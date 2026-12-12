@@ -1516,3 +1516,81 @@ test('Cowork groups distinct sessions by their first valid project regardless of
   const groups = Object.values(projectRollupFromSessions(today.sessions));
   assert.deepEqual(groups.map(p => [p.label, p.tokens, p.costUsd]), [['frontend', 30, 0.02]]);
 });
+
+test('Desktop indexes unrelated history once and refreshes requested sessions without listing every file', (t) => {
+  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-desktop-index-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = name => path.join(dir, `local_${name}.json`);
+  const write = (name, cliSessionId, title) => fs.writeFileSync(file(name), JSON.stringify({ cliSessionId, title }));
+  for (let i = 0; i < 32; i++) write(i, `old-${i}`, 'History');
+  write('different', 'active', 'First');
+  const lookup = id => readDesktopSessionMetadata(home, new Set([id])).titles.get(id);
+  assert.equal(lookup('active'), 'First');
+
+  const checked = [];
+  const { statSync, readdirSync } = fs;
+  let lists = 0;
+  t.mock.method(fs, 'statSync', (target, ...args) => {
+    if (path.dirname(target) === dir) checked.push(target);
+    return statSync(target, ...args);
+  });
+  t.mock.method(fs, 'readdirSync', (target, ...args) => {
+    if (target === dir) lists++;
+    return readdirSync(target, ...args);
+  });
+  assert.equal(lookup('unrelated-cli'), undefined);
+  assert.deepEqual(checked, []);
+  write('different', 'active', 'Renamed in place');
+  assert.equal(lookup('active'), 'Renamed in place');
+  assert.deepEqual(checked, [file('different')]);
+  assert.equal(lists, 0);
+  write(4, 'old-4', 'Newly requested');
+  assert.equal(lookup('old-4'), 'Newly requested');
+  checked.length = 0;
+  write('new', 'unrelated-cli', 'New session');
+  assert.equal(lookup('unrelated-cli'), 'New session');
+  assert.deepEqual(checked, [file('new')]);
+  fs.unlinkSync(file('new'));
+  assert.equal(lookup('unrelated-cli'), undefined);
+});
+
+test('Desktop retries incomplete identity records and follows a changed session ID', (t) => {
+  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { home, write } = coworkFixture(t);
+  const file = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org', 'local_other.json');
+  const read = () => readDesktopSessionMetadata(home, new Set(['matched', 'new']));
+  fs.writeFileSync(file, '{');
+  assert.ok(read().unavailableSessionIds.has('matched'));
+  fs.writeFileSync(file, '{}');
+  assert.equal(read().titles.size, 0);
+  write(['/work/test']);
+  assert.equal(read().titles.get('matched'), 'Desktop');
+  fs.writeFileSync(file, JSON.stringify({ cliSessionId: 'new', title: 'Relinked' }));
+  const updated = read();
+  assert.equal(updated.titles.get('new'), 'Relinked');
+  assert.equal(updated.titles.has('matched'), false);
+});
+
+test('a non-Claude metadata pass never visits the Claude Desktop stores', (t) => {
+  const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
+  const { home, write } = coworkFixture(t);
+  write(['/work/demo']);
+  const visited = [];
+  for (const name of ['readdirSync', 'statSync', 'readFileSync']) {
+    const original = fs[name];
+    t.mock.method(fs, name, (file, ...args) => {
+      if (String(file).includes('Claude')) visited.push(file);
+      return original(file, ...args);
+    });
+  }
+  const row = { client: 'opencode', sessionId: 'other' };
+  applySessionMetadata({ today: { sessions: { 'opencode:other': row } } }, home, {
+    scopedHome: true, deferT3SessionParents: true,
+    readOpencodeMeta: () => new Map([['other', { title: 'Other session' }]])
+  });
+  assert.equal(row.title, 'Other session');
+  assert.deepEqual(visited, []);
+});

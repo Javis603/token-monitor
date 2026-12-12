@@ -10,8 +10,8 @@ const { CLAUDE_DESKTOP_APP_ROOTS } = require('../../clientSourceRegistration');
 // CLI transcript by `cliSessionId`. Sessions spawned through Remote Control or
 // Cowork may not write that title into a `~/.claude` transcript, and Cowork
 // metadata carries `userSelectedFolders` for the user-selected project paths.
-// Parsed entries are reused while a file's size and mtime are unchanged; each
-// root's map is rebuilt per read, so removed sessions drop out.
+// Filenames do not encode cliSessionId. Index each store once and recheck
+// requested files even when in-place writes leave directory timestamps alone.
 const rootCache = new Map();
 const DESKTOP_SESSION_STORE_NAMES = ['claude-code-sessions', 'local-agent-mode-sessions'];
 const MAX_METADATA_FILE_BYTES = 2 * 1024 * 1024;
@@ -98,6 +98,66 @@ function sessionRoots(homeDir, localAppData, onReadError) {
   ];
 }
 
+function indexFiles(entries) {
+  const byId = new Map();
+  for (const [file, entry] of entries) {
+    const id = entry?.cliSessionId || '';
+    if (!byId.has(id)) byId.set(id, []);
+    byId.get(id).push(file);
+  }
+  return byId;
+}
+
+function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadError) {
+  const directories = new Map();
+  for (const account of accounts) {
+    for (const dir of childDirs(account) || []) {
+      const stat = fs.statSync(dir, { bigint: true });
+      directories.set(dir, `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`);
+    }
+  }
+  const unchanged = previous && directories.size === previous.directories.size
+    && [...directories].every(([dir, stamp]) => previous.directories.get(dir) === stamp);
+  if (!unchanged) {
+    const entries = new Map();
+    for (const dir of directories.keys()) {
+      for (const file of sessionFiles(dir)) {
+        // Membership changed. Discover new files without re-statting every
+        // unrelated session. Its content is checked when that ID is requested.
+        const cached = previous?.entries.get(file);
+        entries.set(file, cached?.cliSessionId && !sessionIds.has(cached.cliSessionId)
+          ? cached : readEntry(file, cached, onReadError));
+      }
+    }
+    if (previous) {
+      for (const [file, entry] of previous.entries) {
+        if (entry?.cliSessionId && entries.get(file)?.cliSessionId !== entry.cliSessionId) {
+          removedSessionIds.add(entry.cliSessionId);
+        }
+      }
+    }
+    return { directories, entries, byId: indexFiles(entries) };
+  }
+
+  // A torn write or an initially absent cliSessionId can recover without
+  // creating a new directory entry. Retry those files alongside known hits.
+  let relinked = false;
+  const refresh = id => {
+    for (const file of previous.byId.get(id) || []) {
+      const entry = readEntry(file, previous.entries.get(file), onReadError);
+      previous.entries.set(file, entry);
+      if ((entry?.cliSessionId || '') !== id) {
+        if (id) removedSessionIds.add(id);
+        relinked = true;
+      }
+    }
+  };
+  refresh('');
+  for (const id of sessionIds) refresh(id);
+  if (relinked) previous.byId = indexFiles(previous.entries);
+  return previous;
+}
+
 function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
   const titles = new Map();
   const metadata = new Map();
@@ -106,41 +166,32 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
   let hasStore = false;
   const onReadError = () => { complete = false; };
   for (const root of sessionRoots(homeDir, localAppData, onReadError)) {
-    const previous = rootCache.get(root) || new Map();
-    let entries = previous;
+    let store = rootCache.get(root);
     try {
       const accounts = childDirs(root);
       if (accounts) {
         hasStore = true;
-        const next = new Map();
-        for (const orgDir of accounts.flatMap(account => childDirs(account) || [])) {
-          for (const file of sessionFiles(orgDir)) {
-            const entry = readEntry(file, previous.get(file), onReadError);
-            if (entry) next.set(file, entry);
-          }
-        }
-        for (const [file, entry] of previous) {
-          if (next.get(file)?.cliSessionId !== entry.cliSessionId) removedSessionIds.add(entry.cliSessionId);
-        }
-        entries = next;
-        if (next.size) rootCache.set(root, next);
-        else rootCache.delete(root);
-      } else if (previous.size) {
+        store = refreshStore(accounts, store, sessionIds, removedSessionIds, onReadError);
+        rootCache.set(root, store);
+      } else if (store?.entries.size) {
         onReadError();
       }
     } catch (_) {
       // An incomplete directory walk keeps this root's last successful scan.
       onReadError();
     }
-    for (const entry of entries.values()) {
-      if (!sessionIds.has(entry.cliSessionId)) continue;
-      const existing = metadata.get(entry.cliSessionId);
-      const cowork = path.basename(root) === 'local-agent-mode-sessions';
-      if (existing?.cowork && !cowork) continue;
-      const title = entry.title || existing?.title || '';
-      const userSelectedFolders = entry.userSelectedFolders ?? existing?.userSelectedFolders;
-      metadata.set(entry.cliSessionId, { title, userSelectedFolders, cowork, outputCwd: cowork ? entry.outputCwd : '' });
-      titles.set(entry.cliSessionId, title);
+    if (!store) continue;
+    const cowork = path.basename(root) === 'local-agent-mode-sessions';
+    for (const id of sessionIds) {
+      for (const file of store.byId.get(id) || []) {
+        const entry = store.entries.get(file);
+        const existing = metadata.get(id);
+        if (existing?.cowork && !cowork) break;
+        const title = entry.title || existing?.title || '';
+        const userSelectedFolders = entry.userSelectedFolders ?? existing?.userSelectedFolders;
+        metadata.set(id, { title, userSelectedFolders, cowork, outputCwd: cowork ? entry.outputCwd : '' });
+        titles.set(id, title);
+      }
     }
   }
   // No accessible store is not evidence that a previously saved title is gone.
