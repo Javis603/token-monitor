@@ -5,7 +5,7 @@
  * @typedef {Object} PresentationPolicy
  * @property {(source: string) => boolean} [linked]
  * @property {(source: string, detail: string) => string} [sourceLabel]
- * @property {(label: string) => string} [planLabel]
+ * @property {(label: string, row?: any) => string} [planLabel]
  * @property {(row: any) => string} [legacyPlanLabel]
  * @property {(row: any, helpers: {mimoProductLabel: (row: any) => string}) => string | undefined} [planValue]
  * @property {(row: any, translate: (key: string) => string) => string | undefined} [failureLabel]

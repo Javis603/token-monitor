@@ -20,6 +20,11 @@
     return String(account?.email || account?.accountEmail || '').trim();
   }
 
+  function manualSubscriptionAccountLabel(subscription, maskEmail) {
+    const name = subscription.customAccountName || '';
+    return maskEmail && /^[^\s@]+@[^\s@]+$/.test(name) ? maskEmailAddress(name) : name;
+  }
+
   // The account email as a limits surface may show it: masked when the display
   // setting is on, and disambiguated when the visible form is not unique. Masking
   // collapses distinct addresses (javis@example.com / jonas@example.com both read
@@ -731,6 +736,7 @@
     codexAccountMatchesProvider,
     codexManagedAccountPlanLabel,
     configuredAccounts,
+    manualSubscriptionAccountLabel,
     dedupeAccounts,
     groupSubscriptionAccountPeers,
     isCodexLiveAccount,

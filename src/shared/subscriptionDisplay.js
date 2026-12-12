@@ -29,6 +29,11 @@
     '#6366f1', '#10b981', '#f59e0b', '#f43f5e',
     '#8b5cf6', '#06b6d4', '#f97316', '#64748b'
   ]);
+  const CUSTOM_ICON_SIZE = 64;
+  const MAX_CUSTOM_ICON_LENGTH = 24 * 1024;
+  const PNG_DATA_PREFIX = 'data:image/png;base64,';
+  // PNG signature, IHDR length/type and the 64 × 64 dimensions, in base64.
+  const CUSTOM_ICON_PNG_HEADER = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABA';
   const MS_PER_DAY = 86400000;
 
   function finiteNumber(value) {
@@ -162,6 +167,26 @@
   function normalizeCustomColor(value) {
     const color = cleanText(value).toLowerCase();
     return /^#[0-9a-f]{6}$/.test(color) ? color : '';
+  }
+
+  function normalizeCustomIcon(value) {
+    if (typeof value !== 'string') return '';
+    if (value.length > MAX_CUSTOM_ICON_LENGTH || !value.startsWith(PNG_DATA_PREFIX + CUSTOM_ICON_PNG_HEADER)) return '';
+    const encoded = value.slice(PNG_DATA_PREFIX.length);
+    if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return '';
+    const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+    const data = new DataView(bytes.buffer);
+    let hasImageData = false;
+    // Skip the signature and IHDR. A valid header alone cannot render a logo.
+    for (let offset = 33; offset + 12 <= bytes.length;) {
+      const length = data.getUint32(offset);
+      const type = data.getUint32(offset + 4);
+      offset += length + 12; // Header, chunk data and CRC.
+      if (offset > bytes.length) return '';
+      if (type === 0x49444154 && length > 0) hasImageData = true; // IDAT
+      if (type === 0x49454e44) return hasImageData && length === 0 && offset === bytes.length ? value : ''; // IEND
+    }
+    return '';
   }
 
   // Legacy records written before `bindingMode` existed were always created
@@ -331,11 +356,17 @@
       ? { profileName: '', accountKey: '', accountEmail: '' }
       : normalizeBinding(input.binding);
 
+    const isCustom = isCustomProvider(provider);
+    const customIcon = isCustom ? normalizeCustomIcon(input.customIcon) : '';
+    const customAccountName = bindingMode === 'none' && typeof input.customAccountName === 'string' ? input.customAccountName.trim() : '';
     return {
       id: cleanText(input.id) || `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       provider,
-      customName: isCustomProvider(provider) ? cleanText(input.customName) : '',
-      customColor: isCustomProvider(provider) ? normalizeCustomColor(input.customColor) : '',
+      customName: isCustom ? cleanText(input.customName) : '',
+      customColor: isCustom ? normalizeCustomColor(input.customColor) : '',
+      ...(customAccountName ? { customAccountName } : {}),
+      ...(customIcon ? { customIcon } : {}),
+      ...(customIcon && input.customIconMonochrome === true ? { customIconMonochrome: true } : {}),
       kind,
       bindingMode,
       binding,
@@ -410,10 +441,8 @@
   // is a delete, with no tombstone needed to stop another device resurrecting it.
   // ---------------------------------------------------------------------------
 
-  // The document shape this build writes. Version 2 added plan history,
-  // explicit unbinding, custom services and credited top-ups, which a version 1
-  // build drops when it re-normalizes a list; hubs take version 2 writes on their
-  // own route (see docs/API.md).
+  // The version 2 writer preserves plan history, custom service appearance,
+  // explicit unbinding and credited top-ups (see docs/API.md).
   const SUBSCRIPTION_DOCUMENT_VERSION = 2;
 
   // A hub that has never been written to. The empty `updatedAt` is meaningful:
@@ -1565,6 +1594,8 @@
     BINDING_MODES,
     CUSTOM_PROVIDER_ID,
     CUSTOM_SERVICE_COLORS,
+    CUSTOM_ICON_SIZE,
+    PNG_DATA_PREFIX,
     INTERVALS,
     KINDS,
     activePeriod,
@@ -1613,6 +1644,7 @@
     nextRenewalDate,
     normalizeBindingMode,
     normalizeCustomColor,
+    normalizeCustomIcon,
     normalizePeriod,
     normalizePeriods,
     normalizeSubscription,

@@ -3174,6 +3174,7 @@ body.flat .dash-drawer {
    fits), so picking a day or stepping a month never resizes and redraws the
    bars, and the page under the row stays put. */
 .dash-subs-chart {
+  container: subscription-chart / inline-size;
   display: grid;
   flex: none;
   grid-template-rows: auto 312px auto;
@@ -3189,7 +3190,46 @@ body.flat .dash-drawer {
 .dash-subs-plot > .dash-chart { position: absolute; inset: 0; }
 /* A plan that changed that month, under its bar. */
 .dash-subs-change-dot { fill: rgba(var(--line-rgb), 0.62); pointer-events: none; }
-.dash-subs-chart-legend { gap: 6px 14px; color: var(--readable-muted, var(--muted)); font-size: 10.5px; }
+.dash-subs-chart-legend {
+  display: grid;
+  /* Let wider names claim more room in their column. */
+  grid-template-columns: repeat(var(--legend-columns, 1), minmax(0, auto));
+  gap: 3px 8px;
+  color: var(--readable-muted, var(--muted));
+  font-size: 10.5px;
+}
+.dash-subs-chart-legend .subs-legend-item {
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.dash-subs-chart-legend .dash-legend-swatch { background: var(--legend-swatch, rgba(var(--overlay-rgb, 255, 255, 255), 0.55)); }
+.dash-subs-chart-legend .subs-legend-item:hover { background: rgba(var(--overlay-rgb), 0.05); }
+.dash-subs-chart-legend .subs-legend-item[aria-pressed="true"] { background: rgba(var(--overlay-rgb), 0.1); }
+.dash-subs-chart-legend .subs-legend-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@container subscription-chart (min-width: 200px) {
+  .dash-subs-chart-legend { --legend-columns: 2; }
+}
+@container subscription-chart (min-width: 320px) {
+  .dash-subs-chart-legend { --legend-columns: 3; }
+}
+@container subscription-chart (min-width: 440px) {
+  .dash-subs-chart-legend { --legend-columns: 4; }
+}
+@container subscription-chart (min-width: 560px) {
+  .dash-subs-chart-legend { --legend-columns: 5; }
+}
+@container subscription-chart (min-width: 680px) {
+  .dash-subs-chart-legend { --legend-columns: 6; }
+}
 .dash-subs-chart-legend.is-empty { visibility: hidden; min-height: 14px; }
 .dash-subs-seg-count { margin-left: 4px; opacity: 0.6; font-variant-numeric: tabular-nums; }
 

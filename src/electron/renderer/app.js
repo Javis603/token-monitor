@@ -441,7 +441,7 @@ const els = {
   sessionToolSubtotalTokens: document.getElementById('sessionToolSubtotalTokens'),
   sessionToolSubtotalCost: document.getElementById('sessionToolSubtotalCost'),
   shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
-  subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionNote: document.getElementById('subscriptionNote'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
+  subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
 };
 Object.assign(els, {
   sessionSortToggle: document.getElementById('sessionSortToggle'),
@@ -502,6 +502,7 @@ Object.assign(els, {
   edgeDockComposerRow: document.getElementById('edgeDockComposerRow'),
   edgeDockFeature: document.getElementById('edgeDockFeature'),
   edgeDockInput: document.getElementById('edgeDockInput'),
+  edgeDockAllDisplaysInput: document.getElementById('edgeDockAllDisplaysInput'),
   edgeDockOptions: document.getElementById('edgeDockOptions'),
   edgeDockMoreOptionsGroup: document.getElementById('edgeDockMoreOptionsGroup'),
   edgeDockMoreOptionsToggle: document.getElementById('edgeDockMoreOptionsToggle'),
@@ -4146,7 +4147,9 @@ function subscriptionSuggestedPlanName(provider) {
 }
 
 function subscriptionRowAccountLabel(subscription, account, peerGroup = null) {
-  if (subscription?.bindingMode === 'none' || subscription?.provider === 'custom') return '';
+  if (!subscriptionApi.isBoundSubscription(subscription)) {
+    return accountIdentityApi.manualSubscriptionAccountLabel(subscription, state.settings?.maskLimitAccountEmails === true);
+  }
   const entry = peerGroup?.bySubId?.get(subscription.id);
   const identity = entry?.identity || {
     ...(account || {}),
@@ -4169,7 +4172,8 @@ function subscriptionRowMeta(subscription, account, peers = null) {
   // to it. An account with no label of its own would otherwise spend both lines
   // saying "Go" twice, and the second line is the one that runs out of room.
   const plan = subscriptionApi.currentPeriod(subscription, today) || subscription;
-  const parts = subscriptionRowAccountLabel(subscription, account, peers) && plan.planName
+  const accountLabel = subscriptionRowAccountLabel(subscription, account, peers);
+  const parts = accountLabel && plan.planName && accountLabel !== plan.planName
     ? [plan.planName]
     : [];
   if (subscriptionApi.isTopUp(subscription)) {
@@ -4277,6 +4281,9 @@ function subscriptionTile(subscription, size = 'md') {
     : '';
   return subscriptionUi.brandTile({
     iconClass,
+    customIcon: subscription.customIcon,
+    customIconMonochrome: subscription.customIconMonochrome,
+    customColor: custom,
     color: subscriptionText.serviceColor(subscription, clientColors),
     label: subscriptionText.serviceLabel(subscription, t),
     size
@@ -4290,15 +4297,7 @@ function subscriptionSettingsGroupLabel(group, records = group.records) {
   const lead = group.records[0].subscription;
   const label = document.createElement('div');
   label.className = 'settings-list-group-label subscription-group-label';
-  const iconClass = toolIconsEnabled(state.settings?.showToolIcons) && !subscriptionApi.isCustomProvider(lead.provider)
-    ? subscriptionProviderIconClass(lead.provider)
-    : '';
-  const tile = subscriptionUi.brandTile({
-    iconClass,
-    color: subscriptionText.serviceColor(lead, clientColors),
-    label: subscriptionText.serviceLabel(lead, t),
-    size: 'sm'
-  });
+  const tile = subscriptionTile(lead, 'sm');
   tile.classList.add('subscription-group-icon');
   const name = document.createElement('span');
   name.className = 'subscription-group-name';
@@ -4320,12 +4319,12 @@ function subscriptionSettingsGroupLabel(group, records = group.records) {
   return label;
 }
 
-function subscriptionRowTags(subscription, status) {
+function subscriptionRowTags(subscription, status, title) {
   const tags = [];
-  if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+  if (status === 'topup' && title !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
   if (status === 'ended' || status === 'scheduled') tags.push(subscriptionUi.planTag(t(`subscriptions.status.${status}`), 'ended'));
   if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
-    tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
+    tags.push(subscriptionUi.planTag(t('subscriptions.summary.unbound')));
   }
   return tags;
 }
@@ -4384,8 +4383,7 @@ function renderSubscriptionRows() {
       title.className = 'subscription-row-title';
       const titleText = document.createElement('span');
       titleText.textContent = subscriptionRecordTitle(subscription, account, today, peers);
-      if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) titleText.className = 'is-unbound';
-      title.append(titleText, ...subscriptionRowTags(subscription, status));
+      title.append(titleText, ...subscriptionRowTags(subscription, status, titleText.textContent));
       const meta = document.createElement('span');
       meta.className = 'subscription-row-meta';
       const metaParts = [subscriptionRowMeta(subscription, account, peers)];
@@ -4464,7 +4462,6 @@ function renderSubscriptionTotal() {
 
 function renderSubscriptionSettings() {
   if (!isSettingsSurfaceVisible()) return;
-  renderSubscriptionNote();
   renderSubscriptionOrphanNotice();
   renderSubscriptionSyncError();
   renderSubscriptionRows();
@@ -4571,21 +4568,6 @@ function renderSubscriptionSyncError() {
   const key = state.subscriptionSyncError;
   el.textContent = key ? t(key) : '';
   el.classList.toggle('hidden', !key);
-}
-
-// The note promises the data never leaves this device, which stops being true
-// the moment a hub is configured. Retargeting data-i18n as well as the text
-// keeps a later language switch on whichever key currently applies.
-function renderSubscriptionNote() {
-  const el = els.subscriptionNote;
-  if (!el) return;
-  const key = state.settings?.hubMode === 'icloud'
-    ? 'settings.subscriptions.noteIcloud'
-    : state.settings?.subscriptionsShared
-      ? 'settings.subscriptions.noteShared'
-      : 'settings.subscriptions.note';
-  el.dataset.i18n = key;
-  el.textContent = t(key);
 }
 
 /** @type {Set<Element & { inert: boolean }>} */
@@ -4812,7 +4794,9 @@ function mountSubscriptionEditor(start = {}) {
     getList: subscriptionList,
     getChoices: subscriptionAccountChoices,
     defaultCurrency: state.settings?.currency,
+    maskAccountEmails: state.settings?.maskLimitAccountEmails === true,
     tile: subscriptionTile,
+    colorPicker: appearanceColorPicker,
     serviceColor: (record) => subscriptionText.serviceColor(record, clientColors),
     suggestedPlan: subscriptionSuggestedPlanName,
     // An edit names the version the form was filled from, not the one on screen
@@ -4849,6 +4833,10 @@ function mountSubscriptionEditor(start = {}) {
 }
 
 function unmountSubscriptionEditor() {
+  state.subscriptionEditor?.closeAppearance?.();
+  // Cancel can remount the form, giving its new swatch ownership of the picker.
+  const swatch = els.subscriptionEditorHost?.querySelector('.subs-editor-custom-color');
+  if (swatch) appearanceColorPicker.close(swatch);
   state.subscriptionEditingId = '';
   state.subscriptionEditor = null;
   els.subscriptionEditorHost?.replaceChildren();
@@ -4893,6 +4881,8 @@ function beginSubscriptionAddFor(providerId, lead = null, preset = null) {
   showSubscriptionEditor({
     provider: providerId,
     customColor: subscriptionApi.isCustomProvider(providerId) ? lead?.customColor || '' : '',
+    customIcon: subscriptionApi.isCustomProvider(providerId) ? lead?.customIcon || '' : '',
+    customIconMonochrome: lead?.customIconMonochrome,
     // Adding to a custom service keeps its name, or the record would start a new group.
     customName: subscriptionApi.isCustomProvider(providerId) ? lead?.customName || '' : '',
     kind: preset?.kind || '',
@@ -9091,14 +9081,8 @@ function subscriptionSectionHead(label, meta = '', action = null) {
 // What a record's own line says: the account it is paid from, or the plan when
 // there is no account to name.
 function subscriptionRecordTitle(subscription, account, today, peers = null) {
-  if (!subscriptionApi.isBoundSubscription(subscription) && !subscriptionApi.isCustomProvider(subscription.provider)) {
-    return t('subscriptions.binding.unbound');
-  }
-  return subscriptionRowAccountLabel(subscription, account, peers) || subscriptionCurrentPlan(subscription, today).planName || subscriptionText.serviceLabel(subscription, t);
-}
-
-function subscriptionTitleIsPlan(subscription, account, peers = null) {
-  return !subscriptionRowAccountLabel(subscription, account, peers) && subscriptionApi.isBoundSubscription(subscription);
+  return subscriptionText.recordRowTitle(subscription, subscriptionRowAccountLabel(subscription, account, peers),
+    subscriptionCurrentPlan(subscription, today).planName, t);
 }
 
 // The plan a record is on today; its top-level fields are the latest plan,
@@ -9234,14 +9218,13 @@ function subscriptionRowNode(interactive) {
   return row;
 }
 
-function subscriptionRowText(nameText, subText, { nameClass = '', tags = [], urgent = false } = {}) {
+function subscriptionRowText(nameText, subText, { tags = [], urgent = false } = {}) {
   const main = document.createElement('span');
   main.className = 'subs-row-main';
   const name = document.createElement('span');
   name.className = 'subs-row-name';
   const label = document.createElement('span');
   label.textContent = nameText;
-  if (nameClass) label.className = nameClass;
   name.append(label, ...tags);
   main.append(name);
   if (subText) {
@@ -9302,8 +9285,10 @@ function subscriptionMultiAccountIds(groups, accounts = []) {
 
 function subscriptionUpcomingLabels(subscription, baseSub, { multiIds = null, accounts = [], peersBySubId = null } = {}) {
   const service = subscriptionText.serviceLabel(subscription, t);
-  if (!multiIds?.has(subscription.id)) return { title: service, sub: baseSub };
-  const account = subscriptionApi.isBoundSubscription(subscription) ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
+  const bound = subscriptionApi.isBoundSubscription(subscription);
+  const namedUnbound = !bound && subscription.customAccountName && !subscriptionApi.isCustomProvider(subscription.provider);
+  if (!namedUnbound && !multiIds?.has(subscription.id)) return { title: service, sub: baseSub };
+  const account = bound ? subscriptionApi.matchProviderAccount(subscription, accounts) : null;
   const peers = peersBySubId?.get(subscription.id) || null;
   const label = subscriptionRowAccountLabel(subscription, account, peers) || String(subscription.note || '').trim();
   if (!label || label === service) return { title: service, sub: baseSub };
@@ -9323,7 +9308,7 @@ function subscriptionUpcomingRow(item, { interactive = true, multiIds = null, ac
   const main = subscriptionRowText(
     title,
     sub,
-    { tags: item.planName ? [subscriptionUi.planTag(item.planName)] : [] }
+    { tags: item.planName && item.planName !== title ? [subscriptionUi.planTag(item.planName)] : [] }
   );
   const value = item.ends ? t('subscriptions.upcoming.ends') : subscriptionText.priceMinorText(currencyApi, item.currency, item.amountMinor);
   row.append(subscriptionTile(subscription, 'sm'), main, subscriptionReadingNode(value, subscriptionText.daysText(t, item.days), { urgent: item.days <= 3 }));
@@ -9368,10 +9353,11 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
   row.classList.add('subs-acc', `is-${status}`);
   row.dataset.key = subscription.id;
   const tags = [];
+  const title = subscriptionRecordTitle(subscription, account, today, peers);
   const planName = subscriptionCurrentPlan(subscription, today).planName;
-  if (planName && !subscriptionTitleIsPlan(subscription, account, peers)) tags.push(subscriptionUi.planTag(planName));
-  if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
-  if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
+  if (planName && planName !== title) tags.push(subscriptionUi.planTag(planName));
+  if (status === 'topup' && title !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+  if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.summary.unbound')));
   const detail = subscriptionRecordDetail(subscription, status, account, today);
   let detailText = detail.text;
   const balance = status === 'topup' ? subscriptionBalanceReading(subscription, account, today) : null;
@@ -9379,11 +9365,7 @@ function subscriptionAccountRow(record, accounts, today, peers = null) {
     detailText = [t('subscriptions.record.balance', { balance: balance.text }),
       balance.days !== null ? t('subscriptions.record.lastsDays', { days: balance.days }) : ''].filter(Boolean).join(' · ');
   }
-  const main = subscriptionRowText(subscriptionRecordTitle(subscription, account, today, peers), detailText, {
-    nameClass: unbound ? 'is-unbound' : '',
-    tags,
-    urgent: detail.urgent
-  });
+  const main = subscriptionRowText(title, detailText, { tags, urgent: detail.urgent });
   if (subscription.note) {
     const note = document.createElement('span');
     note.className = 'subs-row-sub';
@@ -9519,7 +9501,8 @@ function subscriptionHero(list, groups, today, spend) {
   if (paying.length) {
     summary.push(subscriptionUi.shareBar(paying.map((group) => ({
       weight: groupUsd(group),
-      color: subscriptionText.serviceColor(group.records[0].subscription, clientColors)
+      color: subscriptionText.serviceColor(group.records[0].subscription, clientColors),
+      customColor: subscriptionApi.isCustomProvider(group.provider)
     }))));
     const legend = document.createElement('div');
     legend.className = 'subs-legend';
@@ -9583,7 +9566,8 @@ function subscriptionSpendBars(list, groups, today) {
         current: index === history.length - 1,
         segments: Object.entries(bucket.byProvider || {}).map(([key, usd]) => ({
           weight: usd,
-          color: colorByKey.get(key.startsWith('custom:') ? key.toLowerCase() : key) || ''
+          color: colorByKey.get(key.startsWith('custom:') ? key.toLowerCase() : key) || '',
+          customColor: key.startsWith('custom:')
         }))
       };
     })
@@ -10575,7 +10559,7 @@ function applyAppearanceSettings(settings) {
   const windowsGlass = windowsGlassApi.appearanceState(settings, {
     isWindows,
     osRelease: state.appInfo?.osRelease,
-    accentActive: (settings?.windowsAccentActive ?? state.settings?.windowsAccentActive) === true
+    appliedBackdrop: settings?.windowsAppliedBackdrop ?? state.settings?.windowsAppliedBackdrop
   });
   const macGlass = macBackdropApi.appearanceState(settings, {
     liquidGlassSupported: nativeMaterialState.liquidGlassSupported
@@ -10606,6 +10590,7 @@ function applyAppearanceSettings(settings) {
   els.windowsBackdropRow?.classList.toggle('hidden', !windowsGlass.showBackdropControl);
   if (els.windowsBackdropInput) {
     els.windowsBackdropInput.value = windowsGlass.backdropMode;
+    if (!els.windowsBackdropInput.value) els.windowsBackdropInput.value = 'acrylic';
   }
   if (els.windowsBackdropNote) {
     const accentFallback = windowsGlass.showAccentNote
@@ -10664,7 +10649,7 @@ function applyAppearanceSettings(settings) {
   document.body.classList.remove('is-windows-glass');
   
   document.documentElement.classList.toggle('is-windows', isWindows);
-  document.documentElement.classList.toggle('windows-accent-square', windowsGlass.squareCorners);
+  document.documentElement.classList.toggle('windows-glass-square', windowsGlass.squareCorners);
   document.body.classList.toggle('is-windows', isWindows);
   
   document.documentElement.classList.toggle('is-mac-legacy', isMacLegacyRadius);
@@ -11476,7 +11461,6 @@ function appearancePatchFromControls() {
   const systemGlass = els.systemGlassInputs?.find((input) => input.checked)?.value !== 'off';
   return {
     systemGlass,
-    windowsBackdrop: windowsGlassApi.normalizeWindowsBackdropMode(els.windowsBackdropInput?.value),
     macBackdrop: macBackdropApi.normalizeMacBackdropMode(els.macBackdropInput?.value),
     reduceMotion: els.reduceMotionInputs?.find((input) => input.checked)?.value || 'system',
     tokenNumberAnimation: tokenNumberAnimationApi.normalize(els.tokenNumberAnimationInput?.value),
@@ -11617,7 +11601,8 @@ function syncSliderRows() {
 function applyAppearanceFromControls() {
   const patch = appearancePatchFromControls();
   appearancePreview = { ...appearancePreview, ...patch };
-  applyAppearanceSettings(patch);
+  const { windowsBackdrop } = Object.assign({}, state.settings, ...pendingSettingsPatches);
+  applyAppearanceSettings({ windowsBackdrop, ...patch });
   syncSliderRows();
   window.tokenMonitor.previewAppearance?.(appearancePreview).catch(() => {});
 }
@@ -12774,7 +12759,8 @@ function setupSettingResets() {
     let read = () => state.settings[key];
     let save = value => saveSettings({ [key]: value });
     if (key === 'edgeDockSide') {
-      read = () => Number.isFinite(state.settings.edgeDockFloatingX) ? 'floating' : state.settings.edgeDockSide;
+      read = () => state.settings.edgeDockAllDisplays !== true && Number.isFinite(state.settings.edgeDockFloatingX)
+        ? 'floating' : state.settings.edgeDockSide;
     }
     if (key === 'periodMonthMode') save = saveDefaultUsageRange;
     if (key === 'liveTokenRateScope') save = saveLiveTokenRateScope;
@@ -12884,7 +12870,6 @@ function syncSettingsForm() {
   renderWslPanel();
   const systemGlass = state.settings.systemGlass === false ? 'off' : 'system';
   for (const input of els.systemGlassInputs || []) input.checked = input.value === systemGlass;
-  if (els.windowsBackdropInput) els.windowsBackdropInput.value = windowsGlassApi.normalizeWindowsBackdropMode(state.settings.windowsBackdrop);
   if (els.macBackdropInput) els.macBackdropInput.value = macBackdropApi.normalizeMacBackdropMode(state.settings.macBackdrop);
   const reduceMotion = motionPreferenceApi.normalize(state.settings.reduceMotion);
   for (const input of els.reduceMotionInputs || []) input.checked = input.value === reduceMotion;
@@ -17151,6 +17136,9 @@ async function init() {
   });
   window.tokenMonitor.onSystemUiThemePush?.((payload) => applySystemUiTheme(payload?.dark === true));
   try { state.appInfo = await window.tokenMonitor.getAppInfo?.(); } catch (_) {}
+  if (!windowsBackdropApi.supportsWindowsMica(state.appInfo?.osRelease)) {
+    els.windowsBackdropInput?.querySelectorAll('option[value="mica"], option[value="mica-alt"]').forEach(option => option.remove());
+  }
   setupSettingResets();
   if (!notchCapabilitiesSeeded) state.notchCapabilities = state.appInfo?.notchCapabilities || null;
   syncNotchCapabilities();
@@ -17982,7 +17970,9 @@ for (const input of els.systemGlassInputs || []) {
     if (input.checked) saveAppearanceFromControls();
   });
 }
-els.windowsBackdropInput?.addEventListener('change', saveAppearanceFromControls);
+els.windowsBackdropInput?.addEventListener('change', () => saveSettings({
+  windowsBackdrop: windowsGlassApi.normalizeWindowsBackdropMode(els.windowsBackdropInput.value)
+}));
 els.macBackdropInput?.addEventListener('change', saveAppearanceFromControls);
 for (const input of els.reduceMotionInputs || []) {
   input.addEventListener('change', async () => {
@@ -18171,7 +18161,9 @@ function syncDockControls() {
   els.edgeDockInput.checked = enabled;
   els.edgeDockOptions?.classList.toggle('hidden', !enabled);
   const side = state.settings?.edgeDockSide === 'left' ? 'left' : 'right';
-  const floating = Number.isFinite(state.settings?.edgeDockFloatingX);
+  const allDisplays = state.settings?.edgeDockAllDisplays === true;
+  if (els.edgeDockAllDisplaysInput) els.edgeDockAllDisplaysInput.checked = allDisplays;
+  const floating = !allDisplays && Number.isFinite(state.settings?.edgeDockFloatingX);
   for (const input of els.edgeDockSideInputs || []) input.checked = !floating && input.value === side;
   const modes = (els.edgeDockModeInputs || []).map((input) => input.value);
   const mode = modes.includes(state.settings?.edgeDockMode) ? state.settings.edgeDockMode : 'autoHide';
@@ -18334,6 +18326,9 @@ els.edgeDockInput?.addEventListener('change', () => {
   state.settings.edgeDockEnabled = els.edgeDockInput.checked;
   syncDockControls();
   void saveSettings({ edgeDockEnabled: els.edgeDockInput.checked });
+});
+els.edgeDockAllDisplaysInput?.addEventListener('change', () => {
+  void saveSettings({ edgeDockAllDisplays: els.edgeDockAllDisplaysInput.checked });
 });
 for (const input of els.edgeDockSideInputs || []) {
   input.addEventListener('change', () => {

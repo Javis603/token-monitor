@@ -3,8 +3,8 @@
 // Grok (xAI) SuperGrok subscription usage lookup.
 //
 // Primary path: Grok CLI's `grok agent stdio` JSON-RPC extension method
-// `x.ai/billing`. Web fallback mirrors CodexBar/tokscale's grok.com
-// gRPC-web billing endpoint with a bearer token from ~/.grok/auth.json
+// `x.ai/billing`, then `grok usage --json` on supported CLIs. Web fallback
+// mirrors CodexBar/tokscale's grok.com gRPC-web billing endpoint with a bearer token from ~/.grok/auth.json
 // (written by `grok login`) or GROK_BEARER_TOKEN env var.
 //
 // The CLI RPC may return a JSON `config` envelope; the web fallback returns
@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { normalizeLimitProvider } = require('../../limits/core');
 const {
   cleanSecret,
@@ -27,9 +27,12 @@ const { abortError } = require('../../probeDeadline');
 const { listRunningWslDistros } = require('../../wslUsage');
 
 const GROK_WEB_BILLING_GRPC_URL = 'https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig';
+const GROK_BILLING_TIMEOUT_MS = 12000;
 const GROK_KEY_NAMES = ['GROK_BEARER_TOKEN'];
 const GROK_OIDC_PREFIX = 'https://auth.x.ai::';
 const GROK_LEGACY_SCOPE = 'https://accounts.x.ai/sign-in';
+const GROK_UNIFIED_SCOPE = 'cursor::session';
+const GROK_UNIFIED_AUTH_OVERRIDES = ['GROK_AUTH_PATH', 'CURSOR_API_KEY', 'CURSOR_AUTH_TOKEN', 'CURSOR_REFRESH_TOKEN', 'CURSOR_TOKEN_COMMAND'];
 
 function resolveGrokHome(env = process.env) {
   if (typeof env.GROK_HOME === 'string' && env.GROK_HOME.trim()) {
@@ -49,7 +52,7 @@ function grokAuthPath(home) {
 // Returns { token, source, path } or null. Synchronous — uses fs.readFileSync
 // because auth.json is tiny and the only async entry point (limits/collector.js)
 // just needs the data ready before issuing the HTTP fetch.
-function readAuthJson(env = process.env, deps = {}) {
+function readAuthJson(env = process.env, deps = {}, requiredScope) {
   const home = deps.grokHome || resolveGrokHome(env);
   const filePath = grokAuthPath(home);
   let raw;
@@ -65,12 +68,12 @@ function readAuthJson(env = process.env, deps = {}) {
     && typeof v.key === 'string' && v.key.trim() !== '');
   const oidc = entries.find(([scope]) => scope.startsWith(GROK_OIDC_PREFIX));
   const legacy = entries.find(([scope]) => scope === GROK_LEGACY_SCOPE || scope.includes('/sign-in'));
-  const picked = oidc || legacy || entries[0];
+  const picked = requiredScope ? entries.find(([scope]) => scope === requiredScope) : oidc || legacy || entries[0];
   if (!picked) return null;
   const [scope, entry] = picked;
   return {
     token: entry.key.trim(),
-    source: oidc ? 'auth.json-oidc' : legacy ? 'auth.json-legacy' : `auth.json:${scope}`,
+    source: picked === oidc ? 'auth.json-oidc' : picked === legacy ? 'auth.json-legacy' : `auth.json:${scope}`,
     email: typeof entry.email === 'string' ? entry.email.trim() : '',
     path: filePath
   };
@@ -645,15 +648,84 @@ function shouldTryGrokRpc(credential, deps = {}) {
   // CLI auth overrides can select another account than the resolved auth.json.
   // Web billing authenticates the exact credential used for the history key.
   const env = deps.env || process.env;
-  if (typeof env.GROK_AUTH === 'string' && env.GROK_AUTH.trim()) return false;
+  if (cleanSecret(envValue(env, 'GROK_AUTH'))) return false;
   if (typeof deps.fetchRpcBilling === 'function') return true;
   return credential && !credential.wsl
     && typeof credential.source === 'string' && credential.source.startsWith('auth.json');
 }
 
+function runGrokQuotaCommand(command, args, env, timeout, deps) {
+  const { signal } = deps;
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => child.kill('SIGKILL');
+    const child = (deps.execFile || execFile)(command, args, {
+      env, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, windowsHide: true
+    }, (error, stdout) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted) reject(abortError(signal));
+      else if (error) reject(error);
+      else resolve(stdout);
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    child.stdin?.end();
+  });
+}
+
+async function readGrokCliQuota(options, deps, credential) {
+  const inheritedEnv = deps.env || process.env;
+  if (GROK_UNIFIED_AUTH_OVERRIDES.some(name => cleanSecret(envValue(inheritedEnv, name)))) return null;
+  // Unified Grok reads cursor::session even when a legacy xAI login is still on disk.
+  const grokHome = path.dirname(credential.path);
+  const readUnifiedCredential = () => readAuthJson(inheritedEnv, { ...deps, grokHome }, GROK_UNIFIED_SCOPE);
+  if (!readUnifiedCredential()) return null;
+
+  const env = { ...inheritedEnv, GROK_HOME: grokHome };
+  const command = grokRpcCommand(env, options);
+  const routedEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const childEnv = withGrokPathHints(routedEnv, options, deps);
+  const version = await runGrokQuotaCommand(command, ['--version'], childEnv, 2000, deps);
+  const match = /^grok (\d+)\.\d+\.\d+(?=\s|$)/.exec(version.trim());
+  if (!match || Number(match[1]) < 2) return null;
+
+  // A login can switch while the CLI is running. Match its account key across
+  // the quota read so a token refresh can still keep the reading.
+  const before = readUnifiedCredential();
+  if (!before) return null;
+  const timeoutMs = Number(deps.fetchTimeoutMs || GROK_BILLING_TIMEOUT_MS);
+  const stdout = await runGrokQuotaCommand(command, ['usage', '--json'], childEnv, timeoutMs, deps);
+  const unifiedCredential = readUnifiedCredential();
+  if (!unifiedCredential || grokAccountKey(unifiedCredential) !== grokAccountKey(before)) return null;
+  const data = JSON.parse(stdout);
+  const { period, usedPercent, resetsAt, plan } = data || {};
+  const label = period === 'weekly' ? 'Weekly' : period === 'monthly' ? 'Monthly' : null;
+  if (data?.status !== 'ok' || !label || !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return null;
+  const reset = normalizeIsoReset(resetsAt);
+  if (resetsAt != null && !reset) return null;
+  return {
+    windows: [buildWindow(label, usedPercent, 100, reset, period === 'weekly' ? 7 * 24 * 60 : null)],
+    planLabel: typeof plan === 'string' ? plan : '',
+    credential: unifiedCredential
+  };
+}
+
+async function fetchGrokCliBilling(options, deps, credential) {
+  try {
+    const body = await (deps.fetchRpcBilling || fetchGrokRpcBilling)(options, deps);
+    return { windows: parseGrokBilling(body), credential };
+  } catch (error) {
+    if (deps.signal?.aborted || !credential?.path || error?.code === 'ENOENT') throw error;
+    const reading = await readGrokCliQuota(options, deps, credential).catch(() => null);
+    if (deps.signal?.aborted) throw abortError(deps.signal);
+    if (reading) return reading;
+    throw error;
+  }
+}
+
 function grokAccountKey(credential) {
   if (!credential) return '';
-  // Identity only: billing still authenticates the credential. xAI OIDC tokens
+  // Identity only: billing still authenticates the credential. Session tokens
   // rotate, but their issuer/subject pair identifies the same account. Email
   // is display metadata, not a safe substitute for a missing subject.
   const parts = credential.token.split('.');
@@ -661,9 +733,11 @@ function grokAccountKey(credential) {
     try {
       const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
       const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      const knownIssuer = claims?.iss === 'https://auth.x.ai'
+        || (credential.source === `auth.json:${GROK_UNIFIED_SCOPE}` && claims?.iss === 'https://authentication.cursor.sh');
       if (header && !Array.isArray(header) && typeof header.alg === 'string'
         && header.alg.trim() && header.alg === header.alg.trim() && header.alg !== 'none'
-        && claims?.iss === 'https://auth.x.ai' && typeof claims.sub === 'string'
+        && knownIssuer && typeof claims.sub === 'string'
         && claims.sub.trim() && claims.sub === claims.sub.trim()) {
         return hashKey('grok', 'oidc', claims.iss, claims.sub);
       }
@@ -705,7 +779,7 @@ function isRetryableNetworkError(error) {
 }
 
 async function fetchGrokWebGrpcBillingOnce(credential, deps = {}) {
-  const timeoutMs = Number(deps.fetchTimeoutMs || 12000);
+  const timeoutMs = Number(deps.fetchTimeoutMs || GROK_BILLING_TIMEOUT_MS);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
@@ -763,18 +837,19 @@ async function fetchGrokLimits(options = {}, deps = {}) {
   const credential = await resolveGrokCredential(env, options, deps);
   if (shouldTryGrokRpc(credential, deps)) {
     try {
-      const rpcBody = await (deps.fetchRpcBilling || fetchGrokRpcBilling)(options, deps);
-      const windows = parseGrokBilling(rpcBody);
+      const { credential: billingCredential, windows, planLabel } = await fetchGrokCliBilling(options, deps, credential);
+      if (deps.signal?.aborted) throw abortError(deps.signal);
       return normalizeLimitProvider({
         provider: 'grok',
-        accountKey: grokAccountKey(credential),
+        accountKey: grokAccountKey(billingCredential),
         accountLabel: 'SuperGrok',
-        accountEmail: credential?.email || '',
+        accountEmail: billingCredential?.email || '',
         source: 'rpc',
         sourceDetail: 'cli',
         status: 'ok',
         updatedAt,
-        windows
+        windows,
+        planLabel
       });
     } catch (error) {
       if (deps.signal?.aborted) throw abortError(deps.signal);

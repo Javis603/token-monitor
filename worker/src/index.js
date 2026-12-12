@@ -47,9 +47,9 @@ function jsonResponse(status, payload, extra = {}, request = null) {
   });
 }
 
-// Bound full and delta ingest bytes before JSON materialization, including
-// requests without Content-Length.
-async function readIngestJson(request) {
+// Bound the request body before JSON materialization, including requests
+// without Content-Length.
+async function readBoundedJson(request) {
   const reader = request.body?.getReader();
   if (!reader) return JSON.parse('');
   const chunks = [];
@@ -227,7 +227,7 @@ export class HubDO {
     const key = `projectIndex:${id}`;
     if (request.method === 'PUT') {
       let payload;
-      try { payload = await readIngestJson(request); }
+      try { payload = await readBoundedJson(request); }
       catch (error) { return jsonResponse(error.status === 413 ? 413 : 400, { error: 'bad_project_page' }); }
       const result = await this.mutate(async () => {
         const storage = this.state.storage;
@@ -277,7 +277,7 @@ export class HubDO {
     const key = `fixedRanges:${deviceId}`;
     if (request.method === 'PUT') {
       let payload;
-      try { payload = await readIngestJson(request); }
+      try { payload = await readBoundedJson(request); }
       catch (error) { return jsonResponse(error.status === 413 ? 413 : 400, { error: 'bad_fixed_range_page' }); }
       const result = await this.mutate(() => this.withStorageTransaction(async (storage) => {
         const pages = fixedRangeUploads.fixedRangeRequestPages(payload);
@@ -820,7 +820,7 @@ export class HubDO {
       const compact = url.pathname === '/api/ingest/compact';
       const delta = compact || url.pathname === '/api/ingest/delta';
       let payload;
-      try { payload = await readIngestJson(request); }
+      try { payload = await readBoundedJson(request); }
       catch (error) {
         return jsonResponse(error.status === 413 ? 413 : 400, {
           error: error.status === 413 ? 'payload_too_large' : 'bad_request', message: error.message
@@ -946,8 +946,10 @@ export class HubDO {
 
     if (request.method === 'PUT' && url.pathname === '/api/v2/subscriptions') {
       let payload;
-      try { payload = await request.json(); }
-      catch (error) { return jsonResponse(400, { error: 'bad_request', message: error.message }); }
+      try { payload = await readBoundedJson(request); }
+      catch (error) {
+        return jsonResponse(error.status || 400, { error: error.status ? error.message : 'bad_request', message: error.message });
+      }
       // A non-array would normalize to an empty list and store as a perfectly
       // successful replacement, wiping records that exist nowhere else. An
       // intentional clear still sends [].

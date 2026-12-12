@@ -409,7 +409,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return rows;
   }
 
-  function rebuildSnapshot() {
+  function rebuildSnapshot({ deferUpload = false } = {}) {
     const providers = [];
     if (enabled && !stopped) {
       for (const provider of configuredProviders) {
@@ -436,7 +436,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     scheduleResetTimer();
     scheduleUrgencyTimer();
     const published = cloneValue(snapshot);
-    deps.onUpdate?.(published);
+    deps.onUpdate?.(published, { deferUpload });
     for (const listener of listeners) listener(published);
     return published;
   }
@@ -768,7 +768,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       }
       addFailureDetail(dispatch, limitFailureDetail(attemptError));
       recordFailureDetail(lane, dispatch, attemptAt, true);
-      rebuildSnapshot();
+      rebuildSnapshot({ deferUpload: true });
       return [];
     }
 
@@ -776,9 +776,18 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       && rowIdentityKey(normalizedRows[0]) === `${lane.provider}:*`
       && !TRANSIENT_STATUSES.has(normalizedRows[0].status)
       && normalizedRows[0].status !== 'ok';
+    function hasAccountOrReading(state) {
+      const row = state?.lastGood || state?.lastAttempt?.row;
+      return Boolean(accountIdentityPart(row) || row?.windows?.length || row?.balance);
+    }
+    let removedIdentity = false;
     if (genericTerminal && !dispatch.accountScoped) {
+      // Recreating an empty provider status does not retire any quota.
       if (apiOnly) {
-        for (const identityKey of expected) lane.identities.delete(identityKey);
+        for (const identityKey of expected) {
+          removedIdentity = hasAccountOrReading(lane.identities.get(identityKey)) || removedIdentity;
+          lane.identities.delete(identityKey);
+        }
         // Without API credentials, the collector hides this optional placeholder
         // whenever a real Code account is already present.
         if ([...lane.identities.values()].some(state =>
@@ -786,10 +795,13 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
           // Nothing failed here, so the previous API outage must not stay on
           // record for a lane this dispatch does not own.
           recordFailureDetail(lane, dispatch, attemptAt, false);
-          rebuildSnapshot();
+          rebuildSnapshot({ deferUpload: !removedIdentity });
           return [];
         }
-      } else lane.identities.clear();
+      } else {
+        removedIdentity = Array.from(lane.identities.values()).some(hasAccountOrReading);
+        lane.identities.clear();
+      }
     }
 
     let removeAnonymous = false;
@@ -809,7 +821,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       if (apiOnly && !belongsToApi(identityKey)) continue;
       if (!accountRevisionStillCurrent(lane, identityKey, dispatch)) continue;
       represented.add(identityKey);
-      lane.identities.delete(identityKey);
+      removedIdentity = lane.identities.delete(identityKey) || removedIdentity;
     }
 
     for (const row of normalizedRows) {
@@ -874,7 +886,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     if (removeAnonymous && !dispatch.accountScoped && committedRows.some(row => row.status === 'ok')
       && accountRevisionStillCurrent(lane, anonymousKey, dispatch)) {
       represented.add(anonymousKey);
-      lane.identities.delete(anonymousKey);
+      removedIdentity = lane.identities.delete(anonymousKey) || removedIdentity;
     }
 
     // Source replacement differs from confirmed account disappearance: retire
@@ -887,7 +899,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       if (!committedRows.some(row => row.status === 'ok' && rowIdentityKey(row) === replacementKey)) continue;
       if (committedRows.some(row => row.status === 'ok' && rowIdentityKey(row) === identityKey)) continue;
       represented.add(identityKey);
-      lane.identities.delete(identityKey);
+      removedIdentity = lane.identities.delete(identityKey) || removedIdentity;
     }
 
     if (!dispatch.accountScoped && !genericTerminal) {
@@ -904,7 +916,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     recordFailureDetail(lane, dispatch, attemptAt,
       committedRows.some((row) => !NON_FAILURE_STATUSES.has(row?.status))
       || dispatch.failures.some((entry) => entry.kind === 'not-returned'));
-    rebuildSnapshot();
+    rebuildSnapshot({ deferUpload: !removedIdentity });
     // Retry decisions must follow the published status, including partial
     // successes that still retain stale windows, rather than the raw probe.
     return committedRows;

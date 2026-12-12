@@ -17,7 +17,8 @@
     node ? require('../../shared/subscriptionDisplay') : root?.TokenMonitorSubscriptionDisplay,
     node ? require('../../shared/subscriptionText') : root?.TokenMonitorSubscriptionText,
     node ? require('./accountIdentity') : root?.TokenMonitorAccountIdentity,
-    node ? require('./subscriptionUi') : root?.TokenMonitorSubscriptionUi
+    node ? require('./subscriptionUi') : root?.TokenMonitorSubscriptionUi,
+    node ? require('./subscriptionAppearance') : root?.TokenMonitorSubscriptionAppearance
   );
   if (node) module.exports = api;
   if (root) root.TokenMonitorSubscriptionEditor = api;
@@ -25,7 +26,8 @@
   /** @type {any} */ subscriptionApi,
   /** @type {any} */ subscriptionText,
   /** @type {any} */ accountIdentityApi,
-  /** @type {any} */ subscriptionUi
+  /** @type {any} */ subscriptionUi,
+  /** @type {typeof import('./subscriptionAppearance')} */ subscriptionAppearance
 ) {
   // A known key stays stable through renamed profiles, changed email metadata and
   // failed quota reads. Address-only accounts retain the older disambiguation.
@@ -262,7 +264,10 @@
       id: editing?.id,
       provider: providerId,
       customName,
+      customAccountName: fields.customAccountName,
       customColor: fields.customColor || '',
+      customIcon: fields.customIcon || '',
+      customIconMonochrome: fields.customIconMonochrome,
       bindingMode,
       binding,
       note,
@@ -365,11 +370,37 @@
     }
   }
 
+  /** @param {any[]} list @param {any} service @param {any} currencyApi @param {string} today */
+  function serviceLead(list, service, currencyApi, today) {
+    const key = subscriptionApi.serviceGroupKey(service);
+    const peers = list.filter((entry) => subscriptionApi.serviceGroupKey(entry) === key);
+    return subscriptionApi.groupSubscriptionsByService(peers, currencyApi, today)[0]?.records[0].subscription;
+  }
+
+  /** @param {any[]} current @param {any} record @param {boolean} appearanceChanged @param {any} currencyApi @param {string} today */
+  function replaceRecord(current, record, appearanceChanged, currencyApi, today) {
+    const next = current.some((entry) => entry.id === record.id)
+      ? current.map((entry) => (entry.id === record.id ? record : entry))
+      : [...current, record];
+    if (!subscriptionApi.isCustomProvider(record.provider)) return next;
+
+    const key = subscriptionApi.serviceGroupKey(record);
+    const lead = serviceLead(current, record, currencyApi, today);
+    if (!lead) return next;
+
+    // A plan added to an existing service inherits its appearance. An explicit
+    // appearance edit updates the service through whichever plan was opened.
+    const { customColor, customIcon, customIconMonochrome } = appearanceChanged ? record : lead;
+    return next.map((entry) => entry.id === record.id || (appearanceChanged && subscriptionApi.serviceGroupKey(entry) === key)
+      ? { ...entry, customColor, customIcon, customIconMonochrome }
+      : entry);
+  }
+
   /**
    * Builds the editor into `container` (replacing what is there).
    *
    * `start` says what it opens on: `{ id }` a saved record's summary;
-   * `{ provider, kind, account, customColor, customName }` a new record already on a
+   * `{ provider, kind, account, customColor, customIcon, customName }` a new record already on a
    * service (and account); `{}` a new record from the service picker.
    *
    * @param {HTMLElement} container
@@ -382,8 +413,10 @@
    *   getList: () => any[],
    *   getChoices: () => any[],
    *   defaultCurrency?: string,
+   *   maskAccountEmails?: boolean,
    *   tile: (record: any, size: string) => HTMLElement,
    *   serviceColor: (record: any) => string,
+   *   colorPicker: ReturnType<typeof import('./appearanceColorPicker').create>,
    *   suggestedPlan?: (account: any) => string,
    *   save: (list: any[], how?: { live?: boolean }) => Promise<boolean>,
    *   rebase?: () => void,
@@ -402,11 +435,17 @@
     const choices = options.getChoices();
     const accounts = choices.map((choice) => choice.provider);
     const editing = start.id ? list.find((entry) => entry.id === start.id) || null : null;
-    const colors = subscriptionApi.CUSTOM_SERVICE_COLORS;
-    /** @type {{ provider: string, customColor: string, kind: string, periods: any[], openId: string, topUps: any[] }} */
+    const source = editing || start;
+    const existingService = subscriptionApi.isCustomProvider(source.provider) && (editing || start.customName)
+      ? serviceLead(list, source, currencyApi, today)
+      : null;
+    const service = existingService || source;
+    const initialColor = service.customColor || (existingService ? options.serviceColor(service) : subscriptionApi.CUSTOM_SERVICE_COLORS[0]);
+    const initialIcon = service.customIcon || '';
+    const initialMonochrome = service.customIconMonochrome === true;
+    /** @type {{ provider: string, kind: string, periods: any[], openId: string, topUps: any[] }} */
     const draft = {
       provider: editing?.provider || start.provider || '',
-      customColor: editing?.customColor || start.customColor || colors[0],
       kind: editing?.kind || start.kind || 'subscription',
       // The record's plans; the fields edit the open one (the latest when the
       // editor opens). A new record keeps none until a second is added.
@@ -481,28 +520,22 @@
     const customNameInput = field('text');
     customNameInput.value = editing?.customName || start.customName || '';
     customNameInput.placeholder = t('settings.subscriptions.customNamePlaceholder');
-    const swatches = el('div', 'subs-editor-swatches');
-    swatches.setAttribute('role', 'radiogroup');
-    swatches.setAttribute('aria-label', t('settings.subscriptions.customColor'));
-    const renderSwatches = () => {
-      swatches.replaceChildren(...colors.map((/** @type {string} */ hex) => {
-        const dot = el('button', `subs-editor-swatch${draft.customColor === hex ? ' is-selected' : ''}`);
-        dot.type = 'button';
-        dot.style.background = hex;
-        dot.setAttribute('role', 'radio');
-        dot.setAttribute('aria-checked', String(draft.customColor === hex));
-        dot.setAttribute('aria-label', hex);
-        dot.addEventListener('click', () => {
-          draft.customColor = hex;
-          renderSwatches();
-          renderHead();
-        });
-        return dot;
-      }));
-    };
+    const customNameRow = sheetRow(t('settings.subscriptions.customName'), customNameInput);
+    const accountNameInput = field('text');
+    accountNameInput.value = editing?.customAccountName || '';
+    accountNameInput.placeholder = t('settings.subscriptions.customAccountNamePlaceholder');
+    const accountNameRow = sheetRow(t('settings.subscriptions.customAccountName'), accountNameInput);
+    const accountNameDrafts = new Map();
+    const appearance = subscriptionAppearance.create({
+      t, colorPicker: options.colorPicker, color: initialColor, icon: initialIcon, monochrome: initialMonochrome,
+      onChange: () => renderHead()
+    });
+    const iconStyleRow = sheetRow(t('subscriptions.appearance.iconStyle'), appearance.iconStyle);
     const customSheet = sheet(
-      sheetRow(t('settings.subscriptions.customName'), customNameInput),
-      sheetRow(t('settings.subscriptions.customColor'), swatches)
+      customNameRow,
+      accountNameRow,
+      sheetRow(t('settings.subscriptions.customColor'), appearance.swatches),
+      iconStyleRow
     );
 
     // What the editor is about: the service, its plan, and for a saved record
@@ -521,9 +554,13 @@
       pickerHost.querySelector('input')?.focus({ preventScroll: true });
     });
     const renderHead = () => {
+      iconStyleRow.hidden = !appearance.hasUploadedIcon;
       head.replaceChildren();
       if (picking) return;
-      const record = { provider: draft.provider, customName: customNameInput.value.trim(), customColor: draft.customColor };
+      const record = {
+        provider: draft.provider, customName: customNameInput.value.trim(),
+        customColor: appearance.color, customIcon: appearance.icon, customIconMonochrome: appearance.monochrome
+      };
       const custom = subscriptionApi.isCustomProvider(record.provider);
       const title = el('div', 'subs-editor-title');
       const name = custom && !record.customName ? t('subscriptions.settings.customService') : subscriptionText.serviceLabel(record, t);
@@ -541,7 +578,12 @@
         facts.push(t('subscriptions.editor.new'));
       }
       title.append(el('span', '', facts.join(' · ')));
-      head.append(options.tile(record, 'lg'), title);
+      if (custom && mode === 'form') {
+        appearance.paintTile(name);
+        head.append(appearance.iconActions, title);
+      } else {
+        head.append(options.tile(record, 'lg'), title);
+      }
     };
 
     const pickerHost = el('div', 'subs-editor-picker');
@@ -956,7 +998,7 @@
         openId: draft.periods[periodIndex()].id,
         detail: planForm,
         onOpen: openPeriod,
-        color: options.serviceColor({ provider: draft.provider, customColor: draft.customColor })
+        color: options.serviceColor({ provider: draft.provider, customColor: appearance.color })
       }));
     };
     const refreshPlans = () => {
@@ -1117,8 +1159,9 @@
       accountList.inert = !open;
       accountChange.setAttribute('aria-expanded', String(open));
     };
+    const accountSheet = sheet(sheetRow(t('settings.subscriptions.account'), accountCurrent, accountChange));
     const accountSection = el('div', 'subs-editor-section subs-editor-account');
-    accountSection.append(sheet(sheetRow(t('settings.subscriptions.account'), accountCurrent, accountChange)), accountList);
+    accountSection.append(accountSheet, accountList);
     const serviceChoices = () => (subscriptionApi.isCustomProvider(draft.provider) ? [] : choices.filter((choice) => choice.provider.provider === draft.provider));
     /** @param {any} choice */
     const takenBy = (choice) => (choice ? recordForAccount(list, draft.provider, choice.provider, editing?.id, draft.kind, accounts) : null);
@@ -1165,6 +1208,12 @@
       const current = available.find((choice) => choice.value === accountChoice);
       accountCurrent.textContent = current ? current.label : t('subscriptions.summary.unbound');
       accountCurrent.classList.toggle('is-muted', !current);
+      const custom = subscriptionApi.isCustomProvider(draft.provider);
+      if (accountNameRow.parentElement !== (custom ? customSheet : accountSheet)) {
+        if (custom) customNameRow.after(accountNameRow);
+        else accountSheet.append(accountNameRow);
+      }
+      accountNameRow.classList.toggle('hidden', Boolean(current));
       // With nothing to choose between there is nothing to change.
       accountChange.classList.toggle('hidden', available.length === 0);
     };
@@ -1183,6 +1232,10 @@
 
     /** @param {string} id */
     const setProvider = (id) => {
+      if (id !== draft.provider) {
+        accountNameDrafts.set(draft.provider, accountNameInput.value);
+        accountNameInput.value = accountNameDrafts.get(id) || '';
+      }
       draft.provider = id;
       accountChoice = '';
       setAccountListOpen(false);
@@ -1226,6 +1279,7 @@
     // Cancelling an edit goes back to the record's summary without what was
     // typed; when adding, it closes. The summary closes from the host's ×.
     cancelButton.addEventListener('click', () => {
+      appearance.close();
       if (!editing) {
         options.close();
         return;
@@ -1297,7 +1351,10 @@
     const renderSummary = () => {
       if (!editing) return;
       const selected = choices.find((choice) => choice.value === accountChoice);
-      const accountLabel = subscriptionApi.isBoundSubscription(editing) && selected ? selected.label : '';
+      const bound = subscriptionApi.isBoundSubscription(editing);
+      const accountLabel = bound
+        ? (selected?.label || '')
+        : accountIdentityApi.manualSubscriptionAccountLabel(editing, options.maskAccountEmails);
       const { rows, plans } = subscriptionText.recordSummary(t, currencyApi, locale, editing, today, accountLabel);
       /** @type {Record<string, any>} */
       const actions = {};
@@ -1317,7 +1374,7 @@
       // One account can hold a plan and a top-up ledger, each its own record;
       // the other kind starts here, on this service and account, until it has one.
       const otherKind = subscriptionApi.isTopUp(editing) ? 'subscription' : 'topup';
-      if (accountLabel && !recordForAccount(list, editing.provider, selected.provider, editing.id, otherKind, accounts)) {
+      if (bound && selected && accountLabel && !recordForAccount(list, editing.provider, selected.provider, editing.id, otherKind, accounts)) {
         actions.account = {
           label: t(otherKind === 'topup' ? 'subscriptions.summary.addTopUp' : 'subscriptions.summary.addSubscription'),
           icon: 'plus',
@@ -1329,7 +1386,7 @@
         actions,
         plans,
         plansLabel: t('subscriptions.summary.history'),
-        color: options.serviceColor(editing)
+        color: options.serviceColor(service)
       }));
     };
 
@@ -1344,14 +1401,18 @@
       editButton.classList.toggle('hidden', step !== 'summary');
       saveButton.classList.toggle('hidden', step !== 'form');
       cancelButton.classList.toggle('hidden', step === 'summary');
-      if (step !== 'form') setAccountListOpen(false);
+      if (step !== 'form') {
+        appearance.close();
+        setAccountListOpen(false);
+      }
       if (step === 'summary') renderSummary();
     };
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       // Enter in the picker's search or on the summary is not a save.
-      if (form.dataset.step !== 'form') return;
+      if (form.dataset.step !== 'form' || appearance.importing) return;
+      appearance.close();
       setError('');
       // A payment typed but not yet added is part of what Save means; one that
       // Add entry took has already cleared these inputs, so it counts once.
@@ -1370,10 +1431,17 @@
         topUps = subscriptionApi.normalizeTopUps([...topUps, pending.entry], { currencyApi });
       }
       const autoRenew = !earlierOpen && renewing;
+      const customName = customNameInput.value.trim();
+      // Keep automatic color when it still matches the preview after a rename.
+      const keepAutomaticColor = existingService && !service.customColor && appearance.color === initialColor
+        && options.serviceColor({ ...service, customName }) === initialColor;
       const fields = {
         provider: draft.provider,
-        customName: customNameInput.value,
-        customColor: subscriptionApi.isCustomProvider(draft.provider) ? draft.customColor : (editing?.customColor || ''),
+        customName,
+        customAccountName: accountNameInput.value,
+        customColor: keepAutomaticColor ? '' : appearance.color,
+        customIcon: appearance.icon,
+        customIconMonochrome: appearance.monochrome,
         account: accountChoice,
         kind: draft.kind,
         planName: planInput.value,
@@ -1421,9 +1489,12 @@
         setError(t('subscriptions.editor.recordChanged'));
         return;
       }
-      const next = editing
-        ? current.map((entry) => (entry.id === editing.id ? result.record : entry))
-        : [...current, result.record];
+      // A color pinned during a rename also belongs to the rest of the same service.
+      const pinWithinGroup = existingService && !service.customColor && result.record.customColor
+        && subscriptionApi.serviceGroupKey(service) === subscriptionApi.serviceGroupKey(result.record);
+      const appearanceChanged = Boolean(pinWithinGroup) || appearance.color !== initialColor || appearance.icon !== initialIcon
+        || appearance.monochrome !== initialMonochrome;
+      const next = replaceRecord(current, result.record, appearanceChanged, currencyApi, today);
       await finishSave(next);
     });
 
@@ -1457,12 +1528,11 @@
     planInput.addEventListener('input', renderHead);
     startDateInput.addEventListener('change', syncDateBounds);
 
-    form.append(back, pickerHost, head, summaryHost, customSheet, kindHost, accountSection, plansSection, topUpSection, noteSheet, errorBanner, footer);
+    form.append(back, pickerHost, head, appearance.fileInput, appearance.status, summaryHost, customSheet, kindHost, accountSection, plansSection, topUpSection, noteSheet, errorBanner, footer);
     container.append(form);
 
     // The kind is chosen when adding; an edit does not turn a plan into a ledger.
     kindHost.classList.toggle('hidden', Boolean(editing));
-    renderSwatches();
     customSheet.classList.toggle('hidden', !subscriptionApi.isCustomProvider(draft.provider));
     accountSection.classList.toggle('hidden', !draft.provider || subscriptionApi.isCustomProvider(draft.provider));
     setAccountListOpen(false);
@@ -1485,10 +1555,11 @@
 
     return {
       root: form,
+      closeAppearance: appearance.close,
       /** Which step is showing: 'picker', 'summary' or 'form'. */
       step: () => form.dataset.step || ''
     };
   }
 
-  return { accountChoices, accountValue, boundChoice, buildRecord, mount, recordForAccount, topUpEntry };
+  return { accountChoices, accountValue, boundChoice, buildRecord, mount, recordForAccount, replaceRecord, topUpEntry };
 });

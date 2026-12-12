@@ -5,9 +5,11 @@ const {
   SYNC_UPLOAD_INTERVAL_OPTIONS,
   normalizeSyncUploadIntervalMs
 } = require('../shared/syncUploadInterval');
+const { createLimitsUploadBatcher } = require('../shared/usage/limitsUploadBatcher');
 
 function createSyncUploadScheduler(options = {}) {
   const upload = typeof options.upload === 'function' ? options.upload : async () => {};
+  const canUpload = options.canUpload || (() => true);
   const now = typeof options.now === 'function' ? options.now : () => Date.now();
   const setTimer = typeof options.setTimeout === 'function' ? options.setTimeout : setTimeout;
   const clearTimer = typeof options.clearTimeout === 'function' ? options.clearTimeout : clearTimeout;
@@ -32,11 +34,14 @@ function createSyncUploadScheduler(options = {}) {
       if (!pendingEntry || entry.revision >= pendingEntry.revision) pendingEntry = entry;
       return;
     }
-    const task = Promise.resolve().then(() => upload(entry.summary));
+    const task = Promise.resolve().then(async () => {
+      if (!canUpload()) return;
+      await upload(entry.summary);
+      lastUploadAt = now();
+    });
     uploadInFlight = task;
     try {
       await task;
-      lastUploadAt = now();
     } finally {
       uploadInFlight = null;
       if (pendingEntry && !stopped) {
@@ -106,7 +111,8 @@ function createSyncUploadScheduler(options = {}) {
     clearPendingTimer();
   }
 
-  return { enqueue, flush, stop };
+  const sink = { enqueue, flush, stop };
+  return intervalMs === 0 ? createLimitsUploadBatcher(sink, { setTimeout: setTimer, clearTimeout: clearTimer }) : sink;
 }
 
 module.exports = {

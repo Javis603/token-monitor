@@ -2684,7 +2684,7 @@ test('main settings normalize sync upload intervals and restart only the device 
   assert.match(syncCollector, /intervalMs: syncUploadIntervalMs\(\)/);
   assert.match(syncCollector, /const visibleSummary = \{[\s\S]*\.\.\.summary,[\s\S]*syncUploadIntervalMs: syncUploadIntervalMs\(\)[\s\S]*\};/);
   assert.match(syncCollector, /transformUsage: usageTransform\.transform/);
-  assert.match(syncCollector, /await syncUploadScheduler\.enqueue\(visibleSummary, revision\)/);
+  assert.match(syncCollector, /await syncUploadScheduler\.enqueue\(visibleSummary, revision, deferUpload\)/);
 
   const hostCollector = main.slice(main.indexOf('function startHostCollector'), main.indexOf('function stopHostStats'));
   assert.doesNotMatch(hostCollector, /createSyncUploadScheduler|syncUploadScheduler/);
