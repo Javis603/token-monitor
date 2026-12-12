@@ -281,6 +281,7 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     const overflowText = { refresh() {}, preserveReading() {} };
     const cardResetAnimator = { capture() {}, animate() {} };
     const clearCardSwitch = () => {};
+    const state = { payload: {} };
     const captureCardSwitch = (_old, _same, opening) => { switches.push(opening); return null; };
     const animateCardSwitch = () => {};
     const animateSessionActivity = () => {};
@@ -1241,6 +1242,32 @@ test('the sessions rail and mixed rows name their tools for assistive technology
   assert.match(container, /if \(options\.showClientMark && session\.client\) \{/);
   // The label is the client's own display name, not its raw id.
   assert.doesNotMatch(container, /sr-only', `\$\{session\.client\}/);
+});
+
+// A card switch is laid out while the card springs. Building every collapsed
+// group's hidden rows stalled the page for several frames, so the card defers
+// them until the group opens.
+test('the detail card builds collapsed session groups only once opened', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const container = dock.slice(dock.indexOf('function sessionsContainer('), dock.indexOf('function providerCard('));
+  assert.match(container, /if \(surface !== 'bubble' \|\| family\.open\) \{\s*family\.append\(sessionsContainer\(session\.groupRows/);
+  // Opening the group re-renders the card, which builds its rows.
+  assert.match(container, /if \(state\.payload\?\.cell && surface === 'bubble'\) renderBubble\(state\.payload\);/);
+});
+
+// A collapsed group's rows are not built, but their writes still count as seen:
+// opening the group must flare only writes that arrive after that.
+test('a write seen while its group was collapsed does not flare when the group opens', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('const lastActivityBySession ='), dock.indexOf('const sessionActivityPulses ='));
+  const { rememberActivity, stateMark } = Function('el', 't', 'presentation',
+    `const SESSION_STATE_GLYPHS = ''; ${source}; return { rememberActivity, stateMark };`)(
+    () => ({ dataset: {}, setAttribute() {} }), key => key, {});
+  const member = at => ({ key: 'child', lastUsedAt: new Date(at).toISOString() });
+  stateMark(member(1000), 'child', 'running');
+  rememberActivity(member(2000));
+  assert.equal(stateMark(member(2000), 'child', 'running').dataset.activityPulse, undefined);
+  assert.equal(stateMark(member(3000), 'child', 'running').dataset.activityPulse, '3000');
 });
 
 // The tooltip was wrong twice over: its wording belonged to the live-rate item, whose
@@ -3792,9 +3819,9 @@ test('whole-card transitions retain repaint progress and clean up interrupted ou
   }
 });
 
-for (const kind of ['provider', 'stat']) {
+for (const platform of ['win32', 'darwin']) for (const kind of ['provider', 'stat']) {
   for (const acknowledgeImmediately of [false, true]) {
-    test(`switching plugin → ${kind} → plugin during the fade commits the live card (${acknowledgeImmediately ? 'placed' : 'awaiting size'})`, async () => {
+    test(`switching plugin → ${kind} → plugin commits the live card (${platform}, ${acknowledgeImmediately ? 'placed' : 'awaiting size'})`, async () => {
       const { Element } = require('../helpers/notchPanel');
       class CardElement extends Element {
         querySelectorAll(selector) {
@@ -3841,6 +3868,7 @@ for (const kind of ['provider', 'stat']) {
             isHidden: () => false, readOpacity: () => '1' })
         } };
         const { document, el, root, contentLayer, stagingLayer, bridge, pluginHost } = deps;
+        const state = { payload: { platform: deps.platform } };
         const surface = 'bubble', CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list', BREAKDOWN_VISIBLE_ROWS = 6;
         const prefersReducedMotion = () => false, requestAnimationFrame = () => {};
         const animateSessionActivity = () => {};
@@ -3854,7 +3882,7 @@ for (const kind of ['provider', 'stat']) {
         ${pluginSource}
         ${source}
         return { renderBubble };
-      `)({ cardLayoutApi, cardSwitchApi: require('../../src/electron/renderer/cardSwitch'), document, el, root, contentLayer, stagingLayer,
+      `)({ platform, cardLayoutApi, cardSwitchApi: require('../../src/electron/renderer/cardSwitch'), document, el, root, contentLayer, stagingLayer,
         bridge: { reportBubbleSize: (id, height) => reports.push({ id, height }), bubblePainted: (reveal, id) => painted.push([reveal, id]) },
         pluginHost: { state: () => ({ title: 'Plugin reading' }), mount: body => { mounts++; body.textContent = 'Live plugin content'; } }
       });
@@ -3865,10 +3893,13 @@ for (const kind of ['provider', 'stat']) {
       const original = contentLayer.children[0];
       paint(other, { cellId: other.id, height: 240 });
       const ghost = contentLayer.children[1];
-      assert.equal(ghost.dataset.cellId, plugin.id);
-      assert.equal(ghost.classList.contains('edge-dock-card-plugin'), true);
-      assert.equal(ghost.getAttribute('aria-hidden'), 'true');
-      assert.equal(ghost.inert, true);
+      if (platform === 'win32') assert.equal(ghost, undefined, 'never overlay the previous reading');
+      else {
+        assert.equal(ghost.dataset.cellId, plugin.id);
+        assert.equal(ghost.classList.contains('edge-dock-card-plugin'), true);
+        assert.equal(ghost.getAttribute('aria-hidden'), 'true');
+        assert.equal(ghost.inert, true);
+      }
 
       paint(plugin, acknowledgeImmediately ? { cellId: plugin.id, height: 180 } : { cellId: other.id, height: 240 });
       if (!acknowledgeImmediately) {

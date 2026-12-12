@@ -187,12 +187,12 @@ function renderStatusGroup(group, metric = 'used') {
   const dockSource = dock.slice(dock.indexOf('const expandedSessionGroups ='), dock.indexOf('function providerCard('));
   const card = Function('document', 'presentation', 'sessionKey', 'el', 't', 'stateMark', 'overflowText',
     'clientLabel', 'sessionRowsApi', 'relativeAgo', 'limitWindowsView', 'sessionLive', 'appearance',
-    'formatBreakdownTokens', 'state', 'surface', 'renderBubble', 'markNode',
+    'formatBreakdownTokens', 'state', 'surface', 'renderBubble', 'markNode', 'rememberActivity',
     `${dockContext}; ${dockSource}; return sessionsContainer;`)(
     document, presentation, row => row.key, (tag, cls, text) => new Node(tag, cls, text), translate,
     () => new Node('span'), { bind() {} }, value => value, rowApi, () => '', tooltip, sessionLive,
     () => ({ sessionContextMetric: metric }), String, { payload: { cell: { id: 'sessions' } } },
-    'bubble', () => {}, () => new Node('span')
+    'bubble', () => {}, () => new Node('span'), () => {}
   )([group]);
   return { home: home.children[1].children[0], dock: card.children.at(-1).children[0].children[0] };
 }
@@ -336,16 +336,17 @@ test('Dock family expansion keeps real member rows and requests the existing nat
   group.remoteDevice = { deviceId: 'imac', name: 'imac-m1', deviceKind: 'desktop' };
   const source = dock.slice(dock.indexOf('const expandedSessionGroups ='), dock.indexOf('function providerCard('));
   const payload = { cell: { id: 'sessions' } };
-  const resized = [];
+  const resized = [], remembered = [];
   const build = Function('document', 'presentation', 'sessionKey', 'el', 't', 'stateMark', 'overflowText',
     'clientLabel', 'sessionRowsApi', 'relativeAgo', 'limitWindowsView', 'contextNode', 'sessionLive',
-    'formatBreakdownTokens', 'state', 'surface', 'renderBubble', 'markNode', 'appearance', 'window', `${source}; return sessionsContainer;`)(
+    'formatBreakdownTokens', 'state', 'surface', 'renderBubble', 'markNode', 'appearance', 'window', 'rememberActivity',
+    `${source}; return sessionsContainer;`)(
     { createTextNode: text => new Node('text', '', text), createElement: tag => new Node(tag) }, presentation, row => row.key,
     (tag, className, text) => new Node(tag, className, text), translate, () => new Node('span'), { bind() {} },
     value => value, rowApi, () => '', { setDetailTooltip() {} }, () => null, sessionLive, String,
     { payload }, 'bubble', value => resized.push(value), () => new Node('span'),
     () => ({ deviceIconScope: 'hub', deviceIconOverrides: { hub: { imac: 'laptop' } } }),
-    { TokenMonitorDeviceIcons: require('../../src/electron/renderer/deviceIcons') }
+    { TokenMonitorDeviceIcons: require('../../src/electron/renderer/deviceIcons') }, member => remembered.push(member.key)
   );
   const list = build([group]);
   const family = list.children.at(-1).children[0];
@@ -363,12 +364,15 @@ test('Dock family expansion keeps real member rows and requests the existing nat
     'group titles retain the ordinary session row layout without an extra arrow column');
   assert.ok(meta.children.some(node => node.children[0]?.textContent === rowApi.sessionModelLabel(group)));
   assert.ok([...titleLine.children, ...meta.children].every(node => node.textContent !== '2 subagents'));
-  assert.equal(family.children[1].children.at(-1).children.length, 3, 'members retain individual navigable expansion rows');
+  assert.equal(family.children.length, 1, 'a collapsed group builds its member rows only once opened');
+  assert.deepEqual(remembered, group.groupRows.map(row => row.key), 'its members\' writes still count as seen');
   family.open = true;
   family.handlers.toggle();
   assert.deepEqual(resized, [payload]);
   assert.equal(summary.attributes['aria-expanded'], 'true');
-  assert.equal(build([group]).children.at(-1).children[0].open, true, 'expansion survives a repaint');
+  const reopened = build([group]).children.at(-1).children[0];
+  assert.equal(reopened.open, true, 'expansion survives a repaint');
+  assert.equal(reopened.children[1].children.at(-1).children.length, 3, 'members retain individual navigable expansion rows');
   family.isConnected = false;
   family.open = false;
   family.handlers.toggle();
