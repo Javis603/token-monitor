@@ -782,7 +782,9 @@ function resolveSessionMetadata(sessionIds, context) {
       const ledger = sources?.[period];
       const retained = deps.retainedProjectPeriods?.[period];
       const owned = deps.catalogProjectRows?.has(row) || (retained && row.projectId && row.projectId === ledger?.[key]);
-      if (meta.projectId || (row.projectId && row.projectId !== outputId && !owned)) {
+      // A transcript read during a Today-only scan cannot establish the
+      // workspace for a retained Month or All Time row.
+      if ((!retained && meta.projectId) || (row.projectId && row.projectId !== outputId && !owned)) {
         if (ledger) delete ledger[key];
         continue;
       }

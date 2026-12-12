@@ -1700,3 +1700,36 @@ test('a Code record does not replace a saved Cowork title while Cowork is unread
   fs.writeFileSync(code, JSON.stringify({ cliSessionId: 'matched', title: 'Code' }));
   assert.equal((await cold.collect()).title, 'Desktop');
 });
+
+test('Today transcript recovery leaves retained Cowork selections editable and clearable', async (t) => {
+  const { home, write, collect, periods, anchor } = coworkFixture(t, { transcript: true });
+  const cwd = '/sessions/one/mnt/outputs';
+  write(['/work/alpha'], 'Desktop', cwd);
+  await collect(cwd);
+  fs.writeFileSync(path.join(home, '.claude', 'projects', 'p', 'matched.jsonl'),
+    JSON.stringify({ type: 'user', cwd: '/work/real', message: { content: 'hi' } }) + '\n');
+  for (const name of ['beta', 'gamma', '']) {
+    write(name ? ['/work/' + name] : [], 'Desktop', cwd);
+    await collect();
+    const rows = periods().map(p => p.sessions['claude:matched']);
+    assert.deepEqual(rows.map(row => row.projectLabel || ''), ['real', name, name]);
+    assert.ok(!anchor().catalogProjects.today['claude:matched']);
+    assert.equal(anchor().catalogProjects.month['claude:matched'], rows[1].projectId || undefined);
+    assert.equal(anchor().catalogProjects.allTime['claude:matched'], rows[2].projectId || undefined);
+  }
+});
+
+test('Desktop retries a torn atomic replacement after in-place repair under a new ID', (t) => {
+  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { home, file, write } = coworkFixture(t);
+  write(['/work/demo']);
+  const lookup = id => readDesktopSessionMetadata(home, new Set([id]));
+  assert.equal(lookup('matched').titles.get('matched'), 'Desktop');
+  fs.writeFileSync(file + '.tmp', '{');
+  fs.renameSync(file + '.tmp', file);
+  fs.writeFileSync(path.join(path.dirname(file), 'local_added.json'), JSON.stringify({ cliSessionId: 'added' }));
+  assert.ok(lookup('new').unavailableSessionIds.has('new'));
+  fs.writeFileSync(file, JSON.stringify({ cliSessionId: 'new', title: 'Repaired' }));
+  assert.equal(lookup('new').titles.get('new'), 'Repaired');
+  assert.equal(lookup('matched').titles.has('matched'), false);
+});

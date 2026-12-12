@@ -54,15 +54,23 @@ function sessionFiles(dir) {
   }
 }
 
-function readEntry(file, previous, onReadError) {
+function readEntry(file, previous, pending, onReadError) {
+  // Preserve the old identity for display, but retry on a miss until the
+  // replacement is readable or its removal is confirmed.
+  const unavailable = () => {
+    if (previous?.cliSessionId) pending.add(file);
+    onReadError();
+    return previous;
+  };
   try {
     const stat = fs.statSync(file);
-    if (previous && previous.ino === stat.ino && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) return previous;
-    if (stat.size > MAX_METADATA_FILE_BYTES) {
-      onReadError();
+    if (previous && previous.ino === stat.ino && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) {
+      pending.delete(file);
       return previous;
     }
+    if (stat.size > MAX_METADATA_FILE_BYTES) return unavailable();
     const session = JSON.parse(fs.readFileSync(file, 'utf8'));
+    pending.delete(file);
     return {
       ino: stat.ino,
       size: stat.size,
@@ -75,9 +83,9 @@ function readEntry(file, previous, onReadError) {
   } catch (error) {
     // Missing files confirm removal; other failures cannot invalidate a saved
     // title, including after restart when no parsed entry is cached yet.
-    if (error?.code === 'ENOENT') return undefined;
-    onReadError();
-    return previous;
+    if (error?.code !== 'ENOENT') return unavailable();
+    pending.delete(file);
+    return undefined;
   }
 }
 
@@ -131,7 +139,7 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
           entries.set(file, cached);
           if (changed || previous.pending.has(file)) pending.add(file);
         } else {
-          entries.set(file, readEntry(file, cached, onReadError));
+          entries.set(file, readEntry(file, cached, pending, onReadError));
         }
       }
     }
@@ -150,9 +158,8 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
   let relinked = false;
   const refresh = file => {
     const cached = previous.entries.get(file);
-    const entry = readEntry(file, cached, onReadError);
+    const entry = readEntry(file, cached, previous.pending, onReadError);
     previous.entries.set(file, entry);
-    previous.pending.delete(file);
     if (entry?.cliSessionId !== cached?.cliSessionId) {
       if (cached?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
       relinked = true;
@@ -167,7 +174,9 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
   // A new file and an atomic replacement can land together. On the first
   // unresolved lookup check the skipped identities once, even on a later tick.
   if (previous.pending.size && [...sessionIds].some(id => !previous.byId.has(id))) {
-    for (const file of previous.pending) refresh(file);
+    for (const file of previous.pending) {
+      if (!sessionIds.has(previous.entries.get(file)?.cliSessionId)) refresh(file);
+    }
   }
   if (relinked) previous.byId = indexFiles(previous.entries);
   return previous;
