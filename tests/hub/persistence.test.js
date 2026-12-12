@@ -359,3 +359,32 @@ test('standalone SIGTERM saves an accepted upload before exiting', { skip: proce
   assert.equal(signal, null);
   assert.equal(readStore(dataFile).devices['signal-test'].periods.today.totalTokens, 11);
 });
+
+test('default JSON persistence skips redundant writes for unchanged heartbeats within the window', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 12, 12, 0, 0) });
+  const { hub, dataFile } = fixture(t, 0, { staleAfterMs: 600_000 });
+  const basePayload = { deviceId: 'a', updatedAt: '2026-12-12T12:00:00.000Z', today: { totalTokens: 5 } };
+
+  const initial = hub.ingest(basePayload);
+  const inode1 = fs.statSync(dataFile).ino;
+  assert.equal(readStore(dataFile).devices.a.receivedAt, initial.receivedAt);
+
+  t.mock.timers.tick(60_000);
+  const heartbeat1 = hub.ingest(basePayload);
+  assert.equal(hub.getDevices()[0].receivedAt, heartbeat1.receivedAt);
+  assert.equal(fs.statSync(dataFile).ino, inode1);
+  assert.equal(readStore(dataFile).devices.a.receivedAt, initial.receivedAt);
+
+  t.mock.timers.tick(10_000);
+  const changed = hub.ingest({ ...basePayload, today: { totalTokens: 9 } });
+  const inode2 = fs.statSync(dataFile).ino;
+  assert.notEqual(inode2, inode1);
+  assert.equal(readStore(dataFile).devices.a.periods.today.totalTokens, 9);
+  assert.equal(readStore(dataFile).devices.a.receivedAt, changed.receivedAt);
+
+  t.mock.timers.tick(300_000);
+  const heartbeat2 = hub.ingest({ ...basePayload, today: { totalTokens: 9 } });
+  const inode3 = fs.statSync(dataFile).ino;
+  assert.notEqual(inode3, inode2);
+  assert.equal(readStore(dataFile).devices.a.receivedAt, heartbeat2.receivedAt);
+});

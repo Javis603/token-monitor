@@ -157,3 +157,102 @@ test('a stale second Hub cannot overwrite a newer committed revision', async con
   await first.stop();
   assert.equal(open().getDevices()[0].periods.today.totalTokens, 12);
 });
+
+function readSqliteRevisionAndReceipt(dataFile, deviceId) {
+  const db = new DatabaseSync(dataFile);
+  try {
+    const { revision } = db.prepare('SELECT revision FROM hub_metadata').get();
+    const head = db.prepare('SELECT value FROM hub_records WHERE name=? AND part=?').get(
+      JSON.stringify(['devices', deviceId]), '[]'
+    );
+    const today = db.prepare('SELECT value FROM hub_records WHERE name=? AND part=?').get(
+      JSON.stringify(['devices', deviceId]), JSON.stringify(['periods', 'today'])
+    );
+    return {
+      revision,
+      device: head ? JSON.parse(head.value) : null,
+      today: today ? JSON.parse(today.value) : null
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test('unchanged heartbeats skip redundant SQLite commits within heartbeatPersistMs and refresh after the window', async context => {
+  context.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 12, 12, 0, 0) });
+  const { open, dataFile } = fixture(context);
+  const hub = open({ staleAfterMs: 600_000 });
+  const basePayload = { deviceId: 'a', updatedAt: '2026-12-12T12:00:00.000Z', today: { totalTokens: 5 } };
+
+  const initial = hub.ingest(basePayload);
+  const initialRevision = readSqliteRevisionAndReceipt(dataFile, 'a').revision;
+  assert.equal(initialRevision, 2);
+  assert.equal(readSqliteRevisionAndReceipt(dataFile, 'a').device.receivedAt, initial.receivedAt);
+
+  context.mock.timers.tick(60_000);
+  const heartbeat1 = hub.ingest(basePayload);
+  assert.equal(heartbeat1.receivedAt, '2026-12-12T12:01:00.000Z');
+  assert.equal(hub.getDevices()[0].receivedAt, heartbeat1.receivedAt);
+  assert.equal(hub.getStats().devices[0].receivedAt, heartbeat1.receivedAt);
+  let persisted = readSqliteRevisionAndReceipt(dataFile, 'a');
+  assert.equal(persisted.revision, initialRevision);
+  assert.equal(persisted.device.receivedAt, initial.receivedAt);
+
+  context.mock.timers.tick(10_000);
+  const changed = hub.ingest({ ...basePayload, today: { totalTokens: 6 } });
+  persisted = readSqliteRevisionAndReceipt(dataFile, 'a');
+  assert.equal(persisted.revision, initialRevision + 1);
+  assert.equal(persisted.today.totalTokens, 6);
+  assert.equal(persisted.device.receivedAt, changed.receivedAt);
+
+  context.mock.timers.tick(299_999);
+  const heartbeat2 = hub.ingest({ ...basePayload, today: { totalTokens: 6 } });
+  assert.equal(hub.getDevices()[0].receivedAt, heartbeat2.receivedAt);
+  persisted = readSqliteRevisionAndReceipt(dataFile, 'a');
+  assert.equal(persisted.revision, initialRevision + 1);
+  assert.equal(persisted.device.receivedAt, changed.receivedAt);
+
+  context.mock.timers.tick(1);
+  const heartbeat3 = hub.ingest({ ...basePayload, today: { totalTokens: 6 } });
+  persisted = readSqliteRevisionAndReceipt(dataFile, 'a');
+  assert.equal(persisted.revision, initialRevision + 2);
+  assert.equal(persisted.device.receivedAt, heartbeat3.receivedAt);
+
+  context.mock.timers.tick(5_000);
+  const heartbeat4 = hub.ingest({ ...basePayload, today: { totalTokens: 6 } });
+  assert.equal(readSqliteRevisionAndReceipt(dataFile, 'a').revision, initialRevision + 2);
+
+  await hub.stop();
+  const reopened = open({ staleAfterMs: 600_000 });
+  assert.equal(reopened.getDevices()[0].periods.today.totalTokens, 6);
+  assert.equal(reopened.getDevices()[0].receivedAt, heartbeat4.receivedAt);
+});
+
+test('heartbeat deduplication preserves rollback when a subsequent changed write fails', async context => {
+  context.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 12, 12, 0, 0) });
+  const { open, dataFile } = fixture(context);
+  const hub = open({ staleAfterMs: 600_000 });
+  const basePayload = { deviceId: 'a', updatedAt: '2026-12-12T12:00:00.000Z', today: { totalTokens: 3 } };
+
+  hub.ingest(basePayload);
+  const initialRevision = readSqliteRevisionAndReceipt(dataFile, 'a').revision;
+  context.mock.timers.tick(10_000);
+  const heartbeat = hub.ingest(basePayload);
+  assert.equal(readSqliteRevisionAndReceipt(dataFile, 'a').revision, initialRevision);
+
+  const db = new DatabaseSync(dataFile);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    context.mock.timers.tick(10_000);
+    assert.throws(() => hub.ingest({ ...basePayload, today: { totalTokens: 9 } }), /locked/);
+    assert.equal(hub.getDevices()[0].periods.today.totalTokens, 3);
+    assert.equal(hub.getDevices()[0].receivedAt, heartbeat.receivedAt);
+  } finally {
+    db.close();
+  }
+
+  await hub.stop();
+  const reopened = open({ staleAfterMs: 600_000 });
+  assert.equal(reopened.getDevices()[0].periods.today.totalTokens, 3);
+  assert.equal(reopened.getDevices()[0].receivedAt, heartbeat.receivedAt);
+});

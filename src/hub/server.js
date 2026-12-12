@@ -52,6 +52,39 @@ const DEFAULT_DATABASE = path.join(projectRoot(), 'data', 'devices.sqlite');
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 5000;
 
+function definedKeyCount(record, ignoredKey = '') {
+  let count = 0;
+  for (const key of Object.keys(record)) {
+    if (key !== ignoredKey && record[key] !== undefined) count += 1;
+  }
+  return count;
+}
+
+function sameJsonValue(left, right, ignoredKey = '') {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  if (Array.isArray(left)) {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+      if (!sameJsonValue(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  if (definedKeyCount(left, ignoredKey) !== definedKeyCount(right, ignoredKey)) return false;
+  for (const key of Object.keys(left)) {
+    if (key === ignoredKey || left[key] === undefined) continue;
+    if (!Object.hasOwn(right, key) || right[key] === undefined || !sameJsonValue(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+function sameDeviceRecordIgnoringReceipt(left, right) {
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return left === right;
+  if (Array.isArray(left) || Array.isArray(right)) return false;
+  return sameJsonValue(left, right, 'receivedAt');
+}
+
 // Without a secret the hub cannot tell its own widget from any other caller, so it
 // must not expose account identity (email/plan/key) to the network. Binding to
 // loopback keeps an unauthenticated hub usable locally while refusing LAN/remote
@@ -127,6 +160,18 @@ function createHub({
   }
 
   let store = loadStore();
+  const lastPersistedDeviceReceiptAt = new Map();
+  const heartbeatPersistMs = Number.isFinite(staleAfterMs) && staleAfterMs > 0
+    ? Math.max(1000, Math.min(300_000, Math.floor(staleAfterMs / 2)))
+    : 300_000;
+  function syncPersistedDeviceReceipts() {
+    lastPersistedDeviceReceiptAt.clear();
+    for (const [id, record] of Object.entries(store.devices)) {
+      const ts = Date.parse(record?.receivedAt);
+      if (Number.isFinite(ts)) lastPersistedDeviceReceiptAt.set(id, ts);
+    }
+  }
+  syncPersistedDeviceReceipts();
   const fixedRangeUploads = createFixedRangeUploads();
   const projectUploads = createProjectUploads();
   function getProjectPages(id) {
@@ -215,6 +260,7 @@ function createHub({
   const uploadBaselines = createUploadBaselines();
   let persistTimer = null;
   let persistPending = false;
+  let heartbeatPending = false;
   let stopping = false;
   let stopPromise = null;
 
@@ -223,9 +269,11 @@ function createHub({
     store.savedAt = new Date().toISOString();
     if (sqlite) database.write(store);
     else writeJsonAtomic(dataFile, store, 0);
+    syncPersistedDeviceReceipts();
     clearTimeout(persistTimer);
     persistTimer = null;
     persistPending = false;
+    heartbeatPending = false;
   }
 
   function queuePersist() {
@@ -397,16 +445,28 @@ function createHub({
     const snapshot = store.fixedRanges[deviceId];
     const previousProjects = store.projectPages[deviceId];
     const previousSavedAt = store.savedAt;
-    if (projectsChanged && snapshot?.revision) store.fixedRanges[deviceId] = retireFixedRangeSnapshot(snapshot);
-    if (record.projectsEnabled === false) delete store.projectPages[deviceId];
+    const retiredFixedRanges = Boolean(projectsChanged && snapshot?.revision);
+    const deletedProjectPages = record.projectsEnabled === false && Object.hasOwn(store.projectPages, deviceId);
+    if (retiredFixedRanges) store.fixedRanges[deviceId] = retireFixedRangeSnapshot(snapshot);
+    if (deletedProjectPages) delete store.projectPages[deviceId];
     store.devices[record.deviceId] = record;
-    try { queuePersist(); } catch (error) {
-      if (previous) store.devices[deviceId] = previous;
-      else delete store.devices[deviceId];
-      if (snapshot) store.fixedRanges[deviceId] = snapshot;
-      if (previousProjects) store.projectPages[deviceId] = previousProjects;
-      store.savedAt = previousSavedAt;
-      throw error;
+    const recordChanged = !previous || !sameDeviceRecordIgnoringReceipt(previous, record);
+    const receiptTime = Date.parse(record.receivedAt);
+    const lastPersistedReceipt = lastPersistedDeviceReceiptAt.get(record.deviceId);
+    const heartbeatNeeded = !historyOnly && (!Number.isFinite(lastPersistedReceipt)
+      || !Number.isFinite(receiptTime)
+      || receiptTime - lastPersistedReceipt >= heartbeatPersistMs);
+    if (recordChanged || retiredFixedRanges || deletedProjectPages || heartbeatNeeded) {
+      try { queuePersist(); } catch (error) {
+        if (previous) store.devices[deviceId] = previous;
+        else delete store.devices[deviceId];
+        if (snapshot) store.fixedRanges[deviceId] = snapshot;
+        if (previousProjects) store.projectPages[deviceId] = previousProjects;
+        store.savedAt = previousSavedAt;
+        throw error;
+      }
+    } else if (!historyOnly && record.receivedAt !== previous?.receivedAt) {
+      heartbeatPending = true;
     }
     if (previous?.updatedAt !== record.updatedAt || dayChanged || projectsChanged) fixedRangeUploads.discard(deviceId);
     if (previous?.allTimeProjectsRevision !== record.allTimeProjectsRevision) projectUploads.discard(deviceId);
@@ -834,7 +894,10 @@ function createHub({
 
   function start() {
     if (stopPromise) return Promise.reject(new Error('Hub is stopping'));
-    if (sqlite && !database) store = loadStore();
+    if (sqlite && !database) {
+      store = loadStore();
+      syncPersistedDeviceReceipts();
+    }
     stopping = false;
     return new Promise((resolve, reject) => {
       const onError = (err) => { server.off('listening', onListening); reject(err); };
@@ -863,7 +926,7 @@ function createHub({
       }
       // Save acknowledged uploads even if another request never finishes.
       // A transient failure still gets a second attempt after draining.
-      try { if (persistPending) persist(); } catch (error) {
+      try { if (persistPending || heartbeatPending) persist(); } catch (error) {
         (logger.error || console.error)('Hub failed to save before draining requests:', error);
       }
       const deadline = setTimeout(() => server.closeAllConnections(), SHUTDOWN_DRAIN_TIMEOUT_MS);
@@ -872,7 +935,7 @@ function createHub({
         clearTimeout(deadline);
         try {
           // Include uploads whose bodies completed while connections drained.
-          if (persistPending) persist();
+          if (persistPending || heartbeatPending) persist();
           database?.close();
           database = null;
           if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') throw error;
