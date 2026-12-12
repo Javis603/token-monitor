@@ -464,7 +464,8 @@ Object.assign(els, {
   projectBreakdownFooterModels: document.getElementById('projectBreakdownFooterModels'),
   monthPeriodMenu: document.getElementById('monthPeriodMenu'),
   monthPeriodTab: document.getElementById('monthPeriodTab'),
-  periodMonthModeInput: document.getElementById('periodMonthModeInput')
+  periodMonthModeInput: document.getElementById('periodMonthModeInput'),
+  billingCycleStartDayInput: document.getElementById('billingCycleStartDayInput')
 });
 Object.assign(els, {
   appTitleMark: document.querySelector('.app-title-mark'),
@@ -3758,7 +3759,9 @@ function fixedPeriodDevices() {
   const localDevice = state.fixedPeriodSnapshot?.native
     ? devices.find(device => device.deviceId === state.settings?.deviceId)
     : undefined;
-  return fixedPeriodRangesApi.devicesForReadySnapshot(state.fixedPeriodSnapshot, state.period, localDevice);
+  return fixedPeriodRangesApi.devicesForReadySnapshot(state.fixedPeriodSnapshot, state.period, localDevice, {
+    cycleStartDay: state.settings?.billingCycleStartDay
+  });
 }
 
 function fixedPeriodSources() {
@@ -3775,6 +3778,7 @@ function buildFixedPeriodSourcesSnapshot() {
     historyAvailable: meta.historyTransportAvailable === true,
     todayKey: fixedPeriodTodayKey(),
     locale: currentCalendarLocale(),
+    cycleStartDay: state.settings?.billingCycleStartDay,
     weekStartsOn: state.mode === 'sync' ? state.settings?.syncWeekStartsOn : undefined
   });
 }
@@ -6795,7 +6799,8 @@ function showFixedPeriod(snapshot) {
 function currentNativeRangeSnapshot(period = state.period) {
   return fixedPeriodRangesApi.nativeRangeSnapshot(period, statsWithNativeRangePeriods(state.stats), {
     todayKey: fixedPeriodTodayKey(),
-    locale: currentCalendarLocale()
+    locale: currentCalendarLocale(),
+    cycleStartDay: state.settings?.billingCycleStartDay
   });
 }
 
@@ -6804,6 +6809,7 @@ function canRenderNativeDevices() {
 }
 
 function syncedFixedPeriodKey(period = state.period) {
+  if (period === 'cycle') return '';
   const stats = state.stats;
   const revisionMap = stats?.fixedRangeRevisions || {};
   const revisions = Object.entries(revisionMap).sort();
@@ -6835,6 +6841,7 @@ function syncedFixedPeriodScope() {
 }
 
 function readSyncedFixedPeriod(period, key) {
+  if (period === 'cycle') return Promise.resolve(null);
   const { id, source } = state.stats.snapshot;
   if (!fixedPeriodRangesApi.isDerived(period)) return window.tokenMonitor.getSyncedFixedPeriod(id, source, period);
   const scope = syncedFixedPeriodScope();
@@ -6889,7 +6896,7 @@ function warmSyncedFixedPeriod() {
     || visibleStatsSurface() !== 'main' || state.syncedFixedPeriodWarmup || state.syncedFixedPeriod?.pending) return;
   const scope = syncedFixedPeriodScope();
   const period = shownPeriodOrder().find(candidate => {
-    if (candidate === state.period || !fixedPeriodRangesApi.isDerived(candidate)) return false;
+    if (candidate === state.period || candidate === 'cycle' || !fixedPeriodRangesApi.isDerived(candidate)) return false;
     const cached = state.syncedFixedPeriodCache.get(candidate);
     return cached?.scope !== scope || (!cached.snapshot && cached.key !== syncedFixedPeriodKey(candidate));
   });
@@ -7011,7 +7018,7 @@ function buildFixedPeriodSnapshot() {
     const history = state.settings?.historyEnabled === false || !state.fixedPeriodHistoryRequested || state.fixedPeriodHistoryFailed
       ? null
       : state.fixedPeriodHistoryBusy
-        ? fixedPeriodRangesApi.readySnapshotForSelection(state.fixedPeriodSnapshot, state.period)
+        ? fixedPeriodRangesApi.readySnapshotForSelection(state.fixedPeriodSnapshot, state.period, { cycleStartDay: state.settings?.billingCycleStartDay })
         : buildFixedPeriodSourcesSnapshot();
     return fixedPeriodRangesApi.nativeRangeWithHistory(native, history, state.settings?.deviceId);
   }
@@ -7024,7 +7031,8 @@ function buildFixedPeriodSnapshot() {
   if (state.fixedPeriodHistoryBusy) {
     const ready = fixedPeriodRangesApi.readySnapshotForSelection(
       state.fixedPeriodSnapshot,
-      state.period
+      state.period,
+      { cycleStartDay: state.settings?.billingCycleStartDay }
     );
     return ready && !ready.synchronized
       ? ready
@@ -12812,6 +12820,9 @@ function syncSettingsForm() {
     els.periodMonthModeInput.closest('.period-default-setting').classList.toggle('hidden', Boolean(state.settings.periodTabOrder?.length));
   }
   syncPeriodTabSettings();
+  if (els.billingCycleStartDayInput && document.activeElement !== els.billingCycleStartDayInput) {
+    els.billingCycleStartDayInput.value = String(fixedPeriodRangesApi.normalizeCycleStartDay(state.settings?.billingCycleStartDay));
+  }
   if (els.currencyInput) els.currencyInput.value = currentCurrency();
   syncCurrencyRateControls();
   syncNetworkProxyControls();
@@ -17320,6 +17331,28 @@ async function saveDefaultUsageRange(value) {
 }
 
 els.periodMonthModeInput?.addEventListener('change', () => saveDefaultUsageRange(els.periodMonthModeInput.value));
+
+els.billingCycleStartDayInput?.addEventListener('change', async () => {
+  const day = fixedPeriodRangesApi.normalizeCycleStartDay(els.billingCycleStartDayInput.value);
+  els.billingCycleStartDayInput.value = String(day);
+  state.settings.billingCycleStartDay = day;
+  if (state.period === 'cycle') {
+    state.rowSignature = '';
+    render();
+  }
+  try {
+    await saveSettings({ billingCycleStartDay: day });
+  } catch (_) {
+    // saveSettings already reloaded and rendered the persisted settings, but
+    // render skips a focused input. Put the persisted day back unless a newer
+    // edit has replaced the rejected value since.
+    if (els.billingCycleStartDayInput.value === String(day)) {
+      els.billingCycleStartDayInput.value = String(
+        fixedPeriodRangesApi.normalizeCycleStartDay(state.settings?.billingCycleStartDay)
+      );
+    }
+  }
+});
 
 document.addEventListener('click', (event) => {
   if (!state.periodMenuOpen) return;

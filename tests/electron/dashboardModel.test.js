@@ -2800,3 +2800,49 @@ test('Trends model selection uses model accounting and recalculates the ledger d
   assert.deepEqual(ledger[1].raw.perModel, { 'gpt-5': { tokens: 30, cost: 2 } });
   assert.deepEqual(usageCharts.dailyBarsChart(selected, { stackBy: 'model', metric: 'cost' }).bars.map(row => row.total), [1, 2, 0]);
 });
+
+test('dashboard CYCLE totals honour the billing cycle start day', () => {
+  const nowMs = Date.parse('2026-12-20T12:00:00Z');
+  const daily = [
+    { date: '2026-12-01', tokens: 100, cost: 0.1 },
+    { date: '2026-12-14', tokens: 200, cost: 0.2 },
+    { date: '2026-12-15', tokens: 400, cost: 0.4 },
+    { date: '2026-12-19', tokens: 800, cost: 0.8 }
+  ];
+  const stats = {
+    localDeviceId: 'mac-1',
+    devices: [{ deviceId: 'mac-1', periods: {} }],
+    periods: {}
+  };
+  const history = { daily, fixedPeriods: { historyTransportAvailable: true } };
+  const overview = model.buildScopedOverview({
+    stats, history, periodKey: 'cycle',
+    settings: { billingCycleStartDay: 15, historyEnabled: true },
+    nowMs
+  });
+  // December 15–19 only: 400 + 800. The 1st-of-month default would return 1500.
+  assert.equal(overview.hero.tokens, 1200);
+
+  const firstOfMonth = model.buildScopedOverview({
+    stats, history, periodKey: 'cycle',
+    settings: { billingCycleStartDay: 1, historyEnabled: true },
+    nowMs
+  });
+  assert.equal(firstOfMonth.hero.tokens, 1500);
+});
+
+test('resolvePeriodData forwards the cycle start day to the derived snapshot', () => {
+  const daily = [
+    { date: '2026-12-10', tokens: 50, cost: 0 },
+    { date: '2026-12-16', tokens: 70, cost: 0 }
+  ];
+  const source = { periods: {} };
+  const options = {
+    todayKey: '2026-12-20', historyAvailable: true, historyEnabled: true,
+    nowMs: Date.parse('2026-12-20T12:00:00Z')
+  };
+  const midMonth = model.resolvePeriodData(source, daily, 'cycle', { ...options, cycleStartDay: 15 });
+  assert.equal(midMonth.totalTokens, 70);
+  const wholeMonth = model.resolvePeriodData(source, daily, 'cycle', { ...options, cycleStartDay: 1 });
+  assert.equal(wholeMonth.totalTokens, 120);
+});

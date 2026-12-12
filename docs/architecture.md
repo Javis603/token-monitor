@@ -268,7 +268,7 @@ Fixed ranges use the collector's device-local dates and exact session and projec
 
 iCloud writes immutable detail pages keyed by content, then a revision-bound index, then the device document. Readers require the published index and every page for the selected range. Sync can deliver files out of order, so pruning retains pages referenced by the current and previous publications and defers page cleanup when the previous index is unavailable. Updated readers also accept the previous layout. Older readers still consume the device record and use History for range totals.
 
-Edge Dock totals for Yesterday, Week, Last 7 days and Last 30 days prefer matching collector ranges locally and resolved device ranges in sync mode. History supplies totals when matching range data is unavailable.
+Edge Dock totals for Yesterday, Week, Last 7 days and Last 30 days prefer matching collector ranges locally and resolved device ranges in sync mode. History supplies totals when matching range data is unavailable. The billing cycle has a locally configured start day, not a published synced fixed range. When History is disabled, the Edge Dock therefore shows an unknown billing-cycle total in sync mode rather than using an approximate range. Local mode can still use a matching native range.
 
 Oversized all-time project rollups use an independent content revision and bounded pages on Node Hub and Worker. The main report keeps its totals and legacy omission flag. Authenticated stats carry only the readable revision. Desktop pulls the rollup when displaying Projects for Total, applies the normal model presentation, and merges it with inline project data from other devices. Hub records with incomplete retained project attribution still surface the existing incomplete state.
 

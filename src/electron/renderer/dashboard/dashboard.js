@@ -3526,7 +3526,7 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
   const fixedRange = fixedPeriodRangesApi?.isDerived?.(periodKey)
     ? (nativeWindow?.start && nativeWindow?.end
       ? nativeWindow
-      : fixedPeriodRangesApi.rangeForSelection?.(periodKey, { locale: state.settings?.locale || state.locale }))
+      : fixedPeriodRangesApi.rangeForSelection?.(periodKey, { locale: state.settings?.locale || state.locale, cycleStartDay: state.settings?.billingCycleStartDay }))
     : null;
   const detailPeriod = fixedRange?.start && fixedRange?.end
     ? `range:${fixedRange.start}:${fixedRange.end}`

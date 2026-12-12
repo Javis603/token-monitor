@@ -602,7 +602,7 @@ if (!gotLock) app.exit(0);
 
 const HOME_LIMIT_ACCOUNT_COUNT_DEFAULT = 3;
 const HOME_LIMIT_ACCOUNT_COUNT_MAX = 12;
-const PERIOD_MONTH_MODES = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);
+const PERIOD_MONTH_MODES = new Set(['month', 'yesterday', 'week', 'last7', 'last30', 'cycle']);
 
 function normalizePeriodMonthMode(value) {
   return PERIOD_MONTH_MODES.has(value) ? value : 'month';
@@ -610,6 +610,12 @@ function normalizePeriodMonthMode(value) {
 
 function normalizeProjectBreakdownMode(value) {
   return value === 'model' ? 'model' : 'tool';
+}
+
+function normalizeBillingCycleStartDay(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return 1;
+  const day = Number(value);
+  return Number.isInteger(day) && day >= 1 && day <= 31 ? day : 1;
 }
 
 function normalizeHistoryOpenMode(value) {
@@ -689,6 +695,7 @@ function defaultSettings() {
     sessionContextMetric: 'used',
     sessionTitlesEnabled: true,
     periodMonthMode: 'month',
+    billingCycleStartDay: 1,
     periodTabOrder: [],
     themeColors: {},
     themeBase: 'default',
@@ -892,7 +899,7 @@ function resettableSettingsDefaults() {
   const defaults = defaultSettings();
   const keys = [
     'language', 'startAtLogin', 'automaticAppUpdates', 'discordRpcEnabled',
-    'periodMonthMode', 'currency', 'heatmapMetric', 'homeActiveDaysWindow', 'showExactHomeTrendTokens',
+    'periodMonthMode', 'billingCycleStartDay', 'currency', 'heatmapMetric', 'homeActiveDaysWindow', 'showExactHomeTrendTokens',
     'homeModuleCounts', 'homeLimitDisplayMode', 'showHomeLimitBars', 'showHomeLimitProviderNames', 'homeLimitAccountCount',
     'homeVendorColors', 'homeSessionDisplayMode',
     'historyIntervalMs', 'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs',
@@ -2259,6 +2266,7 @@ function readSettings() {
     merged.limitProviderHiddenItems = normalizeLimitProviderHiddenItems(merged.limitProviderHiddenItems);
     merged.homeLimitAccountCount = normalizeHomeLimitAccountCount(merged.homeLimitAccountCount);
     merged.periodMonthMode = normalizePeriodMonthMode(merged.periodMonthMode);
+    merged.billingCycleStartDay = normalizeBillingCycleStartDay(merged.billingCycleStartDay);
     merged.periodTabOrder = fixedPeriodRangesApi.normalizePeriodTabOrder(merged.periodTabOrder);
     if (saved.historyEnabled !== undefined) {
       merged.historyEnabled = parseBoolean(saved.historyEnabled, false);
@@ -6217,12 +6225,16 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
   const native = {};
   if (mode === 'local') {
     for (const selection of selections) {
-      const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, { todayKey, locale });
+      const snapshot = fixedPeriodRangesApi.nativeRangeSnapshot(selection, visibleStats, {
+        todayKey, locale, cycleStartDay: settings?.billingCycleStartDay
+      });
       if (snapshot) native[selection] = snapshot.period;
     }
   }
-  const missing = selections.filter(selection => !native[selection]);
   const historyEnabled = settings?.historyEnabled !== false;
+  // A billing cycle has no published fixed range. Without History, only a
+  // matching native range can supply its total; otherwise leave it unknown.
+  const missing = selections.filter(selection => !native[selection] && (selection !== 'cycle' || historyEnabled));
   // Use the captured stats, which owns the local scan reference used by the
   // sync resolver. Quota and presentation projections can copy that object.
   const source = edgeDockStats() || visibleStats;
@@ -6236,7 +6248,7 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
 
   const devices = source.devices || [];
   const scope = JSON.stringify([
-    generation, mode, missing, todayKey, locale, historyEnabled,
+    generation, mode, missing, todayKey, locale, historyEnabled, settings?.billingCycleStartDay,
     settings?.clients, settings?.modelAliases, settings?.modelAliasGrouping,
     devices.map(device => [device.deviceId, device.trackedClients,
       device.periodWindows?.timeZone, fixedPeriodRangesApi.deviceDayState(device)?.currentKey])
@@ -6244,7 +6256,10 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
   const signature = JSON.stringify([
     scope, visibleStats.deviceHistoryRevision || visibleStats.historyRevision,
     revisions, source.localFixedRangeRevision,
-    useSyncedRanges ? devices.map(device => device.updatedAt) : null
+    useSyncedRanges ? devices.map(device => device.updatedAt) : null,
+    // A Today-only tick can raise live tokens while History stays put; the
+    // cached History-derived cycle total must not survive that observation.
+    visibleStats.updatedAt, visibleStats.periods?.today?.totalTokens
   ]);
   if (edgeDockPeriodRead?.signature !== signature) {
     const periods = edgeDockPeriodRead?.scope === scope ? edgeDockPeriodRead.periods : {};
@@ -6267,7 +6282,10 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
       const retry = await Promise.all(selectionsToRead.map(async selection => {
         let snapshot;
         let retrySelection = false;
-        if (useSyncedRanges) {
+        // Synced ranges are read from each device's own fixed-range names, which
+        // have no billing cycle: its start day is a local setting. History already
+        // joins the devices' histories, so the cycle total comes from there.
+        if (useSyncedRanges && selection !== 'cycle') {
           try {
             snapshot = await resolveSyncedPeriodForStats(source, generation, selection, {
               loadHistory, onRangeReadMiss: () => { retrySelection = true; }
@@ -6289,6 +6307,7 @@ function refreshEdgeDockDerivedPeriods(visibleStats) {
               historyAvailable: history.fixedPeriods?.historyTransportAvailable === true,
               todayKey,
               locale,
+              cycleStartDay: settings?.billingCycleStartDay,
               ...(mode === 'sync' ? { weekStartsOn: SYNC_WEEK_STARTS_ON } : {})
             });
           }
@@ -9160,6 +9179,7 @@ app.whenReady().then(() => {
       limitProviderHiddenItems: normalizeLimitProviderHiddenItems(patch.limitProviderHiddenItems ?? settings.limitProviderHiddenItems),
       homeLimitAccountCount: normalizeHomeLimitAccountCount(patch.homeLimitAccountCount ?? settings.homeLimitAccountCount),
       periodMonthMode: normalizePeriodMonthMode(patch.periodMonthMode ?? settings.periodMonthMode),
+      billingCycleStartDay: normalizeBillingCycleStartDay(patch.billingCycleStartDay === undefined ? settings.billingCycleStartDay : patch.billingCycleStartDay),
       periodTabOrder: patch.periodTabOrder === undefined ? settings.periodTabOrder
         : fixedPeriodRangesApi.normalizePeriodTabOrder(patch.periodTabOrder),
       modelRankingMetric: normalizeRankingMetric(patch.modelRankingMetric ?? settings.modelRankingMetric),
