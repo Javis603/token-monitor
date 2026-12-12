@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { createPromptCacheState, applyPromptCacheEntry } = require('../../sessionPromptCache');
 const { claudeSessionRoots } = require('./paths');
 const { readDesktopSessionMetadata } = require('./desktopSessionTitles');
@@ -684,12 +685,6 @@ function readSessionPromptCache(filePath, deps = {}) {
   return (deps.cache || titleCache).get(String(filePath || ''))?.promptCacheState?.observation;
 }
 
-// Compare decoded paths before they become opaque project IDs. A user project
-// named outputs is otherwise indistinguishable from the Cowork workspace.
-function isCoworkOutput(value) {
-  return /(?:^|\/)\.claude\/cowork\/outputs\/*$/i.test(value.replace(/\\/g, '/'));
-}
-
 function resolveSessionMetadata(sessionIds, context) {
   const { deps, home, metadata } = context;
   const result = new Map();
@@ -741,40 +736,29 @@ function resolveSessionMetadata(sessionIds, context) {
     return cleanTitle(cached?.catalogTitleSource === DESKTOP_TITLE_SOURCE ? cached.catalogTitle
       : deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE ? deps.t3Titles?.[key] : '');
   };
-  // Match the Desktop cwd only within its own session. The same basename
-  // elsewhere can be a legitimate user selection or decoded scan workspace.
-  const outputIdFor = (sessionId) => {
-    const cwd = store.metadata.get(sessionId)?.outputCwd;
-    return cwd && context.resolveProjects !== false ? context.projectIdentity?.(cwd).projectId : undefined;
-  };
-  const desktopProject = (sessionId, outputId) => {
-    if (context.resolveProjects === false || typeof context.projectIdentity !== 'function') return null;
-    const folders = store.metadata.get(sessionId)?.userSelectedFolders;
-    if (!Array.isArray(folders) || folders.length === 0) return null;
-    const resolved = [];
-    const seenIds = new Set();
-    for (const folder of folders) {
-      if (isCoworkOutput(folder)) continue;
-      const identity = context.projectIdentity(folder);
-      if (!identity?.projectId || identity.projectId === outputId || seenIds.has(identity.projectId)) continue;
-      seenIds.add(identity.projectId);
-      resolved.push(identity);
+  // Match the session's own working directory by identity. A project called
+  // outputs elsewhere is still a valid selection or scan attribution.
+  let defaultOutputId;
+  const desktopProject = (sessionId) => {
+    const entry = store.metadata.get(sessionId);
+    if (!entry?.userSelectedFolders || context.resolveProjects === false || !context.projectIdentity) return {};
+    if (!entry.userSelectedFolders.length) return { resolved: true };
+    let outputId;
+    if (entry.outputCwd) {
+      outputId = context.projectIdentity(entry.outputCwd).projectId;
+    } else if (entry.cowork) {
+      defaultOutputId ||= context.projectIdentity(path.join(home, '.claude', 'cowork', 'outputs')).projectId;
+      outputId = defaultOutputId;
     }
-    if (resolved.length === 0) return null;
-    const [first, ...rest] = resolved;
-    const label = first.projectLabel
-      ? (rest.length > 0 ? `${first.projectLabel} +${rest.length}` : first.projectLabel)
-      : '';
-    return { projectId: first.projectId, projectLabel: label };
-  };
-  const hasRealScanProject = (sessionId, outputId) => {
-    const key = `claude:${sessionId}`;
-    for (const period of Object.values(context.periods || {})) {
-      const row = period?.sessions?.[key];
-      if (row?.projectId && row.projectId !== outputId && !deps.coworkOutputIds?.has(row.projectId)) return true;
+    // Like Antigravity, select one workspace. projectLabel is also the rollup key.
+    for (const folder of entry.userSelectedFolders) {
+      const project = context.projectIdentity(folder);
+      if (project.projectId && project.projectId !== outputId) return { project, outputId, resolved: true };
     }
-    return false;
+    return { resolved: true };
   };
+  const scanRows = (sessionId) => Object.values(context.periods || {})
+    .map(period => period?.sessions?.[`claude:${sessionId}`]).filter(row => row?.projectId);
   const applyFile = (sessionId, filePath) => {
     const cached = metadata.get(`claude:${sessionId}`);
     let nativeMetadata = cached;
@@ -799,11 +783,9 @@ function resolveSessionMetadata(sessionIds, context) {
     const cowork = store.metadata.get(sessionId)?.cowork;
     const sidebarTitle = cowork || !transcriptTitle ? desktopTitle(sessionId) : '';
     const title = sidebarTitle || transcriptTitle;
-    const outputId = outputIdFor(sessionId);
-    const selectedProject = (!hasRealScanProject(sessionId, outputId)
-      && (!meta.projectId || meta.projectId === outputId || deps.coworkOutputIds?.has(meta.projectId)))
-      ? desktopProject(sessionId, outputId)
-      : null;
+    const { project, outputId } = desktopProject(sessionId);
+    const useSelection = project && (!meta.projectId || meta.projectId === outputId)
+      && scanRows(sessionId).every(row => row.projectId === outputId);
     // Drop the ledger override even when a native title immediately replaces it.
     const key = `claude:${sessionId}`;
     if (!sidebarTitle && !t3Metadata.has(sessionId) && deps.t3Titles?.[key]
@@ -838,7 +820,7 @@ function resolveSessionMetadata(sessionIds, context) {
         : { promptCache: index.promptCacheState.observation }),
       ...(title ? { title } : {}),
       ...(sidebarTitle ? { catalogTitle: sidebarTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
-      ...(selectedProject ? { projectId: selectedProject.projectId, projectLabel: selectedProject.projectLabel } : {}),
+      ...(useSelection ? project : {}),
       ...(turnEnded === undefined ? {} : { turnEnded }),
       ...(sessionContext || {})
     });
@@ -853,8 +835,14 @@ function resolveSessionMetadata(sessionIds, context) {
   for (const sessionId of sessionIds) {
     if (result.has(sessionId)) continue;
     const fallbackTitle = desktopTitle(sessionId);
-    const outputId = outputIdFor(sessionId);
-    const selectedProject = desktopProject(sessionId, outputId);
+    const { project, outputId, resolved } = desktopProject(sessionId);
+    // Only claim rows backed by this session's internal cwd. The shared
+    // catalog merge keeps every other decoded workspace authoritative.
+    if (project && outputId) {
+      for (const row of scanRows(sessionId)) {
+        if (row.projectId === outputId) (deps.catalogProjectRows ||= new WeakSet()).add(row);
+      }
+    }
     const key = `claude:${sessionId}`;
     const invalidateDesktopTitle = !fallbackTitle && !t3Metadata.has(sessionId)
       && Boolean(deps.t3Titles?.[key])
@@ -863,19 +851,13 @@ function resolveSessionMetadata(sessionIds, context) {
       invalidatedSessionIds.add(sessionId);
       deps.invalidatedTitleKeys?.add(key);
     }
-    const folders = store.metadata.get(sessionId)?.userSelectedFolders;
-    const projectResolved = Boolean(selectedProject) || (context.resolveProjects !== false && folders?.length === 0);
-    if (!fallbackTitle && !projectResolved && !invalidateDesktopTitle) continue;
+    if (!fallbackTitle && !resolved && !invalidateDesktopTitle) continue;
     result.set(sessionId, {
       catalogOnly: true,
       ...(fallbackTitle ? { title: fallbackTitle, catalogTitle: fallbackTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
       ...(invalidateDesktopTitle ? { catalogTitle: null, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
-      ...(projectResolved ? { catalogProjectResolved: true } : {}),
-      ...(selectedProject ? {
-        projectId: selectedProject.projectId,
-        projectLabel: selectedProject.projectLabel,
-        coworkOutputId: outputId
-      } : {})
+      ...(resolved ? { catalogProjectResolved: true } : {}),
+      ...project
     });
   }
   // T3's sidebar title may have changed independently of the transcript's
@@ -909,7 +891,6 @@ module.exports = {
   TITLE_MAX_CODE_POINTS,
   TITLE_READ_CHUNK_BYTES,
   claudeContextWindow,
-  isCoworkOutput,
   cleanTitle,
   readSessionContext,
   readSessionPromptCache,

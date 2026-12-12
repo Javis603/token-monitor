@@ -1303,7 +1303,7 @@ test('Cowork Desktop metadata resolves titles and userSelectedFolders without a 
 
   const multi = summary.today.sessions['claude:cowork-multi'];
   assert.equal(multi.title, 'Cross-repo migration');
-  assert.equal(multi.projectLabel, 'frontend-app +2');
+  assert.equal(multi.projectLabel, 'frontend-app');
   assert.ok(multi.projectId);
   assert.doesNotMatch(JSON.stringify(multi), /\/Users\/dev\/work\/frontend-app/);
 });
@@ -1408,7 +1408,7 @@ test('Cowork metadata preserves real scan projects, treats oversized files as un
         cost: 0.001,
         workspaceKey: 'ws-outputs'
       }],
-      workspaces: [{ workspaceKey: 'ws-outputs', path: '/Users/dev/.claude/cowork/outputs', label: 'outputs' }]
+      workspaces: [{ workspaceKey: 'ws-outputs', path: path.join(home, '.claude', 'cowork', 'outputs'), label: 'outputs' }]
     })
   });
   assert.equal(capturedAnchor?.t3Titles?.['claude:real-proj'], null);
@@ -1475,7 +1475,7 @@ test('Cowork prefers Desktop over a transcript title and restores the transcript
 test('Cowork keeps user-selected folders named outputs', async (t) => {
   const { write, collect } = coworkFixture(t);
   write(['/work/outputs', '/work/beta']);
-  assert.equal((await collect()).projectLabel, 'outputs +1');
+  assert.equal((await collect()).projectLabel, 'outputs');
 });
 
 test('Cowork preserves an unrelated decoded scan path named outputs', async (t) => {
@@ -1489,6 +1489,30 @@ test('Cowork matches a session-specific outputs cwd without treating unrelated p
   const cwd = '/sessions/one/mnt/outputs';
   write([cwd, '/work/outputs', '/work/beta'], 'Desktop', cwd);
   const row = await collect(cwd);
-  assert.equal(row.projectLabel, 'outputs +1');
+  assert.equal(row.projectLabel, 'outputs');
+  assert.equal(row.projectId, require('../../src/shared/sessionMetadata').projectIdentity('/work/outputs').projectId);
   assert.ok(!JSON.stringify(row).includes(cwd));
+});
+
+test('Cowork groups distinct sessions by their first valid project regardless of folder count', async (t) => {
+  const { collectUsageOnce } = require('../../src/shared/collector');
+  const { projectRollupFromSessions } = require('../../src/shared/usage');
+  const { home, write } = coworkFixture(t);
+  write(['/work/frontend']);
+  const store = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
+  fs.writeFileSync(path.join(store, 'local_multi.json'), JSON.stringify({
+    cliSessionId: 'multi', userSelectedFolders: ['/work/frontend', '/work/backend', '/work/shared']
+  }));
+  const { today } = await collectUsageOnce({
+    clients: 'claude', homeDir: home, projectsEnabled: true, historyEnabled: false,
+    wslScanEnabled: false, osInfo: {}, sessionMetadataDeps: { scopedHome: true },
+    runTokscale: async () => ({
+      entries: ['matched', 'multi'].map(sessionId => ({
+        client: 'claude', sessionId, model: 'claude-opus', input: 10, output: 5, cost: 0.01
+      }))
+    })
+  });
+  assert.equal(today.sessions['claude:matched'].projectId, today.sessions['claude:multi'].projectId);
+  const groups = Object.values(projectRollupFromSessions(today.sessions));
+  assert.deepEqual(groups.map(p => [p.label, p.tokens, p.costUsd]), [['frontend', 30, 0.02]]);
 });
