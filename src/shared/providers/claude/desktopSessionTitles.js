@@ -13,7 +13,6 @@ const { CLAUDE_DESKTOP_APP_ROOTS } = require('../../clientSourceRegistration');
 // Filenames do not encode cliSessionId. Index each store once and recheck
 // requested files even when in-place writes leave directory timestamps alone.
 const rootCache = new Map();
-const DESKTOP_SESSION_STORE_NAMES = ['claude-code-sessions', 'local-agent-mode-sessions'];
 const MAX_METADATA_FILE_BYTES = 2 * 1024 * 1024;
 
 function sanitizeSelectedFolders(value) {
@@ -91,15 +90,10 @@ function sessionRoots(homeDir, localAppData, onReadError) {
   let publishers;
   try { publishers = childDirs(msixData); } catch (_) { onReadError(); }
   const msixRoots = publishers
-    ? publishers
-      .filter(dir => path.basename(dir).startsWith('claude_'))
-      .flatMap(dir => DESKTOP_SESSION_STORE_NAMES.map(store => path.join(dir, store)))
-    : [...rootCache.keys()].filter(root => path.dirname(path.dirname(root)) === msixData);
-  const appRoots = CLAUDE_DESKTOP_APP_ROOTS.flatMap((appRoot) => [appRoot, `${appRoot}-3p`]);
-  return [
-    ...appRoots.flatMap((appRoot) => DESKTOP_SESSION_STORE_NAMES.map((store) => path.join(homeDir, ...appRoot.split('/'), store))),
-    ...msixRoots
-  ];
+    ? publishers.filter(dir => path.basename(dir).startsWith('claude_'))
+    : new Set([...rootCache.keys()].map(root => path.dirname(root)).filter(dir => path.dirname(dir) === msixData));
+  const appRoots = CLAUDE_DESKTOP_APP_ROOTS.map(root => path.join(homeDir, root));
+  return [...appRoots.flatMap(root => [root, `${root}-3p`]), ...msixRoots];
 }
 
 function indexFiles(entries, removedSessionIds) {
@@ -201,19 +195,20 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
   return { directories, entries, byId, removedSessionIds, probe };
 }
 
-function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
+function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcripts) {
   const metadata = new Map();
   const removedSessionIds = new Set();
   let complete = true;
   let hasStore = false;
   const onReadError = () => { complete = false; };
-  for (const root of sessionRoots(homeDir, localAppData, onReadError)) {
+  const roots = sessionRoots(homeDir, localAppData, onReadError);
+  const readStore = (root, ids, cowork) => {
     let store = rootCache.get(root);
     try {
       const accounts = childDirs(root);
       if (accounts) {
         hasStore = true;
-        store = refreshStore(accounts, store, sessionIds, onReadError);
+        store = refreshStore(accounts, store, ids, onReadError);
         rootCache.set(root, store);
       } else if (store?.entries.size) {
         onReadError();
@@ -222,10 +217,9 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
       // An incomplete directory walk keeps this root's last successful scan.
       onReadError();
     }
-    if (!store) continue;
+    if (!store) return;
     if (store.byId.has('')) onReadError();
-    const cowork = path.basename(root) === 'local-agent-mode-sessions';
-    for (const id of sessionIds) {
+    for (const id of ids) {
       if (store.removedSessionIds.has(id)) removedSessionIds.add(id);
       for (const file of store.byId.get(id) || []) {
         const entry = store.entries.get(file);
@@ -237,10 +231,16 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
           match.userSelectedFolders = entry.userSelectedFolders;
           if (title) match.coworkTitle = title;
         }
-        match.title = match.coworkTitle || title || match.title;
+        if (title) match.title = title;
         metadata.set(id, match);
       }
     }
+  };
+  // Cowork can override a native title and supply a project. Code only fills gaps.
+  for (const dir of roots) readStore(path.join(dir, 'local-agent-mode-sessions'), sessionIds, true);
+  const missing = new Set([...sessionIds].filter(id => !transcripts?.get(id)?.title && !metadata.get(id)?.title));
+  if (missing.size) {
+    for (const dir of roots) readStore(path.join(dir, 'claude-code-sessions'), missing, false);
   }
   // No accessible store is not evidence that a previously saved title is gone.
   // A successfully listed root can still confirm removal of a known file even

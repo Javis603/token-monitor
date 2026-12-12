@@ -724,10 +724,6 @@ function resolveSessionMetadata(sessionIds, context) {
     delete invalidated.t3Title;
     metadata.set(key, invalidated);
   }
-  // Match Cowork even when a transcript already has a native title.
-  // A scoped home never inherits the host's LocalAppData.
-  const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
-  const store = readDesktopSessionMetadata(home, sessionIds, localAppData);
   // Match the session's own working directory by identity. A project called
   // outputs elsewhere is still a valid selection or scan attribution.
   let defaultOutputId;
@@ -801,7 +797,8 @@ function resolveSessionMetadata(sessionIds, context) {
     }
     return resolved;
   };
-  const transcriptMetadata = (sessionId, filePath, cached) => {
+  const applyFile = (sessionId, filePath) => {
+    const cached = metadata.get(`claude:${sessionId}`);
     const meta = context.fileSessionMetadata(sessionId, filePath, cached);
     delete meta.t3Title;
     // A transcript supersedes any cached title-only catalog result. Titles are
@@ -826,7 +823,7 @@ function resolveSessionMetadata(sessionIds, context) {
       ? index.stopReason !== 'tool_use' && index.userSinceStop !== true : undefined;
     const sessionContext = shouldReadSessionContext(meta.lastUsedAt, context.now) && index?.contextObserved
       ? normalizeSessionContext(index) || { contextTokens: 0, contextWindow: 0 } : undefined;
-    return {
+    result.set(sessionId, {
       ...meta,
       ...(index && Object.hasOwn(index, 'latestModel') ? { latestModel: index.latestModel } : {}),
       ...(index && Object.hasOwn(index, 'reasoningEffort') ? { reasoningEffort: index.reasoningEffort } : {}),
@@ -835,16 +832,20 @@ function resolveSessionMetadata(sessionIds, context) {
       ...(title ? { title } : {}),
       ...(turnEnded === undefined ? {} : { turnEnded }),
       ...(sessionContext || {})
-    };
+    });
   };
   const projectFiles = findSessionFiles(roots.projects, sessionIds);
+  for (const [id, file] of projectFiles) applyFile(id, file);
   const missingIds = new Set([...sessionIds].filter(id => !projectFiles.has(id)));
-  const transcriptFiles = findSessionFiles(roots.transcripts, missingIds);
+  for (const [id, file] of findSessionFiles(roots.transcripts, missingIds)) applyFile(id, file);
+  // A scoped home never inherits the host's LocalAppData.
+  const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
+  const store = readDesktopSessionMetadata(home, sessionIds, localAppData, result);
   for (const sessionId of sessionIds) {
     const key = `claude:${sessionId}`;
     const cached = metadata.get(key);
-    const file = projectFiles.get(sessionId) || transcriptFiles.get(sessionId);
-    const meta = file ? transcriptMetadata(sessionId, file, cached) : { titleOnly: true };
+    const transcript = result.get(sessionId);
+    const meta = transcript || { titleOnly: true };
     const entry = store.metadata.get(sessionId);
     const unavailable = store.unavailableSessionIds.has(sessionId);
     const source = deps.catalogTitleSources?.[key];
@@ -869,12 +870,12 @@ function resolveSessionMetadata(sessionIds, context) {
       meta.catalogTitleSource = DESKTOP_TITLE_SOURCE;
     }
     if (applyDesktopProject(key, meta, entry, unavailable)) meta.catalogProjectResolved = true;
-    const hasMetadata = file || meta.catalogTitle !== undefined || meta.catalogProjectResolved;
+    const hasMetadata = !!transcript || meta.catalogTitle !== undefined || meta.catalogProjectResolved;
     // Only an explicit T3 override can supersede a Desktop or transcript title.
     const t3Title = t3Metadata.get(sessionId)?.title || cached?.t3Title
       || (!invalidatedSessionIds.has(sessionId) && !isDesktopSource(source) && deps.t3Titles?.[key]);
     if (!t3Title) {
-      if (hasMetadata) result.set(sessionId, meta);
+      if (!transcript && hasMetadata) result.set(sessionId, meta);
       continue;
     }
     result.set(sessionId, {

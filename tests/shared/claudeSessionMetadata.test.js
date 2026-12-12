@@ -1007,7 +1007,7 @@ test('Claude resolver falls back to the Desktop sidebar title when the transcrip
     metadata: new Map(),
     fileSessionMetadata: (_id, _file, meta) => ({ ...meta })
   };
-  const ids = new Set(['remote', 'local']);
+  const ids = new Set(['local']);
   // Feed results back as the collector's metadata cache does, so a stale title would carry over.
   const titles = () => {
     const result = resolveSessionMetadata(ids, context);
@@ -1015,11 +1015,27 @@ test('Claude resolver falls back to the Desktop sidebar title when the transcrip
     return Object.fromEntries([...result].map(([id, meta]) => [id, meta.title]));
   };
 
+  const { readdirSync, statSync } = fs;
+  const codeRoot = path.dirname(path.dirname(store));
+  let visits = 0;
+  t.mock.method(fs, 'readdirSync', (target, ...args) => {
+    if (target === codeRoot) visits++;
+    return readdirSync(target, ...args);
+  });
+  assert.deepEqual(titles(), { local: 'Transcript title' });
+  assert.equal(visits, 0);
+  ids.add('remote');
   assert.deepEqual(titles(), { remote: 'Desktop title', local: 'Transcript title' });
 
   // A rename in Desktop reaches an unchanged transcript; a removed session drops its title.
+  let localChecks = 0;
+  t.mock.method(fs, 'statSync', (target, ...args) => {
+    if (target === path.join(store, 'local_b.json')) localChecks++;
+    return statSync(target, ...args);
+  });
   desktop('local_a.json', { cliSessionId: 'remote', title: 'Renamed in Desktop' });
   assert.deepEqual(titles(), { remote: 'Renamed in Desktop', local: 'Transcript title' });
+  assert.equal(localChecks, 0);
   fs.rmSync(path.join(store, 'local_a.json'));
   assert.deepEqual(titles(), { remote: undefined, local: 'Transcript title' });
 });
