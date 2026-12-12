@@ -684,6 +684,12 @@ function readSessionPromptCache(filePath, deps = {}) {
   return (deps.cache || titleCache).get(String(filePath || ''))?.promptCacheState?.observation;
 }
 
+// Compare decoded paths before they become opaque project IDs. A user project
+// named outputs is otherwise indistinguishable from the Cowork workspace.
+function isCoworkOutput(value) {
+  return /(?:^|\/)\.claude\/cowork\/outputs\/*$/i.test(value.replace(/\\/g, '/'));
+}
+
 function resolveSessionMetadata(sessionIds, context) {
   const { deps, home, metadata } = context;
   const result = new Map();
@@ -721,18 +727,11 @@ function resolveSessionMetadata(sessionIds, context) {
     delete invalidated.t3Title;
     metadata.set(key, invalidated);
   }
-  // Read only when a transcript lacks a title, has an internal/missing project,
-  // or has no `~/.claude` transcript (such as retained Cowork sessions).
-  let desktopMetadata;
-  const loadDesktopMetadata = () => {
-    // Like CLAUDE_CONFIG_DIR, a scoped home never inherits the host's LocalAppData.
-    // A worker's copied env is case-sensitive even on Windows.
-    const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
-    desktopMetadata ||= readDesktopSessionMetadata(home, sessionIds, localAppData);
-    return desktopMetadata;
-  };
+  // Match Cowork even when a transcript already has a native title.
+  // A scoped home never inherits the host's LocalAppData.
+  const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
+  const store = readDesktopSessionMetadata(home, sessionIds, localAppData);
   const desktopTitle = (sessionId) => {
-    const store = loadDesktopMetadata();
     const title = cleanTitle(store.titles.get(sessionId));
     if (store.titles.has(sessionId) || !store.unavailableSessionIds.has(sessionId)) return title;
     const key = `claude:${sessionId}`;
@@ -742,16 +741,22 @@ function resolveSessionMetadata(sessionIds, context) {
     return cleanTitle(cached?.catalogTitleSource === DESKTOP_TITLE_SOURCE ? cached.catalogTitle
       : deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE ? deps.t3Titles?.[key] : '');
   };
-  const desktopProject = (sessionId) => {
+  // Match the Desktop cwd only within its own session. The same basename
+  // elsewhere can be a legitimate user selection or decoded scan workspace.
+  const outputIdFor = (sessionId) => {
+    const cwd = store.metadata.get(sessionId)?.outputCwd;
+    return cwd && context.resolveProjects !== false ? context.projectIdentity?.(cwd).projectId : undefined;
+  };
+  const desktopProject = (sessionId, outputId) => {
     if (context.resolveProjects === false || typeof context.projectIdentity !== 'function') return null;
-    const folders = loadDesktopMetadata().metadata.get(sessionId)?.userSelectedFolders;
+    const folders = store.metadata.get(sessionId)?.userSelectedFolders;
     if (!Array.isArray(folders) || folders.length === 0) return null;
     const resolved = [];
     const seenIds = new Set();
     for (const folder of folders) {
-      if (/(?:^|[\\/])outputs[\\/]*$/i.test(folder)) continue;
+      if (isCoworkOutput(folder)) continue;
       const identity = context.projectIdentity(folder);
-      if (!identity?.projectId || seenIds.has(identity.projectId)) continue;
+      if (!identity?.projectId || identity.projectId === outputId || seenIds.has(identity.projectId)) continue;
       seenIds.add(identity.projectId);
       resolved.push(identity);
     }
@@ -762,11 +767,11 @@ function resolveSessionMetadata(sessionIds, context) {
       : '';
     return { projectId: first.projectId, projectLabel: label };
   };
-  const hasRealScanProject = (sessionId) => {
+  const hasRealScanProject = (sessionId, outputId) => {
     const key = `claude:${sessionId}`;
     for (const period of Object.values(context.periods || {})) {
       const row = period?.sessions?.[key];
-      if (row?.projectId && !/^outputs$/i.test(String(row.projectLabel || ''))) return true;
+      if (row?.projectId && row.projectId !== outputId && !deps.coworkOutputIds?.has(row.projectId)) return true;
     }
     return false;
   };
@@ -791,17 +796,17 @@ function resolveSessionMetadata(sessionIds, context) {
     delete meta.catalogTitle;
     delete meta.catalogTitleSource;
     const transcriptTitle = readSessionTitle(filePath, deps.claudeMetadataDeps);
-    const fallbackTitle = transcriptTitle ? '' : desktopTitle(sessionId);
-    const title = transcriptTitle || fallbackTitle;
-    const selectedProject = (!hasRealScanProject(sessionId)
-      && (!meta.projectId || /^outputs$/i.test(String(meta.projectLabel || ''))))
-      ? desktopProject(sessionId)
+    const cowork = store.metadata.get(sessionId)?.cowork;
+    const sidebarTitle = cowork || !transcriptTitle ? desktopTitle(sessionId) : '';
+    const title = sidebarTitle || transcriptTitle;
+    const outputId = outputIdFor(sessionId);
+    const selectedProject = (!hasRealScanProject(sessionId, outputId)
+      && (!meta.projectId || meta.projectId === outputId || deps.coworkOutputIds?.has(meta.projectId)))
+      ? desktopProject(sessionId, outputId)
       : null;
-    // A Desktop title rides the catalog-title ledger. Once it is gone with
-    // nothing in its place, record the removal so anchored month/all-time rows
-    // drop that title instead of keeping it until the next full scan.
+    // Drop the ledger override even when a native title immediately replaces it.
     const key = `claude:${sessionId}`;
-    if (!title && !t3Metadata.has(sessionId) && deps.t3Titles?.[key]
+    if (!sidebarTitle && !t3Metadata.has(sessionId) && deps.t3Titles?.[key]
       && deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE) {
       invalidatedSessionIds.add(sessionId);
       deps.invalidatedTitleKeys?.add(key);
@@ -832,7 +837,7 @@ function resolveSessionMetadata(sessionIds, context) {
       ...(index?.promptCacheState?.observation === undefined ? {}
         : { promptCache: index.promptCacheState.observation }),
       ...(title ? { title } : {}),
-      ...(fallbackTitle ? { catalogTitle: fallbackTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
+      ...(sidebarTitle ? { catalogTitle: sidebarTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
       ...(selectedProject ? { projectId: selectedProject.projectId, projectLabel: selectedProject.projectLabel } : {}),
       ...(turnEnded === undefined ? {} : { turnEnded }),
       ...(sessionContext || {})
@@ -848,7 +853,8 @@ function resolveSessionMetadata(sessionIds, context) {
   for (const sessionId of sessionIds) {
     if (result.has(sessionId)) continue;
     const fallbackTitle = desktopTitle(sessionId);
-    const selectedProject = desktopProject(sessionId);
+    const outputId = outputIdFor(sessionId);
+    const selectedProject = desktopProject(sessionId, outputId);
     const key = `claude:${sessionId}`;
     const invalidateDesktopTitle = !fallbackTitle && !t3Metadata.has(sessionId)
       && Boolean(deps.t3Titles?.[key])
@@ -857,16 +863,18 @@ function resolveSessionMetadata(sessionIds, context) {
       invalidatedSessionIds.add(sessionId);
       deps.invalidatedTitleKeys?.add(key);
     }
-    if (!fallbackTitle && !selectedProject && !invalidateDesktopTitle) continue;
+    const folders = store.metadata.get(sessionId)?.userSelectedFolders;
+    const projectResolved = Boolean(selectedProject) || (context.resolveProjects !== false && folders?.length === 0);
+    if (!fallbackTitle && !projectResolved && !invalidateDesktopTitle) continue;
     result.set(sessionId, {
       catalogOnly: true,
       ...(fallbackTitle ? { title: fallbackTitle, catalogTitle: fallbackTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
       ...(invalidateDesktopTitle ? { catalogTitle: null, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
+      ...(projectResolved ? { catalogProjectResolved: true } : {}),
       ...(selectedProject ? {
         projectId: selectedProject.projectId,
         projectLabel: selectedProject.projectLabel,
-        catalogProjectResolved: true,
-        overrideProject: true
+        coworkOutputId: outputId
       } : {})
     });
   }
@@ -901,6 +909,7 @@ module.exports = {
   TITLE_MAX_CODE_POINTS,
   TITLE_READ_CHUNK_BYTES,
   claudeContextWindow,
+  isCoworkOutput,
   cleanTitle,
   readSessionContext,
   readSessionPromptCache,

@@ -83,7 +83,7 @@ function timestampFromJsonLine(line) {
 // aliases it already understands, so nothing downstream needs to know the scan
 // supplied them. A binary that does not emit the arrays leaves every row
 // untouched and the file-reading resolvers below still answer.
-function applyTokscaleSessionMetadata(json, { resolveProjects = true } = {}) {
+function applyTokscaleSessionMetadata(json, { resolveProjects = true, coworkOutputIds } = {}) {
   const rows = Array.isArray(json?.entries) ? json.entries : [];
   const result = { sessions: 0, projects: 0 };
   if (rows.length === 0) return result;
@@ -109,6 +109,7 @@ function applyTokscaleSessionMetadata(json, { resolveProjects = true } = {}) {
     // back to the file-reading resolvers.
     const path = String(entry?.path || '').trim();
     const identity = path ? projectIdentity(path) : {};
+    if (identity.projectId && claudeSessionMetadata.isCoworkOutput(path)) coworkOutputIds?.add(identity.projectId);
     identities.set(key, identity.projectId
       ? { projectId: identity.projectId, projectLabel: identity.projectLabel || String(entry?.label || '').trim() }
       : null);
@@ -241,7 +242,9 @@ function fileSessionMetadata(sessionId, filePath, context, existing = {}) {
   const { resolveProjects } = context;
   const startedAt = timestampFromSessionId(sessionId);
   const lastUsedAt = lastJsonlTimestamp(filePath) || startedAt;
-  const identity = resolveProjects ? projectIdentity(projectPathFromJsonl(filePath)) : {};
+  const projectPath = resolveProjects ? projectPathFromJsonl(filePath) : '';
+  const identity = projectPath ? projectIdentity(projectPath) : {};
+  if (identity.projectId && claudeSessionMetadata.isCoworkOutput(projectPath)) context.deps.coworkOutputIds?.add(identity.projectId);
   return {
     ...existing,
     startedAt,
@@ -550,8 +553,9 @@ function applySessionMetadata(periods, home, deps = {}) {
         // remains authoritative.
         const sources = deps.catalogProjects?.[periodName];
         const owned = deps.catalogProjectRows?.has(session);
-        const isInternalOutputsProject = /^outputs$/i.test(String(session.projectLabel || ''));
-        if (meta.projectId && (!session.projectId || owned || (meta.overrideProject === true && isInternalOutputsProject))) {
+        const isInternalOutputsProject = session.client === 'claude'
+          && (session.projectId === meta.coworkOutputId || deps.coworkOutputIds?.has(session.projectId));
+        if (meta.projectId && (!session.projectId || owned || isInternalOutputsProject)) {
           session.projectId = meta.projectId;
           if (meta.projectLabel) session.projectLabel = meta.projectLabel;
           deps.catalogProjectRows?.add(session);

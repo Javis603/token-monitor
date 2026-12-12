@@ -17,7 +17,7 @@ const DESKTOP_SESSION_STORE_NAMES = ['claude-code-sessions', 'local-agent-mode-s
 const MAX_METADATA_FILE_BYTES = 2 * 1024 * 1024;
 
 function sanitizeSelectedFolders(value) {
-  if (!Array.isArray(value)) return [];
+  if (!Array.isArray(value)) return undefined;
   const seen = new Set();
   const folders = [];
   for (const item of value) {
@@ -27,7 +27,8 @@ function sanitizeSelectedFolders(value) {
     seen.add(trimmed);
     folders.push(trimmed);
   }
-  return folders;
+  // Only an explicit empty list confirms removal. Invalid data is a read miss.
+  return value.length && !folders.length ? undefined : folders;
 }
 
 function childDirs(dir) {
@@ -65,6 +66,7 @@ function readEntry(file, previous, onReadError) {
       size: stat.size,
       mtimeMs: stat.mtimeMs,
       cliSessionId: typeof session?.cliSessionId === 'string' ? session.cliSessionId.trim() : '',
+      outputCwd: typeof session?.cwd === 'string' && /[\\/]outputs[\\/]*$/i.test(session.cwd) ? session.cwd : '',
       title: typeof session?.title === 'string' ? session.title : '',
       userSelectedFolders: sanitizeSelectedFolders(session?.userSelectedFolders)
     };
@@ -133,12 +135,12 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
     for (const entry of entries.values()) {
       if (!sessionIds.has(entry.cliSessionId)) continue;
       const existing = metadata.get(entry.cliSessionId);
+      const cowork = path.basename(root) === 'local-agent-mode-sessions';
+      if (existing?.cowork && !cowork) continue;
       const title = entry.title || existing?.title || '';
-      const userSelectedFolders = entry.userSelectedFolders?.length
-        ? entry.userSelectedFolders
-        : (existing?.userSelectedFolders || []);
-      metadata.set(entry.cliSessionId, { title, userSelectedFolders });
-      if (title || !titles.has(entry.cliSessionId)) titles.set(entry.cliSessionId, title);
+      const userSelectedFolders = entry.userSelectedFolders ?? existing?.userSelectedFolders;
+      metadata.set(entry.cliSessionId, { title, userSelectedFolders, cowork, outputCwd: cowork ? entry.outputCwd : '' });
+      titles.set(entry.cliSessionId, title);
     }
   }
   // No accessible store is not evidence that a previously saved title is gone.

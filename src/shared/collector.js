@@ -1329,8 +1329,9 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
   const scanTitleClears = new Set();
+  const coworkOutputIds = new Set();
   const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
-    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled });
+    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled, coworkOutputIds });
     if (period === 'today') {
       for (const session of Array.isArray(json?.sessions) ? json.sessions : []) {
         if (session?.client === 'pi' && session.sessionId && session.title === '') {
@@ -1428,6 +1429,7 @@ async function collectUsageOnce(options) {
     : normalizeOsInfo(options.osInfo);
   const localSessionMetadataDeps = {
     ...(options.sessionMetadataDeps || {}),
+    coworkOutputIds,
     env: options.env || options.sessionMetadataDeps?.env,
     customScanPaths: options.customScanPaths,
     antigravityAcpPaths,

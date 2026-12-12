@@ -1415,3 +1415,80 @@ test('Cowork metadata preserves real scan projects, treats oversized files as un
   assert.equal(cleared.today.sessions['claude:real-proj'].title || '', '');
   assert.equal(cleared.today.sessions['claude:real-proj'].projectLabel, 'other-folder');
 });
+
+function coworkFixture(t) {
+  const { collectUsageOnce, localTodayKey } = require('../../src/shared/collector');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-cowork-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
+  fs.mkdirSync(store, { recursive: true });
+  const write = (folders, title = 'Desktop', cwd) => fs.writeFileSync(path.join(store, 'local_other.json'),
+    JSON.stringify({ cliSessionId: 'matched', title, cwd, userSelectedFolders: folders }));
+  let anchor;
+  let summary;
+  const collect = async (workspace) => {
+    summary = await collectUsageOnce({
+      clients: 'claude', homeDir: home, projectsEnabled: true, historyEnabled: false,
+      wslScanEnabled: false, osInfo: {}, sessionMetadataDeps: { scopedHome: true },
+      todayOnlyAnchor: anchor && { ...anchor, dateKey: localTodayKey(), today: summary.today, month: summary.month, allTime: summary.allTime },
+      onAnchorComputed: value => { anchor = value; },
+      runTokscale: async () => ({
+        entries: [{ client: 'claude', sessionId: 'matched', model: 'claude-opus', input: 10, output: 5, cost: 0.01, workspaceKey: 'w' }],
+        workspaces: workspace ? [{ workspaceKey: 'w', path: workspace }] : []
+      })
+    });
+    return summary.today.sessions['claude:matched'];
+  };
+  return { home, write, collect, anchor: () => anchor, periods: () => [summary.today, summary.month, summary.allTime] };
+}
+
+test('Cowork clears an explicitly emptied selection without replaying the previous catalog project', async (t) => {
+  const { write, collect, anchor, periods } = coworkFixture(t);
+  write(['/work/alpha']);
+  assert.equal((await collect()).projectLabel, 'alpha');
+  write('invalid');
+  assert.equal((await collect()).projectLabel, 'alpha');
+  write([]);
+  const cleared = await collect();
+  assert.equal(cleared.title, 'Desktop');
+  for (const period of periods()) {
+    assert.ok(!period.sessions['claude:matched'].projectId);
+    assert.equal(period.totalTokens, 15);
+  }
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.ok(!anchor().catalogProjects[period]['claude:matched']);
+  }
+});
+
+test('Cowork prefers Desktop over a transcript title and restores the transcript after removal', async (t) => {
+  const { home, write, collect, anchor } = coworkFixture(t);
+  const dir = path.join(home, '.claude', 'projects', 'p');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'matched.jsonl'), JSON.stringify({ type: 'custom-title', customTitle: 'Native' }) + '\n');
+  write(['/work/alpha']);
+  assert.equal((await collect()).title, 'Desktop');
+  write(['/work/alpha'], ' ');
+  assert.equal((await collect()).title, 'Native');
+  assert.equal(anchor().t3Titles['claude:matched'], null);
+});
+
+test('Cowork keeps user-selected folders named outputs', async (t) => {
+  const { write, collect } = coworkFixture(t);
+  write(['/work/outputs', '/work/beta']);
+  assert.equal((await collect()).projectLabel, 'outputs +1');
+});
+
+test('Cowork preserves an unrelated decoded scan path named outputs', async (t) => {
+  const { write, collect } = coworkFixture(t);
+  write(['/work/beta']);
+  assert.equal((await collect('/work/outputs')).projectLabel, 'outputs');
+});
+
+test('Cowork matches a session-specific outputs cwd without treating unrelated paths as internal', async (t) => {
+  const { write, collect } = coworkFixture(t);
+  const cwd = '/sessions/one/mnt/outputs';
+  write([cwd, '/work/outputs', '/work/beta'], 'Desktop', cwd);
+  const row = await collect(cwd);
+  assert.equal(row.projectLabel, 'outputs +1');
+  assert.ok(!JSON.stringify(row).includes(cwd));
+});
