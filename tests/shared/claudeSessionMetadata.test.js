@@ -1015,7 +1015,7 @@ test('Claude resolver falls back to the Desktop sidebar title when the transcrip
     return Object.fromEntries([...result].map(([id, meta]) => [id, meta.title]));
   };
 
-  const { readdirSync, statSync } = fs;
+  const { readdirSync } = fs;
   const codeRoot = path.dirname(path.dirname(store));
   let visits = 0;
   t.mock.method(fs, 'readdirSync', (target, ...args) => {
@@ -1028,14 +1028,8 @@ test('Claude resolver falls back to the Desktop sidebar title when the transcrip
   assert.deepEqual(titles(), { remote: 'Desktop title', local: 'Transcript title' });
 
   // A rename in Desktop reaches an unchanged transcript; a removed session drops its title.
-  let localChecks = 0;
-  t.mock.method(fs, 'statSync', (target, ...args) => {
-    if (target === path.join(store, 'local_b.json')) localChecks++;
-    return statSync(target, ...args);
-  });
   desktop('local_a.json', { cliSessionId: 'remote', title: 'Renamed in Desktop' });
   assert.deepEqual(titles(), { remote: 'Renamed in Desktop', local: 'Transcript title' });
-  assert.equal(localChecks, 0);
   fs.rmSync(path.join(store, 'local_a.json'));
   assert.deepEqual(titles(), { remote: undefined, local: 'Transcript title' });
 });
@@ -1539,52 +1533,19 @@ test('Cowork groups distinct sessions by their first valid project regardless of
   assert.deepEqual(groups.map(p => [p.label, p.tokens, p.costUsd]), [['frontend', 30, 0.02]]);
 });
 
-test('Desktop indexes unrelated history once and refreshes requested sessions without listing every file', (t) => {
+test('Desktop picks up new files and edits while reusing unchanged JSON', (t) => {
   const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-desktop-index-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const dir = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
-  fs.mkdirSync(dir, { recursive: true });
-  const sibling = path.join(path.dirname(dir), 'second-org');
-  fs.mkdirSync(sibling);
-  fs.writeFileSync(path.join(sibling, 'local_sibling.json'), JSON.stringify({ cliSessionId: 'sibling' }));
-  fs.utimesSync(sibling, 1, 1);
-  const file = name => path.join(dir, `local_${name}.json`);
-  const write = (name, cliSessionId, title) => fs.writeFileSync(file(name), JSON.stringify({ cliSessionId, title }));
-  for (let i = 0; i < 32; i++) write(i, `old-${i}`, 'History');
-  write('different', 'active', 'First');
-  // Measure a settled directory, outside the Windows timestamp granularity window.
-  fs.utimesSync(dir, 1, 1);
+  const { home, file, write } = coworkFixture(t);
   const lookup = id => readDesktopSessionTitles(home, new Set([id])).titles.get(id);
-  assert.equal(lookup('active'), 'First');
-
-  const checked = [];
-  const { statSync, readdirSync } = fs;
-  let lists = 0;
-  t.mock.method(fs, 'statSync', (target, ...args) => {
-    if (path.dirname(target) === dir) checked.push(target);
-    return statSync(target, ...args);
-  });
-  t.mock.method(fs, 'readdirSync', (target, ...args) => {
-    if (target === dir) lists++;
-    return readdirSync(target, ...args);
-  });
-  assert.equal(lookup('unrelated-cli'), undefined);
-  assert.ok(checked.length <= 1, 'a miss must not scan the history');
-  checked.length = 0;
-  write('different', 'active', 'Renamed in place');
-  assert.equal(lookup('active'), 'Renamed in place');
-  assert.deepEqual(checked, [file('different')]);
-  assert.equal(lists, 0);
-  write(4, 'old-4', 'Newly requested');
-  assert.equal(lookup('old-4'), 'Newly requested');
-  checked.length = 0;
-  write('new', 'unrelated-cli', 'New session');
-  assert.equal(lookup('unrelated-cli'), 'New session');
-  assert.deepEqual(checked, [file('new')]);
-  assert.ok(!fs.readdirSync.mock.calls.some(call => call.arguments[0] === sibling), 'unchanged sibling directory was relisted');
-  fs.unlinkSync(file('new'));
-  assert.equal(lookup('unrelated-cli'), undefined);
+  write([], 'First');
+  assert.equal(lookup('matched'), 'First');
+  const read = t.mock.method(fs, 'readFileSync');
+  assert.equal(lookup('matched'), 'First');
+  assert.ok(!read.mock.calls.some(call => call.arguments[0] === file));
+  write([], 'Renamed in place');
+  assert.equal(lookup('matched'), 'Renamed in place');
+  fs.writeFileSync(path.join(path.dirname(file), 'local_new.json'), JSON.stringify({ cliSessionId: 'new', title: 'Added' }));
+  assert.equal(lookup('new'), 'Added');
 });
 
 test('Desktop retries incomplete identity records and follows a changed session ID', (t) => {
@@ -1900,7 +1861,7 @@ test('a repaired Desktop entry cannot hide a later replacement for the same ID',
   }
 });
 
-test('a replacement can become the last match for an already indexed Desktop ID', (t) => {
+test('a replacement can become the last match for an existing Desktop ID', (t) => {
   const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
   const { home, file, write } = coworkFixture(t);
   write([], 'First');

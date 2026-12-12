@@ -10,8 +10,8 @@ const { CLAUDE_DESKTOP_APP_ROOTS } = require('../../clientSourceRegistration');
 // CLI transcript by `cliSessionId`. Sessions spawned through Remote Control or
 // Cowork may not write that title into a `~/.claude` transcript, and Cowork
 // metadata carries `userSelectedFolders` for the user-selected project paths.
-// Filenames do not encode cliSessionId. Index each store once and recheck
-// requested files even when in-place writes leave directory timestamps alone.
+// Parsed entries are reused while a file's size and mtime are unchanged; each
+// root's map is rebuilt per read, so removed sessions drop out.
 const rootCache = new Map();
 const MAX_METADATA_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -64,7 +64,7 @@ function readEntry(file, previous, onReadError) {
     if (stat.size > MAX_METADATA_FILE_BYTES) return unavailable();
     const session = JSON.parse(fs.readFileSync(file, 'utf8'));
     const cliSessionId = typeof session?.cliSessionId === 'string' ? session.cliSessionId.trim() : '';
-    if (!cliSessionId && previous?.cliSessionId) return unavailable();
+    if (!cliSessionId) return unavailable();
     return {
       ino: stat.ino,
       size: stat.size,
@@ -96,105 +96,6 @@ function sessionRoots(homeDir, localAppData, onReadError) {
   return [...appRoots.flatMap(root => [root, `${root}-3p`]), ...msixRoots];
 }
 
-function indexFiles(entries, removedSessionIds) {
-  const byId = new Map();
-  const add = (id, file) => {
-    if (!byId.has(id)) byId.set(id, []);
-    byId.get(id).push(file);
-  };
-  for (const [file, entry] of entries) {
-    const id = entry?.cliSessionId || '';
-    if (removedSessionIds.size) removedSessionIds.delete(id);
-    add(id, file);
-    // Keep the last usable ID visible while a replacement is unreadable.
-    if (id && entry.retry) add('', file);
-  }
-  return byId;
-}
-
-function refreshStore(accounts, previous, sessionIds, onReadError) {
-  const removedSessionIds = previous?.removedSessionIds || new Set();
-  const directories = new Map();
-  let changed = false;
-  for (const account of accounts) {
-    for (const dir of childDirs(account) || []) {
-      const stat = fs.statSync(dir, { bigint: true });
-      // Windows can give consecutive directory mutations the same timestamp.
-      const recent = process.platform === 'win32' && Date.now() - Number(stat.mtimeMs) < 20;
-      const stamp = recent ? Symbol() : `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
-      const old = previous?.directories.get(dir);
-      if (old?.stamp === stamp) directories.set(dir, old);
-      else {
-        changed = true;
-        directories.set(dir, { stamp, files: sessionFiles(dir), recheck: !!old });
-      }
-    }
-  }
-
-  const rebuild = changed || directories.size !== previous?.directories.size;
-  const entries = rebuild ? new Map() : previous.entries;
-  let byId = rebuild ? null : previous.byId;
-  const refresh = (file, cached) => {
-    const entry = readEntry(file, cached, onReadError);
-    entries.set(file, entry);
-    if (cached?.cliSessionId && cached.cliSessionId !== entry?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
-    if (entry?.cliSessionId !== cached?.cliSessionId || entry?.retry !== cached?.retry) byId = null;
-  };
-  const unrequested = entry => entry?.cliSessionId && !sessionIds.has(entry.cliSessionId);
-  if (rebuild) {
-    for (const { files } of directories.values()) {
-      for (const file of files) {
-        const cached = previous?.entries.get(file);
-        if (unrequested(cached) && !cached.retry) entries.set(file, cached);
-        else refresh(file, cached);
-      }
-    }
-    for (const [file, entry] of previous?.entries || []) {
-      if (entry?.cliSessionId && !entries.has(file)) removedSessionIds.add(entry.cliSessionId);
-    }
-  } else {
-    // Retry incomplete files once, even when the requested ID is known.
-    for (const file of previous.byId.get('') || []) {
-      const cached = entries.get(file);
-      if (!sessionIds.has(cached?.cliSessionId)) refresh(file, cached);
-    }
-    for (const id of sessionIds) {
-      for (const file of previous.byId.get(id) || []) refresh(file, entries.get(file));
-    }
-  }
-
-  // Resolve all same-name replacements before choosing among duplicate IDs.
-  byId ||= indexFiles(entries, removedSessionIds);
-  const recheck = [...directories.values()].filter(dir => dir.recheck);
-  const requested = [...sessionIds];
-  const missing = requested.some(id => !byId.has(id));
-  let probe = rebuild ? entries.keys() : previous.probe;
-  // A newly added file can answer its first lookup directly. An existing
-  // match can be superseded by a later file replaced under the same name.
-  const matchedExisting = id => byId.get(id)?.some(file => previous.entries.has(file));
-  if (recheck.length && (missing || requested.some(matchedExisting))) {
-    for (const changedDir of recheck) {
-      for (const file of changedDir.files) {
-        const cached = previous.entries.get(file);
-        if (unrequested(cached) && !cached.retry) refresh(file, cached);
-      }
-      changedDir.recheck = false;
-    }
-  } else if (missing && !rebuild && entries.size) {
-    // In-place ID changes leave no directory signal. Advance one file per
-    // miss, regardless of how many CLI sessions have no Desktop record.
-    let file = probe.next().value;
-    if (!file) {
-      probe = entries.keys();
-      file = probe.next().value;
-    }
-    const cached = entries.get(file);
-    if (unrequested(cached) && !cached.retry) refresh(file, cached);
-  }
-  byId ||= indexFiles(entries, removedSessionIds);
-  return { directories, entries, byId, removedSessionIds, probe };
-}
-
 function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcripts) {
   const metadata = new Map();
   const removedCode = new Set();
@@ -204,38 +105,51 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcrip
   const onReadError = () => { complete = false; };
   const roots = sessionRoots(homeDir, localAppData, onReadError);
   const readStore = (root, ids, cowork) => {
-    let store = rootCache.get(root);
+    const cached = rootCache.get(root);
+    const previous = cached?.entries || new Map();
+    const removed = cached?.removed || new Set();
+    let entries = previous;
     try {
       const accounts = childDirs(root);
       if (accounts) {
         hasStore = true;
-        store = refreshStore(accounts, store, ids, onReadError);
-        rootCache.set(root, store);
-      } else if (store?.entries.size) {
+        const next = new Map();
+        for (const orgDir of accounts.flatMap(account => childDirs(account) || [])) {
+          for (const file of sessionFiles(orgDir)) {
+            const entry = readEntry(file, previous.get(file), onReadError);
+            if (entry) next.set(file, entry);
+          }
+        }
+        // Keep confirmed removals across unrelated reads until the ID returns.
+        for (const [file, entry] of previous) {
+          if (next.get(file)?.cliSessionId !== entry.cliSessionId) removed.add(entry.cliSessionId);
+        }
+        for (const entry of next.values()) removed.delete(entry.cliSessionId);
+        entries = next;
+        if (next.size || removed.size) rootCache.set(root, { entries, removed });
+        else rootCache.delete(root);
+      } else if (previous.size) {
         onReadError();
       }
     } catch (_) {
       // An incomplete directory walk keeps this root's last successful scan.
       onReadError();
     }
-    if (!store) return;
-    if (store.byId.has('')) onReadError();
-    const removed = cowork ? removedCowork : removedCode;
-    for (const id of ids) {
-      if (store.removedSessionIds.has(id)) removed.add(id);
-      for (const file of store.byId.get(id) || []) {
-        const entry = store.entries.get(file);
-        const match = metadata.get(id) || { title: '', cowork: false };
-        const title = entry.title.trim();
-        if (cowork) {
-          match.cowork = true;
-          match.outputCwd = entry.outputCwd;
-          match.userSelectedFolders = entry.userSelectedFolders;
-          if (title) match.coworkTitle = title;
-        }
-        if (!cowork || title) match.title = title;
-        metadata.set(id, match);
+    const removals = cowork ? removedCowork : removedCode;
+    for (const id of ids) if (removed.has(id)) removals.add(id);
+    for (const entry of entries.values()) {
+      const id = entry.cliSessionId;
+      if (!ids.has(id)) continue;
+      const match = metadata.get(id) || { title: '', cowork: false };
+      const title = entry.title.trim();
+      if (cowork) {
+        match.cowork = true;
+        match.outputCwd = entry.outputCwd;
+        match.userSelectedFolders = entry.userSelectedFolders;
+        if (title) match.coworkTitle = title;
       }
+      if (!cowork || title) match.title = title;
+      metadata.set(id, match);
     }
   };
   // Cowork can override a native title and supply a project. Code only fills gaps.
