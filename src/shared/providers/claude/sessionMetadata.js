@@ -728,9 +728,11 @@ function resolveSessionMetadata(sessionIds, context) {
   // A scoped home never inherits the host's LocalAppData.
   const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
   const store = readDesktopSessionMetadata(home, sessionIds, localAppData);
+  const savedCowork = id => !store.metadata.get(id)?.cowork && store.unavailableSessionIds.has(id)
+    && deps.catalogTitleSources?.[`claude:${id}`] === COWORK_TITLE_SOURCE;
   const desktopTitle = (sessionId) => {
     const title = cleanTitle(store.titles.get(sessionId));
-    if (store.titles.has(sessionId) || !store.unavailableSessionIds.has(sessionId)) return title;
+    if (!savedCowork(sessionId) && (store.titles.has(sessionId) || !store.unavailableSessionIds.has(sessionId))) return title;
     const key = `claude:${sessionId}`;
     const cached = metadata.get(key);
     // An unavailable store cannot remove the last known Desktop title. The
@@ -741,8 +743,8 @@ function resolveSessionMetadata(sessionIds, context) {
   // Match the session's own working directory by identity. A project called
   // outputs elsewhere is still a valid selection or scan attribution.
   let defaultOutputId;
-  const isCowork = id => store.metadata.get(id)?.cowork
-    ?? (store.unavailableSessionIds.has(id) && deps.catalogTitleSources?.[`claude:${id}`] === COWORK_TITLE_SOURCE);
+  const isCowork = id => store.metadata.get(id)?.cowork || savedCowork(id);
+  const projectPeriods = Object.entries({ ...context.periods, ...deps.retainedProjectPeriods });
 
   // Selected folders belong to individual period rows. Caching them as a
   // transcript project would overwrite decoded paths in later progress passes.
@@ -755,7 +757,7 @@ function resolveSessionMetadata(sessionIds, context) {
     let outputId;
     if (entry?.outputCwd) {
       outputId = context.projectIdentity(entry.outputCwd).projectId;
-    } else if (entry?.cowork) {
+    } else if (entry?.cowork || store.unavailableSessionIds.has(sessionId)) {
       defaultOutputId ||= context.projectIdentity(path.join(home, '.claude', 'cowork', 'outputs')).projectId;
       outputId = defaultOutputId;
     }
@@ -774,11 +776,12 @@ function resolveSessionMetadata(sessionIds, context) {
       delete meta.projectId;
       delete meta.projectLabel;
     }
-    for (const [period, data] of Object.entries(context.periods || {})) {
+    for (const [period, data] of projectPeriods) {
       const row = data?.sessions?.[key];
       if (!row) continue;
       const ledger = sources?.[period];
-      const owned = deps.catalogProjectRows?.has(row);
+      const retained = deps.retainedProjectPeriods?.[period];
+      const owned = deps.catalogProjectRows?.has(row) || (retained && row.projectId && row.projectId === ledger?.[key]);
       if (meta.projectId || (row.projectId && row.projectId !== outputId && !owned)) {
         if (ledger) delete ledger[key];
         continue;
@@ -791,10 +794,14 @@ function resolveSessionMetadata(sessionIds, context) {
         row.projectLabel = sources.labels?.[savedId] || deps.catalogProjectFallbacks?.[period]?.sessions?.[key]?.projectLabel;
       } else if (native) {
         Object.assign(row, native);
+      } else if (owned && outputId && context.periods.today?.sessions?.[key]?.projectId === outputId) {
+        row.projectId = outputId;
+        row.projectLabel = context.periods.today.sessions[key].projectLabel;
       } else if (owned && row.projectId !== outputId) {
         delete row.projectId;
         delete row.projectLabel;
       }
+      if (retained && owned) deps.catalogProjectRows?.add(row);
       // An internal workspace is replaceable when a selection arrives later.
       if (row.projectId) {
         deps.catalogProjectRows?.add(row);

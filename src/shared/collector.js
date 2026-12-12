@@ -867,7 +867,10 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
       const sources = titleMetadata.catalogProjects?.[periodName];
       const owned = Boolean(sources?.[key] && target.projectId === sources[key]);
       const meta = titleMetadata.metadataCache?.get(key);
-      if (titleMetadata.projectsFromToday || (session.projectId && (!target.projectId || owned)) || (owned && meta?.catalogProjectResolved)) {
+      // A provider can reconcile a retained project against that period's
+      // own scan evidence. Do not replace it with Today's workspace again.
+      const inheritProject = (session.projectId && (!target.projectId || owned)) || (owned && meta?.catalogProjectResolved);
+      if (titleMetadata.projectsFromToday || (inheritProject && !titleMetadata.catalogProjectRows?.has(target))) {
         if (session.projectId) {
           target.projectId = session.projectId;
           target.projectLabel = session.projectLabel;
@@ -1655,6 +1658,7 @@ async function collectUsageOnce(options) {
       // resolved identities onto sessions that started today (absent from the anchor).
       // Upgrade retained identity metadata once, on the usage worker, without
       // rescanning tokens or moving the frozen delta baseline.
+      localSessionMetadataDeps.retainedProjectPeriods = { month, allTime };
       decorateLocalPeriods({ today }, { retryMisses: true, deferT3SessionParents: true });
       const upgradeIdentities = anchor.sessionIdentityVersion !== SESSION_IDENTITY_VERSION;
       if (upgradeIdentities) {
@@ -3294,13 +3298,15 @@ function startCollector(options) {
         const sourcesChanged = JSON.stringify(anchor.catalogTitleSources || {}) !== JSON.stringify(captured.catalogTitleSources || {});
         anchor.catalogTitleSources = captured.catalogTitleSources;
         if (projectsChanged) {
-          for (const [key, session] of Object.entries(summary.today.sessions || {})) {
+          for (const key of Object.keys(summary.today.sessions || {})) {
             for (const period of ['today', 'month', 'allTime']) {
               const target = anchor[period]?.sessions?.[key];
-              if (target && (!target.projectId || (anchor.catalogProjects?.[period]?.[key] && target.projectId === anchor.catalogProjects[period][key]))) {
-                if (session.projectId) {
-                  target.projectId = summary[period]?.sessions?.[key]?.projectId;
-                  target.projectLabel = summary[period]?.sessions?.[key]?.projectLabel;
+              const current = captured.windowsPeriods[period]?.sessions?.[key];
+              if (target && (!target.projectId || captured.catalogProjects?.[period]?.[key]
+                || target.projectId === anchor.catalogProjects?.[period]?.[key])) {
+                if (current?.projectId) {
+                  target.projectId = current.projectId;
+                  target.projectLabel = current.projectLabel;
                 } else if (!captured.catalogProjects?.[period]?.[key]) {
                   delete target.projectId;
                   delete target.projectLabel;

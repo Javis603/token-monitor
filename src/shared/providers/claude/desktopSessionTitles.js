@@ -122,16 +122,17 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
     && [...directories].every(([dir, stamp]) => previous.directories.get(dir) === stamp);
   if (!unchanged) {
     const entries = new Map();
+    const pending = new Set();
     for (const dir of directories.keys()) {
-      const files = sessionFiles(dir);
-      // A changed directory with the same members can indicate an atomic
-      // replacement under an existing name, including a change of CLI ID.
-      const revalidate = previous && previous.directories.get(dir) !== directories.get(dir)
-        && files.every(file => previous.entries.has(file));
-      for (const file of files) {
+      const changed = previous?.directories.get(dir) !== directories.get(dir);
+      for (const file of sessionFiles(dir)) {
         const cached = previous?.entries.get(file);
-        entries.set(file, !revalidate && cached?.cliSessionId && !sessionIds.has(cached.cliSessionId)
-          ? cached : readEntry(file, cached, onReadError));
+        if (cached?.cliSessionId && !sessionIds.has(cached.cliSessionId)) {
+          entries.set(file, cached);
+          if (changed || previous.pending.has(file)) pending.add(file);
+        } else {
+          entries.set(file, readEntry(file, cached, onReadError));
+        }
       }
     }
     if (previous) {
@@ -141,24 +142,33 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
         }
       }
     }
-    return { directories, entries, byId: indexFiles(entries) };
+    previous = { directories, entries, byId: indexFiles(entries), pending };
   }
 
   // A torn write or an initially absent cliSessionId can recover without
   // creating a new directory entry. Retry those files alongside known hits.
   let relinked = false;
-  const refresh = id => {
-    for (const file of previous.byId.get(id) || []) {
-      const entry = readEntry(file, previous.entries.get(file), onReadError);
-      previous.entries.set(file, entry);
-      if ((entry?.cliSessionId || '') !== id) {
-        if (id) removedSessionIds.add(id);
-        relinked = true;
-      }
+  const refresh = file => {
+    const cached = previous.entries.get(file);
+    const entry = readEntry(file, cached, onReadError);
+    previous.entries.set(file, entry);
+    previous.pending.delete(file);
+    if (entry?.cliSessionId !== cached?.cliSessionId) {
+      if (cached?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
+      relinked = true;
     }
   };
-  refresh('');
-  for (const id of sessionIds) refresh(id);
+  if (unchanged) {
+    for (const file of previous.byId.get('') || []) refresh(file);
+    for (const id of sessionIds) {
+      for (const file of previous.byId.get(id) || []) refresh(file);
+    }
+  }
+  // A new file and an atomic replacement can land together. On the first
+  // unresolved lookup check the skipped identities once, even on a later tick.
+  if (previous.pending.size && [...sessionIds].some(id => !previous.byId.has(id))) {
+    for (const file of previous.pending) refresh(file);
+  }
   if (relinked) previous.byId = indexFiles(previous.entries);
   return previous;
 }

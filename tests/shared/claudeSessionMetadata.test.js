@@ -1654,5 +1654,49 @@ test('Desktop finds a new ID after atomic replacement without requesting the old
   assert.equal(lookup('matched'), 'Desktop');
   fs.writeFileSync(file + '.tmp', JSON.stringify({ cliSessionId: 'replacement', title: 'New' }));
   fs.renameSync(file + '.tmp', file);
+  fs.writeFileSync(path.join(path.dirname(file), 'local_added.json'), JSON.stringify({ cliSessionId: 'added' }));
   assert.equal(lookup('replacement'), 'New');
+});
+
+test('Cowork arriving after the scan replaces only its own internal workspace in retained periods', async (t) => {
+  const { write, collect, periods } = coworkFixture(t);
+  const cwd = '/sessions/one/mnt/outputs';
+  await collect(cwd);
+  write(['/work/alpha'], 'Matched', cwd);
+  await collect(cwd);
+  assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectLabel), ['alpha', 'alpha', 'alpha']);
+});
+
+test('a real Today workspace does not replace broader Cowork selections on watch ticks', async (t) => {
+  const { write, collect, periods } = coworkFixture(t);
+  write(['/work/alpha']);
+  await collect();
+  for (const name of ['alpha', 'beta']) {
+    write(['/work/' + name]);
+    await collect('/work/real');
+    assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectLabel), ['real', name, name]);
+  }
+});
+
+test('a cold Cowork read miss preserves the saved selection over default outputs', async (t) => {
+  const first = coworkFixture(t);
+  first.write(['/work/selected']);
+  await first.collect();
+  const cold = coworkFixture(t, { fallback: first.anchor() });
+  fs.writeFileSync(cold.file, '{');
+  const row = await cold.collect(path.join(cold.home, '.claude', 'cowork', 'outputs'));
+  assert.equal(row.projectLabel, 'selected');
+  assert.equal(cold.anchor().catalogProjects.today['claude:matched'], row.projectId);
+});
+
+test('a Code record does not replace a saved Cowork title while Cowork is unreadable', async (t) => {
+  const first = coworkFixture(t, { transcript: true });
+  first.write(['/work/selected']);
+  await first.collect();
+  const cold = coworkFixture(t, { transcript: true, fallback: first.anchor() });
+  fs.writeFileSync(cold.file, '{');
+  const code = cold.file.replace('local-agent-mode-sessions', 'claude-code-sessions');
+  fs.mkdirSync(path.dirname(code), { recursive: true });
+  fs.writeFileSync(code, JSON.stringify({ cliSessionId: 'matched', title: 'Code' }));
+  assert.equal((await cold.collect()).title, 'Desktop');
 });
