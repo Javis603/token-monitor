@@ -734,7 +734,8 @@ function resolveSessionMetadata(sessionIds, context) {
   const applyDesktopProject = (key, meta, entry, unavailable) => {
     if (context.resolveProjects === false || !context.projectIdentity) return false;
     const sources = deps.catalogProjects;
-    if (!entry?.cowork && !sources?.today?.[key] && !sources?.month?.[key] && !sources?.allTime?.[key]) return false;
+    if (!entry?.cowork && !sources?.today?.[key]
+      && sources?.month?.[key] === undefined && sources?.allTime?.[key] === undefined) return false;
     let outputId;
     if (entry?.outputCwd) {
       outputId = context.projectIdentity(entry.outputCwd).projectId;
@@ -752,8 +753,9 @@ function resolveSessionMetadata(sessionIds, context) {
       }
     }
     // Keep the internal workspace as a fallback, never a transcript override.
+    let transcriptOutput;
     if (outputId && meta.projectId === outputId) {
-      selected ||= { projectId: outputId, projectLabel: meta.projectLabel };
+      transcriptOutput = { projectId: outputId, projectLabel: meta.projectLabel };
       delete meta.projectId;
       delete meta.projectLabel;
     }
@@ -763,7 +765,7 @@ function resolveSessionMetadata(sessionIds, context) {
       const ledger = sources?.[period];
       const retained = deps.retainedProjectPeriods?.[period];
       const savedId = ledger?.[key];
-      const owned = deps.catalogProjectRows?.has(row) || (retained && savedId && row.projectId === savedId);
+      const owned = deps.catalogProjectRows?.has(row) || (retained && savedId !== undefined && (row.projectId || null) === savedId);
       // A transcript read during a Today-only scan cannot establish the
       // workspace for a retained Month or All Time row.
       if ((!retained && meta.projectId) || (row.projectId && row.projectId !== outputId && !owned)) {
@@ -777,7 +779,7 @@ function resolveSessionMetadata(sessionIds, context) {
         sources.scanProjects ||= {};
         sources.scanProjects[scanKey] = { projectId: outputId, projectLabel: row.projectLabel };
       }
-      const project = selected || sources?.scanProjects?.[scanKey];
+      const project = selected || sources?.scanProjects?.[scanKey] || (!retained && transcriptOutput);
       if (!resolved && savedId) {
         row.projectId = savedId;
         row.projectLabel = sources.labels?.[savedId] || deps.catalogProjectFallbacks?.[period]?.sessions?.[key]?.projectLabel;
@@ -792,6 +794,8 @@ function resolveSessionMetadata(sessionIds, context) {
       if (row.projectId || (retained && owned)) deps.catalogProjectRows?.add(row);
       if (ledger) {
         if (row.projectId) ledger[key] = row.projectId;
+        // The next watch tick needs to distinguish a cleared row from a new one.
+        else if (retained && owned) ledger[key] = null;
         else delete ledger[key];
       }
     }
@@ -847,13 +851,14 @@ function resolveSessionMetadata(sessionIds, context) {
     const transcript = result.get(sessionId);
     const meta = transcript || { titleOnly: true };
     const entry = store.metadata.get(sessionId);
-    const unavailable = store.unavailableSessionIds.has(sessionId);
+    const coworkUnavailable = store.coworkUnavailable(sessionId);
     const source = deps.catalogTitleSources?.[key];
     // A readable Code duplicate cannot invalidate a saved Cowork title.
-    const savedCowork = unavailable && !entry?.cowork && source === COWORK_TITLE_SOURCE;
+    const savedCowork = coworkUnavailable && !entry?.cowork && source === COWORK_TITLE_SOURCE;
     const cowork = !!entry?.coworkTitle || savedCowork;
     let title = entry?.title;
-    if (savedCowork || (unavailable && !entry)) {
+    const savedCode = !entry && source !== COWORK_TITLE_SOURCE && store.codeUnavailable(sessionId);
+    if (savedCowork || savedCode) {
       title = isDesktopSource(cached?.catalogTitleSource) ? cached.catalogTitle
         : isDesktopSource(source) ? deps.t3Titles?.[key] : '';
     }
@@ -869,7 +874,7 @@ function resolveSessionMetadata(sessionIds, context) {
       meta.catalogTitle = null;
       meta.catalogTitleSource = DESKTOP_TITLE_SOURCE;
     }
-    if (applyDesktopProject(key, meta, entry, unavailable)) meta.catalogProjectResolved = true;
+    if (applyDesktopProject(key, meta, entry, coworkUnavailable)) meta.catalogProjectResolved = true;
     const hasMetadata = !!transcript || meta.catalogTitle !== undefined || meta.catalogProjectResolved;
     // Only an explicit T3 override can supersede a Desktop or transcript title.
     const t3Title = t3Metadata.get(sessionId)?.title || cached?.t3Title

@@ -1762,12 +1762,18 @@ test('a Code record does not replace a saved Cowork title while Cowork is unread
   const first = coworkFixture(t, { transcript: true });
   first.write(['/work/selected']);
   await first.collect();
-  const cold = coworkFixture(t, { transcript: true, fallback: first.anchor() });
-  fs.writeFileSync(cold.file, '{');
-  const code = cold.file.replace('local-agent-mode-sessions', 'claude-code-sessions');
-  fs.mkdirSync(path.dirname(code), { recursive: true });
-  fs.writeFileSync(code, JSON.stringify({ cliSessionId: 'matched', title: 'Code' }));
-  assert.equal((await cold.collect()).title, 'Desktop');
+  for (const transcript of [true, false]) {
+    const cold = coworkFixture(t, { transcript, fallback: first.anchor() });
+    fs.writeFileSync(cold.file, '{');
+    const code = cold.file.replace('local-agent-mode-sessions', 'claude-code-sessions');
+    fs.mkdirSync(path.dirname(code), { recursive: true });
+    fs.writeFileSync(code, JSON.stringify({ cliSessionId: 'matched', title: 'Code' }));
+    assert.equal((await cold.collect()).title, 'Desktop');
+    assert.equal(cold.anchor().catalogTitleSources['claude:matched'], 'claude-cowork');
+    fs.unlinkSync(code);
+    const row = await cold.collect();
+    assert.deepEqual([row.title, row.projectLabel], ['Desktop', 'selected']);
+  }
 });
 
 test('Today transcript recovery leaves retained Cowork selections editable and restores their scan on clear', async (t) => {
@@ -1891,5 +1897,75 @@ test('a repaired Desktop entry cannot hide a later replacement for the same ID',
     fs.writeFileSync(last + '.tmp', JSON.stringify({ cliSessionId: 'new', title: 'Replacement' }));
     fs.renameSync(last + '.tmp', last);
     assert.equal(lookup('new'), 'Replacement');
+  }
+});
+
+test('a replacement can become the last match for an already indexed Desktop ID', (t) => {
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { home, file, write } = coworkFixture(t);
+  write([], 'First');
+  const dir = path.dirname(file);
+  fs.writeFileSync(path.join(dir, 'local_second.json'), '{}');
+  const [first, last] = fs.readdirSync(dir).map(name => path.join(dir, name));
+  fs.writeFileSync(first, JSON.stringify({ cliSessionId: 'a', title: 'Earlier' }));
+  fs.writeFileSync(last, JSON.stringify({ cliSessionId: 'b', title: 'Other' }));
+  fs.utimesSync(dir, 1, 1);
+  const title = () => readDesktopSessionTitles(home, new Set(['a'])).titles.get('a');
+  assert.equal(title(), 'Earlier');
+  fs.writeFileSync(last + '.tmp', JSON.stringify({ cliSessionId: 'a', title: 'Later' }));
+  fs.renameSync(last + '.tmp', last);
+  assert.equal(title(), 'Later');
+});
+
+test('clearing the last matching Code title does not revive an older duplicate', async (t) => {
+  const { file, collect } = coworkFixture(t);
+  const dir = path.dirname(file.replace('local-agent-mode-sessions', 'claude-code-sessions'));
+  fs.mkdirSync(dir, { recursive: true });
+  const write = (name, title) => fs.writeFileSync(path.join(dir, name), JSON.stringify({ cliSessionId: 'matched', title }));
+  for (const name of ['local_a.json', 'local_b.json']) write(name, 'Earlier');
+  const last = fs.readdirSync(dir).at(-1);
+  write(last, 'Later');
+  assert.equal((await collect()).title, 'Later');
+  write(last, '');
+  assert.ok(!(await collect()).title);
+});
+
+test('a regular file cannot confirm Desktop availability after restart', async (t) => {
+  const first = coworkFixture(t);
+  first.write(['/work/selected']);
+  await first.collect();
+  const cold = coworkFixture(t, { transcript: true, fallback: first.anchor() });
+  const app = path.join(cold.home, '.config', 'Claude');
+  fs.rmSync(path.join(app, 'local-agent-mode-sessions'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'claude-code-sessions'), '');
+  const row = await cold.collect();
+  assert.deepEqual([row.title, row.projectLabel], ['Desktop', 'selected']);
+});
+
+test('a cleared Cowork selection restores the retained output ID independently of Today', async (t) => {
+  const { home, write, collect, periods } = coworkFixture(t, { transcript: true });
+  const old = '/sessions/old/outputs';
+  const current = '/sessions/new/outputs';
+  write(['/work/selected'], 'Desktop', old);
+  await collect(old);
+  fs.writeFileSync(path.join(home, '.claude', 'projects', 'p', 'matched.jsonl'),
+    JSON.stringify({ type: 'user', cwd: current, message: { content: 'hi' } }) + '\n');
+  write([], 'Desktop', current);
+  await collect();
+  const { projectIdentity } = require('../../src/shared/sessionMetadata');
+  assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectId),
+    [current, old, old].map(cwd => projectIdentity(cwd).projectId));
+});
+
+test('cleared retained Cowork rows stay empty on repeated Today-only ticks', async (t) => {
+  const { home, write, collect, periods } = coworkFixture(t, { transcript: true });
+  write(['/work/selected']);
+  await collect();
+  fs.writeFileSync(path.join(home, '.claude', 'projects', 'p', 'matched.jsonl'),
+    JSON.stringify({ type: 'user', cwd: '/work/real', message: { content: 'hi' } }) + '\n');
+  write([]);
+  for (let tick = 0; tick < 2; tick++) {
+    await collect();
+    assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectLabel || ''), ['real', '', '']);
   }
 });

@@ -134,15 +134,11 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
   const rebuild = changed || directories.size !== previous?.directories.size;
   const entries = rebuild ? new Map() : previous.entries;
   let byId = rebuild ? null : previous.byId;
-  let recovered = false;
   const refresh = (file, cached) => {
     const entry = readEntry(file, cached, onReadError);
     entries.set(file, entry);
     if (cached?.cliSessionId && cached.cliSessionId !== entry?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
-    if (entry?.cliSessionId !== cached?.cliSessionId || entry?.retry !== cached?.retry) {
-      byId = null;
-      if (entry && !entry.retry && sessionIds.has(entry.cliSessionId) && previous?.entries.has(file)) recovered = true;
-    }
+    if (entry?.cliSessionId !== cached?.cliSessionId || entry?.retry !== cached?.retry) byId = null;
   };
   const unrequested = entry => entry?.cliSessionId && !sessionIds.has(entry.cliSessionId);
   if (rebuild) {
@@ -170,9 +166,13 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
   // Resolve all same-name replacements before choosing among duplicate IDs.
   byId ||= indexFiles(entries, removedSessionIds);
   const recheck = [...directories.values()].filter(dir => dir.recheck);
-  const missing = [...sessionIds].some(id => !byId.has(id));
+  const requested = [...sessionIds];
+  const missing = requested.some(id => !byId.has(id));
   let probe = rebuild ? entries.keys() : previous.probe;
-  if (recheck.length && (missing || recovered)) {
+  // A newly added file can answer its first lookup directly. An existing
+  // match can be superseded by a later file replaced under the same name.
+  const matchedExisting = id => byId.get(id)?.some(file => previous.entries.has(file));
+  if (recheck.length && (missing || requested.some(matchedExisting))) {
     for (const changedDir of recheck) {
       for (const file of changedDir.files) {
         const cached = previous.entries.get(file);
@@ -197,7 +197,8 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
 
 function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcripts) {
   const metadata = new Map();
-  const removedSessionIds = new Set();
+  const removedCode = new Set();
+  const removedCowork = new Set();
   let complete = true;
   let hasStore = false;
   const onReadError = () => { complete = false; };
@@ -219,8 +220,9 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcrip
     }
     if (!store) return;
     if (store.byId.has('')) onReadError();
+    const removed = cowork ? removedCowork : removedCode;
     for (const id of ids) {
-      if (store.removedSessionIds.has(id)) removedSessionIds.add(id);
+      if (store.removedSessionIds.has(id)) removed.add(id);
       for (const file of store.byId.get(id) || []) {
         const entry = store.entries.get(file);
         const match = metadata.get(id) || { title: '', cowork: false };
@@ -231,7 +233,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcrip
           match.userSelectedFolders = entry.userSelectedFolders;
           if (title) match.coworkTitle = title;
         }
-        if (title) match.title = title;
+        if (!cowork || title) match.title = title;
         metadata.set(id, match);
       }
     }
@@ -244,14 +246,22 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcrip
   } else if (complete && !hasStore) {
     // A Code-only installation still confirms a missing Cowork store after
     // restart. Check directory presence without opening the Code catalog.
-    hasStore = roots.some(dir => fs.existsSync(path.join(dir, 'claude-code-sessions')));
+    hasStore = roots.some(dir => {
+      try { return fs.statSync(path.join(dir, 'claude-code-sessions'), { throwIfNoEntry: false })?.isDirectory(); }
+      catch (_) { return false; }
+    });
   }
   // No accessible store is not evidence that a previously saved title is gone.
   // A successfully listed root can still confirm removal of a known file even
   // when an unrelated file is unreadable. Never revive those removed entries.
-  const unavailableSessionIds = complete && hasStore ? new Set()
-    : new Set([...sessionIds].filter(id => !removedSessionIds.has(id)));
-  return { metadata, unavailableSessionIds };
+  const unavailable = !complete || !hasStore;
+  const unavailableSessionIds = unavailable
+    ? new Set([...sessionIds].filter(id => !removedCode.has(id) && !removedCowork.has(id))) : new Set();
+  return {
+    metadata, unavailableSessionIds,
+    coworkUnavailable: id => unavailable && !removedCowork.has(id),
+    codeUnavailable: id => unavailable && !removedCode.has(id)
+  };
 }
 
 function readDesktopSessionTitles(homeDir, sessionIds, localAppData) {
