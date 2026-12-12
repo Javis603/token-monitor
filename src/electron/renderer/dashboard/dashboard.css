@@ -2912,8 +2912,10 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   max-height: 30vh;
   overflow-y: auto;
 }
+.dash-drawer[data-kind="session"] .dash-drawer-head > .icon-button { flex: none; }
 .dash-drawer[data-kind="session"] :is(.dash-drawer-title, .dash-drawer-subtitle) {
   white-space: normal;
+  text-wrap: balance;
   overflow-wrap: anywhere;
 }
 
