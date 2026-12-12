@@ -3727,6 +3727,68 @@ test('Windows reserves the return to a dismissed tall card even when native boun
   assert.equal(boundsWrites, writesBeforeReturn, 'a one-DIP readback difference does not resize the fixed host again');
 });
 
+for (const sequence of ['same-display drag', 'interrupted contraction', 'interrupted expansion']) {
+  test(`Windows reserves the return to a tall card after ${sequence}`, (t) => {
+    const advance = mockDockClock(t);
+    const fixture = createFixture({ prefersReducedMotion: () => false, settings: { edgeDockOffset: 0.8 } });
+    t.after(() => fixture.controller.stop());
+    const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+    const { ipcMain, screen } = fixture;
+    const boundsWrites = [];
+    const setBounds = card.setBounds.bind(card);
+    card.setBounds = (bounds) => {
+      if (card.opacity > 0) boundsWrites.push(bounds);
+      setBounds(bounds);
+    };
+    const select = (index, cellId, height) => {
+      const layout = sentPayload(rail, 'rail').cellLayout;
+      screen.point = { x: rail.bounds.x + rail.bounds.width / 2,
+        y: rail.bounds.y + layout.tops[index] + layout.heights[index] / 2 };
+      ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: index });
+      ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId, height });
+    };
+    const short = () => select(1, 'codex', 220);
+    const tall = () => select(2, 'cursor', 560);
+    const expands = sequence === 'interrupted expansion';
+    (expands ? short : tall)();
+    advance(160);
+    const initialRailY = rail.bounds.y;
+    const initialBottom = card.bounds.y + card.bounds.height;
+    if (sequence === 'same-display drag') {
+      ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetY: 30 });
+      screen.point = { x: 1198, y: 70 };
+      ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents }, {});
+      assert.ok(rail.bounds.y < initialRailY);
+    } else {
+      (expands ? tall : short)();
+      advance(16);
+      const midMotion = paintedCardBounds(card).height;
+      assert.ok(midMotion > 220 && midMotion < 560);
+    }
+    screen.point = { x: 100, y: 800 };
+    advance(520);
+    assert.equal(card.opacity, 0);
+    if (!expands && sequence !== 'same-display drag') {
+      assert.ok(paintedCardBounds(card).height > 220, 'dismissal stops the spring before it reaches the short destination');
+    }
+
+    short();
+    advance(160);
+    const reserved = card.getBounds();
+    assert.equal(card.opacity, 1);
+    assert.equal(paintedCardBounds(card).height, 220);
+    if (sequence === 'same-display drag') {
+      assert.ok(reserved.y + reserved.height < initialBottom, 'the reserve excludes the old rail position');
+    }
+    boundsWrites.length = 0;
+    tall();
+    advance(720);
+    assert.equal(paintedCardBounds(card).height, 560);
+    assert.deepEqual(boundsWrites, [], 'returning to the tall card does not move or resize the visible host');
+    assert.deepEqual(card.getBounds(), reserved);
+  });
+}
+
 for (const route of ['reconnect', 'drag']) test(`Windows discards the dismissed card frame on a stacked display ${route}`, (t) => {
   const advance = mockDockClock(t);
   const primary = { id: 1, scaleFactor: 1.75, bounds: { x: 0, y: 0, width: 1200, height: 900 }, workArea: { x: 0, y: 0, width: 1200, height: 860 } };
