@@ -456,7 +456,7 @@ function createHub({
     const heartbeatNeeded = !historyOnly && (!Number.isFinite(lastPersistedReceipt)
       || !Number.isFinite(receiptTime)
       || receiptTime - lastPersistedReceipt >= heartbeatPersistMs);
-    if (recordChanged || retiredFixedRanges || deletedProjectPages || heartbeatNeeded) {
+    if (recordChanged || retiredFixedRanges || deletedProjectPages || heartbeatNeeded || persistPending) {
       try { queuePersist(); } catch (error) {
         if (previous) store.devices[deviceId] = previous;
         else delete store.devices[deviceId];
