@@ -3695,11 +3695,13 @@ function openDrawer(payload) {
     const renderMemberRow = (member, idx) => {
       const swatch = typeof displayColor === 'function' ? displayColor(member.color || '#6ab4f0') : (member.color || '#6ab4f0');
       const title = member.title || member.modelLabel || member.clientLabel || member.sessionId || '';
-      const meta = [member.modelLabel || member.latestModel, member.projectLabel, formatCost(member.costUsd, member.unpricedTokens)].filter(Boolean).join(' · ');
-      return `<div class="dash-bd-row dash-drawer-member-row" data-drawer-member-idx="${idx}" tabindex="0" role="button">`
-        + `<span class="dash-bd-name"><span class="dash-bd-swatch" data-c="${swatch}"></span><span class="dash-bd-name-text">${escapeHtml(title)}</span></span>`
+      const meta = [member.modelLabel || member.latestModel, member.projectLabel].filter(Boolean).join(' · ');
+      return `<div class="dash-drawer-member-row" data-drawer-member-idx="${idx}" tabindex="0" role="button">`
+        + `<span class="dash-bd-swatch" data-c="${swatch}" aria-hidden="true"></span>`
+        + `<span class="dash-drawer-member-title">${escapeHtml(title)}</span>`
         + `<span class="dash-bd-val">${escapeHtml(formatCompact(member.totalTokens))}</span>`
-        + `<span class="dash-bd-pct">${escapeHtml(meta)}</span>`
+        + (meta ? `<span class="dash-drawer-member-meta">${escapeHtml(meta)}</span>` : '')
+        + `<span class="dash-drawer-member-cost">${escapeHtml(formatCost(member.costUsd, member.unpricedTokens))}</span>`
         + `</div>`;
     };
     const renderGroupMembersSection = (sess) => {
