@@ -2791,6 +2791,11 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   text-overflow: ellipsis;
 }
 
+.dash-drawer[data-kind="session"] :is(.dash-drawer-title, .dash-drawer-subtitle) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .dash-drawer-body {
   flex: 1;
   overflow-y: auto;
@@ -2850,21 +2855,41 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 }
 
 .dash-drawer-member-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) max-content;
+  grid-template-areas:
+    "swatch title tokens"
+    ". meta cost";
+  align-items: baseline;
+  gap: 3px 8px;
   cursor: pointer;
   border-radius: 8px;
   padding: 6px 8px;
+  margin-inline: -7px;
+  min-width: 0;
+  font-size: 12px;
   transition: background-color 140ms ease;
 }
 .dash-drawer-member-row:hover {
   background: rgba(var(--overlay-rgb), 0.05);
 }
-.dash-drawer-member-meta {
-  display: block;
+.dash-drawer-member-row > .dash-bd-swatch { grid-area: swatch; }
+.dash-drawer-member-row > .dash-bd-val { grid-area: tokens; }
+.dash-drawer-member-title {
+  grid-area: title;
+  overflow-wrap: anywhere;
+}
+.dash-drawer-member-meta { grid-area: meta; overflow-wrap: anywhere; }
+.dash-drawer-member-cost {
+  grid-area: cost;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.dash-drawer-member-meta,
+.dash-drawer-member-cost {
   font-size: 10.5px;
   color: var(--readable-muted, var(--muted));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Frosted Blur Tooltip (popover="manual" + contentBlur.js top-layer surface, anchored above cursor) */

@@ -3551,7 +3551,9 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   context.openDrawer({ kind: 'session', session: groupedParent });
   assert.equal(detailCalls.length, 0, 'opening group drawer must not invoke local transcript IPC on wrapper');
   assert.match(drawerSubtitle.textContent, /1 subagents/);
-  assert.match(drawerBody.innerHTML, /Child Helper/);
+  assert.match(drawerBody.innerHTML, /class="dash-drawer-member-title">Child Helper<\/span>/);
+  assert.match(drawerBody.innerHTML, /class="dash-drawer-member-meta">claude-haiku-4-5 · Repo<\/span>/);
+  assert.match(drawerBody.innerHTML, /class="dash-drawer-member-cost">\$0\.6<\/span>/);
 
   // Redacting titles immediately scrubs group & member titles in the open drawer
   context.__settingsHandler({ sessionTitlesEnabled: false });
