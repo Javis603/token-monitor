@@ -180,9 +180,9 @@ const {
   projectModelAliasSessions,
   projectModelAliasHistory
 } = require('./modelAliasPresentation');
-const { createHub } = require('../hub/server');
-const { fetchProjectPages, projectPageUpload, projectUploadPages } = require('../shared/projectPageClient');
-const { fetchFixedRange, fixedRangeUploadPages } = require('../shared/fixedRangeClient');
+const { createHub } = require('./embeddedHub');
+const { fetchProjectPages } = require('../shared/projectPageClient');
+const { fetchFixedRange } = require('../shared/fixedRangeClient');
 const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
 const { createFixedRangeReadCache, resolveSyncedFixedPeriod, resolveSyncedSessionPeriod, historyFallbackForDevices } = require('./syncedFixedPeriod');
 const { probeHubBuild } = require('./hubBuildStatus');
@@ -301,7 +301,7 @@ const {
   HUB_STREAM_VERSION,
   createStatsStreamReceiver
 } = require('../shared/hubProtocol');
-const { createSyncPayloadUploader, syncPayload } = require('../shared/syncPayload');
+const { createSyncPayloadUploader } = require('../shared/syncPayload');
 const postSyncPayload = createSyncPayloadUploader();
 const { mergedLocalAllTimeSessions } = require('../shared/localSessions');
 const { createLocalArchivedSessionCounter } = require('./localArchivedSessionCount');
@@ -3355,7 +3355,14 @@ async function startEmbeddedHub() {
       secret: settings.hubHostSecret,
       syncSessionTitles: settings.hubSyncSessionTitles === true,
       dataFile: hubDataFile(),
-      logger: { error: (err) => console.log(`[hub] ${err?.message || err}`) }
+      onFailure(error) {
+        if (embeddedHub?.hub !== hub) return;
+        embeddedHub = null;
+        embeddedHubError = { code: error.code || 'error', message: error.message, port };
+        stopHostStats();
+        sendHubPush({ type: 'error', info: getHubInfo() });
+        if (settings.hubMode === 'host') startLocalCollector();
+      }
     });
     await hub.start();
     embeddedHub = { hub, port, secret: settings.hubHostSecret };
@@ -3499,13 +3506,13 @@ async function requestSyncContent(context, pathname, method, body) {
       || (method === 'PUT' && /^\/api\/sync\/titles\//.test(pathname) && body?.enabled === false))) {
     const hub = embeddedHub.hub;
     try {
-      if (pathname === '/api/sync/content') return { status: 200, body: hub.getSyncContent() };
+      if (pathname === '/api/sync/content') return { status: 200, body: await hub.getSyncContent() };
       const match = pathname.match(/^\/api\/sync\/settings\/(modelAliases|customPricing|limitAccountPresentation)$/);
       if (match) return { status: 200, body: { ok: true, ...(method === 'PUT'
-        ? hub.setSyncSettings(match[1], body) : hub.getSyncSettings(match[1])) } };
+        ? await hub.setSyncSettings(match[1], body) : await hub.getSyncSettings(match[1])) } };
       const titleMatch = pathname.match(/^\/api\/sync\/titles\/([^/]+)$/);
       if (titleMatch && method === 'PUT') return { status: 200,
-        body: { ok: true, ...hub.setSyncTitlePolicy(decodeURIComponent(titleMatch[1]), body.enabled, body.owner, body.claim) } };
+        body: { ok: true, ...await hub.setSyncTitlePolicy(decodeURIComponent(titleMatch[1]), body.enabled, body.owner, body.claim) } };
       return { status: 404, body: null };
     } catch (error) {
       if (error.code === 'forbidden' || error.code === 'title_owner_changed') return { status: 403, body: { error: error.code } };
@@ -3834,7 +3841,7 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   }
   if (settings.hubMode === 'host' && embeddedHub) {
     try {
-      const stored = embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
+      const stored = await embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
       if (subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(stored, hub);
       return;
     } catch (error) {
@@ -4546,50 +4553,15 @@ function startHostCollector() {
           || options.identity !== getSyncContentRuntime().status().identity
           || !sameDestination(uploadContext, syncContentContext())
           || visibleSummary.deviceId !== syncContentContext().deviceId) return;
-        const stale = settings.lastPostedDeviceId;
-        if (stale && stale !== visibleSummary.deviceId) {
-          handle.hub.deleteDevice(stale);
-        }
-        let projects;
-        const getAllTimeProjectsRevision = () => (projects ??= projectPageUpload(visibleSummary))?.revision;
-        const payload = syncPayload(visibleSummary, { ...options, getAllTimeProjectsRevision });
-        const accepted = embeddedHub.hub.ingest(payload);
-        if (projects && payload.allTimeProjectsRevision && !handle.hub.getProjectPages(payload.deviceId)) {
-          try {
-            for (const page of projectUploadPages(projects)) {
-              const result = handle.hub.acceptProjectPage(payload.deviceId, page);
-              if (result.status !== 200) throw new Error(`Hub returned ${result.status}`);
-              if (result.complete) break;
-            }
-          } catch (error) {
-            console.log(`[host-ingest] all-time project upload deferred: ${error.message}`);
-          }
-        }
-        const fixedRangeAt = JSON.stringify([visibleSummary.updatedAt, options.sessionTitleSyncGeneration, visibleSummary.projectsEnabled !== false, visibleSummary.nativeRangeWindows, Boolean(visibleSummary.dailySessionPeriods)]);
-        if (visibleSummary.nativeRanges && handle.fixedRangeAt !== fixedRangeAt) {
-          try {
-            const publish = record => {
-              try {
-                for (const page of fixedRangeUploadPages(record, options)) {
-                  const accepted = handle.hub.acceptFixedRange(record.deviceId, page);
-                  if (accepted.status !== 200) return false;
-                  if (accepted.complete) return true;
-                }
-              } catch (error) {
-                if (!record.dailySessionPeriods || !(error instanceof RangeError)) throw error;
-              }
-              return false;
-            };
-            if (publish(visibleSummary)) handle.fixedRangeAt = fixedRangeAt;
-            else if (visibleSummary.dailySessionPeriods) publish({ ...visibleSummary, dailySessionPeriods: undefined });
-          } catch (error) {
-            console.log(`[host-ingest] fixed range upload deferred: ${error.message}`);
-          }
-        }
-        if (visibleSummary.dailySessionPeriods && handle.fixedRangeAt === fixedRangeAt
-          && payload.history?.dailyTotalsOmitted > 0 && accepted.history?.summary?.activeDaysComplete !== true) {
-          embeddedHub.hub.restoreHistory(syncPayload(visibleSummary, { ...options, pagedSessions: true }));
-        }
+        const { nativeSessions: _sessions, nativeProjects: _projects, ...summary } = visibleSummary;
+        if (summary.allTime?.sessions) summary.allTime = { ...summary.allTime, sessions: undefined };
+        const payload = {
+          summary,
+          stale: settings.lastPostedDeviceId,
+          options: { syncSessionTitles: options.syncSessionTitles, sessionTitleSyncGeneration: options.sessionTitleSyncGeneration }
+        };
+        await embeddedHub.hub.ingest(payload);
+        if (handle !== embeddedHub || options.signal.aborted || !sameDestination(uploadContext, syncContentContext())) return;
         if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
           settings.lastPostedDeviceId = visibleSummary.deviceId;
           saveSettings();
@@ -4643,7 +4615,8 @@ function startHostStats() {
   embeddedHubUnsub = embeddedHub.hub.onStats((stats, reason) => emit(stats, reason || 'hub'));
   // Prime the renderer with the current snapshot so it isn't blank until the
   // first collector tick lands.
-  emit(embeddedHub.hub.getStats(), 'snapshot');
+  embeddedHub.hub.getStats().then(stats => emit(stats, 'snapshot'))
+    .catch(error => console.log('[hub] snapshot failed:', error.message));
 }
 
 // Detection status is about this machine's local files, so stamp the freshly
@@ -7416,7 +7389,7 @@ async function fetchStats(options = {}) {
     return localDevice ? stats : { ...stats, nativeRangesPending: true, pendingPeriods: LOCAL_USAGE_WINDOWS };
   }
   if (settings.hubMode === 'host' && embeddedHub) {
-    return injectLocalDeviceStatus(embeddedHub.hub.getStats());
+    return injectLocalDeviceStatus(await embeddedHub.hub.getStats());
   }
   if (settings.hubMode === 'icloud') {
     const stats = icloudRuntimeHandle?.getStats?.()
@@ -8459,7 +8432,7 @@ async function resolveAllTimeProjects(stats, source, id) {
   try {
     let projects;
     if (config.hubMode === 'host') {
-      const snapshot = config.embeddedHub?.hub.getProjectPages(id);
+      const snapshot = await config.embeddedHub?.hub.getProjectPages(id);
       if (snapshot?.revision === revision) projects = Object.fromEntries(snapshot.pages.flat());
     } else if (config.hubUrl) {
       const key = JSON.stringify([source, currentHubStatsIdentity(config.hubMode), 'allTimeProjects', id, revision]);
