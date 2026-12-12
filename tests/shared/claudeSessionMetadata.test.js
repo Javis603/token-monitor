@@ -1416,13 +1416,19 @@ test('Cowork metadata preserves real scan projects, treats oversized files as un
   assert.equal(cleared.today.sessions['claude:real-proj'].projectLabel, 'other-folder');
 });
 
-function coworkFixture(t) {
+function coworkFixture(t, { transcript = false, progress = false, fallback } = {}) {
   const { collectUsageOnce, localTodayKey } = require('../../src/shared/collector');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-cowork-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const store = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
   fs.mkdirSync(store, { recursive: true });
-  const write = (folders, title = 'Desktop', cwd) => fs.writeFileSync(path.join(store, 'local_other.json'),
+  if (transcript) {
+    const dir = path.join(home, '.claude', 'projects', 'p');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'matched.jsonl'), JSON.stringify({ type: 'custom-title', customTitle: 'Native' }) + '\n');
+  }
+  const file = path.join(store, 'local_other.json');
+  const write = (folders, title = 'Desktop', cwd) => fs.writeFileSync(file,
     JSON.stringify({ cliSessionId: 'matched', title, cwd, userSelectedFolders: folders }));
   let anchor;
   let summary;
@@ -1430,16 +1436,17 @@ function coworkFixture(t) {
     summary = await collectUsageOnce({
       clients: 'claude', homeDir: home, projectsEnabled: true, historyEnabled: false,
       wslScanEnabled: false, osInfo: {}, sessionMetadataDeps: { scopedHome: true },
+      onProgress: progress ? () => {} : undefined, sessionMetadataFallback: fallback,
       todayOnlyAnchor: anchor && { ...anchor, dateKey: localTodayKey(), today: summary.today, month: summary.month, allTime: summary.allTime },
       onAnchorComputed: value => { anchor = value; },
-      runTokscale: async () => ({
+      runTokscale: async ({ flags }) => ({
         entries: [{ client: 'claude', sessionId: 'matched', model: 'claude-opus', input: 10, output: 5, cost: 0.01, workspaceKey: 'w' }],
-        workspaces: workspace ? [{ workspaceKey: 'w', path: workspace }] : []
+        workspaces: workspace && !(progress && flags.includes('--today')) ? [{ workspaceKey: 'w', path: workspace }] : []
       })
     });
     return summary.today.sessions['claude:matched'];
   };
-  return { home, write, collect, anchor: () => anchor, periods: () => [summary.today, summary.month, summary.allTime] };
+  return { home, file, write, collect, anchor: () => anchor, periods: () => [summary.today, summary.month, summary.allTime] };
 }
 
 test('Cowork clears an explicitly emptied selection without replaying the previous catalog project', async (t) => {
@@ -1461,10 +1468,7 @@ test('Cowork clears an explicitly emptied selection without replaying the previo
 });
 
 test('Cowork prefers Desktop over a transcript title and restores the transcript after removal', async (t) => {
-  const { home, write, collect, anchor } = coworkFixture(t);
-  const dir = path.join(home, '.claude', 'projects', 'p');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'matched.jsonl'), JSON.stringify({ type: 'custom-title', customTitle: 'Native' }) + '\n');
+  const { write, collect, anchor } = coworkFixture(t, { transcript: true });
   write(['/work/alpha']);
   assert.equal((await collect()).title, 'Desktop');
   write(['/work/alpha'], ' ');
@@ -1593,4 +1597,62 @@ test('a non-Claude metadata pass never visits the Claude Desktop stores', (t) =>
   });
   assert.equal(row.title, 'Other session');
   assert.deepEqual(visited, []);
+});
+
+test('Cowork progress preserves broader decoded projects with a transcript', async (t) => {
+  const { write, collect, periods } = coworkFixture(t, { transcript: true, progress: true });
+  write(['/work/selected']);
+  await collect('/work/real');
+  assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectLabel), ['selected', 'real', 'real']);
+});
+
+test('Cowork transcript selections propagate on watch ticks and revert to the internal scan on clear', async (t) => {
+  const { write, collect, periods } = coworkFixture(t, { transcript: true });
+  const cwd = '/sessions/one/mnt/outputs';
+  for (const name of ['', 'alpha', 'beta', '']) {
+    write(name ? ['/work/' + name] : [], 'Desktop', cwd);
+    await collect(cwd);
+    assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectLabel), Array(3).fill(name || 'outputs'));
+  }
+});
+
+test('Cowork deletion clears the saved project independently of title', async (t) => {
+  const { file, write, collect, periods } = coworkFixture(t);
+  write(['/work/selected'], '');
+  await collect();
+  fs.unlinkSync(file);
+  await collect();
+  for (const period of periods()) assert.ok(!period.sessions['claude:matched'].projectId);
+});
+
+test('Cowork skips relative selections and ignores ordinary Desktop Code folders', async (t) => {
+  const { file, write, collect } = coworkFixture(t);
+  write(['relative', '/work/real']);
+  assert.equal((await collect()).projectLabel, 'real');
+  const codeFile = file.replace('local-agent-mode-sessions', 'claude-code-sessions');
+  fs.mkdirSync(path.dirname(codeFile), { recursive: true });
+  fs.renameSync(file, codeFile);
+  assert.ok(!(await collect()).projectId);
+});
+
+test('Cowork cold unreadable store keeps its saved title over a transcript', async (t) => {
+  const first = coworkFixture(t, { transcript: true });
+  first.write(['/work/selected']);
+  await first.collect();
+  const cold = coworkFixture(t, { transcript: true, fallback: first.anchor() });
+  fs.writeFileSync(cold.file, '{');
+  const row = await cold.collect();
+  assert.equal(row.title, 'Desktop');
+  assert.equal(row.projectLabel, 'selected');
+});
+
+test('Desktop finds a new ID after atomic replacement without requesting the old ID', (t) => {
+  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { home, file, write } = coworkFixture(t);
+  write(['/work/demo']);
+  const lookup = id => readDesktopSessionMetadata(home, new Set([id])).titles.get(id);
+  assert.equal(lookup('matched'), 'Desktop');
+  fs.writeFileSync(file + '.tmp', JSON.stringify({ cliSessionId: 'replacement', title: 'New' }));
+  fs.renameSync(file + '.tmp', file);
+  assert.equal(lookup('replacement'), 'New');
 });

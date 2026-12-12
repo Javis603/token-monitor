@@ -23,7 +23,8 @@ function sanitizeSelectedFolders(value) {
   for (const item of value) {
     if (typeof item !== 'string') continue;
     const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
+    if (!path.posix.isAbsolute(trimmed) && !/^(?:[a-z]:[\\/]|\\\\)/i.test(trimmed)) continue;
+    if (seen.has(trimmed)) continue;
     seen.add(trimmed);
     folders.push(trimmed);
   }
@@ -56,13 +57,14 @@ function sessionFiles(dir) {
 function readEntry(file, previous, onReadError) {
   try {
     const stat = fs.statSync(file);
-    if (previous && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) return previous;
+    if (previous && previous.ino === stat.ino && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) return previous;
     if (stat.size > MAX_METADATA_FILE_BYTES) {
       onReadError();
       return previous;
     }
     const session = JSON.parse(fs.readFileSync(file, 'utf8'));
     return {
+      ino: stat.ino,
       size: stat.size,
       mtimeMs: stat.mtimeMs,
       cliSessionId: typeof session?.cliSessionId === 'string' ? session.cliSessionId.trim() : '',
@@ -121,11 +123,14 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
   if (!unchanged) {
     const entries = new Map();
     for (const dir of directories.keys()) {
-      for (const file of sessionFiles(dir)) {
-        // Membership changed. Discover new files without re-statting every
-        // unrelated session. Its content is checked when that ID is requested.
+      const files = sessionFiles(dir);
+      // A changed directory with the same members can indicate an atomic
+      // replacement under an existing name, including a change of CLI ID.
+      const revalidate = previous && previous.directories.get(dir) !== directories.get(dir)
+        && files.every(file => previous.entries.has(file));
+      for (const file of files) {
         const cached = previous?.entries.get(file);
-        entries.set(file, cached?.cliSessionId && !sessionIds.has(cached.cliSessionId)
+        entries.set(file, !revalidate && cached?.cliSessionId && !sessionIds.has(cached.cliSessionId)
           ? cached : readEntry(file, cached, onReadError));
       }
     }
@@ -188,7 +193,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
         const existing = metadata.get(id);
         if (existing?.cowork && !cowork) break;
         const title = entry.title || existing?.title || '';
-        const userSelectedFolders = entry.userSelectedFolders ?? existing?.userSelectedFolders;
+        const userSelectedFolders = cowork ? entry.userSelectedFolders : undefined;
         metadata.set(id, { title, userSelectedFolders, cowork, outputCwd: cowork ? entry.outputCwd : '' });
         titles.set(id, title);
       }
