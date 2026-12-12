@@ -288,7 +288,7 @@
   }
 
   /**
-   * Resolves a period object (`today`, `yesterday`, `week`, `last7`, `last30`, `month`, `allTime`)
+   * Resolves a period object (`today`, `last24h`, `yesterday`, `week`, `last7`, `last30`, `month`, `allTime`)
    * from native `source.periods[periodKey]` when available, or derives fixed ranges via
    * `fixedPeriodRanges.fixedPeriodSnapshot` from `historyDaily`.
    *
@@ -299,6 +299,13 @@
    */
   function resolvePeriodData(source, historyDaily, periodKey, options = {}) {
     const todayKey = options.todayKey || fixedPeriodRanges?.localDayKey?.() || '';
+    if (fixedPeriodRanges?.isRolling24h?.(periodKey)) {
+      return fixedPeriodRanges.nativeRangeSnapshot('last24h', source, {
+        todayKey,
+        now: options.nowMs,
+        locale: options.locale
+      })?.period || null;
+    }
     const direct = fixedPeriodRanges?.isDerived(periodKey) && !options.synced
       ? fixedPeriodRanges.nativeRangeSnapshot(periodKey, source, { todayKey, locale: options.locale })?.period
       : source?.periods?.[periodKey] || source?.[periodKey];
@@ -537,9 +544,10 @@
       nowMs,
       synced
     };
-    const localFixed = !synced && fixedPeriodRanges?.isDerived(periodKey);
+    const rolling24h = fixedPeriodRanges?.isRolling24h?.(periodKey) === true;
+    const localFixed = (!synced || rolling24h) && fixedPeriodRanges?.isDerived(periodKey);
     const livePeriod = localFixed
-      ? fixedPeriodRanges.nativeRangeSnapshot(periodKey, stats, rangeOptions)?.period
+      ? fixedPeriodRanges.nativeRangeSnapshot(periodKey, stats, { ...rangeOptions, now: nowMs })?.period
       : stats?.periods?.[periodKey];
     const sessionDeviceIds = localFixed && !livePeriod ? [] : ids;
     /** @type {Map<string, any[]>} */
@@ -2987,11 +2995,12 @@
 
     const synced = isSyncedStatsContext(stats, settings, statsMode);
     const fixed = fixedPeriodRanges?.isDerived(periodKey);
+    const rolling24h = fixedPeriodRanges?.isRolling24h?.(periodKey) === true;
     /** @type {any[]} */
     const deviceHistorySources = synced
       ? fixedPeriodRanges.joinDeviceHistorySources(history?.deviceHistories || [], stats?.devices || [])
       : [];
-    const syncedPage = fixed && synced ? stats?.periods?.[periodKey] : null;
+    const syncedPage = fixed && !rolling24h && synced ? stats?.periods?.[periodKey] : null;
     const pageWindows = stats?.syncedFixedPeriodDeviceWindows?.[periodKey];
     const coveredDevices = syncedPage ? new Set([
       ...Object.keys(pageWindows || {}),
@@ -3008,7 +3017,7 @@
     const uncoveredSnapshots = new Map(deviceHistorySources
       .filter(device => coveredDevices && !coveredDevices.has(device.deviceId))
       .map(device => [device.deviceId, fixedPeriodRanges.fixedPeriodSnapshotFromDevices(periodKey, [device], historyOptions)]));
-    const fixedHistorySnapshot = fixed && synced && !syncedPage
+    const fixedHistorySnapshot = fixed && !rolling24h && synced && !syncedPage
       ? fixedPeriodRanges.fixedPeriodSnapshotFromDevices(periodKey, deviceHistorySources, historyOptions)
       : null;
     let syncedAccounting = syncedPage;
@@ -3086,12 +3095,14 @@
         range: activityRange(todayKey),
         liveUsageDay: periodHasUsage(stats?.periods?.today) ? stats?.periodWindows?.today?.key || todayKey : undefined
       }];
-    const activity = summarizeHeroActivity(
-      accountingExpired || settings.historyEnabled === false || (fixedHistorySnapshot && fixedHistorySnapshot.status !== 'ready')
-        ? []
-        : activitySources,
-      periodKey
-    );
+    const historyActivity = rolling24h
+      ? null
+      : summarizeHeroActivity(
+        accountingExpired || settings.historyEnabled === false || (fixedHistorySnapshot && fixedHistorySnapshot.status !== 'ready')
+          ? []
+          : activitySources,
+        periodKey
+      );
 
     const scopedHistory = selectScopedHistory(history, activeMachine ? activeMachine.deviceId : 'all');
     const aggregatePeriod = freshness.expired ? null : syncedPage
@@ -3117,6 +3128,12 @@
       tokens: aggregateTokens
     };
     const periodData = activeMachine ? (accountingExpired ? null : activeMachine.periodData) : aggregatePeriod;
+    const activity = rolling24h
+      ? {
+          activeTimeMs: null,
+          messages: Number.isFinite(periodData?.messageCount) ? Math.max(0, Math.round(periodData.messageCount)) : null
+        }
+      : historyActivity;
     const selectedHistory = activeMachine ? uncoveredSnapshots.get(activeMachine.deviceId) : null;
     const accountingStatus = activeMachine
       ? (!periodData || (selectedHistory && selectedHistory.status !== 'ready')

@@ -2800,3 +2800,78 @@ test('Trends model selection uses model accounting and recalculates the ledger d
   assert.deepEqual(ledger[1].raw.perModel, { 'gpt-5': { tokens: 30, cost: 2 } });
   assert.deepEqual(usageCharts.dailyBarsChart(selected, { stackBy: 'model', metric: 'cost' }).bars.map(row => row.total), [1, 2, 0]);
 });
+
+test('buildScopedOverview resolves last24h from rolling24hWindow locally and fails closed in multi-device sync', () => {
+  const now = new Date(2026, 11, 9, 9, 25, 0);
+  const nowMs = now.getTime();
+  const window = {
+    todayKey: '2026-12-09',
+    yesterdayKey: '2026-12-08',
+    hour: 9,
+    startHourKey: '2026-12-08 10:00',
+    endHourKey: '2026-12-09 09:00',
+    startsAt: new Date(2026, 11, 8, 10, 0, 0).toISOString(),
+    endsAt: new Date(2026, 11, 9, 10, 0, 0).toISOString(),
+    startsAtMs: new Date(2026, 11, 8, 10, 0, 0).getTime(),
+    endsAtMs: new Date(2026, 11, 9, 10, 0, 0).getTime()
+  };
+  const localStats = {
+    mode: 'local',
+    localDeviceId: 'local-pc',
+    rolling24hWindow: window,
+    devices: [{ deviceId: 'local-pc', periods: { today: { totalTokens: 200, costUsd: 0.2 } } }],
+    periods: {
+      today: { totalTokens: 200, costUsd: 0.2 },
+      last24h: {
+        totalTokens: 750,
+        costUsd: 1.25,
+        messageCount: 14,
+        clients: { codex: 750 },
+        clientCosts: { codex: 1.25 },
+        models: { 'gpt-6.2-sol': 750 },
+        modelCosts: { 'gpt-6.2-sol': 1.25 },
+        last24hSessionsExact: false,
+        sessions: {},
+        projects: {}
+      }
+    }
+  };
+  const overview = model.buildScopedOverview({
+    stats: localStats,
+    history: { daily: [{ date: '2026-12-08', tokens: 9999, activeTimeMs: 600000, messages: 99 }] },
+    periodKey: 'last24h',
+    selectedDeviceId: 'all',
+    settings: { deviceId: 'local-pc', hubMode: 'local', locale: 'zh-CN' },
+    statsMode: 'local',
+    nowMs
+  });
+  assert.equal(overview.hero.accountingStatus, 'ready');
+  assert.equal(overview.hero.tokens, 750);
+  assert.equal(overview.hero.cost, 1.25);
+  assert.equal(overview.hero.messages, 14);
+  assert.equal(overview.hero.activeTimeMs, null);
+
+  const syncedOverview = model.buildScopedOverview({
+    stats: {
+      mode: 'sync',
+      devices: [
+        { deviceId: 'local-pc', periods: { today: { totalTokens: 200 } } },
+        { deviceId: 'remote-mac', periods: { today: { totalTokens: 300 } } }
+      ],
+      periods: { today: { totalTokens: 500 } }
+    },
+    history: {
+      fixedPeriods: { historyTransportAvailable: true },
+      deviceHistories: [
+        { deviceId: 'local-pc', historyAvailable: true, history: { daily: [{ date: '2026-12-08', tokens: 500 }] } },
+        { deviceId: 'remote-mac', historyAvailable: true, history: { daily: [{ date: '2026-12-08', tokens: 600 }] } }
+      ]
+    },
+    periodKey: 'last24h',
+    selectedDeviceId: 'all',
+    settings: { deviceId: 'local-pc', hubMode: 'client', locale: 'zh-CN' },
+    statsMode: 'sync',
+    nowMs
+  });
+  assert.equal(syncedOverview.hero.accountingStatus, 'unavailable');
+});

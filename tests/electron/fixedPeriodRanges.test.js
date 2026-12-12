@@ -22,7 +22,49 @@ test('custom period tabs keep a unique supported order or fall back to the legac
     ['week', 'last7', 'yesterday']);
   assert.deepEqual(ranges.normalizePeriodTabOrder(['allTime', 'month', 'week', 'today', 'last30', 'last7', 'yesterday']),
     ['allTime', 'month', 'week', 'today', 'last30', 'last7']);
-  assert.deepEqual(ranges.PERIOD_TAB_OPTIONS.map(ranges.displayLabel), ['DAY', 'YDAY', 'WEEK', '7D', 'MONTH', '30D', 'TOTAL']);
+  assert.deepEqual(ranges.PERIOD_TAB_OPTIONS.map(ranges.displayLabel), ['DAY', '24H', 'YDAY', 'WEEK', '7D', 'MONTH', '30D', 'TOTAL']);
+});
+
+test('last24h resolves from matching rolling24hWindow, rejects stale hours, and never fabricates from daily History', () => {
+  const now = new Date(2026, 11, 9, 9, 25, 0);
+  const window = {
+    todayKey: '2026-12-09',
+    yesterdayKey: '2026-12-08',
+    hour: 9,
+    startHourKey: '2026-12-08 10:00',
+    endHourKey: '2026-12-09 09:00',
+    startsAt: new Date(2026, 11, 8, 10, 0, 0).toISOString(),
+    endsAt: new Date(2026, 11, 9, 10, 0, 0).toISOString(),
+    startsAtMs: new Date(2026, 11, 8, 10, 0, 0).getTime(),
+    endsAtMs: new Date(2026, 11, 9, 10, 0, 0).getTime()
+  };
+  const stats = {
+    rolling24hWindow: window,
+    periods: {
+      last24h: { totalTokens: 500, costUsd: 1.5, last24hSessionsExact: false, sessions: {}, projects: {} }
+    }
+  };
+  const ready = ranges.nativeRangeSnapshot('last24h', stats, { now });
+  assert.equal(ready?.status, 'ready');
+  assert.equal(ready?.native, true);
+  assert.equal(ready?.detailsAvailable, false);
+  assert.equal(ready?.period.totalTokens, 500);
+  assert.equal(ranges.supportsBreakdown('last24h', 'tool', { native: true, detailsAvailable: false }), true);
+  assert.equal(ranges.supportsBreakdown('last24h', 'model', { native: true, detailsAvailable: false }), true);
+  assert.equal(ranges.supportsBreakdown('last24h', 'session', { native: true, detailsAvailable: false }), false);
+  assert.equal(ranges.supportsBreakdown('last24h', 'project', { native: true, detailsAvailable: false }), false);
+  assert.equal(ranges.supportsBreakdown('last24h', 'session', { native: true, detailsAvailable: true }), true);
+  assert.equal(ranges.supportsBreakdown('last24h', 'project', { native: true, detailsAvailable: true }), true);
+
+  // Stale hour drops the snapshot until the next hour tick lands.
+  assert.equal(ranges.nativeRangeSnapshot('last24h', stats, { now: new Date(2026, 11, 9, 10, 0, 1) }), null);
+
+  // Daily History cannot produce a rolling 24h window.
+  assert.equal(ranges.rangeForSelection('last24h', { now }), null);
+  assert.equal(ranges.fixedPeriodSnapshot('last24h', { historyAvailable: true, daily: [] }).reason, 'last24hUnavailable');
+  assert.equal(ranges.fixedPeriodSnapshotFromDevices('last24h', [], { historyAvailable: true }).reason, 'last24hLocalOnly');
+  assert.equal(ranges.slotForSelection('last24h'), 'month');
+  assert.equal(ranges.normalizeMonthMode('last24h'), 'last24h');
 });
 
 function day(date, tokens, client = 'claude', model = 'opus') {

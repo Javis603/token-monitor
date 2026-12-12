@@ -52,7 +52,7 @@ test('the middle-slot menu and Settings expose the same fixed choices', () => {
   const html = read('index.html');
   const menu = html.slice(html.indexOf('id="monthPeriodMenu"'), html.indexOf('class="actions-hotspot"'));
   const setting = html.slice(html.indexOf('id="periodMonthModeInput"'), html.indexOf('</select>', html.indexOf('id="periodMonthModeInput"')));
-  const expected = ['month', 'yesterday', 'week', 'last7', 'last30'];
+  const expected = ['month', 'last24h', 'yesterday', 'week', 'last7', 'last30'];
   assert.deepEqual([...menu.matchAll(/data-fixed-period="([^"]+)"/g)].map((match) => match[1]), expected);
   assert.deepEqual([...setting.matchAll(/option value="([^"]+)"/g)].map((match) => match[1]), expected);
 });
@@ -65,7 +65,7 @@ test('fixed-period menu follows the glass theme and keeps labels left aligned', 
   const boot = read('floatingBubbleBoot.js');
   assert.ok(html.indexOf('src="fixedPeriodRanges.js"') < html.indexOf('src="app.js"'));
   assert.match(html, /id="monthPeriodMenu" class="view-switcher-menu period-menu hidden"/);
-  assert.equal((html.match(/class="view-switcher-menu-item"/g) || []).length, 5);
+  assert.equal((html.match(/class="view-switcher-menu-item"/g) || []).length, 6);
   assert.match(css, /\.view-switcher-menu-item\s*\{[^}]*font-size:\s*0\.6875rem;[^}]*text-align:\s*left;/s);
   assert.ok(css.lastIndexOf('.period-menu {') > css.indexOf('.view-switcher-menu {'));
   assert.match(css, /\.titlebar\.period-menu-open\s*\{\s*z-index:\s*13;/);
@@ -95,7 +95,7 @@ test('fixed-period menu follows the glass theme and keeps labels left aligned', 
   assert.match(app, /fixedPeriodSnapshotFromDevices\(state\.period, fixedPeriodSources\(\), \{[\s\S]*?locale: currentCalendarLocale\(\)/);
   assert.match(app, /isDerived\(next\) && state\.fixedPeriodHistoryFailed[\s\S]*?warmFixedPeriodHistory\(\{ retryFailed: true, renderOnComplete: true \}\)/);
   assert.match(app, /fixedPeriodHistorySignature !== signature[\s\S]*?\|\| state\.fixedPeriodHistoryBusy\) \{[\s\S]*?void loadFixedPeriodHistory\(\);/);
-  assert.match(boot, /\['today', 'month', 'yesterday', 'week', 'last7', 'last30', 'allTime'\]\.includes\(period\)/);
+  assert.match(boot, /\['today', 'month', 'last24h', 'yesterday', 'week', 'last7', 'last30', 'allTime'\]\.includes\(period\)/);
   assert.match(app, /function fixedPeriodDevices\(\)/);
   assert.match(app, /devicesForReadySnapshot\(state\.fixedPeriodSnapshot, state\.period, localDevice\)/);
   assert.match(app, /fixedPeriodSnapshotFromDevices\(state\.period, fixedPeriodSources\(\)/);
@@ -132,7 +132,7 @@ test('the Settings default uses the standard title-control-description row', () 
 
 test('cold-start boot restores every fixed middle-slot selection', () => {
   const boot = read('floatingBubbleBoot.js');
-  for (const period of ['week', 'last7', 'last30']) {
+  for (const period of ['last24h', 'yesterday', 'week', 'last7', 'last30']) {
     const window = { location: { search: `?period=${period}&breakdown=home` } };
     const document = { documentElement: { classList: { add() {} } } };
     vm.runInNewContext(boot, { document, URLSearchParams, window });
@@ -156,6 +156,8 @@ test('a pending local scan shows loading copy for missing range details', () => 
   state.stats = {};
   assert.equal(context.fixedPeriodMessageKey(ready, 'session'), 'periodRange.sessionUnavailable');
   assert.equal(context.fixedPeriodMessageKey(ready, 'project'), 'periodRange.projectUnavailable');
+  assert.equal(context.fixedPeriodMessageKey({ status: 'unavailable', reason: 'last24hLocalOnly' }), 'periodRange.last24hLocalOnly');
+  assert.equal(context.fixedPeriodMessageKey({ status: 'unavailable', reason: 'last24hUnavailable' }), 'periodRange.last24hUnavailable');
 });
 
 // Runs the real renderAppContent with every other renderer name stubbed, and

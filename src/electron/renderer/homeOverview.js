@@ -460,7 +460,7 @@
   // active days and current streak remain the retained-history values users know.
   function activityStatsForPeriod({ period, fixedSnapshot, daily, historySummary, todayKey } = {}) {
     const history = historySummary && typeof historySummary === 'object' ? historySummary : {};
-    if (fixedSnapshot?.status === 'ready') {
+    if (fixedSnapshot?.status === 'ready' && fixedSnapshot.summary) {
       return {
         activeDays: finiteNumber(history.activeDays) || 0,
         currentStreak: finiteNumber(history.currentStreak) || 0,
@@ -468,7 +468,7 @@
         peakDayTokens: finiteNumber(fixedSnapshot.summary?.peakDayTokens) || 0
       };
     }
-    if (period === 'allTime') {
+    if (period === 'allTime' || period === 'last24h') {
       return {
         activeDays: finiteNumber(history.activeDays) || 0,
         currentStreak: finiteNumber(history.currentStreak) || 0,
