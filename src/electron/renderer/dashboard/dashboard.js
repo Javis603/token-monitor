@@ -3719,7 +3719,7 @@ function openDrawer(payload) {
             : t('sessions.subagent');
           sections.push(
             `<div class="dash-drawer-section-title">${escapeHtml(heading)}</div>`
-            + childEntries.slice(0, 50).map((item) => renderMemberRow(item.member, item.index)).join('')
+            + childEntries.map((item) => renderMemberRow(item.member, item.index)).join('')
           );
         }
         return sections.join('');

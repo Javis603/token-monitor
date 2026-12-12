@@ -638,6 +638,13 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.doesNotMatch(skylineJs, /<[a-z][^>]*\sstyle\s*=/i, 'CSP forbids inline style attributes in activitySkyline3d.js');
 });
 
+test('dashboard drawer scrolls long groups without clipping the member rows', () => {
+  const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
+  assert.match(css, /\.dash-drawer\s*\{[^}]*\n\s*height:\s*auto\s*;/);
+  assert.match(css, /\.dash-drawer-body\s*\{[^}]*overflow-y:\s*auto\s*;/);
+  assert.match(css, /\.dash-drawer-body\s*>\s*\.dash-drawer-member-row\s*\{[^}]*flex-shrink:\s*0\s*;/);
+});
+
 test('Dashboard Live Speed keeps the rate readout when a session runs without fresh output', () => {
   const els = {
     velocity: {}, velocityStatusText: {}, velocityValue: {}, velocitySecondary: {}
@@ -3578,6 +3585,19 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   context.__settingsHandler({ sessionTitlesEnabled: true });
   assert.match(drawerBody.innerHTML, /Child Helper/);
   assert.equal(detailCalls.length, 1);
+
+  const mainMember = groupedParent.groupRows.find((row) => row.groupRole === 'main');
+  const childMember = groupedParent.groupRows[childIdx];
+  const subagentCount = 60;
+  const groupRows = [mainMember, ...Array.from({ length: subagentCount }, (_, idx) => ({
+    ...childMember, sessionId: `child-${idx + 1}`, title: `Worker ${idx + 1}`
+  }))];
+  context.openDrawer({ kind: 'session', session: { ...groupedParent, subagentCount, groupRows } });
+  assert.match(drawerSubtitle.textContent, /60 subagents/);
+  const memberIndices = [...drawerBody.innerHTML.matchAll(/data-drawer-member-idx="(\d+)"/g)]
+    .map(([, idx]) => Number(idx));
+  assert.deepEqual(memberIndices, groupRows.map((_, idx) => idx), 'every member is rendered in order');
+  assert.match(drawerBody.innerHTML, /Worker 60/);
 });
 
 test('dashboard Trends and device selector recover to All Devices when selected device disappears from fleet', () => {

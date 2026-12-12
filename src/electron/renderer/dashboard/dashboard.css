@@ -2800,6 +2800,10 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   gap: 14px;
 }
 
+.dash-drawer-body > .dash-drawer-member-row {
+  flex-shrink: 0;
+}
+
 .dash-drawer-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
