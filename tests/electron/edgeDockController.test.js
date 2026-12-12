@@ -17,6 +17,7 @@ class FakeWebContents extends EventEmitter {
 
   send(channel, payload) {
     this.messages.push({ channel, payload });
+    FakeWebContents.onSend?.(this, channel, payload);
   }
 
   setWindowOpenHandler() {}
@@ -171,6 +172,13 @@ function createFixture(options = {}) {
   }];
   const screen = new FakeScreen(displays);
   const ipcMain = new FakeIpcMain();
+  // Like the page, a bubble commits a reading once main has placed its card and
+  // then reports it painted. `paintBubble: false` withholds the report.
+  FakeWebContents.onSend = (webContents, channel, payload) => {
+    if (options.paintBubble === false || channel !== 'edgeDock:render' || payload?.surface !== 'bubble') return;
+    if (!payload.cell || payload.placed?.cellId !== payload.cell.id) return;
+    ipcMain.emit('edgeDock:bubblePainted', { sender: webContents }, { reveal: payload.reveal, cellId: payload.cell.id });
+  };
   const powerMonitor = new EventEmitter();
   const placements = [];
   const maskWindows = [];
@@ -3603,6 +3611,52 @@ test('reopening a dismissed card starts a new reveal without moving from the old
   const reopened = paintedCardBounds(card);
   assert.notEqual(reopened.y, oldBounds.y);
   assert.equal(reopened.height, 300, 'new geometry is placed directly before fading in');
+});
+
+test('an opening card stays transparent until the page reports its placed reading painted', (t) => {
+  const fixture = createFixture({ paintBubble: false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const painted = payload => fixture.ipcMain.emit('edgeDock:bubblePainted', { sender: card.webContents }, payload);
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 1 });
+  const { reveal } = sentPayload(card, 'bubble');
+  painted({ reveal, cellId: 'codex' });
+  assert.equal(card.opacity, 0, 'a report before placement is ignored');
+  fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 220 });
+  assert.equal(sentPayload(card, 'bubble').placed.cellId, 'codex');
+  assert.equal(card.opacity, 0, 'placement alone does not present the previous frame');
+  painted({ reveal: reveal - 1, cellId: 'codex' });
+  painted({ reveal, cellId: 'claude' });
+  fixture.ipcMain.emit('edgeDock:bubblePainted', { sender: rail.webContents }, { reveal, cellId: 'codex' });
+  assert.equal(card.opacity, 0, 'stale, mismatched or foreign reports are ignored');
+  painted({ reveal, cellId: 'codex' });
+  assert.equal(card.opacity, 1);
+});
+
+test('a reveal during the dismissal fade starts from a transparent window', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  const hover = (cellIndex) => {
+    const layout = sentPayload(rail, 'rail').cellLayout;
+    fixture.screen.point = { x: rail.bounds.x + rail.bounds.width / 2,
+      y: rail.bounds.y + layout.tops[cellIndex] + layout.heights[cellIndex] / 2 };
+    fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex });
+  };
+  hover(0);
+  fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'claude', height: 180 });
+  advance(400);
+  assert.equal(card.opacity, 1);
+  fixture.screen.point = { x: 600, y: 800 };
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: card.webContents });
+  advance(32);
+  assert.ok(card.opacity > 0 && card.opacity < 1, 'the dismissal is still fading out');
+  hover(1);
+  assert.equal(card.opacity, 0, 'the previous reading is not moved while still visible');
+  fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 260 });
+  advance(400);
+  assert.equal(card.opacity, 1);
 });
 
 test('detail card motion stops on dismissal and reduced motion switches directly', (t) => {

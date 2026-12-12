@@ -1417,22 +1417,27 @@ function createDisplayDock(deps, fixedDisplay) {
 
   function showBubble(cellIndex) {
     if (bubbleCell !== cellIndex) spendTooltip.close();
-    if (!bubbleVisible) bubbleReveal += 1;
+    if (!bubbleVisible) {
+      bubbleReveal += 1;
+      // A reveal starts transparent: placing it under a dismissal still fading
+      // out would move the previous reading to the new position.
+      if (alive(windows.bubble) && windows.bubble.getOpacity() > 0) setVisible('bubble', false, 0);
+    }
     bubbleCell = cellIndex;
     // Reopening the card that was last shown produces the same payload as the
     // one already sent, which the render de-duplication would swallow, and then
-    // nothing would ever report a size to reveal it. Send it again, and reveal
+    // nothing would ever report a size to reveal it. Send it again, and place it
     // straight away when the window is already sized for this card.
-    lastSent.bubble = '';
-    render('bubble');
-    render('rail');
     const cellId = cells[cellIndex]?.id;
     if (cellId && bubblePlaced?.cellId === cellId && bubblePlaced.historyAnchor === undefined) {
       bubbleHeight = bubblePlaced.height;
       placeBubble();
     }
-    // Positioned and revealed once the renderer reports its content height, so
-    // the card never appears at a stale size or position.
+    lastSent.bubble = '';
+    render('bubble');
+    render('rail');
+    // Positioned once the renderer reports its content height and revealed once
+    // that reading has painted, so the card never appears stale or empty.
   }
 
   function invalidateBubblePlacement() {
@@ -1507,10 +1512,9 @@ function createDisplayDock(deps, fixedDisplay) {
     } else {
       paintBubble(target);
     }
-    if (!bubbleVisible) {
-      bubbleVisible = true;
-      setVisible('bubble', true, FADE_IN_MS);
-    }
+    // An opening card stays transparent until the page reports this reveal
+    // painted (edgeDock:bubblePainted). Fading in on the size report would
+    // present the window's previous frame, then an empty card, before the reading.
   }
 
   function applyEffects(effects, options = {}) {
@@ -1750,6 +1754,13 @@ function createDisplayDock(deps, fixedDisplay) {
     ipc.on('edgeDock:railPainted', (event, payload) => {
       if (surfaceFor(event.sender) !== 'rail' || railUnfurl?.startedAt !== null || payload?.reveal !== railUnfurl.reveal) return;
       railUnfurl.startedAt = Date.now();
+    });
+    ipc.on('edgeDock:bubblePainted', (event, payload) => {
+      if (surfaceFor(event.sender) !== 'bubble' || bubbleVisible || !railVisible || bubbleCell === null
+        || payload?.reveal !== bubbleReveal || payload.cellId !== cells[bubbleCell]?.id
+        || bubblePlaced?.cellId !== payload.cellId) return;
+      bubbleVisible = true;
+      setVisible('bubble', true, FADE_IN_MS);
     });
     ipc.on('edgeDock:peekPainted', (event, payload) => {
       if (surfaceFor(event.sender) !== 'peek' || !peekPaintPending

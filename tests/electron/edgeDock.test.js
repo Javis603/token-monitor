@@ -161,7 +161,7 @@ test('a card commits after its reported height is clamped to the work area', () 
         const { root, contentLayer, stagingLayer, providerCard, statCard, fitCardTotal,
           clampBreakdownList, reserveAccountHeight, bridge, commitCard } = deps;
         const dockHistory = null;
-        let observedResizableCard = null;
+        let observedResizableCard = null, cardPaintReport = 0;
         const bubbleSizeObserver = null, pluginContent = null;
         const cardDom = { reconcile: (_previous, next) => next }, cardResetAnimator = { capture() {} }, pendingResetSnapshots = new WeakMap();
         ${source}
@@ -269,13 +269,14 @@ test('reopening hides the previous reading before a delayed placement acknowledg
   const document = { createElement: tag => new Element(tag, document) };
   const contentLayer = document.createElement('div'), stagingLayer = document.createElement('div');
   const root = document.createElement('main'); root.append(contentLayer, stagingLayer);
-  const reports = [], switches = [];
+  const reports = [], switches = [], painted = [], frames = [];
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const commitSource = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
   const renderSource = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
   const renderBubble = Function('deps', `
-    const { document, root, contentLayer, stagingLayer, reports, switches } = deps;
+    const { document, root, contentLayer, stagingLayer, reports, switches, painted, frames } = deps;
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
+    const requestAnimationFrame = callback => frames.push(callback);
     const CARD_SCROLL_SELECTOR = '.scroll';
     const overflowText = { refresh() {}, preserveReading() {} };
     const cardResetAnimator = { capture() {}, animate() {} };
@@ -290,7 +291,8 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     };
     const statCard = providerCard;
     const fitCardTotal = () => {}, clampBreakdownList = () => {}, reserveAccountHeight = () => {};
-    const bridge = { reportBubbleSize: (cellId, height) => reports.push({ cellId, height }) };
+    const bridge = { reportBubbleSize: (cellId, height) => reports.push({ cellId, height }),
+      bubblePainted: (reveal, cellId) => painted.push([reveal, cellId]) };
     const pluginContent = null, bubbleSizeObserver = null;
     const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
     const dockHistory = null;
@@ -299,7 +301,8 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     ${commitSource}
     ${renderSource}
     return renderBubble;
-  `)({ document, root, contentLayer, stagingLayer, reports, switches, cardLayoutApi });
+  `)({ document, root, contentLayer, stagingLayer, reports, switches, painted, frames, cardLayoutApi });
+  const flushFrames = () => { while (frames.length) frames.shift()(); };
   const today = { id: 'today', kind: 'stat', height: 180 };
   const month = { id: 'month', kind: 'stat', height: 240 };
   const paint = (cell, reveal, placed) => renderBubble({ side: 'right', cell, reveal, placed });
@@ -312,15 +315,29 @@ test('reopening hides the previous reading before a delayed placement acknowledg
   assert.deepEqual(reports, [placed(month)]);
   assert.equal(contentLayer.children[0], old, 'retain DOM until the measured size is accepted');
   assert.equal(old.style.visibility, 'hidden', 'old content cannot flash while waiting for placement');
+  flushFrames();
+  painted.length = 0;
   paint(month, 2, placed(month));
   const current = contentLayer.children[0];
   assert.equal(current.dataset.cellId, 'month');
   assert.notEqual(current.style.visibility, 'hidden', 'the committed reading is visible');
   assert.equal(switches.at(-1), true, 'reopening does not crossfade the hidden old reading');
+  assert.deepEqual(painted, [], 'the opening is reported only after the committed reading has painted');
+  // A data refresh re-measures the card before that report fires.
+  const taller = { ...month, height: 300 };
+  paint(taller, 2, null);
+  flushFrames();
+  assert.deepEqual(painted, [], 'a re-measured card drops the paint report of the reading it replaces');
+  paint(taller, 2, placed(taller));
+  flushFrames();
+  assert.deepEqual(painted, [[2, 'month']], 'the painted opening reports its reveal and card');
   paint(today, 2, placed(month));
   assert.notEqual(current.style.visibility, 'hidden', 'a continuous switch keeps the current reading visible while measuring');
   paint(today, 2, placed(today));
   assert.equal(switches.at(-1), false, 'continuous switches retain their animation');
+  paint(month, 2, placed(month));
+  flushFrames();
+  assert.deepEqual(painted, [[2, 'month'], [2, 'month']], 'a commit superseded before it painted is not reported');
 });
 
 test('a no-cell payload unmounts committed and staged plugin cards and removes their header actions', async () => {
@@ -3813,7 +3830,7 @@ for (const kind of ['provider', 'stat']) {
       };
       const root = el('main', ''), contentLayer = el('div', ''), stagingLayer = el('div', '');
       root.append(contentLayer, stagingLayer);
-      const reports = [];
+      const reports = [], painted = [];
       let mounts = 0;
       const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
       const source = dock.slice(dock.indexOf('const cardSwitch ='), dock.indexOf('const bubbleSizeObserver ='));
@@ -3825,7 +3842,7 @@ for (const kind of ['provider', 'stat']) {
         } };
         const { document, el, root, contentLayer, stagingLayer, bridge, pluginHost } = deps;
         const surface = 'bubble', CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list', BREAKDOWN_VISIBLE_ROWS = 6;
-        const prefersReducedMotion = () => false;
+        const prefersReducedMotion = () => false, requestAnimationFrame = () => {};
         const animateSessionActivity = () => {};
         const overflowText = { refresh() {}, preserveReading() {} };
         const cardResetAnimator = { capture() {}, animate() {} };
@@ -3838,7 +3855,7 @@ for (const kind of ['provider', 'stat']) {
         ${source}
         return { renderBubble };
       `)({ cardLayoutApi, cardSwitchApi: require('../../src/electron/renderer/cardSwitch'), document, el, root, contentLayer, stagingLayer,
-        bridge: { reportBubbleSize: (id, height) => reports.push({ id, height }) },
+        bridge: { reportBubbleSize: (id, height) => reports.push({ id, height }), bubblePainted: (reveal, id) => painted.push([reveal, id]) },
         pluginHost: { state: () => ({ title: 'Plugin reading' }), mount: body => { mounts++; body.textContent = 'Live plugin content'; } }
       });
       const plugin = { id: 'plugin', kind: 'plugin', ref: 'fixture/view' };
@@ -3872,10 +3889,16 @@ for (const kind of ['provider', 'stat']) {
       assert.equal(mounts, mounted);
       await Promise.resolve();
       assert.deepEqual(contentLayer.children, [active], 'rapid selection cancels the outgoing copy without removing the live plugin');
+      await new Promise(resolve => setTimeout(resolve, 60));
+      renderBubble({ side: 'right', cell: plugin, reveal: 1, placed: { cellId: plugin.id, height: 180 } });
+      painted.length = 0;
       renderBubble({ side: 'right', cell: plugin, reveal: 2, placed: { cellId: plugin.id, height: 180 } });
       assert.equal(contentLayer.children[0], active, 'reopening retains the selected plugin mount');
       assert.notEqual(active.style.visibility, 'hidden', 'retained plugin content is restored on reopening');
       assert.equal(mounts, mounted);
+      renderBubble({ side: 'right', cell: plugin, reveal: 2, placed: { cellId: plugin.id, height: 180 } });
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.deepEqual(painted, [[2, plugin.id]], 'only the latest commit of the reopened plugin reports its reveal painted');
     });
   }
 }
