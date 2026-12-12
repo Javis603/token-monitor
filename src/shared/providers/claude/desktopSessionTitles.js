@@ -199,7 +199,8 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
   let complete = true;
   let hasStore = false;
   const onReadError = () => { complete = false; };
-  for (const root of sessionRoots(homeDir, localAppData, onReadError)) {
+  const roots = sessionRoots(homeDir, localAppData, onReadError);
+  for (const root of roots) {
     let store = rootCache.get(root);
     try {
       const accounts = childDirs(root);
@@ -215,10 +216,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
       onReadError();
     }
     if (!store) continue;
-    // While an incomplete file could be a saved session, a confirmed
-    // deletion must survive intervening lookups for other IDs.
-    const incomplete = store.byId.has('');
-    if (incomplete) onReadError();
+    if (store.byId.has('')) onReadError();
     const cowork = path.basename(root) === 'local-agent-mode-sessions';
     for (const id of sessionIds) {
       if (store.removedSessionIds.has(id)) removedSessionIds.add(id);
@@ -231,8 +229,10 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
         metadata.set(id, { title, userSelectedFolders, cowork, outputCwd: cowork ? entry.outputCwd : '' });
       }
     }
-    if (!incomplete) store.removedSessionIds.clear();
   }
+  // A partial read in any Desktop store keeps misses ambiguous. Preserve
+  // confirmed deletions across unrelated lookups until all stores are readable.
+  if (complete) for (const root of roots) rootCache.get(root)?.removedSessionIds.clear();
   // No accessible store is not evidence that a previously saved title is gone.
   // A successfully listed root can still confirm removal of a known file even
   // when an unrelated file is unreadable. Never revive those removed entries.
