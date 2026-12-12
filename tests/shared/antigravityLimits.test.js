@@ -71,6 +71,31 @@ for (const version of ['1.5.21', '1.5.22']) test(`Antigravity ${version} publish
   assert.equal(row.windows[0].remainingPercent, 75);
 });
 
+for (const inAgent of [false, true]) test(`Antigravity quota uses the expected token store (agent=${inAgent})`, async (t) => {
+  const { deps } = fakeQuotaCli(t, 1);
+  const fileStorage = 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE';
+  const proxy = 'http://localhost:12345';
+  const inherited = Object.freeze({
+    ...deps.env,
+    [fileStorage]: '1',
+    ...(inAgent ? { ANTIGRAVITY_AGENT: '1' } : {})
+  });
+  const runCli = deps.execFile;
+  deps.env = inherited;
+  deps.resolveLimitsCliEnv = async env => Object.freeze({ ...env, HTTPS_PROXY: proxy });
+  deps.execFile = (command, args, options, callback) => {
+    assert.equal(options.env[fileStorage], inAgent && process.platform === 'darwin' ? undefined : '1');
+    assert.equal(options.env.HTTPS_PROXY, proxy);
+    return runCli(command, args, options, callback);
+  };
+
+  const pending = fetchAntigravityLimits({ antigravityQuotaSource: 'cli' }, deps);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1);
+  assert.equal((await pending).status, 'ok');
+  assert.equal(inherited[fileStorage], '1');
+});
+
 test('Antigravity CLI quota still times out and is killed on caller abort', async (t) => {
   const { deps, kills } = fakeQuotaCli(t, 20_001);
   const pending = fetchAntigravityLimits({ antigravityQuotaSource: 'cli' }, deps);
