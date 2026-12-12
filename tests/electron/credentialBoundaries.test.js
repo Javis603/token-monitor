@@ -6,6 +6,8 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { limitProviderEntry } = require('../../src/shared/limits/registry');
+const { parseLimitProviders } = require('../../src/shared/limits/collector');
+const { accountKey: antigravityAccountKey } = require('../../src/shared/providers/antigravity/oauth');
 const { normalizePluginAuthorSkin } = require('../../src/electron/plugins/runtime');
 const { networkProxySource } = require('../../src/electron/networkProxy');
 const { hubProfilesForRenderer } = require('../../src/electron/hubProfiles');
@@ -50,6 +52,9 @@ test('the main settings IPC projection hides provider secrets while retaining co
   settings.icloudWriterId = 'private-writer-id';
   settings.icloudRetiredDeviceIds = ['private-retired-device'];
   settings.syncContentState = { privateCleanupState: true };
+  settings.limitProviders = 'antigravity';
+  settings.antigravityQuotaSource = 'auto';
+  settings.antigravityLocalAccount = { accountEmail: ' Local@Example.com ', seenAt: '2026-11-25T00:00:00.000Z' };
   settings.archivedClientUsage = { version: 1, clients: { retired: { privateSentinel: 'private-archive-sentinel' } } };
   Object.assign(settings, { edgeDockAllDisplays: true, edgeDockSide: 'right', edgeDockAllDisplaysSide: 'left' });
   settings.edgeDockDisplayPlacements = { 1: { side: 'right', offset: 0.25, floatingX: null } };
@@ -63,7 +68,7 @@ test('the main settings IPC projection hides provider secrets while retaining co
   // are fixtures; this is not an Electron runtime test. The extracted source has
   // no source map and deliberately receives no credit against main.js coverage.
   const project = vm.runInNewContext(`${main.slice(start, end)}; settingsForRenderer`, {
-    settings, mainWindow: null, windowsAppliedBackdrop: () => 'transparent', windowsBackdropFallback: () => false,
+    settings, parseLimitProviders, antigravityAccountKey, mainWindow: null, windowsAppliedBackdrop: () => 'transparent', windowsBackdropFallback: () => false,
     edgeDockSideForMode: require('../../src/electron/edgeDock/geometry').edgeDockSideForMode,
     networkProxySource, normalizePluginAuthorSkin, credentialSettingsForRenderer, hubProfilesForRenderer, accountFieldProjection, accountStatusProjection,
     limitAccountFormsForRenderer,
@@ -96,6 +101,9 @@ test('the main settings IPC projection hides provider secrets while retaining co
   assert.equal(projected.icloudWriterId, undefined);
   assert.equal(projected.icloudRetiredDeviceIds, undefined);
   assert.equal(projected.syncContentState, undefined);
+  assert.deepEqual(projected.antigravityLocalAccount, {
+    provider: 'antigravity', accountEmail: 'local@example.com', accountKey: antigravityAccountKey('local@example.com')
+  });
   assert.equal(projected.archivedClientUsage, undefined);
   for (const form of Object.values(projected.limitAccountForms)) {
     for (const field of form.fields || []) {
@@ -105,4 +113,14 @@ test('the main settings IPC projection hides provider secrets while retaining co
   }
   assert.equal(projected.language, 'en');
   assert.deepEqual(settings, snapshot);
+  settings.antigravityQuotaSource = 'cli';
+  assert.equal(project().antigravityLocalAccount, null);
+  settings.antigravityQuotaSource = 'oauth';
+  assert.equal(project().antigravityLocalAccount, null);
+  settings.antigravityQuotaSource = 'auto';
+  settings.limitsEnabled = false;
+  assert.equal(project().antigravityLocalAccount, null);
+  settings.limitsEnabled = true;
+  settings.limitProviders = 'codex';
+  assert.equal(project().antigravityLocalAccount, null);
 });

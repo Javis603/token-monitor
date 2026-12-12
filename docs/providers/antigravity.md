@@ -132,6 +132,8 @@ Local quota comes from the grouped quota summary. If a source cannot provide a u
 
 Identity lookup may fail while quota lookup succeeds. Such a row is valid but anonymous; it must remain device-scoped during hub aggregation. Do not give anonymous RPC rows a cross-device-stable fallback key, because two unrelated Google accounts could otherwise collapse into one row. An anonymous local row also cannot be safely matched to a managed OAuth account, so both rows may be visible until local identity becomes available.
 
+In **Auto** mode, the Subscriptions account picker can select the last local RPC sign-in after a restart, including while the language server is closed or its quota reading has no account email. The desktop remembers the email on this device, combines it with matching linked accounts, and updates it when a different local sign-in is confirmed. Remembering the email does not publish a quota reading to Limits or the Hub. A subscription with a saved account identity keeps that identity if the account is unavailable and can be rebound explicitly in the editor.
+
 ### Standalone OAuth
 
 The Electron main process owns the browser OAuth flow:

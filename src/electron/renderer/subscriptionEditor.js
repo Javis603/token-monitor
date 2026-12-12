@@ -71,9 +71,12 @@
       const account = { provider: subscription.provider, status: 'notConfigured', windows: [],
         accountKey: binding.accountKey || '', accountEmail: binding.accountEmail || '', accountName: binding.profileName || '' };
       // Token/cookie-based providers heal rotated keys against the observed pool
-      // before a saved-only row can claim the obsolete exact key.
+      // before a saved-only row can claim the obsolete exact key. Antigravity
+      // can also match a saved email to the remembered local account.
+      const isAntigravity = subscription.provider === 'antigravity';
+      if (hasUnspecifiedAccount(subscription)) continue;
       const healed = subscription.provider === 'workbuddy' ? null
-        : subscriptionApi.matchProviderAccount(subscription, knownLive);
+        : subscriptionApi.matchProviderAccount(subscription, isAntigravity ? known : knownLive);
       const existing = healed || known.find((/** @type {any} */ provider) => {
         if (provider.provider !== account.provider) return false;
         if (account.accountKey) return accountIdentityApi.accountKeyFamily(provider).has(account.accountKey);
@@ -101,8 +104,9 @@
     }
     const visible = known.filter((/** @type {any} */ provider) => {
       if (!provider?.provider) return false;
-      if (provider.status === 'ok') return true;
       if (provider.accountKey || provider.accountEmail || provider.email || provider.accountName) return true;
+      if (provider.provider === 'antigravity') return false;
+      if (provider.status === 'ok') return true;
       return saved.some((subscription) => subscription.provider === provider.provider && subscription.binding
         && !subscription.binding.accountKey && !subscription.binding.accountEmail && !subscription.binding.profileName);
     });
@@ -121,7 +125,8 @@
       const titled = accountIdentityApi.accountTitleLabel(displayProvider, peers, { maskEmail, index: peers.indexOf(displayProvider) });
       // MiniMax lane labels distinguish Code from API when no email or name does.
       const lane = provider.provider === 'minimax' ? String(provider.accountLabel || '').trim() : '';
-      return { provider, value: accountValue(provider), label: titled || lane || subscriptionText.providerLabel(provider.provider) };
+      return { provider, value: accountValue(provider), label: titled || lane || subscriptionText.providerLabel(provider.provider),
+        observed: knownLive.includes(visible[index]) };
     });
     // Accounts in use lead; paused ones follow, still bindable.
     choices.sort((/** @type {any} */ a, /** @type {any} */ b) => Number(a.provider.paused === true) - Number(b.provider.paused === true));
@@ -135,21 +140,36 @@
     return choices;
   }
 
+  /** @param {any} record */
+  function hasUnspecifiedAccount(record) {
+    const { accountKey, accountEmail, profileName } = record.binding || {};
+    return record.provider === 'antigravity' && !accountKey && !accountEmail && !profileName;
+  }
+
+  /** @param {any} record @param {any[]} choices */
+  function matchedChoice(record, choices) {
+    // For an empty Antigravity binding, follow the quota view's observed accounts.
+    // A configured account is selectable, but it should not shadow a sole reading.
+    const candidates = hasUnspecifiedAccount(record) ? choices.filter((choice) => choice.observed) : choices;
+    const matched = subscriptionApi.matchProviderAccount(record, candidates.map((choice) => choice.provider));
+    return candidates.find((choice) => choice.provider === matched);
+  }
+
   // The record already held against an account for the same kind, if any. An
   // account may hold one recurring subscription AND one top-up ledger at the
   // same time (Claude Max + Extra Credits, a coding plan + API credits).
   // Explicitly unbound records never collide with account bindings.
   /**
    * @param {any[]} list @param {string} providerId @param {any} account
-   * @param {string | undefined} excludeId @param {string | undefined} kind @param {any[]} accounts
+   * @param {string | undefined} excludeId @param {string | undefined} kind @param {any[]} choices
    */
-  function recordForAccount(list, providerId, account, excludeId, kind, accounts) {
+  function recordForAccount(list, providerId, account, excludeId, kind, choices) {
     if (!account) return null;
     return list.find((entry) => {
       if (entry.id === excludeId || entry.provider !== providerId) return false;
       if (kind && entry.kind !== kind) return false;
       if (!subscriptionApi.isBoundSubscription(entry)) return false;
-      const bound = subscriptionApi.matchProviderAccount(entry, accounts);
+      const bound = matchedChoice(entry, choices)?.provider;
       return Boolean(bound) && accountIdentityApi.sameAccount(bound, account);
     }) || null;
   }
@@ -159,8 +179,8 @@
   /** @param {any} record @param {any[]} choices */
   function boundChoice(record, choices) {
     if (!subscriptionApi.isBoundSubscription(record)) return '';
-    const matched = subscriptionApi.matchProviderAccount(record, choices.map((choice) => choice.provider));
-    return matched ? accountValue(matched) : '';
+    // null keeps the original binding on save. An empty string explicitly unbinds it.
+    return hasUnspecifiedAccount(record) ? null : matchedChoice(record, choices)?.value || '';
   }
 
   // One ledger entry from the add row, or why it cannot be added. Amounts are
@@ -244,13 +264,13 @@
       }
     }
 
-    const accounts = choices.map((choice) => choice.provider);
     const account = accountChoice ? choices.find((choice) => choice.value === accountChoice)?.provider || null : null;
-    if (account && recordForAccount(list, providerId, account, editing?.id, kind, accounts)) {
+    if (account && recordForAccount(list, providerId, account, editing?.id, kind, choices)) {
       return { error: 'settings.subscriptions.errorDuplicate' };
     }
 
-    const bindingMode = isCustom ? 'none' : (accountChoice ? 'account' : 'none');
+    const keepBinding = fields.account === null && editing?.provider === providerId && subscriptionApi.isBoundSubscription(editing);
+    const bindingMode = accountChoice || keepBinding ? 'account' : 'none';
     const binding = bindingMode === 'none'
       ? { profileName: '', accountKey: '', accountEmail: '' }
       : (account ? subscriptionApi.bindingFromAccount(account) : editing?.binding);
@@ -1164,13 +1184,13 @@
     accountSection.append(accountSheet, accountList);
     const serviceChoices = () => (subscriptionApi.isCustomProvider(draft.provider) ? [] : choices.filter((choice) => choice.provider.provider === draft.provider));
     /** @param {any} choice */
-    const takenBy = (choice) => (choice ? recordForAccount(list, draft.provider, choice.provider, editing?.id, draft.kind, accounts) : null);
+    const takenBy = (choice) => (choice ? recordForAccount(list, draft.provider, choice.provider, editing?.id, draft.kind, choices) : null);
     const renderAccounts = () => {
       const available = serviceChoices();
       // Switching the kind or service can leave the selection on an account
       // that is no longer a choice.
       const selected = available.find((choice) => choice.value === accountChoice);
-      if (!selected || takenBy(selected)) accountChoice = '';
+      if (accountChoice !== null && (!selected || takenBy(selected))) accountChoice = '';
       const rows = [...available, null].map((choice) => {
         const record = takenBy(choice);
         let hint = '';
@@ -1206,16 +1226,17 @@
       if (radios.length && !radios.some((row) => row.tabIndex === 0)) radios[0].tabIndex = 0;
       accountList.replaceChildren(...rows);
       const current = available.find((choice) => choice.value === accountChoice);
-      accountCurrent.textContent = current ? current.label : t('subscriptions.summary.unbound');
+      const keepBinding = accountChoice === null;
+      accountCurrent.textContent = current ? current.label : t(keepBinding ? 'subscriptions.summary.accountUnspecified' : 'subscriptions.summary.unbound');
       accountCurrent.classList.toggle('is-muted', !current);
       const custom = subscriptionApi.isCustomProvider(draft.provider);
       if (accountNameRow.parentElement !== (custom ? customSheet : accountSheet)) {
         if (custom) customNameRow.after(accountNameRow);
         else accountSheet.append(accountNameRow);
       }
-      accountNameRow.classList.toggle('hidden', Boolean(current));
+      accountNameRow.classList.toggle('hidden', Boolean(current) || keepBinding);
       // With nothing to choose between there is nothing to change.
-      accountChange.classList.toggle('hidden', available.length === 0);
+      accountChange.classList.toggle('hidden', available.length === 0 && !keepBinding);
     };
     // The account's reported plan ("Pro", "Plus") is nearly always what the
     // user would type, and its balance marker picks the kind — both only as a
@@ -1350,10 +1371,10 @@
     editButton.addEventListener('click', toForm(() => planInput.focus({ preventScroll: true })));
     const renderSummary = () => {
       if (!editing) return;
-      const selected = choices.find((choice) => choice.value === accountChoice);
+      const selected = matchedChoice(editing, choices);
       const bound = subscriptionApi.isBoundSubscription(editing);
       const accountLabel = bound
-        ? (selected?.label || '')
+        ? (selected?.label || (hasUnspecifiedAccount(editing) ? t('subscriptions.summary.accountUnspecified') : ''))
         : accountIdentityApi.manualSubscriptionAccountLabel(editing, options.maskAccountEmails);
       const { rows, plans } = subscriptionText.recordSummary(t, currencyApi, locale, editing, today, accountLabel);
       /** @type {Record<string, any>} */
@@ -1374,11 +1395,11 @@
       // One account can hold a plan and a top-up ledger, each its own record;
       // the other kind starts here, on this service and account, until it has one.
       const otherKind = subscriptionApi.isTopUp(editing) ? 'subscription' : 'topup';
-      if (bound && selected && accountLabel && !recordForAccount(list, editing.provider, selected.provider, editing.id, otherKind, accounts)) {
+      if (selected && accountLabel && !recordForAccount(list, editing.provider, selected.provider, editing.id, otherKind, choices)) {
         actions.account = {
           label: t(otherKind === 'topup' ? 'subscriptions.summary.addTopUp' : 'subscriptions.summary.addSubscription'),
           icon: 'plus',
-          onClick: () => options.startAdd({ provider: editing.provider, kind: otherKind, account: accountChoice })
+          onClick: () => options.startAdd({ provider: editing.provider, kind: otherKind, account: selected.value })
         };
       }
       summaryHost.replaceChildren(subscriptionUi.summarySheet({
