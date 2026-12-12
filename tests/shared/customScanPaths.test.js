@@ -214,7 +214,7 @@ test('a redirected Windows HOME moves the built-in extension dir the CLI leg is 
   );
 });
 
-test('profile scan roots are forwarded once per client tree and yield to saved custom roots', () => {
+test('profile and saved roots keep the outermost directory of each client tree', () => {
   const options = {
     platform: 'linux',
     home: '/home/me',
@@ -236,17 +236,50 @@ test('profile scan roots are forwarded once per client tree and yield to saved c
     'hermes:/profile/.hermes',
     'codex:/profile/.codex/sessions'
   ].join(','));
-  // A saved root that contains, equals or sits inside a profile root already
-  // decides how that tree is read.
+  // Saved parents and exact matches win. A saved year cannot cover its siblings.
   assert.equal(tokscaleExtraDirsEnv({
     claude: ['/profile/.claude'],
     codex: ['/profile/.codex/sessions/2026'],
     antigravity: ['/profile/.gemini/antigravity/conversations']
   }, '', options), [
     'claude:/profile/.claude',
-    'codex:/profile/.codex/sessions/2026',
     'antigravity:/profile/.gemini/antigravity/conversations',
     'antigravity-cli:/profile/.gemini/antigravity/conversations',
-    'hermes:/profile/.hermes'
+    'hermes:/profile/.hermes',
+    'codex:/profile/.codex/sessions'
   ].join(','));
+});
+
+test('inherited roots cover only the same scanner and respect Windows path boundaries', () => {
+  const options = {
+    platform: 'win32',
+    profileScanRoots: [
+      { client: 'codex', dir: 'C:\\Users\\Me\\.codex\\sessions' },
+      { client: 'codex', dir: 'C:\\Users\\Me\\.codex-old\\sessions' },
+      { client: 'claude', dir: 'C:\\Users\\Me\\.codex\\projects' }
+    ]
+  };
+  const inherited = 'pi:D:\\Data, codex:C:/USERS/ME/.codex,unknown,claude:';
+  const saved = { codex: ['C:\\Users\\Me\\.codex\\sessions\\2026'] };
+  assert.equal(tokscaleExtraDirsEnv(saved, inherited, options), [
+    inherited,
+    'codex:C:\\Users\\Me\\.codex-old\\sessions',
+    'claude:C:\\Users\\Me\\.codex\\projects'
+  ].join(','));
+});
+
+test('inherited Antigravity database aliases cover the CLI parser but leave JSONL scanning intact', () => {
+  const dir = 'C:\\Users\\Me\\.gemini\\antigravity\\conversations';
+  const options = {
+    platform: 'win32', home: 'C:\\Users\\Me', env: { HOME: 'D:\\Tools\\home' },
+    profileScanRoots: [{ client: 'antigravity', dir }]
+  };
+  for (const id of ['antigravity-cli', 'antigravity-extension']) {
+    const inherited = `${id}:${dir}`;
+    for (const saved of [{}, { antigravity: [dir] }]) {
+      assert.equal(tokscaleExtraDirsEnv(saved, inherited, options), `${inherited},antigravity:${dir}`);
+    }
+  }
+  assert.equal(tokscaleExtraDirsEnv({}, `antigravity:${dir}`, options),
+    `antigravity:${dir},antigravity-cli:${dir}`);
 });

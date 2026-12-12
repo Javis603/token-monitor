@@ -40,7 +40,7 @@ test('a redirected Windows HOME keeps both copies of a home-relative source root
   ]);
 });
 
-test('sources the scan cannot take as extra directories keep following Tokscale\'s home', () => {
+test('sources without extra directory support can be detected but are never handed over', () => {
   const roots = clientSourceRoots('opencode,claude,zcode', redirected);
   // OpenCode's databases cannot be supplied through TOKSCALE_EXTRA_DIRS.
   assert.deepEqual(view(roots.opencode), [

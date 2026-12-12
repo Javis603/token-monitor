@@ -149,32 +149,42 @@ function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
     ));
     return ids.filter(id => !(covered && id === 'antigravity-cli')).map(id => `${id}:${dir}`);
   });
-  return [
+  const configured = [
     String(inherited || '').trim(),
     ...additions,
-    ...automatic.map(({ dir }) => `antigravity-cli:${dir}`),
-    ...profileScanRootEntries(entries, options)
+    ...automatic.map(({ dir }) => `antigravity-cli:${dir}`)
   ].filter(Boolean).join(',');
+  return mergeProfileScanRoots(configured, options);
 }
 
-// Source directories under the user profile that Tokscale's own home does not
-// reach (clientSources.js profileScanRoots()). Tokscale dedupes identical roots
-// but walks nested ones twice, so only the outermost of a client's roots is
-// forwarded, and a root overlapping a saved custom root is left to that root.
-function profileScanRootEntries(entries, options) {
+// Tokscale walks nested roots twice. Merge profile directories with the actual
+// scanner entries so an inherited or saved parent wins, but a narrower selection
+// never hides its siblings. Keep unrelated entries in their original spelling.
+function mergeProfileScanRoots(configured, options) {
+  if (!options.profileScanRoots?.length) return configured;
   const mod = platformPath(options.platform || process.platform);
-  const canonical = ({ client, dir }) => ({ client, dir, canonical: canonicalDir(dir, options) });
-  const custom = entries.map(canonical);
-  const roots = (options.profileScanRoots || [])
-    // Same limit as a saved path: the variable has no escaping syntax.
-    .filter(({ dir }) => !/[,\0\r\n]/.test(dir))
-    .map(canonical);
-  return roots.filter((root) => (
-    !roots.some((other) => other.client === root.client && other.canonical !== root.canonical
-      && dirContains(other.canonical, root.canonical, mod))
-    && !custom.some((other) => other.client === root.client
-      && (dirContains(other.canonical, root.canonical, mod) || dirContains(root.canonical, other.canonical, mod)))
-  )).flatMap(({ client, dir }) => suppressedCustomScanIds(client, dir, options).map((id) => `${id}:${dir}`));
+  let roots = configured.split(',').filter(Boolean).map((entry) => {
+    const separator = entry.indexOf(':'); // Keep the drive letter in Windows paths.
+    const id = entry.slice(0, separator).trim();
+    const dir = entry.slice(separator + 1).trim();
+    if (separator < 1 || !dir) return { entry };
+    // Only these two ids share the database parser. Plain antigravity reads JSONL.
+    const scanner = id === 'antigravity-extension' ? 'antigravity-cli' : id;
+    return { entry, scanner, canonical: canonicalDir(dir, options) };
+  });
+  for (const { client, dir } of options.profileScanRoots) {
+    if (/[,\0\r\n]/.test(dir)) continue; // No escaping in TOKSCALE_EXTRA_DIRS.
+    const canonical = canonicalDir(dir, options);
+    for (const scanner of suppressedCustomScanIds(client, dir, options)) {
+      const covering = roots.filter(root => root.scanner === scanner && dirContains(root.canonical, canonical, mod));
+      // Even when a parent wins, drop any saved child or duplicate alias of this root.
+      const keep = covering.find(root => root.canonical !== canonical) || covering[0];
+      roots = roots.filter(root => root === keep || root.scanner !== scanner
+        || !dirContains(canonical, root.canonical, mod));
+      if (!keep) roots.push({ entry: `${scanner}:${dir}`, scanner, canonical });
+    }
+  }
+  return roots.map(root => root.entry).join(',');
 }
 
 function platformPath(platform) {

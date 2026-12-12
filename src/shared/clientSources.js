@@ -610,11 +610,10 @@ const SINGLE_HOME_CLIENTS = new Set(['senpi']);
 const EXTRA_SCAN_CLIENT_IDS = CUSTOM_SCAN_CLIENT_IDS.filter((id) => !SINGLE_HOME_CLIENTS.has(id));
 const EXTRA_SCAN_CLIENTS = new Set(EXTRA_SCAN_CLIENT_IDS);
 
-// With the two homes apart, a home-relative root exists twice: Tokscale reads
-// the copy under its own home, and the profile copy is marked `extraScan` for
-// the collector to hand over as an extra directory (profileScanRoots()). Health
-// and watching cover both. Only plain directories of clients that accept extra
-// roots can be handed over; any other source keeps following Tokscale's home.
+// Health checks and watch candidates retain existing profile paths alongside
+// Tokscale's own roots, even for exact files that only Tokscale's home supplies
+// to the scan. Only eligible profile directories are marked `extraScan` for
+// the collector to hand over (profileScanRoots()).
 // Rewriting the subprocess's HOME instead would lose the tools that honour it.
 function clientSourceRoots(clientsCsv, options = {}) {
   const byClient = homeSourceRoots(clientsCsv, options);
@@ -631,6 +630,8 @@ function clientSourceRoots(clientsCsv, options = {}) {
     if (!scanned[client]) continue;
     const scannedDirs = new Set(scanned[client].map(dirKey));
     const extraScan = (root) => EXTRA_SCAN_CLIENTS.has(client) && !root.sourcePath && !root.custom
+      // Before the two homes are merged, only Amp's sync cache is optional.
+      && !(root.id === 'amp-threads' && root.optional)
       && !HOME_BOUND_SOURCE_IDS.has(root.id) && !scannedDirs.has(dirKey(root));
     const known = new Set(roots.map(rootKey));
     for (const root of roots) if (extraScan(root)) root.extraScan = true;
