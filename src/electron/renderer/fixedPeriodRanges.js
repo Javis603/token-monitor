@@ -182,11 +182,11 @@
       cacheReadTokens,
       cacheWriteTokens,
       outputTokens,
-      unclassifiedTokens: exact
-        ? 0
-        : hasExplicitUnclassified
-          ? Math.min(remainder, Math.max(0, finiteNumber(unclassifiedValue)))
-          : remainder
+      // A fixed range can combine a live page with History from a device
+      // without component counters. Preserve its explicit unknown share.
+      unclassifiedTokens: hasExplicitUnclassified
+        ? Math.min(remainder, Math.max(0, finiteNumber(unclassifiedValue)))
+        : exact ? 0 : remainder
     };
   }
 

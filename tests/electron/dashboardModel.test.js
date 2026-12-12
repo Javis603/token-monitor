@@ -2240,6 +2240,8 @@ test('a synced fixed page keeps uncovered device History without counting covere
 
   const exact = {
     totalTokens: 110000, costUsd: 3, clients: { codex: 110000 },
+    capabilities: { tokenComponents: true },
+    clientCacheReads: { codex: 70000 }, clientOutputs: { codex: 10000 },
     projects: { repo: { label: 'Mac Repo', tokens: 110000 } },
     sessions: { 'codex:mac': { client: 'codex', sessionId: 'mac', totalTokens: 110000,
       projectLabel: 'Mac Repo', sourceDevice: { deviceId: 'mac' } } }
@@ -2253,6 +2255,9 @@ test('a synced fixed page keeps uncovered device History without counting covere
   assert.equal(overview.hero.tokens, 310000);
   assert.equal(overview.hero.cost, 5);
   assert.equal(overview.tools.find(row => row.id === 'codex').tokens, 310000);
+  const combinedTool = model.attributionAnatomy(overview.periodData, 'client', 'codex');
+  assert.equal(combinedTool.unclassified, 200000);
+  assert.equal(combinedTool.cacheMiss, 30000);
   assert.equal(overview.sessionsIncomplete, true);
   assert.equal(overview.hero.messages, 6);
   assert.equal(overview.hero.activeTimeMs, 2000);
@@ -2944,6 +2949,20 @@ test('attribution anatomy folds tool aliases, counts prompt tokens only and pres
   assert.equal(model.attributionAnatomy({ models: { A: 100 } }, 'model', 'A').unclassified, 100);
   const uncached = { models: { A: 100 }, capabilities: { tokenComponents: true } };
   assert.equal(model.attributionAnatomy(uncached, 'model', 'A').cacheHitRate, 0);
+});
+
+test('attribution anatomy treats history without component counters as unknown alongside exact usage', () => {
+  const mixed = {
+    capabilities: { tokenComponents: true },
+    models: { A: 140 }, modelCacheReads: { A: 30 }, modelOutputs: { A: 20 },
+    modelUnclassifiedTokens: { A: 60 },
+    clients: { codex: 140 }, clientCacheReads: { codex: 30 }, clientOutputs: { codex: 20 },
+    clientUnclassifiedTokens: { codex: 60 }
+  };
+  for (const [axis, id] of [['model', 'A'], ['client', 'codex']]) {
+    const { unclassified, cacheMiss } = model.attributionAnatomy(mixed, axis, id);
+    assert.deepEqual({ unclassified, cacheMiss }, { unclassified: 60, cacheMiss: 30 });
+  }
 });
 
 test('linked sessions use just the model portion of mixed sessions and exclude other periods', () => {
