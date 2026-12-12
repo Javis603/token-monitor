@@ -104,7 +104,7 @@ async function resolveCompleteHistory(options = {}) {
     case 'local':
       return parseCompleteHistory(aggregate(localDevice ? [localDevice] : []));
     case 'embedded':
-      return parseCompleteHistory(embeddedHub.hub.getHistory());
+      return parseCompleteHistory(await embeddedHub.hub.getHistory());
     case 'icloud':
       return parseCompleteHistory(await icloudSync.getHistory());
     default:
@@ -153,7 +153,7 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
       records = localDevice ? [localDevice] : [];
       break;
     case 'embedded':
-      records = devicesWithLocalHistory(embeddedHub.hub.getDevices(), localDevice);
+      records = devicesWithLocalHistory(await embeddedHub.hub.getDevices(), localDevice);
       break;
     case 'icloud':
       // iCloud is itself the source of truth for every device view. Overlaying

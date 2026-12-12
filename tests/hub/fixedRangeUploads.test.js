@@ -35,7 +35,7 @@ async function backend(kind, t, titlesEnabled = false) {
     return { base: 'https://hub.invalid', send: (url, options) => hub.fetch(new Request(url, options)), values, puts, deletes };
   }
   const directory = await mkdtemp(join(tmpdir(), 'tm-fixed-range-uploads-'));
-  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', syncSessionTitles: titlesEnabled, dataFile: join(directory, 'hub.json') });
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', syncSessionTitles: titlesEnabled, dataFile: join(directory, 'hub.sqlite') });
   await hub.start();
   t.after(async () => {
     await hub.stop();
