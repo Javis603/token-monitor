@@ -1777,15 +1777,21 @@ function stateMark(session, key, state) {
     dot.setAttribute('role', 'img');
     dot.setAttribute('aria-label', t(labelKey));
   }
-  const previous = lastActivityBySession.get(key) || 0;
-  const next = Date.parse(session.lastUsedAt || '') || 0;
-  if (next > 0) lastActivityBySession.set(key, next);
+  const { previous, next } = rememberActivity(session, key);
   // Never on a first paint: a card that flares every row as it opens says
   // nothing about which session just moved. The flare is a one-shot animation
   // rather than an `infinite` pulse, matching the titlebar dot and the Sessions
   // list, so an open-but-idle card costs the compositor nothing.
   if (state === 'running' && previous && next > previous) dot.dataset.activityPulse = String(next);
   return dot;
+}
+
+// Remembers a session's latest write and returns the one seen before it.
+function rememberActivity(session, key = sessionKey(session)) {
+  const previous = lastActivityBySession.get(key) || 0;
+  const next = Date.parse(session.lastUsedAt || '') || 0;
+  if (next > 0) lastActivityBySession.set(key, next);
+  return { previous, next };
 }
 
 const sessionActivityPulses = new WeakMap();
@@ -1961,7 +1967,15 @@ function sessionsContainer(sessions, options = {}) {
         // native bubble window as well as this document.
         if (state.payload?.cell && surface === 'bubble') renderBubble(state.payload);
       });
-      family.append(row, sessionsContainer(session.groupRows, { showClientMark: true, showCount: false, separator: false }));
+      family.append(row);
+      // The bubble's toggle handler rebuilds the group on expansion. Hidden
+      // rows of collapsed groups would only slow every card switch, but their
+      // writes still count as seen, so opening the group flares only new ones.
+      if (surface !== 'bubble' || family.open) {
+        family.append(sessionsContainer(session.groupRows, { showClientMark: true, showCount: false, separator: false }));
+      } else {
+        for (const member of session.groupRows) rememberActivity(member);
+      }
       list.append(family);
     } else list.append(row);
   }
@@ -2273,7 +2287,9 @@ function commitCard(card, cellId) {
   // The native window stays visible at zero opacity between hovers, so page
   // visibility cannot distinguish a new opening from a continuous switch.
   const opening = previous?.dataset.reveal !== card.dataset.reveal;
-  const switchMotion = captureCardSwitch(previous, sameCard, opening);
+  // On Windows the clone and its scroll restore force layout while the card
+  // springs, which stalls frames; the incoming reading replaces it directly.
+  const switchMotion = state.payload?.platform === 'win32' ? null : captureCardSwitch(previous, sameCard, opening);
   const resetSnapshot = pendingResetSnapshots.get(card);
   pendingResetSnapshots.delete(card);
   if (previous !== card) contentLayer.replaceChildren(card);
