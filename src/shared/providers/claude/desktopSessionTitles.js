@@ -146,7 +146,6 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
     if (cached?.cliSessionId && cached.cliSessionId !== entry?.cliSessionId) removedSessionIds.add(cached.cliSessionId);
     if (entry?.cliSessionId !== cached?.cliSessionId || entry?.retry !== cached?.retry) byId = null;
   };
-  const hasMiss = index => [...sessionIds].some(id => !index.has(id));
   const unrequested = entry => entry?.cliSessionId && !sessionIds.has(entry.cliSessionId);
   if (rebuild) {
     for (const { files } of directories.values()) {
@@ -160,30 +159,27 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
       if (entry?.cliSessionId && !entries.has(file)) removedSessionIds.add(entry.cliSessionId);
     }
   } else {
-    // An unreadable replacement may acquire a different ID on repair.
-    const unknown = previous.byId.get('');
-    if (unknown) {
-      const miss = hasMiss(previous.byId);
-      for (const file of unknown) {
-        const cached = entries.get(file);
-        if (!cached?.cliSessionId || (miss && unrequested(cached))) refresh(file, cached);
-      }
+    // Retry incomplete files once, even when the requested ID is known.
+    for (const file of previous.byId.get('') || []) {
+      const cached = entries.get(file);
+      if (!sessionIds.has(cached?.cliSessionId)) refresh(file, cached);
     }
     for (const id of sessionIds) {
       for (const file of previous.byId.get(id) || []) refresh(file, entries.get(file));
     }
   }
 
-  // On a miss, check for same-name replacements once per changed directory.
-  // Other directories keep their listings and need no extra file stats.
+  // Resolve all same-name replacements before choosing among duplicate IDs.
   byId ||= indexFiles(entries, removedSessionIds);
-  for (const dir of directories.values()) {
-    if (!dir.recheck || !hasMiss(byId)) continue;
-    for (const file of dir.files) {
-      const cached = previous.entries.get(file);
-      if (unrequested(cached) && !cached.retry) refresh(file, cached);
+  const recheck = [...directories.values()].filter(dir => dir.recheck);
+  if (recheck.length && [...sessionIds].some(id => !byId.has(id))) {
+    for (const changedDir of recheck) {
+      for (const file of changedDir.files) {
+        const cached = previous.entries.get(file);
+        if (unrequested(cached) && !cached.retry) refresh(file, cached);
+      }
+      changedDir.recheck = false;
     }
-    dir.recheck = false;
     byId ||= indexFiles(entries, removedSessionIds);
   }
   return { directories, entries, byId, removedSessionIds };

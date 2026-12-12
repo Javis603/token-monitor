@@ -1773,3 +1773,45 @@ test('Desktop retries a torn atomic replacement after in-place repair under a ne
   assert.equal(lookup('new').titles.get('new'), 'Repaired');
   assert.equal(lookup('matched').titles.has('matched'), false);
 });
+
+test('Desktop resolves all replaced files before choosing a duplicate session ID', (t) => {
+  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { home, file } = coworkFixture(t);
+  const account = path.dirname(path.dirname(file));
+  fs.mkdirSync(path.join(account, 'other'));
+  const dirs = fs.readdirSync(account).map(name => path.join(account, name));
+  const lookup = id => readDesktopSessionMetadata(home, new Set([id])).metadata.get(id);
+  for (const dir of dirs) {
+    fs.writeFileSync(path.join(dir, 'local_one.json'), JSON.stringify({ cliSessionId: path.basename(dir) }));
+    fs.utimesSync(dir, 1, 1);
+  }
+  lookup('org');
+  for (const dir of dirs) {
+    const target = path.join(dir, 'local_one.json');
+    fs.writeFileSync(target + '.tmp', JSON.stringify({ cliSessionId: 'shared', title: dir, userSelectedFolders: [dir] }));
+    fs.renameSync(target + '.tmp', target);
+  }
+  const entry = lookup('shared');
+  assert.equal(entry.title, dirs.at(-1));
+  assert.deepEqual(entry.userSelectedFolders, [dirs.at(-1)]);
+});
+
+test('a repaired Code record does not keep an unrelated saved Cowork title alive', async (t) => {
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const first = coworkFixture(t);
+  first.write(['/work/selected']);
+  await first.collect();
+  const { home, file, collect } = coworkFixture(t, { fallback: first.anchor() });
+  const code = file.replace('local-agent-mode-sessions', 'claude-code-sessions');
+  fs.mkdirSync(path.dirname(code), { recursive: true });
+  fs.writeFileSync(code, JSON.stringify({ cliSessionId: 'matched', title: 'Code' }));
+  const other = path.join(path.dirname(code), 'local_other_code.json');
+  const read = () => readDesktopSessionTitles(home, new Set(['other']));
+  fs.writeFileSync(other, JSON.stringify({ cliSessionId: 'other', title: 'Old' }));
+  fs.utimesSync(path.dirname(code), 1, 1);
+  assert.equal(read().titles.get('other'), 'Old');
+  fs.writeFileSync(other, '{');
+  assert.ok(read().unavailableSessionIds.has('other'));
+  fs.writeFileSync(other, JSON.stringify({ cliSessionId: 'other', title: 'Repaired' }));
+  assert.equal((await collect()).title, 'Code');
+});
