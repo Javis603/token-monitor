@@ -58,7 +58,8 @@ function clientWatchCandidates(clientsCsv, options = {}) {
       .filter((root) => (
         !(client === 'copilot' && ['copilot-otel', 'copilot-session-state'].includes(root.id))
         && !INTERVAL_ONLY_SOURCE_CHECK_IDS.has(root.id)
-        && !(client === 'amp' && root.id === 'amp-threads' && root.optional)
+        // The optional profile threads are live input. Only the sync cache is ours.
+        && !(client === 'amp' && root.id === 'amp-threads' && root.optional && !root.extraScan)
       ))
       .map((root) => root.dir);
     if (client === 'qoder') byClient.qoder = byClient.qoder.map(qoderWatchPath);

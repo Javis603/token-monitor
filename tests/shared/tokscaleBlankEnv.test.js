@@ -68,7 +68,10 @@ test('the XDG fallback follows an absolute native HOME on Windows, like the scan
   const expected = path.join(portable, '.local', 'share', 'amp', 'threads');
 
   assert.equal(clientSourceRoots('amp', options).amp[0].dir, expected);
-  assert.deepEqual(clientWatchCandidates('amp', options).amp, [expected], 'the watcher must observe legacy threads');
+  assert.deepEqual(clientWatchCandidates('amp', options).amp, [
+    expected,
+    path.join(profile, '.local', 'share', 'amp', 'threads')
+  ], 'watch local threads under both homes and skip the sync cache');
 
   // The other PathRoot::XdgData clients hang off the same fallback, so they move
   // together rather than only Amp being corrected.

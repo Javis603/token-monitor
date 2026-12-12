@@ -178,7 +178,7 @@ test('the built-in extension dir overlap is canonicalized, not string-matched', 
     const link = path.join(tmp, 'ag-conversations-link');
     // A junction needs no symlink privilege on Windows and canonicalizes the same way.
     fs.symlinkSync(extensionDir, link, process.platform === 'win32' ? 'junction' : 'dir');
-    const options = { platform: process.platform, home: tmp };
+    const options = { platform: process.platform, home: tmp, env: {} };
     assert.equal(
       tokscaleExtraDirsEnv({ antigravity: [link] }, '', options),
       `antigravity:${link}`
@@ -189,9 +189,97 @@ test('the built-in extension dir overlap is canonicalized, not string-matched', 
 });
 
 test('the built-in extension dir overlap folds Windows case and separators', () => {
-  const options = { platform: 'win32', home: 'C:\\Users\\Me' };
+  const options = { platform: 'win32', home: 'C:\\Users\\Me', env: {} };
   assert.equal(
     tokscaleExtraDirsEnv({ antigravity: ['C:\\USERS\\ME\\.gemini\\antigravity\\conversations'] }, '', options),
     'antigravity:C:\\USERS\\ME\\.gemini\\antigravity\\conversations'
   );
+});
+
+test('a redirected Windows HOME moves the built-in extension dir the CLI leg is checked against', () => {
+  const options = { platform: 'win32', home: 'C:\\Users\\Me', env: { HOME: 'D:\\Tools\\home' } };
+  // Tokscale's built-in scan reads D:\Tools\home, so the same directory under
+  // the profile is read by nobody unless the CLI leg stays.
+  const underProfile = 'C:\\Users\\Me\\.gemini\\antigravity\\conversations';
+  assert.equal(
+    tokscaleExtraDirsEnv({ antigravity: [underProfile] }, '', options),
+    `antigravity:${underProfile},antigravity-cli:${underProfile}`
+  );
+  const scanned = 'D:\\Tools\\home\\.gemini\\antigravity\\conversations';
+  assert.equal(tokscaleExtraDirsEnv({ antigravity: [scanned] }, '', options), `antigravity:${scanned}`);
+  // A POSIX-shaped HOME is not a redirect, so the profile stays the built-in root.
+  assert.equal(
+    tokscaleExtraDirsEnv({ antigravity: [underProfile] }, '', { ...options, env: { HOME: '/c/Users/Other' } }),
+    `antigravity:${underProfile}`
+  );
+});
+
+test('profile and saved roots keep the outermost directory of each client tree', () => {
+  const options = {
+    platform: 'linux',
+    home: '/home/me',
+    profileScanRoots: [
+      { client: 'claude', dir: '/profile/.claude/projects' },
+      { client: 'antigravity', dir: '/profile/.gemini/antigravity/conversations' },
+      { client: 'hermes', dir: '/profile/.hermes' },
+      // Tokscale walks roots recursively: a nested root would be read twice.
+      { client: 'hermes', dir: '/profile/.hermes/profiles/work' },
+      { client: 'codex', dir: '/profile/.codex/sessions' },
+      { client: 'qwen', dir: '/profile/odd,name/.qwen/projects' }
+    ]
+  };
+  assert.equal(tokscaleExtraDirsEnv({}, 'pi:/mnt/pi', options), [
+    'pi:/mnt/pi',
+    'claude:/profile/.claude/projects',
+    'antigravity:/profile/.gemini/antigravity/conversations',
+    'antigravity-cli:/profile/.gemini/antigravity/conversations',
+    'hermes:/profile/.hermes',
+    'codex:/profile/.codex/sessions'
+  ].join(','));
+  // Saved parents and exact matches win. A saved year cannot cover its siblings.
+  assert.equal(tokscaleExtraDirsEnv({
+    claude: ['/profile/.claude'],
+    codex: ['/profile/.codex/sessions/2026'],
+    antigravity: ['/profile/.gemini/antigravity/conversations']
+  }, '', options), [
+    'claude:/profile/.claude',
+    'antigravity:/profile/.gemini/antigravity/conversations',
+    'antigravity-cli:/profile/.gemini/antigravity/conversations',
+    'hermes:/profile/.hermes',
+    'codex:/profile/.codex/sessions'
+  ].join(','));
+});
+
+test('inherited roots cover only the same scanner and respect Windows path boundaries', () => {
+  const options = {
+    platform: 'win32',
+    profileScanRoots: [
+      { client: 'codex', dir: 'C:\\Users\\Me\\.codex\\sessions' },
+      { client: 'codex', dir: 'C:\\Users\\Me\\.codex-old\\sessions' },
+      { client: 'claude', dir: 'C:\\Users\\Me\\.codex\\projects' }
+    ]
+  };
+  const inherited = 'pi:D:\\Data, codex:C:/USERS/ME/.codex,unknown,claude:';
+  const saved = { codex: ['C:\\Users\\Me\\.codex\\sessions\\2026'] };
+  assert.equal(tokscaleExtraDirsEnv(saved, inherited, options), [
+    inherited,
+    'codex:C:\\Users\\Me\\.codex-old\\sessions',
+    'claude:C:\\Users\\Me\\.codex\\projects'
+  ].join(','));
+});
+
+test('inherited Antigravity database aliases cover the CLI parser but leave JSONL scanning intact', () => {
+  const dir = 'C:\\Users\\Me\\.gemini\\antigravity\\conversations';
+  const options = {
+    platform: 'win32', home: 'C:\\Users\\Me', env: { HOME: 'D:\\Tools\\home' },
+    profileScanRoots: [{ client: 'antigravity', dir }]
+  };
+  for (const id of ['antigravity-cli', 'antigravity-extension']) {
+    const inherited = `${id}:${dir}`;
+    for (const saved of [{}, { antigravity: [dir] }]) {
+      assert.equal(tokscaleExtraDirsEnv(saved, inherited, options), `${inherited},antigravity:${dir}`);
+    }
+  }
+  assert.equal(tokscaleExtraDirsEnv({}, `antigravity:${dir}`, options),
+    `antigravity:${dir},antigravity-cli:${dir}`);
 });
