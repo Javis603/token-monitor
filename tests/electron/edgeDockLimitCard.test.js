@@ -1409,6 +1409,15 @@ test('a Sub2API card keeps Month and All time in the summary and its original us
   assert.equal(tooltip.find('is-separated'), null);
 });
 
+test('NanoGPT shows the USD balance without presenting it as a full quota bar', () => {
+  const { THIRD_PARTY_ADAPTERS } = require('../../src/shared/providers/thirdparty/limits');
+  const { window, balance } = THIRD_PARTY_ADAPTERS.nanogpt.quota({ usd_balance: '0.01' });
+  const row = normalizeLimitProvider({ provider: 'thirdparty', adapterId: 'nanogpt', status: 'ok', windows: [window], balance });
+  const card = dockView().renderProviderWindows(row, '#888888');
+  assert.match(card.text, /\$0\.01/);
+  assert.equal(card.find('limit-meter'), null);
+});
+
 test('a real Sub2API adapter result retains its inferred balance meter', () => {
   const { THIRD_PARTY_ADAPTERS } = require('../../src/shared/providers/thirdparty/limits');
   const quota = THIRD_PARTY_ADAPTERS.sub2api.quota({ code: 0, data: { id: 7, balance: 4 } }, null, null, null, {

@@ -169,7 +169,7 @@ test('third-party adapters are registered explicitly behind the stable provider 
   assert.deepEqual(Object.keys(THIRD_PARTY_ADAPTERS), THIRD_PARTY_ADAPTER_IDS);
   assert.deepEqual(
     THIRD_PARTY_ADAPTER_IDS,
-    [NEWAPI_ACCOUNT_ADAPTER, NEWAPI_TOKEN_ADAPTER, SUB2API_ADAPTER, CUSTOM_BALANCE_ADAPTER]
+    [NEWAPI_ACCOUNT_ADAPTER, NEWAPI_TOKEN_ADAPTER, SUB2API_ADAPTER, CUSTOM_BALANCE_ADAPTER, 'nanogpt']
   );
   for (const adapter of Object.values(THIRD_PARTY_ADAPTERS)) {
     assert.equal(typeof adapter.normalizeCredentials, 'function');
@@ -1177,6 +1177,38 @@ test('custom adapter maps one GET response without exposing configuration', asyn
   assert.equal(publicJson.includes('relay-key'), false);
   assert.equal(publicJson.includes('relay.example'), false);
   assert.equal(publicJson.includes('remaining_cents'), false);
+});
+
+test('NanoGPT POSTs only to the official balance endpoint and reports USD, not Nano or spend', async () => {
+  const calls = [];
+  const settings = { thirdPartyProfiles: {
+    wallet: { adapter: 'nanogpt', apiKey: 'private-nanogpt-key', baseUrl: 'https://ignored.example', endpointPath: '/ignored' }
+  } };
+  const deps = { env: {}, fetch: async (url, init) => {
+    calls.push([url, init]);
+    return response(200, { usd_balance: '12.345678', nano_balance: '123', nanoDepositAddress: 'private-deposit-address' });
+  } };
+  const [provider] = await fetchThirdPartyLimits(settings, deps);
+  assert.equal(provider?.status, 'ok');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'https://api.nano-gpt.com/api/check-balance');
+  assert.equal(calls[0][1].method, 'POST');
+  assert.equal(calls[0][1].body, undefined);
+  assert.equal(calls[0][1].redirect, 'error');
+  assert.equal(calls[0][1].headers['x-api-key'], 'private-nanogpt-key');
+  assert.equal(provider.balance.amount, 12.345678);
+  assert.equal(provider.balance.currency, 'USD');
+  assert.equal(provider.balance.allTimeSpend, null);
+  assert.equal(provider.windows[0].remaining, 12.345678);
+  assert.equal(provider.windows[0].metric, 'credits');
+  assert.equal(provider.windows[0].showMeter, false);
+  assert.doesNotMatch(JSON.stringify(provider), /private-nanogpt-key|private-deposit-address/);
+
+  const [zero] = await fetchThirdPartyLimits(settings, { env: {}, fetch: async () => response(200, { usd_balance: '0' }) });
+  assert.equal(zero.balance.amount, 0);
+  const [missing] = await fetchThirdPartyLimits(settings, { env: {}, fetch: async () => response(200, { nano_balance: '123' }) });
+  assert.equal(missing.status, 'unavailable');
+  assert.equal(missing.balance, null);
 });
 
 test('unlimited account and token quota never invent a zero balance', async () => {

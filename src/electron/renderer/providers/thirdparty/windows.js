@@ -20,8 +20,8 @@
       // Balance presets without a fixed quota denominator (Sub2API reports the
       // remaining USD balance plus an observed monthSpend) get the same
       // display-layer meter DeepSeek uses: balance / (balance + month spend).
-      // Windows that already carry provider percentages pass through unchanged.
-      const meterPercent = creditsMeterPercent(provider, quotaWindow);
+      // NanoGPT reports neither a quota denominator nor spend.
+      const meterPercent = creditsMeterPercent(provider, quotaWindow, { inferBalance: provider.adapterId !== 'nanogpt' });
       const balanceNode = limitWindowNode(
         balanceLabel,
         {

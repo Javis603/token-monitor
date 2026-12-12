@@ -23,6 +23,7 @@ function selectedThirdPartyAdapter() {
   const mode = String(document.getElementById('thirdpartyModeInput')?.value || 'account');
   if (platform === 'custom') return 'custom';
   if (platform === 'sub2api') return 'sub2api';
+  if (platform === 'nanogpt') return 'nanogpt';
   return mode === 'token' ? 'newapi-token' : 'newapi-account';
 }
 
@@ -37,14 +38,23 @@ function updateThirdPartyHttpWarning() {
     warning.classList.add('hidden');
     return;
   }
-  warning.classList.toggle('hidden', !insecure);
+  warning.classList.toggle('hidden', !insecure || selectedThirdPartyAdapter() === 'nanogpt');
 }
 
+let draftAdapter;
 function setThirdPartyAdapterFields() {
   const adapter = selectedThirdPartyAdapter();
   const customMode = adapter === 'custom';
   const sub2apiMode = adapter === 'sub2api';
-  const singleChoiceField = customMode || sub2apiMode;
+  const nanoGptMode = adapter === 'nanogpt';
+  if (adapter !== draftAdapter && (nanoGptMode || draftAdapter === 'nanogpt')) {
+    const keyInput = document.getElementById('thirdpartyApiKeyInput');
+    if (keyInput) keyInput.value = '';
+  }
+  draftAdapter = adapter;
+  const singleChoiceField = customMode || sub2apiMode || nanoGptMode;
+  document.getElementById('thirdpartyBaseUrlRow')?.classList.toggle('hidden', nanoGptMode);
+  updateThirdPartyHttpWarning();
   const accountMode = adapter === 'newapi-account' || sub2apiMode;
   const newApiAccountMode = adapter === 'newapi-account';
   const pairedCredentials = newApiAccountMode;
@@ -62,13 +72,14 @@ function setThirdPartyAdapterFields() {
   document.getElementById('thirdpartyCustomConfig')?.classList.toggle('hidden', !customMode);
   const hint = document.getElementById('thirdpartyModeHint');
   if (hint) {
-    const hintKey = customMode
-      ? 'settings.thirdparty.hintCustom'
-      : sub2apiMode
-        ? 'settings.thirdparty.hintSub2Api'
-        : adapter === 'newapi-token'
-          ? 'settings.thirdparty.hintNewApiToken'
-          : 'settings.thirdparty.hintNewApiAccount';
+    const hintByAdapter = {
+      nanogpt: 'settings.thirdparty.hintNanoGpt',
+      custom: 'settings.thirdparty.hintCustom',
+      sub2api: 'settings.thirdparty.hintSub2Api',
+      'newapi-token': 'settings.thirdparty.hintNewApiToken',
+      'newapi-account': 'settings.thirdparty.hintNewApiAccount'
+    };
+    const hintKey = hintByAdapter[adapter];
     hint.textContent = t(hintKey);
   }
   const accessTokenLabel = document.getElementById('thirdpartyAccessTokenLabel');
@@ -268,7 +279,7 @@ function renderThirdPartyProfiles() {
           ? t('settings.thirdparty.detailCustom')
           : profile?.adapter === 'sub2api'
             ? t('settings.thirdparty.detailSub2Api')
-            : t('settings.thirdparty.detailNewApiAccount');
+            : profile?.adapter === 'nanogpt' ? 'NanoGPT' : t('settings.thirdparty.detailNewApiAccount');
       let host = '';
       try { host = new URL(String(profile?.baseUrl || '')).host; } catch (_) {}
       return [adapter, host].filter(Boolean).join(' · ');

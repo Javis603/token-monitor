@@ -108,9 +108,7 @@ function createThirdpartyAccountService(deps) {
       const name = thirdPartyLimits.thirdPartyProfileName(rawProfile.name);
       const adapter = thirdPartyLimits.normalizeAdapterId(rawProfile.adapter);
       const customAdapter = adapter === thirdPartyLimits.CUSTOM_BALANCE_ADAPTER;
-      const baseUrl = thirdPartyLimits.normalizeThirdPartyBaseUrl(rawProfile.baseUrl, {
-        stripTerminalV1: !customAdapter
-      });
+      const baseUrl = thirdPartyLimits.normalizeThirdPartyProfileBaseUrl(rawProfile.baseUrl, adapter);
       if (!name) return { ok: false, errorCode: 'invalidName' };
       if (!adapter) return { ok: false, errorCode: 'invalidAdapter' };
       if (!baseUrl) return { ok: false, errorCode: 'invalidBaseUrl' };
@@ -123,7 +121,7 @@ function createThirdpartyAccountService(deps) {
         && !thirdPartyLimits.newapiAccessToken({}, rawProfile.accessToken)
       ) return { ok: false, errorCode: 'missingAccessToken' };
       if (
-        [thirdPartyLimits.NEWAPI_TOKEN_ADAPTER, thirdPartyLimits.CUSTOM_BALANCE_ADAPTER].includes(adapter)
+        [thirdPartyLimits.NEWAPI_TOKEN_ADAPTER, thirdPartyLimits.CUSTOM_BALANCE_ADAPTER, thirdPartyLimits.NANOGPT_BALANCE_ADAPTER].includes(adapter)
         && !thirdPartyLimits.newapiApiKey({}, rawProfile.apiKey)
       ) return { ok: false, errorCode: 'missingApiKey' };
       if (

@@ -272,6 +272,24 @@ test('third-party editing clears another profile draft credentials and restores 
   assert.equal(h.nodes.thirdpartyBaseUrlInput.value, 'http://selected.example');
   assert.equal(h.nodes.thirdpartyHttpWarning.classList.contains('hidden'), false);
 });
+test('switching to or from NanoGPT never reuses a draft key on the other preset', () => {
+  const h = harness('thirdparty');
+  const { thirdpartyPlatformInput: preset, thirdpartyApiKeyInput: key, thirdpartyBaseUrlRow: host } = h.nodes;
+  h.owner.setup();
+  preset.value = 'custom';
+  preset.listeners.change();
+  key.value = 'other-host-key';
+  preset.value = 'nanogpt';
+  preset.listeners.change();
+  assert.equal(key.value, '');
+  assert.equal(host.classList.contains('hidden'), true);
+  key.value = 'nano-key';
+  preset.value = 'custom';
+  preset.listeners.change();
+  assert.equal(key.value, '');
+  assert.equal(host.classList.contains('hidden'), false);
+});
+
 test('a pending third-party save preserves changes in the relocated editor', async () => {
   let finishSave;
   const h = harness('thirdparty', { saveProfile: () => new Promise(resolve => { finishSave = resolve; }) });

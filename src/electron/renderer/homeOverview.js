@@ -172,7 +172,8 @@
               // here rather than read off the wire.
               remainingPercent: credits
                 ? balanceDisplay.creditsMeterPercent(account, window, {
-                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false
+                  inferBalance: account.adapterId !== 'nanogpt'
+                    && ((providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false)
                 })
                 : remainingPercent(window),
               remaining: credits
@@ -342,6 +343,7 @@
         accounts.push({
           key: `${id}:${provider.accountKey || provider.workspaceAccountId || provider.providerAccountId || index}`,
           providerId: id,
+          adapterId: provider.adapterId,
           name: typeof accountName === 'function' ? accountName(provider, index, providerEntries) : label,
           plan: typeof accountPlan === 'function' ? accountPlan(provider, index, providerEntries) : '',
           color: typeof accountColor === 'function'
