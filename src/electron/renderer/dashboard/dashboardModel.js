@@ -102,12 +102,10 @@
   }
 
   /** @param {any} device @param {string} periodKey */
-  function deviceProjectRollup(device, periodKey) {
-    const projects = device?.periods?.[periodKey]?.projects;
-    if (!projects || Object.keys(projects).length === 0) return undefined;
-    if (n(device.periodProjectsOmitted?.[periodKey]) > 0) return undefined;
-    if (periodKey === 'allTime' && (device.allTimeProjectsOmitted || device.allTimeProjectsIncomplete)) return undefined;
-    return projects;
+  function deviceProjectsIncomplete(device, periodKey) {
+    if (n(device.periodProjectsOmitted?.[periodKey]) > 0) return true;
+    return periodKey === 'allTime' && Boolean(device.allTimeProjectsOmitted || device.allTimeProjectsIncomplete
+      || (device.projectsEnabled === false && device.periods?.allTime?.totalTokens > 0));
   }
 
   /** @param {string} client */
@@ -1630,14 +1628,14 @@
 
     let scopedPeriod = aggregatePeriod;
     let scopedRollupDevice = null;
-    let projectCoverage = stats;
+    let projectsIncomplete = projectRowsApi.projectBreakdownIncomplete(stats, periodKey);
     if (selectedDeviceId !== 'all') {
       const device = (stats?.devices || []).find((/** @type {any} */ item) =>
         String(item.deviceId || item.id || '').trim() === selectedDeviceId);
       if (isDevicePeriodExpired(device, periodKey, nowMs)) return [];
-      projectCoverage = device || stats;
-      const deviceProjects = deviceProjectRollup(device, periodKey);
-      if (deviceProjects) scopedRollupDevice = device;
+      if (device) projectsIncomplete = deviceProjectsIncomplete(device, periodKey);
+      const deviceProjects = projectsIncomplete ? undefined : device?.periods?.[periodKey]?.projects;
+      if (deviceProjects && Object.keys(deviceProjects).length) scopedRollupDevice = device;
       const filteredSessions = Object.fromEntries(
         Object.entries(aggregatePeriod.sessions || {})
           .filter(([, s]) => resolveOwnedSessionDeviceId(s, { isNativeLocal: false, localId, synced }) === selectedDeviceId)
@@ -1653,7 +1651,7 @@
 
     const rows = projectRowsApi.projectRowsForPeriod(scopedPeriod, {
       clientKey: canonicalClientKey,
-      allowSessionModelAttribution: !projectRowsApi.projectBreakdownIncomplete(projectCoverage, periodKey),
+      allowSessionModelAttribution: !projectsIncomplete,
       clientColors: clientColorsMap,
       clientLabels: clientCatalog?.CLIENT_LABELS || {},
       modelColor,
@@ -3001,12 +2999,15 @@
   function filterTrendDaily(daily, axis, selected, metric = 'tokens') {
     if (!selected.size) return daily;
     const field = axis === 'model' ? 'perModel' : 'perClient';
-    return daily.flatMap(row => {
+    return daily.map(row => {
       const series = Object.entries(trendSeriesMap(row, axis));
       const entries = series.filter(([id]) => selected.has(id));
       // Absence means zero only when the remaining series account for the day.
       /** @param {'tokens'|'cost'} key */
       const amount = key => {
+        // Known costs can reconcile even when unpriced usage has no owner.
+        if (key === 'cost' && row.unpricedTokens > 0
+          && series.reduce((sum, [, value]) => sum + n(value?.unpricedTokens), 0) < row.unpricedTokens) return null;
         if (entries.length < selected.size || entries.some(([, value]) => value?.[key] == null)) {
           const accounted = series.reduce((sum, [, value]) => sum + n(value?.[key]), 0);
           if (Math.abs(n(row[key]) - accounted) > 1e-8) return null;
@@ -3015,9 +3016,10 @@
       };
       const tokens = amount('tokens');
       const cost = amount('cost');
-      if ((metric === 'cost' ? cost : tokens) == null) return [];
+      // Preserve calendar bounds even if the selected series is unknown.
+      if ((metric === 'cost' ? cost : tokens) == null) return { date: row.date, hasRecord: false };
       const unpricedTokens = entries.reduce((sum, [, value]) => sum + n(value?.unpricedTokens), 0);
-      return [{ date: row.date, tokens, cost, unpricedTokens, [field]: Object.fromEntries(entries) }];
+      return { date: row.date, tokens, cost, unpricedTokens, [field]: Object.fromEntries(entries) };
     });
   }
 
@@ -3028,7 +3030,7 @@
    */
   function buildDailyLedger(daily, axis = 'client', metric = 'tokens') {
     return daily
-      .slice()
+      .filter(row => row.hasRecord !== false)
       .sort(/** @param {any} a @param {any} b */ (a, b) => String(b?.date || '').localeCompare(String(a?.date || '')))
       .map(/** @param {any} row @param {number} index @param {any[]} list */ (row, index, list) => {
         const curDate = String(row?.date || '').slice(0, 10);

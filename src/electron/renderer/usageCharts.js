@@ -521,7 +521,7 @@
     const points = [];
     for (let key = start; key <= end; key = addDaysUTC(key, 1)) {
       const existing = byDate.get(key);
-      if (existing) {
+      if (existing && existing.hasRecord !== false) {
         points.push({ ...existing, date: key, hasRecord: true });
       } else {
         points.push({ date: key, tokens: 0, cost: 0, hasRecord: false });

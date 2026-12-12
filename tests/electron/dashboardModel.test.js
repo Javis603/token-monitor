@@ -179,6 +179,26 @@ test('workspace model fallback uses the selected device project coverage', () =>
   assert.deepEqual({ ...models() }, {});
 });
 
+test('all-time workspace model attribution follows the selected device coverage', () => {
+  const session = {
+    client: 'codex', projectLabel: 'Repo', sourceDevice: { deviceId: 'mac' },
+    totalTokens: 40, models: { A: 30, B: 10 }
+  };
+  const stats = {
+    mode: 'sync', projectsIncomplete: true, periods: { allTime: { sessions: { s: session } } },
+    devices: [{ deviceId: 'mac', periods: { allTime: { totalTokens: 40 } } }, { deviceId: 'pc', allTimeProjectsOmitted: true }]
+  };
+  const models = () => model.buildWorkspaceList({ stats, selectedDeviceId: 'mac', periodKey: 'allTime' })[0].modelTokens;
+  assert.deepEqual({ ...models() }, { A: 30, B: 10 });
+  for (const flag of ['allTimeProjectsOmitted', 'allTimeProjectsIncomplete']) {
+    stats.devices[0][flag] = true;
+    assert.deepEqual({ ...models() }, {}, flag);
+    delete stats.devices[0][flag];
+  }
+  stats.devices[0].projectsEnabled = false;
+  assert.deepEqual({ ...models() }, {});
+});
+
 test('workspace composition follows scoped members across devices, projects and periods', () => {
   const first = {
     client: 'codex', sessionId: 'first', projectLabel: 'Café', sourceDevice: { deviceId: 'a' },
@@ -2920,6 +2940,36 @@ test('filtered day comparisons distinguish an unknown series from a confirmed ze
   assert.equal(changes('cost').falls[0].delta, -5);
   assert.equal(ledger('tokens').find(d => d.date === '2026-12-09').previous, null);
   assert.equal(ledger('tokens')[0].tokens, 0);
+});
+
+test('filtered cost changes require attribution of unpriced tokens', () => {
+  const days = [
+    { date: '2026-12-09', tokens: 100, cost: 10, perModel: { GPT: { tokens: 100, cost: 10 } } },
+    { date: '2026-12-10', tokens: 100, cost: 0, unpricedTokens: 100 }
+  ];
+  const changes = () => {
+    const filtered = model.filterTrendDaily(days, 'model', new Set(['GPT']), 'cost');
+    return model.largestDailyChanges(model.buildDailyLedger(filtered, 'model', 'cost'), 'cost', '2026-12-12');
+  };
+  assert.equal(changes().comparable, false);
+  days[1].perModel = { GPT: { tokens: 0, cost: 0 } };
+  assert.equal(changes().comparable, false);
+  days[1].perModel = { B: { tokens: 100, cost: 0, unpricedTokens: 100 } };
+  assert.equal(changes().falls[0].delta, -10);
+});
+
+test('filtered All range keeps unknown boundary dates as gaps outside the ledger', () => {
+  const days = [
+    { date: '2026-10-31', tokens: 100 },
+    { date: '2026-12-09', tokens: 100, perModel: { GPT: { tokens: 100 } } },
+    { date: '2026-12-12', tokens: 50 }
+  ];
+  const filtered = model.filterTrendDaily(days, 'model', new Set(['GPT']));
+  const points = usageCharts.dailyWindow(filtered, { days: 0, todayKey: '2026-12-11' });
+  assert.equal(points.length, 43);
+  assert.equal(points[0].hasRecord, false);
+  assert.equal(points.at(-1).hasRecord, false);
+  assert.deepEqual(model.buildDailyLedger(filtered, 'model').map(row => row.date), ['2026-12-09']);
 });
 
 test('cost trends rank and compare by cost and account for added and removed tools', () => {
