@@ -740,7 +740,8 @@
   }
 
   /**
-   * Fail-closed Token Anatomy breakdown (`cacheRead`, `cacheWrite`, `cacheMiss`, `output`, `unclassified`).
+   * Dashboard order and labels are shared by the overview and detail drawers.
+   * Input excludes both cache categories. Unknown tokens stay separate.
    * Never absorbs `unclassifiedTokens` into cache-miss/prompt input.
    *
    * @param {any} periodData
@@ -780,9 +781,9 @@
     const cacheHitRate = cachePromptDenominator > 0 ? Math.max(0, Math.min(1, cacheRead / cachePromptDenominator)) : null;
 
     const rawSegments = [
-      { key: 'cacheRead', labelKey: 'dashboard.tooltip.inputCacheHit', tokens: cacheRead },
+      { key: 'cacheMiss', labelKey: 'dashboard.anatomy.input', tokens: cacheMiss },
+      { key: 'cacheRead', labelKey: 'dashboard.anatomy.cacheRead', tokens: cacheRead },
       { key: 'cacheWrite', labelKey: 'dashboard.anatomy.cacheWrite', tokens: cacheWrite },
-      { key: 'cacheMiss', labelKey: 'dashboard.tooltip.inputCacheMiss', tokens: cacheMiss },
       { key: 'output', labelKey: 'dashboard.tooltip.output', tokens: output },
       { key: 'unclassified', labelKey: 'dashboard.tooltip.unclassified', tokens: unclassified }
     ];
@@ -841,6 +842,101 @@
       cacheWriteTokens,
       unclassifiedTokens: Math.max(0, normalizedTotal - componentSum)
     });
+  }
+
+  /** @param {any} group */
+  function computeSessionGroupAnatomy(group) {
+    let totalTokens = 0;
+    let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
+    let outputTokens = 0;
+    for (const member of group.groupRows) {
+      // A zero-usage carryover may still have last period's raw counters.
+      if (!member.totalTokens) continue;
+      const raw = member.raw;
+      // Session input excludes cached tokens. Reconcile each member separately
+      // so an overcount cannot mask missing components on another member.
+      const read = n(raw?.cacheReadTokens);
+      const write = n(raw?.cacheWriteTokens);
+      const output = n(raw?.outputTokens);
+      if (n(raw?.inputTokens) + read + write + output !== member.totalTokens) return null;
+      totalTokens += member.totalTokens;
+      cacheReadTokens += read;
+      cacheWriteTokens += write;
+      outputTokens += output;
+    }
+    if (!totalTokens || totalTokens !== group.totalTokens) return null;
+    return computeTokenAnatomy({ totalTokens, cacheReadTokens, cacheWriteTokens, outputTokens });
+  }
+
+  /** @param {any} workspace @param {any[]} sessions */
+  function workspaceMembers(workspace, sessions) {
+    const key = projectRowsApi.canonicalProjectKey(workspace.name);
+    if (!key || !workspace.tokens) return [];
+    // The overview already scopes sessions to the current period and device.
+    // A parent and its agents can belong to different workspaces.
+    const groupRows = [];
+    for (const session of sessions) {
+      for (const member of session.groupRows || [session]) {
+        if (projectRowsApi.canonicalProjectKey(member.projectLabel) === key) groupRows.push(member);
+      }
+    }
+    return groupRows;
+  }
+
+  /** @param {any} workspace @param {any[]} sessions */
+  function computeWorkspaceAnatomy(workspace, sessions) {
+    return computeSessionGroupAnatomy({ groupRows: workspaceMembers(workspace, sessions), totalTokens: workspace.tokens });
+  }
+
+  /** @param {any} workspace @param {any[]} sessions */
+  function workspaceModelRows(workspace, sessions) {
+    let models = workspace.modelTokens;
+    // Live Flow may have a session-only hub before its workspace rollup arrives.
+    // Use the same per-session bounds as the workspace list in that case.
+    if (!models) {
+      const members = workspaceMembers(workspace, sessions);
+      const [row] = projectRowsApi.projectRowsForPeriod({ sessions: members });
+      models = row?.modelTokens;
+    }
+    return buildModelRows({ models }, [], workspace.tokens);
+  }
+
+  /** @param {any} period @param {'client'|'model'} kind @param {string} id */
+  function attributionAnatomy(period, kind, id) {
+    const totals = { totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, unclassifiedTokens: 0 };
+    for (const [key, tokens] of Object.entries(period?.[kind + 's'] || {})) {
+      if ((kind === 'client' ? canonicalClientKey(key) : key) !== id) continue;
+      const parts = fixedPeriodRanges.attributionComponents(period, kind, key, tokens);
+      totals.totalTokens += n(tokens);
+      totals.cacheReadTokens += parts.cacheReadTokens;
+      totals.cacheWriteTokens += parts.cacheWriteTokens;
+      totals.outputTokens += parts.outputTokens;
+      totals.unclassifiedTokens += parts.unclassifiedTokens;
+    }
+    return computeTokenAnatomy(totals);
+  }
+
+  /** @param {any} session @param {string} periodKey @param {string} kind @param {string} id @returns {number} */
+  function attributedTokens(session, periodKey, kind, id) {
+    // A live group may contain a resumed member carrying historical model totals.
+    if (session.groupRows) {
+      return session.groupRows.reduce((/** @type {number} */ sum, /** @type {any} */ member) =>
+        sum + attributedTokens(member, periodKey, kind, id), 0);
+    }
+    if (session.sourcePeriodKey && session.sourcePeriodKey !== periodKey) return 0;
+    return kind === 'client' ? (session.client === id ? session.totalTokens : 0)
+      : n(ownValue(session.models, id));
+  }
+
+  /** @param {any} overview @param {string} kind @param {string} id */
+  function attributionSessions(overview, kind, id) {
+    const matches = [];
+    for (const session of overview.sessions) {
+      const tokens = attributedTokens(session, overview.periodKey, kind, id);
+      if (tokens > 0) matches.push({ key: session.key, title: session.title, tokens });
+    }
+    return matches.sort((a, b) => b.tokens - a.tokens);
   }
 
   /**
@@ -1552,6 +1648,7 @@
 
     const rows = projectRowsApi.projectRowsForPeriod(scopedPeriod, {
       clientKey: canonicalClientKey,
+      allowSessionModelAttribution: !projectRowsApi.projectBreakdownIncomplete(scopedRollupDevice || stats, periodKey),
       clientColors: clientColorsMap,
       clientLabels: clientCatalog?.CLIENT_LABELS || {},
       modelColor,
@@ -2916,8 +3013,9 @@
   /**
    * @param {any[]} daily
    * @param {'client' | 'model'} [axis]
+   * @param {'tokens' | 'cost'} [metric]
    */
-  function buildDailyLedger(daily, axis = 'client') {
+  function buildDailyLedger(daily, axis = 'client', metric = 'tokens') {
     return daily
       .slice()
       .sort(/** @param {any} a @param {any} b */ (a, b) => String(b?.date || '').localeCompare(String(a?.date || '')))
@@ -2927,12 +3025,12 @@
         const prevDate = String(prev?.date || '').slice(0, 10);
         const expectedPrevDate = fixedPeriodRanges?.dayKeyAddDays ? fixedPeriodRanges.dayKeyAddDays(curDate, -1) : '';
         const isConsecutiveDay = Boolean(expectedPrevDate && prevDate === expectedPrevDate);
-        const prevTokens = n(prev?.tokens);
-        const curTokens = n(row?.tokens);
-        const deltaPercent = isConsecutiveDay && prev && prevTokens > 0 ? ((curTokens - prevTokens) / prevTokens) * 100 : null;
-        const tokensBySeries = Object.fromEntries(Object.entries(axis === 'model' ? row?.perModel || {} : row?.perClient || {})
-          .map(([id, value]) => [id, n(/** @type {any} */ (value)?.tokens)]));
-        const topEntry = Object.entries(axis === 'model' ? tokensBySeries : foldClientNumbers(tokensBySeries))
+        const previous = isConsecutiveDay ? prev : null;
+        const base = n(previous?.[metric]);
+        const missingPrice = metric === 'cost' && (row.unpricedTokens > 0 || previous?.unpricedTokens > 0);
+        const deltaPercent = base > 0 && !missingPrice ? ((n(row[metric]) - base) / base) * 100 : null;
+        const topEntry = Object.entries(trendSeriesMap(row, axis))
+          .map(/** @returns {[string, number]} */ ([id, value]) => [id, n(value[metric])])
           .sort(([, a], [, b]) => b - a)[0];
         const topId = topEntry && topEntry[1] > 0 ? topEntry[0] : '';
         const topClient = topId ? {
@@ -2942,14 +3040,53 @@
         } : null;
         return {
           date: curDate,
-          tokens: curTokens,
-          cost: n(row?.cost),
+          previous,
+          tokens: n(row.tokens),
+          cost: n(row.cost),
           unpricedTokens: n(row?.unpricedTokens),
           topClient,
           deltaPercent,
           raw: row
         };
       });
+  }
+
+  /** @param {any} day @param {'client'|'model'} axis @param {'tokens'|'cost'} metric */
+  function dailyChanges(day, axis, metric) {
+    const previous = day.previous;
+    if (!previous || (metric === 'cost' && (day.unpricedTokens > 0 || previous.unpricedTokens > 0))) return [];
+    const before = trendSeriesMap(previous, axis);
+    const after = trendSeriesMap(day.raw, axis);
+    const changes = [];
+    let remainder = day[metric] - n(previous[metric]);
+    for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const value = n(ownValue(after, id)?.[metric]) - n(ownValue(before, id)?.[metric]);
+      if (value) changes.push({ id, value });
+      remainder -= value;
+    }
+    // Some older days retain only the day total or a partial breakdown.
+    if (Math.abs(remainder) > 1e-8) changes.push({ id: null, value: remainder });
+    return changes.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+  }
+
+  /**
+   * Only compare consecutive, completed days inside this range. Rank by
+   * absolute volume so a tiny baseline cannot dominate the results.
+   * @param {any[]} rows newest first
+   * @param {'tokens'|'cost'} metric
+   * @param {string} today
+   */
+  function largestDailyChanges(rows, metric, today) {
+    const first = rows.at(-1)?.date;
+    const days = rows.flatMap(row => {
+      const previous = row.previous;
+      if (!previous || previous.date < first || row.date >= today) return [];
+      if (metric === 'cost' && (row.unpricedTokens > 0 || previous.unpricedTokens > 0)) return [];
+      return [{ row, delta: row[metric] - n(previous[metric]) }];
+    });
+    const rises = days.filter(day => day.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 3);
+    const falls = days.filter(day => day.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 3);
+    return { rises, falls, comparable: days.length > 0 };
   }
 
   /**
@@ -3297,8 +3434,16 @@
     summarizeDaily,
     buildFleetModel,
     selectScopedHistory,
+    attributionAnatomy,
+    attributionSessions,
+    attributedTokens,
+    dailyChanges,
+    largestDailyChanges,
     computeTokenAnatomy,
     computeSessionDetailAnatomy,
+    computeSessionGroupAnatomy,
+    computeWorkspaceAnatomy,
+    workspaceModelRows,
     buildToolRows,
     buildModelRows,
     buildQuotaAccounts,

@@ -156,6 +156,62 @@ test('workspace attribution follows each member of a cross-project session group
   ]);
 });
 
+test('workspace composition follows scoped members across devices, projects and periods', () => {
+  const first = {
+    client: 'codex', sessionId: 'first', projectLabel: 'Café', sourceDevice: { deviceId: 'a' },
+    totalTokens: 100, inputTokens: 10, cacheReadTokens: 60, cacheWriteTokens: 10, outputTokens: 20
+  };
+  const second = {
+    client: 'claude', sessionId: 'second', projectLabel: 'CAFE\u0301', sourceDevice: { deviceId: 'b' },
+    totalTokens: 50, inputTokens: 20, cacheReadTokens: 20, outputTokens: 10
+  };
+  const other = { ...first, sessionId: 'other', projectLabel: 'Other', parentSessionId: 'first' };
+  const today = { totalTokens: 250, sessions: { 'codex:first': first, 'claude:second': second, 'codex:other': other } };
+  const month = { totalTokens: 200, sessions: { 'codex:first': { ...first, totalTokens: 200, cacheReadTokens: 160 } } };
+  const stats = {
+    mode: 'sync', localDeviceId: 'a', periods: { today, month },
+    devices: ['a', 'b'].map(deviceId => ({ deviceId, periods: { today: { totalTokens: deviceId === 'a' ? 200 : 50 }, month } }))
+  };
+  const read = (selectedDeviceId, periodKey) => {
+    const overview = model.buildScopedOverview({ stats, selectedDeviceId, periodKey });
+    const ws = overview.workspaces.find(row => row.key === 'café');
+    return model.computeWorkspaceAnatomy(ws, overview.sessions);
+  };
+  const all = read('all', 'today');
+  assert.deepEqual(all.segments.map(s => s.tokens), [30, 80, 10, 30]);
+  assert.equal(all.cacheHitRate, 80 / 120);
+  assert.equal(read('a', 'today').cacheHitRate, 60 / 80);
+  assert.equal(read('b', 'today').cacheHitRate, 20 / 40);
+  assert.equal(read('all', 'month').cacheHitRate, 160 / 180);
+});
+
+test('workspace model shares use scoped project totals and only fall back to members on session-only hubs', () => {
+  const session = { client: 'codex', sessionId: 'one', projectLabel: 'Repo', totalTokens: 40, models: { A: 30, B: 10 }, sourceDevice: { deviceId: 'a' } };
+  const stats = {
+    mode: 'sync', localDeviceId: 'a',
+    periods: { today: {
+      totalTokens: 150, sessions: { 'codex:one': session },
+      projects: { repo: { label: 'Repo', tokens: 150, models: { A: 100, B: 50 } } }
+    } },
+    devices: [
+      { deviceId: 'a', periods: { today: { totalTokens: 100, projects: { repo: { label: 'Repo', tokens: 100, models: { A: 75, B: 15 } } } } } },
+      { deviceId: 'b', periods: { today: { totalTokens: 50 } } }
+    ]
+  };
+  const read = selectedDeviceId => {
+    const overview = model.buildScopedOverview({ stats, selectedDeviceId });
+    return model.workspaceModelRows(overview.workspaces[0], overview.sessions).map(r => [r.label, r.tokens]);
+  };
+  assert.deepEqual(read('all'), [['A', 100], ['B', 50]]);
+  assert.deepEqual(read('a'), [['A', 75], ['B', 15]]);
+  const hub = { name: 'Repo', tokens: 40 };
+  const rows = model.workspaceModelRows(hub, [{ groupRows: [
+    session, { ...session, projectLabel: 'Other' }, { ...session, totalTokens: 0 }
+  ] }]);
+  assert.deepEqual(rows.map(r => [r.label, r.tokens]), [['A', 30], ['B', 10]]);
+  assert.deepEqual(model.workspaceModelRows({ ...hub, modelTokens: {} }, [session]), []);
+});
+
 test('selected workspace and Flow use the device rollup when session details are truncated', () => {
   const session = { client: 'codex', sessionId: 'one', projectLabel: 'Repo', totalTokens: 40, sourceDevice: { deviceId: 'a' } };
   const stats = {
@@ -168,6 +224,7 @@ test('selected workspace and Flow use the device rollup when session details are
   };
   const overview = model.buildScopedOverview({ stats, selectedDeviceId: 'a' });
   assert.equal(overview.workspaces[0].tokens, 100);
+  assert.equal(model.computeWorkspaceAnatomy(overview.workspaces[0], overview.sessions), null);
   assert.equal(overview.topology.devToHub[0].tokens, 100);
   assert.equal(overview.topology.hubToEnd[0].tokens, 40);
   const capped = model.buildTopologyGraph({
@@ -551,9 +608,9 @@ test('computeTokenAnatomy fails closed on unclassifiedTokens and computes cacheH
   assert.equal(exact.unclassified, 0);
   assert.equal(Math.round(exact.cacheHitRate * 100), 67);
   assert.deepEqual(exact.segments.map((s) => s.labelKey), [
-    'dashboard.tooltip.inputCacheHit',
+    'dashboard.anatomy.input',
+    'dashboard.anatomy.cacheRead',
     'dashboard.anatomy.cacheWrite',
-    'dashboard.tooltip.inputCacheMiss',
     'dashboard.tooltip.output'
   ]);
 
@@ -1162,6 +1219,25 @@ test('buildLiveVelocityModel isolates sparkline history per selected device with
   assert.equal(projectedSeries.points.length, 1);
 });
 
+test('group composition counts each member once and ignores historical counters on zero-usage members', () => {
+  const parent = { totalTokens: 80, raw: { inputTokens: 10, cacheReadTokens: 65, outputTokens: 5 } };
+  const child = { totalTokens: 20, raw: { inputTokens: 4, cacheReadTokens: 10, cacheWriteTokens: 4, outputTokens: 2 } };
+  const group = {
+    totalTokens: 100, raw: parent.raw,
+    groupRows: [parent, child, { totalTokens: 0, raw: { cacheReadTokens: 500 } }]
+  };
+  const anatomy = model.computeSessionGroupAnatomy(group);
+  assert.deepEqual(anatomy.segments.map(s => [s.key, s.tokens, s.share]), [
+    ['cacheMiss', 14, 0.14], ['cacheRead', 75, 0.75], ['cacheWrite', 4, 0.04], ['output', 7, 0.07]
+  ]);
+  assert.equal(model.computeSessionGroupAnatomy({ ...group, totalTokens: 99 }), null);
+  assert.equal(model.computeSessionGroupAnatomy({ totalTokens: 0, groupRows: [{ totalTokens: 0 }] }), null);
+  assert.equal(model.computeSessionGroupAnatomy({ ...group, groupRows: [parent, { totalTokens: 20 }] }), null);
+  assert.equal(model.computeSessionGroupAnatomy({
+    ...group, groupRows: [{ ...parent, totalTokens: 79 }, { ...child, totalTokens: 21 }]
+  }), null);
+});
+
 test('computeSessionDetailAnatomy aggregates exchanges[].tokens from session:getDetail payloads', () => {
   const anatomy = model.computeSessionDetailAnatomy({
     found: true,
@@ -1178,6 +1254,9 @@ test('computeSessionDetailAnatomy aggregates exchanges[].tokens from session:get
   assert.equal(anatomy.output, 200);
   assert.equal(anatomy.unclassified, 0);
   assert.equal(anatomy.cacheHitRate, 600 / 800);
+  assert.deepEqual(anatomy.segments.map(s => [s.key, s.tokens]), [
+    ['cacheMiss', 150], ['cacheRead', 600], ['cacheWrite', 50], ['output', 200]
+  ]);
 
   const fallback = model.computeSessionDetailAnatomy({
     found: true,
@@ -2799,4 +2878,77 @@ test('Trends model selection uses model accounting and recalculates the ledger d
   assert.equal(ledger[1].topClient.label, 'gpt-5');
   assert.deepEqual(ledger[1].raw.perModel, { 'gpt-5': { tokens: 30, cost: 2 } });
   assert.deepEqual(usageCharts.dailyBarsChart(selected, { stackBy: 'model', metric: 'cost' }).bars.map(row => row.total), [1, 2, 0]);
+});
+
+test('cost trends rank and compare by cost and account for added and removed tools', () => {
+  const history = [
+    { date: '2026-12-09', tokens: 90, cost: 10, perClient: { codex: { tokens: 90, cost: 10 } } },
+    { date: '2026-12-10', tokens: 80, cost: 15, perClient: {
+      claude: { tokens: 10, cost: 12 }, 'antigravity-cli': { tokens: 70, cost: 3 }
+    } }
+  ];
+  const [day] = model.buildDailyLedger(history, 'client', 'cost');
+  assert.equal(day.topClient.label, 'Claude');
+  assert.equal(day.deltaPercent, 50);
+  assert.deepEqual(model.dailyChanges(day, 'client', 'cost').map(r => [r.id, r.value]), [
+    ['claude', 12], ['codex', -10], ['antigravity', 3]
+  ]);
+  history[0].unpricedTokens = 8;
+  assert.equal(model.buildDailyLedger(history, 'client', 'cost')[0].deltaPercent, null);
+  history[0].date = '2026-12-08';
+  assert.equal(model.buildDailyLedger(history)[0].previous, null);
+});
+
+test('daily changes use the selected models and keep unattributed totals separate', () => {
+  const daily = [
+    { date: '2026-12-09', tokens: 100, perModel: { A: { tokens: 90 } } },
+    { date: '2026-12-10', tokens: 140, perModel: { A: { tokens: 120 } } }
+  ];
+  const [day] = model.buildDailyLedger(daily, 'model');
+  assert.deepEqual(model.dailyChanges(day, 'model', 'tokens').map(r => [r.id, r.value]), [['A', 30], [null, 10]]);
+  const [selected] = model.buildDailyLedger(model.filterTrendDaily(daily, 'model', new Set(['A'])), 'model');
+  assert.deepEqual(model.dailyChanges(selected, 'model', 'tokens').map(r => r.value), [30]);
+});
+
+test('attribution anatomy folds tool aliases, counts prompt tokens only and preserves missing data', () => {
+  const period = {
+    capabilities: { tokenComponents: true },
+    clients: { antigravity: 60, 'antigravity-cli': 40 },
+    clientCacheReads: { antigravity: 40, 'antigravity-cli': 20 },
+    clientOutputs: { antigravity: 20 }, clientCacheWrites: { 'antigravity-cli': 10 },
+    models: { A: 80 }, modelCacheReads: { A: 30 }, modelOutputs: { A: 20 }
+  };
+  const tool = model.attributionAnatomy(period, 'client', 'antigravity');
+  assert.equal(tool.cacheHitRate, 0.75);
+  assert.equal(tool.cacheWrite, 10);
+  assert.equal(model.attributionAnatomy(period, 'model', 'A').cacheHitRate, 0.5);
+  assert.equal(model.attributionAnatomy({ models: { A: 100 } }, 'model', 'A').unclassified, 100);
+  const uncached = { models: { A: 100 }, capabilities: { tokenComponents: true } };
+  assert.equal(model.attributionAnatomy(uncached, 'model', 'A').cacheHitRate, 0);
+});
+
+test('linked sessions use just the model portion of mixed sessions and exclude other periods', () => {
+  const sessions = [
+    { key: 'a', client: 'codex', totalTokens: 100, models: { A: 5, B: 95 } },
+    { key: 'b', client: 'codex', totalTokens: 50, models: { A: 50 } },
+    { key: 'c', client: 'codex', totalTokens: 200, models: { A: 200 }, sourcePeriodKey: 'month' }
+  ];
+  const group = { groupRows: sessions, models: { A: 255 } };
+  assert.equal(model.attributedTokens(group, 'today', 'model', 'A'), 55);
+  const overview = { periodKey: 'today', sessions };
+  assert.deepEqual(model.attributionSessions(overview, 'model', 'A').map(r => [r.key, r.tokens]), [['b', 50], ['a', 5]]);
+  assert.deepEqual(model.attributionSessions(overview, 'client', 'codex').map(r => r.tokens), [100, 50]);
+});
+
+test('range highlights compare completed days within the window by absolute change', () => {
+  const rows = model.buildDailyLedger([1000, 1, 11, 31, 20, 0, 99].map((tokens, i) => ({
+    date: '2026-12-0' + (i + 1), tokens, cost: tokens, unpricedTokens: i === 3 ? 2 : 0
+  }))).slice(0, 6);
+  const top = model.largestDailyChanges(rows, 'tokens', '2026-12-07');
+  assert.deepEqual(top.rises.map(item => item.delta), [20, 10]);
+  assert.deepEqual(top.falls.map(item => item.delta), [-20, -11]);
+  const priced = model.largestDailyChanges(rows, 'cost', '2026-12-07');
+  assert.deepEqual(priced.rises.map(item => item.delta), [10]);
+  assert.deepEqual(priced.falls.map(item => item.delta), [-20]);
+  assert.equal(model.largestDailyChanges(rows.slice(0, 2), 'tokens', '2026-12-07').comparable, false);
 });
