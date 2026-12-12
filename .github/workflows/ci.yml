@@ -69,6 +69,10 @@ jobs:
           node-version: ${{ matrix.node-version == '24' && env.NODE_24_VERSION || matrix.node-version }}
           cache: npm
       - run: npm ci
+      - name: Check Windows dock input in Electron
+        if: runner.os == 'Windows' && matrix.node-version == '24'
+        timeout-minutes: 3
+        run: node_modules/.bin/electron --noerrdialogs tests/electron/windowsNonActivatingInput.fixture.cjs
       - name: Verify vendored worker shared code is in sync
         # Drift check is OS-independent; running it once on Linux avoids
         # false positives from Windows CRLF checkout vs the LF sync writes.

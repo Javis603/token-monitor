@@ -177,6 +177,8 @@ On macOS and Windows, the optional all-displays mode places an Edge Dock on each
 
 ## Windows Edge Dock material
 
+Dock clicks must reach the renderer without activating the window, including after unlock. The Windows input hook relies on Electron observing `WM_MOUSEACTIVATE` before Chromium consumes its private `Chrome.IgnoreMouseActivate` touch-menu property. A successful `SetPropW` alone cannot verify that Chromium still honours it. Windows CI runs `node_modules/.bin/electron tests/electron/windowsNonActivatingInput.fixture.cjs` to check repeated native replies and force garbage collection during window movement and resizing. Keep message forwarding out of Koffi callbacks because re-entering V8 on Koffi's stack can terminate the app.
+
 Windows 11 Edge Dock uses a single helper with HostBackdrop clipped to the renderer's curves; HWND-wide Acrylic/Accent cannot preserve the concave outline. Electron owns input. Native underlays stay disabled, nonactivating and directly below their content windows.
 
 Changing the Windows dock material attaches or disposes only the native underlays. Content windows and any open detail card stay alive; a callback from a disposed underlay cannot update its replacement's material state.

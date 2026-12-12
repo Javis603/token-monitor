@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createWindowsNonActivatingInput, installWindowsNonActivatingInput } = require('../../src/electron/windowsNonActivatingInput');
 
-function fixture() {
+function fixture(result = 1) {
   const calls = [];
   const koffi = {
     load(name) {
@@ -12,7 +12,7 @@ function fixture() {
       return {
         func(signature) {
           assert.match(signature, /^int32_t __stdcall SetPropW\(uintptr_t hwnd, str16 name, uintptr_t data\)$/);
-          return (...args) => { calls.push(['setProp', ...args]); return 1; };
+          return (...args) => { calls.push(['setProp', ...args]); return result; };
         }
       };
     },
@@ -47,6 +47,18 @@ test('every mouse activation re-arms Chromium\'s no-activate property before Chr
     ['setProp', 0x123456789n, 'Chrome.IgnoreMouseActivate', 1],
     ['setProp', 0x123456789n, 'Chrome.IgnoreMouseActivate', 1]
   ], 'the one-shot property is set for each press, with the full-width HWND');
+});
+
+test('SetPropW failures warn once per window and subsequent presses still retry', () => {
+  const f = fixture(0);
+  const messages = [];
+  f.install(f.win, message => messages.push(message));
+  const press = f.hooks.get(0x21);
+  press();
+  press();
+  assert.equal(f.calls.length, 2);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /SetPropW failed.*Chrome\.IgnoreMouseActivate/);
 });
 
 test('repeated installation hooks the window once', () => {
