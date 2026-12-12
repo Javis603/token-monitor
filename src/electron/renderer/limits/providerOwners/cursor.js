@@ -69,6 +69,10 @@ function renderCursorStatus() {
   }
 
   document.getElementById('cursorAgentActiveNote')?.classList.toggle('hidden', !managementBlocked);
+  document.getElementById('cursorDiscoveryNotice')?.classList.toggle(
+    'hidden',
+    managementBlocked || status.discoveryNotice !== 'encrypted-storage'
+  );
   const addButton = document.getElementById('cursorAddAccountButton');
   if (addButton) addButton.disabled = managementBlocked;
   setCursorCheckboxesEnabled(accounts.some((account) => !account.expired && !account.error));

@@ -198,6 +198,29 @@ test('runCursorDiscover reports a signed-out desktop without mutating credential
   } finally { cleanup(); }
 });
 
+test('runCursorDiscover and readCursorDesktopSignIn classify Safe Storage v1 encrypted tokens without calling login', async () => {
+  const { home, cleanup } = withTempHome(undefined);
+  const dbPath = path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  fs.writeFileSync(dbPath, 'fixture');
+  let loginCalls = 0;
+  const sqlite = sqliteReturning('cursor-safe-storage:v1:non-secret-fixture');
+
+  try {
+    const signIn = readCursorDesktopSignIn({ home, platform: 'linux', sqlite });
+    assert.deepEqual(signIn, { state: 'unknown', reason: 'encrypted-storage' });
+    const result = await runCursorDiscover({
+      home,
+      platform: 'linux',
+      sqlite,
+      runLogin: async () => { loginCalls += 1; }
+    });
+    assert.deepEqual(result, { discovered: false, reason: 'encrypted-storage' });
+    assert.equal(loginCalls, 0);
+    assert.equal(readActiveAccount({ home }), null);
+  } finally { cleanup(); }
+});
+
 test('runCursorDiscover keeps an existing valid active account', async () => {
   const { home, cleanup } = withTempHome(undefined);
   const dbPath = path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
