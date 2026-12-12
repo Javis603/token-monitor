@@ -1631,15 +1631,21 @@ test('Cowork deletion clears the saved project independently of title', async (t
 
 test('an unrelated lookup cannot revive a deleted Cowork record beside an incomplete file', async (t) => {
   const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
-  for (const store of ['local-agent-mode-sessions', 'claude-code-sessions']) {
+  for (const [store, later] of [
+    ['local-agent-mode-sessions', false],
+    ['claude-code-sessions', false],
+    ['claude-code-sessions', true]
+  ]) {
     const { home, file, write, collect } = coworkFixture(t);
     write(['/work/selected']);
     const dir = path.dirname(file).replace('local-agent-mode-sessions', store);
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'local_unknown.json'), '{}');
+    const unknown = path.join(dir, 'local_unknown.json');
+    if (!later) fs.writeFileSync(unknown, '{}');
     await collect();
     fs.unlinkSync(file);
     readDesktopSessionTitles(home, new Set(['other']));
+    if (later) fs.writeFileSync(unknown, '{}');
     const row = await collect();
     assert.ok(!row.projectId);
     assert.notEqual(row.title, 'Desktop');

@@ -110,10 +110,12 @@ function sessionRoots(homeDir, localAppData, onReadError) {
   ];
 }
 
-function indexFiles(entries) {
+function indexFiles(entries, removedSessionIds) {
   const byId = new Map();
   for (const [file, entry] of entries) {
     const id = entry?.cliSessionId || '';
+    // Only a matching record can supersede a confirmed deletion.
+    if (removedSessionIds.size) removedSessionIds.delete(id);
     if (!byId.has(id)) byId.set(id, []);
     byId.get(id).push(file);
   }
@@ -156,7 +158,7 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
         }
       }
     }
-    previous = { directories, entries, byId: indexFiles(entries), pending, removedSessionIds };
+    previous = { directories, entries, byId: indexFiles(entries, removedSessionIds), pending, removedSessionIds };
   }
 
   // A torn write or an initially absent cliSessionId can recover without
@@ -184,12 +186,7 @@ function refreshStore(accounts, previous, sessionIds, onReadError) {
       if (!sessionIds.has(previous.entries.get(file)?.cliSessionId)) refresh(file);
     }
   }
-  if (relinked) previous.byId = indexFiles(previous.entries);
-  if (!unchanged || relinked) {
-    for (const id of removedSessionIds) {
-      if (previous.byId.has(id)) removedSessionIds.delete(id);
-    }
-  }
+  if (relinked) previous.byId = indexFiles(previous.entries, removedSessionIds);
   return previous;
 }
 
@@ -199,8 +196,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
   let complete = true;
   let hasStore = false;
   const onReadError = () => { complete = false; };
-  const roots = sessionRoots(homeDir, localAppData, onReadError);
-  for (const root of roots) {
+  for (const root of sessionRoots(homeDir, localAppData, onReadError)) {
     let store = rootCache.get(root);
     try {
       const accounts = childDirs(root);
@@ -230,9 +226,6 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
       }
     }
   }
-  // A partial read in any Desktop store keeps misses ambiguous. Preserve
-  // confirmed deletions across unrelated lookups until all stores are readable.
-  if (complete) for (const root of roots) rootCache.get(root)?.removedSessionIds.clear();
   // No accessible store is not evidence that a previously saved title is gone.
   // A successfully listed root can still confirm removal of a known file even
   // when an unrelated file is unreadable. Never revive those removed entries.
