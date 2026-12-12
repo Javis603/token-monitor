@@ -863,7 +863,8 @@ function handleKeyboardClick(ev) {
   if (ev.key !== 'Enter' && ev.key !== ' ') return;
   const target = ev.target?.closest?.('[role="button"][tabindex="0"]');
   if (!target) return;
-  if (ev.key === ' ') ev.preventDefault();
+  // Opening the drawer moves focus to Close before Enter's default action.
+  ev.preventDefault();
   target.click();
 }
 
@@ -940,8 +941,8 @@ function renderDailyChanges(rows, axis) {
       + `<span class="dash-bd-val">${escapeHtml(formatChange(value))}</span></div>`;
   }).join('');
   const metricRow = key => {
-    const format = row => key === 'cost' ? formatCost(row.cost, row.unpricedTokens) : formatCompact(row.tokens);
-    const delta = previous?.[key] > 0 && !(key === 'cost' && incomplete) ? (day[key] / previous[key] - 1) * 100 : null;
+    const format = row => row[key] == null ? '—' : key === 'cost' ? formatCost(row.cost, row.unpricedTokens) : formatCompact(row.tokens);
+    const delta = previous?.[key] > 0 && day[key] != null && !(key === 'cost' && incomplete) ? (day[key] / previous[key] - 1) * 100 : null;
     const change = delta == null ? '—' : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
     return `<div class="dash-change-stat"><span>${escapeHtml(t('dashboard.heatmap.' + key))}</span>`
       + `<span>${previous ? escapeHtml(format(previous)) : '—'}</span><strong>${escapeHtml(format(day))}</strong><span>${change}</span></div>`;
@@ -1054,8 +1055,8 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
     return `<div class="dash-ledger-row" data-day="${escapeHtml(row.date)}" tabindex="0" role="button">`
       + `<span>${escapeHtml(shortDate(row.date))}</span>`
       + `<span class="dash-ledger-tool">${toolHtml}</span>`
-      + `<span class="dash-ledger-num">${escapeHtml(formatCompact(row.tokens))}</span>`
-      + `<span class="dash-ledger-num">${escapeHtml(formatCost(row.cost, row.unpricedTokens))}</span>`
+      + `<span class="dash-ledger-num">${row.tokens == null ? '—' : escapeHtml(formatCompact(row.tokens))}</span>`
+      + `<span class="dash-ledger-num">${row.cost == null ? '—' : escapeHtml(formatCost(row.cost, row.unpricedTokens))}</span>`
       + `<span class="dash-ledger-delta${deltaCls}">${escapeHtml(deltaText)}</span>`
       + `</div>`;
   }).join('');
@@ -1274,23 +1275,23 @@ function breakdownRowContent({ label, meta, icon, color, width, value, share = '
 function renderBreakdown(overview) {
   const elsBreakdown = els.breakdown || document.getElementById('dashBreakdown');
   if (!elsBreakdown) return;
-  const tools = overview?.tools || [];
-  const models = overview?.models || [];
   const byCost = state.breakdownMetric === 'cost';
   const ranked = (rows) => {
-    const sorted = byCost ? rows.slice().sort((a, b) => b.cost - a.cost) : rows;
+    const sorted = byCost ? rows.slice().sort((a, b) => b.cost - a.cost) : rows.filter(row => row.tokens > 0);
     return state.breakdownMode === 'both' ? sorted.slice(0, 6) : sorted;
   };
+  const tools = ranked(overview?.tools || []);
+  const models = ranked(overview?.models || []);
   const groups = [];
   if (state.breakdownMode !== 'model' && tools.length > 0) {
-    groups.push({ kind: 'client', titleKey: 'dashboard.stack.client', rows: ranked(tools) });
+    groups.push({ kind: 'client', titleKey: 'dashboard.stack.client', rows: tools });
   }
   if (state.breakdownMode !== 'client' && models.length > 0) {
-    groups.push({ kind: 'model', titleKey: 'dashboard.stack.model', rows: ranked(models) });
+    groups.push({ kind: 'model', titleKey: 'dashboard.stack.model', rows: models });
   }
   // Only confirmed zero usage reads as "no history"; missing detail or a
   // filtered-out kind leaves the ghosts without a claim.
-  const confirmedEmpty = overview?.hero?.accountingStatus === 'ready' && overview.hero.tokens === 0;
+  const confirmedEmpty = overview?.hero?.accountingStatus === 'ready' && overview.hero.tokens === 0 && !overview.hero.cost;
   if (els.breakdownSummary) els.breakdownSummary.textContent = !groups.length && confirmedEmpty ? t('dashboard.empty') : '';
   if (groups.length === 0) {
     lastBreakdownStructureSig = '';
@@ -2739,8 +2740,7 @@ function showTopologyTooltip(kind, id, anchorEl) {
     if (devices.length === 1) meta.push(devices[0].label);
     if (node.activeSessionCount > 0) meta.push(t('dashboard.fleet.activeAgents', { count: node.activeSessionCount }));
   } else if (endpoint && graph.mode === 'sessions') {
-    const device = node.memberDeviceIds?.length === 1
-      ? graph.devices.find(d => d.id === node.memberDeviceIds[0]) : null;
+    const device = node.deviceId && graph.devices.find(d => d.id === node.deviceId);
     if (device && node.raw?.sourceDevice?.ambiguous !== true) meta.push(device.name);
     if (node.projectLabel) meta.push(node.projectLabel);
   } else if (node.raw) {
@@ -3868,7 +3868,7 @@ function machineUsageHtml(m) {
     if (anatomy.totalTokens > anatomy.unclassified) html += drawerTokenComposition(anatomy.segments);
   }
   const tools = period?.clients ? modelApi.buildToolRows(period, [], m.tokens) : m.topClients || [];
-  return html + drawerUsageBreakdown('dashboard.stack.client', tools, m.tokens);
+  return html + drawerUsageBreakdown('dashboard.stack.client', tools.filter(row => row.tokens > 0), m.tokens);
 }
 
 function workspaceUsageHtml(ws) {
@@ -3982,9 +3982,10 @@ function openDrawer(payload) {
       }) + '</div>'
     ).join('');
     els.drawerBody.innerHTML = drawerStatGrid([
-      [t('dashboard.hero.tokens'), formatCompact(day.tokens)],
-      [t('dashboard.hero.cost'), formatCost(day.cost, day.unpricedTokens)]
-    ]) + (breakdownHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t(axis === 'model' ? 'dashboard.stack.model' : 'dashboard.stack.client'))}</div>${breakdownHtml}</div>` : '');
+      [t('dashboard.hero.tokens'), day.tokens == null ? '—' : formatCompact(day.tokens)],
+      [t('dashboard.hero.cost'), day.cost == null ? '—' : formatCost(day.cost, day.unpricedTokens)]
+    ]) + (breakdownHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t(axis === 'model' ? 'dashboard.stack.model' : 'dashboard.stack.client'))}</div>${breakdownHtml}</div>` : '')
+      + (state.tab === 'trends' ? `<button type="button" class="seg-btn dash-day-compare" data-pick-day="${escapeHtml(day.date)}">${escapeHtml(t('dashboard.ledger.changes'))} →</button>` : '');
     applySwatchColors(els.drawerBody);
     return;
   }
@@ -4858,7 +4859,7 @@ function renderNow() {
     const history = trendHistory();
     const selection = state.trendSelection[state.stackBy];
     renderTrendFilter(history);
-    const projected = modelApi.filterTrendDaily(history, state.stackBy, selection);
+    const projected = modelApi.filterTrendDaily(history, state.stackBy, selection, state.trendMetric);
     // Pad after projecting the selected series so missing days keep their meaning.
     const daily = charts.dailyWindow(projected, { days: state.range === 'all' ? 0 : Number(state.range) });
     renderTrends(daily);
@@ -5853,13 +5854,18 @@ els.ledgerBack.addEventListener('click', () => {
   els.ledgerModeBtns[0].focus({ preventScroll: true });
 });
 
-els.dailyChanges.addEventListener('click', ev => {
+function pickComparisonDay(ev) {
   const pick = ev.target.closest('[data-pick-day]');
   if (!pick) return;
+  if (state.drawer?.kind === 'day') closeDrawer({ restoreFocus: false });
+  state.ledgerMode = 'changes';
   state.selectedDay = pick.dataset.pickDay;
   render();
   requestAnimationFrame(() => els.ledgerBack.focus({ preventScroll: true }));
-});
+}
+
+els.dailyChanges.addEventListener('click', pickComparisonDay);
+els.drawerBody.addEventListener('click', pickComparisonDay);
 
 els.chart.addEventListener('click', ev => {
   const hit = ev.target.closest('.bar-hover');

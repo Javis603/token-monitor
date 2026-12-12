@@ -2778,6 +2778,13 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .dash-ledger-row:not(.is-head):hover { background: rgba(var(--overlay-rgb), 0.045); }
 .dash-ledger-tool { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dash-ledger-pages { display: flex; justify-content: space-between; align-items: center; padding-block: 6px; }
+.dash-day-compare {
+  align-self: flex-start;
+  background: rgba(var(--overlay-rgb), .08);
+  opacity: 1;
+  padding: 7px 12px;
+}
+.dash-day-compare:hover { background: rgba(var(--overlay-rgb), .14); }
 .dash-ledger-num { text-align: right; }
 @media (max-width: 630px) {
   .dash-ledger-row { grid-template-columns: 44px 1fr 60px 85px 73px; gap: 6px; }

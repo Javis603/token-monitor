@@ -156,6 +156,29 @@ test('workspace attribution follows each member of a cross-project session group
   ]);
 });
 
+test('cost-only attribution survives empty token maps without adding Live Flow nodes', () => {
+  const today = { totalTokens: 0, costUsd: 2.5, clients: {}, clientCosts: { codex: 2.5 }, modelCosts: { GPT: 2.5 } };
+  const overview = model.buildScopedOverview({ stats: { periods: { today } }, periodKey: 'today' });
+  assert.deepEqual(overview.tools.map(r => [r.id, r.tokens, r.cost]), [['codex', 0, 2.5]]);
+  assert.deepEqual(overview.models.map(r => [r.id, r.tokens, r.cost]), [['GPT', 0, 2.5]]);
+  assert.equal(overview.topology.hubs.length, 0);
+});
+
+test('workspace model fallback uses the selected device project coverage', () => {
+  const session = {
+    client: 'codex', projectLabel: 'Repo', sourceDevice: { deviceId: 'mac' },
+    totalTokens: 40, models: { A: 30, B: 10 }
+  };
+  const stats = {
+    mode: 'sync', periods: { today: { sessions: { s: session } } }, periodProjectsOmitted: { today: 1 },
+    devices: [{ deviceId: 'mac', periodProjectsOmitted: { today: 0 } }, { deviceId: 'pc', periodProjectsOmitted: { today: 1 } }]
+  };
+  const models = () => model.buildWorkspaceList({ stats, selectedDeviceId: 'mac' })[0].modelTokens;
+  assert.deepEqual({ ...models() }, { A: 30, B: 10 });
+  stats.devices[0].periodProjectsOmitted.today = 1;
+  assert.deepEqual({ ...models() }, {});
+});
+
 test('workspace composition follows scoped members across devices, projects and periods', () => {
   const first = {
     client: 'codex', sessionId: 'first', projectLabel: 'Café', sourceDevice: { deviceId: 'a' },
@@ -177,6 +200,9 @@ test('workspace composition follows scoped members across devices, projects and 
     const ws = overview.workspaces.find(row => row.key === 'café');
     return model.computeWorkspaceAnatomy(ws, overview.sessions);
   };
+  const fleet = model.buildScopedOverview({ stats, periodKey: 'today' });
+  assert.deepEqual(fleet.workspaces.find(w => w.key === 'café').deviceTokens, { a: 100, b: 50 });
+  assert.deepEqual(fleet.topology.hubs.map(h => h.id).sort(), ['ws:café', 'ws:other']);
   const all = read('all', 'today');
   assert.deepEqual(all.segments.map(s => s.tokens), [30, 80, 10, 30]);
   assert.equal(all.cacheHitRate, 80 / 120);
@@ -2878,6 +2904,22 @@ test('Trends model selection uses model accounting and recalculates the ledger d
   assert.equal(ledger[1].topClient.label, 'gpt-5');
   assert.deepEqual(ledger[1].raw.perModel, { 'gpt-5': { tokens: 30, cost: 2 } });
   assert.deepEqual(usageCharts.dailyBarsChart(selected, { stackBy: 'model', metric: 'cost' }).bars.map(row => row.total), [1, 2, 0]);
+});
+
+test('filtered day comparisons distinguish an unknown series from a confirmed zero', () => {
+  const days = [
+    { date: '2026-12-08', tokens: 100, cost: 5 },
+    { date: '2026-12-09', tokens: 100, cost: 5, perModel: { GPT: { tokens: 100, cost: 5 } } },
+    { date: '2026-12-10', tokens: 100, cost: 5, perModel: { B: { tokens: 60, cost: 5 } } },
+    { date: '2026-12-11', tokens: 100, cost: 5, perModel: { B: { tokens: 100, cost: 5 } } }
+  ];
+  const ledger = metric => model.buildDailyLedger(model.filterTrendDaily(days, 'model', new Set(['GPT']), metric), 'model', metric);
+  const changes = metric => model.largestDailyChanges(ledger(metric), metric, '2026-12-12');
+  assert.equal(changes('tokens').comparable, false);
+  assert.equal(changes('cost').rises.length, 0);
+  assert.equal(changes('cost').falls[0].delta, -5);
+  assert.equal(ledger('tokens').find(d => d.date === '2026-12-09').previous, null);
+  assert.equal(ledger('tokens')[0].tokens, 0);
 });
 
 test('cost trends rank and compare by cost and account for added and removed tools', () => {

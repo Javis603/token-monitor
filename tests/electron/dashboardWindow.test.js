@@ -1734,6 +1734,8 @@ test('Attribution says "no usage history" only for confirmed zero usage', () => 
   context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 0 }, tools: [], models: [] });
   assert.equal(summary.textContent, 'dashboard.empty');
   assert.equal(ghosts(), 6);
+  context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 0, cost: 2.5 }, tools: [], models: [] });
+  assert.equal(summary.textContent, '');
 
   // Usage without breakdown detail, or not yet accounted, must not claim there is no history.
   context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 40 }, tools: [], models: [] });
@@ -5534,6 +5536,22 @@ test('a multi-tool Live Flow link passes every tool to its beam and traces them 
   assert.deepEqual(stops, [[0, 'neutral'], [0.28, '#0000aa'], [0.64, '#00aa00'], [1, '#aa0000']]);
 });
 
+test('keyboard activation opens a ledger day once and hands focus to the comparison return button', () => {
+  const state = { ledgerMode: 'table', selectedDay: null };
+  const events = [];
+  const activate = dashboardFunction('handleKeyboardClick', '\nfunction renderLegend(', {});
+  const row = { click() { events.push('open'); state.drawer = { kind: 'day' }; } };
+  activate({ key: 'Enter', target: { closest: () => row }, preventDefault: () => events.push('prevent') });
+  const pick = dashboardFunction('pickComparisonDay', '\nels.dailyChanges.addEventListener(\'click\'', {
+    state, closeDrawer: () => events.push('close'), render: () => events.push('render'),
+    requestAnimationFrame: cb => cb(), els: { ledgerBack: { focus: () => events.push('focus') } }
+  });
+  pick({ target: { closest: () => ({ dataset: { pickDay: '2026-12-09' } }) } });
+  assert.deepEqual(events, ['prevent', 'open', 'close', 'render', 'focus']);
+  assert.equal(state.ledgerMode, 'changes');
+  assert.equal(state.selectedDay, '2026-12-09');
+});
+
 test('daily changes start without a selection, follow selected bars and leave missing prices uncomputed', () => {
   const modelApi = require('../../src/electron/renderer/dashboard/dashboardModel');
   const rows = modelApi.buildDailyLedger([
@@ -5739,6 +5757,21 @@ test('Live Flow uses workspace device shares, then tool shares when attribution 
   context.showTopologyTooltip('hub', 'ws', {});
   assert.doesNotMatch(tooltip.innerHTML, /Mac a/);
   assert.match(tooltip.innerHTML, /Codex.*100%/);
+});
+
+test('Live Flow previews use the group owner, not the first identifiable member', () => {
+  const tooltip = {};
+  const group = { id: 'group', memberDeviceIds: ['a'], deviceId: '', totalTokens: 300, raw: { groupRows: [{}, {}] } };
+  const topology = { mode: 'sessions', devices: [{ id: 'a', name: 'Mac' }], endpoints: [group] };
+  const show = dashboardFunction('showTopologyTooltip', '\nfunction syncScrollFades(', {
+    state: { overview: { topology } }, els: { tooltip }, activeHover: null, t: String,
+    formatCompact: String, formatCost: String, escapeHtml: String, flowSessionDetails: () => '', positionTooltip() {}
+  });
+  show('endpoint', group.id, {});
+  assert.doesNotMatch(tooltip.innerHTML, /Mac/);
+  group.deviceId = 'a';
+  show('endpoint', group.id, {});
+  assert.match(tooltip.innerHTML, /Mac/);
 });
 
 test('Live Flow session previews separate group counts from the context meter and keep zero visible', () => {
