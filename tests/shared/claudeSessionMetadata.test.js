@@ -1686,11 +1686,17 @@ test('a cold Cowork read miss preserves the saved selection over default outputs
   const first = coworkFixture(t);
   first.write(['/work/selected']);
   await first.collect();
-  const cold = coworkFixture(t, { fallback: first.anchor() });
-  fs.writeFileSync(cold.file, '{');
-  const row = await cold.collect(path.join(cold.home, '.claude', 'cowork', 'outputs'));
-  assert.equal(row.projectLabel, 'selected');
-  assert.equal(cold.anchor().catalogProjects.today['claude:matched'], row.projectId);
+  for (const record of ['{', '{}']) {
+    const cold = coworkFixture(t, { fallback: first.anchor() });
+    fs.writeFileSync(cold.file, record);
+    const row = await cold.collect(path.join(cold.home, '.claude', 'cowork', 'outputs'));
+    assert.equal(row.projectLabel, 'selected');
+    assert.equal(row.title, 'Desktop');
+    assert.equal(cold.anchor().catalogProjects.today['claude:matched'], row.projectId);
+    assert.equal((await cold.collect()).projectLabel, 'selected');
+    cold.write([]);
+    assert.ok(!(await cold.collect()).projectId);
+  }
 });
 
 test('a Code record does not replace a saved Cowork title while Cowork is unreadable', async (t) => {

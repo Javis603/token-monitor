@@ -184,6 +184,9 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
     }
   }
   if (relinked) previous.byId = indexFiles(previous.entries);
+  // An unlinked file can belong to a saved session after restart. Keep its
+  // file stamp cached, but don't treat an unresolved lookup as a deletion.
+  if (previous.byId.has('')) onReadError();
   return previous;
 }
 
