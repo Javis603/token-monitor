@@ -1697,6 +1697,18 @@ test('Cowork cold unreadable store keeps its saved title over a transcript', asy
   assert.equal(row.projectLabel, 'selected');
 });
 
+test('a missing Cowork store clears saved metadata when Desktop is still available after restart', async (t) => {
+  const first = coworkFixture(t, { transcript: true });
+  first.write(['/work/selected']);
+  await first.collect();
+  const cold = coworkFixture(t, { transcript: true, fallback: first.anchor() });
+  const app = path.join(cold.home, '.config', 'Claude');
+  fs.renameSync(path.join(app, 'local-agent-mode-sessions'), path.join(app, 'claude-code-sessions'));
+  const row = await cold.collect(path.join(cold.home, '.claude', 'cowork', 'outputs'));
+  assert.equal(row.title, 'Native');
+  assert.equal(row.projectLabel, 'outputs');
+});
+
 test('Desktop finds a new ID after atomic replacement without requesting the old ID', (t) => {
   const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
   const { home, file, write } = coworkFixture(t);

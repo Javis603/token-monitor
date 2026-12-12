@@ -241,6 +241,10 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData, transcrip
   const missing = new Set([...sessionIds].filter(id => !transcripts?.get(id)?.title && !metadata.get(id)?.title));
   if (missing.size) {
     for (const dir of roots) readStore(path.join(dir, 'claude-code-sessions'), missing, false);
+  } else if (complete && !hasStore) {
+    // A Code-only installation still confirms a missing Cowork store after
+    // restart. Check directory presence without opening the Code catalog.
+    hasStore = roots.some(dir => fs.existsSync(path.join(dir, 'claude-code-sessions')));
   }
   // No accessible store is not evidence that a previously saved title is gone.
   // A successfully listed root can still confirm removal of a known file even
