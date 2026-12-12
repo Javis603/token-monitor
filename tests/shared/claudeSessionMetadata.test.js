@@ -1450,8 +1450,10 @@ function coworkFixture(t, { transcript = false, progress = false, fallback } = {
 }
 
 test('Cowork clears an explicitly emptied selection without replaying the previous catalog project', async (t) => {
-  const { write, collect, anchor, periods } = coworkFixture(t);
+  const { file, write, collect, anchor, periods } = coworkFixture(t);
   write(['/work/alpha']);
+  assert.equal((await collect()).projectLabel, 'alpha');
+  fs.writeFileSync(file, '{}');
   assert.equal((await collect()).projectLabel, 'alpha');
   write('invalid');
   assert.equal((await collect()).projectLabel, 'alpha');
@@ -1531,6 +1533,8 @@ test('Desktop indexes unrelated history once and refreshes requested sessions wi
   const write = (name, cliSessionId, title) => fs.writeFileSync(file(name), JSON.stringify({ cliSessionId, title }));
   for (let i = 0; i < 32; i++) write(i, `old-${i}`, 'History');
   write('different', 'active', 'First');
+  // Measure a settled directory, outside the Windows timestamp granularity window.
+  fs.utimesSync(dir, 1, 1);
   const lookup = id => readDesktopSessionTitles(home, new Set([id])).titles.get(id);
   assert.equal(lookup('active'), 'First');
 

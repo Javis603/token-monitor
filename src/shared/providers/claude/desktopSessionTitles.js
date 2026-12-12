@@ -70,12 +70,14 @@ function readEntry(file, previous, pending, onReadError) {
     }
     if (stat.size > MAX_METADATA_FILE_BYTES) return unavailable();
     const session = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const cliSessionId = typeof session?.cliSessionId === 'string' ? session.cliSessionId.trim() : '';
+    if (!cliSessionId && previous?.cliSessionId) return unavailable();
     pending.delete(file);
     return {
       ino: stat.ino,
       size: stat.size,
       mtimeMs: stat.mtimeMs,
-      cliSessionId: typeof session?.cliSessionId === 'string' ? session.cliSessionId.trim() : '',
+      cliSessionId,
       outputCwd: typeof session?.cwd === 'string' && /[\\/]outputs[\\/]*$/i.test(session.cwd) ? session.cwd : '',
       title: typeof session?.title === 'string' ? session.title : '',
       userSelectedFolders: sanitizeSelectedFolders(session?.userSelectedFolders)
@@ -123,7 +125,10 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
   for (const account of accounts) {
     for (const dir of childDirs(account) || []) {
       const stat = fs.statSync(dir, { bigint: true });
-      directories.set(dir, `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`);
+      // Windows can give consecutive directory mutations the same timestamp.
+      // Recheck a listing made within one clock tick before trusting its stamp.
+      const recent = process.platform === 'win32' && Date.now() - Number(stat.mtimeMs) < 20;
+      directories.set(dir, recent ? Symbol() : `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`);
     }
   }
   const unchanged = previous && directories.size === previous.directories.size
