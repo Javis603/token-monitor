@@ -141,11 +141,27 @@ for (const scenario of [
     ]
   },
   {
+    name: 'accepts matching aliases for a team allowance',
+    personal: { total_quota: quota(0, 0, 0) },
+    shared: { organizationId: 'org-1', organization_id: 'org-1', sharedQuota: quota(10, 50, 40), shared_quota: quota(10, 50, 40) },
+    expectedWindows: [
+      { label: 'Team credits', used: 10, limit: 50, remaining: 40, resetsAt: null }
+    ]
+  },
+  {
     name: 'preserves personal credits when no organization quota exists',
     personal: { total_quota: quota(20, 100, 80), nextResetAt: '2026-11-01T00:00:00Z' },
     sharedStatus: 404,
     expectedWindows: [
       { label: 'Credits', used: 20, limit: 100, remaining: 80, resetsAt: '2026-11-01T00:00:00.000Z' }
+    ]
+  },
+  {
+    name: 'keeps personal credits when the shared endpoint explicitly reports no organization',
+    personal: { total_quota: quota(20, 100, 80) },
+    shared: { organization_id: '', shared_quota: null },
+    expectedWindows: [
+      { label: 'Credits', used: 20, limit: 100, remaining: 80, resetsAt: null }
     ]
   },
   {
@@ -281,9 +297,19 @@ for (const scenario of [
   { name: '401', status: 401, partialPersonal: true },
   { name: '401 with inline shared quota', status: 401, partialPersonal: true, inlineShared: true },
   { name: 'missing quota', body: {} },
+  { name: 'missing quota with empty organization ID', body: { organization_id: '' } },
+  { name: 'null quota without an organization ID field', body: { shared_quota: null } },
+  { name: 'null quota for an organization', body: { organization_id: 'org-1', shared_quota: null } },
+  { name: 'conflicting organization IDs', body: { organizationId: '', organization_id: 'org-1', sharedQuota: null } },
+  { name: 'conflicting organization IDs in a wrapper', body: { data: { organizationId: 'org-1', organization_id: '', shared_quota: null } } },
+  { name: 'null and malformed quota aliases', body: { organization_id: '', sharedQuota: null, shared_quota: {} } },
+  { name: 'member quota and null aliases', body: { organizationId: '', sharedQuota: quota(5, 50, 45), shared_quota: null } },
+  { name: 'conflicting member quotas', body: { sharedQuota: quota(5, 50, 45), shared_quota: quota(10, 50, 40) } },
   { name: 'invalid quota', body: { shared_quota: { quota_summary: { used_value: 'invalid', limit_value: 50 } } } },
   { name: 'null payload', body: null },
   { name: 'explicit zero quota', body: { shared_quota: quota(0, 0, 0) }, clearsTeam: true },
+  { name: 'explicitly absent organization', body: { data: { organizationId: '', sharedQuota: null } }, clearsTeam: true },
+  { name: 'matching personal aliases', body: { organizationId: '', organization_id: '', sharedQuota: null, shared_quota: null }, clearsTeam: true },
   { name: 'personal-only account', status: 404, clearsTeam: true }
 ]) {
   test(`Qoder runtime handles ${scenario.name} after a successful team reading`, async () => {
