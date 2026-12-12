@@ -104,6 +104,7 @@ const SOURCE_MARKERS = [
   { marker: '.jcode/sessions', client: 'jcode' },
   { marker: '.junie/sessions', client: 'junie', hostCheckId: 'junie-sessions' },
   { marker: '.opencodereview/sessions', client: 'opencodereview', hostCheckId: 'opencodereview-sessions' },
+  { marker: '.config/magpie/usage.jsonl', client: 'magpie' },
   ...CLAUDE_DESKTOP_SOURCES
 ];
 

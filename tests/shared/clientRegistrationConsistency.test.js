@@ -93,7 +93,7 @@ test('source markers declare each WSL path once and preserve discovery order', (
     ...['Library/Application Support', '.config', 'AppData/Roaming'].flatMap(base =>
       ['Devin', 'devin'].flatMap(app => ['acp-events', 'acp-messages'].map(store => `${base}/${app}/User/${store}`))),
     '.fx/sessions', '.minimax/v2/sessions', '.mavis/v2/sessions', '.vibe/logs/session',
-    '.prime/agent/sessions', '.prime/agent/session-artifacts', '.qoder/projects', '.qoder-cn/projects', '.jcode/sessions', '.junie/sessions', '.opencodereview/sessions',
+    '.prime/agent/sessions', '.prime/agent/session-artifacts', '.qoder/projects', '.qoder-cn/projects', '.jcode/sessions', '.junie/sessions', '.opencodereview/sessions', '.config/magpie/usage.jsonl',
     'Library/Application Support/Claude/local-agent-mode-sessions',
     'Library/Application Support/Claude/claude-code-sessions',
     'Library/Application Support/Claude/IndexedDB/https_claude.ai_0.indexeddb.leveldb',
