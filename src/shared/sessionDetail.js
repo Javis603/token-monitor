@@ -209,6 +209,7 @@ function parseCodexTranscriptData(lines) {
   let sawSessionMeta = false;
   let pendingTools = [];
   let adjacentPrompt = null;
+  let previousUsageCheckpoint = null;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -277,7 +278,20 @@ function parseCodexTranscriptData(lines) {
         reasoning: u.reasoning_output_tokens
       });
       if (tokens.total === 0) { pendingTools = []; continue; } // empty bookkeeping tick — skip
-      events.push({ kind: 'turn', timestamp: obj.timestamp || '', tokens, tools: uniqueTools(pendingTools) });
+      // Repeated usage records share a timestamp, a cumulative checkpoint and turn usage.
+      // Keep later records with the same counters, including in concatenated archives.
+      const timestamp = obj.timestamp || '';
+      const cumulative = payload.info.total_token_usage;
+      const hasCheckpoint = typeof timestamp === 'string' && timestamp
+        && Number.isSafeInteger(cumulative?.total_tokens) && cumulative.total_tokens > 0;
+      const checkpoint = hasCheckpoint
+        ? [timestamp, cumulative.total_tokens, num(cumulative.input_tokens), num(cumulative.cached_input_tokens),
+          num(cumulative.output_tokens), num(cumulative.reasoning_output_tokens),
+          tokens.input, tokens.cacheRead, tokens.output, tokens.reasoning].join(':')
+        : null;
+      if (checkpoint !== null && checkpoint === previousUsageCheckpoint) continue;
+      previousUsageCheckpoint = checkpoint;
+      events.push({ kind: 'turn', timestamp, tokens, tools: uniqueTools(pendingTools) });
       pendingTools = [];
     }
   }
