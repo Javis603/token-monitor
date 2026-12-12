@@ -120,7 +120,8 @@ function indexFiles(entries) {
   return byId;
 }
 
-function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadError) {
+function refreshStore(accounts, previous, sessionIds, onReadError) {
+  const removedSessionIds = previous?.removedSessionIds || new Set();
   const directories = new Map();
   for (const account of accounts) {
     for (const dir of childDirs(account) || []) {
@@ -155,7 +156,7 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
         }
       }
     }
-    previous = { directories, entries, byId: indexFiles(entries), pending };
+    previous = { directories, entries, byId: indexFiles(entries), pending, removedSessionIds };
   }
 
   // A torn write or an initially absent cliSessionId can recover without
@@ -184,9 +185,11 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
     }
   }
   if (relinked) previous.byId = indexFiles(previous.entries);
-  // An unlinked file can belong to a saved session after restart. Keep its
-  // file stamp cached, but don't treat an unresolved lookup as a deletion.
-  if (previous.byId.has('')) onReadError();
+  if (!unchanged || relinked) {
+    for (const id of removedSessionIds) {
+      if (previous.byId.has(id)) removedSessionIds.delete(id);
+    }
+  }
   return previous;
 }
 
@@ -202,7 +205,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
       const accounts = childDirs(root);
       if (accounts) {
         hasStore = true;
-        store = refreshStore(accounts, store, sessionIds, removedSessionIds, onReadError);
+        store = refreshStore(accounts, store, sessionIds, onReadError);
         rootCache.set(root, store);
       } else if (store?.entries.size) {
         onReadError();
@@ -212,8 +215,13 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
       onReadError();
     }
     if (!store) continue;
+    // While an incomplete file could be a saved session, a confirmed
+    // deletion must survive intervening lookups for other IDs.
+    const incomplete = store.byId.has('');
+    if (incomplete) onReadError();
     const cowork = path.basename(root) === 'local-agent-mode-sessions';
     for (const id of sessionIds) {
+      if (store.removedSessionIds.has(id)) removedSessionIds.add(id);
       for (const file of store.byId.get(id) || []) {
         const entry = store.entries.get(file);
         const existing = metadata.get(id);
@@ -223,6 +231,7 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
         metadata.set(id, { title, userSelectedFolders, cowork, outputCwd: cowork ? entry.outputCwd : '' });
       }
     }
+    if (!incomplete) store.removedSessionIds.clear();
   }
   // No accessible store is not evidence that a previously saved title is gone.
   // A successfully listed root can still confirm removal of a known file even

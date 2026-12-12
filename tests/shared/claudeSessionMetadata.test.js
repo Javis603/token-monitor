@@ -1629,6 +1629,21 @@ test('Cowork deletion clears the saved project independently of title', async (t
   for (const period of periods()) assert.ok(!period.sessions['claude:matched'].projectId);
 });
 
+test('an unrelated lookup cannot revive a deleted Cowork record beside an incomplete file', async (t) => {
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { home, file, write, collect } = coworkFixture(t);
+  write(['/work/selected']);
+  fs.writeFileSync(path.join(path.dirname(file), 'local_unknown.json'), '{}');
+  await collect();
+  fs.unlinkSync(file);
+  readDesktopSessionTitles(home, new Set(['other']));
+  const row = await collect();
+  assert.ok(!row.projectId);
+  assert.notEqual(row.title, 'Desktop');
+  write(['/work/restored']);
+  assert.equal((await collect()).projectLabel, 'restored');
+});
+
 test('Cowork skips relative selections and ignores ordinary Desktop Code folders', async (t) => {
   const { file, write, collect } = coworkFixture(t);
   write(['relative', '/work/real']);
