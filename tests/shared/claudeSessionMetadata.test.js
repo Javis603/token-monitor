@@ -1321,13 +1321,13 @@ test('Claude-3p Desktop app root metadata is discovered alongside official Claud
   }));
 
   const res = readDesktopSessionMetadata(home, new Set(['session-3p']));
-  assert.equal(res.titles.get('session-3p'), 'Enterprise Cowork');
+  assert.equal(res.metadata.get('session-3p')?.title, 'Enterprise Cowork');
   assert.deepEqual(res.metadata.get('session-3p')?.userSelectedFolders, ['C:\\Projects\\alpha']);
 });
 
 test('Cowork metadata preserves real scan projects, treats oversized files as unavailable, and invalidates cleared titles independently', async (t) => {
   const { collectUsageOnce } = require('../../src/shared/collector');
-  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-cowork-edge-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const coworkStore = path.join(home, 'Library', 'Application Support', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
@@ -1366,14 +1366,14 @@ test('Cowork metadata preserves real scan projects, treats oversized files as un
 
   // 2. Oversized file (> 2 MiB) preserves previous cached title and marks unavailable.
   const ids = new Set(['real-proj']);
-  assert.equal(readDesktopSessionMetadata(home, ids).titles.get('real-proj'), 'Initial title');
+  assert.equal(readDesktopSessionTitles(home, ids).titles.get('real-proj'), 'Initial title');
   const statSync = fs.statSync;
   t.mock.method(fs, 'statSync', (target, ...args) => {
     const res = statSync(target, ...args);
     if (target === file) return { ...res, size: 3 * 1024 * 1024, mtimeMs: res.mtimeMs + 1000 };
     return res;
   });
-  const oversized = readDesktopSessionMetadata(home, ids);
+  const oversized = readDesktopSessionTitles(home, ids);
   assert.equal(oversized.titles.get('real-proj'), 'Initial title');
   assert.equal(oversized.unavailableSessionIds.has('real-proj'), true);
   fs.statSync.mock.restore();
@@ -1522,7 +1522,7 @@ test('Cowork groups distinct sessions by their first valid project regardless of
 });
 
 test('Desktop indexes unrelated history once and refreshes requested sessions without listing every file', (t) => {
-  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-desktop-index-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dir = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org');
@@ -1531,7 +1531,7 @@ test('Desktop indexes unrelated history once and refreshes requested sessions wi
   const write = (name, cliSessionId, title) => fs.writeFileSync(file(name), JSON.stringify({ cliSessionId, title }));
   for (let i = 0; i < 32; i++) write(i, `old-${i}`, 'History');
   write('different', 'active', 'First');
-  const lookup = id => readDesktopSessionMetadata(home, new Set([id])).titles.get(id);
+  const lookup = id => readDesktopSessionTitles(home, new Set([id])).titles.get(id);
   assert.equal(lookup('active'), 'First');
 
   const checked = [];
@@ -1562,10 +1562,10 @@ test('Desktop indexes unrelated history once and refreshes requested sessions wi
 });
 
 test('Desktop retries incomplete identity records and follows a changed session ID', (t) => {
-  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
   const { home, write } = coworkFixture(t);
   const file = path.join(home, '.config', 'Claude', 'local-agent-mode-sessions', 'account', 'org', 'local_other.json');
-  const read = () => readDesktopSessionMetadata(home, new Set(['matched', 'new']));
+  const read = () => readDesktopSessionTitles(home, new Set(['matched', 'new']));
   fs.writeFileSync(file, '{');
   assert.ok(read().unavailableSessionIds.has('matched'));
   fs.writeFileSync(file, '{}');
@@ -1647,10 +1647,10 @@ test('Cowork cold unreadable store keeps its saved title over a transcript', asy
 });
 
 test('Desktop finds a new ID after atomic replacement without requesting the old ID', (t) => {
-  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
   const { home, file, write } = coworkFixture(t);
   write(['/work/demo']);
-  const lookup = id => readDesktopSessionMetadata(home, new Set([id])).titles.get(id);
+  const lookup = id => readDesktopSessionTitles(home, new Set([id])).titles.get(id);
   assert.equal(lookup('matched'), 'Desktop');
   fs.writeFileSync(file + '.tmp', JSON.stringify({ cliSessionId: 'replacement', title: 'New' }));
   fs.renameSync(file + '.tmp', file);
@@ -1720,10 +1720,10 @@ test('Today transcript recovery leaves retained Cowork selections editable and c
 });
 
 test('Desktop retries a torn atomic replacement after in-place repair under a new ID', (t) => {
-  const { readDesktopSessionMetadata } = require('../../src/shared/providers/claude/desktopSessionTitles');
+  const { readDesktopSessionTitles } = require('../../src/shared/providers/claude/desktopSessionTitles');
   const { home, file, write } = coworkFixture(t);
   write(['/work/demo']);
-  const lookup = id => readDesktopSessionMetadata(home, new Set([id]));
+  const lookup = id => readDesktopSessionTitles(home, new Set([id]));
   assert.equal(lookup('matched').titles.get('matched'), 'Desktop');
   fs.writeFileSync(file + '.tmp', '{');
   fs.renameSync(file + '.tmp', file);

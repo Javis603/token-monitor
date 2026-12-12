@@ -183,7 +183,6 @@ function refreshStore(accounts, previous, sessionIds, removedSessionIds, onReadE
 }
 
 function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
-  const titles = new Map();
   const metadata = new Map();
   const removedSessionIds = new Set();
   let complete = true;
@@ -214,7 +213,6 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
         const title = entry.title || existing?.title || '';
         const userSelectedFolders = cowork ? entry.userSelectedFolders : undefined;
         metadata.set(id, { title, userSelectedFolders, cowork, outputCwd: cowork ? entry.outputCwd : '' });
-        titles.set(id, title);
       }
     }
   }
@@ -223,11 +221,13 @@ function readDesktopSessionMetadata(homeDir, sessionIds, localAppData) {
   // when an unrelated file is unreadable. Never revive those removed entries.
   const unavailableSessionIds = complete && hasStore ? new Set()
     : new Set([...sessionIds].filter(id => !removedSessionIds.has(id)));
-  return { titles, metadata, unavailableSessionIds };
+  return { metadata, unavailableSessionIds };
 }
 
 function readDesktopSessionTitles(homeDir, sessionIds, localAppData) {
-  const { titles, unavailableSessionIds } = readDesktopSessionMetadata(homeDir, sessionIds, localAppData);
+  const { metadata, unavailableSessionIds } = readDesktopSessionMetadata(homeDir, sessionIds, localAppData);
+  const titles = new Map();
+  for (const [id, entry] of metadata) titles.set(id, entry.title);
   return { titles, unavailableSessionIds };
 }
 
