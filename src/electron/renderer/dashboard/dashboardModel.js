@@ -295,12 +295,12 @@
    * @param {any} source
    * @param {any[]} historyDaily
    * @param {string} periodKey
-   * @param {{ locale?: string, todayKey?: string, synced?: boolean, historyAvailable?: boolean, historyEnabled?: boolean, historySummary?: any, nowMs?: number }} [options]
+   * @param {{ locale?: string, todayKey?: string, synced?: boolean, historyAvailable?: boolean, historyEnabled?: boolean, historySummary?: any, nowMs?: number, cycleStartDay?: number }} [options]
    */
   function resolvePeriodData(source, historyDaily, periodKey, options = {}) {
     const todayKey = options.todayKey || fixedPeriodRanges?.localDayKey?.() || '';
     const direct = fixedPeriodRanges?.isDerived(periodKey) && !options.synced
-      ? fixedPeriodRanges.nativeRangeSnapshot(periodKey, source, { todayKey, locale: options.locale })?.period
+      ? fixedPeriodRanges.nativeRangeSnapshot(periodKey, source, { todayKey, locale: options.locale, cycleStartDay: options.cycleStartDay })?.period
       : source?.periods?.[periodKey] || source?.[periodKey];
     if (direct && typeof direct === 'object') return direct;
 
@@ -311,7 +311,7 @@
       const todayPeriod = liveTodayKey === todayKey && !isDevicePeriodExpired(source, 'today', options.nowMs ?? Date.now())
         ? source?.periods?.today || source?.today || null
         : null;
-      const rangeOptions = { todayKey, liveTodayKey, todayPeriod, locale: options.locale || 'en' };
+      const rangeOptions = { todayKey, liveTodayKey, todayPeriod, locale: options.locale || 'en', cycleStartDay: options.cycleStartDay };
       const snapshot = fixedPeriodRanges.fixedPeriodSnapshot(periodKey, {
         ...rangeOptions,
         historyAvailable: options.historyAvailable === true,
@@ -535,7 +535,8 @@
       todayKey: fixedPeriodRanges?.localDayKey(nowMs),
       historyEnabled: settings.historyEnabled !== false,
       nowMs,
-      synced
+      synced,
+      cycleStartDay: settings.billingCycleStartDay
     };
     const localFixed = !synced && fixedPeriodRanges?.isDerived(periodKey);
     const livePeriod = localFixed
@@ -3003,7 +3004,8 @@
       historyEnabled: settings.historyEnabled !== false,
       now: nowMs,
       locale: settings.locale,
-      weekStartsOn: settings.syncWeekStartsOn ?? 1
+      weekStartsOn: settings.syncWeekStartsOn ?? 1,
+      cycleStartDay: settings.billingCycleStartDay
     };
     const uncoveredSnapshots = new Map(deviceHistorySources
       .filter(device => coveredDevices && !coveredDevices.has(device.deviceId))
@@ -3051,7 +3053,8 @@
     const activityRange = (day) => fixed ? fixedPeriodRanges.rangeForSelection(periodKey, {
       todayKey: day,
       locale: synced ? settings.locale : settings.calendarLocale || settings.locale,
-      weekStartsOn: synced ? settings.syncWeekStartsOn ?? 1 : undefined
+      weekStartsOn: synced ? settings.syncWeekStartsOn ?? 1 : undefined,
+      cycleStartDay: settings.billingCycleStartDay
     }) : {
       start: periodKey === 'month' ? `${day.slice(0, 7)}-01` : day,
       end: day
@@ -3103,7 +3106,8 @@
         historyEnabled: historyOptions.historyEnabled,
         historySummary: history?.summary,
         nowMs,
-        synced
+        synced,
+        cycleStartDay: settings.billingCycleStartDay
       });
     const aggregateStatus = !aggregatePeriod ? 'unavailable'
       : aggregatePeriod.accountingStatus === 'partial'

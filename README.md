@@ -191,7 +191,7 @@ Launch the app to start tracking this device locally, with no hub setup required
 - **Codex reset forecast** — an optional third-party forecast below Codex limits, showing the expected reset time, the reset type (Regular or Banked), and when the window last reset
 - **Preserve deleted session usage** — many tools prune old sessions (Claude Code drops transcripts after 30 days by default), losing that history. When enabled, Token Monitor archives observed daily tool/model usage locally so the heatmap and trends survive even after the source files are gone (see [Session data retention](#session-data-retention) below)
 - **Usage Trends & Dashboard** — a dedicated three-tab dashboard (**Overview**, **Trends**, and **Subscriptions**) with Live Neural Flow, interactive 3D Activity Skyline, 2D heatmap, streaks, and stacked per-tool/per-model history (bar and K-line views) across all your devices
-- **Usage ranges** — switch between Day, **Yesterday**, This week, Last 7 days, Last 30 days, Month, and Total
+- **Usage ranges** — switch between Day, **Yesterday**, This week, Last 7 days, Last 30 days, a billing cycle with your own start day, Month, and Total
 - **Optional Status view** — official provider status pages, with manual or interval re-checks
 - **Data export** — export usage as tool-agnostic CSV + JSON, manually or auto-written to a folder, for spreadsheets, Obsidian, Grafana, or scripts; see [docs/export.md](docs/export.md)
 - **Subscriptions** — track recurring plans, top-ups, and custom services across the widget **Subscriptions** view, Home module, and **Dashboard → Subscriptions** tab — with renewal timelines, billing calendar, and API value & payback multiples
