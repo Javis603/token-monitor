@@ -38,13 +38,20 @@ function createCursorAccountService(deps) {
   async function cursorStatusValue({ discover = false } = {}) {
     const managementBlocked = isExternalAgentActive();
     let accounts = auth.listAccounts();
+    let discoveryNotice = '';
     if (discover && !managementBlocked) {
-      try { await auth.runCursorDiscover(); } catch (_) { /* signed-out or unavailable Cursor app */ }
+      try {
+        const discovery = await auth.runCursorDiscover();
+        if (discovery?.reason === 'encrypted-storage') discoveryNotice = 'encrypted-storage';
+      } catch (_) { /* signed-out or unavailable Cursor app */ }
       accounts = auth.listAccounts();
     }
     const disabled = new Set(normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds()));
     const manual = new Set(normalizeCursorAccountIds(getCursorManualAccountIds()));
     const desktop = auth.readCursorDesktopSignIn();
+    if (!discoveryNotice && desktop?.reason === 'encrypted-storage') {
+      discoveryNotice = 'encrypted-storage';
+    }
     const accountIds = new Set(accounts.map(account => account.id));
     for (const id of knownAccountMetadata.keys()) if (!accountIds.has(id)) knownAccountMetadata.delete(id);
     const listedAccounts = await Promise.all(accounts.map(async (account) => {
@@ -81,7 +88,8 @@ function createCursorAccountService(deps) {
       loggedIn: safeAccounts.length > 0,
       accounts: safeAccounts,
       linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length,
-      managementBlocked
+      managementBlocked,
+      discoveryNotice
     };
   }
 
