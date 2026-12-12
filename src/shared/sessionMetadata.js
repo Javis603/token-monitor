@@ -550,7 +550,8 @@ function applySessionMetadata(periods, home, deps = {}) {
         // remains authoritative.
         const sources = deps.catalogProjects?.[periodName];
         const owned = deps.catalogProjectRows?.has(session);
-        if (meta.projectId && (!session.projectId || owned)) {
+        const isInternalOutputsProject = /^outputs$/i.test(String(session.projectLabel || ''));
+        if (meta.projectId && (!session.projectId || owned || (meta.overrideProject === true && isInternalOutputsProject))) {
           session.projectId = meta.projectId;
           if (meta.projectLabel) session.projectLabel = meta.projectLabel;
           deps.catalogProjectRows?.add(session);

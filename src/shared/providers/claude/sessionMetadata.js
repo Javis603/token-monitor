@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const { createPromptCacheState, applyPromptCacheEntry } = require('../../sessionPromptCache');
 const { claudeSessionRoots } = require('./paths');
-const { readDesktopSessionTitles } = require('./desktopSessionTitles');
+const { readDesktopSessionMetadata } = require('./desktopSessionTitles');
 const { envValue } = require('../../limits/providerHelpers');
 const { findSessionFiles } = require('../../sessionFiles');
 const { readT3SessionMeta } = require('../../t3/sessionMetadata');
@@ -721,21 +721,54 @@ function resolveSessionMetadata(sessionIds, context) {
     delete invalidated.t3Title;
     metadata.set(key, invalidated);
   }
-  // Read only when some transcript carries no title record of its own.
-  let desktopTitles;
-  const desktopTitle = (sessionId) => {
+  // Read only when a transcript lacks a title, has an internal/missing project,
+  // or has no `~/.claude` transcript (such as retained Cowork sessions).
+  let desktopMetadata;
+  const loadDesktopMetadata = () => {
     // Like CLAUDE_CONFIG_DIR, a scoped home never inherits the host's LocalAppData.
     // A worker's copied env is case-sensitive even on Windows.
     const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
-    desktopTitles ||= readDesktopSessionTitles(home, sessionIds, localAppData);
-    const title = cleanTitle(desktopTitles.titles.get(sessionId));
-    if (desktopTitles.titles.has(sessionId) || !desktopTitles.unavailableSessionIds.has(sessionId)) return title;
+    desktopMetadata ||= readDesktopSessionMetadata(home, sessionIds, localAppData);
+    return desktopMetadata;
+  };
+  const desktopTitle = (sessionId) => {
+    const store = loadDesktopMetadata();
+    const title = cleanTitle(store.titles.get(sessionId));
+    if (store.titles.has(sessionId) || !store.unavailableSessionIds.has(sessionId)) return title;
     const key = `claude:${sessionId}`;
     const cached = metadata.get(key);
     // An unavailable store cannot remove the last known Desktop title. The
     // ledger also covers a fresh process with no in-memory reader cache.
     return cleanTitle(cached?.catalogTitleSource === DESKTOP_TITLE_SOURCE ? cached.catalogTitle
       : deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE ? deps.t3Titles?.[key] : '');
+  };
+  const desktopProject = (sessionId) => {
+    if (context.resolveProjects === false || typeof context.projectIdentity !== 'function') return null;
+    const folders = loadDesktopMetadata().metadata.get(sessionId)?.userSelectedFolders;
+    if (!Array.isArray(folders) || folders.length === 0) return null;
+    const resolved = [];
+    const seenIds = new Set();
+    for (const folder of folders) {
+      if (/(?:^|[\\/])outputs[\\/]*$/i.test(folder)) continue;
+      const identity = context.projectIdentity(folder);
+      if (!identity?.projectId || seenIds.has(identity.projectId)) continue;
+      seenIds.add(identity.projectId);
+      resolved.push(identity);
+    }
+    if (resolved.length === 0) return null;
+    const [first, ...rest] = resolved;
+    const label = first.projectLabel
+      ? (rest.length > 0 ? `${first.projectLabel} +${rest.length}` : first.projectLabel)
+      : '';
+    return { projectId: first.projectId, projectLabel: label };
+  };
+  const hasRealScanProject = (sessionId) => {
+    const key = `claude:${sessionId}`;
+    for (const period of Object.values(context.periods || {})) {
+      const row = period?.sessions?.[key];
+      if (row?.projectId && !/^outputs$/i.test(String(row.projectLabel || ''))) return true;
+    }
+    return false;
   };
   const applyFile = (sessionId, filePath) => {
     const cached = metadata.get(`claude:${sessionId}`);
@@ -760,6 +793,10 @@ function resolveSessionMetadata(sessionIds, context) {
     const transcriptTitle = readSessionTitle(filePath, deps.claudeMetadataDeps);
     const fallbackTitle = transcriptTitle ? '' : desktopTitle(sessionId);
     const title = transcriptTitle || fallbackTitle;
+    const selectedProject = (!hasRealScanProject(sessionId)
+      && (!meta.projectId || /^outputs$/i.test(String(meta.projectLabel || ''))))
+      ? desktopProject(sessionId)
+      : null;
     // A Desktop title rides the catalog-title ledger. Once it is gone with
     // nothing in its place, record the removal so anchored month/all-time rows
     // drop that title instead of keeping it until the next full scan.
@@ -796,6 +833,7 @@ function resolveSessionMetadata(sessionIds, context) {
         : { promptCache: index.promptCacheState.observation }),
       ...(title ? { title } : {}),
       ...(fallbackTitle ? { catalogTitle: fallbackTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
+      ...(selectedProject ? { projectId: selectedProject.projectId, projectLabel: selectedProject.projectLabel } : {}),
       ...(turnEnded === undefined ? {} : { turnEnded }),
       ...(sessionContext || {})
     });
@@ -805,6 +843,33 @@ function resolveSessionMetadata(sessionIds, context) {
   const missingIds = new Set([...sessionIds].filter((sessionId) => !projectFiles.has(sessionId)));
   const transcriptFiles = findSessionFiles(roots.transcripts, missingIds);
   for (const [sessionId, filePath] of transcriptFiles) applyFile(sessionId, filePath);
+  // Retained Desktop/Cowork sessions may have no transcript under `~/.claude`.
+  // Resolve their Desktop sidebar title and `userSelectedFolders` directly.
+  for (const sessionId of sessionIds) {
+    if (result.has(sessionId)) continue;
+    const fallbackTitle = desktopTitle(sessionId);
+    const selectedProject = desktopProject(sessionId);
+    const key = `claude:${sessionId}`;
+    const invalidateDesktopTitle = !fallbackTitle && !t3Metadata.has(sessionId)
+      && Boolean(deps.t3Titles?.[key])
+      && deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE;
+    if (invalidateDesktopTitle) {
+      invalidatedSessionIds.add(sessionId);
+      deps.invalidatedTitleKeys?.add(key);
+    }
+    if (!fallbackTitle && !selectedProject && !invalidateDesktopTitle) continue;
+    result.set(sessionId, {
+      catalogOnly: true,
+      ...(fallbackTitle ? { title: fallbackTitle, catalogTitle: fallbackTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
+      ...(invalidateDesktopTitle ? { catalogTitle: null, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
+      ...(selectedProject ? {
+        projectId: selectedProject.projectId,
+        projectLabel: selectedProject.projectLabel,
+        catalogProjectResolved: true,
+        overrideProject: true
+      } : {})
+    });
+  }
   // T3's sidebar title may have changed independently of the transcript's
   // custom/AI title. Native sessions without a usable T3 title keep their own.
   for (const sessionId of sessionIds) {
