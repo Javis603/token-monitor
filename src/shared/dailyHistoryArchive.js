@@ -5,7 +5,7 @@ const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { sharedDataDir, writeJsonAtomic } = require('./config');
 const {
-  normalizeTokscaleClientName, normalizeTokscaleModelNameForClient,
+  normalizeTokscaleClientName, normalizeTokscaleModelNameForClient, parseGraphResult,
   normalizeTokscaleModelComponentSummary, num, sumOutputTokens, sumTokens
 } = require('./history');
 const {
@@ -103,11 +103,14 @@ function normalizeComponentValues(value, totalTokens, exact) {
     Math.max(0, Math.round(num(value?.unclassifiedTokens
       ?? (exact ? 0 : totalTokens - cacheReadTokens - cacheWriteTokens - outputTokens))))
   );
+  // On a partial day a bucket can still have a complete breakdown. Its
+  // explicit zero must survive reload, where an omitted count means unknown.
+  const retainUnclassified = unclassifiedTokens > 0 || (!exact && value?.unclassifiedTokens === 0);
   return {
     ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
     ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
     ...(outputTokens > 0 ? { outputTokens } : {}),
-    ...(unclassifiedTokens > 0 ? { unclassifiedTokens } : {})
+    ...(retainUnclassified ? { unclassifiedTokens } : {})
   };
 }
 
@@ -296,6 +299,7 @@ function observationsFromGraphs(graphs, options = {}) {
       day.activeTimeMs += Math.max(0, Math.round(num(row.activeTimeMs ?? row.active_time_ms)));
       for (const raw of (Array.isArray(row?.clients) ? row.clients : [])) {
         const client = foldClientForDate(normalizeTokscaleClientName(raw?.client), date, options) || 'unknown';
+        options.validateObservation?.(raw, client, date);
         const candidate = normalizeObservation({
           ...raw,
           client,
@@ -571,18 +575,20 @@ function periodLiveDay(period, date) {
         cacheReadTokens: num(period.cacheReadTokens),
         cacheWriteTokens: num(period.cacheWriteTokens),
         outputTokens: num(period.outputTokens),
-        unclassifiedTokens: num(period.unclassifiedTokens),
+        ...(period.unclassifiedTokens !== undefined ? { unclassifiedTokens: num(period.unclassifiedTokens) } : {}),
         perClient: Object.fromEntries([...clientIds].map((client) => [client, {
           cacheReadTokens: num(period.clientCacheReads?.[client]),
           cacheWriteTokens: num(period.clientCacheWrites?.[client]),
           outputTokens: num(period.clientOutputs?.[client]),
-          unclassifiedTokens: num(period.clientUnclassifiedTokens?.[client])
+          ...(period.clientUnclassifiedTokens
+            ? { unclassifiedTokens: num(period.clientUnclassifiedTokens[client]) } : {})
         }])),
         perModel: Object.fromEntries(Object.keys(period.models || {}).map((model) => [model, {
           cacheReadTokens: num(period.modelCacheReads?.[model]),
           cacheWriteTokens: num(period.modelCacheWrites?.[model]),
           outputTokens: num(period.modelOutputs?.[model]),
-          unclassifiedTokens: num(period.modelUnclassifiedTokens?.[model])
+          ...(period.modelUnclassifiedTokens
+            ? { unclassifiedTokens: num(period.modelUnclassifiedTokens[model]) } : {})
         }]))
       }
     : null;
@@ -788,6 +794,45 @@ function graphTimeMetrics(graphs, activeTimeMs) {
   };
 }
 
+function selectHistoryDay(graphDay, liveDay, reprice = false) {
+  if (!graphDay || !liveDay) return graphDay || liveDay;
+  const selected = liveDayIsGreater(liveDay, graphDay) ? mergeLiveDayMetadata(liveDay, graphDay) : graphDay;
+  return withReconciledGraphCosts(selected, graphDay, liveDay, reprice);
+}
+
+function historyDayContribution(day) {
+  return {
+    date: day.date,
+    activeTimeMs: day.activeTimeMs,
+    ...(day.componentSummary ? { tokenComponentSummary: day.componentSummary } : {}),
+    clients: Object.values(day.observations)
+      .sort((left, right) => observationKey(left).localeCompare(observationKey(right)))
+      .map((observation) => ({
+        client: observation.client,
+        modelId: observation.modelId,
+        ...(observation.providerId ? { providerId: observation.providerId } : {}),
+        tokens: {
+          input: Math.max(0, observation.tokens
+            - num(observation.outputTokens)
+            - num(observation.cacheReadTokens)
+            - num(observation.cacheWriteTokens)),
+          output: num(observation.outputTokens),
+          cacheRead: num(observation.cacheReadTokens),
+          cacheWrite: num(observation.cacheWriteTokens),
+          // Archive observations store one already-aggregated output family.
+          // Re-emitting reasoning separately would count it twice.
+          reasoning: 0
+        },
+        tokenComponentsAvailable: observation.tokenComponentsAvailable === true,
+        ...(num(observation.unclassifiedTokens) > 0
+          ? { unclassifiedTokens: num(observation.unclassifiedTokens) }
+          : {}),
+        cost: observation.cost,
+        messages: observation.messages
+      }))
+  };
+}
+
 function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
   if (options.timeZone) {
     const normalized = normalizeDailyHistoryArchive(archive);
@@ -822,47 +867,12 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
   }
   for (const [date, liveDay] of Object.entries(normalizedArchive.liveDays || {})) {
     if (hasTodayKey && date > todayKey) continue;
-    const previous = currentDays.get(date);
-    if (!previous) {
-      currentDays.set(date, liveDay);
-    } else {
-      const selected = liveDayIsGreater(liveDay, previous) ? mergeLiveDayMetadata(liveDay, previous) : previous;
-      currentDays.set(date, withReconciledGraphCosts(selected, previous, liveDay, options.reprice === true));
-    }
+    currentDays.set(date, selectHistoryDay(currentDays.get(date), liveDay, options.reprice === true));
   }
 
   const contributions = [...currentDays.values()]
     .sort((left, right) => left.date.localeCompare(right.date))
-    .map((day) => ({
-      date: day.date,
-      activeTimeMs: day.activeTimeMs,
-      ...(day.componentSummary ? { tokenComponentSummary: day.componentSummary } : {}),
-      clients: Object.values(day.observations)
-        .sort((left, right) => observationKey(left).localeCompare(observationKey(right)))
-        .map((observation) => ({
-          client: observation.client,
-          modelId: observation.modelId,
-          ...(observation.providerId ? { providerId: observation.providerId } : {}),
-          tokens: {
-            input: Math.max(0, observation.tokens
-              - num(observation.outputTokens)
-              - num(observation.cacheReadTokens)
-              - num(observation.cacheWriteTokens)),
-            output: num(observation.outputTokens),
-            cacheRead: num(observation.cacheReadTokens),
-            cacheWrite: num(observation.cacheWriteTokens),
-            // Archive observations store one already-aggregated output family.
-            // Re-emitting reasoning separately would count it twice.
-            reasoning: 0
-          },
-          tokenComponentsAvailable: observation.tokenComponentsAvailable === true,
-          ...(num(observation.unclassifiedTokens) > 0
-            ? { unclassifiedTokens: num(observation.unclassifiedTokens) }
-            : {}),
-          cost: observation.cost,
-          messages: observation.messages
-        }))
-    }));
+    .map(historyDayContribution);
   const activeTimeMs = contributions.reduce((sum, day) => sum + num(day.activeTimeMs), 0);
   const timeMetrics = graphTimeMetrics(graphs, activeTimeMs);
   return { contributions, ...(timeMetrics ? { timeMetrics } : {}) };
@@ -871,6 +881,114 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
 function dailyHistoryArchivePath(options = {}) {
   return options.path || path.join(sharedDataDir(options), options.timeZone
     ? 'daily-history-calendars.json' : 'daily-history-archive.json');
+}
+
+const HISTORY_COMPONENT_FIELDS = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens'];
+
+function replaceHistoryDayObservations(day, replacements) {
+  if (!day) return day;
+  const entries = Object.entries(replacements).filter(([key]) => Object.hasOwn(day.observations, key));
+  if (entries.length === 0) return day;
+  const next = { ...day, observations: { ...day.observations, ...Object.fromEntries(entries) } };
+  if (!day.componentSummary) return next;
+
+  const summary = structuredClone(day.componentSummary);
+  for (const [key, incoming] of entries) {
+    const old = day.observations[key];
+    const model = old.modelId;
+    const sharedModel = Object.values(day.observations).some(row => row.modelId === model && row.client !== old.client);
+    if (sharedModel && old.tokenComponentsAvailable !== true) {
+      throw new Error(`Cannot separate WorkBuddy's previous ${model} breakdown from other clients on ${day.date}`);
+    }
+    const previous = sharedModel ? old : summary.perModel[model];
+    const clientComponents = summary.perClient.workbuddy ||= {};
+    const modelComponents = summary.perModel[model] ||= {};
+    for (const field of HISTORY_COMPONENT_FIELDS) {
+      const delta = num(incoming[field]) - num(previous?.[field]);
+      for (const bucket of [summary, clientComponents, modelComponents]) {
+        const total = num(bucket[field]) + delta;
+        if (total < 0) throw new Error(`Inconsistent WorkBuddy token breakdown on ${day.date}`);
+        bucket[field] = total;
+      }
+    }
+  }
+  const normalized = normalizeComponentSummary(summary, next.observations);
+  if (!normalized) throw new Error(`Inconsistent WorkBuddy token breakdown on ${day.date}`);
+  return { ...next, componentSummary: normalized };
+}
+
+function historyRepairKeepsOtherUsage(before, after, replacements) {
+  const counts = observations => Object.fromEntries(Object.entries(observations)
+    .map(([key, row]) => [key, [row.tokens, row.cost, row.messages]]));
+  if (before.activeTimeMs !== after.activeTimeMs || !isDeepStrictEqual(
+    counts({ ...before.observations, ...replacements }), counts(after.observations)
+  )) return false;
+
+  const [previous, current] = parseGraphResult({
+    contributions: [historyDayContribution(before), historyDayContribution(after)]
+  }).contributions;
+  const changedModels = new Set(Object.values(replacements).map(row => row.modelId));
+  const unchanged = (left, right, changed) => Object.entries(left).every(([key, row]) =>
+    changed(key) || HISTORY_COMPONENT_FIELDS.every(field => num(row[field]) === num(right[key]?.[field])));
+  return unchanged(previous.perClient, current.perClient, key => key === 'workbuddy')
+    && unchanged(previous.perModel, current.perModel, key => changedModels.has(key));
+}
+
+// This is an explicit repair of completed days the caller has verified. A lower
+// scan alone cannot tell copied usage from legitimately deleted transcripts.
+function repairWorkbuddyDailyHistory(existingArchive, graph, { timeZone, dates, todayKey }) {
+  const today = new Date(`${todayKey}T00:00:00Z`);
+  if (typeof todayKey !== 'string' || !DAY_KEY_RE.test(todayKey)
+    || !Number.isFinite(today.getTime()) || today.toISOString().slice(0, 10) !== todayKey) {
+    throw new Error('WorkBuddy history repair requires a valid current calendar date');
+  }
+  const archive = normalizeDailyHistoryArchive(existingArchive);
+  const scope = archive.calendars?.[timeZone];
+  if (!scope) throw new Error(`Archive has no calendar for ${timeZone}`);
+  if (!Array.isArray(graph?.contributions)) throw new Error('Expected a Tokscale graph with contributions');
+  const repairDates = new Set(dates);
+  for (const date of repairDates) {
+    if (!DAY_KEY_RE.test(date) || date >= todayKey || archive.selectedCalendars?.[date] !== timeZone) {
+      throw new Error(`${date} must be a completed day in the archive's selected ${timeZone} calendar`);
+    }
+  }
+  const workbuddyDays = observationsFromGraphs(graph, {
+    validateObservation(row, client, date) {
+      if (client !== 'workbuddy' || !repairDates.has(date)) return;
+      if (!row.modelId || !Number.isSafeInteger(row.messages) || row.messages < 1
+        || !Number.isFinite(row.cost) || row.cost < 0
+        || !['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning']
+          .every(key => Number.isSafeInteger(row.tokens?.[key]) && row.tokens[key] >= 0)) {
+        throw new Error(`Incomplete WorkBuddy graph observations for ${date}`);
+      }
+    }
+  });
+  const changes = [];
+  for (const date of repairDates) {
+    const before = selectHistoryDay(scope.days[date], scope.liveDays?.[date]);
+    const incoming = workbuddyDays.get(date)?.observations;
+    if (!before || !incoming || !Object.values(incoming).some(row => row.client === 'workbuddy' && row.tokens > 0)) {
+      throw new Error(`Missing archived day or fresh WorkBuddy usage for ${date}`);
+    }
+    const previous = before.observations;
+    const replacements = Object.fromEntries(Object.entries(previous).flatMap(([key, row]) => {
+      const fresh = incoming[key];
+      if (row.client !== 'workbuddy' || !fresh || fresh.tokens <= 0 || fresh.tokens >= row.tokens) return [];
+      changes.push({ date, modelId: row.modelId, before: row.tokens, after: fresh.tokens });
+      return [[key, fresh]];
+    }));
+    if (Object.keys(replacements).length === 0) continue;
+
+    if (scope.days[date]) scope.days[date] = replaceHistoryDayObservations(scope.days[date], replacements);
+    if (scope.liveDays?.[date]) scope.liveDays[date] = replaceHistoryDayObservations(scope.liveDays[date], replacements);
+    const after = selectHistoryDay(scope.days[date], scope.liveDays?.[date]);
+    // The live and graph snapshots compete as whole days. Changing the winner
+    // is safe only when it preserves every other displayed observation.
+    if (!historyRepairKeepsOtherUsage(before, after, replacements)) {
+      throw new Error(`Repairing ${date} would change another history observation`);
+    }
+  }
+  return { archive, changes };
 }
 
 function validateDailyHistoryArchiveDocument(value, filePath) {
@@ -915,7 +1033,7 @@ function readDailyHistoryArchive(options = {}) {
   try {
     content = fs.readFileSync(filePath, 'utf8');
   } catch (error) {
-    if (error?.code === 'ENOENT') {
+    if (error?.code === 'ENOENT' && options.required !== true) {
       // The legacy file stays untouched, including when an older agent owns it.
       // Import its observations verbatim on the first calendar-aware capture.
       return options.timeZone && !options.path
@@ -1048,6 +1166,7 @@ module.exports = {
   normalizeDailyHistoryArchive,
   observationKey,
   readDailyHistoryArchive,
+  repairWorkbuddyDailyHistory,
   retainDailyHistory,
   retainLiveDailyHistory,
   shouldReplaceObservation,
