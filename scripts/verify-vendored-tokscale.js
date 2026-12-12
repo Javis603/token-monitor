@@ -1174,7 +1174,12 @@ function verifyReportTimezoneContract(binPath) {
   const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-timezone-contract-'));
   const env = hermeticEnv(home);
   env.TZ = 'Asia/Taipei';
-  const settingsPath = path.join(env.TOKSCALE_CONFIG_DIR, 'settings.json');
+  // With --home, Tokscale reads the supplied home's platform settings path.
+  const configDir = process.platform === 'win32'
+    ? path.join(env.APPDATA, 'tokscale')
+    : env.TOKSCALE_CONFIG_DIR;
+  fs.mkdirSync(configDir, { recursive: true });
+  const settingsPath = path.join(configDir, 'settings.json');
   const dir = path.join(home, '.claude', 'projects', 'timezone-contract');
   fs.mkdirSync(dir, { recursive: true });
   const rows = [

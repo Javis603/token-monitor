@@ -349,7 +349,7 @@ Or download from [GitHub Releases](https://github.com/Javis603/token-monitor/rel
 
 - **macOS (Apple Silicon)** — `.dmg`, signed and notarized
 - **macOS (Intel)** — x64 `.dmg`, signed and notarized
-- **Windows 10/11** — setup and portable `.exe`, [code-signed](docs/code-signing.md)
+- **Windows 10/11** — installer `.exe`, [code-signed](docs/code-signing.md)
 - **Linux x64** — `.AppImage`
 
 Packaged builds check GitHub Releases automatically. When an update is available, the app shows an update indicator; supported platforms can also install from Settings → General.
