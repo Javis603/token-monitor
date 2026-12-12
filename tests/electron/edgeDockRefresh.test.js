@@ -158,6 +158,25 @@ test('runtime or mode replacement does not join an obsolete refresh', async () =
   limits.resolve();
 });
 
+test('a pending Host read follows the new source after mode reconciliation', async () => {
+  const { context } = fixture();
+  const reply = deferred();
+  const switching = deferred();
+  context.mode = 'sync';
+  context.settings.hubMode = 'host';
+  context.embeddedHub = { hub: { getStats: () => reply.promise } };
+  context.hubModeRequestIsCurrent = (generation, mode) =>
+    generation === context.hubModeGeneration && mode === context.settings.hubMode;
+  const read = context.fetchStats();
+  context.hubModeGeneration++;
+  context.settings.hubMode = 'local';
+  context.modeQueue = switching.promise.then(() => { context.mode = 'local'; });
+  reply.resolve({ updatedAt: 'stale host' });
+  await new Promise(resolve => setImmediate(resolve));
+  switching.resolve();
+  assert.equal(await read, context.localStats);
+});
+
 test('Edge Dock refresh is available without local collection or limits', async () => {
   const { context, usage, limits } = fixture();
   assert.equal(context.canRefreshEdgeDockStats(), true);

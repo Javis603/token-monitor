@@ -7389,7 +7389,13 @@ async function fetchStats(options = {}) {
     return localDevice ? stats : { ...stats, nativeRangesPending: true, pendingPeriods: LOCAL_USAGE_WINDOWS };
   }
   if (settings.hubMode === 'host' && embeddedHub) {
-    return injectLocalDeviceStatus(await embeddedHub.hub.getStats());
+    const handle = embeddedHub;
+    const stats = await handle.hub.getStats();
+    if (handle !== embeddedHub || !hubModeRequestIsCurrent(requestGeneration, 'host')) {
+      await modeQueue;
+      return fetchStats({ ...options, force: false, forceHistory: false, forceSelfSync: false });
+    }
+    return injectLocalDeviceStatus(stats);
   }
   if (settings.hubMode === 'icloud') {
     const stats = icloudRuntimeHandle?.getStats?.()
