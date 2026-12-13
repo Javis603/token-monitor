@@ -2392,7 +2392,7 @@ function mergeNormalizedPeriods(base, extra) {
 // Subtrees present only on the base are not rebuilt: unchanged sessions are
 // re-shelled once with detached mutable maps.
 function applyPeriodDelta(base, freshToday, anchorToday) {
-  const result = deltaValue(base, freshToday, anchorToday, '');
+  const result = deltaValue(base, freshToday, anchorToday, 'period');
   if (result && typeof result === 'object') deltaResults.add(result);
   if (result && (!base?.modelThroughput || !freshToday?.modelThroughput || !anchorToday?.modelThroughput)) {
     delete result.modelThroughput;
@@ -2437,7 +2437,7 @@ function deltaValue(base, fresh, anchor, key) {
     return base || fresh || '';
   }
   if (base != null && fresh == null && anchor == null && typeof base === 'object' && !Array.isArray(base)) {
-    if (base.client && base.sessionId) return reuseUnchangedSession(base);
+    if (key === 'session') return reuseUnchangedSession(base);
     return base;
   }
   const sample = base ?? fresh ?? anchor;
@@ -2448,18 +2448,23 @@ function deltaValue(base, fresh, anchor, key) {
       ? Object.keys(base || {})
       : new Set([...Object.keys(base || {}), ...Object.keys(fresh || {}), ...Object.keys(anchor || {})]);
     const result = Object.getPrototypeOf(sample) === null ? Object.create(null) : {};
+    // Only records give their fields special merge rules. A breakdown key
+    // such as models.throughput is a user-defined ID, even when it has the
+    // same spelling as a capability or session field.
+    const isSession = key === 'session';
+    const useFieldRules = key === 'period' || key === 'capabilities' || isSession;
     for (const childKey of keys) {
       result[childKey] = deltaValue(
         base ? base[childKey] : undefined,
         fresh ? fresh[childKey] : undefined,
         anchor ? anchor[childKey] : undefined,
-        childKey
+        useFieldRules ? childKey : key === 'sessions' ? 'session' : undefined
       );
     }
     // A parent ID and its client namespace are one relationship fact. Keep
     // the base pair intact; the collector's fresh-link gate decides whether
     // to replace it. Field-wise fallback can invent a cross-provider parent.
-    if (sample.client && sample.sessionId) {
+    if (isSession) {
       // Component coverage is optional. A mixed legacy/partial anchor cannot
       // establish the per-model delta; do not subtract a missing reading as zero.
       if (result.modelTokenComponents && (asNumber(fresh?.totalTokens) > 0 || asNumber(anchor?.totalTokens) > 0)) {
