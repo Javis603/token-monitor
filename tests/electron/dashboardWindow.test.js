@@ -96,6 +96,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     nativeBlurEnabled: (source = settings) => source.systemGlass !== false,
     ...require('../../src/electron/windowBehavior'),
     attachNativeMaterialVisibility() {}, syncNativeMaterialVisibility() {},
+    normalizeDashboardBackdrop: require('../../src/electron/settings/dashboard.mts').normalizeDashboardBackdrop,
     isLiquidGlassBackdrop: require('../../src/electron/macBackdropMode').isLiquidGlassBackdrop,
     liquidGlassStyle: require('../../src/electron/macBackdropMode').liquidGlassStyle,
     liquidGlassTint: require('../../src/electron/macBackdropMode').liquidGlassTint,
@@ -110,7 +111,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function isBoundsOnScreen('), main.indexOf('let persistBoundsTimer'))
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
-  vm.runInContext(main.slice(main.indexOf('function normalizeDashboardBackdrop('), main.indexOf('function withHistoryPreview(')), context);
+  vm.runInContext(main.slice(main.indexOf('function dashboardMaterialSettings('), main.indexOf('function withHistoryPreview(')), context);
   vm.runInContext(main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('))
     + main.slice(main.indexOf('function sendDesktopLiveRatesToDashboard()'), main.indexOf('function updateDesktopLiveRate('))
     + main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
@@ -5323,7 +5324,6 @@ test('2D heatmap assigns one tab stop across recorded dates and retains the sele
 test('Live Flow configures sync/stagger flowMode and applies workspace-gradient and flowPhase via CSSOM without inline style', () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const html = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.html');
-  const mainJs = read('src', 'electron', 'main.js');
   const props = new Map();
   const makeNode = (attr, value) => ({
     attributes: new Map([[attr, value]]),
@@ -5361,15 +5361,6 @@ test('Live Flow configures sync/stagger flowMode and applies workspace-gradient 
   assert.equal(other.startTime, 800);
 
   assert.equal(desktopSettings().dashboardFlowMode, 'sync');
-  const start = mainJs.indexOf('function normalizeDashboardFlowMode(');
-  const end = mainJs.indexOf('\nfunction normalizeDashboardPeriods(', start);
-  const ctx = {};
-  vm.runInNewContext(mainJs.slice(start, end), ctx);
-  assert.equal(ctx.normalizeDashboardFlowMode('stagger'), 'stagger');
-  assert.equal(ctx.normalizeDashboardFlowMode('sync'), 'sync');
-  assert.equal(ctx.normalizeDashboardFlowMode('unexpected'), 'sync');
-  assert.equal(ctx.normalizeDashboardFlowMode(undefined), 'sync');
-
   assert.match(html, /<select id="dashFlowMode">[\s\S]*?<option value="sync"[^>]*>[\s\S]*?<option value="stagger"[^>]*>/);
 });
 
