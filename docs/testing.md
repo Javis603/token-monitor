@@ -6,7 +6,9 @@ Run `npm run verify` for lint, type checking and the Node test suite. Run `npm r
 
 Node and Electron load the original `.mts` files. Use explicit extensions, `import type` for types and only erasable syntax. A CommonJS caller uses `require('./path.mts')` synchronously, so top-level `await` anywhere in its dependency graph breaks startup. Exercise this path by requiring the real module from a `.test.js` file. Renderer scripts, preload and the generated Worker copies retain their existing JavaScript loaders.
 
-`npm run typecheck` checks the TypeScript sources and opted-in JavaScript without emitting files. ESLint applies the existing JavaScript rules after Node strips types in memory, preserving source positions. This can produce a Node experimental API warning. Type-only code is checked by TypeScript, and ESLint fixes are disabled for the processed text.
+`npm run typecheck` checks the TypeScript sources and opted-in JavaScript without emitting files. Add `// @ts-check` at the top of a `.js` file under `src/` or `tests/` to opt in. The same check runs in CI. Keep test doubles typed at their boundaries so the compiler can check the calls they exercise.
+
+ESLint applies the existing JavaScript rules after Node strips types in memory, preserving source positions. This can produce a Node experimental API warning. Type-only code is checked by TypeScript, and ESLint fixes are disabled for the processed text.
 
 ## CI selection and time-zone tests
 
