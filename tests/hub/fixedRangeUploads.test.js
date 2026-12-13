@@ -655,6 +655,14 @@ for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and 
     assert.ok(storedPages.every(([, rows]) => rows.every(([, , , row]) => !row.title)));
   }
 
+  // A quota refresh between usage reports must not lose the information
+  // needed to restore paged sessions when the next report drops a client.
+  const limitsOnly = await send(base + '/api/ingest', {
+    method: 'POST', headers,
+    body: JSON.stringify({ deviceId: summary.deviceId, limitsOnly: true, limits: { providers: [] } })
+  });
+  assert.equal(limitsOnly.status, 200);
+
   const untracked = { ...summary, updatedAt: '2026-10-31T13:00:00.000Z', trackedClients: ['codex'],
     today: { totalTokens: 0 }, month: { totalTokens: 0 }, allTime: { totalTokens: 0 },
     nativeRanges: undefined, dailySessionPeriods: undefined };
@@ -662,9 +670,9 @@ for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and 
   assert.equal(untrackedResult.response.status, 200);
   const retained = (await (await send(base + '/api/stats', { headers })).json()).devices[0].periods.month;
   assert.equal(retained.totalTokens, 27_900);
+  assert.equal(Object.keys(retained.sessions).length, 90);
   assert.equal(retained.sessions['claude:0'].totalTokens, 310);
   assert.equal(retained.sessions['claude:89'].totalTokens, 310, 'the Hub restores the omitted session before untracking');
-  assert.equal(Object.keys(retained.sessions).length, 90);
 
   const legacyAck = async (url, init) => {
     const response = await send(url, init);
