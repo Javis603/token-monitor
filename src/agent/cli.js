@@ -94,6 +94,9 @@ async function main(argv) {
   loadDotEnv();
   let localDevice;
   if (command === 'setup' || command === 'doctor' || (!argv.length && (interactive || installed))) {
+    const roles = installed && !explicitAgent && command !== 'doctor' ? require('./roles') : null;
+    const config = roles?.readRole();
+    if (!argv.length && config?.role === 'hub') return require('./hubCli').startHub([]);
     const file = settingsPath();
     const saved = readSettings(file);
     if (command === 'doctor') {
@@ -101,14 +104,11 @@ async function main(argv) {
       return doctor(resolveSettings(parseArgs(argv), process.env, saved));
     }
     const needsSetup = !saved && !process.env.TOKEN_MONITOR_HUB_URL && !process.env.TOKEN_MONITOR_SECRET;
-    if (installed && !explicitAgent) {
-      const { readRole, configureRole } = require('./roles');
-      const config = readRole();
+    if (roles) {
       if (command === 'setup' || (interactive && !config && needsSetup)) {
-        if (!await configureRole(config, saved)) process.exitCode = 130;
+        if (!await roles.configureRole(config, saved)) process.exitCode = 130;
         return;
       }
-      if (config?.role === 'hub') return require('./hubCli').startHub([]);
       if (config?.role === 'both') localDevice = config.deviceId;
     }
     if (!localDevice && (command === 'setup' || (interactive && needsSetup))) {

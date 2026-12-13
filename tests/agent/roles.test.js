@@ -96,3 +96,12 @@ test('Hub database requires a full SQLite path and title permission defaults off
   assert.equal(readRole(env).hub.dataFile, file);
   assert.equal(readRole(env).hub.syncSessionTitles, true);
 });
+
+test('standalone Hub edits leave a malformed Agent profile untouched', async t => {
+  const env = profileEnv(t);
+  await configureRole(null, null, env, prompts('hub', '127.0.0.1', '', false, false, true));
+  fs.writeFileSync(settingsPath(env), '{');
+  await editSettings(env, prompts('receive', true, 'save'));
+  assert.equal(readRole(env).hub.syncSessionTitles, true);
+  assert.equal(fs.readFileSync(settingsPath(env), 'utf8'), '{');
+});

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const fs = require('node:fs');
@@ -38,6 +39,7 @@ loadDotEnv();
 // Direct source launches also claim the lock. The CLI already holds it
 // before it prepares the pinned scanner.
 require('../shared/usage/collectorLock').claimCollector();
+/** @type {Record<string, string | true | undefined>} */
 const args = parseArgs(process.argv.slice(2));
 const once = Boolean(args.once) || ['once', 'preview'].includes(process.argv[2]);
 const dryRun = Boolean(args['dry-run'] || args.dryRun) || process.argv[2] === 'preview';
@@ -52,13 +54,19 @@ if (combined) {
 const preferences = combined ? combined.local || {} : settings.preferences || {};
 if (combined?.local && settings.clients === undefined) settings.selectedClients = preferences.clients;
 const { hubUrl, secret, deviceId } = settings;
+/** @type {ReturnType<typeof import('./dashboard.mjs').startDashboard> | undefined} */
 let dashboard;
 
+/** @param {string} message */
 function warn(message) {
   if (dashboard) dashboard.warn(message);
   else console.warn(message);
 }
 
+/**
+ * @param {Error} error
+ * @param {string} reason
+ */
 function reportError(error, reason, source = reason) {
   if (dashboard) dashboard.error(error, source);
   else console.error(`[${new Date().toISOString()}] (${reason}) ${error.message}`);
@@ -129,7 +137,9 @@ const usageOptions = {
   watchEnabled,
   watchDebounceMs,
   wslScanEnabled,
+  /** @type {(error: Error, reason: string) => void} */
   onError: (error, reason) => reportError(error, reason, 'usage'),
+  /** @param {string} message */
   logger(message) {
     if (!dashboard) return dryRun ? console.error(message) : console.log(message);
     if (!message.startsWith('Watching ')) dashboard.warn(message);
@@ -145,17 +155,19 @@ const limitsOptions = {
   opencodeAmbientEnabled,
   opencodeCookie
 };
+/** @type {ReturnType<typeof readSessionUsageArchiveSnapshot>} */
 let sessionUsageArchive;
 const cursorUsageEvents = createCursorUsageEventIndex();
 const sessionUsageArchiveStore = dryRun ? null : createSessionUsageArchiveStore({ cursorUsageEvents });
 
+/** @param {Record<string, unknown>} summary */
 function summaryWithSessionUsageArchive(summary, now = new Date()) {
   const archiveDate = sessionUsageArchiveDate(summary, now);
   const archiveOptions = { now: archiveDate, canonical: !dryRun, activeClients: clients };
   const { dailySessionPeriods, ...scannedSummary } = summary;
   let visibleSummary = scannedSummary;
   if (sessionUsageArchiveEnabled) {
-    if (dryRun) {
+    if (!sessionUsageArchiveStore) {
       sessionUsageArchive = updateSessionUsageArchive(
         sessionUsageArchive || readSessionUsageArchiveSnapshot(),
         summary,
@@ -165,7 +177,7 @@ function summaryWithSessionUsageArchive(summary, now = new Date()) {
     } else {
       const result = sessionUsageArchiveStore.capture(summary, archiveDate);
       if (result.error) {
-        console.error(`[session-archive] update failed: ${result.error.message}`);
+        console.error(`[session-archive] update failed: ${result.error instanceof Error ? result.error.message : String(result.error)}`);
         throw result.error;
       }
       sessionUsageArchive = result.archive;
@@ -184,12 +196,16 @@ function summaryWithSessionUsageArchive(summary, now = new Date()) {
 
 const titleSyncNegotiator = createAgentTitleSync({ dataDir: path.dirname(pidFilePath()), fetchFn: fetch, logger: { warn } });
 
+/** @typedef {{ deviceId: string, today: {totalTokens: number}, month: {totalTokens: number}, allTime: {totalTokens: number} }} AgentSummary */
+/** @param {AgentSummary} summary */
 async function postUsage(summary) {
   const authHeaders = secret ? { authorization: `Bearer ${secret}` } : {};
   const titleSyncOptions = await titleSyncNegotiator.negotiate({
     hubUrl, headers: authHeaders, deviceId: summary.deviceId || deviceId, enabled: syncSessionTitles
   });
-  const { response } = await postSyncPayload((url, options) => fetch(url, { ...options, redirect: 'error' }), `${hubUrl}/api/ingest`, {
+  /** @type {typeof fetch} */
+  const upload = (url, options) => fetch(url, { ...options, redirect: 'error' });
+  const { response } = await postSyncPayload(upload, `${hubUrl}/api/ingest`, {
     headers: {
       'content-type': 'application/json',
       [HUB_RESPONSE_HEADER]: HUB_RESPONSE_MINIMAL,
@@ -197,6 +213,7 @@ async function postUsage(summary) {
     },
     summary,
     ...titleSyncOptions,
+    /** @param {string} message */
     logger: (message) => warn(`[sync] ${message}`)
   });
   if (!response.ok) {
@@ -206,6 +223,7 @@ async function postUsage(summary) {
   return response.json();
 }
 
+/** @param {AgentSummary} summary */
 async function deliver(summary) {
   if (dryRun) { console.log(JSON.stringify(summary, null, 2)); return; }
   dashboard?.uploading();
@@ -214,6 +232,7 @@ async function deliver(summary) {
   console.log(`[${new Date().toISOString()}] posted ${summary.deviceId}: today=${summary.today.totalTokens} month=${summary.month.totalTokens} allTime=${summary.allTime.totalTokens}`);
 }
 
+/** @param {() => Promise<void>} quit */
 function registerPidFile(quit) {
   const pidPath = pidFilePath();
   fs.mkdirSync(path.dirname(pidPath), { recursive: true });
@@ -231,6 +250,8 @@ function registerPidFile(quit) {
 }
 
 async function main() {
+  /** @typedef {{ stop(): void, whenIdle(): Promise<void> }} Runtime */
+  /** @type {Runtime | null} */
   let runtimeHandle = null;
   let quitting = false;
   async function quit() {
@@ -242,15 +263,15 @@ async function main() {
       runtimeHandle?.stop();
       await runtimeHandle?.whenIdle();
     } catch (error) {
-      console.error(error.message);
+      console.error(error instanceof Error ? error.message : String(error));
       exitCode = 1;
     }
     try { sessionUsageArchiveStore?.close(); } catch (error) {
-      console.error(error.message);
+      console.error(error instanceof Error ? error.message : String(error));
       exitCode = 1;
     }
     try { await combined?.info.hub.stop(); } catch (error) {
-      console.error(error.message);
+      console.error(error instanceof Error ? error.message : String(error));
       exitCode = 1;
     }
     process.exit(exitCode);
@@ -282,6 +303,7 @@ async function main() {
     transformUsage: summaryWithSessionUsageArchive,
     deliver,
     dryRun,
+    /** @param {Runtime} runtime */
     onRuntime: (runtime) => { runtimeHandle = runtime; },
     onRecord: dashboard?.record,
     onError: reportError

@@ -9,8 +9,8 @@ const { switches, titlesPrompt, databasePrompt } = require('./preferences');
 
 async function editSettings(env = process.env, ui = require('@clack/prompts')) {
   const config = readRole(env);
-  const remote = readSettings(settingsPath(env));
   const role = config?.role || 'agent';
+  const remote = role === 'hub' ? null : readSettings(settingsPath(env));
   if (role === 'agent' && !remote) return configureRole(config, remote, env, ui);
   const hub = role === 'agent' ? null : config.hub;
   if (role === 'both') config.local ??= { clients: remote?.clients };

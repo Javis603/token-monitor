@@ -41,3 +41,23 @@ test('Agent and Hub share an executable CLI without checkout files or desktop li
   assert.equal(run('--version').trim(), manifest.version);
   assert.equal(run('version').trim(), manifest.version);
 });
+
+test('bare tm dispatches a saved Hub before reading an unrelated Agent profile', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-hub-dispatch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  stageCli(dir);
+  fs.writeFileSync(path.join(dir, 'cli-config.json'), JSON.stringify({
+    version: 1, role: 'hub', hub: { host: '127.0.0.1', port: 17321, secret: '' }
+  }));
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), '{');
+  const stub = path.join(dir, 'stub.cjs');
+  fs.writeFileSync(stub, `
+    require('./src/shared/config').loadDotEnv = () => {};
+    require('./src/agent/hubCli').startHub = () => console.log('hub');
+  `);
+  const run = (...args) => execFileSync(process.execPath, ['--require', stub, path.join(dir, 'src/agent/cli.js'), ...args], {
+    env: { ...process.env, TOKEN_MONITOR_SHARED_DIR: dir }, encoding: 'utf8', stdio: 'pipe', timeout: 10000
+  });
+  assert.equal(run().trim(), 'hub');
+  assert.throws(() => run('agent'), /Invalid agent settings/);
+});
