@@ -14,6 +14,21 @@ The time-zone job runs every test file not listed in `tests/timezone-exempt.json
 
 `scripts/ci/plan.js` decides which CI jobs a change needs. Docs-only pull requests — documentation under `docs/` in supported Markdown/image formats, or root-level Markdown files — run only the Ubuntu/Node 24 test leg. The Widget job runs when packaged paths (`build.files` in `package.json`) or Widget/build inputs change, and on main. The `CI result` job is the single check that summarises all planned jobs.
 
+## Desktop idle and live-rate measurements
+
+Run one scenario per Electron launch on a graphical desktop. The example uses a POSIX shell from the repository root.
+
+```sh
+env -u ELECTRON_RUN_AS_NODE TM_DESKTOP_BASELINE=changing TM_BASELINE_SECONDS=30 \
+  node_modules/.bin/electron scripts/test-plugin-trusted-app.cjs
+```
+
+The fixture uses the production widget renderer and preload with a temporary profile, synthetic local stats and no collector. It enables the live-rate tray and disables motion and token number animations. Leave the window unobscured for `visible`. The other scenarios keep the window loaded but hidden. Both `visible` and `hidden` are idle. In `steady` and `changing`, the fixture sends two full snapshots per second with increasing counters. The rate stays constant in `steady` and varies in `changing`. This is a stress input independent of actual scan frequency.
+
+By default the fixture stops at the tray IPC handler. On macOS add `TM_BASELINE_TRAY=1` to create a temporary native tray item and apply changed images. Compare with and without this setting on the same machine. Repeat in alternating order with the same displays and power source.
+
+The last JSON line covers the selected interval (5–600 seconds, default 30) after five seconds of warm-up. Compare pushes, live-rate PNG deliveries and distinct successive images. The process rows contain Electron's interval CPU percentage, cumulative CPU seconds consumed during the interval where available, idle wakeups per second (unavailable on Windows) and final working set in MiB. A changed process set invalidates the sample. Shared pages can appear in multiple working sets. System compositors, other desktop surfaces, full application startup, tray hibernation and battery drain require separate measurements.
+
 ## Coverage reports
 
 Coverage uses [c8](https://github.com/bcoe/c8) as a development dependency around the existing `node:test` runner. Node 22 and 24's built-in test coverage reports only loaded files; c8's `all` option also includes source files that the tests never load, at zero coverage. This keeps untested entry points in the denominator without a custom coverage collector or a test-framework migration.
