@@ -16,7 +16,9 @@ async function editSettings(env = process.env, ui = require('@clack/prompts')) {
   // Never copy an environment credential into the saved profile. Nothing is
   // written on inference or cancellation, only on an explicit save.
   if (!config && role === 'hub') {
-    config = { role, hub: { host: env.TOKEN_MONITOR_SECRET?.trim() ? '0.0.0.0' : '127.0.0.1', port: 17321, secret: '' } };
+    // Keep the requested default. The server restricts it to loopback
+    // unless a secret is supplied at startup (including via --secret).
+    config = { role, hub: { host: '0.0.0.0', port: 17321, secret: '' } };
   }
   const hub = role === 'agent' ? null : config.hub;
   if (role === 'both') config.local ??= { clients: remote?.clients };

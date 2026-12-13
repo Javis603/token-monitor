@@ -104,6 +104,7 @@ test('standalone Hub edits leave a malformed Agent profile untouched', async t =
   fs.writeFileSync(settingsPath(env), '{');
   await editSettings(env, prompts('receive', true, 'save'));
   assert.equal(readRole(env).hub.syncSessionTitles, true);
+  assert.equal(readRole(env).hub.host, '127.0.0.1');
   assert.equal(fs.readFileSync(settingsPath(env), 'utf8'), '{');
 });
 
@@ -116,4 +117,13 @@ test('legacy Hub settings are editable without saving environment secrets or wri
   assert.equal(config.role, 'hub');
   assert.equal(config.hub.syncSessionTitles, true);
   assert.equal(config.hub.secret, '');
+});
+
+test('editing legacy title permissions preserves the default host for a later --secret', async t => {
+  const { resolveBindHost } = require('../../src/hub/server');
+  const env = { ...profileEnv(t), TOKEN_MONITOR_PORT: '18900' };
+  await editSettings(env, prompts('receive', true, 'save'));
+  const { host, secret } = readRole(env).hub;
+  assert.equal(resolveBindHost(host, 'flag-secret'), '0.0.0.0');
+  assert.equal(resolveBindHost(host, secret), '127.0.0.1');
 });
