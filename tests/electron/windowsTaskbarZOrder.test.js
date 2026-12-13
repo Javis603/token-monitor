@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -289,7 +290,7 @@ test('main.js runs the keeper through the opt-in gate, never around it', () => {
   assert.match(main, /function syncTaskbarZOrder\(\) \{\n {2}if \(!taskbarZOrderEnabled\(settings\)\)/);
   assert.match(main, /function nudgeTaskbarZOrder\(\) \{\n {2}if \(!taskbarZOrderEnabled\(settings\)/);
   assert.match(main, /keepAboveTaskbar: parseBoolean\(patch\.keepAboveTaskbar \?\? settings\.keepAboveTaskbar, false\)/);
-  assert.match(main, /keepAboveTaskbar: false/);
+  assert.equal(desktopSettings().keepAboveTaskbar, false);
 });
 
 // The option is meaningless anywhere the widget is not pinned over the taskbar,

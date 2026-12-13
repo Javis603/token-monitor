@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
 const motionPreference = require(path.join(rendererDir, '..', 'motionPreference.js'));
@@ -34,7 +35,7 @@ test('appearance exposes and persists the three-state motion control', () => {
   assert.match(html, /name="reduceMotionOption" value="system"[\s\S]*?name="reduceMotionOption" value="on"[\s\S]*?name="reduceMotionOption" value="off"/);
   assert.match(app, /reduceMotion: els\.reduceMotionInputs\?\.find\(\(input\) => input\.checked\)\?\.value \|\| 'system'/);
   assert.match(app, /document\.documentElement\.dataset\.reduceMotion = preference/);
-  assert.match(main, /reduceMotion: 'system'/);
+  assert.equal(desktopSettings().reduceMotion, 'system');
   assert.match(main, /require\('\.\/motionPreference'\)/);
   assert.doesNotMatch(main, /function normalizeReduceMotion|REDUCE_MOTION_VALUES/);
   assert.match(main, /motionPreferenceApi\.normalize\(patch\.reduceMotion \?\? settings\.reduceMotion\)/);

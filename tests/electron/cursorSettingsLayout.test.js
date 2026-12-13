@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 function readAccountOwnersAndMain() {
   const owners = ['codex', 'antigravity', 'mimo', 'cursor', 'opencode', 'thirdparty'];
@@ -270,7 +271,7 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
 
 test('Cursor removal is available only for accounts added manually in Token Monitor', () => {
   const main = readAccountOwnersAndMain();
-  assert.match(main, /cursorManualAccountIds: \[\]/);
+  assert.deepEqual(desktopSettings().cursorManualAccountIds, []);
   assert.match(main, /removable: manual\.has\(account\.id\)/);
   assert.match(main, /setCursorManualAccountIds\(normalizeCursorAccountIds\(\[/);
   assert.match(main, /Only manually added Cursor accounts can be removed/);
@@ -554,8 +555,7 @@ test('Codex account email masking is an opt-in display-only setting', () => {
   assert.match(html, /<input id="maskLimitAccountEmailsInput" type="checkbox" \/>/);
   assert.match(html, /data-i18n="settings\.limits\.maskAccountEmails"/);
 
-  const defaults = functionBody(main, 'defaultSettings', 'normalizeCollectionMode');
-  assert.match(defaults, /maskLimitAccountEmails:\s*false/);
+  assert.equal(desktopSettings().maskLimitAccountEmails, false);
 
   const updateHandler = main.slice(
     main.indexOf("ipcMain.handle('settings:update'"),
@@ -1827,10 +1827,8 @@ test('successful settings saves invalidate the exported tray menu', () => {
 
 test('main settings normalize the Z.ai API region', () => {
   const main = readAccountOwnersAndMain();
-  const defaults = main.slice(main.indexOf('function defaultSettings'), main.indexOf('function defaultLimitProviders'));
-  assert.match(defaults, /\.\.\.initialAccountSettings\(process\.env\)/);
-  const { initialAccountSettings, normalizeAccountField, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
-  assert.equal(initialAccountSettings({ Z_AI_API_HOST: 'bigmodel.cn' }).zaiApiRegion, 'bigmodel-cn');
+  const { normalizeAccountField, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
+  assert.equal(desktopSettings({ Z_AI_API_HOST: 'bigmodel.cn' }).zaiApiRegion, 'bigmodel-cn');
 
   const handler = main.slice(
     main.indexOf("ipcMain.handle('settings:update'"),
@@ -1872,10 +1870,9 @@ test('active Codex account labels are always shown for multi-account limits rows
   const app = readRendererFile('app.js');
   const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
   const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
-  const defaultSettingsBody = functionBody(main, 'defaultSettings', 'ensureSettingsLoaded');
   const readSettingsBody = functionBody(main, 'readSettings', 'saveSettings');
 
-  assert.doesNotMatch(defaultSettingsBody, /showActiveAccount/);
+  assert.equal('showActiveAccount' in desktopSettings(), false);
   assert.doesNotMatch(readSettingsBody, /showActiveAccount/);
   assert.doesNotMatch(main, /showActiveAccount: parseBoolean/);
   assert.doesNotMatch(app, /showActiveAccountInput/);
@@ -2635,9 +2632,8 @@ test('main settings normalize collection cadence and replace only usage when it 
   // smart-mode value survives a switch back to live and changes its backstop.
   assert.doesNotMatch(main, /COLLECTION_INTERVAL_OPTIONS = \[[^\]]*10 \* 60 \* 1000/);
 
-  const defaults = main.slice(main.indexOf('function defaultSettings'), main.indexOf('function defaultLimitProviders'));
-  assert.match(defaults, /collectionMode: 'live'/);
-  assert.match(defaults, /collectionIntervalMs: 5 \* 60 \* 1000/);
+  assert.equal(desktopSettings().collectionMode, 'live');
+  assert.equal(desktopSettings().collectionIntervalMs, 5 * 60 * 1000);
 
   const usageConfig = functionBody(main, 'electronUsageConfig', 'electronLimitsConfig');
   assert.match(usageConfig, /intervalMs: collectorIntervalMs\(\)/);
@@ -2673,8 +2669,7 @@ test('main settings normalize sync upload intervals and restart only the device 
   assert.match(envExample, /TOKEN_MONITOR_SYNC_UPLOAD_INTERVAL_MS=0/);
   assert.match(envExample, /600000 \(10 min\).*1200000 \(20 min\).*1800000 \(30 min\)/);
 
-  const defaults = main.slice(main.indexOf('function defaultSettings'), main.indexOf('function defaultLimitProviders'));
-  assert.match(defaults, /syncUploadIntervalMs: normalizeSyncUploadIntervalMs\(process\.env\.TOKEN_MONITOR_SYNC_UPLOAD_INTERVAL_MS\)/);
+  assert.equal(desktopSettings({ TOKEN_MONITOR_SYNC_UPLOAD_INTERVAL_MS: '600000' }).syncUploadIntervalMs, 600000);
 
   const readSettingsBody = functionBody(main, 'readSettings', 'saveSettings');
   assert.match(readSettingsBody, /merged\.syncUploadIntervalMs = normalizeSyncUploadIntervalMs\(merged\.syncUploadIntervalMs\);/);

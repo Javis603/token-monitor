@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+const { desktopSettings } = require('../tests/fixtures/desktopSettings');
 const assert = require('node:assert/strict');
 const { createPluginRuntime, registerPluginScheme } = require('../src/electron/plugins/runtime');
 const root = path.resolve(__dirname, '..');
@@ -106,28 +107,13 @@ function assertConsoleClean(expected = []) {
 }
 const deadline = setTimeout(() => { console.error('App fixture deadline'); app.exit(1); }, 90000);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-function defaults() {
-  const source = fs.readFileSync(path.join(root, 'src/electron/main.js'), 'utf8');
-  const fn = source.slice(source.indexOf('function defaultSettings()'), source.indexOf('\nfunction normalizeCollectionMode('));
-  return vm.runInNewContext(fn + ';defaultSettings()', {
-    process: { env: {} }, HUB_DEFAULT_PORT: 17321, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT: 3,
-    ...require('../src/shared/limits/collector'), ...require('../src/shared/currency'),
-    ...require('../src/shared/trayLayout'), ...require('../src/shared/clientTracking'),
-    ...require('../src/electron/syncUploadScheduler'), ...require('../src/electron/syncContentRuntime'),
-    ...require('../src/electron/renderer/viewDisplayPreferences'), ...require('../src/electron/renderer/homeModulePreferences'),
-    ...require('../src/electron/limits/accountSettings'),
-    normalizeLiquidGlassTint: require('../src/electron/macBackdropMode').normalizeLiquidGlassTint,
-    fontSettingsApi: require('../src/shared/fontSettings'), pluginPlacements: require('../src/shared/plugins/placements'),
-    normalizeHistoryIntervalMs: () => 60000, defaultDeviceId: () => 'fixture', defaultLimitProviderOrder: () => ''
-  });
-}
 async function waitFor(js, label) {
   for (let i = 0; i < 150; i++) { if (await win.webContents.executeJavaScript(js)) return; await pause(40); }
   console.log('TIMEOUT STATE', await win.webContents.executeJavaScript("({view:state.breakdown, surface:visibleStatsSurface(), settings:isSettingsPanelOpen(), hidden:isRendererWindowHidden(), navigation:els.viewSwitcher.outerHTML, extensions:Array.from(document.querySelectorAll('.plugin-content'),node=>({target:node.dataset.pluginTarget,audit:node.dataset.audit,html:node.innerHTML.slice(0,200)}))})"));
   throw new Error(`Timed out: ${label}`);
 }
 app.whenReady().then(async () => {
-  let settings = { ...defaults(), language: 'zh-TW', systemGlass: false, reduceMotion: 'on', tokenNumberAnimation: 'off', refreshMs: 3600000 };
+  let settings = { ...desktopSettings(), language: 'zh-TW', systemGlass: false, reduceMotion: 'on', tokenNumberAnimation: 'off', refreshMs: 3600000 };
   const period = { totalTokens: 125000, costUsd: 4.25, inputTokens: 100000, outputTokens: 25000, cachedInputTokens: 0, sessions: [], models: { 'gpt-5': 100000, 'claude-sonnet': 25000 }, modelCosts: { 'gpt-5': 3.25, 'claude-sonnet': 1 }, clients: { codex: 125000 }, clientCosts: { codex: 4.25 }, devices: [], projects: { fixture: { label: 'Synthetic project', tokens: 125000, costUsd: 4.25, clients: { codex: 125000 } } } };
   const stats = { updatedAt: new Date().toISOString(), periods: { today: period, month: { ...period, totalTokens: 750000 }, allTime: period }, devices: [], limits: { providers: [] } };
   win = new BrowserWindow({ show: true, width: 400, height: 820, backgroundColor: '#17181a', webPreferences: { preload: path.join(root, 'src/electron/preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(process.env.TM_UPDATE_CONSENT === '1' ? { backgroundThrottling: false, offscreen: true } : {}) } });

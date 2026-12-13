@@ -61,8 +61,8 @@ function nativeMaterialState() {
   return { type: "vibrancy", colorScheme: demoColorScheme, reducedTransparency: false, highContrast: false, liquidGlassSupported: false };
 }
 
-// A fresh install's settings (injected at build time from main.js's
-// defaultSettings()), following the website's language when it passes one.
+// Start with the desktop defaults injected at build time and follow the
+// website's language when it passes one.
 function demoSettings() {
   var lang = params.get("lang");
   var demoLimitProviders = DEMO_LIMIT_PROVIDERS.join(",");

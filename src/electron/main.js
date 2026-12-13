@@ -28,7 +28,7 @@ const { installSafeStdout } = require('../shared/safeStdio');
 const { appVersion } = require('../shared/appVersion');
 const { macWidgetRuntimeSupport } = require('../shared/macSystemRequirements');
 const { exportFileSet, exportSignature, EXPORT_FILENAMES } = require('../shared/exporter');
-const { createDefaultTrayLayout, normalizeTrayLayout } = require('../shared/trayLayout');
+const { normalizeTrayLayout } = require('../shared/trayLayout');
 const fontSettingsApi = require('../shared/fontSettings');
 const motionPreferenceApi = require('./motionPreference');
 const tokenNumberAnimationApi = require('./tokenNumberAnimation');
@@ -190,7 +190,7 @@ const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean, pars
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
 const { limitAccountRefreshScope, limitProviderUrlAllowed } = require('../shared/limits/accounts');
 const { normalizeHistoryWindowKey, normalizeLimitProviderHiddenItems, normalizeLimitsHistoryWindows, limitsHistoryWindow, setLimitsHistoryWindow } = require('../shared/limits/usageItems');
-const { accountFieldProjection, accountStatusProjection, currentAccountField, finalAccountSettings, initialAccountSettings, limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, normalizeAccountPatch, rendererOmittedAccountKeys } = require('./limits/accountSettings');
+const { accountFieldProjection, accountStatusProjection, currentAccountField, finalAccountSettings, limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, normalizeAccountPatch, rendererOmittedAccountKeys } = require('./limits/accountSettings');
 const { createOwnerSlotPersistence } = require('./limits/ownerSlotPersistence');
 function ordinarySlotPersistence(provider) {
   return createOwnerSlotPersistence(provider, () => settings, () => accountSlotService, id => {
@@ -227,12 +227,10 @@ const {
 const { normalizeRankingMetric } = require('./renderer/usageAttributionRows');
 const { LANGUAGE_OPTIONS, resolveLocale, resolveRegionalLocale, translate } = require('./renderer/i18n');
 const {
-  defaultViewDisplayPreferences,
   normalizeHiddenViews,
   normalizeViewDisplayOrder
 } = require('./renderer/viewDisplayPreferences');
 const {
-  defaultHomeModulePreferences,
   migrateHomeLimitDisplayMode,
   normalizeHiddenHomeModules,
   normalizeHomeLimitDisplayMode,
@@ -517,6 +515,7 @@ const {
   getNativeMaterialState
 } = require('./nativeMaterialVisibility');
 const { createMacLiquidGlass } = require('./macLiquidGlass');
+const { createDefaultSettings, defaultLimitProviderOrder, HUB_DEFAULT_PORT, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT } = require('./settings/defaults.mts');
 
 if (!app.isPackaged) loadDotEnv();
 
@@ -556,7 +555,6 @@ const COLLECTION_INTERVAL_OPTIONS = [5 * 60 * 1000, 15 * 60 * 1000, 30 * 60 * 10
 // change that mode's backstop interval.
 const SMART_COLLECTION_INTERVAL_MS = 10 * 60 * 1000;
 const DEFAULT_COLLECTION_INTERVAL_MS = 5 * 60 * 1000;
-const HUB_DEFAULT_PORT = 17321;
 const KNOWN_CLIENT_LIST = KNOWN_CLIENTS.split(',').map((id) => ({ id }));
 const DEFAULT_VIEW_LIST = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'status'].map((id) => ({ id }));
 const DEFAULT_HOME_MODULE_LIST = ['limits', 'tool', 'model', 'session', 'device', 'trends', 'subscriptions'].map((id) => ({ id }));
@@ -601,7 +599,6 @@ if (process.platform === 'win32') app.setAppUserModelId('com.javis.tokenmonitor'
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.exit(0);
 
-const HOME_LIMIT_ACCOUNT_COUNT_DEFAULT = 3;
 const HOME_LIMIT_ACCOUNT_COUNT_MAX = 12;
 const PERIOD_MONTH_MODES = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);
 
@@ -624,252 +621,7 @@ function normalizeHomeLimitAccountCount(value) {
 }
 
 function defaultSettings() {
-  const envHubUrl = process.env.TOKEN_MONITOR_HUB_URL || '';
-  const windowBehavior = process.env.TOKEN_MONITOR_ALWAYS_ON_TOP === '0' ? 'normal' : 'floating';
-  return {
-    hubMode: envHubUrl ? 'client' : 'local',
-    hubUrl: envHubUrl,
-    hubProfiles: [],
-    activeHubProfileId: '',
-    hubHostPort: Math.max(1, Math.min(65535, Number(process.env.TOKEN_MONITOR_PORT) || HUB_DEFAULT_PORT)),
-    // Default to TOKEN_MONITOR_SECRET so agents that already trust this env
-    // value (matching what the CLI hub uses) can connect to the widget's
-    // embedded hub without a fresh round of credential sharing. Falls back
-    // to a random secret generated in startEmbeddedHub() if env is empty.
-    hubHostSecret: process.env.TOKEN_MONITOR_SECRET || '',
-    secret: process.env.TOKEN_MONITOR_SECRET || '',
-    hubSyncSessionTitles: parseBoolean(process.env.TOKEN_MONITOR_SYNC_SESSION_TITLES, false),
-    syncContentState: normalizeSyncContentState(null),
-    windowBehavior,
-    alwaysOnTop: windowBehavior === 'floating',
-    keepAboveTaskbar: false,
-    refreshMs: Number(process.env.TOKEN_MONITOR_WIDGET_REFRESH_MS || 15000),
-    // Linux has no system blur behind the transparent window, so lighter glass
-    // there leaves text over a bare desktop.
-    glassOpacity: process.platform === 'linux' ? 68 : 35,
-    glassBlur: 0,
-    macGlassTint: normalizeLiquidGlassTint(undefined, 'liquid-glass'),
-    macClearGlassTint: normalizeLiquidGlassTint(undefined, 'liquid-glass-clear'),
-    backgroundImageOpacity: 28,
-    systemGlass: true,
-    windowsBackdrop: 'acrylic',
-    macBackdrop: 'vibrancy',
-    reduceMotion: 'system',
-    tokenNumberAnimation: 'roll',
-    showLiveDot: true,
-    showToolIcons: true,
-    titleIconOnly: true,
-    settingsInTitlebar: false,
-    showCompactTotalTokens: false,
-    detailTokensUseCompactUnits: false,
-    showLiveTokenRate: false,
-    liveTokenRateScope: 'all',
-    compactTokenUnits: 'western',
-    tokenRateMode: 'speed',
-    heatmapMetric: 'cost',
-    dashboardHeatmapMetric: null,
-    dashboardStageView: 'flow',
-    dashboardBackdrop: 'inherit',
-    dashboardWindowBehavior: 'normal',
-    dashboardWindowBounds: null,
-    dashboardFlowMode: 'sync',
-    dashboardShowFlowTooltips: true,
-    dashboardRibbonMode: 'tools',
-    dashboardFollowPeriodTabs: false,
-    dashboardVisiblePeriods: [],
-    dashboardShowVelocity: true,
-    dashboardShowQuotas: true,
-    dashboardHighlightLowLimits: true,
-    dashboardQuotaProviderOrder: '',
-    modelRankingMetric: 'tokens',
-    homeActiveDaysWindow: 'all',
-    showExactHomeTrendTokens: false,
-    // How a live session's context gauge reads. That direction is a choice the
-    // gauge cannot make on its own, so it is stated here rather than assumed:
-    // `used` is what the Sessions view and this app's own readouts show, while
-    // the clients' default footers tend to lead with what is left.
-    sessionContextMetric: 'used',
-    sessionTitlesEnabled: true,
-    periodMonthMode: 'month',
-    periodTabOrder: [],
-    themeColors: {},
-    themeBase: 'default',
-    macGlassFollowSystem: true,
-    macGlassLightColors: {},
-    macGlassDarkColors: {},
-    vendorColors: {},
-    textSize: 'standard',
-    interfaceFontFamily: '',
-    displayFontFamily: fontSettingsApi.DEFAULT_DISPLAY_FONT,
-    floatingBubbleEnabled: false,
-    floatingBubbleTrigger: 'click',
-    floatingBubbleContent: 'icon',
-    floatingBubbleCustomLayout: createDefaultTrayLayout(),
-    floatingBubbleBounds: null,
-    notchEnabled: false,
-    notchStyle: 'inherit',
-    notchShape: 'auto',
-    notchSummaryMode: 'sessions',
-    notchSummaryEnabled: true,
-    notchCustomLayout: createDefaultTrayLayout(),
-    notchDisplayId: null,
-    notchItems: null,
-    notchRunningIndicatorEnabled: false,
-    notchWarnColors: false,
-    notchHoverAction: 'peek',
-    notchHoverDelay: 0,
-    notchSwipeGestures: true,
-    notchHaptic: true,
-    notchProgressiveBlur: true,
-    notchHideSummaryInFullScreen: true,
-    notchRefreshEnabled: false,
-    notchSize: 'medium',
-    notchCustomScale: 1,
-    edgeDockEnabled: false,
-    edgeDockAllDisplays: false,
-    edgeDockRefreshEnabled: false,
-    edgeDockRunningIndicatorEnabled: true,
-    edgeDockMode: 'autoHide',
-    edgeDockHaptic: true,
-    edgeDockTriggerRange: 'rail',
-    edgeDockWarnColors: false,
-    edgeDockHistoryOpenMode: 'hover',
-    edgeDockMacBackdrop: 'inherit',
-    edgeDockWindowsBackdrop: 'inherit',
-    edgeDockSize: 'medium',
-    edgeDockBubbleSize: 'inherit',
-    edgeDockBubbleCustomScale: 1,
-    edgeDockCustomScale: 1,
-    edgeDockSide: 'right',
-    edgeDockAllDisplaysSide: null,
-    edgeDockDisplayPlacements: {},
-    edgeDockFloatingX: null,
-    edgeDockOffset: null,
-    edgeDockDisplayId: null,
-    edgeDockItems: null,
-    pluginsEnabled: true,
-    pluginStates: {},
-    pluginInitialSetup: {},
-    pluginAuthorSkin: null,
-    notchPluginPages: [],
-    notchPageOrder: [],
-    notchBuiltinPages: [...pluginPlacements.NOTCH_BUILTIN_PAGES],
-    pluginMainPages: [],
-    pluginContentSelections: {},
-    pluginContentOrder: {},
-    lastViewState: { period: 'today', breakdown: 'home' },
-    discordRpcEnabled: false,
-    deviceId: process.env.TOKEN_MONITOR_DEVICE_ID || defaultDeviceId(),
-    deviceIconOverrides: {},
-    icloudWriterId: '',
-    lastPostedDeviceId: '',
-    clients: clientsCsvForSetting(process.env.TOKEN_MONITOR_CLIENTS),
-    codexDotsEnabled: process.env.TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1',
-    codexDotsVisible: true,
-    customScanPaths: {},
-    clientDisplayOrder: '',
-    separateQoderClients: false,
-    hiddenClients: '',
-    pinnedClients: '',
-    viewDisplayOrder: '',
-    hiddenViews: defaultViewDisplayPreferences().hiddenViews,
-    homeModuleOrder: defaultHomeModulePreferences().homeModuleOrder,
-    hiddenHomeModules: defaultHomeModulePreferences().hiddenHomeModules,
-    homeModuleCounts: normalizeHomeModuleCounts(),
-    showHomeLimitBars: false,
-    homeVendorColors: false,
-    homeLimitDisplayMode: 'default',
-    homeLimitDisplayModeDefaulted: true,
-    homeSessionDisplayMode: 'compact',
-    showHomeLimitProviderNames: false,
-    projectsEnabled: parseBoolean(process.env.TOKEN_MONITOR_PROJECTS_ENABLED, true),
-    projectBreakdownMode: 'tool',
-    historyEnabled: true,
-    historyIntervalMs: normalizeHistoryIntervalMs(process.env.TOKEN_MONITOR_HISTORY_INTERVAL_MS),
-    sessionUsageArchiveEnabled: parseBoolean(process.env.TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED, true),
-    wslScanEnabled: parseBoolean(process.env.TOKEN_MONITOR_WSL_SCAN, false),
-    exportAutoEnabled: false,
-    exportDir: '',
-    exportIntervalMs: 60 * 1000,
-    collectionMode: 'live',
-    collectionIntervalMs: 5 * 60 * 1000,
-    syncUploadIntervalMs: normalizeSyncUploadIntervalMs(process.env.TOKEN_MONITOR_SYNC_UPLOAD_INTERVAL_MS),
-    serviceProviderDisplayOrder: '',
-    hiddenServiceProviders: '',
-    serviceStatusRefreshMs: 60000,
-    archivedClientUsage: { version: 1, clients: {} },
-    seededClientSplits: '',
-    allTimeSince: process.env.TOKEN_MONITOR_ALL_TIME_SINCE || '2024-01-01',
-    customModelPricing: [],
-    modelAliases: {},
-    modelAliasGrouping: 'off',
-    limitsEnabled: parseBoolean(process.env.TOKEN_MONITOR_LIMITS_ENABLED, true),
-    limitAccountPresentation: {},
-    limitProviders: parseLimitProviders(process.env.TOKEN_MONITOR_LIMIT_PROVIDERS).join(','),
-    limitProviderOrder: defaultLimitProviderOrder(),
-    homeLimitProviderOrder: '',
-    hiddenHomeLimitProviders: '',
-    // Rows of a provider's limits card the user has hidden, as
-    // `{ providerId: [itemId, ...] }` (see shared/limits/usageItems).
-    limitProviderHiddenItems: {},
-    homeLimitAccountCount: HOME_LIMIT_ACCOUNT_COUNT_DEFAULT,
-    limitsRefreshMode: normalizeLimitsRefreshMode(process.env.TOKEN_MONITOR_LIMITS_REFRESH_MODE),
-    limitsRefreshMs: normalizeLimitsRefreshMs(process.env.TOKEN_MONITOR_LIMITS_REFRESH_MS),
-    cursorManualAccountIds: [],
-    showLimitSource: parseBoolean(process.env.TOKEN_MONITOR_SHOW_LIMIT_SOURCE, false),
-    maskLimitAccountEmails: false,
-    limitsHistoryOpenMode: 'hover',
-    // Per provider, the quota-history window the user last read. Empty means
-    // the card keeps its own default order (Weekly, then the first window).
-    limitsHistoryWindows: {},
-    claudePrepaidBalanceEnabled: parseBoolean(process.env.TOKEN_MONITOR_CLAUDE_PREPAID_BALANCE, true),
-    claudeCliFallbackEnabled: true,
-    antigravityQuotaSource: 'cli',
-    // The key OpenCode stores for itself needs no setup, so tracking it is the
-    // default. This turns that off for a machine that is signed in to an account
-    // the user does not want reported.
-    opencodeAmbientEnabled: parseBoolean(process.env.TOKEN_MONITOR_OPENCODE_AMBIENT, true),
-    opencodeLocalLimitsEnabled: false,
-    // Third-party global reset predictions are opt-in and remain separate from
-    // the account-specific limits wire shape.
-    codexResetForecastEnabled: false,
-    workbuddyQuotaTotalEnabled: false,
-    showCodexAdditionalLimits: true,
-    showLimitUsed: parseBoolean(process.env.TOKEN_MONITOR_SHOW_LIMIT_USED, false),
-    // Manual subscription metadata. Plain preferences, not credentials, so they
-    // live in settings.json and cross to the renderer unredacted.
-    subscriptions: [],
-    // Local records left behind when this device joined a hub that already had a
-    // list, with the hub they were held back from. Kept until the user says
-    // whether to add or drop them.
-    subscriptionsOrphaned: { hubUrl: '', records: [] },
-    // Which hub `subscriptions` is currently a cache of, or '' when this device
-    // owns the list outright.
-    subscriptionsCacheHub: '',
-    windowBounds: null,
-    windowMaximized: false,
-    zoomFactor: 1,
-    showTrayIcon: true,
-    trayMode: false,
-    hideAppIcon: false,
-    trayContent: 'tokens',
-    trayCustomLayout: createDefaultTrayLayout(),
-    showTrayProviderBadge: false,
-    windowToggleShortcut: '',
-    currency: normalizeCurrency(process.env.TOKEN_MONITOR_CURRENCY || 'USD'),
-    currencyRates: {},
-    startAtLogin: false,
-    automaticAppUpdates: false,
-    proxyUrl: '',
-    noProxy: '',
-    language: 'auto',
-    ...initialAccountSettings(process.env),
-    appUpdate: {
-      lastCheckedAt: null,
-      lastKnownLatest: null,
-      dismissedVersion: null
-    }
-  };
+  return createDefaultSettings({ env: process.env, platform: process.platform, getDefaultDeviceId: defaultDeviceId });
 }
 
 function normalizeDashboardStageView(value) {
@@ -1060,10 +812,6 @@ function electronDeviceEnvelope() {
 
 function defaultLimitProviders() {
   return parseLimitProviders(process.env.TOKEN_MONITOR_LIMIT_PROVIDERS).join(',');
-}
-
-function defaultLimitProviderOrder() {
-  return parseLimitProviders().join(',');
 }
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');

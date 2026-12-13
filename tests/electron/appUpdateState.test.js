@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
 const renderer = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'app.js'), 'utf8');
@@ -79,9 +80,8 @@ test('successful checks share one state transition that clears stale errors', ()
 });
 
 test('automatic updates are opt-in and download without installing', () => {
-  const defaults = sourceBetween('function defaultSettings', 'function normalizeCollectionMode');
   const automaticDownload = sourceBetween('async function maybeDownloadAutomaticAppUpdate', 'function maybeRunBackgroundUpdateCheck');
-  assert.match(defaults, /automaticAppUpdates: false/);
+  assert.equal(desktopSettings().automaticAppUpdates, false);
   assert.match(automaticDownload, /shouldDownloadAutomaticAppUpdate\(\{\s*automaticAppUpdates: settings\?\.automaticAppUpdates,\s*updateState\s*\}\)/);
   assert.match(automaticDownload, /return downloadAndPrepareAppUpdate\(\)/);
   assert.doesNotMatch(automaticDownload, /installDownloadedAppUpdate/);
