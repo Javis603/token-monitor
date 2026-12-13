@@ -385,10 +385,11 @@
     // This compact sparkline represents sample order, not elapsed wall time.
     // A lone observation stays at the endpoint; never fabricate earlier points.
     const points = visible.map((sample, index) => ({
+      at: sample.at,
       x: visible.length > 1 ? index / (visible.length - 1) * 144 : 144,
       y: 58 - (mode === 'burn' ? sample.burn : sample.speed) / peak * 48
     }));
-    return { points, peak, visible };
+    return { points, peak };
   }
 
   function liveTokenRateChartSvg(document, points, label) {

@@ -456,3 +456,64 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   assert.match(animations[11].frames[0].d, /141.31,26.80 142.08,22.00 C142.85,17.20/,
     'a steady climb continues through the middle sample without a flat spot');
 });
+
+test('Dashboard keeps its gradient and halo aligned with the scrolling rate chart', () => {
+  const { buildLiveVelocityModel } = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const js = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/dashboard/dashboard.js'), 'utf8');
+  const nodes = new Map();
+  const svg = { querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, {
+      attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); },
+      animate(frames, timing) {
+        this.motion = { frames, timing, cancel() { this.cancelled = true; } };
+        return this.motion;
+      }
+    });
+    return nodes.get(selector);
+  } };
+  const state = { selectedDeviceId: 'all' };
+  let reduced = false;
+  const render = vm.runInNewContext(js.slice(js.indexOf('function renderVelocity('), js.indexOf('function formatQuotaWindowLabel(')) + 'renderVelocity', {
+    window: { TokenMonitorLiveRateCard: require('../../src/electron/renderer/liveRateCard') },
+    els: { velocity: {}, velocitySpark: { querySelector: () => svg } },
+    state, t: k => k, prefersReducedMotion: () => reduced, Date: { now: () => 301000 }
+  });
+  const draw = (rates, idle = false) => render({ velocity: buildLiveVelocityModel({
+    now: 301000, sample: { speed: 20, burn: 1200, idle },
+    rateSamples: rates.map((speed, i) => ({ at: 301000 - (rates.length - 1 - i) * 4000, speed, burn: speed * 60 }))
+  }) });
+  draw([10, 20]);
+  const line = svg.querySelector('.dash-velocity-line');
+  const area = svg.querySelector('.dash-velocity-area');
+  const dot = svg.querySelector('.dash-velocity-endpoint');
+  const halo = svg.querySelector('.dash-velocity-endpoint-halo');
+  assert.ok(line.motion, 'Dashboard scrolls between readings');
+  assert.equal(area.motion.timing.duration, 34000);
+  line.motion.frames.forEach((frame, i) => {
+    const fill = area.motion.frames[i];
+    assert.equal(fill.offset, frame.offset);
+    assert.equal(fill.easing, frame.easing);
+    assert.ok(fill.d.startsWith(frame.d.slice(0, -2) + ' V59'));
+  });
+  assert.deepEqual(halo.motion.frames, dot.motion.frames);
+  assert.equal(halo.attrs.opacity, '0.25');
+  const original = line.motion;
+  draw([10, 20], true);
+  assert.equal(halo.attrs.opacity, '0');
+  assert.equal(line.motion, original);
+  state.selectedDeviceId = 'other';
+  draw([20, 10]);
+  assert.ok(original.cancelled);
+  assert.equal(dot.motion.frames[0].cy, '34px', 'device changes do not interpolate between sources');
+  reduced = true;
+  draw([10, 20]);
+  assert.ok(area.motion.cancelled && halo.motion.cancelled);
+  assert.match(line.attrs.d, /^M142\.08,34\.00 C/);
+  draw([10]);
+  assert.equal(area.attrs.d, '');
+  assert.equal(line.attrs.d, '');
+  assert.equal(dot.attrs.opacity, '1');
+  draw([]);
+  assert.equal(dot.attrs.opacity, '0');
+  assert.equal(halo.attrs.opacity, '0');
+});

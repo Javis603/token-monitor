@@ -60,31 +60,37 @@
   // Linear deceleration covers half the distance of constant-speed scrolling.
   const STOP_DISTANCE_MS = COAST_MS + BRAKE_MS / 2;
   /** @typedef {{ at: number, y: number }} PlotPoint */
-  /** @typedef {{ mode: RateMode, points: PlotPoint[], line?: Animation,
+  /** @typedef {{ mode: RateMode, points: PlotPoint[], scope?: string, line?: Animation, area?: Animation, halo?: Animation,
    *   dot?: Animation, from?: number[] }} Plot */
   /** @type {WeakMap<SVGSVGElement, Plot>} */
   const plots = new WeakMap();
 
   // Keep the time scale steady while the card is open. The last reading extends
   // to the right edge. The idle badge changes independently of the scroll clock.
-  /** @param {SVGSVGElement} svg @param {Plot} next @param {number} now
-   * @param {boolean} live @param {boolean} animate @param {boolean} opening */
-  function updatePlot(svg, next, now, live, animate, opening) {
+  /** @param {SVGSVGElement} svg @param {Plot} next
+   * @param {{ now?: number, live: boolean, animate: boolean, opening?: boolean,
+   *   path: SVGPathElement | null, circle: SVGCircleElement | null,
+   *   area?: SVGPathElement, halo?: SVGCircleElement }} options */
+  function updatePlot(svg, next, { now = Date.now(), live, animate, opening, path, circle, area, halo }) {
     const previous = plots.get(svg);
-    if (!opening && animate && previous?.line && previous.mode === next.mode
+    const sameSource = !opening && previous?.mode === next.mode && previous.scope === next.scope;
+    if (sameSource && animate && previous.line
         && previous.points.length === next.points.length
         && next.points.every((p, i) => p.at === previous.points[i].at && p.y === previous.points[i].y)) return;
     previous?.line?.cancel();
+    previous?.area?.cancel();
+    previous?.halo?.cancel();
     const progress = previous?.dot?.effect?.getComputedTiming().progress ?? 1;
     previous?.dot?.cancel();
     plots.set(svg, next);
     const { points } = next;
-    const path = svg.querySelector('path:not(.live-rate-chart-baseline)');
-    const circle = svg.querySelector('circle');
-    if (!path || !circle || points.length < 2) return;
+    if (!path || !circle || points.length < 2) {
+      path?.setAttribute('d', '');
+      area?.setAttribute('d', '');
+      return;
+    }
 
-    const retained = !opening && previous?.mode === next.mode
-      && points.some(p => p.at === previous.points.at(-1)?.at) ? previous : null;
+    const retained = sameSource && points.some(p => p.at === previous.points.at(-1)?.at) ? previous : null;
     const latest = points[points.length - 1];
     const age = Math.max(0, now - latest.at);
     const prior = retained?.points.at(-1);
@@ -129,24 +135,40 @@
         const y2 = b.y - tangents[i] * inset;
         d += ` C${(startX + inset).toFixed(2)},${y1.toFixed(2)} ${(b.x - inset).toFixed(2)},${y2.toFixed(2)} ${b.x.toFixed(2)},${b.y.toFixed(2)}`;
       }
-      return `${d} H144`;
+      const line = `${d} H144`;
+      return { line, area: `${line} V59 H${frame[0].x.toFixed(2)} Z` };
     }
-    path.setAttribute('d', trace(animate ? STOP_DISTANCE_MS : 0));
+    const end = trace(animate ? STOP_DISTANCE_MS : 0);
+    path.setAttribute('d', end.line);
+    area?.setAttribute('d', end.area);
     if (!animate || age >= STOP_MS) return;
     const duration = 500;
     const start = from[from.length - 1];
     next.from = from;
-    next.line = path.animate([
-      { d: `path("${trace(0, from)}")`, offset: 0 },
-      { d: `path("${trace(duration)}")`, offset: duration / STOP_MS },
-      { d: `path("${trace(COAST_MS)}")`, offset: COAST_MS / STOP_MS,
+    const frames = [
+      { shape: trace(0, from), offset: 0 },
+      { shape: trace(duration), offset: duration / STOP_MS },
+      { shape: trace(COAST_MS), offset: COAST_MS / STOP_MS,
         easing: 'cubic-bezier(0.333333, 0.666667, 0.666667, 1)' },
-      { d: `path("${trace(STOP_DISTANCE_MS)}")`, offset: 1 }
-    ], { duration: STOP_MS, fill: 'forwards' });
-    next.line.currentTime = age;
+      { shape: end, offset: 1 }
+    ];
+    /** @param {SVGPathElement} element @param {'line' | 'area'} layer */
+    function scroll(element, layer) {
+      const keyframes = frames.map(({ shape, ...timing }) => ({ ...timing, d: `path("${shape[layer]}")` }));
+      const motion = element.animate(keyframes, { duration: STOP_MS, fill: 'forwards' });
+      motion.currentTime = age;
+      return motion;
+    }
+    next.line = scroll(path, 'line');
+    if (area) next.area = scroll(area, 'area');
     if (live && age < duration) {
-      next.dot = circle.animate([{ cy: `${start}px` }, { cy: `${latest.y}px` }], duration);
+      const positions = [{ cy: `${start}px` }, { cy: `${latest.y}px` }];
+      next.dot = circle.animate(positions, duration);
       next.dot.currentTime = age;
+      if (halo) {
+        next.halo = halo.animate(positions, duration);
+        next.halo.currentTime = age;
+      }
     }
   }
 
@@ -192,13 +214,18 @@
     if (secondary) headline.append(node('span', 'live-rate-secondary', secondary));
 
     const chart = node('div', 'live-rate-chart');
-    /** @type {{ points: { x: number, y: number }[], visible: HistoryPoint[] }} */
-    const { points, visible } = rateApi.liveTokenRateChart(history, now, mode);
+    const { points } = rateApi.liveTokenRateChart(history, now, mode);
     const svg = rateApi.liveTokenRateChartSvg(document, points, t('edgeDock.rate.history', { unit }));
     chart.append(svg);
     if (resolve) {
-      const plot = { mode, points: points.map(({ y }, i) => ({ y, at: visible[i].at })) };
-      queueMicrotask(() => updatePlot(resolve(svg), plot, now, live, animate, opening));
+      queueMicrotask(() => {
+        const retained = resolve(svg);
+        updatePlot(retained, { mode, points }, {
+          now, live, animate, opening,
+          path: retained.querySelector('path:not(.live-rate-chart-baseline)'),
+          circle: retained.querySelector('circle')
+        });
+      });
     }
     overview.append(headline, chart);
     card.replaceChildren(header, overview);
@@ -223,7 +250,7 @@
     return { figure, unitNode, title };
   }
 
-  const api = { describe, formatRate, render };
+  const api = { describe, formatRate, render, updatePlot };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) Object.assign(root, { TokenMonitorLiveRateCard: api });
 })();
