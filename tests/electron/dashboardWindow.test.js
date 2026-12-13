@@ -1043,8 +1043,6 @@ test('Home configures heatmap color in Settings while keeping token tooltips', (
   assert.match(app, /saveSettings\(\{ heatmapMetric: metric \}\)/);
   // Activity reuses the nested list and settings rows the other Home modules use.
   const activity = app.slice(app.indexOf('function renderHomeActivitySettings('), app.indexOf('function renderLimitsViewSettingsList('));
-  assert.match(app, /data-home-activity-tooltip-count[^\n]*formatCompact\(Number\(cell\.dataset\.t/);
-  assert.match(app, /data-home-activity-tooltip-label[^\n]*textContent = 'tokens'/);
   assert.doesNotMatch(app, /home-heatmap-metric/);
   assert.match(activity, /wrap\.className = 'settings-nested-list'/);
   assert.match(activity, /label\.className = 'settings-item'/);

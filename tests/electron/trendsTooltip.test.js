@@ -10,7 +10,7 @@ const currencyApi = require('../../src/shared/currency');
 const compactTokens = require('../../src/shared/compactTokens');
 const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
 const binding = source.slice(source.indexOf('function hideTrendTooltip('), source.indexOf('function renderTrends('));
-const heatmapTooltip = source.slice(source.indexOf('function homeActivityTooltipEl('), source.indexOf('function setupHomeActivityHover('));
+const heatmapTooltip = source.slice(source.indexOf('function homeActivityTooltipEl('), source.indexOf('const homeActivityHeatmap ='));
 const homeTrendTooltip = require('../../src/electron/renderer/home/trendTooltip');
 const periodMenuKeys = source.slice(source.lastIndexOf("document.addEventListener('keydown'", source.indexOf("els.breakdown.addEventListener('scroll'")),
   source.indexOf("els.breakdown.addEventListener('scroll'"));

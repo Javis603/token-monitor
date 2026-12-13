@@ -1,27 +1,27 @@
+// @ts-check
 'use strict';
-// Runs the real Home activity scroll listeners from app.js against a scroller double
-// that behaves like Chromium: scroll offsets clamp to the overflow, and the scroll
-// event for an offset change is dispatched on the next frame, after the new size
-// is applied but before layout and ResizeObserver callbacks.
+// Chromium clamps scroll offsets to the overflow and emits scroll on the next
+// frame, after the size changes but before ResizeObserver callbacks.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
-const espree = require('espree');
-
-const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-const ast = espree.parse(source, { ecmaVersion: 'latest' });
-function extract(name) {
-  const node = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
-  assert.ok(node, name);
-  return source.slice(node.start, node.end);
-}
+const heatmap = require('../../src/electron/renderer/home/activityHeatmap');
+const overview = require('../../src/electron/renderer/homeOverview');
 
 class ScrollerDouble extends EventTarget {
+  /** @param {number} clientWidth @param {number} scrollWidth */
   constructor(clientWidth, scrollWidth) {
     super();
     this.clientWidth = clientWidth;
+    /** @type {(() => void)|null} */
+    this.resize = null;
+    this.disconnected = false;
+    const scroller = this;
+    this.ownerDocument = { defaultView: { ResizeObserver: class {
+      /** @param {() => void} callback */
+      constructor(callback) { scroller.resize = callback; }
+      observe() {}
+      disconnect() { scroller.disconnected = true; }
+    } } };
     this.scrollWidth = scrollWidth;
     this.effectiveMax = Infinity;
     this.left = 0;
@@ -29,37 +29,33 @@ class ScrollerDouble extends EventTarget {
     this.classList = { toggle() {}, add() {}, remove() {}, contains: () => false };
   }
   get scrollLeft() { return this.left; }
+  /** @param {number} value */
   set scrollLeft(value) {
     const next = Math.max(0, Math.min(this.scrollWidth - this.clientWidth, this.effectiveMax, value));
     if (next === this.left) return;
     this.left = next;
     this.scrollPending = true;
   }
-  querySelector() { return null; }
+  /** @param {string} selector */
+  querySelector(selector) {
+    return selector === '.dash-heatmap' ? { getBoundingClientRect: () => ({ width: this.scrollWidth }) } : null;
+  }
 }
 
 function fixture({ clientWidth = 300, scrollWidth = 640 } = {}) {
-  const observers = [];
-  const state = { homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null };
-  const tooltip = { dataset: {}, style: {}, setAttribute() {} };
-  const context = vm.createContext({
-    state,
-    homeOverviewApi: require('../../src/electron/renderer/homeOverview'),
-    homeActivityProgrammaticScrollers: new WeakSet(),
-    homeActivityTooltipEl: () => tooltip,
-    ResizeObserver: class {
-      constructor(callback) { this.callback = callback; observers.push(this); }
-      observe() {}
-      disconnect() { this.callback = null; }
-    },
-    requestAnimationFrame: () => 0,
-    cancelAnimationFrame() {},
-    Element: class {}
+  /** @type {{homeActivityScrollLeft: number|null, homeActivityFollowEnd: boolean}} */
+  const state = { homeActivityScrollLeft: null, homeActivityFollowEnd: true };
+  const tooltip = { dataset: { visible: 'false' }, style: {}, setAttribute() {}, querySelector() { return null; } };
+  const controller = heatmap.create({
+    state, overview,
+    getTooltip: () => /** @type {HTMLElement} */ (/** @type {unknown} */ (tooltip)),
+    moveTooltip() {}, formatCompact: String
   });
-  vm.runInContext(['applyHomeActivityScroll', 'setupHomeActivityScroller', 'setupHomeActivityHover'].map(extract).join('\n'), context);
   const scroller = new ScrollerDouble(clientWidth, scrollWidth);
-  context.setupHomeActivityScroller(scroller);
-  context.setupHomeActivityHover(scroller);
+  let ready = 0;
+  /** @param {ScrollerDouble|null} target */
+  const bind = target => controller.bind(/** @type {HTMLElement|null} */ (/** @type {unknown} */ (target)), () => { ready++; });
+  bind(scroller);
   const dispatchScroll = () => {
     if (!scroller.scrollPending) return;
     scroller.scrollPending = false;
@@ -67,12 +63,14 @@ function fixture({ clientWidth = 300, scrollWidth = 640 } = {}) {
   };
   // One rendered frame at a new panel width: the size changes first, queued scroll
   // events fire, then ResizeObserver delivers the settled layout.
+  /** @param {number} width */
   const frame = (width) => {
     scroller.clientWidth = width;
     scroller.scrollLeft = scroller.left; // re-clamp to the new overflow
     dispatchScroll();
-    for (const observer of observers) observer.callback?.();
+    scroller.resize?.();
   };
+  /** @param {number} width */
   const resizeTo = (width, step = 10) => {
     while (scroller.clientWidth !== width) {
       const delta = width - scroller.clientWidth;
@@ -81,9 +79,10 @@ function fixture({ clientWidth = 300, scrollWidth = 640 } = {}) {
     frame(width);
     frame(width);
   };
+  /** @param {number} left */
   const userScroll = (left) => { scroller.scrollLeft = left; dispatchScroll(); };
   const max = () => Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-  return { scroller, state, resizeTo, userScroll, max, settle: () => frame(scroller.clientWidth) };
+  return { bind, tooltip, get ready() { return ready; }, scroller, state, resizeTo, userScroll, max, settle: () => frame(scroller.clientWidth) };
 }
 
 test('Home activity heatmap returns to the newest week after widening past the content and narrowing again', () => {
@@ -136,10 +135,12 @@ test('Home activity heatmap records the next user scroll after a restore that Ch
 test('Home activity heatmap records a drag that shares a scroll event with a pending restore', () => {
   const f = fixture();
   assert.equal(f.scroller.scrollPending, true, 'initial right-edge restore has not dispatched yet');
-  f.scroller.dispatchEvent(Object.assign(new Event('pointerdown'), {
+  const down = Object.assign(new Event('pointerdown', { cancelable: true }), {
     button: 0, pointerType: 'mouse', clientX: 100, pointerId: 1
-  }));
-  f.scroller.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 180 }));
+  });
+  const move = Object.assign(new Event('pointermove', { cancelable: true }), { clientX: 180 });
+  assert.equal(f.scroller.dispatchEvent(down), false, 'suppresses native mouse drag');
+  assert.equal(f.scroller.dispatchEvent(move), false);
   assert.equal(f.scroller.scrollLeft, 260);
 
   f.settle();
@@ -147,4 +148,50 @@ test('Home activity heatmap records a drag that shares a scroll event with a pen
   assert.equal(f.state.homeActivityFollowEnd, false);
   f.resizeTo(310);
   assert.equal(f.scroller.scrollLeft, 260);
+});
+
+test('Home activity heatmap leaves vertical wheel and touch gestures to native scrolling', () => {
+  const f = fixture();
+  f.settle();
+  const left = f.scroller.scrollLeft;
+  const wheel = Object.assign(new Event('wheel', { cancelable: true }), { deltaY: 30 });
+  const touch = Object.assign(new Event('pointerdown', { cancelable: true }), { button: 0, pointerType: 'touch' });
+  assert.equal(f.scroller.dispatchEvent(wheel), true);
+  assert.equal(wheel.cancelBubble, false);
+  assert.equal(f.scroller.dispatchEvent(touch), true);
+  assert.equal(f.scroller.scrollLeft, left);
+});
+
+test('Home activity waits for a settled width and reveals the retained heatmap once', () => {
+  const f = fixture({ clientWidth: 0 });
+  f.settle();
+  assert.equal(f.ready, 0);
+  f.resizeTo(300);
+  f.bind(f.scroller);
+  f.settle();
+  assert.equal(f.ready, 1);
+  assert.equal(f.scroller.disconnected, false);
+});
+
+test('a retired heatmap ignores pending layout, scroll and pointer events after remount', () => {
+  const f = fixture();
+  f.settle();
+  f.userScroll(75);
+  f.bind(null);
+  assert.ok(f.scroller.disconnected);
+  const next = new ScrollerDouble(300, 640);
+  f.bind(next);
+  assert.equal(next.scrollLeft, 75);
+  next.dispatchEvent(new Event('scroll'));
+  f.tooltip.dataset.visible = 'true';
+  f.userScroll(180);
+  f.scroller.dispatchEvent(new Event('pointerleave'));
+  f.scroller.resize?.();
+  assert.equal(f.state.homeActivityScrollLeft, 75);
+  assert.equal(f.scroller.scrollLeft, 180, 'an already queued layout cannot restore an old scroller');
+  assert.equal(f.tooltip.dataset.visible, 'true');
+  next.scrollLeft = 90;
+  next.dispatchEvent(new Event('scroll'));
+  assert.equal(f.state.homeActivityScrollLeft, 90);
+  assert.equal(f.tooltip.dataset.visible, 'false');
 });

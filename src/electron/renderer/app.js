@@ -352,7 +352,7 @@ function normalizeInitialViewValue(value, allowed, fallback) {
   return allowed.has(raw) || (allowed === viewBreakdownValues && pluginPlacementsApi.isHomeToken(raw)) ? raw : fallback;
 }
 
-const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, homeActivityResizeObserver: null, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionEditor: null, subscriptionSaved: false, subscriptionFormBase: null, subscriptionEditorTransitionId: 0, subscriptionsHeroScope: 'month', serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
+const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionEditor: null, subscriptionSaved: false, subscriptionFormBase: null, subscriptionEditorTransitionId: 0, subscriptionsHeroScope: 'month', serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
 state.devinAccountExpanded = false;
 state.devinPendingCheckSince = 0;
 state.icloudStatus = null;
@@ -8409,89 +8409,6 @@ function dailyWithHeatIntensity(daily) {
   return window.TokenMonitorUsageCharts.computeHeatmapIntensities(daily);
 }
 
-const homeActivityProgrammaticScrollers = new WeakSet();
-
-function applyHomeActivityScroll(scroller) {
-  const target = homeOverviewApi.homeActivityScrollTarget({
-    scrollWidth: scroller.scrollWidth,
-    clientWidth: scroller.clientWidth,
-    followEnd: state.homeActivityFollowEnd,
-    savedLeft: state.homeActivityScrollLeft
-  });
-  const previousLeft = scroller.scrollLeft;
-  if (Math.abs(previousLeft - target) > 0.5) {
-    scroller.scrollLeft = target;
-    if (scroller.scrollLeft !== previousLeft) homeActivityProgrammaticScrollers.add(scroller);
-  }
-  scroller.classList.toggle('is-scrolled', target > 2);
-}
-
-function setupHomeActivityScroller(scroller, onReady = null) {
-  let drag = null;
-  let readySignaled = false;
-  const applySettledLayout = () => {
-    applyHomeActivityScroll(scroller);
-    if (readySignaled || typeof onReady !== 'function') return;
-    const svg = scroller.querySelector('.dash-heatmap');
-    if (scroller.clientWidth <= 0 || !svg || svg.getBoundingClientRect().width <= 0) return;
-    readySignaled = true;
-    onReady();
-  };
-  scroller.addEventListener('scroll', () => {
-    scroller.classList.toggle('is-scrolled', scroller.scrollLeft > 2);
-    // Our own restore dispatches its scroll event a frame later. While the window is
-    // being resized the width has changed again by then, so recording that event would
-    // turn the right-edge snap into a user scroll back. The hover listener consumes it.
-    if (homeActivityProgrammaticScrollers.has(scroller)) return;
-    const record = homeOverviewApi.homeActivityScrollRecord({
-      scrollLeft: scroller.scrollLeft,
-      scrollWidth: scroller.scrollWidth,
-      clientWidth: scroller.clientWidth
-    });
-    if (!record) return; // not laid out / panel hidden — don't persist a bogus position
-    state.homeActivityScrollLeft = record.scrollLeft;
-    state.homeActivityFollowEnd = record.followEnd;
-  });
-  scroller.addEventListener('click', (event) => event.stopPropagation());
-  scroller.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || event.pointerType === 'touch') return;
-    event.preventDefault();
-    drag = { x: event.clientX, left: scroller.scrollLeft };
-    scroller.classList.add('is-dragging');
-    scroller.setPointerCapture?.(event.pointerId);
-  });
-  scroller.addEventListener('pointermove', (event) => {
-    if (!drag) return;
-    event.preventDefault();
-    const previousLeft = scroller.scrollLeft;
-    scroller.scrollLeft = drag.left - (event.clientX - drag.x);
-    // The browser may combine this drag with a pending restore's scroll event.
-    if (scroller.scrollLeft !== previousLeft) homeActivityProgrammaticScrollers.delete(scroller);
-  });
-  const endDrag = (event) => {
-    if (!drag) return;
-    drag = null;
-    scroller.classList.remove('is-dragging');
-    if (scroller.hasPointerCapture?.(event.pointerId)) scroller.releasePointerCapture(event.pointerId);
-  };
-  scroller.addEventListener('pointerup', endDrag);
-  scroller.addEventListener('pointercancel', endDrag);
-
-  // Land on the newest (right) column only after the browser has actually laid the
-  // heatmap out. A single requestAnimationFrame measures before layout settles on a
-  // cold window (far more often on Windows), reads scrollWidth === clientWidth, and
-  // sticks at the oldest edge. ResizeObserver delivers post-layout and also fires once
-  // the panel becomes visible / the window resizes, so the measurement is always real.
-  state.homeActivityResizeObserver?.disconnect();
-  if (typeof ResizeObserver === 'function') {
-    state.homeActivityResizeObserver = new ResizeObserver(applySettledLayout);
-    state.homeActivityResizeObserver.observe(scroller);
-  } else if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => requestAnimationFrame(applySettledLayout));
-  }
-  applyHomeActivityScroll(scroller);
-}
-
 function homeActivityTooltipEl(instanceClass = 'home-heatmap-tooltip') {
   let tooltip = document.querySelector(`.${instanceClass}`);
   if (tooltip) return tooltip;
@@ -8535,123 +8452,13 @@ function moveHomeActivityTooltip(tooltip, cell) {
   tooltip.style.transform = `translate(${x}px, ${y}px) translate(-50%, 0)`;
 }
 
-function setupHomeActivityHover(scroller) {
-  const canvas = scroller.querySelector('.home-activity-canvas');
-  const svg = canvas?.querySelector('.dash-heatmap');
-  const gradient = svg?.querySelector('#homeActivitySpotlightGradient');
-  const tooltip = homeActivityTooltipEl();
-  let activeCell = null;
-  let spotlightFrame = 0;
-  let spotlightVisible = false;
-  const spotlightTarget = { x: -200, y: -200 };
-  const spotlightCurrent = { x: -200, y: -200 };
-
-  const setSpotlight = (point) => {
-    gradient?.setAttribute('cx', String(Math.round(point.x * 10) / 10));
-    gradient?.setAttribute('cy', String(Math.round(point.y * 10) / 10));
-  };
-
-  const scheduleSpotlight = () => {
-    if (spotlightFrame || !gradient) return;
-    spotlightFrame = requestAnimationFrame(() => {
-      spotlightFrame = 0;
-      const dx = spotlightTarget.x - spotlightCurrent.x;
-      const dy = spotlightTarget.y - spotlightCurrent.y;
-      if (Math.abs(dx) < 0.12 && Math.abs(dy) < 0.12) {
-        spotlightCurrent.x = spotlightTarget.x;
-        spotlightCurrent.y = spotlightTarget.y;
-      } else {
-        spotlightCurrent.x += dx * 0.32;
-        spotlightCurrent.y += dy * 0.32;
-        scheduleSpotlight();
-      }
-      setSpotlight(spotlightCurrent);
-    });
-  };
-
-  const moveSpotlight = (x, y) => {
-    spotlightTarget.x = x;
-    spotlightTarget.y = y;
-    if (!spotlightVisible) {
-      spotlightVisible = true;
-      spotlightCurrent.x = x;
-      spotlightCurrent.y = y;
-      setSpotlight(spotlightCurrent);
-      return;
-    }
-    scheduleSpotlight();
-  };
-
-  const hide = () => {
-    tooltip.dataset.visible = 'false';
-    tooltip.setAttribute('aria-hidden', 'true');
-    tooltip.style.transform = 'translate(-9999px, -9999px)';
-    if (spotlightFrame) cancelAnimationFrame(spotlightFrame);
-    spotlightFrame = 0;
-    spotlightVisible = false;
-    spotlightTarget.x = -200;
-    spotlightTarget.y = -200;
-    spotlightCurrent.x = -200;
-    spotlightCurrent.y = -200;
-    setSpotlight(spotlightCurrent);
-    if (activeCell) activeCell.removeAttribute('data-active');
-    activeCell = null;
-  };
-
-  const showAtPoint = (clientX, clientY, target) => {
-    if (!svg || scroller.classList.contains('is-dragging')) {
-      hide();
-      return;
-    }
-    const rect = svg.getBoundingClientRect();
-    const view = svg.viewBox.baseVal;
-    const x = view.x + (clientX - rect.left) * view.width / Math.max(1, rect.width);
-    const y = view.y + (clientY - rect.top) * view.height / Math.max(1, rect.height);
-    moveSpotlight(x, y);
-
-    const targetCell = target instanceof Element ? target.closest('.heat[data-d]') : null;
-    const cell = targetCell && canvas.contains(targetCell) ? targetCell : null;
-    if (!cell) {
-      hide();
-      return;
-    }
-    if (activeCell !== cell) {
-      activeCell?.removeAttribute('data-active');
-      activeCell = cell;
-      activeCell.setAttribute('data-active', 'true');
-      tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(Number(cell.dataset.t || 0));
-      tooltip.querySelector('[data-home-activity-tooltip-label]').textContent = 'tokens';
-      tooltip.querySelector('[data-home-activity-tooltip-date]').textContent = cell.dataset.d || '';
-    }
-    tooltip.dataset.visible = 'true';
-    tooltip.setAttribute('aria-hidden', 'false');
-    moveHomeActivityTooltip(tooltip, cell);
-  };
-
-  scroller.addEventListener('pointermove', (event) => {
-    showAtPoint(event.clientX, event.clientY, event.target);
-  });
-  scroller.addEventListener('pointerleave', () => hide());
-  scroller.addEventListener('scroll', () => {
-    // Restoring the saved/right-edge position emits a delayed scroll event. It is not
-    // user intent and must not dismiss the active tooltip.
-    if (homeActivityProgrammaticScrollers.delete(scroller)) {
-      state.homeActivityTooltipUpdate?.();
-      return;
-    }
-    hide();
-  });
-  state.homeActivityHoverTeardown = hide;
-  state.homeActivityTooltipUpdate = () => {
-    if (!activeCell) return;
-    if (!activeCell.isConnected) { hide(); return; }
-    tooltip.querySelector('[data-home-activity-tooltip-count]').textContent = formatCompact(Number(activeCell.dataset.t || 0));
-    moveHomeActivityTooltip(tooltip, activeCell);
-  };
-}
+const homeActivityHeatmap = window.TokenMonitorHomeActivityHeatmap.create({
+  state, overview: homeOverviewApi, getTooltip: homeActivityTooltipEl,
+  moveTooltip: moveHomeActivityTooltip, formatCompact
+});
 
 function hideHomeActivityTooltip() {
-  state.homeActivityHoverTeardown?.();
+  homeActivityHeatmap.hide();
 }
 
 const homeTrendTooltip = window.TokenMonitorHomeTrendTooltip.create({
@@ -8668,7 +8475,6 @@ function hideHomeTrendTooltip() {
 }
 
 const rendererDom = window.TokenMonitorDomReconcile.create({ nodesFor: node => pluginContent?.nodesFor(node) || [] });
-let homeActivityScroller = null;
 function homeHeatmapCanvas(heatmap) {
   const canvas = document.createElement('div');
   canvas.className = 'home-activity-canvas';
@@ -8693,21 +8499,8 @@ function updateHomeActivity() {
   }
   const reveal = () => animateHomeHistoryVisuals(scroller,
     scroller.querySelector('.home-activity-canvas'), scroller.closest('.home-module').querySelector('.home-area-chart'));
-  if (scroller !== homeActivityScroller) {
-    hideHomeActivityTooltip();
-    state.homeActivityResizeObserver?.disconnect();
-    state.homeActivityResizeObserver = null;
-    state.homeActivityHoverTeardown = null;
-    state.homeActivityTooltipUpdate = null;
-    homeActivityScroller = scroller;
-    if (scroller) {
-      setupHomeActivityScroller(scroller, reveal);
-      setupHomeActivityHover(scroller);
-    }
-  }
-  if (scroller) applyHomeActivityScroll(scroller);
+  homeActivityHeatmap.bind(scroller, reveal);
   if (scroller && state.animateChartsOnRender && scroller.clientWidth > 0) reveal();
-  state.homeActivityTooltipUpdate?.();
   const trendChart = els.homePanel.querySelector('.home-area-chart');
   const trendData = trendChart && window.TokenMonitorDomReconcile.data(trendChart);
   homeTrendTooltip.bind(trendChart, trendData?.model, trendData?.points);
