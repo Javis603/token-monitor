@@ -455,3 +455,67 @@ jobs:
             release-artifacts/latest-linux.yml
             release-artifacts/*.blockmap
           body_path: release-notes.md
+
+  cli-package:
+    needs: release
+    if: github.repository == 'Javis603/token-monitor' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.registry.outputs.plan }}
+      integrity: ${{ steps.registry.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '^24.24.0'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/agent/package.test.js tests/agent/update.test.js tests/agent/cliRelease.test.js
+      - run: npm run pack:cli
+      - id: registry
+        run: node scripts/cli-release.js
+      - name: Smoke test the installed CLI
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/cli"
+          npm install --prefix "$prefix" --global --ignore-scripts --no-audit --no-fund dist/cli/*.tgz
+          cd "$RUNNER_TEMP"
+          test "v$("$prefix/bin/tm" --version)" = "$GITHUB_REF_NAME"
+          "$prefix/bin/token-monitor-cli" hub --help
+          "$prefix/bin/tm" update --help
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cli-npm
+          path: dist/cli/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  cli-publish:
+    needs: cli-package
+    if: needs.cli-package.outputs.plan == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '^24.24.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-npm
+      - name: Publish verified CLI with npm trusted publishing
+        env:
+          EXPECTED_INTEGRITY: ${{ needs.cli-package.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          file="token-monitor-cli-${GITHUB_REF_NAME#v}.tgz"
+          test "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" = "$EXPECTED_INTEGRITY"
+          npm publish "./$file" --registry=https://registry.npmjs.org --access public --tag latest --ignore-scripts

@@ -22,9 +22,9 @@ const { normalizePeriod } = require('../../src/shared/usage');
 const ROOT = path.resolve(__dirname, '../..');
 const main = fs.readFileSync(path.join(ROOT, 'src/electron/main.js'), 'utf8');
 
-for (const externalAgent of [false, true]) {
+for (const primeArchive of [false, true]) {
   for (const failure of ['open', 'full-cursor', 'revision-cursor']) {
-    test(`last-good survives ${failure} after worker handoff (${externalAgent ? 'agent refresh' : 'capture'})`, async (t) => {
+    test(`last-good survives ${failure} after worker handoff (${primeArchive ? 'primed' : 'cold'})`, async (t) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-last-good-'));
       let fail = false;
       let revisionFailed = false;
@@ -73,8 +73,8 @@ for (const externalAgent of [false, true]) {
         return { updatedAt: at.toISOString(), today: period(), month: period(), allTime: period() };
       };
       writer.capture(summary('retained', 1000), at);
-      const transform = createUsageTransform({ store, isExternalAgentActive: () => externalAgent, log: () => {} });
-      if (!externalAgent) transform.ensureLoaded();
+      const transform = createUsageTransform({ store, log: () => {} });
+      if (primeArchive) transform.ensureLoaded();
       let worker;
       class ScriptedWorker extends EventEmitter {
         constructor() { super(); worker = this; }
@@ -86,7 +86,7 @@ for (const externalAgent of [false, true]) {
       let delivery;
       let limits;
       const context = { usageTransform: transform, latestUsageHost: null, settings: {},
-        AGENT_PID_PATH: path.join(dir, 'absent.pid'), usageTransformSettings: (settings) => settings,
+        usageTransformSettings: (settings) => settings,
         console: { log: () => {} },
         createUsageHost: (options, host) => {
           delivery = options;
@@ -195,7 +195,6 @@ test('Electron releases prime only on transformed worker delivery and forwards f
     latestUsageHost: null,
     usageTransform: { release: () => { releases += 1; } },
     createUsageHost: (options) => { captured = options; return { whenIdle: async () => {} }; },
-    AGENT_PID_PATH: '/agent.pid',
     usageTransformSettings: (settings) => settings,
     settings: {}
   };
@@ -245,7 +244,7 @@ test('Electron runtime replacement restores the drained in-process anchor', asyn
   });
   const start = main.indexOf('function createElectronUsageRuntime(');
   const context = {
-    latestUsageHost: null, settings: {}, AGENT_PID_PATH: path.join(dir, 'absent.pid'),
+    latestUsageHost: null, settings: {},
     usageTransformSettings: () => ({}),
     createUsageHost: (options, host) => createUsageHost(options, host, { worker: false })
   };
@@ -302,11 +301,10 @@ test('every device runtime starts its usage runtime through the usage host', () 
   assert.equal(hosted.length, runtimes.length);
 });
 
-test('the worker is handed the agent PID file and exactly the settings the transform reads', () => {
+test('the worker is handed the settings the transform reads', () => {
   const start = main.indexOf('function createElectronUsageRuntime(');
   assert.ok(start >= 0, 'createElectronUsageRuntime not found');
   const body = main.slice(start, main.indexOf('\n}\n', start));
-  assert.match(body, /agentPidPath: AGENT_PID_PATH/);
   assert.match(body, /transformSettings: usageTransformSettings\(settings\)/);
 });
 
@@ -326,8 +324,6 @@ test('clearing the archive waits for a worker-hosted collector to exit first', (
   assert.ok(body.indexOf('stopLocalCollector()') >= 0 && body.indexOf('stopLocalCollector()') < wait);
   assert.ok(body.indexOf('stopSyncCollector()') >= 0 && body.indexOf('stopSyncCollector()') < wait);
   assert.ok(wait >= 0 && wait < clear, 'the worker must be gone before the archive is deleted');
-  const recheck = body.indexOf('isExternalAgentActive()', wait);
-  assert.ok(recheck > wait && recheck < clear, 'agent ownership is checked again after the wait');
 });
 
 test('a settings change reaches the running worker as soon as it is saved', () => {

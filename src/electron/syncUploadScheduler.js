@@ -9,7 +9,6 @@ const { createLimitsUploadBatcher } = require('../shared/usage/limitsUploadBatch
 
 function createSyncUploadScheduler(options = {}) {
   const upload = typeof options.upload === 'function' ? options.upload : async () => {};
-  const canUpload = options.canUpload || (() => true);
   const now = typeof options.now === 'function' ? options.now : () => Date.now();
   const setTimer = typeof options.setTimeout === 'function' ? options.setTimeout : setTimeout;
   const clearTimer = typeof options.clearTimeout === 'function' ? options.clearTimeout : clearTimeout;
@@ -35,7 +34,6 @@ function createSyncUploadScheduler(options = {}) {
       return;
     }
     const task = Promise.resolve().then(async () => {
-      if (!canUpload()) return;
       await upload(entry.summary);
       lastUploadAt = now();
     });

@@ -1,0 +1,96 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const lock = require.resolve('../../src/shared/usage/collectorLock');
+const cli = require.resolve('../../src/agent/cli');
+const direct = require.resolve('../../src/agent/agent');
+const claim = `require(${JSON.stringify(lock)}).claimCollector();`;
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-lock-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return { ...process.env, HOME: root, USERPROFILE: root, TOKEN_MONITOR_SHARED_DIR: root };
+}
+
+function run(env, ...args) {
+  const result = spawnSync(process.execPath, args, { encoding: 'utf8', env, timeout: 15000 });
+  assert.ifError(result.error);
+  return result;
+}
+
+async function contender(t, env) {
+  const child = spawn(process.execPath, ['-e', `
+    try {
+      ${claim}
+      ${claim}
+      process.send('acquired');
+      process.on('message', () => process.exit(0));
+    } catch (error) { process.send(error.code); }
+  `], { env, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  });
+  const [result] = await once(child, 'message');
+  return { child, result, exited };
+}
+
+test('simultaneous claims admit one collector and process death permits immediate recovery', async t => {
+  const env = fixture(t);
+  const contenders = await Promise.all([contender(t, env), contender(t, env)]);
+  assert.deepEqual(contenders.map(c => c.result).sort(), ['COLLECTOR_BUSY', 'acquired']);
+  const owner = contenders.find(c => c.result === 'acquired');
+  const changedDir = { ...env, TOKEN_MONITOR_SHARED_DIR: path.join(env.HOME, 'different') };
+  assert.match(run(changedDir, '-e', claim).stderr, /already collecting/);
+  const other = fixture(t);
+  assert.match(run({ ...other, TOKEN_MONITOR_SHARED_DIR: env.HOME }, '-e', claim).stderr, /already collecting/);
+  assert.equal(run(other, '-e', claim).status, 0);
+  owner.child.kill('SIGKILL');
+  await owner.exited;
+  assert.equal(run(env, '-e', claim).status, 0);
+});
+
+test('a desktop claim rejects agent runs before scanner preparation, state changes or Hub requests', async t => {
+  const env = fixture(t);
+  const owner = await contender(t, env);
+  assert.equal(owner.result, 'acquired');
+  for (const args of [['run'], ['once'], ['preview'], ['--once', '--dry-run'], []]) {
+    const result = run(env, cli, ...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /already collecting/);
+    assert.doesNotMatch(result.stderr + result.stdout, /vendored|agent device=/);
+  }
+  assert.match(run(env, direct, '--once', '--dry-run').stderr, /already collecting/);
+  assert.equal(run(env, cli, '--help').status, 0);
+  assert.match(run(env, cli, 'setup').stderr, /terminal/);
+  assert.match(run(env, cli, 'doctor', '--hub=invalid').stderr, /HTTP\(S\)/);
+  assert.equal(fs.existsSync(path.join(env.HOME, 'agent.pid')), false);
+  assert.equal(fs.existsSync(path.join(env.HOME, 'seeded-client-splits.json')), false);
+  owner.child.send('stop');
+  await owner.exited;
+  assert.equal(run(env, '-e', claim).status, 0);
+});
+
+test('startup honors a live legacy agent PID and ignores a stale one', t => {
+  const env = fixture(t);
+  const pid = path.join(env.HOME, 'agent.pid');
+  fs.writeFileSync(pid, String(process.pid));
+  assert.match(run(env, '-e', claim).stderr, /already collecting/);
+  fs.writeFileSync(pid, '2147483647');
+  assert.equal(run(env, '-e', claim).status, 0);
+});
+
+test('desktop acquires before opening settings, workers or windows and exits on conflict', () => {
+  const main = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const start = main.slice(main.indexOf('app.whenReady().then(() => {'));
+  assert.match(start, /if \(!gotLock\) return;\s*try \{\s*claimCollector\(\);[\s\S]*?dialog.showErrorBox[\s\S]*?app.exit\(1\);\s*\}\);\s*return;\s*\}\s*ensureSettingsLoaded\(\);/);
+  assert.doesNotMatch(main, /isExternalAgentActive|agentPidPath/);
+});

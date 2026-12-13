@@ -46,7 +46,6 @@ const CALLER_OPTION_KEYS = Object.freeze([
   'onError',
   'onDiagnosticEvent',
   'logger',
-  'dailyHistoryArchiveWriteEnabled',
   'startBarrier'
 ]);
 
@@ -80,25 +79,15 @@ function createUsageHostCoordinator(deps = {}) {
 
   // `host` carries what the worker needs that is not a collector option:
   //   transformSettings   the settings the usage transform reads
-  //   agentPidPath        the headless agent's PID file
   //   workerResourceLimits   V8 limits for this worker isolate
-  // A function-valued dailyHistoryArchiveWriteEnabled is taken to mean "write
-  // unless the headless agent owns the archive" and is rebuilt in the worker
-  // from agentPidPath, which is the only rule any caller passes.
   function create(options = {}, host = {}) {
     if (workerDisabled) return startInProcess(options);
 
     const collectorOptions = { ...options };
     for (const key of CALLER_OPTION_KEYS) delete collectorOptions[key];
-    const archiveWritesYieldToAgent = typeof options.dailyHistoryArchiveWriteEnabled === 'function';
-    if (!archiveWritesYieldToAgent && options.dailyHistoryArchiveWriteEnabled !== undefined) {
-      collectorOptions.dailyHistoryArchiveWriteEnabled = options.dailyHistoryArchiveWriteEnabled;
-    }
     const workerData = {
       options: collectorOptions,
       transformSettings: host.transformSettings || {},
-      agentPidPath: host.agentPidPath,
-      archiveWritesYieldToAgent,
       liveSubprocesses: createLiveSubprocessTable(),
       callbacks: {
         ...(typeof options.onSessionActivity === 'function' ? { activity: true } : {}),

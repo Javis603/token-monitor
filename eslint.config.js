@@ -25,6 +25,11 @@ module.exports = [
   },
 
   {
+    files: ['src/agent/**/*.mjs'],
+    languageOptions: { sourceType: 'module' },
+  },
+
+  {
     files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs'],
     languageOptions: { sourceType: 'module', globals: globals.browser },
   },

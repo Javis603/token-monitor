@@ -2,11 +2,10 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const {
-  defaultDeviceId, loadDotEnv, parseArgs, pidFilePath
-} = require('../shared/config');
+const { loadDotEnv, parseArgs, pidFilePath } = require('../shared/config');
 const { appVersion } = require('../shared/appVersion');
 const { clientsCsvForSetting } = require('../shared/clientTracking');
+const { resolveSettings } = require('./settings');
 const { seedAgentClients } = require('./seedClients');
 const { normalizeHistoryIntervalMs } = require('../shared/collector');
 const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
@@ -36,23 +35,33 @@ const { projectDailySessionPeriods } = require('../shared/usage/usageTransform')
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
 
 loadDotEnv();
+// Direct source launches also claim the lock. The CLI already holds it
+// before it prepares the pinned scanner.
+require('../shared/usage/collectorLock').claimCollector();
 const args = parseArgs(process.argv.slice(2));
+const once = Boolean(args.once) || ['once', 'preview'].includes(process.argv[2]);
+const dryRun = Boolean(args['dry-run'] || args.dryRun) || process.argv[2] === 'preview';
 
-const hubUrl = String(args.hub || args.hubUrl || process.env.TOKEN_MONITOR_HUB_URL || 'http://127.0.0.1:17321').replace(/\/$/, '');
-const secret = String(args.secret || process.env.TOKEN_MONITOR_SECRET || '').trim();
-const deviceId = String(args.device || args.deviceId || process.env.TOKEN_MONITOR_DEVICE_ID || defaultDeviceId());
+const settings = resolveSettings(args, process.env);
+const { hubUrl, secret, deviceId } = settings;
+let dashboard;
+
+function warn(message) {
+  if (dashboard) dashboard.warn(message);
+  else console.warn(message);
+}
+
+function reportError(error, reason, source = reason) {
+  if (dashboard) dashboard.error(error, source);
+  else console.error(`[${new Date().toISOString()}] (${reason}) ${error.message}`);
+}
 const intervalMs = Number(args.interval || args.intervalMs || process.env.TOKEN_MONITOR_INTERVAL_MS || 5 * 60 * 1000);
 const watchEnabled = String(args.watch ?? process.env.TOKEN_MONITOR_WATCH ?? '1') !== '0';
 const watchDebounceMs = Number(args.watchDebounceMs || process.env.TOKEN_MONITOR_WATCH_DEBOUNCE_MS || 1500);
-// A headless deployment has no settings.json, so the enabled-client CSV is a
-// fresh declaration on every launch. That makes the identity-split migration a
-// different problem from the widget's: there is no persisted user choice to
-// leave alone, but there is still a pre-split meaning to carry forward, because
-// a CSV written before the split listed the merged id and counted both products.
-// The marker therefore lives beside the collector anchor, and it is what stops
-// the seed from re-adding a client the operator deliberately removed afterwards.
-const clients = seedAgentClients(clientsCsvForSetting(args.clients ?? process.env.TOKEN_MONITOR_CLIENTS), {
-  persist: !(args['dry-run'] || args.dryRun)
+// A wizard selection uses today's individual identities. Only legacy CSVs
+// need the one-time migration for tools that used to share a client ID.
+const clients = settings.selectedClients?.join(',') ?? seedAgentClients(clientsCsvForSetting(settings.clients), {
+  persist: !dryRun
 });
 const allTimeSince = String(args.since || args.allTimeSince || process.env.TOKEN_MONITOR_ALL_TIME_SINCE || '2024-01-01');
 const commandTimeoutMs = Number(args.timeoutMs || process.env.TOKEN_MONITOR_TOKSCALE_TIMEOUT_MS || 120 * 1000);
@@ -85,9 +94,6 @@ const opencodeAmbientEnabled = parseBoolean(
   true
 );
 const opencodeCookie = String(process.env.TOKEN_MONITOR_OPENCODE_COOKIE || '').trim();
-const once = Boolean(args.once);
-const dryRun = Boolean(args['dry-run'] || args.dryRun);
-
 const usageOptions = {
   clients,
   allTimeSince,
@@ -113,8 +119,11 @@ const usageOptions = {
   watchEnabled,
   watchDebounceMs,
   wslScanEnabled,
-  onError: (error, reason) => console.error(`[${new Date().toISOString()}] (${reason}) ${error.message}`),
-  logger: (message) => (dryRun ? console.error(message) : console.log(message))
+  onError: (error, reason) => reportError(error, reason, 'usage'),
+  logger(message) {
+    if (!dashboard) return dryRun ? console.error(message) : console.log(message);
+    if (!message.startsWith('Watching ')) dashboard.warn(message);
+  }
 };
 const limitsOptions = {
   limitsEnabled,
@@ -163,7 +172,7 @@ function summaryWithSessionUsageArchive(summary, now = new Date()) {
   return projectsEnabled ? applyProjectRollups(visibleSummary) : visibleSummary;
 }
 
-const titleSyncNegotiator = createAgentTitleSync({ dataDir: path.dirname(pidFilePath()), fetchFn: fetch });
+const titleSyncNegotiator = createAgentTitleSync({ dataDir: path.dirname(pidFilePath()), fetchFn: fetch, logger: { warn } });
 
 async function postUsage(summary) {
   const authHeaders = secret ? { authorization: `Bearer ${secret}` } : {};
@@ -178,7 +187,7 @@ async function postUsage(summary) {
     },
     summary,
     ...titleSyncOptions,
-    logger: (message) => console.warn(`[sync] ${message}`)
+    logger: (message) => warn(`[sync] ${message}`)
   });
   if (!response.ok) {
     titleSyncNegotiator.invalidate();
@@ -189,37 +198,50 @@ async function postUsage(summary) {
 
 async function deliver(summary) {
   if (dryRun) { console.log(JSON.stringify(summary, null, 2)); return; }
+  dashboard?.uploading();
   await postUsage(summary);
+  if (dashboard) return dashboard.synced();
   console.log(`[${new Date().toISOString()}] posted ${summary.deviceId}: today=${summary.today.totalTokens} month=${summary.month.totalTokens} allTime=${summary.allTime.totalTokens}`);
 }
 
-function registerPidFile(stopRuntime) {
+function registerPidFile(quit) {
   const pidPath = pidFilePath();
   fs.mkdirSync(path.dirname(pidPath), { recursive: true });
   fs.writeFileSync(pidPath, String(process.pid), 'utf8');
-  const cleanup = () => { try { fs.unlinkSync(pidPath); } catch (_) {} };
+  const cleanup = () => {
+    try {
+      if (fs.readFileSync(pidPath, 'utf8') === String(process.pid)) fs.unlinkSync(pidPath);
+    } catch (_) {}
+  };
   process.on('exit', cleanup);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(sig, () => {
-      try { stopRuntime?.(); } catch (_) {}
-      cleanup();
-      process.exit(0);
-    });
+    process.on(sig, quit);
   }
 }
 
 async function main() {
+  let runtimeHandle = null;
+  function quit() {
+    dashboard?.close();
+    try { runtimeHandle?.stop(); } finally {
+      sessionUsageArchiveStore?.close();
+      process.exit(0);
+    }
+  }
+  // Only a bare interactive CLI launch takes over the terminal. Keep direct
+  // source launches, service commands, flags and redirected output unchanged.
+  if (process.argv.length === 2 && require.main !== module && process.stdin.isTTY && process.stdout.isTTY
+      && !process.env.CI && process.env.TERM !== 'dumb') {
+    const { startDashboard } = await import('./dashboard.mjs');
+    dashboard = startDashboard({ deviceId, hubUrl, authenticated: Boolean(secret), quit });
+    if (require('./command').installed) require('./update').watchUpdates(dashboard.updateAvailable);
+  }
   const startupMessage = `Token Monitor agent device=${deviceId} hub=${hubUrl} intervalMs=${intervalMs} watch=${watchEnabled} projects=${projectsEnabled ? 'on' : 'off'} history=${historyEnabled ? 'on' : 'off'} sessionArchive=${sessionUsageArchiveEnabled ? 'on' : 'off'} limits=${limitsEnabled ? `${limitProviders || 'none'}:${limitsRefreshMode === 'adaptive' ? 'adaptive' : `${limitsRefreshMs}ms`}` : 'off'}`;
   if (dryRun) console.error(startupMessage);
-  else console.log(startupMessage);
-  if (!secret) console.warn('Warning: TOKEN_MONITOR_SECRET is not set. Posting without authorization header.');
-  // Claim archive ownership before either a one-shot or long-running scan so
-  // Electron can yield before its history read-modify-write reaches disk.
-  let runtimeHandle = null;
-  if (!dryRun) registerPidFile(() => {
-    runtimeHandle?.stop();
-    sessionUsageArchiveStore.close();
-  });
+  else if (!dashboard) console.log(startupMessage);
+  if (!dryRun && !dashboard && !secret) console.warn('Warning: TOKEN_MONITOR_SECRET is not set. Posting without authorization header.');
+  // Keep advertising the PID to older desktop releases during upgrades.
+  if (!dryRun) registerPidFile(quit);
   // Reconcile old destinations even if the first collector scan later fails.
   // Dry runs never read/write private cleanup state or make sync requests.
   if (!dryRun) await titleSyncNegotiator.negotiate({
@@ -233,7 +255,8 @@ async function main() {
     deliver,
     dryRun,
     onRuntime: (runtime) => { runtimeHandle = runtime; },
-    onError: (error, reason) => console.error(`[${new Date().toISOString()}] (${reason}) ${error.message}`)
+    onRecord: dashboard?.record,
+    onError: reportError
   };
   if (once) {
     try {
@@ -246,4 +269,8 @@ async function main() {
   runtimeHandle = runAgent(runtimeOptions);
 }
 
-main().catch((error) => { console.error(error); process.exitCode = 1; });
+main().catch((error) => {
+  dashboard?.close();
+  console.error(error);
+  process.exitCode = 1;
+});

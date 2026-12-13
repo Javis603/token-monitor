@@ -221,7 +221,6 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.match(details, /<svg class="add-icon"/);
   assert.doesNotMatch(details, /cursorRefreshButton|>Refresh<|>重新整理</);
   assert.match(details, /id="cursorAccountList" class="managed-account-list"/);
-  assert.match(details, /id="cursorAgentActiveNote" class="settings-note hidden" data-i18n="settings\.cursor\.agentActive"/);
   assert.match(details, /<div id="cursorManualPanel" class="opencode-add-form">/);
   assert.match(details, /<div id="cursorManualDetails" class="opencode-add-details accordion-animated-container hidden">/);
   assert.doesNotMatch(details.split('id="cursorManualDetails"')[0], /settings\.cursor\.accountsNote/);
@@ -240,7 +239,7 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.match(body, /TokenMonitorLegacyAccountList\.create/);
   assert.match(body, /enabled: \(account, value\) => window\.tokenMonitor\.cursor\.setAccountEnabled\(account\.id, value\)/);
   assert.match(body, /remove: account => window\.tokenMonitor\.cursor\.logout\(account\.id\)/);
-  assert.match(body, /canPause: !managementBlocked, removable: account\.removable === true && !managementBlocked/);
+  assert.match(body, /canPause: true, removable: account\.removable === true/);
   const common = readRendererFile('limits/legacyAccountList.js');
   assert.match(common, /setEnabled: Boolean\(options\.enabled\) && account\?\.canPause !== false/);
   assert.match(common, /remove: Boolean\(options\.remove\) && account\?\.removable !== false/);
@@ -274,20 +273,14 @@ test('Cursor removal is available only for accounts added manually in Token Moni
   assert.match(main, /removable: manual\.has\(account\.id\)/);
   assert.match(main, /setCursorManualAccountIds\(normalizeCursorAccountIds\(\[/);
   assert.match(main, /Only manually added Cursor accounts can be removed/);
-  assert.match(main, /async function loginManual[\s\S]*?if \(isExternalAgentActive\(\)\)/);
-  assert.match(main, /async function logout[\s\S]*?if \(isExternalAgentActive\(\)\)/);
-  const body = functionBody(readRendererOwner('cursor'), 'renderCursorStatus', 'refreshCursorStatus');
-  assert.match(body, /addButton\.disabled = managementBlocked/);
-  assert.match(body, /cursorAgentActiveNote'[\s\S]*?toggle\('hidden', !managementBlocked\)/);
 });
 
 test('Cursor account discovery runs automatically without a separate refresh action', () => {
   const main = readAccountOwnersAndMain();
   const statusBody = functionBodyBeforeMarker(main, 'cursorStatusValue', '// Plugin hosts load');
-  assert.match(statusBody, /if \(discover && !managementBlocked\) \{/);
+  assert.match(statusBody, /if \(discover\) \{/);
   assert.match(statusBody, /await auth\.runCursorDiscover\(\)/);
   assert.doesNotMatch(statusBody, /runCursorSync/);
-  assert.match(statusBody, /managementBlocked/);
   // Desktop-detected accounts follow the desktop sign-in; manual accounts are never hidden.
   assert.match(statusBody, /const desktop = auth\.readCursorDesktopSignIn\(\)/);
   assert.match(statusBody, /if \(!manual\.has\(account\.id\) && !isCursorDetectedAccountCurrent\(\{/);

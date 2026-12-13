@@ -5,6 +5,7 @@
 // explicit rather than an npm lifecycle hook so install, lint, and test stay
 // offline.
 
+const path = require('node:path');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
@@ -66,6 +67,7 @@ function targetPlatformForKey(key) {
 async function ensureVendoredTokscale({
   manifest = loadManifest(),
   requestedKey = null,
+  cacheDir,
   // Strict by default: an explicit --platform target that is genuinely
   // vendored but whose npm optional package isn't installed on this host
   // (a real cross-arch build) still fails closed, same as every other
@@ -143,7 +145,14 @@ async function ensureVendoredTokscale({
     );
   }
 
-  if (sha256File(targetBinPath, fsImpl) === entry.sha256) {
+  // Installed agents can be read-only or share dependencies with other
+  // projects. Keep their verified fork separate from the npm binary.
+  if (cacheDir) {
+    const dir = path.resolve(cacheDir, 'scanners', key, entry.sha256);
+    fsImpl.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    targetBinPath = path.join(dir, path.basename(targetBinPath));
+  }
+  if (fsImpl.existsSync(targetBinPath) && sha256File(targetBinPath, fsImpl) === entry.sha256) {
     log(`Vendored tokscale already matches ${entry.sha256.slice(0, 12)} at ${targetBinPath}; no download needed.`);
     return { status: 'matched', key, targetBinPath };
   }

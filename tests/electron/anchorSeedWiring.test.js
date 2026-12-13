@@ -37,12 +37,11 @@ test('the anchor seed publishes through sendPush, not straight to the renderer',
 
 // The read-only rule itself is covered in tests/shared/usageTransform.test.js;
 // this pins that main hands the transform the real agent check and store.
-test('an external agent keeps anchor archive loading read-only', () => {
+test('anchor projection loads the local archive through the usage transform', () => {
   const start = main.indexOf('const usageTransform = createUsageTransform({');
   assert.ok(start >= 0, 'createUsageTransform call not found');
   const call = main.slice(start, main.indexOf('});', start));
   assert.match(call, /store: sessionUsageArchiveStore/);
-  assert.match(call, /isExternalAgentActive[,\n]/);
   const prime = functionSource('function primeLocalStatsFromAnchor(');
   assert.match(prime, /usageTransform\.ensureLoaded\(\)/);
 });
@@ -105,7 +104,6 @@ test('untracking with only a Hub snapshot retries after the first complete scan'
     settings: { deviceId, clients: 'codex,claude', hubMode: 'client', sessionUsageArchiveEnabled: false },
     mode: 'sync',
     lastCollectedDevice: null,
-    isExternalAgentActive: () => false,
     localDeviceRecord: () => ({ deviceId, periods: { allTime: { sessions: {} } } })
   };
   vm.runInNewContext(

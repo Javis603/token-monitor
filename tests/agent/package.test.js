@@ -1,0 +1,37 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
+const { stageCli } = require('../../scripts/pack-cli');
+
+test('Agent and Hub share an executable CLI without checkout files or desktop lifecycle scripts', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agent-package-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stage = path.join(dir, 'package');
+  stageCli(stage);
+  const manifest = JSON.parse(fs.readFileSync(path.join(stage, 'package.json'), 'utf8'));
+  assert.equal(manifest.version, require('../../package.json').version);
+  assert.equal(manifest.dependencies.tokscale, require('../../scripts/vendor/tokscale.json').baseVersion);
+  assert.equal(manifest.scripts, undefined);
+  assert.equal(manifest.dependencies.electron, undefined);
+  assert.deepEqual(fs.readdirSync(stage).sort(), ['LICENSE', 'README.md', 'package.json', 'scripts', 'src']);
+  assert.deepEqual(fs.readdirSync(path.join(stage, 'src')).sort(), ['agent', 'hub', 'shared']);
+  assert.ok(fs.existsSync(path.join(stage, 'src/shared/providers/muse/LICENSE')));
+  assert.equal(manifest.name, 'token-monitor-cli');
+  assert.equal(manifest.bin.tm, manifest.bin['token-monitor-cli']);
+  const bin = path.join(stage, manifest.bin.tm);
+  assert.match(fs.readFileSync(bin, 'utf8'), /^#!\/usr\/bin\/env node/);
+  if (process.platform !== 'win32') fs.accessSync(bin, fs.constants.X_OK);
+  const run = (...args) => execFileSync(process.execPath, [bin, ...args], { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 10000 });
+  assert.match(run('--help'), /Usage: tm /);
+  assert.match(run('hub', '--help'), /tm hub .*--port/);
+  assert.match(run('agent', '--help'), /preview/);
+  assert.equal(run('hub', '--version').trim(), manifest.version);
+  assert.throws(() => run('hub', '--secret'), /argument|value/i);
+  assert.throws(() => run('agent', 'hub'), /Use tm --help/);
+  assert.equal(run('--version').trim(), manifest.version);
+});

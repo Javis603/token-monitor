@@ -1,10 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { sharedDataDir } = require('../../config');
-const { externalAgentActive } = require('../../usage/agentPid');
 const { Agent, EnvHttpProxyAgent, WebSocket } = require('undici');
 const { resolveProxyConfig } = require('../../outboundFetch');
 const { appVersion } = require('../../appVersion');
@@ -29,9 +26,6 @@ function createLocalUsageSource(options = {}, deps = {}) {
   const abortController = new AbortController();
   const store = options.store || createLocalUsageStore(options);
   const owner = randomUUID();
-  const isAgent = options.agentRuntime === 'headless-agent';
-  const shouldYield = deps.shouldYield || (() => !isAgent && store.agentObserverRequested()
-    && externalAgentActive(path.join(sharedDataDir(options), 'agent.pid')));
   const makeSocket = deps.makeSocket || ((context) => {
     const proxy = resolveProxyConfig(env);
     const dispatcher = proxy.httpProxy || proxy.httpsProxy
@@ -248,7 +242,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
       // Match the store's initial acceptance contract before consuming the
       // baseline; valid individual counters can still be inconsistent together.
       if (!turnId || !total || !last || Object.keys(last).some((key) => last[key] > total[key])) return;
-      if (shouldYield() || !store.claimObserver(owner)) { disconnect(); store.releaseObserver(owner); return; }
+      if (!store.claimObserver(owner)) { disconnect(); store.releaseObserver(owner); return; }
       if (store.observe({
         accountKey, thread: { ...entry.thread, model: entry.turnModels.get(turnId) || entry.thread.model }, ...entry.local, turnId,
         tokenUsage: params.tokenUsage, baselineOnly: entry.baselinePending, now: now()
@@ -327,8 +321,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
   async function poll() {
     if (stopped) return;
     try {
-      if (isAgent) store.requestAgentObserver();
-      if (shouldYield() || !store.claimObserver(owner)) {
+      if (!store.claimObserver(owner)) {
         disconnect();
         store.releaseObserver(owner);
         state = 'standby';
@@ -380,7 +373,6 @@ function createLocalUsageSource(options = {}, deps = {}) {
       timer = null;
       disconnect();
       store.releaseObserver(owner);
-      if (isAgent) store.releaseAgentObserver();
       if (!options.store) store.close();
     },
     whenIdle: () => Promise.all([executorScan, discovery]).then(() => {}),

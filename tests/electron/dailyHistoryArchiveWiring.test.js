@@ -39,11 +39,6 @@ test('every Electron collector mode follows the retained-session setting for dai
   assertEveryCollectorModeUsesUsageConfig();
 });
 
-test('every Electron collector mode yields daily-history writes to an external agent', () => {
-  assert.match(main, /dailyHistoryArchiveWriteEnabled:\s*\(\) => !isExternalAgentActive\(\)/);
-  assertEveryCollectorModeUsesUsageConfig();
-});
-
 test('clearing retained session usage also clears retained daily history', () => {
   assert.match(main, /sessionUsageArchiveStore\.clear\(\);\s*clearDailyHistoryArchive\(\);/);
 });
@@ -53,10 +48,11 @@ test('the headless agent retains daily history without mutating storage in dry-r
   assert.match(agent, /dailyHistoryArchiveWriteEnabled:\s*!dryRun/);
 });
 
-test('a non-dry-run one-shot agent claims archive ownership before collecting', () => {
-  const ownership = agent.indexOf('if (!dryRun) registerPidFile(');
+test('all agent scans claim ownership before seeding or collecting', () => {
+  const ownership = agent.indexOf('.claimCollector()');
   const oneShot = agent.indexOf('if (once) {');
   assert.ok(ownership >= 0);
   assert.ok(oneShot >= 0);
+  assert.ok(ownership < agent.indexOf('seedAgentClients(clientsCsv'));
   assert.ok(ownership < oneShot);
 });

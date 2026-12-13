@@ -89,7 +89,6 @@ function projectDailySessionPeriods(days, summary, archive, { projectsEnabled, .
 function createUsageTransform(options = {}) {
   const store = options.store;
   const getSettings = options.getSettings || (() => ({}));
-  const isExternalAgentActive = options.isExternalAgentActive || (() => false);
   const readSnapshot = options.readSnapshot || store?.snapshot || readSessionUsageArchiveSnapshot;
   const onCaptureFailure = options.onCaptureFailure || (() => {});
   const log = options.log || ((message) => console.log(message));
@@ -103,11 +102,7 @@ function createUsageTransform(options = {}) {
   function ensureLoaded() {
     if (sessionArchive) return sessionArchive;
     try {
-      // The headless agent owns migration and pruning while its PID is active.
-      // Anchor projection must not turn Electron into a second archive writer.
-      sessionArchive = isExternalAgentActive()
-        ? readSnapshot({ strict: true })
-        : store.read();
+      sessionArchive = store.read();
     } catch (error) {
       log(`[session-archive] read failed: ${error.message}`);
       throw error;
@@ -179,15 +174,6 @@ function createUsageTransform(options = {}) {
     const now = sessionUsageArchiveDate(summary);
     if (getSettings()?.sessionUsageArchiveEnabled === false) return projectSummary(summary, null, now, meta.preview !== true);
     if (meta.preview === true) return projectSummary(summary, readSnapshot({ strict: true }), now, false);
-    if (isExternalAgentActive()) {
-      try {
-        sessionArchive = store.refresh(now, { strict: true });
-      } catch (error) {
-        log(`[session-archive] refresh failed: ${error.message}`);
-        throw error;
-      }
-      return projectSummary(summary, sessionArchive, now, true);
-    }
     return projectSummary(summary, capture(summary, now), now, true);
   }
 
@@ -195,11 +181,6 @@ function createUsageTransform(options = {}) {
     ensureLoaded,
     project,
     transform,
-    // Drops the in-memory copy, so the next use reads the store again.
-    forget() {
-      sessionArchive = null;
-    },
-    // Unlike forget(), also drops the store's owning reference and connection.
     // The same transform can safely load again if collection falls back here.
     release() {
       sessionArchive = null;

@@ -434,7 +434,7 @@ test('archive write failures become actionable findings', () => {
     workload: { sessionArchiveEnabled: false, lastSessionArchiveFailureCode: 'archive-write-failed' }
   }), now), []);
   assert.deepEqual(deriveDiagnosticFindings(baseSnapshot({
-    usage: { usageOwner: 'external-agent' },
+    usage: { usageOwner: 'none' },
     workload: { lastSessionArchiveFailureCode: 'archive-write-failed' }
   }), now), []);
   assert.deepEqual(deriveDiagnosticFindings(baseSnapshot({

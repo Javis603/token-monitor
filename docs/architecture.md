@@ -14,7 +14,9 @@ Contracts that cross subsystem boundaries. This guide names the owner, the invar
 
 ## Entry points and the Worker boundary
 
-The widget (`src/electron/launch.js` → `src/electron/main.js`), headless collector (`src/agent/agent.js`) and Node Hub (`src/hub/server.js`) share `src/shared/`. The Cloudflare Hub (`worker/src/index.js`) speaks the same protocol.
+The [standalone npm package](./cli-release.md) (`npm run pack:cli`) exposes `tm` and `token-monitor-cli`. The installed CLI dispatches `tm hub` to the Node Hub before Agent setup, scanner preparation or collector locking. Its default database is `hub/devices.sqlite` in the per-user Token Monitor directory, separate from both the embedded Hub and the checkout's `data/devices.sqlite`. Set `TOKEN_MONITOR_DATA_FILE` to reuse an existing standalone database after stopping its previous owner.
+
+The widget (`src/electron/launch.js` → `src/electron/main.js`), headless collector (`src/agent/cli.js` → `src/agent/agent.js`) and Node Hub (`src/hub/server.js`) share `src/shared/`. The Cloudflare Hub (`worker/src/index.js`) speaks the same protocol.
 
 Device collection, transforms and archives live in `src/shared/usage/`. The neighboring `src/shared/usage.js` is the Hub-core usage model, not that directory's index: `require('./usage')` resolves the file. Do not add `usage/index.js`.
 
@@ -109,7 +111,7 @@ Archive projection can share canonical live session rows read-only while copying
 
 - Replacement and archive clearing wait for worker exit, preventing overlapping collectors, descriptor sets and archive writers.
 - After a transformed worker delivery, Electron releases its cold-anchor archive and SQLite connection without deleting persisted rows. In-process fallback must fully reload the archive and revision before capturing.
-- Widget previews read snapshots from their own store without capture, migration or pruning. Archive read/write failures reject normal widget and headless publication; external-agent reads use the same strict rule, and genuinely empty archives remain valid. Failed cold-anchor reads skip publication. Headless `--dry-run` uses best-effort reads, which may fall back to an empty archive, and writes neither the archive nor Hub data. Remove the private scan-completion hint before publication.
+- Widget previews read snapshots from their own store without capture, migration or pruning. Archive read/write failures reject normal widget and headless publication; genuinely empty archives remain valid. Failed cold-anchor reads skip publication. Headless `--dry-run` uses best-effort reads, which may fall back to an empty archive, and writes neither the archive nor Hub data. Remove the private scan-completion hint before publication.
 - `sessionUsageArchiveStore.js` streams archive rows and captures the revision before scanning. Publish loads/revision changes only after cursor completion, and close failed cursors so retries cannot publish partial archives or skip concurrent writes.
 - `USAGE_TRANSFORM_SETTING_KEYS` is the worker's settings contract. Send saved patches before the reconfigure delay and resolve `settings:update` only after acknowledgement, so a completed archive pause guarantees no further capture.
 - Worker failure reports `usage-worker-failed` and pins subsequent runtimes to the in-process fallback; `TOKEN_MONITOR_USAGE_WORKER=0` selects it explicitly.
@@ -207,7 +209,7 @@ The seven-day chart takes its newest bar from live Today accounting and past day
 
 ## Widget mode switching
 
-`settings.hubMode` selects the source: `local` uses the local IPC collector; `client` uses Hub SSE plus this device's sync collector; `host` adds an embedded Hub; `icloud` uses local collection and iCloud file reconciliation instead of SSE. A live agent PID suppresses widget Hub uploads and owns the local daily-history archive. The agent has no iCloud sink, so the widget must still publish its iCloud record while yielding archive writes.
+`settings.hubMode` selects the source: `local` uses the local IPC collector; `client` uses Hub SSE plus this device's sync collector; `host` adds an embedded Hub; `icloud` uses local collection and iCloud file reconciliation instead of SSE. The widget and headless agent are alternative collectors. Both must claim exclusive access before starting collection, including one-shot and preview scans. Hold it for the process lifetime across mode changes, worker restarts and archive clears. The lock covers the user’s default data directory and the active shared directory so moving data alone cannot create a second collector or allow competing archive writers. Standalone Hub, agent setup and diagnostics do not collect. Windows and WSL have separate user homes and should track disjoint sources.
 
 **iCloud identity and deletion.** Main persists former Device IDs across mode/ID changes; `icloudSyncRuntime.js` cleans them only after publishing the replacement. Failed publication leaves the former record visible; failed cleanup retries after restart. Until confirmed, aggregate one visible former identity rather than double-counting old and new records. `icloudSync.js` retains revisions and this writer's complete deletion targets locally; losing those targets on restart could resurrect deleted devices. Older ledgers cannot overwrite an unreadable deletion snapshot with an empty one. Tombstones hide records, not erase cloud files.
 
@@ -230,7 +232,7 @@ Session device labels are a desktop presentation projection resolved from the ca
 
 ## Settings and credentials
 
-- **Configuration.** `loadDotEnv()` never overrides existing process variables. Node entry points load the root `.env`, Electron only when unpackaged, and Worker uses deployment bindings. Agent/Hub precedence is CLI flag → env → default where a flag exists; there is no JSON configuration file. [`.env.example`](../.env.example) is the operator contract.
+- **Configuration.** `loadDotEnv()` never overrides existing process variables. Node entry points load the root `.env`, Electron only when unpackaged, and Worker uses deployment bindings. CLI flags take precedence over environment variables. Only the agent also reads per-user `agent-config.json` before built-in defaults. A saved secret belongs to its exact Hub base URL. Setup and diagnostics never start the collector or ensure Tokscale. [`.env.example`](../.env.example) is the operator contract.
 - **Storage.** Widget preferences/account metadata live in `userData/settings.json`; raw GUI credentials live in `userData/credentials.json`. The store is plaintext with POSIX `0600` or Windows userData ACLs, not protection from same-user processes. Agent and standalone Hub never read it.
 - **Dashboard background.** The Dashboard follows the main window's glass mode by default. An explicit Dashboard background applies only to that window and still respects system accessibility settings. A saved legacy opaque Dashboard opens with the solid background selected.
 - **Redaction.** Renderer settings are default-deny; raw credentials cross only through an explicit allowlist. Connection summaries expose the host, not URL credentials/path/query/fragment. Provider credentials and private cleanup contexts remain in main.

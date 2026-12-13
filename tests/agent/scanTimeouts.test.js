@@ -28,6 +28,7 @@ for (const scenario of [
     let usageOptions;
     vm.runInNewContext(source, {
       require(id) {
+        if (id === '../shared/usage/collectorLock') return { claimCollector() {} };
         if (id === '../shared/config') return { ...agentRequire(id), loadDotEnv() {} };
         if (id === './seedClients') return { seedAgentClients: clients => clients };
         if (id === './runtime') return { runAgentOnce(options) { usageOptions = options.usageOptions; } };

@@ -7,7 +7,7 @@ const test = require('node:test');
 const { widgetVendorPalette } = require('../../src/shared/vendorPresentation');
 
 const root = path.resolve(__dirname, '..', '..');
-const chartSource = fs.readFileSync(path.join(root, 'src', 'electron', 'renderer', 'usageCharts.js'), 'utf8');
+const chartSource = fs.readFileSync(path.join(root, 'src', 'shared', 'vendorPresentation.js'), 'utf8');
 const widgetSource = fs.readFileSync(
   path.join(root, 'native', 'macos', 'TokenMonitorWidget', 'WidgetDashboardViews.swift'),
   'utf8'
