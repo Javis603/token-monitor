@@ -2,12 +2,18 @@
 
 The [Release workflow](../.github/workflows/release.yml) packages `token-monitor-cli` after the desktop GitHub Release succeeds in `Javis603/token-monitor`. Only stable tags matching the root package version are eligible. The `cli-package` job tests the installed commands and uploads the tarball as the `cli-npm` Actions artifact. Its summary records the npm decision.
 
+## Package the CLI manually
+
+Open **Actions → Package CLI → Run workflow** and select the branch to build. Use `main` for a first publication after the intended changes have merged. The [packaging workflow](../.github/workflows/cli-package.yml) runs the same CLI tests, build and installation checks as a stable release. The version comes from the selected commit’s `package.json`. A manual run needs no tag or npm credentials and only uploads the `cli-npm` artifact. It never publishes to npm or builds the desktop app.
+
+Check the source commit in the run summary. After extracting the artifact, compare `shasum -a 512 token-monitor-cli-*.tgz` with the summary before using it.
+
 ## First publication
 
-A registry 404 or an npm staged placeholder (`latest` at `0.0.0-stage`) selects `bootstrap`. It leaves the artifact for a maintainer and skips automated publication. Confirm the package name or ownership and the Release tag and commit before continuing. If a build was staged earlier, compare its integrity with the final artifact. Never approve an outdated staged build. Resolve any pending submission for the same version before publishing.
+A registry 404 or an npm staged placeholder (`latest` at `0.0.0-stage`) selects `bootstrap`. It leaves the artifact for a maintainer and skips automated publication. Confirm the package name or ownership and the source commit (and tag for a Release run) before continuing. If a build was staged earlier, compare its integrity with the final artifact. Never approve an outdated staged build. Resolve any pending submission for the same version before publishing.
 
 1. Use an npm account with a verified email and two-factor authentication. Sign in with `npm login` and confirm the publishing identity with `npm whoami`.
-2. Download and extract the `cli-npm` artifact from that Release run into a clean directory. Inspect its single tarball with `npm publish ./token-monitor-cli-*.tgz --access public --ignore-scripts --dry-run`.
+2. Download and extract the `cli-npm` artifact from the verified Package CLI or Release run into a clean directory. Inspect its single tarball with `npm publish ./token-monitor-cli-*.tgz --access public --ignore-scripts --dry-run`.
 3. When ready to make this version public, publish that same tarball with `npm publish ./token-monitor-cli-*.tgz --access public --ignore-scripts`. Do not publish the desktop checkout.
 4. Check `npm view token-monitor-cli version repository.url`. Install the public package with `npm install -g token-monitor-cli@latest` and verify `tm --version`.
 

@@ -1,0 +1,59 @@
+name: Package CLI
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Check the stable release tag and npm registry
+        type: boolean
+        default: false
+    outputs:
+      plan:
+        value: ${{ jobs.package.outputs.plan }}
+      integrity:
+        value: ${{ jobs.package.outputs.integrity }}
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.registry.outputs.plan }}
+      integrity: ${{ steps.registry.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '^24.24.0'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/agent/package.test.js tests/agent/update.test.js tests/agent/cliRelease.test.js
+      - run: npm run pack:cli
+      - id: registry
+        if: inputs.release
+        run: node scripts/cli-release.js
+      - name: Smoke test the installed CLI
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          file="dist/cli/token-monitor-cli-$version.tgz"
+          shasum -a 512 "$file" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          prefix="$RUNNER_TEMP/cli"
+          npm install --prefix "$prefix" --global --ignore-scripts --no-audit --no-fund "$file"
+          cd "$RUNNER_TEMP"
+          test "$("$prefix/bin/tm" --version)" = "$version"
+          "$prefix/bin/token-monitor-cli" hub --help
+          "$prefix/bin/tm" update --help
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cli-npm
+          path: dist/cli/*.tgz
+          if-no-files-found: error
+          overwrite: true
