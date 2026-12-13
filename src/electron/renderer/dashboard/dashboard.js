@@ -3707,7 +3707,8 @@ function renderAttributionDrawer(kind, item) {
   if (known) html += drawerTokenComposition(anatomy.segments);
   const axis = kind === 'client' ? 'model' : 'client';
   const linked = relatedBreakdown(overview, kind, item).slice(0, 8);
-  html += drawerUsageBreakdown('dashboard.stack.' + axis, linked, item.tokens, { relatedKind: axis });
+  const relatedIds = new Set((axis === 'model' ? overview.models : overview.tools).map(row => row.id));
+  html += drawerUsageBreakdown('dashboard.stack.' + axis, linked, item.tokens, { relatedKind: axis, relatedIds });
   const sessions = modelApi.attributionSessions(overview, kind, item.id).slice(0, 6).map(row =>
     `<button type="button" class="dash-related-session" data-related-session="${escapeHtml(row.key)}">`
     + `<span class="dash-bd-name-text">${escapeHtml(row.title)}</span><span class="dash-bd-val">${escapeHtml(formatCompact(row.tokens))}</span></button>`
@@ -3724,17 +3725,18 @@ function drawerRelatedSection(key, body, switcher = '') {
     ? `<div class="dash-drawer-related"><div class="dash-drawer-section-title">${escapeHtml(t(key))}${switcher}</div>${body}</div>` : '';
 }
 
-function drawerUsageBreakdown(key, rows, total, { workspaceAxis, relatedKind } = {}) {
+function drawerUsageBreakdown(key, rows, total, { workspaceAxis, relatedKind, relatedIds } = {}) {
   if (!rows.length || !(total > 0)) return '';
   const items = rows.map(row => {
     const share = row.tokens / total;
+    const linkable = relatedKind && relatedIds?.has(row.id);
     const content = breakdownRowContent({
       label: row.label || row.id,
-      icon: relatedKind ? '' : usageRowIcon(row),
+      icon: linkable ? '' : usageRowIcon(row),
       color: row.deviceKind ? 'currentColor' : displayColor(row.color),
       width: share.toFixed(4), value: formatCompact(row.tokens), share: shareText(share)
     });
-    return relatedKind
+    return linkable
       ? `<button type="button" class="dash-bd-row" data-related-kind="${relatedKind}" data-related-id="${escapeHtml(row.id)}">${content}</button>`
       : `<div class="dash-bd-row">${content}</div>`;
   }).join('');
@@ -3769,10 +3771,10 @@ function workspaceUsageHtml(ws) {
   const devices = workspaceDeviceRows(ws, state.overview?.fleet?.machines);
   const axis = state.drawer?.workspaceAxis || 'client';
   const rows = axis === 'model' ? modelApi.workspaceModelRows(ws, state.overview.sessions) : workspaceToolRows(ws);
-  if (axis === 'model') {
-    const missing = ws.tokens - rows.reduce((sum, row) => sum + row.tokens, 0);
-    if (missing > 0) rows.push({ label: t('projects.unknownModel'), tokens: missing, color: 'var(--muted)' });
-  }
+  const missing = ws.tokens - rows.reduce((sum, row) => sum + row.tokens, 0);
+  if (missing > 0) rows.push({
+    label: t(axis === 'model' ? 'projects.unknownModel' : 'projects.unknownTool'), tokens: missing, color: 'var(--muted)'
+  });
   const anatomy = modelApi.computeWorkspaceAnatomy(ws, state.overview.sessions);
   return drawerUsageSummary(formatCompact(ws.tokens), formatCost(ws.cost, ws.unpricedTokens), [
     [t('dashboard.breakdown.tokenShare'), ws.share != null ? shareText(ws.share) : null],

@@ -5564,13 +5564,16 @@ test('drawer breakdown keeps the same values and escaped labels on linked and st
   dashboardFunction('drawerRelatedSection', '\nfunction machineUsageHtml(', context);
   const rows = [{ id: 'a"b', label: '<model>', color: '#fff', tokens: 30 }];
   const render = options => context.drawerUsageBreakdown('dashboard.stack.model', rows, 40, options);
-  const linked = render({ relatedKind: 'model' });
+  const linked = render({ relatedKind: 'model', relatedIds: new Set(['a"b']) });
   const plain = render();
   for (const html of [linked, plain]) {
     assert.match(html, /&lt;model&gt;.*data-w="0.7500".*>30<.*>75\.0%</);
   }
   assert.match(linked, /<button type="button".*data-related-kind="model" data-related-id="a&quot;b"/);
   assert.doesNotMatch(plain, /<button|data-related-/);
+  const noDrawer = render({ relatedKind: 'model', relatedIds: new Set() });
+  assert.match(noDrawer, /&lt;model&gt;.*>75\.0%/);
+  assert.doesNotMatch(noDrawer, /<button|data-related-/);
 });
 
 test('usage summaries keep zero values, omit unavailable context and format the currency prefix separately', () => {
@@ -5814,6 +5817,9 @@ test('workspace drawer puts verified composition before tools and devices and dr
   const incomplete = context.workspaceUsageHtml({ ...workspace, tokens: 125 });
   assert.doesNotMatch(incomplete, /hero.cacheHit|dash-drawer-composition/);
   assert.match(incomplete, /tokenShare.*Codex/);
+
+  const modelOnly = context.workspaceUsageHtml({ ...workspace, accordionRows: [] });
+  assert.match(modelOnly, /data-workspace-axis="model".*projects.unknownTool.*100%/);
 });
 
 test('opening a reconciled drawer after session detail removes the previous summary and composition', () => {
