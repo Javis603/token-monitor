@@ -62,7 +62,7 @@ function reportError(error, reason, source = reason) {
   else console.error(`[${new Date().toISOString()}] (${reason}) ${error.message}`);
 }
 const intervalMs = Number(args.interval || args.intervalMs || process.env.TOKEN_MONITOR_INTERVAL_MS || 5 * 60 * 1000);
-const watchEnabled = String(args.watch ?? process.env.TOKEN_MONITOR_WATCH ?? '1') !== '0';
+const watchEnabled = parseBoolean(args.watch ?? process.env.TOKEN_MONITOR_WATCH, true);
 const watchDebounceMs = Number(args.watchDebounceMs || process.env.TOKEN_MONITOR_WATCH_DEBOUNCE_MS || 1500);
 // A wizard selection uses today's individual identities. Only legacy CSVs
 // need the one-time migration for tools that used to share a client ID.

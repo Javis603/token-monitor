@@ -26,7 +26,7 @@ ${installed ? `  agent      Start the Agent dashboard (plain logs outside a term
 With no arguments in a terminal, open setup on first use, then the live
 dashboard on subsequent runs. Use run for plain logs or a background service.
 Quit the desktop app before run, once or preview. Setup and doctor can run alongside it.
-Options: --hub URL, --device ID, --clients CSV, --once, --dry-run
+Options: --hub URL, --device ID, --clients CSV, --watch true|false, --once, --dry-run
 For unattended use set TOKEN_MONITOR_HUB_URL and TOKEN_MONITOR_SECRET.
 See ${installed ? 'the package README' : 'docs/headless-agent.md'} for configuration and service examples.`;
 
@@ -63,6 +63,9 @@ async function main(argv) {
     if (!argv[i].startsWith('--')) throw new Error('Put the command before options. Run ' + withArgs + ' --help.');
     const [key, inline] = argv[i].slice(2).split(/=(.*)/s);
     if (['once', 'dry-run', 'dryRun'].includes(key)) continue;
+    if (!valueOptions.has(key) && !booleanOptions.has(key)) {
+      throw new Error('Unknown option --' + key + '. Run ' + withArgs + ' --help.');
+    }
     const value = inline ?? (argv[i + 1]?.startsWith('--') ? undefined : argv[i + 1]);
     // parseArgs turns a missing or empty separate operand into true. An
     // explicit --secret= or --clients= can still clear a saved setting.

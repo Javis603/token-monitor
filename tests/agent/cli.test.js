@@ -62,6 +62,21 @@ function cli(t, ...args) {
   return result;
 }
 
+test('unknown Agent options fail before setup, diagnostics or collection without echoing values', t => {
+  for (const [command, flag, ...args] of [
+    ['setup', '--clietns', 'codex'],
+    ['run', '--clietns', 'codex'],
+    ['doctor', '--hubb', 'http://127.0.0.1:1'],
+    ['once', '--secrett=test-secret'],
+    ['preview', '--watch', 'false', '--unknown']
+  ]) {
+    const result = cli(t, command, flag, ...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Unknown option --(clietns|hubb|secrett|unknown)\b/);
+    assert.doesNotMatch(result.stdout + result.stderr, /test-secret|127\.0\.0\.1/);
+  }
+});
+
 test('value options require an operand before setup, diagnostics or collection', t => {
   for (const args of [['setup', '--device'], ['preview', '--device'], ['once', '--hub', '--dry-run'],
     ['doctor', '--secret'], ['run', '--watch', '--intervalMs'], ['preview', '--clients', '']]) {
