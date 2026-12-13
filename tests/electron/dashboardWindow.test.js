@@ -1162,10 +1162,8 @@ test('main forwards live stats:push snapshots to a ready visible dashboard windo
     getLimitsHistoryStore: () => ({ record() {} }),
     limitsHistoryController: null,
     migrateCodexAdditionalLimits() {},
-    rendererSnapshots: { stamp: (_orig, copy) => ({ ...copy, snapshot: { id: 1, source: 1 } }) },
-    rendererStats: (s) => s,
-    buildStatsDelta: () => ({ delta: { patched: true }, fingerprint: 'fp-1' }),
-    fingerprintStats: () => 'fp-1',
+    ...require('../../src/electron/statsDelivery.mts'),
+    rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     scheduleMacWidgetSnapshot() {},
     pluginRuntime: null,
     updateEdgeDockCells() {},
@@ -1175,10 +1173,14 @@ test('main forwards live stats:push snapshots to a ready visible dashboard windo
     sendMainWindowEvent() {}
   };
   vm.runInNewContext(main.slice(main.indexOf('function sendPush('), main.indexOf('function statsHistoryRevision(')), context);
+  context.sendPush({ event: 'stats', data: { stats: { periods: { today: { totalTokens: 40 } } } } });
+  const first = sentMain.shift()[1].data.stats.snapshot;
+  assert.deepEqual(sentDashboard.shift()[1].data.stats.snapshot, first);
   context.sendPush({ event: 'stats', data: { stats: { periods: { today: { totalTokens: 42 } }, historyRevision: 'rev-1' } } });
 
   assert.equal(sentMain.length, 1);
-  assert.ok(sentMain[0][1].data.statsDelta, 'main window receives statsDelta');
+  assert.deepEqual(sentMain[0][1].data.statsDelta.baseSnapshot, first);
+  assert.deepEqual(sentMain[0][1].data.statsDelta.snapshot, sentDashboard[0][1].data.stats.snapshot);
   assert.equal(sentDashboard.length, 1);
   assert.equal(sentDashboard[0][0], 'stats:push');
   assert.equal(sentDashboard[0][1].data.stats.periods.today.totalTokens, 42, 'dashboard receives full stats payload, never main-relative statsDelta');

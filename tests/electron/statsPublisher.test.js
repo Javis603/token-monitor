@@ -215,14 +215,8 @@ test('widget and dashboard snapshots share provider plan display rules', () => {
   assert.deepEqual(stats, original);
 });
 
-test('every stats payload sent to the renderer goes through rendererStats and names its snapshot', () => {
+test('all-time pulls remain bound to the source generation of the requested snapshot', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  assert.equal(
-    (main.match(/const copy = rendererSnapshots\.stamp\(latestStats, rendererStats\(visibleStats\), visibleStats\)/g) || []).length,
-    2,
-    'stats push and presentation refresh'
-  );
-  assert.match(main, /ipcMain\.handle\('stats:get'[\s\S]*?const copy = rendererSnapshots\.stamp\(stats, rendererStats\(visibleStats\), visibleStats\);[\s\S]*?return copy;/);
   assert.doesNotMatch(main, /stats: visibleStats\b/);
   assert.match(
     main,
