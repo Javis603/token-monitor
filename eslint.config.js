@@ -25,7 +25,7 @@ module.exports = [
   },
 
   {
-    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs'],
+    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs', 'plugins/auto-install-updates/**/*.mjs'],
     languageOptions: { sourceType: 'module', globals: globals.browser },
   },
 

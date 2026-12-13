@@ -1,0 +1,220 @@
+{
+  "tmApi": 1,
+  "id": "auto-install-updates",
+  "name": {
+    "en": "Auto install updates",
+    "zh-CN": "自动安装更新",
+    "zh-TW": "自動安裝更新"
+  },
+  "version": "1.0.0",
+  "description": {
+    "en": "Installs a downloaded update while the app is idle, instead of waiting for a manual restart.",
+    "zh-CN": "在应用闲置时自动安装已下载的更新，不必再手动点重启。",
+    "zh-TW": "在應用閒置時自動安裝已下載的更新，不必再手動點重啟。"
+  },
+  "author": "RainShade",
+  "ui": "ui.mjs",
+  "css": [
+    "ui.css"
+  ],
+  "files": [
+    "ui.mjs",
+    "ui.css",
+    "README.md",
+    "README.zh-CN.md",
+    "README.zh-TW.md",
+    "README.ko.md",
+    "README.ja.md",
+    "README.pt-BR.md",
+    "CHANGELOG.md",
+    "CHANGELOG.zh-CN.md",
+    "CHANGELOG.zh-TW.md",
+    "CHANGELOG.ko.md",
+    "CHANGELOG.ja.md",
+    "CHANGELOG.pt-BR.md",
+    "LICENSE",
+    "assets/icon.png",
+    "assets/icon.svg"
+  ],
+  "views": [
+    {
+      "id": "card",
+      "title": {
+        "en": "Auto install updates",
+        "zh-CN": "自动安装更新",
+        "zh-TW": "自動安裝更新"
+      },
+      "surfaces": [
+        "home",
+        "page"
+      ],
+      "defaultSurfaces": [
+        "home",
+        "page"
+      ],
+      "icon": "dot"
+    }
+  ],
+  "settings": {
+    "version": 1,
+    "fields": [
+      {
+        "id": "enabled",
+        "type": "boolean",
+        "label": {
+          "en": "Install downloaded updates automatically",
+          "zh-CN": "自动安装已下载的更新",
+          "zh-TW": "自動安裝已下載的更新"
+        },
+        "description": {
+          "en": "Off leaves every install to the update pill in the title bar.",
+          "zh-CN": "关闭后仍由标题栏的更新按钮手动触发。",
+          "zh-TW": "關閉後仍由標題列的更新按鈕手動觸發。"
+        },
+        "default": true
+      },
+      {
+        "id": "trigger",
+        "type": "select",
+        "label": {
+          "en": "When to install",
+          "zh-CN": "安装时机",
+          "zh-TW": "安裝時機"
+        },
+        "description": {
+          "en": "Idle waits for no input for the idle time below. Time window only installs inside the daily window. Immediately installs as soon as the countdown ends, whenever a download finishes.",
+          "zh-CN": "闲置＝应用持续无输入达到下方分钟数；时间窗口＝只在每日窗口内安装；立即＝下载完成后倒计时结束即安装。",
+          "zh-TW": "閒置＝應用持續無輸入達到下方分鐘數；時間窗口＝只在每日窗口內安裝；立即＝下載完成後倒數結束即安裝。"
+        },
+        "default": "idle",
+        "options": [
+          {
+            "value": "idle",
+            "label": {
+              "en": "When idle",
+              "zh-CN": "应用闲置时",
+              "zh-TW": "應用閒置時"
+            }
+          },
+          {
+            "value": "schedule",
+            "label": {
+              "en": "Inside a daily time window",
+              "zh-CN": "每日时间窗口内",
+              "zh-TW": "每日時間窗口內"
+            }
+          },
+          {
+            "value": "immediate",
+            "label": {
+              "en": "As soon as it downloads",
+              "zh-CN": "下载完成后立即",
+              "zh-TW": "下載完成後立即"
+            }
+          }
+        ]
+      },
+      {
+        "id": "idleMinutes",
+        "type": "number",
+        "label": {
+          "en": "Idle minutes",
+          "zh-CN": "闲置分钟数",
+          "zh-TW": "閒置分鐘數"
+        },
+        "description": {
+          "en": "How long the app must go without input before installing. Used by the idle trigger.",
+          "zh-CN": "应用无输入达到该时长后才安装。仅“应用闲置时”使用。",
+          "zh-TW": "應用無輸入達到該時長後才安裝。僅「應用閒置時」使用。"
+        },
+        "default": 10,
+        "integer": true,
+        "min": 1,
+        "max": 720
+      },
+      {
+        "id": "windowStart",
+        "type": "number",
+        "label": {
+          "en": "Window start hour",
+          "zh-CN": "窗口起始小时",
+          "zh-TW": "窗口起始小時"
+        },
+        "description": {
+          "en": "0–23, local time. Used by the time-window trigger.",
+          "zh-CN": "0–23，本地时间。仅“每日时间窗口内”使用。",
+          "zh-TW": "0–23，本地時間。僅「每日時間窗口內」使用。"
+        },
+        "default": 3,
+        "integer": true,
+        "min": 0,
+        "max": 23
+      },
+      {
+        "id": "windowEnd",
+        "type": "number",
+        "label": {
+          "en": "Window end hour",
+          "zh-CN": "窗口结束小时",
+          "zh-TW": "窗口結束小時"
+        },
+        "description": {
+          "en": "0–23, local time. Equal to the start hour means the whole day.",
+          "zh-CN": "0–23，本地时间。与起始小时相同表示全天。",
+          "zh-TW": "0–23，本地時間。與起始小時相同表示全天。"
+        },
+        "default": 6,
+        "integer": true,
+        "min": 0,
+        "max": 23
+      },
+      {
+        "id": "countdownSeconds",
+        "type": "number",
+        "label": {
+          "en": "Warning countdown (seconds)",
+          "zh-CN": "安装前倒计时（秒）",
+          "zh-TW": "安裝前倒數（秒）"
+        },
+        "description": {
+          "en": "Time to cancel before the restart. 0 installs without a countdown.",
+          "zh-CN": "重启前的可取消时间。0 表示不倒计时直接安装。",
+          "zh-TW": "重啟前的可取消時間。0 表示不倒數直接安裝。"
+        },
+        "default": 60,
+        "integer": true,
+        "min": 0,
+        "max": 600
+      },
+      {
+        "id": "notify",
+        "type": "boolean",
+        "label": {
+          "en": "System notification before installing",
+          "zh-CN": "安装前发系统通知",
+          "zh-TW": "安裝前發系統通知"
+        },
+        "default": true
+      },
+      {
+        "id": "skipWhileRunning",
+        "type": "boolean",
+        "label": {
+          "en": "Wait while a session is running",
+          "zh-CN": "有会话运行时不安装",
+          "zh-TW": "有工作階段執行時不安裝"
+        },
+        "description": {
+          "en": "Restarting the tracker does not stop the AI tool that produces the session, so this is off by default.",
+          "zh-CN": "重启看板不会中断产生该会话的 AI 工具，因此默认关闭。",
+          "zh-TW": "重啟看板不會中斷產生該工作階段的 AI 工具，因此預設關閉。"
+        },
+        "default": false
+      }
+    ]
+  },
+  "identityIcon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAADBUlEQVR42u3dsU3EQBSE4e3nIiq4TuiFCqiB/DLaQiIhB4F0guAQ2Nr1m3nzW9oY78xnH7K99hhF2+nu/M74HqPjRrGBOCgsEAPFBGOgiFAEhB8KgbCDIRBwMAKCDUZAoMEICDIYAQEGIyC4cASEFgyAwMIREFYwAIIKRkBA4QgIBwAElAqAYMIRdJ7s/cNl1wBAWOFJINqVv6r0zhjsARxdejcMtgBUineHYAdAtXhXCDYAXIp3g2ABoKqMBATSANSC7wihXfns3w4EHcpnX5sAcA3TGcFwDLHDP6wA2BFct+sVAGhYvtu8BiFlz28QTvY8B6Fkz1cWQOJTSREAFIJ4eX37daQhGIlHQRUARQRSAI7aj0oASjkcCkBp0tUAlPIAAACyylcBoJILAACQVb4SAIV8AACAuglWXZVTAlCd0Ug7+t0ArM5ppB39igAqswIAALJO/44AVuY10o5+VQBVmQEAAAAAQNDvvyuAVbmNtKNfGUBFdgAAAAAAAAAAAAAAMQBuIXBYPwCAxWcAAIRfBOInIPguYOrVwBgA/y0/7bZwBICt5Sc9HtYewN7yFR8S5WbQweUnrBZqezt4Vvkqi0Z5HqCwfIWl4wAoLr/6BRI8FNp8tHso1OWeQOo9AAAAIHdpGKf/8MWhHP3hy8M5+gEAgORXxFA+AACQ/Jo4ym8A4PHp+WsolLlnX+IAzJ60MwDeFTxh8q4Aol8WPTMARwDxr4ufGYQbAD4YsTGMvwJxAsAnYxaE4gKAj0YtQuAAgM/GLURwDV1puJV/cv50rDIAPh27EME1OEUAfDz6QATOAJQylwKwBYErALW85QBsPRNUhKu+f5sAfG6dEKwKW21/ppWvCmBW8HsLqPq7AFhYxtFDPVcbAG4QXPK0A6AOwS1HWwBqEFzzswdQiaFDZuPnlvTEbXLpN8vvBqDzhRsAMNYAAEF4+QAAAADSAYAgvHwQUD4AAACC+PIBAAAQpJcPAsoHAeWDgPJBQPkgoHwgUDwQKB4ElA8GSgcDpYOjS8kfYXMOQirIbk0AAAAASUVORK5CYII=",
+  "engines": {
+    "tokenMonitor": ">=0.108.0"
+  }
+}
