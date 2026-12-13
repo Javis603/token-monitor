@@ -427,12 +427,12 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   const [line] = animations;
   assert.equal(line.timing.duration, 34_000);
   assert.equal(line.frames[1].offset, 500 / 34_000);
-  assert.match(line.frames[0].d, /M140.16,34.00 C140.93,34.00 141.31,10.00 142.08,10.00 C142.85,10.00 143.23,34.00 144.00,34.00 H144/);
-  assert.match(line.frames[1].d, /M139.92,34.00 .*143.76,34.00 H144/);
-  assert.equal(line.frames[2].offset, 30_000 / 34_000);
-  assert.match(line.frames[2].easing, /cubic-bezier/);
-  assert.match(line.frames[2].d, / 129.60,34.00 H144/, '30 seconds move exactly 10% of the five-minute axis');
-  assert.match(line.frames[3].d, / 128.64,34.00 H144/);
+  assert.match(line.frames[0].d, /M124.80,34.00 C126.14,34.00 133.06,10.00 134.40,10.00 C135.74,10.00 142.66,34.00 144.00,34.00 H144/);
+  assert.match(line.frames[1].d, /M123.60,34.00 .*142.80,34.00 H144/);
+  assert.equal(line.frames.at(-2).offset, 30_000 / 34_000);
+  assert.match(line.frames.at(-2).easing, /cubic-bezier/);
+  assert.match(line.frames.at(-2).d, / 72.00,34.00 H144/, 'short histories have at least one minute of space');
+  assert.match(line.frames.at(-1).d, / 67.20,34.00 H144/);
   await draw(first, true, false, 8000);
   assert.equal(animations.length, 2, 'idle repaint keeps the same scrolling timeline');
   assert.ok(!line.cancelled);
@@ -449,15 +449,23 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   await draw(first, true, false, 15_000);
   assert.equal(animations[6].currentTime, 15_000, 'opening mid-gap resumes at the real sample age');
   await draw([...first, [46_000, 20]]);
-  assert.match(animations[7].frames[0].d, / 128.64,34.00 H143.52/, 'resume from the stopped position');
+  assert.match(animations[7].frames[0].d, / 67.20,34.00 H141.60/, 'resume from the stopped position');
   await draw(first, true, false, 38_000);
   assert.equal(animations.length, 9, 'opening after the stop does not replay motion');
   await draw([[1000, 10], [151000, 15], [301000, 20]]);
   assert.match(animations[9].frames[0].d, /M0.00,34.00 .* 72.00,22.00 .* 144.00,10.00 H144/,
-    'the full five minutes use the same scale as sparse recent history');
+    'five minutes of samples still span the full chart');
   await draw([[400000, 10], [404000, 15], [408000, 20]]);
-  assert.match(animations[11].frames[0].d, /141.31,26.80 142.08,22.00 C142.85,17.20/,
+  assert.match(animations[11].frames[0].d, /133.06,23.68 134.40,22.00 C135.74,20.32/,
     'a steady climb continues through the middle sample without a flat spot');
+  const series = Array.from({ length: 60 }, (_, i) => [500000 + i * 3000, 10]);
+  await draw(series.slice(0, 40));
+  assert.match(animations.at(-2).frames[2].d, /M0.00,10.00 /, 'growing history keeps its left edge');
+  await draw(series);
+  assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 /, '177 seconds of history fill the width');
+  await draw([...series, [680000, 10]]);
+  assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 /, 'the retained point arrives at the left edge on rollover');
+  assert.match(animations.at(-2).frames[1].d, /M-0.41,10.00 /, 'a full window scrolls at the observed scale');
 });
 
 test('Dashboard keeps its gradient and halo aligned with the scrolling rate chart', () => {
@@ -513,7 +521,7 @@ test('Dashboard keeps its gradient and halo aligned with the scrolling rate char
   reduced = true;
   draw([10, 20]);
   assert.ok(area.motion.cancelled && halo.motion.cancelled);
-  assert.match(line.attrs.d, /^M142\.08,34\.00 C/);
+  assert.match(line.attrs.d, /^M134\.40,34\.00 C/);
   draw([10]);
   assert.equal(area.attrs.d, '');
   assert.equal(line.attrs.d, '');

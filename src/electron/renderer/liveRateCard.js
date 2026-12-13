@@ -53,7 +53,7 @@
     return { mode, unit, hasSample, live, value, reading, secondary: secondary.join(' · '), entries };
   }
 
-  const PX_PER_MS = 144 / rateApi.LIVE_RATE_HISTORY_MS;
+  const MIN_SPAN_MS = 60_000;
   const COAST_MS = 30_000;
   const BRAKE_MS = 4_000;
   const STOP_MS = COAST_MS + BRAKE_MS;
@@ -65,8 +65,16 @@
   /** @type {WeakMap<SVGSVGElement, Plot>} */
   const plots = new WeakMap();
 
-  // Keep the time scale steady while the card is open. The last reading extends
-  // to the right edge. The idle badge changes independently of the scroll clock.
+  // Fit the available readings without stretching the first few seconds across the chart.
+  // While observations accumulate, keep the oldest one in view. At the sample
+  // limit the next update drops that point, so let it scroll off the left.
+  /** @param {PlotPoint[]} series @param {number} elapsed */
+  function plotSpan(series, elapsed) {
+    const duration = series[series.length - 1].at - series[0].at;
+    const growth = series.length < rateApi.LIVE_RATE_MAX_POINTS ? elapsed : 0;
+    return Math.min(rateApi.LIVE_RATE_HISTORY_MS, Math.max(MIN_SPAN_MS, duration + growth));
+  }
+
   /** @param {SVGSVGElement} svg @param {Plot} next
    * @param {{ now?: number, live: boolean, animate: boolean, opening?: boolean,
    *   path: SVGPathElement | null, circle: SVGCircleElement | null,
@@ -94,10 +102,12 @@
     const latest = points[points.length - 1];
     const age = Math.max(0, now - latest.at);
     const prior = retained?.points.at(-1);
-    // Start a resumed trace where the idle sweep stopped, then catch up.
+    // Match the previous time scale at the start of a transition, including
+    // when a long gap or an expired sample changes the visible time range.
     const gapMs = prior ? latest.at - prior.at : 0;
     const braking = Math.min(BRAKE_MS, Math.max(0, gapMs - COAST_MS));
-    const catchUp = braking ** 2 / (2 * BRAKE_MS) + Math.max(0, gapMs - STOP_MS);
+    const drift = Math.min(COAST_MS, gapMs) + braking - braking ** 2 / (2 * BRAKE_MS);
+    const previousSpan = retained ? plotSpan(retained.points, drift) : 0;
     const heights = new Map(retained?.points.map(({ at, y }, i) => {
       const before = retained.from?.[i] ?? y;
       return [at, before + (y - before) * progress];
@@ -108,9 +118,12 @@
     // The endpoint settles separately while time advances at a constant speed.
     /** @param {number} elapsed @param {number[]} [ys] */
     function trace(elapsed, ys) {
+      const span = plotSpan(points, elapsed);
       const frame = points.map(({ at, y }, i) => {
-        const shift = ys && prior && at <= prior.at ? catchUp : 0;
-        return { x: 144 - (latest.at + elapsed - at - shift) * PX_PER_MS, y: ys?.[i] ?? y };
+        const fraction = ys && prior && at <= prior.at
+          ? (prior.at + drift - at) / previousSpan
+          : (latest.at + elapsed - at) / span;
+        return { x: 144 * (1 - fraction), y: ys?.[i] ?? y };
       });
       // Follow a continuous rise or fall, but flatten at peaks, valleys and idle gaps.
       // The shallower adjacent slope keeps both handles inside the sample range.
@@ -128,9 +141,9 @@
         const a = frame[i - 1], b = frame[i];
         // Preserve the flat hold across idle gaps instead of drawing a long ramp.
         const gap = points[i].at - points[i - 1].at;
-        const startX = gap >= 8000 ? b.x - 1000 * PX_PER_MS : a.x;
+        const startX = gap >= 8000 ? b.x - 144 * 1000 / span : a.x;
         if (gap >= 8000) d += ` H${startX.toFixed(2)}`;
-        const inset = (b.x - startX) * 0.4;
+        const inset = (b.x - startX) * 0.14;
         const y1 = a.y + tangents[i - 1] * inset;
         const y2 = b.y - tangents[i] * inset;
         d += ` C${(startX + inset).toFixed(2)},${y1.toFixed(2)} ${(b.x - inset).toFixed(2)},${y2.toFixed(2)} ${b.x.toFixed(2)},${b.y.toFixed(2)}`;
@@ -148,6 +161,8 @@
     const frames = [
       { shape: trace(0, from), offset: 0 },
       { shape: trace(duration), offset: duration / STOP_MS },
+      // Track the changing scale closely between typical collector updates.
+      { shape: trace(4000), offset: 4000 / STOP_MS },
       { shape: trace(COAST_MS), offset: COAST_MS / STOP_MS,
         easing: 'cubic-bezier(0.333333, 0.666667, 0.666667, 1)' },
       { shape: end, offset: 1 }
