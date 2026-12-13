@@ -12,7 +12,7 @@ const root = path.resolve(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-trusted-app-'));
 const evidence = process.env.TM_PLUGIN_EVIDENCE || scratch;
 if (process.env.TM_WINDOW_FOCUS_ONLY === '1' || process.env.TM_PLUGIN_UPDATE_FLOW === '1') app.setPath('userData', scratch);
-const pageKeys = ['home', 'tool', 'device', 'model', 'project', 'session', 'status', 'limits', 'trends'];
+const pageKeys = ['home', 'tool', 'device', 'model', 'project', 'session', 'status', 'limits', 'trends', 'subscriptions'];
 const fixtureDir = path.join(scratch, 'author-source');
 fs.cpSync(path.join(root, 'tests/fixtures/trusted-plugin'), fixtureDir, { recursive: true });
 const manifest = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'manifest.json')));
@@ -1071,6 +1071,9 @@ app.whenReady().then(async () => {
     await waitFor(`document.querySelector('[data-plugin-target="${target}"] [data-audit-native]')`, target);
     assert.equal(await js(`document.querySelector('[data-plugin-target="${target}"] [data-audit-native]').closest('.plugin-content').previousElementSibling.hidden`), true);
     await js(`tokenMonitorTrustedPlugins.selectContent(${JSON.stringify(target)},null).then(applyPluginCatalog)`);
+    if (key === 'subscriptions') {
+      await waitFor("!els.subscriptionsPanel.hidden && els.subscriptionsPanel.querySelector('.home-empty-action')", 'native subscription page restored');
+    }
     coveredPages.push(key);
   }
   await js("openViewFromTray('session');openSessionDetail({client:'codex',sessionId:'synthetic-session',title:'Synthetic session'})");

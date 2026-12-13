@@ -1,4 +1,4 @@
-/* global state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
+/* global render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
 'use strict';
 (async () => {
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
@@ -199,5 +199,49 @@
     assert(document.activeElement === spark && trendTooltip.dataset.visible === 'true', 'Trends focus and tooltip survive pushes');
     assert(trendTooltip.textContent !== before, 'Trends reading updates while focused');
   }
-  return 'PASS actual App Limits, Sessions list, review groups, transcript and Trends DOM retention';
+  // Use the real widget, including its editor sheet and the renderer script order.
+  state.openSession = null;
+  state.breakdown = 'subscriptions';
+  const records = Array.from({ length: 16 }, (_, i) => ({
+    id: 'fixture-' + i, provider: 'codex', bindingMode: 'none', customAccountName: 'Account ' + i,
+    planName: 'Pro', interval: 'month', amountMinor: 2000, currency: 'USD', startDate: '2025-01-05',
+    note: 'Original ' + i
+  }));
+  state.settings.subscriptions = records;
+  render();
+  await settle();
+  const panel = els.subscriptionsPanel;
+  const account = () => panel.querySelector('.subs-acc[data-key="fixture-3"]');
+  assert(account() && els.subscriptionTotalPanel.querySelector('.subs-amount-value'), 'subscription page loaded');
+  assert(renderHomeSubscriptionsModule().querySelector('.subs-row'), 'Home subscription module loaded');
+  account().focus({ preventScroll: true });
+  panel.scrollTop = 80;
+  const position = panel.scrollTop;
+  assert(position > 0, 'subscription panel scrolls');
+  renderSubscriptionsPanel();
+  assert(document.activeElement === account() && panel.scrollTop === position, 'subscription focus and scroll survive repaint');
+  account().click();
+  await settle();
+  els.subscriptionEditorHost.querySelector('.subs-editor-primary:not(.hidden)').click();
+  await settle();
+  const note = [...els.subscriptionEditorHost.querySelectorAll('input')].find(input => input.value === 'Original 3');
+  assert(note && els.subscriptionAddDetails.matches(':popover-open'), 'record opens its own editor');
+  note.value = 'Unsaved change';
+  note.focus();
+  assert(document.activeElement === note, 'note field takes focus in edit mode');
+  note.setSelectionRange(2, 7);
+  const base = state.subscriptionFormBase;
+  state.settings.subscriptions = records.map(item => ({ ...item, amountMinor: 3000 }));
+  render();
+  assert(document.activeElement === note && note.value === 'Unsaved change', 'background render preserves the draft');
+  assert(note.selectionStart === 2 && note.selectionEnd === 7 && state.subscriptionFormBase === base, 'selection and write base stay with the editor');
+  els.subscriptionCloseEditor.click();
+  await settle();
+  assert(!els.subscriptionAddDetails.matches(':popover-open'), 'sheet closed');
+  account().focus({ preventScroll: true });
+  state.settings.subscriptions = [];
+  renderSubscriptionsPanel();
+  assert(document.activeElement === panel.querySelector('.home-empty-action'), 'clearing the list returns focus to Add');
+  assert(renderHomeSubscriptionsModule() === null, 'empty subscriptions take no Home space');
+  return 'PASS actual App Limits, Sessions list, review groups, transcript, Trends and Subscriptions DOM retention';
 })()

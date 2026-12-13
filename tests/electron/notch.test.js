@@ -766,7 +766,7 @@ test('top rate toggle accepts only its own shell and removes its listener on dis
 
 test('the desktop rate remains active for the top dock with the side dock disabled', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const code = source.slice(source.indexOf('const DESKTOP_LIVE_RATE_ACTIVE_MS'), source.indexOf('// Only ranges without a matching local snapshot'));
+  const code = source.slice(source.indexOf('const projectDesktopLiveRates ='), source.indexOf('// Only ranges without a matching local snapshot'));
   let now = 1000;
   class Clock extends Date { static now() { return now; } }
   const context = {
@@ -774,7 +774,7 @@ test('the desktop rate remains active for the top dock with the side dock disabl
     process: { platform: 'darwin' }, mode: 'local', hubModeGeneration: 0, Date: Clock,
     dashboardWindow: null, dashboardStatsPushWanted: () => false,
     notchLimitItems: () => [], NOTCH_PANEL_STAT_ITEMS: [{ type: 'stat', metric: 'liveRate' }],
-    tokenRateApi: require('../../src/electron/renderer/tokenRatePresentation'),
+    createDesktopLiveRates: require('../../src/electron/liveRate/desktopLiveRates.mts').createDesktopLiveRates,
     electronPresentationStats: stats => stats,
     setTimeout: () => 42, clearTimeout() {}
   };

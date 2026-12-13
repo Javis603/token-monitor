@@ -6,6 +6,9 @@
 // scans, and that answer is remembered per binary.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 const { EventEmitter } = require('node:events');
 
@@ -213,3 +216,50 @@ test('a windowed report in another shape fails the tick', () => withSpawn(
     assert.equal(scanCalls(calls).length, 1);
   }
 ));
+
+test('the offline Cursor scan keeps native ranges when only the extra sync day is missing', t => {
+  t.mock.method(require('../../src/shared/providers/cursor/auth'), 'runCursorSync', async () => ({ synced: true }));
+  return withSpawn(args => {
+    const windows = {};
+    for (const [index, flag] of args.entries()) {
+      if (flag !== '--window') continue;
+      const name = args[index + 1].split(':')[0];
+      if (name === 'd2026-10-25') continue;
+      const input = { today: 1, month: 20, allTime: 300 }[name] ?? 2;
+      windows[name] = { entries: [{ client: 'cursor', sessionId: name, model: 'test', input, output: 0, cost: 0 }] };
+    }
+    return { stdout: JSON.stringify({ schemaVersion: 1, windows }) };
+  }, async (calls, { startCollector }) => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-cursor-window-'));
+    const errors = [];
+    let latest;
+    const runtime = startCollector(baseOptions({
+      clients: 'cursor', homeDir, env: {}, osInfo: {}, now: () => new Date(NOW),
+      nativeRangesEnabled: true, dailySessionSyncEnabled: true, includeHistory: false,
+      watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+      codexLocalUsageEnabled: false, wslScanEnabled: false, intervalMs: 600000,
+      pricingCatalogTimers: { setTimeout: () => null },
+      onUpdate: summary => { latest = summary; },
+      onError: error => errors.push(error)
+    }));
+    try {
+      await runtime.whenIdle();
+      await runtime.refreshClient('cursor');
+      await runtime.whenIdle();
+      assert.deepEqual(errors, []);
+      const scans = scanCalls(calls).filter(args => args.includes('--window'));
+      assert.ok(scans.length > 0);
+      for (const args of scans) {
+        assert.ok(args.includes('--offline'));
+        assert.ok(args.includes('d2026-10-25:2026-10-25:2026-10-25'));
+      }
+      assertPeriods(latest);
+      assert.equal(latest.nativeRanges.last30.totalTokens, 1 + 29 * 2);
+      assert.equal(latest.dailySessionPeriods, undefined);
+    } finally {
+      runtime.stop();
+      await runtime.whenIdle();
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+});

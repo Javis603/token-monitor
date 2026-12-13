@@ -1,6 +1,12 @@
 # Testing and coverage
 
-Run `npm run verify` for lint and the Node test suite. Run `npm run test:coverage` to execute the same suite with JavaScript coverage. Both commands require the project's supported Node version and installed development dependencies.
+Run `npm run verify` for lint, type checking and the Node test suite. Run `npm run test:coverage` to execute the same suite with coverage. Both commands require the project's supported Node version and installed development dependencies.
+
+## TypeScript in the desktop main process
+
+Node and Electron load the original `.mts` files. Use explicit extensions, `import type` for types and only erasable syntax. A CommonJS caller uses `require('./path.mts')` synchronously, so top-level `await` anywhere in its dependency graph breaks startup. Exercise this path by requiring the real module from a `.test.js` file. Renderer scripts, preload and the generated Worker copies retain their existing JavaScript loaders.
+
+`npm run typecheck` checks the TypeScript sources and opted-in JavaScript without emitting files. ESLint applies the existing JavaScript rules after Node strips types in memory, preserving source positions. This can produce a Node experimental API warning. Type-only code is checked by TypeScript, and ESLint fixes are disabled for the processed text.
 
 ## CI selection and time-zone tests
 
@@ -12,7 +18,7 @@ The time-zone job runs every test file not listed in `tests/timezone-exempt.json
 
 Coverage uses [c8](https://github.com/bcoe/c8) as a development dependency around the existing `node:test` runner. Node 22 and 24's built-in test coverage reports only loaded files; c8's `all` option also includes source files that the tests never load, at zero coverage. This keeps untested entry points in the denominator without a custom coverage collector or a test-framework migration.
 
-The scope in `.c8rc.json` includes JavaScript under `src/` (Electron main and renderer, agent, Hub and shared modules) and the Worker's own code under `worker/src/`. Generated `worker/src/shared/` copies are excluded because their authoritative implementations are counted under `src/shared/`. Tests, fixtures, build scripts, the website, dependencies and native Swift/C# code are outside this report's scope.
+The scope in `.c8rc.json` includes `.js` and `.mts` under `src/` (Electron main and renderer, agent, Hub and shared modules) and the Worker's own code under `worker/src/`. Generated `worker/src/shared/` copies are excluded because their authoritative implementations are counted under `src/shared/`. Tests, fixtures, build scripts, the website, dependencies and native Swift/C# code are outside this report's scope.
 
 The command prints a per-file table and writes these ignored files under `coverage/`:
 

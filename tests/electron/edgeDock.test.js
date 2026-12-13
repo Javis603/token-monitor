@@ -1352,6 +1352,38 @@ test('the self-repaint cadence matches what each surface actually needs', () => 
   assert.doesNotMatch(dock, /setInterval\(/);
 });
 
+test('retained Edge Dock surfaces stop self-repaint timers while hidden', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const cadence = dock.slice(dock.indexOf('function selfRepaintDelayMs('), dock.indexOf('function repaintSelf('));
+  const scheduler = dock.slice(dock.indexOf('let selfRepaintTimer ='), dock.indexOf('bridge.ready();'));
+  let hidden = false;
+  let onVisibility;
+  let repaintCount = 0;
+  const timers = new Map();
+  const payload = { cell: null };
+  const arm = Function('surface', 'root', 'state', 'BUBBLE_REPAINT_MS', 'sessionsExpiryDelayMs', 'repaintSelf', 'setTimeout', 'clearTimeout', 'bridge',
+    `${cadence}\n${scheduler}\nreturn scheduleSelfRepaint;`)(
+    'bubble', { classList: { contains: () => hidden, toggle: (_name, value) => { hidden = value; } } },
+    { payload }, 30_000, () => 0, () => { repaintCount++; },
+    (callback, delay) => { assert.equal(delay, 30_000); timers.set(callback, delay); return callback; },
+    timer => timers.delete(timer), { onVisibility: (callback) => { onVisibility = callback; } });
+
+  assert.equal(timers.size, 0, 'an empty card does not start a clock');
+  payload.cell = { id: 'codex' };
+  arm();
+  assert.equal(timers.size, 1);
+  onVisibility({ hidden: true });
+  assert.equal(timers.size, 0, 'fade-out cancels the clock');
+  assert.equal(repaintCount, 0, 'hiding does not repaint');
+  arm();
+  assert.equal(timers.size, 0, 'hidden pushes do not start it again');
+  onVisibility({ hidden: false });
+  assert.equal(repaintCount, 1, 'reveal repaints the stale card immediately');
+  assert.equal(timers.size, 1, 'reveal restores the countdown clock');
+  [...timers.keys()][0]();
+  assert.equal(repaintCount, 2);
+});
+
 // The wait has to be recomputed from the rows, not read off the cell. `runningExpiresAt`
 // describes the payload as it was projected and a repaint does not re-project, so once
 // the soonest expiry passed that field stayed in the past: the surface woke once and then
@@ -1408,7 +1440,7 @@ test('the standalone sessions card prunes the activity cache against its whole l
 // permanently blank - the cell existed but nothing ever computed its sample.
 test('the live-rate tracker is kept alive by a rate-mode sessions item', () => {
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
-  const gate = main.slice(main.indexOf('function edgeDockShowsLiveRate()'), main.indexOf('function desktopLiveRateSample('));
+  const gate = main.slice(main.indexOf('function edgeDockShowsLiveRate()'), main.indexOf('function desktopLiveRateDemand('));
   assert.match(gate, /item\.metric === 'liveRate'/);
   assert.match(gate, /item\.metric === 'sessions' && item\.cellDetail === 'rate'/);
 });

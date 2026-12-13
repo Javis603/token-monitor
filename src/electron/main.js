@@ -380,11 +380,11 @@ const {
   createRendererSnapshots,
   createStatsPresentationCache,
   createStatsPublicationBatcher,
-  projectDesktopPlanLabels,
-  rendererStats
+  projectDesktopPlanLabels
 } = require('./statsPublisher');
 const { rendererNeedsStatsWhileHidden } = require('./statsPushPolicy');
-const { buildStatsDelta, fingerprintStats } = require('../shared/statsDelta');
+const { fingerprintStats } = require('../shared/statsDelta');
+const { prepareStatsPush, stampRendererStats } = require('./statsDelivery.mts');
 const { withoutSessionTitleStats, withoutSessionTitles } = require('./sessionTitleDisplay');
 const { createSseBlockReader, parseSseBlock } = require('./sseEventReader');
 const { createSyncUploadScheduler, normalizeSyncUploadIntervalMs } = require('./syncUploadScheduler');
@@ -485,6 +485,7 @@ const { DERIVED_PERIODS: EDGE_DOCK_DERIVED_PERIODS, normalizeEdgeDockItems } = r
 const fixedPeriodRangesApi = require('./renderer/fixedPeriodRanges');
 const { normalizeBackgroundImageOpacity } = require('./renderer/glassRendering');
 const tokenRateApi = require('./renderer/tokenRatePresentation');
+const { createDesktopLiveRates } = require('./liveRate/desktopLiveRates.mts');
 const { toPolygons } = require('./renderer/edgeDock/shapes');
 const { rasterizeMask } = require('./edgeDock/mask');
 const { NOTCH_BLUR_ALPHA, NOTCH_BLUR_RADIUS, NOTCH_BLUR_STRENGTH, notchBlurMask } = require('./notch/blur');
@@ -4922,11 +4923,11 @@ function mainWindowStatsPushWanted() {
 
 function sendPush(payload, options = {}) {
   const previousHistoryRevision = statsHistoryRevision(latestStats);
-  const wantsRenderer = options.deferToRenderer === true || mainWindowStatsPushWanted();
-  const wantsDashboard = dashboardStatsPushWanted();
-  let rendererPayload = payload;
-  let dashboardPayload = payload;
-  let rendererFingerprint = null;
+  const deferred = options.deferToRenderer === true;
+  const widget = !deferred && mainWindowStatsPushWanted();
+  const dashboard = dashboardStatsPushWanted();
+  // Small status and activity messages also reach a hidden widget.
+  let delivery = { widget: payload, dashboard: dashboard ? payload : null, fingerprint: null };
   if (payload?.data?.stats) {
     payload.data.stats = injectLocalDeviceStatus(payload.data.stats);
     latestStats = payload.data.stats;
@@ -4944,29 +4945,10 @@ function sendPush(payload, options = {}) {
     getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
     limitsHistoryController?.refresh();
     migrateCodexAdditionalLimits(visibleStats);
-    if (wantsRenderer || wantsDashboard) {
-      const copy = rendererSnapshots.stamp(latestStats, rendererStats(visibleStats), visibleStats);
-      if (wantsDashboard) {
-        const dashboardStats = { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
-        dashboardPayload = { ...payload, data: { ...payload.data, stats: dashboardStats } };
-      }
-      if (wantsRenderer) {
-        const allowDelta = options.deferToRenderer !== true
-          && payload.data.reason !== 'read'
-          && payload.data.reason !== 'presentation';
-        const built = allowDelta
-          ? buildStatsDelta(lastRendererStatsFingerprint, copy)
-          : { delta: null, fingerprint: fingerprintStats(copy) };
-        rendererFingerprint = built.fingerprint;
-        if (built.delta) {
-          const data = { ...payload.data };
-          delete data.stats;
-          rendererPayload = { ...payload, data: { ...data, statsDelta: built.delta } };
-        } else {
-          rendererPayload = { ...payload, data: { ...payload.data, stats: copy } };
-        }
-      }
-    }
+    delivery = prepareStatsPush({
+      payload, visibleStats, snapshots: rendererSnapshots,
+      previous: lastRendererStatsFingerprint, widget, dashboard, deferred
+    });
     scheduleMacWidgetSnapshot(visibleStats, options.widgetProducerOwner);
     pluginRuntime?.publishStats(visibleStats, latestStats);
     updateEdgeDockCells(visibleStats, { accounting: true });
@@ -4978,27 +4960,19 @@ function sendPush(payload, options = {}) {
         .catch((err) => console.warn(`[export] auto-export failed: ${err.message}`));
     }
   }
-  if (options.deferToRenderer) {
+  if (deferred) {
     // Only while it is still the newest thing published. A slow load can outlast
     // the first real collection, and delivering the queued snapshot then would
     // walk the numbers backwards until the next push.
-    const deferred = payload?.data?.stats;
-    sendMainWindowEvent('stats:push', rendererPayload, () => !deferred || latestStats === deferred);
-    if (rendererFingerprint) lastRendererStatsFingerprint = rendererFingerprint;
-  } else if (mainWindow && !mainWindow.isDestroyed()) {
-    // Status and activity patches stay small and keep the hidden window's
-    // connection/activity state current. A full snapshot is the expensive one.
-    if (!payload?.data?.stats || wantsRenderer) {
-      try {
-        mainWindow.webContents.send('stats:push', rendererPayload);
-        if (rendererFingerprint) lastRendererStatsFingerprint = rendererFingerprint;
-      } catch (_) {
-        lastRendererStatsFingerprint = null;
-      }
-    }
-  }
-  if (wantsDashboard && !options.deferToRenderer && dashboardWindow && !dashboardWindow.isDestroyed()) {
-    try { dashboardWindow.webContents.send('stats:push', dashboardPayload); } catch (_) {}
+    const seed = payload.data.stats;
+    // A queued seed can be dropped or overtaken before did-finish-load.
+    // Until it is sent, a live frame must stand on its own.
+    lastRendererStatsFingerprint = null;
+    sendMainWindowEvent('stats:push', delivery.widget, () => latestStats === seed && latestStatsMatchCurrentSource(), () => {
+      lastRendererStatsFingerprint = delivery.fingerprint;
+    });
+  } else {
+    deliverStatsPush(delivery);
   }
   if (payload?.data?.stats) {
     const nextHistoryRevision = statsHistoryRevision(payload.data.stats);
@@ -5007,6 +4981,26 @@ function sendPush(payload, options = {}) {
     }
     maybeAdoptSharedSubscriptionRevision(payload.data.stats);
   }
+}
+
+function deliverStatsPush({ widget, dashboard, fingerprint }) {
+  let delivered = false;
+  if (widget && mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('stats:push', widget);
+      if (fingerprint) lastRendererStatsFingerprint = fingerprint;
+      delivered = true;
+    } catch (_) {
+      lastRendererStatsFingerprint = null;
+    }
+  }
+  if (dashboard && dashboardWindow && !dashboardWindow.isDestroyed()) {
+    try {
+      dashboardWindow.webContents.send('stats:push', dashboard);
+      delivered = true;
+    } catch (_) {}
+  }
+  return delivered;
 }
 
 function dashboardStatsPushWanted() {
@@ -5938,11 +5932,8 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
 }
 
 // A display scope owns one sample and history, even when several windows read it.
-const DESKTOP_LIVE_RATE_ACTIVE_MS = 8000;
-const DESKTOP_LIVE_RATE_CLEAR_MS = 3 * 60 * 1000;
-const desktopLiveRateScopes = new Map();
+const projectDesktopLiveRates = createDesktopLiveRates(Date.now);
 const emptyDesktopLiveRate = { sample: null, history: [] };
-let desktopLiveRateAliases = '';
 let desktopLiveRateTimer = null;
 let desktopLiveRate = emptyDesktopLiveRate;
 let desktopLiveRateKey = '';
@@ -5969,114 +5960,24 @@ function edgeDockShowsLiveRate() {
   ));
 }
 
-function desktopLiveRateSample(scope, entries, context, { accounting, aliasesChanged, historyEnabled }) {
-  let state = desktopLiveRateScopes.get(scope);
-  if (!state) {
-    state = {
-      // Both the history and the expiry timer use epoch time.
-      tracker: tokenRateApi.createLiveTokenRateGroupTracker({
-        now: Date.now,
-        activeMs: DESKTOP_LIVE_RATE_ACTIVE_MS,
-        clearMs: DESKTOP_LIVE_RATE_CLEAR_MS
-      }),
-      history: tokenRateApi.createLiveTokenRateHistory(),
-      context: null
-    };
-    desktopLiveRateScopes.set(scope, state);
-  }
-  if (state.context !== context) {
-    state.context = context;
-    state.tracker.reset(entries);
-    state.history.reset();
-  } else if (accounting) {
-    const result = state.tracker.observe(entries);
-    if (result.changed && !result.sample) state.history.reset();
-    if (historyEnabled) state.history.observe(result.sample);
-  } else if (aliasesChanged) {
-    // Keep the displayed reading while updating the next model-delta baseline.
-    state.tracker.observe(entries);
-  }
-  if (!historyEnabled) state.history.reset();
-  return { sample: state.tracker.getSample(), history: state.history.getSamples() };
+function desktopLiveRateDemand() {
+  if (settings?.showLiveTokenRate === true) return 'history';
+  if (!edgeDockShowsLiveRate()) return 'none';
+  const chart = settings?.edgeDockEnabled !== false
+    && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate');
+  return chart ? 'history' : 'sample';
 }
 
-function projectDesktopLiveRates(stats, source, accounting, dashboardEnabled) {
-  const showWidget = settings?.showLiveTokenRate === true;
-  const dockEnabled = showWidget || edgeDockShowsLiveRate();
-  const requested = new Map();
-  const devices = new Set();
-  let allScope;
-  let localScope;
-  let desktopScope;
-  if (stats && (dockEnabled || dashboardEnabled)) {
-    const hubMode = settings?.hubMode;
-    const deviceId = settings?.deviceId;
-    const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
-    const visibleStats = electronPresentationStats(stats);
-    const local = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, deviceId, hubMode, 'device');
-    localScope = local.source;
-    const all = syncMode && (dashboardEnabled || settings?.liveTokenRateScope !== 'device')
-      ? tokenRateApi.selectLiveTokenRatePeriods(visibleStats, deviceId, hubMode, 'all')
-      : local;
-    if (dashboardEnabled) {
-      allScope = all.source;
-      requested.set(allScope, { entries: all.entries, historyEnabled: true });
-      for (const entry of all.entries) {
-        devices.add(entry.id);
-        requested.set(entry.id, { entries: [entry], historyEnabled: true });
-      }
-      // Use the same single-device selection as the dock, including when the
-      // all-devices selection has filtered a stale local device.
-      devices.add(local.source);
-      requested.set(local.source, { entries: local.entries, historyEnabled: true });
-    }
-    if (dockEnabled) {
-      const selection = settings?.liveTokenRateScope === 'device' ? local : all;
-      desktopScope = selection.source;
-      if (!requested.has(desktopScope)) {
-        const historyEnabled = showWidget || (settings?.edgeDockEnabled !== false
-          && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate'));
-        requested.set(desktopScope, { entries: selection.entries, historyEnabled });
-      }
-    }
-  }
-
-  for (const key of desktopLiveRateScopes.keys()) {
-    if (!requested.has(key)) desktopLiveRateScopes.delete(key);
-  }
-  const localDevice = stats?.devices?.find(device => device.deviceId === settings?.deviceId);
-  const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
-  // The local scope can switch from aggregate counters to the device's own counters.
-  const usesAggregateFallback = !tokenRateApi.isSharedSyncMode(settings?.hubMode) && !localDevice?.periods?.today;
-  const localContext = JSON.stringify([source, collectedClients, usesAggregateFallback]);
-  const aliases = JSON.stringify([settings?.modelAliases, settings?.modelAliasGrouping]);
-  const aliasesChanged = aliases !== desktopLiveRateAliases;
-  desktopLiveRateAliases = aliases;
-  const readings = new Map();
-  for (const [key, { entries, historyEnabled }] of requested) {
-    const remoteDevice = devices.has(key) && key !== localScope;
-    const context = remoteDevice ? source : localContext;
-    readings.set(key, desktopLiveRateSample(key, entries, context, { accounting, aliasesChanged, historyEnabled }));
-  }
-
+function scheduleDesktopLiveRateExpiry(expiresAt) {
   if (desktopLiveRateTimer) clearTimeout(desktopLiveRateTimer);
   desktopLiveRateTimer = null;
   // Repaint when a headline goes idle or clears, or a chart point expires.
-  const expiresAt = Math.min(...[...desktopLiveRateScopes.values()].flatMap(({ tracker, history }) =>
-    [tracker.nextExpiryAt(), history.nextExpiryAt()].filter(Boolean)));
   if (Number.isFinite(expiresAt)) {
     desktopLiveRateTimer = setTimeout(() => {
       desktopLiveRateTimer = null;
       repaintDockSurfaces();
     }, Math.max(0, expiresAt - Date.now()) + 20);
   }
-  return {
-    desktop: readings.get(desktopScope) || emptyDesktopLiveRate,
-    dashboard: {
-      all: readings.get(allScope) || emptyDesktopLiveRate,
-      devices: Object.fromEntries([...devices].map(key => [key.slice('device:'.length), readings.get(key)]))
-    }
-  };
 }
 
 function sendDesktopLiveRateToWidget() {
@@ -6104,8 +6005,21 @@ function updateDesktopLiveRate(
   const acceptAccounting = accounting && !(mode === 'local' && stats?.nativeRangesPending === true);
   if (acceptAccounting) desktopLiveRateAccounting = stats ? { source, stats } : null;
   else if (!stats || desktopLiveRateAccounting?.source !== source) desktopLiveRateAccounting = null;
-  const dashboardEnabled = settings?.dashboardShowVelocity !== false && dashboardWindow && !dashboardWindow.isDestroyed();
-  const { desktop, dashboard } = projectDesktopLiveRates(desktopLiveRateAccounting?.stats, source, acceptAccounting, dashboardEnabled);
+  const dashboardEnabled = settings?.dashboardShowVelocity !== false && !!dashboardWindow && !dashboardWindow.isDestroyed();
+  const demand = desktopLiveRateDemand();
+  const accepted = desktopLiveRateAccounting?.stats;
+  const { desktop, dashboard, expiresAt } = projectDesktopLiveRates({
+    stats: accepted && (demand !== 'none' || dashboardEnabled) ? electronPresentationStats(accepted) : null,
+    deviceId: settings?.deviceId,
+    hubMode: settings?.hubMode,
+    source,
+    aliases: JSON.stringify([settings?.modelAliases, settings?.modelAliasGrouping]),
+    accounting: acceptAccounting,
+    desktop: demand,
+    deviceOnly: settings?.liveTokenRateScope === 'device',
+    dashboardEnabled
+  });
+  scheduleDesktopLiveRateExpiry(expiresAt);
   const key = JSON.stringify(desktop);
   const changed = key !== desktopLiveRateKey;
   if (changed) {
@@ -6558,31 +6472,11 @@ function sendStatsPresentationToRenderer(options = {}) {
   const wantsMain = Boolean(mainWindow && !mainWindow.isDestroyed() && (options.force === true || mainWindowStatsPushWanted()));
   const wantsDashboard = dashboardStatsPushWanted();
   if (!wantsMain && !wantsDashboard) return false;
-  const visibleStats = electronPresentationStats(latestStats);
-  const copy = rendererSnapshots.stamp(latestStats, rendererStats(visibleStats), visibleStats);
-  const message = {
-    event: 'stats',
-    data: { type: 'stats', reason: 'presentation', mode, stats: copy }
-  };
-  let delivered = false;
-  if (wantsMain) {
-    try {
-      mainWindow.webContents.send('stats:push', message);
-      const fingerprint = fingerprintStats(copy);
-      if (fingerprint) lastRendererStatsFingerprint = fingerprint;
-      delivered = true;
-    } catch (_) {
-      lastRendererStatsFingerprint = null;
-    }
-  }
-  if (wantsDashboard) {
-    try {
-      const dashboardStats = { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
-      dashboardWindow.webContents.send('stats:push', { ...message, data: { ...message.data, stats: dashboardStats } });
-      delivered = true;
-    } catch (_) {}
-  }
-  return delivered;
+  return deliverStatsPush(prepareStatsPush({
+    payload: { event: 'stats', data: { type: 'stats', reason: 'presentation', mode, stats: latestStats } },
+    visibleStats: electronPresentationStats(latestStats), snapshots: rendererSnapshots,
+    previous: lastRendererStatsFingerprint, widget: wantsMain, dashboard: wantsDashboard
+  }));
 }
 
 function refreshLimitStatsPresentation() {
@@ -6655,9 +6549,9 @@ function windowsFontContext(locale) {
 
 // `isStillCurrent`, when given, is re-checked after the wait: see
 // deferredWindowSend.js.
-function sendMainWindowEvent(channel, payload, isStillCurrent) {
+function sendMainWindowEvent(channel, payload, isStillCurrent, onSent) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  sendWhenRendererReady(mainWindow.webContents, channel, payload, isStillCurrent);
+  sendWhenRendererReady(mainWindow.webContents, channel, payload, isStillCurrent, onSent);
 }
 
 async function refreshFromTray() {
@@ -9561,13 +9455,11 @@ app.whenReady().then(() => {
     // is down that this read is the only thing still arriving from the hub.
     maybeAdoptSharedSubscriptionRevision(stats);
     const visibleStats = electronPresentationStats(stats);
-    const copy = rendererSnapshots.stamp(stats, rendererStats(visibleStats), visibleStats);
+    const dashboard = Boolean(dashboardWindow && !dashboardWindow.isDestroyed() && event?.sender === dashboardWindow.webContents);
+    const copy = stampRendererStats(rendererSnapshots, stats, visibleStats, dashboard);
     if (event?.sender && mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) {
       const fingerprint = fingerprintStats(copy);
       if (fingerprint) lastRendererStatsFingerprint = fingerprint;
-    }
-    if (dashboardWindow && !dashboardWindow.isDestroyed() && event?.sender === dashboardWindow.webContents) {
-      return { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
     }
     return copy;
   });

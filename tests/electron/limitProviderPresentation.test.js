@@ -1032,7 +1032,7 @@ test('limit percent tray mode renders provider icons into a generated tray image
   assert.match(maybeUpdateBarsIcon, /TokenMonitorTrayText\.isGeneratedTrayIconMode\(mode\)/);
   assert.match(maybeUpdateBarsIcon, /edgeDockAvailable\(\) && state\.settings\?\.edgeDockEnabled === true\) edgeDockComposer\?\.render\(\)/);
   assert.match(maybeUpdateBarsIcon, /state\.settings\?\.notchEnabled === true\) notchItemsComposer\?\.render\(\)/);
-  assert.match(maybeUpdateBarsIcon, /trayDataUrlForMode\(mode, 44, colors, \{ trayInk: true \}\)/);
+  assert.match(maybeUpdateBarsIcon, /trayDataUrlForMode\(mode, 44, colors, \{ trayInk: true, skipCustomFrame \}\)/);
   // The tray ink must come from the platform-aware helper, not the app theme:
   // macOS needs the black its template inversion expects, while a dark Windows
   // taskbar needs light ink or the icon disappears into it.
@@ -1053,7 +1053,7 @@ test('limit percent tray mode renders provider icons into a generated tray image
 test('hidden Settings keeps the custom tray clock running without refreshing composer DOM', async () => {
   const app = readRendererFile('app.js');
   const syncClock = functionBody(app, 'syncCustomTrayClockTimer', 'refreshTrayComposers');
-  const maybeUpdateBarsIcon = `async ${functionBody(app, 'maybeUpdateBarsIcon', 'loadImage')}`;
+  const maybeUpdateBarsIcon = functionBody(app, 'customTrayFrame', 'trayComposerProviderIcon');
   const intervals = [];
   let bubbleRenders = 0;
   let scheduledRenders = 0;
@@ -1093,6 +1093,66 @@ test('hidden Settings keeps the custom tray clock running without refreshing com
   await intervals[0].callback();
   assert.equal(bubbleRenders, 0);
   assert.equal(scheduledRenders, 1);
+});
+
+test('macOS tray skips unchanged resolved pixels and coalesces burst updates to the latest reading', async () => {
+  const app = readRendererFile('app.js');
+  const bitmapCode = functionBody(app, 'customTrayFrame', 'trayComposerProviderIcon');
+  const providerCode = functionBody(app, 'customTrayItemProvider', 'renderCustomTrayItemCanvas');
+  const timers = new Map();
+  const written = [];
+  let now = 0;
+  let paintCount = 0;
+  let timerId = 0;
+  const rate = { type: 'text', metric: 'liveTokenRate', fontStyle: 'normal', text: '40 tok/s', available: true };
+  const icon = { type: 'icon', provider: 'codex' };
+  const context = {
+    isSettingsSurfaceVisible: () => false,
+    syncTrayProviderIconDemand() {},
+    syncCustomTrayClockTimer() {},
+    trayLayoutApi: { liveTokenRateItems: () => [rate] },
+    trayProviderImages: {},
+    state: { appInfo: { platform: 'darwin' }, settings: { trayContent: 'custom', trayCustomLayout: {} } },
+    performance: { now: () => now },
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, due: now + delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    window: {
+      TokenMonitorTrayText: require('../../src/shared/trayText'),
+      tokenMonitor: { async setTrayIcons(icons) { written.push(icons.custom); } }
+    },
+    trayDataUrlForMode(_mode, _size, _colors, options) {
+      if (options.skipCustomFrame?.([icon, rate], false)) return undefined;
+      paintCount++;
+      return rate.text;
+    }
+  };
+  const update = vm.runInNewContext(`${providerCode}\n${bitmapCode}\nmaybeUpdateBarsIcon`, context);
+  await update({ coalesceLiveRate: true });
+  rate.liveTokenRate = { speed: 40.1 };
+  await update();
+  assert.equal(paintCount, 1, 'new accounting metadata with the same ink does not touch the canvas');
+  assert.deepEqual(written, ['40 tok/s']);
+
+  now = 100;
+  rate.text = '42 tok/s';
+  await update({ coalesceLiveRate: true });
+  now = 500;
+  rate.text = '50 tok/s';
+  await update({ coalesceLiveRate: true });
+  assert.equal(paintCount, 1);
+  assert.equal(timers.size, 1);
+  const [id, { callback, due }] = [...timers][0];
+  assert.equal(due, 1000);
+  timers.delete(id);
+  now = due;
+  callback();
+  assert.deepEqual(written, ['40 tok/s', '50 tok/s']);
+
+  context.trayProviderImages.codex = {};
+  await update();
+  rate.available = false;
+  await update();
+  assert.equal(paintCount, 4, 'an arriving provider mark and the idle ink each invalidate the frame immediately');
 });
 
 test('provider tray badges are opt-in and keep monochrome assets visible', () => {
@@ -4048,7 +4108,7 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
 test('the settings row is titled by account and carries the plan name in its meta', () => {
   const app = readRendererFile('app.js');
   const accountLabel = functionBody(app, 'subscriptionRowAccountLabel', 'subscriptionRowMeta');
-  const title = `${accountLabel}\n${functionBody(app, 'subscriptionRecordTitle', 'subscriptionRecordDetail')}`;
+  const title = `${accountLabel}\n${functionBody(app, 'subscriptionRecordTitle', 'subscriptionRowAccountLabel')}`;
   const meta = functionBody(app, 'subscriptionRowMeta', 'subscriptionSettingsGroupLabel');
 
   // The service heading above the rows names the provider, so a row leads with

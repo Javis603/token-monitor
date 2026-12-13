@@ -11,12 +11,13 @@
 // finishes, a real collection may already have published newer numbers, and
 // delivering the queued snapshot then would move the UI backwards until the
 // next push, which in a connected session can be minutes away.
-function sendWhenRendererReady(contents, channel, payload, isStillCurrent) {
+function sendWhenRendererReady(contents, channel, payload, isStillCurrent, onSent) {
   if (!contents || contents.isDestroyed?.()) return;
   const deliver = () => {
     if (contents.isDestroyed?.()) return;
     if (typeof isStillCurrent === 'function' && !isStillCurrent()) return;
-    try { contents.send(channel, payload); } catch (_) {}
+    try { contents.send(channel, payload); } catch (_) { return; }
+    onSent?.();
   };
   if (contents.isLoading()) contents.once('did-finish-load', deliver);
   else deliver();
