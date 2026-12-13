@@ -2029,6 +2029,11 @@ function providerUsageNode(usage) {
   return node;
 }
 
+/** @typedef {NonNullable<Parameters<typeof import('../liveRateCard').describe>[0]['sample']>} RateSample */
+/** @param {HTMLElement} card
+ * @param {{ rate: number | null, rateMode: 'speed' | 'burn', speed: number | null, burn: number | null,
+ *   idle: boolean, deviceCount: number, rateDevices: RateSample['devices'],
+ *   rateHistory: Parameters<typeof import('../liveRateCard').render>[1]['history'] }} cell */
 function appendLiveRate(card, cell) {
   card.classList.add('live-rate-card');
   const sample = cell.rate === null || cell.rate === undefined ? null : {
@@ -2040,7 +2045,9 @@ function appendLiveRate(card, cell) {
     t, locale: state.locale, compactUnits: appearance().compactTokenUnits,
     sample, mode: cell.rateMode
   });
-  const { figure, unitNode } = cardApi.render(card, { t, details, history: cell.rateHistory });
+  const { figure, unitNode } = cardApi.render(card, {
+    t, details, history: cell.rateHistory, resolve: cardDom.resolve, animate: !prefersReducedMotion()
+  });
   // Read the reconciled figure so a retained button uses the currently shown mode.
   activateOnPress(figure, () => {
     unitNode.textContent = t(figure.dataset.rateMode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');
@@ -2602,6 +2609,10 @@ function deferBubbleRender() {
 }
 
 bridge.onRender(render);
+reducedMotionMedia?.addEventListener?.('change', () => {
+  if (surface !== 'bubble' || state.payload?.cell?.metric !== 'liveRate') return;
+  if (motionPreferenceApi.normalize(appearance().reduceMotion) === 'system') render(state.payload);
+});
 if (dockHistory) {
   bridge.onLimitHistoryChanged(() => {
     if (!inlineHistory || pendingHistory) return;

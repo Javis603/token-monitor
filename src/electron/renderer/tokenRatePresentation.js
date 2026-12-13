@@ -354,6 +354,7 @@
     return { getSample, nextExpiryAt, observe, reset };
   }
 
+  const LIVE_RATE_MAX_POINTS = 60;
   const LIVE_RATE_HISTORY_MS = 5 * 60 * 1000;
 
   // Ephemeral display history, fed only by real matched-counter observations.
@@ -379,12 +380,19 @@
     return { observe, getSamples, reset, nextExpiryAt };
   }
 
+  /**
+   * @param {ReadonlyArray<{ at: number, speed: number, burn: number }>} samples
+   * @param {number} now
+   * @param {'speed' | 'burn'} mode
+   * @returns {{ points: Array<{ at: number, x: number, y: number }>, peak: number }}
+   */
   function liveTokenRateChart(samples, now, mode) {
-    const visible = samples.filter(sample => sample.at >= now - LIVE_RATE_HISTORY_MS && sample.at <= now).slice(-60);
+    const visible = samples.filter(sample => sample.at >= now - LIVE_RATE_HISTORY_MS && sample.at <= now).slice(-LIVE_RATE_MAX_POINTS);
     const peak = Math.max(1, ...visible.map(sample => mode === 'burn' ? sample.burn : sample.speed));
-    // This compact sparkline represents sample order, not elapsed wall time.
+    // The initial SVG uses sample order. The scrolling plot positions points by timestamp.
     // A lone observation stays at the endpoint; never fabricate earlier points.
     const points = visible.map((sample, index) => ({
+      at: sample.at,
       x: visible.length > 1 ? index / (visible.length - 1) * 144 : 144,
       y: 58 - (mode === 'burn' ? sample.burn : sample.speed) / peak * 48
     }));
@@ -687,6 +695,8 @@
     createTokenRateBoostController,
     isSharedSyncMode,
     liveTokenRateTooltipEntries,
+    LIVE_RATE_HISTORY_MS,
+    LIVE_RATE_MAX_POINTS,
     liveTokenRateChart,
     liveTokenRateChartSvg,
     positiveNumber,

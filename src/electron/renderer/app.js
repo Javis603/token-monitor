@@ -1385,7 +1385,9 @@ function renderLiveTokenRate(openingCard = false) {
     const body = els.liveTokenRateCardBody;
     const scrollTop = openingCard ? 0 : body.scrollTop;
     const next = body.ownerDocument.createElement('div');
-    const { figure, title } = cardApi.render(next, { t, details, history });
+    const { figure, title } = cardApi.render(next, {
+      t, details, history, resolve: rendererDom.resolve, opening: openingCard, animate: !prefersReducedMotion()
+    });
     title.id = 'liveTokenRateCardTitle';
     window.TokenMonitorPressActivation.activateOnPress(figure, toggleTokenRateMode);
     rendererDom.reconcileChildren(body, [...next.childNodes]);
@@ -17241,6 +17243,7 @@ for (const input of els.reduceMotionInputs || []) {
   input.addEventListener('change', async () => {
     if (!input.checked) return;
     state.settings.reduceMotion = applyReduceMotionPreference(input.value);
+    if (els.liveTokenRateCard.matches(':popover-open')) renderLiveTokenRate();
     pluginViewHost?.refreshMotion();
     await saveAppearanceFromControls();
   });
@@ -17917,6 +17920,7 @@ window.tokenMonitor.codex.onActiveAccount?.((account) => {
 reducedMotionMedia?.addEventListener?.('change', () => {
   if (motionPreferenceApi.normalize(state.settings?.reduceMotion) !== 'system') return;
   applyReduceMotionPreference('system');
+  if (els.liveTokenRateCard.matches(':popover-open')) renderLiveTokenRate();
 });
 
 // The main process sends tray navigation as soon as did-finish-load fires,

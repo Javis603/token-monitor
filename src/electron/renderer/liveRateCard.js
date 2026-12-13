@@ -53,10 +53,144 @@
     return { mode, unit, hasSample, live, value, reading, secondary: secondary.join(' · '), entries };
   }
 
+  const MIN_SPAN_MS = 60_000;
+  const COAST_MS = 30_000;
+  const BRAKE_MS = 4_000;
+  const STOP_MS = COAST_MS + BRAKE_MS;
+  // Linear deceleration covers half the distance of constant-speed scrolling.
+  const STOP_DISTANCE_MS = COAST_MS + BRAKE_MS / 2;
+  /** @typedef {{ at: number, y: number }} PlotPoint */
+  /** @typedef {{ mode: RateMode, points: PlotPoint[], scope?: string, line?: Animation, area?: Animation, halo?: Animation,
+   *   dot?: Animation, from?: number[] }} Plot */
+  /** @type {WeakMap<SVGSVGElement, Plot>} */
+  const plots = new WeakMap();
+
+  // Fit the available readings without stretching the first few seconds across the chart.
+  // While observations accumulate, keep the oldest one in view. At the sample
+  // limit the next update drops that point, so let it scroll off the left.
+  /** @param {PlotPoint[]} series @param {number} elapsed */
+  function plotSpan(series, elapsed) {
+    const duration = series[series.length - 1].at - series[0].at;
+    const growth = series.length < rateApi.LIVE_RATE_MAX_POINTS ? elapsed : 0;
+    return Math.min(rateApi.LIVE_RATE_HISTORY_MS, Math.max(MIN_SPAN_MS, duration + growth));
+  }
+
+  /** @param {SVGSVGElement} svg @param {Plot} next
+   * @param {{ now?: number, live: boolean, animate: boolean, opening?: boolean,
+   *   path: SVGPathElement | null, circle: SVGCircleElement | null,
+   *   area?: SVGPathElement, halo?: SVGCircleElement }} options */
+  function updatePlot(svg, next, { now = Date.now(), live, animate, opening, path, circle, area, halo }) {
+    const previous = plots.get(svg);
+    const sameSource = !opening && previous?.mode === next.mode && previous.scope === next.scope;
+    if (sameSource && animate && previous.line
+        && previous.points.length === next.points.length
+        && next.points.every((p, i) => p.at === previous.points[i].at && p.y === previous.points[i].y)) return;
+    previous?.line?.cancel();
+    previous?.area?.cancel();
+    previous?.halo?.cancel();
+    const progress = previous?.dot?.effect?.getComputedTiming().progress ?? 1;
+    previous?.dot?.cancel();
+    plots.set(svg, next);
+    const { points } = next;
+    if (!path || !circle || points.length < 2) {
+      path?.setAttribute('d', '');
+      area?.setAttribute('d', '');
+      return;
+    }
+
+    const retained = sameSource && points.some(p => p.at === previous.points.at(-1)?.at) ? previous : null;
+    const latest = points[points.length - 1];
+    const age = Math.max(0, now - latest.at);
+    const prior = retained?.points.at(-1);
+    // Match the previous time scale at the start of a transition, including
+    // when a long gap or an expired sample changes the visible time range.
+    const gapMs = prior ? latest.at - prior.at : 0;
+    const braking = Math.min(BRAKE_MS, Math.max(0, gapMs - COAST_MS));
+    const drift = Math.min(COAST_MS, gapMs) + braking - braking ** 2 / (2 * BRAKE_MS);
+    const previousSpan = retained ? plotSpan(retained.points, drift) : 0;
+    const heights = new Map(retained?.points.map(({ at, y }, i) => {
+      const before = retained.from?.[i] ?? y;
+      return [at, before + (y - before) * progress];
+    }));
+    const lastHeight = retained && heights.get(retained.points[retained.points.length - 1].at);
+    const from = points.map(p => heights.get(p.at) ?? lastHeight ?? p.y);
+    // Matching path commands allow Chromium to interpolate the entire trace.
+    // The endpoint settles separately while time advances at a constant speed.
+    /** @param {number} elapsed @param {number[]} [ys] */
+    function trace(elapsed, ys) {
+      const span = plotSpan(points, elapsed);
+      const frame = points.map(({ at, y }, i) => {
+        const retainedPoint = ys && prior && at <= prior.at;
+        const pointSpan = retainedPoint ? previousSpan : span;
+        const origin = retainedPoint ? prior.at + drift : latest.at + elapsed;
+        return { x: 144 * (1 - (origin - at) / pointSpan), y: ys?.[i] ?? y, span: pointSpan };
+      });
+      // Follow a continuous rise or fall, but flatten at peaks, valleys and idle gaps.
+      // The shallower adjacent slope keeps both handles inside the sample range.
+      const slopes = frame.map((p, i) => {
+        if (!i || points[i].at - points[i - 1].at >= 8000) return 0;
+        const a = frame[i - 1];
+        return (p.y - a.y) / (p.x - a.x);
+      });
+      const tangents = slopes.map((left, i) => {
+        const right = slopes[i + 1] ?? 0;
+        return left * right > 0 ? Math.sign(left) * Math.min(Math.abs(left), Math.abs(right)) : 0;
+      });
+      let d = `M${frame[0].x.toFixed(2)},${frame[0].y.toFixed(2)}`;
+      for (let i = 1; i < frame.length; i++) {
+        const a = frame[i - 1], b = frame[i];
+        // Preserve the flat hold across idle gaps instead of drawing a long ramp.
+        const gap = points[i].at - points[i - 1].at;
+        const startX = gap >= 8000 ? b.x - 144 * 1000 / b.span : a.x;
+        if (gap >= 8000) d += ` H${startX.toFixed(2)}`;
+        const inset = (b.x - startX) * 0.14;
+        const y1 = a.y + tangents[i - 1] * inset;
+        const y2 = b.y - tangents[i] * inset;
+        d += ` C${(startX + inset).toFixed(2)},${y1.toFixed(2)} ${(b.x - inset).toFixed(2)},${y2.toFixed(2)} ${b.x.toFixed(2)},${b.y.toFixed(2)}`;
+      }
+      const line = `${d} H144`;
+      return { line, area: `${line} V59 H${frame[0].x.toFixed(2)} Z` };
+    }
+    const end = trace(animate ? STOP_DISTANCE_MS : 0);
+    path.setAttribute('d', end.line);
+    area?.setAttribute('d', end.area);
+    if (!animate || age >= STOP_MS) return;
+    const duration = 500;
+    const start = from[from.length - 1];
+    next.from = from;
+    const frames = [
+      { shape: trace(0, from), offset: 0 },
+      { shape: trace(duration), offset: duration / STOP_MS },
+      // Track the changing scale closely between typical collector updates.
+      { shape: trace(4000), offset: 4000 / STOP_MS },
+      { shape: trace(COAST_MS), offset: COAST_MS / STOP_MS,
+        easing: 'cubic-bezier(0.333333, 0.666667, 0.666667, 1)' },
+      { shape: end, offset: 1 }
+    ];
+    /** @param {SVGPathElement} element @param {'line' | 'area'} layer */
+    function scroll(element, layer) {
+      const keyframes = frames.map(({ shape, ...timing }) => ({ ...timing, d: `path("${shape[layer]}")` }));
+      const motion = element.animate(keyframes, { duration: STOP_MS, fill: 'forwards' });
+      motion.currentTime = age;
+      return motion;
+    }
+    next.line = scroll(path, 'line');
+    if (area) next.area = scroll(area, 'area');
+    if (live && age < duration) {
+      const positions = [{ cy: `${start}px` }, { cy: `${latest.y}px` }];
+      next.dot = circle.animate(positions, duration);
+      next.dot.currentTime = age;
+      if (halo) {
+        next.halo = halo.animate(positions, duration);
+        next.halo.currentTime = age;
+      }
+    }
+  }
+
   /** @param {HTMLElement} card
    * @param {{ t: Translate, details: ReturnType<typeof describe>, history: HistoryPoint[],
-   *           now?: number }} options */
-  function render(card, { t, details, history, now = Date.now() }) {
+   *           now?: number, resolve?: (svg: SVGSVGElement) => SVGSVGElement, animate?: boolean, opening?: boolean }} options */
+  function render(card, { t, details, history, now = Date.now(), resolve, animate = false, opening = false }) {
     const document = card.ownerDocument;
     /** @template {keyof HTMLElementTagNameMap} Tag
      * @param {Tag} tag @param {string} className @param {string} [text] */
@@ -96,7 +230,18 @@
 
     const chart = node('div', 'live-rate-chart');
     const { points } = rateApi.liveTokenRateChart(history, now, mode);
-    chart.append(rateApi.liveTokenRateChartSvg(document, points, t('edgeDock.rate.history', { unit })));
+    const svg = rateApi.liveTokenRateChartSvg(document, points, t('edgeDock.rate.history', { unit }));
+    chart.append(svg);
+    if (resolve) {
+      queueMicrotask(() => {
+        const retained = resolve(svg);
+        updatePlot(retained, { mode, points }, {
+          now, live, animate, opening,
+          path: retained.querySelector('path:not(.live-rate-chart-baseline)'),
+          circle: retained.querySelector('circle')
+        });
+      });
+    }
     overview.append(headline, chart);
     card.replaceChildren(header, overview);
 
@@ -120,7 +265,7 @@
     return { figure, unitNode, title };
   }
 
-  const api = { describe, formatRate, render };
+  const api = { describe, formatRate, render, updatePlot };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) Object.assign(root, { TokenMonitorLiveRateCard: api });
 })();

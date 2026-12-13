@@ -1727,36 +1727,24 @@ function renderVelocity(overview) {
       svg = els.velocitySpark.querySelector('svg.dash-vel-svg');
     }
     const pts = vel.points || [];
-    const lineD = pts.length > 1
-      ? pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ')
-      : '';
     const lastPt = pts.at(-1);
-    const areaD = lineD && lastPt
-      ? `${lineD} L${lastPt.x.toFixed(2)},59 L${pts[0].x.toFixed(2)},59 Z`
-      : '';
-    const areaEl = svg?.querySelector('.dash-velocity-area');
-    const lineEl = svg?.querySelector('.dash-velocity-line');
-    const haloEl = svg?.querySelector('.dash-velocity-endpoint-halo');
-    const dotEl = svg?.querySelector('.dash-velocity-endpoint');
-    areaEl?.setAttribute('d', areaD);
-    lineEl?.setAttribute('d', lineD);
+    const halo = svg.querySelector('.dash-velocity-endpoint-halo');
+    const circle = svg.querySelector('.dash-velocity-endpoint');
+    circle.setAttribute('opacity', lastPt ? '1' : '0');
+    halo.setAttribute('opacity', lastPt && live ? '0.25' : '0');
     if (lastPt) {
-      const cx = lastPt.x.toFixed(2);
-      const cy = lastPt.y.toFixed(2);
-      dotEl?.setAttribute('cx', cx);
-      dotEl?.setAttribute('cy', cy);
-      dotEl?.setAttribute('opacity', '1');
-      if (live) {
-        haloEl?.setAttribute('cx', cx);
-        haloEl?.setAttribute('cy', cy);
-        haloEl?.setAttribute('opacity', '0.25');
-      } else {
-        haloEl?.setAttribute('opacity', '0');
+      for (const marker of [circle, halo]) {
+        marker.setAttribute('cx', '144');
+        marker.setAttribute('cy', lastPt.y.toFixed(2));
       }
-    } else {
-      dotEl?.setAttribute('opacity', '0');
-      haloEl?.setAttribute('opacity', '0');
     }
+    window.TokenMonitorLiveRateCard.updatePlot(svg, {
+      mode: vel.rateMode, points: pts, scope: state.selectedDeviceId
+    }, {
+      now: Date.now(), live, animate: !prefersReducedMotion(), circle, halo,
+      path: svg.querySelector('.dash-velocity-line'),
+      area: svg.querySelector('.dash-velocity-area')
+    });
   }
 
   if (els.velocityModels) {
