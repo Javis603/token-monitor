@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const { createDefaultSettings } = require('../../src/electron/settings/defaults.mts');
