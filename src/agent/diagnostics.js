@@ -61,6 +61,7 @@ async function scannerVersion() {
 
 async function doctor(settings) {
   const { deviceId, hubUrl, secret, clients, selectedClients } = settings;
+  if (process.stdout.isTTY) console.log(require('./brand').agentTitle() + '  Agent diagnostics\n');
   console.log(`Node ${process.version}  ·  Device ${deviceId}`);
   console.log(`Hub ${normalizeHubUrl(hubUrl) || '(invalid URL)'}  ·  Secret ${secret ? 'set' : 'unset'}`);
   const csv = selectedClients?.join(',') ?? seedAgentClients(clientsCsvForSetting(clients), { persist: false });

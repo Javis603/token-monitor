@@ -68,6 +68,8 @@ test('help, version, invalid commands and unattended setup never enter the colle
   assert.equal(cli(t, 'typo').status, 1);
   assert.equal(cli(t, 'once', 'preview').status, 1);
   assert.equal(cli(t, '--hub=http://localhost', 'preview').status, 1);
+  assert.match(cli(t, '--sync-session-titles', 'preview').stderr, /Expected a boolean/);
+  assert.match(cli(t, '--limits=doctor').stderr, /Expected a boolean/);
   const unattended = cli(t, 'setup');
   assert.equal(unattended.status, 1);
   assert.match(unattended.stderr, /terminal/);

@@ -36,7 +36,7 @@ test('agent CLI ensures the pinned binary before starting collection', () => {
   assert.equal(packageJson.scripts.agent, 'node src/agent/cli.js');
   assert.equal(packageJson.scripts['agent:once'], 'node src/agent/cli.js once');
   const cli = fs.readFileSync(path.resolve(__dirname, '../../src/agent/cli.js'), 'utf8');
-  assert.match(cli, /await ensureVendoredTokscale\([\s\S]*?useAgentScanner\(scanner\.targetBinPath\);\s*\}\s+require\('\.\/agent'\)/);
+  assert.match(cli, /await ensureVendoredTokscale\([\s\S]*?useAgentScanner\(scanner\.targetBinPath\);[\s\S]*?require\('\.\/agent'\)/);
 });
 
 test('ordinary install-adjacent scripts do not pull the vendored binary', () => {

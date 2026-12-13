@@ -15,7 +15,7 @@ Usage: ${withArgs} [command] [options]
 ${installed ? `  agent      Start the Agent dashboard (plain logs outside a terminal)
   hub        Start the standalone Hub (see tm hub --help)
   update     Update the CLI with npm (--check only checks)
-` : ''}  setup      Configure the Hub, device and tracked tools in a terminal
+` : ''}  setup      ${installed ? 'Choose the default role and configure it' : 'Configure the Agent'} in a terminal
   doctor     Check local sources, scanner and Hub access without uploading
   run        Continuously collect and sync (never prompts)
   once       Upload one snapshot and exit
@@ -48,38 +48,47 @@ async function main(argv) {
   }
   // The legacy flag parser ignores stray positionals. Never let a misplaced
   // preview or doctor silently turn into a real upload.
+  const booleanOptions = new Set([
+    'watch', 'limits', 'limitsEnabled', 'history', 'historyEnabled', 'syncSessionTitles', 'sync-session-titles',
+    'projects', 'projectsEnabled', 'sessionArchive', 'sessionUsageArchiveEnabled', 'wslScan', 'wslScanEnabled',
+    'opencode-local-limits', 'opencodeLocalLimits', 'opencodeLocalLimitsEnabled',
+    'opencode-ambient', 'opencodeAmbient', 'opencodeAmbientEnabled'
+  ]);
   for (let i = command ? 1 : 0; i < argv.length; i++) {
     if (!argv[i].startsWith('--')) throw new Error('Put the command before options. Run ' + withArgs + ' --help.');
-    if (!argv[i].includes('=') && !argv[i + 1]?.startsWith('--') && !['--once', '--dry-run', '--dryRun'].includes(argv[i])) i++;
+    const [key, inline] = argv[i].slice(2).split(/=(.*)/s);
+    if (['once', 'dry-run', 'dryRun'].includes(key)) continue;
+    const value = inline ?? (argv[i + 1]?.startsWith('--') ? undefined : argv[i + 1]);
+    if (booleanOptions.has(key) && value !== undefined && !/^(0|1|true|false|on|off|yes|no)$/i.test(value.trim())) {
+      throw new Error('Expected a boolean for --' + key + '. Put the command before options.');
+    }
+    if (inline === undefined && value !== undefined) i++;
   }
   const interactive = process.stdin.isTTY && process.stdout.isTTY && !process.env.CI;
   if (command === 'setup' && (!interactive || argv.length > 1)) {
     throw new Error('Run setup in a terminal without options. For automation use environment variables.');
   }
   loadDotEnv();
-  if (command === 'setup' || command === 'doctor' || (!argv.length && interactive)) {
+  let localDevice;
+  if (command === 'setup' || command === 'doctor' || (!argv.length && (interactive || installed))) {
     const file = settingsPath();
     const saved = readSettings(file);
     if (command === 'doctor') {
       const { doctor } = require('./diagnostics');
       return doctor(resolveSettings(parseArgs(argv), process.env, saved));
     }
-    if (command === 'setup' || (!saved && !process.env.TOKEN_MONITOR_HUB_URL && !process.env.TOKEN_MONITOR_SECRET)) {
-      if (installed && !explicitAgent && !command) {
-        const ui = require('@clack/prompts');
-        const role = await ui.select({
-          message: 'What would you like to run?',
-          options: [
-            { value: 'agent', label: 'Agent', hint: 'Track this device and sync to a Hub' },
-            { value: 'hub', label: 'Hub', hint: 'Receive usage. Run tm agent in another terminal to track this device too' }
-          ]
-        });
-        if (ui.isCancel(role)) {
-          process.exitCode = 130;
-          return;
-        }
-        if (role === 'hub') return require('./hubCli').startHub([]);
+    const needsSetup = !saved && !process.env.TOKEN_MONITOR_HUB_URL && !process.env.TOKEN_MONITOR_SECRET;
+    if (installed && !explicitAgent) {
+      const { readRole, configureRole } = require('./roles');
+      const config = readRole();
+      if (command === 'setup' || (interactive && !config && needsSetup)) {
+        if (!await configureRole(config, saved)) process.exitCode = 130;
+        return;
       }
+      if (config?.role === 'hub') return require('./hubCli').startHub([]);
+      if (config?.role === 'both') localDevice = config.deviceId;
+    }
+    if (!localDevice && (command === 'setup' || (interactive && needsSetup))) {
       const { setup } = require('./setup');
       if (!await setup(file, saved, process.env)) process.exitCode = 130;
       return;
@@ -105,7 +114,11 @@ async function main(argv) {
   if (installed && scanner.targetBinPath) {
     require('../shared/collector').useAgentScanner(scanner.targetBinPath);
   }
-  require('./agent');
+  if (localDevice) await require('./hubCli').startHub([], localDevice);
+  try { require('./agent'); } catch (error) {
+    if (localDevice) await require('./hubCli').getCombined().info.hub.stop();
+    throw error;
+  }
 }
 
 if (require.main === module) {

@@ -496,6 +496,9 @@ jobs:
           overwrite: true
 
   cli-publish:
+    concurrency:
+      group: token-monitor-cli-npm
+      cancel-in-progress: false
     needs: cli-package
     if: needs.cli-package.outputs.plan == 'publish'
     runs-on: ubuntu-latest
@@ -518,4 +521,12 @@ jobs:
           set -euo pipefail
           file="token-monitor-cli-${GITHUB_REF_NAME#v}.tgz"
           test "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" = "$EXPECTED_INTEGRITY"
+          # Another release may have completed while this job was queued.
+          latest=$(npm view token-monitor-cli dist-tags.latest --registry=https://registry.npmjs.org --prefer-online)
+          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$latest" == "$version" || "$(printf '%s\n' "$latest" "$version" | sort -V | tail -1)" == "$latest" ]]; then
+            echo "Skipping $version because npm latest is already $latest."
+            exit 0
+          fi
           npm publish "./$file" --registry=https://registry.npmjs.org --access public --tag latest --ignore-scripts

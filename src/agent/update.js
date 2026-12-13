@@ -48,6 +48,11 @@ async function latestRelease(run = npm) {
   }
   let info;
   try { info = JSON.parse(output); } catch { /* validated below */ }
+  // npm 12 wraps even a single matching version in an array.
+  if (Array.isArray(info) && info.length === 1) info = info[0];
+  if (info === '0.0.0-stage' || info?.version === '0.0.0-stage') {
+    throw new Error('No public release found for token-monitor-cli yet. The npm package is staged.');
+  }
   // Catch a registry pointing at an unrelated package with the same name.
   if (typeof info?.version !== 'string' || semver.valid(info.version) !== info.version || info['repository.url'] !== repository.url) {
     throw new Error('Unexpected npm package metadata. Check your registry before updating.');

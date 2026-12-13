@@ -8,6 +8,8 @@ The headless agent runs the collector independently of the desktop app. It scans
 
 Build a standalone CLI with `npm run pack:cli` in the checkout. Copy the resulting tarball from `dist/cli/` to the target machine and run `npm install -g /path/to/token-monitor-cli.tgz` with its actual path. Run `tm` for first-time setup. In the source examples below, replace `npm run agent --` or `npm run --silent agent --` with `tm`. The installed command ignores the working directory’s `.env`.
 
+Use `tm setup` to choose Agent, Hub or Agent + Hub. Then `tm` starts the saved role. In combined mode the Agent syncs to the local Hub. Press Tab to switch dashboards or q to stop both.
+
 For a global npm installation, use `tm update --check` to check the registry and `tm update` to upgrade both the Agent and Hub. Stop the processes before updating and restart them afterwards. Set `TOKEN_MONITOR_UPDATE_CHECK=0` to disable the automatic dashboard check.
 
 ## When to use it

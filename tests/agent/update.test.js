@@ -89,3 +89,16 @@ test('dashboard follows the desktop launch delay, cooldown and hourly outdated c
   assert.equal(queries, 4);
   assert.deepEqual(notices, [null, latest, latest]);
 });
+
+test('npm placeholder is not a CLI release even when npm returns just the version', async () => {
+  for (const response of ['0.0.0-stage', { version: '0.0.0-stage' }]) {
+    await assert.rejects(updateCli([], { run: async () => JSON.stringify(response) }), /No public release/);
+  }
+});
+
+test('npm 12 single-version arrays work but ambiguous results are rejected', async () => {
+  const logs = [];
+  await updateCli(['--check'], { run: async () => '[' + metadata() + ']', log: line => logs.push(line) });
+  assert.ok(logs.some(line => line.includes(latest)));
+  await assert.rejects(updateCli([], { run: async () => '[' + metadata() + ',' + metadata() + ']' }), /Unexpected/);
+});

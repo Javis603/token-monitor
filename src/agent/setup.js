@@ -43,8 +43,8 @@ async function promptConnection(ui, saved) {
   }
 }
 
-async function setup(file, saved, env, ui = require('@clack/prompts')) {
-  ui.intro(agentTitle() + '  /  Agent setup');
+async function setup(file, saved, env, ui = require('@clack/prompts'), showTitle = true) {
+  if (showTitle) ui.intro(agentTitle() + '  Agent setup');
   const overrides = ['HUB_URL', 'SECRET', 'DEVICE_ID', 'CLIENTS']
     .map(key => 'TOKEN_MONITOR_' + key)
     .filter(key => env[key] || (['TOKEN_MONITOR_CLIENTS', 'TOKEN_MONITOR_SECRET'].includes(key) && env[key] !== undefined));

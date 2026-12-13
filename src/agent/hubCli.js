@@ -3,9 +3,11 @@
 const path = require('node:path');
 const { sharedDataDir } = require('../shared/config');
 
-function startHub(argv) {
+let combined;
+
+async function startHub(argv, localDevice) {
   if (argv.includes('--help') || argv.includes('-h')) {
-    console.log(`Usage: tm hub [--host HOST] [--port PORT] [--dataFile PATH]
+    console.log(`Usage: tm hub [--host HOST] [--port PORT] [--dataFile PATH] [--plain]
 
 Start the standalone Hub without scanning this device.
 Without TOKEN_MONITOR_SECRET the Hub listens on localhost only.
@@ -16,12 +18,51 @@ Options: --persistIntervalMs MS, --staleAfterMs MS, --sync-session-titles true|f
   // Reject unknown flags and missing values so a missing secret cannot
   // become a literal "true" credential.
   const options = {
-    host: { type: 'string' }, port: { type: 'string' }, dataFile: { type: 'string' },
+    plain: { type: 'boolean' }, host: { type: 'string' }, port: { type: 'string' }, dataFile: { type: 'string' },
     secret: { type: 'string' }, persistIntervalMs: { type: 'string' }, staleAfterMs: { type: 'string' },
     syncSessionTitles: { type: 'string' }, 'sync-session-titles': { type: 'string' }
   };
   const { values } = require('node:util').parseArgs({ args: argv, options });
-  require('../hub/server').runStandalone(values, path.join(sharedDataDir(), 'hub', 'devices.sqlite'));
+  const { runStandalone, standaloneOptions, createHub } = require('../hub/server');
+  const saved = require('./roles').readRole()?.hub;
+  const file = path.join(sharedDataDir(), 'hub', 'devices.sqlite');
+  const args = {
+    host: process.env.TOKEN_MONITOR_HOST || saved?.host,
+    port: process.env.TOKEN_MONITOR_PORT || saved?.port,
+    secret: process.env.TOKEN_MONITOR_SECRET ?? saved?.secret,
+    ...values
+  };
+  const interactive = process.stdin.isTTY && process.stdout.isTTY && !process.env.CI && process.env.TERM !== 'dumb';
+  if (!localDevice && (values.plain || !interactive)) return runStandalone(args, file);
+  const opts = standaloneOptions(args, file);
+  if (localDevice && !['127.0.0.1', '0.0.0.0', 'localhost', '::', '::1'].includes(opts.host)) {
+    throw new Error('Agent + Hub needs a loopback or wildcard host. Check TOKEN_MONITOR_HOST.');
+  }
+  const hub = createHub(opts);
+  try {
+    await hub.start();
+    const address = hub.server.address();
+    const host = address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
+    const info = { hub, port: address.port, authenticated: Boolean(opts.secret), device: localDevice };
+    if (localDevice) {
+      combined = { info, hubUrl: 'http://' + host + ':' + address.port, secret: opts.secret };
+      return;
+    }
+    const { startHubDashboard } = await import('./dashboard.mjs');
+    const view = startHubDashboard(info, quit);
+    require('./update').watchUpdates(view.updateAvailable);
+    let stopping = false;
+    function quit() {
+      if (stopping) return;
+      stopping = true;
+      view.close();
+      hub.stop().catch(error => { console.error(error.message); process.exitCode = 1; });
+    }
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, quit);
+  } catch (error) {
+    await hub.stop();
+    throw error;
+  }
 }
 
-module.exports = { startHub };
+module.exports = { startHub, getCombined: () => combined };

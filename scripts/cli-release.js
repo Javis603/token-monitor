@@ -20,6 +20,7 @@ function releasePlan(tag, manifest, registry, integrity) {
     return 'published';
   }
   const latest = registry['dist-tags']?.latest;
+  if (latest === '0.0.0-stage') return 'bootstrap';
   if (!semver.valid(latest)) throw new Error('Cannot determine current npm latest version.');
   return semver.gt(version, latest) ? 'publish' : 'older';
 }

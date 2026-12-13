@@ -4,7 +4,7 @@ The [Release workflow](../.github/workflows/release.yml) packages `token-monitor
 
 ## First publication
 
-A registry 404 selects `bootstrap`. It leaves the artifact for a maintainer and skips automated publication. Confirm that the name is available and that the Release tag and commit are correct before continuing.
+A registry 404 or an npm staged placeholder (`latest` at `0.0.0-stage`) selects `bootstrap`. It leaves the artifact for a maintainer and skips automated publication. Confirm the package name or ownership and the Release tag and commit before continuing. If a build was staged earlier, compare its integrity with the final artifact. Never approve an outdated staged build. Resolve any pending submission for the same version before publishing.
 
 1. Use an npm account with a verified email and two-factor authentication. Sign in with `npm login` and confirm the publishing identity with `npm whoami`.
 2. Download and extract the `cli-npm` artifact from that Release run into a clean directory. Inspect its single tarball with `npm publish ./token-monitor-cli-*.tgz --access public --ignore-scripts --dry-run`.

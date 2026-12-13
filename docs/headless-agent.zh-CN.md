@@ -8,6 +8,8 @@ Headless agent 可以独立于桌面小组件运行采集。它扫描本机上�
 
 在源码目录运行 `npm run pack:cli`，把 `dist/cli/` 生成的安装包复制到目标机器，用实际路径运行 `npm install -g /path/to/token-monitor-cli.tgz`。首次运行 `tm` 会启动设置向导。下方源码示例中的 `npm run agent --` 或 `npm run --silent agent --` 可换成 `tm`。安装版不读取工作目录的 `.env`。
 
+用 `tm setup` 选择 Agent、Hub 或 Agent + Hub，之后运行 `tm` 会启动已保存的角色。组合模式会将用量同步到本机 Hub，按 Tab 切换仪表板，按 q 同时停止两者。
+
 通过 npm 全局安装后，可用 `tm update --check` 查询版本。先停止 Agent 和 Hub，再运行 `tm update` 一并更新，完成后重新启动。设置 `TOKEN_MONITOR_UPDATE_CHECK=0` 可停用终端仪表板的自动更新检查。
 
 ## 什么时候需要

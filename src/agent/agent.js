@@ -42,7 +42,13 @@ const args = parseArgs(process.argv.slice(2));
 const once = Boolean(args.once) || ['once', 'preview'].includes(process.argv[2]);
 const dryRun = Boolean(args['dry-run'] || args.dryRun) || process.argv[2] === 'preview';
 
+const combined = require('./hubCli').getCombined();
 const settings = resolveSettings(args, process.env);
+if (combined) {
+  settings.deviceId = process.env.TOKEN_MONITOR_DEVICE_ID || combined.info.device;
+  settings.hubUrl = combined.hubUrl;
+  settings.secret = combined.secret;
+}
 const { hubUrl, secret, deviceId } = settings;
 let dashboard;
 
@@ -222,10 +228,17 @@ function registerPidFile(quit) {
 
 async function main() {
   let runtimeHandle = null;
-  function quit() {
+  let quitting = false;
+  async function quit() {
+    if (quitting) return;
+    quitting = true;
     dashboard?.close();
     try { runtimeHandle?.stop(); } finally {
       sessionUsageArchiveStore?.close();
+      try { await combined?.info.hub.stop(); } catch (error) {
+        console.error(error.message);
+        process.exit(1);
+      }
       process.exit(0);
     }
   }
@@ -234,7 +247,7 @@ async function main() {
   if (process.argv.length === 2 && require.main !== module && process.stdin.isTTY && process.stdout.isTTY
       && !process.env.CI && process.env.TERM !== 'dumb') {
     const { startDashboard } = await import('./dashboard.mjs');
-    dashboard = startDashboard({ deviceId, hubUrl, authenticated: Boolean(secret), quit });
+    dashboard = startDashboard({ deviceId, hubUrl, hubInfo: combined?.info, authenticated: Boolean(secret), quit });
     if (require('./command').installed) require('./update').watchUpdates(dashboard.updateAvailable);
   }
   const startupMessage = `Token Monitor agent device=${deviceId} hub=${hubUrl} intervalMs=${intervalMs} watch=${watchEnabled} projects=${projectsEnabled ? 'on' : 'off'} history=${historyEnabled ? 'on' : 'off'} sessionArchive=${sessionUsageArchiveEnabled ? 'on' : 'off'} limits=${limitsEnabled ? `${limitProviders || 'none'}:${limitsRefreshMode === 'adaptive' ? 'adaptive' : `${limitsRefreshMs}ms`}` : 'off'}`;
@@ -270,7 +283,8 @@ async function main() {
   runtimeHandle = runAgent(runtimeOptions);
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
+  await combined?.info.hub.stop();
   dashboard?.close();
   console.error(error);
   process.exitCode = 1;

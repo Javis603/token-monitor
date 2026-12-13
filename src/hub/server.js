@@ -895,7 +895,7 @@ function createHub({
   };
 }
 
-function runStandalone(args, defaultDatabase = DEFAULT_DATABASE) {
+function standaloneOptions(args, defaultDatabase = DEFAULT_DATABASE) {
   loadDotEnv();
   if (args.persistIntervalMs === true || (typeof args.persistIntervalMs === 'string' && !args.persistIntervalMs.trim())) {
     console.error('Hub failed to start: --persistIntervalMs requires a numeric value');
@@ -909,7 +909,13 @@ function runStandalone(args, defaultDatabase = DEFAULT_DATABASE) {
   const dataFile = String(args.dataFile || process.env.TOKEN_MONITOR_DATA_FILE || defaultDatabase);
 
   const syncSessionTitles = syncSessionTitlesEnabled(args.syncSessionTitles ?? args['sync-session-titles'] ?? process.env.TOKEN_MONITOR_SYNC_SESSION_TITLES);
-  const hub = createHub({ port, host, deployment: 'standalone', secret, staleAfterMs, dataFile, syncSessionTitles, persistIntervalMs });
+  return { port, host, deployment: 'standalone', secret, staleAfterMs, dataFile, syncSessionTitles, persistIntervalMs };
+}
+
+function runStandalone(args, defaultDatabase) {
+  const options = standaloneOptions(args, defaultDatabase);
+  const { dataFile, persistIntervalMs, secret } = options;
+  const hub = createHub(options);
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {
       hub.stop().catch((error) => {
@@ -933,4 +939,4 @@ function runStandalone(args, defaultDatabase = DEFAULT_DATABASE) {
 
 if (require.main === module) runStandalone(parseArgs(process.argv.slice(2)));
 
-module.exports = { createHub, resolveBindHost, runStandalone };
+module.exports = { createHub, resolveBindHost, runStandalone, standaloneOptions };
