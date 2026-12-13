@@ -406,7 +406,7 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
     setAttribute() {},
     /** @param {Keyframe[]} frames @param {number | KeyframeAnimationOptions} timing */
     animate(frames, timing) {
-      const animation = { frames, timing, effect: { getComputedTiming: () => ({ progress: 0.5 }) },
+      const animation = { frames, timing,
         cancel() { this.cancelled = true; } };
       animations.push(animation);
       return animation;
@@ -441,6 +441,7 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   await draw([...first, [12000, 20]]);
   assert.ok(line.cancelled);
   assert.deepEqual(animations[3].frames, [{ cy: '34px' }, { cy: '10px' }]);
+  animations[2].currentTime = 250;
   await draw([...first, [12000, 20], [12250, 5]]);
   assert.deepEqual(animations[5].frames, [{ cy: '22px' }, { cy: '46px' }]);
   await draw(first, false);
@@ -448,6 +449,7 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   assert.equal(animations.length, 6, 'reduced motion stays still');
   await draw(first, true, false, 15_000);
   assert.equal(animations[6].currentTime, 15_000, 'opening mid-gap resumes at the real sample age');
+  animations[6].currentTime = 34_000;
   await draw([...first, [46_000, 20]]);
   assert.match(animations[7].frames[0].d, / 67.20,34.00 H141.60/, 'resume from the stopped position');
   await draw(first, true, false, 38_000);
@@ -463,16 +465,53 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   assert.match(animations.at(-2).frames[2].d, /M0.00,10.00 /, 'growing history keeps its left edge');
   await draw(series);
   assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 /, '177 seconds of history fill the width');
+  animations.at(-2).currentTime = 3000;
   await draw([...series, [680000, 10]]);
-  assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 /, 'the retained point arrives at the left edge on rollover');
+  assert.match(animations.at(-2).frames[0].d, /M-2.44,10.00 C.* 0.00,10.00 C/, 'the retained point arrives at the left edge on rollover');
   assert.match(animations.at(-2).frames[1].d, /M-0.41,10.00 /, 'a full window scrolls at the observed scale');
   await draw([[0, 10], [8000, 20]]);
   const stopped = animations.at(-2).frames.at(-1).d;
   assert.match(stopped, / H64\.80 C/);
+  animations.at(-2).currentTime = 34000;
   await draw([[0, 10], [8000, 20], [299000, 15]]);
   const resumed = animations.at(-2).frames;
   assert.ok(resumed[0].d.startsWith(stopped.split(' H144')[0]), 'the retained gap keeps its stopped curve');
   assert.match(resumed[0].d, / H143\.52 C/, 'the new gap uses the expanded time scale');
+});
+
+test('live rate chart resumes from the displayed frame and retires visible segments smoothly', () => {
+  const { updatePlot } = require('../../src/electron/renderer/liveRateCard');
+  const svg = {};
+  const path = {
+    setAttribute() {},
+    animate(frames) {
+      this.motion = { frames, cancel() {} };
+      return this.motion;
+    }
+  };
+  const draw = (points, opening = false) => {
+    updatePlot(svg, { mode: 'speed', points }, {
+      now: points.at(-1).at, live: false, animate: true, opening, path, circle: {}
+    });
+    return path.motion;
+  };
+  const samples = Array.from({ length: 60 }, (_, i) => ({ at: i * 3000, y: i % 2 ? 10 : 40 }));
+  const short = draw(samples.slice(0, 18));
+  const boundary = short.frames.find(frame => frame.offset === 9000 / 34000);
+  assert.match(boundary.d, /M0.00,40.00 /, 'the first point reaches the edge at one minute');
+  short.currentTime = 6500;
+  const resumed = draw([...samples.slice(0, 18), { at: 60000, y: 15 }]);
+  assert.match(resumed.frames[0].d, /M6.00,40.00 /, 'use the animation clock even when the sample clock differs');
+
+  const full = draw(samples, true);
+  full.currentTime = 1000;
+  const next = [...samples.slice(1), { at: 178000, y: 25 }];
+  const rollover = draw(next);
+  assert.match(rollover.frames[0].d, /M-0.82,40.00 C.* 1.62,10.00 C/, 'the outgoing slope remains visible');
+  assert.match(rollover.frames[1].d, /M-0.41,10.00 C-0.41,10.00 -0.41,10.00 -0.41,10.00 /);
+  rollover.currentTime = 250;
+  const interrupted = draw([...next.slice(1), { at: 178250, y: 15 }]);
+  assert.match(interrupted.frames[0].d, /M-0.61,25.00 /, 'a second reading keeps the half-finished exit');
 });
 
 test('Dashboard keeps its gradient and halo aligned with the scrolling rate chart', () => {

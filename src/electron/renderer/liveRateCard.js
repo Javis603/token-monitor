@@ -60,8 +60,10 @@
   // Linear deceleration covers half the distance of constant-speed scrolling.
   const STOP_DISTANCE_MS = COAST_MS + BRAKE_MS / 2;
   /** @typedef {{ at: number, y: number }} PlotPoint */
+  /** @typedef {{ at: number, x: number, y: number, unit: number }} Vertex */
+  /** @typedef {{ time: number, vertices: Vertex[] }} PlotFrame */
   /** @typedef {{ mode: RateMode, points: PlotPoint[], scope?: string, line?: Animation, area?: Animation, halo?: Animation,
-   *   dot?: Animation, from?: number[] }} Plot */
+   *   dot?: Animation, frames?: PlotFrame[] }} Plot */
   /** @type {WeakMap<SVGSVGElement, Plot>} */
   const plots = new WeakMap();
 
@@ -75,6 +77,28 @@
     return Math.min(rateApi.LIVE_RATE_HISTORY_MS, Math.max(MIN_SPAN_MS, duration + growth));
   }
 
+  // Resume from the same interpolation as the running SVG animation. In particular,
+  // the one-minute minimum can fall between two keyframes.
+  /** @param {Plot} plot */
+  function displayedVertices(plot) {
+    const { frames, line } = plot;
+    if (!frames) return [];
+    if (!line) return frames[0].vertices;
+    const time = Number(line.currentTime);
+    const i = frames.findIndex(frame => frame.time > time);
+    if (i < 1) return frames[frames.length - 1].vertices.slice(-plot.points.length);
+    const a = frames[i - 1], b = frames[i];
+    const t = (time - a.time) / (b.time - a.time);
+    // The braking keyframe uses linear time and quadratic distance.
+    const progress = a.time === COAST_MS ? t * (2 - t) : t;
+    const visible = a.vertices.map(({ at, x, y, unit }, index) => {
+      const end = b.vertices[index];
+      return { at, x: x + (end.x - x) * progress, y: y + (end.y - y) * progress,
+        unit: unit + (end.unit - unit) * progress };
+    });
+    return i === 1 ? visible : visible.slice(-plot.points.length);
+  }
+
   /** @param {SVGSVGElement} svg @param {Plot} next
    * @param {{ now?: number, live: boolean, animate: boolean, opening?: boolean,
    *   path: SVGPathElement | null, circle: SVGCircleElement | null,
@@ -85,52 +109,46 @@
     if (sameSource && animate && previous.line
         && previous.points.length === next.points.length
         && next.points.every((p, i) => p.at === previous.points[i].at && p.y === previous.points[i].y)) return;
+    const { points } = next;
+    const retained = animate && sameSource && points.some(p => p.at === previous.points.at(-1)?.at)
+      ? displayedVertices(previous) : [];
     previous?.line?.cancel();
     previous?.area?.cancel();
     previous?.halo?.cancel();
-    const progress = previous?.dot?.effect?.getComputedTiming().progress ?? 1;
     previous?.dot?.cancel();
     plots.set(svg, next);
-    const { points } = next;
     if (!path || !circle || points.length < 2) {
       path?.setAttribute('d', '');
       area?.setAttribute('d', '');
       return;
     }
 
-    const retained = sameSource && points.some(p => p.at === previous.points.at(-1)?.at) ? previous : null;
     const latest = points[points.length - 1];
     const age = Math.max(0, now - latest.at);
-    const prior = retained?.points.at(-1);
-    // Match the previous time scale at the start of a transition, including
-    // when a long gap or an expired sample changes the visible time range.
-    const gapMs = prior ? latest.at - prior.at : 0;
-    const braking = Math.min(BRAKE_MS, Math.max(0, gapMs - COAST_MS));
-    const drift = Math.min(COAST_MS, gapMs) + braking - braking ** 2 / (2 * BRAKE_MS);
-    const previousSpan = retained ? plotSpan(retained.points, drift) : 0;
-    const heights = new Map(retained?.points.map(({ at, y }, i) => {
-      const before = retained.from?.[i] ?? y;
-      return [at, before + (y - before) * progress];
-    }));
-    const lastHeight = retained && heights.get(retained.points[retained.points.length - 1].at);
-    const from = points.map(p => heights.get(p.at) ?? lastHeight ?? p.y);
-    // Matching path commands allow Chromium to interpolate the entire trace.
-    // The endpoint settles separately while time advances at a constant speed.
-    /** @param {number} elapsed @param {number[]} [ys] */
-    function trace(elapsed, ys) {
-      const span = plotSpan(points, elapsed);
-      const frame = points.map(({ at, y }, i) => {
-        const retainedPoint = ys && prior && at <= prior.at;
-        const pointSpan = retainedPoint ? previousSpan : span;
-        const origin = retainedPoint ? prior.at + drift : latest.at + elapsed;
-        return { x: 144 * (1 - (origin - at) / pointSpan), y: ys?.[i] ?? y, span: pointSpan };
+    const prior = new Map(retained.map(p => [p.at, p]));
+    const start = retained.at(-1)?.y ?? latest.y;
+    // Keep departing segments only for the transition. Collapse them onto the
+    // first remaining point so the line and fill have matching SVG commands.
+    const first = prior.get(points[0].at);
+    const departing = first ? retained.filter(p => p.at < first.at && p.x < first.x) : [];
+    const series = [...departing, ...points];
+    /** @param {number} elapsed @param {boolean} [initial] */
+    function trace(elapsed, initial = false) {
+      const unit = 144 / plotSpan(points, elapsed);
+      const frame = series.map((sample, i) => {
+        const { at } = sample;
+        const old = initial && prior.get(at);
+        if (old) return old;
+        const point = i < departing.length ? points[0] : sample;
+        return { at, x: Number((144 - (latest.at + elapsed - point.at) * unit).toFixed(2)),
+          y: initial && retained.length ? start : point.y, unit: i < departing.length ? 0 : unit };
       });
       // Follow a continuous rise or fall, but flatten at peaks, valleys and idle gaps.
       // The shallower adjacent slope keeps both handles inside the sample range.
       const slopes = frame.map((p, i) => {
-        if (!i || points[i].at - points[i - 1].at >= 8000) return 0;
+        if (!i || p.at - frame[i - 1].at >= 8000) return 0;
         const a = frame[i - 1];
-        return (p.y - a.y) / (p.x - a.x);
+        return p.x === a.x ? 0 : (p.y - a.y) / (p.x - a.x);
       });
       const tangents = slopes.map((left, i) => {
         const right = slopes[i + 1] ?? 0;
@@ -140,8 +158,8 @@
       for (let i = 1; i < frame.length; i++) {
         const a = frame[i - 1], b = frame[i];
         // Preserve the flat hold across idle gaps instead of drawing a long ramp.
-        const gap = points[i].at - points[i - 1].at;
-        const startX = gap >= 8000 ? b.x - 144 * 1000 / b.span : a.x;
+        const gap = b.at - a.at;
+        const startX = gap >= 8000 ? Math.max(a.x, b.x - 1000 * b.unit) : a.x;
         if (gap >= 8000) d += ` H${startX.toFixed(2)}`;
         const inset = (b.x - startX) * 0.14;
         const y1 = a.y + tangents[i - 1] * inset;
@@ -149,24 +167,33 @@
         d += ` C${(startX + inset).toFixed(2)},${y1.toFixed(2)} ${(b.x - inset).toFixed(2)},${y2.toFixed(2)} ${b.x.toFixed(2)},${b.y.toFixed(2)}`;
       }
       const line = `${d} H144`;
-      return { line, area: `${line} V59 H${frame[0].x.toFixed(2)} Z` };
+      return { vertices: frame, line, area: `${line} V59 H${frame[0].x.toFixed(2)} Z` };
     }
     const end = trace(animate ? STOP_DISTANCE_MS : 0);
     path.setAttribute('d', end.line);
     area?.setAttribute('d', end.area);
-    if (!animate || age >= STOP_MS) return;
+    if (!animate || age >= STOP_MS) {
+      next.frames = [{ time: 0, vertices: end.vertices.slice(-points.length) }];
+      return;
+    }
     const duration = 500;
-    const start = from[from.length - 1];
-    next.from = from;
+    // Start expanding exactly when the oldest point reaches the left edge.
+    const boundary = MIN_SPAN_MS - (latest.at - points[0].at);
+    const times = [duration, 4000];
+    if (points.length < rateApi.LIVE_RATE_MAX_POINTS && boundary > duration && boundary < COAST_MS && !times.includes(boundary)) {
+      times.push(boundary);
+      times.sort((a, b) => a - b);
+    }
     const frames = [
-      { shape: trace(0, from), offset: 0 },
-      { shape: trace(duration), offset: duration / STOP_MS },
-      // Track the changing scale closely between typical collector updates.
-      { shape: trace(4000), offset: 4000 / STOP_MS },
+      { shape: trace(0, true), offset: 0 },
+      ...times.map(time => ({ shape: trace(time), offset: time / STOP_MS })),
       { shape: trace(COAST_MS), offset: COAST_MS / STOP_MS,
         easing: 'cubic-bezier(0.333333, 0.666667, 0.666667, 1)' },
       { shape: end, offset: 1 }
     ];
+    next.frames = frames.map(({ shape, offset }) => ({
+      time: offset * STOP_MS, vertices: shape.vertices
+    }));
     /** @param {SVGPathElement} element @param {'line' | 'area'} layer */
     function scroll(element, layer) {
       const keyframes = frames.map(({ shape, ...timing }) => ({ ...timing, d: `path("${shape[layer]}")` }));
