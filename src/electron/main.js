@@ -494,6 +494,7 @@ const { applyVibrancyMask } = require('./edgeDock/macVibrancyMask');
 const { maskCardMaterial } = require('./cardCanvas');
 const { performMacHaptic } = require('./edgeDock/macHaptics');
 const { primaryButtonDown } = require('./edgeDock/pointerButtons');
+const { dragWindowsBubble } = require('./windowsBubbleDrag');
 const { keepStationaryAcrossSpaces, preventAppActivation, releaseStationarySpace, setMoveToActiveSpace } = require('./macosSpaceBehavior');
 const {
   normalizeWindowsBackdropMode,
@@ -1604,6 +1605,7 @@ function restoredBounds(saved, { minWidth, minHeight, maxWidth = Infinity, maxHe
 
 let persistBoundsTimer = null;
 let floatingBubbleAutoCollapseTimer = null;
+let draggingBubbleWindow = null;
 const floatingBubbleState = { collapsed: false, side: null, collapsedBounds: null, expandedBounds: null, suppressNextCollapse: false, contentSize: null };
 let mainWindowChrome = { collapsedFloatingBubble: false };
 let mainWindowReplacementEpoch = 0;
@@ -2001,6 +2003,31 @@ function syncFloatingBubbleAvailability() {
   sendFloatingBubbleState();
 }
 
+function updateBubblePosition(bounds, area) {
+  floatingBubbleState.collapsedBounds = bounds;
+  const side = floatingBubbleSide(bounds, area);
+  if (side !== floatingBubbleState.side) {
+    floatingBubbleState.side = side;
+    sendFloatingBubbleState();
+  }
+}
+
+function finishWindowsBubbleDrag(win, initialSize) {
+  const dropped = win.getBounds();
+  const display = displayForBounds(dropped);
+  if (!display) return;
+  const area = collapsedAreaForDisplay(display);
+  const size = floatingBubbleState.contentSize;
+  const resized = size && (size.width !== initialSize?.width || size.height !== initialSize?.height);
+  const target = moveFloatingBubbleBounds({ ...dropped, ...size }, area, {}, collapsedMargin());
+  if (resized) applyCollapsedFloatingBubbleLimits(target);
+  if (resized || target.x !== dropped.x || target.y !== dropped.y) win.setBounds(target, false);
+  const next = win.getBounds();
+  updateBubblePosition(next, area);
+  persistWindowBounds(next, 'floatingBubbleBounds');
+  syncTaskbarZOrder();
+}
+
 function persistBoundsSoon() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (!shouldPersistWindowBounds(mainWindow)) {
@@ -2019,19 +2046,9 @@ function persistBoundsSoon() {
       if (prev.width === next.width && prev.height === next.height) return;
       settings.windowBounds = { ...prev, width: next.width, height: next.height };
     } else if (floatingBubbleState.collapsed && floatingBubbleState.expandedBounds) {
-      floatingBubbleState.collapsedBounds = next;
       const display = displayForBounds(next);
-      const nextSide = display ? floatingBubbleSide(next, collapsedAreaForDisplay(display)) : floatingBubbleState.side;
-      if (nextSide !== floatingBubbleState.side) {
-        floatingBubbleState.side = nextSide;
-        sendFloatingBubbleState();
-      }
-      const previousBubble = settings.floatingBubbleBounds || {};
-      if (previousBubble.x === next.x &&
-        previousBubble.y === next.y &&
-        previousBubble.width === next.width &&
-        previousBubble.height === next.height) return;
-      settings.floatingBubbleBounds = next;
+      if (display) updateBubblePosition(next, collapsedAreaForDisplay(display));
+      return persistWindowBounds(next, 'floatingBubbleBounds');
     } else {
       if (!canPositionWindow()) {
         next.x = prev.x;
@@ -8129,7 +8146,11 @@ function createWindow(boundsOverride, options = {}) {
     }
     else if (!quitRequested) scheduleFloatingBubbleAutoCollapse();
   });
-  const onBoundsChange = () => { persistBoundsSoon(); syncTaskbarZOrder(); };
+  const onBoundsChange = () => {
+    if (draggingBubbleWindow === win) return;
+    persistBoundsSoon();
+    syncTaskbarZOrder();
+  };
   for (const eventName of ['resize', 'resized', 'move', 'moved']) win.on(eventName, onBoundsChange);
   win.on('show', syncTaskbarZOrder);
   win.on('restore', syncTaskbarZOrder);
@@ -9450,6 +9471,7 @@ app.whenReady().then(() => {
     const height = Math.round(Number(size.height));
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
     floatingBubbleState.contentSize = { width, height }; // used by the next collapse
+    if (draggingBubbleWindow) return true;
     if (!floatingBubbleState.collapsed || !mainWindow || mainWindow.isDestroyed()) return true;
     const current = mainWindow.getBounds();
     if (current.width === width && current.height === height) return true;
@@ -9472,6 +9494,34 @@ app.whenReady().then(() => {
     saveSettings();
     return true;
   });
+  ipcMain.handle('floatingBubble:dragWindows', async (event, offset) => {
+    const win = mainWindow;
+    if (process.platform !== 'win32' || !win || win.isDestroyed() || event.sender !== win.webContents ||
+        !floatingBubbleState.collapsed || draggingBubbleWindow || !primaryButtonDown() ||
+        !Number.isFinite(offset?.offsetRatioX) || !Number.isFinite(offset?.offsetRatioY)) return false;
+    const cursor = screen.getCursorScreenPoint();
+    const display = displayForPoint(cursor);
+    if (!display) return false;
+    const bounds = win.getBounds();
+    const initialSize = floatingBubbleState.contentSize;
+    // Moving with setPosition round-trips the enclosing DIP bounds, which
+    // can grow a fractional-scale window on every drag. Keep its layout size.
+    const anchor = dragFloatingBubbleBounds({ ...bounds, ...initialSize }, collapsedAreaForDisplay(display), cursor, offset, collapsedMargin());
+    if (!anchor) return false;
+    draggingBubbleWindow = win;
+    stopPersistBoundsTimer();
+    try {
+      // Windows starts at the current pointer. Include the distance already
+      // travelled while distinguishing a drag from a click.
+      win.setBounds(anchor, false);
+      return await dragWindowsBubble(win);
+    } finally {
+      draggingBubbleWindow = null;
+      if (win === mainWindow && !win.isDestroyed() && floatingBubbleState.collapsed) {
+        finishWindowsBubbleDrag(win, initialSize);
+      }
+    }
+  });
   ipcMain.handle('floatingBubble:move', (_event, delta) => {
     if (!mainWindow || mainWindow.isDestroyed() || !floatingBubbleState.collapsed) return false;
     const current = mainWindow.getBounds();
@@ -9492,15 +9542,13 @@ app.whenReady().then(() => {
       ? dragFloatingBubbleBounds(current, collapsedArea, cursor, delta, margin)
       : moveFloatingBubbleBounds(current, collapsedArea, delta, margin);
     if (!target) return false;
-    floatingBubbleState.collapsedBounds = target;
-    floatingBubbleState.side = floatingBubbleSide(target, collapsedArea);
+    updateBubblePosition(target, collapsedArea);
     if (target.width === current.width && target.height === current.height && typeof mainWindow.setPosition === 'function') {
       mainWindow.setPosition(target.x, target.y, false);
     } else {
       mainWindow.setBounds(target);
     }
     persistBoundsSoon();
-    sendFloatingBubbleState();
     return true;
   });
   ipcMain.handle('tray:setIcons', (_event, icons) => {

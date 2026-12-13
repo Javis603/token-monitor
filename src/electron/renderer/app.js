@@ -11382,7 +11382,7 @@ function handleFloatingBubblePointerDown(event) {
     pointerId: event.pointerId,
     startX: event.screenX,
     startY: event.screenY,
-    ...floatingBubblePointerOffset(event),
+    offset: floatingBubblePointerOffset(event),
     moved: false
   };
   els.floatingBubbleTab?.setPointerCapture?.(event.pointerId);
@@ -11392,19 +11392,34 @@ function handleFloatingBubblePointerDown(event) {
 function handleFloatingBubblePointerMove(event) {
   const drag = floatingBubbleDrag;
   if (!drag || drag.pointerId !== event.pointerId) return;
+  if (drag.native) return;
   const totalDx = event.screenX - drag.startX;
   const totalDy = event.screenY - drag.startY;
   if (!drag.moved && Math.hypot(totalDx, totalDy) < 4) return;
+  const firstMove = !drag.moved;
   drag.moved = true;
   els.floatingBubbleTab?.classList.add('dragging');
-  const move = window.tokenMonitor.moveFloatingBubble?.({
-    offsetX: drag.offsetX,
-    offsetY: drag.offsetY,
-    offsetRatioX: drag.offsetRatioX,
-    offsetRatioY: drag.offsetRatioY
-  });
-  move?.catch?.(() => {});
   event.preventDefault();
+  if (firstMove && event.pointerType === 'mouse' && state.appInfo?.platform === 'win32') {
+    drag.native = true;
+    window.tokenMonitor.dragWindowsBubble(drag.offset).catch(() => false).then(handled => {
+      if (floatingBubbleDrag !== drag) return;
+      drag.native = false;
+      if (handled) {
+        finishFloatingBubbleDrag(drag.pointerId);
+        suppressHoverRevealUntilReentry = true;
+      } else {
+        moveBubbleToCursor(drag);
+      }
+    });
+    return;
+  }
+  moveBubbleToCursor(drag);
+}
+
+function moveBubbleToCursor(drag) {
+  const move = window.tokenMonitor.moveFloatingBubble?.(drag.offset);
+  move?.catch?.(() => {});
 }
 
 function handleFloatingBubblePointerUp(event) {
@@ -11413,13 +11428,7 @@ function handleFloatingBubblePointerUp(event) {
   if (!drag.moved) window.tokenMonitor.expandFloatingBubble?.();
   else {
     suppressHoverRevealUntilReentry = true;
-    const move = window.tokenMonitor.moveFloatingBubble?.({
-      offsetX: drag.offsetX,
-      offsetY: drag.offsetY,
-      offsetRatioX: drag.offsetRatioX,
-      offsetRatioY: drag.offsetRatioY
-    });
-    move?.catch?.(() => {});
+    if (!drag.native) moveBubbleToCursor(drag);
   }
   event.preventDefault();
 }
