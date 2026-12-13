@@ -48,6 +48,40 @@ async function backend(kind, t) {
 }
 
 for (const kind of ['Node', 'Worker']) {
+  test(`${kind} keeps omitted clients across UTC midnight but drops them at local month rollover`, async t => {
+    const hub = await backend(kind, t);
+    const upload = createSyncPayloadUploader();
+    // Los Angeles is still in November at 00:00 UTC on December 1.
+    const november = { today: { key: '2026-11-30', endsAt: '2026-12-01T08:00:00Z' },
+      month: { key: '2026-11', endsAt: '2026-12-01T08:00:00Z' } };
+    const december = { today: { key: '2026-12-01', endsAt: '2026-12-02T08:00:00Z' },
+      month: { key: '2026-12', endsAt: '2027-01-01T08:00:00Z' } };
+    const send = async (updatedAt, windows, client, tokens, cumulative = tokens) => {
+      const period = count => ({ totalTokens: count, clients: { [client]: count }, costUsd: count / 10,
+        clientCosts: { [client]: count / 10 } });
+      const summary = { ...summaryForUpload({ days: 10 }), updatedAt, trackedClients: [client],
+        periodWindows: { ...windows, timeZone: 'America/Los_Angeles' },
+        today: period(tokens), month: period(tokens), allTime: period(cumulative) };
+      const { response } = await upload(hub.fetchFn, 'https://hub.invalid/api/ingest', { summary, headers: hub.headers });
+      assert.equal(response.status, 200);
+      return (await hub.device()).periods;
+    };
+
+    await send('2026-11-30T23:30:00Z', november, 'claude', 50);
+    const same = await send('2026-12-01T00:30:00Z', november, 'codex', 5);
+    const next = await send('2026-12-01T08:00:00Z', december, 'codex', 7, 12);
+    assert.deepEqual(hub.requests.map(r => r.url.endsWith('/delta')), [false, true, true]);
+    for (const name of ['today', 'month']) {
+      assert.equal(same[name].totalTokens, 55);
+      assert.equal(same[name].clientCosts.claude, 5);
+      assert.equal(next[name].totalTokens, 7);
+      assert.equal(next[name].costUsd, 0.7);
+      assert.equal(next[name].clients.claude, undefined);
+    }
+    assert.equal(next.allTime.totalTokens, 62);
+    assert.equal(next.allTime.clients.claude, 50);
+  });
+
   test(`${kind} full/delta ingest matches full snapshots including zeroes, deletions and historical corrections`, async t => {
     const hub = await backend(kind, t);
     const upload = createSyncPayloadUploader();
