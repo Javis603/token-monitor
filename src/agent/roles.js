@@ -1,13 +1,26 @@
 'use strict';
 
+const { tmCommand, tmArgs } = require('./command');
 const fs = require('node:fs');
 const path = require('node:path');
 const { sharedDataDir, defaultDeviceId } = require('../shared/config');
 const { saveSettings } = require('./settings');
 
-const { validPreferences, validDatabase, preferencesPrompt } = require('./preferences');
+const { validPreferences, validDatabase, preferencesPrompt, defaultDatabase } = require('./preferences');
 const roles = ['agent', 'hub', 'both'];
 const rolePath = env => path.join(sharedDataDir({ env }), 'cli-config.json');
+
+// Infer only for an unconfigured launcher. A secret and the template's
+// persistence interval are shared or default values, not evidence of a role.
+function inferRole(env, savedAgent, database = defaultDatabase(env)) {
+  const agent = Boolean(savedAgent || env.TOKEN_MONITOR_HUB_URL?.trim());
+  const explicitHub = [env.TOKEN_MONITOR_HOST, env.TOKEN_MONITOR_PORT, env.TOKEN_MONITOR_DATA_FILE]
+    .some(value => value?.trim());
+  const stat = explicitHub ? undefined : fs.statSync(database, { throwIfNoEntry: false });
+  const hub = explicitHub || Boolean(stat?.isFile() && stat.size > 0);
+  if (hub === agent) return null;
+  return hub ? 'hub' : 'agent';
+}
 
 function readRole(env = process.env) {
   let data;
@@ -26,7 +39,7 @@ function readRole(env = process.env) {
         || !['127.0.0.1', '0.0.0.0'].includes(saved.hub.host)
         || !Number.isInteger(saved.hub.port) || saved.hub.port < 1 || saved.hub.port > 65535
         || typeof saved.hub.secret !== 'string'))) {
-    throw new Error('Invalid cli-config.json. Move it aside and run tm setup.');
+    throw new Error(`Invalid cli-config.json. Move it aside and run ${tmArgs} setup.`);
   }
   return saved;
 }
@@ -100,8 +113,8 @@ async function configureRole(previous, agent, env = process.env, ui = require('@
     if (ui.isCancel(confirmed) || !confirmed) return cancel();
   }
   saveSettings(rolePath(env), config);
-  if (role !== 'agent') ui.outro('Saved. Run tm to start.');
+  if (role !== 'agent') ui.outro(`Saved. Run ${tmCommand} to start.`);
   return true;
 }
 
-module.exports = { readRole, configureRole, hubConnection, rolePath };
+module.exports = { inferRole, readRole, configureRole, hubConnection, rolePath };

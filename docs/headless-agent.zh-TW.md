@@ -6,7 +6,9 @@
 
 Headless agent 可以獨立於桌面小工具執行採集。它掃描本機上的 AI 工具，把用量摘要傳送到 hub，讓這台機器在所有已連線的小工具裡顯示為一台裝置。
 
-在原始碼目錄執行 `npm run pack:cli`，把 `dist/cli/` 產生的套件複製到目標機器，以實際路徑執行 `npm install -g /path/to/token-monitor-cli.tgz`。在互動式終端機執行 `tm` 時，若尚未儲存角色或 Agent 設定，也未透過環境變數設定 Hub 網址或密鑰，就會開啟設定精靈。下方原始碼範例中的 `npm run agent --` 或 `npm run --silent agent --` 可換成 `tm`。安裝版不讀取工作目錄的 `.env`。
+在原始碼目錄執行 `npm run tm` 可選擇或啟動角色。用 `npm run tm -- setup` 切換角色，`npm run tm -- settings` 修改目前角色的設定。原始碼版會讀取專案的 `.env`，Hub 預設使用 `data/devices.sqlite`。直接執行 `npm run hub` 會直接啟動 Hub 並沿用已儲存的 Hub 設定，在互動式終端機開啟儀表板。可用 `npm run hub -- --plain` 查看純文字日誌，重新導向輸出時也會自動使用純文字。
+
+在原始碼目錄執行 `npm run pack:cli`，把 `dist/cli/` 產生的套件複製到目標機器，以實際路徑執行 `npm install -g /path/to/token-monitor-cli.tgz`。未儲存角色時，`tm` 和 `npm run tm` 依 Agent 設定或 Hub 網址識別 Agent，依 Hub 監聽位址、連接埠、資料檔路徑或非空的預設資料庫識別 Hub。兩者皆有或皆無時，會在終端機提示選擇。僅有密鑰不足以判斷角色。下方原始碼範例中的 `npm run agent --` 或 `npm run --silent agent --` 可換成 `tm`。安裝版不讀取工作目錄的 `.env`。
 
 用 `tm setup` 選擇 Agent、Hub 或 Agent + Hub，之後執行 `tm` 會啟動已儲存的角色。合併模式會將用量同步至本機 Hub，按 Tab 切換儀表板，按 q 同時停止兩者。
 

@@ -2,13 +2,13 @@
 
 Run the [Token Monitor](https://github.com/Javis603/token-monitor) Agent and Hub separately or together with Node.js 22.22.0 or newer. No Electron or checkout is required. Both `tm` and `token-monitor-cli` launch the same program. If another tool uses `tm`, use the full command.
 
-Install a local build with `npm install -g /path/to/token-monitor-cli.tgz`, substituting the actual file path. Run `tm` in a terminal to choose **Agent**, **Hub** or **Agent + Hub** on first use. Run `tm` again to start the saved role. Existing Agent settings or a configured environment continue to work. Use `tm setup` to switch roles.
+Install a local build with `npm install -g /path/to/token-monitor-cli.tgz`, substituting the actual file path. Run `tm` to start the saved role. Without one, a saved Agent profile or a Hub URL identifies an Agent. A Hub host, port, data file or nonempty default Hub database identifies a Hub. A secret alone does not determine the role. If both or neither match, the terminal prompts for a role. For unattended use, specify `tm agent` or `tm hub` explicitly. Use `tm setup` to switch roles.
 
 In **Agent + Hub**, the Agent sends to the Hub in the same process over loopback. Your separate Agent destination stays saved. Press Tab to switch dashboards, ← or → to change periods, ↑ or ↓ to select a device and inspect its usage, and q to stop both. Explicit commands such as `tm agent` and `tm hub` override the role for one run. Agent commands such as `tm once` and `tm doctor` use the independent Agent settings.
 
 ## Settings
 
-Use `tm settings` in a terminal to edit the saved role. Select an item with ↑ or ↓ and Enter. Choose **Save changes** to apply your edits on the next start, or **Discard changes** to leave the files untouched. With no saved profile the command opens setup. Use `tm setup` to switch roles.
+Use `tm settings` in a terminal to edit the saved role. Select an item with ↑ or ↓ and Enter. Choose **Save changes** to apply your edits on the next start, or **Discard changes** to leave the files untouched. An inferred Hub can be edited directly. With no identifiable profile the command opens setup. Use `tm setup` to switch roles.
 
 Session titles are private by default. The Hub must allow title sync and each Agent must opt in to sharing. Agent + Hub keeps the local sharing choice separate from the remote Agent. An explicit `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both choices in combined mode. Changing the Agent’s Hub URL or device ID resets saved sharing consent.
 
@@ -16,7 +16,7 @@ Advanced settings cover file watching, usage limits, history, project statistics
 
 ## Switching from a Git checkout
 
-You can keep updating the same checkout and running `npm run agent` or `npm run hub`. These commands still load the checkout’s `.env`. Installing the CLI does not move any data.
+You can keep updating the same checkout and running `npm run agent` or `npm run hub`. These commands still load the checkout’s `.env`. Use `npm run tm` for the role selector and `npm run tm -- settings` for saved preferences. The dedicated `npm run hub` always starts the Hub and shares its saved preferences with `npm run tm -- hub`. Flags and the checkout environment take priority. Use `npm run hub -- --plain` for logs. Installing the CLI does not move any data.
 
 - **Agent** — Stop the old Agent before starting the new one. The same OS user and Token Monitor data directory share Agent settings and local state. If you used `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your old environment variables to the new process or use `tm setup` for the Hub URL, secret, device ID and tools. Keep the same device ID on the same Hub to continue the existing device record.
 - **Hub** — Stop the checkout Hub first. To keep its database, run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with the actual database path and the same network and authentication settings. For subsequent launches, set `TOKEN_MONITOR_DATA_FILE` in the shell or service environment. The flag applies to one launch. Keep the original file if you still use it.
