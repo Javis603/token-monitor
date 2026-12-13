@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
@@ -444,7 +445,7 @@ test('fixed ranges request existing per-device History without changing ingest',
 
 test('dashboard history is gated by the historyEnabled setting', () => {
   const main = read('src', 'electron', 'main.js');
-  assert.match(main, /historyEnabled:\s*true/);
+  assert.equal(desktopSettings().historyEnabled, true);
   assert.match(main, /historyEnabled:\s*parseBoolean\(patch\.historyEnabled[\s\S]*?,\s*false\)/);
   assert.match(read('src', 'electron', 'historySource.js'), /historyEnabled === false/);
   assert.equal(usageConfigFromSettings({ historyEnabled: true }).historyEnabled, true);
@@ -1025,7 +1026,7 @@ test('heatmap metric preserves the legacy cost default and normalizes settings',
   const main = read('src', 'electron', 'main.js');
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const html = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.html');
-  assert.match(main, /heatmapMetric:\s*'cost'/);
+  assert.equal(desktopSettings().heatmapMetric, 'cost');
   assert.match(main, /merged\.heatmapMetric = normalizeHeatmapMetric\(merged\.heatmapMetric\)/);
   assert.match(main, /normalizedPatch\.heatmapMetric = normalizeHeatmapMetric\(patch\.heatmapMetric, settings\.heatmapMetric\)/);
   assert.match(js, /computeHeatmapIntensities\(state\.history\?\.daily \|\| \[\]\)/);
@@ -5359,7 +5360,7 @@ test('Live Flow configures sync/stagger flowMode and applies workspace-gradient 
   assert.equal(topoLate.startTime, 0);
   assert.equal(other.startTime, 800);
 
-  assert.match(mainJs, /dashboardFlowMode:\s*'sync'/);
+  assert.equal(desktopSettings().dashboardFlowMode, 'sync');
   const start = mainJs.indexOf('function normalizeDashboardFlowMode(');
   const end = mainJs.indexOf('\nfunction normalizeDashboardPeriods(', start);
   const ctx = {};

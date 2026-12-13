@@ -5,6 +5,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const electronDir = path.join(__dirname, '../../src/electron');
@@ -128,7 +129,7 @@ test('appearance readiness precedes plugin, sync, updater and stats waits', () =
 
 test('static shell agrees with the icon-only title default', () => {
   const html = fs.readFileSync(path.join(electronDir, 'renderer/index.html'), 'utf8');
-  assert.match(main, /titleIconOnly: true/);
+  assert.equal(desktopSettings().titleIconOnly, true);
   assert.match(html, /<main class="shell title-icon-only"/);
 });
 

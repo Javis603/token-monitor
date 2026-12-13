@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const { rendererStyles } = require('../helpers/rendererStyles');
 const uploadedIcon = require('../fixtures/subscriptionIcon');
 const vm = require('node:vm');
@@ -1158,11 +1159,9 @@ test('macOS tray skips unchanged resolved pixels and coalesces burst updates to 
 test('provider tray badges are opt-in and keep monochrome assets visible', () => {
   const app = readRendererFile('app.js');
   const html = readRendererFile('index.html');
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const defaults = functionBody(main, 'defaultSettings', 'normalizeCollectionMode');
   const providerImage = functionBody(app, 'providerImageToPngDataUrl', 'deliverTrayProviderIcons');
 
-  assert.match(defaults, /showTrayProviderBadge:\s*false/);
+  assert.equal(desktopSettings().showTrayProviderBadge, false);
   assert.match(html, /<input id="showTrayProviderBadgeInput" type="checkbox" \/>/);
   assert.match(html, /data-i18n="settings\.display\.trayProviderBadge"/);
   assert.match(app, /showTrayProviderBadgeInput: document\.getElementById\('showTrayProviderBadgeInput'\)/);
@@ -1573,7 +1572,7 @@ test('Codex renders Monthly quota and manual reset credits below rolling windows
   assert.match(renderProviderWindows, /if \(!session && !monthly\) weeklyNode\.classList\.add\('limit-window-wide'\);/);
   assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, monthly\), monthly, color, 0\.68\)/);
   assert.match(renderProviderWindows, /monthlyNode\.classList\.add\('limit-window-wide'\);/);
-  assert.match(main, /showCodexAdditionalLimits: true/);
+  assert.equal(desktopSettings().showCodexAdditionalLimits, true);
   assert.match(main, /showCodexAdditionalLimits = parseBoolean\(merged\.showCodexAdditionalLimits, true\)/);
   assert.match(main, /showCodexAdditionalLimits: parseBoolean\(patch\.showCodexAdditionalLimits \?\? settings\.showCodexAdditionalLimits, true\)/);
   // The edge dock builds the same rows from the same view, so the preference
@@ -2740,7 +2739,6 @@ test('OpenCode local DB fallback is off by default', () => {
   const app = readRendererFile('app.js');
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
   const renderList = functionBody(app, 'limitProviderSettingsList', 'onToolTrackingToggle');
-  const defaults = functionBody(main, 'defaultSettings', 'normalizeCollectionMode');
   const updateHandler = main.slice(
     main.indexOf("ipcMain.handle('settings:update'"),
     main.indexOf("ipcMain.handle('settings:openConfig'")
@@ -2780,7 +2778,7 @@ test('OpenCode local DB fallback is off by default', () => {
   const input = settingsContext.result?.children?.[0]?.children?.[1];
   assert.equal(input?.checked, false);
 
-  assert.match(defaults, /opencodeLocalLimitsEnabled:\s*false/);
+  assert.equal(desktopSettings().opencodeLocalLimitsEnabled, false);
   assert.match(updateHandler, /opencodeLocalLimitsEnabled:\s*parseBoolean\(patch\.opencodeLocalLimitsEnabled \?\? settings\.opencodeLocalLimitsEnabled, false\)/);
 });
 

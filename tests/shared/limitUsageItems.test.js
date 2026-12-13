@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const {
   hiddenUsageItemSet,
@@ -90,7 +91,7 @@ test('a hidden window the payload no longer draws is still named', () => {
 
 test('main stores the setting normalized and pushes it to the dock', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  assert.match(main, /limitProviderHiddenItems: \{\},/);
+  assert.deepEqual(desktopSettings().limitProviderHiddenItems, {});
   assert.match(main, /merged\.limitProviderHiddenItems = normalizeLimitProviderHiddenItems\(merged\.limitProviderHiddenItems\);/);
   assert.match(main, /limitProviderHiddenItems: normalizeLimitProviderHiddenItems\(patch\.limitProviderHiddenItems \?\? settings\.limitProviderHiddenItems\)/);
 });

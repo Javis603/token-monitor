@@ -534,6 +534,10 @@ test("the built widget demo sends a live reading when enabled and extends its ch
   runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
     window, document, URLSearchParams, Date: Clock, console
   });
+  const settings = await window.tokenMonitor.getSettings();
+  assert.equal(settings.deviceId, "demo");
+  assert.equal(settings.hubHostSecret, "");
+  assert.equal(settings.secret, "");
   const readings = [];
   window.tokenMonitor.onLiveTokenRatePush(reading => readings.push(reading));
   assert.equal(readings.length, 0, "live rate is opt-in");

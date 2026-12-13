@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..', '..');
@@ -212,7 +213,7 @@ test('the macOS style control appears only where Liquid Glass exists and System 
 });
 
 test('main process persists the macOS style and feeds it to the native material', () => {
-  assert.match(main, /macBackdrop: 'vibrancy',/);
+  assert.equal(desktopSettings().macBackdrop, 'vibrancy');
   assert.match(app, /macBackdrop: 'vibrancy', reduceMotion/);
   assert.match(main, /macBackdrop: normalizeMacBackdropMode\(patch\.macBackdrop \?\? settings\.macBackdrop\)/);
   assert.match(main, /liquidGlass: isLiquidGlassBackdrop\(source\.macBackdrop\)/);
@@ -245,7 +246,7 @@ test('the edge dock follows the widget style unless it names its own', () => {
 });
 
 test('the edge dock style is persisted, feeds only the dock glass, and has a localized selector', () => {
-  assert.match(main, /edgeDockMacBackdrop: 'inherit',/);
+  assert.equal(desktopSettings().edgeDockMacBackdrop, 'inherit');
   assert.match(main, /merged\.edgeDockMacBackdrop = normalizeEdgeDockBackdropMode\(merged\.edgeDockMacBackdrop\)/);
   assert.match(main, /edgeDockMacBackdrop: normalizeEdgeDockBackdropMode\(patch\.edgeDockMacBackdrop \?\? settings\.edgeDockMacBackdrop\)/);
   // The controller decides whether there is material; Reduce Transparency still keeps Liquid Glass off.

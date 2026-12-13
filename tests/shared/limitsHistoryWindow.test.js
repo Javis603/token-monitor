@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const {
@@ -72,7 +73,7 @@ test('reading and writing one provider leave the others alone', () => {
 
 test('the default is no choice at all, not a stored weekly preference', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  assert.match(main, /limitsHistoryWindows: \{\},/);
+  assert.deepEqual(desktopSettings().limitsHistoryWindows, {});
   assert.match(main, /merged\.limitsHistoryWindows = normalizeLimitsHistoryWindows\(merged\.limitsHistoryWindows\);/);
   assert.match(main, /preferredWindow: limitsHistoryWindow\(settings\?\.limitsHistoryWindows, provider\.provider\)/);
   // A remembered window has no reset control on the settings page, so it must

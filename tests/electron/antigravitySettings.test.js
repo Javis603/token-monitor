@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 function readAccountOwnersAndMain() {
   const owners = ['codex', 'antigravity', 'mimo', 'cursor', 'opencode', 'thirdparty'];
@@ -117,11 +118,10 @@ test('Antigravity account copy is complete in every locale', () => {
 
 test('Antigravity quota source defaults to CLI on fresh installs and upgrades', () => {
   const main = read('src/electron/main.js');
-  const defaults = main.slice(main.indexOf('function defaultSettings('), main.indexOf('function normalizeDashboardStageView('));
   const readFn = main.slice(main.indexOf('function readSettings('), main.indexOf('function writeSettingsToDisk('));
   const { normalizeAntigravityQuotaSource } = require('../../src/shared/providers/antigravity/quotaSource');
 
-  assert.match(defaults, /antigravityQuotaSource:\s*'cli'/);
+  assert.equal(desktopSettings().antigravityQuotaSource, 'cli');
   assert.match(readFn, /merged\.antigravityQuotaSource\s*=\s*normalizeAntigravityQuotaSource\(saved\.antigravityQuotaSource\);/);
   assert.match(readFn, /delete merged\.antigravityLocalLimitsEnabled;/);
   assert.doesNotMatch(readFn, /normalizeAntigravityQuotaSource\([^)]*,/);
