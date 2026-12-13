@@ -65,6 +65,9 @@ const {
 const { createSessionActivityScheduler } = require('./sessionActivityScheduler');
 const { activityWatchSources, activityClientsForPath, comparablePath } = require('./sessionActivityWatch');
 const { readT3AntigravityContextStamp } = require('./t3/sessionMetadata');
+const {
+  NATIVE_RANGE_NAMES, nativeRangeStart, nativeRangePastDays, planScanWindows, readScanWindows
+} = require('./usage/scanWindows');
 const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDailyMaps } = require('./history');
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
@@ -664,36 +667,6 @@ function runTokscale({
 // identity so later ticks go straight to the serial scans.
 const tokscaleWindowSupport = new Map();
 const TOKSCALE_WINDOW_SCHEMA_VERSION = 1;
-// `--window` accepts only real calendar days. A plain `--since` compares day
-// strings, so a start such as 2026-02-30 keeps working through the serial scans.
-function isTokscaleWindowDay(value) {
-  const key = String(value);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
-  const date = new Date(`${key}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === key;
-}
-
-// Native date ranges (Week, Last 7 days, Last 30 days) are Today plus the past
-// days in range; Yesterday is its one past day. A full tick reads each of those past days as its own window in
-// the same scan, named `d<YYYY-MM-DD>`, enough for the longest range.
-const NATIVE_RANGE_NAMES = Object.freeze(['yesterday', 'week', 'last7', 'last30']);
-const NATIVE_RANGE_PAST_DAYS = 29;
-
-function dayKeyAddDays(key, delta) {
-  const date = new Date(`${key}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + delta);
-  return date.toISOString().slice(0, 10);
-}
-
-// First day of a native range ending today. `weekStartsOn` is 0 (Sunday) to 6
-// and must match the renderer's locale week, which checks the range it gets.
-function nativeRangeStart(name, todayKey, weekStartsOn = 1) {
-  if (name === 'yesterday') return dayKeyAddDays(todayKey, -1);
-  if (name === 'last7') return dayKeyAddDays(todayKey, -6);
-  if (name === 'last30') return dayKeyAddDays(todayKey, -29);
-  const weekday = new Date(`${todayKey}T00:00:00Z`).getUTCDay();
-  return dayKeyAddDays(todayKey, -((weekday - weekStartsOn + 7) % 7));
-}
 
 function matchingNativePastRanges(saved, todayKey, weekStartsOn) {
   if (saved?.todayKey !== todayKey || saved.weekStartsOn !== weekStartsOn) return null;
@@ -727,36 +700,6 @@ function composeNativeRanges(pastRanges, today, { allTimeSince, wslAllTime, code
   propagateTodayProjects(today, current, titleMetadata);
   propagateIdentity(today, { yesterday }, titleMetadata);
   return { nativeRanges, nativeRangeWindows };
-}
-
-function nativeRangePastDays(todayKey, includeMonth = false) {
-  return Array.from({ length: NATIVE_RANGE_PAST_DAYS + Number(includeMonth) }, (_, index) => dayKeyAddDays(todayKey, -(index + 1)));
-}
-
-function nativeDayWindow(key) {
-  return `d${key}`;
-}
-
-// Today, Month and All Time for one windowed scan, plus each native-range day
-// when the caller shows native ranges (standalone Electron only).
-function fullTickWindows(todayKey, allTimeSince, includeDays, includeMonth = false) {
-  return [
-    { name: 'today', since: todayKey, until: todayKey },
-    { name: 'month', since: `${todayKey.slice(0, 7)}-01`, until: todayKey },
-    { name: 'allTime', since: String(allTimeSince), until: '' },
-    ...(includeDays ? nativeRangePastDays(todayKey, includeMonth).map((key) => ({ name: nativeDayWindow(key), since: key, until: key })) : [])
-  ];
-}
-
-// A batch that drops a window must not publish its siblings, nor turn a
-// malformed window into zero usage. Every report, even an empty one, carries
-// its entries array.
-function assertWindowReports(reports, windows) {
-  for (const { name } of windows) {
-    if (!Array.isArray(reports?.[name]?.entries)) {
-      throw new Error(`tokscale --window output is missing the ${name} window`);
-    }
-  }
 }
 
 function isUnknownTokscaleWindowError(error) {
@@ -1374,9 +1317,10 @@ async function collectUsageOnce(options) {
   // in the calendar this collection captured. Null when the binary has no
   // windowed mode.
   const runFullWindowsFn = async (clientsCsv) => {
-    const todayKey = localTodayKey(collectedAt);
-    if (!runTokscaleWindowsScan || !isTokscaleWindowDay(allTimeSince)) return null;
-    const windows = fullTickWindows(todayKey, allTimeSince, options.nativeRangesEnabled === true, options.dailySessionSyncEnabled === true);
+    if (!runTokscaleWindowsScan) return null;
+    const plan = planScanWindows(periodWindows.today.key, allTimeSince, options);
+    if (!plan) return null;
+    const { windows } = plan;
     const includesCursor = cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
     const scanClients = includesCursor ? withoutCursor(clientsCsv) : clientsCsv;
     const reports = scanClients
@@ -1384,26 +1328,16 @@ async function collectUsageOnce(options) {
       : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
     if (!reports) return null;
     assertCollectionCalendar();
-    assertWindowReports(reports, windows.slice(0, 3));
+    const { periods, days, daysComplete } = readScanWindows(plan, reports, includesCursor ? cursorSnapshot : null);
     const result = {
-      today: finishScanJson(reports.today, 'today', includesCursor),
-      month: finishScanJson(reports.month, 'month', includesCursor),
-      allTime: finishScanJson(reports.allTime, 'allTime', includesCursor),
+      today: finishScanJson(periods.today, 'today', includesCursor),
+      month: finishScanJson(periods.month, 'month', includesCursor),
+      allTime: finishScanJson(periods.allTime, 'allTime', includesCursor),
       days: {},
-      daysComplete: options.nativeRangesEnabled === true
+      daysComplete
     };
-    // The days only feed native ranges. A missing one (an older Cursor
-    // snapshot, say) leaves those ranges on their History fallback instead of
-    // failing the periods every surface shows.
-    for (const key of result.daysComplete ? nativeRangePastDays(todayKey, options.dailySessionSyncEnabled === true) : []) {
-      const name = nativeDayWindow(key);
-      const cursorDay = includesCursor ? cursorSnapshot.days?.[name] : undefined;
-      if (!Array.isArray(reports[name]?.entries) || (includesCursor && !cursorDay)) {
-        // The extra Month boundary is optional for the four legacy ranges.
-        if (key >= dayKeyAddDays(todayKey, -NATIVE_RANGE_PAST_DAYS)) result.daysComplete = false;
-        continue;
-      }
-      result.days[key] = finishScanJson(reports[name], name, includesCursor, cursorDay);
+    for (const { key, name, report, cursorDay } of days) {
+      result.days[key] = finishScanJson(report, name, includesCursor, cursorDay);
     }
     return result;
   };
@@ -2662,24 +2596,23 @@ function startCollector(options) {
       // Keep all windows and History on one cache/account generation. The
       // windowed scan also supplies the native-range days; an injected or
       // older scanner keeps the three serial scans and no days.
-      const windows = !options.runTokscale && isTokscaleWindowDay(allTimeSince) && isTokscaleWindowDay(context.day)
-        ? fullTickWindows(context.day, allTimeSince, options.nativeRangesEnabled === true, options.dailySessionSyncEnabled === true)
-        : null;
-      const reports = windows
-        ? await runTokscaleWindows({ ...input, windows, commandTimeoutMs: allTimeScanTimeoutMs(options) })
+      const plan = options.runTokscale ? null : planScanWindows(context.day, allTimeSince, options);
+      const reports = plan
+        ? await runTokscaleWindows({ ...input, windows: plan.windows, commandTimeoutMs: allTimeScanTimeoutMs(options) })
         : null;
       throwIfAborted(signal);
       if (reports) {
-        // Keep available days. The collector checks each range's coverage.
-        assertWindowReports(reports, windows.slice(0, 3));
-        const days = {};
-        for (const { name } of windows) {
-          if (!Array.isArray(reports[name]?.entries)) continue;
-          applyTokscaleSessionMetadata(reports[name], { resolveProjects: options.projectsEnabled !== false });
-          if (name === 'today' || name === 'month' || name === 'allTime') next[name] = reports[name];
-          else days[name] = reports[name];
+        const { periods, days } = readScanWindows(plan, reports);
+        const metadata = { resolveProjects: options.projectsEnabled !== false };
+        for (const report of Object.values(periods)) applyTokscaleSessionMetadata(report, metadata);
+        Object.assign(next, periods);
+        if (days.length) {
+          next.days = {};
+          for (const { name, report } of days) {
+            applyTokscaleSessionMetadata(report, metadata);
+            next.days[name] = report;
+          }
         }
-        if (Object.keys(days).length > 0) next.days = days;
       } else {
         for (const [period, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
           next[period] = await scan({ ...input, flags, commandTimeoutMs: period === 'allTime' ? allTimeScanTimeoutMs(options) : commandTimeoutMs });
