@@ -188,6 +188,40 @@ test('colour strips join distinct segments while monochrome preserves boundaries
   else assert.match(cells, /^▄+ ▄+ ▄+$/);
 });
 
+test('Hub keeps the initial selection across uploads and period changes until the device leaves', async () => {
+  const { selectedDeviceId } = await import('../../src/agent/tui/hubView.mjs');
+  const a = { id: 'a', periods: [{ total: 200 }, { total: 200 }] };
+  const b = { id: 'b', periods: [{ total: 100 }, { total: 400 }] };
+  let selected = selectedDeviceId([], 0);
+  assert.equal(selected, undefined);
+  selected = selectedDeviceId([b, a], 0, selected);
+  assert.equal(selected, 'a');
+  b.periods[0].total = 300;
+  assert.equal(selectedDeviceId([b, a], 0, selected), 'a');
+  assert.equal(selectedDeviceId([b, a], 1, selected), 'a');
+  selected = selectedDeviceId([b], 0, selected);
+  assert.equal(selected, 'b');
+  assert.equal(selectedDeviceId([], 0, selected), undefined);
+});
+
+test('session context expires in both layouts without another usage scan', t => {
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const session = { client: 'codex', totalTokens: 123, messageCount: 9, lastUsedAt: new Date(now).toISOString(),
+    contextTokens: 39000, contextWindow: 100000, title: 'private title', sessionId: 'private id' };
+  const usage = summarize({ today: { ...record.today, sessions: { secret: session } } });
+  assert.doesNotMatch(JSON.stringify(usage), /private|secret/);
+  t.mock.timers.tick(RUNNING_WINDOW_MS);
+  for (const rows of [20, 32]) assert.match(frame({ usage }, { columns: 104, rows }), /61% ctx left/);
+  t.mock.timers.tick(1);
+  for (const rows of [20, 32]) {
+    const output = frame({ usage }, { columns: 104, rows });
+    assert.doesNotMatch(output, /ctx left/);
+    assert.match(output, /9 calls/);
+  }
+});
+
 test('same-day session times never gain a date on Month or Total, older rows use the desktop date', () => {
   const now = new Date();
   const earlier = new Date(now.getFullYear(), 0, 0, 9, 5);

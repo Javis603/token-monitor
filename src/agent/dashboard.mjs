@@ -2,7 +2,7 @@ import os from 'node:os';
 import { createElement as h, useState } from 'react';
 import { render, useInput, useWindowSize } from 'ink';
 import { Dashboard } from './tui/agentView.mjs';
-import { HubDashboard, orderDevices } from './tui/hubView.mjs';
+import { HubDashboard, orderDevices, selectedDeviceId } from './tui/hubView.mjs';
 import { Appearance, mint } from './tui/kit.mjs';
 import { hubEvents, hubSnapshot, limitRows, localDay, printable, summarize, trend, usageEvent } from './tui/model.mjs';
 
@@ -43,7 +43,9 @@ function App({ state, quit }) {
   const size = useWindowSize();
   const [tab, setTab] = useState(0);
   const [showHub, setShowHub] = useState(Boolean(state.hub));
-  const [selected, setSelected] = useState();
+  const [selection, setSelected] = useState();
+  const selected = state.hub && selectedDeviceId(state.hub.devices, tab, selection);
+  if (selected !== selection) setSelected(selected);
   const [framed, setFramed] = useState(true);
   const [outline, setOutline] = useState(false);
   const combined = state.hub?.combined;

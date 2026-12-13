@@ -233,14 +233,23 @@ async function main() {
     if (quitting) return;
     quitting = true;
     dashboard?.close();
-    try { runtimeHandle?.stop(); } finally {
-      sessionUsageArchiveStore?.close();
-      try { await combined?.info.hub.stop(); } catch (error) {
-        console.error(error.message);
-        process.exit(1);
-      }
-      process.exit(0);
+    let exitCode = 0;
+    try {
+      runtimeHandle?.stop();
+      await runtimeHandle?.whenIdle();
+    } catch (error) {
+      console.error(error.message);
+      exitCode = 1;
     }
+    try { sessionUsageArchiveStore?.close(); } catch (error) {
+      console.error(error.message);
+      exitCode = 1;
+    }
+    try { await combined?.info.hub.stop(); } catch (error) {
+      console.error(error.message);
+      exitCode = 1;
+    }
+    process.exit(exitCode);
   }
   // Only a bare interactive CLI launch takes over the terminal. Keep direct
   // source launches, service commands, flags and redirected output unchanged.
@@ -261,6 +270,7 @@ async function main() {
   if (!dryRun) await titleSyncNegotiator.negotiate({
     hubUrl, deviceId, headers: secret ? { authorization: `Bearer ${secret}` } : {}, enabled: syncSessionTitles
   });
+  if (quitting) return;
   const runtimeOptions = {
     envelope: { deviceId, agentVersion: appVersion(), agentRuntime: 'headless-agent' },
     usageOptions,

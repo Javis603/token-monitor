@@ -54,11 +54,21 @@ async function main(argv) {
     'opencode-local-limits', 'opencodeLocalLimits', 'opencodeLocalLimitsEnabled',
     'opencode-ambient', 'opencodeAmbient', 'opencodeAmbientEnabled'
   ]);
+  const valueOptions = new Set([
+    'hub', 'hubUrl', 'device', 'deviceId', 'secret', 'clients', 'interval', 'intervalMs',
+    'watchDebounceMs', 'since', 'allTimeSince', 'timeoutMs', 'allTimeTimeoutMs',
+    'limitProviders', 'limitsRefreshMs', 'limitsRefreshMode'
+  ]);
   for (let i = command ? 1 : 0; i < argv.length; i++) {
     if (!argv[i].startsWith('--')) throw new Error('Put the command before options. Run ' + withArgs + ' --help.');
     const [key, inline] = argv[i].slice(2).split(/=(.*)/s);
     if (['once', 'dry-run', 'dryRun'].includes(key)) continue;
     const value = inline ?? (argv[i + 1]?.startsWith('--') ? undefined : argv[i + 1]);
+    // parseArgs turns a missing or empty separate operand into true. An
+    // explicit --secret= or --clients= can still clear a saved setting.
+    if (valueOptions.has(key) && !value && !(inline === '' && ['secret', 'clients', 'limitProviders'].includes(key))) {
+      throw new Error('Expected a value for --' + key + '. Run ' + withArgs + ' --help.');
+    }
     if (booleanOptions.has(key) && value !== undefined && !/^(0|1|true|false|on|off|yes|no)$/i.test(value.trim())) {
       throw new Error('Expected a boolean for --' + key + '. Put the command before options.');
     }

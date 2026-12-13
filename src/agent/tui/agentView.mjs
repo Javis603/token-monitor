@@ -1,4 +1,4 @@
-import { createElement as h } from 'react';
+import { createElement as h, useEffect, useReducer } from 'react';
 import { Box } from 'ink';
 import sessionLive from '../../shared/sessionLive.js';
 import { agentTitle } from '../brand.js';
@@ -42,7 +42,19 @@ function Usage({ period, width, empty }) {
 
 // Allocate each metric across the visible rows. A missing value must not
 // shift the timestamps or pull the next metric into a different column.
-function Sessions({ sessions, width, expanded }) {
+function Sessions({ sessions: rows, width, expanded }) {
+  const now = Date.now();
+  const [, redraw] = useReducer(value => value + 1, 0);
+  const next = sessionLive.nextSessionStatusChangeAt(rows.map(row => row.context).filter(Boolean), now);
+  useEffect(() => {
+    if (!next) return;
+    const timer = setTimeout(redraw, Math.min(2147483647, Math.max(1, next - Date.now())));
+    return () => clearTimeout(timer);
+  }, [next]);
+  const sessions = rows.map(session => {
+    const context = sessionLive.sessionContextForRow(session.context, now);
+    return { ...session, details: [...session.details, context && context.percentLeft + '% ctx left'] };
+  });
   const inner = width - 4;
   const tool = Math.min(14, Math.max(...sessions.map(session => session.label.length)) + 2);
   const tokens = Math.max(...sessions.map(session => number.format(session.tokens).length)) + 2;

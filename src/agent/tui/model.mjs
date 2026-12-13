@@ -70,15 +70,18 @@ function recentSessions(period) {
     const effort = sessionLive.isSessionReasoningEffortClient(session.client)
       ? sessionLive.normalizeReasoningEffort(session.reasoningEffort) : null;
     const cache = sessionLive.cacheHitLabel(session);
-    const context = sessionLive.sessionContextForRow(session);
+    const context = !sessionLive.isArchivedSession(session) && sessionLive.sessionContextRow(session);
     return {
       label: toolLabel(session.client), color: toolColor(session.client),
       model: model && model !== 'unknown' ? modelName(printable(model)) : '—',
       time, effort, tokens: session.totalTokens, cost: session.costUsd, unpriced: session.unpricedTokens,
-      details: [
-        sessionLive.messageLabel(session), cache && cache + ' cache', sessionLive.tokenRateLabel(session),
-        context && context.percentLeft + '% ctx left'
-      ]
+      details: [sessionLive.messageLabel(session), cache && cache + ' cache', sessionLive.tokenRateLabel(session)],
+      // Keep only the inputs needed to apply the desktop freshness rules between scans.
+      context: context ? {
+        client: session.client, lastUsedAt: session.lastUsedAt, native: session.native === true,
+        turnEnded: session.turnEnded, liveActivity: sessionLive.normalizeLiveActivity(session.liveActivity),
+        contextTokens: context.contextTokens, contextWindow: context.contextWindow
+      } : undefined
     };
   });
 }

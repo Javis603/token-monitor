@@ -62,6 +62,16 @@ function cli(t, ...args) {
   return result;
 }
 
+test('value options require an operand before setup, diagnostics or collection', t => {
+  for (const args of [['setup', '--device'], ['preview', '--device'], ['once', '--hub', '--dry-run'],
+    ['doctor', '--secret'], ['run', '--watch', '--intervalMs'], ['preview', '--clients', '']]) {
+    const result = cli(t, ...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Expected a value for --/);
+  }
+  assert.match(cli(t, 'setup', '--device', 'preview', '--secret=').stderr, /Run setup in a terminal/);
+});
+
 test('help, version, invalid commands and unattended setup never enter the collector', t => {
   assert.match(cli(t, '--help').stdout, /setup[\s\S]*doctor/);
   assert.equal(cli(t, '--version').stdout.trim(), require('../../package.json').version);

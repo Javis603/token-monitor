@@ -14,6 +14,11 @@ export function orderDevices(devices, tab) {
     b.periods[tab].total - a.periods[tab].total || b.time - a.time || a.id.localeCompare(b.id));
 }
 
+export function selectedDeviceId(devices, tab, current) {
+  if (devices.some(device => device.id === current)) return current;
+  return orderDevices(devices, tab)[0]?.id;
+}
+
 function ago(time, now, short) {
   if (!Number.isFinite(time)) return '—';
   const minutes = Math.floor((now - time) / 60000);
