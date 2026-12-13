@@ -14,6 +14,14 @@ The time-zone job runs every test file not listed in `tests/timezone-exempt.json
 
 `scripts/ci/plan.js` decides which CI jobs a change needs. Docs-only pull requests — documentation under `docs/` in supported Markdown/image formats, or root-level Markdown files — run only the Ubuntu/Node 24 test leg. The Widget job runs when packaged paths (`build.files` in `package.json`) or Widget/build inputs change, and on main. The `CI result` job is the single check that summarises all planned jobs.
 
+## Usage worker message replay
+
+Run `node scripts/benchmark-usage-worker.js` on an otherwise idle machine. It uses a real Node worker and synthetic anchored updates. It never starts Electron, scans files, opens a session archive or contacts a Hub.
+
+The replay sends each transformed summary twice, alternating which path goes first. One path sends the complete summary. The experimental path compares all retained sessions, sends the ordered keys and changed rows for All Time, then reconstructs the list before publishing. Both paths still send Today and Month. The replay checks every published record for equality and mutates a returned row to check that later updates stay independent. The experiment is confined to this script.
+
+Each value is a median in milliseconds except for row counts. `totalMs` covers comparison through publication by DeviceState, including the detached copy. `cpuMs` covers CPU time across the Node process during that interval. The component medians need not sum to the overall median. Excluded work includes generating reports, applying the period delta, transforming the summary, checking the result and rendering. Compare repeated runs on the same host and Node version. These figures do not predict desktop energy use or end-to-end refresh latency.
+
 ## Desktop idle and live-rate measurements
 
 Run one scenario per Electron launch on a graphical desktop. The example uses a POSIX shell from the repository root.
