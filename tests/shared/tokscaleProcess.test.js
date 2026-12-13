@@ -91,3 +91,33 @@ test('cancelled scans skip spawning or drain until close without decoding late o
   await assert.rejects(result, error => error === reason);
   assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
 });
+
+test('Tokscale preserves workspace identities when UTF-8 characters span stdout chunks', async t => {
+  const { child } = mockProcess(t);
+  const result = spawnTokscaleJson(['--today'], 5000, command);
+  const report = { entries: [{ workspaceKey: '專案/開發', workspaceLabel: '📁 café' }] };
+  for (const byte of Buffer.from(JSON.stringify(report))) {
+    child.stdout.emit('data', Buffer.from([byte]));
+  }
+  child.emit('close', 0);
+  assert.deepEqual(await result, report);
+});
+
+test('failed exports decode stdout and stderr independently and flush incomplete UTF-8 on close', async t => {
+  const { child } = mockProcess(t);
+  const result = spawnTokscaleJson(['amp', 'sync'], 5000, command, undefined, { readErrorJson: true });
+  const report = { complete: false, workspace: '資料' };
+  const json = Buffer.from(JSON.stringify(report));
+  const split = json.indexOf('資') + 1;
+  const diagnostic = Buffer.from('同步失敗');
+  child.stdout.emit('data', json.subarray(0, split));
+  child.stderr.emit('data', diagnostic.subarray(0, 2));
+  child.stdout.emit('data', json.subarray(split));
+  child.stderr.emit('data', diagnostic.subarray(2, -1));
+  child.emit('close', 1);
+  await assert.rejects(result, error => {
+    assert.deepEqual(error.tokscaleJson, report);
+    assert.equal(error.tokscaleStderr, '同步失\uFFFD');
+    return true;
+  });
+});

@@ -2,6 +2,7 @@
 'use strict';
 
 const childProcess = require('node:child_process');
+const { StringDecoder } = require('node:string_decoder');
 const { abortReason } = require('./abortSignal');
 const { lowerSubprocessPriority } = require('./subprocessPriority');
 const { createSubprocessTermination, terminationUnconfirmedError } = require('./subprocessTermination');
@@ -35,6 +36,9 @@ function captureTokscale(command, args, options) {
       env: command.env, windowsHide: true, ...(killTree && process.platform !== 'win32' ? { detached: true } : {})
     });
     if (!options.help) lowerSubprocessPriority(child);
+    // A pipe chunk can end inside a multibyte workspace key or diagnostic.
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -57,7 +61,11 @@ function captureTokscale(command, args, options) {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', onAbort);
       if (error) reject(error);
-      else resolve({ code, stdout, stderr });
+      else resolve({
+        code,
+        stdout: stdout + outDecoder.end(),
+        stderr: stderr + errDecoder.end().slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length)
+      });
     }
 
     // An abort or timeout selects the failure. Keep the replacement barrier
@@ -74,10 +82,10 @@ function captureTokscale(command, args, options) {
     const label = options.help ? 'tokscale capability probe' : 'tokscale';
     const timeout = setTimeout(() => stop(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
     // Continue draining both pipes after cancellation without retaining more data.
-    child.stdout.on('data', chunk => { if (!settled && !terminalError) stdout += chunk.toString(); });
+    child.stdout.on('data', chunk => { if (!settled && !terminalError) stdout += outDecoder.write(chunk); });
     child.stderr.on('data', chunk => {
       if (settled || terminalError || stderr.length >= MAX_TOKSCALE_STDERR_LENGTH) return;
-      stderr += chunk.toString().slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
+      stderr += errDecoder.write(chunk).slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
     });
     child.on('error', error => {
       if (!terminalError) finish(error);
