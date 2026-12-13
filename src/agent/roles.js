@@ -5,6 +5,7 @@ const path = require('node:path');
 const { sharedDataDir, defaultDeviceId } = require('../shared/config');
 const { saveSettings } = require('./settings');
 
+const { validPreferences, validDatabase, preferencesPrompt } = require('./preferences');
 const roles = ['agent', 'hub', 'both'];
 const rolePath = env => path.join(sharedDataDir({ env }), 'cli-config.json');
 
@@ -19,12 +20,42 @@ function readRole(env = process.env) {
   if (saved?.version !== 1 || !roles.includes(saved.role) ||
       (saved.role !== 'agent' && !saved.hub) ||
       (saved.role === 'both' && (typeof saved.deviceId !== 'string' || !saved.deviceId.trim())) ||
-      (saved.hub && (!['127.0.0.1', '0.0.0.0'].includes(saved.hub.host)
+      (saved.local !== undefined && !validPreferences(saved.local)) ||
+      (saved.hub && ((saved.hub.dataFile !== undefined && !validDatabase(saved.hub.dataFile))
+        || (saved.hub.syncSessionTitles !== undefined && typeof saved.hub.syncSessionTitles !== 'boolean')
+        || !['127.0.0.1', '0.0.0.0'].includes(saved.hub.host)
         || !Number.isInteger(saved.hub.port) || saved.hub.port < 1 || saved.hub.port > 65535
         || typeof saved.hub.secret !== 'string'))) {
     throw new Error('Invalid cli-config.json. Move it aside and run tm setup.');
   }
   return saved;
+}
+
+async function hubConnection(ui, old) {
+  const host = await ui.select({
+    message: 'Who can connect?',
+    initialValue: old?.host || '127.0.0.1',
+    options: [
+      { value: '127.0.0.1', label: 'This machine only' },
+      { value: '0.0.0.0', label: 'Other devices', hint: 'All IPv4 interfaces · use a trusted network or HTTPS proxy' }
+    ]
+  });
+  if (ui.isCancel(host)) return null;
+  const defaultPort = String(old?.port || 17321);
+  const port = await ui.text({ message: 'Hub port', defaultValue: defaultPort, placeholder: defaultPort,
+    validate: v => /^\d+$/.test(v || defaultPort) && Number(v || defaultPort) > 0 && Number(v || defaultPort) <= 65535
+      ? undefined : 'Enter a port from 1 to 65535.' });
+  if (ui.isCancel(port)) return null;
+  let secret = '';
+  if (host !== '127.0.0.1') {
+    const password = await ui.password({
+      message: old?.secret ? 'Hub secret (Enter to keep saved secret)' : 'Hub secret',
+      validate: v => v?.trim() || old?.secret ? undefined : 'Enter a shared secret.'
+    });
+    if (ui.isCancel(password)) return null;
+    secret = password.trim() || old.secret;
+  }
+  return { ...old, host, port: Number(port || defaultPort), secret };
 }
 
 async function configureRole(previous, agent, env = process.env, ui = require('@clack/prompts')) {
@@ -46,37 +77,21 @@ async function configureRole(previous, agent, env = process.env, ui = require('@
     if (!await setup(require('./settings').settingsPath(env), agent, env, ui, false)) return false;
   } else {
     const old = previous?.hub;
-    const host = await ui.select({
-      message: 'Who can connect?',
-      initialValue: old?.host || '127.0.0.1',
-      options: [
-        { value: '127.0.0.1', label: 'This machine only' },
-        { value: '0.0.0.0', label: 'Other devices', hint: 'All IPv4 interfaces · use a trusted network or HTTPS proxy' }
-      ]
-    });
-    if (ui.isCancel(host)) return cancel();
-    const defaultPort = String(old?.port || 17321);
-    const port = await ui.text({ message: 'Hub port', defaultValue: defaultPort, placeholder: defaultPort,
-      validate: v => /^\d+$/.test(v || defaultPort) && Number(v || defaultPort) > 0 && Number(v || defaultPort) <= 65535
-        ? undefined : 'Enter a port from 1 to 65535.' });
-    if (ui.isCancel(port)) return cancel();
-    let secret = '';
-    if (host !== '127.0.0.1') {
-      const password = await ui.password({
-        message: old?.secret ? 'Hub secret (Enter to keep saved secret)' : 'Hub secret',
-        validate: v => v?.trim() || old?.secret ? undefined : 'Enter a shared secret.'
-      });
-      if (ui.isCancel(password)) return cancel();
-      secret = password.trim() || old.secret;
-    }
-    config.hub = { host, port: Number(port || defaultPort), secret };
+    config.hub = await hubConnection(ui, old);
+    if (!config.hub) return cancel();
     if (role === 'both') {
       const device = previous?.deviceId || agent?.deviceId || defaultDeviceId();
       const id = await ui.text({ message: 'Local device ID', defaultValue: device, placeholder: device,
         validate: v => (v || device).trim() ? undefined : 'Enter a device ID.' });
       if (ui.isCancel(id)) return cancel();
       config.deviceId = (id || device).trim();
+
+      config.local = { ...(previous?.local || { clients: agent?.clients }) };
+      if (previous?.deviceId !== config.deviceId) config.local.syncSessionTitles = false;
+      if (!await require('./setup').chooseTools(ui, config.local)) return cancel();
     }
+    if (!await preferencesPrompt(ui, role === 'both' ? config.local : null, config.hub, env)) return cancel();
+    const { host, secret } = config.hub;
     if (secret) ui.log.warn('Hub secret is stored in plain text in ' + rolePath(env));
     if (env.TOKEN_MONITOR_HOST || env.TOKEN_MONITOR_PORT || env.TOKEN_MONITOR_SECRET !== undefined) {
       ui.log.warn('Hub environment variables override saved values.');
@@ -89,4 +104,4 @@ async function configureRole(previous, agent, env = process.env, ui = require('@
   return true;
 }
 
-module.exports = { readRole, configureRole };
+module.exports = { readRole, configureRole, hubConnection, rolePath };

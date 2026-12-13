@@ -267,7 +267,7 @@ test('the headless agent and the widget agree on the Projects default', () => {
   // One setting, one default: a widget and an agent on the same machine post to
   // the same hub, and a per-entry-point default would make them disagree about
   // whether this device reports projects at all.
-  assert.match(agentSource, /TOKEN_MONITOR_PROJECTS_ENABLED,\s*true\)/);
+  assert.match(agentSource, /TOKEN_MONITOR_PROJECTS_ENABLED \?\? preferences\.projects,\s*true\)/);
   assert.equal(desktopSettings().projectsEnabled, true);
   assert.equal(desktopSettings({ TOKEN_MONITOR_PROJECTS_ENABLED: '0' }).projectsEnabled, false);
 });

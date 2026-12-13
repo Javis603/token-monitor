@@ -14,6 +14,7 @@ Usage: ${withArgs} [command] [options]
 
 ${installed ? `  agent      Start the Agent dashboard (plain logs outside a terminal)
   hub        Start the standalone Hub (see tm hub --help)
+  settings   Edit individual settings for the saved role
   update     Update the CLI with npm (--check only checks)
 ` : ''}  setup      ${installed ? 'Choose the default role and configure it' : 'Configure the Agent'} in a terminal
   doctor     Check local sources, scanner and Hub access without uploading
@@ -26,13 +27,20 @@ ${installed ? `  agent      Start the Agent dashboard (plain logs outside a term
 With no arguments in a terminal, open setup on first use, then the live
 dashboard on subsequent runs. Use run for plain logs or a background service.
 Quit the desktop app before run, once or preview. Setup and doctor can run alongside it.
-Options: --hub URL, --device ID, --clients CSV, --watch true|false, --once, --dry-run
+Options: --hub URL, --device ID, --clients CSV, --watch true|false, --sync-session-titles true|false, --once, --dry-run
 For unattended use set TOKEN_MONITOR_HUB_URL and TOKEN_MONITOR_SECRET.
 See ${installed ? 'the package README' : 'docs/headless-agent.md'} for configuration and service examples.`;
 
 async function main(argv) {
   if ((argv.length === 1 && argv[0] === 'version') || argv.includes('--version') || argv.includes('-v')) {
     return console.log(appVersion());
+  }
+  if (installed && argv[0] === 'settings' && !argv.includes('--help') && !argv.includes('-h')) {
+    if (argv.length !== 1 || !process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) {
+      throw new Error('Run tm settings in a terminal without options.');
+    }
+    if (!await require('./editSettings').editSettings()) process.exitCode = 130;
+    return;
   }
   if (installed && argv[0] === 'update') return require('./update').updateCli(argv.slice(1));
   if (installed && argv[0] === 'hub') return require('./hubCli').startHub(argv.slice(1));

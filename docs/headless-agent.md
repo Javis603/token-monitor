@@ -10,6 +10,8 @@ Build a standalone CLI with `npm run pack:cli` in the checkout. Copy the resulti
 
 Use `tm setup` to choose Agent, Hub or Agent + Hub. Then `tm` starts the saved role. In combined mode the Agent syncs to the local Hub. Press Tab to switch dashboards or q to stop both.
 
+Use `tm settings` to edit the current role and choose **Save changes**. Restart to apply. Advanced options include file watching, limits, usage history, project statistics, session archives, WSL scanning on Windows and the Hub database path. Session title sync requires both Hub permission and device consent. Both default to off. In combined mode `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both switches.
+
 For a global npm installation, use `tm update --check` to check the registry and `tm update` to upgrade both the Agent and Hub. Stop the processes before updating and restart them afterwards. Set `TOKEN_MONITOR_UPDATE_CHECK=0` to disable the automatic dashboard check.
 
 ### Switching from a Git checkout

@@ -133,13 +133,13 @@ test('setup verifies credentials before saving, respects cancellation and never 
     },
     password: () => profile.secret,
     select: () => 'custom', multiselect: () => ['pi'], confirm: ({ message }) => {
-      assert.equal(message, 'Save Agent settings?');
+      if (message !== 'Save Agent settings?') return false;
       return true;
     },
     spinner: () => ({ start() {}, stop() {} })
   };
   assert.equal(await setup(file, null, env, ui), true);
-  assert.deepEqual(readSettings(file), { version: 1, ...profile, hubUrl });
+  assert.deepEqual(readSettings(file), { version: 1, ...profile, hubUrl, syncSessionTitles: false });
   assert.deepEqual(requests, [['GET', '/api/health', undefined], ['GET', '/api/sync/content', 'Bearer test-secret']]);
   const before = fs.readFileSync(file, 'utf8');
   const rerun = overrides => setup(file, readSettings(file), env, { ...ui, ...overrides });

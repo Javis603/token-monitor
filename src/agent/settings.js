@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { defaultDeviceId, sharedDataDir } = require('../shared/config');
-const { CLIENT_IDS } = require('../shared/clientCatalog');
+const { validPreferences, switches } = require('./preferences');
 
 const DEFAULT_HUB = 'http://127.0.0.1:17321';
 
@@ -32,8 +32,7 @@ function readSettings(file) {
   try { saved = JSON.parse(data); } catch { /* reject below */ }
   if (!saved || saved.version !== 1 || !normalizeHubUrl(saved.hubUrl)
       || typeof saved.secret !== 'string' || typeof saved.deviceId !== 'string' || !saved.deviceId.trim()
-      || (saved.clients !== undefined && (!Array.isArray(saved.clients) || !saved.clients.length
-        || !saved.clients.every(id => CLIENT_IDS.includes(id))))) {
+      || !validPreferences(saved)) {
     throw new Error(`Invalid agent settings in ${file}. Move the file aside and run setup again.`);
   }
   return saved;
@@ -59,7 +58,11 @@ function resolveSettings(args, env, saved = readSettings(settingsPath(env))) {
   const secret = String(args.secret ?? env.TOKEN_MONITOR_SECRET ?? (sameHub ? saved.secret : '')).trim();
   const deviceId = String(args.device || args.deviceId || env.TOKEN_MONITOR_DEVICE_ID || saved?.deviceId || defaultDeviceId());
   const clients = args.clients ?? env.TOKEN_MONITOR_CLIENTS;
-  return { hubUrl, secret, deviceId, clients, selectedClients: clients === undefined ? saved?.clients : undefined };
+  const preferences = {};
+  for (const [key] of switches) if (saved?.[key] !== undefined) preferences[key] = saved[key];
+  if (sameHub && saved.deviceId === deviceId && saved.syncSessionTitles === true) preferences.syncSessionTitles = true;
+  return { hubUrl, secret, deviceId, clients, ...(Object.keys(preferences).length && { preferences }),
+    selectedClients: clients === undefined ? saved?.clients : undefined };
 }
 
 module.exports = { DEFAULT_HUB, normalizeHubUrl, settingsPath, readSettings, saveSettings, resolveSettings };

@@ -49,6 +49,8 @@ if (combined) {
   settings.hubUrl = combined.hubUrl;
   settings.secret = combined.secret;
 }
+const preferences = combined ? combined.local || {} : settings.preferences || {};
+if (combined?.local && settings.clients === undefined) settings.selectedClients = preferences.clients;
 const { hubUrl, secret, deviceId } = settings;
 let dashboard;
 
@@ -62,7 +64,7 @@ function reportError(error, reason, source = reason) {
   else console.error(`[${new Date().toISOString()}] (${reason}) ${error.message}`);
 }
 const intervalMs = Number(args.interval || args.intervalMs || process.env.TOKEN_MONITOR_INTERVAL_MS || 5 * 60 * 1000);
-const watchEnabled = parseBoolean(args.watch ?? process.env.TOKEN_MONITOR_WATCH, true);
+const watchEnabled = parseBoolean(args.watch ?? process.env.TOKEN_MONITOR_WATCH ?? preferences.watch, true);
 const watchDebounceMs = Number(args.watchDebounceMs || process.env.TOKEN_MONITOR_WATCH_DEBOUNCE_MS || 1500);
 // A wizard selection uses today's individual identities. Only legacy CSVs
 // need the one-time migration for tools that used to share a client ID.
@@ -72,15 +74,17 @@ const clients = settings.selectedClients?.join(',') ?? seedAgentClients(clientsC
 const allTimeSince = String(args.since || args.allTimeSince || process.env.TOKEN_MONITOR_ALL_TIME_SINCE || '2024-01-01');
 const commandTimeoutMs = Number(args.timeoutMs || process.env.TOKEN_MONITOR_TOKSCALE_TIMEOUT_MS || 120 * 1000);
 const allTimeTimeoutArg = typeof args.allTimeTimeoutMs === 'string' ? Number(args.allTimeTimeoutMs) : NaN;
-const limitsEnabled = parseBoolean(args.limits ?? args.limitsEnabled ?? process.env.TOKEN_MONITOR_LIMITS_ENABLED, true);
+const limitsEnabled = parseBoolean(args.limits ?? args.limitsEnabled ?? process.env.TOKEN_MONITOR_LIMITS_ENABLED ?? preferences.limits, true);
 const limitProviders = parseLimitProviders(args.limitProviders ?? process.env.TOKEN_MONITOR_LIMIT_PROVIDERS).join(',');
 const limitsRefreshMs = normalizeLimitsRefreshMs(args.limitsRefreshMs || process.env.TOKEN_MONITOR_LIMITS_REFRESH_MS);
 const limitsRefreshMode = normalizeLimitsRefreshMode(args.limitsRefreshMode || process.env.TOKEN_MONITOR_LIMITS_REFRESH_MODE);
-const historyEnabled = parseBoolean(args.history ?? args.historyEnabled ?? process.env.TOKEN_MONITOR_HISTORY_ENABLED, true);
-const syncSessionTitles = parseBoolean(args.syncSessionTitles ?? args['sync-session-titles'] ?? process.env.TOKEN_MONITOR_SYNC_SESSION_TITLES, false);
-const projectsEnabled = parseBoolean(args.projects ?? args.projectsEnabled ?? process.env.TOKEN_MONITOR_PROJECTS_ENABLED, true);
-const sessionUsageArchiveEnabled = parseBoolean(args.sessionArchive ?? args.sessionUsageArchiveEnabled ?? process.env.TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED, true);
-const wslScanEnabled = parseBoolean(args.wslScan ?? args.wslScanEnabled ?? process.env.TOKEN_MONITOR_WSL_SCAN, false);
+const historyEnabled = parseBoolean(args.history ?? args.historyEnabled ?? process.env.TOKEN_MONITOR_HISTORY_ENABLED ?? preferences.history, true);
+const savedConsent = (!combined || deviceId === combined.info.device) && preferences.syncSessionTitles;
+const syncSessionTitles = parseBoolean(args.syncSessionTitles ?? args['sync-session-titles']
+  ?? process.env.TOKEN_MONITOR_SYNC_SESSION_TITLES ?? savedConsent, false);
+const projectsEnabled = parseBoolean(args.projects ?? args.projectsEnabled ?? process.env.TOKEN_MONITOR_PROJECTS_ENABLED ?? preferences.projects, true);
+const sessionUsageArchiveEnabled = parseBoolean(args.sessionArchive ?? args.sessionUsageArchiveEnabled ?? process.env.TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED ?? preferences.sessionArchive, true);
+const wslScanEnabled = parseBoolean(args.wslScan ?? args.wslScanEnabled ?? process.env.TOKEN_MONITOR_WSL_SCAN ?? preferences.wslScan, false);
 const opencodeLocalLimitsEnabled = parseBoolean(
   args['opencode-local-limits']
     ?? args.opencodeLocalLimits

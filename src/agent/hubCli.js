@@ -1,7 +1,6 @@
 'use strict';
 
-const path = require('node:path');
-const { sharedDataDir } = require('../shared/config');
+const { defaultDatabase } = require('./preferences');
 
 let combined;
 
@@ -24,13 +23,16 @@ Options: --persistIntervalMs MS, --staleAfterMs MS, --sync-session-titles true|f
   };
   const { values } = require('node:util').parseArgs({ args: argv, options });
   const { runStandalone, standaloneOptions, createHub } = require('../hub/server');
-  const saved = require('./roles').readRole()?.hub;
-  const file = path.join(sharedDataDir(), 'hub', 'devices.sqlite');
+  const config = require('./roles').readRole();
+  const saved = config?.hub;
+  const file = saved?.dataFile || defaultDatabase(process.env);
   const args = {
     host: process.env.TOKEN_MONITOR_HOST || saved?.host,
     port: process.env.TOKEN_MONITOR_PORT || saved?.port,
     secret: process.env.TOKEN_MONITOR_SECRET ?? saved?.secret,
-    ...values
+    ...values,
+    syncSessionTitles: values.syncSessionTitles ?? values['sync-session-titles']
+      ?? process.env.TOKEN_MONITOR_SYNC_SESSION_TITLES ?? saved?.syncSessionTitles
   };
   const interactive = process.stdin.isTTY && process.stdout.isTTY && !process.env.CI && process.env.TERM !== 'dumb';
   if (!localDevice && (values.plain || !interactive)) return runStandalone(args, file);
@@ -45,7 +47,7 @@ Options: --persistIntervalMs MS, --staleAfterMs MS, --sync-session-titles true|f
     const host = address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
     const info = { hub, port: address.port, authenticated: Boolean(opts.secret), device: localDevice };
     if (localDevice) {
-      combined = { info, hubUrl: 'http://' + host + ':' + address.port, secret: opts.secret };
+      combined = { info, local: config?.local, hubUrl: 'http://' + host + ':' + address.port, secret: opts.secret };
       return;
     }
     const { startHubDashboard } = await import('./dashboard.mjs');

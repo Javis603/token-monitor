@@ -1,6 +1,7 @@
 'use strict';
 
 const { defaultDeviceId } = require('../shared/config');
+const { preferencesPrompt } = require('./preferences');
 const { command, withArgs } = require('./command');
 const { agentTitle } = require('./brand');
 const { KNOWN_CLIENT_LIST, CLIENT_IDS, DEFAULT_CLIENT_IDS } = require('../shared/clientCatalog');
@@ -43,6 +44,33 @@ async function promptConnection(ui, saved) {
   }
 }
 
+async function chooseTools(ui, saved) {
+  const detected = detectedTools(CLIENT_IDS.join(','));
+  ui.log.info('Local sources: ' + (detected.join(', ') || 'none detected yet'));
+  const mode = await ui.select({
+    message: 'Which AI tools should this device track?',
+    initialValue: saved?.clients ? 'custom' : 'default',
+    options: [
+      { value: 'default', label: 'Default tools', hint: 'includes future defaults' },
+      { value: 'custom', label: 'Choose tools' }
+    ]
+  });
+  if (ui.isCancel(mode)) return false;
+  let clients;
+  if (mode === 'custom') {
+    clients = await ui.multiselect({
+      message: 'Select tools', required: true, maxItems: 10,
+      initialValues: saved?.clients || [],
+      options: KNOWN_CLIENT_LIST.map(({ id, label }) => ({
+        value: id, label, hint: detected.includes(label) ? 'detected' : undefined
+      }))
+    });
+    if (ui.isCancel(clients)) return false;
+  }
+  saved.clients = clients;
+  return true;
+}
+
 async function setup(file, saved, env, ui = require('@clack/prompts'), showTitle = true) {
   if (showTitle) ui.intro(agentTitle() + '  Agent setup');
   const overrides = ['HUB_URL', 'SECRET', 'DEVICE_ID', 'CLIENTS']
@@ -64,35 +92,17 @@ async function setup(file, saved, env, ui = require('@clack/prompts'), showTitle
     validate: value => (value || device).trim() ? undefined : 'Enter a device ID.'
   });
   if (ui.isCancel(deviceId)) return cancel();
-  const detected = detectedTools(CLIENT_IDS.join(','));
-  ui.log.info('Local sources: ' + (detected.join(', ') || 'none detected yet'));
-  const mode = await ui.select({
-    message: 'Which AI tools should this device track?',
-    initialValue: saved?.clients ? 'custom' : 'default',
-    options: [
-      { value: 'default', label: 'Default tools', hint: 'includes future defaults' },
-      { value: 'custom', label: 'Choose tools' }
-    ]
-  });
-  if (ui.isCancel(mode)) return cancel();
-  let clients;
-  if (mode === 'custom') {
-    clients = await ui.multiselect({
-      message: 'Select tools', required: true, maxItems: 10,
-      initialValues: saved?.clients || [],
-      options: KNOWN_CLIENT_LIST.map(({ id, label }) => ({
-        value: id, label, hint: detected.includes(label) ? 'detected' : undefined
-      }))
-    });
-    if (ui.isCancel(clients)) return cancel();
-  }
+  const draft = { ...saved, hubUrl, secret, deviceId: deviceId.trim() };
+  if (saved?.hubUrl !== hubUrl || saved?.deviceId !== draft.deviceId) draft.syncSessionTitles = false;
+  if (!await chooseTools(ui, draft) || !await preferencesPrompt(ui, draft, null, env)) return cancel();
+  const { clients } = draft;
   ui.note([hubUrl, deviceId.trim(), clients ? clients.join(', ') : `Default tools (${DEFAULT_CLIENT_IDS.length})`,
-    file, 'The shared secret is stored in plain text. Keep this file private.'].join('\n'), 'Review settings');
+    'Share titles: ' + (draft.syncSessionTitles ? 'On' : 'Off'), file, 'The shared secret is stored in plain text. Keep this file private.'].join('\n'), 'Review settings');
   const confirmed = await ui.confirm({ message: 'Save Agent settings?' });
   if (ui.isCancel(confirmed) || !confirmed) return cancel();
-  saveSettings(file, { hubUrl, secret, deviceId: deviceId.trim(), clients });
+  saveSettings(file, draft);
   ui.outro(`Saved. Run ${command} to open the dashboard and sync, or ${withArgs} preview to inspect usage without uploading.`);
   return true;
 }
 
-module.exports = { setup };
+module.exports = { setup, promptConnection, chooseTools };

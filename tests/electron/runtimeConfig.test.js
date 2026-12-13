@@ -57,10 +57,12 @@ test('the headless agent defaults WSL scanning off and honors env and CLI opt-in
   assert.ok(declaration, 'agent entry point must resolve the WSL usage option');
   const { parseArgs } = require('../../src/shared/config');
   const { parseBoolean } = require('../../src/shared/limits/providerHelpers');
-  const resolve = (argv, env = {}) => vm.runInNewContext(`${declaration}\nwslScanEnabled`, {
-    args: parseArgs(argv), process: { env }, parseBoolean
+  const resolve = (argv, env = {}, preferences = {}) => vm.runInNewContext(`${declaration}\nwslScanEnabled`, {
+    args: parseArgs(argv), process: { env }, preferences, parseBoolean
   });
   assert.equal(resolve([]), false);
+  assert.equal(resolve([], {}, { wslScan: true }), true);
+  assert.equal(resolve([], { TOKEN_MONITOR_WSL_SCAN: '0' }, { wslScan: true }), false);
   assert.equal(resolve([], { TOKEN_MONITOR_WSL_SCAN: '1' }), true);
   assert.equal(resolve(['--wslScan=true'], { TOKEN_MONITOR_WSL_SCAN: '0' }), true);
   assert.equal(resolve(['--wslScan=false'], { TOKEN_MONITOR_WSL_SCAN: '1' }), false);

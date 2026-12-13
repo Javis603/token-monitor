@@ -10,6 +10,8 @@ Headless agent 可以独立于桌面小组件运行采集。它扫描本机上�
 
 用 `tm setup` 选择 Agent、Hub 或 Agent + Hub，之后运行 `tm` 会启动已保存的角色。组合模式会将用量同步到本机 Hub，按 Tab 切换仪表板，按 q 同时停止两者。
 
+运行 `tm settings` 可逐项修改当前角色的设置，选择 **Save changes** 后重新启动即可生效。高级选项包括文件监听、额度、用量历史、项目统计、会话归档、Windows 上的 WSL 扫描及 Hub 数据库路径。同步会话标题需要 Hub 允许和设备同意，两者默认都关闭。组合模式下，`TOKEN_MONITOR_SYNC_SESSION_TITLES` 会同时覆盖两个开关。
+
 通过 npm 全局安装后，可用 `tm update --check` 查询版本。先停止 Agent 和 Hub，再运行 `tm update` 一并更新，完成后重新启动。设置 `TOKEN_MONITOR_UPDATE_CHECK=0` 可停用终端仪表板的自动更新检查。
 
 ### 从 Git 版本切换到 npm 版

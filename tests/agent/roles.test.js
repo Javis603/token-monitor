@@ -10,7 +10,7 @@ const { configureRole, readRole } = require('../../src/agent/roles');
 function prompts(...answers) {
   const next = () => answers.shift();
   return { intro() {}, select: next, text: next, password: next, confirm: next, isCancel: () => false,
-    log: { warn() {} }, cancel() {}, outro() {} };
+    log: { warn() {}, info() {} }, cancel() {}, outro() {} };
 }
 
 test('combined mode keeps the remote Agent settings separate and respects cancellation', async t => {
@@ -20,15 +20,79 @@ test('combined mode keeps the remote Agent settings separate and respects cancel
   const file = path.join(dir, 'cli-config.json');
   const agent = { deviceId: 'local', secret: 'remote' };
   assert.equal(readRole(env), null);
-  await configureRole(null, agent, env, prompts('both', '127.0.0.1', '', '', true));
+  await configureRole(null, agent, env, prompts('both', '127.0.0.1', '', '', 'default', false, false, false, true));
   const saved = readRole(env);
-  assert.deepEqual(saved, { version: 1, role: 'both', deviceId: 'local',
-    hub: { host: '127.0.0.1', port: 17321, secret: '' } });
+  assert.deepEqual(saved, { version: 1, role: 'both', deviceId: 'local', local: { syncSessionTitles: false },
+    hub: { host: '127.0.0.1', port: 17321, secret: '', syncSessionTitles: false } });
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  assert.equal(await configureRole(saved, agent, env, prompts('hub', '0.0.0.0', '4567', 'new', false)), false);
+  assert.equal(await configureRole(saved, agent, env, prompts('hub', '0.0.0.0', '4567', 'new', false, false, false)), false);
   assert.deepEqual(readRole(env), saved);
-  await configureRole(saved, agent, env, prompts('hub', '0.0.0.0', '4567', 'new', true));
-  assert.deepEqual(readRole(env).hub, { host: '0.0.0.0', port: 4567, secret: 'new' });
+  await configureRole(saved, agent, env, prompts('hub', '0.0.0.0', '4567', 'new', false, false, true));
+  assert.deepEqual(readRole(env).hub, { host: '0.0.0.0', port: 4567, secret: 'new', syncSessionTitles: false });
   fs.writeFileSync(file, '{"secret":"private"');
   assert.throws(() => readRole(env), /^Error: Invalid cli-config.json/);
+});
+
+const { editSettings } = require('../../src/agent/editSettings');
+const { settingsPath, resolveSettings, saveSettings, readSettings } = require('../../src/agent/settings');
+const { validDatabase } = require('../../src/agent/preferences');
+
+function profileEnv(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return { TOKEN_MONITOR_SHARED_DIR: dir };
+}
+
+test('combined setup and edits isolate title permission, local consent and the remote Agent', async t => {
+  const env = profileEnv(t);
+  const remote = { deviceId: 'remote', hubUrl: 'https://example.org', secret: 'remote-secret', syncSessionTitles: true };
+  saveSettings(settingsPath(env), remote);
+  const file = path.join(env.TOKEN_MONITOR_SHARED_DIR, 'original.sqlite');
+  const ui = prompts('both', '127.0.0.1', '', 'local', 'default', true, false, true, file, true);
+  ui.multiselect = () => ['limits'];
+  await configureRole(null, remote, env, ui);
+  const saved = readRole(env);
+  assert.equal(saved.hub.dataFile, file);
+  assert.equal(saved.hub.syncSessionTitles, true);
+  assert.equal(saved.local.syncSessionTitles, false);
+  assert.equal(saved.local.watch, false);
+  assert.equal(saved.local.limits, true);
+  assert.equal(fs.existsSync(file), false);
+  await editSettings(env, prompts('share', true, 'watch', 'exit'));
+  assert.deepEqual(readRole(env), saved);
+  await editSettings(env, prompts('share', true, 'watch', 'receive', false, 'save'));
+  assert.equal(readRole(env).local.syncSessionTitles, true);
+  assert.equal(readRole(env).local.watch, true);
+  assert.equal(readRole(env).hub.syncSessionTitles, false);
+  await editSettings(env, prompts('device', 'changed', 'save'));
+  assert.equal(readRole(env).local.syncSessionTitles, false);
+  assert.deepEqual(readSettings(settingsPath(env)), { version: 1, ...remote });
+});
+
+test('Agent settings never carry saved title consent across destinations or device IDs', async t => {
+  const env = profileEnv(t);
+  saveSettings(settingsPath(env), { deviceId: 'lab', hubUrl: 'https://example.org', secret: 'private' });
+  await editSettings(env, prompts('share', true, 'history', 'save'));
+  assert.deepEqual(resolveSettings({}, env).preferences, { syncSessionTitles: true, history: false });
+  for (const args of [{ hub: 'https://other.example' }, { device: 'other' }]) {
+    assert.deepEqual(resolveSettings(args, env).preferences, { history: false });
+  }
+  const cancel = prompts('share', Symbol('cancel'));
+  cancel.isCancel = value => typeof value === 'symbol';
+  assert.equal(await editSettings(env, cancel), false);
+  assert.equal(readSettings(settingsPath(env)).syncSessionTitles, true);
+  saveSettings(settingsPath(env), { ...readSettings(settingsPath(env)), syncSessionTitles: 'false' });
+  assert.throws(() => readSettings(settingsPath(env)), /Invalid agent/);
+});
+
+test('Hub database requires a full SQLite path and title permission defaults off', async t => {
+  const env = profileEnv(t);
+  assert.equal(validDatabase('relative.sqlite'), false);
+  assert.equal(validDatabase(path.join(env.TOKEN_MONITOR_SHARED_DIR, 'settings.json')), false);
+  await configureRole(null, null, env, prompts('hub', '127.0.0.1', '', false, false, true));
+  assert.equal(readRole(env).hub.syncSessionTitles, false);
+  const file = path.join(env.TOKEN_MONITOR_SHARED_DIR, 'db.sqlite');
+  await editSettings(env, prompts('database', file, 'receive', true, 'save'));
+  assert.equal(readRole(env).hub.dataFile, file);
+  assert.equal(readRole(env).hub.syncSessionTitles, true);
 });

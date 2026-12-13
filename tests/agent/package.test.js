@@ -31,7 +31,8 @@ test('Agent and Hub share an executable CLI without checkout files or desktop li
   assert.match(fs.readFileSync(bin, 'utf8'), /^#!\/usr\/bin\/env node/);
   if (process.platform !== 'win32') fs.accessSync(bin, fs.constants.X_OK);
   const run = (...args) => execFileSync(process.execPath, [bin, ...args], { cwd: dir, encoding: 'utf8', stdio: 'pipe', timeout: 10000 });
-  assert.match(run('--help'), /Usage: tm /);
+  assert.match(run('--help'), /Usage: tm [\s\S]*settings +Edit individual/);
+  assert.throws(() => run('settings'), /Run tm settings in a terminal/);
   assert.match(run('hub', '--help'), /tm hub .*--port/);
   assert.match(run('agent', '--help'), /preview/);
   assert.equal(run('hub', '--version').trim(), manifest.version);

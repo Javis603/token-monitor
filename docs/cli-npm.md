@@ -6,6 +6,14 @@ Install a local build with `npm install -g /path/to/token-monitor-cli.tgz`, subs
 
 In **Agent + Hub**, the Agent sends to the Hub in the same process over loopback. Your separate Agent destination stays saved. Press Tab to switch dashboards, ← or → to change periods, ↑ or ↓ to select a device and inspect its usage, and q to stop both. Explicit commands such as `tm agent` and `tm hub` override the role for one run. Agent commands such as `tm once` and `tm doctor` use the independent Agent settings.
 
+## Settings
+
+Use `tm settings` in a terminal to edit the saved role. Select an item with ↑ or ↓ and Enter. Choose **Save changes** to apply your edits on the next start, or **Discard changes** to leave the files untouched. With no saved profile the command opens setup. Use `tm setup` to switch roles.
+
+Session titles are private by default. The Hub must allow title sync and each Agent must opt in to sharing. Agent + Hub keeps the local sharing choice separate from the remote Agent. An explicit `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both choices in combined mode. Changing the Agent’s Hub URL or device ID resets saved sharing consent.
+
+Advanced settings cover file watching, usage limits, history, project statistics, session archives and WSL scanning on Windows. Hub settings accept an absolute `.sqlite` path. Stop the old Hub before reusing its file. Flags take precedence over environment variables, then saved settings.
+
 ## Switching from a Git checkout
 
 You can keep updating the same checkout and running `npm run agent` or `npm run hub`. These commands still load the checkout’s `.env`. Installing the CLI does not move any data.
@@ -33,6 +41,7 @@ Run `tm setup` and choose Agent to configure the Hub URL, shared secret, device 
 
 ```sh
 tm setup     # Choose a role and configure it
+tm settings  # Edit settings for the saved role
 tm version   # Print the CLI version (also --version or -v)
 tm doctor    # Check local tools and Hub access without uploading
 tm preview   # Scan locally and print usage JSON without uploading

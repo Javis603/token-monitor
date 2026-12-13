@@ -60,3 +60,22 @@ for (const scenario of [
     assert.equal(usageOptions.allTimeTimeoutMs, scenario.full);
   });
 }
+
+test('Agent runtime honors saved collection switches below environment and flags', t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'tm-options-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { TOKEN_MONITOR_SHARED_DIR: dir };
+  require('../../src/agent/settings').saveSettings(path.join(dir, 'agent-config.json'), {
+    hubUrl: 'https://example.org', deviceId: 'lab', secret: '', watch: false, history: false,
+    projects: false, sessionArchive: false, wslScan: true
+  });
+  const options = readUsageOptions([], env);
+  assert.equal(options.watchEnabled, false);
+  assert.equal(options.historyEnabled, false);
+  assert.equal(options.projectsEnabled, false);
+  assert.equal(options.dailyHistoryArchiveEnabled, false);
+  assert.equal(options.wslScanEnabled, true);
+  env.TOKEN_MONITOR_WATCH = '1';
+  assert.equal(readUsageOptions([], env).watchEnabled, true);
+  assert.equal(readUsageOptions(['--watch=false'], env).watchEnabled, false);
+});
