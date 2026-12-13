@@ -5,6 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { applyStatsDelta, buildStatsDelta, fingerprintStats } = require('../../src/shared/statsDelta');
+const { applyPeriodDelta, mergeNormalizedPeriods, normalizePeriod } = require('../../src/shared/usage');
+const { createDeviceState } = require('../../src/shared/usage/deviceState');
+const { composeLocalOnlySummary } = require('../../src/electron/syncDisplayStats');
+const { projectSessionDeviceStats } = require('../../src/electron/sessionDeviceSources');
 
 const {
   createRendererSnapshots,
@@ -155,6 +160,43 @@ function syncModeStats() {
     limits: { providers: [] }
   };
 }
+
+test('a retained watch row can change without changing the previously fingerprinted renderer snapshot', () => {
+  const updatedAt = '2026-07-16T10:00:00.000Z';
+  const key = 'antigravity:retained';
+  const today = normalizePeriod({});
+  const anchor = normalizePeriod({ totalTokens: 10, sessions: {
+    [key]: { client: 'antigravity', sessionId: 'retained', totalTokens: 10, lastUsedAt: updatedAt, turnEnded: true }
+  } });
+  const device = createDeviceState({ envelope: { deviceId: 'local' } });
+  const cache = createStatsPresentationCache();
+  const snapshots = createRendererSnapshots({ source: () => 1 });
+  const stamp = stats => {
+    const projection = cache.get(stats, 'default', () => projectSessionDeviceStats(stats, 'local'));
+    return snapshots.stamp(stats, rendererStats(projection), projection);
+  };
+  const publish = month => composeLocalOnlySummary(
+    device.updateUsage({ updatedAt, today, month, allTime: month }),
+    stats => stats,
+    { nowMs: Date.parse(updatedAt) }
+  );
+
+  const original = publish(anchor);
+  const previous = stamp(original);
+  const fingerprint = fingerprintStats(previous);
+  assert.equal(fingerprintStats(stamp(original)).sessions.month, fingerprint.sessions.month, 'a push and a read can reuse the hash map');
+
+  const month = mergeNormalizedPeriods(applyPeriodDelta(anchor, today, today));
+  month.sessions[key] = { ...month.sessions[key], turnEnded: false };
+  const next = stamp(publish(month));
+  const { delta } = buildStatsDelta(fingerprint, next);
+
+  assert.equal(anchor.sessions[key].turnEnded, true);
+  assert.equal(previous.periods.month.sessions[key].turnEnded, true);
+  assert.notEqual(next.periods.month.sessions, previous.periods.month.sessions);
+  assert.equal(delta.sessions.month.upsert[key].turnEnded, false);
+  assert.deepEqual(applyStatsDelta(previous, delta), next);
+});
 
 test('the renderer copy drops device sessions and projects but keeps their totals', () => {
   const stats = syncModeStats();
