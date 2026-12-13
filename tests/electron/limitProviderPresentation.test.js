@@ -4108,7 +4108,7 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
 test('the settings row is titled by account and carries the plan name in its meta', () => {
   const app = readRendererFile('app.js');
   const accountLabel = functionBody(app, 'subscriptionRowAccountLabel', 'subscriptionRowMeta');
-  const title = `${accountLabel}\n${functionBody(app, 'subscriptionRecordTitle', 'subscriptionRecordDetail')}`;
+  const title = `${accountLabel}\n${functionBody(app, 'subscriptionRecordTitle', 'subscriptionRowAccountLabel')}`;
   const meta = functionBody(app, 'subscriptionRowMeta', 'subscriptionSettingsGroupLabel');
 
   // The service heading above the rows names the provider, so a row leads with
