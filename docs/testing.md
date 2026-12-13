@@ -31,9 +31,21 @@ env -u ELECTRON_RUN_AS_NODE TM_DESKTOP_BASELINE=changing TM_BASELINE_SECONDS=30 
   node_modules/.bin/electron scripts/test-plugin-trusted-app.cjs
 ```
 
-The fixture uses the production widget renderer and preload with a temporary profile, synthetic local stats and no collector. It enables the live-rate tray and disables motion and token number animations. Leave the window unobscured for `visible`. The other scenarios keep the window loaded but hidden. Both `visible` and `hidden` are idle. In `steady` and `changing`, the fixture sends two full snapshots per second with increasing counters. The rate stays constant in `steady` and varies in `changing`. This is a stress input independent of actual scan frequency.
+The fixture uses the production widget renderer and preload with a temporary profile, synthetic local stats and no collector. It enables the live-rate tray and disables motion and token number animations. Leave the window unobscured for `visible`. The other scenarios keep the window loaded but hidden. Both `visible` and `hidden` are idle. In `steady` and `changing`, the fixture sends full snapshots with increasing counters. The rate stays constant in `steady` and varies in `changing`. The default 500 ms interval stresses the renderer. Set `TM_BASELINE_INTERVAL_MS` to 500–5000 to change the delivery cadence. Each snapshot still represents 500 ms of timed model work.
 
-By default the fixture stops at the tray IPC handler. On macOS add `TM_BASELINE_TRAY=1` to create a temporary native tray item and apply changed images. Compare with and without this setting on the same machine. Repeat in alternating order with the same displays and power source.
+By default the fixture stops at the tray IPC handler. On macOS compare `TM_BASELINE_TRAY=0` (IPC only), `prepare` (also decode, resize and set the template flag) and `1` (also apply changed images to a temporary native tray). Repeat in alternating order with the same displays and power source. Compare runs with equal push and image counts. The `decodeMs`, `prepareMs` and `setImageMs` fields sum synchronous wall time per interval. The OS can continue processing an image after the call returns.
+
+To observe a hidden window after updates stop, run the following on macOS.
+
+```sh
+env -u ELECTRON_RUN_AS_NODE TM_DESKTOP_BASELINE=changing TM_BASELINE_SECONDS=20 \
+  TM_BASELINE_INTERVAL_MS=4000 TM_BASELINE_TRAY=1 TM_BASELINE_RECOVERY_SECONDS=190 \
+  node_modules/.bin/electron scripts/test-plugin-trusted-app.cjs
+```
+
+Recovery is optional (0–1800 seconds, default 0). The timer stops at the end of the active interval. Each `recovery` entry covers the time since the previous boundary, ending at 10, 60, 190 or 600 seconds after stopping and at the requested end time. The renderer can still update the tray when a reading becomes idle or expires. Compare the process rows at each boundary before drawing conclusions about memory retention.
+
+If a `changing` sample ends with zero image changes, the fixture allows up to two seconds for an asynchronous repaint to confirm renderer progress. Recovery starts on schedule. A late image counts only in the interval that receives it, so a successful run can report zero active image changes.
 
 The last JSON line covers the selected interval (5–600 seconds, default 30) after five seconds of warm-up. Compare pushes, live-rate PNG deliveries and distinct successive images. The process rows contain Electron's interval CPU percentage, cumulative CPU seconds consumed during the interval where available, idle wakeups per second (unavailable on Windows) and final working set in MiB. A changed process set invalidates the sample. Shared pages can appear in multiple working sets. System compositors, other desktop surfaces, full application startup, tray hibernation and battery drain require separate measurements.
 
