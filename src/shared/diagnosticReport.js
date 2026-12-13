@@ -583,7 +583,6 @@ function sanitizeResources(resources = {}) {
     processCount: boundedCount(resources.processCount),
     aggregateWorkingSetMb: boundedNumber(resources.aggregateWorkingSetMb),
     aggregateCpuPercent: boundedNumber(resources.aggregateCpuPercent),
-    externalAgentResourceMetricsAvailable: resources.externalAgentResourceMetricsAvailable === true,
     processGroups: {
       browser: sanitizeProcessGroup(groups.browser, includePrivateMemory),
       tab: sanitizeProcessGroup(groups.tab, includePrivateMemory),
@@ -798,7 +797,6 @@ function sanitizeDiagnosticSnapshot(input = {}) {
       hubMode: text(topology.hubMode),
       hubTarget: text(topology.hubTarget),
       hubTransport: text(topology.hubTransport),
-      externalAgentAlive: topology.externalAgentAlive === true,
       icloudWidgetProducerActive: topology.icloudWidgetProducerActive === true,
       usageOwner: text(topology.usageOwner),
       limitsOwner: text(topology.limitsOwner),

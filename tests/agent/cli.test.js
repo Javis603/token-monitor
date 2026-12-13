@@ -89,7 +89,11 @@ test('value options require an operand before setup, diagnostics or collection',
 
 test('help, version, invalid commands and unattended setup never enter the collector', t => {
   assert.match(cli(t, '--help').stdout, /setup[\s\S]*doctor/);
-  assert.equal(cli(t, '--version').stdout.trim(), require('../../package.json').version);
+  for (const arg of ['version', '--version', '-v']) {
+    assert.equal(cli(t, arg).stdout.trim(), require('../../package.json').version);
+  }
+  assert.match(cli(t, 'setup', '--device', 'version').stderr, /Run setup in a terminal/);
+  assert.equal(cli(t, 'version', 'run').status, 1);
   assert.equal(cli(t, 'typo').status, 1);
   assert.equal(cli(t, 'once', 'preview').status, 1);
   assert.equal(cli(t, '--hub=http://localhost', 'preview').status, 1);
@@ -128,7 +132,10 @@ test('setup verifies credentials before saving, respects cancellation and never 
       return message === 'Hub URL' ? hubUrl : 'server';
     },
     password: () => profile.secret,
-    select: () => 'custom', multiselect: () => ['pi'], confirm: () => true,
+    select: () => 'custom', multiselect: () => ['pi'], confirm: ({ message }) => {
+      assert.equal(message, 'Save Agent settings?');
+      return true;
+    },
     spinner: () => ({ start() {}, stop() {} })
   };
   assert.equal(await setup(file, null, env, ui), true);

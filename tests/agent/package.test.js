@@ -38,4 +38,5 @@ test('Agent and Hub share an executable CLI without checkout files or desktop li
   assert.throws(() => run('hub', '--secret'), /argument|value/i);
   assert.throws(() => run('agent', 'hub'), /Use tm --help/);
   assert.equal(run('--version').trim(), manifest.version);
+  assert.equal(run('version').trim(), manifest.version);
 });

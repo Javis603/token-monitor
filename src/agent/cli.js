@@ -20,7 +20,7 @@ ${installed ? `  agent      Start the Agent dashboard (plain logs outside a term
   run        Continuously collect and sync (never prompts)
   once       Upload one snapshot and exit
   preview    Print one JSON snapshot without uploading
-  --version  Print the version
+  version    Print the version (also --version or -v)
   --help     Show this help
 
 With no arguments in a terminal, open setup on first use, then the live
@@ -31,7 +31,9 @@ For unattended use set TOKEN_MONITOR_HUB_URL and TOKEN_MONITOR_SECRET.
 See ${installed ? 'the package README' : 'docs/headless-agent.md'} for configuration and service examples.`;
 
 async function main(argv) {
-  if (argv.includes('--version') || argv.includes('-v')) return console.log(appVersion());
+  if ((argv.length === 1 && argv[0] === 'version') || argv.includes('--version') || argv.includes('-v')) {
+    return console.log(appVersion());
+  }
   if (installed && argv[0] === 'update') return require('./update').updateCli(argv.slice(1));
   if (installed && argv[0] === 'hub') return require('./hubCli').startHub(argv.slice(1));
   const explicitAgent = installed && argv[0] === 'agent';

@@ -6,11 +6,17 @@
 
 The headless agent runs the collector independently of the desktop app. It scans the AI tools on its own machine and posts the usage summary to a hub, so the machine shows up as one more device in every connected widget.
 
-Build a standalone CLI with `npm run pack:cli` in the checkout. Copy the resulting tarball from `dist/cli/` to the target machine and run `npm install -g /path/to/token-monitor-cli.tgz` with its actual path. Run `tm` for first-time setup. In the source examples below, replace `npm run agent --` or `npm run --silent agent --` with `tm`. The installed command ignores the working directory’s `.env`.
+Build a standalone CLI with `npm run pack:cli` in the checkout. Copy the resulting tarball from `dist/cli/` to the target machine and run `npm install -g /path/to/token-monitor-cli.tgz` with its actual path. In a terminal, `tm` opens setup if you have no saved role or Agent settings and neither the Hub URL nor secret is set in the environment. In the source examples below, replace `npm run agent --` or `npm run --silent agent --` with `tm`. The installed command ignores the working directory’s `.env`.
 
 Use `tm setup` to choose Agent, Hub or Agent + Hub. Then `tm` starts the saved role. In combined mode the Agent syncs to the local Hub. Press Tab to switch dashboards or q to stop both.
 
 For a global npm installation, use `tm update --check` to check the registry and `tm update` to upgrade both the Agent and Hub. Stop the processes before updating and restart them afterwards. Set `TOKEN_MONITOR_UPDATE_CHECK=0` to disable the automatic dashboard check.
+
+### Switching from a Git checkout
+
+You can keep using the checkout and its `.env` after updating. The installed CLI shares Agent state for the same user and data directory. Stop the old Agent and pass the same environment variables to the new process, including any custom `TOKEN_MONITOR_SHARED_DIR`. Keep the Hub URL and device ID to continue the same device record.
+
+The CLI does not copy the checkout Hub database. Stop the old Hub, preserve its connection settings and run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"`. To keep using this file across launches, set `TOKEN_MONITOR_DATA_FILE` in the service or shell environment.
 
 ## When to use it
 

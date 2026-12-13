@@ -6,11 +6,17 @@
 
 Headless agent 可以獨立於桌面小工具執行採集。它掃描本機上的 AI 工具，把用量摘要傳送到 hub，讓這台機器在所有已連線的小工具裡顯示為一台裝置。
 
-在原始碼目錄執行 `npm run pack:cli`，把 `dist/cli/` 產生的套件複製到目標機器，以實際路徑執行 `npm install -g /path/to/token-monitor-cli.tgz`。首次執行 `tm` 會啟動設定精靈。下方原始碼範例中的 `npm run agent --` 或 `npm run --silent agent --` 可換成 `tm`。安裝版不讀取工作目錄的 `.env`。
+在原始碼目錄執行 `npm run pack:cli`，把 `dist/cli/` 產生的套件複製到目標機器，以實際路徑執行 `npm install -g /path/to/token-monitor-cli.tgz`。在互動式終端機執行 `tm` 時，若尚未儲存角色或 Agent 設定，也未透過環境變數設定 Hub 網址或密鑰，就會開啟設定精靈。下方原始碼範例中的 `npm run agent --` 或 `npm run --silent agent --` 可換成 `tm`。安裝版不讀取工作目錄的 `.env`。
 
 用 `tm setup` 選擇 Agent、Hub 或 Agent + Hub，之後執行 `tm` 會啟動已儲存的角色。合併模式會將用量同步至本機 Hub，按 Tab 切換儀表板，按 q 同時停止兩者。
 
 透過 npm 全域安裝後，可用 `tm update --check` 查詢版本。先停止 Agent 和 Hub，再執行 `tm update` 一併更新，完成後重新啟動。設定 `TOKEN_MONITOR_UPDATE_CHECK=0` 可停用終端儀表板的自動更新檢查。
+
+### 從 Git 版本切換到 npm 版
+
+更新原本的 Git 目錄後，可以照舊啟動並沿用該目錄的 `.env`。切換到 npm 版時，請先停止舊 Agent，並將原有環境變數傳給新程序，包括自訂的 `TOKEN_MONITOR_SHARED_DIR`。同一使用者、相同資料目錄會共用 Agent 狀態。沿用原本的 Hub 網址和裝置 ID，就能接續同一筆裝置記錄。
+
+npm 版不會自動複製 Hub 資料庫。請先停止舊 Hub，沿用原本的連線和驗證設定，再執行 `tm hub --dataFile "/原本的專案目錄/data/devices.sqlite"`。請換成實際的絕對路徑。若要每次都使用這個檔案，請在服務或終端環境設定 `TOKEN_MONITOR_DATA_FILE`。
 
 ## 什麼時候需要
 

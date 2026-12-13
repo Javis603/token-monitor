@@ -6,6 +6,13 @@ Install a local build with `npm install -g /path/to/token-monitor-cli.tgz`, subs
 
 In **Agent + Hub**, the Agent sends to the Hub in the same process over loopback. Your separate Agent destination stays saved. Press Tab to switch dashboards, ← or → to change periods, ↑ or ↓ to select a device and inspect its usage, and q to stop both. Explicit commands such as `tm agent` and `tm hub` override the role for one run. Agent commands such as `tm once` and `tm doctor` use the independent Agent settings.
 
+## Switching from a Git checkout
+
+You can keep updating the same checkout and running `npm run agent` or `npm run hub`. These commands still load the checkout’s `.env`. Installing the CLI does not move any data.
+
+- **Agent** — Stop the old Agent before starting the new one. The same OS user and Token Monitor data directory share Agent settings and local state. If you used `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your old environment variables to the new process or use `tm setup` for the Hub URL, secret, device ID and tools. Keep the same device ID on the same Hub to continue the existing device record.
+- **Hub** — Stop the checkout Hub first. To keep its database, run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with the actual database path and the same network and authentication settings. For subsequent launches, set `TOKEN_MONITOR_DATA_FILE` in the shell or service environment. The flag applies to one launch. Keep the original file if you still use it.
+
 ## Dashboards
 
 On larger terminals, each section has its own rounded frame. Press `b` to hide or show the frames. When history is visible, press `c` to switch between the filled and line charts.
@@ -22,10 +29,11 @@ The default database is `hub/devices.sqlite` under the user's Token Monitor data
 
 ## Agent
 
-Run `tm agent` to configure the Hub URL, shared secret, device ID and tracked tools.
+Run `tm setup` and choose Agent to configure the Hub URL, shared secret, device ID and tracked tools. Use `tm agent` to start the Agent regardless of the saved role.
 
 ```sh
 tm setup     # Choose a role and configure it
+tm version   # Print the CLI version (also --version or -v)
 tm doctor    # Check local tools and Hub access without uploading
 tm preview   # Scan locally and print usage JSON without uploading
 tm once      # Collect and upload once

@@ -25,11 +25,12 @@ function run(env, ...args) {
   return result;
 }
 
-async function contender(t, env) {
+async function contender(t, env, role = 'agent') {
+  const acquire = `require(${JSON.stringify(lock)}).claimCollector(${JSON.stringify(role)});`;
   const child = spawn(process.execPath, ['-e', `
     try {
-      ${claim}
-      ${claim}
+      ${acquire}
+      ${acquire}
       process.send('acquired');
       process.on('message', () => process.exit(0));
     } catch (error) { process.send(error.code); }
@@ -60,12 +61,12 @@ test('simultaneous claims admit one collector and process death permits immediat
 
 test('a desktop claim rejects agent runs before scanner preparation, state changes or Hub requests', async t => {
   const env = fixture(t);
-  const owner = await contender(t, env);
+  const owner = await contender(t, env, 'widget');
   assert.equal(owner.result, 'acquired');
   for (const args of [['run'], ['once'], ['preview'], ['--once', '--dry-run'], []]) {
     const result = run(env, cli, ...args);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /already collecting/);
+    assert.match(result.stderr, /Widget is already collecting.*Quit the Widget/);
     assert.doesNotMatch(result.stderr + result.stdout, /vendored|agent device=/);
   }
   assert.match(run(env, direct, '--once', '--dry-run').stderr, /already collecting/);
@@ -79,11 +80,23 @@ test('a desktop claim rejects agent runs before scanner preparation, state chang
   assert.equal(run(env, '-e', claim).status, 0);
 });
 
+test('a running Agent is identified to both a second Agent and the Widget', async t => {
+  const env = fixture(t);
+  const owner = await contender(t, env);
+  assert.equal(owner.result, 'acquired');
+  assert.match(run(env, cli, 'once').stderr, /Agent is already collecting.*Stop/);
+  const widget = run(env, '-e', `
+    try { require(${JSON.stringify(lock)}).claimCollector('widget'); }
+    catch (error) { console.log(error.code, error.owner); }
+  `);
+  assert.equal(widget.stdout.trim(), 'COLLECTOR_BUSY agent');
+});
+
 test('startup honors a live legacy agent PID and ignores a stale one', t => {
   const env = fixture(t);
   const pid = path.join(env.HOME, 'agent.pid');
   fs.writeFileSync(pid, String(process.pid));
-  assert.match(run(env, '-e', claim).stderr, /already collecting/);
+  assert.match(run(env, '-e', claim).stderr, /Agent is already collecting/);
   fs.writeFileSync(pid, process.pid + ' sqlite');
   assert.equal(run(env, '-e', claim).status, 0);
   fs.writeFileSync(pid, '2147483647');
@@ -93,6 +106,6 @@ test('startup honors a live legacy agent PID and ignores a stale one', t => {
 test('desktop acquires before opening settings, workers or windows and exits on conflict', () => {
   const main = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
   const start = main.slice(main.indexOf('app.whenReady().then(() => {'));
-  assert.match(start, /if \(!gotLock\) return;\s*try \{\s*claimCollector\(\);[\s\S]*?dialog.showErrorBox[\s\S]*?app.exit\(1\);\s*\}\);\s*return;\s*\}\s*ensureSettingsLoaded\(\);/);
+  assert.match(start, /if \(!gotLock\) return;\s*try \{\s*claimCollector\('widget'\);[\s\S]*?dialog.showErrorBox[\s\S]*?app.exit\(1\);\s*\}\);\s*return;\s*\}\s*ensureSettingsLoaded\(\);/);
   assert.doesNotMatch(main, /isExternalAgentActive|agentPidPath/);
 });

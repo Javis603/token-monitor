@@ -8137,10 +8137,10 @@ function resumeScreenUi() {
 app.whenReady().then(() => {
   if (!gotLock) return;
   try {
-    claimCollector();
+    claimCollector('widget');
   } catch (error) {
     const message = error.code === 'COLLECTOR_BUSY'
-      ? translate(trayMenuLocale(), 'startup.collectorBusy')
+      ? translate(trayMenuLocale(), error.owner === 'agent' ? 'startup.agentBusy' : 'startup.collectorBusy')
       : error.message;
     // On macOS the ready callback can precede the native event loop.
     // Exit on the next turn so the quit request cannot be lost.

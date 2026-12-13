@@ -88,7 +88,7 @@ async function setup(file, saved, env, ui = require('@clack/prompts'), showTitle
   }
   ui.note([hubUrl, deviceId.trim(), clients ? clients.join(', ') : `Default tools (${DEFAULT_CLIENT_IDS.length})`,
     file, 'The shared secret is stored in plain text. Keep this file private.'].join('\n'), 'Review settings');
-  const confirmed = await ui.confirm({ message: 'Save settings for this user?' });
+  const confirmed = await ui.confirm({ message: 'Save Agent settings?' });
   if (ui.isCancel(confirmed) || !confirmed) return cancel();
   saveSettings(file, { hubUrl, secret, deviceId: deviceId.trim(), clients });
   ui.outro(`Saved. Run ${command} to open the dashboard and sync, or ${withArgs} preview to inspect usage without uploading.`);
