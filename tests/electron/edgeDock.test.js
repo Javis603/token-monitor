@@ -1373,12 +1373,14 @@ test('retained Edge Dock surfaces stop self-repaint timers while hidden', () => 
   assert.equal(timers.size, 1);
   onVisibility({ hidden: true });
   assert.equal(timers.size, 0, 'fade-out cancels the clock');
+  assert.equal(repaintCount, 0, 'hiding does not repaint');
   arm();
   assert.equal(timers.size, 0, 'hidden pushes do not start it again');
   onVisibility({ hidden: false });
+  assert.equal(repaintCount, 1, 'reveal repaints the stale card immediately');
   assert.equal(timers.size, 1, 'reveal restores the countdown clock');
   [...timers.keys()][0]();
-  assert.equal(repaintCount, 1);
+  assert.equal(repaintCount, 2);
 });
 
 // The wait has to be recomputed from the rows, not read off the cell. `runningExpiresAt`

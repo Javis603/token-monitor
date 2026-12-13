@@ -2738,8 +2738,11 @@ function scheduleSelfRepaint() {
   }, delay);
 }
 bridge.onVisibility?.((payload) => {
-  root.classList.toggle('is-surface-hidden', payload?.hidden === true);
-  if (surface !== 'notch') scheduleSelfRepaint();
+  const hidden = payload?.hidden === true;
+  root.classList.toggle('is-surface-hidden', hidden);
+  if (surface === 'notch') return;
+  if (!hidden) repaintSelf();
+  scheduleSelfRepaint();
 });
 scheduleSelfRepaint();
 bridge.ready();
