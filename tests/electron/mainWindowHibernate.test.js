@@ -402,6 +402,35 @@ test('theme changes invalidate cached provider tray icons while hibernated', () 
   assert.deepEqual(updates, ['update']);
 });
 
+test('unchanged macOS tray visuals are not repainted, including after unrelated stats updates', () => {
+  const run = fixture('darwin');
+  const { context } = run;
+  const calls = [];
+  const installTray = () => {
+    context.tray = {
+      isDestroyed: () => false,
+      setTitle: title => calls.push(['title', title]),
+      setToolTip() {},
+      setImage: icon => calls.push(['image', icon])
+    };
+  };
+  context.settings.trayContent = 'custom';
+  const icon = context.providerTrayIcons.custom = { image: 1 };
+  installTray();
+  context.updateTrayDisplay();
+  context.latestStats = { updatedAt: 1 };
+  context.updateTrayDisplay();
+  assert.deepEqual(calls, [['title', ''], ['image', icon]]);
+
+  const updatedIcon = context.providerTrayIcons.custom = { image: 2 };
+  context.updateTrayDisplay();
+  assert.deepEqual(calls.at(-1), ['image', updatedIcon]);
+
+  installTray();
+  context.updateTrayDisplay();
+  assert.deepEqual(calls.slice(-2), [['title', ''], ['image', updatedIcon]]);
+});
+
 test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', () => {
   for (const surfaces of [[], [{ kind: 'dock' }, { kind: 'notch' }, { kind: 'parked-history' }]]) {
     const run = fixture();
