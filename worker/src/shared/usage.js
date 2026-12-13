@@ -1592,6 +1592,22 @@ function shouldPreservePeriod(periodName, existingRecord, incomingRecord) {
   const existingDate = recordDate(existingRecord);
   const incomingDate = recordDate(incomingRecord);
   if (!existingDate || !incomingDate) return false;
+
+  // Compare the two observations, not the time they reached the Hub. A known
+  // deadline still rules out a carry-over when one producer is a legacy agent.
+  const previous = existingRecord.periodWindows?.[periodName];
+  const next = incomingRecord.periodWindows?.[periodName];
+  // normalizePeriodWindows canonicalizes endpoints before the merge.
+  if (previous && next && previous.endsAt !== next.endsAt) return false;
+  const end = previous?.endsAt || next?.endsAt;
+  if (end && Math.max(existingDate.getTime(), incomingDate.getTime()) >= timestampMs(end)) return false;
+  if (previous && next) {
+    // Across the date line different local days can end at the same instant.
+    // Only two valid, conflicting calendar labels can veto a matching end.
+    if (previous.key === next.key) return true;
+    const validKey = key => calendarDayKey(periodName === 'month' ? `${key}-01` : key);
+    return !validKey(previous.key) || !validKey(next.key);
+  }
   if (periodName === 'today') return utcDayKey(existingDate) === utcDayKey(incomingDate);
   if (periodName === 'month') return utcMonthKey(existingDate) === utcMonthKey(incomingDate);
   return false;
