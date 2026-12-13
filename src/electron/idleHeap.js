@@ -10,8 +10,8 @@
 // no such boundary, so it checks on a 15-second idle timer instead.
 //
 // A full collection blocks the main thread for tens of milliseconds. That is
-// why it only runs when no app window has focus, and why a collection that
-// reclaims little raises the next threshold instead of repeating every tick.
+// why it waits for the app to be idle, and why a collection that reclaims
+// little raises the next threshold instead of repeating every tick.
 //
 // Renderers keep their own committed heap and expose `gc` through the app's
 // js-flags switch. The scheduled renderer pass runs on every second recurring

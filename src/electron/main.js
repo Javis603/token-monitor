@@ -8559,10 +8559,12 @@ function focusedAppWindow() {
 }
 
 function appIsIdleForHeapCollection() {
-  // A full collection pauses main for tens of milliseconds. Defer while an app
-  // window has focus. Activity elsewhere can otherwise keep GC from ever running
-  // if we wait for the whole system to go idle.
-  return !quitRequested && focusedAppWindow() === null;
+  if (quitRequested) return false;
+  if (focusedAppWindow() === null) return true;
+  // A focused widget can sit untouched for hours. Keep the pause away from
+  // recent input without making focus alone pin the heap at its burst size.
+  return typeof powerMonitor?.getSystemIdleTime === 'function'
+    && powerMonitor.getSystemIdleTime() >= 30;
 }
 
 function suspendScreenUi() {

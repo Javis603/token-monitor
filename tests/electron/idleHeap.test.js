@@ -31,6 +31,13 @@ test('the app defers heap collection while a window is focused', () => {
   assert.equal(appIsIdle({ focusedAppWindow: () => ({}) }), false);
 });
 
+test('the app can trim main memory while a focused window sits idle', () => {
+  const focusedAppWindow = () => ({});
+  assert.equal(appIsIdle({ focusedAppWindow, powerMonitor: { getSystemIdleTime: () => 29 } }), false);
+  assert.equal(appIsIdle({ focusedAppWindow, powerMonitor: { getSystemIdleTime: () => 30 } }), true);
+  assert.equal(appIsIdle({ focusedAppWindow, powerMonitor: undefined }), false);
+});
+
 test('the unfocused app allows heap collection after recent system input', () => {
   assert.equal(appIsIdle(), true);
 });
