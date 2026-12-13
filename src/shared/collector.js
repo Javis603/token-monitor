@@ -1,6 +1,5 @@
 'use strict';
 
-const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -23,7 +22,7 @@ const {
 } = require('./clientHealth');
 const { tokscalePackageNameForPlatform } = require('./tokscalePlatform');
 const {
-  createTokscaleCapabilityResolver, filterSupportedClients, parseRejectedClientCapabilities, parseSupportedClients
+  createTokscaleCapabilityResolver, filterSupportedClients, parseRejectedClientCapabilities
 } = require('./tokscaleCapabilities');
 const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsEnv } = require('./customScanPaths');
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
@@ -72,11 +71,7 @@ const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDa
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
-const {
-  createSubprocessTermination,
-  terminationUnconfirmedError
-} = require('./subprocessTermination');
-const { lowerSubprocessPriority } = require('./subprocessPriority');
+const { spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS } = require('./tokscaleProcess');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
@@ -262,151 +257,9 @@ function tokscaleCommand(options = {}) {
   };
 }
 
-function parseJsonOutput(stdout) {
-  const text = String(stdout || '').trim();
-  if (!text) throw new Error('tokscale produced empty stdout');
-  try { return JSON.parse(text); } catch (_) {
-    const starts = [text.indexOf('{'), text.indexOf('[')].filter((value) => value >= 0).sort((a, b) => a - b);
-    for (const start of starts) {
-      try { return JSON.parse(text.slice(start)); } catch (_inner) {}
-    }
-  }
-  throw new Error(`Could not parse tokscale JSON output: ${text.slice(0, 300)}`);
-}
-
-function spawnTokscaleJson(userArgs, commandTimeoutMs, command = tokscaleCommand(), signal, options = {}) {
-  const { bin, prefixArgs, env } = command;
-  if (signal?.aborted) return Promise.reject(abortReason(signal));
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, [...prefixArgs, ...userArgs], {
-      env, windowsHide: true, ...(options.killTree && process.platform !== 'win32' ? { detached: true } : {})
-    });
-    lowerSubprocessPriority(child);
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let timeout = null;
-    let terminalError = null;
-    const termination = createSubprocessTermination(child, {
-      ...(options.terminationOptions || {}),
-      killTree: options.killTree === true,
-      onUnconfirmed() {
-        const error = terminationUnconfirmedError(terminalError, options.operation || 'tokscale');
-        try { options.onTerminationUnconfirmed?.(error); } catch (_) {}
-        finish(error);
-      }
-    });
-
-    function finish(error, value) {
-      if (settled) return;
-      settled = true;
-      if (timeout) clearTimeout(timeout);
-      signal?.removeEventListener('abort', onAbort);
-      if (error) reject(error);
-      else resolve(value);
-    }
-
-    function onAbort() {
-      if (terminalError) return;
-      terminalError = abortReason(signal);
-      if (timeout) clearTimeout(timeout);
-      timeout = null;
-      termination.request();
-    }
-
-    timeout = setTimeout(() => {
-      if (terminalError) return;
-      terminalError = new Error(`tokscale timed out after ${commandTimeoutMs}ms`);
-      timeout = null;
-      termination.request();
-    }, commandTimeoutMs);
-    // Keep draining both pipes after termination is requested, but stop retaining
-    // data the result can no longer use. A stubborn child must not grow our heap
-    // while the physical-close barrier waits for TERM/KILL to take effect.
-    child.stdout.on('data', (chunk) => { if (!settled && !terminalError) stdout += chunk.toString(); });
-    child.stderr.on('data', (chunk) => {
-      if (settled || terminalError || stderr.length >= MAX_TOKSCALE_STDERR_LENGTH) return;
-      stderr += chunk.toString().slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
-    });
-    child.on('error', (error) => {
-      if (terminalError) return;
-      finish(error);
-    });
-    child.on('close', (code) => {
-      termination.confirmClosed();
-      if (settled) return;
-      if (terminalError) return finish(terminalError);
-      if (code !== 0) {
-        const error = new Error(`tokscale exited with code ${code}: ${stderr.trim() || stdout.trim()}`);
-        error.tokscaleExitCode = code;
-        error.tokscaleStderr = stderr;
-        if (options.readErrorJson) {
-          // Amp reports partial exports on stdout even when the command fails.
-          try { error.tokscaleJson = parseJsonOutput(stdout); } catch (_) {}
-        }
-        return finish(error);
-      }
-      try { finish(null, parseJsonOutput(stdout)); } catch (error) { finish(error); }
-    });
-    signal?.addEventListener('abort', onAbort, { once: true });
-    if (signal?.aborted) onAbort();
-  });
-}
-
-const TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS = 10_000;
-const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
 // tokscale rejects an unknown --client value with this exact exit code (see
 // the umbrella-client mapping comment below) — verified on 4.7.0 and 4.8.0.
 const TOKSCALE_UNKNOWN_CLIENT_EXIT_CODE = 2;
-
-function spawnTokscaleHelp(command, options = {}) {
-  const timeoutMs = options.timeoutMs ?? TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS;
-  return new Promise((resolve, reject) => {
-    const child = spawn(command.bin, [...command.prefixArgs, '--help'], { env: command.env, windowsHide: true });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let terminalError = null;
-    const termination = createSubprocessTermination(child, {
-      ...(options.terminationOptions || {}),
-      onUnconfirmed() {
-        const error = terminationUnconfirmedError(terminalError, 'tokscale capability probe');
-        try { options.onTerminationUnconfirmed?.(error); } catch (_) {}
-        finish(error);
-      }
-    });
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      if (error) reject(error);
-      else resolve(value);
-    };
-    const timeout = setTimeout(() => {
-      if (terminalError) return;
-      terminalError = new Error(`tokscale capability probe timed out after ${timeoutMs}ms`);
-      termination.request();
-    }, timeoutMs);
-    child.stdout.on('data', (chunk) => {
-      if (!settled && !terminalError) stdout += chunk.toString();
-    });
-    child.stderr.on('data', (chunk) => {
-      if (settled || terminalError || stderr.length >= MAX_TOKSCALE_STDERR_LENGTH) return;
-      stderr += chunk.toString().slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
-    });
-    child.on('error', (error) => {
-      if (terminalError) return;
-      finish(error);
-    });
-    child.on('close', (code) => {
-      termination.confirmClosed();
-      if (settled) return;
-      if (terminalError) return finish(terminalError);
-      if (code !== 0) return finish(new Error(`--help exited with code ${code}: ${stderr.trim() || stdout.trim()}`));
-      try { finish(null, parseSupportedClients(`${stdout}\n${stderr}`)); } catch (error) { finish(error); }
-    });
-  });
-}
 
 const tokscaleCapabilityResolver = createTokscaleCapabilityResolver({
   warn: (message) => console.warn(message)
@@ -758,7 +611,7 @@ function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationO
 function lookupModelPricing(modelId, commandTimeoutMs = 15000) {
   const id = String(modelId || '').trim();
   if (!id) return Promise.reject(new Error('lookupModelPricing: modelId is required'));
-  return spawnTokscaleJson(['--offline', 'pricing', id, '--json', '--no-spinner'], commandTimeoutMs);
+  return spawnTokscaleJson(['--offline', 'pricing', id, '--json', '--no-spinner'], commandTimeoutMs, tokscaleCommand());
 }
 
 // The collector's stamp and history.js's window/streak boundary have to be the same
