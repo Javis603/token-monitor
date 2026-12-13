@@ -11,13 +11,13 @@ npm run agent      # start the headless collector→hub agent
 npm run agent:once # one-shot collect+post, then exit (useful for cron/launchd)
 npm test           # run the node:test suite (node --test "tests/**/*.test.js")
 npm run lint       # ESLint flat config (eslint.config.js)
-npm run typecheck  # opt-in JavaScript type checking (no emit)
+npm run typecheck  # TypeScript and opt-in JavaScript checks (no emit)
 npm run verify     # lint + typecheck + test (single local entry point)
 ```
 
 Automated verification is `npm run verify`; CI (`.github/workflows/ci.yml`) runs lint + typecheck + test on push/PR across Node 22 & 24. Chokidar 6 sets the minimum supported Node version to 22.22.0.
 
-New shared modules start with `// @ts-check`; existing files opt in when touched for a reason. Type checking uses JSDoc and emits no code.
+New shared JavaScript modules start with `// @ts-check`. Existing JavaScript files opt in with JSDoc when touched for a reason. Desktop main-process `.mts` modules use erasable TypeScript with explicit import extensions and no emit. Keep their dependency graphs synchronous for CommonJS callers. See [Testing](docs/testing.md#typescript-in-the-desktop-main-process).
 
 To dry-run the agent without posting: `npm run agent:once -- --dry-run`.
 
