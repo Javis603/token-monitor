@@ -2040,7 +2040,9 @@ function appendLiveRate(card, cell) {
     t, locale: state.locale, compactUnits: appearance().compactTokenUnits,
     sample, mode: cell.rateMode
   });
-  const { figure, unitNode } = cardApi.render(card, { t, details, history: cell.rateHistory });
+  const { figure, unitNode } = cardApi.render(card, {
+    t, details, history: cell.rateHistory, resolve: cardDom.resolve, animate: !prefersReducedMotion()
+  });
   // Read the reconciled figure so a retained button uses the currently shown mode.
   activateOnPress(figure, () => {
     unitNode.textContent = t(figure.dataset.rateMode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');

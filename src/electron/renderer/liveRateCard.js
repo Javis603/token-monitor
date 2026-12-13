@@ -53,10 +53,107 @@
     return { mode, unit, hasSample, live, value, reading, secondary: secondary.join(' · '), entries };
   }
 
+  const PX_PER_MS = 144 / rateApi.LIVE_RATE_HISTORY_MS;
+  const COAST_MS = 30_000;
+  const BRAKE_MS = 4_000;
+  const STOP_MS = COAST_MS + BRAKE_MS;
+  // Linear deceleration covers half the distance of constant-speed scrolling.
+  const STOP_DISTANCE_MS = COAST_MS + BRAKE_MS / 2;
+  /** @typedef {{ at: number, y: number }} PlotPoint */
+  /** @typedef {{ mode: RateMode, points: PlotPoint[], line?: Animation,
+   *   dot?: Animation, from?: number[] }} Plot */
+  /** @type {WeakMap<SVGSVGElement, Plot>} */
+  const plots = new WeakMap();
+
+  // Keep the time scale steady while the card is open. The last reading extends
+  // to the right edge. The idle badge changes independently of the scroll clock.
+  /** @param {SVGSVGElement} svg @param {Plot} next @param {number} now
+   * @param {boolean} live @param {boolean} animate @param {boolean} opening */
+  function updatePlot(svg, next, now, live, animate, opening) {
+    const previous = plots.get(svg);
+    if (!opening && animate && previous?.line && previous.mode === next.mode
+        && previous.points.length === next.points.length
+        && next.points.every((p, i) => p.at === previous.points[i].at && p.y === previous.points[i].y)) return;
+    previous?.line?.cancel();
+    const progress = previous?.dot?.effect?.getComputedTiming().progress ?? 1;
+    previous?.dot?.cancel();
+    plots.set(svg, next);
+    const { points } = next;
+    const path = svg.querySelector('path:not(.live-rate-chart-baseline)');
+    const circle = svg.querySelector('circle');
+    if (!path || !circle || points.length < 2) return;
+
+    const retained = !opening && previous?.mode === next.mode
+      && points.some(p => p.at === previous.points.at(-1)?.at) ? previous : null;
+    const latest = points[points.length - 1];
+    const age = Math.max(0, now - latest.at);
+    const prior = retained?.points.at(-1);
+    // Start a resumed trace where the idle sweep stopped, then catch up.
+    const gapMs = prior ? latest.at - prior.at : 0;
+    const braking = Math.min(BRAKE_MS, Math.max(0, gapMs - COAST_MS));
+    const catchUp = braking ** 2 / (2 * BRAKE_MS) + Math.max(0, gapMs - STOP_MS);
+    const heights = new Map(retained?.points.map(({ at, y }, i) => {
+      const before = retained.from?.[i] ?? y;
+      return [at, before + (y - before) * progress];
+    }));
+    const lastHeight = retained && heights.get(retained.points[retained.points.length - 1].at);
+    const from = points.map(p => heights.get(p.at) ?? lastHeight ?? p.y);
+    // Matching path commands allow Chromium to interpolate the entire trace.
+    // The endpoint settles separately while time advances at a constant speed.
+    /** @param {number} elapsed @param {number[]} [ys] */
+    function trace(elapsed, ys) {
+      const frame = points.map(({ at, y }, i) => {
+        const shift = ys && prior && at <= prior.at ? catchUp : 0;
+        return { x: 144 - (latest.at + elapsed - at - shift) * PX_PER_MS, y: ys?.[i] ?? y };
+      });
+      // Follow a continuous rise or fall, but flatten at peaks, valleys and idle gaps.
+      // The shallower adjacent slope keeps both handles inside the sample range.
+      const slopes = frame.map((p, i) => {
+        if (!i || points[i].at - points[i - 1].at >= 8000) return 0;
+        const a = frame[i - 1];
+        return (p.y - a.y) / (p.x - a.x);
+      });
+      const tangents = slopes.map((left, i) => {
+        const right = slopes[i + 1] ?? 0;
+        return left * right > 0 ? Math.sign(left) * Math.min(Math.abs(left), Math.abs(right)) : 0;
+      });
+      let d = `M${frame[0].x.toFixed(2)},${frame[0].y.toFixed(2)}`;
+      for (let i = 1; i < frame.length; i++) {
+        const a = frame[i - 1], b = frame[i];
+        // Preserve the flat hold across idle gaps instead of drawing a long ramp.
+        const gap = points[i].at - points[i - 1].at;
+        const startX = gap >= 8000 ? b.x - 1000 * PX_PER_MS : a.x;
+        if (gap >= 8000) d += ` H${startX.toFixed(2)}`;
+        const inset = (b.x - startX) * 0.4;
+        const y1 = a.y + tangents[i - 1] * inset;
+        const y2 = b.y - tangents[i] * inset;
+        d += ` C${(startX + inset).toFixed(2)},${y1.toFixed(2)} ${(b.x - inset).toFixed(2)},${y2.toFixed(2)} ${b.x.toFixed(2)},${b.y.toFixed(2)}`;
+      }
+      return `${d} H144`;
+    }
+    path.setAttribute('d', trace(animate ? STOP_DISTANCE_MS : 0));
+    if (!animate || age >= STOP_MS) return;
+    const duration = 500;
+    const start = from[from.length - 1];
+    next.from = from;
+    next.line = path.animate([
+      { d: `path("${trace(0, from)}")`, offset: 0 },
+      { d: `path("${trace(duration)}")`, offset: duration / STOP_MS },
+      { d: `path("${trace(COAST_MS)}")`, offset: COAST_MS / STOP_MS,
+        easing: 'cubic-bezier(0.333333, 0.666667, 0.666667, 1)' },
+      { d: `path("${trace(STOP_DISTANCE_MS)}")`, offset: 1 }
+    ], { duration: STOP_MS, fill: 'forwards' });
+    next.line.currentTime = age;
+    if (live && age < duration) {
+      next.dot = circle.animate([{ cy: `${start}px` }, { cy: `${latest.y}px` }], duration);
+      next.dot.currentTime = age;
+    }
+  }
+
   /** @param {HTMLElement} card
    * @param {{ t: Translate, details: ReturnType<typeof describe>, history: HistoryPoint[],
-   *           now?: number }} options */
-  function render(card, { t, details, history, now = Date.now() }) {
+   *           now?: number, resolve?: (svg: SVGSVGElement) => SVGSVGElement, animate?: boolean, opening?: boolean }} options */
+  function render(card, { t, details, history, now = Date.now(), resolve, animate = false, opening = false }) {
     const document = card.ownerDocument;
     /** @template {keyof HTMLElementTagNameMap} Tag
      * @param {Tag} tag @param {string} className @param {string} [text] */
@@ -95,8 +192,14 @@
     if (secondary) headline.append(node('span', 'live-rate-secondary', secondary));
 
     const chart = node('div', 'live-rate-chart');
-    const { points } = rateApi.liveTokenRateChart(history, now, mode);
-    chart.append(rateApi.liveTokenRateChartSvg(document, points, t('edgeDock.rate.history', { unit })));
+    /** @type {{ points: { x: number, y: number }[], visible: HistoryPoint[] }} */
+    const { points, visible } = rateApi.liveTokenRateChart(history, now, mode);
+    const svg = rateApi.liveTokenRateChartSvg(document, points, t('edgeDock.rate.history', { unit }));
+    chart.append(svg);
+    if (resolve) {
+      const plot = { mode, points: points.map(({ y }, i) => ({ y, at: visible[i].at })) };
+      queueMicrotask(() => updatePlot(resolve(svg), plot, now, live, animate, opening));
+    }
     overview.append(headline, chart);
     card.replaceChildren(header, overview);
 

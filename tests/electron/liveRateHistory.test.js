@@ -393,3 +393,66 @@ test('sparse rate charts form one consistent line with one endpoint', () => {
   assert.match(empty.attributes['aria-label'], /TPM/);
   assert.equal(empty.children.length, 1, 'an empty chart has only the baseline');
 });
+
+test('live rate card scrolls between updates and resumes an interrupted endpoint transition', async () => {
+  const { render } = require('../../src/electron/renderer/liveRateCard');
+  const node = () => ({
+    ownerDocument: document, dataset: {}, classList: { toggle() {} },
+    append() {}, replaceChildren() {}, setAttribute() {}
+  });
+  const document = { createElement: node, createElementNS: node };
+  const animations = [];
+  const svg = { querySelector: () => ({
+    setAttribute() {},
+    animate(frames, timing) {
+      const animation = { frames, timing, effect: { getComputedTiming: () => ({ progress: 0.5 }) },
+        cancel() { this.cancelled = true; } };
+      animations.push(animation);
+      return animation;
+    }
+  }) };
+  const draw = async (values, animate = true, live = true, age = 0) => {
+    render(node(), {
+      t: key => key, details: { mode: 'speed', live, entries: [] },
+      history: values.map(([at, speed]) => ({ at, speed, burn: speed * 60 })),
+      now: values.at(-1)[0] + age, resolve: () => svg, animate
+    });
+    await Promise.resolve();
+  };
+  const first = [[0, 10], [4000, 20], [8000, 10]];
+  await draw(first);
+  const [line] = animations;
+  assert.equal(line.timing.duration, 34_000);
+  assert.equal(line.frames[1].offset, 500 / 34_000);
+  assert.match(line.frames[0].d, /M140.16,34.00 C140.93,34.00 141.31,10.00 142.08,10.00 C142.85,10.00 143.23,34.00 144.00,34.00 H144/);
+  assert.match(line.frames[1].d, /M139.92,34.00 .*143.76,34.00 H144/);
+  assert.equal(line.frames[2].offset, 30_000 / 34_000);
+  assert.match(line.frames[2].easing, /cubic-bezier/);
+  assert.match(line.frames[2].d, / 129.60,34.00 H144/, '30 seconds move exactly 10% of the five-minute axis');
+  assert.match(line.frames[3].d, / 128.64,34.00 H144/);
+  await draw(first, true, false, 8000);
+  assert.equal(animations.length, 2, 'idle repaint keeps the same scrolling timeline');
+  assert.ok(!line.cancelled);
+  await draw(first);
+  assert.equal(animations.length, 2, 'duplicate renders keep the scroll clock running');
+  await draw([...first, [12000, 20]]);
+  assert.ok(line.cancelled);
+  assert.deepEqual(animations[3].frames, [{ cy: '34px' }, { cy: '10px' }]);
+  await draw([...first, [12000, 20], [12250, 5]]);
+  assert.deepEqual(animations[5].frames, [{ cy: '22px' }, { cy: '46px' }]);
+  await draw(first, false);
+  assert.ok(animations[4].cancelled && animations[5].cancelled);
+  assert.equal(animations.length, 6, 'reduced motion stays still');
+  await draw(first, true, false, 15_000);
+  assert.equal(animations[6].currentTime, 15_000, 'opening mid-gap resumes at the real sample age');
+  await draw([...first, [46_000, 20]]);
+  assert.match(animations[7].frames[0].d, / 128.64,34.00 H143.52/, 'resume from the stopped position');
+  await draw(first, true, false, 38_000);
+  assert.equal(animations.length, 9, 'opening after the stop does not replay motion');
+  await draw([[1000, 10], [151000, 15], [301000, 20]]);
+  assert.match(animations[9].frames[0].d, /M0.00,34.00 .* 72.00,22.00 .* 144.00,10.00 H144/,
+    'the full five minutes use the same scale as sparse recent history');
+  await draw([[400000, 10], [404000, 15], [408000, 20]]);
+  assert.match(animations[11].frames[0].d, /141.31,26.80 142.08,22.00 C142.85,17.20/,
+    'a steady climb continues through the middle sample without a flat spot');
+});

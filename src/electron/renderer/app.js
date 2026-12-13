@@ -1385,7 +1385,9 @@ function renderLiveTokenRate(openingCard = false) {
     const body = els.liveTokenRateCardBody;
     const scrollTop = openingCard ? 0 : body.scrollTop;
     const next = body.ownerDocument.createElement('div');
-    const { figure, title } = cardApi.render(next, { t, details, history });
+    const { figure, title } = cardApi.render(next, {
+      t, details, history, resolve: rendererDom.resolve, opening: openingCard, animate: !prefersReducedMotion()
+    });
     title.id = 'liveTokenRateCardTitle';
     window.TokenMonitorPressActivation.activateOnPress(figure, toggleTokenRateMode);
     rendererDom.reconcileChildren(body, [...next.childNodes]);

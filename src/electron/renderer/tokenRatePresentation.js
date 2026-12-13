@@ -388,7 +388,7 @@
       x: visible.length > 1 ? index / (visible.length - 1) * 144 : 144,
       y: 58 - (mode === 'burn' ? sample.burn : sample.speed) / peak * 48
     }));
-    return { points, peak };
+    return { points, peak, visible };
   }
 
   function liveTokenRateChartSvg(document, points, label) {
@@ -687,6 +687,7 @@
     createTokenRateBoostController,
     isSharedSyncMode,
     liveTokenRateTooltipEntries,
+    LIVE_RATE_HISTORY_MS,
     liveTokenRateChart,
     liveTokenRateChartSvg,
     positiveNumber,
