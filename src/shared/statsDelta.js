@@ -14,6 +14,10 @@
 })(typeof window !== 'undefined' ? window : null, function createStatsDeltaApi() {
   const hashState = { h1: 0, h2: 0 };
   const numberView = new DataView(new ArrayBuffer(8));
+  // Published session maps are immutable. A refresh can fingerprint the same
+  // maps for both its push and its reply. Keep only the last call's maps as
+  // weak keys, so this does not retain fingerprints for older snapshots.
+  let lastSessionHashes = new WeakMap();
 
   function feedCode(code) {
     hashState.h1 = Math.imul(hashState.h1 ^ code, 0x01000193) >>> 0;
@@ -77,12 +81,19 @@
   function fingerprintStats(stats) {
     if (!stats || typeof stats !== 'object' || !stats.snapshot || stats.snapshot.id === undefined) return null;
     const sessions = {};
+    const sessionHashes = new WeakMap();
     for (const [period, value] of Object.entries(stats.periods || {})) {
       if (!value || typeof value !== 'object' || !value.sessions || typeof value.sessions !== 'object') continue;
-      const hashes = {};
-      for (const [key, row] of Object.entries(value.sessions)) hashes[key] = hashRow(row);
+      const rows = value.sessions;
+      let hashes = sessionHashes.get(rows) || lastSessionHashes.get(rows);
+      if (!hashes) {
+        hashes = {};
+        for (const [key, row] of Object.entries(rows)) hashes[key] = hashRow(row);
+      }
+      sessionHashes.set(rows, hashes);
       sessions[period] = hashes;
     }
+    lastSessionHashes = sessionHashes;
     return { snapshot: { ...stats.snapshot }, sessions };
   }
 
@@ -111,12 +122,14 @@
       const nextHashes = fingerprint.sessions?.[period] || {};
       const upsert = {};
       const remove = [];
-      for (const [key, row] of Object.entries(rows)) {
-        const hash = nextHashes[key];
-        if (hash === null || previousHashes[key] !== hash) upsert[key] = row;
-      }
-      for (const key of Object.keys(previousHashes)) {
-        if (!Object.hasOwn(rows, key)) remove.push(key);
+      if (previousHashes !== nextHashes) {
+        for (const [key, row] of Object.entries(rows)) {
+          const hash = nextHashes[key];
+          if (hash === null || previousHashes[key] !== hash) upsert[key] = row;
+        }
+        for (const key of Object.keys(previousHashes)) {
+          if (!Object.hasOwn(rows, key)) remove.push(key);
+        }
       }
       sessions[period] = { upsert, remove };
     }

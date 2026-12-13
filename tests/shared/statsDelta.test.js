@@ -89,6 +89,20 @@ test('an unchanged snapshot needs no row upserts and still applies', () => {
   assert.deepEqual(applied, next);
 });
 
+test('a push and read of the same immutable rows reuse their hashes', () => {
+  const today = period(10, { 'claude:a': row('a', 10) });
+  const month = period(20, { 'claude:a': row('a', 20) });
+  const previous = stats(1, 7, { today, month });
+  const previousFingerprint = fingerprintStats(previous);
+  const next = stats(2, 7, { today: { ...today }, month: period(30, { 'claude:a': row('a', 30) }) });
+  const { delta, fingerprint } = buildStatsDelta(previousFingerprint, next);
+  assert.equal(fingerprint.sessions.today, previousFingerprint.sessions.today);
+  assert.notEqual(fingerprint.sessions.month, previousFingerprint.sessions.month);
+  assert.equal(fingerprintStats({ ...next }).sessions.month, fingerprint.sessions.month);
+  assert.deepEqual(delta.sessions.today, { upsert: {}, remove: [] });
+  assert.deepEqual(applyStatsDelta(previous, delta), next);
+});
+
 test('a period with no row changes keeps its previous session map', () => {
   const previous = stats(1, 7, {
     today: period(10, { 'claude:a': row('a', 10) }),
