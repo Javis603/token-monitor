@@ -89,6 +89,15 @@
     return out;
   }
 
+  function normalizeDashboard(value) {
+    const dashboard = normalizeRefList(value?.dashboard, 32);
+    return {
+      dashboard,
+      dashboardPage: normalizeRefList(value?.dashboardPage, 32),
+      wide: normalizeRefList(value?.wide, 32).filter(ref => dashboard.includes(ref))
+    };
+  }
+
   function normalizeNotchPluginPages(value) {
     return normalizeRefList(value, MAX_NOTCH_PAGES);
   }
@@ -105,6 +114,7 @@
   }
 
   return {
+    normalizeDashboard,
     normalizeContentOrder,
     normalizeContentSelections,
     HOME_PREFIX,

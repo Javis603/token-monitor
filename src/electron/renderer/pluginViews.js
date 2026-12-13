@@ -116,7 +116,7 @@
         : state(mount.surface, mount.ref) || (!latest.has(mount.surface) ? mount.options.descriptor : null);
       if (value?.entry || value?.nativeCredentials) {
         const { isVisible, ...options } = mount.options;
-        const context = { ...options, ...getContext(mount.surface), surface: mount.surface };
+        const context = { ...options, ...getContext(mount.surface, value.pluginId), surface: mount.surface };
         if (isVisible) context.visible = effectiveVisibility(mount);
         // A slot can refine the surface's generic variant (e.g. Notch summary).
         if (Object.hasOwn(mount.options, 'surfaceVariant')) context.surfaceVariant = mount.options.surfaceVariant;

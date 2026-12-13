@@ -22,7 +22,8 @@ const officialSources = require('./officialSources');
 const { createPluginManager } = require('./manager');
 const { initialSetupReview, initialSetupPlan, recordSetupChoice, placementKey, contentKey, contentSelectionGuard } = require('./initialSetup');
 const { translate } = require('../renderer/i18n');
-const { placementPatch, placementsFor, summaryBitmapRefs } = require('./placementSettings');
+const { SURFACES } = require('../../shared/plugins/manifest');
+const { DASHBOARD_SURFACES, placementPatch, placementsFor, summaryBitmapRefs } = require('./placementSettings');
 const { trayLayoutPluginRefs } = require('../../shared/trayLayout');
 const { createElectronNetFetch } = require('../limits/fetch');
 const { createOutboundFetch, resolveProxyConfig } = require('../../shared/outboundFetch');
@@ -30,6 +31,7 @@ const { createOutboundFetch, resolveProxyConfig } = require('../../shared/outbou
 const NET_PARTITION = 'tm-plugin-net';
 const CHANGED_THROTTLE_MS = 1000;
 const MAIN_SURFACES = new Set(['home', 'tray', 'page', 'settings']);
+const WINDOW_SURFACES = new Set([...MAIN_SURFACES, ...DASHBOARD_SURFACES]);
 const { createSurfaceDemand } = require('./surfaceDemand');
 
 function safeModeRequested(argv = process.argv, env = process.env) {
@@ -249,7 +251,7 @@ function createPluginRuntime({
   const subscribers = new Map();
   const nativeDemandVisible = (webContents, surface) => { const scope = surfaceContext({ sender: webContents }, surface); return scope?.visible === true || scope?.preparing === true; };
   function demandVisible(webContents, surface) {
-    if (['home', 'page', 'settings', 'tray'].includes(surface)) {
+    if (WINDOW_SURFACES.has(surface)) {
       const win = BrowserWindow.fromWebContents(webContents);
       return Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
     }
@@ -296,7 +298,8 @@ function createPluginRuntime({
   function setDemand(webContents, surface, refs) {
     const subscriber = registerSubscriber(webContents);
     const bitmapRefs = surface === 'notch' ? summaryBitmapRefs(getSettings()) : [];
-    const allowed = new Set(manager.list().plugins.filter(plugin => plugin.status === 'active')
+    const allowed = DASHBOARD_SURFACES.includes(surface) ? new Set(Object.keys(manager.payload(surface).views))
+      : new Set(manager.list().plugins.filter(plugin => plugin.status === 'active')
       .flatMap(plugin => (plugin.views || []).filter(view => (view.surfaces.includes(surface) || view.targets?.length || (view.surfaces.includes('tray') && bitmapRefs.includes(view.ref)))
         && (view.targets?.length || bitmapRefs.includes(view.ref) || !['home', 'page', 'notch', 'edgeDock'].includes(surface) || placementsFor(getSettings(), view.ref)[surface])).map(view => view.ref)));
     const selected = Array.isArray(refs) ? refs.filter(ref => typeof ref === 'string' && allowed.has(ref)).slice(0, 32) : [];
@@ -759,7 +762,7 @@ function createPluginRuntime({
       return manager.skins();
     });
     const requireHost = event => {
-      if (!mainSender(event) && !['notch', 'edgeDock'].some(surface => isSurfaceSender(event, surface)) && !pages.ownsSender(event.sender)) throw new Error('Unknown plugin UI host');
+      if (!mainSender(event) && !['notch', 'edgeDock', 'dashboard'].some(surface => isSurfaceSender(event, surface)) && !pages.ownsSender(event.sender)) throw new Error('Unknown plugin UI host');
     };
     on('plugins:lifecycleHost', (event, registered) => {
       try { requireHost(event); } catch { return; }
@@ -791,6 +794,10 @@ function createPluginRuntime({
     handle('plugins:host', (event, id, method, args) => {
       requireHost(event);
       if (method === 'credentials.read' || method.startsWith('network.')) throw new Error('Backend-only operation');
+      if (method === 'dashboard.deviceFilter') {
+        if (!isSurfaceSender(event, 'dashboard')) throw new Error('Unknown Dashboard host');
+        return businessData.deviceFilter(args, auth(id));
+      }
       if (method === 'data.query') registerSubscriber(event.sender);
       return hostCall(id, method, args, String(event.sender.id));
     });
@@ -804,9 +811,29 @@ function createPluginRuntime({
       return subscription;
     });
     handle('plugins:unsubscribe', (event, subscription) => { requireHost(event); return businessData.unsubscribe(String(event.sender.id), subscription); });
+    handle('plugins:dashboardLayout', (event, surface, ref, action) => {
+      if (!DASHBOARD_SURFACES.includes(surface) || !isSurfaceSender(event, surface)) throw new Error('Unknown Dashboard host');
+      const active = Object.keys(manager.payload(surface).views);
+      if (!active.includes(ref)) throw new Error('Unknown Dashboard view');
+      const layout = getSettings().pluginDashboard;
+      if (action === 'width' && surface === 'dashboard') {
+        const wide = new Set(layout.wide);
+        if (wide.has(ref)) wide.delete(ref);
+        else wide.add(ref);
+        applySettingsPatch({ pluginDashboard: { ...layout, wide: [...wide] } });
+        return;
+      }
+      if (action !== 'up' && action !== 'down') throw new Error('Unknown Dashboard action');
+      const neighbor = active[active.indexOf(ref) + (action === 'up' ? -1 : 1)];
+      if (!neighbor) return;
+      const order = [...layout[surface]];
+      const from = order.indexOf(ref), to = order.indexOf(neighbor);
+      [order[from], order[to]] = [neighbor, ref];
+      applySettingsPatch({ pluginDashboard: { ...layout, [surface]: order } });
+    });
     handle('plugins:views', (event, { surface } = {}) => {
       requireHost(event);
-      if (!['home', 'page', 'settings', 'tray', 'notch', 'edgeDock'].includes(surface)) throw new Error('Unknown plugin surface');
+      if (!SURFACES.includes(surface)) throw new Error('Unknown plugin surface');
       const subscriber = registerSubscriber(event.sender);
       // Native content outlets need catalog changes before their first mount.
       // An empty request subscribes to descriptors without starting a backend.
@@ -814,7 +841,10 @@ function createPluginRuntime({
       return manager.payload(surface);
     });
     on('plugins:demand', (event, { surface, refs } = {}) => {
-      if (!MAIN_SURFACES.has(surface) || !mainSender(event)) return;
+      const authorized = DASHBOARD_SURFACES.includes(surface)
+        ? isSurfaceSender(event, surface)
+        : MAIN_SURFACES.has(surface) && mainSender(event);
+      if (!authorized) return;
       setDemand(event.sender, surface, refs);
     });
     for (const [channel, surface] of [['edgeDock:pluginDemand', 'edgeDock'], ['topNotch:pluginDemand', 'notch']]) {
@@ -859,7 +889,7 @@ function createPluginRuntime({
       if (disposed) return;
       if (win?.webContents && isMainSender({ sender: win.webContents }) && !win.isVisible()) limits.demand(false);
       const subscriber = subscribers.get(win?.webContents?.id);
-      if (subscriber) for (const surface of ['home', 'page', 'settings', 'tray']) {
+      if (subscriber) for (const surface of WINDOW_SURFACES) {
         if (subscriber.demands.has(surface)) setDemand(subscriber.webContents, surface, subscriber.demands.get(surface));
       }
       pages.refreshVisibility();
@@ -900,7 +930,7 @@ function createPluginRuntime({
       limits.reconcile();
         pages.refresh();
       for (const subscriber of subscribers.values()) {
-        for (const surface of ['home', 'page', 'settings', 'tray', 'notch', 'edgeDock']) if (subscriber.demands.has(surface)) setDemand(subscriber.webContents, surface, subscriber.demands.get(surface));
+        for (const surface of SURFACES) if (subscriber.demands.has(surface)) setDemand(subscriber.webContents, surface, subscriber.demands.get(surface));
       }
     },
     // Rendered tray items need view state synchronously with the bitmap.

@@ -8,6 +8,8 @@ Plugin UI runs author ES modules in the existing host renderer. Use DOM, bundled
 | --- | --- |
 | `home` | A user-placed Home module; ordinary App ordering remains available |
 | `page` | User-placed main navigation page, optionally opened in a detached App window |
+| `dashboard` | A card below the built-in Desktop Dashboard Overview sections. Users can move cards and switch between half and full width. Narrow windows stack cards. |
+| `dashboardPage` | A top-level tab after the built-in Desktop Dashboard tabs. Additional pages appear under ⋯ when space runs out. |
 | `settings` | Custom plugin settings content beside the standard preference form |
 | `notch` | A user-selected Notch page inside the existing panel |
 | `edgeDock` | User-placed rail cell and expanded card inside the existing shell |
@@ -15,11 +17,35 @@ Plugin UI runs author ES modules in the existing host renderer. Use DOM, bundled
 
 Author modules can inspect context dimensions and `surfaceVariant`; compact rail content and full panels must not assume the same controls, space or pointer behavior. App controllers retain window shape, size limits, position, open/close, hit regions and native gestures. The collapsed Dock handle is a shell affordance, not a replacement page.
 
+## Desktop Dashboard
+
+Declare either or both locations on a view. Users confirm suggested locations during setup and can change them under Settings → Plugins. Declaring a surface alone does not display the view.
+
+```json
+{"id":"analysis","title":"Analysis","surfaces":["dashboard","dashboardPage"],"defaultSurfaces":["dashboard"]}
+```
+
+Reorder plugin tabs in Dashboard settings. Remove a page from the navigation under Settings → Plugins without removing its Overview card.
+
+The two locations have independent mounts and share the plugin backend. Pages mount on first selection. Switching tabs retains mounted views and updates `context.visible`. Use `context.surface` and the available width to choose a layout. The host supplies the card title and controls.
+
+`context.period` follows the Dashboard selector. The [query API](author-data-settings.md#read-a-snapshot) accepts only `today`, `month` and `allTime` for model data. Handle other ranges explicitly. Use `await context.getDeviceFilter()` to obtain `{}` for all devices or a plugin-scoped device filter. If the selected device is unavailable, the promise rejects. Keep that error scoped to the selection instead of retrying with all devices.
+
+```js
+async function readModels(ctx, context) {
+  if (!context.visible || !['today', 'month', 'allTime'].includes(context.period)) return null;
+  const filter = await context.getDeviceFilter();
+  return ctx.data.query({ resource: 'models', period: context.period, filter });
+}
+```
+
+Refresh the filter on selection or source changes and subscription resets. `context.source` follows the App Hub mode and `context.locale` is the Dashboard locale. The Dashboard supports placed views only. Native panel replacement and the terminal Agent and Hub displays are outside these locations.
+
 ## Original content targets
 
 Use `targets` with `append`, `decorate` or `replace`. Main targets follow the actual navigation key: `main.home.content`, `main.limits.content`, `main.model.content`, `main.tool.content`, `main.device.content`, `main.project.content`, `main.session.content`, `main.trends.content`, `main.status.content`. Session list and open session detail both use `main.session.content`, with `context.session` identifying the open detail. Unknown target names do not create pages. Notch targets are `notch.<page>.content` and the compact `notch.summary.content`; Dock cards use `edgeDock.<kind>.content` and rail cells use `edgeDock.rail.<kind>.content` (for example `provider` or `stat`). A target can occur more than once; `targetInstance` distinguishes rail cells.
 
-`main.navigation.content` adds content to the existing view switcher; it cannot replace the core navigation. User-placed plugin pages already join that switcher and the Notch tab strip. There is no separate desktop sidebar to replace. The independent web dashboard, WidgetKit, settings administration and native window controls are not automatic content targets.
+`main.navigation.content` adds content to the existing view switcher; it cannot replace the core navigation. User-placed plugin pages already join that switcher and the Notch tab strip. There is no separate desktop sidebar to replace. WidgetKit, settings administration and native window controls are not automatic content targets.
 
 A view can specify `selector`, a CSS selector relative to its target's native root, to mount beside every matching section or inline element. For example, `{ "id":"annotation", "targets":["main.model.content"], "selector":".row-value", "mode":"append" }` extends native model values. `context.native` is the matched element and `context.root` the original root. Invalid or non-matching selectors leave native content alone. Omitting `selector` mounts at the target’s native root, which a successfully mounted, user-selected replacement may hide; author-created `.plugin-content` descendants are excluded. When a native anchor remains connected and retains its logical identity, its plugin controls are preserved across reordering. `anchorIndex` reflects the current position, not a stable identifier. Native elements may be rebuilt; do not rely on mounted controls or draft state surviving replacement. Reconcile against the current `context.native` in `update()`; author-only DOM changes do not trigger another update. DOM selectors are experimental, not a stable semantic schema for every internal element.
 

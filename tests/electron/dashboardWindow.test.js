@@ -28,6 +28,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }];
   const boundsTimers = new Map();
   const liveRateSends = [];
+  const pluginVisibility = [];
   class Window extends EventEmitter {
     constructor({ x = 40, y = 50, width, height }) {
       super();
@@ -102,6 +103,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     liquidGlassTint: require('../../src/electron/macBackdropMode').liquidGlassTint,
     nativeTheme: {}, floatingBubbleState: {},
     ...require('../../src/electron/renderer/themePresets'),
+    pluginRuntime: { refreshWindowVisibility: win => pluginVisibility.push(win.isVisible() && !win.isMinimized()) },
     limitsHistoryController: null, settings,
     isAllowedExternalUrl: () => false, console: { log() {} },
     ipcMain: { on: (name, handler) => handlers.set(name, handler) }
@@ -124,7 +126,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    windows, backdrops, displays, liveRateSends, open: () => context.createDashboardWindow(),
+    windows, backdrops, displays, liveRateSends, pluginVisibility, open: () => context.createDashboardWindow(),
     setLiveRate(speed) { context.dashboardLiveRates = { all: { sample: { speed }, history: [] }, devices: {} }; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
@@ -184,7 +186,10 @@ test('Dashboard rechecks visibility when macOS emits show before the window beco
   win.emit('show');
   assert.deepEqual(sentRates(), [30], 'an early native show event leaves delivery pending');
   win.visible = true;
+  const checks = fixture.pluginVisibility.length;
   fixture.runTimers(50);
+  assert.equal(fixture.pluginVisibility.length, checks + 1);
+  assert.equal(fixture.pluginVisibility.at(-1), true);
   assert.deepEqual(sentRates(), [30, 40], 'the latest reading is delivered without a new usage update');
 
   win.hide();
@@ -3752,6 +3757,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     deviceRateTrackers: new Map(),
     activeHover: null,
     heatmapMotionGeneration: 0,
+    dashboardPlugins: null,
     lastRenderedTab: 'trends',
     currentLiveRatesByDevice: () => ({}),
     isSyncedSessionPagesLoaded: () => false,

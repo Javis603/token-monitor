@@ -49,7 +49,6 @@ const els = {
   minBtn: document.getElementById('minBtn'),
   closeBtn: document.getElementById('closeBtn'),
   tabsContainer: document.querySelector('.dash-tabs'),
-  tabs: Array.from(document.querySelectorAll('.dash-tab')),
   trendsPane: document.getElementById('trendsPane'),
   activityPane: document.getElementById('activityPane'),
   subscriptionsPane: document.getElementById('subscriptionsPane'),
@@ -4706,10 +4705,11 @@ function renderNow() {
   const hasHistory = (state.history?.daily || []).length > 0 || (state.history?.monthly || []).length > 0;
   const accountingStatus = overview?.hero.accountingStatus;
   const hasStats = accountingStatus === 'ready' || accountingStatus === 'partial';
-  els.empty.classList.toggle('hidden', hasHistory || hasStats || state.tab === 'subscriptions' || state.tab === 'trends');
+  els.empty.classList.toggle('hidden', hasHistory || hasStats || state.tab !== 'activity');
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
+  dashboardPlugins?.sync();
   if (els.periodSelect) {
     const periodOff = state.tab === 'subscriptions';
     els.periodSelect.classList.toggle('is-off', periodOff);
@@ -4744,7 +4744,7 @@ function renderNow() {
       ? overview.dailyLedger
       : modelApi.buildDailyLedger(projected, state.stackBy);
     renderDailyLedger({ dailyLedger }, state.stackBy, selection);
-  } else {
+  } else if (state.tab === 'activity') {
     renderActivity(overview, cardRateSamples);
   }
 
@@ -4756,7 +4756,7 @@ function renderNow() {
       : state.tab === 'trends'
         ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
         : els.activityPane.querySelectorAll('.dash-hero-band, .dash-visual-band, .dash-cards, .dash-lower-band');
-    animateSectionReveal(targets);
+    if (!state.tab.startsWith('plugin:')) animateSectionReveal(targets);
   }
 
   refreshActiveHover();
@@ -5660,15 +5660,17 @@ document.addEventListener('pointerdown', (ev) => {
 
 els.stage?.addEventListener('scroll', hideTooltip, { passive: true });
 
-els.tabs.forEach((tab) => tab.addEventListener('click', () => {
+els.tabsContainer.addEventListener('click', event => {
+  const tab = event.target.closest('.dash-tab[data-tab]');
+  if (!tab) return;
   if (state.tab === tab.dataset.tab) return;
   hideTooltip();
   state.tab = tab.dataset.tab;
   state.motion = 'entry';
-  els.tabs.forEach((x) => x.classList.toggle('active', x === tab));
+  syncSegmentSelection(els.tabsContainer.querySelectorAll('[data-tab]'), 'tab', state.tab);
   syncSegIndicator(els.tabsContainer);
   render();
-}));
+});
 
 function updateTrendSelection() {
   hideTooltip();
@@ -6373,4 +6375,5 @@ function handleDashboardFocus() {
 
 window.addEventListener('focus', handleDashboardFocus);
 
-boot();
+let dashboardPlugins = null;
+boot().then(() => { dashboardPlugins = window.createDashboardPlugins?.({ state, t, syncSegIndicator }); });

@@ -13,7 +13,7 @@
   if (root) root.TokenMonitorPluginSettings = api;
 })(typeof window !== 'undefined' ? window : null, function createPluginSettingsApi(positionApi, actionMenuApi) {
   const isFeatured = origin => origin?.kind === 'official' || origin?.kind === 'maintainer';
-  const SURFACE_ORDER = ['home', 'page', 'tray', 'edgeDock', 'notch'];
+  const SURFACE_ORDER = ['home', 'page', 'tray', 'edgeDock', 'notch', 'dashboard', 'dashboardPage'];
   const SURFACE_LABEL_KEYS = { home: 'views.home', page: 'plugins.initial.purpose.page', tray: 'settings.plugins.surface.tray',
     edgeDock: 'settings.display.edgeDock', notch: 'settings.notch.title' };
   const surfaceLabel = (surface, t) => t(SURFACE_LABEL_KEYS[surface] || `settings.plugins.surface.${surface}`);
