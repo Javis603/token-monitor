@@ -2697,8 +2697,11 @@ function sessionsExpiryDelayMs() {
 // would rebuild its children for nothing. Both are re-armed after every repaint, so a
 // shortened wait does not lower the period that follows it.
 function selfRepaintDelayMs() {
+  if (surface !== 'notch' && root.classList.contains('is-surface-hidden')) return 0;
   const expiry = sessionsExpiryDelayMs();
-  const period = surface === 'bubble' || surface === 'notch' && notchRenderer.needsClock() ? BUBBLE_REPAINT_MS : 0;
+  const clockNeeded = surface === 'bubble' && Boolean(state.payload?.cell)
+    || surface === 'notch' && notchRenderer.needsClock();
+  const period = clockNeeded ? BUBBLE_REPAINT_MS : 0;
   const waits = [period, expiry].filter((value) => value > 0);
   return waits.length ? Math.min(...waits) : 0;
 }
@@ -2734,6 +2737,9 @@ function scheduleSelfRepaint() {
     scheduleSelfRepaint();
   }, delay);
 }
-bridge.onVisibility?.((payload) => root.classList.toggle('is-surface-hidden', payload?.hidden === true));
+bridge.onVisibility?.((payload) => {
+  root.classList.toggle('is-surface-hidden', payload?.hidden === true);
+  if (surface !== 'notch') scheduleSelfRepaint();
+});
 scheduleSelfRepaint();
 bridge.ready();
