@@ -379,11 +379,11 @@ const {
   createRendererSnapshots,
   createStatsPresentationCache,
   createStatsPublicationBatcher,
-  projectDesktopPlanLabels,
-  rendererStats
+  projectDesktopPlanLabels
 } = require('./statsPublisher');
 const { rendererNeedsStatsWhileHidden } = require('./statsPushPolicy');
-const { buildStatsDelta, fingerprintStats } = require('../shared/statsDelta');
+const { fingerprintStats } = require('../shared/statsDelta');
+const { prepareStatsPush, stampRendererStats } = require('./statsDelivery.mts');
 const { withoutSessionTitleStats, withoutSessionTitles } = require('./sessionTitleDisplay');
 const { createSseBlockReader, parseSseBlock } = require('./sseEventReader');
 const { createSyncUploadScheduler, normalizeSyncUploadIntervalMs } = require('./syncUploadScheduler');
@@ -4953,11 +4953,11 @@ function mainWindowStatsPushWanted() {
 
 function sendPush(payload, options = {}) {
   const previousHistoryRevision = statsHistoryRevision(latestStats);
-  const wantsRenderer = options.deferToRenderer === true || mainWindowStatsPushWanted();
-  const wantsDashboard = dashboardStatsPushWanted();
-  let rendererPayload = payload;
-  let dashboardPayload = payload;
-  let rendererFingerprint = null;
+  const deferred = options.deferToRenderer === true;
+  const widget = !deferred && mainWindowStatsPushWanted();
+  const dashboard = dashboardStatsPushWanted();
+  // Small status and activity messages also reach a hidden widget.
+  let delivery = { widget: payload, dashboard: dashboard ? payload : null, fingerprint: null };
   if (payload?.data?.stats) {
     payload.data.stats = injectLocalDeviceStatus(payload.data.stats);
     latestStats = payload.data.stats;
@@ -4975,29 +4975,10 @@ function sendPush(payload, options = {}) {
     getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
     limitsHistoryController?.refresh();
     migrateCodexAdditionalLimits(visibleStats);
-    if (wantsRenderer || wantsDashboard) {
-      const copy = rendererSnapshots.stamp(latestStats, rendererStats(visibleStats), visibleStats);
-      if (wantsDashboard) {
-        const dashboardStats = { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
-        dashboardPayload = { ...payload, data: { ...payload.data, stats: dashboardStats } };
-      }
-      if (wantsRenderer) {
-        const allowDelta = options.deferToRenderer !== true
-          && payload.data.reason !== 'read'
-          && payload.data.reason !== 'presentation';
-        const built = allowDelta
-          ? buildStatsDelta(lastRendererStatsFingerprint, copy)
-          : { delta: null, fingerprint: fingerprintStats(copy) };
-        rendererFingerprint = built.fingerprint;
-        if (built.delta) {
-          const data = { ...payload.data };
-          delete data.stats;
-          rendererPayload = { ...payload, data: { ...data, statsDelta: built.delta } };
-        } else {
-          rendererPayload = { ...payload, data: { ...payload.data, stats: copy } };
-        }
-      }
-    }
+    delivery = prepareStatsPush({
+      payload, visibleStats, snapshots: rendererSnapshots,
+      previous: lastRendererStatsFingerprint, widget, dashboard, deferred
+    });
     scheduleMacWidgetSnapshot(visibleStats, options.widgetProducerOwner);
     pluginRuntime?.publishStats(visibleStats, latestStats);
     updateEdgeDockCells(visibleStats, { accounting: true });
@@ -5009,27 +4990,19 @@ function sendPush(payload, options = {}) {
         .catch((err) => console.warn(`[export] auto-export failed: ${err.message}`));
     }
   }
-  if (options.deferToRenderer) {
+  if (deferred) {
     // Only while it is still the newest thing published. A slow load can outlast
     // the first real collection, and delivering the queued snapshot then would
     // walk the numbers backwards until the next push.
-    const deferred = payload?.data?.stats;
-    sendMainWindowEvent('stats:push', rendererPayload, () => !deferred || latestStats === deferred);
-    if (rendererFingerprint) lastRendererStatsFingerprint = rendererFingerprint;
-  } else if (mainWindow && !mainWindow.isDestroyed()) {
-    // Status and activity patches stay small and keep the hidden window's
-    // connection/activity state current. A full snapshot is the expensive one.
-    if (!payload?.data?.stats || wantsRenderer) {
-      try {
-        mainWindow.webContents.send('stats:push', rendererPayload);
-        if (rendererFingerprint) lastRendererStatsFingerprint = rendererFingerprint;
-      } catch (_) {
-        lastRendererStatsFingerprint = null;
-      }
-    }
-  }
-  if (wantsDashboard && !options.deferToRenderer && dashboardWindow && !dashboardWindow.isDestroyed()) {
-    try { dashboardWindow.webContents.send('stats:push', dashboardPayload); } catch (_) {}
+    const seed = payload.data.stats;
+    // A queued seed can be dropped or overtaken before did-finish-load.
+    // Until it is sent, a live frame must stand on its own.
+    lastRendererStatsFingerprint = null;
+    sendMainWindowEvent('stats:push', delivery.widget, () => latestStats === seed && latestStatsMatchCurrentSource(), () => {
+      lastRendererStatsFingerprint = delivery.fingerprint;
+    });
+  } else {
+    deliverStatsPush(delivery);
   }
   if (payload?.data?.stats) {
     const nextHistoryRevision = statsHistoryRevision(payload.data.stats);
@@ -5038,6 +5011,26 @@ function sendPush(payload, options = {}) {
     }
     maybeAdoptSharedSubscriptionRevision(payload.data.stats);
   }
+}
+
+function deliverStatsPush({ widget, dashboard, fingerprint }) {
+  let delivered = false;
+  if (widget && mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('stats:push', widget);
+      if (fingerprint) lastRendererStatsFingerprint = fingerprint;
+      delivered = true;
+    } catch (_) {
+      lastRendererStatsFingerprint = null;
+    }
+  }
+  if (dashboard && dashboardWindow && !dashboardWindow.isDestroyed()) {
+    try {
+      dashboardWindow.webContents.send('stats:push', dashboard);
+      delivered = true;
+    } catch (_) {}
+  }
+  return delivered;
 }
 
 function dashboardStatsPushWanted() {
@@ -6509,31 +6502,11 @@ function sendStatsPresentationToRenderer(options = {}) {
   const wantsMain = Boolean(mainWindow && !mainWindow.isDestroyed() && (options.force === true || mainWindowStatsPushWanted()));
   const wantsDashboard = dashboardStatsPushWanted();
   if (!wantsMain && !wantsDashboard) return false;
-  const visibleStats = electronPresentationStats(latestStats);
-  const copy = rendererSnapshots.stamp(latestStats, rendererStats(visibleStats), visibleStats);
-  const message = {
-    event: 'stats',
-    data: { type: 'stats', reason: 'presentation', mode, stats: copy }
-  };
-  let delivered = false;
-  if (wantsMain) {
-    try {
-      mainWindow.webContents.send('stats:push', message);
-      const fingerprint = fingerprintStats(copy);
-      if (fingerprint) lastRendererStatsFingerprint = fingerprint;
-      delivered = true;
-    } catch (_) {
-      lastRendererStatsFingerprint = null;
-    }
-  }
-  if (wantsDashboard) {
-    try {
-      const dashboardStats = { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
-      dashboardWindow.webContents.send('stats:push', { ...message, data: { ...message.data, stats: dashboardStats } });
-      delivered = true;
-    } catch (_) {}
-  }
-  return delivered;
+  return deliverStatsPush(prepareStatsPush({
+    payload: { event: 'stats', data: { type: 'stats', reason: 'presentation', mode, stats: latestStats } },
+    visibleStats: electronPresentationStats(latestStats), snapshots: rendererSnapshots,
+    previous: lastRendererStatsFingerprint, widget: wantsMain, dashboard: wantsDashboard
+  }));
 }
 
 function refreshLimitStatsPresentation() {
@@ -6606,9 +6579,9 @@ function windowsFontContext(locale) {
 
 // `isStillCurrent`, when given, is re-checked after the wait: see
 // deferredWindowSend.js.
-function sendMainWindowEvent(channel, payload, isStillCurrent) {
+function sendMainWindowEvent(channel, payload, isStillCurrent, onSent) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  sendWhenRendererReady(mainWindow.webContents, channel, payload, isStillCurrent);
+  sendWhenRendererReady(mainWindow.webContents, channel, payload, isStillCurrent, onSent);
 }
 
 async function refreshFromTray() {
@@ -9501,13 +9474,11 @@ app.whenReady().then(() => {
     // is down that this read is the only thing still arriving from the hub.
     maybeAdoptSharedSubscriptionRevision(stats);
     const visibleStats = electronPresentationStats(stats);
-    const copy = rendererSnapshots.stamp(stats, rendererStats(visibleStats), visibleStats);
+    const dashboard = Boolean(dashboardWindow && !dashboardWindow.isDestroyed() && event?.sender === dashboardWindow.webContents);
+    const copy = stampRendererStats(rendererSnapshots, stats, visibleStats, dashboard);
     if (event?.sender && mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) {
       const fingerprint = fingerprintStats(copy);
       if (fingerprint) lastRendererStatsFingerprint = fingerprint;
-    }
-    if (dashboardWindow && !dashboardWindow.isDestroyed() && event?.sender === dashboardWindow.webContents) {
-      return { ...rendererStats(visibleStats, { dashboard: true }), snapshot: copy.snapshot };
     }
     return copy;
   });
