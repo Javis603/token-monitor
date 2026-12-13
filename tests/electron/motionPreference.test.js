@@ -119,13 +119,26 @@ test('the dock fades read the system reduce-motion setting on every platform it 
   assert.match(dock, /edgeDockSupported\(process\.platform\) && systemPreferences\?\.getAnimationSettings\?\.\(\)\.prefersReducedMotion === true/);
 });
 
+// The renderer registers one change listener per control.
+/** @returns {{ addEventListener: (type: string, handler: () => void | Promise<void>) => void,
+ *   change: () => void | Promise<void> }} */
+function motionControl() {
+  return {
+    change() { assert.fail('missing motion listener'); },
+    addEventListener(type, handler) {
+      assert.equal(type, 'change');
+      this.change = handler;
+    }
+  };
+}
+
 test('an open live rate card repaints immediately for system and manual motion changes', async () => {
   const vm = require('node:vm');
   const app = read('app.js');
   const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
   const state = { settings: { reduceMotion: 'system' } };
-  const media = { matches: true, addEventListener(_, callback) { this.change = callback; } };
-  const input = { checked: true, value: 'off', addEventListener(_, callback) { this.change = callback; } };
+  const media = { ...motionControl(), matches: true };
+  const input = { ...motionControl(), checked: true, value: 'off' };
   const events = [];
   let open = true;
   vm.runInNewContext(section('function applyReduceMotionPreference(', 'function captureBreakdownMotion(')
@@ -160,7 +173,7 @@ test('Edge Dock repaints a visible rate bubble when the system motion preference
   const dock = read('edgeDock/dock.js');
   const start = dock.indexOf("reducedMotionMedia?.addEventListener?.('change'");
   const state = { payload: { appearance: { reduceMotion: 'system' }, cell: { metric: 'liveRate' } } };
-  const media = { addEventListener(_, handler) { this.change = handler; } };
+  const media = motionControl();
   const paints = [];
   assert.notEqual(start, -1);
   vm.runInNewContext(dock.slice(start, dock.indexOf('\n});', start) + 4), {

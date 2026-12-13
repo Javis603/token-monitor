@@ -466,6 +466,13 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   await draw([...series, [680000, 10]]);
   assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 /, 'the retained point arrives at the left edge on rollover');
   assert.match(animations.at(-2).frames[1].d, /M-0.41,10.00 /, 'a full window scrolls at the observed scale');
+  await draw([[0, 10], [8000, 20]]);
+  const stopped = animations.at(-2).frames.at(-1).d;
+  assert.match(stopped, / H64\.80 C/);
+  await draw([[0, 10], [8000, 20], [299000, 15]]);
+  const resumed = animations.at(-2).frames;
+  assert.ok(resumed[0].d.startsWith(stopped.split(' H144')[0]), 'the retained gap keeps its stopped curve');
+  assert.match(resumed[0].d, / H143\.52 C/, 'the new gap uses the expanded time scale');
 });
 
 test('Dashboard keeps its gradient and halo aligned with the scrolling rate chart', () => {

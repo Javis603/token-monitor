@@ -120,10 +120,10 @@
     function trace(elapsed, ys) {
       const span = plotSpan(points, elapsed);
       const frame = points.map(({ at, y }, i) => {
-        const fraction = ys && prior && at <= prior.at
-          ? (prior.at + drift - at) / previousSpan
-          : (latest.at + elapsed - at) / span;
-        return { x: 144 * (1 - fraction), y: ys?.[i] ?? y };
+        const retainedPoint = ys && prior && at <= prior.at;
+        const pointSpan = retainedPoint ? previousSpan : span;
+        const origin = retainedPoint ? prior.at + drift : latest.at + elapsed;
+        return { x: 144 * (1 - (origin - at) / pointSpan), y: ys?.[i] ?? y, span: pointSpan };
       });
       // Follow a continuous rise or fall, but flatten at peaks, valleys and idle gaps.
       // The shallower adjacent slope keeps both handles inside the sample range.
@@ -141,7 +141,7 @@
         const a = frame[i - 1], b = frame[i];
         // Preserve the flat hold across idle gaps instead of drawing a long ramp.
         const gap = points[i].at - points[i - 1].at;
-        const startX = gap >= 8000 ? b.x - 144 * 1000 / span : a.x;
+        const startX = gap >= 8000 ? b.x - 144 * 1000 / b.span : a.x;
         if (gap >= 8000) d += ` H${startX.toFixed(2)}`;
         const inset = (b.x - startX) * 0.14;
         const y1 = a.y + tangents[i - 1] * inset;

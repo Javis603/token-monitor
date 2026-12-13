@@ -2029,6 +2029,11 @@ function providerUsageNode(usage) {
   return node;
 }
 
+/** @typedef {NonNullable<Parameters<typeof import('../liveRateCard').describe>[0]['sample']>} RateSample */
+/** @param {HTMLElement} card
+ * @param {{ rate: number | null, rateMode: 'speed' | 'burn', speed: number | null, burn: number | null,
+ *   idle: boolean, deviceCount: number, rateDevices: RateSample['devices'],
+ *   rateHistory: Parameters<typeof import('../liveRateCard').render>[1]['history'] }} cell */
 function appendLiveRate(card, cell) {
   card.classList.add('live-rate-card');
   const sample = cell.rate === null || cell.rate === undefined ? null : {
