@@ -149,6 +149,10 @@
   // Months as columns, each stacked by service in its brand colour. Only the
   // current month carries its figure; the others show theirs on hover or focus,
   // so a year of bars stays a shape rather than a wall of numbers.
+  /**
+   * @param {{columns?: {value: number, valueText: string, label: string, current: boolean,
+   *   segments: {weight: number, color: string, customColor: boolean}[]}[], ariaLabel?: string}} [options]
+   */
   function spendBars({ columns = [], ariaLabel = '' } = {}) {
     const chart = el('div', 'subs-bars');
     if (ariaLabel) {
@@ -178,6 +182,10 @@
 
   // The next few weeks as a line: today at the left, a pin per charge day.
   // Charges a day or two apart share a pin so tiles never collide.
+  /**
+   * @param {{items?: {days: number, urgent: boolean, tiles: HTMLElement[]}[], horizonDays?: number,
+   *   todayLabel?: string, ticks?: {days: number, label: string}[], ariaLabel?: string}} [options]
+   */
   function runway({ items = [], horizonDays = 30, todayLabel = '', ticks = [], ariaLabel = '' } = {}) {
     const track = el('div', 'subs-runway');
     if (ariaLabel) {
@@ -567,6 +575,10 @@
   // disclosure chevron; the rows ease open and shut through `reveal` rather
   // than the page being redrawn. The caller places both nodes and keeps the
   // open state across redraws through `onToggle`.
+  /**
+   * @param {{label?: string, lead?: HTMLElement|null, open?: boolean, className?: string,
+   *   onToggle?: ((open: boolean) => void)|null, reducedMotion?: (() => boolean)|null}} [options]
+   */
   function foldSection({ label = '', lead = null, open = false, className = '', onToggle = null, reducedMotion = null } = {}) {
     const toggle = el('button', `subs-fold${className ? ` ${className}` : ''}`);
     toggle.type = 'button';
