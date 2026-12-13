@@ -310,7 +310,7 @@ function collectorHarness(hubMode) {
   const context = {
     console: { log: message => events.push(message) },
     process: { platform: 'darwin' }, app: { getPath: () => '/fixture' }, path,
-    settings: { hubMode, deviceId: 'fixture', icloudWriterId: 'fixture', sessionUsageArchiveEnabled: false },
+    settings: { collectionMode: 'live', collectionIntervalMs: 300000, hubMode, deviceId: 'fixture', icloudWriterId: 'fixture', sessionUsageArchiveEnabled: false },
     hubModeGeneration: 1, icloudRuntimeEpoch: 0, ICLOUD_DEVICE_PUBLISH_INTERVAL_MS: 1000,
     hubModeRequestIsCurrent: () => true, currentHubStatsIdentity: () => 'fixture',
     stopIcloudRuntime() {}, createIcloudSyncStore() {}, createIcloudSyncRuntime: () => cloud,
@@ -318,9 +318,8 @@ function collectorHarness(hubMode) {
     sendStatus(connected, { reason }) { context.status = [connected, reason]; },
     effectiveHubConfig: () => ({ url: 'https://example.invalid' }),
     createSyncUploadScheduler: () => ({}), syncUploadIntervalMs: () => 0, postToHub() {},
-    appVersion: () => 'fixture', defaultDeviceId: () => 'fixture', collectorIntervalMs: () => 300000,
-    normalizeHistoryIntervalMs: () => 900000, collectorWatchEnabled: () => true,
-    collectorWatchTriggersCollection: () => true, collectorIntervalRequiresActivity: () => false,
+    appVersion: () => 'fixture', defaultDeviceId: () => 'fixture', normalizeHistoryIntervalMs: () => 900000,
+    collectionSchedule: require('../../src/electron/settings/collection.mts').collectionSchedule,
     collectorWeekStartsOn: () => 0, SYNC_WEEK_STARTS_ON: 1,
     usageConfigFromSettings: require('../../src/electron/runtimeConfig').usageConfigFromSettings,
     primeLocalStatsFromAnchor(options, owner) { context.seed = { options, owner }; events.push('seed'); },
@@ -365,6 +364,10 @@ for (const [mode, start, label] of [
     assert.equal(options.onSessionActivity, context.publishLocalSessionActivity);
     assert.equal(options.onDiagnosticEvent, context.recordDiagnosticEvent);
     const usage = options.usageOptions;
+    assert.equal(usage.intervalMs, 300000);
+    assert.equal(usage.watchEnabled, true);
+    assert.equal(usage.watchTriggersCollection, true);
+    assert.equal(usage.intervalRequiresActivity, false);
     assert.equal(usage.weekStartsOn, local ? 0 : 1);
     assert.equal(usage.dailySessionSyncEnabled, mode === 'client' || mode === 'host');
     assert.equal(usage.dailyHistoryArchiveEnabled, false);

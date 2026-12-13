@@ -5,13 +5,15 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const { translate } = require('../../src/electron/renderer/i18n');
 
 const electronDir = path.join(__dirname, '../../src/electron');
 const read = file => readFileSync(path.join(electronDir, file), 'utf8');
 
 test('the app projects defaults only for settings with a reset control', () => {
-  const main = read('main.js');
+  assert.match(read('main.js'), /resettableSettingsDefaults: resettableSettingsDefaults\(defaultSettings\(\)\)/);
   const html = read('renderer/index.html');
   const keys = Array.from(html.matchAll(/data-reset-setting="([^"]+)"/g), match => match[1]);
   keys.push(
@@ -19,22 +21,15 @@ test('the app projects defaults only for settings with a reset control', () => {
     'homeLimitDisplayMode', 'showHomeLimitBars', 'showHomeLimitProviderNames', 'homeLimitAccountCount', 'homeVendorColors', 'homeSessionDisplayMode',
     'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs', 'workbuddyQuotaTotalEnabled'
   );
-  const defaults = Object.fromEntries(keys.map(key => [key, 1]));
-  defaults.currency = 'HKD';
-  defaults.limitsRefreshMode = 'fixed';
-  defaults.limitsRefreshMs = 900000;
-  defaults.secret = 'private';
-  const project = vm.runInNewContext(
-    main.slice(main.indexOf('function resettableSettingsDefaults()'), main.indexOf('function normalizeCollectionMode('))
-      + '\nresettableSettingsDefaults',
-    { defaultSettings: () => defaults }
-  );
-  const projected = project();
+  const defaults = { ...desktopSettings(), currency: 'HKD', limitsRefreshMode: 'fixed', limitsRefreshMs: 900000, secret: 'private' };
+  const projected = resettableSettingsDefaults(defaults);
+  assert.equal(projected.collectionMode, 'live');
+  assert.equal(Object.hasOwn(projected, 'collectionIntervalMs'), false);
   assert.deepEqual(Object.keys(projected).sort(), keys.sort());
   assert.equal(projected.currency, 'HKD');
   assert.equal(projected.limitsRefresh, '900000');
   defaults.limitsRefreshMode = 'adaptive';
-  assert.equal(project().limitsRefresh, 'adaptive');
+  assert.equal(resettableSettingsDefaults(defaults).limitsRefresh, 'adaptive');
 });
 
 test('Limits refresh keeps the inactive fixed interval when restoring Adaptive', async () => {

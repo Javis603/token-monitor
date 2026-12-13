@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 const preferences = require('../../src/electron/renderer/homeModulePreferences');
@@ -561,7 +562,7 @@ test('Home low-limit indicators and vendor colours persist through the settings 
   assert.equal(desktopSettings().homeVendorColors, false);
   assert.match(main, /merged\.homeVendorColors = parseBoolean\(merged\.homeVendorColors, false\)/);
   assert.match(main, /homeVendorColors:\s*parseBoolean\(patch\.homeVendorColors \?\? settings\.homeVendorColors, false\)/);
-  assert.match(main, /'homeLimitAccountCount',\s*'homeVendorColors',/, 'vendor colours offer a reset');
+  assert.equal(resettableSettingsDefaults(desktopSettings()).homeVendorColors, false);
   assert.match(app, /vendorColorsInput\.checked = homeVendorColorsEnabled\(\)/);
   assert.match(app, /saveSettings\(\{ homeVendorColors: vendorColorsInput\.checked \}\)/);
   assert.match(app, /addRenderedSettingReset\(vendorColors, vendorColorsText, vendorColorsTitle, 'homeVendorColors'\)/);
