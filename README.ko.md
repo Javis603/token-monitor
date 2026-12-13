@@ -404,7 +404,7 @@ npx wrangler deploy
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci
-cp .env.example .env              # TOKEN_MONITOR_HUB_URL, TOKEN_MONITOR_SECRET, 겹치지 않는 TOKEN_MONITOR_DEVICE_ID 설정
+npm run agent -- setup            # 이 기기 설정
 npm run agent                     # 계속 실행
 ```
 
@@ -479,7 +479,7 @@ npm run pack         # 설치 없이 앱 디렉터리만 (로컬 테스트)
 Token Monitor 설정은 두 곳에 있으며, 일상 사용에는 앞의 것만 필요합니다.
 
 - **위젯 (GUI)** — 오른쪽 아래 `⚙` 버튼으로 엽니다. 섹션 순서: 일반(언어, 로그인 시 시작, 업데이트, 네트워크 프록시), 메인 화면(보기 순서, 홈 모듈, 기본 사용량 범위와 표시 통화), 창(창 동작, 메뉴 막대·플로팅 버블 레이아웃, 트레이 모드, 가장자리 도크와 노치 패널, 단축키), 외관(테마, 글래스, 글자 크기와 색), 수집(추적 도구, 수집 주기, 삭제된 세션 사용량 유지, WSL 스캔, 데이터 내보내기, 모델 별칭과 가격), AI 도구 한도(공급자 선택, 한도, 자격 증명), 구독(요금제, 갱신, 사용자 지정 서비스, 충전, API 가치), 멀티 디바이스 동기화(동기화 방식, 저장된 Hub, 기기 맵, 추가 동기화), 플러그인(실험적). 타이틀 바의 `⇧` 버튼으로 창 동작을 전환합니다.
-- **Headless agent와 hub** — UI 없음. 프로젝트 루트의 `.env`(`.env.example` 복사)로 설정하며, 우선순위는 CLI 플래그 → 환경 변수 → 기본값입니다. 자세한 내용은 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)를 참고하세요.
+- **Headless agent와 hub** — `npm run agent -- setup`으로 에이전트를 설정하세요. 둘 다 환경 변수와 프로젝트 루트의 `.env`를 지원합니다. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)를 참고하세요.
 
 모든 설정과 환경 변수의 자세한 내용은 [설정 레퍼런스](docs/configuration.md)를 참고하세요.
 

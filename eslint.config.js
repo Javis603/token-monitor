@@ -26,6 +26,11 @@ module.exports = [
   },
 
   {
+    files: ['src/agent/**/*.mjs'],
+    languageOptions: { sourceType: 'module' },
+  },
+
+  {
     // Lint the JavaScript Node runs. Strip mode preserves source positions.
     // Leave fixes disabled on processed text; tsc checks the original types.
     files: ['src/**/*.mts'],

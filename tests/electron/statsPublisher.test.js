@@ -273,7 +273,8 @@ test('a snapshot stays addressable after newer ones are published', () => {
 test('All Time IPC keeps same-source predecessors and fences a Hub switch before or during the read', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = main.indexOf("ipcMain.handle('stats:allTimeSessions'");
-  const end = main.indexOf('\n  // While a headless agent', start);
+  const end = main.indexOf('\n  ipcMain.handle(', start);
+  assert.ok(start >= 0 && end > start, 'found the All Time IPC handler');
   let handler;
   let reads = 0;
   let release;

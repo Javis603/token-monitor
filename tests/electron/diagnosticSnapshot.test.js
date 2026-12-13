@@ -62,9 +62,7 @@ function createBuilder(overrides = {}) {
   let hubGetStatsCalls = 0;
   const builder = createDiagnosticSnapshotBuilder({
     getSettings: () => ({ hubMode: 'host', deviceId: 'local-device', clients: 'codex', language: 'zh-TW' }),
-    getMode: () => 'host',
     getEffectiveHubConfig: () => ({ url: 'http://127.0.0.1:17321' }),
-    getExternalAgentActive: () => false,
     getDeviceRuntime: () => ({
       getDiagnostics: () => ({
         usage: {
@@ -92,7 +90,6 @@ function createBuilder(overrides = {}) {
     getArchiveState: () => ({ enabled: true, loaded: false, countSource: 'not-loaded' }),
     getAppVersion: () => '0.41.0',
     getDefaultDeviceId: () => 'local-device',
-    canRefreshUsageRuntime: () => true,
     getAppState: () => ({ packaged: true, preferredLanguages: ['zh-TW'], locale: 'zh-TW' }),
     getProcessVersions: () => ({ electron: '43.0.0', node: '22.13.0', chrome: '134.0.0' }),
     getPlatform: () => 'darwin',
@@ -159,10 +156,9 @@ test('host snapshots ignore a cache from an older generation or Hub endpoint', (
   assert.equal(endpointSnapshot.hub.devices.summaryAvailable, false);
 });
 
-test('external-agent freshness uses the received local record, not the widget tick', () => {
+test('widget freshness follows the local tick even with an older Hub record', () => {
   const nowMs = Date.parse('2026-08-06T10:00:00.000Z');
   const snapshot = createBuilder({
-    getExternalAgentActive: () => true,
     getDeviceRuntime: () => ({
       getDiagnostics: () => ({
         usage: { lastTickSuccessAt: new Date(nowMs - 1000).toISOString() },
@@ -178,11 +174,11 @@ test('external-agent freshness uses the received local record, not the widget ti
     })
   }).builder.build(new Date(nowMs));
 
-  assert.equal(snapshot.usage.usageOwner, 'external-agent');
-  assert.equal(snapshot.usage.usageObservationAgeSeconds, 3600);
+  assert.equal(snapshot.usage.usageOwner, 'electron-widget');
+  assert.equal(snapshot.usage.usageObservationAgeSeconds, 1);
 });
 
-test('external-agent record selection prefers the raw Hub record over a composed widget record', () => {
+test('device selection accepts a fresher Hub record from an earlier agent', () => {
   const widgetRecord = {
     deviceId: 'local-device',
     agentRuntime: 'electron-widget',
@@ -196,7 +192,6 @@ test('external-agent record selection prefers the raw Hub record over a composed
 
   assert.equal(selectLocalDeviceRecord({
     deviceId: 'local-device',
-    externalAgentActive: true,
     lastCollectedDevice: widgetRecord,
     latestHubStats: { devices: [agentRecord] },
     latestStats: { devices: [widgetRecord] }
@@ -251,12 +246,10 @@ test('iCloud snapshots expose safe sync diagnostics without a Hub URL', () => {
   assert.equal(snapshot.icloud.root, '~/Library/Mobile Documents/com~apple~CloudDocs/Token Monitor/sync-v1');
 });
 
-test('iCloud keeps the widget as the usage producer when an external agent is alive', () => {
+test('iCloud keeps the widget as the usage producer', () => {
   const nowMs = Date.parse('2026-08-06T10:00:00.000Z');
   const { builder } = createBuilder({
     getSettings: () => ({ hubMode: 'icloud', deviceId: 'local-device', clients: 'codex', language: 'en' }),
-    getMode: () => 'sync',
-    getExternalAgentActive: () => true,
     getDeviceRuntime: () => ({
       getDiagnostics: () => ({
         usage: {
@@ -346,7 +339,4 @@ test('client archive capture uses the full local observation over its later Hub 
     ...options, forClientArchive: true, lastCollectedDevice: null,
     latestStats: { devices: [newerHub] }, latestHubStats: { devices: [afterLimits] }
   }), afterLimits, 'Hub-only capture keeps the ordinary freshness order');
-  assert.equal(selectLocalDeviceRecord({
-    ...options, forClientArchive: true, externalAgentActive: true, hubMode: 'client'
-  }), hub, 'the active external agent owns its record');
 });

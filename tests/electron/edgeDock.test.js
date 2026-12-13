@@ -623,7 +623,8 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   // `calls` stays English on purpose, matching the Limits view's fixed wording:
   // it is a billing unit, and every Chinese candidate reads as a different
   // measure (closer to "invocations") than to billable calls.
-  assert.match(readRendererFile('sessionRows.js'), /formatNumber\(count\)\} \$\{count === 1 \? 'call' : 'calls'\}/);
+  assert.equal(sessionLive.messageLabel({ messageCount: 1 }), '1 call');
+  assert.equal(sessionLive.messageLabel({ messageCount: 1234 }), '1,234 calls');
   assert.doesNotMatch(app, /callsLabel/);
   const i18n = readRendererFile('i18n.js');
   assert.doesNotMatch(i18n, /'session\.calls':/);

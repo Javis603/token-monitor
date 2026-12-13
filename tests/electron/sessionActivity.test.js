@@ -100,7 +100,7 @@ test('renderer activity survives late detail loads on the same accounting snapsh
 });
 
 
-function mainActivityHarness(hubMode, externalAgent = false) {
+function mainActivityHarness(hubMode) {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const body = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start) + start.length));
   const clock = Date.now();
@@ -123,8 +123,6 @@ function mainActivityHarness(hubMode, externalAgent = false) {
     lastRendererStatsFingerprint: null,
     rendererSnapshots: publisher.createRendererSnapshots({ source: () => context.currentHubStatsIdentity() }),
     snapshotLocalDevices: new WeakMap(), presentationCache: publisher.createStatsPresentationCache(),
-    isExternalAgentActive: () => externalAgent,
-    canRefreshUsageRuntime: require('../../src/electron/deviceRuntimeCoordinator').canRefreshUsageRuntime,
     embeddedHub: { hub: { getStats: aggregate } }, icloudRuntimeHandle: { getStats: aggregate },
     currentHubStatsCache: () => null, currentHubStatsIdentity: () => hubMode,
     effectiveHubConfig: () => ({ url: 'https://fixture.invalid' }),
@@ -219,12 +217,12 @@ test('a full push arriving during a stats read supersedes the old response', asy
   assert.equal(pulled.snapshot.id, f.pushes.at(-1).data.stats.snapshot.id);
 });
 
-test('activity follows existing Electron runtime ownership with an HTTP agent alive', () => {
+test('host and iCloud both publish local activity', () => {
   for (const mode of ['host', 'icloud']) {
-    const f = mainActivityHarness(mode, true);
+    const f = mainActivityHarness(mode);
     f.context.sendPush({ event: 'stats', data: { stats: f.aggregate() } });
     f.context.publishLocalSessionActivity(f.patch('waiting'));
-    assert.equal(f.state(f.context.latestStats), mode === 'icloud' ? 'waiting' : 'running');
+    assert.equal(f.state(f.context.latestStats), 'waiting');
   }
 });
 

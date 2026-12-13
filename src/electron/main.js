@@ -22,7 +22,7 @@ app.commandLine.appendSwitch('process-per-site');
 const { createRetainedWindow, captureRetainedWindowState, restoreRetainedWindowState } = require('./retainedWindow');
 const { createIdleHeapCollector } = require('./idleHeap');
 const { autoUpdater } = require('electron-updater');
-const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, pidFilePath, readJson, sharedDataDir } = require('../shared/config');
+const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, readJson, sharedDataDir } = require('../shared/config');
 const { CredentialStore, credentialSettingsForRenderer, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writePrivateJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
 const { appVersion } = require('../shared/appVersion');
@@ -164,7 +164,7 @@ const { applyInitialLimitProviderSeed } = require('./initialLimitProviderSeed');
 const { applyCodexAdditionalLimitsMigration } = require('./codexAdditionalLimitsMigration');
 const { applyActivityPatch, materializeActivity } = require('../shared/sessionActivityProjection');
 const { createDeviceRuntime } = require('../shared/usage/deviceRuntime');
-const { externalAgentActive } = require('../shared/usage/agentPid');
+const { claimCollector } = require('../shared/usage/collectorLock');
 const { createDiagnosticJournal } = require('../shared/diagnosticJournal');
 const { createDiagnosticReportGenerator } = require('./diagnostics');
 const { createDiagnosticSnapshotBuilder, diagnosticStreamDetailCode, selectLocalDeviceRecord } = require('./diagnosticSnapshot');
@@ -239,6 +239,7 @@ const {
   normalizeHomeSessionDisplayMode
 } = require('./renderer/homeModulePreferences');
 const {
+  APP_UPDATE_POLL_INTERVAL_MS,
   APP_UPDATE_STARTUP_DELAY_MS,
   appUpdateInstallSupport,
   classifyAppUpdateError,
@@ -405,7 +406,6 @@ const {
   normalizeCustomScanPaths
 } = require('../shared/customScanPaths');
 const {
-  canRefreshUsageRuntime,
   drainPendingUsageClientRefreshes: drainPendingUsageClientRefreshQueue,
   limitRefreshOutcome,
   runLimitInvalidation,
@@ -755,7 +755,6 @@ function electronUsageConfig(errorPrefix, { synced = false } = {}) {
     watchTriggersCollection: collectorWatchTriggersCollection(),
     intervalRequiresActivity: collectorIntervalRequiresActivity(),
     watchDebounceMs: 1500,
-    dailyHistoryArchiveWriteEnabled: () => !isExternalAgentActive(),
     weekStartsOn: synced ? SYNC_WEEK_STARTS_ON : collectorWeekStartsOn(),
     onError: (error, reason) => console.log(`[${errorPrefix}] ${reason}: ${error.message}`),
     logger: (message) => console.log(`[${errorPrefix}] ${message}`)
@@ -887,7 +886,6 @@ const { createCursorAccountService } = require('./providers/cursor/accountServic
 let cursorAccountsOwner;
 function cursorAccountService() {
   return cursorAccountsOwner ||= createCursorAccountService({
-    isExternalAgentActive,
     fetch: electronLimitsFetch(),
     getCursorDisabledAccountIds: () => settings?.cursorDisabledAccountIds,
     getCursorManualAccountIds: () => settings?.cursorManualAccountIds,
@@ -2238,8 +2236,6 @@ function localDeviceRecord({ forClientArchive = false } = {}) {
   return selectLocalDeviceRecord({
     forClientArchive,
     deviceId: settings?.deviceId || defaultDeviceId(),
-    externalAgentActive: isExternalAgentActive(),
-    hubMode: settings?.hubMode,
     lastCollectedDevice,
     localDevice,
     latestHubStats: currentHubStatsCache(),
@@ -2251,7 +2247,6 @@ function assertClientArchiveCaptureReady(nextClients, sessionUsageArchiveEnabled
   const deviceId = settings?.deviceId || defaultDeviceId();
   if (mode !== 'sync' || lastCollectedDevice?.deviceId === deviceId
     || !sessionUsageArchiveEnabled
-    || (isExternalAgentActive() && settings?.hubMode !== 'icloud')
     || !removedTrackedClients(settings?.clients, nextClients).length) return;
 
   // A Hub snapshot can arrive before the first full collection. Its aggregate
@@ -2277,7 +2272,6 @@ function updateArchivedClientUsage(previousClients, nextClients) {
 const usageTransform = createUsageTransform({
   store: sessionUsageArchiveStore,
   getSettings: () => settings,
-  isExternalAgentActive,
   onCaptureFailure: () => diagnosticJournal.record({ subsystem: 'storage', code: 'storage-archive-update-failed' })
 });
 
@@ -2309,7 +2303,6 @@ function createElectronUsageRuntime(options) {
     onUpdate: releaseOnWorkerDelivery(options.onUpdate),
     ...(options.onPreview ? { onPreview: releaseOnWorkerDelivery(options.onPreview) } : {})
   }, {
-    agentPidPath: AGENT_PID_PATH,
     transformSettings: usageTransformSettings(settings),
     // A young generation includes three semi-spaces worth of capacity.
     workerResourceLimits: { maxYoungGenerationSizeMb: 24 }
@@ -2762,7 +2755,6 @@ function getDefaultTrayIcon() {
   if (!defaultTrayIcon) defaultTrayIcon = buildTrayIcon();
   return defaultTrayIcon;
 }
-const AGENT_PID_PATH = pidFilePath();
 let embeddedHub = null;
 let embeddedHubError = null;
 let embeddedHubUnsub = null;
@@ -2817,9 +2809,7 @@ function setLatestHubStatsCache(stats, source, generation, identity) {
 
 const diagnosticSnapshotBuilder = createDiagnosticSnapshotBuilder({
   getSettings: () => settings,
-  getMode: () => mode,
   getEffectiveHubConfig: effectiveHubConfig,
-  getExternalAgentActive: isExternalAgentActive,
   getDeviceRuntime: () => deviceRuntimeHandle,
   getEmbeddedHub: () => embeddedHub,
   getIcloudSync: () => icloudRuntimeHandle?.getStatus?.() || null,
@@ -2862,7 +2852,6 @@ const diagnosticSnapshotBuilder = createDiagnosticSnapshotBuilder({
   },
   getAppVersion: appVersion,
   getDefaultDeviceId: defaultDeviceId,
-  canRefreshUsageRuntime,
   getAppState: () => ({
     packaged: app.isPackaged,
     preferredLanguages: typeof app.getPreferredSystemLanguages === 'function'
@@ -2960,10 +2949,7 @@ function refreshUsageClient(clientId, options = {}) {
 function bestEffortTrackedUsageRefresh(clientId, options = {}) {
   const client = String(clientId || '').trim().toLowerCase();
   const tracked = trackedClientSet(clientsCsvForSetting(settings?.clients));
-  if (
-    !tracked.has(client)
-    || (settings?.hubMode !== 'icloud' && !canRefreshUsageRuntime(mode, isExternalAgentActive))
-  ) return;
+  if (!tracked.has(client)) return;
   try {
     void refreshUsageClient(client, options).catch((error) => {
       console.log(`[usage-runtime] credential refresh failed: ${error.message}`);
@@ -2979,8 +2965,7 @@ function drainPendingUsageClientRefreshes(runtime) {
     runtime,
     (error) => {
       console.log(`[usage-runtime] pending client refresh failed: ${error.message}`);
-    },
-    { enabled: settings?.hubMode === 'icloud' || canRefreshUsageRuntime(mode, isExternalAgentActive) }
+    }
   );
 }
 
@@ -3093,15 +3078,8 @@ async function stopEmbeddedHub() {
   sendHubPush({ type: 'stopped', info: getHubInfo() });
 }
 
-function isExternalAgentActive() {
-  return externalAgentActive(AGENT_PID_PATH);
-}
-
 function ownsUsageRuntime() {
-  return Boolean(
-    deviceRuntimeHandle
-    && (settings?.hubMode === 'icloud' || canRefreshUsageRuntime(mode, isExternalAgentActive))
-  );
+  return Boolean(deviceRuntimeHandle);
 }
 
 async function deleteDeviceFromHub(deviceId) {
@@ -4148,8 +4126,6 @@ async function startIcloudCollector() {
     const sink = {
       async enqueue(summary) {
         seedInitialLimitProviders(summary);
-        // The headless agent has no iCloud sink. The widget still publishes
-        // this device's record while the agent owns the local history archive.
         const visibleSummary = {
           ...summary,
           syncUploadIntervalMs: 0
@@ -4211,13 +4187,11 @@ function startSyncCollector() {
   const syncUploadScheduler = createSyncUploadScheduler({
     intervalMs: syncUploadIntervalMs(),
     upload: postToHub,
-    canUpload: () => !isExternalAgentActive(),
     onError: (error) => console.log(`[sync-collector] post failed: ${error.message}`)
   });
   const sink = {
     async enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
-      if (isExternalAgentActive()) { usageTransform.forget(); return; }
       const visibleSummary = {
         ...summary,
         syncUploadIntervalMs: syncUploadIntervalMs()
@@ -4247,7 +4221,6 @@ function startHostCollector() {
   const sink = {
     enqueue(summary) {
       seedInitialLimitProviders(summary);
-      if (isExternalAgentActive()) { usageTransform.forget(); return; }
       const visibleSummary = summary;
       lastCollectedDevice = { ...visibleSummary, receivedAt: new Date().toISOString() };
       if (!embeddedHub) return;
@@ -4416,9 +4389,6 @@ function historyResolverOptions() {
     hubMode: settings?.hubMode,
     hubUrl,
     icloudSync: settings?.hubMode === 'icloud' ? icloudRuntimeHandle : null,
-    // In sync/host mode the headless agent owns this machine's producer while its
-    // PID is live. Do not let the widget's last pre-handoff snapshot compete with
-    // the newer Hub record; local mode always owns its collector by contract.
     localDevice: ownsUsageRuntime() ? (lastCollectedDevice || localDevice) : null,
     mode,
     secret
@@ -6272,8 +6242,7 @@ async function refreshFromTray() {
       try {
         const stats = await refreshManualStats();
         // Collector ticks normally publish their own final snapshot. Only bridge the
-        // result when fetchStats returned a different object (for example, a remote hub
-        // fetch while an external headless agent owns collection).
+        // result when fetchStats returned a different object.
         if (stats && stats !== latestStats) {
           sendPush({ event: 'stats', data: { stats, mode, reason: 'manual' } }, { widgetProducerOwner });
         }
@@ -7385,7 +7354,7 @@ function scheduleStartupAppUpdateCheck() {
 
 function startAppUpdateBackgroundChecks() {
   if (appUpdateBackgroundTimer) return;
-  appUpdateBackgroundTimer = setInterval(maybeRunBackgroundUpdateCheck, 60 * 60 * 1000);
+  appUpdateBackgroundTimer = setInterval(maybeRunBackgroundUpdateCheck, APP_UPDATE_POLL_INTERVAL_MS);
   appUpdateBackgroundTimer.unref?.();
   // A machine that slept overnight should not wait for the next hourly tick to
   // notice a release. Both still go through the cooldown.
@@ -8166,6 +8135,21 @@ function resumeScreenUi() {
 }
 
 app.whenReady().then(() => {
+  if (!gotLock) return;
+  try {
+    claimCollector('widget');
+  } catch (error) {
+    const message = error.code === 'COLLECTOR_BUSY'
+      ? translate(trayMenuLocale(), error.owner === 'agent' ? 'startup.agentBusy' : 'startup.collectorBusy')
+      : error.message;
+    // On macOS the ready callback can precede the native event loop.
+    // Exit on the next turn so the quit request cannot be lost.
+    setImmediate(() => {
+      dialog.showErrorBox(APP_NAME, message);
+      app.exit(1);
+    });
+    return;
+  }
   ensureSettingsLoaded();
   powerMonitor.on('lock-screen', suspendScreenUi);
   powerMonitor.on('unlock-screen', resumeScreenUi);
@@ -8327,15 +8311,12 @@ app.whenReady().then(() => {
     }
   });
   ipcMain.handle('sessionUsageArchive:clear', async () => {
-    if (isExternalAgentActive()) return { ok: false, error: 'agentActive' };
     // A worker-hosted collector writes both archives from its own thread, so it
     // has to be gone before they are deleted or its next tick writes them back.
     stopLocalCollector();
     stopSyncCollector();
     await whenUsageHostsIdle();
     try {
-      // The agent may have started while the worker was stopping.
-      if (isExternalAgentActive()) return { ok: false, error: 'agentActive' };
       sessionUsageArchiveStore.clear();
       clearDailyHistoryArchive();
       usageTransform.reset();
@@ -9155,13 +9136,7 @@ app.whenReady().then(() => {
     const sessions = await rendererAllTimeSessions(rendererSnapshots.get(snapshotId, source));
     return source === hubModeGeneration ? sessions : null;
   });
-  // While a headless agent owns host or sync collection, this app's record stops
-  // updating and the agent applies its own archive, so there is no count to show.
-  ipcMain.handle('stats:archivedSessionCount', () => (
-    settings?.hubMode !== 'icloud' && !canRefreshUsageRuntime(mode, isExternalAgentActive)
-      ? null
-      : localArchivedSessionCount()
-  ));
+  ipcMain.handle('stats:archivedSessionCount', () => localArchivedSessionCount());
   ipcMain.handle('export:now', async () => {
     const result = await dialog.showOpenDialog({
       properties: ['openDirectory', 'createDirectory'],
@@ -9650,6 +9625,7 @@ app.whenReady().then(() => {
 });
 
 app.on('second-instance', () => {
+  if (!settings) return;
   // Windows can dispatch this inside the native window constructor, before
   // createWindow assigns mainWindow. Wait for that construction to return.
   setImmediate(focusExistingWindow);

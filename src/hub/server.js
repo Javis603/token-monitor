@@ -895,9 +895,8 @@ function createHub({
   };
 }
 
-if (require.main === module) {
+function standaloneOptions(args, defaultDatabase = DEFAULT_DATABASE) {
   loadDotEnv();
-  const args = parseArgs(process.argv.slice(2));
   if (args.persistIntervalMs === true || (typeof args.persistIntervalMs === 'string' && !args.persistIntervalMs.trim())) {
     console.error('Hub failed to start: --persistIntervalMs requires a numeric value');
     process.exit(1);
@@ -907,10 +906,16 @@ if (require.main === module) {
   const secret = String(args.secret || process.env.TOKEN_MONITOR_SECRET || '').trim();
   const staleAfterMs = Number(args.staleAfterMs || process.env.TOKEN_MONITOR_STALE_AFTER_MS || DEFAULT_STALE_AFTER_MS);
   const persistIntervalMs = Number(args.persistIntervalMs ?? process.env.TOKEN_MONITOR_PERSIST_INTERVAL_MS ?? 0);
-  const dataFile = String(args.dataFile || process.env.TOKEN_MONITOR_DATA_FILE || DEFAULT_DATABASE);
+  const dataFile = String(args.dataFile || process.env.TOKEN_MONITOR_DATA_FILE || defaultDatabase);
 
   const syncSessionTitles = syncSessionTitlesEnabled(args.syncSessionTitles ?? args['sync-session-titles'] ?? process.env.TOKEN_MONITOR_SYNC_SESSION_TITLES);
-  const hub = createHub({ port, host, deployment: 'standalone', secret, staleAfterMs, dataFile, syncSessionTitles, persistIntervalMs });
+  return { port, host, deployment: 'standalone', secret, staleAfterMs, dataFile, syncSessionTitles, persistIntervalMs };
+}
+
+function runStandalone(args, defaultDatabase) {
+  const options = standaloneOptions(args, defaultDatabase);
+  const { dataFile, persistIntervalMs, secret } = options;
+  const hub = createHub(options);
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {
       hub.stop().catch((error) => {
@@ -932,4 +937,6 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createHub, resolveBindHost };
+if (require.main === module) runStandalone(parseArgs(process.argv.slice(2)));
+
+module.exports = { createHub, resolveBindHost, runStandalone, standaloneOptions };

@@ -986,9 +986,7 @@ function retainDailyHistory(graphs, options = {}) {
     options
   );
   let next = capture(previous);
-  // Ownership can change while a graph scan is running (for example, a
-  // headless agent starts after Electron's collector tick begins). Resolve a
-  // lazy guard immediately before the write instead of freezing it at startup.
+  // Resolve lazy write permission immediately before committing the capture.
   if (archiveWriteEnabled(options) && !isDeepStrictEqual(previous, next)) {
     // The graph scan can take long enough for the other collector to update the
     // shared archive. Rebase on the latest file immediately before writing so

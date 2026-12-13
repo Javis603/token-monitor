@@ -19,7 +19,7 @@ const runtime = coordinator.create({
     const spawned = /^child (\d+) spawned$/.exec(message);
     if (spawned) pid = Number(spawned[1]);
   }
-}, { agentPidPath: path.join(process.env.TOKEN_MONITOR_SHARED_DIR, 'no-agent.pid') });
+});
 
 // The worker is unref'd, so something has to hold this process open until then.
 const keepAlive = setInterval(() => {}, 1000);

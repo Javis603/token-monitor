@@ -4,7 +4,21 @@
 
 # Headless agent
 
-The headless agent is the widget's collector without the UI. It scans the AI tools on its own machine and posts the usage summary to a hub, so the machine shows up as one more device in every connected widget.
+The headless agent runs the collector independently of the desktop app. It scans the AI tools on its own machine and posts the usage summary to a hub, so the machine shows up as one more device in every connected widget.
+
+Build a standalone CLI with `npm run pack:cli` in the checkout. Copy the resulting tarball from `dist/cli/` to the target machine and run `npm install -g /path/to/token-monitor-cli.tgz` with its actual path. In a terminal, `tm` opens setup if you have no saved role or Agent settings and neither the Hub URL nor secret is set in the environment. In the source examples below, replace `npm run agent --` or `npm run --silent agent --` with `tm`. The installed command ignores the working directory’s `.env`.
+
+Use `tm setup` to choose Agent, Hub or Agent + Hub. Then `tm` starts the saved role. In combined mode the Agent syncs to the local Hub. Press Tab to switch dashboards or q to stop both.
+
+Use `tm settings` to edit the current role and choose **Save changes**. Restart to apply. Advanced options include file watching, limits, usage history, project statistics, session archives, WSL scanning on Windows and the Hub database path. Session title sync requires both Hub permission and device consent. Both default to off. In combined mode `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both switches.
+
+For a global npm installation, use `tm update --check` to check the registry and `tm update` to upgrade both the Agent and Hub. Stop the processes before updating and restart them afterwards. Set `TOKEN_MONITOR_UPDATE_CHECK=0` to disable the automatic dashboard check.
+
+### Switching from a Git checkout
+
+You can keep using the checkout and its `.env` after updating. The installed CLI shares Agent state for the same user and data directory. Stop the old Agent and pass the same environment variables to the new process, including any custom `TOKEN_MONITOR_SHARED_DIR`. Keep the Hub URL and device ID to continue the same device record.
+
+The CLI does not copy the checkout Hub database. Stop the old Hub, preserve its connection settings and run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"`. To keep using this file across launches, set `TOKEN_MONITOR_DATA_FILE` in the service or shell environment.
 
 ## When to use it
 
@@ -13,26 +27,37 @@ The headless agent is the widget's collector without the UI. It scans the AI too
 
 A machine that already runs the widget does not need the agent: the widget contributes its own usage once multi-device sync is on. iCloud Drive sync is widget-only and does not accept agents.
 
+Run **one collector at a time** per user environment. Quit the desktop app before running the agent and stop any agent service or scheduled jobs before opening the app. This includes `once`, `preview` and `--dry-run`, which all start a scan. You can still run `setup`, `doctor` and a standalone Hub. Switching collectors keeps the archives if you use the same data directory. Stop older versions before upgrading both components. Older releases cannot enforce this rule.
+
 ## Requirements
 
-- Node.js 22.24.0 or newer, plus npm and git.
+- Node.js 22.22.0 or newer, plus npm and git.
 - A running hub the agent can reach: the in-widget hub, a Node hub, or a Cloudflare Worker (see [Multi-device sync](../README.md#multi-device-sync)), with its URL and shared secret.
 
 ## Install
 
 ```bash
-node --version   # must report v22.24.0 or newer
+node --version   # must report v22.22.0 or newer
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci
-cp .env.example .env
 ```
 
-`npm ci` installs the upstream tokscale package. The first `npm run agent` or `npm run agent:once` (including `--dry-run`) replaces its binary with the pinned build for this platform and verifies the checksum; later runs skip the download. Platforms without a pinned build keep the npm binary.
+`npm ci` installs the upstream tokscale package. The first collection (including `preview` or `--dry-run`) replaces its binary with the pinned build for this platform and verifies the checksum; later runs skip the download. Platforms without a pinned build keep the npm binary.
 
 ## Configure
 
-Set at least these keys in `token-monitor/.env`:
+Run `npm run agent -- setup` to enter the Hub URL, shared secret and unique device ID, then choose the default tools or select individual tools. Setup checks Hub access before saving. On a first interactive launch without a configured Hub, `npm run agent` opens setup and exits after saving. Start it again to sync.
+
+The wizard stores the secret **in plain text** with the settings in `agent-config.json` in the agent state directory (Unix mode `0600`). Keep it private. Run setup again to edit it. Changing the Hub URL does not carry the saved secret to the new destination.
+
+After setup, run `npm run agent` in a terminal to collect and sync. The inline display shows the leading tools and recent activity. With enough space, the overview shows token composition, the top three tools and models, and recent timestamped sessions without titles or paths. Messages and active time come from history and show a dash when unavailable. Press `1` / `2` / `3` or ← / → for Today, Month and Total. Activity reflects the latest scans and uploads across all views. Costs are estimated at API rates. A trailing `+ ?` indicates a subtotal that excludes tokens without known prices. Press `q` or Ctrl+C to stop the agent. For plain logs, use `npm run agent -- run`. Redirected output and CI also use plain logs.
+
+- `npm run agent -- doctor` checks local sources, the installed scanner and Hub access without uploading or downloading the pinned scanner.
+- `npm run --silent agent -- preview` prints a single JSON snapshot without uploading.
+- `npm run agent -- run` always runs without prompts. `npm run agent -- once` uploads once. Use `npm run agent -- --help` to list commands.
+
+For automation you can skip setup and set environment variables or copy `.env.example` to `.env` in the checkout root. These values override saved settings.
 
 ```env
 TOKEN_MONITOR_HUB_URL=https://token-monitor-hub.<your-subdomain>.workers.dev   # or http://<hub-ip>:17321
@@ -41,7 +66,7 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 ```
 
 - `TOKEN_MONITOR_DEVICE_ID` defaults to the hostname. It must be unique across your devices: the hub treats a matching ID as the same device, so the latest post replaces the other one.
-- `TOKEN_MONITOR_CLIENTS` lists the tools to collect (comma-separated). `.env.example` already lists the default set; remove the ones you don't want. Qoder CN is off by default; add `qodercn` to collect it.
+- `TOKEN_MONITOR_CLIENTS` lists the tools to collect (comma-separated). `.env.example` already lists the default set; remove the ones you don't want.
 - Provider credentials for account limits, proxy settings, and every other option are documented in [`.env.example`](../.env.example) and [configuration.md](configuration.md#headless-agent--hub-env). A CLI flag overrides the env var, which overrides the built-in default.
 
 The agent reads `.env` from the checkout root, wherever it is started from.

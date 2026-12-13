@@ -11,11 +11,10 @@ const { isCursorDetectedAccountCurrent } = require('../../../shared/providers/cu
  * @param {object} deps Provider-scoped persistence and named host IO capabilities.
  */
 function createCursorAccountService(deps) {
-  const { isExternalAgentActive, getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch, auth = cursorAuth, probe = cursorProbe } = deps;
+  const { getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch, auth = cursorAuth, probe = cursorProbe } = deps;
   let cursorStatusCache = { value: null, at: 0 };
   const knownAccountMetadata = new Map();
   const CURSOR_STATUS_TTL_MS = 30 * 1000;
-  const CURSOR_EXTERNAL_AGENT_ERROR = 'Stop the headless agent before managing Cursor accounts.';
   const normalizeManualCookie = input => auth.normalizeCursorSessionToken(input);
   function accountKeyFor(account, verifiedUserId = '') {
     const id = String(account.id || '').trim();
@@ -36,9 +35,8 @@ function createCursorAccountService(deps) {
     });
   }
   async function cursorStatusValue({ discover = false } = {}) {
-    const managementBlocked = isExternalAgentActive();
     let accounts = auth.listAccounts();
-    if (discover && !managementBlocked) {
+    if (discover) {
       try { await auth.runCursorDiscover(); } catch (_) { /* signed-out or unavailable Cursor app */ }
       accounts = auth.listAccounts();
     }
@@ -80,15 +78,11 @@ function createCursorAccountService(deps) {
     return {
       loggedIn: safeAccounts.length > 0,
       accounts: safeAccounts,
-      linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length,
-      managementBlocked
+      linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length
     };
   }
 
   async function loginManual(raw) {
-      if (isExternalAgentActive()) {
-        return { ok: false, code: 'EXTERNAL_AGENT_ACTIVE', error: CURSOR_EXTERNAL_AGENT_ERROR };
-      }
       const token = normalizeManualCookie(raw);
       if (!token) return { ok: false, error: 'Empty or malformed token' };
       try {
@@ -134,9 +128,6 @@ function createCursorAccountService(deps) {
     }
 
   async function logout(accountId) {
-      if (isExternalAgentActive()) {
-        return { ok: false, code: 'EXTERNAL_AGENT_ACTIVE', error: CURSOR_EXTERNAL_AGENT_ERROR };
-      }
       try {
         const removeId = String(accountId || '').trim();
         const manual = new Set(normalizeCursorAccountIds(getCursorManualAccountIds()));

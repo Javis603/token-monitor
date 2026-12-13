@@ -44,6 +44,24 @@ function runtimeHarness() {
   };
 }
 
+test('agent shutdown waits for the restart anchor queued by stop', async () => {
+  const { deps } = runtimeHarness();
+  const write = deferred();
+  const events = [];
+  deps.deviceRuntimeDeps.createUsageRuntime = () => ({
+    stop() { events.push('queued'); },
+    whenIdle() { events.push('waiting'); return write.promise; }
+  });
+  const runtime = runAgent({}, deps);
+  runtime.stop();
+  const idle = runtime.whenIdle().then(() => events.push('idle'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['queued', 'waiting']);
+  write.resolve();
+  await idle;
+  assert.deepEqual(events, ['queued', 'waiting', 'idle']);
+});
+
 function usageSummary(tokens = 1) {
   return {
     deviceId: 'device-1',

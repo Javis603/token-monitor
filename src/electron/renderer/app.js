@@ -17077,9 +17077,7 @@ els.clearSessionUsageArchiveButton?.addEventListener('click', async () => {
   try {
     const result = await window.tokenMonitor.clearSessionUsageArchive();
     if (!result?.ok) {
-      window.alert(t(result?.error === 'agentActive'
-        ? 'settings.collection.sessionArchiveAgentActive'
-        : 'settings.collection.sessionArchiveFailed'));
+      window.alert(t('settings.collection.sessionArchiveFailed'));
       return;
     }
     archivedSessionCountCleared();

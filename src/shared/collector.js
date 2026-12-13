@@ -149,12 +149,18 @@ function locateBundledBinary() {
   return null;
 }
 
+// Set only by the installed CLI after the scanner checksum gate.
+let agentScanner;
+function useAgentScanner(binPath) {
+  agentScanner = { source: 'bundled', path: binPath, version: locateBundledBinary()?.version ?? null };
+}
+
 // The bundled binary is the only native candidate: packaging swaps the pinned
 // fork build into @tokscale/cli-<platform>, and an upstream npm build would
 // silently drop the downstream session/workspace report grouping. A
 // `current.json` pointer left behind by the retired npm updater is ignored.
 function resolvePlatformBinary() {
-  return locateBundledBinary() || { source: 'shim', path: TOKSCALE_BIN_JS, version: null };
+  return agentScanner || locateBundledBinary() || { source: 'shim', path: TOKSCALE_BIN_JS, version: null };
 }
 
 // Declared app build metadata, not verification of the executable's bytes.
@@ -4076,6 +4082,7 @@ module.exports = {
   normalizeHistoryIntervalMs,
   sessionTimestampMap: sessionMetadataMap,
   locateBundledBinary,
+  useAgentScanner,
   lookupModelPricing,
   pruneAttemptedResetBoundaries,
   getTokscaleStatus,

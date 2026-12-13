@@ -38,13 +38,12 @@ cd token-monitor
 npm ci
 ```
 
-创建 `token-monitor/.env`：
+请在 **WSL 内**运行 `npm run agent -- setup`，输入 Windows Hub 地址、共享密钥和独立设备 ID（例如 `wsl-agent`），选择默认工具。Windows 端只运行小工具。如需无人值守配置，也可以在 WSL 内创建 `token-monitor/.env`。
 
 ```env
 TOKEN_MONITOR_HUB_URL=http://WINDOWS_HOST_IP:17321
 TOKEN_MONITOR_SECRET=你的共享密钥
 TOKEN_MONITOR_DEVICE_ID=wsl-agent
-TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 ```
 
 `TOKEN_MONITOR_DEVICE_ID` 必须与 Windows widget 的设备 ID 不同。Hub 会把相同 ID 当作同一台设备，后发送的记录会覆盖前一条。
@@ -53,8 +52,8 @@ TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 
 Hub 会直接相加不同设备的总量，不会跨设备去重同一个 session。请选择一种配置：
 
-- 推荐：保留 Windows 的 WSL 扫描，只让 WSL agent 采集 Windows 无法可靠读取的 SQLite 工具，例如 `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`。
-- 另一种方式：让 WSL agent 采集全部 WSL 工具，然后在 Windows widget 的 **设置 → 采集** 中关闭 **扫描 WSL 里的工具**。
+- 建议由 WSL 内的 Agent 采集 WSL 用量，在 Windows 小工具的 **设置 → 采集** 中关闭 **扫描 WSL 里的工具**。
+- 如保留 Windows 的 WSL 扫描，请只让 WSL Agent 采集 Windows 无法可靠读取的 SQLite 工具，例如 `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`。
 
 不要让两个采集器同时上报相同的 Codex、Claude Code 或其他文件型 session。
 
