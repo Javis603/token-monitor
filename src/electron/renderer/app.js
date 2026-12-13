@@ -10354,7 +10354,7 @@ async function refreshStats(options = {}) {
       statsRenderScheduler.request();
       void warmFixedPeriodHistory(fixedPeriodRefresh);
     }
-    maybeUpdateBarsIcon();
+    maybeUpdateBarsIcon({ coalesceLiveRate: options.streamCache === true });
     if (feedback) settleRefreshButtonState('refreshed');
   } catch (error) {
     // The dot colour shows the offline state and the reason lives in the
@@ -18853,7 +18853,7 @@ window.tokenMonitor.onStatsPush?.((payload) => {
       statsRenderScheduler.request();
       void warmFixedPeriodHistory({ renderOnComplete: false });
     }
-    maybeUpdateBarsIcon();
+    maybeUpdateBarsIcon({ coalesceLiveRate: true });
   }
   restartTimer();
 });
@@ -19354,6 +19354,13 @@ function drawCustomTrayProviderImage(ctx, img, provider, x, y, size, options = {
   }
 }
 
+function customTrayItemProvider(item) {
+  if (item.type === 'icon') return item.provider || 'app';
+  if ((item.type !== 'bars' && item.type !== 'stack') || item.icon === 'none') return null;
+  if (item.icon === 'app') return 'app';
+  return trayLayoutApi.preferredRowProvider(item.rows.slice(0, 2), item.icon === 'second' ? 1 : 0);
+}
+
 function renderCustomTrayItemCanvas(item, height = 44, colors = {}, options = {}) {
   const trackColor = colors.track || 'rgba(0, 0, 0, 0.32)';
   const fillColor = colors.fill || 'rgba(0, 0, 0, 1)';
@@ -19393,7 +19400,7 @@ function renderCustomTrayItemCanvas(item, height = 44, colors = {}, options = {}
     canvas.width = h;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
-    const provider = item.provider || 'app';
+    const provider = customTrayItemProvider(item);
     const providerImage = trayProviderImages[provider];
     if (providerImage) {
       drawCustomTrayProviderImage(
@@ -19434,10 +19441,7 @@ function renderCustomTrayItemCanvas(item, height = 44, colors = {}, options = {}
       ctx.restore();
     };
     if (showIcon) {
-      const preferredIndex = item.icon === 'second' ? 1 : 0;
-      const provider = item.icon === 'app'
-        ? 'app'
-        : trayLayoutApi.preferredRowProvider(rows, preferredIndex);
+      const provider = customTrayItemProvider(item);
       const providerImage = trayProviderImages[provider];
       if (providerImage) {
         drawCustomTrayProviderImage(
@@ -19465,10 +19469,7 @@ function renderCustomTrayItemCanvas(item, height = 44, colors = {}, options = {}
   if (item.type === 'stack') {
     const rows = item.rows.slice(0, 2);
     const showIcon = item.icon !== 'none';
-    const preferredIndex = item.icon === 'second' ? 1 : 0;
-    const provider = item.icon === 'app'
-      ? 'app'
-      : trayLayoutApi.preferredRowProvider(rows, preferredIndex);
+    const provider = customTrayItemProvider(item);
     const iconSize = h;
     const iconGap = window.TokenMonitorTrayTypography.iconGap(h);
     const fontSize = Math.max(8, Math.round(h * 0.43));
@@ -19576,6 +19577,7 @@ function renderCustomTrayLayout(stats, layout, height = 44, colors = {}, options
       ? { ...item, text: accountIdentityApi.maskEmailAddress(item.text) }
       : item
   ));
+  if (options.skipCustomFrame?.(items, options.showProviderBadge === true)) return undefined;
   const segments = items.map((item) => renderCustomTrayItemCanvas(item, height, colors, options));
   if (!segments.length) return null;
   const gap = Math.max(1, Math.round(height * 0.03));
@@ -19636,6 +19638,30 @@ function trayDataUrlForMode(mode, size = 44, colors, options = {}) {
   return barsDataUrlForMode(mode, size, colors, options);
 }
 
+function customTrayFrame(mode, items, colors, showProviderBadge) {
+  // Plugin canvas pixels can change without a change to the resolved layout.
+  if (items.some(item => item.type === 'plugin')) return null;
+  const images = [];
+  const parts = items.map((item) => {
+    const provider = customTrayItemProvider(item);
+    if (provider) images.push(trayProviderImages[provider]);
+    if (item.type === 'icon') return ['icon', provider];
+    if (item.type === 'spacer') return ['spacer', item.variant, item.size];
+    if (item.type === 'bars') return ['bars', provider, item.rows.slice(0, 2).map(row => row.percent)];
+    if (item.type === 'stack') {
+      return ['stack', provider, item.fontStyle, item.alignment,
+        item.rows.slice(0, 2).map(row => [row.text, row.available])];
+    }
+    return ['text', item.fontStyle, item.text, item.available];
+  });
+  return { key: JSON.stringify([mode, colors, showProviderBadge, parts]), images };
+}
+
+const TRAY_LIVE_RATE_REPAINT_MS = 1000;
+let trayLiveRateRepaintTimer = null;
+let lastTrayLiveRatePaintAt = -Infinity;
+let lastCustomTrayFrame = null;
+
 async function maybeUpdateBarsIcon(options = {}) {
   if (options.refreshComposers !== false && isSettingsSurfaceVisible()) {
     refreshTrayComposers(options);
@@ -19646,14 +19672,44 @@ async function maybeUpdateBarsIcon(options = {}) {
     syncCustomTrayClockTimer();
   }
   const mode = state.settings?.trayContent;
-  if (!window.TokenMonitorTrayText.isGeneratedTrayIconMode(mode)) return;
-  if (!window.tokenMonitor.setTrayIcons) return;
+  const generated = window.TokenMonitorTrayText.isGeneratedTrayIconMode(mode) && window.tokenMonitor.setTrayIcons;
+  const mac = state.appInfo?.platform === 'darwin';
+  if (generated && mac && options.coalesceLiveRate && (mode === 'liveTokenRate'
+    || (mode === 'custom' && trayLayoutApi.liveTokenRateItems(state.settings.trayCustomLayout).length))) {
+    const now = performance.now();
+    const wait = TRAY_LIVE_RATE_REPAINT_MS - (now - lastTrayLiveRatePaintAt);
+    if (wait > 0) {
+      trayLiveRateRepaintTimer ??= setTimeout(() => {
+        trayLiveRateRepaintTimer = null;
+        void maybeUpdateBarsIcon({ refreshComposers: false, coalesceLiveRate: true });
+      }, wait);
+      return;
+    }
+    lastTrayLiveRatePaintAt = now;
+  }
+  if (trayLiveRateRepaintTimer !== null) {
+    clearTimeout(trayLiveRateRepaintTimer);
+    trayLiveRateRepaintTimer = null;
+  }
+  if (!generated) return;
   // Ink follows the surface the shell will draw this on, not the app's own theme
   // (see trayGeneratedIconColors) — on a dark taskbar the historical black made
   // the icon invisible.
   const colors = window.TokenMonitorTrayText.trayGeneratedIconColors(state.appInfo?.platform, state.systemDarkUi);
-  const dataUrl = trayDataUrlForMode(mode, 44, colors, { trayInk: true });
-  try { await window.tokenMonitor.setTrayIcons({ [mode]: dataUrl || null }); } catch (_) {}
+  let frame = null;
+  const skipCustomFrame = mac ? (items, showProviderBadge) => {
+    frame = customTrayFrame(mode, items, colors, showProviderBadge);
+    return Boolean(frame && frame.key === lastCustomTrayFrame?.key
+      && frame.images.every((image, index) => image === lastCustomTrayFrame.images[index]));
+  } : undefined;
+  const dataUrl = trayDataUrlForMode(mode, 44, colors, { trayInk: true, skipCustomFrame });
+  if (dataUrl === undefined) return;
+  lastCustomTrayFrame = frame;
+  try {
+    await window.tokenMonitor.setTrayIcons({ [mode]: dataUrl || null });
+  } catch (_) {
+    if (lastCustomTrayFrame === frame) lastCustomTrayFrame = null;
+  }
 }
 
 function trayComposerProviderIcon(provider) {
