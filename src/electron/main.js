@@ -8644,6 +8644,7 @@ app.whenReady().then(() => {
   createWindow();
   idleHeapCollector = createIdleHeapCollector({
     isIdle: appIsIdleForHeapCollection,
+    isFocused: () => focusedAppWindow() !== null,
     collectRenderers: collectIdleRendererHeaps
   });
   idleHeapCollector.start();

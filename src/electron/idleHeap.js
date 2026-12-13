@@ -22,6 +22,9 @@
 // fired while the committed heap stayed well above what was in use.
 const MIN_HEAP_TOTAL_BYTES = 32 * 1024 * 1024;
 const RETAINED_HEADROOM_BYTES = 16 * 1024 * 1024;
+// A focused widget can grow its nursery back between idle checks. Don't run
+// another full collection there until committed memory has grown substantially.
+const FOCUSED_HEAP_REGROWTH_BYTES = 32 * 1024 * 1024;
 const DEFAULT_INTERVAL_MS = 15 * 1000;
 // Run an extra main-only check during startup.
 const DEFAULT_INITIAL_DELAY_MS = 20 * 1000;
@@ -68,6 +71,7 @@ function createIdleHeapCollector(options = {}) {
   const intervalMs = Math.max(1000, Number(options.intervalMs) || DEFAULT_INTERVAL_MS);
   const initialDelayMs = Math.max(0, Number(options.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS));
   const isIdle = options.isIdle || (() => true);
+  const isFocused = options.isFocused || (() => false);
   const getHeap = options.getHeap || (() => process.memoryUsage());
   const collect = options.collect || defaultCollect;
   const collectRenderers = options.collectRenderers || null;
@@ -82,13 +86,15 @@ function createIdleHeapCollector(options = {}) {
   let rendererPassPending = false;
   let stopped = false;
   let thresholdBytes = MIN_HEAP_TOTAL_BYTES;
+  let focusedThresholdBytes = MIN_HEAP_TOTAL_BYTES;
   let mainFailures = 0;
   let mainDisabled = false;
 
   async function run({ includeRenderers = true } = {}) {
     if (stopped || running) return false;
     if (!isIdle()) return false;
-    const collectMain = !mainDisabled && getHeap().heapTotal >= thresholdBytes;
+    const minBytes = isFocused() ? Math.max(thresholdBytes, focusedThresholdBytes) : thresholdBytes;
+    const collectMain = !mainDisabled && getHeap().heapTotal >= minBytes;
     if (!collectMain && !(includeRenderers && collectRenderers)) return false;
     running = true;
     let collected = false;
@@ -96,8 +102,9 @@ function createIdleHeapCollector(options = {}) {
       if (collectMain) {
         try {
           await collect();
-          const retained = getHeap().heapUsed;
-          thresholdBytes = Math.max(MIN_HEAP_TOTAL_BYTES, retained + RETAINED_HEADROOM_BYTES);
+          const { heapUsed, heapTotal } = getHeap();
+          thresholdBytes = Math.max(MIN_HEAP_TOTAL_BYTES, heapUsed + RETAINED_HEADROOM_BYTES);
+          focusedThresholdBytes = heapTotal + FOCUSED_HEAP_REGROWTH_BYTES;
           collected = true;
           mainFailures = 0;
         } catch (error) {

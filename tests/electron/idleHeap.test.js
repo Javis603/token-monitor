@@ -87,6 +87,26 @@ test('a focused window defers collection', async () => {
   assert.equal(harness.collections(), 0);
 });
 
+test('a focused idle window trims a burst but not ordinary heap regrowth after a trim', async () => {
+  let focused = true;
+  const harness = collectorFor({ heapTotal: 115 * MiB, heapUsed: 46 * MiB }, {
+    overrides: { isFocused: () => focused },
+    afterCollect: () => ({ heapTotal: 42 * MiB, heapUsed: 40 * MiB })
+  });
+  assert.equal(await harness.collector.run(), true);
+  harness.setHeap({ heapTotal: 65 * MiB, heapUsed: 56 * MiB });
+  assert.equal(await harness.collector.run(), false);
+  assert.equal(await harness.collector.run(), false);
+  assert.equal(harness.collections(), 1);
+
+  harness.setHeap({ heapTotal: 74 * MiB, heapUsed: 46 * MiB });
+  assert.equal(await harness.collector.run(), true, 'a new allocation burst can be trimmed');
+
+  focused = false;
+  harness.setHeap({ heapTotal: 65 * MiB, heapUsed: 56 * MiB });
+  assert.equal(await harness.collector.run(), true, 'unfocused collection keeps its usual threshold');
+});
+
 test('renderers are collected on an idle pass even when main has little committed', async () => {
   let rendererRuns = 0;
   let mainRuns = 0;
