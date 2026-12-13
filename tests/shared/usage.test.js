@@ -1674,6 +1674,60 @@ test('normalizePeriod is idempotent, including under default options on a second
 
 const { normalizeDeviceRecord, aggregateHistory, carryDeviceHistory } = require('../../src/shared/usage');
 
+test('aggregateDevices isolates the first session contribution in every period', () => {
+  const updatedAt = '2026-05-30T12:00:00.000Z';
+  const components = { totalTokens: 10, inputTokens: 8, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const session = {
+    client: 'codex', sessionId: 'one', ...components, lastUsedAt: updatedAt,
+    models: { 'gpt-5': 10 }, modelCosts: { 'gpt-5': 0.12345678 }, providers: { openai: 10 },
+    modelTokenComponents: { 'gpt-5': components },
+    promptCache: { observedAt: updatedAt, ttlSeconds: 300 }
+  };
+  const period = { totalTokens: 10, sessions: { legacyKey: session } };
+  const device = { deviceId: 'a', updatedAt, today: period, month: period, allTime: period };
+  const result = aggregateDevices([device], 0, Date.parse(updatedAt));
+  for (const name of ['today', 'month', 'allTime']) {
+    const row = result.periods[name].sessions['codex:one'];
+    const original = result.devices[0].periods[name].sessions['codex:one'];
+    assert.equal(row.modelCosts['gpt-5'], 0.123457);
+    assert.equal(original.modelCosts['gpt-5'], 0.12345678);
+    row.models['gpt-5'] = row.modelCosts['gpt-5'] = row.providers.openai = 0;
+    row.modelTokenComponents['gpt-5'].inputTokens = 0;
+    row.promptCache.ttlSeconds = 3600;
+    assert.equal(original.models['gpt-5'], 10);
+    assert.equal(original.modelCosts['gpt-5'], 0.12345678);
+    assert.equal(original.providers.openai, 10);
+    assert.equal(original.modelTokenComponents['gpt-5'].inputTokens, 8);
+    assert.equal(original.promptCache.ttlSeconds, 300);
+  }
+});
+
+test('aggregateDevices matches full session merging across aliases, overlaps and live activity', () => {
+  const updatedAt = '2026-05-30T12:00:00.000Z';
+  const now = Date.parse(updatedAt);
+  const row = { client: 'claude', sessionId: 'shared', totalTokens: 10, lastUsedAt: updatedAt };
+  const period = { sessions: {
+    first: { ...row, client: 'Claude Code', archived: true },
+    second: { ...row, title: ' A   title ' },
+    active: { ...row, sessionId: 'active', liveActivity: { state: 'waiting', observedAt: updatedAt } }
+  } };
+  const other = { sessions: { shared: { ...row, archived: true, totalTokens: 5 } } };
+  const devices = [period, other].map((value, i) => ({
+    deviceId: String(i), updatedAt, today: value, month: value, allTime: value
+  }));
+  for (const records of [devices, [...devices].reverse()]) {
+    // A custom normalizer without a canonical-row guarantee uses the full merge.
+    const reference = aggregateDevices(records, 0, now, { normalizeRecord: record => normalizeDeviceRecord(record) });
+    const result = aggregateDevices(records, 0, now);
+    assert.deepEqual(result.periods, reference.periods);
+    const sessions = result.periods.today.sessions;
+    assert.equal(sessions['claude:shared'].totalTokens, 25);
+    assert.equal(sessions['claude:shared'].archived, undefined);
+    assert.equal(sessions['claude:shared'].title, 'A title');
+    assert.equal(sessions['claude:active'].liveActivity.state, 'waiting');
+  }
+});
+
 test('normalizeDeviceRecord carries a history field when present', () => {
   const rec = normalizeDeviceRecord({
     deviceId: 'm1',
