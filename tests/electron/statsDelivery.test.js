@@ -7,10 +7,12 @@ const { createRendererSnapshots } = require('../../src/electron/statsPublisher')
 const { applyStatsDelta } = require('../../src/shared/statsDelta');
 
 function frame(total) {
-  const today = { projects: { repo: {} }, sessions: { session: { total } } };
-  const stats = { periods: { today, allTime: today }, devices: [{ periods: { today } }] };
-  const payload = { event: 'stats', data: { stats, reason: 'local', at: 'now', mode: 'client' } };
-  return { payload, visibleStats: stats, widget: true, dashboard: true, previous: null };
+  function statsWithTitle(title) {
+    const today = { projects: { repo: {} }, sessions: { session: { total, title } } };
+    return { periods: { today, allTime: today }, devices: [{ periods: { today } }] };
+  }
+  const payload = { event: 'stats', data: { stats: statsWithTitle('Private title'), reason: 'local', at: 'now', mode: 'client' } };
+  return { payload, visibleStats: statsWithTitle(''), widget: true, dashboard: true, previous: null };
 }
 
 test('the widget delta and full Dashboard snapshot describe the same presentation and preserve metadata', () => {
@@ -26,13 +28,14 @@ test('the widget delta and full Dashboard snapshot describe the same presentatio
   assert.equal(widget.data.reason, 'local');
   assert.equal(widget.data.at, 'now');
   const next = applyStatsDelta(first.widget.data.stats, widget.data.statsDelta);
-  assert.equal(next.periods.today.sessions.session.total, 2);
   assert.deepEqual(next.snapshot, dashboard.data.stats.snapshot);
   assert.deepEqual(next.snapshot, fingerprint.snapshot);
   assert.equal(snapshots.get(next.snapshot.id, 1), original);
+  assert.equal(original.periods.today.sessions.session.title, 'Private title');
   assert.equal(next.devices[0].periods.today.projects, undefined);
   assert.deepEqual(dashboard.data.stats.devices[0].periods.today.projects, { repo: {} });
   for (const stats of [next, dashboard.data.stats]) {
+    assert.deepEqual(stats.periods.today.sessions.session, { total: 2, title: '' });
     assert.equal(stats.periods.allTime.sessions, undefined);
     assert.equal(stats.devices[0].periods.today.sessions, undefined);
   }
