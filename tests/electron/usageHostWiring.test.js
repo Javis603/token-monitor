@@ -294,11 +294,133 @@ test('Electron runtime replacement restores the drained in-process anchor', asyn
   }
 });
 
-test('every device runtime starts its usage runtime through the usage host', () => {
-  const runtimes = main.match(/createDeviceRuntime\(\{/g) || [];
-  const hosted = main.match(/createUsageRuntime: createElectronUsageRuntime,/g) || [];
-  assert.ok(runtimes.length > 0);
-  assert.equal(hosted.length, runtimes.length);
+// Execute the actual entry points without starting Electron, workers or network
+// listeners. Only the top-level declarations are needed, in any source order.
+const collectorFunctions = require('espree').parse(main, { ecmaVersion: 'latest' }).body
+  .filter(node => node.type === 'FunctionDeclaration' && [
+    'electronUsageConfig', 'startLocalCollector', 'startSyncCollector', 'startHostCollector',
+    'startIcloudCollector', 'createDesktopDeviceRuntime', 'activateDeviceRuntime'
+  ].includes(node.id.name))
+  .map(node => main.slice(node.start, node.end)).join('\n');
+
+function collectorHarness(hubMode) {
+  const events = [];
+  const runtime = {};
+  const cloud = { getStatus() {}, async start() {}, async stop() { events.push('cloud-stop'); } };
+  const context = {
+    console: { log: message => events.push(message) },
+    process: { platform: 'darwin' }, app: { getPath: () => '/fixture' }, path,
+    settings: { hubMode, deviceId: 'fixture', icloudWriterId: 'fixture', sessionUsageArchiveEnabled: false },
+    hubModeGeneration: 1, icloudRuntimeEpoch: 0, ICLOUD_DEVICE_PUBLISH_INTERVAL_MS: 1000,
+    hubModeRequestIsCurrent: () => true, currentHubStatsIdentity: () => 'fixture',
+    stopIcloudRuntime() {}, createIcloudSyncStore() {}, createIcloudSyncRuntime: () => cloud,
+    stopLocalCollector() {}, stopSyncCollector() {}, captureMacWidgetProducerOwner: () => 'owner',
+    sendStatus(connected, { reason }) { context.status = [connected, reason]; },
+    effectiveHubConfig: () => ({ url: 'https://example.invalid' }),
+    createSyncUploadScheduler: () => ({}), syncUploadIntervalMs: () => 0, postToHub() {},
+    appVersion: () => 'fixture', defaultDeviceId: () => 'fixture', collectorIntervalMs: () => 300000,
+    normalizeHistoryIntervalMs: () => 900000, collectorWatchEnabled: () => true,
+    collectorWatchTriggersCollection: () => true, collectorIntervalRequiresActivity: () => false,
+    collectorWeekStartsOn: () => 0, SYNC_WEEK_STARTS_ON: 1,
+    usageConfigFromSettings: require('../../src/electron/runtimeConfig').usageConfigFromSettings,
+    primeLocalStatsFromAnchor(options, owner) { context.seed = { options, owner }; events.push('seed'); },
+    lastCollectedDevice: { limits: { providers: [] } },
+    electronDeviceEnvelope: () => ({ deviceId: 'fixture' }),
+    electronLimitsConfig: () => ({ enabled: true }), electronLimitsDeps: () => ({ fetch: 'transport' }),
+    usageTransform: { transform() {} }, publishLocalSessionActivity() {}, recordDiagnosticEvent() {},
+    createElectronUsageRuntime() {},
+    createDeviceRuntime(options, deps) {
+      events.push('create');
+      context.options = options;
+      context.deps = deps;
+      return runtime;
+    },
+    usageConfigFingerprint(options) { assert.equal(options, context.options.usageOptions); return 'key'; },
+    usageRuntimeReconciler: { setActiveKey(key) { assert.equal(context.deviceRuntimeHandle, runtime); events.push(key); } },
+    drainPendingLimitInvalidations(handle) { assert.equal(handle, runtime); events.push('limits'); },
+    drainPendingUsageClientRefreshes(handle) { assert.equal(handle, runtime); events.push('usage'); }
+  };
+  vm.runInNewContext(collectorFunctions, context);
+  return { context, events, runtime, cloud };
+}
+
+for (const [mode, start, label] of [
+  ['local', 'startLocalCollector', 'collector'],
+  ['client', 'startSyncCollector', 'sync-collector'],
+  ['host', 'startHostCollector', 'host-collector'],
+  ['icloud', 'startIcloudCollector', 'icloud-collector']
+]) {
+  test(`${mode} starts the worker with the same options used for reconciliation and drains queued actions in order`, async () => {
+    const { context, events } = collectorHarness(mode);
+    await context[start]();
+    const { options, deps } = context;
+    const local = mode === 'local';
+    assert.deepEqual(events, [...(local ? ['seed'] : []), 'create', 'key', 'limits', 'usage']);
+    assert.equal(deps.createUsageRuntime, context.createElectronUsageRuntime);
+    assert.equal(deps.limitsDeps.fetch, 'transport');
+    assert.equal(options.limitsOptions.enabled, true);
+    assert.equal(options.envelope.deviceId, 'fixture');
+    assert.equal(options.initialLimits, context.lastCollectedDevice.limits);
+    assert.equal(options.transformUsage, context.usageTransform.transform);
+    assert.equal(options.onSessionActivity, context.publishLocalSessionActivity);
+    assert.equal(options.onDiagnosticEvent, context.recordDiagnosticEvent);
+    const usage = options.usageOptions;
+    assert.equal(usage.weekStartsOn, local ? 0 : 1);
+    assert.equal(usage.dailySessionSyncEnabled, mode === 'client' || mode === 'host');
+    assert.equal(usage.dailyHistoryArchiveEnabled, false);
+    assert.equal(usage.dailyHistoryArchiveWriteEnabled, undefined);
+    assert.equal(Boolean(options.progressive), local);
+    assert.equal(typeof options.onColdPreview === 'function', local);
+    assert.equal(typeof options.onRecord === 'function', local);
+    assert.equal(typeof options.sink?.enqueue === 'function', !local);
+    if (local) {
+      assert.equal(context.seed.options, usage);
+      assert.equal(context.seed.owner, 'owner');
+    }
+    options.onError(new Error('failure'), 'test');
+    if (local) assert.deepEqual(context.status, [false, 'test:failure']);
+    else assert.equal(events.at(-1), `[${label}] test: failure`);
+  });
+}
+
+test('the desktop collector delivers its device record to the configured destination', async () => {
+  for (const [mode, start] of [['client', 'startSyncCollector'], ['host', 'startHostCollector'], ['icloud', 'startIcloudCollector']]) {
+    const { context, events, cloud } = collectorHarness(mode);
+    context.seedInitialLimitProviders = () => {};
+    context.requestSyncDisplayStats = () => {};
+    context.createSyncUploadScheduler = () => ({ enqueue: record => events.push(['client', record.deviceId]) });
+    context.embeddedHub = { hub: { ingest: ({ summary }) => events.push(['host', summary.deviceId]) } };
+    context.settings.lastPostedDeviceId = 'fixture';
+    context.syncContentContext = () => ({ deviceId: 'fixture' });
+    context.sameDestination = () => true;
+    context.getSyncContentRuntime = () => ({
+      status: () => ({ identity: 'fixture' }),
+      prepareUpload: async () => ({ identity: 'fixture', signal: { aborted: false } })
+    });
+    cloud.writeDevice = async record => events.push(['icloud', record.deviceId]);
+    await context[start]();
+    await context.options.sink.enqueue({ deviceId: 'fixture' });
+    // Host enqueue starts asynchronous upload preparation and returns immediately.
+    if (mode === 'host') await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events.at(-1), [mode, 'fixture']);
+    if (mode === 'icloud') assert.equal(context.lastCollectedDevice.syncUploadIntervalMs, 0);
+  }
+});
+
+test('iCloud cleans up its own device runtime if activation fails, leaving a replacement alone', async () => {
+  for (const replaced of [false, true]) {
+    const { context, events, runtime } = collectorHarness('icloud');
+    const replacement = {};
+    context.stopSyncCollector = () => { if (context.deviceRuntimeHandle) events.push('device-stop'); };
+    context.drainPendingLimitInvalidations = () => {
+      assert.equal(context.deviceRuntimeHandle, runtime);
+      if (replaced) context.deviceRuntimeHandle = replacement;
+      throw new Error('activation failed');
+    };
+    await assert.rejects(context.startIcloudCollector(), /activation failed/);
+    assert.equal(context.icloudRuntimeHandle, null);
+    assert.deepEqual(events, ['create', 'key', ...(replaced ? [] : ['device-stop']), 'cloud-stop']);
+  }
 });
 
 test('the worker is handed the settings the transform reads', () => {

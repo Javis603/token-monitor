@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
@@ -607,7 +608,7 @@ test('mode changes cancel settling before the next interaction uses the new unit
 });
 
 test('the reveal mode is a persisted setting that defaults to speed', () => {
-  assert.match(main, /tokenRateMode: 'speed',/);
+  assert.equal(desktopSettings().tokenRateMode, 'speed');
   assert.match(main, /function normalizeTokenRateMode\(value\) \{\s*return value === 'burn' \? 'burn' : 'speed';/);
   assert.match(main, /merged\.tokenRateMode = normalizeTokenRateMode\(merged\.tokenRateMode\);/);
   assert.match(main, /tokenRateMode: normalizeTokenRateMode\(patch\.tokenRateMode \?\? settings\.tokenRateMode\)/);
@@ -621,8 +622,8 @@ test('the reveal mode is a persisted setting that defaults to speed', () => {
 });
 
 test('the live footer rate is opt-in, accessible, and shares the persisted mode', () => {
-  assert.match(main, /showLiveTokenRate: false,/);
-  assert.match(main, /liveTokenRateScope: 'all',/);
+  assert.equal(desktopSettings().showLiveTokenRate, false);
+  assert.equal(desktopSettings().liveTokenRateScope, 'all');
   assert.match(main, /merged\.showLiveTokenRate = parseBoolean\(merged\.showLiveTokenRate, false\)/);
   assert.match(main, /merged\.liveTokenRateScope = normalizeLiveTokenRateScope\(merged\.liveTokenRateScope\)/);
   assert.match(main, /showLiveTokenRate: parseBoolean\(patch\.showLiveTokenRate \?\? settings\.showLiveTokenRate, false\)/);

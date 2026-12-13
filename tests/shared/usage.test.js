@@ -815,6 +815,67 @@ test('mergeDeviceRecord does not restore project metadata when tracking is disab
   assert.equal(aggregate.devices[0].projectsEnabled, false);
 });
 
+test('omitted clients expire at device midnight independently of the month and upload time', () => {
+  const month = { key: '2026-11', endsAt: '2026-11-30T16:00:00Z' };
+  const period = {
+    totalTokens: 50, clients: { claude: 50 }, costUsd: 1, clientCosts: { claude: 1 },
+    sessions: { 'claude:c': { client: 'claude', sessionId: 'c', totalTokens: 50, projectLabel: 'Archive' } }
+  };
+  const existing = {
+    updatedAt: '2026-11-15T15:59:00Z', trackedClients: ['claude'],
+    periodWindows: { today: { key: '2026-11-15', endsAt: '2026-11-15T16:00:00Z' }, month },
+    today: period, month: period, allTime: period
+  };
+  const incoming = {
+    updatedAt: '2026-11-15T16:00:00Z', receivedAt: '2026-12-02T10:00:00Z', trackedClients: ['codex'],
+    periodWindows: { today: { key: '2026-11-16', endsAt: '2026-11-16T16:00:00Z' }, month }
+  };
+  const limits = mergeDeviceRecord(existing, { ...incoming, limitsOnly: true });
+  assert.equal(limits.updatedAt, existing.updatedAt);
+  assert.equal(limits.periodWindows.today.key, '2026-11-15');
+  const { today, month: current, allTime } = mergeDeviceRecord(limits, incoming).periods;
+  assert.equal(today.totalTokens, 0);
+  assert.equal(today.costUsd, 0);
+  assert.equal(today.sessions['claude:c'], undefined);
+  assert.equal(Object.keys(today.projects).length, 0);
+  for (const retained of [current, allTime]) {
+    assert.equal(retained.clients.claude, 50);
+    assert.equal(retained.clientCosts.claude, 1);
+    assert.equal(retained.sessions['claude:c'].totalTokens, 50);
+  }
+});
+
+test('omitted-client retention uses normalized window ends and respects legacy agents', () => {
+  const before = '2026-11-30T15:30:00Z';
+  const after = '2026-11-30T16:30:00Z';
+  const closed = { endsAt: '2026-11-30T16:00:00Z' };
+  const open = { endsAt: '2026-12-01T16:00:00Z' };
+  function kept(previous, next, from = before, to = after, name = 'today') {
+    const existing = { updatedAt: from, periodWindows: { [name]: previous },
+      [name]: { totalTokens: 50, clients: { claude: 50 } } };
+    const incoming = { updatedAt: to, periodWindows: { [name]: next }, trackedClients: ['codex'] };
+    return mergeDeviceRecord(existing, incoming).periods[name].totalTokens;
+  }
+  assert.equal(kept(closed, open), 0);
+  assert.equal(kept(open, closed, after, before), 0, 'late upload from the previous day');
+  assert.equal(kept(closed, undefined), 0, 'downgrade after a known deadline');
+  assert.equal(kept(undefined, open), 50, 'no previous deadline, same UTC day');
+  assert.equal(kept({ key: '2026-11-30' }, { endsAt: 'invalid' }), 50);
+  assert.equal(kept(open, { endsAt: '2026-12-02T00:00:00+08:00' }, after, '2026-12-01T01:00:00Z'), 50);
+  assert.equal(kept(open, undefined, after, '2026-12-01T01:00:00Z'), 0, 'missing window uses UTC');
+  assert.equal(kept({ key: '2026-12-01', ...open },
+    { key: '2026-12-01', endsAt: '2026-12-01T15:00:00Z' }, after, '2026-11-30T17:30:00Z'), 0);
+  // Kiritimati and Honolulu can share a midnight instant but be a day apart.
+  const sharedEnd = '2026-12-01T10:00:00Z';
+  assert.equal(kept({ key: '2026-12-01', endsAt: sharedEnd },
+    { key: '2026-11-30', endsAt: sharedEnd }), 0);
+  assert.equal(kept({ key: '2026-11-31', ...open }, { key: '2026-12-01', ...open }), 50);
+  assert.equal(kept(open, open, after, open.endsAt), 0, 'stale deadline on both records');
+  const month = { key: '2026-12', endsAt: '2026-12-31T16:00:00Z' };
+  assert.equal(kept(month, { ...month, key: '2026-11' }, after, after, 'month'), 0);
+  assert.equal(kept(month, { ...month, key: '2026-13' }, after, after, 'month'), 50);
+});
+
 test('mergeDeviceRecord preserves omitted-client day and month usage only inside matching calendar periods', () => {
   const existing = {
     deviceId: 'macbook',

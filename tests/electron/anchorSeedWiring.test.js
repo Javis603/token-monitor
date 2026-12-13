@@ -51,15 +51,9 @@ test('only the seed waits for the renderer, so the deferral cannot queue up', ()
   assert.equal((main.match(/deferToRenderer: true/g) || []).length, 1, 'exactly one caller may defer');
 });
 
-test('the seed runs before the collector and only on a cold start', () => {
-  const localCollector = functionSource('function startLocalCollector()');
-  const seedAt = localCollector.indexOf('primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner);');
-  const runtimeAt = localCollector.indexOf('createDeviceRuntime(');
-  assert.ok(seedAt >= 0, 'the seed has to run');
-  assert.ok(runtimeAt > seedAt, 'the seed has to land before the first scan starts');
-
+test('the seed only runs on a cold start and never replaces the last collected device', () => {
   // Without this guard a settings change would replace lastCollectedDevice with
-  // an anchor record carrying no limits, and initialLimits below reads from it.
+  // an anchor record carrying no limits, and the next runtime reads its initial limits from it.
   const prime = functionSource('function primeLocalStatsFromAnchor(');
   assert.match(prime, /if \(lastCollectedDevice\) return;/);
   assert.doesNotMatch(prime, /lastCollectedDevice =/);

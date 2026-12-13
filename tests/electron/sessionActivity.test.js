@@ -278,14 +278,11 @@ test('a new Hub local collector batch cannot attribute the old Hub push revision
         return batch;
       },
       createSyncUploadScheduler: () => ({ enqueue: async () => {}, flush() {}, stop() {} }),
-      createDeviceRuntime: options => { sink = options.sink; return {}; },
-      createElectronUsageRuntime() {}, stopSyncCollector() {}, updateDiscordRpcDisplay() {},
+      createDesktopDeviceRuntime: (_usage, delivery) => { sink = delivery.sink; return {}; },
+      activateDeviceRuntime() {}, stopSyncCollector() {}, updateDiscordRpcDisplay() {},
       captureMacWidgetProducerOwner() {}, syncUploadIntervalMs: () => 300_000, postToHub() {},
       seedInitialLimitProviders() {}, usageTransform: { transform: record => record },
-      electronUsageConfig: () => ({}), electronDeviceEnvelope: () => ({}),
-      electronLimitsConfig: () => ({}), electronLimitsDeps: () => ({}),
-      recordDiagnosticEvent() {}, drainPendingRuntimeActions() {}, usageConfigFingerprint: () => '',
-      usageRuntimeReconciler: { setActiveKey() {} }
+      electronUsageConfig: () => ({})
     });
     vm.runInNewContext(source.slice(source.indexOf('const SYNC_STATS_PUBLISH_WINDOW_MS ='),
       source.indexOf('// Host mode:', source.indexOf('function startSyncCollector('))), f.context);

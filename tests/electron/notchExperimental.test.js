@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const { notchSummaryMode } = require('../../src/electron/notch/data');
 
 const rendererDir = path.join(__dirname, '../../src/electron/renderer');
@@ -107,8 +108,7 @@ test('collapsed content choices save each mode and describe its behaviour inside
 
 test('sessions is the default in settings loading, patching and the collapsed-content control', () => {
   const main = fs.readFileSync(path.join(rendererDir, '../main.js'), 'utf8');
-  const defaults = main.slice(main.indexOf('function defaultSettings()'), main.indexOf('function readSettings()'));
-  assert.match(defaults, /notchSummaryMode: 'sessions'/);
+  assert.equal(desktopSettings().notchSummaryMode, 'sessions');
   const readStart = main.indexOf('    merged.notchSummaryMode =');
   const read = main.slice(readStart, main.indexOf('    merged.notchSummaryEnabled =', readStart));
   const patchStart = main.indexOf('      notchSummaryMode:', main.indexOf('function applySettingsPatch('));

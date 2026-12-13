@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..', '..');
@@ -262,7 +263,7 @@ test('native Accent adapter rejects failed DWM setup before applying the Accent 
 });
 
 test('Windows material preferences keep transparent document hosts instead of replacing them', () => {
-  assert.match(main, /windowsBackdrop: 'acrylic',/);
+  assert.equal(desktopSettings().windowsBackdrop, 'acrylic');
   assert.match(main, /windowsBackdrop: normalizeWindowsBackdropMode\(patch\.windowsBackdrop \?\? settings\.windowsBackdrop\)/);
   assert.match(main, /syncWindowsBackdrop\(mainWindow,/);
   assert.match(main, /windowsBackdropFallback: windowsBackdropFallback\(mainWindow\)/);

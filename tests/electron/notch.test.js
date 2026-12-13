@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
@@ -1515,9 +1516,7 @@ test('quiet mode respects its switch, pointer drag guard, focused own full-scree
 });
 
 test('Notch visibility and refresh settings preserve defaults and explicit switches', () => {
-  const start = mainSource.indexOf('    notchEnabled:', mainSource.indexOf('function defaultSettings('));
-  const defaultsSource = mainSource.slice(start, mainSource.indexOf('    edgeDockEnabled:', start));
-  const defaults = vm.runInNewContext(`({${defaultsSource}})`, { createDefaultTrayLayout: trayLayout.createDefaultTrayLayout });
+  const defaults = desktopSettings();
   assert.equal(defaults.notchStyle, 'inherit');
   assert.equal(defaults.notchHideSummaryInFullScreen, true);
   assert.equal('notchAvoidMenuBar' in defaults, false);
@@ -3001,8 +3000,7 @@ test('notch springs settle on target, overshoot only when opening and carry velo
 });
 
 test('Notch hover, haptic and blur settings default and normalize in both settings paths', () => {
-  const start = mainSource.indexOf('    notchEnabled:', mainSource.indexOf('function defaultSettings('));
-  const defaults = vm.runInNewContext(`({${mainSource.slice(start, mainSource.indexOf('    edgeDockEnabled:', start))}})`, { createDefaultTrayLayout: trayLayout.createDefaultTrayLayout });
+  const defaults = desktopSettings();
   assert.deepEqual([defaults.notchHoverAction, defaults.notchHoverDelay, defaults.notchHaptic, defaults.notchProgressiveBlur, defaults.notchSwipeGestures], ['peek', 0, true, true, true]);
   assert.equal('notchExpandOnApproach' in defaults, false);
   const loadedStart = mainSource.indexOf('    merged.notchHoverAction =');
