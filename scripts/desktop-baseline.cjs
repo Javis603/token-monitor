@@ -4,7 +4,7 @@
 // Electron process and profile. Sample only at interval boundaries so the
 // monitor itself has no repeating timer during the idle scenarios.
 const assert = require('node:assert/strict');
-const { setTimeout: wait } = require('node:timers/promises');
+const timers = require('node:timers/promises');
 
 function measureProcesses(before, after, platform) {
   assert.equal(before.length, after.length, 'process count changed during sample');
@@ -39,13 +39,20 @@ function baselineOptions(scenario, env, platform) {
   return { seconds, intervalMs, trayMode, checkpoints };
 }
 
-function createBaseline(scenario) {
-  const { app, nativeImage, screen, Tray } = require('electron');
+/**
+ * @param {string} scenario
+ * @param {{app: Pick<Electron.App, 'getAppMetrics'>, screen: Pick<Electron.Screen, 'getAllDisplays'>,
+ *   nativeImage?: typeof Electron.nativeImage, Tray?: typeof Electron.Tray}} [electron]
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+function createBaseline(scenario, electron = require('electron'), env = process.env) {
+  const { app, nativeImage, screen, Tray } = electron;
   const { prepareTrayIconForPlatform, shouldUseTemplateTrayIcon } = require('../src/electron/tray');
-  const { seconds, intervalMs, trayMode, checkpoints } = baselineOptions(scenario, process.env, process.platform);
+  const { seconds, intervalMs, trayMode, checkpoints } = baselineOptions(scenario, env, process.platform);
   const nativeTray = trayMode === '1';
   let tray;
   let lastImage;
+  let confirmChange;
   let deliveries = 0;
   let imageChanges = 0;
   let decodeMs = 0;
@@ -77,6 +84,7 @@ function createBaseline(scenario) {
     }
     lastImage = data;
     imageChanges++;
+    confirmChange?.();
     return true;
   }
 
@@ -101,7 +109,7 @@ function createBaseline(scenario) {
     // Each report represents 500 ms of timed model work regardless of delivery cadence.
     const timer = ['steady', 'changing'].includes(scenario) ? setInterval(publish, intervalMs) : null;
     try {
-      await wait(5000);
+      await timers.setTimeout(5000);
       assert.ok(lastImage, 'live-rate tray renderer did not initialize');
       const checkVisibility = async () => assert.equal(
         await win.webContents.executeJavaScript('isRendererWindowHidden()'), !visible, 'window visibility changed');
@@ -111,7 +119,7 @@ function createBaseline(scenario) {
         const initialPushes = pushes;
         deliveries = imageChanges = decodeMs = prepareMs = setImageMs = 0;
         const start = performance.now();
-        await wait(ms);
+        await timers.setTimeout(ms);
         const elapsedMs = performance.now() - start;
         const after = app.getAppMetrics();
         const processes = measureProcesses(before, after, process.platform);
@@ -122,6 +130,19 @@ function createBaseline(scenario) {
 
       const active = await measure(seconds * 1000);
       clearInterval(timer);
+      // The final push can land exactly on the sampling boundary. Allow its
+      // asynchronous repaint (coalesced for up to 1 s) without extending the
+      // active sample or delaying recovery until after the image arrives.
+      const changed = scenario === 'changing' && !active.imageChanges
+        ? new Promise(resolve => {
+          const timeout = setTimeout(() => resolve(false), 2000);
+          confirmChange = () => {
+            clearTimeout(timeout);
+            confirmChange = undefined;
+            resolve(true);
+          };
+        })
+        : true;
       const recovery = [];
       let previous = 0;
       for (const untilSeconds of checkpoints) {
@@ -130,7 +151,7 @@ function createBaseline(scenario) {
       }
       await checkVisibility();
       if (timer) assert.equal(await win.webContents.executeJavaScript('state.stats.periods.today.totalTokens'), stats.periods.today.totalTokens);
-      if (scenario === 'changing') assert.ok(active.imageChanges, 'no live-rate image changes');
+      assert.ok(await changed, 'no live-rate image changes');
       return {
         scenario, nativeTray, trayMode, intervalMs, ...active, recovery,
         platform: process.platform, arch: process.arch, electron: process.versions.electron,

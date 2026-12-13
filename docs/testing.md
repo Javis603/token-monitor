@@ -37,6 +37,8 @@ env -u ELECTRON_RUN_AS_NODE TM_DESKTOP_BASELINE=changing TM_BASELINE_SECONDS=20 
 
 Recovery is optional (0–1800 seconds, default 0). The timer stops at the end of the active interval. Each `recovery` entry covers the time since the previous boundary, ending at 10, 60, 190 or 600 seconds after stopping and at the requested end time. The renderer can still update the tray when a reading becomes idle or expires. Compare the process rows at each boundary before drawing conclusions about memory retention.
 
+If a `changing` sample ends with zero image changes, the fixture allows up to two seconds for an asynchronous repaint to confirm renderer progress. Recovery starts on schedule. A late image counts only in the interval that receives it, so a successful run can report zero active image changes.
+
 The last JSON line covers the selected interval (5–600 seconds, default 30) after five seconds of warm-up. Compare pushes, live-rate PNG deliveries and distinct successive images. The process rows contain Electron's interval CPU percentage, cumulative CPU seconds consumed during the interval where available, idle wakeups per second (unavailable on Windows) and final working set in MiB. A changed process set invalidates the sample. Shared pages can appear in multiple working sets. System compositors, other desktop surfaces, full application startup, tray hibernation and battery drain require separate measurements.
 
 ## Coverage reports
