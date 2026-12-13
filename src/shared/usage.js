@@ -2078,6 +2078,9 @@ function isPeriodExpired(record, periodName, nowMs) {
 // many times reuse its normalization. Whatever it returns is read, never mutated.
 function aggregateDevices(devices, staleAfterMs, nowMs = Date.now(), options = {}) {
   const normalizeRecord = options.normalizeRecord || normalizeDeviceRecord;
+  // The built-in normalizer has already merged each row into an empty session.
+  // Custom projections only promise this for Month when they opt in.
+  const canonicalSessions = normalizeRecord === normalizeDeviceRecord;
   const aggregate = { updatedAt: new Date().toISOString(), periods: {}, devices: [], projectsIncomplete: false };
   const sessionDetailsOmitted = {};
   const periodProjectsOmitted = {};
@@ -2138,7 +2141,7 @@ function aggregateDevices(devices, staleAfterMs, nowMs = Date.now(), options = {
     for (const periodName of PERIODS) {
       if (isPeriodExpired(normalized, periodName, now)) continue;
       addPeriodInto(aggregate.periods[periodName], normalized.periods[periodName],
-        periodName === 'month' && options.copyNormalizedMonthSessions === true);
+        canonicalSessions || (periodName === 'month' && options.copyNormalizedMonthSessions === true));
     }
   }
   aggregate.limits = aggregateLimits(aggregate.devices, staleAfterMs, now);
