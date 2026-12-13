@@ -882,6 +882,7 @@ function removeCodexManagedAccount(...args) { return codexAccountService().remov
 function setCodexManagedAccountEnabled(...args) { return codexAccountService().setCodexManagedAccountEnabled(...args); }
 
 
+const { registerProviderAccountIpc } = require('./limits/providerAccountIpc.mts');
 const { createCursorAccountService } = require('./providers/cursor/accountService');
 let cursorAccountsOwner;
 function cursorAccountService() {
@@ -9331,7 +9332,6 @@ app.whenReady().then(() => {
   ipcMain.handle('appUpdate:download', () => downloadAndPrepareAppUpdate());
   ipcMain.handle('appUpdate:install', () => installDownloadedAppUpdate());
   ipcMain.handle('appUpdate:dismiss', (_event, version) => dismissAppUpdateVersion(version));
-  ipcMain.handle('cursor:loginManual', (_event, ...args) => cursorAccountService().loginManual(...args));
   ipcMain.handle('claude:accounts', () => claudeAccountService().accounts());
   ipcMain.handle('claude:saveWebAccount', (_event, values) => claudeAccountService().saveAccount(values));
   ipcMain.handle('claude:removeWebAccount', (_event, id) => claudeAccountService().removeAccount(String(id || '')));
@@ -9347,39 +9347,11 @@ app.whenReady().then(() => {
   // account where the provider supports it.
   ipcMain.handle('limits:probes', settingsLimitState);
   ipcMain.handle('limits:refresh', (_event, providerId, account) => refreshLimitProvider(providerId, account));
-  ipcMain.handle('opencode:saveCookie', (_event, ...args) => opencodeAccountService().saveCookie(...args));
-  ipcMain.handle('cursor:setAccountEnabled', (_event, ...args) => cursorAccountService().setAccountEnabled(...args));
-  ipcMain.handle('cursor:logout', (_event, ...args) => cursorAccountService().logout(...args));
-  ipcMain.handle('opencode:logout', (_event, ...args) => opencodeAccountService().logout(...args));
-  ipcMain.handle('cursor:status', (_event, ...args) => cursorAccountService().status(...args));
-  ipcMain.handle('opencode:status', (_event, ...args) => opencodeAccountService().status(...args));
-  ipcMain.handle('opencode:getProfiles', (_event, ...args) => opencodeAccountService().getProfiles(...args));
-  // `kind` defaults to 'cookie' so an older renderer calling with two arguments
-  // keeps its existing behavior.
-  ipcMain.handle('opencode:saveProfile', (_event, ...args) => opencodeAccountService().saveProfile(...args));
-  ipcMain.handle('opencode:deleteProfile', (_event, ...args) => opencodeAccountService().deleteProfile(...args));
-  // Removes one credential from an account, leaving the others. Deleting the
-  // account removes all of them; this is how a binding is undone without
-  // losing the credential the user wanted to keep.
-  ipcMain.handle('opencode:removeCredential', (_event, ...args) => opencodeAccountService().removeCredential(...args));
-  // Moves one credential to another account name, creating it when needed. This
-  // is what "rename a credential" means in a model where the name is the
-  // account: moving it to a fresh name splits it off, moving it onto an
-  // existing name binds it there. The value never crosses to the renderer.
-  ipcMain.handle('opencode:moveCredential', (_event, ...args) => opencodeAccountService().moveCredential(...args));
-  // `merge` is the caller confirming that renaming onto an existing account
-  // asserts the two are the same OpenCode account — the same claim as saving a
-  // second credential under one name, and the only thing that licenses reading
-  // quota from one credential while identity comes from another. Without it an
-  // existing name is refused, so the assertion is never made by accident.
-  ipcMain.handle('opencode:renameProfile', (_event, ...args) => opencodeAccountService().renameProfile(...args));
-  ipcMain.handle('opencode:setProfileEnabled', (_event, ...args) => opencodeAccountService().setProfileEnabled(...args));
-  // The auto-detected account has no stored record to carry an enabled flag, so
-  // its switch is a device preference rather than a credential. Writing one
-  // instead would mean a toggle that creates an account under a name the user
-  // can also type, cannot be undone symmetrically once that account is edited,
-  // and quietly comes back enabled when the key it pinned is rotated.
-  ipcMain.handle('opencode:setAmbientEnabled', (_event, ...args) => opencodeAccountService().setAmbientEnabled(...args));
+  registerProviderAccountIpc(ipcMain, {
+    cursor: cursorAccountService,
+    opencode: opencodeAccountService,
+    thirdparty: thirdpartyAccountService
+  });
   const minimaxApiKeys = createMinimaxApiKeys({
     slotPersistence: ordinarySlotPersistence('minimax'),
     getSettings: () => settings, saveSettings,
@@ -9398,11 +9370,6 @@ app.whenReady().then(() => {
       catch (error) { return { ok: false, error: error?.message || 'Could not save MiniMax API key' }; }
     });
   }
-  ipcMain.handle('thirdparty:getProfiles', (_event, ...args) => thirdpartyAccountService().getProfiles(...args));
-  ipcMain.handle('thirdparty:saveProfile', (_event, ...args) => thirdpartyAccountService().saveProfile(...args));
-  ipcMain.handle('thirdparty:deleteProfile', (_event, ...args) => thirdpartyAccountService().deleteProfile(...args));
-  ipcMain.handle('thirdparty:renameProfile', (_event, ...args) => thirdpartyAccountService().renameProfile(...args));
-  ipcMain.handle('thirdparty:setProfileEnabled', (_event, ...args) => thirdpartyAccountService().setProfileEnabled(...args));
   ipcMain.handle('codex:accounts', () => codexAccountsForRenderer());
   ipcMain.handle('codex:setAccountEnabled', (_event, id, enabled) => setCodexManagedAccountEnabled(id, enabled));
   ipcMain.handle('codex:addAccount', (event, request = {}) => codexAccountService().login(request, {
