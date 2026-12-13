@@ -1,7 +1,8 @@
 'use strict';
 
 const path = require('node:path');
-const { sharedDataDir } = require('../shared/config');
+const { installed } = require('./command');
+const { sharedDataDir, projectRoot } = require('../shared/config');
 const { CLIENT_IDS } = require('../shared/clientCatalog');
 
 const switches = [
@@ -26,6 +27,7 @@ function validDatabase(file) {
 }
 
 function defaultDatabase(env) {
+  if (!installed) return path.join(projectRoot(), 'data', 'devices.sqlite');
   return path.join(sharedDataDir({ env }), 'hub', 'devices.sqlite');
 }
 

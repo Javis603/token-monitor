@@ -6,17 +6,19 @@ const { appVersion } = require('../shared/appVersion');
 const { agentTitle } = require('./brand');
 const { readSettings, resolveSettings, settingsPath } = require('./settings');
 
-const { installed, withArgs } = require('./command');
+const { installed, withArgs: agentArgs, tmArgs } = require('./command');
 
-const HELP = `Token Monitor${installed ? ' CLI' : ' Agent'}
+async function main(argv, fullCli) {
+  const withArgs = fullCli ? tmArgs : agentArgs;
+  const HELP = `Token Monitor${fullCli ? ' CLI' : ' Agent'}
 
 Usage: ${withArgs} [command] [options]
 
-${installed ? `  agent      Start the Agent dashboard (plain logs outside a terminal)
-  hub        Start the standalone Hub (see tm hub --help)
+${fullCli ? `  agent      Start the Agent dashboard (plain logs outside a terminal)
+  hub        Start the standalone Hub (see ${withArgs} hub --help)
   settings   Edit individual settings for the saved role
-  update     Update the CLI with npm (--check only checks)
-` : ''}  setup      ${installed ? 'Choose the default role and configure it' : 'Configure the Agent'} in a terminal
+` : ''}${installed ? `  update     Update the CLI with npm (--check only checks)
+` : ''}  setup      ${fullCli ? 'Choose the default role and configure it' : 'Configure the Agent'} in a terminal
   doctor     Check local sources, scanner and Hub access without uploading
   run        Continuously collect and sync (never prompts)
   once       Upload one snapshot and exit
@@ -31,22 +33,22 @@ Options: --hub URL, --device ID, --clients CSV, --watch true|false, --sync-sessi
 For unattended use set TOKEN_MONITOR_HUB_URL and TOKEN_MONITOR_SECRET.
 See ${installed ? 'the package README' : 'docs/headless-agent.md'} for configuration and service examples.`;
 
-async function main(argv) {
   if ((argv.length === 1 && argv[0] === 'version') || argv.includes('--version') || argv.includes('-v')) {
     return console.log(appVersion());
   }
-  if (installed && argv[0] === 'settings' && !argv.includes('--help') && !argv.includes('-h')) {
+  if (fullCli && argv[0] === 'settings' && !argv.includes('--help') && !argv.includes('-h')) {
     if (argv.length !== 1 || !process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) {
-      throw new Error('Run tm settings in a terminal without options.');
+      throw new Error(`Run ${withArgs} settings in a terminal without options.`);
     }
+    loadDotEnv();
     if (!await require('./editSettings').editSettings()) process.exitCode = 130;
     return;
   }
   if (installed && argv[0] === 'update') return require('./update').updateCli(argv.slice(1));
-  if (installed && argv[0] === 'hub') return require('./hubCli').startHub(argv.slice(1));
-  const explicitAgent = installed && argv[0] === 'agent';
+  if (fullCli && argv[0] === 'hub') return require('./hubCli').startHub(argv.slice(1));
+  const explicitAgent = fullCli && argv[0] === 'agent';
   if (explicitAgent) {
-    if (argv[1] && !argv[1].startsWith('-')) throw new Error('Use tm --help to see available commands.');
+    if (argv[1] && !argv[1].startsWith('-')) throw new Error(`Use ${withArgs} --help to see available commands.`);
     // The collector also reads process.argv for one-shot and TTY mode.
     process.argv.splice(2, 1);
     argv = argv.slice(1);
@@ -93,8 +95,8 @@ async function main(argv) {
   }
   loadDotEnv();
   let localDevice;
-  if (command === 'setup' || command === 'doctor' || (!argv.length && (interactive || installed))) {
-    const roles = installed && !explicitAgent && command !== 'doctor' ? require('./roles') : null;
+  if (command === 'setup' || command === 'doctor' || (!argv.length && (interactive || fullCli))) {
+    const roles = fullCli && !explicitAgent && command !== 'doctor' ? require('./roles') : null;
     const config = roles?.readRole();
     if (!argv.length && config?.role === 'hub') return require('./hubCli').startHub([]);
     const file = settingsPath();
@@ -105,7 +107,7 @@ async function main(argv) {
     }
     const needsSetup = !saved && !process.env.TOKEN_MONITOR_HUB_URL && !process.env.TOKEN_MONITOR_SECRET;
     if (roles) {
-      if (command === 'setup' || (interactive && !config && needsSetup)) {
+      if (command === 'setup' || (interactive && !config && (!installed || needsSetup))) {
         if (!await roles.configureRole(config, saved)) process.exitCode = 130;
         return;
       }
@@ -144,9 +146,12 @@ async function main(argv) {
   }
 }
 
-if (require.main === module) {
-  main(process.argv.slice(2)).catch(error => {
-    console.error((installed ? 'tm: ' : 'Agent: ') + error.message);
+function run({ fullCli }) {
+  main(process.argv.slice(2), fullCli).catch(error => {
+    console.error((fullCli ? 'tm: ' : 'Agent: ') + error.message);
     process.exitCode = 1;
   });
 }
+
+if (require.main === module) run({ fullCli: installed });
+module.exports = { run };

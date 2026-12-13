@@ -6,7 +6,8 @@
   "main": "src/electron/launch.js",
   "scripts": {
     "start": "npm run ensure:tokscale && electron .",
-    "hub": "node src/hub/server.js",
+    "hub": "node src/agent/hubCli.js",
+    "tm": "node scripts/tm.js",
     "agent": "node src/agent/cli.js",
     "agent:once": "node src/agent/cli.js once",
     "pack:cli": "node scripts/pack-cli.js",

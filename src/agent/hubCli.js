@@ -1,16 +1,19 @@
 'use strict';
 
+const { installed, tmArgs } = require('./command');
+const { loadDotEnv } = require('../shared/config');
 const { defaultDatabase } = require('./preferences');
 
 let combined;
 
 async function startHub(argv, localDevice) {
+  const checkoutHub = require.main === module;
   if (argv.includes('--help') || argv.includes('-h')) {
-    console.log(`Usage: tm hub [--host HOST] [--port PORT] [--dataFile PATH] [--plain]
+    console.log(`Usage: ${checkoutHub ? 'npm run hub --' : tmArgs + ' hub'} [--host HOST] [--port PORT] [--dataFile PATH] [--plain]
 
 Start the standalone Hub without scanning this device.
 Without TOKEN_MONITOR_SECRET the Hub listens on localhost only.
-Default port: 17321. Default database: hub/devices.sqlite in the Token Monitor data directory.
+Default port: 17321. Default database: ${installed ? 'hub/devices.sqlite in the Token Monitor data directory' : 'data/devices.sqlite in this checkout'}.
 Options: --persistIntervalMs MS, --staleAfterMs MS, --sync-session-titles true|false`);
     return;
   }
@@ -21,9 +24,15 @@ Options: --persistIntervalMs MS, --staleAfterMs MS, --sync-session-titles true|f
     secret: { type: 'string' }, persistIntervalMs: { type: 'string' }, staleAfterMs: { type: 'string' },
     syncSessionTitles: { type: 'string' }, 'sync-session-titles': { type: 'string' }
   };
+  // Keep the checkout Hub's legacy flags (including bare --sync-session-titles).
+  if (checkoutHub) {
+    argv = argv.map((arg, i) => ['--sync-session-titles', '--syncSessionTitles'].includes(arg)
+      && (!argv[i + 1] || argv[i + 1].startsWith('--')) ? arg + '=true' : arg);
+  }
   const { values } = require('node:util').parseArgs({ args: argv, options });
+  loadDotEnv();
   const { runStandalone, standaloneOptions, createHub } = require('../hub/server');
-  const config = require('./roles').readRole();
+  const config = checkoutHub ? null : require('./roles').readRole();
   const saved = config?.hub;
   const file = saved?.dataFile || defaultDatabase(process.env);
   const args = {
@@ -52,7 +61,7 @@ Options: --persistIntervalMs MS, --staleAfterMs MS, --sync-session-titles true|f
     }
     const { startHubDashboard } = await import('./dashboard.mjs');
     const view = startHubDashboard(info, quit);
-    require('./update').watchUpdates(view.updateAvailable);
+    if (installed) require('./update').watchUpdates(view.updateAvailable);
     let stopping = false;
     function quit() {
       if (stopping) return;
@@ -65,6 +74,13 @@ Options: --persistIntervalMs MS, --staleAfterMs MS, --sync-session-titles true|f
     await hub.stop();
     throw error;
   }
+}
+
+if (require.main === module) {
+  startHub(process.argv.slice(2)).catch(error => {
+    console.error('Hub failed to start:', error.message);
+    process.exitCode = 1;
+  });
 }
 
 module.exports = { startHub, getCombined: () => combined };

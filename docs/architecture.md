@@ -14,7 +14,7 @@ Contracts that cross subsystem boundaries. This guide names the owner, the invar
 
 ## Entry points and the Worker boundary
 
-The [standalone npm package](./cli-release.md) (`npm run pack:cli`) exposes `tm` and `token-monitor-cli`. The installed CLI dispatches `tm hub` to the Node Hub before Agent setup, scanner preparation or collector locking. Its default database is `hub/devices.sqlite` in the per-user Token Monitor directory, separate from both the embedded Hub and the checkout's `data/devices.sqlite`. Set `TOKEN_MONITOR_DATA_FILE` to reuse an existing standalone database after stopping its previous owner.
+The [standalone npm package](./cli-release.md) (`npm run pack:cli`) exposes `tm` and `token-monitor-cli`. The checkout's `npm run tm` shares the role dispatcher and dashboards. The dedicated `npm run hub` shares the Hub dashboard while retaining checkout configuration independently of saved roles. The installed CLI dispatches `tm hub` to the Node Hub before Agent setup, scanner preparation or collector locking. Its default database is `hub/devices.sqlite` in the per-user Token Monitor directory, separate from both the embedded Hub and the checkout's `data/devices.sqlite`. Set `TOKEN_MONITOR_DATA_FILE` to reuse an existing standalone database after stopping its previous owner.
 
 The widget (`src/electron/launch.js` → `src/electron/main.js`), headless collector (`src/agent/cli.js` → `src/agent/agent.js`) and Node Hub (`src/hub/server.js`) share `src/shared/`. The Cloudflare Hub (`worker/src/index.js`) speaks the same protocol.
 

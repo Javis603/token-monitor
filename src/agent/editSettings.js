@@ -1,5 +1,6 @@
 'use strict';
 
+const { tmCommand } = require('./command');
 const { stripVTControlCharacters } = require('node:util');
 const { agentTitle } = require('./brand');
 const { readRole, rolePath, hubConnection, configureRole } = require('./roles');
@@ -86,7 +87,7 @@ async function editSettings(env = process.env, ui = require('@clack/prompts')) {
   }
   if (role === 'agent') saveSettings(settingsPath(env), remote);
   else saveSettings(rolePath(env), config);
-  ui.outro('Saved. Restart tm to apply changes.');
+  ui.outro(`Saved. Restart ${tmCommand} to apply changes.`);
   return true;
 }
 

@@ -16,7 +16,7 @@ Advanced settings cover file watching, usage limits, history, project statistics
 
 ## Switching from a Git checkout
 
-You can keep updating the same checkout and running `npm run agent` or `npm run hub`. These commands still load the checkout’s `.env`. Installing the CLI does not move any data.
+You can keep updating the same checkout and running `npm run agent` or `npm run hub`. These commands still load the checkout’s `.env`. Use `npm run tm` for the role selector and `npm run tm -- settings` for saved preferences. The dedicated `npm run hub` keeps its project configuration independent of saved roles and opens a dashboard in a terminal. Use `npm run hub -- --plain` for logs. Installing the CLI does not move any data.
 
 - **Agent** — Stop the old Agent before starting the new one. The same OS user and Token Monitor data directory share Agent settings and local state. If you used `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your old environment variables to the new process or use `tm setup` for the Hub URL, secret, device ID and tools. Keep the same device ID on the same Hub to continue the existing device record.
 - **Hub** — Stop the checkout Hub first. To keep its database, run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with the actual database path and the same network and authentication settings. For subsequent launches, set `TOKEN_MONITOR_DATA_FILE` in the shell or service environment. The flag applies to one launch. Keep the original file if you still use it.
