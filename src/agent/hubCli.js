@@ -32,7 +32,7 @@ Options: --persistIntervalMs MS, --staleAfterMs MS, --sync-session-titles true|f
   const { values } = require('node:util').parseArgs({ args: argv, options });
   loadDotEnv();
   const { runStandalone, standaloneOptions, createHub } = require('../hub/server');
-  const config = checkoutHub ? null : require('./roles').readRole();
+  const config = require('./roles').readRole();
   const saved = config?.hub;
   const file = saved?.dataFile || defaultDatabase(process.env);
   const args = {

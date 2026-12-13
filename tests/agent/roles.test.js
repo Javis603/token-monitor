@@ -71,6 +71,7 @@ test('combined setup and edits isolate title permission, local consent and the r
 
 test('Agent settings never carry saved title consent across destinations or device IDs', async t => {
   const env = profileEnv(t);
+  saveSettings(path.join(env.TOKEN_MONITOR_SHARED_DIR, 'cli-config.json'), { role: 'agent' });
   saveSettings(settingsPath(env), { deviceId: 'lab', hubUrl: 'https://example.org', secret: 'private' });
   await editSettings(env, prompts('share', true, 'history', 'save'));
   assert.deepEqual(resolveSettings({}, env).preferences, { syncSessionTitles: true, history: false });
@@ -104,4 +105,15 @@ test('standalone Hub edits leave a malformed Agent profile untouched', async t =
   await editSettings(env, prompts('receive', true, 'save'));
   assert.equal(readRole(env).hub.syncSessionTitles, true);
   assert.equal(fs.readFileSync(settingsPath(env), 'utf8'), '{');
+});
+
+test('legacy Hub settings are editable without saving environment secrets or writing on exit', async t => {
+  const env = { ...profileEnv(t), TOKEN_MONITOR_PORT: '18900', TOKEN_MONITOR_SECRET: 'env-only' };
+  await editSettings(env, prompts('exit'));
+  assert.equal(readRole(env), null);
+  await editSettings(env, prompts('receive', true, 'save'));
+  const config = readRole(env);
+  assert.equal(config.role, 'hub');
+  assert.equal(config.hub.syncSessionTitles, true);
+  assert.equal(config.hub.secret, '');
 });

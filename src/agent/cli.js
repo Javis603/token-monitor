@@ -26,8 +26,8 @@ ${fullCli ? `  agent      Start the Agent dashboard (plain logs outside a termin
   version    Print the version (also --version or -v)
   --help     Show this help
 
-With no arguments in a terminal, open setup on first use, then the live
-dashboard on subsequent runs. Use run for plain logs or a background service.
+${fullCli ? 'With no arguments, use the saved role or infer it from an unambiguous configuration.' : 'With no arguments, start the Agent.'}
+In a terminal, setup opens when needed. Use run for plain logs or a background service.
 Quit the desktop app before run, once or preview. Setup and doctor can run alongside it.
 Options: --hub URL, --device ID, --clients CSV, --watch true|false, --sync-session-titles true|false, --once, --dry-run
 For unattended use set TOKEN_MONITOR_HUB_URL and TOKEN_MONITOR_SECRET.
@@ -107,7 +107,10 @@ See ${installed ? 'the package README' : 'docs/headless-agent.md'} for configura
     }
     const needsSetup = !saved && !process.env.TOKEN_MONITOR_HUB_URL && !process.env.TOKEN_MONITOR_SECRET;
     if (roles) {
-      if (command === 'setup' || (interactive && !config && (!installed || needsSetup))) {
+      const role = command === 'setup' ? null : config?.role ?? roles.inferRole(process.env, saved);
+      if (role === 'hub') return require('./hubCli').startHub([]);
+      if (!role) {
+        if (!interactive) throw new Error(`Choose a role with ${withArgs} setup or specify agent or hub.`);
         if (!await roles.configureRole(config, saved)) process.exitCode = 130;
         return;
       }

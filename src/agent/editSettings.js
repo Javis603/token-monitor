@@ -3,16 +3,21 @@
 const { tmCommand } = require('./command');
 const { stripVTControlCharacters } = require('node:util');
 const { agentTitle } = require('./brand');
-const { readRole, rolePath, hubConnection, configureRole } = require('./roles');
+const { inferRole, readRole, rolePath, hubConnection, configureRole } = require('./roles');
 const { settingsPath, readSettings, saveSettings } = require('./settings');
 const { chooseTools, promptConnection } = require('./setup');
 const { switches, titlesPrompt, databasePrompt } = require('./preferences');
 
 async function editSettings(env = process.env, ui = require('@clack/prompts')) {
-  const config = readRole(env);
-  const role = config?.role || 'agent';
-  const remote = role === 'hub' ? null : readSettings(settingsPath(env));
-  if (role === 'agent' && !remote) return configureRole(config, remote, env, ui);
+  let config = readRole(env);
+  const remote = config?.role === 'hub' ? null : readSettings(settingsPath(env));
+  const role = config?.role ?? inferRole(env, remote);
+  if (!role || (role === 'agent' && !remote)) return configureRole(config, remote, env, ui);
+  // Never copy an environment credential into the saved profile. Nothing is
+  // written on inference or cancellation, only on an explicit save.
+  if (!config && role === 'hub') {
+    config = { role, hub: { host: env.TOKEN_MONITOR_SECRET?.trim() ? '0.0.0.0' : '127.0.0.1', port: 17321, secret: '' } };
+  }
   const hub = role === 'agent' ? null : config.hub;
   if (role === 'both') config.local ??= { clients: remote?.clients };
   const agent = role === 'both' ? config.local : role === 'agent' ? remote : null;
