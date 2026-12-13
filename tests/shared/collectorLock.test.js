@@ -84,6 +84,8 @@ test('startup honors a live legacy agent PID and ignores a stale one', t => {
   const pid = path.join(env.HOME, 'agent.pid');
   fs.writeFileSync(pid, String(process.pid));
   assert.match(run(env, '-e', claim).stderr, /already collecting/);
+  fs.writeFileSync(pid, process.pid + ' sqlite');
+  assert.equal(run(env, '-e', claim).status, 0);
   fs.writeFileSync(pid, '2147483647');
   assert.equal(run(env, '-e', claim).status, 0);
 });

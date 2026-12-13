@@ -68,6 +68,7 @@ async function ensureVendoredTokscale({
   manifest = loadManifest(),
   requestedKey = null,
   cacheDir,
+  checkOnly = false,
   // Strict by default: an explicit --platform target that is genuinely
   // vendored but whose npm optional package isn't installed on this host
   // (a real cross-arch build) still fails closed, same as every other
@@ -149,7 +150,7 @@ async function ensureVendoredTokscale({
   // projects. Keep their verified fork separate from the npm binary.
   if (cacheDir) {
     const dir = path.resolve(cacheDir, 'scanners', key, entry.sha256);
-    fsImpl.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!checkOnly) fsImpl.mkdirSync(dir, { recursive: true, mode: 0o700 });
     targetBinPath = path.join(dir, path.basename(targetBinPath));
   }
   if (fsImpl.existsSync(targetBinPath) && sha256File(targetBinPath, fsImpl) === entry.sha256) {
@@ -157,6 +158,7 @@ async function ensureVendoredTokscale({
     return { status: 'matched', key, targetBinPath };
   }
 
+  if (checkOnly) return { status: fsImpl.existsSync(targetBinPath) ? 'mismatch' : 'missing', key };
   const buffer = await download(manifest, entry);
   verifySha256(buffer, entry.sha256);
 

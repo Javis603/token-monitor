@@ -207,10 +207,11 @@ async function deliver(summary) {
 function registerPidFile(quit) {
   const pidPath = pidFilePath();
   fs.mkdirSync(path.dirname(pidPath), { recursive: true });
-  fs.writeFileSync(pidPath, String(process.pid), 'utf8');
+  const marker = process.pid + ' sqlite';
+  fs.writeFileSync(pidPath, marker, 'utf8');
   const cleanup = () => {
     try {
-      if (fs.readFileSync(pidPath, 'utf8') === String(process.pid)) fs.unlinkSync(pidPath);
+      if (fs.readFileSync(pidPath, 'utf8') === marker) fs.unlinkSync(pidPath);
     } catch (_) {}
   };
   process.on('exit', cleanup);

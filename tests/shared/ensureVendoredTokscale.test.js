@@ -317,12 +317,17 @@ test('installed Agent verifies and reuses its own scanner without overwriting np
     download: async () => payload,
     smoke: () => 'test'
   };
+  const inspect = () => ensureVendoredTokscale({ ...options, checkOnly: true, download: () => assert.fail('doctor downloaded') });
+  assert.equal((await inspect()).status, 'missing');
+  assert.deepEqual(fs.readdirSync(dir), ['tokscale']);
   const { targetBinPath } = await ensureVendoredTokscale(options);
+  assert.equal((await inspect()).targetBinPath, targetBinPath);
   assert.deepEqual(fs.readFileSync(targetBinPath), payload);
   assert.equal(fs.readFileSync(target, 'utf8'), 'upstream');
   const cached = await ensureVendoredTokscale({ ...options, download: () => assert.fail('downloaded twice') });
   assert.equal(cached.status, 'matched');
   fs.writeFileSync(targetBinPath, 'corrupt');
+  assert.equal((await inspect()).status, 'mismatch');
   assert.equal((await ensureVendoredTokscale(options)).status, 'installed');
   assert.deepEqual(fs.readFileSync(targetBinPath), payload);
 });

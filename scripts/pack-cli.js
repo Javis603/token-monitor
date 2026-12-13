@@ -12,8 +12,9 @@ const pin = require('./vendor/tokscale.json');
 function stageCli(dir) {
   const runtime = ['@clack/prompts', 'chokidar', 'chokidar-macos', 'dotenv', 'ink', 'koffi', 'react', 'semver', 'undici'];
   const dependencies = Object.fromEntries(runtime.map(name => {
-    if (!app.dependencies[name]) throw new Error('Missing CLI dependency: ' + name);
-    return [name, app.dependencies[name]];
+    const version = app.dependencies[name] || app.devDependencies[name];
+    if (!version) throw new Error('Missing CLI dependency: ' + name);
+    return [name, version];
   }));
   dependencies.tokscale = pin.baseVersion;
   const manifest = {

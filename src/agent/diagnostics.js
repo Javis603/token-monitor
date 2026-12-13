@@ -45,6 +45,20 @@ async function checkHub({ hubUrl, secret }) {
   }
 }
 
+async function scannerVersion() {
+  const collector = require('../shared/collector');
+  if (require('./command').installed) {
+    const scanner = await require('../../scripts/ensure-vendored-tokscale').ensureVendoredTokscale({
+      cacheDir: require('../shared/config').sharedDataDir(), checkOnly: true, log() {}
+    });
+    if (scanner.status === 'missing') return 'Not cached yet. The first scan downloads the verified build.';
+    if (scanner.status === 'mismatch') throw new Error('Scanner checksum mismatch.');
+    if (scanner.targetBinPath) collector.useAgentScanner(scanner.targetBinPath);
+  }
+  const { bin, prefixArgs, env } = collector.tokscaleCommand();
+  return execFileSync(bin, [...prefixArgs, '--version'], { env, timeout: 5000, encoding: 'utf8', stdio: 'pipe' }).trim();
+}
+
 async function doctor(settings) {
   const { deviceId, hubUrl, secret, clients, selectedClients } = settings;
   console.log(`Node ${process.version}  ·  Device ${deviceId}`);
@@ -53,13 +67,11 @@ async function doctor(settings) {
   console.log('Local sources: ' + (detectedTools(csv).join(', ') || 'none detected for tracked tools'));
   let failed = false;
   try {
-    const { bin, prefixArgs, env } = require('../shared/collector').tokscaleCommand();
-    const version = execFileSync(bin, [...prefixArgs, '--version'], { env, timeout: 5000, encoding: 'utf8', stdio: 'pipe' });
-    console.log('Scanner: ' + version.trim());
+    console.log('Scanner: ' + await scannerVersion());
   } catch {
     failed = true;
     console.error(require('./command').installed
-      ? 'Scanner unavailable. Reinstall token-monitor-cli with optional dependencies enabled.'
+      ? 'Scanner unavailable. Run tm preview to refresh the verified build and check optional dependencies.'
       : 'Scanner unavailable. Run npm ci and check the platform package.');
   }
   await checkHub(settings);

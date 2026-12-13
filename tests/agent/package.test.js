@@ -16,6 +16,10 @@ test('Agent and Hub share an executable CLI without checkout files or desktop li
   const manifest = JSON.parse(fs.readFileSync(path.join(stage, 'package.json'), 'utf8'));
   assert.equal(manifest.version, require('../../package.json').version);
   assert.equal(manifest.dependencies.tokscale, require('../../scripts/vendor/tokscale.json').baseVersion);
+  for (const name of ['ink', 'react', '@clack/prompts']) {
+    assert.ok(manifest.dependencies[name]);
+    assert.equal(require('../../package.json').dependencies[name], undefined);
+  }
   assert.equal(manifest.scripts, undefined);
   assert.equal(manifest.dependencies.electron, undefined);
   assert.deepEqual(fs.readdirSync(stage).sort(), ['LICENSE', 'README.md', 'package.json', 'scripts', 'src']);
