@@ -110,6 +110,17 @@ test('the dashboard window inherits the base rules rather than repeating them', 
   assert.doesNotMatch(css, /\nbody \{[^}]*font-size/);
 });
 
+test('Live Flow keeps session and workspace icons at full width when titles truncate', () => {
+  const dashboard = rules(readRendererFile('dashboard/dashboard.css'));
+  for (const icon of ['.home-session-state', '.row-icon-project']) {
+    const selector = `.topo-node-ident > ${icon}`;
+    const rule = dashboard.find((r) => r.selector.split(/,\s*/).includes(selector));
+    assert.match(rule?.body || '', /flex: none;|flex-shrink: 0;/, selector);
+  }
+  const title = dashboard.find((r) => r.selector === '.topo-node-title');
+  assert.match(title.body, /text-overflow: ellipsis;/);
+});
+
 // Icon glyphs remain sized for their fixed controls when body text grows.
 test('small action glyphs stay fixed while text scales', () => {
   const cssRules = rules(readRendererFile('styles.css'));

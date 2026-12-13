@@ -1330,6 +1330,11 @@ html.native-high-contrast .dash-stage {
   min-width: 0;
 }
 
+.topo-node-ident > .row-icon-project,
+.topo-node-ident > .home-session-state {
+  flex: none;
+}
+
 .topo-node-title {
   font-size: 11.5px;
   font-weight: 600;
