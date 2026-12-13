@@ -3023,11 +3023,6 @@ function drainPendingUsageClientRefreshes(runtime) {
   );
 }
 
-function drainPendingRuntimeActions(runtime) {
-  drainPendingLimitInvalidations(runtime);
-  drainPendingUsageClientRefreshes(runtime);
-}
-
 function effectiveHubConfig(sourceSettings = settings) {
   if (sourceSettings?.hubMode === 'host') {
     return {
@@ -4022,6 +4017,34 @@ function stopSyncCollector(options = {}) {
   clearSettingsLimitState();
 }
 
+// All desktop modes share the worker, archive transform and live limits
+// resolver. Local mode delivers previews and records, synced modes supply a sink.
+function createDesktopDeviceRuntime(usageOptions, delivery) {
+  return createDeviceRuntime({
+    envelope: electronDeviceEnvelope(),
+    initialLimits: lastCollectedDevice?.limits,
+    limitsOptions: electronLimitsConfig(),
+    transformUsage: usageTransform.transform,
+    usageOptions,
+    onSessionActivity: publishLocalSessionActivity,
+    onDiagnosticEvent: recordDiagnosticEvent,
+    onError: usageOptions.onError,
+    ...delivery
+  }, {
+    createUsageRuntime: createElectronUsageRuntime,
+    limitsDeps: electronLimitsDeps()
+  });
+}
+
+// Keep creation separate so iCloud can retain the exact handle to tear down
+// if registering the configuration or draining a queued action fails.
+function activateDeviceRuntime(runtime, usageOptions) {
+  deviceRuntimeHandle = runtime;
+  usageRuntimeReconciler.setActiveKey(usageConfigFingerprint(usageOptions));
+  drainPendingLimitInvalidations(runtime);
+  drainPendingUsageClientRefreshes(runtime);
+}
+
 async function stopIcloudRuntime() {
   // The hub-mode generation changes for mode switches, but a sink-only restart
   // (for example, changing the upload cadence) keeps that generation. This
@@ -4183,23 +4206,8 @@ async function startIcloudCollector() {
       stop: () => runtime.stop()
     };
     const usageOptions = electronUsageConfig('icloud-collector', { synced: true });
-    createdDeviceRuntime = createDeviceRuntime({
-      envelope: electronDeviceEnvelope(),
-      initialLimits: lastCollectedDevice?.limits,
-      limitsOptions: electronLimitsConfig(),
-      transformUsage: usageTransform.transform,
-      usageOptions,
-      sink,
-      onSessionActivity: publishLocalSessionActivity,
-      onDiagnosticEvent: recordDiagnosticEvent,
-      onError: (error, reason) => console.log(`[icloud-collector] ${reason}: ${error.message}`)
-    }, {
-      createUsageRuntime: createElectronUsageRuntime,
-      limitsDeps: electronLimitsDeps()
-    });
-    deviceRuntimeHandle = createdDeviceRuntime;
-    usageRuntimeReconciler.setActiveKey(usageConfigFingerprint(usageOptions));
-    drainPendingRuntimeActions(createdDeviceRuntime);
+    createdDeviceRuntime = createDesktopDeviceRuntime(usageOptions, { sink });
+    activateDeviceRuntime(createdDeviceRuntime, usageOptions);
   } catch (error) {
     if (icloudRuntimeHandle === runtime) {
       if (createdDeviceRuntime && deviceRuntimeHandle === createdDeviceRuntime) stopSyncCollector();
@@ -4266,22 +4274,8 @@ function startSyncCollector() {
     stop: () => syncUploadScheduler.stop()
   };
   const usageOptions = electronUsageConfig('sync-collector', { synced: true });
-  deviceRuntimeHandle = createDeviceRuntime({
-    envelope: electronDeviceEnvelope(),
-    initialLimits: lastCollectedDevice?.limits,
-    limitsOptions: electronLimitsConfig(),
-    transformUsage: usageTransform.transform,
-    usageOptions,
-    sink,
-    onSessionActivity: publishLocalSessionActivity,
-    onDiagnosticEvent: recordDiagnosticEvent,
-    onError: (error, reason) => console.log(`[sync-collector] ${reason}: ${error.message}`)
-  }, {
-    createUsageRuntime: createElectronUsageRuntime,
-    limitsDeps: electronLimitsDeps()
-  });
-  usageRuntimeReconciler.setActiveKey(usageConfigFingerprint(usageOptions));
-  drainPendingRuntimeActions(deviceRuntimeHandle);
+  const runtime = createDesktopDeviceRuntime(usageOptions, { sink });
+  activateDeviceRuntime(runtime, usageOptions);
 }
 
 // Host mode: this device's own usage goes straight into the embedded hub's store
@@ -4324,22 +4318,8 @@ function startHostCollector() {
     }
   };
   const usageOptions = electronUsageConfig('host-collector', { synced: true });
-  deviceRuntimeHandle = createDeviceRuntime({
-    envelope: electronDeviceEnvelope(),
-    initialLimits: lastCollectedDevice?.limits,
-    limitsOptions: electronLimitsConfig(),
-    transformUsage: usageTransform.transform,
-    usageOptions,
-    sink,
-    onSessionActivity: publishLocalSessionActivity,
-    onDiagnosticEvent: recordDiagnosticEvent,
-    onError: (error, reason) => console.log(`[host-collector] ${reason}: ${error.message}`)
-  }, {
-    createUsageRuntime: createElectronUsageRuntime,
-    limitsDeps: electronLimitsDeps()
-  });
-  usageRuntimeReconciler.setActiveKey(usageConfigFingerprint(usageOptions));
-  drainPendingRuntimeActions(deviceRuntimeHandle);
+  const runtime = createDesktopDeviceRuntime(usageOptions, { sink });
+  activateDeviceRuntime(runtime, usageOptions);
 }
 
 function stopHostStats() {
@@ -5081,14 +5061,8 @@ function startLocalCollector() {
   // cannot drift from the one the collector will compute.
   const usageOptions = electronUsageConfig('collector');
   primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner);
-  deviceRuntimeHandle = createDeviceRuntime({
-    envelope: electronDeviceEnvelope(),
-    initialLimits: lastCollectedDevice?.limits,
-    limitsOptions: electronLimitsConfig(),
-    transformUsage: usageTransform.transform,
-    usageOptions,
+  const runtime = createDesktopDeviceRuntime(usageOptions, {
     progressive: true,
-    onSessionActivity: publishLocalSessionActivity,
     onColdPreview: (preview, meta) => publishColdPreview(preview, meta.reason, widgetProducerOwner),
     onRecord: (summary, meta) => {
       anchorSeedDevice = null;
@@ -5107,14 +5081,9 @@ function startLocalCollector() {
       sendPush({ event: 'stats', data: { type: 'stats', reason, stats: localStats, at: new Date().toISOString() } }, { widgetProducerOwner });
       sendStatus(true, { reason });
     },
-    onDiagnosticEvent: recordDiagnosticEvent,
     onError: (error, reason) => sendStatus(false, { reason: `${reason}:${error.message}` })
-  }, {
-    createUsageRuntime: createElectronUsageRuntime,
-    limitsDeps: electronLimitsDeps()
   });
-  usageRuntimeReconciler.setActiveKey(usageConfigFingerprint(usageOptions));
-  drainPendingRuntimeActions(deviceRuntimeHandle);
+  activateDeviceRuntime(runtime, usageOptions);
 }
 
 function scheduleStreamRetry(delayMs = 3000) {

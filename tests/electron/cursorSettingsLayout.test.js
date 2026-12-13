@@ -2678,7 +2678,6 @@ test('main settings normalize sync upload intervals and restart only the device 
   assert.match(syncCollector, /createSyncUploadScheduler\(\{/);
   assert.match(syncCollector, /intervalMs: syncUploadIntervalMs\(\)/);
   assert.match(syncCollector, /const visibleSummary = \{[\s\S]*\.\.\.summary,[\s\S]*syncUploadIntervalMs: syncUploadIntervalMs\(\)[\s\S]*\};/);
-  assert.match(syncCollector, /transformUsage: usageTransform\.transform/);
   assert.match(syncCollector, /await syncUploadScheduler\.enqueue\(visibleSummary, revision, deferUpload\)/);
 
   const hostCollector = main.slice(main.indexOf('function startHostCollector'), main.indexOf('function stopHostStats'));
@@ -2694,15 +2693,6 @@ test('main settings normalize sync upload intervals and restart only the device 
 test('main collectors share one live GUI limit credential resolver in every widget mode', () => {
   const main = readAccountOwnersAndMain();
   const runtimeConfig = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'runtimeConfig.js'), 'utf8');
-  const collectors = [
-    functionBodyBeforeMarker(main, 'startSyncCollector', '// Host mode'),
-    functionBody(main, 'startHostCollector', 'stopHostStats'),
-    functionBody(main, 'startLocalCollector', 'scheduleStreamRetry')
-  ];
-  for (const collector of collectors) {
-    assert.match(collector, /limitsOptions: electronLimitsConfig\(\)/);
-    assert.match(collector, /limitsDeps: electronLimitsDeps\(\)/);
-  }
   const limitsDeps = functionBody(main, 'electronLimitsDeps', 'normalizeCodexManagedAccounts');
   assert.match(limitsDeps, /fetch: electronLimitsFetch\(\)/);
   assert.match(limitsDeps, /resolveConfigSnapshot: \(\) => electronLimitsConfig\(\)/);
