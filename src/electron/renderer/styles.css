@@ -4873,14 +4873,6 @@ html.is-windows .settings-panel select option {
   text-transform: uppercase;
   white-space: nowrap;
 }
-.home-module-subtitle {
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 0.625rem;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .home-module-jump {
   width: 13px;
   height: 13px;
