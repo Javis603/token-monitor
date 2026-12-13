@@ -404,6 +404,7 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   const animations = [];
   const svg = { querySelector: () => ({
     setAttribute() {},
+    /** @param {Keyframe[]} frames @param {number | KeyframeAnimationOptions} timing */
     animate(frames, timing) {
       const animation = { frames, timing, effect: { getComputedTiming: () => ({ progress: 0.5 }) },
         cancel() { this.cancelled = true; } };
@@ -411,6 +412,8 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
       return animation;
     }
   }) };
+  /** @param {Array<[at: number, speed: number]>} values
+   * @param {boolean} [animate] @param {boolean} [live] @param {number} [age] */
   const draw = async (values, animate = true, live = true, age = 0) => {
     render(node(), {
       t: key => key, details: { mode: 'speed', live, entries: [] },
@@ -464,6 +467,7 @@ test('Dashboard keeps its gradient and halo aligned with the scrolling rate char
   const svg = { querySelector(selector) {
     if (!nodes.has(selector)) nodes.set(selector, {
       attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); },
+      /** @param {Keyframe[]} frames @param {number | KeyframeAnimationOptions} timing */
       animate(frames, timing) {
         this.motion = { frames, timing, cancel() { this.cancelled = true; } };
         return this.motion;
@@ -478,6 +482,7 @@ test('Dashboard keeps its gradient and halo aligned with the scrolling rate char
     els: { velocity: {}, velocitySpark: { querySelector: () => svg } },
     state, t: k => k, prefersReducedMotion: () => reduced, Date: { now: () => 301000 }
   });
+  /** @param {number[]} rates @param {boolean} [idle] */
   const draw = (rates, idle = false) => render({ velocity: buildLiveVelocityModel({
     now: 301000, sample: { speed: 20, burn: 1200, idle },
     rateSamples: rates.map((speed, i) => ({ at: 301000 - (rates.length - 1 - i) * 4000, speed, burn: speed * 60 }))

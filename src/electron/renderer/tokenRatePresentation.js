@@ -379,10 +379,16 @@
     return { observe, getSamples, reset, nextExpiryAt };
   }
 
+  /**
+   * @param {ReadonlyArray<{ at: number, speed: number, burn: number }>} samples
+   * @param {number} now
+   * @param {'speed' | 'burn'} mode
+   * @returns {{ points: Array<{ at: number, x: number, y: number }>, peak: number }}
+   */
   function liveTokenRateChart(samples, now, mode) {
     const visible = samples.filter(sample => sample.at >= now - LIVE_RATE_HISTORY_MS && sample.at <= now).slice(-60);
     const peak = Math.max(1, ...visible.map(sample => mode === 'burn' ? sample.burn : sample.speed));
-    // This compact sparkline represents sample order, not elapsed wall time.
+    // The initial SVG uses sample order. The scrolling plot positions points by timestamp.
     // A lone observation stays at the endpoint; never fabricate earlier points.
     const points = visible.map((sample, index) => ({
       at: sample.at,

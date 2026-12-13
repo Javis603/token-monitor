@@ -2604,6 +2604,10 @@ function deferBubbleRender() {
 }
 
 bridge.onRender(render);
+reducedMotionMedia?.addEventListener?.('change', () => {
+  if (surface !== 'bubble' || state.payload?.cell?.metric !== 'liveRate') return;
+  if (motionPreferenceApi.normalize(appearance().reduceMotion) === 'system') render(state.payload);
+});
 if (dockHistory) {
   bridge.onLimitHistoryChanged(() => {
     if (!inlineHistory || pendingHistory) return;
