@@ -25,8 +25,18 @@ function releasePlan(tag, manifest, registry, integrity) {
   return semver.gt(version, latest) ? 'publish' : 'older';
 }
 
+function releaseTag(env) {
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
+    if (env.GITHUB_REF !== 'refs/heads/main' || !/^\d+\.\d+\.\d+$/.test(env.REQUESTED_CLI_VERSION)) {
+      throw new Error('Manual CLI publishing requires main and an exact stable version.');
+    }
+    return 'v' + env.REQUESTED_CLI_VERSION;
+  }
+  return env.GITHUB_REF_NAME;
+}
+
 async function main() {
-  const tag = process.env.GITHUB_REF_NAME;
+  const tag = releaseTag(process.env);
   const file = path.join('dist', 'cli', name + '-' + require('../package.json').version + '.tgz');
   const manifest = JSON.parse(execFileSync('tar', ['-xOf', file, 'package/package.json'], { encoding: 'utf8' }));
   const integrity = 'sha512-' + crypto.createHash('sha512').update(fs.readFileSync(file)).digest('base64');
@@ -38,8 +48,8 @@ async function main() {
   }
   console.log(name + ' ' + tag + ' — ' + plan);
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'CLI npm release: **' + plan + '** (' + tag + ')\n');
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, 'plan=' + plan + '\nintegrity=' + integrity + '\n');
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + manifest.version + '\nplan=' + plan + '\nintegrity=' + integrity + '\n');
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { releasePlan };
+module.exports = { releasePlan, releaseTag };

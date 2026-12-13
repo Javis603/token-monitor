@@ -1,11 +1,18 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Publish CLI only from main. Enter the exact package.json version (e.g. 1.2.3)'
+        required: true
+        type: string
   push:
     tags: ['v*']
 
 jobs:
   build:
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       # macOS 26 images ship a current Xcode (26.x); there is no GA macos-27
@@ -458,7 +465,11 @@ jobs:
 
   cli-package:
     needs: release
-    if: github.repository == 'Javis603/token-monitor' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
+    if: >-
+      !cancelled() && github.repository == 'Javis603/token-monitor' &&
+      ((github.event_name == 'push' && needs.release.result == 'success' &&
+        !contains(github.ref_name, '-') && !contains(github.ref_name, '+')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     permissions:
       contents: read
     uses: ./.github/workflows/cli-package.yml
@@ -470,7 +481,8 @@ jobs:
       group: token-monitor-cli-npm
       cancel-in-progress: false
     needs: cli-package
-    if: needs.cli-package.outputs.plan == 'publish'
+    if: >-
+      !cancelled() && needs.cli-package.result == 'success' && needs.cli-package.outputs.plan == 'publish'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -487,14 +499,16 @@ jobs:
       - name: Publish verified CLI with npm trusted publishing
         env:
           EXPECTED_INTEGRITY: ${{ needs.cli-package.outputs.integrity }}
+          CLI_VERSION: ${{ needs.cli-package.outputs.version }}
         run: |
           set -euo pipefail
-          file="token-monitor-cli-${GITHUB_REF_NAME#v}.tgz"
+          version="$CLI_VERSION"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          file="token-monitor-cli-$version.tgz"
           test "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" = "$EXPECTED_INTEGRITY"
           # Another release may have completed while this job was queued.
           latest=$(npm view token-monitor-cli dist-tags.latest --registry=https://registry.npmjs.org --prefer-online)
           [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          version="${GITHUB_REF_NAME#v}"
           if [[ "$latest" == "$version" || "$(printf '%s\n' "$latest" "$version" | sort -V | tail -1)" == "$latest" ]]; then
             echo "Skipping $version because npm latest is already $latest."
             exit 0

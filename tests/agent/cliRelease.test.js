@@ -2,11 +2,22 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { releasePlan } = require('../../scripts/cli-release');
+const { releasePlan, releaseTag } = require('../../scripts/cli-release');
 
 const manifest = { name: 'token-monitor-cli', version: '1.2.3' };
 const registry = { name: manifest.name, versions: {}, 'dist-tags': { latest: '1.2.2' } };
 const plan = data => releasePlan('v1.2.3', manifest, data, 'sha512-test');
+
+test('manual CLI releases require main and confirmation of the packaged version', () => {
+  const env = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', REQUESTED_CLI_VERSION: '1.2.3' };
+  assert.equal(releasePlan(releaseTag(env), manifest, registry), 'publish');
+  assert.equal(releasePlan(releaseTag(env), manifest, null), 'bootstrap');
+  assert.throws(() => releaseTag({ ...env, GITHUB_REF: 'refs/tags/main' }), /requires main/);
+  for (const version of ['', '1.2.3-beta', 'v1.2.3', '1.2.4']) {
+    assert.throws(() => releasePlan(releaseTag({ ...env, REQUESTED_CLI_VERSION: version }), manifest, registry), /stable/);
+  }
+  assert.equal(releaseTag({ ...env, GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'v2.0.0' }), 'v2.0.0');
+});
 
 test('npm publication requires the correct package, stable tag and version', () => {
   assert.equal(plan(null), 'bootstrap');

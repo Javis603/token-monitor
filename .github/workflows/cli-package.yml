@@ -9,6 +9,8 @@ on:
         type: boolean
         default: false
     outputs:
+      version:
+        value: ${{ jobs.package.outputs.version }}
       plan:
         value: ${{ jobs.package.outputs.plan }}
       integrity:
@@ -22,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      version: ${{ steps.registry.outputs.version }}
       plan: ${{ steps.registry.outputs.plan }}
       integrity: ${{ steps.registry.outputs.integrity }}
     steps:
@@ -37,6 +40,8 @@ jobs:
       - run: npm run pack:cli
       - id: registry
         if: inputs.release
+        env:
+          REQUESTED_CLI_VERSION: ${{ github.event.inputs.version }}
         run: node scripts/cli-release.js
       - name: Smoke test the installed CLI
         run: |

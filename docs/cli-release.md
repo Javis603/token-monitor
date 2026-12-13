@@ -33,6 +33,12 @@ In npm package settings, add a GitHub Actions trusted publisher with these exact
 
 Only the isolated `cli-publish` job has OIDC write permission for npm. It verifies the tarball's SHA-512 digest and publishes it with the `latest` tag. No npm token secret is needed. Check the package version and provenance on npm after the first automated release.
 
+## Publish the CLI without a desktop release
+
+After the first npm publication and trusted publisher setup, open **Actions → Release → Run workflow**. Select `main` and enter the exact stable version already in `package.json`, without a leading `v`. This requests a public npm release. Use **Package CLI** for a test build.
+
+The manual Release run skips desktop builds and GitHub Release creation. It shares the tag workflow's CLI tests, registry checks, artifact verification and trusted publisher. It cannot bump the version or overwrite an existing version. Check the run summary for the publication decision.
+
 ## Retries
 
 An identical published version is skipped. Different contents for an existing version fail the job. An older tag cannot intentionally move `latest` backwards. If npm authentication fails, check the trusted publisher settings and rerun the failed job. The desktop release is already public at that point. If a publish may have succeeded despite a network error, compare the registry integrity with the artifact before retrying.
