@@ -2,7 +2,35 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { measureProcesses } = require('../../scripts/desktop-baseline.cjs');
+const { baselineOptions, measureProcesses } = require('../../scripts/desktop-baseline.cjs');
+
+test('the original stress sample has no extra measurements or native tray by default', () => {
+  assert.deepEqual(baselineOptions('changing', {}, 'linux'), {
+    seconds: 30, intervalMs: 500, trayMode: '0', checkpoints: []
+  });
+});
+
+test('recovery includes each requested boundary once, even when stopping between checkpoints', () => {
+  const options = seconds => baselineOptions('changing', {
+    TM_BASELINE_TRAY: 'prepare', TM_BASELINE_INTERVAL_MS: '4000',
+    TM_BASELINE_RECOVERY_SECONDS: String(seconds)
+  }, 'darwin');
+  assert.deepEqual(options(190), { seconds: 30, intervalMs: 4000, trayMode: 'prepare', checkpoints: [10, 60, 190] });
+  assert.deepEqual(options(8).checkpoints, [8]);
+  assert.deepEqual(options(75).checkpoints, [10, 60, 75]);
+  assert.deepEqual(options(1800).checkpoints, [10, 60, 190, 600, 1800]);
+});
+
+test('invalid cadence or tray options cannot silently produce a different workload', () => {
+  for (const env of [
+    { TM_BASELINE_INTERVAL_MS: '0' }, { TM_BASELINE_INTERVAL_MS: '5001' },
+    { TM_BASELINE_RECOVERY_SECONDS: '-1' }, { TM_BASELINE_RECOVERY_SECONDS: '1801' },
+    { TM_BASELINE_TRAY: 'typo' }
+  ]) assert.throws(() => baselineOptions('changing', env, 'darwin'), /choose/);
+  for (const mode of ['prepare', '1']) {
+    assert.throws(() => baselineOptions('changing', { TM_BASELINE_TRAY: mode }, 'win32'), /macOS only/);
+  }
+});
 
 function metric(pid, seconds) {
   return {
