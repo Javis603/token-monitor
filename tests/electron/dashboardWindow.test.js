@@ -1733,7 +1733,7 @@ test('Attribution says "no usage history" only for confirmed zero usage', () => 
 
   context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 0 }, tools: [], models: [] });
   assert.equal(summary.textContent, 'dashboard.empty');
-  assert.equal(ghosts(), 0);
+  assert.equal(ghosts(), 6);
   context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 0, cost: 2.5 }, tools: [], models: [] });
   assert.equal(summary.textContent, '');
 

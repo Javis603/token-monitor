@@ -1187,10 +1187,6 @@ function renderBreakdown(overview) {
   if (els.breakdownSummary) els.breakdownSummary.textContent = !groups.length && confirmedEmpty ? t('dashboard.empty') : '';
   if (groups.length === 0) {
     lastBreakdownStructureSig = '';
-    if (confirmedEmpty) {
-      elsBreakdown.innerHTML = '';
-      return;
-    }
     const ghostGroups = [
       state.breakdownMode !== 'model' ? 'dashboard.stack.client' : '',
       state.breakdownMode !== 'client' ? 'dashboard.stack.model' : ''
