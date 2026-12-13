@@ -515,6 +515,12 @@ const {
   getNativeMaterialState
 } = require('./nativeMaterialVisibility');
 const { createMacLiquidGlass } = require('./macLiquidGlass');
+const {
+  normalizeDashboardBackdrop,
+  normalizeDashboardPatch,
+  normalizeHeatmapMetric,
+  readDashboardPreferences
+} = require('./settings/dashboard.mts');
 const { createDefaultSettings, defaultLimitProviderOrder, HUB_DEFAULT_PORT, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT } = require('./settings/defaults.mts');
 
 if (!app.isPackaged) loadDotEnv();
@@ -624,24 +630,6 @@ function defaultSettings() {
   return createDefaultSettings({ env: process.env, platform: process.platform, getDefaultDeviceId: defaultDeviceId });
 }
 
-function normalizeDashboardStageView(value) {
-  return value === '2d' || value === '3d' ? value : 'flow';
-}
-
-function normalizeDashboardFlowMode(value) {
-  return value === 'stagger' ? 'stagger' : 'sync';
-}
-
-function normalizeDashboardRibbonMode(value) {
-  return value === 'tokens' ? 'tokens' : 'tools';
-}
-
-function normalizeDashboardPeriods(value) {
-  return Array.isArray(value)
-    ? fixedPeriodRangesApi.PERIOD_TAB_OPTIONS.filter(period => value.includes(period))
-    : [];
-}
-
 function resettableSettingsDefaults() {
   const defaults = defaultSettings();
   const keys = [
@@ -686,12 +674,6 @@ function normalizeTokenRateMode(value) {
 
 function normalizeLiveTokenRateScope(value) {
   return value === 'device' ? 'device' : 'all';
-}
-
-function normalizeHeatmapMetric(value, fallback = 'cost') {
-  const next = String(value || '').trim();
-  if (next === 'tokens' || next === 'cost') return next;
-  return fallback === 'tokens' ? 'tokens' : 'cost';
 }
 
 function normalizeHomeActiveDaysWindow(value, fallback = 'all') {
@@ -2029,21 +2011,7 @@ function readSettings() {
     merged.collectionIntervalMs = normalizeCollectionIntervalMs(merged.collectionIntervalMs);
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
     merged.heatmapMetric = normalizeHeatmapMetric(merged.heatmapMetric);
-    merged.dashboardHeatmapMetric = merged.dashboardHeatmapMetric == null ? null : normalizeHeatmapMetric(merged.dashboardHeatmapMetric);
-    merged.dashboardStageView = normalizeDashboardStageView(merged.dashboardStageView);
-    merged.dashboardBackdrop = normalizeDashboardBackdrop(saved.dashboardBackdrop ?? (saved.dashboardFlat === true ? 'solid' : 'inherit'));
-    merged.dashboardWindowBehavior = normalizeWindowBehavior(merged.dashboardWindowBehavior, 'normal');
-    merged.dashboardFlowMode = normalizeDashboardFlowMode(merged.dashboardFlowMode);
-    merged.dashboardShowFlowTooltips = parseBoolean(merged.dashboardShowFlowTooltips, true);
-    merged.dashboardRibbonMode = normalizeDashboardRibbonMode(merged.dashboardRibbonMode);
-    merged.dashboardVisiblePeriods = normalizeDashboardPeriods(merged.dashboardVisiblePeriods);
-    merged.dashboardFollowPeriodTabs = parseBoolean(merged.dashboardFollowPeriodTabs, false);
-    merged.dashboardShowVelocity = parseBoolean(merged.dashboardShowVelocity, true);
-    merged.dashboardShowQuotas = parseBoolean(merged.dashboardShowQuotas, true);
-    merged.dashboardHighlightLowLimits = parseBoolean(merged.dashboardHighlightLowLimits, true);
-    merged.dashboardQuotaProviderOrder = require('./plugins/limits').desktopProviderPreference(
-      merged.dashboardQuotaProviderOrder ?? '', parseLimitProviders
-    );
+    Object.assign(merged, readDashboardPreferences(saved, defaults, process.platform));
     merged.modelRankingMetric = normalizeRankingMetric(merged.modelRankingMetric);
     merged.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(merged.homeActiveDaysWindow);
     merged.showExactHomeTrendTokens = parseBoolean(merged.showExactHomeTrendTokens, false);
@@ -2472,15 +2440,8 @@ function nativeBlurEnabled(source = settings) {
   return floatingBubbleNativeGlassEnabled(source);
 }
 
-function normalizeDashboardBackdrop(value, platform = process.platform) {
-  if (value === 'solid') return value;
-  if (platform === 'darwin' && (value === 'vibrancy' || isLiquidGlassBackdrop(value))) return value;
-  if (platform === 'win32' && ['acrylic', 'mica', 'mica-alt', 'accent'].includes(value)) return value;
-  return 'inherit';
-}
-
 function dashboardMaterialSettings(source) {
-  const mode = normalizeDashboardBackdrop(source.dashboardBackdrop);
+  const mode = normalizeDashboardBackdrop(source.dashboardBackdrop, process.platform);
   if (mode === 'inherit') return source;
   if (mode === 'solid') return { ...source, systemGlass: false };
   return process.platform === 'darwin'
@@ -8626,25 +8587,7 @@ app.whenReady().then(() => {
     if (patch.collectionIntervalMs !== undefined) normalizedPatch.collectionIntervalMs = normalizeCollectionIntervalMs(patch.collectionIntervalMs, settings.collectionIntervalMs);
     if (patch.syncUploadIntervalMs !== undefined) normalizedPatch.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs, settings.syncUploadIntervalMs);
     if (patch.heatmapMetric !== undefined) normalizedPatch.heatmapMetric = normalizeHeatmapMetric(patch.heatmapMetric, settings.heatmapMetric);
-    if (patch.dashboardHeatmapMetric !== undefined) {
-      normalizedPatch.dashboardHeatmapMetric = patch.dashboardHeatmapMetric === null ? null : normalizeHeatmapMetric(patch.dashboardHeatmapMetric);
-    }
-    if (patch.dashboardWindowBehavior !== undefined) {
-      normalizedPatch.dashboardWindowBehavior = normalizeWindowBehavior(patch.dashboardWindowBehavior, 'normal');
-    }
-    if (patch.dashboardBackdrop !== undefined) normalizedPatch.dashboardBackdrop = normalizeDashboardBackdrop(patch.dashboardBackdrop);
-    if (patch.dashboardStageView !== undefined) normalizedPatch.dashboardStageView = normalizeDashboardStageView(patch.dashboardStageView);
-    if (patch.dashboardFlowMode !== undefined) normalizedPatch.dashboardFlowMode = normalizeDashboardFlowMode(patch.dashboardFlowMode);
-    if (patch.dashboardRibbonMode !== undefined) normalizedPatch.dashboardRibbonMode = normalizeDashboardRibbonMode(patch.dashboardRibbonMode);
-    if (patch.dashboardQuotaProviderOrder !== undefined) {
-      normalizedPatch.dashboardQuotaProviderOrder = require('./plugins/limits').desktopProviderPreference(
-        patch.dashboardQuotaProviderOrder ?? '', parseLimitProviders
-      );
-    }
-    if (patch.dashboardVisiblePeriods !== undefined) normalizedPatch.dashboardVisiblePeriods = normalizeDashboardPeriods(patch.dashboardVisiblePeriods);
-    for (const key of ['dashboardFollowPeriodTabs', 'dashboardShowVelocity', 'dashboardShowQuotas', 'dashboardShowFlowTooltips', 'dashboardHighlightLowLimits']) {
-      if (patch[key] !== undefined) normalizedPatch[key] = parseBoolean(patch[key], settings[key]);
-    }
+    Object.assign(normalizedPatch, normalizeDashboardPatch(patch, settings, process.platform));
     if (patch.homeActiveDaysWindow !== undefined) normalizedPatch.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(patch.homeActiveDaysWindow, settings.homeActiveDaysWindow);
     if (patch.sessionContextMetric !== undefined) normalizedPatch.sessionContextMetric = normalizeSessionContextMetric(patch.sessionContextMetric, settings.sessionContextMetric);
     // The history card writes its own window choice per provider; anything else
