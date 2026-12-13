@@ -11349,6 +11349,7 @@ function handleDocumentHoverLeave() {
 }
 
 let floatingBubbleDrag = null;
+let pendingBubbleDrop = null;
 
 function floatingBubblePointerOffset(event) {
   const rect = els.floatingBubbleTab?.getBoundingClientRect?.();
@@ -11377,6 +11378,7 @@ function finishFloatingBubbleDrag(pointerId) {
 
 function handleFloatingBubblePointerDown(event) {
   if (!state.floatingBubble.collapsed || event.button !== 0) return;
+  pendingBubbleDrop = null;
   clearHoverRevealTimer();
   floatingBubbleDrag = {
     pointerId: event.pointerId,
@@ -11403,6 +11405,11 @@ function handleFloatingBubblePointerMove(event) {
   if (firstMove && event.pointerType === 'mouse' && state.appInfo?.platform === 'win32') {
     drag.native = true;
     window.tokenMonitor.dragWindowsBubble(drag.offset).catch(() => false).then(handled => {
+      if (pendingBubbleDrop === drag) {
+        pendingBubbleDrop = null;
+        if (!handled) moveBubbleToCursor(drag);
+        return;
+      }
       if (floatingBubbleDrag !== drag) return;
       drag.native = false;
       if (handled) {
@@ -11428,7 +11435,14 @@ function handleFloatingBubblePointerUp(event) {
   if (!drag.moved) window.tokenMonitor.expandFloatingBubble?.();
   else {
     suppressHoverRevealUntilReentry = true;
-    if (!drag.native) moveBubbleToCursor(drag);
+    if (drag.native) {
+      // The button may already be up when main checks it. Save the release
+      // point now, before the cursor can move away during the IPC round trip.
+      drag.offset = { ...drag.offset, dropX: event.screenX, dropY: event.screenY };
+      pendingBubbleDrop = drag;
+    } else {
+      moveBubbleToCursor(drag);
+    }
   }
   event.preventDefault();
 }

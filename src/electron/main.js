@@ -9531,19 +9531,20 @@ app.whenReady().then(() => {
       Object.hasOwn(delta, 'offsetRatioX') ||
       Object.hasOwn(delta, 'offsetRatioY')
     );
-    const cursor = hasDragOffset && typeof screen.getCursorScreenPoint === 'function'
-      ? screen.getCursorScreenPoint()
-      : null;
+    const drop = Number.isFinite(delta?.dropX) && Number.isFinite(delta?.dropY)
+      ? { x: Math.round(delta.dropX), y: Math.round(delta.dropY) } : null;
+    const cursor = drop || (hasDragOffset && typeof screen.getCursorScreenPoint === 'function'
+      ? screen.getCursorScreenPoint() : null);
     const display = (cursor && displayForPoint(cursor)) || displayForBounds(current);
     if (!display) return false;
     const collapsedArea = collapsedAreaForDisplay(display);
     const margin = collapsedMargin();
     const target = cursor
-      ? dragFloatingBubbleBounds(current, collapsedArea, cursor, delta, margin)
+      ? dragFloatingBubbleBounds(drop ? { ...current, ...floatingBubbleState.contentSize } : current, collapsedArea, cursor, delta, margin)
       : moveFloatingBubbleBounds(current, collapsedArea, delta, margin);
     if (!target) return false;
     updateBubblePosition(target, collapsedArea);
-    if (target.width === current.width && target.height === current.height && typeof mainWindow.setPosition === 'function') {
+    if (!drop && target.width === current.width && target.height === current.height && typeof mainWindow.setPosition === 'function') {
       mainWindow.setPosition(target.x, target.y, false);
     } else {
       mainWindow.setBounds(target);

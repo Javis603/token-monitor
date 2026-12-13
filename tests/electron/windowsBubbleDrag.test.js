@@ -74,6 +74,23 @@ test('one Windows drag replaces per-pointer moves, including the final pointerup
   assert.deepEqual(calls, ['native']);
 });
 
+test('a quick release before Windows declines uses the drop point unless another gesture started', async () => {
+  for (const superseded of [false, true]) {
+    const { send, native, context } = renderer();
+    const drops = [];
+    context.window.tokenMonitor.moveFloatingBubble = offset => drops.push([offset.dropX, offset.dropY]);
+    send('Move', 15);
+    send('Up', 32);
+    if (superseded) {
+      send('Down', 40);
+      send('Up', 40);
+    }
+    native.resolve(false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(drops, superseded ? [] : [[32, 20]]);
+  }
+});
+
 test('a click still expands, and fallback tracks the pointer without retrying native drag', async () => {
   const click = renderer();
   click.send('Move', 13);
