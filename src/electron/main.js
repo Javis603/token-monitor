@@ -485,6 +485,7 @@ const { DERIVED_PERIODS: EDGE_DOCK_DERIVED_PERIODS, normalizeEdgeDockItems } = r
 const fixedPeriodRangesApi = require('./renderer/fixedPeriodRanges');
 const { normalizeBackgroundImageOpacity } = require('./renderer/glassRendering');
 const tokenRateApi = require('./renderer/tokenRatePresentation');
+const { createDesktopLiveRates } = require('./liveRate/desktopLiveRates.mts');
 const { toPolygons } = require('./renderer/edgeDock/shapes');
 const { rasterizeMask } = require('./edgeDock/mask');
 const { NOTCH_BLUR_ALPHA, NOTCH_BLUR_RADIUS, NOTCH_BLUR_STRENGTH, notchBlurMask } = require('./notch/blur');
@@ -5968,11 +5969,8 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
 }
 
 // A display scope owns one sample and history, even when several windows read it.
-const DESKTOP_LIVE_RATE_ACTIVE_MS = 8000;
-const DESKTOP_LIVE_RATE_CLEAR_MS = 3 * 60 * 1000;
-const desktopLiveRateScopes = new Map();
+const projectDesktopLiveRates = createDesktopLiveRates(Date.now);
 const emptyDesktopLiveRate = { sample: null, history: [] };
-let desktopLiveRateAliases = '';
 let desktopLiveRateTimer = null;
 let desktopLiveRate = emptyDesktopLiveRate;
 let desktopLiveRateKey = '';
@@ -5999,114 +5997,24 @@ function edgeDockShowsLiveRate() {
   ));
 }
 
-function desktopLiveRateSample(scope, entries, context, { accounting, aliasesChanged, historyEnabled }) {
-  let state = desktopLiveRateScopes.get(scope);
-  if (!state) {
-    state = {
-      // Both the history and the expiry timer use epoch time.
-      tracker: tokenRateApi.createLiveTokenRateGroupTracker({
-        now: Date.now,
-        activeMs: DESKTOP_LIVE_RATE_ACTIVE_MS,
-        clearMs: DESKTOP_LIVE_RATE_CLEAR_MS
-      }),
-      history: tokenRateApi.createLiveTokenRateHistory(),
-      context: null
-    };
-    desktopLiveRateScopes.set(scope, state);
-  }
-  if (state.context !== context) {
-    state.context = context;
-    state.tracker.reset(entries);
-    state.history.reset();
-  } else if (accounting) {
-    const result = state.tracker.observe(entries);
-    if (result.changed && !result.sample) state.history.reset();
-    if (historyEnabled) state.history.observe(result.sample);
-  } else if (aliasesChanged) {
-    // Keep the displayed reading while updating the next model-delta baseline.
-    state.tracker.observe(entries);
-  }
-  if (!historyEnabled) state.history.reset();
-  return { sample: state.tracker.getSample(), history: state.history.getSamples() };
+function desktopLiveRateDemand() {
+  if (settings?.showLiveTokenRate === true) return 'history';
+  if (!edgeDockShowsLiveRate()) return 'none';
+  const chart = settings?.edgeDockEnabled !== false
+    && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate');
+  return chart ? 'history' : 'sample';
 }
 
-function projectDesktopLiveRates(stats, source, accounting, dashboardEnabled) {
-  const showWidget = settings?.showLiveTokenRate === true;
-  const dockEnabled = showWidget || edgeDockShowsLiveRate();
-  const requested = new Map();
-  const devices = new Set();
-  let allScope;
-  let localScope;
-  let desktopScope;
-  if (stats && (dockEnabled || dashboardEnabled)) {
-    const hubMode = settings?.hubMode;
-    const deviceId = settings?.deviceId;
-    const syncMode = tokenRateApi.isSharedSyncMode(hubMode);
-    const visibleStats = electronPresentationStats(stats);
-    const local = tokenRateApi.selectLiveTokenRatePeriods(visibleStats, deviceId, hubMode, 'device');
-    localScope = local.source;
-    const all = syncMode && (dashboardEnabled || settings?.liveTokenRateScope !== 'device')
-      ? tokenRateApi.selectLiveTokenRatePeriods(visibleStats, deviceId, hubMode, 'all')
-      : local;
-    if (dashboardEnabled) {
-      allScope = all.source;
-      requested.set(allScope, { entries: all.entries, historyEnabled: true });
-      for (const entry of all.entries) {
-        devices.add(entry.id);
-        requested.set(entry.id, { entries: [entry], historyEnabled: true });
-      }
-      // Use the same single-device selection as the dock, including when the
-      // all-devices selection has filtered a stale local device.
-      devices.add(local.source);
-      requested.set(local.source, { entries: local.entries, historyEnabled: true });
-    }
-    if (dockEnabled) {
-      const selection = settings?.liveTokenRateScope === 'device' ? local : all;
-      desktopScope = selection.source;
-      if (!requested.has(desktopScope)) {
-        const historyEnabled = showWidget || (settings?.edgeDockEnabled !== false
-          && settings?.edgeDockItems?.some(item => item.type === 'stat' && item.metric === 'liveRate'));
-        requested.set(desktopScope, { entries: selection.entries, historyEnabled });
-      }
-    }
-  }
-
-  for (const key of desktopLiveRateScopes.keys()) {
-    if (!requested.has(key)) desktopLiveRateScopes.delete(key);
-  }
-  const localDevice = stats?.devices?.find(device => device.deviceId === settings?.deviceId);
-  const collectedClients = Array.isArray(localDevice?.trackedClients) ? [...localDevice.trackedClients].sort().join(',') : '';
-  // The local scope can switch from aggregate counters to the device's own counters.
-  const usesAggregateFallback = !tokenRateApi.isSharedSyncMode(settings?.hubMode) && !localDevice?.periods?.today;
-  const localContext = JSON.stringify([source, collectedClients, usesAggregateFallback]);
-  const aliases = JSON.stringify([settings?.modelAliases, settings?.modelAliasGrouping]);
-  const aliasesChanged = aliases !== desktopLiveRateAliases;
-  desktopLiveRateAliases = aliases;
-  const readings = new Map();
-  for (const [key, { entries, historyEnabled }] of requested) {
-    const remoteDevice = devices.has(key) && key !== localScope;
-    const context = remoteDevice ? source : localContext;
-    readings.set(key, desktopLiveRateSample(key, entries, context, { accounting, aliasesChanged, historyEnabled }));
-  }
-
+function scheduleDesktopLiveRateExpiry(expiresAt) {
   if (desktopLiveRateTimer) clearTimeout(desktopLiveRateTimer);
   desktopLiveRateTimer = null;
   // Repaint when a headline goes idle or clears, or a chart point expires.
-  const expiresAt = Math.min(...[...desktopLiveRateScopes.values()].flatMap(({ tracker, history }) =>
-    [tracker.nextExpiryAt(), history.nextExpiryAt()].filter(Boolean)));
   if (Number.isFinite(expiresAt)) {
     desktopLiveRateTimer = setTimeout(() => {
       desktopLiveRateTimer = null;
       repaintDockSurfaces();
     }, Math.max(0, expiresAt - Date.now()) + 20);
   }
-  return {
-    desktop: readings.get(desktopScope) || emptyDesktopLiveRate,
-    dashboard: {
-      all: readings.get(allScope) || emptyDesktopLiveRate,
-      devices: Object.fromEntries([...devices].map(key => [key.slice('device:'.length), readings.get(key)]))
-    }
-  };
 }
 
 function sendDesktopLiveRateToWidget() {
@@ -6134,8 +6042,21 @@ function updateDesktopLiveRate(
   const acceptAccounting = accounting && !(mode === 'local' && stats?.nativeRangesPending === true);
   if (acceptAccounting) desktopLiveRateAccounting = stats ? { source, stats } : null;
   else if (!stats || desktopLiveRateAccounting?.source !== source) desktopLiveRateAccounting = null;
-  const dashboardEnabled = settings?.dashboardShowVelocity !== false && dashboardWindow && !dashboardWindow.isDestroyed();
-  const { desktop, dashboard } = projectDesktopLiveRates(desktopLiveRateAccounting?.stats, source, acceptAccounting, dashboardEnabled);
+  const dashboardEnabled = settings?.dashboardShowVelocity !== false && !!dashboardWindow && !dashboardWindow.isDestroyed();
+  const demand = desktopLiveRateDemand();
+  const accepted = desktopLiveRateAccounting?.stats;
+  const { desktop, dashboard, expiresAt } = projectDesktopLiveRates({
+    stats: accepted && (demand !== 'none' || dashboardEnabled) ? electronPresentationStats(accepted) : null,
+    deviceId: settings?.deviceId,
+    hubMode: settings?.hubMode,
+    source,
+    aliases: JSON.stringify([settings?.modelAliases, settings?.modelAliasGrouping]),
+    accounting: acceptAccounting,
+    desktop: demand,
+    deviceOnly: settings?.liveTokenRateScope === 'device',
+    dashboardEnabled
+  });
+  scheduleDesktopLiveRateExpiry(expiresAt);
   const key = JSON.stringify(desktop);
   const changed = key !== desktopLiveRateKey;
   if (changed) {

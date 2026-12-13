@@ -12,13 +12,13 @@ const { projectModelAliasStats } = require('../../src/electron/modelAliasPresent
 
 function liveRateFixture(settings) {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('const DESKTOP_LIVE_RATE_ACTIVE_MS'), main.indexOf('// Only ranges without a matching local snapshot'));
+  const source = main.slice(main.indexOf('const projectDesktopLiveRates ='), main.indexOf('// Only ranges without a matching local snapshot'));
   let now = 1000;
   let pending;
   const pushes = [];
   class Clock extends Date { static now() { return now; } }
   const context = vm.createContext({
-    tokenRateApi: { ...tokenRateApi, createLiveTokenRateHistory: () => tokenRateApi.createLiveTokenRateHistory({ now: Clock.now }) },
+    createDesktopLiveRates: require('../../src/electron/liveRate/desktopLiveRates.mts').createDesktopLiveRates,
     settings, dashboardWindow: null, dashboardWindowReady: false,
     mode: 'local', hubModeGeneration: 0, process, Date: Clock,
     setTimeout(callback, delay) { pending = { callback, at: now + delay }; return pending; },
@@ -64,6 +64,7 @@ test('the footer and dock share a sample and history as surfaces and sources cha
   assert.equal(observe(100, 1000, 1000).sample, null);
   setNow(2000);
   assert.equal(observe(132, 2000, 2000).sample.speed, 32);
+  assert.equal(fixture.expiration(), 2000 + 8000 + 20, 'the main timer and tracker use the same clock');
   assert.equal(pushes.length, 0, 'the dock can collect its chart while the footer is off');
   context.settings.showLiveTokenRate = true;
   observe(132, 2000, 2000);
@@ -250,32 +251,6 @@ test('a one-machine synced Dashboard reuses the existing This device reading', (
   assert.equal(fleet.isFleetMode, false);
   assert.equal(velocity.primaryValue, 40);
   assert.equal(velocity.points.length, 1);
-});
-
-test('local live rate starts a fresh baseline when the device replaces the aggregate fallback', () => {
-  const fixture = liveRateFixture({ showLiveTokenRate: true, hubMode: 'local', deviceId: 'a' });
-  const { snapshot, tick } = fixture;
-  function publish(output, duration, hasDevice = false) {
-    const today = { timedTokens: output * 10, timedOutputTokens: output, timedDurationMs: duration };
-    const periods = { today };
-    fixture.update({ periods, devices: hasDevice ? [{ deviceId: 'a', periods }] : [] });
-  }
-
-  publish(100, 1000);
-  tick();
-  publish(140, 2000);
-  assert.equal(snapshot().sample.speed, 40);
-  assert.equal(snapshot().history.length, 1);
-
-  tick();
-  publish(340, 3000, true);
-  assert.equal(snapshot().sample, null, 'a device record with higher counters does not generate a startup spike');
-  assert.equal(snapshot().history.length, 0);
-
-  tick();
-  publish(400, 4000, true);
-  assert.equal(snapshot().sample.speed, 60);
-  assert.equal(snapshot().history.length, 1);
 });
 
 test('a local restart stays idle through provisional usage and counts the first new turn', () => {

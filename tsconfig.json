@@ -1,6 +1,9 @@
 {
   "compilerOptions": {
     "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
     "allowJs": true,
     "checkJs": false,
     "strict": true,
@@ -10,7 +13,8 @@
     "skipLibCheck": true
   },
   "include": [
-    "src/**/*.js"
+    "src/**/*.js",
+    "src/**/*.mts"
   ],
   "exclude": [
     "worker",

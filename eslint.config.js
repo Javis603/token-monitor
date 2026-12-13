@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { stripTypeScriptTypes } = require('node:module');
 const js = require('@eslint/js');
 const globals = require('globals');
 const { includeIgnoreFile } = require('@eslint/compat');
@@ -21,6 +22,17 @@ module.exports = [
     languageOptions: {
       sourceType: 'commonjs',
       globals: { ...globals.node, window: 'readonly', self: 'readonly' },
+    },
+  },
+
+  {
+    // Lint the JavaScript Node runs. Strip mode preserves source positions.
+    // Leave fixes disabled on processed text; tsc checks the original types.
+    files: ['src/**/*.mts'],
+    languageOptions: { sourceType: 'module' },
+    processor: {
+      preprocess: source => [stripTypeScriptTypes(source)],
+      postprocess: messages => messages.flat(),
     },
   },
 
