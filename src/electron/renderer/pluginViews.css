@@ -94,6 +94,7 @@ select.tm-ui-select {
   outline-offset: 2px;
 }
 .tm-ui-segments {
+  isolation: isolate;
   display: inline-flex;
   flex-wrap: wrap;
   gap: 2px;
@@ -118,14 +119,32 @@ input.tm-ui-radio { position: absolute; margin: 0; padding: 0; border: 0; width:
 .tm-ui-radio:checked + span {
   opacity: 1;
   color: var(--plugin-accent);
+}
+.tm-ui-indicator {
+  max-width: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform: translate3d(0, 0, 0);
+  pointer-events: none;
+  z-index: -1;
+  border: 1px solid transparent;
+  border-radius: var(--pv-radius, 6px);
+}
+/* Direct changes to radio.checked need no synthetic input event. */
+.tm-ui-radio:not(:checked) ~ .tm-ui-indicator { visibility: hidden; }
+.tm-ui-indicator,
+.tm-ui-radio:checked + span:not(:has(+ .tm-ui-indicator)) {
   border-color: rgba(var(--line-rgb), .13);
   background: rgba(var(--overlay-rgb), .11);
   box-shadow: inset 0 1px 0 rgba(var(--overlay-rgb), .08);
 }
 [data-pv-corners="rounded"] .tm-ui-segments { border-radius: 9px; }
-[data-pv-corners="rounded"] .tm-ui-caption { border-radius: 6px; }
-.native-liquid-glass :is(.tm-ui-segments, .tm-ui-caption) { border-radius: 999px; }
-.native-liquid-glass :is(.tm-ui-segments, .tm-ui-radio:checked + span) { box-shadow: var(--liquid-glass-specular); }
+[data-pv-corners="rounded"] :is(.tm-ui-caption, .tm-ui-indicator) { border-radius: 6px; }
+.native-liquid-glass :is(.tm-ui-segments, .tm-ui-caption, .tm-ui-indicator) { border-radius: 999px; }
+.native-liquid-glass :is(.tm-ui-segments, .tm-ui-indicator, .tm-ui-radio:checked + span:not(:has(+ .tm-ui-indicator))) { box-shadow: var(--liquid-glass-specular); }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion="on"]) :is(.tm-ui-caption, .tm-ui-button) {
     transition: opacity 140ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;

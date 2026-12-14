@@ -116,8 +116,49 @@ export function activate({ ui }) {
 }`);
     await manage("tokenMonitor.plugins.importPackage('directory').then(p => tokenMonitor.plugins.install(p.token, {trustInstall:true}))");
     await wait("!!document.querySelector('.dash-plugin-tab')");
-    await js("document.querySelector('.dash-plugin-tab').click()");
+    // A plugin page used to cancel every native tab transition in its layout pass.
+    await js("applyReduceMotionPreference('off')");
+    const slide = async (target, indicator) => {
+      const duration = await js(`(async () => {
+        const marker = document.querySelector('${indicator}');
+        marker.getAnimations().forEach(animation => animation.finish());
+        document.querySelector('${target}').click();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const move = marker.getAnimations().find(animation => animation.transitionProperty === 'transform');
+        return move?.effect.getTiming().duration ?? 0;
+      })()`);
+      assert.equal(duration, 220, target);
+    };
+    await slide('#periodSelect .seg-btn:not(.active)', '#periodSelect .seg-indicator');
+    await slide('#periodSelect [data-period=today]', '#periodSelect .seg-indicator');
+    await slide('#trendsTab', '.dash-tabs .seg-indicator');
+    await slide('#activityTab', '.dash-tabs .seg-indicator');
+    await slide('.dash-plugin-tab', '.dash-tabs .seg-indicator');
     await wait("!!dashPluginPane.querySelector('.tm-ui-toolbar .select-control-trigger')");
+    await slide('#dashPluginPane .tm-ui-radio[value=month]', '#dashPluginPane .tm-ui-indicator');
+    // A plugin can reset the selection without dispatching input or change.
+    assert.ok(await js(`(() => {
+      const group = dashPluginPane.querySelector('.tm-ui-segments');
+      const day = group.querySelector('[value=day]');
+      const year = group.querySelector('[value=year]');
+      const marker = group.querySelector('.tm-ui-indicator');
+      marker.getAnimations().forEach(a => a.finish());
+      let events = 0;
+      const count = () => events++;
+      group.addEventListener('input', count);
+      group.addEventListener('change', count);
+      day.checked = true;
+      group.removeEventListener('input', count);
+      group.removeEventListener('change', count);
+      const start = day.parentElement.getBoundingClientRect().left;
+      year.disabled = false;
+      year.click();
+      const from = marker.getBoundingClientRect().left;
+      marker.getAnimations().forEach(a => a.finish());
+      year.disabled = true;
+      return !events && year.checked && Math.abs(from - start) < 1;
+    })()`), 'slide starts at the programmatically selected day');
+    await slide('#dashPluginPane .tm-ui-radio[value=day]', '#dashPluginPane .tm-ui-indicator');
     await js("window.kitNode = s => dashPluginPane.querySelector(s); kitNode('.tm-ui-radio').focus()");
     dash.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Right' });
     dash.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Right' });
@@ -174,7 +215,7 @@ export function activate({ ui }) {
     };
     await compareStyles('.tm-ui-card', '.dash-glass-card', ['backgroundColor', 'borderColor', 'borderRadius', 'padding']);
     await compareStyles('.tm-ui-title', '.dash-section-title', ['fontWeight', 'fontSize', 'letterSpacing', 'opacity']);
-    await compareStyles('.tm-ui-radio:checked + span', '#periodSelect .seg-indicator', ['backgroundColor', 'boxShadow', 'borderColor']);
+    await compareStyles('.tm-ui-indicator', '#periodSelect .seg-indicator', ['backgroundColor', 'boxShadow', 'borderColor']);
     await compareStyles('.tm-ui-search', '#dashTrendFilterSearch', ['padding', 'backgroundColor', 'borderRadius']);
     assert.equal(await js("getComputedStyle(kitNode('.tm-ui-table th')).backgroundColor"), 'rgba(0, 0, 0, 0)');
     dash.webContents.send('appearance:nativeMaterial', { colorScheme: 'light' });
@@ -200,7 +241,14 @@ export function activate({ ui }) {
     }
     await js("document.getElementById('dashTooltip').hidePopover(); kitNode('.tm-ui-search').blur()");
     await wait('!' + inputHint);
-    await js("document.documentElement.dataset.reduceMotion = 'on'; kitNode('.tm-ui-card').style.width = '320px'");
+    await js("applyReduceMotionPreference('on'); kitNode('.tm-ui-card').style.width = '320px'");
+    assert.equal(await js("kitNode('.tm-ui-radio:checked').value"), 'day');
+    await js("kitNode('.tm-ui-radio[value=month]').click()");
+    assert.equal(await js("kitNode('.tm-ui-radio:checked').value"), 'month');
+    assert.ok(await js("kitNode('.tm-ui-indicator').getAnimations().every(a => a.effect.getTiming().duration < 1)"));
+    await wait("kitNode('.tm-ui-indicator').getAnimations().length === 0");
+    assert.ok(await js("kitNode('.tm-ui-indicator').parentElement === kitNode('.tm-ui-radio:checked').parentElement"));
+    assert.ok(await js("parseFloat(getComputedStyle(kitNode('.tm-ui-indicator')).transitionDuration) < .001"));
     assert.ok(await js("kitNode('.tm-ui-card').scrollWidth <= kitNode('.tm-ui-card').clientWidth"));
     assert.ok(await js("parseFloat(getComputedStyle(kitNode('.tm-ui-caption')).transitionDuration) < .001"));
     assert.ok(await js("parseFloat(getComputedStyle(kitNode('.tm-ui-tooltip')).transitionDuration) < .001"));

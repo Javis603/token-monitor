@@ -48,7 +48,7 @@ function createDashboardPlugins({ state, t, syncSegIndicator }) {
   }
 
   // Keep overflow tabs measurable without letting them consume header space.
-  function layoutTabs() {
+  function layoutTabs({ animate = false } = {}) {
     if (!pages.length) return;
     const style = getComputedStyle(navigation);
     const gap = parseFloat(style.columnGap);
@@ -77,9 +77,9 @@ function createDashboardPlugins({ state, t, syncSegIndicator }) {
     more.classList.toggle('active', active >= 0 && !showActive);
     more.setAttribute('aria-label', t('settings.edgeDock.moreOptions'));
     if (!overflow) menu.hidePopover();
-    syncSegIndicator(navigation, { animate: false });
+    syncSegIndicator(navigation, { animate });
   }
-  const resize = new ResizeObserver(layoutTabs);
+  const resize = new ResizeObserver(() => layoutTabs());
   resize.observe(center);
   resize.observe(periods);
   for (const tab of builtins) resize.observe(tab);
@@ -115,7 +115,7 @@ function createDashboardPlugins({ state, t, syncSegIndicator }) {
       option.addEventListener('click', () => {
         menu.hidePopover();
         title.click();
-        layoutTabs();
+        layoutTabs({ animate: true });
         (title.classList.contains('is-overflow') ? more : title).focus();
       });
       resize.observe(title);
@@ -244,12 +244,14 @@ function createDashboardPlugins({ state, t, syncSegIndicator }) {
     for (const picker of pickers) picker.destroy();
     void host.dispose();
   }, { once: true });
-  let contextKey;
+  let contextKey, previousTab = state.tab;
   return { sync() {
     const key = JSON.stringify([state.periodKey, state.selectedDeviceId, state.settings?.hubMode, state.locale, state.tab, state.stats?.snapshot?.source]);
     if (contextKey === key) return;
     contextKey = key;
-    layoutTabs();
+    // A layout-only snap during a tab change cancels the transition started by Dashboard.
+    layoutTabs({ animate: previousTab !== state.tab });
+    previousTab = state.tab;
     host.refreshContext();
     refresh();
   } };

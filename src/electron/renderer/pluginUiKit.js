@@ -149,12 +149,47 @@ const pluginUiKit = {
       group.setAttribute('aria-label', label);
       const name = 'tm-ui-' + crypto.randomUUID();
       const selected = options.find(item => item.value === value) ?? options.find(item => !item.disabled);
+      const indicator = element('span', 'indicator');
+      indicator.setAttribute('aria-hidden', 'true');
+      const checked = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+      const setChecked = checked?.set;
       for (const item of options) {
         const radio = field('radio', item);
         radio.name = name;
         radio.checked = item === selected;
-        group.append(element('label', 'segment', radio, element('span', 'caption', item.label)));
+        const label = element('label', 'segment', radio, element('span', 'caption', item.label));
+        group.append(label);
+        // Direct checked writes are silent. Delegate to the native accessor on
+        // these radios only, keeping the next slide's origin in sync.
+        if (setChecked) Object.defineProperty(radio, 'checked', {
+          ...checked,
+          set(value) {
+            setChecked.call(this, value);
+            if (this.checked && indicator.parentElement !== label) label.append(indicator);
+            else if (!this.checked && indicator.parentElement === label) indicator.remove();
+          }
+        });
       }
+      // Keep the resting indicator inside its label so flex wrapping, zoom and
+      // font changes need no document listeners or resize observers.
+      group.querySelector('input:checked')?.parentElement?.append(indicator);
+      group.addEventListener('input', () => {
+        const next = group.querySelector('input:checked')?.parentElement;
+        if (!next || next === indicator.parentElement) return;
+        const from = indicator.getBoundingClientRect();
+        next.append(indicator);
+        const to = next.getBoundingClientRect();
+        if (!from.width || !to.width) return;
+        indicator.style.transition = 'none';
+        indicator.style.transform = `translate3d(${from.left - to.left}px, ${from.top - to.top}px, 0)`;
+        indicator.style.width = from.width + 'px';
+        indicator.style.height = from.height + 'px';
+        void indicator.offsetWidth;
+        indicator.style.removeProperty('transition');
+        indicator.style.removeProperty('transform');
+        indicator.style.removeProperty('width');
+        indicator.style.removeProperty('height');
+      });
       return group;
     }
 
