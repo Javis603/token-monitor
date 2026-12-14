@@ -103,11 +103,16 @@ Without a saved role, `tm` recognizes an Agent by its saved profile or Hub URL, 
 You can keep using `npm run tm`, `npm run agent` and `npm run hub` with the checkout’s `.env`. Installing the npm CLI does not move your data.
 
 - **Agent** · Stop the old Agent first. Use the same OS user, data directory and device ID to keep your local state and Hub record. If you set `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your environment variables to the new process or run `tm setup`.
-- **Hub** · Stop the old server first. For a single run, use `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with your actual path and existing network settings. Flags apply only to that run.
+- **Hub** · Stop the old server and back up its data file. **Check title sync before the first start.** Starting the Hub with title sync off removes stored session titles. The installed CLI does not load the checkout’s `.env`. If title sync was enabled there, keep it enabled during setup or pass `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` to the new process.
 
-  For future starts, run `tm setup` and select **Hub**. Then open `tm settings` to save the original database path under **Hub database** and check the host, port and shared secret under **Hub connection**. Save before starting `tm`.
+### Reuse the Hub data file
 
-  For a service, you can instead set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` in the service environment. Without the secret, remote Agents cannot connect.
+Run `tm setup`, select **Hub** and match the old network settings. At **Allow devices to sync session titles?**, choose the old Hub’s setting. Save, then check the host, port and shared secret under **Hub connection** in `tm settings`. Without the secret, remote Agents cannot connect.
+
+- **SQLite** · In `tm settings`, set **Hub database** to the absolute path of the original `.sqlite` file. Save before starting `tm`.
+- **Legacy JSON** · **Hub database** only accepts SQLite paths. Set `TOKEN_MONITOR_DATA_FILE` to the absolute path of the original `.json` file on every start.
+
+For a service, set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` and `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the service environment. For a single run, `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` overrides the data path only for that run. Keep the same network and title settings in effect.
 
 ## Updates
 
