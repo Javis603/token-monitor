@@ -16087,7 +16087,10 @@ async function togglePinnedBreakdownRow(target) {
   const next = rowPinPreferencesApi.togglePinnedRowKey(effectivePinnedKeys(field), target);
   if (state.settings) state.settings = { ...state.settings, [field]: next };
   const saving = saveSettings({ [field]: next });
-  if (state.breakdown === 'session') state.sessionPage = 0;
+  if (state.breakdown === 'session') {
+    state.sessionPage = 0;
+    state.searchRowsCache = null;
+  }
   render();
   try {
     await saving;
@@ -16739,6 +16742,7 @@ els.sessionSortToggle.addEventListener('click', () => {
   } else {
     state.sessionSort = state.sessionSort === 'tokens' ? 'recent' : 'tokens';
     state.sessionPage = 0;
+    state.searchRowsCache = null;
   }
   els.breakdown.scrollTop = 0;
   render();

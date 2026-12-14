@@ -1482,3 +1482,34 @@ test('multi-rollout conversation pins stay stable across periods with disjoint r
   const dec13Alias = sessionListRows(sessionRowsForPeriod({ sessions: dec13Sessions }), { sortBy: 'tokens', pinnedKeys: ['session:codex:c'] });
   assert.deepEqual(dec13Alias.map((row) => row.key), ['session-group:subagents:t3:thread-1', 'session:claude:other']);
 });
+
+test('saved Codex native pin stays matched and cleans up cleanly once a T3 thread links', () => {
+  const { isRowPinned, togglePinnedRowKey } = require('../../src/electron/renderer/rowPinPreferences');
+  const beforeLink = {
+    'codex:n1': { client: 'codex', sessionId: 'n1', nativeSessionId: 'N', totalTokens: 50, costUsd: 0.5, lastUsedAt: '2026-12-14T09:00:00Z' },
+    'claude:big': { client: 'claude', sessionId: 'big', totalTokens: 5000, costUsd: 5, lastUsedAt: '2026-12-14T10:00:00Z' }
+  };
+  const standaloneBefore = sessionListRows(sessionRowsForPeriod({ sessions: beforeLink }), { sortBy: 'tokens' });
+  const savedPins = togglePinnedRowKey([], standaloneBefore.find((row) => row.key === 'session:codex:n1'));
+  assert.deepEqual(savedPins, ['session-group:subagents:codex:N']);
+
+  // Later collector tick adds t3ThreadId=T on standalone row.
+  const afterStandaloneLink = {
+    'codex:n1': { ...beforeLink['codex:n1'], t3ThreadId: 'T' },
+    'claude:big': beforeLink['claude:big']
+  };
+  const linkedStandalone = sessionListRows(sessionRowsForPeriod({ sessions: afterStandaloneLink }), { sortBy: 'tokens', pinnedKeys: savedPins });
+  assert.equal(linkedStandalone[0].key, 'session:codex:n1');
+  assert.equal(isRowPinned(savedPins, linkedStandalone[0]), true);
+  assert.deepEqual(togglePinnedRowKey(savedPins, linkedStandalone[0]), []);
+
+  // Group summary when another rollout joins preserves native pin alias and clears it cleanly on unpin.
+  const afterGroupedLink = {
+    ...afterStandaloneLink,
+    'codex:n2': { client: 'codex', sessionId: 'n2', nativeSessionId: 'N2', t3ThreadId: 'T', totalTokens: 40, costUsd: 0.4, lastUsedAt: '2026-12-14T11:00:00Z' }
+  };
+  const linkedGroup = sessionListRows(sessionRowsForPeriod({ sessions: afterGroupedLink }), { sortBy: 'tokens', pinnedKeys: savedPins });
+  assert.equal(linkedGroup[0].key, 'session-group:subagents:t3:T');
+  assert.equal(isRowPinned(savedPins, linkedGroup[0]), true);
+  assert.deepEqual(togglePinnedRowKey(savedPins, linkedGroup[0]), []);
+});

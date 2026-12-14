@@ -759,10 +759,12 @@
   // disjoint sessions, so their sum is the whole group and nothing is counted
   // twice. Its id moves to the group page, where the parent is listed first.
   function conversationPinFields(rowKey, client, t3ThreadId, nativeSessionId) {
-    const conversationId = t3ThreadId ? `t3:${t3ThreadId}` : client === 'codex' && nativeSessionId ? `codex:${nativeSessionId}` : '';
-    if (!conversationId) return null;
-    const pinKey = `session-group:subagents:${conversationId}`;
-    return { pinKey, pinMatchKeys: [pinKey, rowKey] };
+    const t3Key = t3ThreadId ? `session-group:subagents:t3:${t3ThreadId}` : '';
+    const nativeKey = client === 'codex' && nativeSessionId ? `session-group:subagents:codex:${nativeSessionId}` : '';
+    const pinKey = t3Key || nativeKey;
+    if (!pinKey) return null;
+    const pinMatchKeys = Array.from(new Set([pinKey, nativeKey, rowKey].filter(Boolean)));
+    return { pinKey, pinMatchKeys };
   }
 
   function sessionConversationIdentity(row) {
@@ -829,8 +831,14 @@
     const conversationPinKey = !splitIdentity && conversationId !== mainKeys[0]
       ? `session-group:subagents:${conversationId.replace(/^session:/, '')}`
       : '';
+    const aliasConversationKeys = !splitIdentity
+      ? main.flatMap(row => [
+        row?.t3ThreadId ? `session-group:subagents:t3:${row.t3ThreadId}` : '',
+        row?.client === 'codex' && row?.nativeSessionId ? `session-group:subagents:codex:${row.nativeSessionId}` : ''
+      ])
+      : [];
     const pinKey = mainKeys.length > 1 || conversationPinKey ? (conversationPinKey || groupKey) : (mainKeys[0] || groupKey);
-    const pinMatchKeys = Array.from(new Set([pinKey, groupKey, ...mainKeys]));
+    const pinMatchKeys = Array.from(new Set([pinKey, groupKey, ...aliasConversationKeys, ...mainKeys].filter(Boolean)));
     return {
       ...base,
       key: groupKey,

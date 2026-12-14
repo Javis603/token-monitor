@@ -115,10 +115,10 @@ test('pinnedProjects and pinnedSessions persist through main settings normalizat
 
 test('Projects view exposes the sort toggle independently of Sessions sort and search', () => {
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-  const chromeStart = app.indexOf('function sessionSearchQuery(');
-  const chromeEnd = app.indexOf('function sessionSearchEmptyNode(', chromeStart);
+  const breakdownSearchPath = path.join(rendererDir, 'breakdownSearch.js');
+  const breakdownSearchSource = fs.readFileSync(breakdownSearchPath, 'utf8');
   const clickStart = app.indexOf("els.sessionSortToggle.addEventListener('click'");
-  const clickEnd = app.indexOf("els.sessionSearchToggle?.addEventListener('click'", clickStart);
+  const clickEnd = app.indexOf('els.sessionToolFilterItems.addEventListener', clickStart);
 
   const node = () => {
     const classes = new Set();
@@ -126,6 +126,7 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
     return {
       classes,
       attributes: {},
+      ownerDocument: { createElement: () => node() },
       value: '',
       textContent: '',
       classList: { toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); } },
@@ -146,25 +147,30 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
   const state = {
     breakdown: 'project',
     openSession: null,
-    sessionSearchOpen: false,
-    sessionSearchQuery: '',
     sessionPage: 2,
     projectSort: 'tokens',
     sessionSort: 'recent',
-    rowSignature: ''
+    searchRowsCache: null
   };
   let renders = 0;
-  const api = vm.runInNewContext(
-    `let sessionSearchComposing = false;\n${app.slice(chromeStart, chromeEnd)}\n${app.slice(clickStart, clickEnd)}\n({ syncSessionSearchChrome });`,
-    {
-      state,
-      els,
-      t: (key) => ({ sortNewest: '↕ Newest', sortMostTokens: '↕ Most tokens' })[key] ?? key,
-      render: () => { renders += 1; api.syncSessionSearchChrome(); }
-    }
-  );
+  let searchApi;
+  const ctx = {
+    window: {},
+    state,
+    els,
+    t: (key) => ({ sortNewest: '↕ Newest', sortMostTokens: '↕ Most tokens' })[key] ?? key,
+    render: () => { renders += 1; searchApi.sync(); }
+  };
+  vm.runInNewContext(breakdownSearchSource, ctx);
+  searchApi = ctx.window.TokenMonitorBreakdownSearch.create({
+    els,
+    getView: () => state,
+    t: ctx.t,
+    onChange() {}
+  });
+  vm.runInNewContext(app.slice(clickStart, clickEnd), ctx);
 
-  api.syncSessionSearchChrome();
+  searchApi.sync();
   assert.equal(els.sessionSortToggle.classes.has('hidden'), false);
   assert.equal(els.sessionSortToggle.textContent, 'Most tokens');
   assert.equal(els.sessionSearchToggle.classes.has('hidden'), true);
@@ -178,7 +184,7 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
   assert.equal(renders, 1);
 
   state.breakdown = 'session';
-  api.syncSessionSearchChrome();
+  searchApi.sync();
   assert.equal(els.sessionSortToggle.textContent, 'Newest');
   els.sessionSortToggle.dispatch('click');
   assert.equal(state.sessionSort, 'tokens');
