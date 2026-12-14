@@ -20,12 +20,14 @@ Track tokens, estimated API costs and available usage limits for Claude Code, Co
 
 Install [Node.js](https://nodejs.org/en/download) 22.22.0 or later. Quit the desktop widget on each machine that will run an Agent.
 
+Reusing a Hub database? [Check title sync before starting](https://github.com/Javis603/token-monitor/blob/main/docs/headless-agent.md#switching-from-a-git-checkout). Starting with sync off removes stored titles.
+
 ```sh
 npm install -g token-monitor-cli
-tm
+tm setup
 ```
 
-For one machine, choose **Agent + Hub** and keep the Hub local. Setup saves and exits. Run `tm` again to open the dashboard.
+For one machine, choose **Agent + Hub** and keep the Hub local. Save, then run `tm` to open the dashboard.
 
 The first scan may download and verify Tokscale from GitHub Releases.
 
