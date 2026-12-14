@@ -35,16 +35,20 @@
     const { signal } = controller;
     const hover = createHover(host, scroller);
     let restoring = false;
+    let lastScrollLimit = scroller.scrollWidth - scroller.clientWidth;
     let ready = false;
     /** @type {{x: number, left: number, id: number}|null} */
     let drag = null;
 
     function restore() {
+      const { scrollLeft: previous, scrollWidth, clientWidth } = scroller;
+      // Reaching the saved offset exactly changes the limit without a scroll
+      // event. Keep the old limit if a real clamp is still awaiting its event.
+      if (previous === state.homeActivityScrollLeft) lastScrollLimit = scrollWidth - clientWidth;
       const target = overview.homeActivityScrollTarget({
-        scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth,
+        scrollWidth, clientWidth,
         followEnd: state.homeActivityFollowEnd, savedLeft: state.homeActivityScrollLeft
       });
-      const previous = scroller.scrollLeft;
       if (Math.abs(previous - target) > 0.5) {
         scroller.scrollLeft = target;
         if (scroller.scrollLeft !== previous) restoring = true;
@@ -53,7 +57,11 @@
     }
 
     scroller.addEventListener('scroll', () => {
-      scroller.classList.toggle('is-scrolled', scroller.scrollLeft > 2);
+      const { scrollLeft, scrollWidth, clientWidth } = scroller;
+      const limit = scrollWidth - clientWidth;
+      const limitShrank = limit < lastScrollLimit;
+      lastScrollLimit = limit;
+      scroller.classList.toggle('is-scrolled', scrollLeft > 2);
       // Chromium reports our own restore a frame later, possibly after a resize.
       // Recording it as user input would turn off right-edge following.
       if (restoring) {
@@ -61,10 +69,13 @@
         hover.update();
         return;
       }
-      const record = overview.homeActivityScrollRecord({
-        scrollLeft: scroller.scrollLeft, scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth
-      });
-      if (record) {
+      const record = overview.homeActivityScrollRecord({ scrollLeft, scrollWidth, clientWidth });
+      // Widening the viewport can clamp an older week to the new right edge
+      // before ResizeObserver runs. Later moves at the same width are user
+      // input, even one pixel inside the follow-end threshold.
+      const clamped = limitShrank && record?.followEnd && !state.homeActivityFollowEnd
+        && state.homeActivityScrollLeft !== null && state.homeActivityScrollLeft >= limit;
+      if (record && !clamped) {
         state.homeActivityScrollLeft = record.scrollLeft;
         state.homeActivityFollowEnd = record.followEnd;
       }
@@ -72,7 +83,7 @@
     }, { signal });
     scroller.addEventListener('click', event => event.stopPropagation(), { signal });
     scroller.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || event.pointerType === 'touch') return;
+      if (drag || event.button !== 0 || event.pointerType === 'touch') return;
       event.preventDefault();
       drag = { x: event.clientX, left: scroller.scrollLeft, id: event.pointerId };
       scroller.classList.add('is-dragging');
@@ -80,6 +91,7 @@
     }, { signal });
     scroller.addEventListener('pointermove', event => {
       if (drag) {
+        if (event.pointerId !== drag.id) return;
         event.preventDefault();
         const previous = scroller.scrollLeft;
         scroller.scrollLeft = drag.left - (event.clientX - drag.x);
@@ -95,8 +107,13 @@
       scroller.classList.remove('is-dragging');
       if (scroller.hasPointerCapture?.(id)) scroller.releasePointerCapture(id);
     }
-    scroller.addEventListener('pointerup', endDrag, { signal });
-    scroller.addEventListener('pointercancel', endDrag, { signal });
+    /** @param {PointerEvent} event */
+    function finishPointer(event) {
+      if (event.pointerId === drag?.id) endDrag();
+    }
+    scroller.addEventListener('pointerup', finishPointer, { signal });
+    scroller.addEventListener('pointercancel', finishPointer, { signal });
+    scroller.addEventListener('lostpointercapture', finishPointer, { signal });
     scroller.addEventListener('pointerleave', hover.hide, { signal });
 
     // A single frame can still measure zero overflow on cold Windows startup.
