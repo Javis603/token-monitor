@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
 const { stripVTControlCharacters } = require('node:util');
 const { test, before } = require('node:test');
 const { createElement } = require('react');
@@ -10,6 +12,25 @@ let Dashboard, summarize, usageEvent, renderToString;
 before(async () => {
   ({ Dashboard, summarize, usageEvent } = await import('../../src/agent/dashboard.mjs'));
   ({ renderToString } = await import('ink'));
+});
+
+test('the interactive dashboard uses a separate screen and restores the shell on close', () => {
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    Object.assign(process.stdout, { isTTY: true, columns: 80, rows: 24 });
+    Object.assign(process.stdin, { isTTY: true, setRawMode() {} });
+    const { startDashboard } = await import('./src/agent/dashboard.mjs');
+    process.stdout.write('before-dashboard');
+    const ui = startDashboard({ deviceId: 'local', hubUrl: 'http://localhost', authenticated: true, quit() {} });
+    ui.close();
+    process.stdout.write('after-dashboard');
+  `], {
+    cwd: path.resolve(__dirname, '../..'), encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, CI: 'false', CONTINUOUS_INTEGRATION: 'false', TERM: 'xterm-256color' }
+  });
+  const enter = output.indexOf('\x1b[?1049h');
+  const leave = output.indexOf('\x1b[?1049l');
+  assert.ok(enter > output.indexOf('before-dashboard') && enter >= 0);
+  assert.ok(leave > enter && leave < output.indexOf('after-dashboard'));
 });
 
 const record = {

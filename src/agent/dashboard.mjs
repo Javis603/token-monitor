@@ -87,7 +87,7 @@ export function startDashboard({ deviceId, hubUrl, authenticated, quit, hubInfo 
     if (screen) screen.rerender(view());
   });
   const view = () => h(App, { state, quit });
-  screen = render(view(), { exitOnCtrlC: false, incrementalRendering: true });
+  screen = render(view(), { alternateScreen: true, exitOnCtrlC: false, incrementalRendering: true });
   function update(patch, event) {
     state = { ...state, ...patch };
     if (event) {
