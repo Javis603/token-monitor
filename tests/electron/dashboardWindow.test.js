@@ -96,7 +96,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     windowsAppliedBackdrop: win => backdrops.get(win) || 'transparent',
     windowsBackdropFallback: () => false,
     nativeBlurEnabled: (source = settings) => source.systemGlass !== false,
-    ...require('../../src/electron/windowBehavior'),
+    ...require('../../src/electron/windowPresentation.mts'),
     attachNativeMaterialVisibility() {}, syncNativeMaterialVisibility() {},
     normalizeDashboardBackdrop: require('../../src/electron/settings/dashboard.mts').normalizeDashboardBackdrop,
     isLiquidGlassBackdrop: require('../../src/electron/macBackdropMode').isLiquidGlassBackdrop,

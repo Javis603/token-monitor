@@ -336,7 +336,7 @@ const {
   shouldCreateTray,
   skipTaskbarForSettings,
   trayToggleAction
-} = require('./trayModeSettings');
+} = require('./trayModeSettings.mts');
 const { SERVICE_STATUS_PROVIDERS, createServiceStatusClient } = require('./serviceStatus');
 const { createCodexResetForecastClient } = require('./providers/codex/resetForecast');
 const { createUpdateInstallQuitGuard, observeUpdateInstallHandoff } = require('./updateInstallQuit');
@@ -389,19 +389,13 @@ const {
   runManualDeviceRefresh,
   settingsLimitInvalidationPlan
 } = require('./deviceRuntimeCoordinator');
-const {
-  describeWindowBehavior,
-  floatingAlwaysOnTopLevel,
-  normalizeWindowBehavior,
-  normalizeWindowBehaviorSettings
-} = require('./windowBehavior');
+const { normalizeWindowBehaviorSettings } = require('./windowBehavior.mts');
+const { applyBubbleProfile, applyDashboardProfile, applyWidgetProfile, planWindowTransition } = require('./windowPresentation.mts');
 const { createTaskbarZOrderKeeper, taskbarZOrderEnabled } = require('./windowsTaskbarZOrder');
 const { subscribeForegroundChange } = require('./windowsForegroundHook');
 const { windowToggleShortcutAction } = require('./windowShortcut');
 const { createWindowShortcutRegistration } = require('./windowShortcutRegistration.mts');
 const {
-  FLOATING_BUBBLE_HANDLE_HEIGHT,
-  FLOATING_BUBBLE_HANDLE_WIDTH,
   canUseFloatingBubble,
   collapsedFloatingBubbleBounds,
   dragFloatingBubbleBounds,
@@ -417,7 +411,7 @@ const {
   moveFloatingBubbleBounds,
   applyWindowSizeLimits,
   restoreFloatingBubbleWindow
-} = require('./floatingBubble');
+} = require('./floatingBubble.mts');
 const { applyWindowsChrome } = require('./windowsChrome');
 const { installWindowsNonActivatingInput } = require('./windowsNonActivatingInput');
 const { canUseEdgeDock, createEdgeDockController, edgeDockSupported } = require('./edgeDock/controller');
@@ -1340,15 +1334,7 @@ function restoreWindowSizeLimits() {
 
 function applyCollapsedFloatingBubbleLimits(bounds) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (typeof mainWindow.setMinimumSize === 'function') {
-    mainWindow.setMinimumSize(bounds?.width || FLOATING_BUBBLE_HANDLE_WIDTH, bounds?.height || FLOATING_BUBBLE_HANDLE_HEIGHT);
-  }
-  if (typeof mainWindow.setMaximumSize === 'function') {
-    mainWindow.setMaximumSize(bounds?.width || FLOATING_BUBBLE_HANDLE_WIDTH, bounds?.height || FLOATING_BUBBLE_HANDLE_HEIGHT);
-  }
-  if (typeof mainWindow.setResizable === 'function') mainWindow.setResizable(false);
-  mainWindow.setAlwaysOnTop(true, floatingAlwaysOnTopLevel());
-  if (typeof mainWindow.setSkipTaskbar === 'function') mainWindow.setSkipTaskbar(true);
+  applyBubbleProfile(mainWindow, bounds);
   syncTaskbarZOrder();
 }
 
@@ -2092,16 +2078,7 @@ function applyWindowSettings() {
     applyCollapsedFloatingBubbleLimits(mainWindow.getBounds());
     return;
   }
-  const behavior = describeWindowBehavior(settings);
-  mainWindow.setAlwaysOnTop(behavior.alwaysOnTop, floatingAlwaysOnTopLevel());
-  if (typeof mainWindow.setMovable === 'function') mainWindow.setMovable(behavior.draggable);
-  if (typeof mainWindow.setResizable === 'function') mainWindow.setResizable(behavior.resizable);
-  if (typeof mainWindow.setIgnoreMouseEvents === 'function') {
-    mainWindow.setIgnoreMouseEvents(behavior.mousePassthrough);
-  }
-  if (typeof mainWindow.setFocusable === 'function') mainWindow.setFocusable(behavior.focusable);
-  if (typeof mainWindow.setSkipTaskbar === 'function') mainWindow.setSkipTaskbar(skipTaskbarForSettings(settings));
-  if (!behavior.focusable && typeof mainWindow.blur === 'function') mainWindow.blur();
+  applyWidgetProfile(mainWindow, settings);
   syncTaskbarZOrder();
 }
 
@@ -2120,11 +2097,7 @@ function dashboardMaterialSettings(source) {
 
 function applyDashboardWindowBehavior(win, source = settings) {
   if (!win || win.isDestroyed()) return;
-  const mode = normalizeWindowBehavior(source.dashboardWindowBehavior, 'normal');
-  const behavior = describeWindowBehavior({ windowBehavior: mode });
-  win.setAlwaysOnTop(behavior.alwaysOnTop, floatingAlwaysOnTopLevel());
-  win.setMovable(behavior.draggable);
-  win.setResizable(behavior.resizable);
+  applyDashboardProfile(win, source.dashboardWindowBehavior);
 }
 
 function syncDashboardWindowsBackdrop(win, source = settings) {
@@ -5820,25 +5793,47 @@ function setNotchFromMenu(patch = {}) {
   pushSettingsToRenderer();
 }
 
-function setWindowPresentationFromMenu(value) {
-  if (value === 'tray') {
-    if (settings.trayMode) return;
-    settings.trayMode = true;
-    saveSettings();
-    syncFloatingBubbleAvailability();
-    enterTrayMode();
-    pushSettingsToRenderer();
+function applySavedWindowSettings(change) {
+  if (change.main) applyWindowSettings();
+  else if ((change.taskbarEntry || change.taskbarKeeper) && mainWindow && !mainWindow.isDestroyed()) {
+    // Tray transitions set the entry before showing or hiding the window.
+    // A collapsed bubble always keeps its own hidden entry.
+    if (change.taskbarEntry && !change.trayModeChanged && !floatingBubbleState.collapsed) {
+      mainWindow.setSkipTaskbar?.(skipTaskbarForSettings(settings));
+    }
+    if (change.taskbarKeeper) syncTaskbarZOrder();
+  }
+  if (change.dashboard) applyDashboardWindowBehavior(dashboardWindow);
+  if (change.bubble) syncFloatingBubbleAvailability();
+}
+
+function applySavedTraySettings(change) {
+  // Both mode transitions already reconcile the tray and activation policy.
+  if (change.trayModeChanged) {
+    if (settings.trayMode) enterTrayMode();
+    else exitTrayMode();
     return;
   }
+  if (change.trayIconChanged) {
+    if (settings.showTrayIcon) ensureTray();
+    else destroyTray();
+  }
+  if (change.activation) applyMacActivationPolicy();
+}
 
-  const previousTrayMode = settings.trayMode;
-  settings = normalizeWindowBehaviorSettings(settings, {
-    trayMode: false,
-    windowBehavior: value
-  });
+function setWindowPresentationFromMenu(value) {
+  if (value === 'tray' && settings.trayMode) return;
+  const previous = settings;
+  settings = value === 'tray'
+    ? { ...previous, trayMode: true }
+    : normalizeWindowBehaviorSettings(previous, { trayMode: false, windowBehavior: value });
   saveSettings();
-  if (previousTrayMode) exitTrayMode();
-  else {
+  const change = planWindowTransition(previous, settings);
+  if (change.trayModeChanged) {
+    applySavedWindowSettings(change);
+    applySavedTraySettings(change);
+  } else {
+    // Explicit menu actions also bring back a hidden or collapsed widget.
     applyWindowSettings();
     focusExistingWindow();
   }
@@ -8217,11 +8212,8 @@ app.whenReady().then(() => {
     if (settings.discordRpcEnabled && latestStats && (!previousRuntimeSettings.discordRpcEnabled || publication.formatChanged)) {
       updateDiscordRpcDisplay(latestStats);
     }
-    applyWindowSettings();
-    if (settings.dashboardWindowBehavior !== previousSettingsState.dashboardWindowBehavior) {
-      applyDashboardWindowBehavior(dashboardWindow);
-    }
-    syncFloatingBubbleAvailability();
+    const windowChange = planWindowTransition(previousRuntimeSettings, settings);
+    applySavedWindowSettings(windowChange);
     applyNativeMaterial();
     const runtimeChange = classifySettingsChange(previousRuntimeSettings, settings);
     const widgetHistorySourceChanged = previousRuntimeSettings.historyEnabled !== settings.historyEnabled;
@@ -8267,17 +8259,7 @@ app.whenReady().then(() => {
     if (proxySettingChanged && !runtimeChange.modeStructural && settings.hubMode === 'client') {
       void startStatsStream();
     }
-    if (settings.showTrayIcon !== previousRuntimeSettings.showTrayIcon) {
-      if (settings.showTrayIcon) ensureTray();
-      else destroyTray();
-    }
-    if (settings.trayMode !== previousRuntimeSettings.trayMode) {
-      if (settings.trayMode) enterTrayMode();
-      else exitTrayMode();
-    } else if (settings.hideAppIcon !== previousRuntimeSettings.hideAppIcon) {
-      // Entering and leaving tray mode already apply the policy.
-      applyMacActivationPolicy();
-    }
+    applySavedTraySettings(windowChange);
     publishSettingsChange(publication);
   }
   ipcMain.handle('appearance:preview', (event, patch) => {

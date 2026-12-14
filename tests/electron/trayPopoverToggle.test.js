@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const ROOT = path.join(__dirname, '../..');
 const { createTray } = require('../helpers/trayWithElectronStub');
 const { createWindowVisibilityActions } = require(path.join(ROOT, 'src/electron/plugins/windowVisibility'));
-const { popoverBlurMatchesPress, popoverToggleAction, trayToggleAction } = require(path.join(ROOT, 'src/electron/trayModeSettings'));
+const { popoverBlurMatchesPress, popoverToggleAction, trayToggleAction } = require(path.join(ROOT, 'src/electron/trayModeSettings.mts'));
 const { windowToggleShortcutAction } = require(path.join(ROOT, 'src/electron/windowShortcut'));
 const source = fs.readFileSync(path.join(ROOT, 'src/electron/main.js'), 'utf8');
 

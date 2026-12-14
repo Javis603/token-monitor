@@ -19,7 +19,7 @@ const {
   shouldTrackWindowMaximized,
   suspendWindowMaximized
 } = require('../../src/electron/windowState');
-const { floatingBubbleCollapsePlan } = require('../../src/electron/floatingBubble');
+const { floatingBubbleCollapsePlan } = require('../../src/electron/floatingBubble.mts');
 
 function fakeWindow(state = {}) {
   const bounds = state.bounds || { x: 20, y: 30, width: 340, height: 650 };
