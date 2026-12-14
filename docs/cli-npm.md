@@ -18,14 +18,14 @@ Track tokens, estimated API costs and available usage limits for Claude Code, Co
 
 ## Quick start
 
-Install [Node.js](https://nodejs.org/en/download) 22.22.0 or later, then run:
+Install [Node.js](https://nodejs.org/en/download) 22.22.0 or later. Quit the desktop widget on each machine that will run an Agent.
 
 ```sh
 npm install -g token-monitor-cli
 tm
 ```
 
-For one machine, quit the desktop widget, choose **Agent + Hub** and keep the Hub local. Setup saves and exits. Run `tm` again to open the dashboard.
+For one machine, choose **Agent + Hub** and keep the Hub local. Setup saves and exits. Run `tm` again to open the dashboard.
 
 The first scan may download and verify Tokscale from GitHub Releases.
 

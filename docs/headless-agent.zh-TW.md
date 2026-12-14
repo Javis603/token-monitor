@@ -147,7 +147,7 @@ npm ci
 
 如果這個 agent 曾經同步過標題，刪除狀態目錄前必須完成[標題同步清理](#標題同步狀態與遷移)。只刪除本機狀態檔，不會撤銷舊 Hub 上的標題。
 
-停止並移除服務。刪除專案或狀態目錄前，請先備份 Hub 資料庫和其他所需資料。全域安裝的 CLI 可用 `npm uninstall -g token-monitor-cli` 移除，原始碼版可刪除專案目錄。如果小工具或 Hub 仍在使用狀態目錄，請保留它。npm 版 Hub 的預設資料庫位於該目錄下的 `hub/devices.sqlite`。狀態目錄位置：Linux 為 `$XDG_CONFIG_HOME/Token Monitor/`（預設 `~/.config/Token Monitor/`），macOS 為 `~/Library/Application Support/Token Monitor/`，Windows 為 `%APPDATA%\Token Monitor\`（若設定了 `TOKEN_MONITOR_SHARED_DIR` 則為該目錄）。如果這台機器也裝了小工具，這同時也是小工具的資料目錄。tokscale 的設定與價格快取位於 `%APPDATA%\tokscale\`（Windows）或 `~/.config/tokscale/`（其他系統）；除非你也在使用 tokscale CLI，否則一併刪除。要把裝置從面板中移除，請在已連線小工具的裝置清單中刪除它。
+停止並移除服務。刪除專案或狀態目錄前，請先備份 Hub 資料庫和其他所需資料。全域安裝的 CLI 可用 `npm uninstall -g token-monitor-cli` 移除，原始碼版可刪除專案目錄。如果小工具或 Hub 仍在使用狀態目錄，請保留它。npm 版 Hub 的預設資料庫位於該目錄下的 `hub/devices.sqlite`。狀態目錄位置：Linux 為 `$XDG_CONFIG_HOME/Token Monitor/`（預設 `~/.config/Token Monitor/`），macOS 為 `~/Library/Application Support/Token Monitor/`，Windows 為 `%APPDATA%\Token Monitor\`（若設定了 `TOKEN_MONITOR_SHARED_DIR` 則為該目錄）。請保留 Tokscale 目錄，小工具和 Tokscale CLI 可能仍需使用其中的自訂價格與設定。要把裝置從面板中移除，請在已連線小工具的裝置清單中刪除它。
 
 ## 疑難排解
 

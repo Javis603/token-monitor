@@ -147,7 +147,7 @@ npm ci
 
 如果这个 agent 曾经同步过标题，删除状态目录前必须完成[标题同步清理](#标题同步状态与迁移)。仅删除本地状态文件，不会撤销旧 Hub 上的标题。
 
-停止并移除服务。删除项目或状态目录前，请先备份 Hub 数据库和其他所需数据。全局安装的 CLI 可用 `npm uninstall -g token-monitor-cli` 卸载，源码版可删除项目目录。如果 widget 或 Hub 仍在使用状态目录，请保留它。npm 版 Hub 的默认数据库位于该目录下的 `hub/devices.sqlite`。状态目录位置：Linux 为 `$XDG_CONFIG_HOME/Token Monitor/`（默认 `~/.config/Token Monitor/`），macOS 为 `~/Library/Application Support/Token Monitor/`，Windows 为 `%APPDATA%\Token Monitor\`（若设置了 `TOKEN_MONITOR_SHARED_DIR` 则为该目录）。如果这台机器也装了 widget，这同时也是 widget 的数据目录。tokscale 的设置与价格缓存位于 `%APPDATA%\tokscale\`（Windows）或 `~/.config/tokscale/`（其他系统）；除非你也在使用 tokscale CLI，否则一并删除。要把设备从面板中移除，请在已连接 widget 的设备列表中删除它。
+停止并移除服务。删除项目或状态目录前，请先备份 Hub 数据库和其他所需数据。全局安装的 CLI 可用 `npm uninstall -g token-monitor-cli` 卸载，源码版可删除项目目录。如果 widget 或 Hub 仍在使用状态目录，请保留它。npm 版 Hub 的默认数据库位于该目录下的 `hub/devices.sqlite`。状态目录位置：Linux 为 `$XDG_CONFIG_HOME/Token Monitor/`（默认 `~/.config/Token Monitor/`），macOS 为 `~/Library/Application Support/Token Monitor/`，Windows 为 `%APPDATA%\Token Monitor\`（若设置了 `TOKEN_MONITOR_SHARED_DIR` 则为该目录）。请保留 Tokscale 目录，widget 和 Tokscale CLI 可能仍需使用其中的自定义价格和设置。要把设备从面板中移除，请在已连接 widget 的设备列表中删除它。
 
 ## 排查
 
