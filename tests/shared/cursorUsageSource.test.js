@@ -598,11 +598,19 @@ test('failed Full scan keeps cached usage and retries history after backoff unti
 
 test('partial Billing V2 coverage resumes on the next sync without retrying unrelated warnings', async t => {
   const calls = [];
+  const legacy = 'a: Cursor legacy usage refresh failed (invalid response); kept Billing V2 usage';
+  const warnings = [
+    'a: Cursor Billing V2 backfill incomplete; checked coverage ...; still pending ...',
+    'a: Cursor Billing V2 returned HTTP 500; checked coverage ...; still pending ...',
+    `${legacy}; Cursor Billing V2 returned HTTP 500; checked coverage ...; still pending ...`,
+    'b: request timed out',
+    `${legacy}; b: request timed out`,
+    `b: request timed out; ${legacy}`,
+    `${legacy}; b: Cursor legacy usage response was invalid; kept Billing V2 usage`
+  ];
   t.mock.method(cursorAuth, 'runCursorSync', async ({ backfill }) => {
     calls.push(backfill);
-    return { synced: true, error: calls.length === 1
-      ? 'account: Cursor Billing V2 backfill incomplete; checked coverage ...; still pending ...'
-      : 'Cursor legacy usage refresh failed; kept Billing V2 usage' };
+    return { synced: true, error: warnings[calls.length - 1] || null };
   });
   const { maybeSyncCursor } = createCursorSelfSync({ selfSyncThrottle: createSelfSyncThrottle() });
   const source = createCursorUsageSource({ context, signal: new AbortController().signal,
@@ -610,7 +618,9 @@ test('partial Billing V2 coverage resumes on the next sync without retrying unre
     read: async () => snapshot()
   });
   assert.equal(await source.refresh({ force: true, backfill: true }), true);
-  await source.refresh({ minIntervalMs: 0 });
-  await source.refresh({ minIntervalMs: 0 });
-  assert.deepEqual(calls, [true, true, false]);
+  for (const [index, warning] of warnings.entries()) {
+    assert.equal(calls[index], true, warning);
+    await source.refresh({ minIntervalMs: 0 });
+  }
+  assert.equal(calls[warnings.length], false);
 });
