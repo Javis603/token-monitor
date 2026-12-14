@@ -757,6 +757,7 @@ test('footer updates while closed, builds the latest card on open, and ignores t
     widgetLiveRate: { sample, history },
     liveTokenRateRenderedRevision: 1, syncLiveTokenRateFooterState() {},
     liveTokenRateRenderPending: false, isRendererWindowHidden: () => hidden,
+    invalidateHubPairingQr() {},
     syncPluginLimitsDemand() {}, syncPluginTrayDemand() {}, pluginViewHost: null,
     cancelTokenRateBoost() {}, applyFloatingBubbleState() {},
     isSettingsSurfaceVisible: () => false, settingsDomSyncPending: false, ensureServiceStatusTicker() {},
