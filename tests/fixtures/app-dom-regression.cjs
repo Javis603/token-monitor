@@ -1,4 +1,4 @@
-/* global render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
+/* global setBreakdown, KeyboardEvent, render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
 'use strict';
 (async () => {
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
@@ -89,7 +89,45 @@
   await new Promise(resolve => setTimeout(resolve, 200));
   assert(await historyCount() === opens, 'a newly inserted balance disclosure suppresses its retained row history timer');
   mimoRow.dispatchEvent(new PointerEvent('pointerleave'));
-  state.breakdown = 'session';
+
+  const initialStats = state.stats;
+  function setModels(models) {
+    const today = { ...initialStats.periods.today, models, modelCosts: {}, sessions: {}, totalTokens: 100 };
+    state.stats = { ...initialStats, periods: { ...initialStats.periods, today } };
+  }
+  setModels({ 'demo-alpha': 60, 'demo-beta': 40 });
+  setBreakdown('model');
+  render();
+  els.sessionSearchToggle.click();
+  const search = els.sessionSearchInput;
+  const searchModels = query => {
+    search.value = query;
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const modelList = state.searchRowsCache;
+  assert(modelList?.breakdown === 'model', 'opening Models search prepares the list');
+  searchModels('ALPHA');
+  assert(els.breakdown.querySelector('.row-title')?.textContent === 'demo-alpha', 'model search ignores case');
+  searchModels('nothing-matches');
+  els.breakdown.querySelector('.session-search-empty-clear').click();
+  assert(document.activeElement === search && !search.value, 'empty result action clears and refocuses search');
+  assert(state.searchRowsCache === modelList, 'filtering and clearing reuse the model list');
+  setModels({ 'new-model': 100 });
+  searchModels('new-model');
+  assert(els.breakdown.querySelector('.row-title')?.textContent === 'new-model', 'typing after a stats push uses fresh rows');
+  // Fixed-range history can replace just one period before the scheduled repaint.
+  state.stats.periods.today = { ...state.stats.periods.today, models: { 'revised-model': 100 } };
+  searchModels('revised-model');
+  assert(els.breakdown.querySelector('.row-title')?.textContent === 'revised-model', 'a replaced period invalidates the model list');
+  const escape = () => search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  escape();
+  assert(!search.value && document.activeElement === search, 'first Escape clears the query');
+  escape();
+  assert(els.sessionSearchHost.inert && document.activeElement === els.sessionSearchToggle, 'second Escape closes search');
+  assert(!state.searchRowsCache, 'closing model search releases the list');
+
+  state.stats = initialStats;
+  setBreakdown('session');
   const untitled = { client: 'codex', sessionId: 'project-test', projectLabel: 'Token Monitor',
     totalTokens: 100, models: { 'gpt-5': 100 }, messageCount: 2 };
   state.stats.periods.today.sessions = { 'codex:project-test': untitled };
@@ -137,7 +175,7 @@
     const before = modelPopover.textContent;
     raw.models['gpt-5-mini'] += 1000; raw.totalTokens += 1000;
     state.stats = { ...state.stats, periods: { ...state.stats.periods, today: { ...state.stats.periods.today, sessions: { 'codex:test': { ...raw, models: { ...raw.models } } } } } };
-    state.sessionRowsCache = null;
+    state.searchRowsCache = null;
     renderRows(sessionRowsForPeriod(state.stats.periods.today));
     assert(els.breakdown.querySelector('[data-key]') === row, 'session list row identity');
     assert(row.querySelector('.session-models') === model, 'session metadata identity');

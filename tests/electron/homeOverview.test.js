@@ -570,7 +570,7 @@ test('a loading range pulses its list ghosts under the loading reason and keeps 
   const breakdown = { dataset: {}, children: [],
     replaceChildren(...children) { rebuilt++; this.children = children; },
     querySelector() { return this.children.find((child) => child.className.includes('breakdown-ghost-list')) || null; } };
-  const context = { state: { breakdown: 'session', rowSignature: 'old', sessionRowsCache: {} }, els: { breakdown },
+  const context = { state: { breakdown: 'session', rowSignature: 'old', searchRowsCache: {} }, els: { breakdown },
     document: { createElement: fakeElement }, t: (key) => key, renderSessionPager() {},
     setSessionSearchStatus: (query, count) => { context.searchStatus = [query, count]; } };
   vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'renderPeriodLoadingRows'])}\nrenderPeriodLoadingRows('Loading session details…');\nrenderPeriodLoadingRows('Loading session details…');`, context);
@@ -579,7 +579,7 @@ test('a loading range pulses its list ghosts under the loading reason and keeps 
   assert.equal(list.className.split(' ').includes('is-pending'), true);
   assert.equal(rebuilt, 1);
   assert.equal(context.state.rowSignature, '');
-  assert.equal(context.state.sessionRowsCache, null);
+  assert.equal(context.state.searchRowsCache, null);
   assert.deepEqual(context.searchStatus, ['', 0]);
 });
 
