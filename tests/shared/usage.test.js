@@ -323,6 +323,32 @@ test('mergeDeviceRecord supports limitsOnly updates without wiping usage periods
   assert.equal(merged.syncUploadIntervalMs, 20 * 60 * 1000);
 });
 
+test('a limits-only refresh cannot extend a legacy usage day or month with newer windows', () => {
+  const previous = {
+    deviceId: 'legacy', updatedAt: '2026-11-30T08:00:00Z', trackedClients: ['claude'],
+    today: { totalTokens: 21 }, month: { totalTokens: 44 }, allTime: { totalTokens: 60 }
+  };
+  const refresh = {
+    deviceId: previous.deviceId, updatedAt: '2026-12-01T08:00:00Z', limitsOnly: true,
+    periodWindows: {
+      today: { key: '2026-12-01', endsAt: '2026-12-02T00:00:00Z' },
+      month: { key: '2026-12', endsAt: '2027-01-01T00:00:00Z' }
+    }
+  };
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    const record = api.mergeSyncDeviceRecord(previous, refresh);
+    const { today, month, allTime } = api.aggregateDevices([record], 0, Date.parse(refresh.updatedAt)).periods;
+    assert.deepEqual([today.totalTokens, month.totalTokens, allTime.totalTokens], [0, 0, 60]);
+    assert.equal(record.updatedAt, previous.updatedAt);
+    assert.equal(Object.hasOwn(record, 'periodWindows'), false);
+    assert.deepEqual(record.trackedClients, ['claude']);
+    assert.deepEqual(api.mergeSyncDeviceRecord(record, { ...refresh, trackedClients: [] }).trackedClients, []);
+    const full = api.mergeSyncDeviceRecord(record, { ...refresh, limitsOnly: false });
+    assert.equal(full.periodWindows.today.key, '2026-12-01');
+    assert.equal(Object.hasOwn(full, 'trackedClients'), false);
+  }
+});
+
 test('normal device updates replace all-time project diagnostics', () => {
   const existing = recordWithLimits({ allTimeProjectsOmitted: true, allTimeProjectsIncomplete: true });
   const merged = mergeDeviceRecord(existing, {

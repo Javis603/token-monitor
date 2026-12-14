@@ -1746,6 +1746,15 @@ function mergeDeviceRecord(existing, incoming) {
   if (incoming?.limitsOnly === true) {
     normalizedIncoming.periods = normalizedExisting.periods;
     normalizedIncoming.updatedAt = normalizedExisting.updatedAt;
+    // Never stamp old counters with the refresh's calendar. Legacy snapshots
+    // without windows still expire against their original UTC timestamp.
+    if (hasOwn(normalizedExisting, 'periodWindows')) normalizedIncoming.periodWindows = normalizedExisting.periodWindows;
+    else delete normalizedIncoming.periodWindows;
+    // The next usage report needs the previous list to recover paged sessions
+    // for clients that have since been untracked.
+    if (!hasIncomingTrackedClients && hasOwn(normalizedExisting, 'trackedClients')) {
+      normalizedIncoming.trackedClients = normalizedExisting.trackedClients;
+    }
     delete normalizedIncoming.allTimeTokensUnavailable;
     if (normalizedExisting.allTimeTokensUnavailable === true) normalizedIncoming.allTimeTokensUnavailable = true;
     // The three attribution fields describe the usage this branch is carrying
@@ -1756,7 +1765,6 @@ function mergeDeviceRecord(existing, incoming) {
     if (hasOwn(normalizedExisting, 'clientStatus') && !hasOwn(normalizedIncoming, 'clientStatus')) normalizedIncoming.clientStatus = normalizedExisting.clientStatus;
     if (hasOwn(normalizedExisting, 'clientHealth') && !hasOwn(normalizedIncoming, 'clientHealth')) normalizedIncoming.clientHealth = normalizedExisting.clientHealth;
     if (hasOwn(normalizedExisting, 'wslStatus') && !hasOwn(normalizedIncoming, 'wslStatus')) normalizedIncoming.wslStatus = normalizedExisting.wslStatus;
-    if (hasOwn(normalizedExisting, 'periodWindows')) normalizedIncoming.periodWindows = normalizedExisting.periodWindows;
     if (hasOwn(normalizedExisting, 'projectsEnabled')) normalizedIncoming.projectsEnabled = normalizedExisting.projectsEnabled;
     if (hasOwn(normalizedExisting, 'allTimeProjectsOmitted')) normalizedIncoming.allTimeProjectsOmitted = normalizedExisting.allTimeProjectsOmitted;
     delete normalizedIncoming.allTimeProjectsRevision;
