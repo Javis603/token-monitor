@@ -479,6 +479,7 @@ app.whenReady().then(async () => {
       // A second native window supplies a genuine departure. Cancellation uses
       // the production main blur callback, not the renderer blur event.
       context.win=win;context.suppressNextBlurHide=false;context.quitRequested=false;
+      context.limitsHistoryController=null;
       context.nudgeTaskbarZOrder=()=>{};context.scheduleFloatingBubbleAutoCollapse=()=>{};
       vm.runInContext(source.slice(source.indexOf("  win.on('blur', () => {"),source.indexOf("  const onBoundsChange =",source.indexOf("  win.on('blur', () => {"))),context);
       const other = new BrowserWindow({show:false,width:240,height:140,webPreferences:{sandbox:true}});

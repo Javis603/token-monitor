@@ -105,7 +105,7 @@ test('a narrowed selection leaves already-normalized values intact', () => {
 
 test('settings:update hands the mode selection over, not the whole patch', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src/electron/main.js'), 'utf8');
-  assert.match(main, /\}, windowBehaviorSelection\(normalizedPatch\)\);/);
+  assert.match(main, /\.\.\.normalizeWindowPatch\(settings, normalizedPatch\)/);
   assert.doesNotMatch(main, /\}, normalizedPatch\);/);
 });
 

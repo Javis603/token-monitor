@@ -857,9 +857,10 @@ test('compact display surfaces can render live rates independently of the footer
   assert.match(trayComposer, /if \(metric === 'liveTokenRate'\) \{[\s\S]*liveTokenRateEditor\(item, rowIndex\)/);
   assert.match(trayComposer, /rateMode\.speed/);
   assert.match(trayComposer, /rateScope\.device/);
-  assert.match(main, /const TRAY_CONTENT_VALUES = new Set\([\s\S]*'liveTokenRate'/);
-  assert.doesNotMatch(main, /FLOATING_BUBBLE_CONTENT_VALUES/);
-  assert.match(main, /floatingBubbleContent: normalizeTrayContent\([^\n]+, 'icon'\)/);
+  const { normalizeWindowPatch } = require('../../src/electron/settings/windowPreferences.mts');
+  const rates = normalizeWindowPatch({}, { trayContent: 'liveTokenRate', floatingBubbleContent: 'liveTokenRate' });
+  assert.equal(rates.trayContent, 'liveTokenRate');
+  assert.equal(rates.floatingBubbleContent, 'liveTokenRate');
   assert.match(main, /const trayImageMode = \(mode === 'limitsAllSessions'[\s\S]*mode === 'liveTokenRate'/);
   assert.match(traySource, /\['liveTokenRate', 'trayMenu\.content\.liveTokenRate'\]/);
   assert.match(app, /const displayLiveTokenRateTrackers = new Map\(\)/);

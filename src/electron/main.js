@@ -28,7 +28,6 @@ const { installSafeStdout } = require('../shared/safeStdio');
 const { appVersion } = require('../shared/appVersion');
 const { macWidgetRuntimeSupport } = require('../shared/macSystemRequirements');
 const { exportFileSet, exportSignature, EXPORT_FILENAMES } = require('../shared/exporter');
-const { normalizeTrayLayout } = require('../shared/trayLayout');
 const fontSettingsApi = require('../shared/fontSettings');
 const motionPreferenceApi = require('./motionPreference');
 const { createRepositoryStars } = require('./repositoryStars');
@@ -332,7 +331,6 @@ const {
 const {
   macActivationPolicyMode,
   mainWindowCloseAction,
-  normalizeTrayModeSettings,
   popoverBlurMatchesPress,
   popoverToggleAction,
   shouldCreateTray,
@@ -395,16 +393,12 @@ const {
   describeWindowBehavior,
   floatingAlwaysOnTopLevel,
   normalizeWindowBehavior,
-  normalizeWindowBehaviorSettings,
-  windowBehaviorSelection
+  normalizeWindowBehaviorSettings
 } = require('./windowBehavior');
 const { createTaskbarZOrderKeeper, taskbarZOrderEnabled } = require('./windowsTaskbarZOrder');
 const { subscribeForegroundChange } = require('./windowsForegroundHook');
-const {
-  normalizeWindowToggleShortcut,
-  windowToggleShortcutAction,
-  windowToggleShortcutStatus
-} = require('./windowShortcut');
+const { windowToggleShortcutAction } = require('./windowShortcut');
+const { createWindowShortcutRegistration } = require('./windowShortcutRegistration.mts');
 const {
   FLOATING_BUBBLE_HANDLE_HEIGHT,
   FLOATING_BUBBLE_HANDLE_WIDTH,
@@ -491,6 +485,7 @@ const {
   edgeDockMenuPatch, normalizeEdgeDockPreferences, normalizeHistoryOpenMode, normalizeNotchPreferences, notchMenuPatch
 } = require('./settings/desktopSurfaces.mts');
 const { dockAppearancePreviewPatch, normalizeAppearancePatch, readAppearancePreferences } = require('./settings/appearance.mts');
+const { clampZoom, ZOOM_LIMITS, normalizeTrayContent, readWindowPreferences, normalizeWindowPatch } = require('./settings/windowPreferences.mts');
 const { planSettingsPublication } = require('./settings/publication.mts');
 const { normalizeViewPatch, readViewPreferences } = require('./settings/viewPreferences.mts');
 const { collectionSchedule, normalizeCollectionPreferences } = require('./settings/collection.mts');
@@ -521,8 +516,6 @@ const DEFAULT_WINDOW = { width: 340, height: 650 };
 const WINDOW_LIMITS = { minWidth: 240, minHeight: 140, maxWidth: 1200, maxHeight: 1400 };
 const DEFAULT_DASHBOARD_WINDOW = { width: 1180, height: 760 };
 const DASHBOARD_WINDOW_LIMITS = { minWidth: 720, minHeight: 520 };
-const ZOOM_LIMITS = { min: 0.7, max: 1.6, step: 0.1 };
-const TRAY_CONTENT_VALUES = new Set(['tokens', 'cost', 'both', 'tokensMonth', 'costMonth', 'bothMonth', 'tokensAll', 'costAll', 'bothAll', 'limitsAllSessions', 'liveTokenRate', 'bars', 'barsSession', 'barsWeekly', 'barsAllSessions', 'icon', 'custom']);
 const HUB_MODE_VALUES = new Set(['local', 'client', 'host', 'icloud']);
 const LANGUAGE_VALUES = new Set(LANGUAGE_OPTIONS.map((option) => option.value));
 const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'trends', 'status']);
@@ -1068,11 +1061,6 @@ function normalizeServiceStatusRefreshMs(value) {
   return SERVICE_STATUS_REFRESH_VALUES.has(n) ? n : 60000;
 }
 
-function normalizeTrayContent(value, fallback = 'tokens', allowedValues = TRAY_CONTENT_VALUES) {
-  const v = String(value || '').trim();
-  return allowedValues.has(v) ? v : fallback;
-}
-
 function normalizeHubMode(value, fallback = 'local', platform = process.platform) {
   const v = String(value || '').trim();
   if (v === 'icloud' && platform !== 'darwin') {
@@ -1097,12 +1085,6 @@ function normalizeHubPort(value, fallback = HUB_DEFAULT_PORT) {
   const n = Math.floor(Number(value));
   if (!Number.isFinite(n) || n < 1 || n > 65535) return fallback;
   return n;
-}
-
-function clampZoom(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 1;
-  return Math.min(ZOOM_LIMITS.max, Math.max(ZOOM_LIMITS.min, Number(n.toFixed(2))));
 }
 
 function isBoundsOnScreen(bounds) {
@@ -1766,7 +1748,6 @@ function readSettings() {
     merged.showCodexAdditionalLimits = parseBoolean(merged.showCodexAdditionalLimits, true);
     merged.opencodeLocalLimitsEnabled = parseBoolean(merged.opencodeLocalLimitsEnabled, false);
     delete merged.workbuddyLocalAppEnabled;
-    merged.windowMaximized = parseBoolean(merged.windowMaximized, false);
     merged.automaticAppUpdates = parseBoolean(merged.automaticAppUpdates, false);
     if (saved.historyEnabled !== undefined) {
       merged.historyEnabled = parseBoolean(saved.historyEnabled, false);
@@ -1800,12 +1781,6 @@ function readSettings() {
     merged.antigravityManagedAccounts = normalizeAntigravityManagedAccounts(merged.antigravityManagedAccounts);
     merged.workbuddyManagedAccounts = workbuddyOAuth.normalizeManagedAccounts(merged.workbuddyManagedAccounts);
     merged.mimoManagedAccounts = normalizeMimoManagedAccounts(merged.mimoManagedAccounts);
-    if (saved.keepAboveTaskbar !== undefined) {
-      merged.keepAboveTaskbar = parseBoolean(saved.keepAboveTaskbar, false);
-    }
-    if (saved.windowBehavior === undefined && saved.alwaysOnTop !== undefined) {
-      merged.windowBehavior = saved.alwaysOnTop ? 'floating' : 'normal';
-    }
     if (saved.lastViewState !== undefined) {
       merged.lastViewState = normalizeInitialRendererViewState(saved.lastViewState);
     }
@@ -1818,12 +1793,7 @@ function readSettings() {
     merged.hubHostPort = normalizeHubPort(merged.hubHostPort);
     merged.hubHostSecret = typeof merged.hubHostSecret === 'string' ? merged.hubHostSecret : '';
     delete merged.workbuddyEndpoint;
-    merged.floatingBubbleEnabled = parseBoolean(merged.floatingBubbleEnabled ?? merged.edgeDrawerEnabled, false);
     merged.archivedClientUsage = normalizeArchivedClientUsage(merged.archivedClientUsage);
-    delete merged.edgeDrawerEnabled;
-    merged.floatingBubbleTrigger = merged.floatingBubbleTrigger === 'hover' ? 'hover' : 'click';
-    merged.floatingBubbleContent = normalizeTrayContent(merged.floatingBubbleContent, 'icon');
-    merged.floatingBubbleCustomLayout = normalizeTrayLayout(merged.floatingBubbleCustomLayout);
     Object.assign(merged, normalizeNotchPreferences(merged), normalizeEdgeDockPreferences(merged));
     merged.pluginsEnabled = parseBoolean(merged.pluginsEnabled, true);
     merged.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(merged.deviceIconOverrides);
@@ -1836,21 +1806,18 @@ function readSettings() {
     Object.assign(merged, readAppearancePreferences(merged, saved.macGlassFollowSystem));
     merged.pluginDashboard = pluginPlacements.normalizeDashboard(merged.pluginDashboard);
     merged.pluginMainPages = pluginPlacements.normalizeRefList(merged.pluginMainPages, 32);
-    merged.trayCustomLayout = normalizeTrayLayout(merged.trayCustomLayout);
-    merged.showTrayProviderBadge = parseBoolean(merged.showTrayProviderBadge, false);
-    merged.windowToggleShortcut = normalizeWindowToggleShortcut(merged.windowToggleShortcut);
     // 如果设置了 opencodeCookie 但没有 profiles，自动迁移
     if (merged.opencodeCookie && Object.keys(merged.opencodeProfiles || {}).length === 0) {
       merged.opencodeProfiles = { default: { cookie: merged.opencodeCookie, enabled: true } };
     }
     migrateLegacyMimoCredentialFiles(merged.mimoManagedAccounts);
-    Object.assign(merged, normalizeTrayModeSettings(merged));
-    return normalizeWindowBehaviorSettings(merged);
+    Object.assign(merged, readWindowPreferences(merged, saved));
+    delete merged.edgeDrawerEnabled;
+    return merged;
   }
   catch (_error) {
     const defaults = defaultSettings();
-    Object.assign(defaults, normalizeTrayModeSettings(defaults));
-    return normalizeWindowBehaviorSettings(defaults);
+    return Object.assign(defaults, readWindowPreferences(defaults, {}));
   }
 }
 
@@ -2457,8 +2424,8 @@ let suppressNextBlurHide = false;
 let recentPopoverBlur = null;
 const providerTrayIcons = {};
 const trayIconSources = new WeakMap();
-let registeredWindowToggleShortcut = '';
-let windowToggleShortcutRegistered = false;
+const windowShortcutRegistration = createWindowShortcutRegistration(globalShortcut, handleWindowToggleShortcut, console.log);
+const { unregister: unregisterWindowToggleShortcut } = windowShortcutRegistration;
 let defaultTrayIcon = null;
 function getDefaultTrayIcon() {
   if (!defaultTrayIcon) defaultTrayIcon = buildTrayIcon();
@@ -4816,9 +4783,7 @@ function focusExistingWindow() {
 }
 
 function currentWindowToggleShortcutStatus() {
-  const shortcut = normalizeWindowToggleShortcut(settings?.windowToggleShortcut);
-  const registered = windowToggleShortcutRegistered && registeredWindowToggleShortcut === shortcut;
-  return windowToggleShortcutStatus(shortcut, registered);
+  return windowShortcutRegistration.status(settings?.windowToggleShortcut);
 }
 
 // Strip OpenCode session cookies from a profiles map before it reaches the
@@ -5759,14 +5724,6 @@ function sendAntigravityAccountsPush() {
   try { mainWindow.webContents.send('antigravity:accounts', antigravityAccountsForRenderer()); } catch (_) {}
 }
 
-function unregisterWindowToggleShortcut() {
-  if (registeredWindowToggleShortcut) {
-    try { globalShortcut.unregister(registeredWindowToggleShortcut); } catch (_) {}
-  }
-  registeredWindowToggleShortcut = '';
-  windowToggleShortcutRegistered = false;
-}
-
 function handleWindowToggleShortcut() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     if (settings?.trayMode) togglePopover(null, null, false, true);
@@ -5980,22 +5937,7 @@ async function switchCodexAccountFromTray(accountId) {
 }
 
 function configureWindowToggleShortcut() {
-  unregisterWindowToggleShortcut();
-  const shortcut = normalizeWindowToggleShortcut(settings?.windowToggleShortcut);
-  settings.windowToggleShortcut = shortcut;
-  if (!shortcut || !app.isReady()) return false;
-  try {
-    windowToggleShortcutRegistered = globalShortcut.register(shortcut, handleWindowToggleShortcut);
-    if (windowToggleShortcutRegistered) {
-      registeredWindowToggleShortcut = shortcut;
-      return true;
-    }
-  } catch (error) {
-    console.log(`[shortcut] failed to register ${shortcut}: ${error.message}`);
-    return false;
-  }
-  console.log(`[shortcut] failed to register ${shortcut}`);
-  return false;
+  return windowShortcutRegistration.configure(settings.windowToggleShortcut, app.isReady());
 }
 
 function ensureTray() {
@@ -8127,7 +8069,7 @@ app.whenReady().then(() => {
     // The history card writes its own window choice per provider; anything else
     // saved here keeps the stored value rather than clearing it.
     if (patch.limitsHistoryWindows !== undefined) normalizedPatch.limitsHistoryWindows = normalizeLimitsHistoryWindows(patch.limitsHistoryWindows);
-    settings = normalizeWindowBehaviorSettings({
+    settings = {
       ...settings,
       ...normalizedPatch,
       hubMode: patch.hubMode !== undefined
@@ -8144,7 +8086,7 @@ app.whenReady().then(() => {
       customScanPaths: normalizeCustomScanPaths(patch.customScanPaths ?? settings.customScanPaths),
       refreshMs: Math.max(5000, Number(patch.refreshMs ?? settings.refreshMs ?? 15000)),
       ...normalizeAppearancePatch(patch, settings),
-      floatingBubbleEnabled: parseBoolean(patch.floatingBubbleEnabled ?? settings.floatingBubbleEnabled, false),
+      ...normalizeWindowPatch(settings, normalizedPatch),
       ...normalizeNotchPreferences(settings, patch),
       ...normalizeEdgeDockPreferences(settings, patch),
       pluginDashboard: pluginPlacements.normalizeDashboard(patch.pluginDashboard ?? settings.pluginDashboard),
@@ -8200,20 +8142,6 @@ app.whenReady().then(() => {
       opencodeAmbientEnabled: parseBoolean(patch.opencodeAmbientEnabled ?? settings.opencodeAmbientEnabled, true),
       opencodeLocalLimitsEnabled: parseBoolean(patch.opencodeLocalLimitsEnabled ?? settings.opencodeLocalLimitsEnabled, false),
       showLimitUsed: parseBoolean(patch.showLimitUsed ?? settings.showLimitUsed, false),
-      keepAboveTaskbar: parseBoolean(patch.keepAboveTaskbar ?? settings.keepAboveTaskbar, false),
-      windowMaximized: parseBoolean(settings.windowMaximized, false),
-      zoomFactor: clampZoom(patch.zoomFactor ?? settings.zoomFactor),
-      ...normalizeTrayModeSettings({
-        showTrayIcon: patch.showTrayIcon ?? settings.showTrayIcon,
-        trayMode: patch.trayMode ?? settings.trayMode,
-        hideAppIcon: patch.hideAppIcon ?? settings.hideAppIcon
-      }),
-      trayContent: normalizeTrayContent(patch.trayContent ?? settings.trayContent),
-      trayCustomLayout: normalizeTrayLayout(patch.trayCustomLayout ?? settings.trayCustomLayout),
-      showTrayProviderBadge: parseBoolean(patch.showTrayProviderBadge ?? settings.showTrayProviderBadge, false),
-      floatingBubbleContent: normalizeTrayContent(patch.floatingBubbleContent ?? settings.floatingBubbleContent, 'icon'),
-      floatingBubbleCustomLayout: normalizeTrayLayout(patch.floatingBubbleCustomLayout ?? settings.floatingBubbleCustomLayout),
-      windowToggleShortcut: normalizeWindowToggleShortcut(patch.windowToggleShortcut ?? settings.windowToggleShortcut),
       currency: normalizedCurrency,
       currencyRates: patch.currencyRates !== undefined ? normalizeCurrencyOverrides(patch.currencyRates) : normalizeCurrencyOverrides(settings.currencyRates),
       language: patch.language !== undefined ? normalizeLanguageSetting(patch.language, settings.language) : normalizeLanguageSetting(settings.language),
@@ -8227,7 +8155,7 @@ app.whenReady().then(() => {
       customModelPricing: patch.customModelPricing !== undefined
         ? normalizeCustomPricingSetting(patch.customModelPricing)
         : normalizeCustomPricingSetting(settings.customModelPricing)
-    }, windowBehaviorSelection(normalizedPatch));
+    };
     retainIcloudDeviceIdentity(previousSettingsState, settings);
     settings.archivedClientUsage = normalizeArchivedClientUsage(settings.archivedClientUsage);
     if (settings.clients !== previousClients) updateArchivedClientUsage(previousClients, settings.clients);
