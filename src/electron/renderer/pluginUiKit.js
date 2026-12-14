@@ -155,6 +155,28 @@ const pluginUiKit = {
         radio.checked = item === selected;
         group.append(element('label', 'segment', radio, element('span', 'caption', item.label)));
       }
+      // Keep the resting indicator inside its label so flex wrapping, zoom and
+      // font changes need no document listeners or resize observers.
+      const indicator = element('span', 'indicator');
+      indicator.setAttribute('aria-hidden', 'true');
+      group.querySelector('input:checked')?.parentElement?.append(indicator);
+      group.addEventListener('input', () => {
+        const next = group.querySelector('input:checked')?.parentElement;
+        if (!next || next === indicator.parentElement) return;
+        const from = indicator.getBoundingClientRect();
+        next.append(indicator);
+        const to = next.getBoundingClientRect();
+        if (!from.width || !to.width) return;
+        indicator.style.transition = 'none';
+        indicator.style.transform = `translate3d(${from.left - to.left}px, ${from.top - to.top}px, 0)`;
+        indicator.style.width = from.width + 'px';
+        indicator.style.height = from.height + 'px';
+        void indicator.offsetWidth;
+        indicator.style.removeProperty('transition');
+        indicator.style.removeProperty('transform');
+        indicator.style.removeProperty('width');
+        indicator.style.removeProperty('height');
+      });
       return group;
     }
 

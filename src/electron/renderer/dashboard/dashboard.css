@@ -323,10 +323,6 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
   pointer-events: none;
   opacity: 0;
   transform: translate3d(0, 0, 0);
-  transition:
-    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 120ms ease;
 }
 
 .seg-indicator.is-instant {

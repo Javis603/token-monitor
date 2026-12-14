@@ -470,10 +470,15 @@ function syncSegIndicator(container, { animate = true } = {}) {
     indicator.classList.remove('is-ready');
     return;
   }
+  const width = `${active.offsetWidth}px`;
+  const transform = `translate3d(${active.offsetLeft}px, 0px, 0px)`;
+  // A resize notification can arrive during a slide. Do not cancel a transition
+  // that is already heading to the correct position.
+  if (indicator.classList.contains('is-ready') && indicator.style.width === width && indicator.style.transform === transform) return;
   const instant = !animate || prefersReducedMotion() || !indicator.classList.contains('is-ready');
   if (instant) indicator.classList.add('is-instant');
-  indicator.style.width = `${active.offsetWidth}px`;
-  indicator.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+  indicator.style.width = width;
+  indicator.style.transform = transform;
   indicator.classList.add('is-ready');
   if (instant) {
     void indicator.offsetWidth;
