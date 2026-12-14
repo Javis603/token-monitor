@@ -23,8 +23,8 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   // await, and it can fail in ways a settings write cannot.
   saveSubscriptions: (subscriptions, base) => ipcRenderer.invoke('subscriptions:save', subscriptions, base),
   // Records this device held before it joined a hub that already had a list.
-  adoptOrphanedSubscriptions: () => ipcRenderer.invoke('subscriptions:adoptOrphans'),
-  discardOrphanedSubscriptions: () => ipcRenderer.invoke('subscriptions:discardOrphans'),
+  adoptOrphanedSubscriptions: (hub) => ipcRenderer.invoke('subscriptions:adoptOrphans', hub),
+  discardOrphanedSubscriptions: (hub) => ipcRenderer.invoke('subscriptions:discardOrphans', hub),
   clearSessionUsageArchive: () => ipcRenderer.invoke('sessionUsageArchive:clear'),
   lookupModelPricing: (modelId) => ipcRenderer.invoke('pricing:lookup', modelId),
   previewAppearance: (patch) => ipcRenderer.invoke('appearance:preview', patch),

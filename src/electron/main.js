@@ -254,6 +254,7 @@ const { stepfunToken } = require('../shared/providers/stepfun/limits');
 // row behind. When ownership of the key changes, the whole provider is rebuilt.
 
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
+const { registerSubscriptionIpc } = require('./subscriptions/editor.mts');
 const { createSubscriptionOperations } = require('./subscriptions/operations.mts');
 const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
 const { fetchRates, isCacheStale } = require('../shared/exchangeRates');
@@ -3096,12 +3097,6 @@ function subscriptionOpIsCurrent(hub) {
   return hub === currentHubIdentity();
 }
 
-// Reported rather than dropped: whatever the user was acting on is still on
-// screen, and silence would read as done.
-function hubChangedError() {
-  return Object.assign(new Error('hub changed'), { code: 'hub_changed' });
-}
-
 function subscriptionsEndpoint() {
   const { url: hubUrl, secret } = effectiveHubConfig();
   if (!hubUrl) return null;
@@ -3136,18 +3131,6 @@ function staleSubscriptionWriteError(current, hub) {
   error.code = 'stale_write';
   if (current && subscriptionOpIsCurrent(hub)) error.refreshed = cacheSharedSubscriptions(current, hub);
   return error;
-}
-
-function writeSharedSubscriptions(list, baseUpdatedAt) {
-  return queueSubscriptionOp((hub) => {
-    // Queued against one hub, reached the front of the lane after the user moved
-    // to another. The list in hand is the one they were editing on the hub they
-    // left, and hubSubscriptions now holds the new hub's updatedAt to base on, so
-    // sending it would write one hub's records into another against a base that
-    // was never read from it.
-    if (!subscriptionOpIsCurrent(hub)) throw hubChangedError();
-    return writeSharedSubscriptionsNow(list, hub, baseUpdatedAt);
-  });
 }
 
 // Takes the hub and the base rather than reading either. The identity is the one
@@ -3265,85 +3248,13 @@ function pendingOrphanedSubscriptions() {
   return records;
 }
 
-async function adoptOrphanedSubscriptions() {
-  // Nothing to decide about; the answer that counts is taken inside the lane.
-  if (pendingOrphanedSubscriptions().length === 0) return settingsForRenderer();
-  // Reading, merging and writing is one operation, so all three happen in one
-  // turn of the lane. Merging outside it took the document as it stood before
-  // whatever was already queued, and the write that followed then carried the
-  // base that operation left behind — a pairing the hub has no way to refuse,
-  // because the token is current. It accepts the write, and the records the other
-  // operation added in between are gone with nothing to say they were dropped.
-  await queueSubscriptionOp(async (hub) => {
-    if (!subscriptionOpIsCurrent(hub)) throw hubChangedError();
-    const orphans = pendingOrphanedSubscriptions();
-    if (orphans.length === 0) return;
-    // Same-id records replace rather than append: two entries sharing an id would
-    // collapse on normalization anyway, and the local edit is the one being
-    // adopted. Merging into another hub's document would carry its records into
-    // this one as though they had been entered here; with none in hand the write
-    // goes out claiming no base, which the hub answers with 409 rather than an
-    // overwrite.
-    if (settings.hubMode === 'icloud') {
-      const runtime = icloudRuntimeHandle;
-      if (!runtime) throw Object.assign(new Error('iCloud sync is unavailable'), { code: 'icloud_unavailable' });
-      const held = runtime.getSubscriptions?.();
-      const merged = new Map((held?.subscriptions || []).map((entry) => [entry.id, entry]));
-      for (const orphan of orphans) merged.set(orphan.id, orphan);
-      const result = await runtime.saveSubscriptions([...merged.values()], held?.revisionToken || '');
-      if (!subscriptionOpIsCurrent(hub) || icloudRuntimeHandle !== runtime) throw hubChangedError();
-      if (result?.winner) {
-        cacheSharedSubscriptions({
-          version: 1,
-          updatedAt: result.winner.updatedAt || '',
-          subscriptions: result.winner.subscriptions || [],
-          revisionToken: result.revisionToken || ''
-        }, hub);
-      }
-      // iCloud may discover a competing writer's snapshot after publishing ours.
-      // Unlike the Hub's accepted write, that result does not prove adoption.
-      const winningRecords = new Map((result?.winner?.subscriptions || []).map((entry) => [entry.id, entry]));
-      if (result?.errors?.length || !result?.winner || orphans.some((entry) =>
-        JSON.stringify(winningRecords.get(entry.id)) !== JSON.stringify(entry)
-      )) {
-        const code = result?.errors?.length || !result?.winner ? 'icloud_adoption_unconfirmed' : 'stale_write';
-        throw Object.assign(new Error(code), { code });
-      }
-    } else {
-      const held = subscriptionsDocumentFor(hub);
-      const merged = new Map((held?.subscriptions || []).map((entry) => [entry.id, entry]));
-      for (const orphan of orphans) merged.set(orphan.id, orphan);
-      await writeSharedSubscriptionsNow([...merged.values()], hub, held?.updatedAt || '');
-    }
-    // Cleared in the same turn: between the write landing and this, the records
-    // are on the hub and still marked as waiting for a decision here.
-    settings.subscriptionsOrphaned = { hubUrl: '', records: [] };
-    if (!saveSettings()) throw Object.assign(new Error('settings write failed'), { code: 'write_failed' });
-  });
-  return settingsForRenderer();
-}
-
-// Only the message survives the IPC boundary, so the outcome goes in it. The
-// renderer needs these apart: another device winning means re-read and redo, a
-// rejected write means fix the secret, and an unreachable hub means try later.
-function subscriptionWriteFailureCode(error) {
-  if (error?.code === 'stale_write') return 'stale_write';
-  if (error?.code === 'rejected') return 'hub_rejected';
-  if (error?.code === 'write_failed') return 'write_failed';
-  if (error?.code === 'hub_changed') return 'hub_changed';
-  if (error?.code === 'hub_outdated') return 'hub_outdated';
-  if (typeof settings !== 'undefined' && settings?.hubMode === 'icloud') {
-    return error?.code === 'icloud_unavailable' || error?.code === 'icloud_stopped' || error?.code === 'icloud_adoption_unconfirmed'
-      ? error.code
-      : 'icloud_write_failed';
-  }
-  return 'hub_unreachable';
-}
-
-function discardOrphanedSubscriptions() {
+function clearOrphanedSubscriptions() {
+  const pending = settings.subscriptionsOrphaned;
   settings.subscriptionsOrphaned = { hubUrl: '', records: [] };
-  if (!saveSettings()) throw Object.assign(new Error('settings write failed'), { code: 'write_failed' });
-  return settingsForRenderer();
+  if (saveSettings()) return true;
+  // The persisted snapshot may predate an in-memory adoption decision.
+  settings.subscriptionsOrphaned = pending;
+  return false;
 }
 
 function refreshSharedSubscriptions(options = {}) {
@@ -3461,68 +3372,17 @@ async function refreshSharedSubscriptionsNow({ seedFromLocal = false } = {}) {
   }
 }
 
-// base is the version the renderer's list was built from AND the hub that issued
-// it, sent back together. The alternative is to read the current version here,
-// which would let an edit made against the list on screen go out claiming a
-// version that arrived after it — the hub accepts that, and whatever the newer
-// version added is lost.
-async function saveSubscriptions(list, base) {
-  // Before the modes divide, because the answer applies to both. Local mode has
-  // no hub, so its identity is the empty one — which makes it a context of its
-  // own rather than a continuation of whichever hub was last configured, and an
-  // edit composed against a hub's list is not an edit to this device's own. The
-  // check below could not do this on its own: it only runs once a hub is
-  // configured, and the write it guards is the one that never reaches a hub.
-  if (String(base?.hub || '') !== currentHubIdentity()) throw hubChangedError();
-  if (!subscriptionsAreShared()) {
-    if (typeof localSubscriptionsVersion === 'string' && localSubscriptionsVersion
-      && String(base?.updatedAt || '') !== localSubscriptionsVersion) {
-      throw Object.assign(new Error('stale_write'), { code: 'stale_write' });
-    }
-    settings.subscriptions = subscriptionDisplay.normalizeSubscriptions(list, { currencyApi: { normalizeCurrency } });
-    // Editing here makes the list this device's own again, so a later hub join
-    // offers these records instead of treating them as some other hub's cache.
-    settings.subscriptionsCacheHub = '';
-    // saveSettings() rolls the whole object back when the file cannot be
-    // written, so reporting success here would tell the user their record was
-    // stored while it was being discarded.
-    if (!saveSettings()) {
-      const error = new Error('settings write failed');
-      error.code = 'write_failed';
-      throw error;
-    }
-    if (typeof localSubscriptionsVersion === 'string') {
-      localSubscriptionsSeq += 1;
-      localSubscriptionsVersion = `local:${localSubscriptionsSeq}`;
-    }
-    pluginRuntime?.refreshBusinessData();
-    return settingsForRenderer();
+function saveLocalSubscriptions(list, version) {
+  if (localSubscriptionsVersion && version !== localSubscriptionsVersion) {
+    throw Object.assign(new Error('stale_write'), { code: 'stale_write' });
   }
-  // The hub is checked at all — rather than left to the version — because a
-  // version cannot answer for it: two hubs that have never been written to both
-  // report no version, so an edit made against one would pass a version check
-  // against the other and be written into a list it was never meant for.
-  if (settings.hubMode === 'icloud') {
-    return queueSubscriptionOp(async (hub) => {
-      if (!subscriptionOpIsCurrent(hub) || settings.hubMode !== 'icloud') throw hubChangedError();
-      const runtime = icloudRuntimeHandle;
-      if (!runtime) throw Object.assign(new Error('iCloud sync is unavailable'), { code: 'icloud_unavailable' });
-      const result = await runtime.saveSubscriptions(list, String(base?.updatedAt || ''));
-      if (!subscriptionOpIsCurrent(hub) || icloudRuntimeHandle !== runtime) throw hubChangedError();
-      if (result?.winner) {
-        cacheSharedSubscriptions({
-          version: 1,
-          updatedAt: result.winner.updatedAt || '',
-          subscriptions: result.winner.subscriptions || [],
-          revisionToken: result.revisionToken || ''
-        }, hub);
-      }
-      pushSettingsToRenderer();
-      return settingsForRenderer();
-    });
-  }
-  await writeSharedSubscriptions(list, String(base?.updatedAt || ''));
-  return settingsForRenderer();
+  settings.subscriptions = subscriptionDisplay.normalizeSubscriptions(list, { currencyApi: { normalizeCurrency } });
+  // An edit here makes these records local again and eligible for a later join.
+  settings.subscriptionsCacheHub = '';
+  if (!saveSettings()) throw Object.assign(new Error('settings write failed'), { code: 'write_failed' });
+  localSubscriptionsSeq += 1;
+  localSubscriptionsVersion = `local:${localSubscriptionsSeq}`;
+  pluginRuntime?.refreshBusinessData();
 }
 
 // `options` is forwarded verbatim to the runtime; the quit path passes
@@ -7807,60 +7667,13 @@ app.whenReady().then(() => {
     return true;
   });
 
-  // The dock card decorates its plan cell from the subscription records the
-  // appearance carries, and only a settings push re-sends that appearance — while
-  // a subscription write is not a settings save, so it went out unseen and the
-  // card kept the list as it stood before the edit until something else pushed.
-  // The dock alone is re-synced rather than pushing the settings: the renderer
-  // already holds what it wrote back, and a push would re-render the form the
-  // user is editing.
-  // Notify the other document window (Dashboard <-> Main widget) without
-  // pushing back to the sender, which already holds the saved snapshot and may
-  // still have an editor open.
-  function notifyPeerWindowOfSubscriptions(sender, payload) {
-    const targets = [mainWindow, dashboardWindow];
-    for (const win of targets) {
-      if (!win || win.isDestroyed() || win.webContents === sender) continue;
-      try { win.webContents.send('settings:push', payload); } catch (_) {}
-    }
-  }
-
-  ipcMain.handle('subscriptions:adoptOrphans', async (event) => {
-    try {
-      const next = await adoptOrphanedSubscriptions();
-      syncDockSurfaces();
-      notifyPeerWindowOfSubscriptions(event.sender, next);
-      return next;
-    } catch (error) {
-      if (error?.refreshed) notifyPeerWindowOfSubscriptions(event.sender, settingsForRenderer());
-      throw new Error(subscriptionWriteFailureCode(error), { cause: error });
-    }
+  registerSubscriptionIpc(ipcMain, {
+    currentHubIdentity, subscriptionsAreShared, queueSubscriptionOp, subscriptionsDocumentFor,
+    pendingOrphanedSubscriptions, clearOrphanedSubscriptions, saveLocalSubscriptions,
+    writeSharedSubscriptionsNow, cloudRuntime: () => icloudRuntimeHandle, cacheSharedSubscriptions,
+    settingsForRenderer, syncDockSurfaces, windows: () => [mainWindow, dashboardWindow]
   });
 
-  ipcMain.handle('subscriptions:discardOrphans', (event) => {
-    const next = discardOrphanedSubscriptions();
-    syncDockSurfaces();
-    notifyPeerWindowOfSubscriptions(event.sender, next);
-    return next;
-  });
-
-  ipcMain.handle('subscriptions:save', async (event, subscriptions, base) => {
-    try {
-      const next = await saveSubscriptions(subscriptions, base);
-      syncDockSurfaces();
-      notifyPeerWindowOfSubscriptions(event.sender, next);
-      return next;
-    } catch (error) {
-      // A 409 conflict caches the Hub's newer list before throwing; push it to
-      // the peer window too, because later stats frames carrying that version
-      // will match the main-process cache and skip another refresh.
-      if (error?.refreshed) notifyPeerWindowOfSubscriptions(event.sender, settingsForRenderer());
-      // The renderer has to tell "another device won" apart from "the hub is
-      // down": one means re-read and redo, the other means try again later. Only
-      // the message survives the IPC boundary, so the code goes in it.
-      throw new Error(subscriptionWriteFailureCode(error), { cause: error });
-    }
-  });
   ipcMain.handle('sessionUsageArchive:clear', async () => {
     // A worker-hosted collector writes both archives from its own thread, so it
     // has to be gone before they are deleted or its next tick writes them back.

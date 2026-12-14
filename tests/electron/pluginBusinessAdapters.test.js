@@ -14,7 +14,7 @@ const main = fs.readFileSync(process.env.BUSINESS_MAIN_SOURCE || path.join(__dir
 function functionSource(name) {
   const start = main.indexOf(`function ${name}(`);
   assert.ok(start >= 0);
-  return `${name === 'saveSubscriptions' ? 'async ' : ''}${main.slice(start, main.indexOf('\n}', start) + 2)}`;
+  return main.slice(start, main.indexOf('\n}', start) + 2);
 }
 const auth = { active: true, pluginId: 'probe' };
 const deviceRef = id => `device_${require('node:crypto').createHmac('sha256', 'adapter-test').update(JSON.stringify(['probe', 'default', '1', 'device', id])).digest('base64url')}`;
@@ -66,7 +66,9 @@ test('App all-time adapter never promotes remote Month detail; scopes and mixed 
 function subscriptionContext() {
   const context = { settings: { hubMode: 'client', subscriptions: [], subscriptionsCacheHub: 'fixture' }, hubSubscriptions: { updatedAt: 'one', subscriptions: [{ id: 'sub', provider: 'codex', amountMinor: 100 }] }, hubSubscriptionsHub: 'fixture', currentHubIdentity: () => context.settings.hubMode === 'local' ? '' : 'fixture', persistSubscriptionState: () => true, saveSettings: () => true, settingsForRenderer: () => ({}), subscriptionDisplay: { normalizeSubscriptions: list => list }, normalizeCurrency: x => x, hubChangedError: () => new Error('hub changed') };
   vm.createContext(context);
-  vm.runInContext(['subscriptionsAreShared', 'subscriptionsDocumentFor', 'effectiveSubscriptions', 'cacheSharedSubscriptions', 'saveSubscriptions'].map(functionSource).join('\n'), context);
+  context.localSubscriptionsVersion = '';
+  context.localSubscriptionsSeq = 0;
+  vm.runInContext(['subscriptionsAreShared', 'subscriptionsDocumentFor', 'effectiveSubscriptions', 'cacheSharedSubscriptions', 'saveLocalSubscriptions'].map(functionSource).join('\n'), context);
   return context;
 }
 for (const mode of ['remote', 'local']) test(`canonical ${mode} subscription commit republishes without stats and delivers invalidation`, async () => {
@@ -84,7 +86,7 @@ for (const mode of ['remote', 'local']) test(`canonical ${mode} subscription com
   const next = [{ id: 'sub', provider: 'codex', amountMinor: 900 }];
   try {
     if (mode === 'remote') context.cacheSharedSubscriptions({ updatedAt: 'two', subscriptions: next }, 'fixture');
-    else await context.saveSubscriptions(next, { hub: '' });
+    else context.saveLocalSubscriptions(next, '');
     const after = await service.query(q, auth);
     assert.equal(after.rows[0].amountMinor, 900);
     assert.equal(before.rows[0].amountMinor, 100, 'prior DTO remains immutable');
@@ -97,7 +99,7 @@ for (const mode of ['remote', 'local']) test(`canonical ${mode} subscription com
       assert.equal(publishes, 2, 'off-source commits cannot republish selected data');
     } else {
       context.saveSettings = () => false;
-      await assert.rejects(context.saveSubscriptions([], { hub: '' }), { code: 'write_failed' });
+      assert.throws(() => context.saveLocalSubscriptions([], 'local:1'), { code: 'write_failed' });
       assert.equal(publishes, 2, 'failed local persistence cannot publish');
     }
   } finally { service.dispose(); }
