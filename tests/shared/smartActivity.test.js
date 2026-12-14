@@ -14,8 +14,11 @@ const { startCollector } = require('../../src/shared/collector');
 installSourceEnvGuard(test);
 installInProcessWatchHost(test);
 
-/** @param {import('node:test').TestContext} t */
-async function smart(t) {
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {{watchEnabled: boolean, watchTriggersCollection?: boolean}} [watch]
+ */
+async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: false }) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-smart-'));
   const projects = path.join(dir, '.claude', 'projects');
   fs.mkdirSync(projects, { recursive: true });
@@ -34,8 +37,8 @@ async function smart(t) {
   let rejectPublication = false;
   const handle = startCollector({
     homeDir: dir, clients: 'claude,codex', deviceId: 'test', agentVersion: 'test',
-    allTimeSince: '2024-01-01', watchEnabled: true, watchUsePolling: false,
-    intervalMs: 600000, intervalRequiresActivity: true, watchTriggersCollection: false,
+    allTimeSince: '2024-01-01', ...watch, watchUsePolling: false,
+    intervalMs: 600000, intervalRequiresActivity: true,
     anchorPersistenceEnabled: false, sessionActivityPolling: false,
     codexLocalUsageEnabled: false, limitsEnabled: false, historyEnabled: false,
     /** @param {Error} error */
@@ -71,6 +74,36 @@ async function smart(t) {
     interval() { t.mock.timers.tick(600000); }
   };
 }
+
+test('a failed idle refresh cannot start polling when only interval gating is enabled', async t => {
+  const f = await smart(t, { watchEnabled: false });
+  f.setFailure(true);
+  assert.equal(await f.handle.tick('manual'), false);
+  f.setFailure(false);
+  const idle = f.scans.length;
+  for (let i = 0; i < 2; i++) {
+    f.interval();
+    await f.handle.whenIdle();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(f.scans.length, idle);
+});
+
+test('a failed refresh widens the next Live event without waking idle intervals', async t => {
+  const f = await smart(t, { watchEnabled: true });
+  f.setFailure(true);
+  assert.equal(await f.handle.tick('manual'), false);
+  f.setFailure(false);
+  const idle = f.scans.length;
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.scans.length, idle);
+  f.change();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(idle), ['claude,codex']);
+  assert.equal(f.seen, 2);
+});
 
 test('an interval landing inside a manual scan does not repeat activity already covered', async t => {
   const f = await smart(t);

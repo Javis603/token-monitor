@@ -2404,8 +2404,10 @@ function startCollector(options) {
   let tickHadFailure = false;
   let antigravitySourceScanDue = false;
   let antigravityStartupSync = null;
-  const watchBatch = createWatchBatch();
-  const smartMode = intervalRequiresActivity && !watchTriggersCollection;
+  // Direct callers can gate intervals and enable Live debounce independently.
+  // Widening a future Live scan after a failure must not wake idle intervals.
+  const liveBatch = createWatchBatch();
+  const intervalActivity = createWatchBatch();
   let scheduledUsageWatch = false;
   let qoderMigrationRevision = 0;
   let publishedQoderMigrationRevision = 0;
@@ -2821,7 +2823,7 @@ function startCollector(options) {
     // Smart intervals inspect the same pending clients that manual and queued
     // scans consume. Claim only this pass's scope before the first await, so
     // writes during collection, even to the same client, remain pending.
-    let retrySmartActivity = smartMode && watchBatch.claim(anchored && targetAnchorReady ? requestedTargetClients : []);
+    let retryIntervalActivity = intervalRequiresActivity && intervalActivity.claim(anchored && targetAnchorReady ? requestedTargetClients : []);
     const refreshWsl = Boolean(tickOptions.refreshWsl);
     const hadPreviousFailure = tickHadFailure;
     lastTickAttemptAt = tickStartedAt;
@@ -3228,7 +3230,7 @@ function startCollector(options) {
       // tree during an anchored Today tick, before the fallback interval.
       if (!anchored || trackedClients.has('senpi') || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
-      retrySmartActivity = false;
+      retryIntervalActivity = false;
       if (skipAntigravitySync) {
         antigravityStartupSync = 'pending';
         sourceSyncQueue.schedule('antigravity');
@@ -3253,13 +3255,13 @@ function startCollector(options) {
       // A failed Live tick must widen the next watch scan, even if the next
       // event names a different client. An idle Smart failure alone is not
       // activity and must not start a polling loop.
-      if (!smartMode) watchBatch.record([]);
+      if (watchTriggersCollection) liveBatch.record([]);
       if (onError) onError(error, reason); else log(`collector tick failed (${reason}): ${error.message}`);
       return false;
     } finally {
       // A thrown scan, rejected publication or discarded input snapshot
       // cannot acknowledge the clients claimed by this pass.
-      if (retrySmartActivity) watchBatch.record([]);
+      if (retryIntervalActivity) intervalActivity.record([]);
     }
   }
 
@@ -3443,7 +3445,7 @@ function startCollector(options) {
     if (stopped) return;
     if (Array.isArray(eventClients)) {
       if (!catalogOnly) scheduledUsageWatch = true;
-      watchBatch.record(eventClients);
+      liveBatch.record(eventClients);
     }
     // The first event of a run pins the deadline; every re-arm after it waits
     // out whichever of the debounce and the remaining ceiling comes first, so a
@@ -3473,8 +3475,8 @@ function startCollector(options) {
       // its sync drops to the short floor instead of waiting out the idle
       // cadence. Its cache is deliberately outside the watcher, so a sync here
       // cannot create the issue #15 self-trigger loop.
-      const targetClients = watchBatch.targets();
-      watchBatch.claim([]);
+      const targetClients = liveBatch.targets();
+      liveBatch.claim([]);
       const antigravityCatalogOnly = !scheduledUsageWatch && targetClients.length === 1 && targetClients[0] === 'antigravity';
       scheduledUsageWatch = false;
       runTick(reason, {
@@ -3676,13 +3678,14 @@ function startCollector(options) {
           || !sourceSyncRootsByClient.cursor.some((root) => path.dirname(path.resolve(filePath)) === path.resolve(root)))) continue;
         sourceSyncQueue.record(client);
       }
+      if (intervalRequiresActivity) intervalActivity.record(eventClients);
       if (watchTriggersCollection) {
         scheduleTick(
           `watch:${event}:${path.basename(filePath || '')}`,
           eventClients,
           antigravityMetadataFiles.has(path.resolve(filePath))
         );
-      } else watchBatch.record(eventClients);
+      }
     }
 
     const usePolling = watchUsePolling || watchDescriptorFallback;
@@ -3784,7 +3787,7 @@ function startCollector(options) {
       antigravityStartupSync !== 'synced' &&
       !qoderHistoryChanged &&
       (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
-      !watchBatch.hasActivity()
+      !intervalActivity.hasActivity()
     ) {
       intervalTimer = setTimeout(loop, intervalMs);
       return;
@@ -3801,7 +3804,7 @@ function startCollector(options) {
     // belongs to. Native Cursor and Antigravity source roots are watched and do
     // name the client, but that tracks the IDE writing rather than the sync
     // landing, so targeting alone would still miss the sync output.
-    const targetClients = activityGated ? watchBatch.targets(selfSyncedClients) : [];
+    const targetClients = activityGated ? intervalActivity.targets(selfSyncedClients) : [];
     const sourceSelfSync = activityGated ? sourceSyncQueue.takeDue(anchorToday ? targetClients : []) : null;
     runTick('interval', {
       ...(anchorToday ? { todayOnly: true, refreshWsl: true, targetClients } : {}),
@@ -3962,8 +3965,8 @@ function startCollector(options) {
       store: options.codexLocalUsageStore,
       onChange() {
         if (stopped) return;
+        if (intervalRequiresActivity) intervalActivity.record(['codex']);
         if (watchTriggersCollection) scheduleTick('watch:codex-local-usage', ['codex']);
-        else watchBatch.record(['codex']);
       }
     });
     codexLocalSource.start();
