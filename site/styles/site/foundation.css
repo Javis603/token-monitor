@@ -68,7 +68,6 @@ html {
 
 body {
   margin: 0;
-  min-width: 320px;
   overflow-x: clip;
   color: var(--ink);
   background: var(--bg);

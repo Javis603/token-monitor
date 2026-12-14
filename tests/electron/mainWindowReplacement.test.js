@@ -37,7 +37,7 @@ function fixture(state = {}) {
     mainWindowReplacementTask: Promise.resolve(),
     screenUiSuspended: false,
     captureRetainedWindowState: async () => {}, restoreRetainedWindowState: async () => {},
-    windowsAccentActive: () => false,
+    windowsAppliedBackdrop: () => 'transparent',
     windowsBackdropFallback: () => false,
     stopFloatingBubbleAutoCollapseTimer() {}, displayForBounds: () => null,
     applyNativeMaterial() {}, persistWindowBounds() {}, WINDOW_LIMITS: {},

@@ -37,6 +37,9 @@ const {
   watchIgnoreMatcher
 } = require('../../src/shared/collector');
 const { KNOWN_CLIENTS } = require('../../src/shared/clientTracking');
+const {
+  clientsForWatchPath, watchAttributionRootsForClients, watchClientRootsForClients
+} = require('../../src/shared/watchPolicy');
 const { createSelfSyncThrottle } = require('../../src/shared/selfSyncThrottle');
 const { applySessionUsageArchive } = require('../../src/shared/usage/sessionUsageArchive');
 const { aggregateDevices, mergeDeviceRecord, normalizeDeviceRecord } = require('../../src/shared/usage');
@@ -343,6 +346,98 @@ test('every source-root id the collector emits is in the allowlist', () => {
     if (discoveryDependent.has(id)) continue;
     assert.ok(checked.has(id), `${id} is in the allowlist but no client probes it`);
   }
+});
+
+test('Qoder watches exact Desktop migration ledgers and their WALs under the scanner roots', (t) => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-qoder-migration-')));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const xdg = path.join(homeDir, 'xdg-config');
+  const profiles = [
+    path.join(homeDir, 'Library', 'Application Support', 'com.qoder.stable'),
+    path.join(homeDir, 'AppData', 'Roaming', 'com.Qoder.stable'),
+    path.join(homeDir, '.config', 'com.qoder.beta'),
+    path.join(xdg, 'com.qoder.dev')
+  ];
+  const cnProfile = path.join(xdg, 'com.QoderCN.stable');
+  for (const dir of [...profiles, cnProfile, path.join(xdg, 'com.other.stable')]) fs.mkdirSync(dir, { recursive: true });
+  const cnDb = path.join(cnProfile, 'sessionMigration.sqlite');
+  fs.writeFileSync(cnDb, '');
+  const options = { homeDir, platform: 'linux', env: { XDG_CONFIG_HOME: xdg } };
+  const roots = clientSourceRoots('qoder,qodercn', options);
+  const dbs = profiles.map((dir) => path.join(dir, 'sessionMigration.sqlite'));
+  assert.deepEqual(roots.qoder.map(({ id }) => id), ['qoder-projects']);
+  assert.deepEqual(roots.qodercn.map(({ id }) => id), ['qodercn-projects']);
+  fs.writeFileSync(dbs[1], '');
+  assert.deepEqual(clientSourceChecks('qoder,qodercn', options), {
+    qoder: [{ id: 'qoder-projects', exists: false }],
+    qodercn: [{ id: 'qodercn-projects', exists: false }]
+  });
+  assert.deepEqual(clientDiagnosticRoots('qoder', options).qoder.map(({ id, exists }) => ({ id, exists })), [
+    { id: 'qoder-projects', exists: false }
+  ]);
+
+  const watchRoots = watchClientRootsForClients('qoder,qodercn', options);
+  const attribution = watchAttributionRootsForClients('qoder,qodercn', watchRoots, options);
+  const ignore = watchIgnoreMatcher('qoder', options);
+  assert.ok(!watchRoots.qoder.includes(cnProfile));
+  assert.deepEqual(clientsForWatchPath(cnDb, attribution), []);
+  assert.deepEqual(clientsForWatchPath(`${cnDb}-wal`, attribution), []);
+  for (const db of dbs) {
+    assert.equal(ignore(db), false);
+    assert.equal(ignore(`${db}-wal`), false);
+    assert.deepEqual(clientsForWatchPath(`${db}-wal`, attribution), ['qoder']);
+    assert.deepEqual(clientsForWatchPath(`${db}-shm`, attribution), []);
+    assert.equal(ignore(path.join(path.dirname(db), 'settings.json')), true);
+  }
+});
+
+test('a Qoder migration ledger linked into its projects tree keeps transcript watching', (t) => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-qoder-linked-ledger-')));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const projects = path.join(homeDir, '.qoder', 'projects');
+  const db = path.join(projects, 'linked.sqlite');
+  const profile = path.join(homeDir, '.config', 'com.qoder.stable');
+  const aliasDir = path.join(homeDir, 'xdg-alias');
+  fs.mkdirSync(projects, { recursive: true });
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(db, '');
+  try {
+    fs.symlinkSync(db, path.join(profile, 'sessionMigration.sqlite'));
+    fs.symlinkSync(path.dirname(profile), aliasDir, 'junction');
+  } catch (error) {
+    if (error.code === 'EPERM') return t.skip('Symlinks require Windows Developer Mode or elevation');
+    throw error;
+  }
+
+  const options = { homeDir, platform: 'linux', env: { XDG_CONFIG_HOME: aliasDir } };
+  const roots = watchClientRootsForClients('qoder', options);
+  const attribution = watchAttributionRootsForClients('qoder', roots, options);
+  const transcript = path.join(projects, 'fixture', 'session.jsonl');
+  assert.equal(watchIgnoreMatcher('qoder', options)(transcript), false);
+  assert.deepEqual(clientsForWatchPath(transcript, attribution), ['qoder']);
+  assert.deepEqual(clientsForWatchPath(`${db}-wal`, attribution), ['qoder']);
+  assert.deepEqual(new Set(roots.qoder), new Set([projects, profile]));
+});
+
+test('a symlinked Qoder custom root prunes dependencies unless it is a built-in source', (t) => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-qoder-custom-root-')));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const target = path.join(homeDir, 'real-qoder-config');
+  const alias = path.join(homeDir, 'linked-qoder-config');
+  const projects = path.join(target, 'projects');
+  fs.mkdirSync(projects, { recursive: true });
+  fs.symlinkSync(target, alias, 'junction');
+
+  const options = { homeDir, env: {}, customScanPaths: { qoder: [path.join(alias, 'projects')] } };
+  const dependency = path.join(projects, 'node_modules', 'session.jsonl');
+  const transcript = path.join(projects, 'workspace', 'session.jsonl');
+  assert.deepEqual(watchClientRootsForClients('qoder', options).qoder, [projects]);
+  const ignored = watchIgnoreMatcher('qoder', options);
+  assert.equal(ignored?.(dependency) ?? false, true);
+  assert.equal(ignored(transcript), false);
+
+  const builtIn = watchIgnoreMatcher('qoder', { ...options, env: { QODER_CONFIG_DIR: alias } });
+  assert.equal(builtIn?.(dependency) ?? false, false);
 });
 
 test('senpi watches the OmO tree and the legacy senpi root, and the agent dir replaces only the latter', () => {

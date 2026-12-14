@@ -15,7 +15,7 @@ async function backend(kind, t) {
   let send;
   if (kind === 'Node') {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-upload-delta-'));
-    const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', syncSessionTitles: true, dataFile: path.join(directory, 'devices.json') });
+    const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', syncSessionTitles: true, dataFile: path.join(directory, 'devices.sqlite') });
     await hub.start();
     t.after(async () => { await hub.stop(); fs.rmSync(directory, { recursive: true, force: true }); });
     const local = `http://127.0.0.1:${hub.server.address().port}`;

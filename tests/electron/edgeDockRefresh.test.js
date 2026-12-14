@@ -158,6 +158,25 @@ test('runtime or mode replacement does not join an obsolete refresh', async () =
   limits.resolve();
 });
 
+test('a pending Host read follows the new source after mode reconciliation', async () => {
+  const { context } = fixture();
+  const reply = deferred();
+  const switching = deferred();
+  context.mode = 'sync';
+  context.settings.hubMode = 'host';
+  context.embeddedHub = { hub: { getStats: () => reply.promise } };
+  context.hubModeRequestIsCurrent = (generation, mode) =>
+    generation === context.hubModeGeneration && mode === context.settings.hubMode;
+  const read = context.fetchStats();
+  context.hubModeGeneration++;
+  context.settings.hubMode = 'local';
+  context.modeQueue = switching.promise.then(() => { context.mode = 'local'; });
+  reply.resolve({ updatedAt: 'stale host' });
+  await new Promise(resolve => setImmediate(resolve));
+  switching.resolve();
+  assert.equal(await read, context.localStats);
+});
+
 test('Edge Dock refresh is available without local collection or limits', async () => {
   const { context, usage, limits } = fixture();
   assert.equal(context.canRefreshEdgeDockStats(), true);
@@ -622,10 +641,12 @@ test('runtime replacement without a mode change invalidates the dock manual sour
 test('Settings gets completed local quotas before Host, iCloud, or cold Client stats', () => {
   const { accountStatus } = require('../../src/electron/renderer/limits/accountSlotsPanel');
   const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
+  const { projectDesktopPlanLabels, rendererStats } = require('../../src/electron/statsPublisher');
   const app = fs.readFileSync(require.resolve('../../src/electron/renderer/app.js'), 'utf8');
   const scope = { provider: 'antigravity', account: null };
   const reading = { provider: 'antigravity', status: 'ok' };
-  const result = { updatedAt: '2026-11-19T10:01:00.000Z', providers: [reading] };
+  const muse = { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Muse Power' };
+  const result = { updatedAt: '2026-11-19T10:01:00.000Z', providers: [reading, muse] };
   const oldLimits = { updatedAt: result.updatedAt, providers: [] };
 
   for (const hubMode of ['host', 'icloud', 'client']) {
@@ -650,6 +671,7 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
     const microtasks = [];
     const mainContext = vm.createContext({
       settings: { deviceId: 'here', hubMode }, edgeDockController: null,
+      projectDesktopPlanLabels,
       mainWindow: { isDestroyed: () => false, webContents: { send(_channel, { probes, local }) {
         renderer.setLimitProbes(probes, local);
       } } },
@@ -662,9 +684,10 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
     microtasks.shift()();
     assert.deepEqual(trace, ['checking', 'connected'], hubMode);
     assert.deepEqual(renderer.localProviderStatuses('antigravity'), [reading], hubMode);
+    assert.equal(renderer.localProviderStatuses('muse')[0].planLabel, 'Power', hubMode);
     assert.equal(state.stats, previousStats, 'the usage/sync snapshot has not arrived');
 
-    state.stats = { devices: [{ deviceId: 'here', limits: { ...result, providers: [{ ...reading, stale: true }] } }] };
+    state.stats = rendererStats({ devices: [{ deviceId: 'here', limits: { ...result, providers: [{ ...reading, stale: true }, muse] } }] });
     assert.equal(renderer.localProviderStatuses('antigravity')[0].stale, true, 'return to published presentation once it catches up');
     mainContext.clearSettingsLimitState();
     state.stats = previousStats;

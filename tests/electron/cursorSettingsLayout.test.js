@@ -416,7 +416,7 @@ test('OpenCode disabled profiles still count in the account summary', () => {
   const renderBody = functionBody(app, 'renderOpenCodeProfiles', 'updateOpenCodeProfilesStatus');
   // The auto-detected credential counts too: it is the account the limits card
   // is reading, so excluding it reports "not set up" next to live quota.
-  assert.match(renderBody, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbientKey \? 1 : 0\);/);
+  assert.match(renderBody, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbient \? 1 : 0\);/);
   assert.match(renderBody, /\{ profiles, hasEnvVar, environmentAccountKey = '', hasAmbientKey, ambientEnabled = true \}/);
   // Switching the auto-detected account off is a device preference, not a stored
   // credential, so its row keeps rendering with the box clear rather than
@@ -424,7 +424,7 @@ test('OpenCode disabled profiles still count in the account summary', () => {
   assert.match(renderBody, /ambientToggle\.checked = ambientEnabled;/);
   assert.match(renderBody, /setAmbientEnabled\(ambientToggle\.checked\)/);
   assert.match(renderBody, /item\.append\(ambientToggle, nameBox, rightBox\)/);
-  assert.match(renderBody, /const empty = entries\.length === 0 && !hasEnvVar && !hasAmbientKey/);
+  assert.match(renderBody, /const empty = entries\.length === 0 && !hasEnvVar && !hasAmbient/);
   // Credential composition stays visible after the fact, because two kinds under
   // one name is a user assertion that changes identity and fallback behaviour,
   // and each is removable so undoing it does not cost the one being kept.
@@ -481,7 +481,7 @@ test('OpenCode disabled profiles still count in the account summary', () => {
 
   // The header counts the common list's rows, and that list carries the
   // auto-detected key and paused profiles, so neither drops out of the total.
-  assert.match(renderBody, /\.\.\.\(hasAmbientKey \? \[\{ id: 'ambient:', source: 'ambient'/);
+  assert.match(renderBody, /\.\.\.\(hasAmbient \? \[\{ id: 'ambient:', source: 'ambient'/);
   assert.match(renderBody, /enabled: profile\.enabled \}\)\)/);
   assert.match(renderBody, /status: \{\s*element: \(\) => document\.getElementById\('opencodeCookieStatus'\),\s*empty: \(\) => t\('settings\.opencode\.statusNotSet'\),/);
 });
@@ -2684,7 +2684,7 @@ test('main settings normalize sync upload intervals and restart only the device 
   assert.match(syncCollector, /intervalMs: syncUploadIntervalMs\(\)/);
   assert.match(syncCollector, /const visibleSummary = \{[\s\S]*\.\.\.summary,[\s\S]*syncUploadIntervalMs: syncUploadIntervalMs\(\)[\s\S]*\};/);
   assert.match(syncCollector, /transformUsage: usageTransform\.transform/);
-  assert.match(syncCollector, /await syncUploadScheduler\.enqueue\(visibleSummary, revision\)/);
+  assert.match(syncCollector, /await syncUploadScheduler\.enqueue\(visibleSummary, revision, deferUpload\)/);
 
   const hostCollector = main.slice(main.indexOf('function startHostCollector'), main.indexOf('function stopHostStats'));
   assert.doesNotMatch(hostCollector, /createSyncUploadScheduler|syncUploadScheduler/);

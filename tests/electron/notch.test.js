@@ -34,7 +34,7 @@ const native = { displayId: 1, frame: { origin: { x: 0, y: 0 }, size: { width: 1
   left: { origin: { x: 0, y: 924 }, size: { width: 646, height: 32 } },
   right: { origin: { x: 825, y: 924 }, size: { width: 645, height: 32 } } };
 class Window extends EventEmitter {
-  constructor(options) { super(); this.options = options; this.bounds = { x: 0, y: 0, width: options.width, height: options.height }; this.webContents = new EventEmitter(); this.messages = []; this.webContents.send = (channel, payload) => this.messages.push({ channel, payload }); this.webContents.setWindowOpenHandler = () => {}; this.webContents.setZoomFactor = () => {}; }
+  constructor(options) { super(); this.options = options; this.bounds = { x: 0, y: 0, width: options.width, height: options.height }; this.webContents = new EventEmitter(); this.messages = []; this.webContents.send = (channel, payload) => this.messages.push({ channel, payload }); this.webContents.setWindowOpenHandler = () => {}; this.webContents.setZoomMode = () => {}; this.webContents.setZoomFactor = () => {}; }
   loadFile(_file, options) { this.query = options.query; return Promise.resolve(); }
   setBounds(value) { this.bounds = { ...value }; }
   getBounds() { return this.bounds; }

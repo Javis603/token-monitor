@@ -23,6 +23,7 @@
     JPY: Object.freeze({ code: 'JPY', symbol: 'JP¥', rate: 158, fractionDigits: 0 }),
     KRW: Object.freeze({ code: 'KRW', symbol: '₩', rate: 1380, fractionDigits: 0 }),
     SGD: Object.freeze({ code: 'SGD', symbol: 'S$', rate: 1.28, fractionDigits: 2 }),
+    TRY: Object.freeze({ code: 'TRY', symbol: '₺', rate: 51.03, fractionDigits: 2 }),
     TWD: Object.freeze({ code: 'TWD', symbol: 'NT$', rate: 31.5, fractionDigits: 2 })
   });
   const CURRENCY_CODES = Object.freeze(Object.keys(CURRENCY_RATES));

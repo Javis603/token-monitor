@@ -52,6 +52,7 @@ const els = {
   tabs: Array.from(document.querySelectorAll('.dash-tab')),
   trendsPane: document.getElementById('trendsPane'),
   activityPane: document.getElementById('activityPane'),
+  subscriptionsPane: document.getElementById('subscriptionsPane'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
   heroApprox: document.getElementById('dashHeroApprox'),
@@ -123,6 +124,7 @@ const els = {
   stageViewBtns: Array.from(document.querySelectorAll('[data-control="stageView"] .seg-btn')),
   heatmapMetricBtns: Array.from(document.querySelectorAll('[data-control="heatmapMetric"] .seg-btn')),
   skylineColorBtns: Array.from(document.querySelectorAll('[data-control="skylineColor"] .seg-btn')),
+  breakdownMetricBtns: Array.from(document.querySelectorAll('[data-control="breakdownMetric"] .seg-btn')),
   breakdownModeBtns: Array.from(document.querySelectorAll('[data-control="breakdownMode"] .seg-btn')),
   workModeBtns: Array.from(document.querySelectorAll('[data-control="workMode"] .seg-btn'))
 };
@@ -151,6 +153,7 @@ const dashboardSettings = {
   quotaOrderList: document.getElementById('dashQuotaOrderList'),
   quotaOrderReset: document.getElementById('dashQuotaOrderReset'),
   flowMode: document.getElementById('dashFlowMode'),
+  flowTooltips: document.getElementById('dashShowFlowTooltips'),
   ribbonMode: document.getElementById('dashRibbonMode'),
   error: document.getElementById('dashSettingsError'),
   shortcutError: document.getElementById('dashShortcutSaveError')
@@ -172,12 +175,14 @@ const state = {
   trendMetric: 'tokens',
   stageView: 'flow',
   flowMode: 'sync',
+  flowTooltipWarmUntil: 0,
   workspaceFlowOffsets: new Map(),
   heatmapView: '3d',
   heatmapMetric: 'cost',
   skylineColorMode: 'heat',
   rateMode: 'speed',
   breakdownMode: 'both',
+  breakdownMetric: 'tokens',
   workMode: 'sessions',
   soloKey: null,
   trendSelection: { client: new Set(), model: new Set() },
@@ -285,8 +290,8 @@ function captureGeometry(root, selector = '[data-motion-key]') {
   return geometry;
 }
 
-function animateBarGeometry(previous, { fromZero }) {
-  const shapes = Array.from(els.chart.querySelectorAll('.bar-stack[data-motion-key]'));
+function animateBarGeometry(previous, { fromZero, root = els.chart }) {
+  const shapes = Array.from(root.querySelectorAll('.bar-stack[data-motion-key]'));
   shapes.forEach((shape, index) => {
     for (const animation of shape.getAnimations()) animation.cancel();
     const target = shape.getBoundingClientRect();
@@ -484,12 +489,24 @@ function syncAllSegIndicators({ animate = true } = {}) {
   document.querySelectorAll('.seg[data-control]').forEach((seg) => syncSegIndicator(seg, { animate }));
 }
 
+function segmentButtonsHtml(values, selected, attribute, labelPrefix, className = 'seg-btn') {
+  return values.map(value => {
+    const active = value === selected;
+    return `<button type="button" class="${className}${active ? ' active' : ''}" data-${attribute}="${escapeHtml(value)}" aria-pressed="${active}">${escapeHtml(t(labelPrefix + value))}</button>`;
+  }).join('');
+}
+
+function setSegmentPressed(button, active) {
+  button.classList.toggle('active', active);
+  button.setAttribute('aria-pressed', String(active));
+}
+
+function syncSegmentSelection(buttons, field, selected) {
+  buttons.forEach(button => setSegmentPressed(button, button.dataset[field] === selected));
+}
+
 function activateSegButton(buttons, activeBtn) {
-  buttons.forEach((btn) => {
-    const active = btn === activeBtn;
-    btn.classList.toggle('active', active);
-    if (btn.hasAttribute('aria-pressed')) btn.setAttribute('aria-pressed', String(active));
-  });
+  buttons.forEach(button => setSegmentPressed(button, button === activeBtn));
   syncSegIndicator(activeBtn?.parentElement || null);
 }
 
@@ -665,6 +682,7 @@ function syncDashboardSettings(settings) {
   dashboardSettings.follow.checked = settings.dashboardFollowPeriodTabs === true;
   dashboardSettings.velocity.checked = settings.dashboardShowVelocity !== false;
   dashboardSettings.quotas.checked = settings.dashboardShowQuotas !== false;
+  dashboardSettings.flowTooltips.checked = settings.dashboardShowFlowTooltips !== false;
   dashboardSettings.highlightLowLimits.checked = settings.dashboardHighlightLowLimits !== false;
   if (dashboardSettings.flowMode) dashboardSettings.flowMode.value = state.flowMode;
   if (dashboardSettings.ribbonMode) dashboardSettings.ribbonMode.value = settings.dashboardRibbonMode === 'tokens' ? 'tokens' : 'tools';
@@ -728,10 +746,9 @@ function populatePeriodSelect() {
   const signature = JSON.stringify([state.locale, periods]);
   if (periodTabsSignature === signature) return false;
   periodTabsSignature = signature;
-  els.periodSelect.innerHTML = periods.map((p) =>
-    `<button type="button" class="seg-btn${p === state.periodKey ? ' active' : ''}" data-period="${p}" aria-pressed="${p === state.periodKey}">${escapeHtml(t(`dashboard.period.${p}`))}</button>`
-  ).join('');
-  els.periodSelect.querySelectorAll('.seg-btn').forEach((btn) => {
+  els.periodSelect.innerHTML = segmentButtonsHtml(periods, state.periodKey, 'period', 'dashboard.period.');
+  const buttons = els.periodSelect.querySelectorAll('.seg-btn');
+  buttons.forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextPeriod = btn.dataset.period;
       if (!nextPeriod || state.periodKey === nextPeriod) return;
@@ -739,12 +756,7 @@ function populatePeriodSelect() {
       closeDrawer();
       state.periodKey = nextPeriod;
       state.motion = 'update';
-      els.periodSelect.querySelectorAll('.seg-btn').forEach((b) => {
-        const active = b.dataset.period === nextPeriod;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', String(active));
-      });
-      syncSegIndicator(els.periodSelect);
+      activateSegButton(buttons, btn);
       if (nextPeriod === 'allTime') allTimeSessions?.ensure?.();
       ensureSyncedSessionPages?.();
       render();
@@ -755,22 +767,16 @@ function populatePeriodSelect() {
 }
 
 function populateRangeSelect() {
-  els.rangeSelect.innerHTML = RANGES.map((r) =>
-    `<button type="button" class="range-btn${r === state.range ? ' active' : ''}" data-val="${r}" aria-pressed="${r === state.range}">${escapeHtml(t(`dashboard.range.${r}`))}</button>`
-  ).join('');
-  els.rangeSelect.querySelectorAll('.range-btn').forEach((btn) => {
+  els.rangeSelect.innerHTML = segmentButtonsHtml(RANGES, state.range, 'val', 'dashboard.range.', 'range-btn');
+  const buttons = els.rangeSelect.querySelectorAll('.range-btn');
+  buttons.forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextRange = btn.dataset.val;
       if (state.range === nextRange) return;
       hideTooltip();
       state.range = nextRange;
       state.motion = 'range';
-      els.rangeSelect.querySelectorAll('.range-btn').forEach((b) => {
-        const active = b.dataset.val === nextRange;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', String(active));
-      });
-      syncSegIndicator(els.rangeSelect);
+      activateSegButton(buttons, btn);
       render();
     });
   });
@@ -851,7 +857,8 @@ function handleKeyboardClick(ev) {
   if (ev.key !== 'Enter' && ev.key !== ' ') return;
   const target = ev.target?.closest?.('[role="button"][tabindex="0"]');
   if (!target) return;
-  if (ev.key === ' ') ev.preventDefault();
+  // Opening the drawer moves focus to Close before Enter's default action.
+  ev.preventDefault();
   target.click();
 }
 
@@ -900,11 +907,10 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
     }
   }
   if (selection?.size && !rows.some(row => row.tokens > 0 || row.cost > 0)) rows = [];
-  if (els.ledgerMeta) els.ledgerMeta.textContent = rows.length ? `${rows.length}d` : '';
-  if (rows.length === 0) {
-    els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(selection?.size ? 'dashboard.filter.empty' : 'dashboard.empty'))}</div>`;
-    return;
-  }
+  // Only confirmed empty history claims "no usage history yet"; pending loads,
+  // active filters, and ranges outside older history leave the head blank.
+  const confirmedEmpty = rows.length === 0 && !selection?.size && allRows.length === 0 && Boolean(state.history);
+  if (els.ledgerMeta) els.ledgerMeta.textContent = rows.length ? `${rows.length}d` : (confirmedEmpty ? t('dashboard.empty') : '');
   const head = `<div class="dash-ledger-row is-head">`
     + `<span>${escapeHtml(t('dashboard.ledger.date'))}</span>`
     + `<span>${escapeHtml(t(axis === 'model' ? 'dashboard.filter.topModel' : 'dashboard.ledger.topTool'))}</span>`
@@ -912,6 +918,21 @@ function renderDailyLedger(overview, axis = 'client', selection = null) {
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.heatmap.cost'))}</span>`
     + `<span class="dash-ledger-num">${escapeHtml(t('dashboard.ledger.delta'))}</span>`
     + `</div>`;
+  if (rows.length === 0) {
+    if (selection?.size) {
+      els.dailyLedger.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('dashboard.filter.empty'))}</div>`;
+      return;
+    }
+    const ghostRow = `<div class="dash-ledger-row is-ghost">`
+      + `<span><span class="ghost-bar is-label"></span></span>`
+      + `<span class="dash-ledger-tool"><span class="dash-bd-swatch ghost-fill"></span><span class="ghost-bar is-name"></span></span>`
+      + `<span class="dash-ledger-num"><span class="ghost-bar is-num"></span></span>`
+      + `<span class="dash-ledger-num"><span class="ghost-bar is-num"></span></span>`
+      + `<span class="dash-ledger-delta"><span class="ghost-bar is-num-sm"></span></span>`
+      + `</div>`;
+    els.dailyLedger.innerHTML = head + `<div class="ghost-list dash-ghost-list--ledger" aria-hidden="true">${ghostRow.repeat(5)}</div>`;
+    return;
+  }
   const scope = JSON.stringify([state.range, state.selectedDeviceId, axis, [...(selection || [])].sort()]);
   const lastPage = Math.ceil(rows.length / 60) - 1;
   const page = state.ledgerPage?.scope === scope ? Math.min(state.ledgerPage.index, lastPage) : 0;
@@ -1018,12 +1039,64 @@ function renderTrends(daily) {
   const entryMotion = entering || state.motion === 'entry';
   const animate = (entering || state.motion !== 'none') && !prefersReducedMotion();
   const selection = state.trendSelection[state.stackBy];
+  const hasRecorded = daily.some((day) => day.hasRecord !== false);
   const noMatch = selection.size > 0 && !daily.some(day => day.tokens > 0 || day.cost > 0);
-  if (daily.length === 0 || noMatch) {
-    const message = noMatch ? `<div class="dash-trend-filter-empty">${escapeHtml(t('dashboard.filter.empty'))}</div>` : '';
-    patchDashboardMarkup(els.chart, message);
+  if (daily.length === 0 || !hasRecorded || noMatch) {
+    if (noMatch) {
+      patchDashboardMarkup(els.chart, `<div class="dash-trend-filter-empty">${escapeHtml(t('dashboard.filter.empty'))}</div>`);
+    } else {
+      const { w, h } = chartSize();
+      const pad = { padTop: 10, padRight: 14, padBottom: 24, padLeft: 18 };
+      const innerW = Math.max(1, w - pad.padLeft - pad.padRight);
+      const innerH = Math.max(1, h - pad.padTop - pad.padBottom);
+      const spanDays = state.range === 'all' ? 30 : Math.max(7, Number(state.range) || 30);
+      const count = spanDays <= 7 ? 7 : 24;
+      const endMs = Date.parse(`${todayKey()}T00:00:00Z`);
+      const stepDays = count > 1 ? (spanDays - 1) / (count - 1) : 1;
+      const labels = Array.from({ length: count }, (_, i) => {
+        const dayMs = endMs - Math.round((count - 1 - i) * stepDays) * 86400000;
+        return new Date(dayMs).toISOString().slice(0, 10);
+      });
+      const grid = [0.25, 0.5, 0.75, 1].map((f) => {
+        const y = (pad.padTop + innerH * (1 - f)).toFixed(1);
+        return `<line class="grid-line" x1="${pad.padLeft}" y1="${y}" x2="${(pad.padLeft + innerW).toFixed(1)}" y2="${y}"></line>`;
+      }).join('');
+      const baseline = `<line class="axis-base" x1="${pad.padLeft}" y1="${(pad.padTop + innerH).toFixed(1)}" x2="${(pad.padLeft + innerW).toFixed(1)}" y2="${(pad.padTop + innerH).toFixed(1)}"></line>`;
+      const slot = innerW / count;
+      const every = axisEvery(labels);
+      const ratios = [0.24, 0.36, 0.3, 0.48, 0.42, 0.56, 0.38, 0.62, 0.5, 0.44, 0.68, 0.54, 0.4, 0.58, 0.46, 0.34, 0.52, 0.64, 0.48, 0.38, 0.56, 0.44, 0.52, 0.36];
+      const marks = labels.map((day, index) => {
+        const cx = pad.padLeft + index * slot + slot / 2;
+        const axis = index % every === 0
+          ? `<text class="axis-label" x="${cx.toFixed(1)}" y="${h - 4}" text-anchor="middle">${escapeHtml(shortDate(day))}</text>`
+          : '';
+        if (state.mode === 'kline') {
+          const bodyW = Math.max(6, slot * 0.44);
+          const high = ratios[index % ratios.length];
+          const low = Math.max(0.08, high - 0.24);
+          const top = Math.max(low + 0.06, high - 0.05);
+          const bottom = Math.min(top - 0.04, low + 0.06);
+          const yHigh = pad.padTop + innerH * (1 - high);
+          const yLow = pad.padTop + innerH * (1 - low);
+          const yTop = pad.padTop + innerH * (1 - top);
+          const bodyH = Math.max(6, (top - bottom) * innerH);
+          return `<line class="dash-trend-ghost-wick" x1="${cx.toFixed(1)}" y1="${yHigh.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yLow.toFixed(1)}"></line>`
+            + `<rect class="dash-trend-ghost-body" x="${(cx - bodyW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bodyH.toFixed(1)}" rx="2"></rect>`
+            + axis;
+        }
+        const barW = Math.max(6, slot * 0.58);
+        const barH = Math.max(6, innerH * ratios[index % ratios.length]);
+        const y = pad.padTop + innerH - barH;
+        return `<rect class="dash-subs-ghost-bar" x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3"></rect>` + axis;
+      }).join('');
+      patchDashboardMarkup(
+        els.chart,
+        `<svg class="dash-chart dash-subs-ghost-chart" viewBox="0 0 ${w} ${h}" width="100%" height="100%" aria-hidden="true">${grid}${baseline}${marks}</svg>`
+      );
+    }
     els.legend.innerHTML = '';
     state.chartModel = null;
+    state.chartKind = state.mode === 'kline' ? 'candle' : 'bars';
     return;
   }
   const pad = { padTop: 10, padRight: 14, padBottom: 24, padLeft: 56 };
@@ -1078,21 +1151,39 @@ function breakdownSessionMeta(row) {
   });
 }
 
+function shareText(share) {
+  return share == null ? '—' : `${(100 * share).toFixed(1)}%`;
+}
+
+// Callers own the row's interaction, focus and reconciliation.
+function breakdownRowContent({ label, meta, icon, color, width, value, share = '' }) {
+  const swatch = icon || `<span class="dash-bd-swatch" data-c="${escapeHtml(color)}"></span>`;
+  const detail = meta ? `<span class="dash-bd-name-meta">${escapeHtml(meta)}</span>` : '';
+  return `<span class="dash-bd-name">${swatch}<span class="dash-bd-name-text">${escapeHtml(label)}</span>${detail}</span>`
+    + `<div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${width}" data-c="${escapeHtml(color)}"></div></div>`
+    + `<span class="dash-bd-val">${escapeHtml(value)}</span><span class="dash-bd-pct">${escapeHtml(share)}</span>`;
+}
+
 function renderBreakdown(overview) {
   const elsBreakdown = els.breakdown || document.getElementById('dashBreakdown');
   if (!elsBreakdown) return;
-  const tools = overview?.tools || [];
-  const models = overview?.models || [];
+  const byCost = state.breakdownMetric === 'cost';
+  const ranked = (rows) => {
+    const sorted = byCost ? rows.slice().sort((a, b) => b.cost - a.cost) : rows.filter(row => row.tokens > 0);
+    return state.breakdownMode === 'both' ? sorted.slice(0, 6) : sorted;
+  };
+  const tools = ranked(overview?.tools || []);
+  const models = ranked(overview?.models || []);
   const groups = [];
   if (state.breakdownMode !== 'model' && tools.length > 0) {
-    groups.push({ kind: 'client', titleKey: 'dashboard.stack.client', rows: tools.slice(0, 6) });
+    groups.push({ kind: 'client', titleKey: 'dashboard.stack.client', rows: tools });
   }
   if (state.breakdownMode !== 'client' && models.length > 0) {
-    groups.push({ kind: 'model', titleKey: 'dashboard.stack.model', rows: models.slice(0, 6) });
+    groups.push({ kind: 'model', titleKey: 'dashboard.stack.model', rows: models });
   }
   // Only confirmed zero usage reads as "no history"; missing detail or a
   // filtered-out kind leaves the ghosts without a claim.
-  const confirmedEmpty = overview?.hero?.accountingStatus === 'ready' && overview.hero.tokens === 0;
+  const confirmedEmpty = overview?.hero?.accountingStatus === 'ready' && overview.hero.tokens === 0 && !overview.hero.cost;
   if (els.breakdownSummary) els.breakdownSummary.textContent = !groups.length && confirmedEmpty ? t('dashboard.empty') : '';
   if (groups.length === 0) {
     lastBreakdownStructureSig = '';
@@ -1109,9 +1200,17 @@ function renderBreakdown(overview) {
 
   const nextSig = JSON.stringify([
     state.breakdownMode,
+    state.breakdownMetric,
     state.locale,
     groups.map((g) => [g.kind, g.rows.map((r) => [r.id, r.sessionCount > 0])])
   ]);
+
+  const measure = row => {
+    const total = overview.hero.cost;
+    const share = byCost ? (total > 0 && !overview.hero.unpricedTokens ? row.cost / total : null) : row.share;
+    const value = byCost ? formatCost(row.cost, row.unpricedTokens) : formatCompact(row.tokens);
+    return { value, share: shareText(share), width: (share || 0).toFixed(4) };
+  };
 
   if (nextSig === lastBreakdownStructureSig) {
     const rowMap = new Map();
@@ -1122,22 +1221,19 @@ function renderBreakdown(overview) {
       for (const row of g.rows) {
         const rowEl = rowMap.get(`${g.kind}:${row.id}`);
         if (!rowEl) continue;
-        const fill = rowEl.querySelector('.dash-bd-bar-fill');
-        const valEl = rowEl.querySelector('.dash-bd-val');
-        const pctEl = rowEl.querySelector('.dash-bd-pct');
-        const w = row.relWidth.toFixed(4);
         const color = displayColor(row.color);
-        for (const el of [fill, rowEl.querySelector('.dash-bd-swatch')]) {
-          if (!el || el.getAttribute('data-c') === color) continue;
-          el.setAttribute('data-c', color);
-          el.style.background = color;
+        for (const el of rowEl.querySelectorAll('.dash-bd-bar-fill, .dash-bd-swatch')) {
+          if (el.dataset.c !== color) {
+            el.dataset.c = color;
+            el.style.background = color;
+          }
         }
-        if (fill) {
-          fill.setAttribute('data-w', w);
-          fill.style.setProperty('--bar-scale', w);
-        }
-        if (valEl) valEl.textContent = formatCompact(row.tokens);
-        if (pctEl) pctEl.textContent = `${(row.share * 100).toFixed(1)}%`;
+        const { value, share, width } = measure(row);
+        const fill = rowEl.querySelector('.dash-bd-bar-fill');
+        fill.dataset.w = width;
+        fill.style.setProperty('--bar-scale', width);
+        rowEl.querySelector('.dash-bd-val').textContent = value;
+        rowEl.querySelector('.dash-bd-pct').textContent = share;
         const metaEl = rowEl.querySelector('.dash-bd-name-meta');
         if (metaEl) metaEl.textContent = breakdownSessionMeta(row);
       }
@@ -1152,23 +1248,14 @@ function renderBreakdown(overview) {
   withPreservedFocus(elsBreakdown, '.dash-bd-row[data-bd-kind]', keyOf, () => {
     elsBreakdown.innerHTML = groups.map((g) => {
       const html = g.rows.map((row) => {
-        const pctGrand = (row.share * 100).toFixed(1);
         const color = displayColor(row.color);
-        const motionKey = `${g.titleKey}:${encodeURIComponent(row.id)}`;
-        const iconHtml = row.iconClass
-          ? `<span class="dash-bd-icon row-icon ${escapeHtml(row.iconClass)}" aria-hidden="true"></span>`
-          : `<span class="dash-bd-swatch" data-c="${color}"></span>`;
-        const meta = breakdownSessionMeta(row);
-        const nameHtml = `<span class="dash-bd-name-text">${escapeHtml(row.label)}</span>`
-          + (meta ? `<span class="dash-bd-name-meta">${escapeHtml(meta)}</span>` : '');
+        const icon = row.iconClass
+          ? `<span class="dash-bd-icon row-icon ${escapeHtml(row.iconClass)}" aria-hidden="true"></span>` : '';
         return `<div class="dash-bd-row" data-bd-kind="${g.kind}" data-bd-id="${escapeHtml(row.id)}" tabindex="0" role="button">`
-          + `<span class="dash-bd-name">${iconHtml}${nameHtml}</span>`
-          + `<div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-motion-key="${motionKey}" data-w="${row.relWidth.toFixed(4)}" data-c="${color}"></div></div>`
-          + `<span class="dash-bd-val">${escapeHtml(formatCompact(row.tokens))}</span>`
-          + `<span class="dash-bd-pct">${pctGrand}%</span>`
-          + `</div>`;
+          + breakdownRowContent({ label: row.label, meta: breakdownSessionMeta(row), icon, color, ...measure(row) })
+          + '</div>';
       }).join('');
-      return `<div class="dash-breakdown-group"><div class="dash-breakdown-title" data-i18n="${g.titleKey}">${escapeHtml(t(g.titleKey))}</div>${html}</div>`;
+      return `<div class="dash-breakdown-group"><div class="dash-breakdown-title">${escapeHtml(t(g.titleKey))}</div>${html}</div>`;
     }).join('');
     applySwatchColors(elsBreakdown);
   });
@@ -1547,45 +1634,22 @@ function renderHero(overview) {
   }
   els.heroCacheItem?.classList.toggle('hidden', !hasCacheHit);
 
-  const components = hero.anatomy?.segments || [];
-  const segments = [
-    ['cacheMiss', 'dashboard.anatomy.input'],
-    ['cacheRead', 'dashboard.anatomy.cacheRead'],
-    ['cacheWrite'],
-    ['output'],
-    ['unclassified']
-  ].flatMap(([key, labelKey]) => {
-    const component = components.find(seg => seg.key === key);
-    return component ? [{
-      key,
-      tokens: component.tokens,
-      label: t(labelKey || component.labelKey),
-      exact: component.tokens.toLocaleString(state.locale)
-    }] : [];
-  });
+  const segments = (hero.anatomy?.segments || []).map(({ key, tokens, labelKey }) => ({
+    key,
+    tokens,
+    label: t(labelKey),
+    exact: tokens.toLocaleString(state.locale)
+  }));
 
   const byTokenType = state.settings?.dashboardRibbonMode === 'tokens';
   if (els.heroRibbon) {
-    const ribbonSegments = byTokenType ? segments.map((seg) => ({
-      key: seg.key,
-      label: seg.label,
-      weight: seg.tokens,
-      value: seg.exact
-    })) : (tools || []).filter(tool => tool.tokens > 0).slice(0, 8).map((tool) => ({
-      key: tool.id,
-      label: tool.label,
-      weight: Math.max(1, Math.round(tool.share * 1000)),
-      value: formatCompact(tool.tokens),
-      color: displayColor(tool.color)
-    }));
-    const changed = patchDashboardMarkup(els.heroRibbon, ribbonSegments.map((seg) => {
-      const key = escapeHtml(seg.key);
-      const swatch = byTokenType ? ` dash-token-swatch kind-${key}` : '';
-      const toolColor = byTokenType ? '' : ` data-c="${escapeHtml(seg.color)}"`;
-      const segmentKey = `${byTokenType ? 'token' : 'tool'}-${key}`;
-      return `<span class="dash-ribbon-seg${swatch}" data-key="${segmentKey}" data-weight="${seg.weight}"${toolColor}`
-        + ` data-tip-id="${key}" data-tip-name="${escapeHtml(seg.label)}" data-tip-val="${escapeHtml(seg.value)}"></span>`;
-    }).join(''));
+    const ribbon = byTokenType
+      ? segments.map(seg => ribbonSegmentHtml(seg.key, seg.tokens, { label: seg.label, value: seg.exact }))
+      : (tools || []).filter(tool => tool.tokens > 0).slice(0, 8).map(tool =>
+        ribbonSegmentHtml(tool.id, Math.max(1, Math.round(tool.share * 1000)), {
+          label: tool.label, value: formatCompact(tool.tokens)
+        }, displayColor(tool.color)));
+    const changed = patchDashboardMarkup(els.heroRibbon, ribbon.join(''));
     if (changed) applySwatchColors(els.heroRibbon);
   }
 
@@ -1621,8 +1685,6 @@ function renderVelocity(overview) {
   // Session activity answers "is anything running"; the rate sample lags behind
   // it (no tokens while a model thinks or a tool runs), so it only drives the figure.
   const running = overview.runningSessions;
-  const outputRate = burn ? vel.secondaryValue : vel.primaryValue;
-  const awaitingOutput = running > 0 && !(live && outputRate > 0);
   if (els.velocityStatus) {
     els.velocityStatus.classList.toggle('is-live', running > 0 || live);
     els.velocityStatus.classList.toggle('is-idle', running === 0 && !live);
@@ -1646,11 +1708,9 @@ function renderVelocity(overview) {
   }
   if (els.velocityUnit) els.velocityUnit.textContent = primaryUnit;
   if (els.velocitySecondary) {
-    els.velocitySecondary.textContent = awaitingOutput
-      ? t('dashboard.velocity.awaitingOutput')
-      : vel.hasSample && vel.secondaryValue != null
-        ? `≈ ${formatRate(vel.secondaryValue)} ${otherUnit}`
-        : '—';
+    els.velocitySecondary.textContent = vel.hasSample && vel.secondaryValue != null
+      ? `≈ ${formatRate(vel.secondaryValue)} ${otherUnit}`
+      : '—';
   }
 
   if (els.velocitySpark) {
@@ -2378,12 +2438,14 @@ function renderWorkPanel(overview) {
     visibleSessions.forEach((s) => {
       const row = rowMap.get(s.key);
       if (!row) return;
-      row.className = `dash-session-row state-${s.activityState}`;
       const lead = row.querySelector('.dash-session-lead');
       const stateNode = lead?.querySelector('.home-session-state');
       // Every state shares one markup, so only the attribute changes: keeping the
       // node lets the ring close, fold or unfold instead of popping to the new state.
-      if (stateNode && stateNode.dataset.state !== s.activityState) stateNode.dataset.state = s.activityState;
+      if (stateNode && stateNode.dataset.state !== s.activityState) {
+        row.classList.replace(`state-${stateNode.dataset.state}`, `state-${s.activityState}`);
+        stateNode.dataset.state = s.activityState;
+      }
       const titleEl = row.querySelector('.dash-session-title-text');
       if (titleEl) titleEl.textContent = s.title;
       const subEl = row.querySelector('.dash-session-sub');
@@ -2508,44 +2570,92 @@ function clearTopologyFocus() {
   canvas.querySelectorAll('[data-related]').forEach((el) => el.removeAttribute('data-related'));
 }
 
+// Workspace totals can include rollups without session ownership. Only show
+// device shares when the known amounts account for the whole workspace.
+function workspaceDeviceRows(workspace, machines) {
+  if (!(workspace?.tokens > 0) || !workspace.deviceTokens) return [];
+  const rows = (machines || []).map(machine => ({
+    label: machine.name, deviceKind: machine.deviceKind,
+    tokens: Object.hasOwn(workspace.deviceTokens, machine.deviceId) ? workspace.deviceTokens[machine.deviceId] : 0
+  })).filter(row => row.tokens > 0);
+  if (rows.reduce((sum, row) => sum + row.tokens, 0) !== workspace.tokens) return [];
+  return rows.sort((a, b) => b.tokens - a.tokens);
+}
+
+function workspaceToolRows(workspace) {
+  if (workspace.accordionRows) {
+    return workspace.accordionRows.map(row => ({ label: row.name, tokens: row.value, color: row.color }));
+  }
+  // A session-derived hub may exist before the workspace rollup arrives.
+  return modelApi.buildToolRows({ clients: workspace.clientTokens }, [], workspace.tokens);
+}
+
+function usageRowIcon(row) {
+  return row.deviceKind
+    ? `<span class="device-kind-icon device-kind-${escapeHtml(row.deviceKind)}" aria-hidden="true"></span>`
+    : `<i class="dash-bd-swatch" data-c="${escapeHtml(displayColor(row.color))}"></i>`;
+}
+
+function flowSessionDetails(node) {
+  const model = sessionRowsApi.sessionModelMetadataLabel(node);
+  const group = sessionGroupBadgeLabel(node);
+  const labels = [model, group].filter(Boolean).map(label => `<span>${escapeHtml(label)}</span>`).join('');
+  const info = labels ? `<div class="tt-flow-session">${labels}</div>` : '';
+  if (!node.context) return info;
+  const { displayPercent, tone } = node.context;
+  const scale = Math.max(0, Math.min(1, displayPercent / 100));
+  return info + `<div class="tt-flow-context home-session-context" data-tone="${escapeHtml(tone || '')}">`
+    + `<span>${escapeHtml(t('dashboard.sessions.context'))}</span>`
+    + `<span class="home-session-context-meter"><span class="home-session-context-fill" data-w="${scale}"></span></span>`
+    + `<span class="home-session-context-value">${escapeHtml(displayPercent)}%</span></div>`;
+}
+
 function showTopologyTooltip(kind, id, anchorEl) {
+  if (state.settings?.dashboardShowFlowTooltips === false) return;
   const graph = state.overview?.topology;
   if (!graph || !anchorEl) return;
-  let head = '';
-  const rows = [];
-
+  const nodes = kind === 'device' ? graph.devices : kind === 'hub' ? graph.hubs : graph.endpoints;
+  const node = nodes?.find(item => item.id === id);
+  if (!node) return;
+  const endpoint = kind === 'endpoint';
+  const tokens = endpoint ? node.totalTokens : node.tokens;
+  const cost = endpoint ? node.costUsd : node.cost;
+  const name = node.isGeneral ? t('dashboard.topology.generalWorkspace') : endpoint ? node.title : node.name;
+  const available = node.accountingStatus !== 'unavailable';
+  const meta = [];
+  let rows = [];
   if (kind === 'device') {
-    const d = graph.devices?.find((item) => item.id === id);
-    if (!d) return;
-    head = d.name;
-    rows.push([t('dashboard.hero.tokens'), formatAccountingValue(d.accountingStatus, formatCompact(d.tokens))]);
-    rows.push([t('dashboard.hero.cost'), formatAccountingValue(d.accountingStatus, formatCost(d.cost, d.unpricedTokens))]);
-    if (d.liveTokPerSec > 0) rows.push([t('dashboard.hero.liveRate'), `${Math.round(d.liveTokPerSec)} tok/s`]);
-    if (d.activeWorkspace) rows.push([t('dashboard.work.workspaces'), d.activeWorkspace]);
-  } else if (kind === 'hub') {
-    const h = graph.hubs?.find((item) => item.id === id);
-    if (!h) return;
-    head = h.isGeneral ? t('dashboard.topology.generalWorkspace') : h.name;
-    rows.push([t('dashboard.hero.tokens'), formatCompact(h.tokens)]);
-    rows.push([t('dashboard.hero.cost'), formatCost(h.cost, h.unpricedTokens)]);
-    if (h.activeSessionCount > 0) rows.push([t('dashboard.work.running'), String(h.activeSessionCount)]);
-  } else if (kind === 'endpoint') {
-    const ep = graph.endpoints?.find((item) => item.id === id);
-    if (!ep) return;
-    head = ep.title;
-    rows.push([t('dashboard.hero.tokens'), formatCompact(ep.totalTokens)]);
-    rows.push([t('dashboard.hero.cost'), formatCost(ep.costUsd, ep.unpricedTokens)]);
-    const modelMetadata = sessionRowsApi.sessionModelMetadataLabel(ep);
-    if (modelMetadata) rows.push([t('dashboard.stack.model'), modelMetadata]);
-    const groupBadge = sessionGroupBadgeLabel(ep);
-    if (groupBadge) rows.push([t('dashboard.work.sessions'), groupBadge]);
-    if (ep.context) rows.push([t('dashboard.sessions.context'), `${ep.context.displayPercent}%`]);
+    if (available) rows = node.topClients || [];
+    if (node.activeWorkspace) meta.push(node.activeWorkspace);
+    if (node.liveTokPerSec > 0) meta.push(`${Math.round(node.liveTokPerSec)} tok/s`);
+  } else if (kind === 'hub' && graph.mode === 'sessions') {
+    const devices = workspaceDeviceRows(node.raw, state.overview.fleet?.machines);
+    rows = devices.length > 1 ? devices : workspaceToolRows(node.raw || node);
+    if (devices.length === 1) meta.push(devices[0].label);
+    if (node.activeSessionCount > 0) meta.push(t('dashboard.fleet.activeAgents', { count: node.activeSessionCount }));
+  } else if (endpoint && graph.mode === 'sessions') {
+    const device = node.deviceId && graph.devices.find(d => d.id === node.deviceId);
+    if (device && node.raw?.sourceDevice?.ambiguous !== true) meta.push(device.name);
+    if (node.projectLabel) meta.push(node.projectLabel);
+  } else if (node.raw) {
+    rows = relatedBreakdown(state.overview, endpoint ? 'model' : 'client', node.raw);
   }
-  if (!head) return;
 
+  const line = parts => parts.length ? `<div class="tt-flow-meta">${escapeHtml(parts.join(' · '))}</div>` : '';
+  const amounts = available
+    ? `<strong>${escapeHtml(formatCompact(tokens))} <small>${escapeHtml(t('dashboard.heatmap.tokens'))}</small></strong>`
+      + `<span>${escapeHtml(formatCost(cost, node.unpricedTokens))}</span>` : '—';
+  if (node.accountingStatus === 'partial') meta.push(t('dashboard.accounting.partial'));
+  const sources = tokens > 0 ? rows.slice(0, 3).map(row =>
+    `<div class="tt-flow-source">${usageRowIcon(row)}<span class="tt-name">${escapeHtml(row.label || row.id)}</span>`
+    + `<span>${escapeHtml(formatCompact(row.tokens))}</span><span>${shareText(row.tokens / tokens)}</span></div>`
+  ).join('') : '';
+  const details = endpoint && graph.mode === 'sessions' ? flowSessionDetails(node) : sources;
   activeHover = { kind: 'topo', nodeKind: kind, nodeId: id };
-  els.tooltip.innerHTML = `<div class="tt-head">${escapeHtml(head)}</div>`
-    + rows.map(([k, v]) => `<div class="tt-row"><span class="tt-name">${escapeHtml(k)}</span><span class="tt-val">${escapeHtml(v)}</span></div>`).join('');
+  els.tooltip.innerHTML = `<div class="tt-flow"><div class="tt-head">${escapeHtml(name)}</div>${line(meta)}`
+    + `<div class="tt-flow-amounts">${amounts}</div>`
+    + (details ? `<div class="tt-flow-detail">${details}</div>` : '') + '</div>';
+  if (details) applySwatchColors(els.tooltip);
   positionTooltip(anchorEl);
 }
 
@@ -3340,6 +3450,8 @@ function drawerStatGrid(pairs) {
 
 function closeDrawer({ restoreFocus = true } = {}) {
   const focusDate = state.drawer?.returnHeatmapDate;
+  const opener = state.drawer?.kind === 'subscription' ? state.drawer.opener : null;
+  state.subscriptionColorPicker?.close();
   drawerRequestToken += 1;
   state.drawer = null;
   if (typeof els.drawer?.hidePopover === 'function' && els.drawer.matches?.(':popover-open')) {
@@ -3348,6 +3460,14 @@ function closeDrawer({ restoreFocus = true } = {}) {
   els.drawerScrim?.classList.add('hidden');
   if (restoreFocus && focusDate && state.tab === 'activity' && state.stageView === '2d') {
     els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${focusDate}"][tabindex]`)?.focus({ preventScroll: true });
+  }
+  // After a save the pane redraws on the next frame; the control is found then.
+  if (restoreFocus && opener && state.tab === 'subscriptions') {
+    requestAnimationFrame(() => {
+      const matches = els.subscriptionsPane?.querySelectorAll(opener.selector) || [];
+      // A deleted record leaves no row of its own; Add is the next useful stop.
+      (matches[opener.index] || matches[0] || els.subscriptionsPane?.querySelector('.dash-subs-overview-head .dash-subs-add, .home-empty-action'))?.focus({ preventScroll: true });
+    });
   }
 }
 
@@ -3467,19 +3587,220 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
   }).then((detail) => {
     if (token !== drawerRequestToken || !detail || detail.found !== true) return;
     const anatomy = modelApi?.computeSessionDetailAnatomy?.(detail) || modelApi?.computeTokenAnatomy?.(detail);
-    const segsHtml = (anatomy?.segments || []).map((seg) =>
-      `<div class="dash-bd-row"><span class="dash-bd-name"><span class="dash-bd-name-text">${escapeHtml(t(seg.labelKey))}</span></span><div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${seg.share.toFixed(4)}" data-c="#73bdf5"></div></div><span class="dash-bd-val">${escapeHtml(formatCompact(seg.tokens))}</span><span class="dash-bd-pct">${(seg.share * 100).toFixed(0)}%</span></div>`
-    ).join('');
     const currentBaseGrid = typeof state.drawer?.detailBaseGrid === 'string'
       ? state.drawer.detailBaseGrid
       : baseGrid;
-    els.drawerBody.innerHTML = currentBaseGrid
-      + (segsHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.anatomy.title'))}</div>${segsHtml}</div>` : '');
+    els.drawerBody.innerHTML = currentBaseGrid + drawerTokenComposition(anatomy?.segments);
     applySwatchColors(els.drawerBody);
   }).catch(() => {});
 }
 
+function drawerUsageSummary(tokens, cost, details) {
+  const layers = '<path d="m2 6 10-5 10 5-10 5zM2 11.5l10 5 10-5M2 17l10 5 10-5"/>';
+  const coins = '<ellipse cx="10" cy="6" rx="7.5" ry="3.5"/><path d="M2.5 6v5c0 1.8 3.5 3.5 7.5 3.5M2.5 11v5c0 2 3.5 3.5 7.5 3.5M17.5 6v2"/><circle cx="17" cy="16" r="5.5"/>';
+  const cell = (icon, label, value, length) =>
+    '<div class="dash-usage-cell"><span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round" stroke-linecap="round">'
+    + `${icon}</svg>${escapeHtml(label)}</span><strong${length > 10 ? ' class="is-long"' : ''}>${value}</strong></div>`;
+  const amount = /^([^\d-]+)(-?\d.*)$/.exec(cost);
+  const costHtml = amount ? `<small>${escapeHtml(amount[1])}</small>${escapeHtml(amount[2])}` : escapeHtml(cost);
+  const meta = details.filter(([, value]) => value != null).map(([label, value]) =>
+    `<span>${escapeHtml(label)}<b>${escapeHtml(value)}</b></span>`
+  ).join('');
+  return '<div class="dash-usage-summary"><div class="dash-usage-totals">'
+    + cell(layers, t('dashboard.heatmap.tokens'), escapeHtml(tokens), tokens.length)
+    + cell(coins, t('dashboard.hero.cost'), costHtml, cost.length) + '</div>'
+    + (meta ? `<div class="dash-usage-meta">${meta}</div>` : '') + '</div>';
+}
+
+// The hero supplies tooltip data and stable keys. Drawer ribbons are decorative.
+function ribbonSegmentHtml(key, weight, tip, toolColor) {
+  const id = escapeHtml(key);
+  const swatch = toolColor ? '' : ` dash-token-swatch kind-${id}`;
+  const identity = tip ? ` data-key="${toolColor ? 'tool' : 'token'}-${id}"` : '';
+  const color = toolColor ? ` data-c="${escapeHtml(toolColor)}"` : '';
+  const tooltip = tip
+    ? ` data-tip-id="${id}" data-tip-name="${escapeHtml(tip.label)}" data-tip-val="${escapeHtml(tip.value)}"` : '';
+  return `<span class="dash-ribbon-seg${swatch}"${identity} data-weight="${weight}"${color}${tooltip}></span>`;
+}
+
+function drawerTokenComposition(segments) {
+  if (!segments?.length) return '';
+  const ribbon = segments.map(seg => ribbonSegmentHtml(seg.key, seg.tokens)).join('');
+  const parts = segments.map(seg =>
+    `<div class="dash-component"><span><i class="dash-bd-swatch dash-token-swatch kind-${seg.key}"></i>${escapeHtml(t(seg.labelKey))}</span>`
+    + `<span class="dash-bd-val">${escapeHtml(formatCompact(seg.tokens))}</span><span class="dash-bd-pct">${(100 * seg.share).toFixed(1)}%</span></div>`
+  ).join('');
+  return `<div class="dash-drawer-composition"><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.anatomy.title'))}</div>`
+    + `<div class="dash-ribbon" aria-hidden="true">${ribbon}</div>${parts}</div>`;
+}
+
+function drawerGroupMembers(session) {
+  const rows = session.groupRows;
+  const maxTokens = rows.reduce((max, row) => Math.max(max, row.totalTokens), 1);
+  const model = row => row.modelLabel || row.latestModel;
+  const commonModel = rows.every(row => model(row) === model(rows[0])) ? model(rows[0]) : '';
+  const date = new Intl.DateTimeFormat(state.locale, { month: 'short', day: 'numeric', year: 'numeric' });
+  const time = new Intl.DateTimeFormat(state.locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const dates = rows.map(row => Date.parse(row.lastUsedAt));
+  const days = dates.map(ms => Number.isFinite(ms) ? date.format(ms) : '');
+  const commonDay = days.every(day => day === days[0]) ? days[0] : '';
+  const main = [];
+  const members = [];
+  rows.forEach((row, index) => {
+    const activity = days[index] ? time.format(dates[index]) : '—';
+    const title = row.title !== session.projectLabel && row.title;
+    const metadata = [
+      !commonDay && days[index],
+      row.projectLabel !== session.projectLabel && row.projectLabel,
+      !commonModel && model(row)
+    ].filter(label => label && label !== title);
+    const meta = [...new Set(metadata)].join(' · ');
+    const target = session.subagentGroup && row.groupRole === 'main' ? main : members;
+    target.push(`<button type="button" class="dash-drawer-member-row" data-drawer-member-idx="${index}">`
+      + '<span class="dash-member-name">'
+      + (title ? `<span class="dash-drawer-member-title">${escapeHtml(title)}</span>` : '')
+      + (meta ? `<span class="dash-drawer-member-meta">${escapeHtml(meta)}</span>` : '')
+      + `<span class="dash-member-activity">${escapeHtml(activity)}`
+      + `<span class="dash-bd-bar-bg"><span class="dash-bd-bar-fill" data-c="${escapeHtml(session.color || '#70aeb8')}" data-w="${(row.totalTokens / maxTokens).toFixed(4)}"></span></span></span></span>`
+      + `<span>${escapeHtml(formatCompact(row.totalTokens))}</span>`
+      + `<span class="dash-drawer-member-cost">${escapeHtml(formatCost(row.costUsd, row.unpricedTokens))}</span></button>`);
+  });
+  const heading = session.subagentGroup && members.length
+    ? [t('sessions.subagent'), session.subagentCount].filter(Boolean).join(' · ') : '';
+  return '<div class="dash-drawer-members">'
+    + (commonModel || commonDay ? `<div class="dash-member-summary"><span>${escapeHtml(commonModel || '')}</span><span>${escapeHtml(commonDay)}</span></div>` : '')
+    + `<div class="dash-member-columns"><span>${escapeHtml(t('dashboard.sessions.lastActivity'))}</span>`
+    + `<span>${escapeHtml(t('dashboard.heatmap.tokens'))}</span><span>${escapeHtml(t('dashboard.hero.cost'))}</span></div>`
+    + main.join('') + (heading ? `<div class="dash-drawer-section-title">${escapeHtml(heading)}</div>` : '')
+    + members.join('') + '</div>';
+}
+
+// A subscription opened from a row (or the add button) hands focus back to
+// that control when its drawer closes, found again in the redrawn pane by
+// what it stands for and where it sat among controls for the same thing.
+function subscriptionDrawerOpener() {
+  const active = document.activeElement;
+  if (!active || !els.subscriptionsPane?.contains(active)) return null;
+  const id = active.closest?.('[data-subscription-id]')?.dataset.subscriptionId;
+  const selector = id ? `[data-subscription-id="${CSS.escape(id)}"]` : active.matches?.('.dash-subs-add, .home-empty-action') ? '.dash-subs-add, .home-empty-action' : '';
+  if (!selector) return null;
+  return { selector, index: Math.max(0, [...els.subscriptionsPane.querySelectorAll(selector)].indexOf(active)) };
+}
+
+function relatedBreakdown(overview, kind, item) {
+  if (kind === 'client') return item.models || [];
+  return overview.tools.flatMap(tool => {
+    const match = tool.models.find(m => m.id === item.id);
+    return match ? [{ id: tool.id, label: tool.label, tokens: match.tokens, color: tool.color }] : [];
+  }).sort((a, b) => b.tokens - a.tokens);
+}
+
+function renderAttributionDrawer(kind, item) {
+  const overview = state.overview;
+  const anatomy = modelApi.attributionAnatomy(overview.periodData, kind, item.id);
+  const known = anatomy.totalTokens > anatomy.unclassified;
+  const cache = anatomy.cacheHitRate != null && !anatomy.unclassified;
+  let html = drawerUsageSummary(formatCompact(item.tokens), formatCost(item.cost, item.unpricedTokens), [
+    [t('dashboard.breakdown.tokenShare'), shareText(item.share)],
+    [t('dashboard.hero.cacheHit'), cache ? formatHeroPercent(anatomy.cacheHitRate) : null]
+  ]);
+  if (known) html += drawerTokenComposition(anatomy.segments);
+  const axis = kind === 'client' ? 'model' : 'client';
+  const linked = relatedBreakdown(overview, kind, item).slice(0, 8);
+  const relatedIds = new Set((axis === 'model' ? overview.models : overview.tools).map(row => row.id));
+  html += drawerUsageBreakdown('dashboard.stack.' + axis, linked, item.tokens, { relatedKind: axis, relatedIds });
+  const sessions = modelApi.attributionSessions(overview, kind, item.id).slice(0, 6).map(row =>
+    `<button type="button" class="dash-related-session" data-related-session="${escapeHtml(row.key)}">`
+    + `<span class="dash-bd-name-text">${escapeHtml(row.title)}</span><span class="dash-bd-val">${escapeHtml(formatCompact(row.tokens))}</span></button>`
+  ).join('');
+  html += drawerRelatedSection('dashboard.breakdown.sessions', sessions);
+  els.drawerTitle.textContent = item.label;
+  els.drawerSubtitle.textContent = t('dashboard.stack.' + kind);
+  if (els.drawerIcon && item.iconClass) els.drawerIcon.className = `dash-drawer-icon row-icon ${item.iconClass}`;
+  if (patchDashboardMarkup(els.drawerBody, html)) applySwatchColors(els.drawerBody);
+}
+
+function drawerRelatedSection(key, body, switcher = '') {
+  return body
+    ? `<div class="dash-drawer-related"><div class="dash-drawer-section-title">${escapeHtml(t(key))}${switcher}</div>${body}</div>` : '';
+}
+
+function drawerUsageBreakdown(key, rows, total, { workspaceAxis, relatedKind, relatedIds } = {}) {
+  if (!rows.length || !(total > 0)) return '';
+  const items = rows.map(row => {
+    const share = row.tokens / total;
+    const linkable = relatedKind && relatedIds?.has(row.id);
+    const content = breakdownRowContent({
+      label: row.label || row.id,
+      icon: linkable ? '' : usageRowIcon(row),
+      color: row.deviceKind ? 'currentColor' : displayColor(row.color),
+      width: share.toFixed(4), value: formatCompact(row.tokens), share: shareText(share)
+    });
+    return linkable
+      ? `<button type="button" class="dash-bd-row" data-related-kind="${relatedKind}" data-related-id="${escapeHtml(row.id)}">${content}</button>`
+      : `<div class="dash-bd-row">${content}</div>`;
+  }).join('');
+  const switcher = workspaceAxis
+    ? '<div class="seg seg--sm" role="group" aria-label="' + escapeHtml(t(key)) + '">'
+      + segmentButtonsHtml(['client', 'model'], workspaceAxis, 'workspace-axis', 'dashboard.stack.') + '</div>'
+    : '';
+  return drawerRelatedSection(key, items, switcher);
+}
+
+function machineUsageHtml(m) {
+  let html = drawerUsageSummary(
+    formatAccountingValue(m.accountingStatus, formatCompact(m.tokens)),
+    formatAccountingValue(m.accountingStatus, formatCost(m.cost, m.unpricedTokens)), [
+      [t('dashboard.work.sessions'), String(m.sessionCount)],
+      m.liveTokPerSec > 0
+        ? [t('dashboard.hero.liveRate'), `${Math.round(m.liveTokPerSec)} tok/s`]
+        : [t('dashboard.work.running'), String(m.activeSessionCount)]
+    ]);
+  if (m.accountingStatus === 'unavailable') return html;
+  const period = m.periodData;
+  if (period?.totalTokens === m.tokens && (period.capabilities?.tokenComponents || period.inputTokens != null
+    || period.cacheReadTokens || period.cacheWriteTokens || period.outputTokens)) {
+    const anatomy = modelApi.computeTokenAnatomy(period);
+    if (anatomy.totalTokens > anatomy.unclassified) html += drawerTokenComposition(anatomy.segments);
+  }
+  const tools = period?.clients ? modelApi.buildToolRows(period, [], m.tokens) : m.topClients || [];
+  return html + drawerUsageBreakdown('dashboard.stack.client', tools.filter(row => row.tokens > 0), m.tokens);
+}
+
+function workspaceUsageHtml(ws) {
+  const devices = workspaceDeviceRows(ws, state.overview?.fleet?.machines);
+  const axis = state.drawer?.workspaceAxis || 'client';
+  const rows = axis === 'model' ? modelApi.workspaceModelRows(ws, state.overview.sessions) : workspaceToolRows(ws);
+  const missing = ws.tokens - rows.reduce((sum, row) => sum + row.tokens, 0);
+  if (missing > 0) rows.push({
+    label: t(axis === 'model' ? 'projects.unknownModel' : 'projects.unknownTool'), tokens: missing, color: 'var(--muted)'
+  });
+  const anatomy = modelApi.computeWorkspaceAnatomy(ws, state.overview.sessions);
+  return drawerUsageSummary(formatCompact(ws.tokens), formatCost(ws.cost, ws.unpricedTokens), [
+    [t('dashboard.breakdown.tokenShare'), ws.share != null ? shareText(ws.share) : null],
+    [t('dashboard.hero.cacheHit'), anatomy?.cacheHitRate != null ? formatHeroPercent(anatomy.cacheHitRate) : null]
+  ]) + drawerTokenComposition(anatomy?.segments)
+    + drawerUsageBreakdown('dashboard.breakdown.title', rows, ws.tokens, { workspaceAxis: axis })
+    + drawerUsageBreakdown('dashboard.work.devices', devices, ws.tokens);
+}
+
+function renderUsageDrawer(kind, item) {
+  const machine = kind === 'machine';
+  if (!machine) state.drawer.workspace = item;
+  els.drawerTitle.textContent = item.isGeneral ? t('dashboard.topology.generalWorkspace') : item.name;
+  els.drawerSubtitle.textContent = machine ? item.platformLabel || item.deviceId : t('dashboard.work.workspaces');
+  if (els.drawerIcon) els.drawerIcon.className = machine
+    ? `dash-drawer-icon device-kind-icon device-kind-${item.deviceKind}` : 'dash-drawer-icon row-icon row-icon-project';
+  const html = machine ? machineUsageHtml(item) : workspaceUsageHtml(item);
+  if (patchDashboardMarkup(els.drawerBody, html)) applySwatchColors(els.drawerBody);
+}
+
 function openDrawer(payload) {
+  state.subscriptionColorPicker?.close();
+  // Moving to another record inside the drawer keeps the control it came from.
+  if (payload.kind === 'subscription') {
+    payload = { ...payload, opener: subscriptionDrawerOpener() || (state.drawer?.kind === 'subscription' ? state.drawer.opener : null) };
+  }
   state.drawer = payload;
   const token = ++drawerRequestToken;
   if (!els.drawer) return;
@@ -3494,57 +3815,43 @@ function openDrawer(payload) {
     els.drawerIcon.style.color = '';
   }
 
-  if (payload.kind === 'machine') {
-    const m = payload.machine;
-    els.drawerTitle.textContent = m.name;
-    els.drawerSubtitle.textContent = m.platformLabel || m.deviceId;
-    const toolsHtml = (m.topClients || []).map((c) =>
-      `<div class="dash-bd-row"><span class="dash-bd-name"><span class="dash-bd-swatch" data-c="${displayColor(c.color)}"></span><span class="dash-bd-name-text">${escapeHtml(c.label)}</span></span><div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${(m.tokens > 0 ? c.tokens / m.tokens : 0).toFixed(4)}" data-c="${displayColor(c.color)}"></div></div><span class="dash-bd-val">${escapeHtml(formatCompact(c.tokens))}</span><span class="dash-bd-pct"></span></div>`
-    ).join('');
-    els.drawerBody.innerHTML = drawerStatGrid([
-      [t('dashboard.hero.tokens'), formatAccountingValue(m.accountingStatus, formatCompact(m.tokens))],
-      [t('dashboard.hero.cost'), formatAccountingValue(m.accountingStatus, formatCost(m.cost, m.unpricedTokens))],
-      [t('dashboard.hero.liveRate'), m.liveTokPerSec > 0 ? `${Math.round(m.liveTokPerSec)} tok/s` : '—'],
-      [t('dashboard.work.sessions'), String(m.sessionCount || 0)]
-    ]) + (toolsHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.stack.client'))}</div>${toolsHtml}</div>` : '');
-    applySwatchColors(els.drawerBody);
+  if (payload.kind === 'subscription' && typeof window !== 'undefined' && window.TokenMonitorDashboardSubscriptionsDrawer) {
+    state.subscriptionColorPicker ??= window.TokenMonitorAppearanceColorPicker.create({ document, window, t });
+    const subsCtrl = getDashboardSubscriptions();
+    const sub = payload.id ? subsCtrl?.getList?.().find((e) => e.id === payload.id) : null;
+    els.drawerTitle.textContent = sub
+      ? window.TokenMonitorSubscriptionText.serviceLabel(sub, t)
+      : t('settings.subscriptions.add');
+    els.drawerSubtitle.textContent = sub
+      ? ((window.TokenMonitorSubscriptionDisplay.currentPeriod(sub, window.TokenMonitorSubscriptionDisplay.todayString()) || sub).planName
+        || t(sub.kind === 'topup' ? 'settings.subscriptions.kindTopUp' : 'settings.subscriptions.kindSubscription'))
+      : t('dashboard.tab.subscriptions');
+    window.TokenMonitorDashboardSubscriptionsDrawer.renderDrawer(els.drawerBody, payload, {
+      t,
+      colorPicker: state.subscriptionColorPicker,
+      currencyApi,
+      brandColors: BRAND_VENDOR_COLORS,
+      getLocale: () => state.locale,
+      getSettings: () => state.settings,
+      getList: () => subsCtrl.getList(),
+      getAccountChoices: () => subsCtrl.getAccountChoices(),
+      saveList: (nextList, base) => subsCtrl.saveList(nextList, base),
+      openSubscriptionDrawer: (nextPayload) => openDrawer({ kind: 'subscription', ...nextPayload }),
+      prefersReducedMotion,
+      closeDrawer
+    });
     return;
   }
 
-  if (payload.kind === 'client' || payload.kind === 'model') {
-    const item = payload.item;
-    els.drawerTitle.textContent = item.label;
-    els.drawerSubtitle.textContent = t(payload.kind === 'model' ? 'dashboard.stack.model' : 'dashboard.stack.client');
-    if (els.drawerIcon && item.iconClass) {
-      els.drawerIcon.className = `dash-drawer-icon row-icon ${item.iconClass}`;
-    }
-    const subRows = (item.models || []).slice(0, 8).map((m) =>
-      `<div class="dash-bd-row"><span class="dash-bd-name"><span class="dash-bd-swatch" data-c="${displayColor(m.color)}"></span><span class="dash-bd-name-text">${escapeHtml(m.id)}</span></span><div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${(item.tokens > 0 ? m.tokens / item.tokens : 0).toFixed(4)}" data-c="${displayColor(m.color)}"></div></div><span class="dash-bd-val">${escapeHtml(formatCompact(m.tokens))}</span><span class="dash-bd-pct"></span></div>`
-    ).join('');
-    els.drawerBody.innerHTML = drawerStatGrid([
-      [t('dashboard.hero.tokens'), formatCompact(item.tokens)],
-      [t('dashboard.hero.cost'), formatCost(item.cost, item.unpricedTokens)],
-      [t('dashboard.breakdown.share'), `${(item.share * 100).toFixed(1)}%`],
-      [t('dashboard.period.label'), t(`dashboard.period.${state.periodKey}`)]
-    ]) + (subRows ? `<div><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.stack.model'))}</div>${subRows}</div>` : '');
-    applySwatchColors(els.drawerBody);
-    return;
-  }
-
-  if (payload.kind === 'workspace') {
-    const ws = payload.workspace;
-    els.drawerTitle.textContent = ws.name;
-    els.drawerSubtitle.textContent = t('dashboard.work.workspaces');
-    const breakdownHtml = (ws.accordionRows || []).map((r) =>
-      `<div class="dash-bd-row"><span class="dash-bd-name"><span class="dash-bd-swatch" data-c="${displayColor(r.color)}"></span><span class="dash-bd-name-text">${escapeHtml(r.name)}</span></span><div class="dash-bd-bar-bg"><div class="dash-bd-bar-fill" data-w="${(r.percent / 100).toFixed(4)}" data-c="${displayColor(r.color)}"></div></div><span class="dash-bd-val">${escapeHtml(formatCompact(r.value))}</span><span class="dash-bd-pct">${r.percent.toFixed(0)}%</span></div>`
-    ).join('');
-    els.drawerBody.innerHTML = drawerStatGrid([
-      [t('dashboard.hero.tokens'), formatCompact(ws.tokens)],
-      [t('dashboard.hero.cost'), formatCost(ws.cost, ws.unpricedTokens)],
-      [t('dashboard.stack.client'), String((ws.clients || []).length)],
-      [t('dashboard.breakdown.share'), `${((ws.share || 0) * 100).toFixed(1)}%`]
-    ]) + (breakdownHtml ? `<div><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.breakdown.title'))}</div>${breakdownHtml}</div>` : '');
-    applySwatchColors(els.drawerBody);
+  const usage = payload.kind === 'machine' || payload.kind === 'workspace';
+  if (usage || payload.kind === 'client' || payload.kind === 'model') {
+    // Sessions and days replace the body directly. Retire the previous DOM
+    // snapshot on open, while keeping it for live updates of the same drawer.
+    rendererDom.clear(els.drawerBody);
+    renderedMarkup.delete(els.drawerBody);
+    if (usage) renderUsageDrawer(payload.kind, payload.machine || payload.workspace);
+    else renderAttributionDrawer(payload.kind, payload.item);
+    els.drawerBody.scrollTop = 0;
     return;
   }
 
@@ -3574,43 +3881,6 @@ function openDrawer(payload) {
 
   if (payload.kind === 'session') {
     const s = payload.session;
-    const renderMemberRow = (member, idx) => {
-      const swatch = typeof displayColor === 'function' ? displayColor(member.color || '#6ab4f0') : (member.color || '#6ab4f0');
-      const title = member.title || member.modelLabel || member.clientLabel || member.sessionId || '';
-      const meta = [member.modelLabel || member.latestModel, member.projectLabel, formatCost(member.costUsd, member.unpricedTokens)].filter(Boolean).join(' · ');
-      return `<div class="dash-bd-row dash-drawer-member-row" data-drawer-member-idx="${idx}" tabindex="0" role="button">`
-        + `<span class="dash-bd-name"><span class="dash-bd-swatch" data-c="${swatch}"></span><span class="dash-bd-name-text">${escapeHtml(title)}</span></span>`
-        + `<span class="dash-bd-val">${escapeHtml(formatCompact(member.totalTokens))}</span>`
-        + `<span class="dash-bd-pct">${escapeHtml(meta)}</span>`
-        + `</div>`;
-    };
-    const renderGroupMembersSection = (sess) => {
-      const rows = Array.isArray(sess?.groupRows) ? sess.groupRows : [];
-      if (!rows.length) return '';
-      const indexed = rows.map((member, index) => ({ member, index }));
-      if (sess.subagentGroup) {
-        const mainEntries = indexed.filter((item) => item.member.groupRole === 'main');
-        const childEntries = indexed.filter((item) => item.member.groupRole !== 'main');
-        const sections = [];
-        if (mainEntries.length > 0) {
-          sections.push(mainEntries.map((item) => renderMemberRow(item.member, item.index)).join(''));
-        }
-        if (childEntries.length > 0) {
-          const heading = sess.subagentCount > 0
-            ? `${t('sessions.subagent')} · ${sess.subagentCount}`
-            : t('sessions.subagent');
-          sections.push(
-            `<div class="dash-drawer-section-title">${escapeHtml(heading)}</div>`
-            + childEntries.slice(0, 50).map((item) => renderMemberRow(item.member, item.index)).join('')
-          );
-        }
-        return sections.join('');
-      }
-      const badgeText = typeof sessionGroupBadgeLabel === 'function' ? sessionGroupBadgeLabel(sess) : '';
-      return (badgeText ? `<div class="dash-drawer-section-title">${escapeHtml(badgeText)}</div>` : '')
-        + indexed.slice(0, 50).map((item) => renderMemberRow(item.member, item.index)).join('');
-    };
-
     const isGroupSession = Boolean(s.sessionGroup && Array.isArray(s.groupRows) && s.groupRows.length > 0);
     const ownershipPeriodKey = s.sourcePeriodKey || (s.resumedFromPriorPeriod ? 'month' : state.periodKey);
     const isSyncedPeriodSession = !isGroupSession
@@ -3656,19 +3926,20 @@ function openDrawer(payload) {
       ? sessionGroupBadgeLabel(effectiveSession)
       : '';
     els.drawerTitle.textContent = effectiveSession.title;
-    els.drawerSubtitle.textContent = [effectiveSession.clientLabel, effectiveSession.projectLabel, groupBadge, subtitleDevice].filter(Boolean).join(' · ');
+    els.drawerSubtitle.textContent = [!effectiveSession.backgroundReview && effectiveSession.clientLabel, effectiveSession.projectLabel, groupBadge, subtitleDevice].filter(Boolean).join(' · ');
     if (els.drawerIcon && effectiveSession.iconClass) {
       els.drawerIcon.className = `dash-drawer-icon row-icon ${effectiveSession.iconClass}`;
     }
     const backHtml = payload.returnToGroup
       ? `<button type="button" class="dash-drawer-back" data-drawer-back="true">← ${escapeHtml(payload.returnToGroup.title || payload.returnToGroup.projectLabel || payload.returnToGroup.clientLabel || '')}</button>`
       : '';
-    const baseGrid = backHtml + drawerStatGrid([
-      [t('dashboard.hero.tokens'), formatCompact(effectiveSession.totalTokens)],
-      [t('dashboard.hero.cost'), formatCost(effectiveSession.costUsd, effectiveSession.unpricedTokens)],
-      [t('dashboard.sessions.context'), effectiveSession.context ? `${effectiveSession.context.percentUsed}%` : '—'],
-      [t('dashboard.sessions.cacheWarm'), effectiveSession.promptCache ? t('session.cacheEstimate', { minutes: effectiveSession.promptCache.minutes }) : '—']
-    ]);
+    const baseGrid = backHtml + drawerUsageSummary(
+      formatCompact(effectiveSession.totalTokens), formatCost(effectiveSession.costUsd, effectiveSession.unpricedTokens), [
+        [t('dashboard.sessions.context'), effectiveSession.context ? `${effectiveSession.context.percentUsed}%` : null],
+        [t('dashboard.sessions.cacheWarm'), effectiveSession.promptCache
+          ? t('dashboard.sessions.cacheRemaining', { minutes: effectiveSession.promptCache.minutes }) : null]
+      ]
+    );
 
     if (isGroupSession) {
       state.drawer = {
@@ -3679,12 +3950,15 @@ function openDrawer(payload) {
         pendingOwnershipDetail: false,
         detailRequested: false
       };
-      els.drawerBody.innerHTML = baseGrid + renderGroupMembersSection(effectiveSession);
+      const anatomy = modelApi.computeSessionGroupAnatomy(effectiveSession);
+      els.drawerBody.innerHTML = baseGrid + drawerTokenComposition(anatomy?.segments) + drawerGroupMembers(effectiveSession);
+      els.drawerBody.scrollTop = payload.groupScrollTop ?? 0;
       if (typeof applySwatchColors === 'function') applySwatchColors(els.drawerBody);
       return;
     }
 
     els.drawerBody.innerHTML = baseGrid;
+    els.drawerBody.scrollTop = 0;
     const baseDrawer = {
       ...payload,
       session: effectiveSession,
@@ -3719,7 +3993,7 @@ function openDrawer(payload) {
 
 function refreshActiveHover() {
   const isOpen = els.tooltip.matches?.(':popover-open') || !els.tooltip.classList?.contains('hidden');
-  if (!activeHover || !isOpen) return;
+  if (!activeHover || (!isOpen && activeHover.kind !== 'topo')) return;
   if (activeHover.kind === 'heat' && activeHover.date) {
     const day = state.dayMap?.get(activeHover.date);
     const hit = findByDataset(els.heatmap, '.heat[data-d], .iso-col[data-d]', (el) => el.getAttribute('data-d') === activeHover.date);
@@ -3730,6 +4004,8 @@ function refreshActiveHover() {
     } else hideTooltip();
   } else if (activeHover.kind === 'anatomy') {
     showHeroAnatomyTooltip();
+  } else if (activeHover.kind === 'subscriptions') {
+    if (state.tab !== 'subscriptions' || !getDashboardSubscriptions()?.refreshTooltip()) hideTooltip();
   } else if (activeHover.kind === 'ribbon' && activeHover.id) {
     const seg = findByDataset(els.heroRibbon, '.dash-ribbon-seg[data-tip-id]', (el) => el.getAttribute('data-tip-id') === activeHover.id);
     if (seg) showRibbonTooltip(seg);
@@ -3742,7 +4018,7 @@ function refreshActiveHover() {
     );
     if (node) {
       applyTopologyFocus(activeHover.nodeKind, activeHover.nodeId);
-      showTopologyTooltip(activeHover.nodeKind, activeHover.nodeId, node);
+      if (isOpen && activeHover.timer == null) showTopologyTooltip(activeHover.nodeKind, activeHover.nodeId, node);
     } else {
       clearTopologyFocus();
       hideTooltip();
@@ -4330,6 +4606,44 @@ function closeRolledOverAccountingDrawer(previous, current) {
   }
 }
 
+let dashboardSubscriptionsInstance = null;
+function getDashboardSubscriptions() {
+  if (dashboardSubscriptionsInstance) return dashboardSubscriptionsInstance;
+  if (typeof window === 'undefined' || !window.TokenMonitorDashboardSubscriptions) return null;
+  dashboardSubscriptionsInstance = window.TokenMonitorDashboardSubscriptions.createDashboardSubscriptionsController({
+    t,
+    currencyApi,
+    brandColors: BRAND_VENDOR_COLORS,
+    getLocale: () => state.locale,
+    getCurrency: () => state.currency,
+    getSettings: () => state.settings,
+    getStats: () => state.stats,
+    getHistory: () => state.history,
+    applySettings: (next) => {
+      state.settings = { ...(state.settings || {}), ...next };
+      render();
+    },
+    rerender: () => render(),
+    openSubscriptionDrawer: (payload) => openDrawer({ kind: 'subscription', ...payload }),
+    // The spend chart draws with the Trends chart's builders and moves the way
+    // it does between ranges; the tooltip is the Dashboard's own.
+    charts,
+    chartMotion: {
+      patch: patchDashboardMarkup,
+      capture: captureGeometry,
+      animate: animateBarGeometry,
+      reduced: prefersReducedMotion
+    },
+    showTooltip: (content, point) => {
+      activeHover = { kind: 'subscriptions' };
+      els.tooltip.replaceChildren(...content);
+      positionTooltip(point);
+    },
+    hideTooltip
+  });
+  return dashboardSubscriptionsInstance;
+}
+
 function renderNow() {
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = rateHistory ? deviceRateTracker?.getSample?.() || null : null;
@@ -4385,57 +4699,50 @@ function renderNow() {
     }
   }
 
+  if (state.drawer?.kind === 'client' || state.drawer?.kind === 'model') {
+    const { kind, item } = state.drawer;
+    const current = (kind === 'model' ? overview.models : overview.tools).find(row => row.id === item.id);
+    if (current) renderAttributionDrawer(kind, current);
+    else closeDrawer();
+  } else if (state.drawer?.kind === 'machine' || state.drawer?.kind === 'workspace') {
+    const { kind, machine, workspace, hubId } = state.drawer;
+    const current = machine ? overview.fleet.machines.find(row => row.deviceId === machine.deviceId)
+      : hubId ? overview.topology.hubs.find(hub => hub.id === hubId)
+        : overview.workspaces.find(row => row.key === workspace.key);
+    if (current) renderUsageDrawer(kind, hubId && current.raw ? current.raw : current);
+    else closeDrawer();
+  }
+
   renderDeviceSelector(overview?.fleet);
 
   const hasHistory = (state.history?.daily || []).length > 0 || (state.history?.monthly || []).length > 0;
   const accountingStatus = overview?.hero.accountingStatus;
   const hasStats = accountingStatus === 'ready' || accountingStatus === 'partial';
-  els.empty.classList.toggle('hidden', hasHistory || hasStats);
+  els.empty.classList.toggle('hidden', hasHistory || hasStats || state.tab === 'subscriptions' || state.tab === 'trends');
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
+  els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
+  if (els.periodSelect) {
+    const periodOff = state.tab === 'subscriptions';
+    els.periodSelect.classList.toggle('is-off', periodOff);
+    els.periodSelect.inert = periodOff;
+  }
 
-  els.modeBtns.forEach((b) => {
-    const active = b.dataset.mode === state.mode;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
-  els.stackBtns.forEach((b) => {
-    const active = b.dataset.stack === state.stackBy;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
-  els.trendMetricBtns.forEach((b) => {
-    const active = b.dataset.tmetric === state.trendMetric;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
-  els.stageViewBtns.forEach((b) => {
-    const active = b.dataset.view === state.stageView;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
-  els.heatmapMetricBtns.forEach((b) => {
-    const active = b.dataset.val === state.heatmapMetric;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
-  els.skylineColorBtns?.forEach((b) => {
-    const active = b.dataset.color === state.skylineColorMode;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
-  els.breakdownModeBtns.forEach((b) => {
-    const active = b.dataset.bd === state.breakdownMode;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
-  els.workModeBtns.forEach((b) => {
-    const active = b.dataset.work === state.workMode;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
+  syncSegmentSelection(els.modeBtns, 'mode', state.mode);
+  syncSegmentSelection(els.stackBtns, 'stack', state.stackBy);
+  syncSegmentSelection(els.trendMetricBtns, 'tmetric', state.trendMetric);
+  syncSegmentSelection(els.stageViewBtns, 'view', state.stageView);
+  syncSegmentSelection(els.heatmapMetricBtns, 'val', state.heatmapMetric);
+  if (els.skylineColorBtns) syncSegmentSelection(els.skylineColorBtns, 'color', state.skylineColorMode);
+  syncSegmentSelection(els.breakdownMetricBtns, 'sort', state.breakdownMetric);
+  syncSegmentSelection(els.breakdownModeBtns, 'bd', state.breakdownMode);
+  syncSegmentSelection(els.workModeBtns, 'work', state.workMode);
 
-  if (state.tab === 'trends') {
+  if (state.tab === 'subscriptions') {
+    heatmapMotionGeneration += 1;
+    els.heatmap.classList.remove('is-motion-pending');
+    getDashboardSubscriptions()?.render(els.subscriptionsPane, { entry: lastRenderedTab !== state.tab });
+  } else if (state.tab === 'trends') {
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
     const history = trendHistory();
@@ -4456,9 +4763,11 @@ function renderNow() {
   syncAllSegIndicators({ animate: !prefersReducedMotion() });
   if (lastRenderedTab !== state.tab) {
     lastRenderedTab = state.tab;
-    const targets = state.tab === 'trends'
-      ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
-      : els.activityPane.querySelectorAll('.dash-hero-band, .dash-visual-band, .dash-cards, .dash-lower-band');
+    const targets = state.tab === 'subscriptions'
+      ? (els.subscriptionsPane?.querySelectorAll('.dash-subs-top > *, .dash-subs-catalog') || [])
+      : state.tab === 'trends'
+        ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
+        : els.activityPane.querySelectorAll('.dash-hero-band, .dash-visual-band, .dash-cards, .dash-lower-band');
     animateSectionReveal(targets);
   }
 
@@ -4500,6 +4809,11 @@ function handleDashboardVisibilityChange() {
     }
     return;
   }
+  state.flowTooltipWarmUntil = 0;
+  if (activeHover?.kind === 'topo') {
+    clearTopologyFocus();
+    hideTooltip();
+  }
   if (typeof topologyBeams !== 'undefined') topologyBeams?.stop?.(true);
   if (dashboardRefreshFrame) cancelAnimationFrame(dashboardRefreshFrame);
   dashboardRefreshFrame = 0;
@@ -4511,8 +4825,10 @@ function handleDashboardVisibilityChange() {
 
 document.addEventListener('visibilitychange', handleDashboardVisibilityChange);
 
-function hideTooltip() {
-  activeHover = null;
+function hideTooltip({ keepPath = false } = {}) {
+  if (activeHover?.timer != null) clearTimeout(activeHover.timer);
+  if (keepPath && activeHover?.kind === 'topo') activeHover.timer = null;
+  else activeHover = null;
   if (els.tooltip.dataset) els.tooltip.dataset.visible = 'false';
   els.tooltip.setAttribute?.('aria-hidden', 'true');
   if (typeof els.tooltip.hidePopover === 'function' && els.tooltip.matches?.(':popover-open')) {
@@ -5125,6 +5441,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
     needsRender = true;
   }
   if (state.reduceMotion !== previousReduceMotion) needsRender = true;
+  if ('subscriptions' in next || 'subscriptionsUpdatedAt' in next || 'subscriptionsOrphaned' in next) needsRender = true;
   if (state.settings.historyEnabled !== previousSettings?.historyEnabled) needsRender = true;
   const nextMetric = state.settings.dashboardHeatmapMetric || state.settings.heatmapMetric || 'cost';
   if (state.heatmapMetric !== nextMetric) {
@@ -5150,6 +5467,10 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   if ('dashboardRibbonMode' in next && state.settings.dashboardRibbonMode !== previousSettings?.dashboardRibbonMode) {
     hideTooltip();
     needsRender = true;
+  }
+  if (next.dashboardShowFlowTooltips === false && previousSettings?.dashboardShowFlowTooltips !== false) {
+    state.flowTooltipWarmUntil = 0;
+    if (activeHover?.kind === 'topo') hideTooltip({ keepPath: true });
   }
   if ('dashboardFlowMode' in next) {
     const nextFlowMode = next.dashboardFlowMode === 'stagger' ? 'stagger' : 'sync';
@@ -5235,7 +5556,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
           const prevReturnToGroup = state.drawer.redactedFromReturnToGroup ?? state.drawer.returnToGroup;
           const nextReturnToGroup = prevReturnToGroup ? redactGroup(prevReturnToGroup) : undefined;
           if (s.sessionGroup && Array.isArray(redactedRows) && typeof openDrawer === 'function') {
-            openDrawer({ kind: 'session', session: nextSession });
+            openDrawer({ kind: 'session', session: nextSession, groupScrollTop: els.drawerBody.scrollTop });
             state.drawer = {
               ...state.drawer,
               redactedFromTitle: prevTitle,
@@ -5260,7 +5581,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
             ...(Array.isArray(state.drawer.redactedFromGroupRows) ? { groupRows: state.drawer.redactedFromGroupRows } : {})
           };
           if (s.sessionGroup && Array.isArray(restoredSession.groupRows) && typeof openDrawer === 'function') {
-            openDrawer({ kind: 'session', session: restoredSession });
+            openDrawer({ kind: 'session', session: restoredSession, groupScrollTop: els.drawerBody.scrollTop });
           } else {
             state.drawer = {
               ...state.drawer,
@@ -5538,6 +5859,12 @@ dashboardSettings.quotaOrderList?.addEventListener('keydown', event => {
 
 const dashboardSelectControls = [dashboardSettings.ribbonMode, dashboardSettings.flowMode, dashboardSettings.backdrop, dashboardSettings.windowBehavior].map(select =>
   window.TokenMonitorSelectControl?.enhance(select, { align: 'end' }));
+// The drawer builds its forms on demand, so its selects follow the main
+// window's auto-enhancement rather than a fixed list.
+if (els.drawerBody && window.TokenMonitorAppSelects) {
+  const drawerSelects = window.TokenMonitorAppSelects.mount({ document, t, fonts: fontSettingsApi, root: els.drawerBody });
+  window.addEventListener('unload', () => drawerSelects.destroy(), { once: true });
+}
 dashboardSettings.popover?.addEventListener('toggle', event => {
   if (event.newState === 'closed') {
     dashboardSelectControls.forEach(control => control?.close());
@@ -5574,6 +5901,8 @@ dashboardSettings.popover?.addEventListener('change', (event) => {
     void saveDashboardSettings({ dashboardRibbonMode: input.value });
   } else if (input === dashboardSettings.flowMode) {
     void saveDashboardSettings({ dashboardFlowMode: input.value });
+  } else if (input === dashboardSettings.flowTooltips) {
+    void saveDashboardSettings({ dashboardShowFlowTooltips: input.checked });
   }
 });
 document.getElementById('dashOpenAppSettings')?.addEventListener('click', () => {
@@ -5614,6 +5943,14 @@ els.skylineReset?.addEventListener('click', () => {
   dismissSkylineHint();
   skylineController?.resetCamera?.();
 });
+
+els.breakdownMetricBtns.forEach(button => button.addEventListener('click', () => {
+  if (state.breakdownMetric === button.dataset.sort) return;
+  state.breakdownMetric = button.dataset.sort;
+  activateSegButton(els.breakdownMetricBtns, button);
+  state.motion = 'update';
+  render();
+}));
 
 els.breakdownModeBtns.forEach((b) => b.addEventListener('click', () => {
   if (state.breakdownMode === b.dataset.bd) return;
@@ -5657,25 +5994,56 @@ els.deviceMenu?.addEventListener('click', (ev) => {
   selectDashboardDevice(item.dataset.device);
 });
 
-els.topology?.addEventListener('pointerover', (ev) => {
+function previewTopologyNode(ev) {
   const node = ev.target.closest('.topo-node[data-topo-kind]');
   if (!node) return;
   const kind = node.dataset.topoKind;
   const id = node.dataset.topoId;
-  if (!kind || !id) return;
+  if (!kind || !id || ev.relatedTarget?.closest?.('.topo-node[data-topo-kind]') === node) return;
+  const warm = (activeHover?.kind === 'topo' && els.tooltip.dataset.visible === 'true')
+    || performance.now() < state.flowTooltipWarmUntil;
+  state.flowTooltipWarmUntil = 0;
+  if (activeHover?.kind === 'topo') hideTooltip();
   applyTopologyFocus(kind, id);
-  showTopologyTooltip(kind, id, node);
-});
+  // Keep the path highlighted across live refreshes even without a popover.
+  const hover = { kind: 'topo', nodeKind: kind, nodeId: id };
+  activeHover = hover;
+  if (state.settings.dashboardShowFlowTooltips === false) return;
+  if (warm || (ev.type === 'focusin' && node.matches(':focus-visible'))) {
+    showTopologyTooltip(kind, id, node);
+    return;
+  }
+  hover.timer = setTimeout(() => {
+    if (activeHover !== hover) return;
+    if (state.tab !== 'activity' || state.stageView !== 'flow' || !node.isConnected
+      || node.dataset.topoId !== id || node.dataset.topoKind !== kind) {
+      clearTopologyFocus();
+      hideTooltip();
+      return;
+    }
+    showTopologyTooltip(kind, id, node);
+  }, 350);
+}
 
-els.topology?.addEventListener('pointerout', (ev) => {
+function leaveTopologyNode(ev) {
   const left = ev.target.closest('.topo-node[data-topo-kind]');
   const entered = ev.relatedTarget?.closest?.('.topo-node[data-topo-kind]');
   if (left && !entered) {
     clearTopologyFocus();
-    if (activeHover?.kind === 'topo') hideTooltip();
+    if (activeHover?.kind === 'topo') {
+      // Only an open preview earns a fast switch across the gaps between nodes.
+      if (ev.type === 'pointerout' && els.tooltip.dataset.visible === 'true') {
+        state.flowTooltipWarmUntil = performance.now() + 500;
+      }
+      hideTooltip();
+    }
   }
-});
+}
 
+els.topology?.addEventListener('pointerover', previewTopologyNode);
+els.topology?.addEventListener('pointerout', leaveTopologyNode);
+els.topology?.addEventListener('focusin', previewTopologyNode);
+els.topology?.addEventListener('focusout', leaveTopologyNode);
 els.topology?.addEventListener('pointerleave', () => {
   clearTopologyFocus();
   if (activeHover?.kind === 'topo') hideTooltip();
@@ -5712,13 +6080,14 @@ els.topology?.addEventListener('click', (ev) => {
   const node = ev.target.closest('.topo-node[data-topo-kind]');
   const graph = state.overview?.topology;
   if (!node || !graph) return;
+  clearTopologyFocus();
+  if (activeHover?.kind === 'topo') hideTooltip();
   const kind = node.dataset.topoKind;
   const id = node.dataset.topoId;
   if (kind === 'device') {
     const device = graph.devices.find((d) => d.id === id);
     if (!device) return;
     if (state.overview?.fleet?.isFleetMode) {
-      clearTopologyFocus();
       selectDashboardDevice(state.selectedDeviceId === device.id ? 'all' : device.id);
       return;
     }
@@ -5729,18 +6098,7 @@ els.topology?.addEventListener('click', (ev) => {
     const hub = graph.hubs.find((h) => h.id === id);
     if (!hub) return;
     if (graph.mode === 'sessions') {
-      openDrawer({
-        kind: 'workspace',
-        workspace: hub.raw || {
-          name: hub.isGeneral ? t('dashboard.topology.generalWorkspace') : hub.name,
-          tokens: hub.tokens,
-          cost: hub.cost,
-          unpricedTokens: hub.unpricedTokens,
-          clients: hub.clients || [],
-          share: 0,
-          accordionRows: []
-        }
-      });
+      openDrawer({ kind: 'workspace', workspace: hub.raw || hub, hubId: hub.raw ? null : hub.id });
     } else if (hub.raw) {
       openDrawer({ kind: 'client', item: hub.raw });
     }
@@ -5754,6 +6112,35 @@ els.topology?.addEventListener('click', (ev) => {
   }
 });
 els.topology?.addEventListener('keydown', handleKeyboardClick);
+
+function highlightAttribution(row) {
+  const overview = state.overview;
+  if (!overview) return;
+  const kind = row?.dataset.bdKind;
+  const id = row?.dataset.bdId;
+  const item = (kind === 'client' ? overview.tools : overview.models).find(entry => entry.id === id);
+  const related = new Set(item ? relatedBreakdown(overview, kind, item).map(entry => entry.id) : []);
+  for (const el of els.breakdown.querySelectorAll('[data-bd-kind]')) {
+    el.classList.toggle('is-linked', el.dataset.bdKind !== kind && related.has(el.dataset.bdId));
+  }
+  for (const el of els.workPanel.querySelectorAll('[data-session-key]')) {
+    const session = item && overview.sessions.find(s => s.key === el.dataset.sessionKey);
+    el.classList.toggle('is-linked', Boolean(session && modelApi.attributedTokens(session, overview.periodKey, kind, id) > 0));
+  }
+}
+
+for (const event of ['pointerover', 'focusin']) {
+  els.breakdown?.addEventListener(event, ev => {
+    const row = ev.target.closest('[data-bd-kind]');
+    if (row && !row.contains(ev.relatedTarget)) highlightAttribution(row);
+  });
+}
+for (const event of ['pointerout', 'focusout']) {
+  els.breakdown?.addEventListener(event, ev => {
+    const row = ev.target.closest('[data-bd-kind]');
+    if (row && !row.contains(ev.relatedTarget)) highlightAttribution(null);
+  });
+}
 
 els.breakdown?.addEventListener('click', (ev) => {
   const rowEl = ev.target.closest('.dash-bd-row[data-bd-kind]');
@@ -5798,11 +6185,33 @@ els.legend?.addEventListener('keydown', handleKeyboardClick);
 
 els.drawerClose?.addEventListener('click', closeDrawer);
 els.drawerScrim?.addEventListener('click', closeDrawer);
+els.drawerBody?.addEventListener('click', (ev) => {
+  const axis = ev.target.closest('[data-workspace-axis]')?.dataset.workspaceAxis;
+  if (axis && state.drawer?.kind === 'workspace') {
+    state.drawer.workspaceAxis = axis;
+    renderUsageDrawer('workspace', state.drawer.workspace);
+    return;
+  }
+  const row = ev.target.closest('[data-related-kind], [data-related-session]');
+  if (!row) return;
+  const kind = row.dataset.relatedKind;
+  if (kind) {
+    const list = kind === 'model' ? state.overview.models : state.overview.tools;
+    const item = list.find(entry => entry.id === row.dataset.relatedId);
+    if (item) openDrawer({ kind, item });
+  } else {
+    const session = state.overview.sessions.find(entry => entry.key === row.dataset.relatedSession);
+    if (session) openDrawer({ kind: 'session', session });
+  }
+});
+
 els.drawerBody?.addEventListener?.('click', (ev) => {
   const backBtn = ev.target?.closest?.('.dash-drawer-back');
   if (backBtn && state.drawer?.returnToGroup) {
     const origGroup = state.drawer.redactedFromReturnToGroup;
-    openDrawer({ kind: 'session', session: state.drawer.returnToGroup });
+    const { returnToGroup, groupScrollTop, memberIndex } = state.drawer;
+    openDrawer({ kind: 'session', session: returnToGroup, groupScrollTop });
+    els.drawerBody.querySelector?.(`[data-drawer-member-idx="${memberIndex}"]`)?.focus?.({ preventScroll: true });
     if (origGroup && state.drawer?.kind === 'session') {
       state.drawer = {
         ...state.drawer,
@@ -5828,6 +6237,8 @@ els.drawerBody?.addEventListener?.('click', (ev) => {
       openDrawer({
         kind: 'session',
         session: member,
+        groupScrollTop: els.drawerBody.scrollTop,
+        memberIndex: idx,
         returnToGroup: state.drawer.rawGroupSession || state.drawer.session
       });
       if (origGroup && state.drawer?.kind === 'session') {
@@ -5843,6 +6254,7 @@ els.drawerBody?.addEventListener?.('click', (ev) => {
 els.drawerBody?.addEventListener?.('keydown', handleKeyboardClick);
 window.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
+    state.flowTooltipWarmUntil = 0;
     if (state.drawer) {
       ev.preventDefault();
       closeDrawer();
@@ -5851,6 +6263,7 @@ window.addEventListener('keydown', (ev) => {
       setDeviceMenuOpen(false);
       els.deviceTrigger.focus({ preventScroll: true });
     }
+    if (activeHover?.kind === 'topo') clearTopologyFocus();
     hideTooltip();
   }
 });

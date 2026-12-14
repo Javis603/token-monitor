@@ -25,10 +25,10 @@ const modules = [
   { id: 'trends', label: 'Activity' }
 ];
 
-test('defaultHomeModulePreferences includes Sessions and shows it by default', () => {
-  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends');
+test('defaultHomeModulePreferences includes Sessions and Subscriptions by default', () => {
+  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends,subscriptions');
   assert.deepEqual(defaultHomeModulePreferences(), {
-    homeModuleOrder: 'limits,tool,model,session,device,trends',
+    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions',
     hiddenHomeModules: 'tool,device'
   });
 });

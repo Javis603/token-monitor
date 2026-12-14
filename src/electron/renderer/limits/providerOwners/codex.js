@@ -154,14 +154,21 @@ async function startCodexLogin() {
       setCodexAccountExpanded(true);
     } else {
       state.codexAccountError = '';
-      state.codexLoginStatus = t('settings.codex.loginSuccess');
-      renderCodexLoginStatus();
-      state.settings.codexManagedAccounts = await window.tokenMonitor.codex.accounts();
-      await refreshStats({ force: true });
       state.codexLoginStatus = '';
       state.codexLoginOutput = '';
       state.codexWorkspaceChoices = [];
       state.codexWorkspaceId = '';
+      if (Array.isArray(result.accounts)) {
+        if (state.settings) state.settings.codexManagedAccounts = result.accounts;
+      } else {
+        try {
+          const accounts = await window.tokenMonitor.codex.accounts();
+          if (state.settings) state.settings.codexManagedAccounts = accounts;
+        } catch (_) {}
+      }
+      // Match Antigravity/WorkBuddy: the account is connected once persisted;
+      // refresh stats in the background instead of leaving setup stuck waiting.
+      refreshStats({ force: true }).catch(() => {});
     }
   } catch (err) {
     if (!isCurrentCodexSignInFlow(flowId)) return;

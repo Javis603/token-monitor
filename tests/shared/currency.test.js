@@ -14,12 +14,13 @@ const {
 } = require('../../src/shared/currency');
 
 test('currency options keep USD as the default first option', () => {
-  assert.deepEqual(CURRENCY_CODES, ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TWD']);
+  assert.deepEqual(CURRENCY_CODES, ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TRY', 'TWD']);
   assert.equal(normalizeCurrency(), 'USD');
   assert.equal(normalizeCurrency(''), 'USD');
   assert.equal(normalizeCurrency('twd'), 'TWD');
   assert.equal(normalizeCurrency('krw'), 'KRW');
   assert.equal(normalizeCurrency('jpy'), 'JPY');
+  assert.equal(normalizeCurrency('try'), 'TRY');
   assert.equal(normalizeCurrency('zar'), 'USD');
 });
 
@@ -79,7 +80,8 @@ test('new currencies convert and format with distinct symbols and currency preci
     ['AUD', 1.44, 'A$14.40'], ['BRL', 5.51, 'R$55.10'],
     ['CAD', 1.41, 'CA$14.10'], ['CHF', 0.82, 'CHF 8.20'],
     ['EUR', 0.89, '€8.90'], ['GBP', 0.74, '£7.40'],
-    ['INR', 93.62, '₹936.20'], ['JPY', 158, 'JP¥1580'], ['SGD', 1.28, 'S$12.80']
+    ['INR', 93.62, '₹936.20'], ['JPY', 158, 'JP¥1580'], ['SGD', 1.28, 'S$12.80'],
+    ['TRY', 51.03, '₺510.30']
   ]) {
     assert.equal(convertUsd(1, code), rate);
     assert.equal(formatCurrencyFromUsd(10, code), text);

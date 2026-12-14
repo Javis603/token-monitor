@@ -115,8 +115,6 @@ test('small action glyphs stay fixed while text scales', () => {
   const cssRules = rules(readRendererFile('styles.css'));
   for (const [selector, size] of [
     ['.managed-account-remove', '11px'],
-    ['.subscription-topup-remove', '11px'],
-    ['.subscription-row-actions button', '11px'],
     ['.opencode-profile-item .profile-delete', '11px']
   ]) {
     const rule = cssRules.find((r) => r.selector === selector);

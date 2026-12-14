@@ -7,6 +7,7 @@ const { deviceHistoryRevision, historyPreview, historyRevision } = require('../s
 
 const DEFAULT_RECONCILE_MS = 60_000;
 const DEFAULT_DEBOUNCE_MS = 1_000;
+const ICLOUD_DEVICE_PUBLISH_INTERVAL_MS = 60_000;
 
 function callSafely(callback, value) {
   if (typeof callback !== 'function') return;
@@ -51,6 +52,8 @@ function createIcloudSyncRuntime(options = {}) {
   const debounceMs = Number.isFinite(options.debounceMs) ? Math.max(0, options.debounceMs) : DEFAULT_DEBOUNCE_MS;
   const reconcileMs = Number.isFinite(options.reconcileMs) ? Math.max(0, options.reconcileMs) : DEFAULT_RECONCILE_MS;
   const staleAfterMs = Number.isFinite(options.staleAfterMs) ? Math.max(0, options.staleAfterMs) : 0;
+  const devicePublishIntervalMs = options.devicePublishIntervalMs ?? 0;
+  const publishClock = typeof options.now === 'function' ? options.now : () => performance.now();
   const watchFactory = options.watchFactory || defaultWatchFactory;
   const aggregateDevicesFn = options.aggregateDevices || aggregateDevices;
   const aggregateHistoryFn = options.aggregateHistory || aggregateHistory;
@@ -69,6 +72,10 @@ function createIcloudSyncRuntime(options = {}) {
   let pendingHandoff = null;
   let localRecordOverlayAllowed = true;
   let successfulDeviceWrites = 0;
+  let lastDeviceWriteSettledAt = null;
+  let deviceWriteTimer = null;
+  let pendingDeviceWrite = null;
+  let deviceWriteInFlight = null;
   let records = [];
   let stats = null;
   let subscriptionDocument = null;
@@ -263,13 +270,13 @@ function createIcloudSyncRuntime(options = {}) {
         && Array.isArray(discovered.records)
         && Array.isArray(discovered.errors)
         && discovered.errors.length === 0;
-      // A clean discovery that omits this writer's device is authoritative: the
-      // omission may be a remote tombstone, so the local last-good overlay must
-      // not resurrect the record. An errored/unavailable discovery still keeps
-      // the overlay because iCloud invisibility is not deletion.
-      if (localDeviceId && discoverySucceeded && !discoveredLocalRecord) {
-        if (writesAtStart === successfulDeviceWrites) localRecordOverlayAllowed = false;
-        else reconcileAgain = true;
+      const localVisibility = localDeviceId ? store.isDeviceVisible?.(localDeviceId) : undefined;
+      // A known tombstone stays authoritative during unrelated read errors.
+      // A clean listing can also omit a device awaiting its first publication.
+      if (localVisibility === false) localRecordOverlayAllowed = false;
+      else if (localDeviceId && discoverySucceeded && !discoveredLocalRecord) {
+        if (writesAtStart !== successfulDeviceWrites) reconcileAgain = true;
+        else if (localVisibility === undefined) localRecordOverlayAllowed = false;
       }
       updateRecords(store.getLastGoodDevices?.() || discovered.records, { publish: false });
       const winnerToken = subscriptions?.revisionToken || '';
@@ -346,6 +353,7 @@ function createIcloudSyncRuntime(options = {}) {
     if (!active && !needsTeardown) return Promise.resolve();
     needsTeardown = false;
     const pendingReconcile = reconcilePromise;
+    const pendingPublication = deviceWriteInFlight;
     stopPromise = (async () => {
       active = false;
       generation += 1;
@@ -354,6 +362,10 @@ function createIcloudSyncRuntime(options = {}) {
       debounceTimer = null;
       reconcileTimer = null;
       reconcileAgain = false;
+      clearDeviceWriteTimer();
+      pendingDeviceWrite?.resolve(false);
+      pendingDeviceWrite = null;
+      lastDeviceWriteSettledAt = null;
       const watcherClose = closeWatcher();
       let storeIdle = Promise.resolve();
       try {
@@ -375,35 +387,75 @@ function createIcloudSyncRuntime(options = {}) {
       // device/subscription/revision work is quiescent. The current reconcile is
       // also drained so its reads cannot overlap the next runtime's filesystem
       // activity.
-      await Promise.allSettled([pendingReconcile, watcherClose, storeIdle]);
+      await Promise.allSettled([pendingReconcile, pendingPublication, watcherClose, storeIdle]);
     })();
     stopPromise = stopPromise.finally(() => { stopPromise = null; });
     return stopPromise;
   }
 
+  function clearDeviceWriteTimer() {
+    if (deviceWriteTimer !== null) clearTimeoutFn(deviceWriteTimer);
+    deviceWriteTimer = null;
+  }
+
+  function drainDeviceWrite() {
+    if (!active || !pendingDeviceWrite || deviceWriteInFlight) return;
+    const delay = lastDeviceWriteSettledAt === null
+      ? 0 : devicePublishIntervalMs - (publishClock() - lastDeviceWriteSettledAt);
+    if (delay > 0) {
+      // Keep the first deadline during continuous activity. This timer belongs
+      // to publication only, so local collection and display still run live.
+      deviceWriteTimer ??= setTimeoutFn(() => {
+        deviceWriteTimer = null;
+        drainDeviceWrite();
+      }, delay);
+      return;
+    }
+    clearDeviceWriteTimer();
+    const entry = pendingDeviceWrite;
+    pendingDeviceWrite = null;
+    deviceWriteInFlight = publishDevice(entry.record, entry.options, generation).finally(() => {
+      deviceWriteInFlight = null;
+      if (!active) return;
+      lastDeviceWriteSettledAt = publishClock();
+      drainDeviceWrite();
+    });
+    deviceWriteInFlight.then(entry.resolve, entry.reject);
+  }
+
   async function writeDevice(record, options = {}) {
-    const normalized = normalizeDeviceRecord(record);
     if (!active) return false;
-    const expectedGeneration = generation;
-    localRecord = normalized;
-    const replacingIdentity = options.retiredDeviceIds?.some((id) => id !== normalized.deviceId);
+    localRecord = normalizeDeviceRecord(record);
+    const replacingIdentity = options.retiredDeviceIds?.some((id) => id !== localRecord.deviceId);
     // Until the handoff succeeds, the former published identity supplies usage.
     // Overlaying the new ID after a failed publish would count the same Mac twice.
     if (replacingIdentity) {
       localRecordOverlayAllowed = false;
       pendingHandoff = {
-        newId: normalized.deviceId,
-        retiredIds: new Set(options.retiredDeviceIds.filter((id) => id !== normalized.deviceId))
+        newId: localRecord.deviceId,
+        retiredIds: new Set(options.retiredDeviceIds.filter((id) => id !== localRecord.deviceId))
       };
     }
+    if (!devicePublishIntervalMs) return publishDevice(record, options, generation);
+    return new Promise((resolve, reject) => {
+      pendingDeviceWrite?.resolve(false);
+      pendingDeviceWrite = { record, options, resolve, reject };
+      if (store.isDeviceVisible?.(localRecord.deviceId) === false) localRecordOverlayAllowed = false;
+      updateRecords(store.getLastGoodDevices?.() || records);
+      drainDeviceWrite();
+    });
+  }
+
+  async function publishDevice(record, options, expectedGeneration) {
+    const deviceId = localRecord.deviceId;
     try {
       const written = await Promise.resolve(store.writeDevice(record, options));
       if (!active || expectedGeneration !== generation) return false;
       const writeIsVisible = typeof store.isDeviceVisible === 'function'
-        ? store.isDeviceVisible(normalized.deviceId, written?.revision)
+        ? store.isDeviceVisible(deviceId, written?.revision)
         : written?.visible !== false;
       if (!writeIsVisible) localRecordOverlayAllowed = false;
-      else if (replacingIdentity) localRecordOverlayAllowed = true;
+      else if (options.retiredDeviceIds?.some(id => id !== deviceId)) localRecordOverlayAllowed = true;
       if (written?.skipped !== true) {
         // Only a successful, non-deduplicated publish may lift a tombstone's
         // suppression. A failed or heartbeat-skipped write must stay hidden.
@@ -411,7 +463,7 @@ function createIcloudSyncRuntime(options = {}) {
         lastWriteAt = new Date(now()).toISOString();
         if (writeIsVisible) successfulDeviceWrites += 1;
       }
-      if (writeIsVisible && pendingHandoff?.newId === normalized.deviceId
+      if (writeIsVisible && pendingHandoff?.newId === deviceId
         && [...pendingHandoff.retiredIds].every((id) => options.retiredDeviceIds?.includes(id))) {
         pendingHandoff = null;
       }
@@ -423,7 +475,7 @@ function createIcloudSyncRuntime(options = {}) {
       const cachedRecords = store.getLastGoodDevices?.() || records;
       const nextRecords = localRecordOverlayAllowed
         ? cachedRecords
-        : cachedRecords.filter((entry) => String(entry?.deviceId || entry?.id || '').trim() !== String(localRecord?.deviceId || '').trim());
+        : cachedRecords.filter((entry) => String(entry?.deviceId || entry?.id || '').trim() !== deviceId);
       updateRecords(nextRecords);
       return writeIsVisible;
     } catch (error) {
@@ -535,6 +587,7 @@ function createIcloudSyncRuntime(options = {}) {
 module.exports = {
   DEFAULT_DEBOUNCE_MS,
   DEFAULT_RECONCILE_MS,
+  ICLOUD_DEVICE_PUBLISH_INTERVAL_MS,
   createIcloudSyncRuntime,
   mergeByDeviceId
 };

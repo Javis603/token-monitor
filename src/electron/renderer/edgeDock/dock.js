@@ -1777,15 +1777,21 @@ function stateMark(session, key, state) {
     dot.setAttribute('role', 'img');
     dot.setAttribute('aria-label', t(labelKey));
   }
-  const previous = lastActivityBySession.get(key) || 0;
-  const next = Date.parse(session.lastUsedAt || '') || 0;
-  if (next > 0) lastActivityBySession.set(key, next);
+  const { previous, next } = rememberActivity(session, key);
   // Never on a first paint: a card that flares every row as it opens says
   // nothing about which session just moved. The flare is a one-shot animation
   // rather than an `infinite` pulse, matching the titlebar dot and the Sessions
   // list, so an open-but-idle card costs the compositor nothing.
   if (state === 'running' && previous && next > previous) dot.dataset.activityPulse = String(next);
   return dot;
+}
+
+// Remembers a session's latest write and returns the one seen before it.
+function rememberActivity(session, key = sessionKey(session)) {
+  const previous = lastActivityBySession.get(key) || 0;
+  const next = Date.parse(session.lastUsedAt || '') || 0;
+  if (next > 0) lastActivityBySession.set(key, next);
+  return { previous, next };
 }
 
 const sessionActivityPulses = new WeakMap();
@@ -1961,7 +1967,15 @@ function sessionsContainer(sessions, options = {}) {
         // native bubble window as well as this document.
         if (state.payload?.cell && surface === 'bubble') renderBubble(state.payload);
       });
-      family.append(row, sessionsContainer(session.groupRows, { showClientMark: true, showCount: false, separator: false }));
+      family.append(row);
+      // The bubble's toggle handler rebuilds the group on expansion. Hidden
+      // rows of collapsed groups would only slow every card switch, but their
+      // writes still count as seen, so opening the group flares only new ones.
+      if (surface !== 'bubble' || family.open) {
+        family.append(sessionsContainer(session.groupRows, { showClientMark: true, showCount: false, separator: false }));
+      } else {
+        for (const member of session.groupRows) rememberActivity(member);
+      }
       list.append(family);
     } else list.append(row);
   }
@@ -2273,7 +2287,9 @@ function commitCard(card, cellId) {
   // The native window stays visible at zero opacity between hovers, so page
   // visibility cannot distinguish a new opening from a continuous switch.
   const opening = previous?.dataset.reveal !== card.dataset.reveal;
-  const switchMotion = captureCardSwitch(previous, sameCard, opening);
+  // On Windows the clone and its scroll restore force layout while the card
+  // springs, which stalls frames; the incoming reading replaces it directly.
+  const switchMotion = state.payload?.platform === 'win32' ? null : captureCardSwitch(previous, sameCard, opening);
   const resetSnapshot = pendingResetSnapshots.get(card);
   pendingResetSnapshots.delete(card);
   if (previous !== card) contentLayer.replaceChildren(card);
@@ -2282,6 +2298,28 @@ function commitCard(card, cellId) {
   overflowText.refresh();
   cardResetAnimator.animate(card, resetSnapshot);
   animateCardSwitch(card, switchMotion);
+  reportCardPainted(card);
+}
+
+// Main keeps an opening card transparent until its reading has painted, and
+// ignores the report once the card is visible. Every commit reports, so a card
+// main hides and re-places within one reveal is still revealed; only the latest
+// commit may report, since a retained plugin card is reused in place. Windows can
+// withhold animation frames from a transparent window, so a timer bounds it.
+let cardPaintReport = 0;
+function reportCardPainted(card) {
+  const report = ++cardPaintReport;
+  const { reveal } = card.dataset;
+  let fallback = null;
+  const send = () => {
+    if (fallback === null) return;
+    clearTimeout(fallback);
+    fallback = null;
+    if (report !== cardPaintReport || contentLayer.querySelector('.edge-dock-card') !== card) return;
+    bridge.bubblePainted?.(Number(reveal), card.dataset.cellId);
+  };
+  fallback = setTimeout(send, 50);
+  requestAnimationFrame(() => requestAnimationFrame(send));
 }
 
 // The period card and cache-hit card stay compact even with many tools, models or
@@ -2359,7 +2397,12 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     const placed = payload.placed?.cellId === cellId && payload.placed.height === height
       && (payload.placed.historyAnchor !== undefined) === historyExpanded;
     if (commit && placed) commitCard(card, cellId);
-    else if (!placed) bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+    else if (!placed) {
+      // Main re-places the card on this size, so a pending paint report for the
+      // reading it replaces must not reveal the new placement.
+      cardPaintReport += 1;
+      bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+    }
   }
 });
 
@@ -2396,7 +2439,7 @@ function renderBubble(payload) {
     const view = pluginHost?.state('edgeDock', cell.ref);
     const caption = retained.querySelector('.edge-dock-stat-caption'); if (caption) caption.textContent = view?.title || cell.ref;
     retained.style.maxHeight = payload.maxCardHeight ? `${payload.maxCardHeight}px` : '';
-    bubbleLayout.prepare({ card: retained, payload });
+    bubbleLayout.prepare({ card: retained, payload, commit: true });
     return;
   }
   let card = cell.kind === 'stat' ? statCard(cell) : cell.kind === 'plugin' ? pluginCard(cell) : providerCard(cell);

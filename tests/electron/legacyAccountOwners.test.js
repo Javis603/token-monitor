@@ -187,7 +187,7 @@ test('OpenCode DTO derives quota identity from owned keys and preserves pinned a
   };
   const service = createOpencodeAccountService({ getOpencodeProfiles: () => profiles, env: {},
     getOpencodeAmbientEnabled: () => false,
-    goApi: { ...goApi, readGoApiKey: () => ambientKey }
+    goApi: { ...goApi, readGoCredentials: () => ({ apiKey: ambientKey, oauth: null }) }
   });
   const before = await service.getProfiles();
   assert.equal(before.profiles.paired.accountKey, hashKey('opencode', goApi.goApiIdentity('profile-key')));
@@ -210,10 +210,9 @@ test('verified OpenCode pairing retains canonical name/order and provider comman
   const { createOpencodeAccountService } = require('../../src/electron/providers/opencode/accountService');
   const { fetchOpenCodeProfile } = require('../../src/shared/providers/opencode/limits');
   const panel = require('../../src/electron/renderer/limits/accountSlotsPanel');
-  const service = createOpencodeAccountService({ env: {},
+  const service = createOpencodeAccountService({ env: { OPENCODE_DB: ':memory:' },
     getOpencodeProfiles: () => ({ Work: { apiKey: 'paired-key', cookie: 'paired-cookie', enabled: true } }),
-    getOpencodeAmbientEnabled: () => true,
-    goApi: { ...require('../../src/shared/providers/opencode/goApi'), readGoApiKey: () => '' }
+    getOpencodeAmbientEnabled: () => true
   });
   const dto = (await service.getProfiles()).profiles.Work;
   const reading = await fetchOpenCodeProfile('Work', 'paired-cookie',
@@ -234,19 +233,23 @@ test('verified OpenCode pairing retains canonical name/order and provider comman
   await h.config().ipc.setEnabled('codex', 'Work', false);
   assert.deepEqual(h.calls[0], ['enabled', 'Work', false]);
 });
-test('OpenCode owner forwards explicit profile and ambient DTO identities to the common list', async () => {
+for (const ambientKind of ['api', 'oauth']) test(`OpenCode owner presents a detected ${ambientKind} credential in the common list`, async () => {
   const { create } = require(path.join(renderer, 'limits/providerOwners/opencode'));
   const node = () => ({ children: [], dataset: {}, classList: { add() {}, remove() {}, toggle() {} },
     setAttribute() {}, addEventListener() {}, append(...items) { this.children.push(...items); },
     appendChild(item) { this.children.push(item); }, replaceChildren() { this.children = []; }, before() {} });
   const list = node();
   let saved;
+  let config;
   const api = { getProfiles: async () => ({ profiles: { Work: { accountKey: 'canonical', accountKeyAliases: ['old'], enabled: true } },
-    hasAmbientKey: true, ambientAccountKey: 'ambient-key', ambientEnabled: false }),
+    ambientKind, hasAmbientKey: ambientKind === 'api', ambientAccountKey: 'ambient-key', ambientEnabled: false }),
     status: async () => ({ profiles: {} }) };
   const owner = create({ initial: {}, getSettings: () => ({}), document: {
     getElementById: id => id === 'opencodeProfileList' ? list : null, createElement: node },
-    window: { tokenMonitor: { opencode: api }, TokenMonitorLegacyAccountList: { create: () => ({ update(rows) { saved = rows; }, summary: () => ({ total: saved?.length || 0, linked: 0 }) }) } },
+    window: { tokenMonitor: { opencode: api }, TokenMonitorLegacyAccountList: { create: value => {
+      config = value;
+      return { update(rows) { saved = rows; }, summary: () => ({ total: saved?.length || 0, linked: 0 }) };
+    } } },
     isSettingsSurfaceVisible: () => true, renderAccountShellError() {},
     accountProfileRequests: { begin: () => () => true }, accountProfileStatuses: { retire() {}, begin: () => () => true },
     t: key => key, encodeURIComponent, renderSettingsSummaries() {}, localProviderStatuses: () => [] });
@@ -256,7 +259,9 @@ test('OpenCode owner forwards explicit profile and ambient DTO identities to the
   assert.equal(saved[0].id, 'ambient:');
   assert.equal(saved[0].accountKey, 'ambient-key');
   assert.equal(saved[0].removable, false);
+  assert.equal(saved[0].canReplace, ambientKind === 'api');
   assert.equal(saved[0].enabled, false);
+  assert.equal(config.sourceLabel(saved[0]), `settings.limits.sources.${ambientKind === 'oauth' ? 'oauth' : 'file'}`);
   assert.equal(saved[1].id, 'profile:Work');
   assert.equal(saved[1].profileName, 'Work');
   assert.equal(saved[1].accountKey, 'canonical');

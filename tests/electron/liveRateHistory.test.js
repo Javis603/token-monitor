@@ -278,6 +278,37 @@ test('local live rate starts a fresh baseline when the device replaces the aggre
   assert.equal(snapshot().history.length, 1);
 });
 
+test('a local restart stays idle through provisional usage and counts the first new turn', () => {
+  const fixture = liveRateFixture({ showLiveTokenRate: true, hubMode: 'local', deviceId: 'a' });
+  const { snapshot, pushes, tick } = fixture;
+  function publish(totalTokens, output, timed, duration, pending = false) {
+    const periods = { today: {
+      totalTokens, timedOutputTokens: output, timedTokens: timed, timedDurationMs: duration
+    } };
+    fixture.update({
+      nativeRangesPending: pending,
+      devices: [{ deviceId: 'a', trackedClients: ['claude', 'codex'], periods }],
+      periods
+    });
+  }
+
+  publish(600, 0, 0, 0, true);
+  tick();
+  publish(600, 100, 350, 6000, true);
+  assert.equal(snapshot().sample, null, 'first-scan preview must not replay the existing timed turns');
+  tick();
+  publish(600, 100, 350, 6000);
+  assert.equal(snapshot().sample, null, 'the completed scan sets the baseline');
+  assert.equal(snapshot().history.length, 0);
+  assert.ok(pushes.every(({ reading }) => reading.sample === null));
+
+  tick();
+  publish(740, 140, 490, 8000);
+  assert.equal(snapshot().sample.speed, 20);
+  assert.equal(snapshot().sample.burn, 4200);
+  assert.equal(snapshot().history.length, 1);
+});
+
 test('local client discovery keeps the selected remote Dashboard history', () => {
   const settings = { showLiveTokenRate: true, hubMode: 'client', deviceId: 'a' };
   const fixture = liveRateFixture(settings);

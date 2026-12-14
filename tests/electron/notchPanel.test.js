@@ -441,7 +441,7 @@ for (const client of ['codex', 'claude']) test(`${client} Notch Home, active and
   const home = f.find('notch-now-meta');
   assert.equal(home.querySelector('.session-source-device').textContent, 'imac-m1');
   assert.ok(home.querySelector('.session-source-device').querySelector('.device-kind-laptop'));
-  const toolName = client === 'codex' ? 'Codex' : 'Claude Code';
+  const toolName = client === 'codex' ? 'Codex' : 'Claude';
   assert.ok(home.textContent.includes('2 models · high'));
   assert.equal(home.textContent.includes(toolName), false, 'the heading icon already names the tool');
   assert.equal(f.find('notch-now').querySelector('.notch-session-heading').querySelector('.sr-only').textContent, `${toolName} `);

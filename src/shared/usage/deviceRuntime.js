@@ -64,7 +64,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
         }
       }
       if (sink?.enqueue) {
-        Promise.resolve(sink.enqueue(record, meta.revision)).catch((error) => {
+        Promise.resolve(sink.enqueue(record, meta.revision, meta.deferUpload === true)).catch((error) => {
           options.onError?.(error, 'sink');
         });
       }
@@ -128,14 +128,14 @@ function createDeviceRuntime(options = {}, deps = {}) {
   };
   const limitsDeps = {
     ...(deps.limitsDeps || {}),
-    onUpdate(summary) {
+    onUpdate(summary, { deferUpload = false } = {}) {
       if (!active) return;
       try {
         deps.limitsDeps?.onUpdate?.(summary);
       } catch (error) {
         try { options.onError?.(error, 'limits-observer'); } catch (_) {}
       }
-      deviceState.updateLimits(summary, 'limits', { epoch });
+      deviceState.updateLimits(summary, 'limits', { epoch, deferUpload });
     },
     onEvent(event) {
       if (!active) return;

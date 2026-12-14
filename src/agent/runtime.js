@@ -2,6 +2,7 @@
 
 const { createDeviceRuntime } = require('../shared/usage/deviceRuntime');
 const { createOrderedSink } = require('../shared/orderedSink');
+const { createLimitsUploadBatcher } = require('../shared/usage/limitsUploadBatcher');
 
 function createAgentDeviceRuntime(options = {}, deps = {}, overrides = {}) {
   const makeDeviceRuntime = deps.createDeviceRuntime || createDeviceRuntime;
@@ -19,14 +20,14 @@ function createAgentDeviceRuntime(options = {}, deps = {}, overrides = {}) {
     // activity heartbeat driving archive writes and Hub uploads.
     usageOptions: { ...(overrides.usageOptions || options.usageOptions), sessionActivityPolling: false },
     transformUsage: options.transformUsage,
-    sink,
+    sink: overrides.batchLimitsUploads ? createLimitsUploadBatcher(sink) : sink,
     onRecord: overrides.onRecord || options.onRecord,
     onError: options.onError
   }, deps.deviceRuntimeDeps || {});
 }
 
 function runAgent(options = {}, deps = {}) {
-  const runtime = createAgentDeviceRuntime(options, deps);
+  const runtime = createAgentDeviceRuntime(options, deps, { batchLimitsUploads: true });
   options.onRuntime?.(runtime);
   return runtime;
 }

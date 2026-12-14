@@ -209,9 +209,9 @@ test('device records carry, expose, and preserve friendly OS metadata', () => {
   assert.equal(limitsOnly.osVersion, '26.0');
 });
 
-test('aggregateDevices does not let an orphaned stale device id override the current limits state', () => {
-  const oldDevice = recordWithLimits({
-    deviceId: 'old-device-id',
+test('aggregateDevices keeps a stale quota until its owning device clears it or is removed', () => {
+  const quotaDevice = recordWithLimits({
+    deviceId: 'quota-device',
     updatedAt: '2026-07-08T13:08:54.000Z',
     receivedAt: '2026-07-08T13:08:54.000Z',
     limits: {
@@ -230,8 +230,8 @@ test('aggregateDevices does not let an orphaned stale device id override the cur
       }]
     }
   });
-  const currentDevice = recordWithLimits({
-    deviceId: 'current-device-id',
+  const unconfiguredDevice = recordWithLimits({
+    deviceId: 'unconfigured-device',
     updatedAt: '2026-07-10T02:58:40.000Z',
     receivedAt: '2026-07-10T02:58:41.000Z',
     limits: {
@@ -246,19 +246,19 @@ test('aggregateDevices does not let an orphaned stale device id override the cur
     }
   });
 
-  const aggregate = aggregateDevices(
-    [oldDevice, currentDevice],
-    10 * 60 * 1000,
-    Date.parse('2026-07-10T03:00:00.000Z')
-  );
+  const summarize = devices => aggregateDevices(devices, 600_000, Date.parse('2026-07-10T03:00:00.000Z'));
+  const aggregate = summarize([quotaDevice, unconfiguredDevice]);
+  assert.deepEqual(aggregate.devices.map(device => device.stale), [true, false]);
+  assert.deepEqual(aggregate.limits.providers.map(row => [row.sourceDeviceId, row.status, row.stale]),
+    [['quota-device', 'ok', true]]);
+  assert.deepEqual(aggregate.limits.providers[0].windows.map(window => window.usedPercent), [59, 54]);
 
-  assert.equal(aggregate.devices.find((device) => device.deviceId === 'old-device-id').stale, true);
-  assert.equal(aggregate.devices.find((device) => device.deviceId === 'current-device-id').stale, false);
-  assert.equal(aggregate.limits.providers.length, 1);
-  assert.equal(aggregate.limits.providers[0].provider, 'codex');
-  assert.equal(aggregate.limits.providers[0].status, 'notConfigured');
-  assert.equal(aggregate.limits.providers[0].sourceDeviceId, 'current-device-id');
-  assert.deepEqual(aggregate.limits.providers[0].windows, []);
+  const signedOut = mergeDeviceRecord(quotaDevice, { ...unconfiguredDevice, deviceId: quotaDevice.deviceId });
+  for (const devices of [[signedOut], [unconfiguredDevice]]) {
+    const { limits } = summarize(devices);
+    assert.deepEqual(limits.providers.map(row => [row.sourceDeviceId, row.status, row.stale, row.windows]),
+      [[devices[0].deviceId, 'notConfigured', false, []]]);
+  }
 });
 
 test('aggregateDevices keeps interval-synced devices and limits fresh through their upload window', () => {

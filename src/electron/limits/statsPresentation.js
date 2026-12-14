@@ -36,6 +36,11 @@ function isLocalDeviceProvider(provider, options = {}) {
   return options.syncActive !== true;
 }
 
+function isOpenCodeRemoteQuotaSource(value) {
+  const source = normalizeEnumId(value);
+  return source === 'web' || source === 'api' || source === 'oauth';
+}
+
 function windowIsLocalOrUnknown(window, provider) {
   const source = normalizeEnumId(window?.source);
   if (source) return source !== 'web';
@@ -45,8 +50,7 @@ function windowIsLocalOrUnknown(window, provider) {
   // local/Web rows, so trusting their source would leak the local estimate.
   const hasCompatibilityMarker = normalizeEnumId(provider?.sourceDetail)
     === OPENCODE_COMPONENT_PROVENANCE_DETAIL;
-  const providerSource = normalizeEnumId(provider?.source);
-  return !hasCompatibilityMarker || (providerSource !== 'web' && providerSource !== 'api');
+  return !hasCompatibilityMarker || !isOpenCodeRemoteQuotaSource(provider?.source);
 }
 
 function projectLimitProviderForDisplay(provider, options = {}) {
@@ -64,14 +68,10 @@ function projectLimitProviderForDisplay(provider, options = {}) {
   const hasWebBalance = provider?.balance !== null && provider?.balance !== undefined
     || provider?.balanceUsd !== null && provider?.balanceUsd !== undefined;
   if (windows.length > 0 || hasWebBalance) {
-    // Nothing was stripped and the provider already claims a remote source, so
-    // this snapshot never carried a local estimate. 'api' must be accepted here
-    // as well as 'web': a Go account read from the usage API has no cookie, so
-    // rewriting it below would blank an accountKey that webAccountKey cannot
-    // restore.
-    const remoteSource = normalizeEnumId(provider.source);
+    // Preserve the source and identity of an entirely remote reading.
+    // Go API key and OAuth reads carry their own accountKey without a cookie.
     if (windows.length === (provider.windows || []).length
-      && (remoteSource === 'web' || remoteSource === 'api')) {
+      && isOpenCodeRemoteQuotaSource(provider.source)) {
       return provider;
     }
     return {

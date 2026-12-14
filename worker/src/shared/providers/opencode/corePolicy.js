@@ -184,20 +184,20 @@ function createComponentPolicy(helpers) {
     // field is what a Hub predating windows[].source ranks on, so it may not
     // claim a server reading while a local estimate is in the row. One local
     // window makes the row an estimate however fresh the Web observation beside
-    // it is. Above that line 'api' and 'web' say which server source produced the
+    // it is. Above that line API, OAuth and Web say which server source produced the
     // Go quota, in the collector's own sense of the words rather than a stronger
     // one — an `api` provider can carry scraped Zen windows too — so 'api' holds
-    // only while every winning component came from a collector that read the
-    // usage endpoint. A Zen balance does not weaken either claim, because both
-    // are about the quota windows.
+    // only while every winning component has that source. OAuth follows the
+    // same rule. The Zen balance is separate from those quota windows.
     const anyLocalWindow = windows.some((window) => window.source === 'local');
     const componentProviders = Array.from(entries.values()).map((entry) => entry.provider);
-    const everyWindowFromApi = componentProviders.length > 0
-      && componentProviders.every((provider) => provider.source === 'api');
+    const quotaSource = componentProviders[0]?.source;
+    const sameUsageSource = (quotaSource === 'api' || quotaSource === 'oauth')
+      && componentProviders.every((provider) => provider.source === quotaSource);
     const mergedSource = anyLocalWindow
       ? 'local'
-      : everyWindowFromApi
-        ? 'api'
+      : sameUsageSource
+        ? quotaSource
         : hasWebComponent ? 'web' : winner.source;
     const webKeys = [...new Set(candidates
       .map((provider) => String(provider.webAccountKey || '').trim())

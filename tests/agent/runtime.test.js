@@ -38,7 +38,7 @@ function runtimeHarness() {
   return {
     deps,
     limitsRefresh,
-    limitsUpdate: (summary) => limitsDeps.onUpdate(summary),
+    limitsUpdate: (summary, deferUpload = true) => limitsDeps.onUpdate(summary, { deferUpload }),
     usageError: (error) => usageOptions.onError(error, 'startup'),
     usageUpdate: (summary) => usageOptions.onUpdate(summary, 'startup')
   };
@@ -149,6 +149,46 @@ test('long-running agent reports one owned error for a failed delivery', async (
   await runtime.flush();
   assert.deepEqual(errors, [[expected, 'sink']]);
   runtime.stop();
+});
+
+test('long-running agent batches limits uploads while keeping usage delivery immediate', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = runtimeHarness();
+  const delivered = [];
+  const runtime = runAgent({ deliver: async (record) => delivered.push(record) }, harness.deps);
+  t.after(() => runtime.stop());
+
+  harness.usageUpdate(usageSummary(10));
+  await runtime.flush();
+  for (const time of ['first', 'middle', 'latest']) {
+    harness.limitsUpdate({ updatedAt: time, providers: [] });
+    await new Promise(setImmediate);
+    t.mock.timers.tick(400);
+  }
+  assert.equal(delivered.length, 1);
+  t.mock.timers.tick(600);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered[1].limits.updatedAt, 'latest');
+
+  harness.limitsUpdate({ updatedAt: 'next', providers: [] });
+  harness.usageUpdate(usageSummary(11));
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 3);
+  assert.equal(delivered[2].today.totalTokens, 11);
+  assert.equal(delivered[2].limits.updatedAt, 'next');
+  t.mock.timers.tick(3000);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 3);
+
+  harness.limitsUpdate({ updatedAt: 'waiting', providers: [] });
+  harness.limitsUpdate({ updatedAt: 'cleared', providers: [] }, false);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 4);
+  assert.equal(delivered[3].limits.updatedAt, 'cleared');
+  t.mock.timers.tick(3000);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 4);
 });
 
 test('normal once posts usage immediately and a changed limits record second', async () => {

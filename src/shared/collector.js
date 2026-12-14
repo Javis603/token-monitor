@@ -50,6 +50,7 @@ const {
   clientWatchCandidates,
   selfSyncSourceRootsForClients,
   antigravityMetadataWatchSources,
+  qoderMigrationWatchSources,
   watchClientRootsForClients,
   watchPathsForClients,
   watchAttributionRootsForClients,
@@ -80,7 +81,7 @@ const { lowerSubprocessPriority } = require('./subprocessPriority');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDir } = require('./providers/antigravity/acpPaths');
 const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
@@ -930,7 +931,10 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
       const sources = titleMetadata.catalogProjects?.[periodName];
       const owned = Boolean(sources?.[key] && target.projectId === sources[key]);
       const meta = titleMetadata.metadataCache?.get(key);
-      if (titleMetadata.projectsFromToday || (session.projectId && (!target.projectId || owned)) || (owned && meta?.catalogProjectResolved)) {
+      // A provider can reconcile a retained project against that period's
+      // own scan evidence. Do not replace it with Today's workspace again.
+      const inheritProject = (session.projectId && (!target.projectId || owned)) || (owned && meta?.catalogProjectResolved);
+      if (titleMetadata.projectsFromToday || (inheritProject && !titleMetadata.catalogProjectRows?.has(target))) {
         if (session.projectId) {
           target.projectId = session.projectId;
           target.projectLabel = session.projectLabel;
@@ -1284,6 +1288,8 @@ async function collectHistoryOnce(options) {
   };
   if (options.dailyHistoryArchiveEnabled) {
     try {
+      const reconcileQoderHistory = !failureCode && (options.qoderHistoryChanged
+        || (clients.split(',').includes('qoder') && qoderMigrationWatchSources(options).some(({ file }) => fs.existsSync(file))));
       const retainedGraph = retainDailyHistory(rawGraphs, {
         ...(options.dailyHistoryArchiveOptions || {}),
         claudeDesktopSplitEnabled: options.claudeDesktopSplitEnabled !== false,
@@ -1293,6 +1299,8 @@ async function collectHistoryOnce(options) {
         customPricingActive: options.customPricingActive,
         todayKey,
         capDays,
+        reconcileQoderHistory,
+        onQoderLiveDays: options.onQoderLiveDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
       const parsed = parseGraphResult(scopeGraph(retainedGraph));
@@ -1557,6 +1565,9 @@ async function collectUsageOnce(options) {
       localSessionMetadataDeps.catalogProjects[period] = { ...sessionMetadataFallback.catalogProjects?.[period] };
     }
     localSessionMetadataDeps.catalogProjects.labels = { ...sessionMetadataFallback.catalogProjects?.labels };
+    if (anchorUsed && anchor.catalogProjects?.scanProjects) {
+      localSessionMetadataDeps.catalogProjects.scanProjects = { ...anchor.catalogProjects.scanProjects };
+    }
     localSessionMetadataDeps.catalogProjectFallbacks = sessionMetadataFallback;
   }
   const emitProgress = (periods) => {
@@ -1725,6 +1736,7 @@ async function collectUsageOnce(options) {
       // resolved identities onto sessions that started today (absent from the anchor).
       // Upgrade retained identity metadata once, on the usage worker, without
       // rescanning tokens or moving the frozen delta baseline.
+      localSessionMetadataDeps.retainedProjectPeriods = { month, allTime };
       decorateLocalPeriods({ today }, { retryMisses: true, deferT3SessionParents: true });
       const upgradeIdentities = anchor.sessionIdentityVersion !== SESSION_IDENTITY_VERSION;
       if (upgradeIdentities) {
@@ -2138,6 +2150,11 @@ async function collectUsageOnce(options) {
       dailyHistoryArchiveOptions: options.dailyHistoryArchiveOptions,
       dailyHistoryLiveDays,
       claudeDesktopSplitEnabled: options.claudeDesktopSplitEnabled,
+      homeDir: options.homeDir,
+      env: options.env || options.sessionMetadataDeps?.env,
+      platform: options.platform,
+      qoderHistoryChanged: options.qoderHistoryChanged,
+      onQoderLiveDays: options.onQoderLiveDays,
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
       onHistoryStatus: options.onHistoryStatus,
@@ -2679,6 +2696,8 @@ function startCollector(options) {
   const scheduledWatchClients = new Set();
   let scheduledWatchNeedsFullScan = false;
   let scheduledUsageWatch = false;
+  let qoderMigrationRevision = 0;
+  let publishedQoderMigrationRevision = 0;
   // Source events waiting on the shared throttle, and the timer that comes back
   // for them. Built here rather than at module scope because its timer has to
   // die with this collector; the throttle it reads deadlines from is shared, so
@@ -3009,9 +3028,11 @@ function startCollector(options) {
     const tickAmpCacheMarker = ampImportInProgress ? publishedAmpCacheMarker : ampCacheMarker();
     const ampHistoryChanged = !ampImportInProgress
       && (tickAmpCacheRevision !== publishedAmpCacheRevision || tickAmpCacheMarker !== publishedAmpCacheMarker);
-    if (ampHistoryChanged) {
-      // An export can update older threads. Keep demanding a full scan until
-      // the import has been published, even if the first scan fails.
+    const tickQoderMigrationRevision = qoderMigrationRevision;
+    const qoderHistoryChanged = tickQoderMigrationRevision !== publishedQoderMigrationRevision;
+    if (ampHistoryChanged || qoderHistoryChanged) {
+      // A source import can change older usage. Keep the full scan due until
+      // those changes have been published, including after a failed scan.
       tickOptions = { ...tickOptions, todayOnly: false, targetClients: [], forceHistory: true };
     }
     // A startup scan can read the existing cache while the deferred sync
@@ -3070,7 +3091,7 @@ function startCollector(options) {
     const forceHistory = Boolean(tickOptions.forceHistory) || reconcileAntigravityStartup || localDayRolledOver
       || pricingChanged || sourcesChanged || timezoneChanged;
     if (localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged
-      || ampHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
+      || ampHistoryChanged || qoderHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
     const historyNeedsReconciliation = !historyBaseline || lastHistoryFailureCode
       || collectedAt.getTime() - historyBaseline.reconciledAt >= FULL_HISTORY_INTERVAL_MS;
     // Leave scheduled reconciliation due when a manual refresh has a usable baseline.
@@ -3157,6 +3178,7 @@ function startCollector(options) {
         now: collectedAt,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
+        qoderHistoryChanged,
         historyBaseline: refreshTodayHistory ? baseline : null,
         onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,
         pricingRevision: tickPricingRevision,
@@ -3166,6 +3188,7 @@ function startCollector(options) {
         // liveDays overlay is passed into any graph scan that happens first.
         deferLiveHistoryCapture: true,
         dailyHistoryLiveDays: liveDailyHistoryDays,
+        onQoderLiveDays: (days) => { liveDailyHistoryDays = days; },
         onHistoryStatus: includeHistory ? (status) => {
           lastHistoryAttemptAt = Date.parse(status.attemptedAt) || lastHistoryAttemptAt;
           const successAt = Date.parse(status.successAt);
@@ -3360,13 +3383,15 @@ function startCollector(options) {
         const sourcesChanged = JSON.stringify(anchor.catalogTitleSources || {}) !== JSON.stringify(captured.catalogTitleSources || {});
         anchor.catalogTitleSources = captured.catalogTitleSources;
         if (projectsChanged) {
-          for (const [key, session] of Object.entries(summary.today.sessions || {})) {
+          for (const key of Object.keys(summary.today.sessions || {})) {
             for (const period of ['today', 'month', 'allTime']) {
               const target = anchor[period]?.sessions?.[key];
-              if (target && (!target.projectId || (anchor.catalogProjects?.[period]?.[key] && target.projectId === anchor.catalogProjects[period][key]))) {
-                if (session.projectId) {
-                  target.projectId = summary[period]?.sessions?.[key]?.projectId;
-                  target.projectLabel = summary[period]?.sessions?.[key]?.projectLabel;
+              const current = captured.windowsPeriods[period]?.sessions?.[key];
+              if (target && (!target.projectId || captured.catalogProjects?.[period]?.[key]
+                || target.projectId === anchor.catalogProjects?.[period]?.[key])) {
+                if (current?.projectId) {
+                  target.projectId = current.projectId;
+                  target.projectLabel = current.projectLabel;
                 } else if (!captured.catalogProjects?.[period]?.[key]) {
                   delete target.projectId;
                   delete target.projectLabel;
@@ -3434,6 +3459,7 @@ function startCollector(options) {
         publishedAmpCacheRevision = tickAmpCacheRevision;
         publishedAmpCacheMarker = tickAmpCacheMarker;
       }
+      if (historyScanSucceeded) publishedQoderMigrationRevision = tickQoderMigrationRevision;
       publishedCodexVisibilityRevision = visibilityRevision;
       const visibleSummary = transformedSummary && typeof transformedSummary === 'object'
         ? transformedSummary
@@ -3836,7 +3862,9 @@ function startCollector(options) {
     const watchOptions = {
       ...sourceOptions,
       antigravityAcpPaths,
+      ...(trackedClients.has('antigravity') ? { orcaUserDataDir: orcaUserDataDir(sourceOptions) } : {}),
       codexHomes: customCodexHomes(),
+      qoderMigrationSources: trackedClients.has('qoder') ? qoderMigrationWatchSources(sourceOptions) : [],
       ...(trackedClients.has('senpi') ? { senpiSources: senpiWatchSources(sourceOptions) } : {})
     };
     // Canonicalise before anything derives from these roots, so the paths handed
@@ -3873,6 +3901,8 @@ function startCollector(options) {
     );
     const antigravityMetadataFiles = new Set(antigravityMetadataWatchSources(sourceOptions)
       .flatMap(({ file }) => [file, `${file}-wal`]));
+    const qoderMigrationFiles = new Set(watchOptions.qoderMigrationSources
+      .flatMap(({ file }) => [file, `${file}-wal`].map(comparablePath)));
     const usageDirs = [...new Set(Object.values(rootsByClient).flat())];
     const activitySources = options.sessionActivityPolling === false ? [] : activityWatchSources(trackedClients, {
       ...options.sessionMetadataDeps, ...sourceOptions, homeDir: options.homeDir || os.homedir()
@@ -3881,7 +3911,7 @@ function startCollector(options) {
       ...(source.runtimeFile ? { runtimeFile: path.resolve(canonicalWatchPath(source.dir), path.relative(source.dir, source.runtimeFile)) } : {}) }));
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
-    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes]);
+    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
     if (directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
     const t3ContextStamps = new Map();
@@ -3918,13 +3948,19 @@ function startCollector(options) {
       const emptyWals = eventClients?.length === 1 && eventClients[0] === 'antigravity' ? emptyAntigravityWals : null;
       if (isSelfWatchSqliteSidecarEvent(filePath, rootsByClient, event, emptyWals)) return;
       eventClients ??= clientsForWatchPath(filePath, attributionRootsByClient, attributionIgnores, copilotExporter, unlinkedExporter);
+      const eventPath = comparablePath(path.resolve(filePath || '.'));
+      if (qoderMigrationFiles.has(eventPath)) {
+        // An imported prefix can change the attribution of an old turn.
+        qoderMigrationRevision += 1;
+        if (!eventClients.includes('qoder')) eventClients.push('qoder');
+      }
       const activityClients = activityClientsForPath(filePath, activitySources);
       if (activityClients.length || eventClients.some(isSessionActivityClient)) {
         activityScheduler?.request();
       }
       // T3 also writes activity and other providers to this database. Refresh
       // Antigravity usage metadata only when its context projection changes.
-      const contextFile = t3ContextFiles.get(comparablePath(path.resolve(filePath || '.')));
+      const contextFile = t3ContextFiles.get(eventPath);
       if (contextFile) {
         const stamp = readT3AntigravityContextStamp(contextFile, options.sessionMetadataDeps);
         if (stamp !== undefined && stamp !== t3ContextStamps.get(contextFile)) {
@@ -3978,12 +4014,14 @@ function startCollector(options) {
           clients,
           customScanPaths: sourceOptions.customScanPaths,
           antigravityAcpPaths,
+          orcaUserDataDir: watchOptions.orcaUserDataDir,
           cursorDesktopRoots: sourceSyncRootsByClient.cursor || [],
           homeDir: sourceOptions.homeDir,
           env: sourceOptions.env,
           cwdDir: sourceOptions.cwdDir,
           codexHomes: watchOptions.codexHomes,
           senpiSources: watchOptions.senpiSources,
+          qoderMigrationSources: watchOptions.qoderMigrationSources,
           usePolling,
           pollingEntryLimit: watchPollingEntryLimit
         },
@@ -4057,12 +4095,14 @@ function startCollector(options) {
     // is plain interval collection, or it would scan nothing but the hourly
     // reconciliation.
     const activityGated = intervalRequiresActivity && !watchIntervalFallback;
+    const qoderHistoryChanged = qoderMigrationRevision !== publishedQoderMigrationRevision;
     if (
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
       !antigravitySourceScanDue &&
       antigravityStartupSync !== 'synced' &&
+      !qoderHistoryChanged &&
       (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
       activityRevisionAtStart <= collectedActivityRevision
     ) {
@@ -4073,7 +4113,7 @@ function startCollector(options) {
     // does not drift from reality over a long-running session.
     // lastFullScanAt === 0 means no valid timestamp exists (cold start,
     // unparseable, or future timestamp) — force a full scan immediately.
-    const anchorToday = Boolean(!fullScanDue && anchor && anchor.dateKey === localTodayKey());
+    const anchorToday = Boolean(!qoderHistoryChanged && !fullScanDue && anchor && anchor.dateKey === localTodayKey());
     // Smart mode carries the clients its watch events named since the last tick
     // and unions the self-synced ones on top regardless. Their tokscale cache
     // dirs are deliberately unwatched to avoid a self-triggering loop, so a sync

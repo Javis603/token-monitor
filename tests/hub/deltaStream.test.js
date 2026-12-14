@@ -41,7 +41,7 @@ async function runtime(kind, t) {
     async ingest(record){await hub.fetch(new Request('https://hub/api/ingest',{method:'POST',headers:{authorization:'Bearer shh','content-type':'application/json','x-token-monitor-response':'minimal'},body:JSON.stringify(record)}));await hub.flushBroadcast();},
     async stats(){return hub.statsWithSubscriptionVersion();},
     async delete(id){await hub.fetch(new Request('https://hub/api/devices/'+id,{method:'DELETE',headers:{authorization:'Bearer shh'}}));await hub.broadcastTail;},
-    async subscriptions(){await hub.fetch(new Request('https://hub/api/subscriptions',{method:'PUT',headers:{authorization:'Bearer shh','content-type':'application/json'},body:JSON.stringify({subscriptions:[],baseUpdatedAt:''})}));await hub.broadcastTail;}
+    async subscriptions(){await hub.fetch(new Request('https://hub/api/v2/subscriptions',{method:'PUT',headers:{authorization:'Bearer shh','content-type':'application/json'},body:JSON.stringify({subscriptions:[],baseUpdatedAt:''})}));await hub.broadcastTail;}
   };
 }
 function record(tokens=1) {

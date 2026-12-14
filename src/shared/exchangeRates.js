@@ -7,6 +7,11 @@ const SOURCES = [
   'https://latest.currency-api.pages.dev/v1/currencies/usd.json'
 ];
 
+function hasRate(rates, code) {
+  const rate = rates?.[code];
+  return Number.isFinite(rate) && rate > 0;
+}
+
 function parseUsdRates(json) {
   const usd = json && typeof json === 'object' ? json.usd : null;
   if (!usd || typeof usd !== 'object') return null;
@@ -19,7 +24,7 @@ function parseUsdRates(json) {
   // Require EVERY supported currency. A partial payload (e.g. only CNY) would
   // otherwise stop the fallback chain and cache as "live" for 24h while the
   // missing currencies silently use built-in defaults — mislabeled in the UI.
-  return CURRENCY_CODES.every((code) => Number.isFinite(rates[code]) && rates[code] > 0) ? rates : null;
+  return CURRENCY_CODES.every((code) => hasRate(rates, code)) ? rates : null;
 }
 
 async function fetchRates({ fetchImpl = globalThis.fetch, timeoutMs = 8000, sources = SOURCES } = {}) {
@@ -49,12 +54,16 @@ function todayUtc(now = Date.now()) {
 }
 
 function isCacheStale(cache, now = Date.now()) {
-  if (!cache || typeof cache !== 'object') return true;
-  if (!cache.rates || typeof cache.rates !== 'object') return true;
+  if (!CURRENCY_CODES.every((code) => hasRate(cache?.rates, code))) return true;
   if (cache.date && cache.date === todayUtc(now)) return false;
   const fetchedAt = Number(cache.fetchedAt);
   if (Number.isFinite(fetchedAt) && (now - fetchedAt) < 24 * 60 * 60 * 1000) return false;
   return true;
 }
 
-module.exports = { fetchRates, parseUsdRates, isCacheStale, todayUtc, SOURCES };
+function cachedRateInfo(cache, code) {
+  if (!cache?.source || !cache.date || !hasRate(cache.rates, code)) return null;
+  return { source: cache.source, date: cache.date, fetchedAt: cache.fetchedAt };
+}
+
+module.exports = { fetchRates, parseUsdRates, isCacheStale, cachedRateInfo, todayUtc, SOURCES };

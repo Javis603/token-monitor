@@ -90,7 +90,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     syncWindowsBackdrop(win, { enabled, mode = 'acrylic' }) {
       if (platform === 'win32' && win) backdrops.set(win, enabled ? mode : 'transparent');
     },
-    windowsAccentActive: win => backdrops.get(win) === 'accent',
+    windowsAppliedBackdrop: win => backdrops.get(win) || 'transparent',
+    windowsBackdropFallback: () => false,
     nativeBlurEnabled: (source = settings) => source.systemGlass !== false,
     ...require('../../src/electron/windowBehavior'),
     attachNativeMaterialVisibility() {}, syncNativeMaterialVisibility() {},
@@ -507,7 +508,7 @@ test('dashboard trend range buttons expose and update their pressed state', () =
   }));
   const activeByRange = {};
   const rangeSelect = { querySelectorAll: () => buttons };
-  const populate = dashboardFunction('populateRangeSelect', 'function displayColor(', {
+  const context = {
     RANGES: ranges,
     state,
     els: { rangeSelect },
@@ -516,8 +517,9 @@ test('dashboard trend range buttons expose and update their pressed state', () =
     hideTooltip() {},
     syncSegIndicator() {},
     render() {}
-  });
-
+  };
+  dashboardFunction('segmentButtonsHtml', '\nfunction t(', context);
+  const populate = dashboardFunction('populateRangeSelect', 'function displayColor(', context);
   populate();
   assert.match(rangeSelect.innerHTML, /class="range-btn" data-val="7" aria-pressed="false"/);
   assert.match(rangeSelect.innerHTML, /class="range-btn active" data-val="30" aria-pressed="true"/);
@@ -525,6 +527,9 @@ test('dashboard trend range buttons expose and update their pressed state', () =
   assert.equal(state.range, '7');
   assert.deepEqual(activeByRange, { 7: true, 30: false });
   assert.deepEqual(buttons.map((button) => button['aria-pressed']), ['true', 'false']);
+  context.syncSegmentSelection(buttons, 'val', '30');
+  assert.deepEqual(activeByRange, { 7: false, 30: true });
+  assert.deepEqual(buttons.map((button) => button['aria-pressed']), ['false', 'true']);
 });
 
 test('dashboard.css declares chart classes and a flat theme override', () => {
@@ -637,6 +642,43 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.doesNotMatch(skylineJs, /<[a-z][^>]*\sstyle\s*=/i, 'CSP forbids inline style attributes in activitySkyline3d.js');
 });
 
+test('dashboard drawer scrolls long groups without clipping the member rows', () => {
+  const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
+  assert.match(css, /\.dash-drawer\s*\{[^}]*\n\s*height:\s*auto\s*;/);
+  assert.match(css, /\.dash-drawer-body\s*\{[^}]*overflow-y:\s*auto\s*;/);
+  assert.match(css, /\.dash-drawer-members\s*\{[^}]*flex:\s*none\s*;/);
+  assert.match(css, /\.dash-drawer\[data-kind="session"\] :is\(\.dash-drawer-title, \.dash-drawer-subtitle\)\s*\{[^}]*overflow-wrap:\s*anywhere/);
+});
+
+test('Dashboard Live Speed keeps the rate readout when a session runs without fresh output', () => {
+  const els = {
+    velocity: {}, velocityStatusText: {}, velocityValue: {}, velocitySecondary: {}
+  };
+  const render = dashboardFunction('renderVelocity', '\nfunction formatQuotaWindowLabel', {
+    els,
+    t: (key, values) => ({
+      'edgeDock.rate.burnUnit': 'TPM',
+      'edgeDock.rate.speedUnit': 'tok/s',
+      'dashboard.fleet.activeAgents': `${values?.count} running`
+    })[key] || key,
+    formatRate: String,
+    animateMetricText: (el, value) => { el.textContent = value; }
+  });
+
+  const cases = [
+    [{ hasSample: false }, '—', '—'],
+    [{ hasSample: true, idle: true, primaryValue: 38, secondaryValue: 2400 }, '38', '≈ 2400 TPM'],
+    [{ hasSample: true, idle: false, primaryValue: 0, secondaryValue: 2400 }, '0', '≈ 2400 TPM'],
+    [{ hasSample: true, idle: true, rateMode: 'burn', primaryValue: 2400, secondaryValue: 38 }, '2400', '≈ 38 tok/s']
+  ];
+  for (const [velocity, primary, secondary] of cases) {
+    render({ runningSessions: 1, velocity });
+    assert.equal(els.velocityStatusText.textContent, '1 running');
+    assert.equal(els.velocityValue.textContent, primary);
+    assert.equal(els.velocitySecondary.textContent, secondary);
+  }
+});
+
 test('Dashboard Trends renders the selected calendar range and labels unrecorded days', () => {
   // History omits zero-usage days, so slicing it to the last N rows shortened
   // the range and removed those days from the chart. The Trends tab must build
@@ -692,6 +734,7 @@ test('Dashboard hero defaults to a tool bar and can show the token breakdown ins
     patchDashboardMarkup(target, html) { target.innerHTML = html; return true; }
   };
   context.formatHeroPercent = dashboardFunction('formatHeroPercent', '\nfunction renderHero', context);
+  dashboardFunction('ribbonSegmentHtml', '\nfunction drawerTokenComposition(', context);
   const render = dashboardFunction('renderHero', '\nfunction renderVelocity', context);
   const items = () => Array.from(
     heroAnatomy.innerHTML.matchAll(/data-kind="([^"]+)"[^>]*>.*?<strong>(\d+)<\/strong>/g),
@@ -864,6 +907,8 @@ test('dashboard restore coalesces either native event order into one refresh', (
   let refreshes = 0;
   let frame = null;
   const context = {
+    activeHover: null,
+    state: {},
     document: {
       get hidden() { return hidden; },
       hasFocus: () => focused
@@ -1689,6 +1734,8 @@ test('Attribution says "no usage history" only for confirmed zero usage', () => 
   context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 0 }, tools: [], models: [] });
   assert.equal(summary.textContent, 'dashboard.empty');
   assert.equal(ghosts(), 6);
+  context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 0, cost: 2.5 }, tools: [], models: [] });
+  assert.equal(summary.textContent, '');
 
   // Usage without breakdown detail, or not yet accounted, must not claim there is no history.
   context.renderBreakdown({ hero: { accountingStatus: 'ready', tokens: 40 }, tools: [], models: [] });
@@ -1949,6 +1996,85 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
     dailyLedger: [{ date: '2026-11-26', tokens: 0, cost: 0, deltaPercent: null }]
   }, 'model', new Set(['gpt-5']));
   assert.match(ledgerEl.innerHTML, /dashboard.filter.empty/);
+
+  // Pending history load renders ghost rows without claiming no history yet.
+  uiContext.state.history = null;
+  uiContext.renderDailyLedger({ dailyLedger: [] });
+  assert.equal(uiContext.els.ledgerMeta.textContent, '');
+  assert.match(ledgerEl.innerHTML, /dash-ledger-row is-head/);
+  assert.match(ledgerEl.innerHTML, /dash-ghost-list--ledger/);
+  assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
+
+  // Confirmed empty history shows the quiet empty status in the ledger head beside the ghosts.
+  uiContext.state.history = { daily: [] };
+  uiContext.renderDailyLedger({ dailyLedger: [] });
+  assert.equal(uiContext.els.ledgerMeta.textContent, 'dashboard.empty');
+  assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
+
+  // History outside the selected 7-day window also renders the ghost ledger without falsely claiming no history.
+  uiContext.renderDailyLedger({
+    dailyLedger: [{ date: '2026-09-01', tokens: 500, cost: 2, deltaPercent: null }]
+  });
+  assert.equal(uiContext.els.ledgerMeta.textContent, '');
+  assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
+});
+
+test('Dashboard Trends renders static ghost bars/candles when empty while keeping filter empty states', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  let chartMarkup = '';
+  const legendEl = { innerHTML: 'stale' };
+  const ctx = {
+    els: { chart: { clientWidth: 800, clientHeight: 280 }, legend: legendEl },
+    state: {
+      tab: 'trends',
+      mode: 'bars',
+      range: '7',
+      stackBy: 'client',
+      trendMetric: 'tokens',
+      trendSelection: { client: new Set(), model: new Set() },
+      motion: 'none',
+      chartKind: null,
+      chartModel: { stale: true }
+    },
+    lastRenderedTab: 'trends',
+    prefersReducedMotion: () => true,
+    chartSize: () => ({ w: 800, h: 280 }),
+    todayKey: () => '2026-11-26',
+    shortDate: (d) => d.slice(5),
+    axisEvery: (list) => Math.max(1, Math.ceil(list.length / 9)),
+    escapeHtml: (s) => String(s ?? ''),
+    patchDashboardMarkup: (_el, html) => { chartMarkup = html; return true; },
+    t: (k) => k
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function renderTrends('), js.indexOf('\nfunction breakdownSessionMeta(')), ctx);
+
+  ctx.renderTrends([]);
+  assert.match(chartMarkup, /dash-subs-ghost-chart/);
+  assert.equal((chartMarkup.match(/dash-subs-ghost-bar/g) || []).length, 7);
+  assert.equal(ctx.state.chartModel, null);
+  assert.equal(legendEl.innerHTML, '');
+
+  // Padded unrecorded days (history exists outside the selected window) also use the ghost chart.
+  const paddedWindow = Array.from({ length: 7 }, (_, i) => ({
+    date: `2026-11-${String(20 + i).padStart(2, '0')}`,
+    hasRecord: false,
+    tokens: 0,
+    cost: 0
+  }));
+  chartMarkup = '';
+  ctx.renderTrends(paddedWindow);
+  assert.equal((chartMarkup.match(/dash-subs-ghost-bar/g) || []).length, 7);
+
+  ctx.state.mode = 'kline';
+  ctx.state.range = '30';
+  chartMarkup = '';
+  ctx.renderTrends(paddedWindow);
+  assert.equal((chartMarkup.match(/dash-trend-ghost-wick/g) || []).length, 24);
+  assert.equal((chartMarkup.match(/dash-trend-ghost-body/g) || []).length, 24);
+
+  ctx.state.trendSelection.client.add('codex');
+  ctx.renderTrends([{ date: '2026-11-26', tokens: 0, cost: 0 }]);
+  assert.match(chartMarkup, /dash-trend-filter-empty/);
 });
 
 test('dashboard guards synced ambiguous transcripts, native activity redaction, source-switch refresh, and aggregate rate fallback', async () => {
@@ -3154,6 +3280,9 @@ test('dashboard binds deferred drawer ownership to supplying period and invalida
   await new Promise((r) => setTimeout(r, 0));
   assert.match(drawerSubtitle.textContent, /MacBook/);
   assert.match(drawerBody.innerHTML, /dash-drawer-section-title/, 'local anatomy renders while confirmed local');
+  assert.match(drawerBody.innerHTML, /class="dash-drawer-composition"/);
+  assert.match(drawerBody.innerHTML, /dash-ribbon-seg dash-token-swatch kind-cacheRead/);
+  assert.match(drawerBody.innerHTML, /class="dash-component"/);
 
   statsHandler({ event: 'stats', data: { mode: 'sync', stats: { ...collidedMonthStats, snapshot: { id: 43, source: 3 } } } });
   await Promise.resolve();
@@ -3243,6 +3372,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
                 models: { 'claude-sonnet-4-5': 3000 },
                 reasoningEffort: 'high',
                 totalTokens: 3000,
+                inputTokens: 600, cacheReadTokens: 2000, cacheWriteTokens: 100, outputTokens: 300,
                 costUsd: 1.5,
                 lastUsedAt: nowIso,
                 sourceDevice: { deviceId: 'mac-1', name: 'MacBook' }
@@ -3258,6 +3388,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
                 models: { 'claude-haiku-4-5': 1200 },
                 reasoningEffort: 'low',
                 totalTokens: 1200,
+                inputTokens: 200, cacheReadTokens: 900, outputTokens: 100,
                 costUsd: 0.6,
                 lastUsedAt: nowIso,
                 sourceDevice: { deviceId: 'mac-1', name: 'MacBook' }
@@ -3439,14 +3570,35 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.doesNotMatch(topology.innerHTML, /is-ghost/);
 
   const groupedParent = overview.sessions.find((s) => s.subagentGroup);
+  const groupRows = Array.from({ length: 107 }, (_, i) => ({
+    ...groupedParent.groupRows[0], title: 'Run ' + i, sessionId: 'run-' + i
+  }));
+  const reviews = { ...groupedParent, subagentGroup: false, groupRows };
+  context.openDrawer({ kind: 'session', session: reviews });
+  assert.match(drawerBody.innerHTML, /class="dash-drawer-members"/);
+  assert.doesNotMatch(drawerBody.innerHTML, /data-member-page/);
+  assert.equal(drawerBody.innerHTML.match(/data-drawer-member-idx=/g).length, 107);
+  assert.match(drawerBody.innerHTML, /class="dash-usage-summary"/);
+  assert.doesNotMatch(drawerBody.innerHTML, /dash-drawer-grid/);
+  assert.match(drawerBody.innerHTML, /data-drawer-member-idx="106"/);
+  assert.match(drawerBody.innerHTML, /Run 106/);
+  assert.doesNotMatch(drawerBody.innerHTML, /dash-drawer-composition/, 'member totals differ from this synthetic group');
+
   context.openDrawer({ kind: 'session', session: groupedParent });
   assert.equal(detailCalls.length, 0, 'opening group drawer must not invoke local transcript IPC on wrapper');
+  assert.match(drawerBody.innerHTML, /dash-usage-summary.*dash-drawer-composition.*dash-drawer-members/);
+  assert.match(drawerBody.innerHTML, /kind-cacheRead" data-weight="2900"/);
   assert.match(drawerSubtitle.textContent, /1 subagents/);
-  assert.match(drawerBody.innerHTML, /Child Helper/);
+  assert.match(drawerBody.innerHTML, /class="dash-drawer-member-title">Child Helper<\/span>/);
+  assert.match(drawerBody.innerHTML, /class="dash-drawer-member-meta">claude-haiku-4-5<\/span>/);
+  assert.match(drawerBody.innerHTML, /class="dash-drawer-member-cost">\$0\.6<\/span>/);
 
   // Redacting titles immediately scrubs group & member titles in the open drawer
+  drawerBody.scrollTop = 320;
   context.__settingsHandler({ sessionTitlesEnabled: false });
+  assert.equal(drawerBody.scrollTop, 320);
   assert.doesNotMatch(drawerBody.innerHTML, /Child Helper/);
+  assert.equal(drawerBody.innerHTML.match(/dash-drawer-composition/g).length, 1);
   context.__settingsHandler({ sessionTitlesEnabled: true });
   assert.match(drawerBody.innerHTML, /Child Helper/);
 
@@ -3456,6 +3608,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   drawerClick({ target: { closest: (sel) => (sel.includes('data-drawer-member-idx') ? { dataset: { drawerMemberIdx: String(childIdx) } } : null) } });
   assert.equal(detailCalls.length, 1);
   assert.equal(detailCalls[0].sessionId, 'child-s');
+  assert.equal(drawerBody.scrollTop, 0);
   assert.match(drawerBody.innerHTML, /data-drawer-back="true"/);
 
   // Toggling sessionTitlesEnabled: false while viewing drilled-in member redacts both returnToGroup Back button and returned group drawer
@@ -3463,12 +3616,26 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.doesNotMatch(drawerTitle.textContent, /Child Helper/);
   assert.doesNotMatch(drawerBody.innerHTML, /Main Task/);
   drawerClick({ target: { closest: (sel) => (sel.includes('dash-drawer-back') ? {} : null) } });
+  assert.equal(drawerBody.scrollTop, 320);
   assert.doesNotMatch(drawerBody.innerHTML, /Child Helper/);
   assert.doesNotMatch(drawerTitle.textContent, /Main Task/);
 
   context.__settingsHandler({ sessionTitlesEnabled: true });
   assert.match(drawerBody.innerHTML, /Child Helper/);
   assert.equal(detailCalls.length, 1);
+
+  const mainMember = groupedParent.groupRows.find((row) => row.groupRole === 'main');
+  const childMember = groupedParent.groupRows[childIdx];
+  const subagentCount = 60;
+  const subagentRows = [mainMember, ...Array.from({ length: subagentCount }, (_, idx) => ({
+    ...childMember, sessionId: `child-${idx + 1}`, title: `Worker ${idx + 1}`
+  }))];
+  context.openDrawer({ kind: 'session', session: { ...groupedParent, subagentCount, groupRows: subagentRows } });
+  assert.match(drawerSubtitle.textContent, /60 subagents/);
+  const memberIndices = [...drawerBody.innerHTML.matchAll(/data-drawer-member-idx="(\d+)"/g)]
+    .map(([, idx]) => Number(idx));
+  assert.deepEqual(memberIndices, subagentRows.map((_, idx) => idx), 'every member is rendered in order');
+  assert.match(drawerBody.innerHTML, /Worker 60/);
 });
 
 test('dashboard Trends and device selector recover to All Devices when selected device disappears from fleet', () => {
@@ -3568,6 +3735,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       stageViewBtns: [],
       heatmapMetricBtns: [],
       skylineColorBtns: [],
+      breakdownMetricBtns: [],
       breakdownModeBtns: [],
       workModeBtns: [],
       tooltip: { matches: () => false, classList: { contains: () => true } }
@@ -3628,6 +3796,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     + js.slice(js.indexOf('function isSyncedStatsContext('), js.indexOf('\nfunction hasPendingSyncedOwnership('))
     + '\n'
     + js.slice(js.indexOf('function closeRolledOverAccountingDrawer('), js.indexOf('\nconst dashboardRenderScheduler'));
+  dashboardFunction('segmentButtonsHtml', '\nfunction t(', context);
   vm.runInNewContext(snippet, context);
 
   context.renderNow();
@@ -4280,6 +4449,7 @@ test('renderWorkPanel updates running group subagent badge in place and rebuilds
     const row = {
       dataset: { sessionKey: 'codex:p1' },
       className: 'dash-session-row state-running',
+      classList: { replace(from, to) { row.className = row.className.replace(from, to); } },
       querySelector(sel) {
         if (sel === '.dash-session-lead') return { querySelector: () => stateNode };
         if (sel === '.dash-session-title-text') return titleEl;
@@ -4289,7 +4459,7 @@ test('renderWorkPanel updates running group subagent badge in place and rebuilds
         return null;
       }
     };
-    return { row, subEl, badgeEl };
+    return { row, subEl, badgeEl, stateNode };
   };
 
   let mockRows = [];
@@ -4341,7 +4511,12 @@ test('renderWorkPanel updates running group subagent badge in place and rebuilds
   context.renderWorkPanel(mkOverview(1));
   const noBadgeRow = makeBadgeRow({ withInitialBadge: false });
   mockRows = [noBadgeRow.row];
-  context.renderWorkPanel(mkOverview(2));
+  noBadgeRow.row.className += ' is-linked';
+  const updated = mkOverview(2);
+  updated.sessions[0].activityState = 'waiting';
+  context.renderWorkPanel(updated);
+  assert.equal(noBadgeRow.row.className, 'dash-session-row state-waiting is-linked');
+  assert.equal(noBadgeRow.stateNode.dataset.state, 'waiting');
   assert.match(noBadgeRow.subEl.innerHTML, /1 subagents/, '0-to-1 subagent transition must insert subagent badge');
 
   // 1 -> 2 subagents with existing badge & context meter updates badge text in place
@@ -5365,4 +5540,309 @@ test('a multi-tool Live Flow link passes every tool to its beam and traces them 
   assert.deepEqual(Array.from(beams[0].colors), ['#aa0000', '#00aa00', '#0000aa']);
   const stops = [...markup.matchAll(/<stop offset="([\d.]+)"(?: class="topo-rail-neutral")?(?: stop-color="([^"]+)")?/g)].map((m) => [Number(m[1]), m[2] || 'neutral']);
   assert.deepEqual(stops, [[0, 'neutral'], [0.28, '#0000aa'], [0.64, '#00aa00'], [1, '#aa0000']]);
+});
+
+test('hero and drawer ribbons share segment geometry, with hover data only on the hero', () => {
+  const context = {};
+  dashboardFunction('escapeHtml', '\nfunction applyTranslations(', context);
+  const segment = dashboardFunction('ribbonSegmentHtml', '\nfunction drawerTokenComposition(', context);
+  const hero = segment('cacheRead', 2900, { label: 'Read & "reuse"', value: '2,900' });
+  const drawer = segment('cacheRead', 2900);
+  for (const html of [hero, drawer]) {
+    assert.match(html, /class="dash-ribbon-seg dash-token-swatch kind-cacheRead"/);
+    assert.match(html, /data-weight="2900"/);
+  }
+  assert.match(hero, /data-key="token-cacheRead".*data-tip-name="Read &amp; &quot;reuse&quot;".*data-tip-val="2,900"/);
+  assert.doesNotMatch(drawer, /data-key|data-tip/);
+});
+
+test('drawer breakdown keeps the same values and escaped labels on linked and static rows', () => {
+  const context = { t: String, formatCompact: String, displayColor: String };
+  dashboardFunction('escapeHtml', '\nfunction applyTranslations(', context);
+  dashboardFunction('shareText', '\nfunction renderBreakdown(', context);
+  dashboardFunction('usageRowIcon', '\nfunction flowSessionDetails(', context);
+  dashboardFunction('drawerRelatedSection', '\nfunction machineUsageHtml(', context);
+  const rows = [{ id: 'a"b', label: '<model>', color: '#fff', tokens: 30 }];
+  const render = options => context.drawerUsageBreakdown('dashboard.stack.model', rows, 40, options);
+  const linked = render({ relatedKind: 'model', relatedIds: new Set(['a"b']) });
+  const plain = render();
+  for (const html of [linked, plain]) {
+    assert.match(html, /&lt;model&gt;.*data-w="0.7500".*>30<.*>75\.0%</);
+  }
+  assert.match(linked, /<button type="button".*data-related-kind="model" data-related-id="a&quot;b"/);
+  assert.doesNotMatch(plain, /<button|data-related-/);
+  const noDrawer = render({ relatedKind: 'model', relatedIds: new Set() });
+  assert.match(noDrawer, /&lt;model&gt;.*>75\.0%/);
+  assert.doesNotMatch(noDrawer, /<button|data-related-/);
+});
+
+test('usage summaries keep zero values, omit unavailable context and format the currency prefix separately', () => {
+  const summary = dashboardFunction('drawerUsageSummary', '\nfunction drawerTokenComposition(', {
+    t: key => key, escapeHtml: String
+  });
+  const group = summary('39.2M', 'HK$20.38', [['Context', null], ['Cache', null]]);
+  assert.match(group, /<small>HK\$<\/small>20\.38/);
+  assert.doesNotMatch(group, /dash-usage-meta|Context|Cache/);
+  const entry = summary('0', '—', [['Context', '0%'], ['Cache', null]]);
+  assert.match(entry, /<strong>—<\/strong>/);
+  assert.match(entry, /Context<b>0%<\/b>/);
+  assert.doesNotMatch(entry, /Cache/);
+});
+
+test('group rows share a date and model only when all records agree and scale bars against the peak', () => {
+  const render = dashboardFunction('drawerGroupMembers', '\nfunction subscriptionDrawerOpener(', {
+    t: key => key, state: { locale: 'en-US' }, escapeHtml: String, formatCompact: String, formatCost: String
+  });
+  const first = { title: 'Project', modelLabel: 'review-model', totalTokens: 40, costUsd: 1, lastUsedAt: '2026-12-12T09:28:00' };
+  const second = { ...first, totalTokens: 80, lastUsedAt: '2026-12-12T09:35:00' };
+  const group = { projectLabel: 'Project', groupRows: [first, second] };
+  const html = render(group);
+  assert.equal(html.match(/review-model/g).length, 1);
+  assert.equal(html.match(/Dec 12, 2026/g).length, 1);
+  assert.doesNotMatch(html, /Project/);
+  assert.match(html, /09:28.*data-w="0\.5000"/);
+  assert.match(html, /09:35.*data-w="1\.0000"/);
+  const mixed = render({ ...group, groupRows: [first, {
+    ...second, modelLabel: 'other-model', title: 'Other', lastUsedAt: '2026-12-13T00:05:00'
+  }] });
+  assert.doesNotMatch(mixed, /dash-member-summary/);
+  assert.match(mixed, /Dec 12, 2026.*review-model.*09:28/);
+  assert.match(mixed, /Other.*Dec 13, 2026.*other-model.*00:05/);
+  const crossProject = render({ ...group, groupRows: [first, {
+    ...second, title: 'Worker', projectLabel: 'Desktop', modelLabel: 'other-model'
+  }] });
+  assert.match(crossProject, /class="dash-drawer-member-meta">Desktop · other-model<\/span>/);
+  const missing = render({ ...group, groupRows: [{ ...first, lastUsedAt: '', totalTokens: 0 }] });
+  assert.match(missing, /dash-member-activity">—.*data-w="0\.0000"/);
+});
+
+test('workspace device shares use owned tokens and withhold incomplete or mismatched splits', () => {
+  const rows = dashboardFunction('workspaceDeviceRows', '\nfunction workspaceToolRows(', {});
+  const machines = [{ deviceId: 'mac', name: 'Mac' }, { deviceId: 'pc', name: 'PC' }];
+  const ws = { tokens: 100, deviceTokens: { mac: 30, pc: 70 } };
+  assert.deepEqual(Array.from(rows(ws, machines), r => [r.label, r.tokens]), [['PC', 70], ['Mac', 30]]);
+  assert.equal(rows(ws, machines.slice(1)).length, 0);
+  assert.equal(rows({ ...ws, tokens: 95 }, machines).length, 0);
+  assert.equal(rows({ ...ws, tokens: 120 }, machines).length, 0);
+  assert.equal(rows({ tokens: 0 }, machines).length, 0);
+});
+
+test('Live Flow highlights immediately and only previews a settled, enabled hover', () => {
+  const shown = [];
+  let now = 1000;
+  let focused = null;
+  let pending = null;
+  const context = {
+    state: { settings: {}, tab: 'activity', stageView: 'flow', flowTooltipWarmUntil: 0 },
+    performance: { now: () => now },
+    activeHover: null,
+    els: { tooltip: { dataset: {} } },
+    setTimeout(fn, ms) { assert.equal(ms, 350); pending = fn; return 1; },
+    clearTimeout() { pending = null; },
+    applyTopologyFocus: (_, id) => { focused = id; },
+    clearTopologyFocus: () => { focused = null; },
+    showTopologyTooltip: (_, id) => {
+      context.els.tooltip.dataset.visible = 'true';
+      shown.push(id);
+    }
+  };
+  dashboardFunction('hideTooltip', '\nfunction positionTooltip(', context);
+  dashboardFunction('refreshActiveHover', '\nfunction applyLocalSessionActivity(', context);
+  const preview = dashboardFunction('previewTopologyNode', "\nels.topology?.addEventListener('pointerover'", context);
+  const node = id => ({
+    dataset: { topoKind: 'hub', topoId: id }, isConnected: true,
+    closest() { return this; }, matches: () => true
+  });
+  const first = node('first');
+  const second = node('second');
+  context.findByDataset = (_, _selector, match) => [first, second].find(n => n.isConnected && match(n));
+  preview({ target: first, type: 'pointerover' });
+  first.isConnected = false;
+  pending();
+  assert.equal(focused, null);
+  assert.equal(context.activeHover, null);
+  first.isConnected = true;
+  preview({ target: first, type: 'pointerover' });
+  assert.equal(focused, 'first');
+  context.refreshActiveHover();
+  assert.deepEqual(shown, []);
+  const stale = pending;
+  context.leaveTopologyNode({ target: first, type: 'pointerout' });
+  assert.equal(pending, null);
+  assert.equal(focused, null);
+  preview({ target: second, type: 'pointerover' });
+  stale();
+  assert.deepEqual(shown, []);
+  pending();
+  assert.deepEqual(shown, ['second']);
+  context.leaveTopologyNode({ target: second, type: 'pointerout' });
+  assert.equal(context.els.tooltip.dataset.visible, 'false');
+  now += 499;
+  preview({ target: first, type: 'pointerover' });
+  assert.deepEqual(shown, ['second', 'first']);
+  assert.equal(pending, null);
+  preview({ target: second, type: 'pointerover', relatedTarget: first });
+  assert.deepEqual(shown, ['second', 'first', 'second']);
+  context.leaveTopologyNode({ target: second, type: 'pointerout' });
+  now += 501;
+  preview({ target: second, type: 'pointerover' });
+  assert.equal(typeof pending, 'function');
+  assert.equal(context.els.tooltip.dataset.visible, 'false');
+  shown.length = 0;
+  preview({ target: first, type: 'focusin' });
+  assert.deepEqual(shown, ['first']);
+  context.state.settings.dashboardShowFlowTooltips = false;
+  context.hideTooltip({ keepPath: true });
+  assert.equal(context.activeHover.nodeId, 'first');
+  assert.equal(context.els.tooltip.dataset.visible, 'false');
+  first.isConnected = false;
+  context.refreshActiveHover();
+  assert.equal(focused, null);
+  assert.equal(context.activeHover, null);
+  for (const type of ['pointerover', 'focusin']) {
+    preview({ target: second, type });
+    assert.equal(focused, 'second');
+    assert.equal(pending, null);
+    context.leaveTopologyNode({ target: second });
+  }
+  assert.deepEqual(shown, ['first']);
+});
+
+test('Live Flow uses workspace device shares, then tool shares when attribution is incomplete', () => {
+  const raw = {
+    tokens: 100, deviceTokens: { a: 70, b: 30 },
+    accordionRows: [{ name: 'Codex', value: 100, color: '#abc' }]
+  };
+  const machines = ['a', 'b'].map(deviceId => ({ deviceId, name: 'Mac ' + deviceId, deviceKind: 'desktop' }));
+  const topology = { mode: 'sessions', hubs: [{ raw, name: 'Repo', id: 'ws', tokens: 100, cost: 5 }] };
+  const tooltip = {};
+  const context = {
+    state: { overview: { fleet: { machines }, topology } }, els: { tooltip }, activeHover: null,
+    t: String, displayColor: String, escapeHtml: String, formatCompact: String, formatCost: String,
+    shareText: n => (n * 100) + '%', applySwatchColors() {}, positionTooltip() {}
+  };
+  dashboardFunction('workspaceDeviceRows', '\nfunction syncScrollFades(', context);
+  context.showTopologyTooltip('hub', 'ws', {});
+  assert.match(tooltip.innerHTML, /Mac a.*70%.*Mac b.*30%/);
+  raw.deviceTokens.b = 0;
+  context.showTopologyTooltip('hub', 'ws', {});
+  assert.doesNotMatch(tooltip.innerHTML, /Mac a/);
+  assert.match(tooltip.innerHTML, /Codex.*100%/);
+});
+
+test('Live Flow previews use the group owner, not the first identifiable member', () => {
+  const tooltip = {};
+  const group = { id: 'group', memberDeviceIds: ['a'], deviceId: '', totalTokens: 300, raw: { groupRows: [{}, {}] } };
+  const topology = { mode: 'sessions', devices: [{ id: 'a', name: 'Mac' }], endpoints: [group] };
+  const show = dashboardFunction('showTopologyTooltip', '\nfunction syncScrollFades(', {
+    state: { overview: { topology } }, els: { tooltip }, activeHover: null, t: String,
+    formatCompact: String, formatCost: String, escapeHtml: String, flowSessionDetails: () => '', positionTooltip() {}
+  });
+  show('endpoint', group.id, {});
+  assert.doesNotMatch(tooltip.innerHTML, /Mac/);
+  group.deviceId = 'a';
+  show('endpoint', group.id, {});
+  assert.match(tooltip.innerHTML, /Mac/);
+});
+
+test('Live Flow session previews separate group counts from the context meter and keep zero visible', () => {
+  const context = {
+    sessionRowsApi, escapeHtml: value => String(value).replaceAll('<', '&lt;'),
+    t: (key, params) => params ? params.count + ' 個子代理' : key
+  };
+  context.sessionGroupBadgeLabel = dashboardFunction('sessionGroupBadgeLabel', '\nfunction isAutomatedSessionGroup(', context);
+  const details = dashboardFunction('flowSessionDetails', '\nfunction showTopologyTooltip(', context);
+  const node = { client: 'claude', modelLabel: 'swe-2-1 +1', reasoningEffort: 'max', subagentCount: 68 };
+  const html = details({ ...node, context: { displayPercent: 100, tone: 'low' } });
+  assert.match(html, /swe-2-1 \+1 · max<\/span><span>68 個子代理<\/span><\/div>/);
+  assert.match(html, /tt-flow-context.*data-tone="low".*data-w="1".*>100%<\/span>/);
+  assert.match(details({ ...node, context: { displayPercent: 0 } }), /data-w="0".*>0%<\/span>/);
+  assert.doesNotMatch(details(node), /tt-flow-context/);
+  assert.equal(details({ modelLabel: '' }), '');
+  assert.match(details({ modelLabel: '<model>' }), /&lt;model>/);
+});
+
+test('device summary keeps accounting status, tool shares, and only supported token components', () => {
+  const context = {
+    t: String, escapeHtml: String, formatCompact: String, formatCost: String, displayColor: String,
+    formatAccountingValue: (status, value) => status === 'unavailable' ? '—' : value,
+    modelApi: require('../../src/electron/renderer/dashboard/dashboardModel'),
+    shareText: n => (n * 100) + '%', usageRowIcon: () => ''
+  };
+  dashboardFunction('drawerUsageSummary', '\nfunction drawerGroupMembers(', context);
+  dashboardFunction('breakdownRowContent', '\nfunction renderBreakdown(', context);
+  dashboardFunction('drawerRelatedSection', '\nfunction workspaceUsageHtml(', context);
+  const machine = {
+    tokens: 100, cost: 8, sessionCount: 2, liveTokPerSec: 23,
+    periodData: { totalTokens: 100, clients: { codex: 90, claude: 10 } }
+  };
+  const html = context.machineUsageHtml(machine);
+  assert.match(html, /dash-usage-summary.*23 tok\/s.*Codex.*90%/);
+  assert.doesNotMatch(html, /dash-drawer-composition|dash-drawer-stat/);
+  machine.periodData.cacheReadTokens = 60;
+  assert.match(context.machineUsageHtml(machine), /dash-drawer-composition.*cacheRead/);
+  assert.doesNotMatch(context.machineUsageHtml({ ...machine, accountingStatus: 'unavailable' }), /Codex|cacheRead/);
+});
+
+test('workspace drawer puts verified composition before tools and devices and drops incomplete percentages', () => {
+  const member = { projectLabel: 'Repo', totalTokens: 100, raw: { inputTokens: 10, cacheReadTokens: 70, outputTokens: 20 } };
+  const context = {
+    state: { overview: { sessions: [member], fleet: { machines: [{ deviceId: 'a', name: 'Mac' }] } } },
+    modelApi: require('../../src/electron/renderer/dashboard/dashboardModel'),
+    t: String, escapeHtml: String, formatCompact: String, formatCost: String, displayColor: String,
+    shareText: n => (n * 100) + '%', usageRowIcon: () => ''
+  };
+  dashboardFunction('workspaceDeviceRows', '\nfunction usageRowIcon(', context);
+  dashboardFunction('drawerUsageSummary', '\nfunction drawerGroupMembers(', context);
+  dashboardFunction('segmentButtonsHtml', '\nfunction t(', context);
+  dashboardFunction('breakdownRowContent', '\nfunction renderBreakdown(', context);
+  dashboardFunction('drawerRelatedSection', '\nfunction renderUsageDrawer(', context);
+  dashboardFunction('formatHeroPercent', '\nfunction renderHero(', context);
+  const workspace = {
+    name: 'Repo', tokens: 100, share: 0.5, cost: 8, deviceTokens: { a: 100 },
+    modelTokens: { 'model-A': 60, 'model-B': 25 },
+    accordionRows: [{ name: 'Codex', value: 100, color: '#abc' }]
+  };
+  const html = context.workspaceUsageHtml(workspace);
+  assert.match(html, /tokenShare.*50%.*hero.cacheHit.*88%.*dash-drawer-composition.*stack.client.*Codex.*work.devices.*Mac/);
+  assert.doesNotMatch(html, /topology.colTools/);
+  assert.match(html, /data-workspace-axis="client" aria-pressed="true"/);
+  context.state.drawer = { kind: 'workspace', workspaceAxis: 'model' };
+  const models = context.workspaceUsageHtml(workspace);
+  assert.match(models, /data-workspace-axis="model" aria-pressed="true".*model-A.*60%.*model-B.*25%.*projects.unknownModel.*15%.*work.devices.*Mac/);
+  assert.doesNotMatch(models, /Codex/);
+  assert.equal(models.split('dashboard.breakdown.title')[0], html.split('dashboard.breakdown.title')[0]);
+  assert.match(context.workspaceUsageHtml({ ...workspace, modelTokens: {} }), /projects.unknownModel.*100%/);
+  context.state.drawer.workspaceAxis = 'client';
+  const incomplete = context.workspaceUsageHtml({ ...workspace, tokens: 125 });
+  assert.doesNotMatch(incomplete, /hero.cacheHit|dash-drawer-composition/);
+  assert.match(incomplete, /tokenShare.*Codex/);
+
+  const modelOnly = context.workspaceUsageHtml({ ...workspace, accordionRows: [] });
+  assert.match(modelOnly, /data-workspace-axis="model".*projects.unknownTool.*100%/);
+});
+
+test('opening a reconciled drawer after session detail removes the previous summary and composition', () => {
+  const { Element } = require('../helpers/notchPanel');
+  const rendererDom = require('../../src/electron/renderer/domReconcile').create();
+  const document = { activeElement: null };
+  const drawerBody = new Element('div', document);
+  const block = (name, text) => {
+    const el = new Element('div', document);
+    el.className = name;
+    el.textContent = text;
+    return el;
+  };
+  const render = kind => rendererDom.reconcileChildren(drawerBody, [block('dash-usage-summary', kind)]);
+  const open = dashboardFunction('openDrawer', '\nfunction refreshActiveHover(', {
+    state: {}, els: { drawer: { dataset: {} }, drawerBody }, drawerRequestToken: 0,
+    rendererDom, renderedMarkup: new WeakMap(), renderUsageDrawer: render, renderAttributionDrawer: render
+  });
+  for (const kind of ['workspace', 'machine', 'client', 'model']) {
+    open({ kind });
+    // Session detail fills the same body directly, outside the reconciler.
+    drawerBody.replaceChildren(block('dash-usage-summary', '9.7M'), block('dash-drawer-composition', '55%'));
+    open({ kind });
+    assert.deepEqual(drawerBody.children.map(child => child.textContent), [kind]);
+  }
 });

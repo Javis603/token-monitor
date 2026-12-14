@@ -2,6 +2,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
+import { imageSize } from "image-size";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
 import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
 import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt, homepageDemoStats } from "./app-demo/demoFleet.js";
@@ -720,10 +721,12 @@ test("the homepage preloads the poster for its viewport, platform and language",
   const { runInNewContext } = await import("node:vm");
   const html = await readFile(new URL("_site/index.html", root), "utf8");
   const boot = html.match(/<script\s*>([\s\S]*?)<\/script>/i)[1];
+  const pictureScript = html.match(/<script>\s*(function createHeroPoster[\s\S]*?)\s*document\.currentScript/)[1];
   for (const [platform, compact, expected] of [
-    ["Win32", false, "hero-dashboard-zh-TW-windows.webp"],
-    ["MacIntel", false, "hero-dashboard-zh-TW.webp"],
-    ["Win32", true, "hero-widget-zh-TW.webp"]
+    ["Win32", false, "hero-dashboard-zh-TW-windows"],
+    ["MacIntel", false, "hero-dashboard-zh-TW"],
+    ["Win32", true, "hero-widget-zh-TW-windows"],
+    ["MacIntel", true, "hero-widget-zh-TW"]
   ]) {
     const links = [];
     const documentElement = { dataset: {}, classList: { add() {} } };
@@ -731,26 +734,46 @@ test("the homepage preloads the poster for its viewport, platform and language",
     const window = { navigator, location: { search: "?lang=zh-TW", hash: "" } };
     const document = {
       documentElement,
-      createElement: () => ({ setAttribute() {} }),
+      createElement: () => ({
+        children: [],
+        setAttribute() {},
+        append(element) { this.children.push(element); }
+      }),
       head: { append: link => links.push(link) }
     };
-    const posterUrl = runInNewContext(boot + "\nheroPosterUrl", {
+    const picture = runInNewContext(boot + "\n" + pictureScript + '\ncreateHeroPoster("zh-TW")', {
       document, navigator, window, URLSearchParams, matchMedia: () => ({ matches: compact })
     });
     assert.equal(links.length, 1);
-    assert.equal(links[0].href.split("?")[0], `assets/${expected}`);
-    assert.equal(links[0].href, posterUrl(compact ? "widget" : "dashboard", "zh-TW"));
+    assert.equal(links[0].href, undefined);
+    const candidate = picture.children[compact ? 0 : 1];
+    assert.equal(links[0].imageSrcset, candidate.srcset);
+    for (const [index, [suffix, density]] of [["", "1x"], ["-2x", "2x"]].entries()) {
+      const [url, descriptor] = candidate.srcset.split(", ")[index].split(" ");
+      assert.equal(url.split("?")[0], `assets/${expected}${suffix}.webp`);
+      assert.equal(descriptor, density);
+    }
+    assert.deepEqual([candidate.width, candidate.height], compact ? [340, 650] : [1180, 760]);
   }
 });
 
-test("the homepage ships only the dark first frames for each demo locale and size", async () => {
+test("the homepage ships dark first frames at both densities for each demo locale and size", async () => {
   const { runInNewContext } = await import("node:vm");
   const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
   const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
   for (const lang of languages) {
-    for (const poster of [`dashboard-${lang}`, `dashboard-${lang}-windows`, `widget-${lang}`]) {
-      const image = await readFile(new URL(`_site/assets/hero-${poster}.webp`, root));
-      assert.equal(image.toString("ascii", 8, 12), "WEBP", poster);
+    for (const [poster, width, height] of [
+      [`dashboard-${lang}`, 1180, 760],
+      [`dashboard-${lang}-windows`, 1180, 760],
+      [`widget-${lang}`, 340, 650],
+      [`widget-${lang}-windows`, 340, 650]
+    ]) {
+      for (const density of [1, 2]) {
+        const name = `hero-${poster}${density === 2 ? "-2x" : ""}.webp`;
+        const image = await readFile(new URL(`_site/assets/${name}`, root));
+        const size = imageSize(image);
+        assert.deepEqual([size.type, size.width, size.height], ["webp", width * density, height * density], name);
+      }
       await assert.rejects(stat(new URL(`_site/assets/hero-${poster}-light.webp`, root)), { code: "ENOENT" });
     }
   }

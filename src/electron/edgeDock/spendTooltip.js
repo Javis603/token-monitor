@@ -81,6 +81,7 @@ function createSpendTooltip({ platform, rendererDir, installNonActivatingInput, 
         ...(platform === 'darwin' ? { type: 'panel', roundedCorners: false } : { type: 'toolbar', thickFrame: false })
       });
       const contents = parent.webContents.clone();
+      contents.setZoomMode('isolated');
       sharedView = new WebContentsView({ webContents: contents });
       sharedView.setBackgroundColor('#00000000');
       const { width, height } = tooltip.getContentBounds();
