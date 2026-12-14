@@ -19,9 +19,11 @@ function accountId(email) {
 
 /** @typedef {Pick<typeof import('electron').safeStorage, 'encryptString' | 'decryptString' | 'isEncryptionAvailable' | 'getSelectedStorageBackend'>} SecretStorage */
 
-/** @param {{storage: SecretStorage, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, readEmail?: () => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
-function createAntigravityCliAccountService({ storage, getCredentialStore, loginStore = createCliCredentialStore(), readEmail, onSwitching, onSwitched }) {
+/** @param {{storage: SecretStorage, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: () => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
+function createAntigravityCliAccountService({ storage, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
   let lane = Promise.resolve();
+  /** @type {AbortController | undefined} */
+  let signingIn;
 
   function checkStorage() {
     if (!storage.isEncryptionAvailable() || (process.platform === 'linux' && storage.getSelectedStorageBackend() === 'basic_text')) {
@@ -77,7 +79,8 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
         return { id, accountKey: accountKey(account.email), accountEmail: account.email, source: 'saved-cli', enabled: true, canPause: false };
       }),
       activeId: current ? accountId(current.email) : null,
-      activeEmail: current?.email ?? null
+      activeEmail: current?.email ?? null,
+      activeAccountKey: current ? accountKey(current.email) : null
     };
   }
 
@@ -101,7 +104,7 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
       } catch (error) {
         const code = /** @type {NodeJS.ErrnoException} */ (error).code;
         const known = ['cliNoLogin', 'cliStoreUnavailable', 'cliLoginChanged', 'cliAccountMissing',
-          'cliAccountCapacity', 'credentialStorageUnavailable'];
+          'cliAccountCapacity', 'credentialStorageUnavailable', 'cancelled'];
         return { ok: false, errorCode: code && known.includes(code) ? code : 'cliStoreUnavailable' };
       }
     });
@@ -124,13 +127,33 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
         return { ok: false, errorCode: 'credentialStorageUnavailable' };
       }
     },
-    saveCurrent: () => run(async () => {
-      const current = parseCliCredential((await loginStore.read()).contents);
-      if (!current) throw credentialError('cliNoLogin');
-      const accounts = readAccounts();
-      save(accounts, current);
-      return stateFor(accounts, current);
-    }),
+    cancelLogin() {
+      signingIn?.abort();
+    },
+    async addAccount() {
+      if (signingIn) return { ok: false, errorCode: 'loginInProgress' };
+      const controller = new AbortController();
+      signingIn = controller;
+      try {
+        checkStorage();
+        // Browser sign-in must not stall quota refreshes for the active login.
+        const credential = await login(controller.signal);
+        return await run(async () => {
+          const live = await loginStore.read().catch(() => null);
+          if (controller.signal.aborted) throw credentialError('cancelled');
+          const accounts = readAccounts();
+          save(accounts, credential);
+          return stateFor(accounts, parseCliCredential(live?.contents));
+        });
+      } catch (error) {
+        const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+        const known = ['cliMissing', 'credentialStorageUnavailable', 'cliStoreUnavailable', 'cliNoLogin', 'TIMEOUT'];
+        return { ok: false, errorCode: controller.signal.aborted ? 'cancelled'
+          : code && known.includes(code) ? code : 'loginFailed' };
+      } finally {
+        signingIn = undefined;
+      }
+    },
     remove: (/** @type {string} */ id) => run(async () => {
       const accounts = readAccounts();
       const remaining = accounts.filter(account => accountId(account.email) !== id);
@@ -150,7 +173,9 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
       try {
         onSwitching?.();
         await loginStore.replace(live, selected.contents);
-        const actual = parseCliCredential((await loginStore.read()).contents);
+        const verified = await loginStore.read();
+        if (verified.backend !== live.backend) throw credentialError('cliLoginChanged');
+        const actual = parseCliCredential(verified.contents);
         if (!actual || actual.email !== selected.email) throw credentialError('cliLoginChanged');
         return stateFor(accounts, actual);
       } finally {

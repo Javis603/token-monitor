@@ -33,7 +33,9 @@ test('Antigravity settings manage linked quota accounts and expose CLI account s
   assert.match(html, /id="antigravityAccountList" class="managed-account-list"/);
   assert.doesNotMatch(html, /id="antigravityAccountEmpty"/);
   assert.match(html, /id="antigravityAddAccountButton"/);
-  assert.match(html, /id="antigravitySaveCliAccount"/);
+  assert.doesNotMatch(html, /antigravitySaveCliAccount|cliAccountHelp/);
+  assert.match(preload, /antigravity:addCliAccount/);
+  assert.match(preload, /antigravity:cancelCliLogin/);
   assert.match(html, /id="antigravityCancelLoginButton"/);
   assert.doesNotMatch(html, /settings\.antigravity\.(?:description|localAccountNote)/);
   assert.match(app, /function renderAntigravityStatus\(\)/);

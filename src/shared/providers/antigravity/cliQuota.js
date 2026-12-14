@@ -115,4 +115,4 @@ async function readLoginEmail(command, cliDeps) {
   return match && match[1].length <= 254 ? match[1].toLowerCase() : null;
 }
 
-module.exports = { readAntigravityCliQuota, readAntigravityCliEmail };
+module.exports = { findAgy, readAntigravityCliQuota, readAntigravityCliEmail };

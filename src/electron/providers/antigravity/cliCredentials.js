@@ -10,7 +10,6 @@ const { readRegularFileNoFollow, writePrivateJsonAtomic } = require('../../../sh
 const MAX_BYTES = 64 * 1024;
 const KEYRING_FALLBACK_MS = 60 * 60 * 1000;
 const MAC_PREFIX = 'go-keyring-base64:';
-const WINDOWS_TARGET = 'gemini:antigravity';
 
 /** @param {string} code */
 function credentialError(code) {
@@ -53,17 +52,18 @@ function runStoreCommand(file, args, input, missing) {
   });
 }
 
-function macKeyring() {
+/** @param {string} username */
+function macKeyring(username) {
   return {
     async read() {
-      const result = await runStoreCommand('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity', '-w'], undefined, 44);
+      const result = await runStoreCommand('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', username, '-w'], undefined, 44);
       if (result?.startsWith('go-keyring-encoded:')) return Buffer.from(result.slice(19), 'hex').toString('utf8');
       return result?.startsWith(MAC_PREFIX) ? Buffer.from(result.slice(MAC_PREFIX.length), 'base64').toString('utf8') : result;
     },
     async write(/** @type {string} */ contents) {
       const encoded = Buffer.from(contents, 'utf8').toString('base64');
       // Interactive input keeps the credential out of the process arguments.
-      const command = `add-generic-password -U -s gemini -a antigravity -w ${MAC_PREFIX}${encoded}\n`;
+      const command = `add-generic-password -U -s gemini -a ${username} -w ${MAC_PREFIX}${encoded}\n`;
       // security -i reads bounded lines. A truncated update loses the login.
       if (Buffer.byteLength(command) >= 4096) throw credentialError('cliStoreUnavailable');
       await runStoreCommand('/usr/bin/security', ['-i'], command);
@@ -71,23 +71,25 @@ function macKeyring() {
   };
 }
 
-function windowsKeyring() {
+/** @param {string} username */
+function windowsKeyring(username) {
+  const target = `gemini:${username}`;
   const koffi = require('koffi');
   const advapi = koffi.load('advapi32.dll');
   const kernel = koffi.load('kernel32.dll');
-  const credential = koffi.struct('AntigravityCredentialW', {
+  const credential = koffi.struct({
     Flags: 'uint32_t', Type: 'uint32_t', TargetName: 'str16', Comment: 'str16',
     LastWritten: koffi.array('uint32_t', 2), CredentialBlobSize: 'uint32_t', CredentialBlob: 'void *',
     Persist: 'uint32_t', AttributeCount: 'uint32_t', Attributes: 'void *', TargetAlias: 'str16', UserName: 'str16'
   });
-  const read = advapi.func('bool CredReadW(const char16_t *, uint32_t, uint32_t, _Out_ AntigravityCredentialW **)');
-  const write = advapi.func('bool CredWriteW(const AntigravityCredentialW *, uint32_t)');
+  const read = advapi.func('CredReadW', 'bool', ['str16', 'uint32_t', 'uint32_t', koffi.out(koffi.pointer(credential, 2))]);
+  const write = advapi.func('CredWriteW', 'bool', [koffi.pointer(credential), 'uint32_t']);
   const free = advapi.func('void CredFree(void *)');
   const lastError = kernel.func('uint32_t GetLastError()');
   return {
     read() {
       const result = [null];
-      if (!read(WINDOWS_TARGET, 1, 0, result)) {
+      if (!read(target, 1, 0, result)) {
         if (lastError() === 1168) return null;
         throw credentialError('cliStoreUnavailable');
       }
@@ -102,8 +104,8 @@ function windowsKeyring() {
     write(/** @type {string} */ contents) {
       const bytes = Buffer.from(contents, 'utf8');
       if (bytes.length > 2560) throw credentialError('cliStoreUnavailable');
-      if (!write({ Type: 1, TargetName: WINDOWS_TARGET, CredentialBlobSize: bytes.length,
-        CredentialBlob: bytes, Persist: 2, UserName: 'antigravity' }, 0)) throw credentialError('cliStoreUnavailable');
+      if (!write({ Type: 1, TargetName: target, CredentialBlobSize: bytes.length,
+        CredentialBlob: bytes, Persist: 2, UserName: username }, 0)) throw credentialError('cliStoreUnavailable');
     }
   };
 }
@@ -114,24 +116,31 @@ function windowsKeyring() {
 /** @param {{home?: string, platform?: NodeJS.Platform, env?: NodeJS.ProcessEnv, keyring?: CredentialBackend}} [options] */
 function createCliCredentialStore({ home = os.homedir(), platform = process.platform, env = process.env, keyring } = {}) {
   const base = path.join(home, '.gemini', 'antigravity-cli');
-  const file = path.join(base, 'antigravity-oauth-token');
+  const tokenPath = path.join(base, 'antigravity-oauth-token');
   const marker = path.join(base, 'cache', 'antigravity-keyring-unavailable');
   const forcedFile = /^(1|true)$/i.test(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || '')
     || Boolean(env.SSH_TTY || env.SSH_CLIENT || env.SSH_CONNECTION || env.WSL_DISTRO_NAME || env.WSL_INTEROP)
     || (platform === 'linux' && !env.DBUS_SESSION_BUS_ADDRESS && !fs.existsSync(`/run/user/${process.getuid?.()}/bus`));
-  const fileBackend = {
-    read() {
-      try {
-        return readRegularFileNoFollow(file, { maxBytes: MAX_BYTES, encoding: 'utf8' });
-      } catch (error) {
-        if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return null;
-        throw credentialError('cliStoreUnavailable');
+  /** @param {string} file */
+  function fileStore(file) {
+    return {
+      read() {
+        try {
+          return readRegularFileNoFollow(file, { maxBytes: MAX_BYTES, encoding: 'utf8' });
+        } catch (error) {
+          if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return null;
+          throw credentialError('cliStoreUnavailable');
+        }
+      },
+      write(/** @type {string} */ contents) {
+        writePrivateJsonAtomic(file, JSON.parse(contents));
       }
-    },
-    write(/** @type {string} */ contents) {
-      writePrivateJsonAtomic(file, JSON.parse(contents));
-    }
-  };
+    };
+  }
+
+  const files = [fileStore(tokenPath), fileStore(tokenPath + '-unified')];
+  /** @type {CredentialBackend[]} */
+  const keyrings = [];
 
   function assertKeyringAvailable() {
     const fallback = fs.statSync(marker, { throwIfNoEntry: false });
@@ -142,17 +151,21 @@ function createCliCredentialStore({ home = os.homedir(), platform = process.plat
   }
 
   async function read() {
-    if (!forcedFile) {
-      assertKeyringAvailable();
-      keyring ??= platform === 'darwin' ? macKeyring() : platform === 'win32' ? windowsKeyring()
-        : require('./linuxKeyring').createLinuxKeyring('antigravity');
-      const contents = await keyring.read();
-      assertKeyringAvailable();
-      if (contents !== null) return { backend: keyring, contents };
-      const fallback = fileBackend.read();
-      return fallback === null ? { backend: keyring, contents: null } : { backend: fileBackend, contents: fallback };
-    }
-    return { backend: fileBackend, contents: fileBackend.read() };
+    // agy 1.5.30 selects a separate slot by marker presence, even for an
+    // empty marker. Re-evaluate on each read so a change invalidates replace.
+    const fileSlot = Number(fs.existsSync(tokenPath + '-unified-session'));
+    if (forcedFile) return { backend: files[fileSlot], contents: files[fileSlot].read() };
+    assertKeyringAvailable();
+    const slot = Number(fs.existsSync(path.join(home, '.gemini', 'antigravity-unified-session')));
+    const username = slot ? 'antigravity-unified' : 'antigravity';
+    const backend = keyrings[slot] ??= keyring ?? (platform === 'darwin' ? macKeyring(username)
+      : platform === 'win32' ? windowsKeyring(username)
+        : require('./linuxKeyring').createLinuxKeyring(username));
+    const contents = await backend.read();
+    assertKeyringAvailable();
+    if (contents !== null) return { backend, contents };
+    const fallback = files[fileSlot].read();
+    return fallback === null ? { backend, contents: null } : { backend: files[fileSlot], contents: fallback };
   }
 
   return {

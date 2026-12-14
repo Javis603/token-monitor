@@ -734,6 +734,9 @@ function antigravityCliAccountService() {
   return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
     getCredentialStore: ensureCredentialStore,
     storage: require('electron').safeStorage,
+    login: async signal => require('./providers/antigravity/cliLogin').loginWithAgy(signal, {
+      env: await resolveLimitsCliEnv(process.env, signal)
+    }),
     readEmail: () => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv }),
     onSwitching: () => {
       if (settings?.antigravityQuotaSource === 'oauth') return;
@@ -9312,7 +9315,8 @@ app.whenReady().then(() => {
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
   ipcMain.handle('antigravity:cliAccounts', () => antigravityCliAccountService().state());
-  ipcMain.handle('antigravity:saveCliAccount', () => antigravityCliAccountService().saveCurrent());
+  ipcMain.handle('antigravity:addCliAccount', () => antigravityCliAccountService().addAccount());
+  ipcMain.handle('antigravity:cancelCliLogin', () => antigravityCliAccountsOwner?.cancelLogin());
   ipcMain.handle('antigravity:switchCliAccount', (_event, id) => antigravityCliAccountService().switchTo(id));
   ipcMain.handle('antigravity:removeCliAccount', (_event, id) => antigravityCliAccountService().remove(id));
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
@@ -9637,6 +9641,7 @@ app.on('before-quit', () => {
   limitsHistoryStore?.closeSync();
   // An updater can abort this quit; subsequent reads need an open store.
   limitsHistoryStore = null;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
   resetMacWidgetReloadThrottle();
