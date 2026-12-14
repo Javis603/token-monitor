@@ -597,33 +597,68 @@ test('a period switch interrupting a live wave keeps departing clocks and reswee
   assert.equal(el.textContent, '5,791');
 });
 
-test('large session pages measure visible roll endpoints in two passes and settle each row independently', () => {
+/** @param {number} count */
+function rollList(count) {
   const { api, context, tick } = harness();
   context.state.breakdown = 'session';
   let dirty = false;
   let layouts = 0;
-  const rows = Array.from({ length: 100 }, (_, index) => {
+  /** @type {string[]} */
+  const moves = [];
+  /** @type {number[][]} */
+  const bars = [];
+  const rows = Array.from({ length: count }, (_, index) => {
     const value = element();
     /** @type {TestElement} */
     const el = value;
     el.textContent = String(100 + index);
     const replace = el.replaceChildren.bind(el);
     el.replaceChildren = (...nodes) => { dirty = true; replace(...nodes); };
-    el.getBoundingClientRect = () => {
-      if (dirty) layouts++;
-      dirty = false;
-      const top = index * 20;
-      return { top, bottom: top + 20, left: 0, right: 80, width: 80, height: 20 };
+    const fill = { style: { getPropertyValue: () => String((index + 1) / count) },
+      parentElement: { getBoundingClientRect: () => ({ width: 100 }) }, getBoundingClientRect: () => ({ width: index }) };
+    const row = {
+      dataset: { key: String(index), motionValue: el.textContent }, value, top: index * 20,
+      getBoundingClientRect() {
+        if (dirty) layouts++;
+        dirty = false;
+        return { top: this.top, bottom: this.top + 20, left: 0, right: 80, width: 80, height: 20 };
+      },
+      querySelector: (/** @type {string} */ selector) => selector === '.row-value' ? value : fill,
+      animate(/** @type {Keyframe[]} */ frames) { moves.push(String(frames[0].transform)); }
     };
-    return { dataset: { key: String(index), motionValue: el.textContent }, querySelector: () => value };
+    el.getBoundingClientRect = () => row.getBoundingClientRect();
+    return row;
   });
-  Object.assign(context, { els: { breakdown: {
-    querySelectorAll: () => rows,
-    getBoundingClientRect: () => ({ top: 0, bottom: 100, left: 0, right: 100 })
-  } } });
+  Object.assign(context, {
+    els: { breakdown: { querySelectorAll: () => rows,
+      getBoundingClientRect: () => ({ top: 0, bottom: 100, left: 0, right: 100 }) } },
+    animateBarBetween(/** @type {unknown} */ _fill, /** @type {number} */ from, /** @type {number} */ to) {
+      bars.push([from, to]);
+    }
+  });
+  return { api, rows, tick, moves, bars, layouts: () => layouts };
+}
+
+test('compact rows keep independent offsets and bars while sharing both roll layout passes', () => {
+  const { api, rows, tick, moves, bars, layouts } = rollList(5);
+  const snapshot = required(api.captureBreakdownMotion());
+  for (const [index, row] of rows.entries()) row.dataset.motionValue = String(200 + index);
+  [rows[0].top, rows[4].top] = [rows[4].top, rows[0].top];
+  api.animateBreakdownFrom(snapshot);
+  assert.equal(layouts(), 2);
+  assert.deepEqual(moves, ['translate3d(0, -80px, 0)', 'translate3d(0, 80px, 0)']);
+  assert.deepEqual(bars, [[0, 0.2], [0.01, 0.4], [0.02, 0.6], [0.03, 0.8], [0.04, 1]]);
+  tick(animationApi.duration);
+  assert.deepEqual(rows.map(row => row.value.textContent), ['200', '201', '202', '203', '204']);
+});
+
+test('large session pages measure visible roll endpoints in two passes and settle each row independently', () => {
+  const { api, rows, tick, moves, bars, layouts } = rollList(100);
   api.animateBreakdownFrom(new Map());
-  assert.equal(layouts, 2, 'the old and new readings each require one layout for all visible rows');
-  const values = rows.map(row => row.querySelector());
+  assert.equal(layouts(), 2, 'the old and new readings each require one layout for all visible rows');
+  assert.equal(moves.length, 0);
+  assert.equal(bars.length, 0);
+  const values = rows.map(row => row.value);
   for (const [index, el] of values.entries()) {
     assert.equal(Boolean(animationApi.capture(el)), index < 5);
   }
