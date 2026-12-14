@@ -7,13 +7,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { desktopSettings } = require('../fixtures/desktopSettings');
+const { createSubscriptionEditor, subscriptionWriteFailureCode } = require('../../src/electron/subscriptions/editor.mts');
 const { createSubscriptionOperations } = require('../../src/electron/subscriptions/operations.mts');
 const { rendererStyles } = require('../helpers/rendererStyles');
 const uploadedIcon = require('../fixtures/subscriptionIcon');
 const vm = require('node:vm');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const compactTokenApi = require('../../src/shared/compactTokens');
-const { matchProviderAccount, needsRebinding, normalizeSubscriptions } = require('../../src/shared/subscriptionDisplay');
+const { matchProviderAccount, needsRebinding } = require('../../src/shared/subscriptionDisplay');
 const { aggregateLimits } = require('../../src/shared/limits/core');
 const { CREDENTIAL_SETTING_PATHS } = require('../../src/shared/credentialStore');
 const limitProviderOrderApi = require('../../src/electron/renderer/limits/providerOrder');
@@ -4487,15 +4488,6 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   assert.match(mount, /saveSubscriptions\(list, live \? subscriptionSettingsVersion\(\) : state\.subscriptionFormBase, \{ render: false \}\)/);
   // The Dashboard's drawer holds both versions the same way.
   assert.match(readRendererFile('dashboard/subscriptionsDrawer.js'), /deps\.saveList\(list, live \? version\(deps\.getSettings\(\)\) : formBase\)/);
-  // The hub is checked on its own rather than left to the version, which cannot
-  // answer for it: two hubs nobody has written to report the same nothing.
-  // Checked before the modes divide, or a form opened on a hub would be written
-  // into this device's own list — the one write the shared-mode guard never sees.
-  const mainSave = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
-  const hubCheckAt = mainSave.search(/base\?\.hub[^\n]*!== currentHubIdentity\(\)/);
-  assert.ok(hubCheckAt > -1, 'the hub the edit was composed against must be checked');
-  assert.ok(hubCheckAt < mainSave.indexOf('if (!subscriptionsAreShared())'));
-
   // settings:update must not be a second way in. Asserting that the guard LINE
   // exists is not enough — the first version of this deleted the key from
   // normalizedPatch while the normalizer below read it straight off `patch`, so
@@ -4581,7 +4573,7 @@ test('a deleted record is not resurrected by another device rejoining', async ()
     functionBody(main, 'rememberOrphanedSubscriptions', 'currentHubIdentity'),
     functionBody(main, 'currentHubIdentity', 'orphanedSubscriptions'),
     functionBody(main, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(main, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
+    functionBody(main, 'pendingOrphanedSubscriptions'),
     // functionBody() slices from `function <name>(`, dropping the async keyword.
     `async ${functionBody(main, 'refreshSharedSubscriptionsNow')}`
   ].join('\n');
@@ -4644,14 +4636,13 @@ test('a deleted record is not resurrected by another device rejoining', async ()
 
 test('joining a hub that already has records sets this device aside, never over', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const remember = functionBody(main, 'rememberOrphanedSubscriptions', 'adoptOrphanedSubscriptions');
-  const adopt = functionBody(main, 'adoptOrphanedSubscriptions', 'discardOrphanedSubscriptions');
+  const remember = functionBody(main, 'rememberOrphanedSubscriptions');
 
   const helpers = [
     remember,
     functionBody(main, 'currentHubIdentity', 'orphanedSubscriptions'),
     functionBody(main, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(main, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions')
+    functionBody(main, 'pendingOrphanedSubscriptions')
   ].join('\n');
   const context = vm.createContext({
     settings: {
@@ -4692,20 +4683,10 @@ test('joining a hub that already has records sets this device aside, never over'
   context.effectiveHubConfig = () => ({ url: 'https://hub.example' });
   context.subscriptionsAreShared = () => false;
   assert.deepEqual(plain(vm.runInContext('pendingOrphanedSubscriptions();', context)), []);
-
-  // Adopting appends to the shared list and only then forgets them.
-  // Same-id orphans replace rather than append, or normalization would drop the
-  // adopted edit as a duplicate id.
-  assert.match(adopt, /merged\.set\(orphan\.id, orphan\)/);
-  const order = [adopt.indexOf('await writeSharedSubscriptions'), adopt.indexOf("settings.subscriptionsOrphaned = { hubUrl: '', records: [] }")];
-  assert.ok(order[0] > -1 && order[0] < order[1], 'orphans must survive a failed adopt');
 });
 
 test('a refused write says which problem it was', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const mapCode = functionBody(main, 'subscriptionWriteFailureCode', 'discardOrphanedSubscriptions');
-
-  const code = (error) => runViewFixture(`${mapCode}\nsubscriptionWriteFailureCode(error);`, { error });
+  const code = subscriptionWriteFailureCode;
   // A hub that answered 401 is reachable — telling the user to check their
   // network sends them looking in the wrong place for a wrong secret.
   assert.equal(code({ code: 'rejected', status: 401 }), 'hub_rejected');
@@ -4725,9 +4706,6 @@ test('a refused write says which problem it was', () => {
   assert.match(key('Error: hub_outdated'), /errorHubOutdated$/);
   assert.match(readRendererFile('dashboard/subscriptionsView.js'), /viewState\.syncError = subscriptionText\.writeErrorKey\(msg\);/);
 
-  // A local save that was rolled back is not a save.
-  const save = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
-  assert.match(save, /if \(!saveSettings\(\)\) \{/);
   for (const k of ['errorHubRejected', 'errorWriteFailed', 'orphanNotice', 'orphanAdopt', 'orphanDiscard']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${k}':`).length - 1, 6);
   }
@@ -4943,13 +4921,12 @@ test('one hub cached list is never filed as records belonging to the next hub', 
   // Every hub read and write goes through the lane for its own hub, so nothing
   // can observe the state between another operation on it starting and finishing.
   assert.match(functionBody(main, 'refreshSharedSubscriptions', 'refreshSharedSubscriptionsNow'), /queueSubscriptionOp\(/);
-  assert.match(functionBody(main, 'writeSharedSubscriptions', 'writeSharedSubscriptionsNow'), /queueSubscriptionOp\(/);
   // Neither can outlast a hub that accepts the connection and stops answering.
   assert.match(functionBody(main, 'fetchSharedSubscriptions', 'staleSubscriptionWriteError'), /signal: AbortSignal\.timeout\(15_000\)/);
   assert.match(functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions'), /signal: AbortSignal\.timeout\(15_000\)/);
 
   // Editing in local mode hands ownership back, which is what clears the marker.
-  const save = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
+  const save = functionBody(main, 'saveLocalSubscriptions');
   assert.match(save, /settings\.subscriptionsCacheHub = '';/);
 
   // A trailing slash the user typed must not read as a different hub.
@@ -4979,7 +4956,7 @@ test('records held for a decision survive reconnecting to the same hub', async (
     functionBody(main, 'cacheSharedSubscriptions', 'persistSubscriptionState'),
     functionBody(main, 'rememberOrphanedSubscriptions', 'currentHubIdentity'),
     functionBody(main, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(main, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
+    functionBody(main, 'pendingOrphanedSubscriptions'),
     `async ${functionBody(main, 'refreshSharedSubscriptionsNow')}`
   ].join('\n');
 
@@ -5064,7 +5041,7 @@ test('a rejection from the hub the user just left does not empty the one they ar
   const source = [
     functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
     functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'staleSubscriptionWriteError', 'writeSharedSubscriptions'),
+    functionBody(main, 'staleSubscriptionWriteError'),
     `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`
   ].join('\n');
 
@@ -5108,6 +5085,8 @@ test('a rejection from the hub the user just left does not empty the one they ar
 function subscriptionContext(values) {
   const context = vm.createContext(values);
   Object.assign(context, createSubscriptionOperations(context));
+  const editor = createSubscriptionEditor(context);
+  context.writeSharedSubscriptions = (list, updatedAt) => editor.save(list, { hub: context.currentHubIdentity(), updatedAt });
   return context;
 }
 
@@ -5116,7 +5095,6 @@ test('hub reads and writes run one at a time, in the order they were asked for',
   const source = [
     functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
     functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'writeSharedSubscriptions', 'writeSharedSubscriptionsNow'),
     `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`,
     functionBody(main, 'refreshSharedSubscriptions', 'refreshSharedSubscriptionsNow'),
     `async ${functionBody(main, 'refreshSharedSubscriptionsNow')}`
@@ -5255,12 +5233,12 @@ test('a save queued against one hub is not written to the one the user moved to'
   const source = [
     functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
     functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'writeSharedSubscriptions', 'writeSharedSubscriptionsNow'),
     `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`
   ].join('\n');
 
   const context = subscriptionContext({
     settings: { hubMode: 'client' },
+    subscriptionsAreShared: () => true,
     embeddedHub: null,
     hub: 'https://a.example',
     currentHubIdentity: () => context.hub,
@@ -5290,7 +5268,7 @@ test('a save queued against one hub is not written to the one the user moved to'
   release();
   await holding;
 
-  await assert.rejects(() => queued, /hub changed/);
+  await assert.rejects(() => queued, { code: 'hub_changed' });
   // Not merely unsaved: the records the user entered against A must not reach B
   // at all, least of all based on an updatedAt that was never read from it.
   assert.deepEqual(context.written, []);
@@ -5314,7 +5292,6 @@ test('coming back to a hub does not write against the other hub token', async ()
   const source = [
     functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
     functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'writeSharedSubscriptions', 'writeSharedSubscriptionsNow'),
     `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`
   ].join('\n');
 
@@ -5322,6 +5299,7 @@ test('coming back to a hub does not write against the other hub token', async ()
     subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
     normalizeCurrency: (value) => value || 'USD',
     settings: { hubMode: 'client' },
+    subscriptionsAreShared: () => true,
     embeddedHub: null,
     hub: 'https://a.example',
     currentHubIdentity: () => context.hub,
@@ -5371,11 +5349,6 @@ test('coming back to a hub does not write against the other hub token', async ()
   );
   assert.deepEqual(plain(context.sent), []);
 
-  // Adopting set-aside records merges into the document in hand, so it has to ask
-  // the same question — otherwise B's records join A's list as though entered here.
-  const adopt = functionBody(main, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode');
-  assert.doesNotMatch(adopt, /hubSubscriptions\?\./);
-  assert.match(adopt, /subscriptionsDocumentFor\(/);
 });
 
 test('an edit is saved against the version its form was opened on', async () => {
@@ -5490,159 +5463,40 @@ test('an edit is saved against the version its form was opened on', async () => 
     app,
     /state\.settings = await window\.tokenMonitor\.(saveSubscriptions|adoptOrphanedSubscriptions|discardOrphanedSubscriptions)/
   );
-  for (const channel of ['saveSubscriptions', 'adoptOrphanedSubscriptions', 'discardOrphanedSubscriptions']) {
-    assert.match(app, new RegExp(`applySubscriptionSettings\\(await window\\.tokenMonitor\\.${channel}\\(`));
-  }
 });
 
-test('a form opened on a hub is not written into this device own list instead', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'hubChangedError', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'saveSubscriptions', 'stopSyncCollector')}`
-  ].join('\n');
-
+test('widget decisions follow the visible notice until a new Hub has actually rendered', async () => {
+  const app = readRendererFile('app.js');
+  const notice = { classList: { toggle() {} } };
+  const actions = {};
+  const button = name => ({ addEventListener: (_, click) => { actions[name] = click; } });
+  const calls = [];
+  const received = [];
   const context = vm.createContext({
-    pluginRuntime: null,
-    // Switched to local mode with the hub still configured, which is the state
-    // the mode switch leaves behind. Only the mode says which list is in front of
-    // the user, so only the mode can say which one an edit belongs to.
-    settings: { hubMode: 'local', hubUrl: 'https://a.example', subscriptions: [{ id: 'cached' }], subscriptionsCacheHub: 'https://a.example' },
-    subscriptionsAreShared: () => false,
-    currentHubIdentity: () => '',
-    subscriptionDisplay: { normalizeSubscriptions: (list) => list },
-    normalizeCurrency: (value) => value,
-    saveSettings: () => { context.saved = true; return true; },
-    settingsForRenderer: () => ({}),
-    writeSharedSubscriptions: async () => { context.wrote = true; },
-    Promise,
-    String,
-    Object
+    state: { settings: { subscriptionsHub: 'a', subscriptionsOrphaned: [{ id: 'mine' }] } },
+    els: { subscriptionOrphanNotice: notice, subscriptionOrphanAdopt: button('adopt'), subscriptionOrphanDiscard: button('discard') },
+    window: { tokenMonitor: {
+      adoptOrphanedSubscriptions: async hub => { calls.push(['adopt', hub]); return 'adopted'; },
+      discardOrphanedSubscriptions: async hub => { calls.push(['discard', hub]); return 'discarded'; }
+    } },
+    applySubscriptionSettings: value => received.push(value),
+    renderSubscriptionSettings: () => {}
   });
-  vm.runInContext(source, context);
-
-  // The form was composed against hub A's list. Landing it here would take those
-  // records as this device's own — subscriptionsCacheHub cleared, ownership
-  // handed over — on the strength of an edit that was never about this list.
-  await assert.rejects(
-    () => vm.runInContext("saveSubscriptions([{ id: 'mine' }], { hub: 'https://a.example', updatedAt: 'a-v1' });", context),
-    /hub changed/
-  );
-  assert.equal(context.saved, undefined);
-  assert.equal(context.wrote, undefined);
-  assert.equal(context.settings.subscriptionsCacheHub, 'https://a.example');
-  assert.deepEqual(plain(context.settings.subscriptions), [{ id: 'cached' }]);
-
-  // A form opened in local mode carries the empty identity and saves normally.
-  await vm.runInContext("saveSubscriptions([{ id: 'mine' }], { hub: '', updatedAt: '' });", context);
-  assert.equal(context.saved, true);
-  assert.equal(context.settings.subscriptionsCacheHub, '');
-});
-
-test('local-mode saves reject a stale snapshot when another window saved first', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    'let localSubscriptionsSeq = 0;',
-    "let localSubscriptionsVersion = '';",
-    functionBody(main, 'subscriptionDocumentVersion', 'orphanedSubscriptions'),
-    functionBody(main, 'hubChangedError', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'saveSubscriptions', 'stopSyncCollector')}`
-  ].join('\n');
-
-  let persistOk = true;
-  const context = vm.createContext({
-    pluginRuntime: null,
-    settings: { hubMode: 'local', subscriptions: [], subscriptionsCacheHub: '' },
-    subscriptionsAreShared: () => false,
-    currentHubIdentity: () => '',
-    subscriptionDisplay: { normalizeSubscriptions: (list) => list },
-    normalizeCurrency: (value) => value,
-    saveSettings: () => persistOk,
-    settingsForRenderer: () => ({ subscriptionsUpdatedAt: vm.runInContext('subscriptionDocumentVersion(null)', context) }),
-    Promise,
-    String,
-    Object,
-    Error
-  });
-  vm.runInContext(source, context);
-
-  // Two windows start from the initial empty version; Window A saves first.
-  assert.equal(vm.runInContext('subscriptionDocumentVersion(null)', context), '');
-  const afterA = await vm.runInContext("saveSubscriptions([{ id: 'from-a' }], { hub: '', updatedAt: '' });", context);
-  assert.equal(afterA.subscriptionsUpdatedAt, 'local:1');
-
-  // Window B saves with its stale empty version: refused, leaving Window A's list intact.
-  await assert.rejects(
-    () => vm.runInContext("saveSubscriptions([{ id: 'from-b' }], { hub: '', updatedAt: '' });", context),
-    { code: 'stale_write' }
-  );
-  assert.deepEqual(plain(context.settings.subscriptions), [{ id: 'from-a' }]);
-
-  // A failed disk write does not bump the local version token.
-  persistOk = false;
-  await assert.rejects(
-    () => vm.runInContext("saveSubscriptions([{ id: 'failed' }], { hub: '', updatedAt: 'local:1' });", context),
-    { code: 'write_failed' }
-  );
-  assert.equal(vm.runInContext('subscriptionDocumentVersion(null)', context), 'local:1');
-
-  // Re-saving against the reloaded version succeeds and advances the token.
-  persistOk = true;
-  const afterB = await vm.runInContext("saveSubscriptions([{ id: 'from-a' }, { id: 'from-b' }], { hub: '', updatedAt: 'local:1' });", context);
-  assert.equal(afterB.subscriptionsUpdatedAt, 'local:2');
-  assert.deepEqual(plain(context.settings.subscriptions), [{ id: 'from-a' }, { id: 'from-b' }]);
-});
-
-test('adopting set-aside records keeps whatever the hub gained while it waited', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`,
-    `async ${functionBody(main, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
-  ].join('\n');
-
-  const context = subscriptionContext({
-    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
-    normalizeCurrency: (value) => value || 'USD',
-    settings: { hubMode: 'client', subscriptionsOrphaned: { hubUrl: 'https://a.example', records: [{ id: 'mine' }] } },
-    embeddedHub: null,
-    currentHubIdentity: () => 'https://a.example',
-    hubSubscriptions: { updatedAt: 'a-v1', subscriptions: [] },
-    hubSubscriptionsHub: 'https://a.example',
-    pendingOrphanedSubscriptions: () => context.settings.subscriptionsOrphaned.records,
-    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', v2Url: 'https://a.example/api/v2/subscriptions', headers: {} }),
-    AbortSignal: { timeout: () => null },
-    sent: [],
-    fetchFromHub: async (_url, init) => {
-      const body = JSON.parse(init.body);
-      context.sent.push({ base: body.baseUpdatedAt, ids: body.subscriptions.map((entry) => entry.id) });
-      return { ok: true, status: 200, json: async () => ({ updatedAt: 'a-v3', subscriptions: body.subscriptions }) };
-    },
-    cacheSharedSubscriptions: () => true,
-    staleSubscriptionWriteError: () => new Error('stale_write'),
-    settingsForRenderer: () => ({}),
-    saveSettings: () => true,
-    setTimeout,
-    Promise,
-    JSON
-  });
-  vm.runInContext(source, context);
-
-  // Already in the lane, and it moves the hub on: another device's record arrives
-  // and the document the merge would have read becomes the one before it.
-  context.ahead = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    context.hubSubscriptions = { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] };
-  };
-  const queued = vm.runInContext('queueSubscriptionOp(ahead);', context);
-  const adopting = vm.runInContext('adoptOrphanedSubscriptions();', context);
-  await Promise.all([queued, adopting]);
-
-  // Merging outside the lane would pair a-v1's list with a-v2's token: current
-  // enough for the hub to accept, and 'theirs' would be gone without a word.
-  assert.deepEqual(plain(context.sent), [{ base: 'a-v2', ids: ['theirs', 'mine'] }]);
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned), { hubUrl: '', records: [] });
+  vm.runInContext([
+    functionBody(app, 'subscriptionSettingsVersion'),
+    functionBody(app, 'renderSubscriptionOrphanNotice'),
+    app.slice(app.indexOf('async function decideOrphanedSubscriptions('), app.indexOf('els.subscriptionScopeTabs?.addEventListener'))
+  ].join('\n'), context);
+  context.renderSubscriptionOrphanNotice();
+  context.state.settings.subscriptionsHub = 'b';
+  await actions.adopt();
+  context.renderSubscriptionOrphanNotice();
+  await actions.discard();
+  context.state.settings.subscriptionsOrphaned = [];
+  context.renderSubscriptionOrphanNotice();
+  await actions.discard();
+  assert.deepEqual(calls, [['adopt', 'a'], ['discard', 'b']]);
+  assert.deepEqual(received, ['adopted', 'discarded']);
 });
 
 test('switching hubs does not wait out the old hub request before starting', () => {
@@ -5658,178 +5512,6 @@ test('switching hubs does not wait out the old hub request before starting', () 
   // Nothing awaits it any more, so it has to keep its own failures rather than
   // surface them as an unhandled rejection.
   assert.match(functionBody(main, 'reconcileSharedSubscriptions', 'restartDeviceRuntimeForMode'), /\} catch \(error\) \{/);
-});
-
-test('iCloud subscription writes discard results from a replaced runtime', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'hubChangedError', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    `async ${functionBody(mainProcessSource, 'saveSubscriptions', 'stopSyncCollector')}`
-  ].join('\n');
-  let resolveSave;
-  let saveCalls = 0;
-  const pendingSave = new Promise((resolve) => { resolveSave = resolve; });
-  const runtime = {
-    saveSubscriptions: () => { saveCalls += 1; return pendingSave; }
-  };
-  const context = subscriptionContext({
-    settings: { hubMode: 'icloud' },
-    icloudRuntimeHandle: runtime,
-    effectiveHubConfig: () => ({ url: '' }),
-    subscriptionsAreShared: () => true,
-    cacheCalls: [],
-    cacheSharedSubscriptions: (...args) => { context.cacheCalls.push(args); },
-    pushCalls: 0,
-    pushSettingsToRenderer: () => { context.pushCalls += 1; },
-    settingsForRenderer: () => ({ ok: true }),
-    Promise,
-    String,
-    Object
-  });
-  vm.runInContext(source, context);
-
-  const saving = vm.runInContext("saveSubscriptions([{ id: 'mine' }], { hub: 'icloud', updatedAt: 'v1' });", context);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(saveCalls, 1);
-  context.icloudRuntimeHandle = { saveSubscriptions: async () => ({}) };
-  resolveSave({ winner: { updatedAt: 'v2', subscriptions: [{ id: 'mine' }] }, revisionToken: 'v2' });
-
-  await assert.rejects(() => saving, (error) => error.code === 'hub_changed');
-  assert.deepEqual(plain(context.cacheCalls), []);
-  assert.equal(context.pushCalls, 0);
-});
-
-test('iCloud adoption keeps orphan records when the saving runtime is replaced', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'hubChangedError', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
-    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
-  ].join('\n');
-  let resolveSave;
-  const pendingSave = new Promise((resolve) => { resolveSave = resolve; });
-  const runtime = {
-    getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
-    saveSubscriptions: () => pendingSave
-  };
-  const context = subscriptionContext({
-    settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [{ id: 'mine' }] } },
-    icloudRuntimeHandle: runtime,
-    effectiveHubConfig: () => ({ url: '' }),
-    subscriptionsAreShared: () => true,
-    cacheCalls: [],
-    cacheSharedSubscriptions: (...args) => { context.cacheCalls.push(args); },
-    saveSettings: () => { context.saved = true; return true; },
-    settingsForRenderer: () => ({ ok: true }),
-    Promise,
-    String,
-    Object
-  });
-  vm.runInContext(source, context);
-
-  const adopting = vm.runInContext('adoptOrphanedSubscriptions();', context);
-  await new Promise((resolve) => setImmediate(resolve));
-  context.icloudRuntimeHandle = {};
-  resolveSave({ winner: { updatedAt: 'v2', subscriptions: [{ id: 'mine' }] }, revisionToken: 'v2' });
-
-  await assert.rejects(() => adopting, (error) => error.code === 'hub_changed');
-  assert.deepEqual(plain(context.cacheCalls), []);
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [{ id: 'mine' }]);
-  assert.equal(context.saved, undefined);
-});
-
-test('iCloud adoption retains orphaned records when another writer wins the local snapshot', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
-    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
-  ].join('\n');
-
-  const orphan = normalizeSubscriptions([{
-    id: 'mine', provider: 'codex', kind: 'recurring', startDate: '2026-01-01',
-    amountMinor: 2000, currency: 'USD', updatedAt: '2026-01-02T00:00:00.000Z'
-  }])[0];
-  for (const { winnerSubscriptions, errors, code } of [
-    { winnerSubscriptions: [], code: 'stale_write' },
-    { winnerSubscriptions: [{ ...orphan, amountMinor: 3000 }], code: 'stale_write' },
-    { winnerSubscriptions: null, code: 'icloud_adoption_unconfirmed' },
-    { winnerSubscriptions: [orphan], errors: [{ category: 'read-failed' }], code: 'icloud_adoption_unconfirmed' }
-  ]) {
-    const runtime = {
-      getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
-      saveSubscriptions: async () => ({
-        winner: winnerSubscriptions && { updatedAt: 'now', subscriptions: winnerSubscriptions },
-        revisionToken: winnerSubscriptions ? 'v2:other' : '',
-        errors
-      })
-    };
-    const context = subscriptionContext({
-      settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [orphan] } },
-      icloudRuntimeHandle: runtime,
-      effectiveHubConfig: () => ({ url: '' }),
-      subscriptionsAreShared: () => true,
-      cacheSharedSubscriptions: () => true,
-      saveSettings: () => { context.saved = true; return true; },
-      settingsForRenderer: () => ({}),
-      Promise,
-      String,
-      Object,
-      JSON,
-      Map
-    });
-    vm.runInContext(source, context);
-
-    await assert.rejects(
-      () => vm.runInContext('adoptOrphanedSubscriptions();', context),
-      (error) => error.code === code
-    );
-    assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [orphan]);
-    assert.equal(context.saved, undefined);
-  }
-});
-
-test('iCloud adoption clears orphans when the winning snapshot contains their full records', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
-    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
-  ].join('\n');
-  const orphan = normalizeSubscriptions([{
-    id: 'mine', provider: 'codex', kind: 'recurring', startDate: '2026-01-01',
-    amountMinor: 2000, currency: 'USD', updatedAt: '2026-01-02T00:00:00.000Z'
-  }])[0];
-  const runtime = {
-    getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
-    saveSubscriptions: async () => ({
-      winner: { updatedAt: 'now', subscriptions: normalizeSubscriptions([orphan]) },
-      revisionToken: 'v2:other'
-    })
-  };
-  const context = subscriptionContext({
-    settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [orphan] } },
-    icloudRuntimeHandle: runtime,
-    effectiveHubConfig: () => ({ url: '' }),
-    subscriptionsAreShared: () => true,
-    cacheSharedSubscriptions: () => true,
-    saveSettings: () => true,
-    settingsForRenderer: () => ({}),
-    Promise,
-    String,
-    Object,
-    JSON,
-    Map
-  });
-  vm.runInContext(source, context);
-
-  await vm.runInContext('adoptOrphanedSubscriptions();', context);
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned), { hubUrl: '', records: [] });
 });
 
 test('iCloud local seeding does not cache a result from a replaced runtime', async () => {

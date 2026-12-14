@@ -4279,6 +4279,8 @@ function renderSubscriptionOrphanNotice() {
   const notice = els.subscriptionOrphanNotice;
   if (!notice) return;
   const orphans = state.settings?.subscriptionsOrphaned || [];
+  // A settings push may have arrived before this notice is repainted.
+  state.subscriptionOrphanHub = orphans.length ? subscriptionSettingsVersion().hub : null;
   notice.classList.toggle('hidden', orphans.length === 0);
   if (orphans.length === 0) return;
   if (els.subscriptionOrphanText) {
@@ -16289,30 +16291,19 @@ els.subscriptionAddToggle?.addEventListener('click', () => {
   }
   closeSubscriptionEditor();
 });
-els.subscriptionOrphanAdopt?.addEventListener('click', async () => {
+async function decideOrphanedSubscriptions(action) {
+  if (state.subscriptionOrphanHub == null) return;
   try {
-    applySubscriptionSettings(await window.tokenMonitor.adoptOrphanedSubscriptions());
-    state.subscriptionSyncError = '';
-  } catch (error) {
-    // The records stay set aside on failure — they are only cleared once the
-    // shared list has actually accepted them.
-    state.subscriptionSyncError = subscriptionWriteErrorKey(error);
-    try { applySubscriptionSettings(await window.tokenMonitor.getSettings()); } catch (_) {}
-  }
-  renderSubscriptionSettings();
-});
-els.subscriptionOrphanDiscard?.addEventListener('click', async () => {
-  try {
-    applySubscriptionSettings(await window.tokenMonitor.discardOrphanedSubscriptions());
-    // A discard that worked resolves whatever the failed adopt was complaining
-    // about; leaving the message up would describe a state that is over.
+    applySubscriptionSettings(await action(state.subscriptionOrphanHub));
     state.subscriptionSyncError = '';
   } catch (error) {
     state.subscriptionSyncError = subscriptionWriteErrorKey(error);
     try { applySubscriptionSettings(await window.tokenMonitor.getSettings()); } catch (_) {}
   }
   renderSubscriptionSettings();
-});
+}
+els.subscriptionOrphanAdopt?.addEventListener('click', () => decideOrphanedSubscriptions(window.tokenMonitor.adoptOrphanedSubscriptions));
+els.subscriptionOrphanDiscard?.addEventListener('click', () => decideOrphanedSubscriptions(window.tokenMonitor.discardOrphanedSubscriptions));
 els.subscriptionScopeTabs?.addEventListener('click', (event) => {
   const tab = event.target.closest('.tab[data-scope]');
   if (!tab || tab.dataset.scope === state.subscriptionsHeroScope) return;
