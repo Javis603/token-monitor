@@ -15,6 +15,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(root, 'source'), target = path.join(root, 'dist'), plugin = path.join(source, 'plugins/quota-alerts');
   fs.mkdirSync(path.dirname(plugin), { recursive: true });
+  fs.cpSync(path.resolve(__dirname, '../../plugins/model-intelligence'), path.join(source, 'plugins/model-intelligence'), { recursive: true });
   fs.cpSync(path.resolve(__dirname, '../../plugins/quota-alerts'), plugin, { recursive: true });
   fs.cpSync(path.resolve(__dirname, '../../plugins/openai-api-credit'), path.join(source, 'plugins/openai-api-credit'), { recursive: true });
   let sequence = 0;
@@ -36,7 +37,7 @@ function fixture(t) {
 
 test('build uses the actual manifest, package parser, automation label and all localized packaged notes', t => {
   const f = fixture(t), built = f.build(), entry = built.index.plugins[0], version = entry.versions[0];
-  assert.equal(built.index.plugins.length, 2);
+  assert.equal(built.index.plugins.length, 3);
   const bytes = fs.readFileSync(built.file), pkg = parsePackage(bytes, { checkCompatibility: false });
   parseIndex(fs.readFileSync(path.join(built.output, 'catalog.json')));
   assert.equal(version.sha256, digest(bytes));
@@ -169,4 +170,21 @@ test('official distribution includes OpenAI with its native presentation and pac
     assert.ok(pkg.files[name.replace('CHANGELOG', 'README')]);
   }
   assert.ok(pkg.files['assets/limits.png']);
+});
+
+test('Model Intelligence ships as a Dashboard page with localized documentation and offline scores', t => {
+  const built = fixture(t).build();
+  const entry = built.index.plugins.find(plugin => plugin.id === 'model-intelligence');
+  assert.ok(entry?.identityIcon);
+  const version = entry.versions[0];
+  const pkg = parsePackage(fs.readFileSync(path.join(built.output, `model-intelligence-${version.version}.tmplugin`)), { checkCompatibility: false });
+  assert.equal(version.sha256, pkg.hash);
+  assert.deepEqual(version.types, ['page']);
+  assert.ok(pkg.manifest);
+  assert.deepEqual(pkg.manifest.views[0].defaultSurfaces, ['dashboardPage']);
+  assert.ok(pkg.files['snapshot.mjs']);
+  for (const locale of [...Object.keys(CHANGELOG_FILES), 'es']) {
+    assert.ok(version.changelog[locale]);
+    assert.ok(pkg.files[path.basename(entry.readmePaths[locale])]);
+  }
 });
