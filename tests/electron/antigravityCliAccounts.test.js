@@ -1,0 +1,306 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { CredentialStore, writePrivateJsonAtomic } = require('../../src/shared/credentialStore');
+const { createAntigravityCliAccountService } = require('../../src/electron/providers/antigravity/cliAccountService');
+const { createCliCredentialStore, parseCliCredential, credentialError } = require('../../src/electron/providers/antigravity/cliCredentials');
+
+function login(email, accessToken = 'fixture-access') {
+  return {
+    auth_method: 'consumer', id_token_email: email,
+    token: { access_token: accessToken, refresh_token: `fixture-refresh-${email}` }
+  };
+}
+
+function fixture(t, options = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-accounts-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const tokenFile = path.join(root, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+  const credentialStore = new CredentialStore(path.join(root, 'widget'));
+  const loginStore = createCliCredentialStore({ home: root, env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' }, ...options });
+  let refreshes = 0;
+  const storage = {
+    isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptString: value => Buffer.from(value).reverse(), decryptString: bytes => bytes.reverse().toString()
+  };
+  const service = createAntigravityCliAccountService({ storage, readEmail: options.readEmail, getCredentialStore: () => credentialStore, loginStore,
+    login: options.login || (async () => {
+      const credential = parseCliCredential((await loginStore.read()).contents);
+      if (!credential) throw credentialError('cliNoLogin');
+      return credential;
+    }),
+    onSwitched: () => { refreshes++; } });
+  return { tokenFile, credentialStore, storage, service, refreshes: () => refreshes };
+}
+
+test('saves CLI accounts, restores a selected login, and preserves the departing login', async (t) => {
+  const { service, tokenFile, credentialStore, refreshes } = fixture(t);
+  const first = login('alice@example.test');
+  const second = login('bob@example.test');
+  credentialStore.writeAntigravityCredential('linked-google', { refreshToken: 'fixture-linked' });
+
+  writePrivateJsonAtomic(tokenFile, first);
+  const savedFirst = await service.addAccount();
+  assert.equal(savedFirst.ok, true);
+  assert.equal(savedFirst.accounts[0].accountEmail, first.id_token_email);
+  assert.equal(savedFirst.activeId, savedFirst.accounts[0].id);
+  assert.doesNotMatch(fs.readFileSync(credentialStore.filePath, 'utf8'), /fixture-access|fixture-refresh/);
+  assert.doesNotMatch(JSON.stringify(savedFirst), /fixture-access|fixture-refresh/);
+
+  writePrivateJsonAtomic(tokenFile, second);
+  const savedSecond = await service.addAccount();
+  assert.equal(savedSecond.accounts.length, 2);
+  assert.equal(savedSecond.activeId, savedSecond.accounts[1].id);
+  const renewedSecond = login(second.id_token_email, 'fixture-renewed');
+  writePrivateJsonAtomic(tokenFile, renewedSecond);
+
+  const switched = await service.switchTo(savedFirst.activeId);
+  assert.equal(switched.activeId, savedFirst.activeId);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), first);
+  assert.equal(refreshes(), 1);
+  assert.equal((await service.switchTo(savedSecond.activeId)).activeId, savedSecond.activeId);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewedSecond);
+  assert.equal(refreshes(), 2);
+  assert.deepEqual(credentialStore.readAntigravityCredential('linked-google'), { refreshToken: 'fixture-linked' });
+
+  const removed = await service.remove(savedSecond.activeId);
+  assert.deepEqual(removed.accounts.map(row => row.accountEmail), [first.id_token_email]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewedSecond);
+});
+
+test('refuses to overwrite a changed keyring login and confirms where the next launch will read', async (t) => {
+  const initial = JSON.stringify(login('alice@example.test'));
+  const next = JSON.stringify(login('bob@example.test'));
+  const concurrent = JSON.stringify(login('charlie@example.test'));
+  let contents = initial;
+  let reads = 0;
+  let changeAt = -1;
+  const writes = [];
+  const keyring = {
+    read: () => ++reads === changeAt ? (contents = concurrent) : contents,
+    write: (value) => { writes.push(value); contents = value; }
+  };
+  const { service, tokenFile } = fixture(t, { env: {}, platform: 'darwin', keyring });
+  const first = await service.addAccount();
+  contents = next;
+  const second = await service.addAccount();
+  assert.equal(second.ok, true);
+  writePrivateJsonAtomic(tokenFile, login('file@example.test'));
+  changeAt = reads + 2;
+  assert.deepEqual(await service.switchTo(first.activeId), { ok: false, errorCode: 'cliLoginChanged' });
+  assert.deepEqual(writes, []);
+  assert.equal(contents, concurrent);
+
+  assert.equal((await service.switchTo(first.activeId)).activeId, first.activeId);
+  assert.deepEqual(writes, [initial]);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).id_token_email, 'file@example.test');
+});
+
+test('allows restoring a saved sign-in after logout and preserves an unsupported sign-in', async (t) => {
+  const { service, tokenFile } = fixture(t);
+  assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'cliNoLogin' });
+  const first = login('alice@example.test');
+  writePrivateJsonAtomic(tokenFile, first);
+  const saved = await service.addAccount();
+  const business = { ...login('business@example.test'), auth_method: 'enterprise' };
+  writePrivateJsonAtomic(tokenFile, business);
+  assert.deepEqual(await service.switchTo(saved.activeId), { ok: false, errorCode: 'cliNoLogin' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), business);
+
+  fs.unlinkSync(tokenFile);
+  assert.equal((await service.switchTo(saved.activeId)).activeId, saved.activeId);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), first);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
+});
+
+test('does not switch the keyring while agy is temporarily using its fallback', async (t) => {
+  const native = JSON.stringify(login('alice@example.test'));
+  const keyring = { read: () => native, write: () => assert.fail('unexpected write') };
+  const { service, tokenFile } = fixture(t, { env: {}, platform: 'darwin', keyring });
+  const marker = path.join(path.dirname(tokenFile), 'cache', 'antigravity-keyring-unavailable');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, 'fixture');
+  assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'cliStoreUnavailable' });
+  const expired = new Date(Date.now() - 61 * 60 * 1000);
+  fs.utimesSync(marker, expired, expired);
+  assert.equal((await service.addAccount()).ok, true);
+});
+
+test('detects an unsaved login without opening the keyring or persisting the account', async t => {
+  let email = 'first@example.test';
+  const { service, credentialStore } = fixture(t, {
+    readEmail: async () => email,
+    env: {}, platform: 'darwin', keyring: { read: () => assert.fail('unexpected keyring access') }
+  });
+  const first = await service.state();
+  assert.equal(first.activeEmail, email);
+  assert.deepEqual(first.accounts, []);
+  email = 'second@example.test';
+  const second = await service.state();
+  assert.equal(second.activeEmail, email);
+  assert.notEqual(second.activeId, first.activeId);
+  email = null;
+  assert.equal((await service.state()).activeId, null);
+  assert.equal(fs.existsSync(credentialStore.filePath), false);
+});
+
+test('uses the CLI status flag only when advertised and accepts only an explicit Google login', async t => {
+  const { readAntigravityCliEmail } = require('../../src/shared/providers/antigravity/cliQuota');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-status-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  let help = 'Usage: agy login';
+  let status = 'Signed in as Alice@Example.test (Google OAuth).\n';
+  const commands = [];
+  const deps = {
+    env: { PATH: dir },
+    execFile(_command, args, _options, callback) {
+      commands.push(args);
+      queueMicrotask(() => args[0] === 'help' ? callback(null, '', help) : callback(null, status, ''));
+      return {};
+    }
+  };
+  assert.equal(await readAntigravityCliEmail(deps), null);
+  assert.deepEqual(commands, [['help', 'login']]);
+  help += '\n  --status    Check authentication status';
+  assert.equal(await readAntigravityCliEmail(deps), 'alice@example.test');
+  assert.deepEqual(commands.at(-1), ['login', '--status']);
+  status = 'Could not verify alice@example.test';
+  assert.equal(await readAntigravityCliEmail(deps), null);
+});
+
+test('an unavailable encryption backend never replaces the CLI login or stores a plaintext fallback', async t => {
+  const { service, tokenFile, storage, credentialStore } = fixture(t);
+  const first = login('alice@example.test');
+  writePrivateJsonAtomic(tokenFile, first);
+  storage.isEncryptionAvailable = () => false;
+  assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'credentialStorageUnavailable' });
+  assert.equal(fs.existsSync(credentialStore.filePath), false);
+  storage.isEncryptionAvailable = () => true;
+  const saved = await service.addAccount();
+  const second = login('bob@example.test');
+  writePrivateJsonAtomic(tokenFile, second);
+  storage.isEncryptionAvailable = () => false;
+  assert.deepEqual(await service.switchTo(saved.activeId), { ok: false, errorCode: 'credentialStorageUnavailable' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), second);
+});
+
+test('the switcher keeps an externally signed-in account when leaving it and verifies the next login', async t => {
+  const { service, tokenFile } = fixture(t);
+  writePrivateJsonAtomic(tokenFile, login('alice@example.test'));
+  const saved = await service.addAccount();
+  writePrivateJsonAtomic(tokenFile, login('bob@example.test'));
+  const external = await service.state();
+  assert.equal(external.activeEmail, 'bob@example.test');
+  assert.equal(external.accounts.length, 1);
+  const result = await service.switchTo(saved.activeId);
+  assert.equal(result.accounts.length, 2);
+  assert.equal(result.activeEmail, 'alice@example.test');
+  assert.equal((await service.switchTo(external.activeId)).activeEmail, 'bob@example.test');
+});
+
+test('browser login isolates the agy home, saves the new account and leaves the live account untouched', async t => {
+  const { EventEmitter } = require('node:events');
+  const { loginWithAgy } = require('../../src/electron/providers/antigravity/cliLogin');
+  const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
+  let temporaryHome;
+  const { service, tokenFile, credentialStore, refreshes } = fixture(t, {
+    login: signal => loginWithAgy(signal, {
+      env: { PATH: path.dirname(tokenFile), GEMINI_HOME: 'live', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'false' },
+      spawnCli(command, args, { cwd, env }) {
+        assert.equal(path.dirname(command), path.dirname(tokenFile));
+        assert.deepEqual(args, ['login']);
+        assert.equal(cwd, env.HOME);
+        assert.equal(cwd, env.USERPROFILE);
+        assert.equal(env.GEMINI_HOME, undefined);
+        assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+        temporaryHome = cwd;
+        const file = path.join(cwd, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+        writePrivateJsonAtomic(file, login('legacy@example.test'));
+        writePrivateJsonAtomic(file + '-unified', login('bob@example.test'));
+        fs.writeFileSync(file + '-unified-session', '');
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit('close', 0));
+        return child;
+      }
+    })
+  });
+  const a = login('alice@example.test');
+  writePrivateJsonAtomic(tokenFile, a);
+  fs.writeFileSync(path.join(path.dirname(tokenFile), process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  const result = await service.addAccount();
+  assert.equal(result.ok, true);
+  assert.equal(fs.existsSync(temporaryHome), false);
+  assert.equal(result.activeAccountKey, accountKey(a.id_token_email));
+  assert.deepEqual(result.accounts.map(row => row.accountEmail), ['bob@example.test']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), a);
+  assert.doesNotMatch(JSON.stringify(result) + fs.readFileSync(credentialStore.filePath, 'utf8'), /fixture-access|fixture-refresh/);
+  assert.equal(refreshes(), 0);
+  const switched = await service.switchTo(result.accounts[0].id);
+  assert.equal(switched.activeEmail, 'bob@example.test');
+  assert.equal(switched.accounts.length, 2);
+  assert.equal((await service.switchTo(result.activeId)).activeEmail, a.id_token_email);
+});
+
+test('cancelling an isolated login rejects a duplicate and discards even a late success', async t => {
+  let finish;
+  const { service, credentialStore } = fixture(t, {
+    login: signal => new Promise(resolve => {
+      finish = () => {
+        assert.equal(signal.aborted, true);
+        resolve(parseCliCredential(JSON.stringify(login('alice@example.test'))));
+      };
+    })
+  });
+  const pending = service.addAccount();
+  assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'loginInProgress' });
+  service.cancelLogin();
+  finish();
+  assert.deepEqual(await pending, { ok: false, errorCode: 'cancelled' });
+  assert.equal(fs.existsSync(credentialStore.filePath), false);
+});
+
+test('a changed agy session marker invalidates replacement even with identical contents', async t => {
+  const { tokenFile } = fixture(t);
+  const store = createCliCredentialStore({ home: path.resolve(tokenFile, '../../..'), env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' } });
+  const a = login('alice@example.test');
+  writePrivateJsonAtomic(tokenFile, a);
+  writePrivateJsonAtomic(tokenFile + '-unified', a);
+  const old = await store.read();
+  fs.writeFileSync(tokenFile + '-unified-session', '');
+  const b = JSON.stringify(login('bob@example.test'));
+  await assert.rejects(store.replace(old, b), { code: 'cliLoginChanged' });
+  await store.replace(await store.read(), b);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), a);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile + '-unified', 'utf8')), JSON.parse(b));
+});
+
+test('agy cancellation, timeout and unsuccessful exit clean the temporary login home', async t => {
+  const { EventEmitter } = require('node:events');
+  const { loginWithAgy } = require('../../src/electron/providers/antigravity/cliLogin');
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-command-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  for (const code of ['cancelled', 'TIMEOUT', 'loginFailed']) {
+    const controller = new AbortController();
+    let home;
+    const result = loginWithAgy(controller.signal, {
+      env: { PATH: bin }, timeoutMs: 100,
+      spawnCli(_command, _args, { cwd }) {
+        home = cwd;
+        const child = new EventEmitter();
+        child.kill = () => queueMicrotask(() => child.emit('close', null));
+        if (code === 'cancelled') queueMicrotask(() => controller.abort());
+        if (code === 'loginFailed') queueMicrotask(() => child.emit('close', 1));
+        return child;
+      }
+    });
+    await assert.rejects(result, { code });
+    assert.ok(home);
+    assert.equal(fs.existsSync(home), false);
+  }
+});

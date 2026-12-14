@@ -7,6 +7,11 @@
 const GROUPED_QUOTA_LABEL = /^(.+) (?:5-hour|weekly)$/i;
 const QUOTA_GROUP_ORDER = ['gemini', 'gemini 4 argon', 'claude/gpt'];
 
+/** @param {string} deviceId */
+function cliDeviceKeyParts(deviceId) {
+  return ['antigravity', 'agy-cli', deviceId];
+}
+
 /** @param {string} name */
 function quotaGroupRank(name) {
   const rank = QUOTA_GROUP_ORDER.indexOf(name.toLowerCase());
@@ -41,6 +46,7 @@ function aggregateKey(row, key, configured) {
 /** @param {any} row @param {string} key */
 function collapseKey(row, key) { return key; }
 module.exports = {
+  cliDeviceKeyParts,
   windowRank,
   aggregateKey,
   collapseKey,

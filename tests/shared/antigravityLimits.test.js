@@ -32,6 +32,10 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
         queueMicrotask(() => callback(null, version));
         return { kill: () => {} };
       }
+      if (args[0] === 'help') {
+        queueMicrotask(() => callback(null, 'Usage: agy login'));
+        return { kill: () => {} };
+      }
       const expectedArgs = version === '1.5.21'
         ? ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull]
         : ['usage', '--json'];

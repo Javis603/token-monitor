@@ -716,7 +716,27 @@ function defaultLimitProviders() {
 }
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
+const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
 let antigravityAccountsOwner;
+let antigravityCliAccountsOwner;
+function antigravityCliAccountService() {
+  return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
+    getCredentialStore: ensureCredentialStore,
+    storage: require('electron').safeStorage,
+    login: async signal => require('./providers/antigravity/cliLogin').loginWithAgy(signal, {
+      env: await resolveLimitsCliEnv(process.env, signal)
+    }),
+    readEmail: () => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv }),
+    onSwitching: () => {
+      if (settings?.antigravityQuotaSource === 'oauth') return;
+      deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', source: 'cli' }, 'system-account-switch');
+    },
+    onSwitched: () => {
+      if (settings?.antigravityQuotaSource === 'oauth') return;
+      void queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch').catch(() => {});
+    }
+  });
+}
 function antigravityAccountService() {
   return antigravityAccountsOwner ||= createAntigravityAccountService({
     slotPersistence: ordinarySlotPersistence('antigravity'),
@@ -927,6 +947,7 @@ function electronLimitsDeps() {
   return {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
+    antigravityCliQuota: deps => antigravityCliAccountService().readQuota(deps),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
@@ -6573,6 +6594,7 @@ function reconfigureUsageRuntimeForMode() {
 // really gone before a new one starts on the same paths.
 function stopAll() {
   disposePluginRuntime();
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
@@ -9177,6 +9199,11 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
+  ipcMain.handle('antigravity:cliAccounts', () => antigravityCliAccountService().state());
+  ipcMain.handle('antigravity:addCliAccount', () => antigravityCliAccountService().addAccount());
+  ipcMain.handle('antigravity:cancelCliLogin', () => antigravityCliAccountsOwner?.cancelLogin());
+  ipcMain.handle('antigravity:switchCliAccount', (_event, id) => antigravityCliAccountService().switchTo(id));
+  ipcMain.handle('antigravity:removeCliAccount', (_event, id) => antigravityCliAccountService().remove(id));
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);
@@ -9499,6 +9526,7 @@ app.on('before-quit', () => {
   limitsHistoryStore?.closeSync();
   // An updater can abort this quit; subsequent reads need an open store.
   limitsHistoryStore = null;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
   resetMacWidgetReloadThrottle();
