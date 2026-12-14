@@ -63,30 +63,39 @@ test('App all-time adapter never promotes remote Month detail; scopes and mixed 
     } finally { service.dispose(); }
   }
 });
-function subscriptionContext() {
-  const context = { settings: { hubMode: 'client', subscriptions: [], subscriptionsCacheHub: 'fixture' }, hubSubscriptions: { updatedAt: 'one', subscriptions: [{ id: 'sub', provider: 'codex', amountMinor: 100 }] }, hubSubscriptionsHub: 'fixture', currentHubIdentity: () => context.settings.hubMode === 'local' ? '' : 'fixture', persistSubscriptionState: () => true, saveSettings: () => true, settingsForRenderer: () => ({}), subscriptionDisplay: { normalizeSubscriptions: list => list }, normalizeCurrency: x => x, hubChangedError: () => new Error('hub changed') };
-  vm.createContext(context);
-  context.localSubscriptionsVersion = '';
-  context.localSubscriptionsSeq = 0;
-  vm.runInContext(['subscriptionsAreShared', 'subscriptionsDocumentFor', 'effectiveSubscriptions', 'cacheSharedSubscriptions', 'saveLocalSubscriptions'].map(functionSource).join('\n'), context);
-  return context;
-}
 for (const mode of ['remote', 'local']) test(`canonical ${mode} subscription commit republishes without stats and delivers invalidation`, async () => {
-  const context = subscriptionContext();
-  if (mode === 'local') { context.settings.hubMode = 'local'; context.settings.subscriptions = context.hubSubscriptions.subscriptions; }
+  const { createDesktopSubscriptions } = require('../../src/electron/subscriptions/runtime.mts');
+  const remote = mode === 'remote';
+  const entry = { id: 'sub', provider: 'codex', amountMinor: 100, startDate: '2026-01-01', currency: 'USD' };
+  let url = remote ? 'https://fixture.example' : '';
+  const settings = { hubMode: remote ? 'client' : 'local', subscriptions: [entry], subscriptionsCacheHub: url, subscriptionsOrphaned: [] };
+  let saveOk = true;
+  let leave = false;
   const service = createBusinessDataService();
   const stats = { updatedAt: new Date().toISOString() };
   let publishes = 0;
-  context.pluginRuntime = { refreshBusinessData() { publishes++; service.publish(stats, { subscriptions: context.effectiveSubscriptions() }); } };
-  context.pluginRuntime.refreshBusinessData();
+  function refreshBusinessData() {
+    publishes++;
+    service.publish(stats, { subscriptions: api.read() });
+  }
+  const next = [{ ...entry, amountMinor: 900 }];
+  const api = createDesktopSubscriptions({
+    getSettings: () => settings, saveSettings: () => saveOk, refreshBusinessData,
+    effectiveHubConfig: () => ({ url }), embeddedHub: () => null, cloudRuntime: () => null,
+    pushSettingsToRenderer: () => assert.fail(),
+    async fetchFromHub() {
+      if (leave) url = 'https://other.example';
+      return Response.json(leave ? { updatedAt: 'three', subscriptions: [] } : { updatedAt: 'two', subscriptions: next });
+    }
+  });
+  refreshBusinessData();
   const q = { version: 1, resource: 'subscriptions' }, events = [];
   service.subscribe('owner', q, () => auth, event => events.push(event));
   await flush();
   const before = await service.query(q, auth);
-  const next = [{ id: 'sub', provider: 'codex', amountMinor: 900 }];
   try {
-    if (mode === 'remote') context.cacheSharedSubscriptions({ updatedAt: 'two', subscriptions: next }, 'fixture');
-    else context.saveLocalSubscriptions(next, '');
+    if (remote) await api.refresh();
+    else await api.editor.save(next, { hub: '' });
     const after = await service.query(q, auth);
     assert.equal(after.rows[0].amountMinor, 900);
     assert.equal(before.rows[0].amountMinor, 100, 'prior DTO remains immutable');
@@ -95,11 +104,12 @@ for (const mode of ['remote', 'local']) test(`canonical ${mode} subscription com
     assert.equal(events.length, 2);
     assert.equal(events[1].type, 'invalidate');
     if (mode === 'remote') {
-      context.cacheSharedSubscriptions({ updatedAt: 'three', subscriptions: [] }, 'other');
+      leave = true;
+      await api.refresh();
       assert.equal(publishes, 2, 'off-source commits cannot republish selected data');
     } else {
-      context.saveSettings = () => false;
-      assert.throws(() => context.saveLocalSubscriptions([], 'local:1'), { code: 'write_failed' });
+      saveOk = false;
+      await assert.rejects(api.editor.save([], { hub: '', updatedAt: 'local:1' }), { code: 'write_failed' });
       assert.equal(publishes, 2, 'failed local persistence cannot publish');
     }
   } finally { service.dispose(); }

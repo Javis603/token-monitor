@@ -2,11 +2,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const test = require('node:test');
-const vm = require('node:vm');
-const { createSubscriptionOperations } = require('../../src/electron/subscriptions/operations.mts');
-const { reconcileSubscriptions } = require('../../src/electron/subscriptions/reconciliation.mts');
+const { createDesktopSubscriptions } = require('../../src/electron/subscriptions/runtime.mts');
 
 /** @typedef {{ id: string, amountMinor?: number }} Entry */
 /** @typedef {{ updatedAt: string, subscriptions: Entry[], revisionToken?: string }} List */
@@ -19,9 +16,7 @@ const url = 'https://a.example';
 
 // Exercise the real desktop lane, HTTP and embedded adapters, cache, and
 // persistence boundary. Only storage, network and receiving surfaces are fakes.
-const main = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
-const source = main.slice(main.indexOf('let hubSubscriptions = null;'), main.indexOf('function saveLocalSubscriptions('));
-
+/** @typedef {Parameters<typeof createDesktopSubscriptions>[0]} Host */
 /** @param {string} mode @param {Saved} [saved] */
 function fixture(mode, saved) {
   /** @type {Saved[]} */
@@ -38,10 +33,14 @@ function fixture(mode, saved) {
     state.writes++;
     return backend.write(list, base);
   }
-  const ctx = vm.createContext({
-    settings, pluginRuntime: null, icloudRuntimeHandle: null, AbortSignal, createSubscriptionOperations, reconcileSubscriptions,
+  /** @type {{icloudRuntimeHandle: ReturnType<Host['cloudRuntime']>}} */
+  const ctx = { icloudRuntimeHandle: null };
+  const api = createDesktopSubscriptions({
+    getSettings: () => settings,
+    refreshBusinessData() {},
     effectiveHubConfig: () => ({ url: state.url }),
-    embeddedHub: { hub: { getSubscriptions: () => backend.read(), setSubscriptions: write } },
+    cloudRuntime: () => ctx.icloudRuntimeHandle,
+    embeddedHub: () => mode === 'host' ? { getSubscriptions: () => backend.read(), setSubscriptions: write } : null,
     async fetchFromHub(/** @type {string} */ endpoint, /** @type {RequestInit} */ options) {
       if (!options.method) return Response.json(await backend.read());
       assert.equal(endpoint, url + '/api/v2/subscriptions');
@@ -64,20 +63,14 @@ function fixture(mode, saved) {
     },
     pushSettingsToRenderer() { state.pushes++; }
   });
-  vm.runInContext(source, ctx);
-  /** @type {{refreshSharedSubscriptions(options: {seedFromLocal: boolean}): Promise<boolean>,
-   * maybeAdoptSharedSubscriptionRevision(stats: {subscriptionsUpdatedAt: string}): void,
-   * queueSubscriptionOp: ReturnType<typeof createSubscriptionOperations>['queueSubscriptionOp'],
-   * pendingOrphanedSubscriptions(): Entry[], effectiveSubscriptions(): Entry[]}} */
-  const api = vm.runInContext('({refreshSharedSubscriptions, maybeAdoptSharedSubscriptionRevision, queueSubscriptionOp, pendingOrphanedSubscriptions, effectiveSubscriptions})', ctx);
   return {
-    ctx, state, backend, settings, disk,
-    refresh: (seedFromLocal = true) => api.refreshSharedSubscriptions({ seedFromLocal }),
-    pending: () => structuredClone(api.pendingOrphanedSubscriptions()),
-    visible: () => structuredClone(api.effectiveSubscriptions()),
+    ctx, state, backend, settings, disk, update: api.receiveCloud,
+    refresh: (seedFromLocal = true) => api.refresh({ seedFromLocal }),
+    pending: () => api.snapshot().subscriptionsOrphaned,
+    visible: () => api.read(),
     async notify() {
       api.maybeAdoptSharedSubscriptionRevision({ subscriptionsUpdatedAt: winner.updatedAt });
-      await api.queueSubscriptionOp(() => {});
+      await new Promise(resolve => setImmediate(resolve));
     }
   };
 }
@@ -202,13 +195,13 @@ test('iCloud distinguishes an absent winner from a deletion and ignores a replac
     reconcile: async () => {},
     getSubscriptions: () => null,
     saveSubscriptions: async () => {
-      desktop.ctx.icloudRuntimeHandle = {};
+      desktop.ctx.icloudRuntimeHandle = null;
       return { winner, revisionToken: 'former' };
     }
   };
   assert.equal(await desktop.refresh(), false);
   assert.equal(desktop.disk.length, 0);
-  const runtime = { reconcile: async () => {}, getSubscriptions: () => winner };
+  const runtime = { reconcile: async () => {}, getSubscriptions: () => winner, saveSubscriptions: async () => assert.fail() };
   desktop.ctx.icloudRuntimeHandle = runtime;
   await desktop.refresh();
   assert.deepEqual(desktop.pending(), [mine]);
@@ -223,15 +216,11 @@ test('iCloud distinguishes an absent winner from a deletion and ignores a replac
 
 test('iCloud startup callbacks wait for reconciliation, then accept explicit clears but not missing snapshots', async () => {
   const desktop = fixture('icloud');
-  const start = main.indexOf('onSubscriptions: (document) => {');
-  const end = main.indexOf('onError: ({ category })', start);
-  desktop.ctx.icloudRequestIsCurrent = () => true;
-  /** @type {(doc: List | null) => void} */
-  const update = vm.runInContext('({' + main.slice(start, end) + '}).onSubscriptions', desktop.ctx);
+  const { update } = desktop;
   update(winner);
   assert.deepEqual(desktop.visible(), [mine]);
   assert.equal(desktop.disk.length, 0);
-  desktop.ctx.icloudRuntimeHandle = { reconcile: async () => {}, getSubscriptions: () => winner };
+  desktop.ctx.icloudRuntimeHandle = { reconcile: async () => {}, getSubscriptions: () => winner, saveSubscriptions: async () => assert.fail() };
   await desktop.refresh();
   update(null);
   assert.deepEqual(desktop.visible(), [theirs]);

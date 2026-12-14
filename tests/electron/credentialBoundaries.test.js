@@ -138,9 +138,9 @@ test('main reads the current Hub, locale and managed accounts on every settings 
     mainWindow: null, windowsAppliedBackdrop: () => 'transparent', windowsBackdropFallback: () => false,
     getSyncContentRuntime: () => ({ status: () => ({ enabled: {} }) }),
     trayMenuLocale: () => locale, collectorCalendarLocale: () => 'en-GB', windowsFontContext: () => undefined,
-    effectiveSubscriptions: () => [{ id }], subscriptionsAreShared: () => !!hub,
-    currentHubIdentity: () => hub, subscriptionDocumentVersion: (/** @type {string} */ doc) => doc,
-    subscriptionsDocumentFor: (/** @type {string} */ key) => key && key + '/version', pendingOrphanedSubscriptions: () => [],
+    desktopSubscriptions: { snapshot: () => ({
+      hub, subscriptions: [{ id }], subscriptionsShared: !!hub, subscriptionsUpdatedAt: hub && hub + '/version', subscriptionsOrphaned: []
+    }) },
     codexAccountsForRenderer: () => [], antigravityAccountsForRenderer: () => [],
     workbuddyAccountsForRenderer: () => [], mimoAccountsForRenderer: () => [],
     claudeAccountService: () => ({ accounts: () => [{ id }], legacyAccount: () => null, loginStatuses: () => ({ [id]: 'ok' }) }),

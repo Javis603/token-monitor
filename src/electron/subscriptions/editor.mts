@@ -123,13 +123,15 @@ export function createSubscriptionEditor(host: Host) {
 }
 
 type Delivery = {
+  editor: ReturnType<typeof createSubscriptionEditor>;
+  currentHubIdentity(): string;
   settingsForRenderer(): object;
   syncDockSurfaces(settings: object): void;
   windows(): ({ isDestroyed(): boolean; webContents: Pick<WebContents, 'send'> } | null)[];
 };
 
-export function registerSubscriptionIpc(ipcMain: Pick<IpcMain, 'handle'>, host: Host & Delivery) {
-  const editor = createSubscriptionEditor(host);
+export function registerSubscriptionIpc(ipcMain: Pick<IpcMain, 'handle'>, host: Delivery) {
+  const { editor } = host;
 
   // The sender consumes the reply or re-reads on rejection. Echoing a push
   // to it would repaint the editor while the user is working.
