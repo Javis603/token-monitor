@@ -1,10 +1,10 @@
 import type { IpcMain, WebContents } from 'electron';
 import type { createSubscriptionOperations } from './operations.mts';
 
-type RecordWithId = { id: string };
-type Document = { subscriptions: RecordWithId[]; updatedAt?: string; revisionToken?: string };
+export type RecordWithId = { id: string };
+export type Document = { subscriptions: RecordWithId[]; updatedAt?: string; revisionToken?: string };
 type Edit = { list: unknown; version: string } | { orphans: RecordWithId[] };
-type CloudRuntime = {
+export type CloudRuntime = {
   getSubscriptions(): Document | null;
   saveSubscriptions(list: unknown, revision: string): Promise<{
     winner?: Document | null; revisionToken?: string; errors?: unknown[];

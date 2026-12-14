@@ -254,6 +254,7 @@ const { stepfunToken } = require('../shared/providers/stepfun/limits');
 // row behind. When ownership of the key changes, the whole provider is rebuilt.
 
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
+const { reconcileSubscriptions } = require('./subscriptions/reconciliation.mts');
 const { registerSubscriptionIpc } = require('./subscriptions/editor.mts');
 const { createSubscriptionOperations } = require('./subscriptions/operations.mts');
 const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
@@ -3123,41 +3124,29 @@ async function fetchSharedSubscriptions() {
   return response.json();
 }
 
-// The 409 body is the hub's current list, worth caching — but only while this is
-// still the newest operation. A late rejection carrying an older document would
-// otherwise overwrite a write that has already landed.
-function staleSubscriptionWriteError(current, hub) {
-  const error = new Error('stale_write');
-  error.code = 'stale_write';
-  if (current && subscriptionOpIsCurrent(hub)) error.refreshed = cacheSharedSubscriptions(current, hub);
-  return error;
-}
-
-// Takes the hub and the base rather than reading either. The identity is the one
-// this write was queued against; the base is the version the list was built from,
-// which is the whole meaning of the token. Reading it here instead would answer
-// "the newest version this process knows of", and pairing that with a list made
-// from an older one is a write the hub has no way to refuse: the token is
-// current, so it accepts, and whatever arrived in between is gone.
+// Explicit edits must carry the version the user saw. Initial seeding
+// instead uses the version just read, without installing a temporary cache.
 async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
-  // Which makes the base worth checking, not just carrying. A list built on a
-  // version this process has already moved past is stale for exactly the reason
-  // another device's write is, and the answer is the same one the hub would give:
-  // re-read and redo. Held nothing for this hub and the caller claims a version,
-  // and they read it somewhere else — another hub, before a switch back to this
-  // one — which is not a version of this list at all.
   if (baseUpdatedAt !== (subscriptionsDocumentFor(hub)?.updatedAt || '')) {
     throw Object.assign(new Error('stale_write'), { code: 'stale_write' });
   }
-  if (settings.hubMode === 'host' && embeddedHub) {
-    try {
-      const stored = await embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
-      if (subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(stored, hub);
-      return;
-    } catch (error) {
-      if (error.code === 'stale_write') throw staleSubscriptionWriteError(error.current, hub);
-      throw error;
+  let stored;
+  try {
+    stored = await putSharedSubscriptions(list, baseUpdatedAt);
+  } catch (error) {
+    if (error.code === 'stale_write' && error.current && subscriptionOpIsCurrent(hub)) {
+      error.refreshed = cacheSharedSubscriptions(error.current, hub);
     }
+    throw error;
+  }
+  if (subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(stored, hub);
+}
+
+// Both transports return the stored document or reject with the winning
+// document on conflict. Only the caller knows whether to set records aside.
+async function putSharedSubscriptions(list, baseUpdatedAt) {
+  if (settings.hubMode === 'host' && embeddedHub) {
+    return embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
   }
   const endpoint = subscriptionsEndpoint();
   if (!endpoint) throw new Error('hub not configured');
@@ -3174,7 +3163,10 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
   if (response.status === 404) throw Object.assign(new Error('hub_outdated'), { code: 'hub_outdated' });
   // Someone else wrote the list since this device last read it. Overwriting would
   // erase their records silently, and they exist nowhere else.
-  if (response.status === 409) throw staleSubscriptionWriteError(await response.json().catch(() => null), hub);
+  if (response.status === 409) {
+    const current = await response.json().catch(() => null);
+    throw Object.assign(new Error('stale_write'), { code: 'stale_write', current });
+  }
   if (!response.ok) {
     // The hub answered, so it is reachable — a 401 is the wrong secret and a 400
     // is a bad payload. Reporting either as "could not reach the hub" sends the
@@ -3184,33 +3176,7 @@ async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
     rejected.status = response.status;
     throw rejected;
   }
-  const stored = await response.json();
-  // The write succeeded, but if the user moved to another hub while it was in
-  // flight this answer no longer describes what is in front of them.
-  if (!subscriptionOpIsCurrent(hub)) return;
-  cacheSharedSubscriptions(stored, hub);
-}
-
-// Records this device holds that the shared list does not have, or has
-// differently. Comparing ids alone is not enough: a record edited here while the
-// device was in local mode keeps its id, so the shared copy would silently win
-// and the edit would be gone. Neither is folding them in automatically — the
-// same plan entered separately on two machines has two ids, and merging those
-// would double the monthly total. So both cases are set aside for the one person
-// who can tell them apart.
-function rememberOrphanedSubscriptions(local, doc) {
-  const shared = new Map((doc.subscriptions || []).map((entry) => [entry.id, entry]));
-  const orphans = (local || []).filter((entry) => {
-    if (!entry?.id) return false;
-    const match = shared.get(entry.id);
-    return !match || JSON.stringify(match) !== JSON.stringify(entry);
-  });
-  const next = orphans.length > 0
-    ? { hubUrl: currentHubIdentity(), records: orphans }
-    : { hubUrl: '', records: [] };
-  if (JSON.stringify(next) === JSON.stringify(orphanedSubscriptions())) return false;
-  settings.subscriptionsOrphaned = next;
-  return true;
+  return response.json();
 }
 
 // Which hub the set-aside records were held back from. Offering them to a
@@ -3279,94 +3245,27 @@ async function refreshSharedSubscriptionsNow({ seedFromLocal = false } = {}) {
     hubSubscriptionsHub = '';
   }
 
-  if (settings.hubMode === 'icloud') {
-    const runtime = icloudRuntimeHandle;
-    if (!runtime) return false;
-    await runtime.reconcile('subscription-refresh');
-    if (!subscriptionOpIsCurrent(hub) || icloudRuntimeHandle !== runtime) return false;
-    const local = settings.subscriptionsCacheHub ? [] : (settings.subscriptions || []);
-    let document = runtime.getSubscriptions?.() || null;
-    if (!document && seedFromLocal && local.length > 0) {
-      const written = await runtime.saveSubscriptions(local, '');
-      if (!subscriptionOpIsCurrent(hub) || icloudRuntimeHandle !== runtime) return false;
-      document = written?.winner
-        ? { ...written.winner, revisionToken: written.revisionToken || '' }
-        : null;
-    }
-    // No winner means no valid snapshot exists. Missing, malformed, or
-    // temporarily unavailable files are not an authoritative empty list; only
-    // a valid winner whose subscriptions array is [] can clear the cache.
-    if (!document) return false;
-    const normalizedDocument = {
-      version: 1,
-      updatedAt: document.updatedAt || '',
-      subscriptions: document.subscriptions || [],
-      revisionToken: document.revisionToken || ''
-    };
-    const orphansChanged = seedFromLocal && local.length > 0
-      ? rememberOrphanedSubscriptions(local, normalizedDocument)
-      : false;
-    const changed = cacheSharedSubscriptions(normalizedDocument, hub);
-    if (orphansChanged && !changed) persistSubscriptionState();
-    return changed || orphansChanged;
-  }
+  const cloud = settings.hubMode === 'icloud';
+  const runtime = cloud ? icloudRuntimeHandle : null;
+  if (cloud && !runtime) return false;
 
   try {
-    // Only records this device actually owns may be seeded or set aside. Once
-    // settings.subscriptions is a cache of some hub it is that hub's data, and
-    // carrying it into the next hub would file one hub's records on another —
-    // duplicating accounts that were never entered here. Switching to local mode
-    // and editing hands ownership back, which is what clears the marker.
-    // A marked cache is some hub's data, never this device's — including the hub
-    // in front of us, whose own list is exactly what the cache holds. Only an
-    // unmarked list is owned here and eligible to be seeded or set aside.
-    const local = settings.subscriptionsCacheHub ? [] : (settings.subscriptions || []);
-    const doc = await fetchSharedSubscriptions();
-    if (!doc) return false;
-    // Nothing else can have run against the hub in the meantime — the lane saw to
-    // that — but the user may have switched hubs while this request was waiting,
-    // and applying it would show one hub's records under another's name.
-    if (!subscriptionOpIsCurrent(hub)) return false;
-    // A hub nobody has ever written to: adopt this device's records rather than
-    // replacing them with nothing. Keyed on updatedAt rather than on the list
-    // being empty — an empty list WITH a timestamp is somebody's delete, and
-    // re-uploading a stale cache over it resurrects what they removed.
-    if (seedFromLocal && !doc.updatedAt && local.length > 0) {
-      const previous = hubSubscriptions;
-      const previousHub = hubSubscriptionsHub;
-      hubSubscriptions = doc;
-      hubSubscriptionsHub = hub;
-      try {
-        // The document just fetched is the base by definition: it is what this
-        // hub answered a moment ago, and an unwritten hub answers with no token.
-        await writeSharedSubscriptionsNow(local, hub, doc.updatedAt || '');
-        return true;
-      } catch (error) {
-        // The seed failed, so the empty document must not stay installed: in
-        // shared mode it is what the UI reads, and the user would watch every
-        // record they entered vanish with only a console line to explain it.
-        // Only that document, though: another hub's may have replaced it since.
-        if (hubSubscriptions === doc) {
-          hubSubscriptions = previous;
-          hubSubscriptionsHub = previousHub;
-        }
-        throw error;
+    return await reconcileSubscriptions({
+      source: cloud
+        ? { kind: 'icloud', runtime }
+        : { kind: 'hub', read: fetchSharedSubscriptions, write: putSharedSubscriptions },
+      isCurrent: () => subscriptionOpIsCurrent(hub) && (!cloud || runtime === icloudRuntimeHandle),
+      localRecords: () => settings.subscriptionsCacheHub ? [] : (settings.subscriptions || []),
+      seedFromLocal,
+      commit(document, pending) {
+        // Persist the notice and the replacement cache together. A marked
+        // cache cannot be the source of a new adoption decision.
+        if (pending.length) settings.subscriptionsOrphaned = { hubUrl: hub, records: pending };
+        return cacheSharedSubscriptions(document, hub);
       }
-    }
-    // Joining a hub that already holds records. Until this moment the local list
-    // was this device's own data, not a cache of the hub's, so anything missing
-    // from the shared list is set aside for the user rather than overwritten.
-    // Only recompute while there is something owned here to compare. Running it
-    // against an empty list would answer "no differences" and quietly clear a set
-    // of records the user has not decided about yet — which is what a second
-    // reconcile against the same hub used to do.
-    const orphansChanged = seedFromLocal && local.length > 0
-      ? rememberOrphanedSubscriptions(local, doc)
-      : false;
-    const changed = cacheSharedSubscriptions(doc, hub);
-    if (orphansChanged && !changed) persistSubscriptionState();
-    return changed || orphansChanged;
+    });
   } catch (error) {
+    if (cloud) throw error;
     console.log(`[sync] subscriptions unavailable: ${error.message}`);
     return false;
   }
@@ -3516,28 +3415,10 @@ async function startIcloudCollector() {
     },
     onSubscriptions: (document) => {
       if (!icloudRequestIsCurrent()) return;
-      // On the first switch from Local, settings.subscriptions is still this
-      // device's owned list. The runtime may finish its initial discovery before
-      // the mode queue reaches reconcileSharedSubscriptions(seedFromLocal), so
-      // do not let that callback turn a remote winner (or an authoritative empty
-      // directory) into a cache and erase the list before the adoption decision.
-      // Once the reconcile has cached the iCloud document, later callbacks are
-      // ordinary cross-device updates and must be applied normally.
-      const localOwnedSubscriptions = !settings.subscriptionsCacheHub
-        && Array.isArray(settings.subscriptions)
-        && settings.subscriptions.length > 0
-        && !subscriptionsDocumentFor('icloud');
-      if (localOwnedSubscriptions) return;
-      if (!document) {
-        const changed = cacheSharedSubscriptions({
-          version: 1,
-          updatedAt: '',
-          subscriptions: [],
-          revisionToken: ''
-        }, 'icloud');
-        if (changed) pushSettingsToRenderer();
-        return;
-      }
+      // Discovery can run before the mode queue. The initial reconciliation
+      // must compare any owned records before a winner can replace them.
+      const localOwnedSubscriptions = !settings.subscriptionsCacheHub && settings.subscriptions.length > 0;
+      if (localOwnedSubscriptions || !document) return;
       const changed = cacheSharedSubscriptions({
         version: 1,
         updatedAt: document.updatedAt || '',

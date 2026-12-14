@@ -18,7 +18,7 @@ const helpers = [
   'subscriptionsAreShared', 'subscriptionsDocumentFor', 'subscriptionDocumentVersion',
   'currentHubIdentity', 'subscriptionOpIsCurrent', 'cacheSharedSubscriptions', 'persistSubscriptionState',
   'orphanedSubscriptions', 'pendingOrphanedSubscriptions', 'clearOrphanedSubscriptions',
-  'staleSubscriptionWriteError', 'writeSharedSubscriptionsNow', 'saveLocalSubscriptions'
+  'putSharedSubscriptions', 'writeSharedSubscriptionsNow', 'saveLocalSubscriptions'
 ].map(name => {
   const match = main.match(new RegExp('^(?:async )?function ' + name + '\\([^]*?\\n\\}', 'm'));
   assert.ok(match, name);
