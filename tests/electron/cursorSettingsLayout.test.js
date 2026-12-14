@@ -238,7 +238,8 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.doesNotMatch(details, /Tokscale|Add an account manually/);
   assert.doesNotMatch(details, /<details|<summary|cursorDetectButton|cursorManualLabel|accountLabel/);
 
-  const body = functionBody(readRendererOwner('cursor'), 'renderCursorStatus', 'refreshCursorStatus');
+  const body = functionBody(readRendererOwner('cursor'), 'renderCursorStatus', 'refreshCursorStatus')
+    .replace(/\/\*\*[^*]*\*\/\s*/g, '');
   assert.match(body, /TokenMonitorLegacyAccountList\.create/);
   assert.match(body, /enabled: \(account, value\) => window\.tokenMonitor\.cursor\.setAccountEnabled\(account\.id, value\)/);
   assert.match(body, /remove: account => window\.tokenMonitor\.cursor\.logout\(account\.id\)/);
@@ -250,7 +251,7 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.doesNotMatch(body, /cursor-account-row|radio|selectedAccountId|selectAccount/);
 
   const setup = readRendererOwner('cursor');
-  const navigationStart = setup.indexOf("  document.getElementById('cursorLoginButton').addEventListener");
+  const navigationStart = setup.indexOf("  document.getElementById('cursorLoginButton')?.addEventListener");
   const navigationEnd = setup.indexOf('  const cursorManualSubmit =', navigationStart);
   const handlers = new Map();
   const openedUrls = [];
@@ -263,7 +264,7 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.doesNotMatch(setup, /openExternal\('https:\/\/cursor\.com\/dashboard\/settings'\)/);
   assert.match(setup, /cursorAddAccountButton\?\.addEventListener\('click'/);
   assert.match(setup, /getElementById\('cursorManualDetails'\)\?\.classList\.toggle\('hidden', !next\)/);
-  assert.match(setup, /const expanding = !state\.cursorAccountExpanded;[\s\S]*?setCursorAccountExpanded\(expanding\);[\s\S]*?if \(expanding && !state\.cursorAccount\.busy\) void refreshCursorStatus\(\{ discover: true \}\);/);
+  assert.match(setup, /const expanding = !state\.cursorAccountExpanded;[\s\S]*?setCursorAccountExpanded\(expanding\);[\s\S]*?if \(expanding && !state\.cursorAccount\.busy && !keychainBusy\) void refreshCursorStatus\(\{ discover: true \}\);/);
   assert.doesNotMatch(setup, /cursorRefreshButton|refreshCursorAccounts|cursor\.refresh\(/);
 
   const css = readRendererFile('styles.css');
@@ -288,7 +289,7 @@ test('Cursor account discovery runs automatically without a separate refresh act
   assert.match(statusBody, /const desktop = auth\.readCursorDesktopSignIn\(\)/);
   assert.match(statusBody, /if \(!manual\.has\(account\.id\) && !isCursorDetectedAccountCurrent\(\{/);
   assert.match(statusBody, /unauthorized: expired/);
-  assert.match(statusBody, /listedAccounts\.filter\(Boolean\)/);
+  assert.match(statusBody, /listedAccounts\.filter\(account => account !== null\)/);
   assert.match(main, /options\?\.discover !== true/);
   assert.doesNotMatch(main, /ipcMain\.handle\('cursor:refresh'/);
 

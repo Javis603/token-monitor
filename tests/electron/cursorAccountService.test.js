@@ -7,7 +7,7 @@ const { canonicalCursorUserId } = require('../../src/shared/providers/cursor/aut
 const { fetchCursorLimits } = require('../../src/shared/providers/cursor/limits');
 const { hashKey } = require('../../src/shared/hashKey');
 
-function createService(accounts, result, { disabled = [], manual = accounts.map(account => account.id), desktop = { state: 'unknown' }, probeCalls = [] } = {}) {
+function createService(accounts, result, { disabled = [], manual = accounts.map(account => account.id), isKeychainEnabled, desktop = { state: 'unknown' }, probeCalls = [] } = {}) {
   const forbidden = () => assert.fail('status must not mutate credentials, settings or Tokscale state');
   return createCursorAccountService({
     getCursorDisabledAccountIds: () => disabled,
@@ -18,6 +18,7 @@ function createService(accounts, result, { disabled = [], manual = accounts.map(
     reconfigureLimits: forbidden,
     queueLimitInvalidation: forbidden,
     refreshUsage: forbidden,
+    keychain: { enabled: isKeychainEnabled ?? (() => false), available: true },
     auth: {
       listAccounts: () => accounts,
       canonicalCursorUserId,
@@ -131,4 +132,12 @@ test('Cursor status surfaces encrypted desktop storage notice without hiding sav
   assert.equal(status.loggedIn, true);
   assert.equal(status.accounts[0].source, 'web');
   assert.equal(status.discoveryNotice, 'encrypted-storage');
+});
+
+test('cached Cursor account status reflects background Keychain changes', async () => {
+  let enabled = true;
+  const service = createService([], {}, { isKeychainEnabled: () => enabled });
+  assert.equal((await service.status()).keychainEnabled, true);
+  enabled = false;
+  assert.equal((await service.status()).keychainEnabled, false);
 });

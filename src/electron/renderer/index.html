@@ -1107,6 +1107,13 @@
                 </span>
               </button>
               <div id="cursorSettingsDetails" class="cursor-settings-details hidden">
+                <div id="cursorKeychainRow" class="checkbox-label settings-item hidden">
+                  <span class="settings-item-text">
+                    <label for="cursorKeychainInput" class="settings-item-title" data-i18n="settings.cursor.keychain">Use macOS Keychain for Cursor</label>
+                    <span id="cursorKeychainNote" class="settings-note" data-i18n="settings.cursor.keychainNote">macOS may ask for permission when your Cursor sign-in changes. You can also add a browser cookie below.</span>
+                  </span>
+                  <input id="cursorKeychainInput" type="checkbox" aria-describedby="cursorKeychainNote" />
+                </div>
                 <p id="cursorDiscoveryNotice" class="settings-note hidden" data-i18n="settings.cursor.encryptedStorageNote">Cursor desktop sign-in uses encrypted storage and cannot be detected automatically. Use Add account below with your browser cookie instead.</p>
                 <div id="cursorAccountList" class="managed-account-list"></div>
                 <div id="cursorManualPanel" class="opencode-add-form">
@@ -1129,7 +1136,7 @@
                         <strong>4.</strong> <span data-i18n="settings.cursor.step3Before">Copy the</span> <code>WorkosCursorSessionToken</code> <span data-i18n="settings.cursor.step3After">value.</span><br>
                         <strong>5.</strong> <span data-i18n="settings.cursor.step4">Paste it below and click Save.</span>
                       </p>
-                      <p class="settings-note" data-i18n="settings.cursor.cookieMissing">If the cookie is missing, sign in to the Cursor desktop app, then reopen this account section to detect the account.</p>
+                      <p id="cursorCookieMissing" class="settings-note" data-i18n="settings.cursor.cookieMissing">If the cookie is missing, sign in to the Cursor desktop app, then reopen this account section to detect the account.</p>
                       <textarea id="cursorManualInput" rows="3" spellcheck="false" placeholder="WorkosCursorSessionToken=..." data-i18n-placeholder="settings.cursor.manualPlaceholder" aria-label="Cursor token" data-i18n-aria-label="settings.cursor.tokenLabel"></textarea>
                       <div class="settings-actions">
                         <button id="cursorManualSubmit" data-i18n="settings.cursor.saveToken">Save token</button>

@@ -554,11 +554,134 @@ test('Cursor shows the cookie hint instead of automatic detection only while sto
   const h = harness('cursor', { status: async () => ({ accounts: [], discoveryNotice }) });
   h.owner.setup();
   await flush();
-  const { cursorDiscoveryNotice: hint, cursorAccountsNote: automatic } = h.nodes;
+  const { cursorDiscoveryNotice: hint, cursorAccountsNote: automatic, cursorCookieMissing: fallback } = h.nodes;
   assert.equal(hint.classList.contains('hidden'), false);
   assert.equal(automatic.classList.contains('hidden'), true);
+  assert.equal(fallback.classList.contains('hidden'), true);
   discoveryNotice = '';
   await h.owner.refreshCursorStatus({ force: true });
   assert.equal(hint.classList.contains('hidden'), true);
   assert.equal(automatic.classList.contains('hidden'), false);
+  assert.equal(fallback.classList.contains('hidden'), false);
+});
+
+test('Cursor shows Keychain opt-in only for macOS and a cookie hint elsewhere', async () => {
+  let enabled = false;
+  let available = true;
+  const changes = [];
+  const h = harness('cursor', {
+    status: async () => ({ accounts: [], keychainAvailable: available, keychainEnabled: enabled,
+      discoveryNotice: enabled ? '' : 'encrypted-storage' }),
+    setKeychainEnabled: async value => { changes.push(value); enabled = value; return { ok: true }; }
+  });
+  h.owner.setup();
+  await flush();
+  const { cursorKeychainInput: input, cursorKeychainRow: row, cursorDiscoveryNotice: notice } = h.nodes;
+  assert.equal(row.classList.contains('hidden'), false);
+  assert.equal(input.checked, false);
+  assert.equal(notice.classList.contains('hidden'), true);
+  assert.deepEqual(changes, []);
+  for (const value of [true, false]) {
+    input.checked = value;
+    await input.listeners.change({ target: input });
+    assert.equal(input.checked, value);
+    assert.equal(h.nodes.cursorCookieMissing.classList.contains('hidden'), true);
+    assert.equal(h.nodes.cursorAccountsNote.classList.contains('hidden'), true);
+    assert.equal(input.disabled, false);
+  }
+  assert.deepEqual(changes, [true, false]);
+  available = false;
+  await h.owner.refreshCursorStatus({ force: true });
+  assert.equal(row.classList.contains('hidden'), true);
+  assert.equal(notice.classList.contains('hidden'), false);
+});
+
+test('Cursor leaves Keychain off after denial and accepts a manual retry', async () => {
+  let attempts = 0;
+  const h = harness('cursor', {
+    status: async () => ({ accounts: [], keychainAvailable: true, keychainEnabled: attempts === 2,
+      discoveryNotice: attempts === 2 ? '' : 'encrypted-storage' }),
+    setKeychainEnabled: async () => ({ ok: ++attempts === 2 })
+  });
+  h.owner.setup();
+  await flush();
+  const { cursorKeychainInput: input, cursorKeychainRow: row } = h.nodes;
+  input.checked = true;
+  const pending = input.listeners.change({ target: input });
+  h.owner.renderCursorStatus();
+  assert.equal(input.disabled, true);
+  assert.equal(input.checked, true);
+  await pending;
+  assert.equal(input.checked, false);
+  assert.equal(input.disabled, false);
+  assert.equal(row.classList.contains('hidden'), false);
+  await h.owner.refreshCursorStatus({ force: true });
+  assert.equal(attempts, 1);
+  input.checked = true;
+  await input.listeners.change({ target: input });
+  assert.equal(attempts, 2);
+  assert.equal(input.checked, true);
+});
+
+for (const startup of [false, true]) {
+test(`Cursor allows revoking Keychain during ${startup ? 'startup' : 'expansion'} discovery`, async () => {
+  const discovery = Promise.withResolvers();
+  const refresh = Promise.withResolvers();
+  const enabled = { accounts: [], keychainAvailable: true, keychainEnabled: true };
+  const changes = [];
+  let initial = !startup;
+  const h = harness('cursor', {
+    isKeychainEnabled: async () => true,
+    status: async ({ discover }) => {
+      if (initial) return enabled;
+      return discover ? discovery.promise : refresh.promise;
+    },
+    setKeychainEnabled: async value => { changes.push(value); return { ok: true }; }
+  });
+  if (startup) h.owner.state.cursorAccount.status = null;
+  h.owner.setup();
+  await flush();
+  initial = false;
+  const { cursorKeychainInput: input, cursorSettingsToggle: toggle } = h.nodes;
+  toggle.listeners.click();
+  assert.equal(h.owner.state.cursorAccount.busy, true);
+  assert.equal(h.nodes.cursorKeychainRow.classList.contains('hidden'), false);
+  assert.equal(input.checked, true);
+  assert.equal(input.disabled, false);
+
+  input.checked = false;
+  const revoking = input.listeners.change({ target: input });
+  await flush();
+  assert.deepEqual(changes, [false]);
+  assert.equal(input.checked, false);
+  assert.equal(input.disabled, true);
+  refresh.resolve({ ...enabled, keychainEnabled: false, discoveryNotice: 'encrypted-storage' });
+  await revoking;
+  discovery.resolve(enabled);
+  await flush();
+  assert.equal(input.checked, false);
+  assert.equal(input.disabled, false);
+});
+}
+
+test('Cursor refreshes the switch after a worker-triggered denial without rediscovery', async () => {
+  let notify;
+  const requests = [];
+  const h = harness('cursor', {
+    onAccounts(handler) { notify = handler; },
+    status: async options => {
+      requests.push(options);
+      return { accounts: [], keychainAvailable: true, keychainEnabled: requests.length === 1,
+        discoveryNotice: 'encrypted-storage' };
+    }
+  });
+  h.owner.setup();
+  await flush();
+  const input = h.nodes.cursorKeychainInput;
+  assert.equal(input.checked, true);
+  notify();
+  await flush();
+  assert.deepEqual(requests.at(-1), { force: true, discover: false });
+  assert.equal(input.checked, false);
+  assert.equal(input.disabled, false);
 });

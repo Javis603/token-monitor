@@ -11,6 +11,7 @@ const path = require('node:path');
 const {
   CURSOR_EXPLICIT_SYNC_TIMEOUT_MS,
   CURSOR_BACKGROUND_SYNC_TIMEOUT_MS,
+  keychainConsent,
   canonicalCursorUserId,
   listAccounts,
   normalizeCursorSessionToken,
@@ -388,19 +389,21 @@ test('runCursorLogin throws on empty token', async () => {
   } finally { cleanup(); }
 });
 
-test('manual Cursor sync covers the upstream dynamic budget and preserves a custom budget', async () => {
+test('Cursor sync requests migration history by default and older history on full scan with a custom budget', async () => {
   const calls = [];
   const runSubcommand = async (args, options) => {
     calls.push({ args, timeoutMs: options.timeoutMs });
     return JSON.stringify({ synced: true, rows: 1 });
   };
   await runCursorSync({ runSubcommand });
-  await runCursorSync({ runSubcommand, timeoutMs: 1234 });
+  await runCursorSync({ runSubcommand, timeoutMs: 1234, backfill: true });
   assert.equal(CURSOR_EXPLICIT_SYNC_TIMEOUT_MS, 1_830_000);
-  assert.deepEqual(calls, [
-    { args: ['sync', '--json'], timeoutMs: 1_830_000 },
-    { args: ['sync', '--json'], timeoutMs: 1234 }
+  assert.deepEqual(calls.map(call => call.args), [
+    ['sync', '--json', '--stored-only', '--billing-since', '2026-10-01'],
+    ['sync', '--json', '--stored-only', '--billing-since', '2022-01-01']
   ]);
+  assert.ok(calls[0].timeoutMs > CURSOR_BACKGROUND_SYNC_TIMEOUT_MS && calls[0].timeoutMs <= 1_830_000);
+  assert.ok(calls[1].timeoutMs > 0 && calls[1].timeoutMs <= 1234);
 });
 
 test('Cursor self-sync applies the explicit budget only to forced refresh and preserves overrides', async t => {
@@ -582,4 +585,104 @@ test('desktop-detected Cursor accounts follow the desktop sign-in state', () => 
   assert.equal(isCursorDetectedAccountCurrent({ desktop: { state: 'unknown' }, userId: 'user_A' }), true);
   assert.equal(isCursorDetectedAccountCurrent({ desktop: { state: 'unknown' }, userId: 'user_A', unauthorized: true }), false);
   assert.equal(isCursorDetectedAccountCurrent({ desktop: signedIn, userId: '' }), true);
+});
+
+test('cancelling queued plaintext discovery prevents a later credential write', async t => {
+  const { home, credPath, cleanup } = withTempHome();
+  t.after(cleanup);
+  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  const payload = Buffer.from(JSON.stringify({ sub: 'auth0|user_TEST' })).toString('base64url');
+  const { withCursorLifecycle } = require('../../src/shared/providers/cursor/lifecycle');
+  const gate = Promise.withResolvers();
+  const pending = withCursorLifecycle(() => gate.promise);
+  const controller = new AbortController();
+  const discovery = runCursorDiscover({
+    home, platform: 'darwin', sqlite: sqliteReturning(`header.${payload}.signature`), signal: controller.signal
+  });
+  controller.abort();
+  gate.resolve();
+  await pending;
+  await assert.rejects(discovery, { name: 'AbortError' });
+  assert.equal(fs.existsSync(credPath), false);
+});
+
+test('Windows and Linux keep the browser-cookie path without a Keychain subprocess', async t => {
+  const { home, cleanup } = withTempHome();
+  t.after(cleanup);
+  for (const platform of ['win32', 'linux']) {
+    const opts = { home, platform, env: {}, sqlite: sqliteReturning('cursor-safe-storage:v1:fixture'),
+      runSubcommand: async () => assert.fail('unexpected import') };
+    const [file] = require('../../src/shared/providers/cursor/desktopState').cursorDesktopStateCandidates(opts);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '');
+    assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
+  }
+});
+
+test('headless sync never imports encrypted credentials, even after an authorized login changes', async t => {
+  const { home, cleanup } = withTempHome();
+  t.after(cleanup);
+  const auth = require('../../src/shared/providers/cursor/auth');
+  const options = { home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:new') };
+  const [file] = auth.cursorDesktopStateCandidates(options);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  await runCursorLogin('user_TEST::fixture', { home });
+  const { id, createdAt } = readActiveAccount({ home });
+  fs.writeFileSync(auth.consentPath(options), JSON.stringify({ accountId: id, createdAt, digest: 'a'.repeat(64) }));
+  const commands = [];
+  const runSubcommand = async args => {
+    commands.push(args);
+    return JSON.stringify({ synced: true });
+  };
+  await runCursorSync({ ...options, discover: true, runSubcommand });
+  let notifications = 0;
+  await runCursorSync({ ...options, discover: true, runSubcommand, onCursorLoginChanged(...args) {
+    assert.deepEqual(args, []);
+    notifications++;
+  } });
+  assert.equal(notifications, 1);
+  assert.equal(commands.length, 2);
+  for (const args of commands) assert.deepEqual(args.slice(0, 3), ['sync', '--json', '--stored-only']);
+  assert.equal(keychainConsent(options).accountId, id);
+});
+
+test('Cursor sync includes lifecycle queueing in its timeout', async () => {
+  const blocked = runCursorLogout({ accountId: 'test', runSubcommand: () => new Promise(resolve => setTimeout(resolve, 40)) });
+  await assert.rejects(runCursorSync({ timeoutMs: 5, runSubcommand: async () => assert.fail('expired sync') }),
+    { syncFailureStage: 'timeout' });
+  await blocked;
+});
+
+test('aborting desktop import also stops its Keychain helper', { skip: process.platform !== 'darwin' }, async () => {
+  const { runCursorDesktopImport } = require('../../src/shared/providers/cursor/auth');
+  const { spawn } = require('node:child_process');
+  const controller = new AbortController();
+  let helper;
+  const script = `
+    const child = require('node:child_process').spawn('/bin/sleep', ['10'], { stdio: 'ignore' });
+    console.log(child.pid);
+  `;
+  const request = runCursorDesktopImport({
+    signal: controller.signal,
+    tokscaleCommand: () => ({ bin: process.execPath, prefixArgs: ['-e', script], env: process.env }),
+    spawn: (bin, args, options) => {
+      const child = spawn(bin, args, options);
+      child.stdout.once('data', data => {
+        helper = Number(data);
+        controller.abort();
+      });
+      return child;
+    }
+  });
+  try {
+    await assert.rejects(request, { name: 'AbortError' });
+    await waitFor(() => {
+      try { process.kill(helper, 0); return false; } catch (err) { return err.code === 'ESRCH'; }
+    });
+  } finally {
+    if (helper) try { process.kill(helper, 'SIGTERM'); } catch { /* already stopped */ }
+  }
 });

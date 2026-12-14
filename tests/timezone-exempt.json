@@ -493,7 +493,6 @@
   "tests/shared/statsDelta.test.js",
   "tests/shared/stepfunLimits.test.js",
   "tests/shared/stepfunRefresh.test.js",
-  "tests/shared/subprocessPriority.test.js",
   "tests/shared/subprocessTermination.test.js",
   "tests/shared/syncContent.test.js",
   "tests/shared/syncPayload.test.js",

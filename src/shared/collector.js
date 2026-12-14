@@ -254,7 +254,9 @@ function tokscaleCommand(options = {}) {
   const extraDirsEnv = customExtraDirs
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }
     : process.env;
-  const env = tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform);
+  // Even an offline/local report can otherwise trigger CLI desktop discovery.
+  const env = { ...tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform),
+    TOKSCALE_CURSOR_SKIP_DESKTOP_IMPORT: '1' };
   const command = useDirect
     ? { bin: resolved.path, prefixArgs: [], env }
     : { bin: process.execPath, prefixArgs: [TOKSCALE_BIN_JS], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
@@ -1308,6 +1310,7 @@ async function collectUsageOnce(options) {
     await maybeSyncCursor(syncClients, options.logger, {
       minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'cursor'),
       explicit: selfSyncSelected(options.forceSelfSync, 'cursor'),
+      backfill: options.forceSelfSync === true,
       signal: options.signal,
       timeoutMs: options.selfSyncTimeoutMs,
       terminationOptions: options.subprocessTerminationOptions,
@@ -2439,6 +2442,7 @@ function startCollector(options) {
     context: { day: localTodayKey(collectionDate(options.now)), pricing: pricingRevision, calendar: collectionCalendarKey(collectionDate(options.now)) },
     sync: (syncOptions) => maybeSyncCursor('cursor', log, {
       ...syncOptions,
+      onCursorLoginChanged: options.onCursorLoginChanged,
       terminationOptions: options.subprocessTerminationOptions,
       onTerminationUnconfirmed: () => emitDiagnosticEvent({ subsystem: 'collector', code: 'subprocess-termination-unconfirmed', operation: 'cursor-sync' })
     }),
@@ -3299,6 +3303,7 @@ function startCollector(options) {
       await job.promise;
       if (stopped || runtimeSignal.aborted) return false;
     }
+    let cursorFullScanFailed = false;
     if (cursorSource) {
       const context = { day: localTodayKey(collectionDate(options.now)), pricing: pricingFingerprint(options), calendar: collectionCalendarKey(collectionDate(options.now)) };
       try {
@@ -3327,12 +3332,17 @@ function startCollector(options) {
           const refresh = cursorSource.refresh({
             context,
             force: selfSyncSelected(tickOptions.forceSelfSync, 'cursor'),
+            backfill: tickOptions.forceSelfSync === true,
             source: selfSyncSelected(tickOptions.sourceSelfSync, 'cursor'),
             minIntervalMs: () => selfSyncThrottle.minIntervalForTick(tickOptions, 'cursor'),
             timeoutMs: options.selfSyncTimeoutMs,
             ...(selfSyncSelected(consumed, 'cursor') ? { onFailure: restoreCursorSource } : {})
           });
-          if (selfSyncSelected(tickOptions.forceSelfSync, 'cursor') && await refresh === false) return false;
+          if (selfSyncSelected(tickOptions.forceSelfSync, 'cursor') && await refresh === false) {
+            // A Full scan still owes the other clients a local scan and History.
+            if (tickOptions.forceSelfSync !== true) return false;
+            cursorFullScanFailed = true;
+          }
         }
       } catch (error) {
         if (stopped) return false;
@@ -3345,9 +3355,10 @@ function startCollector(options) {
       }
     }
     // Capture the per-pass History result before draining any later ticks.
-    const response = (result) => tickOptions.reportHistoryOutcome && result
-      ? { ok: true, historyFailed: result.historyFailed }
-      : Boolean(result);
+    const response = (result) => {
+      if (cursorFullScanFailed || !result) return false;
+      return tickOptions.reportHistoryOutcome ? { ok: true, historyFailed: result.historyFailed } : true;
+    };
     if (tickInFlight) {
       tickPending = true;
       pendingForceHistory = pendingForceHistory || Boolean(tickOptions.forceHistory);
