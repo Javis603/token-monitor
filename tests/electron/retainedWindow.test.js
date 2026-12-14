@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
-const { createRetainedWindow, restoreRetainedWindowState } = require('../../src/electron/retainedWindow');
+const { createRetainedWindow, restoreRetainedWindowHost, restoreRetainedWindowState } = require('../../src/electron/retainedWindow');
 
 test('frame-starved visible restores complete via synchronous fallback before the queue continues', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -207,4 +207,24 @@ test('content sizing, keyboard focus and title follow only the current owner', (
   assert.equal(win.title, 'Updated title');
   assert.equal(old.title, 'Token Monitor');
   assert.equal(page.listenerCount('page-title-updated'), 1);
+});
+
+test('an interrupted host transfer returns the page to the handle before retrying', () => {
+  const f = fixture();
+  const handle = f.create({ width: 38, height: 50 });
+  const page = handle.webContents;
+  const failed = f.create({ width: 340, height: 650 }, handle);
+  restoreRetainedWindowHost(handle);
+  assert.equal(failed.isDestroyed(), true);
+  assert.equal(page.isDestroyed(), false);
+  assert.deepEqual(f.views[0].bounds, { x: 0, y: 0, width: 38, height: 50 });
+  handle.emit('focus');
+  assert.equal(page.focuses, 1);
+
+  const retry = f.create({ width: 340, height: 650 }, handle);
+  handle.destroy();
+  assert.equal(retry.webContents, page);
+  assert.equal(page.isDestroyed(), false);
+  assert.equal(f.views.length, 1);
+  assert.deepEqual(f.views[0].bounds, { x: 0, y: 0, width: 340, height: 650 });
 });

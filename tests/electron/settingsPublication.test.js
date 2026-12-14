@@ -281,3 +281,94 @@ test('cancelling an unapplied tray entry does not reveal a hidden window via exi
   commit({ trayMode: false });
   assert.ok(!windows.includes('exit'));
 });
+
+// Run the native expansion and replacement paths through the same settings
+// commits as the tests above. Only the window and its OS events are doubles.
+/** @param {NodeJS.Platform} platform */
+function collapsedWidget(platform) {
+  const run = fixture({ initial: { floatingBubbleEnabled: true, windowBehavior: 'normal' }, collapsed: true, platform });
+  const { context } = run;
+  const handle = { x: 0, y: 400, width: 38, height: 50 };
+  const expanded = { x: 8, y: 100, width: 340, height: 650 };
+  const win = context.mainWindow;
+  const noop = () => {};
+  Object.assign(win, {
+    bounds: handle, top: true, resizable: false, skip: true,
+    getBounds: () => win.bounds,
+    setBounds: (/** @type {typeof handle} */ bounds) => { win.bounds = bounds; },
+    setMaximumSize: noop, setMinimumSize: noop,
+    setResizable: (/** @type {boolean} */ value) => { win.resizable = value; },
+    setAlwaysOnTop: (/** @type {boolean} */ value) => { win.top = value; },
+    setSkipTaskbar: (/** @type {boolean} */ value) => { win.skip = value; }
+  });
+  Object.assign(context, require('../../src/electron/floatingBubble.mts'), require('../../src/electron/windowPresentation.mts'), {
+    process: { platform }, setTimeout: noop, stopFloatingBubbleAutoCollapseTimer: noop,
+    displayForBounds: () => null, persistWindowBounds: noop, sendFloatingBubbleState: noop,
+    floatingBubbleState: { collapsed: true, side: 'left', expandedBounds: expanded },
+    WINDOW_LIMITS: { minWidth: 240, minHeight: 140, maxWidth: 900, maxHeight: 900 }
+  });
+  for (const name of ['syncFloatingBubbleAvailability', 'expandFloatingBubble', 'restoreWindowSizeLimits', 'applyWindowSettings', 'replaceMainWindow']) {
+    const source = main.match(new RegExp(`function ${name}\\([^]*?\\n\\}`))?.[0];
+    assert.ok(source, name);
+    vm.runInContext(source, context);
+  }
+  return { ...run, win, expanded };
+}
+
+for (const method of ['setResizable', 'setMaximumSize', 'setBounds', 'setSkipTaskbar']) {
+  test(`retry finishes an interrupted bubble expansion after ${method} fails`, () => {
+    const { win, commit, context, expanded } = collapsedWidget('linux');
+    const original = win[method];
+    win[method] = () => { win[method] = original; throw Error('native failure'); };
+    const patch = { floatingBubbleEnabled: false };
+    assert.throws(() => commit(patch), /native failure/);
+    assert.equal(context.settings.floatingBubbleEnabled, false);
+    // The host can have moved by the time we retry. Keep the first target.
+    context.displayForBounds = () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } });
+    win.bounds = { x: 800, y: 100, width: 240, height: 140 };
+    commit(patch);
+    assert.deepEqual(win.bounds, expanded);
+    assert.equal(context.floatingBubbleState.collapsed, false);
+    assert.deepEqual([win.top, win.resizable, win.skip], [false, true, false]);
+    win.setBounds = win.setAlwaysOnTop = () => assert.fail('completed expansion replayed');
+    commit({ language: 'fr' });
+  });
+}
+
+test('a failed Windows host swap keeps the bubble usable and the next save retries once', async () => {
+  const { win, commit, context, expanded } = collapsedWidget('win32');
+  let attempts = 0;
+  let destroyed = false;
+  Object.assign(win, {
+    isFocused: () => false, isVisible: () => false, isMinimized: () => false,
+    destroy() { destroyed = true; }, removeAllListeners() { assert.fail('detached listeners from a live host'); }
+  });
+  Object.assign(context, {
+    mainWindowReplacementTask: Promise.resolve(), mainWindowReplacementEpoch: 0, screenUiSuspended: false,
+    mainWindowChrome: { collapsedFloatingBubble: true }, console: { warn() {} },
+    ...require('../../src/electron/retainedWindow'),
+    windowsBackdropFallback: () => false, windowsAppliedBackdrop: () => 'transparent',
+    restoreRetainedWindowState: async () => {},
+    createWindow(/** @type {typeof expanded} */ bounds) {
+      if (++attempts === 1) throw Error('host creation failed');
+      context.mainWindow = { ...win, bounds };
+      context.mainWindowChrome = { collapsedFloatingBubble: false };
+    }
+  });
+  commit({ floatingBubbleEnabled: false });
+  await context.mainWindowReplacementTask;
+  assert.equal(context.mainWindow, win);
+  assert.equal(destroyed, false);
+  assert.equal(context.floatingBubbleState.collapsed, true);
+  assert.equal(context.floatingBubbleState.side, 'left');
+  commit({ language: 'fr' });
+  commit({ language: 'de' });
+  await context.mainWindowReplacementTask;
+  assert.equal(attempts, 2);
+  assert.equal(context.mainWindowChrome.collapsedFloatingBubble, false);
+  assert.deepEqual(context.mainWindow.bounds, expanded);
+  assert.equal(destroyed, true);
+  commit({ language: 'en' });
+  await context.mainWindowReplacementTask;
+  assert.equal(attempts, 2);
+});

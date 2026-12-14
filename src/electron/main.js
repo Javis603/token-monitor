@@ -19,7 +19,7 @@ app.commandLine.appendSwitch('js-flags', existingJsFlags ? `${existingJsFlags} $
 // only. A renderer crash now takes every window down instead of one surface.
 app.commandLine.appendSwitch('process-per-site');
 
-const { createRetainedWindow, captureRetainedWindowState, restoreRetainedWindowState } = require('./retainedWindow');
+const { createRetainedWindow, restoreRetainedWindowHost, captureRetainedWindowState, restoreRetainedWindowState } = require('./retainedWindow');
 const { createIdleHeapCollector } = require('./idleHeap');
 const { autoUpdater } = require('electron-updater');
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, readJson, sharedDataDir } = require('../shared/config');
@@ -1106,7 +1106,7 @@ function restoredBounds(saved, { minWidth, minHeight, maxWidth = Infinity, maxHe
 let persistBoundsTimer = null;
 let floatingBubbleAutoCollapseTimer = null;
 let draggingBubbleWindow = null;
-const floatingBubbleState = { collapsed: false, side: null, collapsedBounds: null, expandedBounds: null, suppressNextCollapse: false, contentSize: null };
+const floatingBubbleState = { collapsed: false, side: null, collapsedBounds: null, expandedBounds: null, pendingExpansion: null, suppressNextCollapse: false, contentSize: null };
 let mainWindowChrome = { collapsedFloatingBubble: false };
 let mainWindowReplacementEpoch = 0;
 let mainWindowReplacementTask = Promise.resolve();
@@ -1382,6 +1382,7 @@ function collapseFloatingBubble(plan) {
   stopFloatingBubbleAutoCollapseTimer();
   const { side, expandedBounds, collapsedBounds } = plan || {};
   if (!expandedBounds || !collapsedBounds) return false;
+  floatingBubbleState.pendingExpansion = null;
   floatingBubbleState.collapsed = true;
   floatingBubbleState.side = side;
   floatingBubbleState.collapsedBounds = collapsedBounds;
@@ -1426,28 +1427,48 @@ function maybeCollapseFloatingBubble(bounds) {
 }
 
 function expandFloatingBubble(options = {}) {
-  if (!mainWindow || mainWindow.isDestroyed() || !floatingBubbleState.collapsed) return false;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  // The native profile needs collapsed=false before it can run. Keep the
+  // original target separately until the resize or host swap has succeeded.
+  let expansion = floatingBubbleState.pendingExpansion;
+  if (expansion?.replacing || (!expansion && !floatingBubbleState.collapsed)) return false;
   stopFloatingBubbleAutoCollapseTimer();
-  const current = mainWindow.getBounds();
-  const display = displayForBounds(floatingBubbleState.expandedBounds || current) || displayForBounds(current);
-  const target = display
-    ? expandedFloatingBubbleBounds(current, display.workArea, floatingBubbleState.expandedBounds)
-    : floatingBubbleState.expandedBounds;
+  if (!expansion) {
+    const current = mainWindow.getBounds();
+    const display = displayForBounds(floatingBubbleState.expandedBounds || current) || displayForBounds(current);
+    const target = display
+      ? expandedFloatingBubbleBounds(current, display.workArea, floatingBubbleState.expandedBounds)
+      : floatingBubbleState.expandedBounds;
+    expansion = { target, side: floatingBubbleState.side, replacing: false };
+    floatingBubbleState.pendingExpansion = expansion;
+    floatingBubbleState.collapsedBounds = current;
+    floatingBubbleState.expandedBounds = target;
+  }
   floatingBubbleState.collapsed = false;
   floatingBubbleState.side = null;
-  floatingBubbleState.collapsedBounds = current;
-  floatingBubbleState.expandedBounds = target;
+  const { target } = expansion;
   if (applyNativeMaterial()) pushSettingsToRenderer();
   if (target) {
     floatingBubbleState.suppressNextCollapse = true;
     if (process.platform === 'win32' && mainWindowChrome.collapsedFloatingBubble) {
       persistWindowBounds(target);
+      expansion.replacing = true;
       replaceMainWindow(target, {
         collapsedFloatingBubble: false,
         focus: options.focus !== false,
         suppressInitialNumberAnimation: true,
         waitForContent: true,
         inactive: options.focus === false
+      }).then(() => {
+        if (floatingBubbleState.pendingExpansion !== expansion) return;
+        expansion.replacing = false;
+        if (mainWindowChrome.collapsedFloatingBubble) {
+          floatingBubbleState.collapsed = true;
+          floatingBubbleState.side = expansion.side;
+          sendFloatingBubbleState();
+        } else {
+          floatingBubbleState.pendingExpansion = null;
+        }
       });
       setTimeout(() => { floatingBubbleState.suppressNextCollapse = false; }, 300);
       return true;
@@ -1460,6 +1481,7 @@ function expandFloatingBubble(options = {}) {
     setTimeout(() => { floatingBubbleState.suppressNextCollapse = false; }, 300);
   }
   applyWindowSettings();
+  floatingBubbleState.pendingExpansion = null;
   sendFloatingBubbleState();
   if (options.focus !== false) {
     mainWindow.show();
@@ -1479,6 +1501,10 @@ function scheduleFloatingBubbleAutoCollapse() {
 }
 
 function syncFloatingBubbleAvailability() {
+  if (floatingBubbleState.pendingExpansion) {
+    expandFloatingBubble({ focus: false });
+    return;
+  }
   if (!canUseFloatingBubble(settings)) {
     if (floatingBubbleState.collapsed) expandFloatingBubble({ focus: false });
     else {
@@ -1530,7 +1556,7 @@ function persistBoundsSoon() {
   persistBoundsTimer = setTimeout(() => {
     persistBoundsTimer = null;
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (!shouldPersistWindowBounds(mainWindow)) return;
+    if (floatingBubbleState.pendingExpansion || !shouldPersistWindowBounds(mainWindow)) return;
     const next = mainWindow.getBounds();
     const prev = settings.windowBounds || {};
     if (settings?.trayMode) {
@@ -5825,7 +5851,7 @@ function applySavedWindowSettings(change) {
     if (change.taskbarKeeper) syncTaskbarZOrder();
   }
   if (change.dashboard) applyDashboardWindowBehavior(dashboardWindow);
-  if (change.bubble) syncFloatingBubbleAvailability();
+  if (change.bubble || floatingBubbleState.pendingExpansion) syncFloatingBubbleAvailability();
   const { trayModeChanged, trayIconChanged, activation } = change;
   pendingWindowChange.effects = { trayModeChanged, trayIconChanged, activation };
 }
@@ -7181,6 +7207,7 @@ function createWindow(boundsOverride, options = {}) {
     stopFloatingBubbleAutoCollapseTimer();
   });
   win.on('blur', () => {
+    if (win !== mainWindow) return;
     limitsHistoryController?.hide();
     nudgeTaskbarZOrder();
     if (!suppressNextBlurHide) sendMainWindowEvent('window:summonCancelled');
@@ -7300,6 +7327,7 @@ function handleZoomShortcut(event, input) {
 
 function replaceMainWindow(bounds, options = {}) {
   const epoch = ++mainWindowReplacementEpoch;
+  let transfer;
   mainWindowReplacementTask = mainWindowReplacementTask.then(async () => {
     if (epoch !== mainWindowReplacementEpoch || screenUiSuspended) return;
     const old = mainWindow;
@@ -7319,8 +7347,7 @@ function replaceMainWindow(bounds, options = {}) {
       }
     }
     const wasFocused = old && !old.isDestroyed() ? old.isFocused() : false;
-    if (old && !old.isDestroyed()) old.removeAllListeners('close');
-    if (old && !old.isDestroyed()) old.removeAllListeners('blur');
+    if (process.platform === 'win32') transfer = { old, chrome: mainWindowChrome };
     // Build the new window first so total window count never drops to 0
     // (otherwise window-all-closed fires and quits the app on Windows).
     createWindow(bounds, {
@@ -7340,17 +7367,31 @@ function replaceMainWindow(bounds, options = {}) {
         restoreWindowMaximized(next, settings, { collapsedFloatingBubble: options.collapsedFloatingBubble === true });
         revealWindow(next, { inactive: options.focus === false || !wasFocused });
       }
-      if (!next.isVisible() || next.isMinimized()) {
+      const hidden = !next.isVisible() || next.isMinimized();
+      transfer = null;
+      if (hidden) {
         old?.destroy();
         await restoreRetainedWindowState(next, !options.collapsedFloatingBubble);
         return;
       }
+    }
+    if (old && !old.isDestroyed()) {
+      old.removeAllListeners('close');
+      old.removeAllListeners('blur');
     }
     handoffWindow(old, next, {
       focus: options.focus === true || (options.focus !== false && wasFocused)
     });
     if (process.platform === 'win32') await restoreRetainedWindowState(next, !options.collapsedFloatingBubble);
   }).catch(error => {
+    // The retained page can already have moved when native setup fails.
+    // Keep the old host usable until the replacement is ready to take over.
+    if (transfer && !transfer.old.isDestroyed()) {
+      mainWindow = transfer.old;
+      mainWindowChrome = transfer.chrome;
+      try { restoreRetainedWindowHost(mainWindow); }
+      catch (restoreError) { console.warn(`[window] host rollback failed: ${restoreError.message}`); }
+    }
     console.warn(`[window] host replacement failed: ${error.message}`);
   });
   return mainWindowReplacementTask;
