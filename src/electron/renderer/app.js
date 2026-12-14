@@ -410,10 +410,8 @@ state.periodMenuOpen = false;
 state.sessionToolFilter = '';
 state.sessionPage = 0;
 state.sessionPagerSignature = '';
-state.sessionSearchOpen = false;
-state.sessionSearchQuery = '';
 state.sessionSort = 'recent';
-state.sessionRowsCache = null;
+state.searchRowsCache = null;
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
@@ -3360,96 +3358,35 @@ function sessionToolClients(row) {
   return [row.client, ...(row.groupRows || []).map(member => member.client)].filter(Boolean);
 }
 
-function sessionSearchQuery() {
-  return String(state.sessionSearchQuery || '').trim();
+const {
+  query: sessionSearchQuery, setStatus: setSessionSearchStatus, emptyNode: sessionSearchEmptyNode,
+  sync: syncSessionSearchChrome, reset: resetSessionSearch, isOpen: isBreakdownSearchOpen
+} = window.TokenMonitorBreakdownSearch.create({ els, getView: () => state, t, onChange: renderSearchResults });
+
+function cacheSearchRows(rows) {
+  const { stats, settings, period, breakdown } = state;
+  // Fixed-range history can replace one period in place before the next repaint.
+  state.searchRowsCache = { stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows };
 }
 
-function setSessionSearchStatus(query, count) {
-  if (!els.sessionSearchStatus) return;
-  const text = query
-    ? t('sessions.searchResults', { count })
-    : '';
-  if (els.sessionSearchStatus.textContent !== text) els.sessionSearchStatus.textContent = text;
-}
-
-function syncSessionSearchChrome() {
-  const sessionsVisible = state.breakdown === 'session' && !state.openSession;
-  const modelsVisible = state.breakdown === 'model';
-  const visible = sessionsVisible || modelsVisible;
-  const open = visible && state.sessionSearchOpen;
-  els.sessionSortToggle.classList.toggle('hidden', !sessionsVisible);
-  const sortLabel = t(state.sessionSort === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
-  if (els.sessionSortToggle.textContent !== sortLabel) els.sessionSortToggle.textContent = sortLabel;
-  els.sessionSearchToggle?.classList.toggle('hidden', !visible);
-  els.sessionSearchToggle?.classList.toggle('is-active', open);
-  els.sessionSearchToggle?.setAttribute('aria-expanded', String(open));
-  if (visible) {
-    const label = t(modelsVisible ? 'models.filter' : 'sessions.search');
-    els.sessionSearchToggle?.setAttribute('aria-label', label);
-    els.sessionSearchInput?.setAttribute('aria-label', label);
-    if (els.sessionSearchInput) els.sessionSearchInput.placeholder = label;
-  }
-  els.sessionSearchHost?.classList.toggle('hidden', !visible);
-  els.sessionSearchHost?.classList.toggle('is-open', open);
-  if (els.sessionSearchHost) {
-    els.sessionSearchHost.inert = !open;
-    els.sessionSearchHost.setAttribute('aria-hidden', String(!open));
-  }
-  if (!sessionSearchComposing && els.sessionSearchInput && els.sessionSearchInput.value !== state.sessionSearchQuery) {
-    els.sessionSearchInput.value = state.sessionSearchQuery;
-  }
-  els.sessionSearchClear?.classList.toggle('hidden', !state.sessionSearchQuery);
-  if (!open) setSessionSearchStatus('', 0);
-}
-
-function setSessionSearchOpen(open, { focus = false } = {}) {
-  const next = Boolean(open);
-  if (next !== state.sessionSearchOpen) {
-    state.sessionSearchOpen = next;
-    if (!next) state.sessionSearchQuery = '';
-    state.sessionPage = 0;
-    els.breakdown.scrollTop = 0;
-    state.rowSignature = '';
-    syncSessionSearchChrome();
-  }
-  if (next && focus) els.sessionSearchInput?.focus({ preventScroll: true });
-}
-
-function updateSessionSearchQuery(value) {
-  const next = String(value || '');
-  if (next === state.sessionSearchQuery) return;
-  state.sessionSearchQuery = next;
+function renderSearchResults(change) {
   state.sessionPage = 0;
   els.breakdown.scrollTop = 0;
-  const cache = state.sessionRowsCache;
-  if (state.breakdown === 'session' && cache?.stats === state.stats && cache?.period === state.period) {
+  if (change === 'toggle') state.rowSignature = '';
+  const cache = state.searchRowsCache;
+  // Query edits only narrow the current list. A changed source or an active
+  // Models plugin still needs the full render and its fresh page context.
+  if (change === 'query' && cache && cache.breakdown === state.breakdown
+    && visibleStatsSurface() === 'main' && !state.openSession && !state.periodLoadingReason
+    && cache.settings === state.settings && cache.period === state.period
+    && cache.stats === state.stats && cache.periodData === state.stats?.periods?.[state.period]
+    && !(state.breakdown === 'model' && pluginContent?.hasTarget('main.model.content'))) {
     syncSessionSearchChrome();
-    const incompleteHint = sessionBreakdownIncomplete()
-      ? 'sessions.incomplete' : '';
+    const incompleteHint = state.breakdown === 'session' && sessionBreakdownIncomplete() ? 'sessions.incomplete' : '';
     overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch: true, reuseToolFilter: true }));
     return;
   }
   render({ fromSearch: true });
-}
-
-function sessionSearchEmptyNode(query) {
-  const empty = document.createElement('div');
-  empty.className = 'session-search-empty';
-  const text = document.createElement('p');
-  text.className = 'session-search-empty-text';
-  text.textContent = state.breakdown === 'model'
-    ? t('models.noMatches')
-    : t('sessions.searchNoResults', { query });
-  const clear = document.createElement('button');
-  clear.type = 'button';
-  clear.className = 'session-search-empty-clear';
-  clear.textContent = t('sessions.searchClear');
-  clear.addEventListener('click', () => {
-    updateSessionSearchQuery('');
-    els.sessionSearchInput?.focus({ preventScroll: true });
-  });
-  empty.append(text, clear);
-  return empty;
 }
 
 // Filter only the session list; shared projections also feed Home and details.
@@ -3582,7 +3519,7 @@ function renderPeriodLoadingRows(reason) {
     els.breakdown.dataset.ghost = signature;
   }
   state.rowSignature = '';
-  state.sessionRowsCache = null;
+  state.searchRowsCache = null;
   renderSessionPager(null);
   // The query stays; its result count belonged to the previous range.
   setSessionSearchStatus('', 0);
@@ -6984,7 +6921,7 @@ function requestSyncedFixedPeriod() {
         requestSyncedFixedPeriod();
       }, FIXED_PERIOD_HISTORY_RETRY_MS);
     }
-    state.sessionRowsCache = null;
+    state.searchRowsCache = null;
     statsRenderScheduler.request();
   };
   void readSyncedFixedPeriod(state.period, key)
@@ -8212,7 +8149,7 @@ function renderSessionList(period, { incompleteHint = '', fromSearch = false } =
   stopSessionStatusRepaint();
   const { rows, nextChangeAt } = projectSessionList(period);
   const { stats, period: periodKey } = state;
-  state.sessionRowsCache = { stats, period: periodKey, rows };
+  cacheSearchRows(rows);
   renderRows(rows, { incompleteHint, fromSearch });
   if (!nextChangeAt) return;
   sessionStatusRepaintTimer = setTimeout(() => {
@@ -8916,6 +8853,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     if (!surface) statsRenderScheduler.request();
     return;
   }
+  state.searchRowsCache = null;
   ensureBreakdownVisible();
   loadReasonixSessionList();
   syncSessionSearchChrome();
@@ -9142,8 +9080,8 @@ function renderAppContent({ fromSearch = false } = {}) {
     if (state.breakdown === 'session') {
       renderSessionList(period, { incompleteHint, fromSearch });
     } else {
-      state.sessionRowsCache = null;
       const rows = projectStats === state.stats ? rowsForPeriod(period) : projectRowsForPeriod(projectStats.periods.allTime, projectStats);
+      if (state.breakdown === 'model' && isBreakdownSearchOpen()) cacheSearchRows(rows);
       renderRows(rows, { incompleteHint, fromSearch });
     }
   }
@@ -9374,9 +9312,8 @@ function setBreakdown(breakdown, options = {}) {
   }
   state.homeReturnVisible = options.fromHome === true && state.breakdown === 'home' && next !== 'home';
   state.breakdown = next;
-  state.sessionSearchOpen = false;
-  state.sessionSearchQuery = '';
-  sessionSearchComposing = false;
+  resetSessionSearch();
+  state.searchRowsCache = null;
   syncPluginLimitsDemand();
   state.sessionPage = 0;
   state.rowSignature = '';
@@ -16929,43 +16866,6 @@ els.sessionSortToggle.addEventListener('click', () => {
   state.sessionPage = 0;
   els.breakdown.scrollTop = 0;
   render();
-});
-els.sessionSearchToggle?.addEventListener('click', () => {
-  const open = !state.sessionSearchOpen;
-  setSessionSearchOpen(open, { focus: open });
-  render({ fromSearch: true });
-});
-let sessionSearchComposing = false;
-els.sessionSearchInput?.addEventListener('compositionstart', () => {
-  sessionSearchComposing = true;
-});
-els.sessionSearchInput?.addEventListener('compositionend', () => {
-  sessionSearchComposing = false;
-  if (state.sessionSearchOpen) updateSessionSearchQuery(els.sessionSearchInput.value);
-});
-els.sessionSearchInput?.addEventListener('input', (event) => {
-  if (!state.sessionSearchOpen || sessionSearchComposing || event.isComposing) return;
-  updateSessionSearchQuery(els.sessionSearchInput.value);
-});
-els.sessionSearchInput?.addEventListener('search', () => {
-  if (state.sessionSearchOpen && !sessionSearchComposing) updateSessionSearchQuery(els.sessionSearchInput.value);
-});
-els.sessionSearchClear?.addEventListener('click', () => {
-  updateSessionSearchQuery('');
-  els.sessionSearchInput?.focus({ preventScroll: true });
-});
-els.sessionSearchInput?.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (sessionSearchQuery()) {
-    updateSessionSearchQuery('');
-    els.sessionSearchInput?.focus({ preventScroll: true });
-    return;
-  }
-  setSessionSearchOpen(false);
-  render({ fromSearch: true });
-  els.sessionSearchToggle?.focus({ preventScroll: true });
 });
 els.sessionToolFilterItems.addEventListener('scroll', updateSessionToolScrollButtons, { passive: true });
 els.sessionToolPrevious.addEventListener('click', () => scrollSessionTools(-1));
