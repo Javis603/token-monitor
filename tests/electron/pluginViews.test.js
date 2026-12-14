@@ -13,6 +13,9 @@ test('every desktop plugin host loads the UI kit and its shared styles', () => {
     const prefix = page.includes('/') ? '../' : '';
     assert.ok(html.includes('href="' + prefix + 'pluginViews.css"'), page);
     const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(match => match[1]);
+    const masks = scripts.indexOf(prefix + 'rowIconMasks.js');
+    const vendors = scripts.findIndex(src => src.endsWith('/vendorPresentation.js'));
+    assert.ok(vendors >= 0 && masks > vendors && masks < scripts.indexOf(prefix + 'pluginUiKit.js'), page);
     assert.equal(scripts[scripts.indexOf(prefix + 'pluginUi.js') - 1], prefix + 'pluginUiKit.js', page);
   }
 });

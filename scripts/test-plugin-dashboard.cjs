@@ -94,6 +94,11 @@ app.whenReady().then(async () => {
 export function activate({ ui }) {
   return { mount(container, context) {
     if (!ui || context.ui !== ui) throw Error('Missing UI kit');
+    const marks = ui.toolbar(ui.modelIcon('claude-opus-5-5'), ui.providerIcon('OpenAI'));
+    marks.dataset.provider = ui.providerName('openai');
+    marks.dataset.color = ui.providerColor('anthropic');
+    if (ui.modelIcon('unknown') || ui.providerIcon('__proto__') || ui.providerColor('constructor') || ui.providerName('bad id')) throw Error('Unexpected provider');
+    container.append(marks);
     const options = [{label:'Daily', value:'day'}, {label:'Monthly', value:'month'}, {label:'Annual', value:'year', disabled:true}];
     const periods = ui.segmentedControl({label:'Period', options});
     const reset = ui.button({label:'Reset', onClick: () => periods.querySelector('input').click()});
@@ -135,6 +140,14 @@ export function activate({ ui }) {
     await slide('#activityTab', '.dash-tabs .seg-indicator');
     await slide('.dash-plugin-tab', '.dash-tabs .seg-indicator');
     await wait("!!dashPluginPane.querySelector('.tm-ui-toolbar .select-control-trigger')");
+    assert.ok(await js(`(() => {
+      const marks = dashPluginPane.querySelector('[data-provider="OpenAI"]');
+      return marks?.dataset.color === TokenMonitorUsageCharts.modelColors.claude &&
+        ['claude','codex'].every(id => {
+          const mark = marks.querySelector('.row-icon-' + id);
+          return mark?.getAttribute('aria-hidden') === 'true' && mark.offsetWidth > 0 && getComputedStyle(mark).maskImage !== 'none';
+        });
+    })()`), 'a locally imported plugin can use native model and provider marks');
     await slide('#dashPluginPane .tm-ui-radio[value=month]', '#dashPluginPane .tm-ui-indicator');
     // A plugin can reset the selection without dispatching input or change.
     assert.ok(await js(`(() => {
