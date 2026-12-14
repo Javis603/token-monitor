@@ -71,11 +71,8 @@ test('saving the title preference immediately republishes Today and Home data fr
   const refreshEnd = source.indexOf('\nfunction sendMimoAccountsPush(', refreshStart);
   const presentationPushStart = source.indexOf('function sendStatsPresentationToRenderer(');
   const presentationPushEnd = source.indexOf('\nfunction refreshLimitStatsPresentation(', presentationPushStart);
-  const updateStart = source.indexOf('    pushSettingsToRenderer();\n    if (settings.sessionTitlesEnabled');
-  const updateEnd = source.indexOf('    return settingsForRenderer();', updateStart);
   assert.ok(projectionStart >= 0 && projectionEnd > projectionStart);
   assert.ok(refreshStart >= 0 && refreshEnd > refreshStart);
-  assert.ok(updateStart >= 0 && updateEnd > updateStart);
   const events = [];
   const noop = () => {};
   let adopted;
@@ -88,7 +85,8 @@ test('saving the title preference immediately republishes Today and Home data fr
     presentationCache: createStatsPresentationCache(), syncProvenanceActive: () => false,
     projectLimitStatsForDisplay: value => value,
     migrateCodexAdditionalLimits: noop, scheduleMacWidgetSnapshot: noop, captureMacWidgetProducerOwner: noop, pluginRuntime: null,
-    repaintDockSurfaces: noop, updateTrayDisplay: noop,
+    repaintDockSurfaces: noop, updateTrayDisplay: noop, fixedRangeReads: { clear: noop },
+    ...require('../../src/electron/settings/publication.mts'),
     ...require('../../src/electron/statsDelivery.mts'),
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     lastRendererStatsFingerprint: null,
@@ -100,7 +98,7 @@ test('saving the title preference immediately republishes Today and Home data fr
   };
   const sourceGuard = source.slice(source.indexOf('function latestStatsMatchCurrentSource('), source.indexOf('// Two options'));
   const deliver = source.slice(source.indexOf('function deliverStatsPush('), source.indexOf('function dashboardStatsPushWanted('));
-  vm.runInNewContext(`${deliver}\n${sourceGuard}\n${source.slice(projectionStart, projectionEnd)}\n${source.slice(presentationPushStart, presentationPushEnd)}\n${source.slice(refreshStart, refreshEnd)}\nfunction saveDisplayPreference() {${source.slice(updateStart, updateEnd)}}`, context);
+  vm.runInNewContext(`${deliver}\n${sourceGuard}\n${source.slice(projectionStart, projectionEnd)}\n${source.slice(presentationPushStart, presentationPushEnd)}\n${source.slice(refreshStart, refreshEnd)}\nfunction saveDisplayPreference() { publishSettingsChange(planSettingsPublication(previousSettingsState, settings, {})); }`, context);
   for (const enabled of [false, true]) {
     context.previousSettingsState = { sessionTitlesEnabled: !enabled };
     context.settings = { sessionTitlesEnabled: enabled };

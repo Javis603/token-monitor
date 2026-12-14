@@ -1663,7 +1663,8 @@ test('account credentials persist through the settings:update body, not a second
   const body = main.slice(patchStart, main.indexOf("ipcMain.handle('appearance:preview'"));
   assert.match(body, /credentialCommands\.noteSettingsPatch\(patch\);/);
   assert.match(body, /normalizeAccountPatch\(patch, normalizedPatch\)/);
-  assert.match(body, /return settingsForRenderer\(\);\n {2}\}\n\s*$/);
+  assert.match(body, /publishSettingsChange\(publication\);/);
+  assert.match(updateHandler, /await finishPluginChange\?\.\(\);[\s\S]*return settingsForRenderer\(\);/);
   const probe = functionBody(main, 'credentialProbeDeps', 'electronLimitsDeps');
   assert.match(probe, /providerRuntimeState: new Map\(\)/);
   assert.match(probe, /probe: true/);

@@ -491,6 +491,7 @@ const {
   edgeDockMenuPatch, normalizeEdgeDockPreferences, normalizeHistoryOpenMode, normalizeNotchPreferences, notchMenuPatch
 } = require('./settings/desktopSurfaces.mts');
 const { dockAppearancePreviewPatch, normalizeAppearancePatch, readAppearancePreferences } = require('./settings/appearance.mts');
+const { planSettingsPublication } = require('./settings/publication.mts');
 const { normalizeViewPatch, readViewPreferences } = require('./settings/viewPreferences.mts');
 const { collectionSchedule, normalizeCollectionPreferences } = require('./settings/collection.mts');
 const { createDefaultSettings, resettableSettingsDefaults, defaultLimitProviderOrder, HUB_DEFAULT_PORT } = require('./settings/defaults.mts');
@@ -5719,14 +5720,33 @@ function sendStatsPresentationToRenderer(options = {}) {
   }));
 }
 
-function refreshLimitStatsPresentation() {
+function refreshLimitStatsPresentation({ dockSynced = false } = {}) {
   if (!latestStats) return;
   const visibleStats = electronPresentationStats(latestStats);
   migrateCodexAdditionalLimits(visibleStats);
   scheduleMacWidgetSnapshot(visibleStats, captureMacWidgetProducerOwner());
-  repaintDockSurfaces();
+  if (!dockSynced) repaintDockSurfaces();
   updateTrayDisplay();
   sendStatsPresentationToRenderer();
+}
+
+function publishSettingsChange(publication) {
+  if (publication.ratesTouched && isCacheStale(rateCache)) void refreshExchangeRates();
+  if (publication.clearFixedRanges) fixedRangeReads.clear();
+
+  // Publish the new preferences before sending any reprojected session titles.
+  // This push also synchronizes Dock and Notch with the same renderer payload.
+  pushSettingsToRenderer();
+  if (publication.refreshStats && latestStats) {
+    // Local display changes take effect even while the Hub is offline.
+    refreshLimitStatsPresentation({ dockSynced: true });
+  } else if (publication.refreshTray) {
+    updateTrayDisplay();
+  }
+  if (publication.invalidateDashboardHistory && dashboardWindow && !dashboardWindow.isDestroyed()) {
+    try { dashboardWindow.webContents.send('dashboard:historyChanged'); } catch (_) {}
+  }
+  pluginRuntime?.settingsChanged();
 }
 
 function sendMimoAccountsPush() {
@@ -7965,7 +7985,6 @@ app.whenReady().then(() => {
       if (limitProviders !== undefined && (limitProviders !== settings.limitProviders || limitsEnabled !== settings.limitsEnabled)) {
         try {
           applySettingsPatch({ limitProviders, limitsEnabled });
-          pushSettingsToRenderer();
         } catch (error) {
           console.error(`[limits] could not turn on collection after saving an account: ${error?.message || error}`);
         }
@@ -8041,19 +8060,6 @@ app.whenReady().then(() => {
     const previousSettingsState = settings;
     const previousRuntimeSettings = JSON.parse(JSON.stringify(settings));
     const previousClients = settings.clients;
-    const previousDiscordRpcEnabled = settings.discordRpcEnabled;
-    const previousShowTrayIcon = settings.showTrayIcon;
-    const previousTrayMode = settings.trayMode;
-    const previousHideAppIcon = settings.hideAppIcon;
-    const previousTrayContent = settings.trayContent;
-    const previousTrayCustomLayout = JSON.stringify(settings.trayCustomLayout || {});
-    const previousFloatingBubbleCustomLayout = JSON.stringify(settings.floatingBubbleCustomLayout || {});
-    const previousShowTrayProviderBadge = settings.showTrayProviderBadge;
-    const previousOpenCodeLocalLimitsEnabled = settings.opencodeLocalLimitsEnabled === true;
-    const previousAntigravityQuotaSource = settings.antigravityQuotaSource;
-    const previousCurrency = settings.currency;
-    const previousCompactTokenUnits = settings.compactTokenUnits;
-    const previousLanguage = settings.language;
     const previousStartAtLogin = settings.startAtLogin;
     const previousAutomaticAppUpdates = settings.automaticAppUpdates;
     const previousCustomModelPricing = JSON.stringify(settings.customModelPricing || []);
@@ -8271,22 +8277,23 @@ app.whenReady().then(() => {
       runAppUpdateCheck({ bypassCooldown: true }).catch(() => {});
     }
     if (patch.zoomFactor !== undefined) applyZoomFactor();
-    if (settings.discordRpcEnabled && !previousDiscordRpcEnabled) {
-      startDiscordRpc();
-      if (latestStats) updateDiscordRpcDisplay(latestStats);
+    const publication = planSettingsPublication(previousRuntimeSettings, settings, patch);
+    if (publication.ratesTouched) {
+      if (rateCache === null) rateCache = readRateCache();
+      applyEffectiveRates();
     }
-    else if (!settings.discordRpcEnabled && previousDiscordRpcEnabled) stopDiscordRpc();
-    else if (settings.discordRpcEnabled && (
-      settings.currency !== previousCurrency
-      || settings.compactTokenUnits !== previousCompactTokenUnits
-      || settings.language !== previousLanguage
-    ) && latestStats) updateDiscordRpcDisplay(latestStats);
+    if (settings.discordRpcEnabled !== previousRuntimeSettings.discordRpcEnabled) {
+      if (settings.discordRpcEnabled) startDiscordRpc();
+      else stopDiscordRpc();
+    }
+    if (settings.discordRpcEnabled && latestStats && (!previousRuntimeSettings.discordRpcEnabled || publication.formatChanged)) {
+      updateDiscordRpcDisplay(latestStats);
+    }
     applyWindowSettings();
     if (settings.dashboardWindowBehavior !== previousSettingsState.dashboardWindowBehavior) {
       applyDashboardWindowBehavior(dashboardWindow);
     }
     syncFloatingBubbleAvailability();
-    syncDockSurfaces();
     applyNativeMaterial();
     const runtimeChange = classifySettingsChange(previousRuntimeSettings, settings);
     const widgetHistorySourceChanged = previousRuntimeSettings.historyEnabled !== settings.historyEnabled;
@@ -8332,60 +8339,18 @@ app.whenReady().then(() => {
     if (proxySettingChanged && !runtimeChange.modeStructural && settings.hubMode === 'client') {
       void startStatsStream();
     }
-    if (settings.showTrayIcon !== previousShowTrayIcon) {
+    if (settings.showTrayIcon !== previousRuntimeSettings.showTrayIcon) {
       if (settings.showTrayIcon) ensureTray();
       else destroyTray();
     }
-    if (settings.trayMode !== previousTrayMode) {
+    if (settings.trayMode !== previousRuntimeSettings.trayMode) {
       if (settings.trayMode) enterTrayMode();
       else exitTrayMode();
-    } else if (
-      settings.trayContent !== previousTrayContent ||
-      JSON.stringify(settings.trayCustomLayout || {}) !== previousTrayCustomLayout ||
-      JSON.stringify(settings.floatingBubbleCustomLayout || {}) !== previousFloatingBubbleCustomLayout ||
-      settings.showTrayProviderBadge !== previousShowTrayProviderBadge ||
-      settings.currency !== previousCurrency ||
-      settings.compactTokenUnits !== previousCompactTokenUnits ||
-      settings.language !== previousLanguage
-    ) {
-      updateTrayDisplay();
-    }
-    // enterTrayMode()/exitTrayMode() already re-apply the policy; this covers a
-    // hideAppIcon flip on its own, which is the only other input to it.
-    if (settings.hideAppIcon !== previousHideAppIcon && settings.trayMode === previousTrayMode) {
+    } else if (settings.hideAppIcon !== previousRuntimeSettings.hideAppIcon) {
+      // Entering and leaving tray mode already apply the policy.
       applyMacActivationPolicy();
     }
-    if (patch.currency !== undefined || patch.currencyRates !== undefined) {
-      applyEffectiveRates();               // sync: settingsForRenderer() below sees fresh effective map
-      updateTrayDisplay();
-      if (settings.discordRpcEnabled && latestStats) updateDiscordRpcDisplay(latestStats);
-      refreshExchangeRates();              // async: fetch if stale, then re-push
-    }
-    if ((settings.opencodeLocalLimitsEnabled === true) !== previousOpenCodeLocalLimitsEnabled
-      || settings.antigravityQuotaSource !== previousAntigravityQuotaSource) {
-      // Re-project the cached aggregate immediately. The Hub can be offline and
-      // therefore may not send another frame after this local-only setting changes.
-      refreshLimitStatsPresentation();
-    }
-    if (JSON.stringify(settings.modelAliases) !== JSON.stringify(previousSettingsState.modelAliases)
-      || settings.modelAliasGrouping !== previousSettingsState.modelAliasGrouping) {
-      // No collection/pricing refresh: regroup the cached source immediately,
-      // including when the hub is offline. Revision decoration invalidates the
-      // main renderer's full-history caches; the dashboard has its own event.
-      refreshLimitStatsPresentation();
-      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
-        try { dashboardWindow.webContents.send('dashboard:historyChanged'); } catch (_) {}
-      }
-    }
-    if (settings.sessionTitlesEnabled !== previousSettingsState.sessionTitlesEnabled
-      || settings.hubSyncSessionTitles !== previousSettingsState.hubSyncSessionTitles
-      || settings.projectsEnabled !== previousSettingsState.projectsEnabled) fixedRangeReads.clear();
-    pushSettingsToRenderer();
-    if (settings.sessionTitlesEnabled !== previousSettingsState.sessionTitlesEnabled) {
-      refreshLimitStatsPresentation();
-    }
-    pluginRuntime?.settingsChanged();
-    return settingsForRenderer();
+    publishSettingsChange(publication);
   }
   ipcMain.handle('appearance:preview', (event, patch) => {
     // Other document windows retain their saved theme; glass previews
@@ -8990,7 +8955,10 @@ app.whenReady().then(() => {
         electron: { app, BrowserWindow, utilityProcess: require('electron').utilityProcess, Notification, ipcMain, nativeImage, nativeTheme, session, shell, dialog },
         userDataDir: app.getPath('userData'),
         getSettings: () => settings,
-        applySettingsPatch,
+        applySettingsPatch: (patch) => {
+          applySettingsPatch(patch);
+          return settingsForRenderer();
+        },
         persistPluginStates: (states) => {
           settings = { ...settings, pluginStates: normalizePluginStates(states) };
           saveSettings({ throwOnError: true });
