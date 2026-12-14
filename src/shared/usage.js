@@ -2409,6 +2409,25 @@ function applyPeriodDelta(base, freshToday, anchorToday) {
   return result;
 }
 
+// A session's model and provider keys are also membership tests (e.g. plugin
+// filters). Drop a withdrawn contribution only when no earlier usage remains.
+// Keep explicit zero readings and leave period-wide accounting maps alone.
+function removeWithdrawnSessionEntries(result, fresh, anchor) {
+  let removedComponents = false;
+  for (const field of ['models', 'modelCosts', 'providers']) {
+    for (const id of Object.keys(anchor[field] || {})) {
+      if (result[field][id] === 0 && anchor[field][id] > 0 && !hasOwn(fresh?.[field], id)) {
+        delete result[field][id];
+        if (field === 'models' && result.modelTokenComponents?.[id]?.totalTokens === 0) {
+          delete result.modelTokenComponents[id];
+          removedComponents = true;
+        }
+      }
+    }
+  }
+  if (removedComponents && !Object.keys(result.modelTokenComponents).length) delete result.modelTokenComponents;
+}
+
 function deltaValue(base, fresh, anchor, key) {
   // Cache observations are snapshots, never additive accounting. Missing
   // metadata retains the base; only an explicit null clears an observation.
@@ -2486,6 +2505,7 @@ function deltaValue(base, fresh, anchor, key) {
         else delete result.modelTokenComponents;
       }
 
+      if (anchor) removeWithdrawnSessionEntries(result, fresh, anchor);
       delete result.parentSessionId;
       delete result.parentClient;
       delete result.t3ParentLink;
