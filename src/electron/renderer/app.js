@@ -3346,10 +3346,10 @@ const {
   sync: syncSessionSearchChrome, reset: resetSessionSearch, isOpen: isBreakdownSearchOpen
 } = window.TokenMonitorBreakdownSearch.create({ els, getView: () => state, t, onChange: renderListChange });
 
-function cacheSearchRows(rows, nextChangeAt = 0) {
+function cacheSearchRows(rows, nextChangeAt = 0, sessionDay = '') {
   const { stats, settings, period, breakdown } = state;
   // Fixed-range history can replace one period in place before the next repaint.
-  state.searchRowsCache = { stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows, nextChangeAt };
+  state.searchRowsCache = { stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows, nextChangeAt, sessionDay };
 }
 
 function renderListChange(change) {
@@ -3365,6 +3365,7 @@ function renderListChange(change) {
     && cache.settings === state.settings && cache.period === state.period
     && cache.stats === state.stats && cache.periodData === state.stats?.periods?.[state.period]
     && (!cache.nextChangeAt || Date.now() < cache.nextChangeAt)
+    && (!cache.sessionDay || cache.sessionDay === localDayKey())
     && !pluginContent?.hasTarget(`main.${state.breakdown}.content`)) {
     if (fromSearch) syncSessionSearchChrome();
     const incompleteHint = state.breakdown === 'session' && sessionBreakdownIncomplete() ? 'sessions.incomplete' : '';
@@ -3840,7 +3841,7 @@ function sessionRowsForPeriod(period) {
   return projectSessionList(period, { trackStatus: false }).rows;
 }
 
-function projectSessionList(period, { trackStatus = true } = {}) {
+function projectSessionList(period, { trackStatus = true, now } = {}) {
   const options = sessionPresentationOptions();
   if (state.breakdown === 'session') {
     options.rowLabelCache = sessionRowLabelCache;
@@ -3850,7 +3851,7 @@ function projectSessionList(period, { trackStatus = true } = {}) {
   const snapshot = sessionRowsApi.sessionListSnapshot({
     ...period, sessions: displayedSessions(state.period, period)
   }, {
-    ...options, trackStatus, sortBy: state.sessionSort, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
+    ...options, now, trackStatus, sortBy: state.sessionSort, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
   });
   if (!snapshot.rows.length && Number(period?.totalTokens || 0) !== 0) snapshot.rows = modelRowsForPeriod(period);
   return snapshot;
@@ -8083,9 +8084,11 @@ function stopSessionStatusRepaint() {
 }
 function renderSessionList(period, { incompleteHint = '', fromSearch = false } = {}) {
   stopSessionStatusRepaint();
-  const { rows, nextChangeAt } = projectSessionList(period);
+  // Even idle rows switch from a time to a dated label at local midnight.
+  const now = new Date();
+  const { rows, nextChangeAt } = projectSessionList(period, { now });
   const { stats, period: periodKey } = state;
-  cacheSearchRows(rows, nextChangeAt);
+  cacheSearchRows(rows, nextChangeAt, localDayKey(now));
   renderRows(rows, { incompleteHint, fromSearch });
   if (!nextChangeAt) return;
   sessionStatusRepaintTimer = setTimeout(() => {

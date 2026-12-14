@@ -182,7 +182,7 @@ function sessionListFixture({ paged, nativeSessions, reasonixSessions } = {}) {
     overflowText: { batch: callback => callback() },
     render: options => full.push(options)
   };
-  const functions = ['displayedSessions', 'projectSessionList', 'stopSessionStatusRepaint',
+  const functions = ['localDayKey', 'displayedSessions', 'projectSessionList', 'stopSessionStatusRepaint',
     'renderSessionList', 'renderListChange', 'sessionBreakdownIncomplete', 'cacheSearchRows'].map(name => {
     const start = app.indexOf('function ' + name + '(');
     return app.slice(start, app.indexOf('\n}', start) + 2);
@@ -317,6 +317,30 @@ test('navigation respects pending status changes, page plugins and new snapshots
     api.renderListChange(change);
     assert.equal(api.full.length, 3);
     assert.equal(api.rendered.length, 0);
+  }
+});
+
+test('idle session timestamps are refreshed on the first navigation after local midnight', t => {
+  const now = new Date(2026, 11, 1, 23, 59, 59).getTime();
+  const lastUsedAt = new Date(2026, 11, 1, 12).toISOString();
+  const period = { sessions: { 'codex:one': { client: 'codex', totalTokens: 5, lastUsedAt } } };
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  for (const range of ['month', 'allTime']) {
+    for (const change of ['page', 'tool', 'query']) {
+      t.mock.timers.setTime(now);
+      const api = sessionListFixture();
+      api.state.period = range;
+      api.renderSessionList(period);
+      assert.equal(api.rendered[0].rows[0].subtitle, '12:00');
+      assert.equal(api.state.searchRowsCache.nextChangeAt, 0);
+      api.renderListChange(change);
+      assert.equal(api.rendered[1].rows, api.rendered[0].rows);
+      t.mock.timers.tick(1000);
+      api.renderListChange(change);
+      assert.deepEqual(api.full, [{ fromSearch: change === 'query' }]);
+      api.renderSessionList(period);
+      assert.equal(api.rendered.at(-1).rows[0].subtitle, '12/01 12:00');
+    }
   }
 });
 
