@@ -16080,18 +16080,32 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+let failedPinnedSessionMigration = '';
+
 function migratePinnedSessionAliases(rows) {
   if (!state.settings || !Array.isArray(rows)) return false;
   if (Array.from(pendingSettingsPatches).some((patch) => Object.hasOwn(patch, 'pinnedSessions'))) return false;
-  const { next, changed } = rowPinPreferencesApi.migratePinnedRowKeys(
-    effectivePinnedKeys('pinnedSessions'),
-    rows,
-    undefined,
-    state.stats?.periods?.month?.sessions
-  );
+  const current = effectivePinnedKeys('pinnedSessions');
+  if (current.length === 0) return false;
+  let candidateRows = rows;
+  const hasUnmatched = current.some((saved) => !rows.some((row) => row?.pinKey && rowPinPreferencesApi.isRowPinned([saved], row)));
+  const monthPeriod = hasUnmatched && state.period !== 'month' ? state.stats?.periods?.month : null;
+  if (monthPeriod?.sessions) {
+    const monthOptions = { ...sessionPresentationOptions(), nativeSessions: state.stats?.nativeSessions?.month || {} };
+    const monthRows = sessionRowsApi.groupSessionRows(
+      sessionRowsApi.sessionRowsForPeriod(monthPeriod, monthOptions),
+      { ...monthOptions, sortBy: state.sessionSort }
+    );
+    candidateRows = [...rows, ...monthRows];
+  }
+  const { next, changed } = rowPinPreferencesApi.migratePinnedRowKeys(current, candidateRows);
   if (!changed) return false;
+  const attemptKey = JSON.stringify([current, next]);
+  if (failedPinnedSessionMigration === attemptKey) return false;
   state.settings = { ...state.settings, pinnedSessions: next };
-  void saveSettings({ pinnedSessions: next }).catch(() => {});
+  void saveSettings({ pinnedSessions: next }).catch(() => {
+    failedPinnedSessionMigration = attemptKey;
+  });
   return true;
 }
 
@@ -16103,6 +16117,7 @@ async function togglePinnedBreakdownRow(target) {
       ? 'pinnedSessions'
       : '';
   if (!field) return;
+  if (field === 'pinnedSessions') failedPinnedSessionMigration = '';
   const next = rowPinPreferencesApi.togglePinnedRowKey(effectivePinnedKeys(field), target);
   if (state.settings) state.settings = { ...state.settings, [field]: next };
   const saving = saveSettings({ [field]: next });

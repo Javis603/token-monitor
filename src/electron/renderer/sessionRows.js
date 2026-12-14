@@ -657,7 +657,7 @@
       .filter(Boolean);
     if (nextLabels) options.rowLabelCache.entries = nextLabels;
     const usageKeys = new Set(rows.map((row) => row.key));
-    const nativeOptions = t3Aliases.size > 0 ? { ...options, _t3Aliases: t3Aliases } : options;
+    const nativeOptions = { ...options, _t3Aliases: t3Aliases };
     for (const [key, session] of Object.entries(options.nativeSessions || {})) {
       if (isReasonixSyntheticSession(session, key)) continue;
       if (usageKeys.has(`session:${key}`)) continue;
@@ -756,11 +756,18 @@
       children.get(root.key).push(row);
       grouped.add(row.key);
     }
-    if (grouped.size === 0) return list;
+    if (grouped.size === 0 && conflicts.size === 0) return list;
     return list
       .filter(row => !grouped.has(row?.key))
-      .map(row => children.has(row?.key) ? subagentGroupRow(row, children.get(row.key), options,
-        conflicts.has(identity(row)), conflicts.has(identity(row)) ? undefined : parentLinks.get(identity(row))?.subagentLabel) : row);
+      .map(row => {
+        if (children.has(row?.key)) {
+          return subagentGroupRow(row, children.get(row.key), options,
+            conflicts.has(identity(row)), conflicts.has(identity(row)) ? undefined : parentLinks.get(identity(row))?.subagentLabel);
+        }
+        return conflicts.has(identity(row))
+          ? { ...row, pinKey: row.key, pinMatchKeys: [row.key] }
+          : row;
+      });
   }
 
   // The group row is the parent's own row with the group's totals: members are

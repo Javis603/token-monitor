@@ -261,6 +261,7 @@ test('row pin button toggles pin settings without triggering row detail or accor
     state,
     els,
     pendingSettingsPatches,
+    failedPinnedSessionMigration: '',
     rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
     settleOffscreenBreakdownNumbers() {},
     render: () => { renders += 1; },
@@ -423,6 +424,7 @@ test('updateRow toggles pin button visibility and aria state for application-own
     window: { TokenMonitorDomReconcile: { data: () => ({}) } },
     state,
     pendingSettingsPatches,
+    failedPinnedSessionMigration: '',
     rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
     rowLiveMarkup: '',
     overflowText: { update() {} },
@@ -742,27 +744,23 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   );
   assert.equal(rowsInMonth[0].key, 'session-group:subagents:t3:T');
   assert.equal(isRowPinned(savedPins, rowsInMonth[0]), true);
+  assert.deepEqual(migratePinnedRowKeys(savedPins, rowsInMonth), { next: ['session-group:subagents:t3:T'], changed: true });
 
-  // Even when Today contains only N2, persistent migration resolves N -> T from month fallback sessions.
+  // Even when Today contains only N2, app.js migratePinnedSessionAliases resolves N -> T from month grouping.
   const rawTodayRows = sessionListRows(sessionRowsForPeriod({ sessions: todayOnlyN2 }), { sortBy: 'tokens' });
-  const migrated = migratePinnedRowKeys(savedPins, rawTodayRows, MAX_PINNED_ROWS, monthWithBoth);
-  assert.deepEqual(migrated, { next: ['session-group:subagents:t3:T'], changed: true });
-
-  // Once migrated, N2 stays pinned in Today even without N in month or today.
-  const isolatedToday = sessionListRows(sessionRowsForPeriod({ sessions: todayOnlyN2 }), { sortBy: 'tokens', pinnedKeys: migrated.next });
-  assert.equal(isolatedToday[0].key, 'session:codex:n2');
-  assert.equal(isRowPinned(migrated.next, isolatedToday[0]), true);
-
-  // Verify app.js migratePinnedSessionAliases upgrades from stats.periods.month and saves canonically once.
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
   const helperStart = app.indexOf('function effectivePinnedKeys(');
   const helperEnd = app.indexOf('function prefersReducedMotion(', helperStart);
-  const migrateStart = app.indexOf('function migratePinnedSessionAliases(');
-  const migrateEnd = app.indexOf('async function togglePinnedBreakdownRow(', migrateStart);
+  const migrateStart = app.indexOf('let failedPinnedSessionMigration =');
+  const migrateEnd = app.indexOf("els.breakdown.addEventListener('scroll'", migrateStart);
   /** @type {any[]} */
   const saves = [];
-  /** @type {{ stats: any, settings: { pinnedSessions: string[] } }} */
+  let shouldFailSave = false;
+  /** @type {{ breakdown: string, period: string, sessionSort: string, stats: any, settings: { pinnedSessions: string[] } }} */
   const state = {
+    breakdown: 'session',
+    period: 'today',
+    sessionSort: 'tokens',
     stats: { periods: { month: { sessions: monthWithBoth } } },
     settings: { pinnedSessions: ['session-group:subagents:codex:N'] }
   };
@@ -771,17 +769,58 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
     state,
     pendingSettingsPatches: new Set(),
     rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
+    sessionRowsApi: require('../../src/electron/renderer/sessionRows'),
+    sessionPresentationOptions: () => ({}),
+    render() {},
     /** @param {Record<string, any>} patch */
-    saveSettings: async (patch) => { saves.push(patch); return true; }
+    saveSettings: async (patch) => {
+      saves.push(patch);
+      if (shouldFailSave) throw new Error('disk full');
+      return true;
+    }
   };
   vm.runInNewContext(
-    `${app.slice(helperStart, helperEnd)}\n${app.slice(migrateStart, migrateEnd)}\nglobalThis.migratePinnedSessionAliases = migratePinnedSessionAliases;`,
+    `${app.slice(helperStart, helperEnd)}\n${app.slice(migrateStart, migrateEnd)}\nglobalThis.migratePinnedSessionAliases = migratePinnedSessionAliases;\nglobalThis.togglePinnedBreakdownRow = togglePinnedBreakdownRow;`,
     vmCtx
   );
+
+  // Split identities in month are preserved without rewriting to a shared T3 group key.
+  const splitSessions = {
+    'codex:a': { client: 'codex', sessionId: 'a', t3ThreadId: 'T-split', totalTokens: 50, costUsd: 0.5, lastUsedAt: '2026-12-13T09:00:00Z' },
+    'codex:a-child': { client: 'codex', sessionId: 'a-child', t3ThreadId: 'T-split', parentClient: 'codex', parentSessionId: 'p1', totalTokens: 20, costUsd: 0.2, lastUsedAt: '2026-12-13T09:05:00Z' },
+    'codex:b-child': { client: 'codex', sessionId: 'b-child', t3ThreadId: 'T-split', parentClient: 'codex', parentSessionId: 'p2', totalTokens: 30, costUsd: 0.3, lastUsedAt: '2026-12-13T09:10:00Z' }
+  };
+  state.stats = { periods: { month: { sessions: splitSessions } } };
+  state.settings.pinnedSessions = ['session:codex:a'];
+  assert.equal(vmCtx.migratePinnedSessionAliases(rawTodayRows), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
+  assert.equal(saves.length, 0);
+
+  // Failed persistence stops automatic retries on subsequent renders until explicit user toggle.
+  state.stats = { periods: { month: { sessions: monthWithBoth } } };
+  state.settings.pinnedSessions = ['session-group:subagents:codex:N'];
+  shouldFailSave = true;
+  assert.equal(vmCtx.migratePinnedSessionAliases(rawTodayRows), true);
+  await Promise.resolve();
+  // Simulate saveSettings catch reloading persisted settings and rendering again.
+  state.settings.pinnedSessions = ['session-group:subagents:codex:N'];
+  assert.equal(vmCtx.migratePinnedSessionAliases(rawTodayRows), false);
+  assert.equal(saves.length, 1);
+
+  // Explicit user toggle clears the failure latched state, and successful migration upgrades N -> T cleanly.
+  shouldFailSave = false;
+  await vmCtx.togglePinnedBreakdownRow({ key: 'session:claude:big' });
+  await vmCtx.togglePinnedBreakdownRow({ key: 'session:claude:big' });
+  const savesAfterToggle = saves.length;
   assert.equal(vmCtx.migratePinnedSessionAliases(rawTodayRows), true);
   await Promise.resolve();
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session-group:subagents:t3:T']);
-  assert.deepEqual(JSON.parse(JSON.stringify(saves)), [{ pinnedSessions: ['session-group:subagents:t3:T'] }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(saves[savesAfterToggle])), { pinnedSessions: ['session-group:subagents:t3:T'] });
+
+  // Once migrated, N2 stays pinned in Today even without N in month or today, with no further writes.
+  const isolatedToday = sessionListRows(sessionRowsForPeriod({ sessions: todayOnlyN2 }), { sortBy: 'tokens', pinnedKeys: state.settings.pinnedSessions });
+  assert.equal(isolatedToday[0].key, 'session:codex:n2');
+  assert.equal(isRowPinned(state.settings.pinnedSessions, isolatedToday[0]), true);
   assert.equal(vmCtx.migratePinnedSessionAliases(isolatedToday), false);
-  assert.equal(saves.length, 1);
+  assert.equal(saves.length, savesAfterToggle + 1);
 });

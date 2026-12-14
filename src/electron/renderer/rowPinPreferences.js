@@ -175,46 +175,30 @@
         ...(Array.isArray(row?.pinMatchKeys) ? row.pinMatchKeys : [])
       ])
       : [];
-    const pinKey = mainKeys.length > 1 || conversationPinKey ? (conversationPinKey || groupKey) : (mainKeys[0] || groupKey);
+    const pinKey = splitIdentity
+      ? (mainKeys[0] || groupKey)
+      : (mainKeys.length > 1 || conversationPinKey ? (conversationPinKey || groupKey) : (mainKeys[0] || groupKey));
     const pinMatchKeys = Array.from(new Set([pinKey, groupKey, ...aliasConversationKeys, ...mainKeys].filter(Boolean)));
     return { pinKey, pinMatchKeys };
   }
 
   /**
-   * Upgrade saved native or standalone pin keys to canonical group/conversation keys seen on rendered rows or fallback sessions.
+   * Upgrade saved native or standalone pin keys to canonical group/conversation keys seen on rendered rows.
    * @param {any} value
    * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} rows
    * @param {number} [max]
-   * @param {Record<string, any> | null | undefined} [extraSessions]
    * @returns {{ next: string[], changed: boolean }}
    */
-  function migratePinnedRowKeys(value, rows, max = MAX_PINNED_ROWS, extraSessions = undefined) {
+  function migratePinnedRowKeys(value, rows, max = MAX_PINNED_ROWS) {
     const current = normalizePinnedRowKeys(value, max);
     const list = Array.isArray(rows) ? rows : [];
-    if (current.length === 0 || (list.length === 0 && !extraSessions)) return { next: current, changed: false };
-    /** @type {Map<string, string> | null} */
-    let fallbackMap = null;
-    const ensureFallbackMap = () => {
-      if (fallbackMap !== null) return fallbackMap;
-      fallbackMap = new Map();
-      if (!extraSessions || typeof extraSessions !== 'object') return fallbackMap;
-      for (const [key, session] of Object.entries(extraSessions)) {
-        const t3ThreadId = trimmedText(session?.t3ThreadId);
-        if (!t3ThreadId) continue;
-        const canonical = `session-group:subagents:t3:${t3ThreadId}`;
-        const client = trimmedText(session?.client) || key.split(':')[0];
-        const nativeId = trimmedText(session?.nativeSessionId);
-        if (client === 'codex' && nativeId) fallbackMap.set(`session-group:subagents:codex:${nativeId}`, canonical);
-        fallbackMap.set(`session:${key}`, canonical);
-      }
-      return fallbackMap;
-    };
+    if (current.length === 0 || list.length === 0) return { next: current, changed: false };
     /** @type {string[]} */
     const migrated = [];
     let changed = false;
     for (const saved of current) {
       const match = list.find((row) => row?.pinKey && isRowPinned([saved], row));
-      const canonical = normalizePinKey(match ? match.pinKey : (ensureFallbackMap().get(saved) || saved));
+      const canonical = normalizePinKey(match ? match.pinKey : saved);
       if (canonical !== saved) changed = true;
       if (canonical && !migrated.includes(canonical)) migrated.push(canonical);
     }
