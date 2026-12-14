@@ -3142,7 +3142,11 @@ function startCollector(options) {
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
           || revokedLinks.length > 0 || changedLinks.length > 0;
       }
-      if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) return true;
+      if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) {
+        // The catalog event was handled even though there is nothing to publish.
+        retryIntervalActivity = false;
+        return true;
+      }
       // A publication failure must leave reconciliation due at the normal
       // History interval, even when the graph itself succeeded.
       if (includeHistory) historyBaseline = null;

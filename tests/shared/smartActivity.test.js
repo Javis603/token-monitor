@@ -16,13 +16,15 @@ installInProcessWatchHost(test);
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{watchEnabled: boolean, watchTriggersCollection?: boolean}} [watch]
+ * @param {{watchEnabled: boolean, watchTriggersCollection?: boolean, clients?: string}} [watch]
  */
 async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: false }) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-smart-'));
   const projects = path.join(dir, '.claude', 'projects');
   fs.mkdirSync(projects, { recursive: true });
   fs.mkdirSync(path.join(dir, '.codex', 'sessions'), { recursive: true });
+  const catalog = path.join(dir, '.gemini', 'antigravity', 'conversation_summaries.db');
+  if (watch.clients?.includes('antigravity')) fs.mkdirSync(path.dirname(catalog), { recursive: true });
   t.mock.method(os, 'homedir', () => dir);
   const watcher = Object.assign(new EventEmitter(), { close() {} });
   t.mock.method(require('../../src/shared/fileWatcher'), 'watch', () => watcher);
@@ -41,6 +43,7 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
     intervalMs: 600000, intervalRequiresActivity: true,
     anchorPersistenceEnabled: false, sessionActivityPolling: false,
     codexLocalUsageEnabled: false, limitsEnabled: false, historyEnabled: false,
+    runAntigravitySync: async () => {},
     /** @param {Error} error */
     onError(error) { if (!fail && !rejectPublication) throw error; },
     /** @param {{clients: string}} input */
@@ -71,6 +74,7 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
     /** @param {boolean} value */
     setPublicationFailure(value) { rejectPublication = value; },
     change(file = path.join(projects, 'one.jsonl')) { tokens++; watcher.emit('all', 'change', file); },
+    catalogWrite() { watcher.emit('all', 'change', `${catalog}-wal`); },
     interval() { t.mock.timers.tick(600000); }
   };
 }
@@ -103,6 +107,20 @@ test('a failed refresh widens the next Live event without waking idle intervals'
   await f.handle.whenIdle();
   assert.deepEqual(f.scans.slice(idle), ['claude,codex']);
   assert.equal(f.seen, 2);
+});
+
+test('an unchanged Antigravity catalog handled by Live leaves the next gated interval idle', async t => {
+  const f = await smart(t, { watchEnabled: true, clients: 'claude,antigravity' });
+  const startup = f.scans.length;
+  f.catalogWrite();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.equal(f.handle.getDiagnostics().lastTickReasonCode, 'watch-event');
+  assert.equal(f.scans.length, startup);
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.scans.length, startup);
+  assert.deepEqual(f.updates, ['interval']);
 });
 
 test('an interval landing inside a manual scan does not repeat activity already covered', async t => {
