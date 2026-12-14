@@ -97,11 +97,15 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 Title sync is off by default and needs opt-in on both the Hub and agent. For the agent, use `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` or `--sync-session-titles`. The widget's title-display setting is independent. See the [title-sync API](API.md#put-apisynctitlesdeviceid) for protocol and legacy-agent cleanup details.
 
-Before deleting or moving the agent's state directory (`TOKEN_MONITOR_SHARED_DIR`, if set), stop the agent/service and run `tm once --sync-session-titles=false` (Git checkout: `npm run agent:once -- --sync-session-titles=false`) with the original Hub URL, credentials, Device ID and state directory. Keep the state until revocation is confirmed; pending cleanup or state warnings mean it must be retained. This command still collects and uploads usage without titles after cleanup.
+**Standalone Agent only.** Before deleting or moving the agent's state directory (`TOKEN_MONITOR_SHARED_DIR`, if set), stop the agent/service and run `tm once --sync-session-titles=false` (Git checkout: `npm run agent:once -- --sync-session-titles=false`) with the original Hub URL, credentials, Device ID and state directory. Keep the state until revocation is confirmed; pending cleanup or state warnings mean it must be retained. This command still collects and uploads usage without titles after cleanup.
 
 To avoid another usage upload, delete the old device on the old Hub instead. Keep the original agent stopped so it cannot recreate the device. Revocation does not remove exported copies or backups.
 
 ## Verify
+
+**Agent + Hub** · Start the saved role with `tm` (`npm run tm` in a checkout). Check that the local device appears on the Hub dashboard. Skip the standalone examples below.
+
+**Standalone Agent** · `tm preview`, `tm once` and `tm run` use the standalone Agent settings. They do not start the local Hub or use the combined role’s port and secret. Check the destination with `tm doctor` before uploading.
 
 Print the summary the agent would send, without posting it to the hub:
 
@@ -121,6 +125,8 @@ tm once
 
 ## Run continuously
 
+For **Agent + Hub**, use `tm` (`npm run tm` in a checkout) in both terminals and service managers. For a **standalone Agent**, use the following command.
+
 ```bash
 tm run
 # Git checkout
@@ -131,13 +137,13 @@ The long-running agent watches tool data and posts updates within seconds, with 
 
 To keep it running unattended, start it from your platform's service manager, such as a systemd user service, a launchd agent, or Task Scheduler. Whichever you use:
 
-- Run the service as the user whose tool data the Agent reads. For a global npm install, use `tm run` from any working directory. For a Git checkout, run `npm run agent -- run` in the checkout directory.
+- Run the service as the user whose tool data the Agent reads. For a Git checkout, set the working directory to the checkout root.
 - Include the directories containing `node` and either `tm` (global install) or `npm` (checkout) in the service’s `PATH`. On macOS and Linux, use `command -v node && command -v tm` to locate the installed commands. Check these paths after upgrading Node with a version manager such as nvm.
 - Restart it whenever it exits. The agent exits with status 0 on SIGTERM and SIGHUP, so a restart-on-failure policy such as systemd's `Restart=on-failure` leaves it stopped; use `Restart=always` or your manager's equivalent.
 
 On a Windows desktop, the widget is usually the better choice.
 
-Where a long-running process is not an option, run `tm once` (Git checkout: `npm run agent:once`) from a scheduler such as cron instead. Each run does a full scan, so updates arrive only as often as the schedule fires.
+For a standalone Agent without a long-running process, run `tm once` (Git checkout: `npm run agent:once`) from a scheduler such as cron instead. Each run does a full scan, so updates arrive only as often as the schedule fires.
 
 ## Update
 

@@ -79,11 +79,15 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 
 标题同步默认关闭，需分别在 Hub 和 agent 上开启。agent 使用 `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` 或 `--sync-session-titles`，与 widget 的标题显示设置独立。协议及旧版 agent 的清理说明见[标题同步 API](API.md#put-apisynctitlesdeviceid)。
 
-删除或迁移 agent 的状态目录（若设置了 `TOKEN_MONITOR_SHARED_DIR`，则为该目录）前，先停止 agent 或其服务，再使用原来的 Hub URL、凭据、设备 ID 和状态目录运行 `tm once --sync-session-titles=false`（Git 源码：`npm run agent:once -- --sync-session-titles=false`）。确认撤销成功前不要删除状态；仍有清理待处理或状态警告时，应保留它。这个命令在清理后仍会正常采集并上传不含标题的用量。
+**仅适用于独立 Agent。** 删除或迁移 agent 的状态目录（若设置了 `TOKEN_MONITOR_SHARED_DIR`，则为该目录）前，先停止 agent 或其服务，再使用原来的 Hub URL、凭据、设备 ID 和状态目录运行 `tm once --sync-session-titles=false`（Git 源码：`npm run agent:once -- --sync-session-titles=false`）。确认撤销成功前不要删除状态；仍有清理待处理或状态警告时，应保留它。这个命令在清理后仍会正常采集并上传不含标题的用量。
 
 若不想再次上传用量，可改为在旧 Hub 上删除旧设备，并保持原 agent 停止，避免它重新创建设备。撤销无法删除已导出的副本或备份。
 
 ## 验证
+
+**Agent + Hub** · 运行 `tm`（源码版使用 `npm run tm`）启动已保存的组合模式。在 Hub 仪表盘确认本机已出现，跳过下方独立 Agent 的验证步骤。
+
+**独立 Agent** · `tm preview`、`tm once` 和 `tm run` 使用独立 Agent 的设置，不会启动本地 Hub，也不会采用组合模式的端口和密钥。上传前请用 `tm doctor` 确认目标地址。
 
 打印 agent 将要发送的摘要，但不发送到 hub：
 
@@ -103,6 +107,8 @@ tm once
 
 ## 持续运行
 
+使用 **Agent + Hub** 时，终端和服务管理器都应运行 `tm`（源码版使用 `npm run tm`）。以下命令仅用于**独立 Agent**。
+
 ```bash
 tm run
 # Git 源码
@@ -113,13 +119,13 @@ tm run
 
 如需无人值守运行，请交给所在平台的服务管理器启动，例如 systemd 用户服务、launchd agent 或任务计划程序。无论用哪一种：
 
-- 以拥有工具数据的用户身份运行服务。通过 npm 全局安装后，可在任意目录运行 `tm run`。使用 Git 源码时，请在项目根目录运行 `npm run agent -- run`。
+- 以拥有工具数据的用户身份运行服务。使用 Git 源码时，将工作目录设为项目根目录。
 - 将 `node` 和 `tm`（全局安装）或 `npm`（Git 源码）所在的目录加入服务的 `PATH`。在 macOS 和 Linux 上，可用 `command -v node && command -v tm` 查询全局安装后的路径。通过 nvm 等版本管理器升级 Node 后，请重新确认路径。
 - 无论以何种方式退出都要重启。agent 收到 SIGTERM 和 SIGHUP 时以状态 0 退出，所以只在失败时重启的策略（例如 systemd 的 `Restart=on-failure`）会让它停下；请使用 `Restart=always` 或服务管理器中的等效设置。
 
 在 Windows 桌面上，通常直接用 widget 更合适。
 
-如果无法常驻进程，可以改为用 cron 等调度器定时运行 `tm once`（Git 源码：`npm run agent:once`）。每次都会完整扫描，因此更新频率取决于定时间隔。
+如果独立 Agent 无法常驻运行，可以改为用 cron 等调度器定时运行 `tm once`（Git 源码：`npm run agent:once`）。每次都会完整扫描，因此更新频率取决于定时间隔。
 
 ## 更新
 

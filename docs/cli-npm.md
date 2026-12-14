@@ -55,8 +55,8 @@ For multiple machines, run one Hub, enable network access and set a shared secre
 | `tm agent` / `tm hub` | Override the role for one run. |
 | `tm doctor` | Check local tools and Hub access without uploading. |
 | `tm preview` | Scan locally and print usage as JSON without uploading. |
-| `tm once` | Collect and upload once. |
-| `tm run` / `tm hub --plain` | Run the Agent or Hub with plain service logs. |
+| `tm once` | Upload once to the standalone Agent’s configured Hub. |
+| `tm run` / `tm hub --plain` | Run a standalone Agent or Hub with plain service logs. |
 | `tm update --check` / `tm update` | Check for or install a newer release. |
 | `tm --help` / `tm --version` | Show help or the installed version. |
 
@@ -82,7 +82,7 @@ The standalone Agent remembers your sharing choice for a specific Hub URL and de
 
 **Even a temporary device ID change can remove stored titles.** If title sharing was active, the Agent asks the original Hub to stop sharing for the old device ID. When the Hub processes that request, it removes the titles stored for that device. Switching back to the original ID does not restore them.
 
-Use `tm settings` to manage tracked tools, file watching, limits, history, project statistics, session archives and WSL scanning on Windows. The Hub has its own connection settings. In combined mode, `tm doctor` and `tm once` still use the separate Agent settings.
+Use `tm settings` to manage tracked tools, file watching, limits, history, project statistics, session archives and WSL scanning on Windows. The Hub has its own connection settings. For **Agent + Hub**, start both with `tm`. The commands `tm doctor`, `tm preview`, `tm once` and `tm run` use the separate Agent settings and do not start the local Hub.
 
 ### Configuration and storage
 
@@ -102,7 +102,7 @@ Without a saved role, `tm` recognizes an Agent by its saved profile or Hub URL, 
 
 Stop the Agent and Hub and back up your Hub database before updating. Keep settings and databases outside the global `token-monitor-cli` package directory. npm can replace that directory during an update. The default data directory is separate.
 
-Run `tm update` to install npm’s `latest` version, then restart `tm`.
+Run `tm update` to install npm’s `latest` version. Restart each Agent and Hub you stopped. Use the service manager for background services and the original launch command for foreground processes.
 
 Interactive dashboards check for updates 15 seconds after launch, then every two hours while current or hourly when an update is available. Set `TOKEN_MONITOR_UPDATE_CHECK=0` or `NO_UPDATE_NOTIFIER=1` to disable checks. Plain logs, non-interactive runs and one-shot commands skip automatic checks.
 
