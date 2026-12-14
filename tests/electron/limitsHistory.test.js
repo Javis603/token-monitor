@@ -3129,3 +3129,43 @@ test('live OpenCode aliases keep their own history', async t => {
   assert.deepEqual((await store.query('local', workspace)).windows[0].points.map(p => p.value), [21]);
   assert.deepEqual((await store.query('local', apiOnly)).windows[0].points.map(p => p.value), [20]);
 });
+
+test('unchanged quota snapshots skip duplicate pushes without losing metadata, concurrent or future records', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-noop-store-'));
+  const file = path.join(dir, 'history.sqlite');
+  let clock = at(3, 12), changes = 0;
+  const store = createLimitsHistoryStore(file, { now: () => clock, onChange: () => { changes += 1; } });
+  t.after(async () => { await store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const failed = { ...provider(at(3, 11), 15), status: 'unavailable', stale: true };
+  await store.record('local', { providers: [provider(at(3, 11), 15)] });
+  await store.record('local', { providers: [failed] });
+  await store.record('local', { providers: [{ ...failed }] });
+  assert.equal(changes, 2);
+  await store.record('local', { providers: [{ ...failed, accountName: 'Renamed' }] });
+  await store.record('client', { providers: [failed] });
+  clock = at(4, 0, 1);
+  await store.record('client', { providers: [failed] });
+  await store.record('client', { providers: [failed] });
+  assert.equal(changes, 5);
+
+  clock = at(4, 0, 2);
+  await Promise.all([store.record('local', { providers: [provider(at(4, 0, 2), 30)] }), store.record('local', { providers: [failed] })]);
+  const skewed = provider(at(4, 0, 4), 35);
+  await store.record('local', { providers: [skewed] });
+  clock = at(4, 0, 4);
+  await store.record('local', { providers: [skewed] });
+  const pts = (await store.query('local', skewed)).windows[0].points;
+  assert.deepEqual(pts.map(p => p.value), [15, 30, 35]);
+  assert.equal(pts.at(-1).breakBefore, true);
+
+  const slightSkew = provider(clock + 30_000, 40);
+  await store.record('local', { providers: [slightSkew] });
+  assert.deepEqual((await store.query('local', slightSkew)).windows[0].points.map(p => p.value), [15, 30, 35]);
+  const beforeCatchUp = changes;
+  clock += 30_000;
+  await store.record('local', { providers: [slightSkew] });
+  assert.equal(changes, beforeCatchUp + 1);
+  await store.record('local', { providers: [slightSkew] });
+  assert.equal(changes, beforeCatchUp + 1);
+  assert.deepEqual((await store.query('local', slightSkew)).windows[0].points.map(p => p.value), [15, 30, 35, 40]);
+});

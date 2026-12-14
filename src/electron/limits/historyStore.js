@@ -32,6 +32,8 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
   let worker = null;
   let sequence = 0;
   let closed = false;
+  let lastKey = null;
+  let recordGeneration = 0;
   const pending = new Map();
   function failed(error) {
     onError(error);
@@ -106,8 +108,14 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
     return mappings;
   }
   async function record(scope, limits) {
+    const providers = limits?.providers || [];
+    if (closed || !providers.length) return;
+    const stamp = now();
+    const key = providers.some(p => p.status === 'ok' && !p.stale && Date.parse(p.updatedAt) > stamp)
+      ? null : JSON.stringify([scope, dayKey(stamp), legacyScopes(), limits?.refreshMs ?? null, providers]);
+    if (key && key === lastKey) return;
     const actions = [];
-    for (const provider of limits?.providers || []) {
+    for (const provider of providers) {
       const account = accountId(scope, provider);
       const legacySource = digest([provider.sourceDeviceId || '', provider.source || '', provider.sourceDetail || '']);
       const portable = portableHistoryAccount(provider);
@@ -133,9 +141,13 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
       // A successful provider result is a full snapshot, including empty windows.
       actions.push({ account, source, legacy, snapshotAt: at, windows });
     }
-    if (!actions.length || closed) return;
-    try { await rpc('record', [actions, now(), adoptions(scope, limits?.providers || [])]); }
-    catch (error) { onError(error); }
+    if (!actions.length) return;
+    const generation = ++recordGeneration;
+    lastKey = null;
+    try {
+      const result = await rpc('record', [actions, stamp, adoptions(scope, providers)]);
+      if (generation === recordGeneration && key && result?.persistent !== false) lastKey = key;
+    } catch (error) { onError(error); }
     onChange();
   }
   async function query(scope, provider, range = { grain: 'day', day: dayKey(now()) }) {
@@ -146,8 +158,12 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
       return { id: windowId(scope, provider, window, reading), key, window, provider: provider.provider,
         unit: reading.unit, balance: reading.balance };
     });
-    try { return await rpc('query', [windows, range, now(), adoptions(scope, [provider])]); }
-    catch (error) {
+    try {
+      const result = await rpc('query', [windows, range, now(), adoptions(scope, [provider])]);
+      if (result?.persistent === false) lastKey = null;
+      return result;
+    } catch (error) {
+      lastKey = null;
       onError(error);
       return { persistent: false, range, windows: windows.map(({ key, window, unit, balance }) => ({ key, window, unit, balance, points: [] })) };
     }
