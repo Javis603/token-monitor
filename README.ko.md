@@ -439,7 +439,7 @@ npm run agent -- setup            # 이 기기 설정
 npm run agent                     # 계속 실행
 ```
 
-소스에서 실행할 때도 `npm run tm` 으로 역할을 선택하고 `npm run tm -- settings` 로 설정을 변경할 수 있습니다.
+소스에서 실행할 때도 `npm run tm -- setup` 으로 역할을 선택하고 `npm run tm -- settings` 로 설정을 변경할 수 있습니다.
 
 서비스로 실행, 업데이트, 제거, 문제 해결은 [docs/headless-agent.md](docs/headless-agent.md)를 참고하세요. WSL 내부의 SQLite 기반 도구는 [WSL SQLite 설정](docs/wsl-sqlite-setup.md)을 따르세요.
 
@@ -512,7 +512,7 @@ npm run pack         # 설치 없이 앱 디렉터리만 (로컬 테스트)
 Token Monitor 설정은 두 곳에 있으며, 일상 사용에는 앞의 것만 필요합니다.
 
 - **위젯 (GUI)** — 오른쪽 아래 `⚙` 버튼으로 엽니다. 섹션 순서: 일반(언어, 로그인 시 시작, 업데이트, 네트워크 프록시), 메인 화면(보기 순서, 홈 모듈, 기본 사용량 범위와 표시 통화), 창(창 동작, 메뉴 막대·플로팅 버블 레이아웃, 트레이 모드, 가장자리 도크와 노치 패널, 단축키), 외관(테마, 글래스, 글자 크기와 색), 수집(추적 도구, 수집 주기, 삭제된 세션 사용량 유지, WSL 스캔, 데이터 내보내기, 모델 별칭과 가격), AI 도구 한도(공급자 선택, 한도, 자격 증명), 구독(요금제, 갱신, 사용자 지정 서비스, 충전, API 가치), 멀티 디바이스 동기화(동기화 방식, 저장된 Hub, 기기 맵, 추가 동기화), 플러그인(실험적). 타이틀 바의 `⇧` 버튼으로 창 동작을 전환합니다.
-- **Headless agent와 hub** — `tm settings` 에서 저장된 설정을 수정하세요. 두 설치 방식 모두 환경 변수를 지원합니다. 프로젝트 루트의 `.env` 는 Git 소스에서 실행할 때만 불러옵니다. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
+- **Headless agent와 hub** — npm으로 설치했다면 `tm settings` 를, Git 소스에서 실행한다면 `npm run tm -- settings` 를 사용해 설정을 수정하세요. 두 설치 방식 모두 환경 변수를 지원합니다. 프로젝트 루트의 `.env` 는 Git 소스에서 실행할 때만 불러옵니다. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
 
 모든 설정과 환경 변수의 자세한 내용은 [설정 레퍼런스](docs/configuration.md)를 참고하세요.
 

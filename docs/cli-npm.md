@@ -103,16 +103,20 @@ Without a saved role, `tm` recognizes an Agent by its saved profile or Hub URL, 
 You can keep using `npm run tm`, `npm run agent` and `npm run hub` with the checkout’s `.env`. Installing the npm CLI does not move your data.
 
 - **Agent** · Stop the old Agent first. Use the same OS user, data directory and device ID to keep your local state and Hub record. If you set `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your environment variables to the new process or run `tm setup`.
-- **Hub** · Stop the old server and back up its data file. **Check title sync before the first start.** Starting the Hub with title sync off removes stored session titles. The installed CLI does not load the checkout’s `.env`. If title sync was enabled there, keep it enabled during setup or pass `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` to the new process.
+- **Hub or Agent + Hub** · Stop the old server and back up its data file. **Check title sync before the first start.** Starting the Hub with title sync off removes stored session titles. The installed CLI does not load the checkout’s `.env`. If title sync was enabled there, keep it enabled during setup or set `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` for the standalone Hub before its first start. In **Agent + Hub**, the environment variable `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both the Hub and local Agent choices. Leave it unset if they differ.
 
 ### Reuse the Hub data file
 
-Run `tm setup`, select **Hub** and match the old network settings. At **Allow devices to sync session titles?**, choose the old Hub’s setting. Save, then check the host, port and shared secret under **Hub connection** in `tm settings`. Without the secret, remote Agents cannot connect.
+Run `tm setup` and select **Hub** for a standalone server or **Agent + Hub** if this machine also collects usage. In combined mode, keep the local device ID and the local Agent’s title-sharing choice. At **Allow devices to sync session titles?**, match the old Hub’s setting.
 
+Before starting `tm`, check the port and access settings under **Hub connection** in `tm settings`. Setup offers **This machine only** (`127.0.0.1`) or **Other devices** (all IPv4 interfaces). Remote Agents need the original shared secret.
+
+- **Specific network address** · For a standalone Hub bound to one network interface, set `TOKEN_MONITOR_HOST` to the original address on every start. **Agent + Hub** requires a loopback or wildcard address.
+- **Local Hub with a shared secret** · **This machine only** saves an empty secret. To keep authentication on loopback, supply the original `TOKEN_MONITOR_SECRET` on every start.
 - **SQLite** · In `tm settings`, set **Hub database** to the absolute path of the original `.sqlite` file. Save before starting `tm`.
 - **Legacy JSON** · **Hub database** only accepts SQLite paths. Set `TOKEN_MONITOR_DATA_FILE` to the absolute path of the original `.json` file on every start.
 
-For a service, set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` and `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the service environment. For a single run, `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` overrides the data path only for that run. Keep the same network and title settings in effect.
+For a standalone Hub service, set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` and `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the service environment. For a one-off standalone Hub, `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` overrides the data path only for that run. Keep the same network and title settings in effect.
 
 ## Updates
 

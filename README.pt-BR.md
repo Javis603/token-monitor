@@ -438,7 +438,7 @@ npm run agent -- setup            # configure este dispositivo
 npm run agent                     # execução contínua
 ```
 
-No repositório clonado, use `npm run tm` para escolher o modo e `npm run tm -- settings` para editar as configurações.
+No repositório clonado, use `npm run tm -- setup` para escolher o modo e `npm run tm -- settings` para editar as configurações.
 
 Veja [docs/headless-agent.md](docs/headless-agent.md) para executá-lo como serviço, atualizar, desinstalar e solucionar problemas. Para ferramentas com backend SQLite dentro do WSL, siga a [configuração do WSL com SQLite](docs/wsl-sqlite-setup.md).
 
@@ -511,7 +511,7 @@ Este arquivo cobre apenas os dias que o Token Monitor já observou; dados exclu�
 Há dois lugares para configurar o Token Monitor; o uso no dia a dia precisa apenas do primeiro:
 
 - **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (planos, renovações, serviços personalizados, recargas e valor de API), Sincronização multidispositivo (método de sincronização, Hubs salvos, mapa de dispositivos e Sincronização adicional) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
-- **Agente headless e hub** — Edite as configurações salvas com `tm settings`. Ambas as instalações aceitam variáveis de ambiente. Somente a execução pelo código-fonte via Git carrega o arquivo `.env` da raiz do projeto. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
+- **Agente headless e hub** — Para editar as configurações, use `tm settings` após instalar via npm ou `npm run tm -- settings` no repositório clonado. Ambas as instalações aceitam variáveis de ambiente. Somente a execução pelo código-fonte via Git carrega o arquivo `.env` da raiz do projeto. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
 
 Consulte a [referência de configuração](docs/configuration.md) para ver todas as configurações e todas as variáveis de ambiente.
 

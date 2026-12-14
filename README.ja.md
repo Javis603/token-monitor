@@ -439,7 +439,7 @@ npm run agent -- setup            # このデバイスを設定
 npm run agent                     # 常駐実行
 ```
 
-ソースから実行する場合も、`npm run tm` で役割を選び、`npm run tm -- settings` で設定を変更できます。
+ソースから実行する場合も、`npm run tm -- setup` で役割を選び、`npm run tm -- settings` で設定を変更できます。
 
 サービスとしての実行、更新、アンインストール、トラブルシューティングは [docs/headless-agent.md](docs/headless-agent.md) を参照してください。WSL 内の SQLite ベースのツールは [WSL SQLite セットアップ](docs/wsl-sqlite-setup.md) に従ってください。
 
@@ -512,7 +512,7 @@ npm run pack         # インストーラーなしのアプリディレクトリ
 Token Monitor の設定は 2 か所にあります。日常利用に必要なのは前者だけです。
 
 - **ウィジェット (GUI)** — 右下の `⚙` ボタンで開きます。セクションは順に：一般（言語、ログイン時に起動、アップデート、ネットワークプロキシ）、メイン画面（ビューの順序、ホームモジュール、既定の使用量範囲と表示通貨）、ウィンドウ（ウィンドウ動作、メニューバー／フローティングバブルのレイアウト、トレイモード、エッジドックとノッチパネル、ショートカット）、外観（テーマ、ガラス、文字サイズとカラー）、収集（追跡ツール、収集間隔、削除されたセッション使用量を保持、WSL スキャン、データエクスポート、モデルの別名と価格）、AI ツール制限（プロバイダー選択、制限、認証情報）、サブスクリプション（プラン、更新日、カスタムサービス、チャージ、API 価値）、マルチデバイス同期（同期方法、保存済みの Hub、デバイスマップ、追加同期）、プラグイン（実験的）。タイトルバーの `⇧` ボタンでウィンドウ動作を切り替えます。
-- **Headless agent と hub** — `tm settings` で保存済みの設定を編集できます。どちらの方法でも環境変数を使用できます。プロジェクト直下の `.env` は Git のソースから実行する場合のみ読み込まれます。 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
+- **Headless agent と hub** — npm でインストールした場合は `tm settings`、Git から取得したソースで実行する場合は `npm run tm -- settings` で設定を編集できます。どちらの方法でも環境変数を使用できます。プロジェクト直下の `.env` は Git のソースから実行する場合のみ読み込まれます。 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
 
 すべての設定と環境変数の詳細は [設定リファレンス](docs/configuration.md) を参照してください。
 

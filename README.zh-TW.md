@@ -439,7 +439,7 @@ npm run agent -- setup            # 設定這台裝置
 npm run agent                     # 持續執行
 ```
 
-從原始碼執行時，也可以用 `npm run tm` 選擇角色，用 `npm run tm -- settings` 修改設定。
+從原始碼執行時，也可以用 `npm run tm -- setup` 選擇角色，用 `npm run tm -- settings` 修改設定。
 
 以服務方式執行、更新、移除與疑難排解，請見 [docs/headless-agent.zh-TW.md](docs/headless-agent.zh-TW.md)。WSL 內的 SQLite 工具請依照 [WSL SQLite 指南](docs/wsl-sqlite-setup.zh-TW.md)。
 
@@ -512,7 +512,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
 設定分兩處，日常使用只需要前者：
 
 - **小工具（GUI）**——點右下角的 `⚙` 開啟，分區依序為：一般（語言、登入啟動、更新、網路代理）、主畫面（檢視排序、首頁模組、預設用量範圍與顯示幣別）、視窗（視窗行為、選單列與懸浮小窗排版、托盤模式、側邊欄與瀏海面板、快捷鍵）、外觀（主題、玻璃、文字大小與顏色）、採集（追蹤的工具、採集頻率、保留已刪除會話用量、WSL 掃描、資料匯出、模型別名與單價）、AI 工具額度（供應商選擇、額度與憑證）、訂閱資料（方案、續費、自訂服務、儲值與 API 價值）、多裝置同步（同步方式、已儲存的 Hub、裝置地圖與額外同步）、外掛（實驗性）。標題列的 `⇧` 鈕可循環切換視窗行為。
-- **無頭代理與 hub** — 使用 `tm settings` 編輯已儲存的設定。兩種安裝方式都支援環境變數，只有從 Git 原始碼執行時才會載入專案根目錄的 `.env`。 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
+- **無頭代理與 hub** — 使用 npm 安裝後，執行 `tm settings` 編輯已儲存的設定。從 Git 原始碼執行時，請用 `npm run tm -- settings`。兩種安裝方式都支援環境變數，只有從 Git 原始碼執行時才會載入專案根目錄的 `.env`。 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
 
 每一項設定與所有環境變數的完整說明，請見[設定參考文件](docs/configuration.md)。
 

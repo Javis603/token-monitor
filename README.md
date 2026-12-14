@@ -440,7 +440,7 @@ npm run agent -- setup            # configure this device
 npm run agent                     # run continuously
 ```
 
-For the same role picker and settings in a checkout, use `npm run tm` and `npm run tm -- settings`.
+From a Git checkout, use `npm run tm -- setup` to choose a role and `npm run tm -- settings` to edit its settings.
 
 See [docs/headless-agent.md](docs/headless-agent.md) for running it as a service, updating, uninstalling, and troubleshooting. For SQLite-backed tools inside WSL, follow the [WSL SQLite setup](docs/wsl-sqlite-setup.md).
 
@@ -515,7 +515,7 @@ This archive only covers days Token Monitor has already observed; data deleted b
 There are two places to configure Token Monitor; day-to-day use only needs the first:
 
 - **Widget (GUI)** — click the `⚙` button in the bottom-right corner. Sections, in order: General (language, launch at login, updates, network proxy), Main (view order, Home modules, default usage range, and display currency), Window (window behavior, menu bar and floating-bubble layout, tray mode, Edge Dock and Notch Panel, shortcut), Appearance (theme, glass, text size, and colours), Collection (tracked tools, collection cadence, Preserve deleted session usage, WSL scanning, data export, model aliases and pricing), AI Tool Limits (provider selection, limits, and credentials), Subscriptions (plans, renewals, custom services, top-ups, and API value), Multi-device Sync (sync method, saved Hubs, device map, and Additional sync), and Plugins (experimental). The `⇧` button in the title bar cycles the window behavior.
-- **Headless agent & hub** — Edit saved settings with `tm settings`. Both installations accept environment variables. Only a Git checkout loads the project’s `.env`. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
+- **Headless agent & hub** — Edit saved settings with `tm settings` after an npm install or `npm run tm -- settings` from a Git checkout. Both installations accept environment variables. Only a Git checkout loads the project’s `.env`. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
 
 See the [configuration reference](docs/configuration.md) for every setting and all environment variables.
 
