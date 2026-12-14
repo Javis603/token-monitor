@@ -1093,7 +1093,12 @@ test('Antigravity CLI summary candidates follow GEMINI_CLI_HOME while scoped hom
   const home = path.resolve('/fixture/home');
   const relocated = path.resolve('/fixture/relocated-gemini');
   const candidates = antigravityConversationSummaryCandidates({ home, env: { GEMINI_CLI_HOME: relocated } });
-  assert.ok(candidates.includes(path.join(relocated, 'antigravity-cli', 'conversation_summaries.db')));
+  for (const app of ['antigravity-cli', 'antigravity', 'antigravity-insiders']) {
+    assert.ok(candidates.includes(path.join(relocated, app, 'conversation_summaries.db')));
+  }
+  const scoped = antigravityConversationSummaryCandidates({ home, env: { GEMINI_CLI_HOME: relocated }, useEnvRoot: false });
+  assert.ok(scoped.includes(path.join(home, '.gemini', 'antigravity-insiders', 'conversation_summaries.db')));
+  assert.equal(scoped.some(dir => dir.startsWith(relocated)), false);
   assert.ok(candidates.includes(path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db')));
   assert.equal(candidates.includes(path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')), false);
 });

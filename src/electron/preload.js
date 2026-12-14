@@ -191,6 +191,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   installAppUpdate: () => ipcRenderer.invoke('appUpdate:install'),
   dismissAppUpdate: (version) => ipcRenderer.invoke('appUpdate:dismiss', version),
   expandFloatingBubble: () => ipcRenderer.invoke('floatingBubble:expand'),
+  dragWindowsBubble: (offset) => ipcRenderer.invoke('floatingBubble:dragWindows', offset),
   moveFloatingBubble: (delta) => ipcRenderer.invoke('floatingBubble:move', delta),
   signalContentReady: () => ipcRenderer.send('window:contentReady'),
   signalAppearanceReady: () => ipcRenderer.send('window:appearanceReady'),
@@ -335,6 +336,8 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     place: (ref, surface, placed) => ipcRenderer.invoke('plugins:place', { ref, surface, placed }),
     skins: () => ipcRenderer.invoke('plugins:skins'),
     views: (surface) => ipcRenderer.invoke('plugins:views', { surface }),
+    dashboardLayout: (surface, ref, action) => ipcRenderer.invoke('plugins:dashboardLayout', surface, ref, action),
+    dashboardDemand: snapshot => ipcRenderer.send('plugins:dashboardDemand', snapshot),
     setDemand: (surface, refs) => ipcRenderer.send('plugins:demand', { surface, refs }),
     onViews: (callback) => {
       const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };

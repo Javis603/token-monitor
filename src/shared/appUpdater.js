@@ -11,7 +11,8 @@ const REQUEST_TIMEOUT_MS = 10 * 1000;
 // served uncompressed) plus the platform's latest*.yml, all from github.com
 // outside the REST API quota, which is why this is not hourly.
 const APP_UPDATE_BACKGROUND_COOLDOWN_MS = 2 * 60 * 60 * 1000;
-const APP_UPDATE_OUTDATED_COOLDOWN_MS = 60 * 60 * 1000;
+const APP_UPDATE_POLL_INTERVAL_MS = 60 * 60 * 1000;
+const APP_UPDATE_OUTDATED_COOLDOWN_MS = APP_UPDATE_POLL_INTERVAL_MS;
 // A launch checks once regardless of the cooldown: launches are rare and the
 // user expects one to notice a release. The delay lets a start-at-login launch
 // get a network connection first and keeps the check off the startup scans.
@@ -726,5 +727,6 @@ module.exports = {
   GITHUB_REPO,
   APP_UPDATE_BACKGROUND_COOLDOWN_MS,
   APP_UPDATE_OUTDATED_COOLDOWN_MS,
+  APP_UPDATE_POLL_INTERVAL_MS,
   APP_UPDATE_STARTUP_DELAY_MS
 };

@@ -4,7 +4,23 @@
 
 # Headless Agent
 
-Headless agent 就是去掉界面的 widget 采集器。它扫描本机上的 AI 工具，把用量摘要发送到 hub，让这台机器在所有已连接的 widget 里显示为一台设备。
+Headless agent 可以独立于桌面小组件运行采集。它扫描本机上的 AI 工具，把用量摘要发送到 hub，让这台机器在所有已连接的 widget 里显示为一台设备。
+
+在源码目录执行 `npm run tm` 可选择或启动角色。用 `npm run tm -- setup` 切换角色，`npm run tm -- settings` 修改当前角色的设置。源码版会读取项目的 `.env`，Hub 默认使用 `data/devices.sqlite`。直接执行 `npm run hub` 会直接启动 Hub 并沿用已保存的 Hub 设置，在交互式终端打开仪表板。可用 `npm run hub -- --plain` 查看纯文本日志，重定向输出时也会自动使用纯文本。
+
+在源码目录运行 `npm run pack:cli`，把 `dist/cli/` 生成的安装包复制到目标机器，用实际路径运行 `npm install -g /path/to/token-monitor-cli.tgz`。未保存角色时，`tm` 和 `npm run tm` 根据 Agent 设置或 Hub 网址识别 Agent，根据 Hub 监听地址、端口、数据文件路径或非空的默认数据库识别 Hub。两者都有或都没有时，会在终端提示选择。仅有密钥不足以判断角色。下方源码示例中的 `npm run agent --` 或 `npm run --silent agent --` 可换成 `tm`。安装版不读取工作目录的 `.env`。
+
+用 `tm setup` 选择 Agent、Hub 或 Agent + Hub，之后运行 `tm` 会启动已保存的角色。组合模式会将用量同步到本机 Hub，按 Tab 切换仪表板，按 q 同时停止两者。
+
+运行 `tm settings` 可逐项修改当前角色的设置，选择 **Save changes** 后重新启动即可生效。高级选项包括文件监听、额度、用量历史、项目统计、会话归档、Windows 上的 WSL 扫描及 Hub 数据库路径。同步会话标题需要 Hub 允许和设备同意，两者默认都关闭。组合模式下，`TOKEN_MONITOR_SYNC_SESSION_TITLES` 会同时覆盖两个开关。
+
+通过 npm 全局安装后，可用 `tm update --check` 查询版本。先停止 Agent 和 Hub，再运行 `tm update` 一并更新，完成后重新启动。设置 `TOKEN_MONITOR_UPDATE_CHECK=0` 可停用终端仪表板的自动更新检查。
+
+### 从 Git 版本切换到 npm 版
+
+更新原来的 Git 目录后，可以照常启动并沿用该目录的 `.env`。切换到 npm 版时，请先停止旧 Agent，并将原有环境变量传给新进程，包括自定义的 `TOKEN_MONITOR_SHARED_DIR`。同一用户、相同数据目录会共享 Agent 状态。沿用原来的 Hub 地址和设备 ID，就能接续同一条设备记录。
+
+npm 版不会自动复制 Hub 数据库。请先停止旧 Hub，沿用原来的连接和验证设置，再运行 `tm hub --dataFile "/原来的项目目录/data/devices.sqlite"`。请换成实际的绝对路径。如果每次都要使用这个文件，请在服务或终端环境设置 `TOKEN_MONITOR_DATA_FILE`。
 
 ## 什么时候需要
 
@@ -13,26 +29,37 @@ Headless agent 就是去掉界面的 widget 采集器。它扫描本机上的 AI
 
 已经运行 widget 的机器不需要 agent：开启多设备同步后，widget 会自动上报本机用量。iCloud Drive 同步仅供 widget 使用，不接受 agent。
 
+**同一用户环境一次只能运行一个采集器。** 启动 Agent 前请完全退出桌面小工具。要改用小工具，请先停止 Agent 服务和定时任务。`once`、`preview` 和 `--dry-run` 都会启动扫描，也受此限制。`setup`、`doctor` 和独立 Hub 可以同时运行。使用相同的数据目录即可保留历史数据。旧版无法保证互斥，请先停止旧版并更新两端。
+
 ## 前置条件
 
-- Node.js 22.24.0 或更高版本，以及 npm 和 git。
+- Node.js 22.22.0 或更高版本，以及 npm 和 git。
 - 一个 agent 能访问到的 hub：widget 内置 hub、Node hub 或 Cloudflare Worker（见 [多设备同步](../README.zh-CN.md#多设备同步)），并准备好它的 URL 与共享密钥。
 
 ## 安装
 
 ```bash
-node --version   # 必须是 v22.24.0 或更高
+node --version   # 必须是 v22.22.0 或更高
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci
-cp .env.example .env
 ```
 
-`npm ci` 会安装上游 tokscale 包。第一次运行 `npm run agent` 或 `npm run agent:once`（包括 `--dry-run`）时，会把其中的二进制替换为本平台固定版本的 tokscale 并校验 checksum；之后的运行会跳过下载。没有固定版本的平台会保留 npm 安装的二进制。
+`npm ci` 会安装上游 tokscale 包。第一次采集（包括 `preview` 或 `--dry-run`）时，会把其中的二进制替换为本平台固定版本的 tokscale 并校验 checksum；之后的运行会跳过下载。没有固定版本的平台会保留 npm 安装的二进制。
 
 ## 配置
 
-至少在 `token-monitor/.env` 中设置以下几项：
+运行 `npm run agent -- setup`，输入 Hub 地址、共享密钥和唯一的设备 ID，再选择默认工具或自行勾选。向导会先验证 Hub 访问权限再保存。首次在交互式终端运行 `npm run agent` 时，如果尚未配置 Hub，会打开向导。保存后再次运行即可同步。
+
+向导会将密钥以**明文**连同配置保存在 agent 数据目录的 `agent-config.json` 中（Unix 权限 `0600`），请妥善保管。可重新运行 setup 修改配置。更换 Hub 地址不会沿用原有密钥。
+
+设置后，在终端运行 `npm run agent` 即可开始采集和同步，并在原处显示主要工具和最近活动。空间足够时也会显示 Token 构成、用量前三名的工具和模型，以及有时间记录的最近会话，不显示标题或路径。消息数和活跃时间取自历史记录，无数据时显示“—”。按 `1` / `2` / `3` 或 ← / → 切换今天、本月及总计。最近活动始终显示最新采集和上传状态。费用按 API 价格估算，标有 `+ ?` 表示未计入缺少定价的 Token。按 `q` 或 Ctrl+C 会停止 Agent。若只需要文本日志，请用 `npm run agent -- run`。重定向输出及 CI 环境也会使用文本日志。
+
+- `npm run agent -- doctor` 检查本地数据源、已安装的扫描器和 Hub 访问权限，不会上传用量或下载指定版本的扫描器。
+- `npm run --silent agent -- preview` 输出单次 JSON 摘要，不会上传。
+- `npm run agent -- run` 持续运行且不显示交互提示。`npm run agent -- once` 上传一次。`npm run agent -- --help` 列出所有命令。
+
+自动部署可跳过向导，直接设置环境变量，或在项目根目录将 `.env.example` 复制为 `.env`。这些值会覆盖向导保存的配置。
 
 ```env
 TOKEN_MONITOR_HUB_URL=https://token-monitor-hub.<your-subdomain>.workers.dev   # 或 http://<hub-ip>:17321
@@ -41,8 +68,8 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 ```
 
 - `TOKEN_MONITOR_DEVICE_ID` 默认是主机名，必须在所有设备之间唯一：hub 会把相同 ID 当作同一台设备，后发送的记录会覆盖另一台。
-- `TOKEN_MONITOR_CLIENTS` 列出要采集的工具（逗号分隔）。`.env.example` 已列出默认的工具，删掉不需要的即可。Qoder CN 默认关闭，需要时加入 `qodercn`。
-- 额度所需的服务商凭据、代理设置以及其他所有选项，见 [`.env.example`](../.env.example) 与 [configuration.md](configuration.md#headless-agent--hub-env)。优先级为 CLI 参数 → 环境变量 → 内置默认值。
+- `TOKEN_MONITOR_CLIENTS` 列出要采集的工具（逗号分隔）。`.env.example` 已列出默认的工具，删掉不需要的即可。
+- 额度所需的服务商凭据、代理设置以及其他所有选项，见 [`.env.example`](../.env.example) 与 [configuration.md](configuration.md#headless-agent--hub-env)。优先级为 CLI 参数 → 环境变量 → 向导配置 → 内置默认值。
 
 无论从哪个目录启动，agent 都会读取 checkout 根目录下的 `.env`。
 

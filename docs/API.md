@@ -243,7 +243,7 @@ Each native period may include `capabilities.tokenComponents`. Current producers
 
 Daily History aggregation preserves explicit `unclassifiedTokens: 0` on both Tool and Model entries. Zero proves that the remaining input tokens are classified; omitting it would make fixed-range consumers treat an otherwise complete entry as unknown, including after repeated aggregation.
 
-`trackedClients` is optional but recommended for agents and widgets. When it is present, the hub treats omitted clients as intentionally not collected in this payload and preserves their previous usage for that device. This keeps "tracking" as "collect future data" rather than "hide existing history".
+`trackedClients` is optional but recommended for agents and widgets. When it is present, the hub preserves previous usage for clients outside the list if the snapshot omits their usage. It keeps `allTime` and checks `today` and `month` independently. When both snapshots supply a period window, the end instants must match and valid local calendar keys must agree. If either window is missing, the hub compares the UTC day or month of the usage timestamps. A known deadline always prevents carrying usage past that boundary. Delayed uploads use the snapshot timestamps, regardless of when the hub receives them.
 
 `historyAvailable` is an explicit boolean capability for retained History. Current producers send it on every usage snapshot: `true` means History collection is enabled, while `false` means disabled. Fixed-range readers require both `historyAvailable: true` and a retained `history` object; a missing capability (including records passed through an older Hub) is unavailable rather than an inferred zero. The `history` field itself remains interval-gated: omission means "no History update this tick", explicit `null` means unavailable, and an object replaces the retained History.
 
@@ -323,7 +323,9 @@ The difference between the two is therefore not a way to derive archived contrib
 
 Every value is a closed enum and every list is capped — including the client ids themselves, which are bounded in both count and length. A hub that does not recognize a value downgrades it to `unknown` rather than storing it, so an older hub in front of a newer agent degrades instead of passing unvalidated data to renderers. `clients` must be a plain object: an array, or a prototype-sensitive key such as `__proto__`, is refused rather than stored under an invented client id.
 
-A limits-only ingest carries the previous usage forward, so `clientHealth` — along with `clientStatus` and `wslStatus` — travels with it when the payload omits the field. A full update that omits it still clears it: an agent posting complete usage without health is stating that it has none.
+When a device already has usage, an ingest with `limitsOnly: true` keeps those counters, their original `updatedAt` and their original `periodWindows`. If the usage had no windows, UTC expiry still applies even when the refresh supplies windows. Omitting `trackedClients` keeps the previous list so a later usage update can restore paged sessions for a newly untracked client. An explicit list, including an empty list, replaces it.
+
+A limits-only ingest also retains `clientHealth`, `clientStatus` and `wslStatus` when omitted. A full update that omits these fields or `trackedClients` clears them.
 
 `clientHealth` rides on the device record and is returned by the authenticated `GET /api/stats` inside `devices[]`. It is **never** aggregated across devices and never appears on `GET /api/public/stats`, which drops `devices` wholesale — a cross-device rollup is the one shape that would place these diagnostics on the unauthenticated surface.
 

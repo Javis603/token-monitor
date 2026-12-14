@@ -249,7 +249,7 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
     startLocalCollector: () => events.push('local'), startHostStats: () => events.push('hostStats'),
     startHostCollector: () => events.push('hostCollector'), reconcileSharedSubscriptions: () => {}
   });
-  vm.runInContext(extract('async function startEmbeddedHub() {', '\nfunction isExternalAgentActive()')
+  vm.runInContext(extract('async function startEmbeddedHub() {', '\nfunction ownsUsageRuntime()')
     + extract('function startMode() {', '\n// Reconciled on every mode change'), sandbox);
   sandbox.startMode();
   await sandbox.modeQueue;

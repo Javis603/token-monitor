@@ -191,14 +191,18 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
   // Binds plugin ownership and generation; this is not a password hash.
   const authorityFingerprint = a => sign(a);
   const queryKey = q => sign({ ...q, page: { limit: q.page.limit } });
+  function opaqueFor(pluginId, extras) {
+    const scope = [pluginId, extras.sourceId || 'default', extras.identityEpoch || '1'];
+    return (kind, value) => `${kind}_${sign([...scope, kind, String(value)])}`;
+  }
   function liveRateScope(captured, q, pluginId) {
     if (!q.filter.deviceId) return null;
     let scopes = captured.deviceScopes.get(pluginId);
     if (!scopes) {
       // Resolve opaque IDs once per plugin and captured source, not once per
       // subscription/dependency check. A publication replaces this snapshot.
-      const identity = [pluginId, captured.extras.sourceId || 'default', captured.extras.identityEpoch || '1', 'device'];
-      scopes = new Map((captured.stats?.devices || []).map(d => [`device_${sign([...identity, String(d.deviceId)])}`, d.deviceId]));
+      const opaque = opaqueFor(pluginId, captured.extras);
+      scopes = new Map((captured.stats?.devices || []).map(d => [opaque('device', d.deviceId), d.deviceId]));
       captured.deviceScopes.set(pluginId, scopes);
     }
     return scopes.get(q.filter.deviceId);
@@ -445,8 +449,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
       assertLive(auth, key);
       request.check();
       if (!projection && q.resource === 'sessions') {
-        const identityScope = [a.pluginId, extras.sourceId || 'default', extras.identityEpoch || '1'];
-        const opaque = (kind, value) => `${kind}_${sign([...identityScope, kind, String(value)])}`;
+        const opaque = opaqueFor(a.pluginId, extras);
         const plan = sessionSources(captured.stats, extras, q, opaque);
         if (isLargeSessionPlan(plan)) {
           // Async work only pins selected session maps/records and scalar source
@@ -464,8 +467,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
       projection = projections.get(projectionId);
       if (!projection) {
         try {
-          const identityScope = [a.pluginId, extras.sourceId || 'default', extras.identityEpoch || '1'];
-          const opaque = (kind, value) => `${kind}_${sign([...identityScope, kind, String(value)])}`;
+          const opaque = opaqueFor(a.pluginId, extras);
           try {
             preflight(captured.stats, extras, neutral, opaque);
             const projected = projectResource(captured.stats, extras, neutral, a, opaque);
@@ -545,6 +547,13 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
   }
   return {
     query,
+    deviceFilter(deviceId, auth) {
+      const { pluginId } = authority(auth);
+      if (typeof deviceId !== 'string' || !latest.stats?.devices?.some(device => device.deviceId === deviceId)) {
+        throw new Error('scopeUnavailable');
+      }
+      return { deviceId: opaqueFor(pluginId, latest.extras)('device', deviceId) };
+    },
     publish(stats, extras = {}) {
       if (disposed) return;
       const previous = latest;

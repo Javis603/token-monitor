@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Usage Dashboard</title>
     <link rel="stylesheet" href="../styles.css" />
+    <link rel="stylesheet" href="../pluginViews.css" />
     <link rel="stylesheet" href="dashboard.css" />
     <script src="../../../shared/clientCatalog.js"></script>
     <script src="../../../shared/vendorPresentation.js"></script>
@@ -27,6 +28,7 @@
             <button id="activityTab" type="button" class="dash-tab active" data-tab="activity" data-i18n="dashboard.tab.activity">Overview</button>
             <button id="trendsTab" type="button" class="dash-tab" data-tab="trends" data-i18n="dashboard.tab.trends">Trends</button>
             <button id="subscriptionsTab" type="button" class="dash-tab" data-tab="subscriptions" data-i18n="dashboard.tab.subscriptions">Subscriptions</button>
+            <button id="dashPluginMore" type="button" class="dash-tab hidden" popovertarget="dashPluginMenu" data-i18n-aria-label="settings.edgeDock.moreOptions">⋯</button>
           </nav>
         </div>
 
@@ -37,6 +39,7 @@
           <button id="closeBtn" type="button" class="icon-button" aria-label="Close">×</button>
         </div>
       </header>
+      <div id="dashPluginMenu" class="settings-help-popover" popover="auto"></div>
       <p id="dashShortcutSaveError" class="dash-shortcut-save-error hidden" role="alert" data-i18n="dashboard.settings.saveFailed"></p>
       <section id="dashSettings" class="settings-help-popover dash-settings" popover="auto" role="dialog" aria-labelledby="dashSettingsTitle">
         <div id="dashSettingsMain">
@@ -67,6 +70,11 @@
                   <option value="stagger" data-i18n="dashboard.settings.flowModeStagger">Staggered</option>
                 </select>
               </div>
+              <label class="checkbox-label settings-item"><span class="settings-item-text" data-i18n="dashboard.settings.flowTooltips">Live Flow hover details</span><input type="checkbox" id="dashShowFlowTooltips"></label>
+            </section>
+            <section id="dashPluginOrder" class="dash-settings-group hidden">
+              <h3 class="settings-group-header" data-i18n="settings.plugins.surface.dashboardPage">Dashboard page</h3>
+              <div id="dashPluginOrderList"></div>
             </section>
             <section class="dash-settings-group" aria-labelledby="dashAppearanceTitle">
               <h3 id="dashAppearanceTitle" class="settings-group-header" data-i18n="settings.appearance.title">Appearance</h3>
@@ -242,6 +250,10 @@
                     <h2 class="dash-section-title" data-i18n="dashboard.breakdown.title">Attribution</h2>
                     <span id="dashBreakdownSummary" class="dash-surface-sub"></span>
                   </div>
+                  <div class="seg seg--sm" data-control="breakdownMetric">
+                    <button type="button" class="seg-btn active" data-sort="tokens" aria-pressed="true" data-i18n="dashboard.heatmap.tokens">Tokens</button>
+                    <button type="button" class="seg-btn" data-sort="cost" aria-pressed="false" data-i18n="dashboard.heatmap.cost">Cost</button>
+                  </div>
                   <div class="seg seg--sm" data-control="breakdownMode">
                     <button type="button" class="seg-btn active" data-bd="both" aria-pressed="true" data-i18n="dashboard.breakdown.all">All</button>
                     <button type="button" class="seg-btn" data-bd="client" aria-pressed="false" data-i18n="dashboard.breakdown.tools">Tools</button>
@@ -251,8 +263,10 @@
                 <div id="dashBreakdown" class="dash-breakdown"></div>
               </section>
             </div>
+            <div id="dashPluginCards" class="dash-plugin-cards hidden"></div>
           </section>
 
+          <section id="dashPluginPane" class="dash-pane hidden"></section>
           <section id="trendsPane" class="dash-pane hidden">
             <div class="dash-glass-card dash-trends-open">
               <div class="dash-controls">
@@ -374,7 +388,12 @@
     <script src="../subscriptionEditor.js"></script>
     <script src="subscriptionsDrawer.js"></script>
     <script src="subscriptionsView.js"></script>
+    <script src="../../../shared/dashboardUsage.js"></script>
     <script src="dashboardModel.js"></script>
+    <script src="../pluginUiKit.js"></script>
+    <script src="../pluginUi.js"></script>
+    <script src="../pluginViews.js"></script>
+    <script src="dashboardPlugins.js"></script>
     <script src="activitySkyline3d.js"></script>
     <script src="topologyBeams.js"></script>
     <script src="dashboard.js"></script>

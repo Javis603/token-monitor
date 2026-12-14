@@ -19,7 +19,7 @@ The plugin uses existing quota readings, not additional provider requests. Missi
 
 Open **Settings → Plugins → Discover**, select **Quota alerts** from the Token Monitor official group and choose **Install and enable**. Choose **Install only** to leave it disabled. Review the suggested background setting; the global plugin switch and safe mode still apply.
 
-No catalog URL is needed. You can also import `quota-alerts-0.1.0.tmplugin` or this complete source folder through Settings → Plugins. Local imports have local provenance; official identity comes from the App-designated official catalog.
+No catalog URL is needed. You can also import `quota-alerts-0.1.1.tmplugin` or this complete source folder through Settings → Plugins. Local imports have local provenance; official identity comes from the App-designated official catalog.
 
 ## Usage
 

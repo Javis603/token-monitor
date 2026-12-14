@@ -111,6 +111,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null,
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
+    dockSessionExpiry: { cancel() { events.push('session-expiry-cancel'); } },
     edgeDockController: null, notchController: { dispose() { events.push('notch-dispose'); } }, releaseStationarySpace() { events.push('space-release'); }, clearTimeout() {}, notchRateTimer: null,
     electronWorkbuddyLocalAuth: { dispose() {} }, disposePluginRuntime() {},
     performQuit() { throw new Error('the installer owns this quit'); }
@@ -138,7 +139,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
   });
   assert.equal(guard.request(), true);
   beforeQuit();
-  assert.deepEqual(events, ['preview-close', 'history-drain', 'notch-dispose', 'space-release']);
+  assert.deepEqual(events, ['preview-close', 'history-drain', 'session-expiry-cancel', 'notch-dispose', 'space-release']);
   assert.equal(guard.abort(), true);
   const recovered = context.getLimitsHistoryStore();
   assert.notEqual(recovered, previous, 'an aborted update cannot retain the permanently closed store');

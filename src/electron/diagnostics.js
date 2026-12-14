@@ -84,7 +84,6 @@ function processMetricsSnapshot(metrics, options = {}) {
     processCount: rows.length,
     aggregateWorkingSetMb: roundMb(aggregateWorkingSetMb),
     aggregateCpuPercent: Number(aggregateCpuPercent.toFixed(1)),
-    externalAgentResourceMetricsAvailable: false,
     processGroups
   };
 }

@@ -8,16 +8,39 @@ const claudeOwner = require('../../src/electron/renderer/limits/providerOwners/c
 const { createDocument } = require('./accountOwnerDom.fixture.cjs');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { createBusyGuard } = require('../../src/electron/renderer/limits/accountShell');
+/** @typedef {ReturnType<ReturnType<typeof createDocument>['createElement']>} FixtureNode */
+/** @typedef {[string, string, 'rename', string] | [string, string, 'order', string[]]} PresentationCall */
+/** @typedef {{ labels?: Record<string, string>, order?: string[] }} Presentation */
+
+// Only the renderer-facing boundary expects the browser DOM. Tests still use
+// the fixture's walk(), listener table and synthetic events.
+function mount() {
+  const doc = createDocument();
+  const container = doc.createElement('div');
+  const document = /** @type {typeof doc & { root: FixtureNode } & Document} */ (doc);
+  document.root.append(container);
+  return { document, container: /** @type {FixtureNode & HTMLElement} */ (container) };
+}
+
+/** @param {() => void} fn */
+const preserveScroll = fn => fn();
+/** @param {string} key @param {Record<string, unknown>} [params] */
 const t = (key, params) => translate('en', key, params);
+/** @param {string} accountKey @param {Record<string, unknown>} [extra] */
 const reading = (accountKey, extra = {}) => ({ provider: 'grok', accountKey, source: 'rpc', status: 'ok', windows: [], ...extra });
+/** @param {FixtureNode} node */
 const rows = node => [...node.walk()].filter(child => child.classList.contains('slot-row'));
+/** @param {FixtureNode} node */
 const actions = node => [...node.walk()].filter(child => child.dataset.slotAction && !child.classList.contains('hidden'));
 function harness(provider = 'grok') {
-  const document = createDocument();
-  const container = document.createElement('div'); document.root.append(container);
+  const { document, container } = mount();
+  /** @type {{ settings: { limitAccountPresentation?: Record<string, Presentation> },
+   *   localDeviceId: string, records: ReturnType<typeof reading>[], providerEnabled?: boolean,
+   *   devices: { deviceId: string, deviceName?: string, name?: string, platform?: string }[] }} */
   const context = { settings: {}, localDeviceId: 'local', records: [], devices: [] };
+  /** @type {PresentationCall[]} */
   const calls = [];
-  const bridge = { limits: { accountSlots: { presentation: async (...args) => {
+  const bridge = { limits: { accountSlots: { presentation: async (/** @type {PresentationCall} */ ...args) => {
     calls.push(args);
     const group = context.settings.limitAccountPresentation?.[provider] || {};
     const next = args[2] === 'rename' ? { ...group, labels: { ...group.labels, [args[1]]: args[3] } } : { ...group, order: args[3] };
@@ -25,9 +48,9 @@ function harness(provider = 'grok') {
     return { ok: true, presentation: context.settings.limitAccountPresentation };
   } } } };
   const list = automatic.create({ document, provider, label: provider, container, t, bridge,
-    getContext: () => context, preserveScroll: fn => fn(),
+    getContext: () => context, preserveScroll,
     sources: [{ id: 'rpc', labelKey: 'settings.limits.sources.cli' }, { id: 'cli', labelKey: 'settings.limits.sources.cli' }, { id: 'web', labelKey: 'settings.limits.sources.web' }] });
-  return { document, container, context, list, calls, row: key => rows(container).find(row => row.dataset.slotId === `automatic:${key}`) };
+  return { document, container, context, list, calls, row: (/** @type {string} */ key) => rows(container).find(row => row.dataset.slotId === `automatic:${key}`) };
 }
 
 test('automatic rows follow canonical keys and explicit aliases, never shared names or emails', () => {
@@ -127,8 +150,8 @@ test('remote-only accounts remain remote presentation rows and never become loca
 });
 
 test('Claude combines Web management with strict local OAuth/CLI rows without duplicating the saved identity', async () => {
-  const document = createDocument();
-  const container = document.createElement('div'); container.id = 'claudeWebAccountList'; document.root.append(container);
+  const { document, container } = mount();
+  container.id = 'claudeWebAccountList';
   const settings = { deviceId: 'local', claudeManagedAccounts: [{ id: 'saved', accountKey: 'saved-key', enabled: true, accountEmail: 'same@example.com' }] };
   const local = [reading('saved-key', { provider: 'claude', source: 'oauth' }),
     reading('cli-other', { provider: 'claude', source: 'cli', accountEmail: 'same@example.com' }),
@@ -136,7 +159,7 @@ test('Claude combines Web management with strict local OAuth/CLI rows without du
   const remote = reading('remote', { provider: 'claude', source: 'oauth', sourceDeviceId: 'other' });
   let providerEnabled = true;
   const owner = claudeOwner.create({ document, initial: {}, getSettings: () => settings,
-    getAccountContext: () => ({ settings, localDeviceId: 'local', records: [remote], devices: [], providerEnabled }), preserveScroll: fn => fn(),
+    getAccountContext: () => ({ settings, localDeviceId: 'local', records: [remote], devices: [], providerEnabled }), preserveScroll,
     localProviderStatuses: () => [...local, remote], strictLocalProviderStatuses: () => local,
     accountShellApi: { createBusyGuard }, providerLabel: 'Claude', t,
     window: { TokenMonitorLegacyAccountList: legacy, tokenMonitor: {} } });
@@ -166,14 +189,19 @@ test('Claude combines Web management with strict local OAuth/CLI rows without du
 test('automatic account drag ignores read-only source observations and persists canonical keys only', async () => {
   const previous = { window: global.window, requestAnimationFrame: global.requestAnimationFrame, cancelAnimationFrame: global.cancelAnimationFrame };
   const listeners = new Map(), frames = new Map(); let frame = 0;
-  global.window = { addEventListener: (key, fn) => listeners.set(key, fn),
-    removeEventListener: (key, fn) => { if (listeners.get(key) === fn) listeners.delete(key); } };
+  /** @type {Pick<EventTarget, 'addEventListener' | 'removeEventListener'>} */
+  const windowStub = {
+    addEventListener(key, fn) { listeners.set(key, fn); },
+    removeEventListener(key, fn) { if (listeners.get(key) === fn) listeners.delete(key); }
+  };
+  Object.assign(global, { window: windowStub });
   global.requestAnimationFrame = fn => { frames.set(++frame, fn); return frame; };
   global.cancelAnimationFrame = id => frames.delete(id);
   try {
     const h = harness();
     h.list.update([reading('a'), reading('b'), reading('')]);
     rows(h.container).forEach((row, index) => { row.rect = { top: index * 50, bottom: index * 50 + 50, height: 50 }; });
+    /** @param {FixtureNode & {listeners: {pointerdown: (event: object) => void}}} row */
     const press = row => row.listeners.pointerdown({ button: 0, pointerId: 1, clientY: row.rect.top + 10, currentTarget: row, target: row.querySelector('.slot-drag-handle') });
     press(rows(h.container).find(row => row.dataset.slotId.startsWith('observation:')));
     assert.equal(listeners.size, 0, 'an observation cannot begin a drag');
@@ -203,8 +231,8 @@ test('remote devices with the same scoped key retain distinct rows and their own
   assert.equal(new Set(h.calls[0][3]).size, h.calls[0][3].length, 'presentation order contains each account key once');
 });
 test('canonical success takes precedence over an earlier failed alias reading', () => {
-  const document = createDocument(), container = document.createElement('div'); document.root.append(container);
-  const list = legacy.create({document, provider:'opencode',container,t,bridge:{},getContext:()=>({settings:{}}),preserveScroll:fn=>fn(),changed(){},refresh(){}});
+  const { document, container } = mount();
+  const list = legacy.create({document, provider:'opencode',container,t,bridge:{},getContext:()=>({settings:{}}),preserveScroll,changed(){},refresh(){}});
   list.update([{id:'saved',accountKey:'fallback'}], [reading('fallback',{status:'unauthorized'}),reading('canonical',{accountKeyAliases:['fallback'],status:'ok'})]);
   assert.match(rows(container)[0].querySelector('.slot-status').className,/connected/);
 });
@@ -220,10 +248,10 @@ test('automatic alias cycles preserve every identity while acyclic chains collap
 });
 
 for (const emailField of ['email', 'accountEmail']) test(`legacy ${emailField} stays masked without a successful quota reading`, () => {
-  const document = createDocument(), container = document.createElement('div'); document.root.append(container);
+  const { document, container } = mount();
   const settings = { maskLimitAccountEmails: true };
   const list = legacy.create({ document, provider: 'codex', container, t, bridge: {},
-    getContext: () => ({ settings }), preserveScroll: fn => fn(), changed() {}, refresh() {} });
+    getContext: () => ({ settings }), preserveScroll, changed() {}, refresh() {} });
   const account = { id: 'saved', accountKey: 'key', [emailField]: 'person@example.com' };
   for (const readings of [[], [reading('key', { status: 'unauthorized' })]]) {
     list.update([account], readings);
@@ -239,10 +267,10 @@ for (const emailField of ['email', 'accountEmail']) test(`legacy ${emailField} s
 });
 
 for (const status of ['ok', 'unauthorized']) test(`email outranks provider name, explicit labels remain first: ${status}`, () => {
-  const document = createDocument(), container = document.createElement('div'); document.root.append(container);
+  const { document, container } = mount();
   const settings = { maskLimitAccountEmails: true };
   const list = legacy.create({ document, provider: 'codex', container, t, bridge: {},
-    getContext: () => ({ settings }), preserveScroll: fn => fn(), changed() {}, refresh() {} });
+    getContext: () => ({ settings }), preserveScroll, changed() {}, refresh() {} });
   const account = { id: 'saved', accountKey: 'key', accountEmail: 'person@example.com', accountName: 'Provider name', sourceName: 'OAuth' };
   const quota = reading('key', { provider: 'codex', source: 'oauth', status, accountName: 'Other provider name', accountEmail: 'person@example.com' });
   list.update([account], [quota]);
@@ -257,18 +285,20 @@ for (const status of ['ok', 'unauthorized']) test(`email outranks provider name,
 test('automatic account menu has no trailing divider when removal is unavailable', () => {
   const h = harness(); h.list.update([reading('known')]);
   const menu = h.row('known').querySelector('.plugin-menu');
-  const visible = menu.children.filter(node => !node.classList.contains('hidden'));
+  const visible = menu.children.filter((/** @type {FixtureNode} */ node) => !node.classList.contains('hidden'));
   assert.equal(visible.at(-1).classList.contains('action-menu-separator'), false);
-  assert.equal(visible.filter(node => node.classList.contains('action-menu-separator')).length, 1);
+  assert.equal(visible.filter((/** @type {FixtureNode} */ node) => node.classList.contains('action-menu-separator')).length, 1);
 });
 
 test('automatic rows name the lane: managed logins fall through to their source, app detail to the desktop lane', () => {
-  const document = createDocument(), container = document.createElement('div'); document.root.append(container);
-  const sources = require('../../src/electron/limits/accountSettings').limitConnectionSourcesForRenderer().find(entry => entry.id === 'workbuddy').sources;
+  const { document, container } = mount();
+  const entry = require('../../src/electron/limits/accountSettings').limitConnectionSourcesForRenderer().find(entry => entry.id === 'workbuddy');
+  assert.ok(entry);
+  const { sources } = entry;
   const list = automatic.create({ document, provider: 'workbuddy', label: 'WorkBuddy', container, t, bridge: {},
-    getContext: () => ({ settings: {}, localDeviceId: 'local' }), preserveScroll: fn => fn(), sources });
+    getContext: () => ({ settings: {}, localDeviceId: 'local' }), preserveScroll, sources });
   list.update(['managed', 'app', 'unknown'].map(sourceDetail => reading(sourceDetail, { provider: 'workbuddy', source: 'api', sourceDetail, accountName: 'Account' })));
-  const byKey = key => rows(container).find(row => row.dataset.slotId === `automatic:${key}`);
+  const byKey = (/** @type {string} */ key) => rows(container).find(row => row.dataset.slotId === `automatic:${key}`);
   assert.equal(byKey('managed').querySelector('.slot-status').textContent, t('settings.limits.sources.web'));
   assert.equal(byKey('app').querySelector('.slot-status').textContent, t('settings.limits.sources.desktop'));
   assert.equal(byKey('unknown').querySelector('.slot-detail'), undefined);

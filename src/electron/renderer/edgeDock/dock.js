@@ -1777,15 +1777,21 @@ function stateMark(session, key, state) {
     dot.setAttribute('role', 'img');
     dot.setAttribute('aria-label', t(labelKey));
   }
-  const previous = lastActivityBySession.get(key) || 0;
-  const next = Date.parse(session.lastUsedAt || '') || 0;
-  if (next > 0) lastActivityBySession.set(key, next);
+  const { previous, next } = rememberActivity(session, key);
   // Never on a first paint: a card that flares every row as it opens says
   // nothing about which session just moved. The flare is a one-shot animation
   // rather than an `infinite` pulse, matching the titlebar dot and the Sessions
   // list, so an open-but-idle card costs the compositor nothing.
   if (state === 'running' && previous && next > previous) dot.dataset.activityPulse = String(next);
   return dot;
+}
+
+// Remembers a session's latest write and returns the one seen before it.
+function rememberActivity(session, key = sessionKey(session)) {
+  const previous = lastActivityBySession.get(key) || 0;
+  const next = Date.parse(session.lastUsedAt || '') || 0;
+  if (next > 0) lastActivityBySession.set(key, next);
+  return { previous, next };
 }
 
 const sessionActivityPulses = new WeakMap();
@@ -1961,7 +1967,15 @@ function sessionsContainer(sessions, options = {}) {
         // native bubble window as well as this document.
         if (state.payload?.cell && surface === 'bubble') renderBubble(state.payload);
       });
-      family.append(row, sessionsContainer(session.groupRows, { showClientMark: true, showCount: false, separator: false }));
+      family.append(row);
+      // The bubble's toggle handler rebuilds the group on expansion. Hidden
+      // rows of collapsed groups would only slow every card switch, but their
+      // writes still count as seen, so opening the group flares only new ones.
+      if (surface !== 'bubble' || family.open) {
+        family.append(sessionsContainer(session.groupRows, { showClientMark: true, showCount: false, separator: false }));
+      } else {
+        for (const member of session.groupRows) rememberActivity(member);
+      }
       list.append(family);
     } else list.append(row);
   }
@@ -2015,6 +2029,11 @@ function providerUsageNode(usage) {
   return node;
 }
 
+/** @typedef {NonNullable<Parameters<typeof import('../liveRateCard').describe>[0]['sample']>} RateSample */
+/** @param {HTMLElement} card
+ * @param {{ rate: number | null, rateMode: 'speed' | 'burn', speed: number | null, burn: number | null,
+ *   idle: boolean, deviceCount: number, rateDevices: RateSample['devices'],
+ *   rateHistory: Parameters<typeof import('../liveRateCard').render>[1]['history'] }} cell */
 function appendLiveRate(card, cell) {
   card.classList.add('live-rate-card');
   const sample = cell.rate === null || cell.rate === undefined ? null : {
@@ -2026,7 +2045,9 @@ function appendLiveRate(card, cell) {
     t, locale: state.locale, compactUnits: appearance().compactTokenUnits,
     sample, mode: cell.rateMode
   });
-  const { figure, unitNode } = cardApi.render(card, { t, details, history: cell.rateHistory });
+  const { figure, unitNode } = cardApi.render(card, {
+    t, details, history: cell.rateHistory, resolve: cardDom.resolve, animate: !prefersReducedMotion()
+  });
   // Read the reconciled figure so a retained button uses the currently shown mode.
   activateOnPress(figure, () => {
     unitNode.textContent = t(figure.dataset.rateMode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit');
@@ -2273,7 +2294,9 @@ function commitCard(card, cellId) {
   // The native window stays visible at zero opacity between hovers, so page
   // visibility cannot distinguish a new opening from a continuous switch.
   const opening = previous?.dataset.reveal !== card.dataset.reveal;
-  const switchMotion = captureCardSwitch(previous, sameCard, opening);
+  // On Windows the clone and its scroll restore force layout while the card
+  // springs, which stalls frames; the incoming reading replaces it directly.
+  const switchMotion = state.payload?.platform === 'win32' ? null : captureCardSwitch(previous, sameCard, opening);
   const resetSnapshot = pendingResetSnapshots.get(card);
   pendingResetSnapshots.delete(card);
   if (previous !== card) contentLayer.replaceChildren(card);
@@ -2586,6 +2609,10 @@ function deferBubbleRender() {
 }
 
 bridge.onRender(render);
+reducedMotionMedia?.addEventListener?.('change', () => {
+  if (surface !== 'bubble' || state.payload?.cell?.metric !== 'liveRate') return;
+  if (motionPreferenceApi.normalize(appearance().reduceMotion) === 'system') render(state.payload);
+});
 if (dockHistory) {
   bridge.onLimitHistoryChanged(() => {
     if (!inlineHistory || pendingHistory) return;
@@ -2681,8 +2708,11 @@ function sessionsExpiryDelayMs() {
 // would rebuild its children for nothing. Both are re-armed after every repaint, so a
 // shortened wait does not lower the period that follows it.
 function selfRepaintDelayMs() {
+  if (surface !== 'notch' && root.classList.contains('is-surface-hidden')) return 0;
   const expiry = sessionsExpiryDelayMs();
-  const period = surface === 'bubble' || surface === 'notch' && notchRenderer.needsClock() ? BUBBLE_REPAINT_MS : 0;
+  const clockNeeded = surface === 'bubble' && Boolean(state.payload?.cell)
+    || surface === 'notch' && notchRenderer.needsClock();
+  const period = clockNeeded ? BUBBLE_REPAINT_MS : 0;
   const waits = [period, expiry].filter((value) => value > 0);
   return waits.length ? Math.min(...waits) : 0;
 }
@@ -2718,6 +2748,12 @@ function scheduleSelfRepaint() {
     scheduleSelfRepaint();
   }, delay);
 }
-bridge.onVisibility?.((payload) => root.classList.toggle('is-surface-hidden', payload?.hidden === true));
+bridge.onVisibility?.((payload) => {
+  const hidden = payload?.hidden === true;
+  root.classList.toggle('is-surface-hidden', hidden);
+  if (surface === 'notch') return;
+  if (!hidden) repaintSelf();
+  scheduleSelfRepaint();
+});
 scheduleSelfRepaint();
 bridge.ready();

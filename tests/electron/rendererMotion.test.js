@@ -27,7 +27,7 @@ test('period tabs use one sliding selection indicator', () => {
   assert.match(html, /<nav id="periodTabs" class="tabs"[\s\S]*?<span class="tab-indicator" aria-hidden="true"><\/span>[\s\S]*?data-period="today"[\s\S]*?data-period="month"[\s\S]*?data-period="allTime"/);
   assert.match(css, /grid-template-columns:\s*repeat\(var\(--period-count\), minmax\(0, 1fr\)\)/);
   assert.match(css, /\.tab-indicator\s*\{[^}]*transform:\s*translate3d\(calc\(var\(--period-index\)/s);
-  assert.match(css, /\.tab-indicator\s*\{[^}]*transition:\s*transform 220ms cubic-bezier\(0\.32, 1\.18, 0\.48, 1\)/s);
+  assert.match(css, /\.tab-indicator,\s*\.seg-indicator,\s*\.tm-ui-indicator\s*\{[^}]*--segment-motion:\s*220ms cubic-bezier\(0\.32, 1\.18, 0\.48, 1\)/s);
   assert.match(app, /style\.setProperty\('--period-index', String\(activeIndex\)\)/);
   assert.match(app, /tab\.setAttribute\('aria-pressed', String\(active\)\)/);
 });
@@ -84,15 +84,6 @@ test('period changes preserve row identity, animate rank changes, and count from
   assert.doesNotMatch(handler, /animateBreakdownFrom\(snapshot, \{ duration: periodBreakdownMotionDuration\(\) \}\)/,
     'every period switch path synchronizes the breakdown');
   assert.doesNotMatch(handler, /state\.currentTotal = 0/);
-  assert.match(app, /barScale: trackWidth > 0 \? Math\.max\(0, Math\.min\(1, fillWidth \/ trackWidth\)\) : 0/);
-  assert.match(app, /previous\.top - row\.getBoundingClientRect\(\)\.top/);
-  assert.match(app, /animateBarBetween\(fill, previous\.barScale, targetScale, 0, duration\)/);
-  assert.match(app, /animateBarBetween\(fill, 0, targetScale, delay, Math\.max\(1, duration - delay\)\)/);
-  assert.match(app, /function animateRowNumber\(el, from, to, duration = 420, capturedRoll = null, \{ synchronized = false \} = \{\}\)/);
-  assert.match(app, /animateRowNumber\(valueEl, previous\?\.value \?\? 0, value,\s*duration, previous\?\.rollSnapshot, \{ synchronized \}\)/);
-  assert.match(app, /const delay = synchronized \? 0 : Math\.min\(enteringIndex, 6\) \* 18;/);
-  assert.match(app, /rollSnapshot: motionRows\.has\(row\) \? tokenNumberAnimationApi\.capture\(valueEl\) : null/);
-  assert.match(app, /value: Number\(valueEl\?\.dataset\.motionValue/);
 });
 
 test('live row updates count and resize bars together without slowing the headline', () => {
@@ -104,7 +95,6 @@ test('live row updates count and resize bars together without slowing the headli
   assert.match(app, /if \(liveMotionSnapshot\) animateBreakdownFrom\(liveMotionSnapshot, \{ duration: 600 \}\)/);
   assert.match(app, /const animationFrom = numberAnimHandle \? numberAnimValue : state\.currentTotal/);
   assert.match(app, /animateTotalNumber\(els\.totalTokens, animationFrom, nextTotal, state\.periodMotionActive \? 800 : 1000,\s*\{ synchronized: state\.periodMotionActive \}\)/);
-  assert.match(app, /if \(!breakdownNumberMotionVisibleOnly \|\| !previous \|\| previous\.value !== value \|\| rowNumberAnimations\.has\(valueEl\)\)/);
 });
 
 test('unrelated rerenders do not truncate an in-flight headline count', () => {
@@ -122,21 +112,13 @@ test('unrelated rerenders do not truncate an in-flight headline count', () => {
   assert.doesNotMatch(renderTotal, /else \{\s*cancelNumberAnimation\(\)/);
 });
 
-test('row motion preserves matching targets and continues changed targets from the visual state', () => {
+test('bar motion preserves matching targets and continues changed targets from the visual state', () => {
   const app = read('app.js');
-  const animateRowNumber = app.slice(
-    app.indexOf('function animateRowNumber('),
-    app.indexOf('function animateBreakdownFrom(', app.indexOf('function animateRowNumber('))
-  );
   const animateBarBetween = app.slice(
     app.indexOf('function animateBarBetween('),
     app.indexOf('function captureTrendBarMotion(', app.indexOf('function animateBarBetween('))
   );
 
-  assert.match(app, /const rowNumberAnimations = new Map\(\);\s*const rowBarAnimations = new Map\(\);/);
-  assert.match(animateRowNumber, /if \(previous\?\.target === to && !prefersReducedMotion\(\)\) return;/);
-  assert.match(animateRowNumber, /const startValue = Number\.isFinite\(previous\?\.value\) \? previous\.value : from;/);
-  assert.match(animateRowNumber, /const motion = \{ handle: 0, target: to, value: startValue \}/);
   assert.match(animateBarBetween, /const previousIsActive = previous\?\.animation\.pending \|\| previous\?\.animation\.playState === 'running';/);
   assert.match(animateBarBetween, /if \(previousIsActive && Math\.abs\(previous\.target - toScale\) < 0\.001\) return;/);
   assert.ok(
@@ -164,7 +146,7 @@ test('headline counting respects reduced-motion preferences', () => {
   const app = read('app.js');
   const animateNumber = app.slice(
     app.indexOf('function animateNumber('),
-    app.indexOf('const rowNumberAnimations', app.indexOf('function animateNumber('))
+    app.indexOf('const rowBarAnimations', app.indexOf('function animateNumber('))
   );
 
   assert.match(animateNumber, /if \(prefersReducedMotion\(\)\) \{[\s\S]*?el\.textContent = formatNumber\(to\);[\s\S]*?onDone\(\);[\s\S]*?return;/);
@@ -201,9 +183,5 @@ test('Home history visuals reveal left to right only when entering the view', ()
   assert.equal((app.match(/duration: HOME_HISTORY_MOTION_MS/g) || []).length, 1);
   assert.match(app, /querySelector\('\.area-line'\)\?\.animate\(\[\s*\{ clipPath: 'inset\(0 100% 0 0\)' \},\s*\{ clipPath: 'inset\(0 0 0 0\)' \}/);
   assert.match(app, /if \(prefersReducedMotion\(\)\) return/);
-  assert.match(app, /new ResizeObserver\(applySettledLayout\)/);
-  assert.match(
-    app,
-    /setupHomeActivityScroller\(scroller, reveal\)/
-  );
+  assert.match(app, /homeActivityHeatmap\.bind\(scroller, reveal\)/);
 });

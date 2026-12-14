@@ -890,7 +890,7 @@ test('captureLiveDailyHistory prunes future snapshots even when today has no usa
   assert.equal(pruned.liveDays?.['2026-08-06'], undefined);
 });
 
-test('widget stays read-only while a headless agent owns the shared archive', async () => {
+test('a read-only capture leaves the stored daily history untouched', async () => {
   let stored = {};
   let writes = 0;
   const storage = inMemoryArchiveOptions({

@@ -1,9 +1,8 @@
+// @ts-check
 'use strict';
 
-// Wiring guard: the clock-crossing fix has a renderer half and a main-process half.
-// This checks the main-process half the way a source-reading test can - that the
-// expiry scheduler exists, is armed from the cells actually handed over, and is
-// reached by both of the paths that replace what is on screen.
+const { createDockSessionExpiry } = require('../../src/electron/edgeDock/sessionExpiry.mts');
+const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,23 +11,7 @@ const test = require('node:test');
 const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
 const dock = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'edgeDock', 'dock.js'), 'utf8');
 
-// The dock's rate tracker and the timer that wakes on its expiry have to share one
-// clock. The tracker defaults to `performance.now()` (monotonic, near zero), while the
-// timer subtracts `Date.now()` (epoch); mixed, the difference is a large negative
-// number that clamps to the 20ms floor and re-projects the dock about fifty times a
-// second for as long as a sample is retained. Reproduced directly against the real
-// module before the fix: a default tracker reported `nextExpiryAt` 8015 and the delay
-// computed as 20ms, an epoch one reported 1789898282825 and 8020ms.
-test('the dock rate tracker is read on the same clock its timer is scheduled with', () => {
-  const tracker = main.slice(main.indexOf('function desktopLiveRateSample('), main.indexOf('// Only ranges without a matching local snapshot'));
-  assert.match(tracker, /createLiveTokenRateGroupTracker\(\{/);
-  assert.match(tracker, /now: Date\.now,/);
-  assert.match(tracker, /Math\.max\(0, expiresAt - Date\.now\(\)\)/);
-  // Every other group tracker in the tree takes an explicit epoch clock for the same
-  // reason - each of them is scheduled against `Date.now()` by the code that reads
-  // its expiry. Read from those call sites rather than from dock.js, which builds no
-  // group tracker of its own: a slice of that file matched nothing and asserted
-  // nothing, so it could not have caught the clock drifting back.
+test('renderer group trackers use the epoch clock of their expiry timers', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'app.js'), 'utf8');
   const callSites = app.match(/createLiveTokenRateGroupTracker\(\{[^}]*\}/g) || [];
   assert.ok(callSites.length > 0, 'the renderer builds its group trackers through the shared factory');
@@ -40,12 +23,7 @@ test('the dock rate tracker is read on the same clock its timer is scheduled wit
   assert.match(shared, /performance\.now\(\)/);
 });
 
-test('a stale session expiry never shortens either self-repair wait to its floor', () => {
-  // Both schedulers used to pick an already-passed expiry as the soonest one, which
-  // pinned the delay to the floor and re-armed on the same payload after every pass.
-  const mainScheduler = main.slice(main.indexOf('function edgeDockNextSessionExpiry('), main.indexOf('function scheduleSessionExpiry('));
-  assert.match(mainScheduler, /const now = Date\.now\(\);/);
-  assert.match(mainScheduler, /if \(expiresAt > now &&/);
+test('a stale session expiry never shortens the renderer self-repair wait to its floor', () => {
   // The renderer's sessions-expiry read, which is what both surfaces' waits are built
   // from now that the card's period and the rail's expiry are separate concerns.
   const rendererScheduler = dock.slice(dock.indexOf('function sessionsExpiryDelayMs('), dock.indexOf('function repaintSelf('));
@@ -55,34 +33,119 @@ test('a stale session expiry never shortens either self-repair wait to its floor
   assert.match(rendererScheduler, /Math\.max\(SELF_REPAINT_FLOOR_MS, soonest - Date\.now\(\) \+ 50\)/);
 });
 
-test('the edge dock arms a re-projection for the moment its running reading expires', () => {
-  // The scheduler reads the expiry the cell carries, not a frozen count: the cell no
-  // longer has one, so a guard keyed on a count would never fire.
-  assert.match(main, /function edgeDockNextSessionExpiry\(cells\) \{/);
-  assert.match(main, /cell\.runningExpiresAt/);
-  assert.match(main, /function scheduleSessionExpiry\(\) \{/);
-  assert.match(main, /if \(!expiresAt\) return;/);
-  assert.match(main, /EDGE_DOCK_EXPIRY_FLOOR_MS/);
-  // Armed from the cells that were actually handed over, so the timer and what is on
-  // screen cannot describe different payloads.
-  assert.match(main, /function pushEdgeDockCells\(cells\) \{/);
-  assert.match(main, /edgeDockLastCells = cells;/);
-  assert.match(main, /const expiresAt = edgeDockNextSessionExpiry\(cells\);/);
-  // Both replacement paths go through it: a stats push, and a settings sync, which
-  // had its own direct setCells call and would otherwise leave the rail unscheduled.
-  // Asserted per path rather than by counting matches: the declaration itself contains
-  // the call shape, so a count would still pass with only one of the two call sites -
-  // which is the regression this guard exists for.
-  const statsPath = main.slice(main.indexOf('function updateEdgeDockCells('), main.indexOf('function pushEdgeDockCells('));
-  assert.match(statsPath, /pushEdgeDockCells\(edgeDockCellsFor\(visibleStats\)\);/);
-  const syncPath = main.slice(main.indexOf('function syncDockSurfaces('));
-  assert.match(syncPath, /const stats = edgeDockStats\(\);/);
-  assert.match(syncPath, /if \(visibleStats\) pushEdgeDockCells\(edgeDockCellsFor\(visibleStats\)\);/);
-  assert.doesNotMatch(main, /controller\.setCells\(edgeDockCellsFor/);
-  // The tick re-projects through the same projection the pushes use, so the renderer
-  // keeps re-deriving from cells that were built the same way.
-  const timerPath = main.slice(main.indexOf('function scheduleSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
-  assert.match(timerPath, /repaintDockSurfaces\(\);/);
-  const repaintPath = main.slice(main.indexOf('function repaintDockSurfaces('), main.indexOf('function edgeDockDerivedSelections('));
-  assert.match(repaintPath, /updateEdgeDockCells\(electronPresentationStats\(stats\), options\)/);
+/** @param {number} runningExpiresAt */
+function sessions(runningExpiresAt) {
+  return [{ metric: 'sessions', runningExpiresAt }];
+}
+
+test('unchanged deadlines keep one timer even when both surfaces refresh near expiry', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const repaint = t.mock.fn();
+  const dockSessionExpiry = createDockSessionExpiry(repaint);
+  const arm = t.mock.method(global, 'setTimeout');
+  const setCells = t.mock.fn();
+  const pushNotchCells = t.mock.fn(() => sessions(12000));
+  const start = main.indexOf('function updateEdgeDockCells(');
+  const update = vm.runInNewContext(main.slice(start, main.indexOf('\n}', start) + 2) + '\nupdateEdgeDockCells', {
+    Date, dockSessionExpiry, edgeDockController: { isRunning: () => true, setCells },
+    notchController: { isRunning: () => true }, createDockProjection: () => ({ buildCells: () => sessions(11000) }), pushNotchCells,
+    edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false, updateDesktopLiveRate() {}
+  });
+  for (let i = 0; i < 100; i++) {
+    update({});
+    t.mock.timers.tick(100);
+  }
+  assert.equal(setCells.mock.callCount(), 100);
+  assert.equal(pushNotchCells.mock.callCount(), 100);
+  assert.equal(arm.mock.callCount(), 1);
+  assert.equal(repaint.mock.callCount(), 0);
+  t.mock.timers.tick(50);
+  assert.equal(repaint.mock.callCount(), 1);
+});
+
+test('Notch-only changes can move or remove its deadline without losing the dock deadline', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const repaint = t.mock.fn();
+  const expiry = createDockSessionExpiry(repaint);
+  expiry.schedule(Date.now(), { dock: sessions(5000), notch: sessions(8000) });
+  expiry.schedule(Date.now(), { notch: sessions(3000) });
+  t.mock.timers.tick(1000);
+  expiry.schedule(Date.now(), { notch: null });
+  t.mock.timers.tick(3049);
+  assert.equal(repaint.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(repaint.mock.callCount(), 1);
+  t.mock.timers.tick(10000);
+  assert.equal(repaint.mock.callCount(), 1);
+});
+
+test('ignore stale cells, but repaint once for a session that expires during projection', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const repaint = t.mock.fn();
+  const expiry = createDockSessionExpiry(repaint);
+  const cells = [...sessions(1000), { metric: 'today', runningExpiresAt: 2000 }, ...sessions(1200)];
+  t.mock.timers.tick(500);
+  expiry.schedule(1000, { notch: cells });
+  t.mock.timers.tick(999);
+  assert.equal(repaint.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(repaint.mock.callCount(), 1);
+  expiry.schedule(Date.now(), { dock: cells });
+  t.mock.timers.tick(10000);
+  assert.equal(repaint.mock.callCount(), 1);
+});
+
+test('stopping, restarting and changing the active session never leave a stale timer', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const repaint = t.mock.fn();
+  const expiry = createDockSessionExpiry(repaint);
+  expiry.schedule(Date.now(), { dock: sessions(3000), notch: sessions(4000) });
+  expiry.cancel();
+  t.mock.timers.tick(2050);
+  assert.equal(repaint.mock.callCount(), 0);
+  expiry.schedule(Date.now(), { notch: sessions(7000) });
+  expiry.schedule(Date.now(), { dock: sessions(5000) });
+  t.mock.timers.tick(2000);
+  assert.equal(repaint.mock.callCount(), 1);
+  expiry.schedule(Date.now(), { notch: sessions(7000) });
+  t.mock.timers.tick(2000);
+  assert.equal(repaint.mock.callCount(), 2);
+});
+
+test('settings seed both surfaces before scheduling, then disabling both cancels the wake', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const repaint = t.mock.fn();
+  const dockSessionExpiry = createDockSessionExpiry(repaint);
+  let enabled = true, running = false;
+  const cells = sessions(3000);
+  const controller = {
+    isRunning: () => running,
+    setAppearance() {},
+    /** @param {unknown} value */
+    setCells(value) { assert.equal(value, cells); assert.equal(running, false); },
+    sync() { running = true; },
+    stop() { running = false; }
+  };
+  const context = {
+    Date, settings: {}, screenUiSuspended: false, dockSessionExpiry,
+    edgeDockController: controller, ensureEdgeDockController: () => controller,
+    edgeDockStats: () => ({}), electronPresentationStats: () => ({}),
+    canUseEdgeDock: () => enabled, canUseNotch: () => enabled, createDockProjection: () => ({ buildCells: () => cells }),
+    syncNotch: () => enabled ? sessions(5000) : null,
+    edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
+    updateDesktopLiveRate() {}, edgeDockAppearance() {}, scheduleEdgeDockPeriodRollover() {},
+    syncPluginQuotaSurfaceDemand() {}
+  };
+  const start = main.indexOf('function syncDockSurfaces(');
+  const sync = vm.runInNewContext(main.slice(start, main.indexOf('\n}', start) + 2) + '\nsyncDockSurfaces', context);
+  sync();
+  t.mock.timers.tick(2050);
+  assert.equal(repaint.mock.callCount(), 1);
+  cells[0].runningExpiresAt = 6000;
+  running = false;
+  sync();
+  enabled = false;
+  sync();
+  t.mock.timers.tick(5000);
+  assert.equal(repaint.mock.callCount(), 1);
 });

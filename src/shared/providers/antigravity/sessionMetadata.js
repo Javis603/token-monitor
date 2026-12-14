@@ -6,7 +6,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { antigravityDataRoots } = require('./selfSync');
 const { discoverAntigravityAcpPaths } = require('./acpPaths');
-const { antigravityCliDataDir } = require('../../clientSources');
+const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const { normalizeSessionContext } = require('../../sessionContext');
@@ -61,7 +61,10 @@ function antigravityConversationSummaryCandidates({ home = os.homedir(), env = p
   for (const root of antigravityDataRoots(home)) {
     candidates.push(path.join(root, 'conversation_summaries.db'));
   }
-  candidates.push(path.join(path.dirname(antigravityCliDataDir({ homeDir: home, env })), 'conversation_summaries.db'));
+  candidates.push(path.join(path.dirname(antigravityCliDataDir({ homeDir: home, env, useEnvRoot })), 'conversation_summaries.db'));
+  for (const dir of additionalAntigravityExtensionDirs({ homeDir: home, env, useEnvRoot })) {
+    candidates.push(path.join(path.dirname(dir), 'conversation_summaries.db'));
+  }
   const acpDirs = Array.isArray(antigravityAcpPaths)
     ? antigravityAcpPaths
     : discoverAntigravityAcpPaths({ homeDir: home, env, useEnvRoot });

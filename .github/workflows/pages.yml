@@ -20,11 +20,11 @@ on:
       - 'docs/plugins/validation.md'
       # The landing page embeds the App's own renderer pages (site/app-demo/):
       # their markup, styles and scripts, the shared modules they load, the
-      # main-process notch/dock builders and geometry, and main.js's
-      # defaultSettings(). A change to any of them changes the live demo.
+      # main-process notch/dock builders and geometry, and desktop defaults.
       - 'src/electron/renderer/**'
       - 'src/shared/**'
       - 'src/electron/*.js'
+      - 'src/electron/settings/**'
       - 'src/electron/edgeDock/**'
       - 'src/electron/notch/**'
       - 'src/electron/limits/**'
@@ -49,11 +49,11 @@ on:
       - 'docs/plugins/validation.md'
       # The landing page embeds the App's own renderer pages (site/app-demo/):
       # their markup, styles and scripts, the shared modules they load, the
-      # main-process notch/dock builders and geometry, and main.js's
-      # defaultSettings(). A change to any of them changes the live demo.
+      # main-process notch/dock builders and geometry, and desktop defaults.
       - 'src/electron/renderer/**'
       - 'src/shared/**'
       - 'src/electron/*.js'
+      - 'src/electron/settings/**'
       - 'src/electron/edgeDock/**'
       - 'src/electron/notch/**'
       - 'src/electron/limits/**'

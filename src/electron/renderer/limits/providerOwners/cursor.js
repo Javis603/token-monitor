@@ -34,24 +34,25 @@ function renderCursorStatus() {
   });
 
   const status = state.cursorAccount.status;
+  const encrypted = status?.discoveryNotice === 'encrypted-storage';
+  document.getElementById('cursorAccountsNote')?.classList.toggle('hidden', encrypted);
+  document.getElementById('cursorDiscoveryNotice')?.classList.toggle('hidden', !encrypted);
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
-  const managementBlocked = status?.managementBlocked === true;
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
       sourceLabel: account => account.sourceName,
-      blocked: () => state.cursorAccount.status?.managementBlocked === true,
       editor: { submit: 'cursorManualSubmit', nodes: ['cursorManualDetails'], visibility: 'cursorManualDetails', cancel: () => setCursorManualExpanded(false) },
     document, provider: 'cursor', label: host.providerLabel || 'Cursor',
     add: () => setCursorManualExpanded(document.getElementById('cursorManualDetails')?.classList.contains('hidden')), container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
     enabled: (account, value) => window.tokenMonitor.cursor.setAccountEnabled(account.id, value),
     remove: account => window.tokenMonitor.cursor.logout(account.id),
-    changed: result => { if (result.status) { statusRevision++; state.cursorAccount = { status: result.status, error: "", busy: false }; } }, refresh: refreshCursorStatus, busy: () => state.cursorAccount.busy || state.cursorAccount.status?.managementBlocked,
+    changed: result => { if (result.status) { statusRevision++; state.cursorAccount = { status: result.status, error: "", busy: false }; } }, refresh: refreshCursorStatus, busy: () => state.cursorAccount.busy,
     readings: () => host.localProviderStatuses('cursor'),
     // A failed or pending status check says so in place of the count.
     status: { element: () => document.getElementById('cursorAccountStatus'), empty: () => t('settings.cursor.notLoggedIn'),
       active: () => !state.cursorAccount.error && Boolean(state.cursorAccount.status) }
   });
-  accountList.update(accounts.map(account => ({ ...account, sourceId: account.removable ? 'manual' : 'desktop', sourceName: t(account.removable ? 'settings.limits.sources.web' : 'settings.limits.sources.desktop'), canPause: !managementBlocked, removable: account.removable === true && !managementBlocked })), host.localProviderStatuses('cursor'));
+  accountList.update(accounts.map(account => ({ ...account, sourceId: account.removable ? 'manual' : 'desktop', sourceName: t(account.removable ? 'settings.limits.sources.web' : 'settings.limits.sources.desktop'), canPause: true, removable: account.removable === true })), host.localProviderStatuses('cursor'));
 
   if (state.cursorAccount.error) {
     setCursorStatusText(statusEl, t('settings.common.error'));
@@ -68,13 +69,6 @@ function renderCursorStatus() {
     return;
   }
 
-  document.getElementById('cursorAgentActiveNote')?.classList.toggle('hidden', !managementBlocked);
-  document.getElementById('cursorDiscoveryNotice')?.classList.toggle(
-    'hidden',
-    managementBlocked || status.discoveryNotice !== 'encrypted-storage'
-  );
-  const addButton = document.getElementById('cursorAddAccountButton');
-  if (addButton) addButton.disabled = managementBlocked;
   setCursorCheckboxesEnabled(accounts.some((account) => !account.expired && !account.error));
   renderSettingsSummaries();
 }
@@ -138,10 +132,7 @@ function setup() {
     const draft = input.value;
     const result = await window.tokenMonitor.cursor.loginManual(draft);
     if (!result.ok) {
-      const message = result.code === 'EXTERNAL_AGENT_ACTIVE'
-        ? t('settings.cursor.agentActive')
-        : result.error;
-      setAccountShellError('cursor', t('settings.cursor.loginFailed', { message }));
+      setAccountShellError('cursor', t('settings.cursor.loginFailed', { message: result.error }));
       return;
     }
     const unchanged = input.value === draft;

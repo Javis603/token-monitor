@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
@@ -18,7 +19,7 @@ const view = fs.readFileSync(path.join(root, 'src/electron/renderer/providers/co
 const styles = fs.readFileSync(path.join(root, 'src/electron/renderer/styles.css'), 'utf8');
 
 test('Codex reset forecast is opt-in at both persistence and provider UI boundaries', () => {
-  assert.match(main, /codexResetForecastEnabled: false/);
+  assert.equal(desktopSettings().codexResetForecastEnabled, false);
   assert.match(app, /key: 'codexResetForecastEnabled',[\s\S]*?defaultValue: false/);
   assert.match(main, /settings\?\.codexResetForecastEnabled !== true/);
   assert.equal((main.match(/codexResetForecastEnabled = parseBoolean/g) || []).length, 1);

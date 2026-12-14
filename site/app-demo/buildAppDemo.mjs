@@ -5,11 +5,8 @@
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { build as bundle, transform } from "esbuild";
-
-const require = createRequire(import.meta.url);
-const { defaultSettings } = require("./appDefaults.cjs");
+import { createDefaultSettings } from "../../src/electron/settings/defaults.mts";
 
 const PAGES = [
   "src/electron/renderer/index.html",
@@ -99,6 +96,8 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
     await writeFile(path.join(appRoot, page), `${rewrittenHead}</head>${rewrittenBody}`);
   }
 
+  // Only synthetic inputs belong in this public bundle.
+  const defaults = createDefaultSettings({ env: {}, platform: "darwin", getDefaultDeviceId: () => "demo" });
   for (const [entry, out] of [["app-demo/bridge.js", "bridge.js"], ["app-demo/bridgeDock.js", "bridge-dock.js"]]) await bundle({
     entryPoints: [fileURLToPath(new URL(entry, siteRoot))],
     outfile: path.join(appRoot, out),
@@ -108,7 +107,6 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
     target: ["es2020"],
     minify: true,
     logLevel: "warning",
-    // A fresh install's settings, from the App's own defaultSettings().
-    define: { __TM_DEFAULT_SETTINGS__: JSON.stringify(defaultSettings(repoRoot)) }
+    define: { __TM_DEFAULT_SETTINGS__: JSON.stringify(defaults) }
   });
 }

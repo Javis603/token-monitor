@@ -260,7 +260,6 @@
   "tests/electron/sessionActivity.test.js",
   "tests/electron/sessionDeviceSources.test.js",
   "tests/electron/sessionHoverRepaint.test.js",
-  "tests/electron/sessionSearch.test.js",
   "tests/electron/sessionStateRing.test.js",
   "tests/electron/sessionTitleDisplay.test.js",
   "tests/electron/sessionToolFilter.test.js",

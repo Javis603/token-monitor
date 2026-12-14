@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
+const { normalizeEdgeDockPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..', '..');
@@ -71,7 +73,7 @@ test('floating glass previews share live tints without replacing styles or saved
     settingsForRenderer: () => { throw new Error('preview must not project account settings'); },
     edgeDockController: { setAppearance: read, isRunning: () => true, stop() {} },
     notchController: { setAppearance: read, isRunning: () => true },
-    syncNotch: read, canUseEdgeDock: () => false, scheduleEdgeDockPeriodRollover() {}
+    syncNotch: read, canUseEdgeDock: () => false, scheduleEdgeDockPeriodRollover() {}, dockSessionExpiry: { schedule() {} }
   });
   vm.runInContext(`let dockAppearancePreview = null;\n${definitions}`, context);
   context.previewDockAppearance({ macGlassTint: 80, macBackdrop: 'vibrancy', themeColors: { bg: '#fff' } });
@@ -101,7 +103,7 @@ test('frosted glass previews deliver opacity and depth to both floating renderer
     settingsForRenderer: () => { throw new Error('preview must not project account settings'); },
     edgeDockController: { setAppearance: receive, isRunning: () => true, stop() {} },
     notchController: { setAppearance: receive, isRunning: () => true },
-    syncNotch() {}, canUseEdgeDock: () => false, scheduleEdgeDockPeriodRollover() {}
+    syncNotch() {}, canUseEdgeDock: () => false, scheduleEdgeDockPeriodRollover() {}, dockSessionExpiry: { schedule() {} }
   });
   vm.runInContext(`let dockAppearancePreview = null;\n${definitions}`, context);
   context.previewDockAppearance({ glassOpacity: 17, glassBlur: 75 });
@@ -212,7 +214,7 @@ test('the macOS style control appears only where Liquid Glass exists and System 
 });
 
 test('main process persists the macOS style and feeds it to the native material', () => {
-  assert.match(main, /macBackdrop: 'vibrancy',/);
+  assert.equal(desktopSettings().macBackdrop, 'vibrancy');
   assert.match(app, /macBackdrop: 'vibrancy', reduceMotion/);
   assert.match(main, /macBackdrop: normalizeMacBackdropMode\(patch\.macBackdrop \?\? settings\.macBackdrop\)/);
   assert.match(main, /liquidGlass: isLiquidGlassBackdrop\(source\.macBackdrop\)/);
@@ -245,9 +247,10 @@ test('the edge dock follows the widget style unless it names its own', () => {
 });
 
 test('the edge dock style is persisted, feeds only the dock glass, and has a localized selector', () => {
-  assert.match(main, /edgeDockMacBackdrop: 'inherit',/);
-  assert.match(main, /merged\.edgeDockMacBackdrop = normalizeEdgeDockBackdropMode\(merged\.edgeDockMacBackdrop\)/);
-  assert.match(main, /edgeDockMacBackdrop: normalizeEdgeDockBackdropMode\(patch\.edgeDockMacBackdrop \?\? settings\.edgeDockMacBackdrop\)/);
+  assert.equal(desktopSettings().edgeDockMacBackdrop, 'inherit');
+  const patched = normalizeEdgeDockPreferences(desktopSettings(), { edgeDockMacBackdrop: 'liquid-glass-clear' });
+  assert.equal(patched.edgeDockMacBackdrop, 'liquid-glass-clear');
+  assert.equal(normalizeEdgeDockPreferences(JSON.parse(JSON.stringify(patched))).edgeDockMacBackdrop, 'liquid-glass-clear');
   // The controller decides whether there is material; Reduce Transparency still keeps Liquid Glass off.
   assert.match(main, /process\.platform === 'darwin'\s+&& isLiquidGlassBackdrop\(edgeDockBackdropMode\(source\)\)\s+&& !options\.reducedTransparency/);
   assert.match(html, /id="edgeDockMacBackdropRow" class="settings-item hidden"[\s\S]*?<select id="edgeDockMacBackdropInput"><option value="inherit"/);

@@ -101,12 +101,45 @@ test('batched text updates measure each label once before applying overflow styl
   assert.equal(second.classList.contains('has-overflow-fade'), true);
 });
 
+test('text changes reset scroll once after all writes and before measuring the fade', () => {
+  const h = harness(100, { prefersReducedMotion: () => true });
+  const unchanged = h.node();
+  unchanged.textContent = 'Still reading';
+  h.api.bind(unchanged);
+  unchanged.scrollLeft = 100;
+  const events = [];
+  let offset = 100;
+  Object.defineProperty(h.element, 'scrollLeft', {
+    get() { return offset; },
+    set(value) { events.push(['reset', h.element.textContent]); offset = value; }
+  });
+  h.element.children[0].getBoundingClientRect = () => {
+    events.push(['measure', offset]);
+    return { width: 300 };
+  };
+  h.api.batch(() => {
+    h.api.setText(h.element, 'First edit');
+    h.api.batch(() => h.api.setText(h.element, 'Final edit'));
+    h.api.setText(unchanged, 'Still reading');
+    h.api.update(unchanged);
+    assert.deepEqual(events, [], 'a scroll write can force layout in the middle of a render');
+  });
+  assert.deepEqual(events, [['reset', 'Final edit'], ['measure', 0]]);
+  assert.equal(h.element.classList.contains('has-overflow-fade'), true);
+  assert.equal(unchanged.scrollLeft, 100);
+  assert.equal(unchanged.classList.contains('has-overflow-fade'), false);
+  h.api.stop(unchanged);
+  assert.equal(unchanged.scrollLeft, 0, 'stopping outside a batch remains synchronous');
+});
+
 test('batch cleanup preserves immediate overflow updates after a failed render', () => {
   const h = harness(100);
+  h.element.scrollLeft = 100;
   assert.throws(() => h.api.batch(() => {
     h.api.setText(h.element, 'Changed title');
     throw new Error('render failed');
   }), /render failed/);
+  assert.equal(h.element.scrollLeft, 0);
   assert.equal(h.element.classList.contains('has-overflow-fade'), true);
   h.element.children[0].getBoundingClientRect = () => ({ width: 100 });
   h.api.update(h.element);

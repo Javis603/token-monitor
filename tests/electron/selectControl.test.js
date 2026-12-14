@@ -183,6 +183,18 @@ test('enhancement preserves source interface and links accessible name and descr
   f.control.destroy();
 });
 
+test('the visible trigger follows hint changes independently of its accessible description', () => {
+  const f = harness();
+  f.select.setAttribute('interestfor', 'period-hint');
+  f.control.sync();
+  assert.equal(f.trigger.getAttribute('interestfor'), 'period-hint');
+  f.select.removeAttribute('interestfor');
+  f.control.sync();
+  assert.equal(f.trigger.getAttribute('interestfor'), null);
+  assert.equal(f.trigger.getAttribute('aria-describedby'), 'mode-description');
+  f.control.destroy();
+});
+
 test('option confirmation emits input and change once; same value emits neither', () => {
   const f = harness();
   const events = [];

@@ -131,27 +131,6 @@ test('live upload rejects stale revisions before they can replace a waiting quot
   assert.deepEqual(uploads, ['initial', 'latest']);
 });
 
-test('desktop checks if the headless agent owns uploads when a waiting record is due', async () => {
-  let agentActive = false;
-  const uploads = [];
-  const clock = createManualClock();
-  const scheduler = createSyncUploadScheduler({
-    setTimeout: clock.setTimeout,
-    clearTimeout: clock.clearTimeout,
-    canUpload: () => !agentActive,
-    upload: async (summary) => uploads.push(summary.id)
-  });
-  await scheduler.enqueue({ id: 'initial' }, 1);
-  const pending = scheduler.enqueue({ id: 'older widget quota' }, 2, true);
-  agentActive = true;
-  await clock.advance(1000);
-  await pending;
-  assert.deepEqual(uploads, ['initial']);
-  agentActive = false;
-  await scheduler.enqueue({ id: 'fresh widget state' }, 3);
-  assert.deepEqual(uploads, ['initial', 'fresh widget state']);
-});
-
 test('interval mode uploads the first summary immediately and coalesces later updates', async () => {
   const uploads = [];
   const clock = createManualClock();
