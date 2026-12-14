@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings');
+const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings.mts');
 const { windowToggleShortcutAction } = require('../../src/electron/windowShortcut');
 
 const electronDir = path.join(__dirname, '../../src/electron');

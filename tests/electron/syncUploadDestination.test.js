@@ -135,6 +135,7 @@ test('actual main destination commit journals old context and OFF before saving 
     const next = { hubUrl: 'https://new.example', secret: 'new', syncContentState: previous.syncContentState };
     const events = [];
     const sandbox = vm.createContext({ settings: next, previousSettingsState: previous,
+      previousRuntimeSettings: previous, queueWindowChange() {},
       persistedSettingsSnapshot: previous, normalizeSyncContentState: value => structuredClone(value),
       syncContentContext: value => value,
       contentRuntime: {

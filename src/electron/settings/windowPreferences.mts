@@ -1,7 +1,7 @@
 import helpers from '../../shared/limits/providerHelpers.js';
 import trayLayout from '../../shared/trayLayout.js';
-import trayMode from '../trayModeSettings.js';
-import behavior from '../windowBehavior.js';
+import { normalizeTrayModeSettings } from '../trayModeSettings.mts';
+import { windowBehaviorSelection, normalizeWindowBehaviorSettings } from '../windowBehavior.mts';
 import shortcuts from '../windowShortcut.js';
 
 type Input = Partial<Record<
@@ -11,7 +11,6 @@ type Input = Partial<Record<
   | 'windowToggleShortcut', unknown>>;
 
 const { parseBoolean } = helpers;
-const { windowBehaviorSelection, normalizeWindowBehaviorSettings } = behavior;
 const trayContentValues = new Set([
   'tokens', 'cost', 'both', 'tokensMonth', 'costMonth', 'bothMonth', 'tokensAll', 'costAll', 'bothAll',
   'limitsAllSessions', 'liveTokenRate', 'bars', 'barsSession', 'barsWeekly', 'barsAllSessions', 'icon', 'custom'
@@ -32,7 +31,7 @@ export function clampZoom(value: unknown) {
 
 function sharedPreferences(current: Input, patch: Input) {
   return {
-    ...trayMode.normalizeTrayModeSettings({
+    ...normalizeTrayModeSettings({
       showTrayIcon: patch.showTrayIcon ?? current.showTrayIcon,
       trayMode: patch.trayMode ?? current.trayMode,
       hideAppIcon: patch.hideAppIcon ?? current.hideAppIcon

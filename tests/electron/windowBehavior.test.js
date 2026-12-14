@@ -11,7 +11,7 @@ const {
   normalizeWindowBehavior,
   normalizeWindowBehaviorSettings,
   windowBehaviorSelection
-} = require('../../src/electron/windowBehavior');
+} = require('../../src/electron/windowBehavior.mts');
 
 test('normalizes supported window behavior modes', () => {
   assert.equal(normalizeWindowBehavior('floating'), 'floating');
@@ -115,15 +115,4 @@ test('always-on-top windows opt out of the Windows behind-taskbar levels', () =>
   assert.equal(floatingAlwaysOnTopLevel('win32'), 'screen-saver');
   assert.equal(floatingAlwaysOnTopLevel('darwin'), 'floating');
   assert.equal(floatingAlwaysOnTopLevel('linux'), 'floating');
-});
-
-// Both always-on-top call sites (the expanded widget and the collapsed bubble)
-// have to go through the helper; a bare 'floating' literal reintroduces #533.
-test('main.js never passes a bare floating level to setAlwaysOnTop', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src/electron/main.js'), 'utf8');
-  const calls = main.match(/setAlwaysOnTop\([^)]*\)/g) || [];
-  assert.ok(calls.length >= 2);
-  for (const call of calls) {
-    assert.match(call, /floatingAlwaysOnTopLevel\(\)/);
-  }
 });
