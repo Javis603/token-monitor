@@ -1,7 +1,8 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
-const { EventEmitter } = require('node:events');
+const { EventEmitter, once } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -12,13 +13,37 @@ const { applyBubbleProfile, applyWidgetProfile } = require('../../src/electron/w
 const { handoffWindow } = require('../../src/electron/windowLifecycle');
 
 const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+/** @param {string} name @param {string} next */
 function functionSource(name, next) {
   const start = source.indexOf(`function ${name}(`);
   return source.slice(source.slice(start - 6, start) === 'async ' ? start - 6 : start, source.indexOf(next, start));
 }
 
+/**
+ * @typedef {import('electron').Size & Partial<import('electron').Point>} Bounds
+ * @typedef {{ visible?: boolean, focused?: boolean, minimized?: boolean, bounds?: Bounds }} WindowState
+ * @typedef {{ parent?: ViewTree, bounds: Bounds }} ChildView
+ * @typedef {{ children: ChildView[], addChildView(view: ChildView): void }} ViewTree
+ * @typedef {Window & { webContents: Pick<import('electron').WebContents, 'isDestroyed'> }} Host
+ * @typedef {{ previousWindow?: Host, collapsedFloatingBubble?: boolean, focus?: boolean }} SwapOptions
+ * @typedef {{ side: string, expandedBounds: Bounds, collapsedBounds: Bounds }} CollapsePlan
+ * @typedef {ReturnType<typeof taskbar.createTaskbarZOrderKeeper>} Keeper
+ */
+
 class Window extends EventEmitter {
-  constructor(state = {}) { super(); Object.assign(this, { visible: true, focused: false, minimized: false, bounds: { x: 20, y: 30, width: 400, height: 600 } }, state); }
+  destroyed = false;
+  maximized = false;
+  raised = false;
+  top = false;
+  /** @param {WindowState} state */
+  constructor({ visible = true, focused = false, minimized = false, bounds = { x: 20, y: 30, width: 400, height: 600 } } = {}) {
+    super();
+    this.visible = visible;
+    this.focused = focused;
+    this.minimized = minimized;
+    this.bounds = bounds;
+  }
+  /** @type {ViewTree} */
   contentView = {
     children: [],
     addChildView(view) {
@@ -29,6 +54,7 @@ class Window extends EventEmitter {
   };
   getContentSize() { return [this.bounds.width, this.bounds.height]; }
   isAlwaysOnTop() { return this.top; }
+  /** @param {boolean} top */
   setAlwaysOnTop(top) { this.top = top; }
   setOpacity() {}
   moveTop() { this.raised = true; }
@@ -43,6 +69,7 @@ class Window extends EventEmitter {
   destroy() { this.destroyed = true; this.emit('closed'); }
 }
 
+/** @param {WindowState} [state] */
 function fixture(state = {}) {
   const row = { isConnected: true, scrollTop: 85, scrollLeft: 0 };
   // Run the actual snapshot scripts in a separate page context across host changes.
@@ -51,28 +78,45 @@ function fixture(state = {}) {
     requestAnimationFrame: setImmediate, cancelAnimationFrame: clearImmediate
   });
   class WebContentsView {
+    bounds = { width: 0, height: 0 };
     webContents = Object.assign(new EventEmitter(), {
+      closed: false,
       getTitle: () => '', isDestroyed() { return !!this.closed; }, close() { this.closed = true; },
+      /** @param {string} script */
       executeJavaScript: async script => vm.runInContext(script, renderer)
     });
     setBackgroundColor() {}
+    /** @param {Bounds} bounds */
     setBounds(bounds) { this.bounds = bounds; }
   }
+  // Only the Electron constructor boundary needs adapting. Keep the host and
+  // page doubles narrow everywhere the test interacts with them.
   const electron = { BaseWindow: Window, WebContentsView };
-  const old = retained.createRetainedWindow(electron, state);
+  /** @typedef {(api: typeof electron, options: WindowState, previous?: Host) => Host} CreateHost */
+  const createHost = /** @type {CreateHost} */ (/** @type {unknown} */ (retained.createRetainedWindow));
+  const old = createHost(electron, state);
   let subscriptions = 0;
+  /** @type {{ bounds: Bounds, options: SwapOptions, win: Host }[]} */
   const creations = [];
+  /** @type {{ windowMaximized?: boolean, windowBehavior?: string, keepAboveTaskbar?: boolean }} */
+  const settings = {};
+  /** @type {{ collapsed: boolean, side?: string | null, expandedBounds?: Bounds }} */
+  const floatingBubbleState = { collapsed: false };
+  const screen = { getDisplayMatching: () => ({
+    bounds: { x: 0, y: 0, width: 1200, height: 800 },
+    workArea: { x: 0, y: 0, width: 1200, height: 760 }
+  }) };
   const context = {
-    process: { platform: 'win32', env: {} }, mainWindow: old, settings: {}, floatingBubbleState: { collapsed: false }, creations,
+    process: { platform: 'win32', env: {} }, mainWindow: old, settings, floatingBubbleState, creations,
     mainWindowChrome: { collapsedFloatingBubble: false }, mainWindowReplacementEpoch: 0,
     mainWindowReplacementTask: Promise.resolve(),
     screenUiSuspended: false,
-    ...retained, applyBubbleProfile, applyWidgetProfile, taskbarZOrderKeeper: null,
-    screen: { getDisplayMatching: () => ({
-      bounds: { x: 0, y: 0, width: 1200, height: 800 },
-      workArea: { x: 0, y: 0, width: 1200, height: 760 }
-    }) },
-    taskbarZOrderEnabled: settings => taskbar.taskbarZOrderEnabled(settings, 'win32'),
+    ...retained, applyBubbleProfile, applyWidgetProfile,
+    taskbarZOrderKeeper: /** @type {Keeper | null} */ (null),
+    screen,
+    /** @param {typeof settings} preferences */
+    taskbarZOrderEnabled: preferences => taskbar.taskbarZOrderEnabled(preferences, 'win32'),
+    /** @param {{ screen: typeof screen, subscribeForeground: (handler: () => void) => () => void }} options */
     createTaskbarZOrderKeeper: options => taskbar.createTaskbarZOrderKeeper({
       ...options, platform: 'win32', setInterval: () => 1, clearInterval() {}
     }),
@@ -81,19 +125,23 @@ function fixture(state = {}) {
     windowsBackdropFallback: () => false,
     stopFloatingBubbleAutoCollapseTimer() {}, displayForBounds: () => null,
     applyNativeMaterial() {}, persistWindowBounds() {}, WINDOW_LIMITS: {},
+    /** @param {Host} win @param {Bounds} bounds */
     restoreFloatingBubbleWindow(win, bounds) { win.bounds = bounds; },
     setTimeout: () => 0,
     console: { warn() {} },
     handoffWindow, sendFloatingBubbleState() {},
+    /** @param {Host} win */
     restoreWindowMaximized(win) { win.maximized = context.settings.windowMaximized === true; },
+    /** @param {Host} win @param {{ inactive: boolean }} options */
     revealWindow(win, options) { win.show(); if (!options.inactive) win.focus(); },
+    /** @param {Bounds} bounds @param {SwapOptions} options */
     createWindow(bounds, options) {
-      const win = retained.createRetainedWindow(electron, { bounds, visible: false }, options.previousWindow);
+      const win = createHost(electron, { bounds, visible: false }, options.previousWindow);
       creations.push({ bounds, options, win });
       context.mainWindow = win;
       context.mainWindowChrome = { collapsedFloatingBubble: options.collapsedFloatingBubble === true };
-      context.applyWindowSettings();
-      win.on('show', context.syncTaskbarZOrder);
+      runtime.applyWindowSettings();
+      win.on('show', runtime.syncTaskbarZOrder);
     }
   };
   vm.createContext(context);
@@ -102,8 +150,12 @@ function fixture(state = {}) {
   vm.runInContext(functionSource('expandFloatingBubble', 'function scheduleFloatingBubbleAutoCollapse('), context);
   vm.runInContext(functionSource('stopTaskbarZOrderKeeper', 'function nudgeTaskbarZOrder('), context);
   vm.runInContext(functionSource('applyCollapsedFloatingBubbleLimits', 'function displayForBounds('), context);
-  vm.runInContext(source.match(/function applyWindowSettings\([^]*?\n\}/)[0], context);
-  return { context, old, creations, row, hookCount: () => subscriptions };
+  vm.runInContext(functionSource('applyWindowSettings', 'function nativeBlurEnabled('), context);
+  /** @typedef {{ applyWindowSettings(): void, syncTaskbarZOrder(): void,
+   * replaceMainWindow(bounds: Bounds, options?: SwapOptions): Promise<void>,
+   * collapseFloatingBubble(plan: CollapsePlan): boolean, expandFloatingBubble(options: { focus: boolean }): boolean }} WindowScripts */
+  const runtime = /** @type {typeof context & WindowScripts} */ (context);
+  return { context: runtime, old, creations, row, hookCount: () => subscriptions };
 }
 
 test('visible host replacement retains the page and focus, including maximized restore', async () => {
@@ -120,14 +172,14 @@ test('visible host replacement retains the page and focus, including maximized r
 test('an in-place expansion cancels a collapse awaiting viewport capture', async () => {
   const { context, old, creations } = fixture();
   context.floatingBubbleState = { collapsed: true, expandedBounds: old.bounds };
-  let finishCapture;
-  context.captureRetainedWindowState = () => new Promise(resolve => { finishCapture = resolve; });
+  const capture = new EventEmitter();
+  context.captureRetainedWindowState = async () => { await once(capture, 'finish'); };
   let restored = 0;
   context.restoreRetainedWindowState = async () => { restored++; };
   const collapse = context.replaceMainWindow({ width: 18, height: 34 }, { collapsedFloatingBubble: true });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(context.expandFloatingBubble({ focus: false }), true);
-  finishCapture();
+  capture.emit('finish');
   await collapse;
   assert.equal(context.floatingBubbleState.collapsed, false);
   assert.equal(context.mainWindow, old);
@@ -176,8 +228,8 @@ test('rapid requests keep only the latest host and wait for the preceding viewpo
   assert.equal(creations.length, 1);
   assert.equal(creations[0].bounds.width, 400);
 
-  let finishRestore;
-  context.restoreRetainedWindowState = () => new Promise(resolve => { finishRestore = resolve; });
+  const restore = new EventEmitter();
+  context.restoreRetainedWindowState = async () => { await once(restore, 'finish'); };
   const third = context.replaceMainWindow({ width: 500, height: 600 });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(creations.length, 2);
@@ -185,7 +237,7 @@ test('rapid requests keep only the latest host and wait for the preceding viewpo
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(creations.length, 2, 'a new capture must wait until the previous viewport is restored');
   context.restoreRetainedWindowState = async () => {};
-  finishRestore();
+  restore.emit('finish');
   await Promise.all([third, fourth]);
   assert.equal(creations.length, 3);
   assert.equal(creations[2].bounds.width, 600);
@@ -197,13 +249,18 @@ for (const stage of ['create', 'setup', 'reveal']) {
     const plan = { side: 'left', expandedBounds: old.bounds, collapsedBounds: { width: 38, height: 50 } };
     const create = context.createWindow;
     const reveal = context.revealWindow;
+    /** @type {boolean[]} */
     const notified = [];
     const [view] = old.contentView.children;
     context.sendFloatingBubbleState = () => notified.push(context.floatingBubbleState.collapsed);
-    context[stage === 'reveal' ? 'revealWindow' : 'createWindow'] = (...args) => {
-      if (stage === 'setup') create(...args);
+    const fail = () => {
       row.scrollTop = 0;
       throw Error(stage);
+    };
+    if (stage === 'reveal') context.revealWindow = fail;
+    else context.createWindow = (bounds, options) => {
+      if (stage === 'setup') create(bounds, options);
+      fail();
     };
     for (let i = 0; i < 2; i++) {
       context.collapseFloatingBubble(plan);
@@ -243,6 +300,7 @@ for (const collapse of [true, false]) {
     context.mainWindowChrome.collapsedFloatingBubble = !collapse;
     context.applyWindowSettings();
     const keeper = context.taskbarZOrderKeeper;
+    assert.ok(keeper);
     assert.equal(keeper.isHooked(), true);
     const [view] = old.contentView.children;
     const reveal = context.revealWindow;
@@ -260,7 +318,7 @@ for (const collapse of [true, false]) {
       old.raised = false;
       await transition();
       assert.deepEqual(during, [true, false, 0]);
-      assert.equal(creations.at(-1).win.isDestroyed(), true);
+      assert.equal(creations.at(-1)?.win.isDestroyed(), true);
       assert.equal(context.mainWindow, old);
       assert.equal(old.contentView.children[0], view);
       assert.equal(context.floatingBubbleState.collapsed, !collapse);
