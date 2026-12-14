@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
@@ -868,13 +869,12 @@ test('renderer applies the first visible view on cold startup only', () => {
 
 test('the session context gauge has its own setting, separate from AI Tool Limits', () => {
   const app = readRendererFile('app.js');
-  const main = readRendererFile('../main.js');
   // The gauge is a session working budget, not a provider quota, so it must not
   // ride on the limits preference — and its default is `used`, matching the
   // readouts the clients themselves show.
   assert.equal(desktopSettings().sessionContextMetric, 'used');
-  assert.match(main, /function normalizeSessionContextMetric\(value, fallback = 'used'\)/);
-  assert.match(main, /normalizeSessionContextMetric\(patch\.sessionContextMetric \?\? settings\.sessionContextMetric\)/);
+  assert.equal(readViewPreferences({ sessionContextMetric: 'remaining' }, desktopSettings()).preferences.sessionContextMetric, 'remaining');
+  assert.equal(normalizeViewPatch({ sessionContextMetric: 'invalid' }, desktopSettings()).sessionContextMetric, 'used');
   assert.match(app, /state\.settings\?\.sessionContextMetric !== 'remaining'/);
   // The gauge's own decision must not consult the limits preference. Both keys
   // legitimately share renderContext, so assert on the branch that reads it.

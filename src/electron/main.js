@@ -141,8 +141,7 @@ function electronProviderDeps(deps = {}) {
 const {
   DEFAULT_CLIENTS,
   KNOWN_CLIENTS,
-  clientsCsvForSetting,
-  normalizeClientsCsv
+  clientsCsvForSetting
 } = require('../shared/clientTracking');
 const { seedSplitClients } = require('../shared/clientIdentitySplits');
 const {
@@ -189,7 +188,7 @@ const { probeHubBuild } = require('./hubBuildStatus');
 const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean, parseLimitProviders } = require('../shared/limits/collector');
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
 const { limitAccountRefreshScope, limitProviderUrlAllowed } = require('../shared/limits/accounts');
-const { normalizeHistoryWindowKey, normalizeLimitProviderHiddenItems, normalizeLimitsHistoryWindows, limitsHistoryWindow, setLimitsHistoryWindow } = require('../shared/limits/usageItems');
+const { normalizeHistoryWindowKey, normalizeLimitsHistoryWindows, limitsHistoryWindow, setLimitsHistoryWindow } = require('../shared/limits/usageItems');
 const { accountFieldProjection, accountStatusProjection, currentAccountField, finalAccountSettings, limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, normalizeAccountPatch, rendererOmittedAccountKeys } = require('./limits/accountSettings');
 const { createOwnerSlotPersistence } = require('./limits/ownerSlotPersistence');
 function ordinarySlotPersistence(provider) {
@@ -218,26 +217,7 @@ const { copilotLoginErrorMessage, isAllowedVerificationUrl, runCopilotDeviceFlow
 
 const { isAllowedCodexLoginUrl } = require('../shared/providers/codex/login');
 
-
-const {
-  normalizeClientDisplayOrder,
-  normalizeHiddenClients,
-  normalizePinnedClients
-} = require('./renderer/clientDisplayPreferences');
-const { normalizeRankingMetric } = require('./renderer/usageAttributionRows');
 const { LANGUAGE_OPTIONS, resolveLocale, resolveRegionalLocale, translate } = require('./renderer/i18n');
-const {
-  normalizeHiddenViews,
-  normalizeViewDisplayOrder
-} = require('./renderer/viewDisplayPreferences');
-const {
-  migrateHomeLimitDisplayMode,
-  normalizeHiddenHomeModules,
-  normalizeHomeLimitDisplayMode,
-  normalizeHomeModuleCounts,
-  normalizeHomeModuleOrder,
-  normalizeHomeSessionDisplayMode
-} = require('./renderer/homeModulePreferences');
 const {
   APP_UPDATE_POLL_INTERVAL_MS,
   APP_UPDATE_STARTUP_DELAY_MS,
@@ -511,14 +491,14 @@ const { createMacLiquidGlass } = require('./macLiquidGlass');
 const {
   normalizeDashboardBackdrop,
   normalizeDashboardPatch,
-  normalizeHeatmapMetric,
   readDashboardPreferences
 } = require('./settings/dashboard.mts');
 const {
   edgeDockMenuPatch, normalizeEdgeDockPreferences, normalizeHistoryOpenMode, normalizeNotchPreferences, notchMenuPatch
 } = require('./settings/desktopSurfaces.mts');
+const { normalizeViewPatch, readViewPreferences } = require('./settings/viewPreferences.mts');
 const { collectionSchedule, normalizeCollectionPreferences } = require('./settings/collection.mts');
-const { createDefaultSettings, resettableSettingsDefaults, defaultLimitProviderOrder, HUB_DEFAULT_PORT, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT } = require('./settings/defaults.mts');
+const { createDefaultSettings, resettableSettingsDefaults, defaultLimitProviderOrder, HUB_DEFAULT_PORT } = require('./settings/defaults.mts');
 
 if (!app.isPackaged) loadDotEnv();
 
@@ -549,9 +529,6 @@ const ZOOM_LIMITS = { min: 0.7, max: 1.6, step: 0.1 };
 const TRAY_CONTENT_VALUES = new Set(['tokens', 'cost', 'both', 'tokensMonth', 'costMonth', 'bothMonth', 'tokensAll', 'costAll', 'bothAll', 'limitsAllSessions', 'liveTokenRate', 'bars', 'barsSession', 'barsWeekly', 'barsAllSessions', 'icon', 'custom']);
 const HUB_MODE_VALUES = new Set(['local', 'client', 'host', 'icloud']);
 const LANGUAGE_VALUES = new Set(LANGUAGE_OPTIONS.map((option) => option.value));
-const KNOWN_CLIENT_LIST = KNOWN_CLIENTS.split(',').map((id) => ({ id }));
-const DEFAULT_VIEW_LIST = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'status'].map((id) => ({ id }));
-const DEFAULT_HOME_MODULE_LIST = ['limits', 'tool', 'model', 'session', 'device', 'trends', 'subscriptions'].map((id) => ({ id }));
 const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'trends', 'status']);
 
 let mainWindow = null;
@@ -593,23 +570,6 @@ if (process.platform === 'win32') app.setAppUserModelId('com.javis.tokenmonitor'
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.exit(0);
 
-const HOME_LIMIT_ACCOUNT_COUNT_MAX = 12;
-const PERIOD_MONTH_MODES = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);
-
-function normalizePeriodMonthMode(value) {
-  return PERIOD_MONTH_MODES.has(value) ? value : 'month';
-}
-
-function normalizeProjectBreakdownMode(value) {
-  return value === 'model' ? 'model' : 'tool';
-}
-
-function normalizeHomeLimitAccountCount(value) {
-  const count = Math.trunc(Number(value));
-  if (!Number.isFinite(count)) return HOME_LIMIT_ACCOUNT_COUNT_DEFAULT;
-  return Math.max(1, Math.min(HOME_LIMIT_ACCOUNT_COUNT_MAX, count));
-}
-
 function defaultSettings() {
   return createDefaultSettings({ env: process.env, platform: process.platform, getDefaultDeviceId: defaultDeviceId });
 }
@@ -624,24 +584,6 @@ function normalizeTokenRateMode(value) {
 
 function normalizeLiveTokenRateScope(value) {
   return value === 'device' ? 'device' : 'all';
-}
-
-function normalizeHomeActiveDaysWindow(value, fallback = 'all') {
-  const next = String(value || '').trim();
-  if (next === 'year') return 'year';
-  if (next === 'all') return 'all';
-  return fallback === 'year' ? 'year' : 'all';
-}
-
-// The context gauge's own preference, deliberately separate from
-// showLimitUsed (AI Tool Limits): that one describes provider quota meters,
-// where 'remaining' is the headline number a plan is sold on. A session's
-// context window is a working budget the model is spending down, and the
-// clients themselves lead with used, so the two do not have to agree.
-function normalizeSessionContextMetric(value, fallback = 'used') {
-  const next = String(value || '').trim();
-  if (next === 'used' || next === 'remaining') return next;
-  return fallback === 'remaining' ? 'remaining' : 'used';
 }
 
 function syncUploadIntervalMs() {
@@ -1136,39 +1078,6 @@ function migrateLimitProviderOrder(value) {
   return require('./plugins/limits').desktopProviderPreference(value, parseLimitProviders) || defaultLimitProviderOrder();
 }
 
-function migrateHomeLimitProviderOrder(value) {
-  const isEmpty = value === undefined || value === null || value === ''
-    || (Array.isArray(value) && value.length === 0);
-  if (isEmpty) return '';
-  const normalized = require('./plugins/limits').desktopProviderPreference(value, parseLimitProviders);
-  return normalized && normalized !== defaultLimitProviderOrder() ? normalized : '';
-}
-
-function normalizeHiddenLimitProviders(value) {
-  const known = new Set(parseLimitProviders());
-  const raw = Array.isArray(value) ? value : String(value || '').split(',');
-  const seen = new Set();
-  const hidden = [];
-  for (const item of raw) {
-    const id = String(item || '').trim().toLowerCase();
-    if ((!known.has(id) && !require('../shared/limits/providers').isPluginLimitModuleId(id)) || seen.has(id)) continue;
-    seen.add(id);
-    hidden.push(id);
-  }
-  return hidden.join(',');
-}
-
-function migrateClientDisplayOrder(value) {
-  const known = new Set(KNOWN_CLIENTS.split(','));
-  const migrated = normalizeClientsCsv(value);
-  const hasKnownClient = migrated.split(',').some((item) => known.has(item));
-  return hasKnownClient ? normalizeClientDisplayOrder(migrated, KNOWN_CLIENT_LIST).join(',') : '';
-}
-
-function migrateClientSelection(value, normalizeSelection) {
-  return normalizeSelection(normalizeClientsCsv(value), KNOWN_CLIENT_LIST);
-}
-
 function migrateVendorColors(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const colors = { ...value };
@@ -1186,13 +1095,6 @@ const SERVICE_STATUS_REFRESH_VALUES = new Set([0, 60000, 120000, 300000, 900000,
 function normalizeServiceStatusRefreshMs(value) {
   const n = Number(value);
   return SERVICE_STATUS_REFRESH_VALUES.has(n) ? n : 60000;
-}
-
-function migrateViewDisplayOrder(value) {
-  const known = new Set(DEFAULT_VIEW_LIST.map((view) => view.id));
-  const raw = Array.isArray(value) ? value : String(value || '').split(',');
-  const hasKnownView = raw.some((item) => known.has(String(item || '').trim().toLowerCase()));
-  return hasKnownView ? normalizeViewDisplayOrder(value, DEFAULT_VIEW_LIST).join(',') : '';
 }
 
 function normalizeTrayContent(value, fallback = 'tokens', allowedValues = TRAY_CONTENT_VALUES) {
@@ -1836,7 +1738,6 @@ function readSettings() {
     Object.assign(merged, initializeHubProfiles(merged));
     merged.limitAccountPresentation = normalizeAccountPresentation(merged.limitAccountPresentation);
     merged.clients = clientsCsvForSetting(merged.clients);
-    merged.separateQoderClients = parseBoolean(merged.separateQoderClients, false);
     // A client identity split (see clientIdentitySplits.js) is not a new tool:
     // the user tracking its parent was already counting it, so the split has to
     // be seeded or their usage drops. `seededClientSplits` makes that a one-time
@@ -1882,36 +1783,9 @@ function readSettings() {
     if (saved.limitProviderOrder !== undefined) {
       merged.limitProviderOrder = migrateLimitProviderOrder(saved.limitProviderOrder);
     }
-    if (saved.clientDisplayOrder !== undefined) {
-      merged.clientDisplayOrder = migrateClientDisplayOrder(saved.clientDisplayOrder);
-    }
-    if (saved.hiddenClients !== undefined) {
-      merged.hiddenClients = migrateClientSelection(saved.hiddenClients, normalizeHiddenClients);
-    }
-    if (saved.pinnedClients !== undefined) {
-      merged.pinnedClients = migrateClientSelection(saved.pinnedClients, normalizePinnedClients);
-    }
-    if (saved.viewDisplayOrder !== undefined) {
-      merged.viewDisplayOrder = migrateViewDisplayOrder(saved.viewDisplayOrder);
-    }
-    if (saved.hiddenViews !== undefined) {
-      merged.hiddenViews = normalizeHiddenViews(saved.hiddenViews, DEFAULT_VIEW_LIST);
-    }
-    if (saved.homeModuleOrder !== undefined) {
-      merged.homeModuleOrder = normalizeHomeModuleOrder(saved.homeModuleOrder, DEFAULT_HOME_MODULE_LIST).join(',');
-    }
-    if (saved.hiddenHomeModules !== undefined) {
-      merged.hiddenHomeModules = normalizeHiddenHomeModules(saved.hiddenHomeModules, DEFAULT_HOME_MODULE_LIST);
-    }
-    merged.showHomeLimitBars = parseBoolean(merged.showHomeLimitBars, false);
-    merged.homeVendorColors = parseBoolean(merged.homeVendorColors, false);
-    merged.homeModuleCounts = normalizeHomeModuleCounts(merged.homeModuleCounts);
-    merged.homeSessionDisplayMode = normalizeHomeSessionDisplayMode(merged.homeSessionDisplayMode);
-    const homeLimitDisplay = migrateHomeLimitDisplayMode(saved.homeLimitDisplayMode, saved.homeLimitDisplayModeDefaulted);
-    merged.homeLimitDisplayMode = homeLimitDisplay.mode;
-    merged.homeLimitDisplayModeDefaulted = true;
-    homeLimitDisplayModePending = homeLimitDisplay.changed;
-    merged.showHomeLimitProviderNames = parseBoolean(merged.showHomeLimitProviderNames, false);
+    const view = readViewPreferences(saved, defaults);
+    Object.assign(merged, view.preferences);
+    homeLimitDisplayModePending = view.homeLimitDisplayModePending;
     merged.claudeCliFallbackEnabled = parseBoolean(merged.claudeCliFallbackEnabled, true);
     merged.antigravityQuotaSource = normalizeAntigravityQuotaSource(saved.antigravityQuotaSource);
     delete merged.antigravityLocalLimitsEnabled;
@@ -1924,23 +1798,12 @@ function readSettings() {
     delete merged.workbuddyLocalAppEnabled;
     merged.windowMaximized = parseBoolean(merged.windowMaximized, false);
     merged.automaticAppUpdates = parseBoolean(merged.automaticAppUpdates, false);
-    if (saved.homeLimitProviderOrder !== undefined) {
-      merged.homeLimitProviderOrder = migrateHomeLimitProviderOrder(saved.homeLimitProviderOrder);
-    }
-    if (saved.hiddenHomeLimitProviders !== undefined) {
-      merged.hiddenHomeLimitProviders = normalizeHiddenLimitProviders(saved.hiddenHomeLimitProviders);
-    }
-    merged.limitProviderHiddenItems = normalizeLimitProviderHiddenItems(merged.limitProviderHiddenItems);
-    merged.homeLimitAccountCount = normalizeHomeLimitAccountCount(merged.homeLimitAccountCount);
-    merged.periodMonthMode = normalizePeriodMonthMode(merged.periodMonthMode);
-    merged.periodTabOrder = fixedPeriodRangesApi.normalizePeriodTabOrder(merged.periodTabOrder);
     if (saved.historyEnabled !== undefined) {
       merged.historyEnabled = parseBoolean(saved.historyEnabled, false);
     }
     if (saved.projectsEnabled !== undefined) {
       merged.projectsEnabled = parseBoolean(saved.projectsEnabled, true);
     }
-    merged.projectBreakdownMode = normalizeProjectBreakdownMode(merged.projectBreakdownMode);
     if (saved.sessionUsageArchiveEnabled !== undefined) {
       merged.sessionUsageArchiveEnabled = parseBoolean(saved.sessionUsageArchiveEnabled, true);
     }
@@ -1951,13 +1814,7 @@ function readSettings() {
     merged.codexDotsVisible = parseBoolean(merged.codexDotsVisible, true);
     Object.assign(merged, normalizeCollectionPreferences(merged));
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
-    merged.heatmapMetric = normalizeHeatmapMetric(merged.heatmapMetric);
     Object.assign(merged, readDashboardPreferences(saved, defaults, process.platform));
-    merged.modelRankingMetric = normalizeRankingMetric(merged.modelRankingMetric);
-    merged.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(merged.homeActiveDaysWindow);
-    merged.showExactHomeTrendTokens = parseBoolean(merged.showExactHomeTrendTokens, false);
-    merged.sessionTitlesEnabled = parseBoolean(merged.sessionTitlesEnabled, true);
-    merged.sessionContextMetric = normalizeSessionContextMetric(merged.sessionContextMetric);
     merged.reduceMotion = motionPreferenceApi.normalize(merged.reduceMotion);
     for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
       merged[key] = normalizeOverrides(merged[key], INTERFACE_COLOR_KEYS);
@@ -8323,10 +8180,7 @@ app.whenReady().then(() => {
     if (patch.vendorColors !== undefined) normalizedPatch.vendorColors = migrateVendorColors(patch.vendorColors);
     if (patch.deviceIconOverrides !== undefined) normalizedPatch.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(patch.deviceIconOverrides);
     if (patch.syncUploadIntervalMs !== undefined) normalizedPatch.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs, settings.syncUploadIntervalMs);
-    if (patch.heatmapMetric !== undefined) normalizedPatch.heatmapMetric = normalizeHeatmapMetric(patch.heatmapMetric, settings.heatmapMetric);
     Object.assign(normalizedPatch, normalizeDashboardPatch(patch, settings, process.platform));
-    if (patch.homeActiveDaysWindow !== undefined) normalizedPatch.homeActiveDaysWindow = normalizeHomeActiveDaysWindow(patch.homeActiveDaysWindow, settings.homeActiveDaysWindow);
-    if (patch.sessionContextMetric !== undefined) normalizedPatch.sessionContextMetric = normalizeSessionContextMetric(patch.sessionContextMetric, settings.sessionContextMetric);
     // The history card writes its own window choice per provider; anything else
     // saved here keeps the stored value rather than clearing it.
     if (patch.limitsHistoryWindows !== undefined) normalizedPatch.limitsHistoryWindows = normalizeLimitsHistoryWindows(patch.limitsHistoryWindows);
@@ -8405,34 +8259,9 @@ app.whenReady().then(() => {
       },
       limitProviders: patch.limitProviders !== undefined ? migrateLimitProviders(patch.limitProviders) : settings.limitProviders,
       limitProviderOrder: patch.limitProviderOrder !== undefined ? migrateLimitProviderOrder(patch.limitProviderOrder) : settings.limitProviderOrder,
-      clientDisplayOrder: patch.clientDisplayOrder !== undefined ? migrateClientDisplayOrder(patch.clientDisplayOrder) : (settings.clientDisplayOrder || ''),
-      separateQoderClients: parseBoolean(patch.separateQoderClients ?? settings.separateQoderClients, false),
-      hiddenClients: patch.hiddenClients !== undefined ? migrateClientSelection(patch.hiddenClients, normalizeHiddenClients) : migrateClientSelection(settings.hiddenClients, normalizeHiddenClients),
-      pinnedClients: patch.pinnedClients !== undefined ? migrateClientSelection(patch.pinnedClients, normalizePinnedClients) : migrateClientSelection(settings.pinnedClients, normalizePinnedClients),
-      viewDisplayOrder: patch.viewDisplayOrder !== undefined ? migrateViewDisplayOrder(patch.viewDisplayOrder) : (settings.viewDisplayOrder || ''),
-      hiddenViews: patch.hiddenViews !== undefined ? normalizeHiddenViews(patch.hiddenViews, DEFAULT_VIEW_LIST) : normalizeHiddenViews(settings.hiddenViews, DEFAULT_VIEW_LIST),
-      homeModuleOrder: patch.homeModuleOrder !== undefined ? normalizeHomeModuleOrder(patch.homeModuleOrder, DEFAULT_HOME_MODULE_LIST).join(',') : normalizeHomeModuleOrder(settings.homeModuleOrder, DEFAULT_HOME_MODULE_LIST).join(','),
-      hiddenHomeModules: patch.hiddenHomeModules !== undefined ? normalizeHiddenHomeModules(patch.hiddenHomeModules, DEFAULT_HOME_MODULE_LIST) : normalizeHiddenHomeModules(settings.hiddenHomeModules, DEFAULT_HOME_MODULE_LIST),
-      homeModuleCounts: normalizeHomeModuleCounts(patch.homeModuleCounts, settings.homeModuleCounts),
-      showHomeLimitBars: parseBoolean(patch.showHomeLimitBars ?? settings.showHomeLimitBars, false),
-      showExactHomeTrendTokens: parseBoolean(patch.showExactHomeTrendTokens ?? settings.showExactHomeTrendTokens, false),
-      homeVendorColors: parseBoolean(patch.homeVendorColors ?? settings.homeVendorColors, false),
-      homeLimitDisplayMode: normalizeHomeLimitDisplayMode(patch.homeLimitDisplayMode ?? settings.homeLimitDisplayMode),
-      homeSessionDisplayMode: normalizeHomeSessionDisplayMode(patch.homeSessionDisplayMode ?? settings.homeSessionDisplayMode),
-      showHomeLimitProviderNames: parseBoolean(patch.showHomeLimitProviderNames ?? settings.showHomeLimitProviderNames, false),
-      homeLimitProviderOrder: patch.homeLimitProviderOrder !== undefined ? migrateHomeLimitProviderOrder(patch.homeLimitProviderOrder) : (settings.homeLimitProviderOrder || ''),
-      hiddenHomeLimitProviders: patch.hiddenHomeLimitProviders !== undefined ? normalizeHiddenLimitProviders(patch.hiddenHomeLimitProviders) : normalizeHiddenLimitProviders(settings.hiddenHomeLimitProviders),
-      limitProviderHiddenItems: normalizeLimitProviderHiddenItems(patch.limitProviderHiddenItems ?? settings.limitProviderHiddenItems),
-      homeLimitAccountCount: normalizeHomeLimitAccountCount(patch.homeLimitAccountCount ?? settings.homeLimitAccountCount),
-      periodMonthMode: normalizePeriodMonthMode(patch.periodMonthMode ?? settings.periodMonthMode),
-      periodTabOrder: patch.periodTabOrder === undefined ? settings.periodTabOrder
-        : fixedPeriodRangesApi.normalizePeriodTabOrder(patch.periodTabOrder),
-      modelRankingMetric: normalizeRankingMetric(patch.modelRankingMetric ?? settings.modelRankingMetric),
-      sessionTitlesEnabled: parseBoolean(patch.sessionTitlesEnabled ?? settings.sessionTitlesEnabled, true),
-      sessionContextMetric: normalizeSessionContextMetric(patch.sessionContextMetric ?? settings.sessionContextMetric),
+      ...normalizeViewPatch(patch, settings),
       historyEnabled: parseBoolean(patch.historyEnabled ?? settings.historyEnabled, false),
       projectsEnabled: parseBoolean(patch.projectsEnabled ?? settings.projectsEnabled, true),
-      projectBreakdownMode: normalizeProjectBreakdownMode(patch.projectBreakdownMode ?? settings.projectBreakdownMode),
       historyIntervalMs: normalizeHistoryIntervalMs(patch.historyIntervalMs ?? settings.historyIntervalMs),
       sessionUsageArchiveEnabled,
       wslScanEnabled: parseBoolean(patch.wslScanEnabled ?? settings.wslScanEnabled, false),
