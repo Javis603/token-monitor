@@ -1,0 +1,162 @@
+// @ts-check
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { installSourceEnvGuard } = require('../helpers/sourceEnv');
+const { installInProcessWatchHost } = require('../helpers/watchHost');
+const { startCollector } = require('../../src/shared/collector');
+
+installSourceEnvGuard(test);
+installInProcessWatchHost(test);
+
+/** @param {import('node:test').TestContext} t */
+async function smart(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-smart-'));
+  const projects = path.join(dir, '.claude', 'projects');
+  fs.mkdirSync(projects, { recursive: true });
+  fs.mkdirSync(path.join(dir, '.codex', 'sessions'), { recursive: true });
+  t.mock.method(os, 'homedir', () => dir);
+  const watcher = Object.assign(new EventEmitter(), { close() {} });
+  t.mock.method(require('../../src/shared/fileWatcher'), 'watch', () => watcher);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** @type {string[]} */
+  const updates = [];
+  /** @type {string[]} */
+  const scans = [];
+  let tokens = 1;
+  let seen = 0;
+  let fail = false;
+  let rejectPublication = false;
+  const handle = startCollector({
+    homeDir: dir, clients: 'claude,codex', deviceId: 'test', agentVersion: 'test',
+    allTimeSince: '2024-01-01', watchEnabled: true, watchUsePolling: false,
+    intervalMs: 600000, intervalRequiresActivity: true, watchTriggersCollection: false,
+    anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    codexLocalUsageEnabled: false, limitsEnabled: false, historyEnabled: false,
+    /** @param {Error} error */
+    onError(error) { if (!fail && !rejectPublication) throw error; },
+    /** @param {{clients: string}} input */
+    runTokscale: async ({ clients }) => {
+      scans.push(clients);
+      if (fail) throw new Error('test scan failed');
+      return { entries: clients.includes('claude') ? [{ client: 'claude', model: 'm', input: tokens }] : [] };
+    },
+    /** @param {{today:{totalTokens:number}}} summary @param {string} reason */
+    onUpdate(summary, reason) {
+      if (rejectPublication) throw new Error('test publication failed');
+      seen = summary.today.totalTokens;
+      updates.push(reason);
+    }
+  });
+  t.after(async () => {
+    handle.stop();
+    await handle.whenIdle();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await handle.whenIdle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(seen, 1);
+  return {
+    handle, scans, updates, get seen() { return seen; },
+    /** @param {boolean} value */
+    setFailure(value) { fail = value; },
+    /** @param {boolean} value */
+    setPublicationFailure(value) { rejectPublication = value; },
+    change(file = path.join(projects, 'one.jsonl')) { tokens++; watcher.emit('all', 'change', file); },
+    interval() { t.mock.timers.tick(600000); }
+  };
+}
+
+test('an interval landing inside a manual scan does not repeat activity already covered', async t => {
+  const f = await smart(t);
+  f.change();
+  const refresh = f.handle.tick('manual');
+  f.interval();
+  await refresh;
+  assert.equal(f.seen, 2);
+  assert.deepEqual(f.updates, ['interval', 'manual']);
+  assert.equal(f.scans.length, 6, 'two full scans with the serial test scanner');
+});
+
+test('refreshing another client cannot consume pending Smart activity', async t => {
+  const f = await smart(t);
+  f.change();
+  await f.handle.refreshClient('codex');
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 2);
+  assert.equal(f.scans.at(-1), 'claude');
+});
+
+test('activity arriving after an unrelated target queues stays pending for the next interval', async t => {
+  const f = await smart(t);
+  const manual = f.handle.tick('manual');
+  const queued = f.handle.refreshClient('codex');
+  f.change();
+  await Promise.all([manual, queued]);
+  const count = f.scans.length;
+  f.interval();
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(count), ['claude']);
+});
+
+test('a failed manual scan leaves its activity eligible for retry', async t => {
+  const f = await smart(t);
+  f.change();
+  f.setFailure(true);
+  assert.equal(await f.handle.tick('manual'), false);
+  f.setFailure(false);
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 2);
+});
+
+test('a second change to the same client during an interval survives that scan', async t => {
+  const f = await smart(t);
+  f.change();
+  f.interval();
+  f.change();
+  await f.handle.whenIdle();
+  await new Promise(resolve => setImmediate(resolve));
+  f.interval();
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(3), ['claude', 'claude']);
+  assert.equal(f.seen, 3);
+});
+
+test('a failed publication cannot acknowledge activity, but a failed idle refresh does not start polling', async t => {
+  const f = await smart(t);
+  f.setPublicationFailure(true);
+  assert.equal(await f.handle.tick('manual'), false);
+  const idle = f.scans.length;
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.scans.length, idle);
+  f.change();
+  assert.equal(await f.handle.tick('manual'), false);
+  f.setPublicationFailure(false);
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 2);
+});
+
+test('a matching targeted refresh covers the change and an unknown path still requires all clients', async t => {
+  const f = await smart(t);
+  f.change();
+  await f.handle.refreshClient('claude');
+  assert.equal(f.seen, 2);
+  f.interval();
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(3), ['claude']);
+  f.change('/unknown/one.jsonl');
+  await f.handle.refreshClient('codex');
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.scans.at(-1), 'claude,codex');
+  assert.equal(f.seen, 3);
+});
