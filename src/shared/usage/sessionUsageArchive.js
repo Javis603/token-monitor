@@ -335,7 +335,8 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
         const identity = sessionKey(entry.client, entry.sessionId);
         if (!entry.periods?.[periodName] || !liveKeys.has(identity)
           || period.sessions?.[identity] || sourceArchivedKeys.has(key)) continue;
-        observations.push({ client: entry.client, sessionId: entry.sessionId, totalTokens: 0, costUsd: 0 });
+        const cleared = normalizedSessionFrom({ client: entry.client, sessionId: entry.sessionId, totalTokens: 0, costUsd: 0 }, identity);
+        if (cleared) observations.push(cleared);
       }
     }
     for (const observation of observations) {
