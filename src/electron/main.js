@@ -6664,6 +6664,7 @@ function reconfigureUsageRuntimeForMode() {
 // really gone before a new one starts on the same paths.
 function stopAll() {
   disposePluginRuntime();
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
