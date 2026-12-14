@@ -63,7 +63,7 @@ test('account commands connect the preload to the matching lazy owner without fo
   assert.equal(requests.length, 0);
   const cases = {
     cursor: {
-      setKeychainEnabled: [true], loginManual: ['token'], setAccountEnabled: ['id', false], logout: ['id'], status: [{ discover: true }]
+      isKeychainEnabled: [], setKeychainEnabled: [true], loginManual: ['token'], setAccountEnabled: ['id', false], logout: ['id'], status: [{ discover: true }]
     },
     opencode: {
       saveCookie: ['cookie'], logout: [], status: [], getProfiles: [],
@@ -79,7 +79,8 @@ test('account commands connect the preload to the matching lazy owner without fo
   };
   const channels = [];
   for (const [id, methods] of Object.entries(cases)) {
-    assert.deepEqual(Object.keys(api[id]).sort(), Object.keys(methods).sort());
+    const events = id === 'cursor' ? ['onAccounts'] : [];
+    assert.deepEqual(Object.keys(api[id]).sort(), [...Object.keys(methods), ...events].sort());
     for (const [method, args] of Object.entries(methods)) {
       const channel = `${id}:${method}`;
       channels.push(channel);

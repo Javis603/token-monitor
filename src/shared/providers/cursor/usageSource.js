@@ -153,8 +153,16 @@ function createCursorUsageSource({ sync, read, onChange, onError, signal, contex
               minIntervalMs: force ? 0 : typeof syncOptions.minIntervalMs === 'function'
                 ? syncOptions.minIntervalMs() : syncOptions.minIntervalMs,
               timeoutMs: syncOptions.timeoutMs ?? CURSOR_EXPLICIT_SYNC_TIMEOUT_MS,
-              onFailure: kind => { for (const callback of failureCallbacks) callback(kind); }
+              onFailure: kind => {
+                if (backfill) {
+                  backfillPending = true;
+                  successful = false;
+                }
+                for (const callback of failureCallbacks) callback(kind);
+              }
             });
+            // A throttled tick cannot consume an outstanding history request.
+            if (!attempted && backfill) backfillPending = true;
             // A source event arriving during an import may now be inside the
             // success floor or failure backoff. Put it back on the collector's
             // deadline queue instead of consuming an event no attempt read.
@@ -173,10 +181,10 @@ function createCursorUsageSource({ sync, read, onChange, onError, signal, contex
             for (const waiter of waiters) waiter.reject(error);
           }
           if (signal.aborted || stopped) return false;
+          backfillPending ||= backfill;
           if (controller.signal.aborted && wantsSync) {
             syncPending = true;
             forcePending ||= force;
-            backfillPending ||= backfill;
             pendingSyncOptions ||= syncOptions;
           } else if (!controller.signal.aborted) {
             // Retry a failed context read on the next request; desiredContext

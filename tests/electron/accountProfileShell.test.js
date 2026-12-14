@@ -336,6 +336,7 @@ test('Cursor retires a failed manual login message when status is refreshed', as
     },
     window: { TokenMonitorLegacyAccountList: require('../../src/electron/renderer/limits/legacyAccountList'), tokenMonitor: { cursor: {
       loginManual: async () => ({ ok: false, error: 'Invalid session' }),
+      onAccounts() {}, isKeychainEnabled: async () => false,
       status: () => statusRequest.promise
     } } }
   };

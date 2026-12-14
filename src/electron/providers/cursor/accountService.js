@@ -209,6 +209,10 @@ function createCursorAccountService(deps) {
       cursorStatusCache = { value, at: now };
       return value;
     }
-  return { cursorStatusValue, refreshKeychain, setKeychainEnabled, loginManual, setAccountEnabled, logout, status, presentationAccounts };
+  async function isKeychainEnabled() {
+    return keychain.enabled();
+  }
+
+  return { cursorStatusValue, refreshKeychain, isKeychainEnabled, setKeychainEnabled, loginManual, setAccountEnabled, logout, status, presentationAccounts };
 }
 module.exports = { createCursorAccountService };

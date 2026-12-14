@@ -575,3 +575,23 @@ test('a context change retries the same forced Cursor history range', async t =>
   await running;
   assert.deepEqual(calls, [[true, 0], [true, 0]]);
 });
+
+test('failed Full scan keeps cached usage and retries history after backoff until success', async () => {
+  const calls = [];
+  let reads = 0;
+  const source = createCursorUsageSource({ context, signal: new AbortController().signal,
+    sync: async ({ backfill, onFailure }) => {
+      calls.push(backfill);
+      if (calls.length === 1) onFailure('cursor');
+      return calls.length !== 2;
+    },
+    read: async () => snapshot(++reads)
+  });
+  assert.equal(await source.refresh({ force: true, backfill: true }), false);
+  assert.equal(source.getSnapshot().today.totalTokens, 2);
+  await source.refresh({ readOnly: true });
+  await source.refresh();
+  await source.refresh();
+  await source.refresh();
+  assert.deepEqual(calls, [true, true, true, false]);
+});

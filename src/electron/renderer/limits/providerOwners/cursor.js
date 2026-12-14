@@ -7,7 +7,7 @@
  * @typedef {ReturnType<typeof import('../../../providers/cursor/accountService').createCursorAccountService>} CursorService
  * @typedef {Awaited<ReturnType<CursorService['status']>>} CursorStatus
  * @typedef {CursorStatus['accounts'][number]} Account
- * @param {{document: Document, window: {tokenMonitor: {cursor: Pick<CursorService, 'status' | 'setKeychainEnabled' | 'loginManual' | 'logout' | 'setAccountEnabled'>, openExternal: (url: string) => void},
+ * @param {{document: Document, window: {tokenMonitor: {cursor: Pick<CursorService, 'status' | 'isKeychainEnabled' | 'setKeychainEnabled' | 'loginManual' | 'logout' | 'setAccountEnabled'> & {onAccounts: (callback: () => void) => void}, openExternal: (url: string) => void},
  * TokenMonitorLegacyAccountList: typeof import('../legacyAccountList')},
  * initial: {cursorAccount: {status: CursorStatus | null, busy: boolean, error: string}, cursorAccountExpanded: boolean},
  * getSettings: () => object, getAccountContext: () => object,
@@ -19,6 +19,7 @@
  let accountList;
  let statusRevision = 0;
  let keychainBusy = false;
+ let initialKeychainEnabled = false;
  // Host exposes named capabilities, never the application state object.
  const { document, window, setAccountGroupExpanded, isSettingsSurfaceVisible, accountShellApi, t, accountShellErrors, setCursorStatusText, setSettingsSectionExpanded, renderSettingsSummaries, refreshStats, setAccountShellError, accountProfileSaves } = host;
  const state = {cursorAccount: host.initial.cursorAccount, cursorAccountExpanded: host.initial.cursorAccountExpanded};
@@ -44,7 +45,8 @@ function renderCursorStatus() {
 
   const status = state.cursorAccount.status;
   const encrypted = status?.discoveryNotice === 'encrypted-storage';
-  const showKeychain = Boolean(status?.keychainAvailable && (encrypted || status.keychainEnabled));
+  const enabled = status?.keychainEnabled ?? initialKeychainEnabled;
+  const showKeychain = enabled || Boolean(status?.keychainAvailable && encrypted);
   const hideDesktopFallback = encrypted || showKeychain;
   document.getElementById('cursorAccountsNote')?.classList.toggle('hidden', hideDesktopFallback);
   document.getElementById('cursorCookieMissing')?.classList.toggle('hidden', hideDesktopFallback);
@@ -52,7 +54,7 @@ function renderCursorStatus() {
   const input = /** @type {HTMLInputElement | null} */ (document.getElementById('cursorKeychainInput'));
   document.getElementById('cursorKeychainRow')?.classList.toggle('hidden', !showKeychain);
   if (input) {
-    if (!keychainBusy) input.checked = status?.keychainEnabled === true;
+    if (!keychainBusy) input.checked = enabled;
     // Discovery may itself be waiting for Keychain. Keep revocation reachable.
     input.disabled = keychainBusy || (state.cursorAccount.busy && !input.checked);
   }
@@ -98,6 +100,14 @@ async function refreshCursorStatus({ force = false, discover = false } = {}) {
   state.cursorAccount = { ...state.cursorAccount, error: '', busy: true };
   renderCursorStatus();
   try {
+    // The first discovery can wait on a Keychain prompt before any account
+    // status exists. Show the local opt-out before starting that request.
+    if (discover && !state.cursorAccount.status) {
+      const enabled = await window.tokenMonitor.cursor.isKeychainEnabled();
+      if (revision !== statusRevision) return;
+      initialKeychainEnabled = enabled;
+      renderCursorStatus();
+    }
     const status = await window.tokenMonitor.cursor.status({ force, discover });
     if (revision !== statusRevision) return;
     state.cursorAccount = { status, error: '', busy: false };
@@ -126,6 +136,9 @@ function setCursorManualExpanded(expanded) {
   document.getElementById('cursorManualPanel')?.classList.toggle('expanded', next);
 }
 function setup() {
+  window.tokenMonitor.cursor.onAccounts(() => {
+    if (!keychainBusy) void refreshCursorStatus({ force: true });
+  });
   const keychain = /** @type {HTMLInputElement | null} */ (document.getElementById('cursorKeychainInput'));
   keychain?.addEventListener('change', async () => {
     const enabled = keychain.checked;
@@ -133,7 +146,10 @@ function setup() {
     setAccountShellError('cursor', '');
     renderCursorStatus();
     let ok = false;
-    try { ok = (await window.tokenMonitor.cursor.setKeychainEnabled(enabled)).ok; }
+    try {
+      ok = (await window.tokenMonitor.cursor.setKeychainEnabled(enabled)).ok;
+      if (ok) initialKeychainEnabled = enabled;
+    }
     catch { /* Show the localized error below. */ }
     try {
       await refreshCursorStatus({ force: true });

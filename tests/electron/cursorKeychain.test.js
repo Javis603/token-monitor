@@ -136,3 +136,25 @@ test('removing the linked account revokes permission and re-adding an external l
   await auth.runCursorLogin('user_TEST::new', options);
   assert.equal(keychain.enabled(), false);
 });
+
+test('explicit retry waits for revoked import cleanup and remains revocable', async t => {
+  const { options, calls, keychain } = await desktop(t);
+  await keychain.refresh(true);
+  options.token += '-rotated';
+  const cleanup = Promise.withResolvers();
+  const retryPrompt = Promise.withResolvers();
+  options.prompt = () => cleanup.promise;
+  const background = keychain.refresh();
+  keychain.disable();
+  options.prompt = () => retryPrompt.promise;
+  const retry = keychain.refresh(true);
+  assert.equal(calls.length, 2);
+  cleanup.resolve();
+  assert.equal(await background, false);
+  assert.equal(calls.length, 3);
+  assert.equal(keychain.enabled(), true);
+  assert.equal(await keychain.refresh(), false);
+  retryPrompt.resolve();
+  assert.equal(await retry, true);
+  assert.ok(auth.keychainConsent(options));
+});

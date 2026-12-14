@@ -28,7 +28,9 @@ function createCursorKeychain(options = {}) {
   }
 
   async function refresh(explicit = false) {
-    if (!available || pending) return false;
+    if (!available) return false;
+    // The lifecycle queue waits for the cancelled subprocess to close.
+    if (pending && !(explicit && pending.controller.signal.aborted)) return false;
     const controller = new AbortController();
     const { signal } = controller;
     const request = { controller, accountId: auth.keychainConsent(options)?.accountId };
@@ -53,7 +55,7 @@ function createCursorKeychain(options = {}) {
         return true;
       }, { signal });
     } finally {
-      pending = null;
+      if (pending === request) pending = null;
     }
   }
 

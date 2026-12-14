@@ -623,25 +623,29 @@ test('Cursor leaves Keychain off after denial and accepts a manual retry', async
   assert.equal(input.checked, true);
 });
 
-test('Cursor allows revoking Keychain while expansion is discovering a changed login', async () => {
+for (const startup of [false, true]) {
+test(`Cursor allows revoking Keychain during ${startup ? 'startup' : 'expansion'} discovery`, async () => {
   const discovery = Promise.withResolvers();
   const refresh = Promise.withResolvers();
   const enabled = { accounts: [], keychainAvailable: true, keychainEnabled: true };
   const changes = [];
-  let initial = true;
+  let initial = !startup;
   const h = harness('cursor', {
+    isKeychainEnabled: async () => true,
     status: async ({ discover }) => {
       if (initial) return enabled;
       return discover ? discovery.promise : refresh.promise;
     },
     setKeychainEnabled: async value => { changes.push(value); return { ok: true }; }
   });
+  if (startup) h.owner.state.cursorAccount.status = null;
   h.owner.setup();
   await flush();
   initial = false;
   const { cursorKeychainInput: input, cursorSettingsToggle: toggle } = h.nodes;
   toggle.listeners.click();
   assert.equal(h.owner.state.cursorAccount.busy, true);
+  assert.equal(h.nodes.cursorKeychainRow.classList.contains('hidden'), false);
   assert.equal(input.checked, true);
   assert.equal(input.disabled, false);
 
@@ -655,6 +659,29 @@ test('Cursor allows revoking Keychain while expansion is discovering a changed l
   await revoking;
   discovery.resolve(enabled);
   await flush();
+  assert.equal(input.checked, false);
+  assert.equal(input.disabled, false);
+});
+}
+
+test('Cursor refreshes the switch after a worker-triggered denial without rediscovery', async () => {
+  let notify;
+  const requests = [];
+  const h = harness('cursor', {
+    onAccounts(handler) { notify = handler; },
+    status: async options => {
+      requests.push(options);
+      return { accounts: [], keychainAvailable: true, keychainEnabled: requests.length === 1,
+        discoveryNotice: 'encrypted-storage' };
+    }
+  });
+  h.owner.setup();
+  await flush();
+  const input = h.nodes.cursorKeychainInput;
+  assert.equal(input.checked, true);
+  notify();
+  await flush();
+  assert.deepEqual(requests.at(-1), { force: true, discover: false });
   assert.equal(input.checked, false);
   assert.equal(input.disabled, false);
 });
