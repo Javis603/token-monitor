@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { createNotchController, springState, springDuration, NOTCH_SPRINGS, normalizeNotchHoverAction, normalizeNotchHoverDelay, SCROLL_GESTURE_GAP_MS } = require('../../src/electron/notch/controller');
+const { createNotchController, springState, springDuration, NOTCH_SPRINGS, SCROLL_GESTURE_GAP_MS } = require('../../src/electron/notch/controller');
 const { NOTCH_METRICS, notchCanvasBounds, notchGeometry, notchMaxHeight, notchBounds, notchCommands, translateCommands, interpolateCommands } = require('../../src/electron/notch/geometry');
 const { buildNotchData: projectNotchData, notchSummaryMode, summaryLayout } = require('../../src/electron/notch/data');
 const { NOTCH_PANEL_STAT_ITEMS, notchLimitItems, notchPanelItems, notchWeek } = require('../../src/electron/notch/panel');
@@ -23,7 +23,7 @@ const { createEdgeDockController } = require('../../src/electron/edgeDock/contro
 const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
 const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
 const trayLayout = require('../../src/shared/trayLayout');
-const { parseBoolean } = require('../../src/shared/limits/collector');
+const { normalizeNotchPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
 
 const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const configuredDockItemsSource = mainSource.slice(mainSource.indexOf('function configuredDockItemLists('), mainSource.indexOf('function edgeDockShowsLiveRate('));
@@ -1521,15 +1521,9 @@ test('Notch visibility and refresh settings preserve defaults and explicit switc
   assert.equal(defaults.notchHideSummaryInFullScreen, true);
   assert.equal('notchAvoidMenuBar' in defaults, false);
   assert.equal(defaults.notchRefreshEnabled, false);
-  const loadedSource = mainSource.slice(mainSource.indexOf('    merged.notchHaptic ='), mainSource.indexOf('    merged.notchSummaryMode ='));
-  const patchStart = mainSource.indexOf('      notchHaptic: parseBoolean(');
-  const patchSource = mainSource.slice(patchStart, mainSource.indexOf('      notchSummaryMode:', patchStart));
   for (const [hide, refresh] of [[undefined, undefined], [false, true], [true, false]]) {
-    const merged = { notchHideSummaryInFullScreen: hide, notchRefreshEnabled: refresh };
-    const context = { merged, patch: { ...merged }, settings: defaults, parseBoolean };
-    vm.runInNewContext(loadedSource, context);
-    const patched = vm.runInNewContext(`({${patchSource}})`, context);
-    for (const result of [merged, patched]) {
+    const input = { notchHideSummaryInFullScreen: hide, notchRefreshEnabled: refresh };
+    for (const result of [normalizeNotchPreferences(input), normalizeNotchPreferences(defaults, input)]) {
       assert.equal(result.notchHideSummaryInFullScreen, hide ?? true);
       assert.equal('notchAvoidMenuBar' in result, false);
       assert.equal(result.notchRefreshEnabled, refresh ?? false);
@@ -3003,21 +2997,12 @@ test('Notch hover, haptic and blur settings default and normalize in both settin
   const defaults = desktopSettings();
   assert.deepEqual([defaults.notchHoverAction, defaults.notchHoverDelay, defaults.notchHaptic, defaults.notchProgressiveBlur, defaults.notchSwipeGestures], ['peek', 0, true, true, true]);
   assert.equal('notchExpandOnApproach' in defaults, false);
-  const loadedStart = mainSource.indexOf('    merged.notchHoverAction =');
-  const loadedSource = mainSource.slice(loadedStart, mainSource.indexOf('    merged.notchSummaryMode =', loadedStart));
-  const patchStart = mainSource.indexOf('      notchHoverAction: normalizeNotchHoverAction(');
-  const patchSource = mainSource.slice(patchStart, mainSource.indexOf('      notchSummaryMode:', patchStart));
-  const helpers = { parseBoolean, normalizeNotchHoverAction, normalizeNotchHoverDelay };
   for (const [input, expected] of [
     [{}, ['peek', 0, true, true, true]],
     [{ notchHoverAction: 'open', notchHoverDelay: 340, notchHaptic: false, notchProgressiveBlur: false, notchSwipeGestures: false }, ['open', 300, false, false, false]],
     [{ notchHoverAction: 'hover', notchHoverDelay: 5000, notchHaptic: 'maybe', notchProgressiveBlur: 'maybe' }, ['peek', 0, true, true, true]]
   ]) {
-    const merged = { ...input };
-    const context = { merged, patch: { ...input }, settings: defaults, ...helpers };
-    vm.runInNewContext(loadedSource, context);
-    const patched = vm.runInNewContext(`({${patchSource}})`, context);
-    for (const result of [merged, patched]) {
+    for (const result of [normalizeNotchPreferences(input), normalizeNotchPreferences(defaults, input)]) {
       assert.deepEqual([result.notchHoverAction, result.notchHoverDelay, result.notchHaptic, result.notchProgressiveBlur, result.notchSwipeGestures], expected);
     }
   }
@@ -3502,7 +3487,9 @@ test('visible collapsed Notch summary owns demand independently of the hidden pa
   const { runtimeFixture } = require('../helpers/trustedPlugin');
   const tick = () => new Promise(setImmediate);
   let runtime;
-  const n = fixture(t, {}, { onWebSurfaceChanged: () => runtime?.refreshSurfaces() });
+  // The pointer stays over the entry after dismissal. A hover-open poll
+  // would reopen the panel and legitimately reacquire its plugin demand.
+  const n = fixture(t, { notchHoverAction: 'peek' }, { onWebSurfaceChanged: () => runtime?.refreshSurfaces() });
   const win = notchWindow(n);
   const scope = () => n.controller.webSurface(win.webContents);
   const summary = { items: [{ type: 'text', id: 'summary', text: 'Visible', available: true }] };
@@ -3536,7 +3523,9 @@ test('visible collapsed Notch summary owns demand independently of the hidden pa
   assert.equal(scope().visible, true);
   assert.equal(runtime.manager.backendCount(), 1, 'expanded panel resumes');
   n.controller.setData({ cells: [], summary, panel: {} });
-  n.ipcMain.emit('topNotch:dismiss', { sender: win.webContents }); await tick();
+  n.ipcMain.emit('topNotch:dismiss', { sender: win.webContents });
+  n.controller.poll(Date.now()); await tick();
+  assert.equal(scope().visible, false);
   assert.equal(scope().summaryVisible, true);
   assert.equal(runtime.manager.backendCount(), 0, 'collapse never retains panel-only demand');
 });

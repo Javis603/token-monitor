@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { desktopSettings } = require('../fixtures/desktopSettings');
+const { normalizeEdgeDockPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..', '..');
@@ -247,8 +248,9 @@ test('the edge dock follows the widget style unless it names its own', () => {
 
 test('the edge dock style is persisted, feeds only the dock glass, and has a localized selector', () => {
   assert.equal(desktopSettings().edgeDockMacBackdrop, 'inherit');
-  assert.match(main, /merged\.edgeDockMacBackdrop = normalizeEdgeDockBackdropMode\(merged\.edgeDockMacBackdrop\)/);
-  assert.match(main, /edgeDockMacBackdrop: normalizeEdgeDockBackdropMode\(patch\.edgeDockMacBackdrop \?\? settings\.edgeDockMacBackdrop\)/);
+  const patched = normalizeEdgeDockPreferences(desktopSettings(), { edgeDockMacBackdrop: 'liquid-glass-clear' });
+  assert.equal(patched.edgeDockMacBackdrop, 'liquid-glass-clear');
+  assert.equal(normalizeEdgeDockPreferences(JSON.parse(JSON.stringify(patched))).edgeDockMacBackdrop, 'liquid-glass-clear');
   // The controller decides whether there is material; Reduce Transparency still keeps Liquid Glass off.
   assert.match(main, /process\.platform === 'darwin'\s+&& isLiquidGlassBackdrop\(edgeDockBackdropMode\(source\)\)\s+&& !options\.reducedTransparency/);
   assert.match(html, /id="edgeDockMacBackdropRow" class="settings-item hidden"[\s\S]*?<select id="edgeDockMacBackdropInput"><option value="inherit"/);
