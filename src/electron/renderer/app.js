@@ -2356,7 +2356,7 @@ function captureBreakdownMotion() {
   return snapshot;
 }
 
-function animateRowNumber(el, from, to, duration = 420, capturedRoll = null, { synchronized = false } = {}) {
+function animateRowNumber(el, from, to, duration = 420, capturedRoll = null, { synchronized = false, rollBatch = null } = {}) {
   const previous = rowNumberAnimations.get(el);
   if (previous?.target === to && !prefersReducedMotion()) return;
   const rolling = tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'roll';
@@ -2379,8 +2379,10 @@ function animateRowNumber(el, from, to, duration = 420, capturedRoll = null, { s
   if (rolling) {
     duration = tokenNumberAnimationApi.duration;
     motion.value = to;
-    motion.settleRoll = tokenNumberAnimationApi.beginRoll(el, formatDetailTokens(startValue), formatDetailTokens(to), to > startValue, null, rollSnapshot,
-      { period: synchronized, whole: synchronized });
+    const reading = { el, fromText: formatDetailTokens(startValue), toText: formatDetailTokens(to),
+      increasing: to > startValue, snapshot: rollSnapshot, period: synchronized, whole: synchronized };
+    if (rollBatch) rollBatch.push({ reading, motion });
+    else [motion.settleRoll] = tokenNumberAnimationApi.beginRolls([reading]);
   } else {
     el.textContent = formatDetailTokens(startValue);
   }
@@ -2452,6 +2454,9 @@ function animateBreakdownFrom(snapshot, { duration = 420, synchronized = false }
     el.textContent = formatDetailTokens(motion.target);
     el.dataset.motionValue = String(motion.target);
   }
+  // Large session lists have no row or bar motion. Their visible readings
+  // can measure both endpoints together without moving the rows underneath.
+  const rollBatch = animateLayout ? null : [];
   let enteringIndex = 0;
   for (const row of motionRows) {
     // Show the zero placeholder immediately. Tweening from a previous reading
@@ -2466,7 +2471,7 @@ function animateBreakdownFrom(snapshot, { duration = 420, synchronized = false }
     const animateReading = () => {
       if (!breakdownNumberMotionVisibleOnly || !previous || previous.value !== value || rowNumberAnimations.has(valueEl)) {
         animateRowNumber(valueEl, previous?.value ?? 0, value,
-          duration, previous?.rollSnapshot, { synchronized });
+          duration, previous?.rollSnapshot, { synchronized, rollBatch });
       }
     };
     // Crossing back under the row budget cannot recover the old geometry.
@@ -2502,6 +2507,10 @@ function animateBreakdownFrom(snapshot, { duration = 420, synchronized = false }
     animateBarBetween(fill, 0, targetScale, delay, Math.max(1, duration - delay));
     animateReading();
     enteringIndex += 1;
+  }
+  if (rollBatch?.length) {
+    const settlers = tokenNumberAnimationApi.beginRolls(rollBatch.map(entry => entry.reading));
+    rollBatch.forEach(({ motion }, index) => { motion.settleRoll = settlers[index]; });
   }
 }
 

@@ -65,6 +65,7 @@ function harness(style = 'roll') {
   let now = 0;
   const compactValues = [];
   const context = {
+    ...require('../../src/electron/renderer/breakdownRenderPolicy'),
     tokenNumberAnimationApi: animationApi,
     state: { settings: { tokenNumberAnimation: style } },
     performance: { now: () => now },
@@ -76,16 +77,17 @@ function harness(style = 'roll') {
     updateTotalCompact: (value) => compactValues.push(value)
   };
   const rowStart = source.indexOf('function animateRowNumber(');
-  const rowEnd = source.indexOf('function animateBreakdownFrom(', rowStart);
+  const rowEnd = source.indexOf('function periodBreakdownMotionDuration(', rowStart);
   const settleStart = source.indexOf('function settleRowNumberAnimations(');
   const settleEnd = source.indexOf('function applyReduceMotionPreference(', settleStart);
   vm.runInNewContext(`${source.slice(start, end)}
   const rowNumberAnimations = new Map();
+  let breakdownNumberMotionVisibleOnly = false;
   ${source.slice(rowStart, rowEnd)}
   ${source.slice(settleStart, settleEnd)}
   this.api = {
     animateTotalNumber, cancelNumberAnimation, headlineNumberIsAnimatingTo,
-    animateRowNumber, cancelRowNumberAnimation, settleRowNumberAnimations,
+    animateBreakdownFrom, animateRowNumber, cancelRowNumberAnimation, settleRowNumberAnimations,
     rowMotion: (el) => rowNumberAnimations.get(el),
     value: () => numberAnimValue
   };`, context);
@@ -275,10 +277,6 @@ test('incoming digits keep a small final movement after becoming legible', () =>
 });
 
 test('sparse envelopes stay close to the original spring, crossfade and blur at intermediate times', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/tokenNumberAnimation.js'), 'utf8');
-  const context = { module: { exports: {} } };
-  vm.runInNewContext(source.replace('return { normalize, beginRoll, beginCount, currentCountValue, capture, duration, layoutDuration };',
-    'return { glyphFrames };'), context);
   const spring = (seconds, damping, period) => {
     const frequency = 2 * Math.PI / period;
     if (damping === 1) return 1 - (1 + frequency * seconds) * Math.exp(-frequency * seconds);
@@ -295,8 +293,12 @@ test('sparse envelopes stay close to the original spring, crossfade and blur at 
   for (const age of [0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.649]) {
     for (const outgoing of [false, true]) {
       if (!outgoing && age) continue;
-      const frames = context.module.exports.glyphFrames({ age, outgoing, numeric: true, direction: 1,
-        ink: 0.72, opacity: 0.7, filter: 'blur(2px)' });
+      const el = element();
+      const previous = { key: 'digit:0', char: '1', numeric: true, rect: el.getBoundingClientRect(),
+        fontSize: 20, opacity: 0.7, filter: 'blur(2px)', departedAt: -age * 1000 };
+      animationApi.beginRoll(el, '1', '2', true, null, [previous]);
+      const [place, leaving] = el.children[1].children;
+      const frames = (outgoing ? leaving : place.children[0]).animations[0].frames;
       assert.ok(frames.length < 49);
       assert.equal(frames[0].offset, 0);
       assert.equal(frames.at(-1).offset, 1);
@@ -526,6 +528,54 @@ test('a period switch interrupting a live wave keeps departing clocks and reswee
   for (let index = 1; index < timed.length; index++) assert.ok(timed[index].delay >= timed[index - 1].delay);
   settle();
   assert.equal(el.textContent, '5,791');
+});
+
+test('large session pages measure visible roll endpoints in two passes and settle each row independently', () => {
+  const { api, context, tick } = harness();
+  context.state.breakdown = 'session';
+  let dirty = false;
+  let layouts = 0;
+  const rows = Array.from({ length: 100 }, (_, index) => {
+    const el = element();
+    el.textContent = String(100 + index);
+    const replace = el.replaceChildren.bind(el);
+    el.replaceChildren = (...nodes) => { dirty = true; replace(...nodes); };
+    el.getBoundingClientRect = () => {
+      if (dirty) layouts++;
+      dirty = false;
+      const top = index * 20;
+      return { top, bottom: top + 20, left: 0, right: 80, width: 80, height: 20 };
+    };
+    return { dataset: { key: String(index), motionValue: el.textContent }, querySelector: () => el };
+  });
+  context.els = { breakdown: {
+    querySelectorAll: () => rows,
+    getBoundingClientRect: () => ({ top: 0, bottom: 100, left: 0, right: 100 })
+  } };
+  api.animateBreakdownFrom(new Map());
+  assert.equal(layouts, 2, 'the old and new readings each require one layout for all visible rows');
+  const values = rows.map(row => row.querySelector('.row-value'));
+  for (const [index, el] of values.entries()) {
+    assert.equal(Boolean(animationApi.capture(el)), index < 5);
+  }
+  api.cancelRowNumberAnimation(values[0]);
+  assert.equal(animationApi.capture(values[0]), null);
+  assert.ok(animationApi.capture(values[1]));
+  const snapshot = new Map(values.slice(0, 5).map((el, index) => [String(index),
+    { value: 100 + index, rollSnapshot: animationApi.capture(el) }]));
+  api.cancelRowNumberAnimation(values[1]);
+  values[1].textContent = '88';
+  rows[1].dataset.motionValue = '88';
+  api.animateBreakdownFrom(snapshot, { synchronized: true });
+  assert.equal(values[1].children[0].textContent, '88');
+  const glyphs = animationApi.capture(values[1]);
+  assert.ok(glyphs.some(glyph => glyph.key === 'reading:0' && glyph.char === '88'), 'period changes roll the whole value');
+  assert.ok(glyphs.some(glyph => glyph.key === 'digit:0' && glyph.char === '0'), 'the captured departure survives the DOM replacement');
+  tick(animationApi.duration);
+  for (const [index, el] of values.entries()) {
+    assert.equal(el.textContent, rows[index].dataset.motionValue);
+    assert.equal(animationApi.capture(el), null);
+  }
 });
 
 test('period switches start headline and breakdown together; rows roll as whole readings', () => {
