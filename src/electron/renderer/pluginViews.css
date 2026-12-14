@@ -38,6 +38,7 @@
   accent-color: var(--plugin-accent);
   -webkit-app-region: no-drag;
 }
+.tm-ui.tm-ui-mark { width: 1em; height: 1em; font-size: inherit; color: inherit; flex: none; vertical-align: middle; }
 .tm-ui-card {
   display: grid;
   gap: calc(12px * var(--pv-spacing, 1));

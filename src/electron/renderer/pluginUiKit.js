@@ -25,6 +25,56 @@ const pluginUiKit = {
       return node;
     }
 
+    const host = /** @type {Window & {
+     *   TokenMonitorVendorPresentation?: {
+     *     modelVendorFor: (model: string) => string | null, ROW_ICON_MASKS: Record<string,string>,
+     *     VENDOR_LABELS: Record<string,string>, vendorColors: () => Record<string,string>
+     *   },
+     *   TokenMonitorUsageCharts?: {modelColors: Record<string,string>}
+     * }} */ (document.defaultView);
+    const catalog = host?.TokenMonitorVendorPresentation;
+    const defaults = catalog?.vendorColors();
+    // Provider names can differ from the tracked clients sharing their artwork.
+    const providers = new Map([
+      ['openai', ['codex', 'OpenAI']], ['anthropic', ['claude', 'Anthropic']],
+      ['google', ['gemini', 'Google']], ['x-ai', ['xai', 'xAI']],
+      ['z-ai', ['zai', 'Z.ai']], ['moonshotai', ['moonshot', 'Moonshot AI']],
+      ['mistralai', ['mistral', 'Mistral AI']]
+    ]);
+
+    /** @param {string} provider */
+    function providerId(provider) {
+      const key = provider.trim().toLowerCase();
+      return providers.get(key)?.[0] ?? key;
+    }
+
+    /** @param {string} provider */
+    function providerName(provider) {
+      const key = provider.trim().toLowerCase();
+      if (!catalog || key === 'default') return null;
+      return providers.get(key)?.[1] ?? (Object.hasOwn(catalog.VENDOR_LABELS, key) ? catalog.VENDOR_LABELS[key] : null);
+    }
+
+    /** @param {string} provider */
+    function providerColor(provider) {
+      const id = providerId(provider);
+      if (!defaults || id === 'default' || !Object.hasOwn(defaults, id)) return null;
+      return host.TokenMonitorUsageCharts?.modelColors[id] ?? defaults[id];
+    }
+
+    /** @param {string | null} id */
+    function mark(id) {
+      if (!id || !catalog || !Object.hasOwn(catalog.ROW_ICON_MASKS, id)) return null;
+      const icon = element('span', 'mark row-icon model-icon row-icon-' + id);
+      icon.setAttribute('aria-hidden', 'true');
+      return icon;
+    }
+
+    /** @param {string} model */
+    const modelIcon = model => mark(catalog?.modelVendorFor(model) ?? null);
+    /** @param {string} provider */
+    const providerIcon = provider => mark(providerId(provider));
+
     /** @param {{label?: string, onClick?: (event: MouseEvent) => void, disabled?: boolean, variant?: 'default' | 'primary' | 'danger', icon?: Node}} options */
     function button({ label, onClick, disabled = false, variant = 'default', icon }) {
       const node = element('button', 'button', icon ?? label);
@@ -285,7 +335,7 @@ const pluginUiKit = {
     const toolbar = (...items) => element('div', 'toolbar', ...items);
     return Object.freeze({ settingsGroup, settingsRow, note, feedback, input, switch: switchInput,
       actions, button, searchInput, slider, toggle, select, segmentedControl, card, table,
-      emptyState, chart, tooltip, toolbar });
+      emptyState, chart, tooltip, toolbar, modelIcon, providerIcon, providerColor, providerName });
   }
 };
 Object.assign(window, { TokenMonitorPluginUiKit: pluginUiKit });
