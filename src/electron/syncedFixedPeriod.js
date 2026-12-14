@@ -81,6 +81,14 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
   const scanned = entries.filter(entry => entry.period);
   if (!scanned.length) return null;
   const missing = entries.filter(entry => !entry.period).map(({ device }) => device);
+  // Accounting queries require complete scan coverage, including for a
+  // single-device filter. Never synthesize a partial total from chart history.
+  if (options.accountingOnly) {
+    if (missing.length) return null;
+    const period = emptyPeriod();
+    for (const entry of scanned) addPeriodInto(period, { ...entry.period, sessions: {}, projects: {} });
+    return { period };
+  }
   const fallback = missing.length ? await options.history(missing) : [];
   if (missing.length && !fallback) return null;
   const derived = new Map((fallback || []).map(entry => [entry.deviceId, entry]));

@@ -7562,7 +7562,7 @@ async function resolveAllTimeProjects(stats, source, id) {
   }
 }
 
-async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss } = {}) {
+async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss, accountingOnly = false, deviceId = null } = {}) {
   const revisions = stats?.fixedRangeRevisions || {};
   const legacyPeriod = selection === 'today' || selection === 'month';
   if (mode !== 'sync' || source !== hubModeGeneration || (!legacyPeriod && !fixedPeriodRangesApi.isDerived(selection))
@@ -7592,15 +7592,18 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
       return resolved && historyFallbackForDevices(selection, devices, resolved.deviceHistories, options);
     } catch (_) { return null; }
   };
+  const devices = deviceId === null ? stats.devices || [] : stats.devices.filter(d => d.deviceId === deviceId);
   const fixed = legacyPeriod
     ? await resolveSyncedSessionPeriod(selection, stats.devices || [], revisions, { ...options, read })
-    : await resolveSyncedFixedPeriod(selection, stats.devices || [], revisions, { ...options, localDevice, read, history, onRangeReadMiss });
+    : await resolveSyncedFixedPeriod(selection, devices, revisions, { ...options, localDevice, read, history, onRangeReadMiss, accountingOnly });
   if (!fixed || source !== hubModeGeneration) return null;
   const current = config.hubMode === 'icloud'
     ? config.icloudSync?.getStats() : currentHubStatsCache();
   if (current && Object.entries(revisions).some(([id, revision]) => (
-    id !== localDevice?.deviceId && current.fixedRangeRevisions?.[id] !== revision
+    (deviceId === null || deviceId === id) && id !== localDevice?.deviceId && current.fixedRangeRevisions?.[id] !== revision
   ))) return null;
+  // Plugin accounting uses the unaliased identifiers of the other periods.
+  if (accountingOnly) return fixed;
   const input = {
     periods: { [selection]: fixed.period },
     devices: fixed.devices.map(({ period, ...device }) => ({ ...device, periods: { [selection]: period } }))
@@ -8925,6 +8928,7 @@ app.whenReady().then(() => {
         businessAdapters: {
           sourceId: () => `${hubModeGeneration}:${mode}:${settings.hubMode}`,
           extras: stats => ({
+            calendarLocale: stats?.nativeRangeWindows ? collectorCalendarLocale() : undefined,
             liveRateContext: { hubMode: settings.hubMode, deviceId: settings.deviceId, clients: settings.clients },
             historyRevision: JSON.stringify([settings.historyEnabled !== false, stats?.deviceHistoryRevision || statsHistoryRevision(stats)]),
             subscriptions: effectiveSubscriptions(),
@@ -8945,6 +8949,9 @@ app.whenReady().then(() => {
               }))
             };
           },
+          loadSyncedRange: (stats, selection, deviceId) => resolveSyncedPeriodForStats(
+            stats, hubModeGeneration, selection, { accountingOnly: true, deviceId }
+          ),
           loadHistory: () => getCompleteHistory(),
           loadSubscriptions: () => effectiveSubscriptions()
         },

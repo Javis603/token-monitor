@@ -31,11 +31,11 @@ Reorder plugin tabs in Dashboard settings. Remove a page from the navigation und
 
 The two locations have independent mounts and share the plugin backend. Pages mount on first selection. Switching tabs retains mounted views and updates `context.visible`. Use `context.surface` and the available width to choose a layout. The host supplies the card title and controls.
 
-`context.period` follows the Dashboard selector. The [query API](author-data-settings.md#read-a-snapshot) accepts only `today`, `month` and `allTime` for model data. Handle other ranges explicitly. Use `await context.getDeviceFilter()` to obtain `{}` for all devices or a plugin-scoped device filter. If the selected device is unavailable, the promise rejects. Keep that error scoped to the selection instead of retrying with all devices.
+`context.period` follows the Dashboard selector. Pass it directly to the [query API](author-data-settings.md#read-a-snapshot) for usage, model and tool data. Older hosts may return `invalidPeriod` for the four additional periods. Use `await context.getDeviceFilter()` to obtain `{}` for all devices or a plugin-scoped device filter. If the selected device is unavailable, the promise rejects. Keep that error scoped to the selection instead of retrying with all devices.
 
 ```js
 async function readModels(ctx, context) {
-  if (!context.visible || !['today', 'month', 'allTime'].includes(context.period)) return null;
+  if (!context.visible) return null;
   const filter = await context.getDeviceFilter();
   return ctx.data.query({ resource: 'models', period: context.period, filter });
 }

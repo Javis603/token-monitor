@@ -147,7 +147,9 @@ function normalizeQuery(raw) {
   if (!Object.hasOwn(RESOURCES, raw.resource)) failure('unsupportedResource');
   for (const key of Object.keys(raw)) if (!['version', 'resource', 'period', 'filter', 'sort', 'page', 'resolution', 'groupBy'].includes(key)) failure('invalidQuery');
   const period = raw.period ?? 'today';
-  if (!['today', 'month', 'allTime'].includes(period)) failure('invalidPeriod');
+  const fixedAccounting = ['usage', 'models', 'tools'].includes(raw.resource)
+    && ['yesterday', 'week', 'last7', 'last30'].includes(period);
+  if (!fixedAccounting && !['today', 'month', 'allTime'].includes(period)) failure('invalidPeriod');
   if (raw.resource === 'liveRate' && period !== 'today') failure('invalidPeriod');
   const filter = {};
   for (const [key, value] of Object.entries(raw.filter || {})) {
