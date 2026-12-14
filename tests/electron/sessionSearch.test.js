@@ -182,8 +182,8 @@ function sessionListFixture({ paged, nativeSessions, reasonixSessions } = {}) {
     overflowText: { batch: callback => callback() },
     render: options => full.push(options)
   };
-  const functions = ['displayedSessions', 'projectSessionList', 'stopSessionStatusRepaint',
-    'renderSessionList', 'renderSearchResults', 'sessionBreakdownIncomplete', 'cacheSearchRows'].map(name => {
+  const functions = ['localDayKey', 'displayedSessions', 'projectSessionList', 'stopSessionStatusRepaint',
+    'renderSessionList', 'renderListChange', 'sessionBreakdownIncomplete', 'cacheSearchRows'].map(name => {
     const start = app.indexOf('function ' + name + '(');
     return app.slice(start, app.indexOf('\n}', start) + 2);
   });
@@ -191,7 +191,7 @@ function sessionListFixture({ paged, nativeSessions, reasonixSessions } = {}) {
     `let sessionStatusRepaintTimer;
     const sessionRowLabelCache = {};
     ${functions.join('\n')}
-    return { renderSessionList, renderSearchResults, cacheSearchRows };`)(...Object.values(dependencies));
+    return { renderSessionList, renderListChange, cacheSearchRows };`)(...Object.values(dependencies));
   return { ...api, state, rendered, full, plugins, els: dependencies.els };
 }
 
@@ -208,7 +208,7 @@ test('local Reasonix rows expire without a stats push and search reuses the idle
   t.mock.timers.tick(100);
   assert.equal(api.rendered[1].rows[0].activityState, 'idle');
   assert.equal(api.rendered[1].options.incompleteHint, 'sessions.incomplete');
-  api.renderSearchResults('query');
+  api.renderListChange('query');
   assert.equal(api.rendered[2].rows, api.rendered[1].rows);
   assert.equal(api.els.breakdown.scrollTop, 0);
   t.mock.timers.tick(60_000);
@@ -230,7 +230,7 @@ test('paged usage and native sessions expire in order and refresh the cached con
   assert.deepEqual(active(), ['session:codex:two']);
   t.mock.timers.tick(2000);
   assert.deepEqual(active(), []);
-  api.renderSearchResults('query');
+  api.renderListChange('query');
   assert.equal(api.rendered[3].rows, api.rendered[2].rows);
   assert.ok(api.rendered[3].rows.every(row => !row.context));
 });
@@ -257,7 +257,7 @@ test('typing reuses the current list only while its view, period, data and setti
   api.cacheSearchRows(rows);
   state.sessionPage = 3;
   state.rowSignature = 'previous';
-  api.renderSearchResults('query');
+  api.renderListChange('query');
   assert.equal(rendered[0].rows, rows);
   assert.equal(rendered[0].options.fromSearch, true);
   assert.equal(state.sessionPage, 0);
@@ -268,18 +268,80 @@ test('typing reuses the current list only while its view, period, data and setti
   for (const change of invalidations) {
     const original = { ...state };
     Object.assign(state, change);
-    api.renderSearchResults('query');
+    api.renderListChange('query');
     assert.deepEqual(api.full.at(-1), { fromSearch: true });
     Object.assign(state, original);
   }
   api.plugins.add('main.model.content');
-  api.renderSearchResults('query');
+  api.renderListChange('query');
   assert.equal(api.full.length, invalidations.length + 1);
   api.plugins.clear();
-  api.renderSearchResults('toggle');
+  api.renderListChange('toggle');
   assert.equal(state.rowSignature, '');
   assert.equal(api.full.length, invalidations.length + 2);
   assert.equal(rendered.length, 1);
+});
+
+test('paging keeps the selected page and tool changes refresh the subtotal without rebuilding sessions', () => {
+  const api = sessionListFixture();
+  const rows = [{ kind: 'session', client: 'claude' }];
+  api.cacheSearchRows(rows);
+  api.state.sessionPage = 2;
+  api.renderListChange('page');
+  assert.equal(api.state.sessionPage, 2);
+  assert.equal(api.els.breakdown.scrollTop, 0);
+  assert.equal(api.rendered[0].rows, rows);
+  assert.equal(api.rendered[0].options.reuseToolFilter, true);
+  api.els.breakdown.scrollTop = 45;
+  api.renderListChange('tool');
+  assert.equal(api.state.sessionPage, 0);
+  assert.equal(api.els.breakdown.scrollTop, 0);
+  assert.equal(api.rendered[1].rows, rows);
+  assert.equal(api.rendered[1].options.reuseToolFilter, false);
+  assert.equal(api.rendered[1].options.fromSearch, false);
+  assert.equal(api.full.length, 0);
+});
+
+test('navigation respects pending status changes, page plugins and new snapshots', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  for (const change of ['page', 'tool', 'query']) {
+    const api = sessionListFixture();
+    api.cacheSearchRows([], Date.now() + 100);
+    t.mock.timers.tick(100);
+    api.renderListChange(change);
+    api.cacheSearchRows([]);
+    api.plugins.add('main.session.content');
+    api.renderListChange(change);
+    api.plugins.clear();
+    api.state.stats = {};
+    api.renderListChange(change);
+    assert.equal(api.full.length, 3);
+    assert.equal(api.rendered.length, 0);
+  }
+});
+
+test('idle session timestamps are refreshed on the first navigation after local midnight', t => {
+  const now = new Date(2026, 11, 1, 23, 59, 59).getTime();
+  const lastUsedAt = new Date(2026, 11, 1, 12).toISOString();
+  const period = { sessions: { 'codex:one': { client: 'codex', totalTokens: 5, lastUsedAt } } };
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  for (const range of ['month', 'allTime']) {
+    for (const change of ['page', 'tool', 'query']) {
+      t.mock.timers.setTime(now);
+      const api = sessionListFixture();
+      api.state.period = range;
+      api.renderSessionList(period);
+      assert.equal(api.rendered[0].rows[0].subtitle, '12:00');
+      assert.equal(api.state.searchRowsCache.nextChangeAt, 0);
+      api.renderListChange(change);
+      assert.equal(api.rendered[1].rows, api.rendered[0].rows);
+      t.mock.timers.tick(1000);
+      api.renderListChange(change);
+      assert.deepEqual(api.full, [{ fromSearch: change === 'query' }]);
+      api.renderSessionList(period);
+      assert.equal(api.rendered.at(-1).rows[0].subtitle, '12/01 12:00');
+    }
+  }
 });
 
 test('a fixed range replaced in place needs new rows before the scheduled repaint', () => {
@@ -287,7 +349,7 @@ test('a fixed range replaced in place needs new rows before the scheduled repain
   api.state.stats.periods = { today: {} };
   api.cacheSearchRows([]);
   api.state.stats.periods.today = {};
-  api.renderSearchResults('query');
+  api.renderListChange('query');
   assert.deepEqual(api.full, [{ fromSearch: true }]);
   assert.equal(api.rendered.length, 0);
 });
@@ -297,7 +359,7 @@ test('cached Sessions searches use current detail coverage without rebuilding th
   api.cacheSearchRows([]);
   for (const recovered of [true, false]) {
     api.state.detailsAvailable = recovered;
-    api.renderSearchResults('query');
+    api.renderListChange('query');
     assert.deepEqual(api.rendered.at(-1).options, {
       incompleteHint: recovered ? '' : 'sessions.incomplete', fromSearch: true, reuseToolFilter: true
     });
@@ -352,8 +414,8 @@ test('search renders reuse matching rows without layout motion or rebuilding too
     } },
     sessionSearchQuery: () => state.sessionSearchQuery,
     sessionRowsApi: { filterSessionRows },
-    sessionToolClients: row => [row.client, ...(row.groupRows || []).map(member => member.client)],
-    renderSessionToolFilter: data => { calls.tools++; return data; },
+    window: { TokenMonitorSessionToolFilter: require('../../src/electron/renderer/sessionToolFilter') },
+    sessionToolFilter: { render(data) { calls.tools++; return data; } },
     renderSessionToolSubtotal: noop,
     renderSessionPager: noop,
     setSessionSearchStatus: (query, count) => statuses.push({ query, count }),
@@ -389,9 +451,9 @@ test('search renders reuse matching rows without layout motion or rebuilding too
   const renderRows = Function(...Object.keys(dependencies),
     `${app.slice(start, end)}\nreturn renderRows;`)(...Object.values(dependencies));
   const data = [
-    { key: 'review', name: 'Review PR', client: 'codex', value: 100 },
-    { key: 'release', name: 'Release notes', client: 'claude', value: 50 },
-    { key: 'group', name: 'Review group', client: 'claude', value: 25, groupRows: [{ client: 'codex' }] }
+    { key: 'review', kind: 'session', name: 'Review PR', client: 'codex', value: 100 },
+    { key: 'release', kind: 'session', name: 'Release notes', client: 'claude', value: 50 },
+    { key: 'group', kind: 'summary', name: 'Review group', client: 'claude', value: 25, groupRows: [{ client: 'codex' }] }
   ];
 
   renderRows(data);
