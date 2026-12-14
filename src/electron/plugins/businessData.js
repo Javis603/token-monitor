@@ -7,6 +7,7 @@ const { normalizeQuery, projectResource, sessionSources, projectSessionRow, matc
 
 const { setImmediate: immediate } = require('node:timers/promises');
 const { createSessionBacking, buildSessionIndex, isLargeSessionPlan, PAGE_SCRATCH_BYTES } = require('./lazySessions');
+const { fixedAccounting, fixedDependencies } = require('./fixedAccounting');
 const ranges = require('../renderer/fixedPeriodRanges');
 const { createLiveRateResource } = require('./liveRate');
 
@@ -14,6 +15,11 @@ const { createLiveRateResource } = require('./liveRate');
 // host history endpoint. They never collect, probe providers, refresh credentials,
 // or bypass the host scheduler. Their result belongs to one source/
 // resource revision; a late result is discarded. No timers or loaders exist without demand.
+/**
+ * @param {{identitySecret?: string|Buffer, loadHistory?: Function, loadAllTime?: Function,
+ *   loadSubscriptions?: Function, loadSyncedRange?: import('./fixedAccounting').LoadSyncedRange,
+ *   now?: () => number, snapshotTtlMs?: number, maxPayloadBytes?: number}} [options]
+ */
 function createBusinessDataService({ identitySecret = randomBytes(32), loadHistory, loadAllTime, loadSubscriptions, loadSyncedRange, now = Date.now, snapshotTtlMs = 60000, maxPayloadBytes = 56 * 1024 } = {}) {
   maxPayloadBytes = Math.max(1024, Math.min(56 * 1024, maxPayloadBytes));
   let latest = { stats: null, extras: {}, revision: 0, sourceGeneration: 0, loaderVersions: {}, deviceScopes: new Map() };
@@ -66,12 +72,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
     if (q.resource === 'status') return JSON.stringify([...base, ref(stats?.devices), stats?.updatedAt, stats?.projectsIncomplete, fields(e.status, 'collection sync availability'), fields(e.preferences, 'currency timeZone locale sessionTitlesEnabled historyEnabled projectsEnabled')]);
     if (q.resource === 'devices') return JSON.stringify([...base, ref(stats?.devices)]);
     if (ranges.isDerived(q.period)) {
-      // A device may cross midnight without publishing a new range revision.
-      const at = now();
-      return JSON.stringify([...base, ranges.localDayKey(at), e.calendarLocale ?? e.preferences?.locale,
-        ref(stats?.nativeRangeWindows?.[q.period]), ref(stats?.periods?.[q.period]), stats?.localFixedRangeRevision,
-        (stats?.devices || []).map(d => [d.deviceId, d.updatedAt, d.stale,
-          stats.fixedRangeRevisions?.[d.deviceId], ranges.deviceDayState(d, { now: at })?.currentKey])]);
+      return JSON.stringify([...base, ...fixedDependencies(captured, q.period, now(), ref)]);
     }
     const sourceParts = source => {
       const p = source?.periods?.[q.period];
@@ -215,27 +216,6 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
       captured.deviceScopes.set(pluginId, scopes);
     }
     return scopes.get(q.filter.deviceId);
-  }
-  async function fixedAccounting(captured, q, pluginId, at) {
-    const { stats, extras } = captured;
-    const deviceId = deviceScope(captured, q, pluginId);
-    if (deviceId === undefined) throw new Error('scopeUnavailable');
-    const selection = q.period;
-    let snapshot;
-    if (stats?.nativeRangeWindows) {
-      // A local scan stores its fixed periods on the aggregate only.
-      if (deviceId !== null && stats.devices.length !== 1) throw new Error('scopeUnavailable');
-      snapshot = ranges.nativeRangeSnapshot(selection, stats, {
-        todayKey: ranges.localDayKey(at), locale: extras.calendarLocale ?? extras.preferences?.locale
-      });
-    } else if (stats && loadSyncedRange && (stats.localFixedRangeRevision || stats.fixedRangeRevisions)) {
-      snapshot = await loadSyncedRange(stats, selection, deviceId);
-    }
-    if (!snapshot?.period) return null;
-    const periods = { [selection]: snapshot.period };
-    if (deviceId === null) return { periods };
-    const device = stats.devices.find(d => d.deviceId === deviceId);
-    return { devices: [{ deviceId, updatedAt: device.updatedAt, stale: device.stale, periods }] };
   }
   function syncLiveRates() {
     const scopes = new Set();
@@ -475,7 +455,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
       let extras = { ...captured.extras };
       let accounting;
       if (!projection && ranges.isDerived(q.period)) {
-        accounting = await fixedAccounting(captured, q, a.pluginId, capturedAt);
+        accounting = await fixedAccounting(captured, q.period, deviceScope(captured, q, a.pluginId), capturedAt, loadSyncedRange);
       }
       if (!projection && q.resource === 'history' && !captured.stats?.history) extras.history = await load('history', loadHistory, captured, auth, key);
       if (!projection && q.period === 'allTime' && periodResources.includes(q.resource)) extras.allTime = await load('allTime', loadAllTime, captured, auth, key, q.resource === 'sessions');
