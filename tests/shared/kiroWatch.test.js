@@ -131,6 +131,8 @@ test('an overlapping Copilot exporter does not request an unrelated Kiro scan', 
   const runtime = startCollector({
     clients: 'kiro,copilot', homeDir: f.home, allTimeSince: '2024-01-01',
     deviceId: 'kiro-overlap-test', agentVersion: 'test', intervalMs: 3600000,
+    // Pin the collection day; a real local-midnight crossing correctly forces a full scan.
+    now: new Date(2026, 0, 15, 12, 0, 0),
     watchEnabled: true, watchDebounceMs: 10, historyEnabled: false,
     dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
     projectsEnabled: false, wslScanEnabled: false, sessionActivityPolling: false,

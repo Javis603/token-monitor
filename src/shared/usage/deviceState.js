@@ -129,12 +129,12 @@ function createDeviceState(options = {}) {
   // and on a long history the record runs to megabytes, so each extra
   // defensive copy was a measurable stall on the main process. The observer and
   // the caller share that one copy; neither can reach the parts behind it.
-  function publish(source, reason) {
+  function publish(source, reason, deferUpload = false) {
     if (!usagePart || stopped) return null;
     published = { usagePart, limitsPart };
     const record = recordFrom(published);
     revision += 1;
-    const meta = { revision, source, reason, epoch };
+    const meta = { revision, source, reason, epoch, ...(deferUpload ? { deferUpload: true } : {}) };
     if (onRecord) onRecord(record, meta);
     return record;
   }
@@ -166,7 +166,7 @@ function createDeviceState(options = {}) {
     if (!hasCompleteUsageBaseline && onColdPreview) {
       onColdPreview(recordFrom({ usagePart: coldUsagePart || {}, limitsPart }), { source: 'limits', reason, epoch });
     }
-    return publish('limits', reason);
+    return publish('limits', reason, meta.deferUpload);
   }
 
   function updateActivity(patch, meta = {}) {

@@ -18,7 +18,7 @@ test('a PAC result preserves supported routes and their fallback order', () => {
     { kind: 'direct', proxyUrl: '' }
   ]);
   assert.deepEqual(parseProxyResolveResults(''), [{ kind: 'direct', proxyUrl: '' }]);
-  assert.deepEqual(parseProxyResolveResults('SOCKS5 127.0.0.1:1080'), [{ kind: 'unsupported', proxyUrl: '' }]);
+  assert.deepEqual(parseProxyResolveResults('SOCKS5 127.0.0.1:1080'), [{ kind: 'socks5', proxyUrl: 'socks5://127.0.0.1:1080' }]);
   // TLS to the proxy is a different scheme, not a different host.
   assert.deepEqual(parseProxyResolveResults('HTTPS proxy.example:8443'), [{ kind: 'http', proxyUrl: 'https://proxy.example:8443' }]);
   assert.deepEqual(parseProxyResolveResults('HTTP proxy.example:8080'), [{ kind: 'http', proxyUrl: 'http://proxy.example:8080' }]);
@@ -104,7 +104,7 @@ test('a proxy undici cannot speak fails closed instead of going direct', async (
   let fetched = false;
   const fetch = createMimoExchangeFetch({
     env: {},
-    session: { resolveProxy: async () => 'SOCKS5 127.0.0.1:1080' },
+    session: { resolveProxy: async () => 'SOCKS4 127.0.0.1:1080' },
     fetch: async () => { fetched = true; return { status: 200 }; }
   });
   await assert.rejects(fetch('https://platform.xiaomimimo.com/api/v1/balance', {}), /cannot use the resolved proxy/u);
@@ -115,7 +115,7 @@ test('a failed PAC proxy advances to Chromium’s direct fallback', async () => 
   const attempts = [];
   const fetch = createMimoExchangeFetch({
     env: {},
-    session: { resolveProxy: async () => 'PROXY 127.0.0.1:1; DIRECT' },
+    session: { resolveProxy: async () => 'SOCKS5 127.0.0.1:1; DIRECT' },
     fetch: async (url, init) => {
       attempts.push(Boolean(init.dispatcher));
       if (init.dispatcher) throw new Error('proxy unavailable');
@@ -125,6 +125,32 @@ test('a failed PAC proxy advances to Chromium’s direct fallback', async () => 
   assert.equal((await fetch('https://platform.xiaomimimo.com/api/v1/balance', {})).status, 200);
   assert.deepEqual(attempts, [true, false]);
 });
+
+for (const { host, authority } of [
+  { host: '127.0.0.1', authority: '127.0.0.1' },
+  { host: '::1', authority: '[::1]' }
+]) {
+  test(`a SOCKS5-only PAC result sends a real SOCKS5 greeting to ${authority}`, async () => {
+    let greeting;
+    const proxy = net.createServer((socket) => {
+      socket.once('data', (chunk) => {
+        greeting = chunk;
+        socket.end(Buffer.from([5, 255]));
+      });
+    });
+    await new Promise((resolve, reject) => proxy.once('error', reject).listen(0, host, resolve));
+    const fetch = createMimoExchangeFetch({
+      env: {},
+      session: { resolveProxy: async () => `SOCKS5 ${authority}:${proxy.address().port}` }
+    });
+    try {
+      await assert.rejects(fetch('https://example.invalid/', { signal: AbortSignal.timeout(5000) }));
+      assert.equal(greeting?.[0], 5);
+    } finally {
+      proxy.close();
+    }
+  });
+}
 
 // Verify routing through a real CONNECT tunnel, beyond the dispatcher type.
 function startConnectProxy() {

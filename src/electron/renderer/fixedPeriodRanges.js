@@ -182,20 +182,31 @@
       cacheReadTokens,
       cacheWriteTokens,
       outputTokens,
-      unclassifiedTokens: exact
-        ? 0
-        : hasExplicitUnclassified
-          ? Math.min(remainder, Math.max(0, finiteNumber(unclassifiedValue)))
-          : remainder
+      // A fixed range can combine a live page with History from a device
+      // without component counters. Preserve its explicit unknown share.
+      unclassifiedTokens: hasExplicitUnclassified
+        ? Math.min(remainder, Math.max(0, finiteNumber(unclassifiedValue)))
+        : exact ? 0 : remainder
     };
+  }
+
+  function attributionComponents(period, axis, id, tokens) {
+    const unknown = axis + 'UnclassifiedTokens';
+    return liveComponentValues(
+      tokens,
+      period[axis + 'CacheReads']?.[id],
+      period[axis + 'CacheWrites']?.[id],
+      period[axis + 'Outputs']?.[id],
+      period.capabilities?.tokenComponents === true,
+      period[unknown]?.[id],
+      Object.prototype.hasOwnProperty.call(period, unknown)
+    );
   }
 
   function rowFromLivePeriod(period, date, previous = {}) {
     const retained = { ...previous };
     delete retained.unpricedTokens;
     const tokenComponentsAvailable = period?.capabilities?.tokenComponents === true;
-    const hasClientUnclassified = Object.prototype.hasOwnProperty.call(period || {}, 'clientUnclassifiedTokens');
-    const hasModelUnclassified = Object.prototype.hasOwnProperty.call(period || {}, 'modelUnclassifiedTokens');
     const perClient = {};
     const clients = new Set([
       ...Object.keys(period?.clients || {}),
@@ -203,15 +214,7 @@
     ]);
     for (const client of clients) {
       const tokens = finiteNumber(period?.clients?.[client]);
-      const components = liveComponentValues(
-        tokens,
-        period?.clientCacheReads?.[client],
-        period?.clientCacheWrites?.[client],
-        period?.clientOutputs?.[client],
-        tokenComponentsAvailable,
-        period?.clientUnclassifiedTokens?.[client],
-        hasClientUnclassified
-      );
+      const components = attributionComponents(period, 'client', client, tokens);
       perClient[client] = {
         tokens,
         cost: finiteNumber(period?.clientCosts?.[client]),
@@ -227,15 +230,7 @@
     ]);
     for (const model of models) {
       const tokens = finiteNumber(period?.models?.[model]);
-      const components = liveComponentValues(
-        tokens,
-        period?.modelCacheReads?.[model],
-        period?.modelCacheWrites?.[model],
-        period?.modelOutputs?.[model],
-        tokenComponentsAvailable,
-        period?.modelUnclassifiedTokens?.[model],
-        hasModelUnclassified
-      );
+      const components = attributionComponents(period, 'model', model, tokens);
       perModel[model] = {
         tokens,
         cost: finiteNumber(period?.modelCosts?.[model]),
@@ -447,6 +442,30 @@
     if (nowMs < endsAtMs) return { currentKey: key, snapshotKey: key };
     const currentKey = dayKeyInTimeZone(nowMs, source?.periodWindows?.timeZone);
     return currentKey ? { currentKey, snapshotKey: key } : null;
+  }
+
+  const dayBoundaries = new Map();
+
+  function nextDeviceDayBoundary(source, now = Date.now()) {
+    const endsAt = Date.parse(source?.periodWindows?.today?.endsAt || '');
+    if (endsAt > now) return endsAt;
+    const timeZone = source?.periodWindows?.timeZone;
+    if (!timeZone) return 0;
+    const cached = dayBoundaries.get(timeZone);
+    if (cached && cached.from <= now && now < cached.until) return cached.until;
+    const today = dayKeyInTimeZone(now, timeZone);
+    if (!today) return 0;
+
+    // Find the date transition in this zone, including 23- and 25-hour days.
+    let low = now;
+    let high = now + 36 * 60 * 60 * 1000;
+    while (high - low > 1) {
+      const midpoint = Math.floor((low + high) / 2);
+      if (dayKeyInTimeZone(midpoint, timeZone) === today) low = midpoint;
+      else high = midpoint;
+    }
+    dayBoundaries.set(timeZone, { from: now, until: high });
+    return high;
   }
 
   function readySnapshotForSelection(snapshot, selection) {
@@ -754,12 +773,14 @@
     PERIOD_TAB_OPTIONS,
     MIN_PERIOD_TABS,
     MAX_PERIOD_TABS,
+    attributionComponents,
     createLatestRequestCoordinator,
     dailyForRange,
     dayKeyAddDays,
     derivePeriod,
     deviceInventorySignature,
     deviceDayState,
+    nextDeviceDayBoundary,
     devicesForReadySnapshot,
     displayLabel,
     fixedPeriodDeviceSnapshots,

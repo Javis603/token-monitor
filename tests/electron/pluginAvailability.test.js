@@ -20,6 +20,7 @@ function iconDeliveryFixture(load) {
     trayProviderIconDeliveryGuard: require('../../src/electron/renderer/trayProviderIcons').createTrayProviderIconDeliveryGuard(),
     trayIconProviderIds: [], trayProviderImages: {}, trayProviderImageIds: new WeakMap(),
     loadImage: path => path.startsWith('../../../') ? Promise.resolve({}) : load(path),
+    trayProviderIconDemand: () => [], trayProviderIconsRequested: new Set(), trayProviderIconsLoading: new Set(), loadTrayProviderMark: async () => ({}),
     providerImageToPngDataUrl: () => 'bitmap', maybeUpdateBarsIcon() {}, renderFloatingBubbleContent() {} };
   vm.createContext(context);
   vm.runInContext(source('renderer/app.js', 'async function deliverTrayProviderIcons(', '\nfunction setAccountGroupExpanded('), context);
@@ -54,7 +55,7 @@ test('production Dock projection removes disabled, missing and master-off views 
     refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {},
     edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, syncProvenanceActive: () => false,
     codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: '', codexPresentationActiveAccountId: '',
-    edgeDockRateHistory: require('../../src/electron/renderer/tokenRatePresentation').createLiveTokenRateHistory(), edgeDockLiveRateSample: () => ({}) };
+    desktopLiveRate: { sample: null, history: [] } };
   vm.createContext(context);
   vm.runInContext(source('main.js', 'function edgeDockCellsFor(', '\nfunction updateEdgeDockCells('), context);
   const cells = () => context.edgeDockCellsFor({});

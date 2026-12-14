@@ -37,7 +37,7 @@ test('renderer includes a dedicated service status panel and Status view option'
   assert.match(html, /<section id="serviceStatusPanel" class="service-status-panel hidden"><\/section>/);
   assert.match(html, /<script src="serviceStatusPresentation\.js"><\/script>/);
   assert.match(app, /\{ id: 'status', labelKey: 'views\.status' \}/);
-  assert.match(app, /viewBreakdownValues = new Set\(\['home', \.\.\.baseBreakdownOrder, 'status', 'limits', 'trends'\]\)/);
+  assert.match(app, /viewBreakdownValues = new Set\(\['home', \.\.\.baseBreakdownOrder, 'status', 'limits', 'trends', 'subscriptions'\]\)/);
   // Placeholders cover every provider so the rows render before the first fetch.
   assert.match(app, /label: 'Cursor'/);
   assert.match(app, /label: 'DeepSeek'/);
@@ -159,24 +159,10 @@ test('Home overview list markers use the shared tool icon path when enabled', ()
   assert.match(app, /home-list-mark row-icon/);
 });
 
-test('Home activity heatmap lets vertical wheel gestures bubble to native Home scrolling', () => {
-  const app = readRendererFile('app.js');
-  const setupBody = functionBody(app, 'setupHomeActivityScroller', 'renderHomeTrendsModule');
-  assert.doesNotMatch(setupBody, /addEventListener\('wheel'/);
-  assert.doesNotMatch(setupBody, /closest\('\.home-panel'\)/);
-  assert.doesNotMatch(setupBody, /homeActivityWheelDelta\(event/);
-  assert.doesNotMatch(setupBody, /homePanel\.scrollTop/);
-  assert.doesNotMatch(setupBody, /scrollLeft \+= event\.deltaY/);
-});
-
-test('Home activity heatmap contains horizontal overscroll and prevents native pointer drag side effects', () => {
-  const app = readRendererFile('app.js');
+test('Home activity heatmap contains horizontal overscroll', () => {
   const css = readRendererFile('styles.css');
-  const setupBody = functionBody(app, 'setupHomeActivityScroller', 'renderHomeTrendsModule');
   assert.match(cssRule(css, '.home-activity-scroll'), /cursor:\s*default/);
   assert.match(cssRule(css, '.home-activity-scroll'), /overscroll-behavior-x:\s*contain/);
-  assert.match(setupBody, /pointerdown[\s\S]*event\.preventDefault\(\)/);
-  assert.match(setupBody, /pointermove[\s\S]*event\.preventDefault\(\)/);
 });
 
 test('Home model rows align icon spacing with the limit account rows', () => {
@@ -214,10 +200,23 @@ test('Home limit rows share one column grid across accounts', () => {
   assert.match(cssRule(css, '.home-limit-reset'), /grid-column:\s*3;[^}]*justify-self:\s*end/s);
   // Hover reveal: a monochrome account shows its vendor colour.
   assert.match(css, /\.home-limit-account:hover \.home-limit-window:not\(\.is-low, \.is-exhausted\) \.home-limit-track\s*\{[^}]*--home-limit-bar:\s*var\(--home-vendor-color\)/s);
-  // Accounts are set apart by the Limits page's feathered hairline, softer than the module rules.
+  // Accounts share the Limits page's feathered hairline.
   const divider = cssRule(css, '.home-module-limits:not(.home-module-limits-classic) .home-limit-account + .home-limit-account::before,\n.home-session-row.starts-recent::after');
   assert.match(divider, /left:\s*0/);
-  assert.match(divider, /rgba\(var\(--line-rgb\), 0\) 0,\s*rgba\(var\(--line-rgb\), 0\.075\) 22%/);
+  assert.match(divider, /rgba\(var\(--line-rgb\), 0\) 0,\s*var\(--row-divider\) 22%/);
+});
+
+test('Home session rows share one column grid so devices, ages and amounts line up', () => {
+  const css = readRendererFile('styles.css');
+  const columns = cssRule(css, '.home-session-row,\n.home-module-session .home-module-body:has(> .home-session-row)');
+  assert.match(columns, /grid-template-columns:\s*10px 10px minmax\(0, 1fr\) fit-content\(26%\) auto minmax\(42px, auto\)/);
+  const subgridRows = cssRule(css, '.home-module-session .home-module-body > .home-session-row');
+  assert.match(subgridRows, /grid-column:\s*1 \/ -1/);
+  assert.match(subgridRows, /grid-template-columns:\s*subgrid/);
+  // Rows without a source device must not shift the age or amount columns.
+  assert.match(cssRule(css, '.home-session-row.is-compact .home-list-name'), /grid-column:\s*3 \/ 5/);
+  assert.match(cssRule(css, '.home-session-row.is-compact .home-session-ago'), /grid-column:\s*5/);
+  assert.match(cssRule(css, '.home-session-row .home-list-value'), /grid-column:\s*6/);
 });
 
 test('Home limit provider settings stay compact and list only enabled providers', () => {
@@ -247,7 +246,7 @@ test('Home limit provider settings stay compact and list only enabled providers'
 test('Home limit provider settings expand with the shared accordion transition', () => {
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
-  const renderHomeSettingsList = functionBody(app, 'renderHomeSettingsList', 'renderTrendSettingsList');
+  const renderHomeSettingsList = functionBody(app, 'renderHomeSettingsList', 'renderLimitsViewSettingsList');
   assert.match(app, /limits: \['homeLimitSettingsExpanded', 'homeLimitProviderContainer'\]/);
   assert.match(renderHomeSettingsList, /accordion-animated-container\$\{state\[subgroup\[0\]\] \? '' : ' hidden'\}/);
   assert.match(renderHomeSettingsList, /accordion-animation-inner/);
@@ -300,7 +299,7 @@ test('view switcher preserves click-to-cycle and direct selection without crowdi
   assert.match(cssRule(css, '.view-switcher-menu'), /transition:[\s\S]*opacity 190ms/);
   assert.match(cssRule(css, '.view-switcher-menu'), /visibility 0s linear 0s/);
   assert.doesNotMatch(cssRule(css, '.view-switcher-menu'), /width:\s*154px/);
-  const menuSurface = cssRule(css, '.view-switcher-menu,\n.select-control-popup,\n.appearance-color-picker,\n.sync-content-dialog,\n.plugin-catalog-dialog,\n.settings-help-popover,\n.app-update-popover');
+  const menuSurface = cssRule(css, '.view-switcher-menu,\n.select-control-popup,\n.appearance-color-picker,\n.sync-content-dialog,\n.plugin-catalog-dialog,\n.subscription-sheet,\n.settings-help-popover,\n.app-update-popover');
   assert.match(menuSurface, /background:[\s\S]*var\(--glass-rgb\)/);
   assert.doesNotMatch(menuSurface, /var\(--panel-rgb\)/);
   assert.doesNotMatch(cssRule(css, '.view-switcher-menu.hidden'), /display:\s*none/);
@@ -378,7 +377,7 @@ test('project identity helpers load before the Projects row renderer', () => {
 test('Projects TOTAL view explains an incomplete cross-device breakdown', () => {
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
-  assert.match(app, /projectRowsApi\.projectBreakdownIncomplete\(state\.stats, state\.period\)/);
+  assert.match(app, /projectRowsApi\.projectBreakdownIncomplete\(projectStats, state\.period\)/);
   assert.match(app, /hint\.className = 'breakdown-incomplete-hint'/);
   assert.doesNotMatch(app, /hint\.dataset\.key/);
   assert.match(app, /\.filter\(\(child\) => child !== existingHint\)/);

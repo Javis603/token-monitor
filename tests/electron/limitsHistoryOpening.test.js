@@ -15,6 +15,7 @@ test('history opening reports its size without paint callbacks; visible switches
   const context = vm.createContext({
     payload: { renderToken: 5 },
     window: { addEventListener() {} },
+    view: { update() {} },
     bridge: { resize: (...args) => reports.push(args) },
     reduceMotion: () => false,
     $: () => ({ getBoundingClientRect: () => ({ height: 320 }), animate: () => ({ finished: Promise.resolve(), cancel() {} }) }),
@@ -24,7 +25,6 @@ test('history opening reports its size without paint callbacks; visible switches
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/cardLayout.js'), 'utf8'), context);
   vm.runInContext(`const cardSwitch = { capture: () => null, play() {}, cancel() {} }; let animateMeasurement = false;
-    function render() {}
     ${content}\n${sizing}`, context);
   const paint = () => {
     const pending = [...frames.values()];

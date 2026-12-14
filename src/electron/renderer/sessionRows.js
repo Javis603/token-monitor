@@ -15,6 +15,10 @@
   const sessionLive = typeof module === 'object' && module.exports
     ? require('../../shared/sessionLive')
     : root?.TokenMonitorSessionLive;
+  const {
+    formatNumber, validDate, compactSessionTime, sessionModelLabel, messageLabel,
+    sessionTokenRate, tokenRateLabel, sessionCacheHitPercent, cacheHitLabel
+  } = sessionLive;
   const sessionActivityState = sessionLive.sessionActivityState;
   const sessionContextForRow = sessionLive.sessionContextForRow;
   const isGrokBotSession = sessionLive.isGrokBotSession;
@@ -165,38 +169,10 @@
     return Number.isFinite(n) ? n : 0;
   }
 
-  function formatNumber(value) {
-    return Math.round(finiteNumber(value)).toLocaleString('en-US');
-  }
-
   function stableColor(value, colors = fallbackColors) {
     let hash = 0;
     for (const char of String(value || '')) hash = ((hash << 5) - hash + char.charCodeAt(0)) | 0;
     return colors[Math.abs(hash) % colors.length] || fallbackColors[0];
-  }
-
-  function pad2(value) {
-    return String(value).padStart(2, '0');
-  }
-
-  function validDate(value) {
-    const date = value ? new Date(value) : null;
-    return date && !Number.isNaN(date.getTime()) ? date : null;
-  }
-
-  function sameLocalDay(a, b) {
-    return a.getFullYear() === b.getFullYear()
-      && a.getMonth() === b.getMonth()
-      && a.getDate() === b.getDate();
-  }
-
-  function compactSessionTime(value, now = new Date()) {
-    const date = validDate(value);
-    if (!date) return '';
-    const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-    return sameLocalDay(date, now)
-      ? time
-      : `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${time}`;
   }
 
   function sessionIds(id) {
@@ -224,21 +200,6 @@
     if (typeof canonical === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(canonical)) return canonical;
     const candidates = sessionIds(id);
     return candidates.length === 1 ? candidates[0] : '';
-  }
-
-  function sessionModelLabel(session) {
-    const models = Object.entries(session?.models || {})
-      .filter(([, value]) => finiteNumber(value) > 0)
-      .map(([model]) => model)
-      .sort();
-    const latest = textValue((session?.groupRows?.[0] || session)?.latestModel);
-    if (latest) {
-      const others = models.filter(model => model !== latest).length;
-      return `${latest}${others ? ` +${others}` : ''}`;
-    }
-    if (models.length === 0) return '';
-    if (models.length === 1) return models[0];
-    return `${models.length} models`;
   }
 
   // The rows a session model label opens on hover: every model behind the count,
@@ -364,23 +325,6 @@
     };
   }
 
-  function messageLabel(session) {
-    const count = finiteNumber(session?.messageCount);
-    if (count <= 0) return '';
-    // A session's "message count" is tokscale's count of usage-bearing replies,
-    // not conversation messages: Claude writes one API response as several
-    // content-block lines de-duplicated by message id, and Codex counts
-    // token_count events. `calls` is what the number actually is (a request
-    // count) and keeps this row a spending readout rather than a transcript
-    // readout; Session Detail resolves the same records into "turns" and
-    // Reply #N instead, because it has the boundaries to group them by.
-    // Deliberately NOT localized, matching the Limits view's fixed English
-    // wording: this is a billing unit, and a translated counter reads as a
-    // different measure in each locale (the Chinese candidates all read as
-    // something closer to "invocations" than to billable calls).
-    return `${formatNumber(count)} ${count === 1 ? 'call' : 'calls'}`;
-  }
-
   // Preserve raw counters on presentation rows so a family divides only after
   // summing its disjoint accounting members. Clamp timed output per member:
   // untimed or malformed output must not borrow another member's duration.
@@ -398,45 +342,6 @@
       timedDurationMs,
       cacheReported: session?.cacheReported === true
     };
-  }
-
-  // The session's own generation speed: the footer's tok/s ratio over just
-  // this session's timed entries. A client that reports no durations leaves
-  // both counters at 0 and the row without a reading.
-  function sessionTokenRate(session) {
-    const durationMs = finiteNumber(session?.timedDurationMs);
-    const output = Math.min(
-      Math.max(0, finiteNumber(session?.outputTokens)),
-      Math.max(0, finiteNumber(session?.timedOutputTokens))
-    );
-    return durationMs > 0 && output > 0 ? output * 1000 / durationMs : 0;
-  }
-
-  // Not localized, like the footer's rate and `calls`: tok/s is a unit.
-  function tokenRateLabel(session) {
-    const rate = Math.round(sessionTokenRate(session));
-    return rate > 0 ? `${formatNumber(rate)} tok/s` : '';
-  }
-
-  // Share of the session's input the provider served from cache - the same
-  // split the Tool detail prints as "Input (Cache Hit)". A session with no
-  // cache traffic either way says nothing about caching (several clients never
-  // report it), so it gets no reading rather than a 0% that reads as a miss.
-  function sessionCacheHitPercent(session) {
-    const cacheRead = Math.max(0, finiteNumber(session?.cacheReadTokens));
-    const cacheWrite = Math.max(0, finiteNumber(session?.cacheWriteTokens));
-    if (cacheRead <= 0 && cacheWrite <= 0 && session?.cacheReported !== true) return null;
-    const input = Math.max(0, finiteNumber(session?.inputTokens)) + cacheRead + cacheWrite;
-    return input > 0 ? cacheRead / input * 100 : null;
-  }
-
-  // A bare percentage: the line has no room for a label in a narrow window, and
-  // an icon would either look like a clock beside the time or borrow the
-  // footer's ⚡, which already means speed.
-  function cacheHitLabel(session) {
-    const percent = sessionCacheHitPercent(session);
-    if (percent === null) return '';
-    return percent > 0 && percent < 1 ? '<1%' : `${Math.round(Math.min(100, percent))}%`;
   }
 
   function isBackgroundReviewSession(session) {
@@ -491,7 +396,7 @@
   }
 
   function sessionRowDetailAvailable(row) {
-    return ['claude', 'codebuddy', 'codex', 'opencode', 'dsh', 'workbuddy', 'pi', 'omp', 'senpi'].includes(row?.client)
+    return ['antigravity', 'claude', 'codebuddy', 'codex', 'opencode', 'dsh', 'workbuddy', 'pi', 'omp', 'senpi'].includes(row?.client)
       || (row?.client === 'reasonix' && row.sessionDetailAvailable === true);
   }
 
@@ -509,7 +414,7 @@
     const { clientLabel, titleParts, modelLabel } = sessionTitleParts(
       { ...session, client },
       labels,
-      client === 'codex' ? 'Codex' : client === 'claude' ? 'Claude Code' : client,
+      client === 'codex' ? 'Codex' : client === 'claude' ? 'Claude' : client,
       session?.model
     );
     const cacheLabel = tokenDataUnavailable ? '' : cacheHitLabel(session);
@@ -996,6 +901,35 @@
     });
   }
 
+  function sessionToolSubtotal(period, rows, client, incomplete) {
+    const tokens = Object.hasOwn(period.clients || {}, client) ? period.clients[client] : null;
+    const cost = Object.hasOwn(period.clientCosts || {}, client) ? period.clientCosts[client] : null;
+    const unpriced = Object.hasOwn(period.clientUnpricedTokens || {}, client)
+      ? period.clientUnpricedTokens[client] : null;
+    // Sparse period cost maps omit zero entries. A zero total with attributed
+    // charges can still reflect offsetting adjustments.
+    const zeroCost = period.costUsd === 0 && Object.values(period.clientCosts || {}).every(value => value === 0);
+    const periodTotals = { tokens, cost: cost ?? (zeroCost ? 0 : null), unpriced };
+    // Reasonix session telemetry is separate from Tokscale period accounting.
+    if (incomplete || client === 'reasonix' || (tokens !== null && cost !== null && unpriced !== null)) {
+      return periodTotals;
+    }
+    let rowTokens = 0;
+    let rowCost = 0;
+    let rowUnpriced = 0;
+    for (const row of rows) {
+      const members = row.kind === 'summary' ? row.groupRows : [row];
+      for (const member of members) {
+        if (member.kind !== 'session' || member.client !== client) continue;
+        if (member.tokenDataUnavailable) return periodTotals;
+        rowTokens += member.value;
+        rowCost += member.cost;
+        rowUnpriced += member.unpricedTokens || 0;
+      }
+    }
+    return { tokens: tokens ?? rowTokens, cost: cost ?? rowCost, unpriced: unpriced ?? rowUnpriced };
+  }
+
   function sessionBreakdownIncomplete(stats, periodName) {
     const omitted = stats?.sessionDetailsOmitted || {};
     if (periodName === 'today') return finiteNumber(omitted.today) > 0;
@@ -1037,6 +971,7 @@
     sessionRowDetailAvailable,
     handleBreakdownRowKeydown,
     sessionBreakdownIncomplete,
+    sessionToolSubtotal,
     sessionCacheHitPercent,
     cacheHitLabel,
     sessionIdLabel,

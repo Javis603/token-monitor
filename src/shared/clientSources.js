@@ -17,6 +17,7 @@ const { resolveReasonixStatsDir, REASONIX_SOURCE_CHECK_ID } = require('./provide
 const { resolveDshSessionsDir, DSH_SOURCE_CHECK_ID } = require('./providers/dsh/paths');
 const {
   DEVIN_CLI_SOURCE_CHECK_ID,
+  DEVIN_CLI_SESSIONS_CHECK_ID,
   DEVIN_DESKTOP_SOURCE_CHECK_ID,
   devinCliDbDirs,
   devinDesktopAcpDirs
@@ -288,8 +289,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add('opencode', ['opencode-data', path.join(xdgHome, 'opencode')]);
   add('openclaw', ['openclaw-agents', path.join(home, '.openclaw', 'agents')]);
   // The sync cache is config-derived; legacy local threads stay XDG-data
-  // derived. Token Monitor reads both and watches external `tokscale amp sync`
-  // writes; it does not create this cache during collection.
+  // derived. Token Monitor reads both, but only watches the legacy source.
   add('amp',
     ['amp-threads', path.join(xdgHome, 'amp', 'threads')],
     ['amp-threads', path.join(tokscaleConfigDir({ env, platform, homeDir: home }), 'amp-cache', 'threads'), null, true]);
@@ -306,7 +306,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ['tokscale-antigravity-cache', path.join(tokscaleConfigRoot, 'antigravity-cache')],
     ['antigravity-extension-data', path.join(home, '.gemini', 'antigravity', 'conversations')]);
   if (byClient.antigravity) {
-    const dirs = options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env });
+    const dirs = options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ ...options, homeDir: home, env, platform });
     byClient.antigravity.push(...dirs.map(dir => ({ id: ANTIGRAVITY_ACP_SOURCE_ID, dir, optional: true })));
   }
   // Antigravity keeps its own roots under this home; do not watch `.gemini` itself.
@@ -565,16 +565,6 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add('lmstudio', ['lmstudio-server-logs', path.join(lmStudioHome, 'server-logs')]);
   const unslothHome = nonBlankEnvPath('UNSLOTH_STUDIO_HOME', path.join(home, '.unsloth', 'studio'), env);
   add('unsloth', ['unsloth-db', unslothHome, path.join(unslothHome, 'studio.db')]);
-  // Devin (Cognition): tokscale splits the product into two scanners, both
-  // mirrored here — devin-cli reads `devin/cli/sessions.db` under the XDG data
-  // root on every platform plus %APPDATA%/devin/cli on Windows and the
-  // unconditional home-relative AppData/Roaming spelling
-  // (scanner.rs devin_cli_additional_roots); devin-desktop reads the ACP
-  // `acp-events` NDJSON dirs across the macOS Application Support root, both
-  // .config casings, and the Windows Roaming roots
-  // (devin_desktop_additional_roots). The bare `devin` id is ours alone —
-  // tokscaleClientMapping expands it to the two tokscale ids, and the db root
-  // pins sessions.db as the source since the scanner resolves that exact file.
   const devinRoots = {
     cli: devinCliDbDirs({ homeDir: tokscaleHome, platform, env }),
     desktop: devinDesktopAcpDirs({ homeDir: tokscaleHome, platform, env })
@@ -582,6 +572,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add(
     'devin',
     ...devinRoots.cli.map((dir) => [DEVIN_CLI_SOURCE_CHECK_ID, dir, path.join(dir, 'sessions.db')]),
+    ...devinRoots.cli.map((dir) => [DEVIN_CLI_SESSIONS_CHECK_ID, (platform === 'win32' ? path.win32 : path.posix).join(dir, 'sessions')]),
     ...devinRoots.desktop.map((dir) => [DEVIN_DESKTOP_SOURCE_CHECK_ID, dir])
   );
   // fx (vercel-labs): one home-relative `~/.fx/sessions` tree on every

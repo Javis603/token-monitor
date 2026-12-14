@@ -188,16 +188,16 @@
   if (surface === 'bubble') {
     const dom = window.TokenMonitorDomReconcile.create();
     const build = rateMode => {
-      const card = document.createElement('section'), head = document.createElement('header'); card.append(head);
-      appendLiveRate(card, head, { rateMode, rate: 12, speed: 12, burn: 24, deviceCount: 1, rateDevices: [], rateHistory: [] });
+      const card = document.createElement('section');
+      appendLiveRate(card, { rateMode, rate: 12, speed: 12, burn: 24, deviceCount: 1, rateDevices: [], rateHistory: [] });
       return card;
     };
     const card = dom.reconcile(null, build('speed')); document.body.append(card);
-    const figure = card.querySelector('.edge-dock-rate-figure');
+    const figure = card.querySelector('.live-rate-figure');
     for (const mode of ['burn', 'speed']) {
       dom.reconcile(card, build(mode));
       figure.click();
-      assert(figure.querySelector('.edge-dock-rate-unit').textContent === t(mode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit'), 'retained rate toggle uses the current mode');
+      assert(figure.querySelector('.live-rate-unit').textContent === t(mode === 'burn' ? 'edgeDock.rate.speedUnit' : 'edgeDock.rate.burnUnit'), 'retained rate toggle uses the current mode');
     }
     card.remove();
   }

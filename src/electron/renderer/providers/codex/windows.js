@@ -6,7 +6,7 @@
   if (typeof module === 'object' && module.exports) module.exports = factory;
   if (root) (root.TokenMonitorProviderWindows ||= {}).codex = factory;
 })(/** @type {any} */ (typeof window !== 'undefined' ? window : globalThis), /** @param {Record<string, any>} deps */ function createWindows(deps) {
-  const { codexAccounts, settings, limitWindowNode, providerWindowLabel, tagUsageItem, usageItems, resetCreditsNode, windowsForKind, presentationApi, currentLocale, expiryDateLabel, t, formatAgo, limitDetailInfoNode, document, resetForecast, openExternal, accountIdentity, limitAccountEmailsMasked } = deps;
+  const { codexAccounts, settings, limitWindowNode, providerWindowLabel, tagUsageItem, usageItems, resetCreditsNode, windowsForKind, isCreditsWindow, creditsBalanceValue, limitNoteRowNode, presentationApi, currentLocale, expiryDateLabel, t, formatAgo, limitDetailInfoNode, document, resetForecast, openExternal, accountIdentity, limitAccountEmailsMasked } = deps;
 
   /** @param {any} provider @param {any} color @param {any} windows @returns {any} */ function renderWindows(provider, color, windows) {
     const session = codexCanonicalWindow(provider, 'session');
@@ -41,12 +41,24 @@
       additionalNode.classList.add('limit-window-wide');
       windows.append(additionalNode);
     }
+    for (const creditsWindow of (provider.windows || []).filter(isCreditsWindow)) {
+      const value = creditsBalanceValue(provider, creditsWindow);
+      if (!value) continue;
+      const label = providerWindowLabel(provider, creditsWindow, 'Credits');
+      windows.append(tagUsageItem(limitNoteRowNode({
+        label,
+        summary: value,
+        ariaParts: [value]
+      }), 'credits', label));
+    }
     const resetNode = resetCreditsNode(provider.resetCredits);
     if (resetNode) windows.append(resetNode);
   }
 
   /** @param {any} provider @param {any} kind @returns {any} */ function codexCanonicalWindow(provider, kind) {
-    return windowsForKind(provider, kind).find(/** @param {any} window @returns {any} */ (window) => window?.additional !== true) || null;
+    return windowsForKind(provider, kind).find(/** @param {any} window @returns {any} */ (window) => (
+      window?.additional !== true && !isCreditsWindow(window)
+    )) || null;
   }
 
   /** @param {any} window @param {any} siblingWindows @returns {any} */ function codexAdditionalWindowLabel(window, siblingWindows = []) {

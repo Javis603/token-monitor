@@ -182,6 +182,7 @@ test('Volcengine retains controls to replace and clear a fixed key backed by an 
     accountSlotPanels: new Map(), preserveSettingsPanelScroll: callback => callback(),
     limitProviderAccountGroup: () => null, setExternalAccountExpanded() {}, initSettingsAnimationWrappers() {},
     externalProviderForAccount: () => null, externalProviderAccountLinked: () => false,
+    strictLocalProviderStatuses: () => [],
     externalProviderCheckSettled: new Set(), limitProviderEnabled: () => true,
     t: key => key, setCursorStatusText() {}, apiKeyAccountStatusText: () => '', renderSettingsSummaries() {},
     legacyAccountOwners: { claude: { editor: {} } },

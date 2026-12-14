@@ -28,7 +28,7 @@
     return candidates.length === 1 ? candidates[0] : undefined;
   }
   /**
-   * @param {{document: Document, provider: string, label?: string, add?: Function, container: HTMLElement, t: Function, bridge: any, getContext: Function, preserveScroll: Function, refresh: Function, changed: Function, enabled?: Function, remove?: Function, edit?: Function, sourceLabel?: Function, busy?: Function, editor?: {nodes: string[], submit?: string, visibility?: string, replaceVisibility?: string, allowBusyCancel?: boolean, isOpen?: Function, retryAvailable?: Function, cancel?: Function}, actions?: Function, statusReading?: Function, secondaryText?: Function, detailText?: Function, blocked?: Function, readings?: () => any[], status?: {element: () => HTMLElement | null, empty?: () => string, text?: (summary: {total: number, linked: number}) => string, active?: () => boolean}}} options
+   * @param {{document: Document, provider: string, label?: string, add?: Function, hideAdd?: boolean | (() => boolean), container: HTMLElement, t: Function, bridge: any, getContext: Function, preserveScroll: Function, refresh: Function, changed: Function, enabled?: Function, remove?: Function, edit?: Function, sourceLabel?: Function, busy?: Function, editor?: {nodes: string[], submit?: string, visibility?: string, replaceVisibility?: string, allowBusyCancel?: boolean, isOpen?: Function, retryAvailable?: Function, cancel?: Function}, actions?: Function, inlineAction?: Function, setTooltip?: Function, statusReading?: Function, secondaryText?: Function, detailText?: Function, blocked?: Function, readings?: () => any[], localAccounts?: (readings: any[]) => any[], status?: {element: () => HTMLElement | null, empty?: () => string, text?: (summary: {total: number, linked: number}) => string, active?: () => boolean}}} options
    */
   function create(options) {
     let accounts = /** @type {any[]} */ ([]);
@@ -36,8 +36,10 @@
     const { provider, bridge } = options;
     /** @type {ReturnType<typeof mountEditor>} */
     let sharedEditor;
+    const addHidden = () => Boolean(typeof options.hideAdd === 'function' ? options.hideAdd() : options.hideAdd);
     /** @param {Function | undefined} command @param {any} [account] */
     const open = (command, account = undefined) => {
+      if (!account && addHidden()) return;
       if (options.blocked?.()) return;
       if (!account && !options.editor?.retryAvailable?.() && sharedEditor?.toggle()) return;
       if (options.busy?.()) return;
@@ -73,11 +75,11 @@
     };
     const list = panel.createPanel({
       form: { id: provider, fields: [] }, label: options.label || provider,
-      document: options.document, t: options.t, hideAdd: !options.add, onAdd: options.add ? () => open(options.add) : undefined,
+      document: options.document, t: options.t, hideAdd: !options.add ? true : options.hideAdd || false, onAdd: options.add ? () => open(options.add) : undefined,
       addCanToggle: () => sharedEditor?.hasDraft() || false, addBlocked: options.blocked,
       customEditor: (/** @type {any} */ row) => open(options.edit, accounts.find(account => account.id === row?.id)),
       capabilities: permission, isBusy: options.busy || (() => false),
-      extraActions: options.actions || (() => []),
+      extraActions: options.actions || (() => []), inlineAction: options.inlineAction, setTooltip: options.setTooltip,
       statusReading: options.statusReading, sourceText: (/** @type {any} */ account, /** @type {any} */ reading) => account.source === 'remote' ? '' : options.sourceLabel?.(account, reading) || account.sourceName || '', secondaryText: options.secondaryText, detailText: options.detailText,
       ipc: {
         /** @param {string} _provider @param {string} id @param {string} value */
@@ -128,6 +130,7 @@
           accountEmail: account.accountEmail || account.email, enabled: account.enabled !== false,
           fingerprint: account.id, label, accountName: account.accountName || account.accountLabel || (account.email || account.accountEmail ? '' : account.id) };
       });
+      accounts.push(...(options.localAccounts?.(readings) || []));
       list.update(accounts, readings, { ...context, presentation });
       renderStatus();
     };

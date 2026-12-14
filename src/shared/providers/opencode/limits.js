@@ -108,7 +108,6 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
   const updatedAt = nowIso(nowMs);
   const collectGo = deps.opencodeCollectGo || ((d) => opencodeLimits.collectGo(d));
   const collectGoApi = deps.opencodeCollectGoApi || ((d) => opencodeGoApi.collectGoApi(d));
-  const readGoApiKey = deps.opencodeReadGoApiKey || ((env) => opencodeGoApi.readGoApiKey(env));
   const fetchGoWeb = deps.opencodeFetchGoWeb || ((cookie, d) => opencodeWeb.fetchGoWeb(cookie, d));
   const fetchZen = deps.opencodeFetchZen || ((cookie, d) => opencodeWeb.fetchZen(cookie, d));
 
@@ -118,13 +117,16 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
 
   // An account is a name, and credentials belong to a name. A profile may hold
   // any of: a cookie (Go quota plus Zen balance), a stored API key (Go quota),
-  // or a reference to the key OpenCode keeps in auth.json. Sharing a name is
+  // or a reference to the key OpenCode stores locally. Sharing a name is
   // the user's own assertion that they are one account, which is the only thing
   // that licenses reading quota from one credential while identity and balance
   // come from another. The reference is stored rather than the key itself, so the
   // key is re-read every tick; it resolves only while it is still the key the
   // reference was bound to.
-  const ambientKey = readGoApiKey(deps.env || process.env);
+  const env = deps.env || process.env;
+  const { apiKey: ambientKey, oauth } = deps.opencodeReadGoApiKey
+    ? { apiKey: deps.opencodeReadGoApiKey(env, deps), oauth: null }
+    : opencodeGoApi.readGoCredentials(env, deps);
   const ambientIdentity = ambientKey ? opencodeGoApi.goApiIdentity(ambientKey) : '';
   const ambientFor = (p) => opencodeProfiles.ambientKeyFor(p, ambientKey, ambientIdentity);
   let cookies = [];
@@ -152,14 +154,43 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
   // reported. Only the unclaimed row is suppressed: once an account has claimed
   // the key it is that account's credential, and the account's own toggle owns
   // it, exactly as for a cookie.
-  if (ambientKey && !ambientClaimed && options.opencodeAmbientEnabled !== false) {
-    cookies.push({ name: OPENCODE_AMBIENT_ACCOUNT_NAME, apiKey: ambientKey, ambient: true });
+  if ((ambientKey || oauth) && !ambientClaimed && options.opencodeAmbientEnabled !== false) {
+    cookies.push({ name: OPENCODE_AMBIENT_ACCOUNT_NAME, apiKey: ambientKey, oauth, ambient: true });
   }
 
   const multiAccountMode = cookies.length > 1;
   const scope = options.limitRefreshScope?.provider === 'opencode'
     ? options.limitRefreshScope
     : null;
+  function finish(readings) {
+    if (scope) return readings;
+    const rows = Array.isArray(readings) ? readings : [readings];
+    const oauthTakesOver = rows.some(row => row.source === 'oauth');
+    const isReplacedByOAuth = (old) => {
+      if (!oauthTakesOver || old.webAccountKey) return false;
+      if (old.source === 'local' && !old.accountName && !old.accountKeyAliases?.length) return true;
+      if (old.accountName !== OPENCODE_AMBIENT_ACCOUNT_NAME) return false;
+      // A local fallback reports the ledger's key and aliases the rejected API key.
+      const credentialKeys = old.source === 'api' ? [old.accountKey]
+        : old.source === 'local' ? old.accountKeyAliases || [] : [];
+      if (!credentialKeys.length) return false;
+      // A saved account may have this same name. Match ownership by credential
+      // identity, including a pinned key that no longer resolves locally.
+      return !Object.values(explicitProfiles || {}).some(profile => {
+        const saved = profile.apiKey && opencodeGoApi.goApiIdentity(profile.apiKey);
+        const pinned = profile.useAmbientKey && profile.ambientKeyIdentity;
+        return [saved, pinned].some(identity => identity && credentialKeys.includes(hashKey('opencode', identity)));
+      });
+    };
+    // Mixed results otherwise retain missing identities. Retire the former
+    // detected account when OAuth goes away, changes workspace or takes over.
+    const retired = (options.previousLimits?.providers || [])
+      .filter(old => old.provider === 'opencode' && old.accountKey
+        && !rows.some(row => row.accountKey === old.accountKey)
+        && (old.source === 'oauth' || isReplacedByOAuth(old)))
+      .map(old => ({ provider: 'opencode', accountKey: old.accountKey, removed: true }));
+    return retired.length ? [...rows, ...retired] : readings;
+  }
   if (scope && multiAccountMode) {
     const profileName = scope.accountName || scope.accountLabel;
     // Every scope originates from an action on a *stored* account, and the
@@ -173,12 +204,16 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
 
   // ── Single account (0 or 1 cookie): existing merged behavior ─────────────
   if (!multiAccountMode) {
+    const primary = cookies[0] || {};
+    // A refresh already scoped to a different source must not publish the
+    // selected OAuth reading under that source's runtime identity.
+    if (scope && primary.oauth && scope.accountKey !== hashKey('opencode', primary.oauth.identity)) return [];
     // The database is device-wide and has no stable account identity, so every
-    // caller must opt in explicitly before this process reads it.
-    const goLocal = options.opencodeLocalLimitsEnabled === true
+    // caller must opt in explicitly before this process reads it. OAuth quota
+    // belongs to a specific member and workspace, including when it fails.
+    const goLocal = options.opencodeLocalLimitsEnabled === true && !primary.oauth
       ? collectGo({ env: deps.env || process.env, now: () => nowMs })
       : { status: 'notConfigured', windows: [] };
-    const primary = cookies[0] || {};
     const cookie = primary.cookie;
     // Only this entry's own key, never the ambient one as a stand-in. The
     // ambient key is its own entry above; reaching for it here would pair it
@@ -186,15 +221,11 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
     // workspace identity wins below, so the result would publish one account's
     // quota — and merge it across devices — under the other's identity.
     const primaryApiKey = primary.apiKey || '';
+    const goSource = primary.oauth ? 'oauth' : 'api';
+    const apiDeps = { env, now: () => nowMs, fetch: deps.fetch, signal: deps.signal };
     const webDeps = opencodeWeb.createProbeDeps({ now: () => nowMs, fetch: deps.fetch, signal: deps.signal, env: deps.env });
     const [goApi, goWeb, zen] = await Promise.all([
-      collectGoApi({
-        env: deps.env || process.env,
-        now: () => nowMs,
-        fetch: deps.fetch,
-        signal: deps.signal,
-        apiKey: primaryApiKey
-      }),
+      primary.oauth ? opencodeGoApi.fetchGoOAuth(primary.oauth, apiDeps) : collectGoApi({ ...apiDeps, apiKey: primaryApiKey }),
       cookie ? opencodeWeb.probeWebSource(fetchGoWeb, cookie, webDeps) : null,
       cookie ? opencodeWeb.probeWebSource(fetchZen, cookie, webDeps) : null
     ]);
@@ -203,16 +234,14 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
 
     const windows = [];
     let status = 'notConfigured';
-    let source = 'local';
+    let source = primary.oauth ? 'oauth' : 'local';
     let accountLabel = '';
     let accountKey = '';
     let balanceUsd = null;
 
-    // Go quota resolves api → web → local. The official API needs no user setup
-    // and is the only source anchored on the real subscription month, so it
-    // outranks the cookie scrape; the local estimate stays last because it sees
-    // only this device's rows and under-reports whenever the same account is
-    // used elsewhere.
+    // Go quota resolves API key or OAuth → Web → local. The quota endpoint
+    // sees the full account allowance. The local estimate only sees usage on
+    // this device.
     //
     // API windows are tagged `web`, not `api`: windows[].source is a two-value
     // wire enum ('web' | 'local') that hubs rank on, and a hub that predates
@@ -222,7 +251,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
     // provider-level source below.
     if (goApi.status === 'ok' && goApi.windows.length > 0) {
       windows.push(...goApi.windows.map((window) => ({ ...window, source: 'web', productId: 'go' })));
-      status = 'ok'; source = 'api'; accountLabel = 'Go';
+      status = 'ok'; source = goSource; accountLabel = 'Go';
       accountKey = hashKey('opencode', goApi.identity || 'go-api');
     } else if (goWeb && goWeb.status === 'ok' && goWeb.windows.length > 0) {
       windows.push(...goWeb.windows.map((window) => ({ ...window, source: 'web', productId: 'go' })));
@@ -232,7 +261,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
       // An explicit API or Console no-subscription answer outranks old local
       // rows: the estimate cannot know whether their Go plan has since ended.
       windows.push(...goLocal.windows.map((window) => ({ ...window, source: 'local', productId: 'go' })));
-      status = 'ok'; accountLabel = 'Go';
+      status = 'ok'; source = 'local'; accountLabel = 'Go';
       accountKey = hashKey('opencode', goLocal.identity || 'go');
     } else if (goLocal.status === 'unavailable' && goApi.entitled !== false && goWeb?.entitled !== false) {
       status = 'unavailable';
@@ -259,7 +288,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
       const remoteFail = OPENCODE_REMOTE_FAIL_STATUSES;
       // Only reached when nothing produced windows. A stale API key would
       // otherwise read as "not configured" and leave the user nothing to fix.
-      const surfaced = (remoteFail.includes(goApi.status) && { status: goApi.status, source: 'api' })
+      const surfaced = (remoteFail.includes(goApi.status) && { status: goApi.status, source: goSource })
         || (goWeb && remoteFail.includes(goWeb.status) && { status: goWeb.status, source: 'web' })
         || (zen && remoteFail.includes(zen.status) && { status: zen.status, source: 'web' });
       if (surfaced) { status = surfaced.status; source = surfaced.source; }
@@ -274,7 +303,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
     // cookie's workspace identity wins above, so without this a device holding
     // only the key would never group with the account it belongs to.
     const apiAlias = goApi.identity ? hashKey('opencode', goApi.identity) : '';
-    return normalizeLimitProvider({
+    return finish(normalizeLimitProvider({
       provider: 'opencode',
       // The account this row is for, whether or not more than one exists. Left
       // off, a machine that resolves to exactly one OpenCode account showed it
@@ -292,7 +321,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
       updatedAt,
       windows,
       balanceUsd
-    });
+    }));
   }
 
   // ── Multi-account (2+ cookies): separate per-profile providers ────────────
@@ -309,7 +338,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
       fetchZen,
       nowMs,
       updatedAt,
-      { apiKey: profile.apiKey, collectGoApi, deps }
+      { apiKey: profile.apiKey, oauth: profile.oauth, collectGoApi, deps }
     ))
   );
   for (const provider of results) {
@@ -323,7 +352,7 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
     }));
   }
 
-  return providers;
+  return finish(providers);
 }
 
 // One account, whichever credentials it holds. `cookie` and `api.apiKey` are
@@ -333,24 +362,21 @@ async function fetchOpenCodeLimits(options = {}, deps = {}) {
 // only one of them is the same shape with the other absent.
 async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, updatedAt, api = {}) {
   const PROFILE_TIMEOUT_MS = 15000;
+  const goSource = api.oauth ? 'oauth' : 'api';
+  const goIdentity = api.oauth?.identity || (api.apiKey ? opencodeGoApi.goApiIdentity(api.apiKey) : '');
+  const keyIdentity = goIdentity ? hashKey('opencode', goIdentity) : '';
   let timer;
 
   try {
     const result = await Promise.race([
       (async () => {
-        const webDeps = opencodeWeb.createProbeDeps({ now: () => nowMs, fetch: api.deps?.fetch, signal: api.deps?.signal, env: api.deps?.env });
+        const apiDeps = { now: () => nowMs, fetch: api.deps?.fetch, signal: api.deps?.signal, env: api.deps?.env || process.env };
+        const webDeps = opencodeWeb.createProbeDeps(apiDeps);
         const [goWeb, zen, goApi] = await Promise.all([
           cookie ? opencodeWeb.probeWebSource(fetchGoWeb, cookie, webDeps) : null,
           cookie ? opencodeWeb.probeWebSource(fetchZen, cookie, webDeps) : null,
-          api.apiKey
-            ? api.collectGoApi({
-              env: api.deps?.env || process.env,
-              now: () => nowMs,
-              fetch: api.deps?.fetch,
-              signal: api.deps?.signal,
-              apiKey: api.apiKey
-            })
-            : null
+          api.oauth ? opencodeGoApi.fetchGoOAuth(api.oauth, apiDeps)
+            : api.apiKey ? api.collectGoApi({ ...apiDeps, apiKey: api.apiKey }) : null
         ]);
         return { goWeb, zen, goApi };
       })(),
@@ -371,7 +397,7 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
       windows.push(...goApi.windows.map((window) => ({ ...window, source: 'web', productId: 'go' })));
       status = 'ok';
       planLabel = 'Go';
-      source = 'api';
+      source = goSource;
     } else if (goWeb && goWeb.status === 'ok' && goWeb.windows.length > 0) {
       windows.push(...goWeb.windows.map((window) => ({ ...window, source: 'web', productId: 'go' })));
       status = 'ok';
@@ -394,23 +420,16 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
       // Real remote failures outrank missing subscriptions across all sources,
       // just as in single-account mode. Keep provenance with the chosen status;
       // an API-only account with no plan still falls through to notConfigured.
-      const failure = (OPENCODE_REMOTE_FAIL_STATUSES.includes(goApi?.status) && { status: goApi.status, source: 'api' })
+      const failure = (OPENCODE_REMOTE_FAIL_STATUSES.includes(goApi?.status) && { status: goApi.status, source: goSource })
         || (OPENCODE_REMOTE_FAIL_STATUSES.includes(goWeb?.status) && { status: goWeb.status, source: 'web' })
         || (OPENCODE_REMOTE_FAIL_STATUSES.includes(zen?.status) && { status: zen.status, source: 'web' })
         || (goWeb && { status: goWeb.status, source: 'web' })
         || (zen && { status: zen.status, source: 'web' })
-        || (goApi && { status: goApi.status, source: 'api' })
-        || { status: 'unauthorized', source: api.apiKey && !cookie ? 'api' : 'web' };
+        || (goApi && { status: goApi.status, source: goSource })
+        || { status: 'unauthorized', source: keyIdentity && !cookie ? goSource : 'web' };
       status = failure.status;
       source = failure.source;
     }
-
-    // The key's own identity, published whenever this account holds one. The
-    // same key on another device that has no cookie identifies itself by that
-    // key alone, so without this the two devices never group into one account.
-    const keyIdentity = api.apiKey
-      ? hashKey('opencode', opencodeGoApi.goApiIdentity(api.apiKey))
-      : '';
 
     // Stable accountKey derived from workspaceId (preferred), then the key, then
     // the cookie hash — never from the user-editable profile name, so the same
@@ -453,7 +472,7 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
     if (opencodeGoApi.isAbortError(error, api.deps?.signal)) throw error;
     // Same identity ranking as the success path, so a timeout does not hand the
     // account a different accountKey than the one already on the Hub.
-    let accountKey = api.apiKey ? hashKey('opencode', opencodeGoApi.goApiIdentity(api.apiKey)) : '';
+    let accountKey = keyIdentity;
     if (!accountKey && cookie) {
       accountKey = openCodeCookieAccountKey(cookie);
     }
@@ -463,7 +482,7 @@ async function fetchOpenCodeProfile(name, cookie, fetchGoWeb, fetchZen, nowMs, u
       // the canonical identity of the merged account.
       provider: 'opencode', accountKey,
       accountName: name, accountLabel: name, planLabel: '',
-      source: api.apiKey && !cookie ? 'api' : 'web',
+      source: keyIdentity && !cookie ? goSource : 'web',
       sourceDetail: OPENCODE_COMPONENT_PROVENANCE_DETAIL, status: 'unavailable',
       updatedAt, windows: [], balanceUsd: null
     });

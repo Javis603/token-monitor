@@ -14,12 +14,47 @@ const {
   groupSessionRows,
   handleBreakdownRowKeydown,
   sessionBreakdownIncomplete,
+  sessionToolSubtotal,
   sessionIdLabel,
   sessionDetailIdLabel,
   sessionListRows,
   sessionModelTooltipEntries,
   sessionRowsForPeriod
 } = require('../../src/electron/renderer/sessionRows');
+
+test('selected tool subtotal fills missing metrics from its session group members', () => {
+  const rows = [{
+    kind: 'summary', client: 'codex', value: 1500, cost: 0.3,
+    groupRows: [
+      { kind: 'session', client: 'codex', value: 500, cost: 0.1, unpricedTokens: 25 },
+      { kind: 'session', client: 'claude', value: 1000, cost: 0.2 }
+    ]
+  }];
+  const period = { clients: { codex: 600 }, clientCosts: { claude: 0.2 } };
+  assert.deepEqual(sessionToolSubtotal(period, rows, 'codex', false), { tokens: 600, cost: 0.1, unpriced: 25 });
+  assert.deepEqual(sessionToolSubtotal({}, rows, 'codex', false), { tokens: 500, cost: 0.1, unpriced: 25 });
+  assert.deepEqual(sessionToolSubtotal(period, rows, 'codex', true), { tokens: 600, cost: null, unpriced: null });
+  const complete = { ...period, clientCosts: { codex: 0 }, clientUnpricedTokens: { codex: 0 } };
+  assert.deepEqual(sessionToolSubtotal(complete, rows, 'codex', false), { tokens: 600, cost: 0, unpriced: 0 });
+});
+
+test('native placeholder rows cannot fill missing selected-tool totals', () => {
+  const rows = [
+    { kind: 'session', client: 'codex', value: 500, cost: 0.1 },
+    { kind: 'session', client: 'codex', value: 0, cost: 0, tokenDataUnavailable: true }
+  ];
+  assert.deepEqual(sessionToolSubtotal({}, rows, 'codex', false), { tokens: null, cost: null, unpriced: null });
+  const period = { clients: { codex: 800 }, costUsd: 0 };
+  assert.deepEqual(sessionToolSubtotal(period, rows, 'codex', false), { tokens: 800, cost: 0, unpriced: null });
+});
+
+test('Reasonix period subtotal does not use local sidecar telemetry for missing metrics', () => {
+  const period = { clients: { reasonix: 800 }, costUsd: 0 };
+  const rows = [{ kind: 'session', client: 'reasonix', value: 500, cost: 0.2, unpricedTokens: 25 }];
+  assert.deepEqual(sessionToolSubtotal(period, rows, 'reasonix', false), { tokens: 800, cost: 0, unpriced: null });
+  const offset = { ...period, clientCosts: { codex: 0.2 } };
+  assert.deepEqual(sessionToolSubtotal(offset, rows, 'reasonix', false), { tokens: 800, cost: null, unpriced: null });
+});
 
 test('session groups can rank by tokens with recent activity breaking ties', () => {
   const rows = [

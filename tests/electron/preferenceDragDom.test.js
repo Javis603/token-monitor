@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
@@ -648,7 +649,7 @@ test('nested settings lists share one compact rhythm instead of per-list spacing
   const css = readRendererFile('styles.css');
 
   // Every list nested under a view row opts into the shared class. Restyling one
-  // of them on its own is how Trends and Status drifted looser than Home.
+  // of them on its own is how nested rows drifted looser than Home.
   for (const list of ['home-limit-provider-list', 'home-settings-list', 'trend-settings-list', 'status-provider-list']) {
     assert.match(app, new RegExp(`wrap\\.className = 'settings-nested-list ${list}'`));
     assert.doesNotMatch(css, new RegExp(`\\.${list}\\s*\\{`));
@@ -723,22 +724,41 @@ test('settings accordions share accessible collapsed-state handling', () => {
   assert.match(app, /setupSettingsAccordion\(els\.themeVendorGroup, els\.themeVendorToggle, els\.themeVendorDetails, closeAppearanceColorPickerOnCollapse\)/);
 });
 
-test('Trends has a master toggle separate from main-screen visibility', () => {
+test('Trends collection lives in Collection and preserves the saved view visibility', async () => {
   const app = readRendererFile('app.js');
-  const css = readRendererFile('styles.css');
-  assert.match(app, /id === 'trends'/);
-  assert.match(app, /trends: renderTrendSettingsList/);
-  assert.match(app, /function renderTrendSettingsList/);
-  assert.match(app, /id = 'trendSettingsList'|id: 'trendSettingsList'|'trendSettingsList'/);
-  assert.match(app, /settings\.views\.enableTrend/);
-  assert.match(app, /function setTrendEnabled/);
-  assert.match(app, /historyEnabled:\s*enabled/);
-  assert.match(app, /hiddenViews:\s*nextHiddenViews/);
-  assert.match(app, /onTrendVisibilityToggle/);
-  assert.match(app, /setTrendEnabled\(true\)/);
-  assert.match(app, /row\.classList\.toggle\('is-disabled'/);
-  assert.match(css, /\.view-preference-row\.is-disabled/);
-  assert.match(app, /wrap\.className = 'settings-nested-list trend-settings-list'/);
+  const html = readRendererFile('index.html');
+  const collection = html.indexOf('settings-subgroup usage-collection-settings settings-page-card');
+  const wsl = html.indexOf('id="wslScanRow" class="settings-subgroup settings-wsl-block settings-page-card hidden"');
+  const retention = html.indexOf('settings-subgroup session-archive-settings settings-page-card');
+  const exports = html.indexOf('settings-subgroup settings-export-block');
+  assert.ok(collection >= 0 && collection < wsl && wsl < retention && retention < exports);
+  const card = html.slice(collection, wsl);
+  assert.deepEqual(Array.from(card.matchAll(/id="(collectionCadenceInput|trendCollectionInput|trendIntervalSelect|fullUsageScanButton)"/g), (match) => match[1]), [
+    'collectionCadenceInput', 'trendCollectionInput', 'trendIntervalSelect', 'fullUsageScanButton'
+  ]);
+  assert.match(html.slice(wsl, retention), /id="wslScanInput"[\s\S]*id="wslPanel"/);
+  assert.match(html.slice(retention, exports), /id="sessionUsageArchiveInput"[\s\S]*id="clearSessionUsageArchiveButton"/);
+  assert.match(card, /data-reset-setting="historyIntervalMs"/);
+  assert.match(functionBody(app, 'openTrendCollectionSettings', 'resetSettingsListSearch'), /setSettingsSectionExpanded\('tools', true\)/);
+
+  const listeners = {};
+  const control = (name, properties) => ({ ...properties, addEventListener: (event, listener) => { listeners[name] = listener; } });
+  const saves = [];
+  const state = { trendsActivating: false };
+  const els = {
+    trendCollectionInput: control('collection', { checked: false }),
+    trendIntervalSelect: control('interval', { value: '1800000' })
+  };
+  const start = app.indexOf("els.trendCollectionInput?.addEventListener('change'");
+  const end = app.indexOf("document.getElementById('fullUsageScanButton')", start);
+  vm.runInNewContext(app.slice(start, end), {
+    els, state, saveSettings: async (patch) => saves.push({ ...patch }), renderHomeIfVisible() {}
+  });
+  await listeners.collection();
+  els.trendCollectionInput.checked = true;
+  await listeners.collection();
+  listeners.interval();
+  assert.deepEqual(saves, [{ historyEnabled: false }, { historyEnabled: true }, { historyIntervalMs: 1800000 }]);
 });
 
 test('session archive retention has its own setting separate from Trends', () => {
@@ -757,18 +777,22 @@ test('session archive retention has its own setting separate from Trends', () =>
   assert.match(app, /window\.tokenMonitor\.getArchivedSessionCount\(\)/);
   assert.match(app, /sessionUsageArchiveEnabled === false[\s\S]{0,160}sessionArchivePaused/);
   assert.match(css, /\.session-archive-clear\s*\{[\s\S]*?width:\s*auto;[\s\S]*?font-size:\s*0\.625rem;/);
-  assert.match(main, /sessionUsageArchiveEnabled:\s*parseBoolean\(process\.env\.TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED,\s*true\)/);
+  assert.equal(desktopSettings().sessionUsageArchiveEnabled, true);
+  assert.equal(desktopSettings({ TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED: '0' }).sessionUsageArchiveEnabled, false);
   assert.doesNotMatch(main, /sessionUsageArchiveCount:/);
   assert.match(main, /settings\?\.sessionUsageArchiveEnabled === false/);
   assert.match(main, /ipcMain\.handle\('sessionUsageArchive:clear'/);
-  assert.match(agent, /TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED,\s*true\)/);
+  assert.match(agent, /TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED \?\? preferences\.sessionArchive,\s*true\)/);
   assert.match(preload, /clearSessionUsageArchive/);
   assert.doesNotMatch(app, /historyEnabled[\s\S]{0,120}sessionUsageArchiveEnabled|sessionUsageArchiveEnabled[\s\S]{0,120}historyEnabled/);
 });
 
 test('view visibility changes do not toggle trend history collection', () => {
   const app = readRendererFile('app.js');
-  const body = functionBody(app, 'onViewVisibilityToggle', 'onTrendVisibilityToggle');
+  const body = functionBody(app, 'onViewVisibilityToggle', 'onProjectVisibilityToggle');
+  const mainToggle = functionBody(app, 'onMainViewVisibilityToggle', 'selectMainSettingsView');
+  assert.match(mainToggle, /return onViewVisibilityToggle\(id\)/);
+  assert.doesNotMatch(mainToggle, /trends|historyEnabled/);
   assert.match(body, /saveSettings\(\{\s*hiddenViews:/);
   assert.doesNotMatch(body, /historyEnabled/);
 });
@@ -848,7 +872,7 @@ test('the session context gauge has its own setting, separate from AI Tool Limit
   // The gauge is a session working budget, not a provider quota, so it must not
   // ride on the limits preference — and its default is `used`, matching the
   // readouts the clients themselves show.
-  assert.match(main, /sessionContextMetric: 'used'/);
+  assert.equal(desktopSettings().sessionContextMetric, 'used');
   assert.match(main, /function normalizeSessionContextMetric\(value, fallback = 'used'\)/);
   assert.match(main, /normalizeSessionContextMetric\(patch\.sessionContextMetric \?\? settings\.sessionContextMetric\)/);
   assert.match(app, /state\.settings\?\.sessionContextMetric !== 'remaining'/);

@@ -10,6 +10,8 @@
   function normalizeId(value) { return String(value || '').trim().toLowerCase(); }
 
   return /** @satisfies {import('../../limits/presentationPolicies').PresentationPolicy} */ ({
+    // Console and ZCode readings report their plan through accountLabel.
+    legacyPlanLabel: row => String(row?.accountLabel || '').trim(),
     planLabel: label => label.replace(/^GLM\s+Coding\s+/iu, '').trim() || label,
     compactWindowLabel: window => normalizeId(window?.kind) === 'daily' ? String(window?.label || '').trim() : '',
     statusLabels: { unauthorized: "Update API key", notConfigured: "Add API key" }

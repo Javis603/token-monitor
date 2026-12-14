@@ -8,10 +8,11 @@ function replayPresentation(value, operations) {
   for (const operation of operations) {
     const { provider, key, type } = operation;
     const group = next[provider] ||= { labels: {}, order: [] };
-    if (type === 'rename') {
-      // Reinsert so the latest rename is the newest entry when the cap trims.
-      const { [key]: _previous, ...rest } = group.labels;
-      group.labels = Object.fromEntries(Object.entries({ ...rest, [key]: operation.label }).slice(-200));
+    if (type === 'rename' || type === 'planLabel') {
+      const field = type === 'planLabel' ? 'planLabels' : 'labels';
+      // Reinsert so the latest edit is the newest entry when the cap trims.
+      const { [key]: _previous, ...rest } = group[field] || {};
+      group[field] = Object.fromEntries(Object.entries({ ...rest, [key]: operation.label }).slice(-200));
     }
     if (type === 'order') {
       // Preserve accounts added by another writer while honoring the new order.
@@ -23,6 +24,7 @@ function replayPresentation(value, operations) {
 /** @param {any} options */
 function createAccountPresentationSync({ getContext, identity, getSeed, getLocalLabels = () => [], getCacheIdentity, apply, request,
   loadJournal = () => [], saveJournal = () => {} }) {
+  const pathname = `/api/sync/settings/${KIND}`;
   let lane = Promise.resolve();
   /** @type {Promise<void> | null} */
   let refreshPending = null;
@@ -73,7 +75,7 @@ function createAccountPresentationSync({ getContext, identity, getSeed, getLocal
     if (unsupported) return;
     const current = () => connected() && identity(getContext()) === captured;
     try {
-      let response = await request(context, `/api/sync/settings/${KIND}`, 'GET');
+      let response = await request(context, pathname, 'GET');
       if (!current()) return;
       if ([400, 404].includes(response.status)) { unsupported = true; return; }
       if (response.status !== 200) return;
@@ -97,19 +99,19 @@ function createAccountPresentationSync({ getContext, identity, getSeed, getLocal
           }
         }
         const missingLocalLabels = localLabels.filter((/** @type {any} */ operation) =>
-          !Object.hasOwn(base[operation.provider]?.labels || {}, operation.key));
+          !Object.hasOwn(base[operation.provider]?.[operation.type === 'planLabel' ? 'planLabels' : 'labels'] || {}, operation.key));
         const value = replayPresentation(base, [...missingLocalLabels, ...pending]);
         if (!pending.length && (document.value !== null ? JSON.stringify(value) === JSON.stringify(document.value) : !Object.keys(seed).length && !missingLocalLabels.length)) {
           await apply(withQueued(value, captured), captured);
           revision = document.revision;
           return;
         }
-        response = await request(context, `/api/sync/settings/${KIND}`, 'PUT', { baseRevision: document.revision, value });
+        response = await request(context, pathname, 'PUT', { baseRevision: document.revision, value });
         if (!current()) return;
         if ([400, 404].includes(response.status)) { unsupported = true; return; }
         if (response.status === 409) {
           // Always reread; never retarget a stale replacement to a new revision.
-          response = await request(context, `/api/sync/settings/${KIND}`, 'GET');
+          response = await request(context, pathname, 'GET');
           if (!current() || response.status !== 200) return;
           document = response.body;
           continue;

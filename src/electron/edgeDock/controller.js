@@ -2,6 +2,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
+const { themePaletteKey, themePalette } = require('../renderer/themePresets');
 const { CARD_MOVE_MS, CARD_SPRING, advanceCardFrame } = require('../cardSpring');
 const { createCardMotionDriver } = require('../cardMotion');
 const { cardCanvasBounds, createCardPointerRouting } = require('../cardCanvas');
@@ -30,16 +31,19 @@ const {
   normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
-  normalizeEdgeDockSide,
+  edgeDockSideForMode,
   rectContains,
   scaledEdgeDockMetrics
 } = require('./geometry');
 const { shapeRectsFromPolygons } = require('./mask');
+const { createSpendTooltip } = require('./spendTooltip');
+const { historyRowKey } = require('../limits/historyIdentity');
 const { normalizeWindowsDockBackdropMode } = require('../windowsBackdropMode');
 const { normalizeEdgeDockBackdropMode } = require('../macBackdropMode');
 const { bubbleCommands, peekCommands, railCommands, refreshCommands, toPolygons, toSvgPath } = require('../renderer/edgeDock/shapes');
 
 const SURFACES = Object.freeze(['peek', 'rail', 'bubble']);
+const DISPLAY_EVENTS = ['display-added', 'display-removed', 'display-metrics-changed'];
 // How often `alwaysExceptFullScreen` re-checks for a full-screen app. The macOS
 // Space transition itself takes longer than this, so a faster poll would only
 // spend window-list reads without making the dock react sooner.
@@ -48,6 +52,23 @@ const REFRESH_RESULT_HOLD_MS = 900;
 const REFRESH_FADE_OUT_MS = 200;
 const WAKE_TOPMOST_RETRY_MS = 500;
 const RAIL_MORPH_MS = 160;
+const MAC_DRAG_RELEASE_GRACE_MS = 32;
+// An always-visible rail appearing on its own (launch, leaving a full-screen
+// app) grows out of the edge from a nub at its centre to its full length.
+const RAIL_UNFURL_MS = 600;
+// The unfurl holds on its nub until the page reports the reveal painted: a cold
+// page takes a few hundred milliseconds to lay out every cell, and a clock
+// started on the send would play the opening unseen. This caps the wait if the
+// report never comes.
+const RAIL_UNFURL_PAINT_WAIT_MS = 500;
+
+function offsetY(commands, dy) {
+  return dy ? commands.map(command => command.map((value, index) => index > 0 && index % 2 === 0 ? value + dy : value)) : commands;
+}
+
+function sameRect(a, b) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
 
 function edgeDockSupported(platform = process.platform) {
   return platform === 'darwin' || platform === 'win32';
@@ -55,6 +76,155 @@ function edgeDockSupported(platform = process.platform) {
 
 function canUseEdgeDock(settings = {}, platform = process.platform) {
   return edgeDockSupported(platform) && settings?.edgeDockEnabled === true;
+}
+
+function createEdgeDockController(deps) {
+  const { ipcMain, powerMonitor, screen, platform = process.platform, getSettings, onRefreshLimits } = deps;
+  const docks = new Map();
+  const ipcChannels = new Set();
+  const scalePreviews = new Map();
+  let singleDock;
+  let cells;
+  let appearance;
+  let appearancePreview;
+  let refreshInFlight;
+  let watchingDisplays = false;
+  let wakeTopmostTimer;
+
+  function registerChannel(method, channel, fallback) {
+    if (ipcChannels.has(channel)) return;
+    ipcChannels.add(channel);
+    ipcMain[method](channel, (event, ...args) => {
+      for (const { dock, handlers } of docks.values()) {
+        if (dock.ownsSender(event.sender)) return handlers.get(channel)(event, ...args);
+      }
+      return fallback;
+    });
+  }
+
+  function refresh() {
+    refreshInFlight ??= Promise.resolve(onRefreshLimits()).finally(() => { refreshInFlight = null; });
+    return refreshInFlight;
+  }
+
+  function createDock(display) {
+    const dock = createDisplayDock({ ...deps, onRefreshLimits: onRefreshLimits && refresh }, display);
+    const handlers = new Map();
+    dock.registerIpc({
+      on(channel, handler) {
+        handlers.set(channel, handler);
+        registerChannel('on', channel);
+      },
+      handle(channel, handler, fallback) {
+        handlers.set(channel, handler);
+        registerChannel('handle', channel, fallback);
+      }
+    });
+    return { dock, handlers };
+  }
+
+  function syncDisplays(settingsChanged) {
+    const displays = getSettings()?.edgeDockAllDisplays === true ? screen.getAllDisplays() : [null];
+    const wanted = new Map(displays.map(display => [display?.id ?? null, display]));
+    for (const [id, { dock }] of docks) {
+      if (wanted.has(id)) continue;
+      docks.delete(id);
+      dock.stop();
+    }
+    for (const [id, display] of wanted) {
+      const existing = docks.get(id);
+      if (existing) {
+        if (settingsChanged) existing.dock.sync();
+        else existing.dock.onDisplayChange(display);
+        continue;
+      }
+      const entry = display ? createDock(display) : (singleDock ??= createDock(null));
+      const { dock } = entry;
+      docks.set(id, entry);
+      if (cells !== undefined) dock.setCells(cells);
+      dock.setAppearance(appearance);
+      if (appearancePreview) dock.setAppearance(appearancePreview, { preview: true });
+      dock.sync();
+      for (const [surface, scale] of scalePreviews) dock.previewScale(scale, surface);
+    }
+  }
+
+  function onDisplayChange() { syncDisplays(false); }
+
+  function restoreWindowsTopmost() {
+    for (const { dock } of docks.values()) dock.restoreWindowsTopmost();
+  }
+
+  function onWake() {
+    clearTimeout(wakeTopmostTimer);
+    restoreWindowsTopmost();
+    // The shell can finish restoring windows after the power event. Coalesce
+    // those events into one follow-up for all displays.
+    wakeTopmostTimer = setTimeout(restoreWindowsTopmost, WAKE_TOPMOST_RETRY_MS);
+  }
+
+  function stop() {
+    if (!watchingDisplays) return;
+    watchingDisplays = false;
+    for (const event of DISPLAY_EVENTS) screen.removeListener(event, onDisplayChange);
+    if (platform === 'win32') {
+      powerMonitor?.removeListener('resume', onWake);
+      powerMonitor?.removeListener('unlock-screen', onWake);
+      clearTimeout(wakeTopmostTimer);
+    }
+    const active = [...docks.values()];
+    docks.clear();
+    for (const { dock } of active) dock.stop();
+  }
+
+  return {
+    sync() {
+      scalePreviews.clear();
+      if (!canUseEdgeDock(getSettings() || {}, platform)) { stop(); return; }
+      if (!watchingDisplays) {
+        watchingDisplays = true;
+        for (const event of DISPLAY_EVENTS) screen.on(event, onDisplayChange);
+        if (platform === 'win32') {
+          powerMonitor?.on('resume', onWake);
+          powerMonitor?.on('unlock-screen', onWake);
+        }
+      }
+      syncDisplays(true);
+    },
+    setCells(nextCells) {
+      cells = nextCells;
+      for (const { dock } of docks.values()) dock.setCells(cells);
+    },
+    setAppearance(nextAppearance, options) {
+      if (options?.preview) appearancePreview = nextAppearance;
+      else {
+        appearance = nextAppearance;
+        appearancePreview = null;
+      }
+      for (const { dock } of docks.values()) dock.setAppearance(nextAppearance, options);
+    },
+    previewScale(scale, surface = 'rail') {
+      scalePreviews.set(surface, scale);
+      for (const { dock } of docks.values()) dock.previewScale(scale, surface);
+    },
+    setLimitProbes(probes) {
+      for (const { dock } of docks.values()) dock.setLimitProbes(probes);
+    },
+    notifyHistoryChanged() {
+      for (const { dock } of docks.values()) dock.notifyHistoryChanged();
+    },
+    isRunning: () => docks.size > 0,
+    limitsVisible: () => [...docks.values()].some(({ dock }) => dock.limitsVisible()),
+    owns: (win) => [...docks.values()].some(({ dock }) => dock.owns(win)),
+    webSurface(host) {
+      for (const { dock } of docks.values()) {
+        const surface = dock.webSurface(host);
+        if (surface) return surface;
+      }
+      return null;
+    },
+    stop
+  };
 }
 
 // Owns the three dock windows and the cursor poll that drives them. The dock is
@@ -67,11 +237,9 @@ function canUseEdgeDock(settings = {}, platform = process.platform) {
 // material behind it is clipped to the same silhouette through a mask. Windows
 // uses a separate, geometrically clipped HostBackdrop underlay: the HWND-wide
 // Acrylic/Accent APIs cannot follow the concave outline.
-function createEdgeDockController(deps) {
+function createDisplayDock(deps, fixedDisplay) {
   const {
     BrowserWindow,
-    ipcMain,
-    powerMonitor,
     screen,
     platform = process.platform,
     osRelease = os.release(),
@@ -79,6 +247,7 @@ function createEdgeDockController(deps) {
     preloadPath,
     getSettings,
     nativeGlass,
+    getSystemColorScheme,
     // Returns `{ dark }` when the surfaces should use shaped Liquid Glass, or
     // null for the classic masked vibrancy.
     liquidGlass = () => null,
@@ -90,6 +259,7 @@ function createEdgeDockController(deps) {
     onWebSurfaceChanged = () => {},
     applyShapeMask,
     installNonActivatingInput = () => {},
+    keepStationaryAcrossSpaces = () => false,
     primaryButtonDown = () => null,
     onToggleRateMode,
     onSwitchCodexAccount,
@@ -97,6 +267,8 @@ function createEdgeDockController(deps) {
     onRefreshLimits,
     // A quota row's own refresh button on the card: (providerId, account).
     onRefreshLimitAccount,
+    readLimitHistory,
+    rememberLimitHistoryWindow,
     // The limits probes in flight, so the card's rows can spin for a refresh
     // they did not start; re-sent to a card window when it (re)loads.
     limitProbes = () => [],
@@ -108,8 +280,10 @@ function createEdgeDockController(deps) {
   } = deps;
 
   const windows = { peek: null, rail: null, bubble: null };
+  const spendTooltip = createSpendTooltip({ platform, rendererDir, installNonActivatingInput, keepStationaryAcrossSpaces, logger });
   const ready = { peek: false, rail: false, bubble: false };
   const visibleTargets = { peek: false, rail: false, bubble: false };
+  const surfaceHidden = { peek: false, rail: true, bubble: true };
   // Before macOS 26 (Darwin 25), park hidden rails and cards off every display
   // to work around flashes during Space switches, reproduced on macOS 15.6.1.
   // Keep newer systems on the existing opacity-only path. `placed` preserves
@@ -121,7 +295,6 @@ function createEdgeDockController(deps) {
   const intent = createEdgeDockIntent();
   let running = false;
   let pollTimer = null;
-  let wakeTopmostTimer = null;
   let cells = [];
   let appearance = {};
   let builtGlass = null;
@@ -133,6 +306,9 @@ function createEdgeDockController(deps) {
   // card never paints into a window still at the previous card's size.
   let bubblePlaced = null;
   let bubbleShapeFailed = false;
+  // The last fixed Windows card host each window was asked for, with the bounds it
+  // read back (see placeSurface).
+  const fixedHostRequests = new WeakMap();
   let bubbleVisible = false;
   let bubbleReveal = 0;
   let railVisible = false;
@@ -172,13 +348,22 @@ function createEdgeDockController(deps) {
   let bubbleMotion = null;
   let railMotion = null;
   let railMotionTimer = null;
+  let railUnfurl = null;
+  let railUnfurlTimer = null;
+  // An unfurl asked for before the page loaded plays once it has: a window
+  // shown mid-motion would open on a rail already half grown.
+  let railUnfurlPending = false;
+  // Until the first cell list arrives the rail has nothing to size itself on,
+  // and a rail with no cells is only its two shoulders meeting. A reveal asked
+  // for before then is held and carried out with the first list.
+  let cellsReceived = false;
+  let heldReveal = null;
   let railHitPolygons = [];
   let railPointerMode = null;
   let placementOverride = null;
+  let handledDisplayId = null;
   let fullScreen = false;
   let fullScreenCheckedAt = -Infinity;
-  let ipcRegistered = false;
-  let displayListenersAttached = false;
   const shapes = { peek: null, rail: null, bubble: null };
   const nativeMaterial = { peek: false, rail: false, bubble: false };
   const glasses = { peek: null, rail: null, bubble: null };
@@ -238,8 +423,16 @@ function createEdgeDockController(deps) {
   function placement() {
     if (placementOverride) return placementOverride;
     const current = settings();
+    if (fixedDisplay) {
+      const displayId = String(fixedDisplay.id);
+      return {
+        side: edgeDockSideForMode(current, true), offset: null, floatingX: null,
+        ...current.edgeDockDisplayPlacements?.[displayId],
+        displayId
+      };
+    }
     return {
-      side: normalizeEdgeDockSide(current.edgeDockSide),
+      side: edgeDockSideForMode(current, false),
       offset: normalizeEdgeDockOffset(current.edgeDockOffset),
       floatingX: normalizeEdgeDockFloatingX(current.edgeDockFloatingX),
       displayId: normalizeEdgeDockDisplayId(current.edgeDockDisplayId)
@@ -247,6 +440,7 @@ function createEdgeDockController(deps) {
   }
 
   function display() {
+    if (fixedDisplay) return fixedDisplay;
     try {
       const displayId = normalizeEdgeDockDisplayId(placement().displayId);
       if (displayId) {
@@ -330,11 +524,15 @@ function createEdgeDockController(deps) {
     const trigger = edgeDockTriggerBounds({ workArea, displayBounds: current.bounds, side, railBounds: rail, metrics: m });
     const overshoot = edgeDockOvershootBounds({ side, triggerBounds: trigger, metrics: m });
     const zones = edgeDockHandleZones({ side, peekBounds: peek, metrics: m });
+    const height = Math.round(Math.min(bubbleHeight, maxCardHeight() ?? Infinity) * bubbleScale());
+    const historyAnchor = bubblePlaced?.cellId === cells[bubbleCell]?.id ? bubblePlaced?.historyAnchor : undefined;
     const bubble = bubbleCell !== null
-      ? edgeDockBubbleBounds({ railBounds: rail, cellIndex: bubbleCell, height: Math.round(Math.min(bubbleHeight, maxCardHeight() ?? Infinity) * bubbleScale()), workArea, side, metrics: { ...bm, bubbleWidth } })
+      ? edgeDockBubbleBounds({ railBounds: rail, cellIndex: bubbleCell, height,
+        anchorHeight: historyAnchor === undefined ? height : Math.round(historyAnchor * bubbleScale()),
+        workArea, side, metrics: { ...bm, bubbleWidth } })
       : null;
     const refresh = edgeDockRefreshBounds({ workArea, displayBounds: current.bounds, railBounds: rail, metrics: m });
-    return { side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, refresh };
+    return { displayId: current.id, side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, refresh };
   }
 
   function alive(win) {
@@ -372,7 +570,7 @@ function createEdgeDockController(deps) {
     const revealing = visible && !visibleTargets[surface];
     visibleTargets[surface] = visible;
     onWebSurfaceChanged();
-    const ignore = !(visible && (surface !== 'peek' || peekTakesPointer()));
+    const ignore = !visible || (surface === 'peek' && !peekTakesPointer()) || shapes[surface]?.staged === true;
     if (surface === 'peek') setPeekIgnoresMouse(win, ignore, visible);
     else if (surface === 'rail' && platform === 'darwin') syncRailPointer();
     else if (surface === 'bubble' && platform === 'darwin') syncBubblePointer();
@@ -390,8 +588,14 @@ function createEdgeDockController(deps) {
         && (surface === 'peek' || (surface === 'rail' && refreshVisible))) {
         windows.peek?.moveTop?.();
       }
-      if (visible) unpark(surface);
-    }, afterFade: visible ? undefined : () => park(surface) });
+      if (visible) {
+        unpark(surface);
+        setSurfaceHidden(surface, false);
+      }
+    }, afterFade: visible ? undefined : () => {
+      park(surface);
+      if (!visibleTargets[surface]) setSurfaceHidden(surface, true);
+    } });
     if (platform === 'win32') reorderBackdrops();
   }
 
@@ -557,11 +761,44 @@ function createEdgeDockController(deps) {
     return { ...layout, tops: toPage(layout.tops), heights: toPage(layout.heights), length: layout.length / scale };
   }
 
+  function glassVisible(surface) {
+    return (surface !== 'peek' || peekMode === 'refresh') && !surfaceHidden[surface];
+  }
+
+  function syncSurfaceGlass(surface) {
+    const glass = glasses[surface];
+    if (!glass) return;
+    const wanted = liquidGlass();
+    try {
+      glass.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, tintBackground: wanted?.tintBackground, visible: glassVisible(surface) });
+    } catch (error) {
+      logger(`[edge-dock] ${surface} Liquid Glass appearance failed: ${error.message}`);
+    }
+  }
+
+  function updateGlassAppearance() {
+    for (const surface of SURFACES) syncSurfaceGlass(surface);
+  }
+
+  function setSurfaceHidden(surface, hidden, force = false) {
+    const next = hidden === true;
+    const changed = surfaceHidden[surface] !== next;
+    surfaceHidden[surface] = next;
+    if (force || changed) syncSurfaceGlass(surface);
+    if ((force || changed) && ready[surface]) send(surface, 'edgeDock:visibility', { hidden: next });
+  }
+
+  function resolvedThemeColors() {
+    return themePalette(appearance, themePaletteKey(appearance, getSystemColorScheme()));
+  }
+
   function renderPayload(surface) {
     const side = layout()?.side || placement().side;
     const shapedGlass = nativeMaterial[surface] === true && glasses[surface] !== null
       && (surface !== 'peek' || peekMode === 'refresh');
-    const base = { surface, side, platform, osRelease: os.release(), appearance, glass: nativeMaterial[surface] === true, liquidGlass: shapedGlass, shape: shapes[surface], zoom: surface === 'bubble' ? bubbleScale() : dockScale() };
+    const base = { surface, side, platform, osRelease: os.release(),
+      appearance: { ...appearance, themeColors: resolvedThemeColors() },
+      glass: nativeMaterial[surface] === true, liquidGlass: shapedGlass, shape: shapes[surface], zoom: surface === 'bubble' ? bubbleScale() : dockScale() };
     if (surface === 'rail') {
       return {
         ...base,
@@ -573,6 +810,7 @@ function createEdgeDockController(deps) {
         // rather than `railVisible` because only the reveal renders: the page would
         // never be told about the retract, and would read the next reveal as no change.
         reveal: railReveal,
+        unfurling: railUnfurl !== null || railUnfurlPending,
         cellLayout: pageCellLayout(layout()?.rail?.cells)
       };
     }
@@ -658,6 +896,8 @@ function createEdgeDockController(deps) {
     if (mac) {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      // The dock is anchored to the screen edge, so it must not slide away with a Space.
+      keepStationaryAcrossSpaces(win);
       win.setHiddenInMissionControl?.(true);
     }
     if (macGlass) {
@@ -668,6 +908,8 @@ function createEdgeDockController(deps) {
         win.setVibrancy?.('hud');
       }
     }
+    // Each page draws against the geometry of its own display and surface.
+    win.webContents.setZoomMode('isolated');
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
     win.webContents.on('did-finish-load', () => {
@@ -675,6 +917,7 @@ function createEdgeDockController(deps) {
       if (mac) win.setBackgroundColor('#00000000');
       ready[surface] = true;
       lastSent[surface] = '';
+      if (surface === 'rail' && railUnfurlPending && railVisible) startRailUnfurl();
       render(surface);
       if (surface !== 'peek') setVisible(surface, surface === 'rail' ? railVisible : bubbleVisible, 0);
     });
@@ -684,8 +927,10 @@ function createEdgeDockController(deps) {
       backdrops.delete(win);
       if (windows[surface] === win) disposeGlass(surface, { windowClosed: true });
       if (windows[surface] === win) {
+        if (surface === 'bubble') spendTooltip.close();
         windows[surface] = null;
         ready[surface] = false;
+        surfaceHidden[surface] = surface !== 'peek';
         if (Object.hasOwn(parked, surface)) parked[surface] = false;
         onWebSurfaceChanged();
       }
@@ -730,7 +975,7 @@ function createEdgeDockController(deps) {
     const glass = glasses[surface];
     const wanted = liquidGlass();
     try {
-      glass.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, shape: { commands, width, height } });
+      glass.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, tintBackground: wanted?.tintBackground, visible: glassVisible(surface), shape: { commands, width, height } });
       return true;
     } catch (error) {
       logger(`[edge-dock] ${surface} Liquid Glass shape failed: ${error.message}`);
@@ -741,10 +986,13 @@ function createEdgeDockController(deps) {
   }
 
   function destroyWindows() {
+    spendTooltip.close();
     cancelBubbleMotion();
     bubbleFrame = null;
     bubblePointer.reset();
     cancelRailMotion();
+    cancelRailUnfurl();
+    heldReveal = null;
     railHitPolygons = [];
     railPointerMode = null;
     for (const surface of SURFACES) {
@@ -754,6 +1002,7 @@ function createEdgeDockController(deps) {
       windows[surface] = null;
       ready[surface] = false;
       visibleTargets[surface] = false;
+      surfaceHidden[surface] = surface !== 'peek';
       lastSent[surface] = '';
       if (alive(win)) {
         cancelFade(win);
@@ -800,7 +1049,7 @@ function createEdgeDockController(deps) {
         radius: m.bubbleRadius
       });
       // The silhouette and material use the same window-local card coordinates.
-      return commands.map(command => command.map((value, index) => index > 0 && index % 2 === 0 ? value + bounds.cardY : value));
+      return offsetY(commands, bounds.cardY);
     }
     if (surface === 'peek') {
       if (peekMode === 'refresh') return refreshCommands(bounds);
@@ -813,14 +1062,16 @@ function createEdgeDockController(deps) {
       };
       return { closed: peekCommands(options), outline: peekCommands({ ...options, open: true }) };
     }
-    const options = { width: bounds.width, height: bounds.height, side, floatingProgress: railMorphProgress(), shoulder: m.shoulder, radius: m.railRadius };
-    return { closed: railCommands(options), outline: railCommands({ ...options, open: true }) };
+    const length = railBodyLength(bounds.height);
+    const dy = (bounds.height - length) / 2;
+    const options = { width: bounds.width, height: length, side, floatingProgress: railMorphProgress(), shoulder: m.shoulder, radius: m.railRadius };
+    return { closed: offsetY(railCommands(options), dy), outline: offsetY(railCommands({ ...options, open: true }), dy) };
   }
 
   // Moves a surface and, when its silhouette changed, re-derives the shape: the
   // mask is applied in the same tick as the bounds change so the material is
   // never visible as a rectangle, and the renderer is re-rendered with the path.
-  function placeSurface(surface, bounds) {
+  function placeSurface(surface, bounds, fixedHost = false) {
     const win = windows[surface];
     if (!alive(win) || !bounds) return;
     if (parks(surface)) placed[surface] = { ...bounds };
@@ -831,23 +1082,43 @@ function createEdgeDockController(deps) {
     }
     const { x, y, width, height } = bounds;
     const previousBounds = win.getBounds();
-    if (previousBounds.x !== x || previousBounds.y !== y || previousBounds.width !== width || previousBounds.height !== height) {
-      win.setBounds({ x, y, width, height });
-    }
-    const side = layout()?.side || placement().side;
     const currentDisplay = display();
     const displayKey = `${currentDisplay?.id ?? ''}:${currentDisplay?.scaleFactor ?? ''}`;
-    const key = `${displayKey}:${side}:${surface === 'rail' ? railMorphProgress() : ''}:${width}x${height}:${bounds.tailY ?? ''}:${bounds.cardY ?? ''}:${bounds.cardHeight ?? ''}:${bounds.contentY ?? ''}:${bounds.contentHeight ?? ''}:${surface === 'peek' ? `${peekMode}${peekMode === 'handle' ? `:${handleSize().width}x${handleSize().length}` : ''}` : ''}`;
-    if (shapes[surface]?.key === key) return;
+    // At fractional scales Chromium can read back a DIP rect one off from the
+    // request. Treat the host as placed while it still reads back the same.
+    const applied = fixedHost ? fixedHostRequests.get(win) : null;
+    const hostInPlace = applied?.displayKey === displayKey && sameRect(applied.request, bounds)
+      && sameRect(applied.readback, previousBounds);
+    if (!fixedHost && surface === 'bubble') fixedHostRequests.delete(win);
+    if (!hostInPlace && !sameRect(previousBounds, bounds)) {
+      const request = { x, y, width, height };
+      win.setBounds(request);
+      if (fixedHost) fixedHostRequests.set(win, { displayKey, request, readback: win.getBounds() });
+    }
+    const side = layout()?.side || placement().side;
+    const key = `${displayKey}:${side}:${surface === 'rail' ? `${railMorphProgress()}${railUnfurl ? `:u${railBodyLength(height)}` : ''}` : ''}:${width}x${height}:${bounds.tailY ?? ''}:${bounds.cardY ?? ''}:${bounds.cardHeight ?? ''}:${bounds.contentY ?? ''}:${bounds.contentHeight ?? ''}:${surface === 'peek' ? `${peekMode}${peekMode === 'handle' ? `:${handleSize().width}x${handleSize().length}` : ''}` : ''}`;
+    const staged = bounds.staged === true;
+    const wasStaged = shapes[surface]?.staged === true;
+    const shapeKey = staged ? key + 'moving' : key;
+    if (shapes[surface]?.key === shapeKey) {
+      // The page kept its shape this frame, so the trailing glass catches up.
+      if (staged) backdrops.get(win)?.update(backdropShapes.get(win));
+      return;
+    }
     const built = commandsFor(surface, bounds, side);
     const closed = Array.isArray(built) ? built : built.closed;
     const outline = Array.isArray(built) ? built : built.outline;
     if (surface === 'rail' && platform === 'darwin') railHitPolygons = toPolygons(closed);
-    shapes[surface] = { key, width, height, d: toSvgPath(closed), outline: toSvgPath(outline),
+    shapes[surface] = { key: shapeKey, width, height, d: toSvgPath(closed), outline: toSvgPath(outline),
+      ...(staged ? { staged } : {}),
+      ...(surface === 'rail' && railUnfurl ? { body: railBody(height) } : {}),
       ...(surface === 'bubble' ? { contentBounds: { y: bounds.cardY, height: bounds.cardHeight },
         contentTarget: { y: bounds.contentY, height: bounds.contentHeight } } : {}) };
+    // Chromium presents the sent shape after the native underlay. While
+    // moving, give the helper the preceding frame. Flush on entry or rest.
+    const previousShape = staged && backdropShapes.get(win);
     backdropShapes.set(win, { key, commands: closed });
-    backdrops.get(win)?.update(backdropShapes.get(win));
+    backdrops.get(win)?.update(previousShape || backdropShapes.get(win));
     if (glasses[surface] && (surface !== 'peek' || peekMode === 'refresh') && shapeGlass(surface, closed, width, height)) {
       // Shaped Liquid Glass needs no mask.
     } else if (builtGlass && platform === 'darwin' && nativeMaterial[surface]) {
@@ -867,7 +1138,17 @@ function createEdgeDockController(deps) {
       let shaped = false;
       try {
         if (win.setShape && !(surface === 'bubble' && bubbleShapeFailed)) {
-          win.setShape(shapeRectsFromPolygons(toPolygons(closed), width, height));
+          // While moving over the rail, let Chromium clip the fill and reading in
+          // one frame. The stage itself must never intercept background clicks.
+          if (staged) {
+            if (!wasStaged) {
+              win.setIgnoreMouseEvents(true);
+              win.setShape([]);
+            }
+          } else {
+            win.setShape(shapeRectsFromPolygons(toPolygons(closed), width, height));
+            if (wasStaged) win.setIgnoreMouseEvents(!visibleTargets.bubble);
+          }
           shaped = true;
         }
       } catch (error) {
@@ -875,6 +1156,7 @@ function createEdgeDockController(deps) {
       }
       if (surface === 'bubble' && !shaped && !bubbleShapeFailed) {
         bubbleShapeFailed = true;
+        if (staged || wasStaged) win.setIgnoreMouseEvents(!visibleTargets.bubble);
         cancelBubbleMotion();
         // Remove any previously accepted region before using a small rectangle.
         try { win.setShape?.([]); } catch {
@@ -899,7 +1181,7 @@ function createEdgeDockController(deps) {
         syncPeekPointer();
       }
     }
-    if (surface === 'rail' && railMotion || surface === 'bubble' && bubbleMotion) {
+    if (surface === 'rail' && (railMotion || railUnfurl) || surface === 'bubble' && bubbleMotion) {
       // Geometry frames must not rebuild card content or remeasure plugins.
       lastSent[surface] = '';
       send(surface, 'edgeDock:shapeFrame', { shape: shapes[surface], side });
@@ -920,6 +1202,53 @@ function createEdgeDockController(deps) {
     clearInterval(railMotionTimer);
     railMotionTimer = null;
     railMotion = null;
+  }
+
+  // The silhouette's length while unfurling, in quarter pixels like the handle's
+  // growth. The window is already at its full size; only the shape (and with it
+  // the native mask) grows, so the cells never reflow mid-motion.
+  function railBodyLength(height) {
+    if (!railUnfurl) return height;
+    const m = metrics();
+    const seed = Math.min(height, (m.shoulder + m.railRadius) * 2);
+    if (railUnfurl.startedAt === null) return seed;
+    const t = Math.min(1, (Date.now() - railUnfurl.startedAt) / RAIL_UNFURL_MS);
+    return Math.round((seed + (height - seed) * (1 - Math.pow(1 - t, 3))) * 4) / 4;
+  }
+
+  // Where the grown body currently ends, for the page to fade its cells in at
+  // the same edges. Measured inside the shoulders, which hold no cells.
+  function railBody(height) {
+    const length = railBodyLength(height);
+    const inset = Math.min(metrics().shoulder, length / 2);
+    const top = (height - length) / 2 + inset;
+    return { top, bottom: top + length - inset * 2 };
+  }
+
+  function cancelRailUnfurl() {
+    clearInterval(railUnfurlTimer);
+    railUnfurlTimer = null;
+    railUnfurl = null;
+    railUnfurlPending = false;
+  }
+
+  function startRailUnfurl() {
+    cancelRailUnfurl();
+    if (prefersReducedMotion()) return;
+    if (!ready.rail) {
+      railUnfurlPending = true;
+      return;
+    }
+    railUnfurl = { reveal: railReveal, requestedAt: Date.now(), startedAt: null };
+    railUnfurlTimer = setInterval(() => {
+      const now = Date.now();
+      if (railUnfurl.startedAt === null && now - railUnfurl.requestedAt >= RAIL_UNFURL_PAINT_WAIT_MS) railUnfurl.startedAt = now;
+      if (railUnfurl.startedAt !== null && now - railUnfurl.startedAt >= RAIL_UNFURL_MS) cancelRailUnfurl();
+      positionRail();
+    }, FADE_STEP_MS);
+    // Shape the nub now, so the render that follows carries it rather than the
+    // full silhouette for a frame.
+    positionRail();
   }
 
   function animateRailPlacement(from, fromX) {
@@ -962,8 +1291,11 @@ function createEdgeDockController(deps) {
     for (const surface of SURFACES) windows[surface] = createSurface(surface, materialKey);
     intent.retract();
     // An always-visible dock stays revealed across a rebuild; the new rail
-    // window picks this up when its page finishes loading.
-    railVisible = intent.snapshot().revealed;
+    // window picks this up when its page finishes loading. Before the first
+    // cell list the reveal stays held, as revealRail holds it.
+    const revealed = intent.snapshot().revealed;
+    railVisible = revealed && cellsReceived;
+    if (revealed && !cellsReceived) heldReveal = { withHaptic: false };
     showPeek();
   }
 
@@ -1006,14 +1338,14 @@ function createEdgeDockController(deps) {
         nativeMaterial.peek = true;
         try {
           if (!glasses.peek) glasses.peek = createGlass(win);
-          glasses.peek.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, visible: true });
+          glasses.peek.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, tintBackground: liquidGlass()?.tintBackground, visible: glassVisible('peek') });
         } catch (error) {
           logger(`[edge-dock] refresh Liquid Glass unavailable: ${error.message}`);
           disposeGlass('peek');
           win.setVibrancy?.('hud');
         }
       } else {
-        try { glasses.peek?.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, visible: false }); }
+        try { glasses.peek?.update({ dark: liquidGlass()?.dark !== false, style: liquidGlass()?.style, tintOpacity: liquidGlass()?.tintOpacity, tintBackground: liquidGlass()?.tintBackground, visible: false }); }
         catch { disposeGlass('peek'); }
         win.setVibrancy?.('hud');
         nativeMaterial.peek = true;
@@ -1029,7 +1361,7 @@ function createEdgeDockController(deps) {
   function syncRefresh(current = layout()) {
     if (!current || !alive(windows.peek)) return;
     const visible = settings().edgeDockRefreshEnabled === true
-      && railVisible && !drag && !railMotion && canRefreshLimits() === true
+      && railVisible && !drag && !railMotion && !railUnfurl && canRefreshLimits() === true
       && (!alwaysVisible() || refreshHovered || refreshKeepsButtonVisible());
     if (!visible) {
       if (railMotion || !windows.peek.isVisible() || refreshVisible) {
@@ -1052,7 +1384,7 @@ function createEdgeDockController(deps) {
   }
 
   function positionRail(current = layout()) {
-    if (!current || !alive(windows.rail)) return;
+    if (!current || !alive(windows.rail)) return null;
     syncPageZoom();
     const rail = railMotion ? { ...current.rail, x: Math.round(railMotion.fromX + (current.rail.x - railMotion.fromX) * railMotionEase()) } : current.rail;
     placeSurface('rail', rail);
@@ -1060,11 +1392,17 @@ function createEdgeDockController(deps) {
     if (peekMode === 'handle' && !railVisible) placeSurface('peek', current.peek);
     if (railVisible) syncRefresh(current);
     if (bubbleCell !== null) placeBubble();
+    return current.displayId;
   }
 
   function revealRail(withHaptic = false) {
     const rail = windows.rail;
     if (!alive(rail)) return;
+    if (!cellsReceived) {
+      heldReveal = { withHaptic };
+      return;
+    }
+    heldReveal = null;
     // The flag flips before the render so this payload is the one that carries
     // the entrance; `entering` keeps the fade itself to the reveal.
     const entering = !railVisible;
@@ -1078,11 +1416,17 @@ function createEdgeDockController(deps) {
     if (entering) {
       railReveal += 1;
       hapticTarget = null;
+      // A reveal the pointer asked for answers at once; only a rail that
+      // appears by itself takes the time to unfurl.
+      if (alwaysVisible()) startRailUnfurl();
     }
     render('rail');
     positionRail();
     if (entering) {
-      setVisible('rail', true, FADE_IN_MS);
+      // The unfurl is the entrance: a nub fading in alongside it would spend the
+      // first, smallest frames all but invisible. One waiting on the page shows
+      // when the page loads (did-finish-load), already on its nub.
+      if (!railUnfurlPending) setVisible('rail', true, railUnfurl ? 0 : FADE_IN_MS);
       if (withHaptic) hapticTick('generic');
     }
     if (peekMode === 'handle') setPeekVisible(false, 0);
@@ -1091,6 +1435,8 @@ function createEdgeDockController(deps) {
 
   function retractRail() {
     const rail = windows.rail;
+    heldReveal = null;
+    cancelRailUnfurl();
     hideBubble();
     if (!alive(rail) || !railVisible) {
       showPeek();
@@ -1103,22 +1449,28 @@ function createEdgeDockController(deps) {
   }
 
   function showBubble(cellIndex) {
-    if (!bubbleVisible) bubbleReveal += 1;
+    if (bubbleCell !== cellIndex) spendTooltip.close();
+    if (!bubbleVisible) {
+      bubbleReveal += 1;
+      // A reveal starts transparent: placing it under a dismissal still fading
+      // out would move the previous reading to the new position.
+      if (alive(windows.bubble) && windows.bubble.getOpacity() > 0) setVisible('bubble', false, 0);
+    }
     bubbleCell = cellIndex;
     // Reopening the card that was last shown produces the same payload as the
     // one already sent, which the render de-duplication would swallow, and then
-    // nothing would ever report a size to reveal it. Send it again, and reveal
+    // nothing would ever report a size to reveal it. Send it again, and place it
     // straight away when the window is already sized for this card.
-    lastSent.bubble = '';
-    render('bubble');
-    render('rail');
     const cellId = cells[cellIndex]?.id;
-    if (cellId && bubblePlaced?.cellId === cellId) {
+    if (cellId && bubblePlaced?.cellId === cellId && bubblePlaced.historyAnchor === undefined) {
       bubbleHeight = bubblePlaced.height;
       placeBubble();
     }
-    // Positioned and revealed once the renderer reports its content height, so
-    // the card never appears at a stale size or position.
+    lastSent.bubble = '';
+    render('bubble');
+    render('rail');
+    // Positioned once the renderer reports its content height and revealed once
+    // that reading has painted, so the card never appears stale or empty.
   }
 
   function invalidateBubblePlacement() {
@@ -1133,10 +1485,12 @@ function createEdgeDockController(deps) {
   }
 
   function hideBubble() {
+    spendTooltip.close();
     cancelBubbleMotion();
     const bubble = windows.bubble;
     const hadCell = bubbleCell !== null;
     bubbleCell = null;
+    if (bubblePlaced?.historyAnchor !== undefined) bubblePlaced = null;
     if (hadCell) render('rail');
     if (!alive(bubble) || !bubbleVisible) return;
     bubbleVisible = false;
@@ -1150,9 +1504,22 @@ function createEdgeDockController(deps) {
     bubbleMotion = null;
   }
 
-  function paintBubble(frame, target = frame) {
+  function paintBubble(frame, target = frame, moving = false) {
+    // Resizing the transparent HWND can stall Chromium and expose unpainted rows.
+    // Keep its canvas stable, including across rapid reversals. If shaping failed
+    // the rectangular fallback must still fit the card.
+    const host = platform === 'win32' && !bubbleShapeFailed ? display()?.workArea : null;
+    if (host) {
+      const height = Math.min(frame.height, host.height);
+      const y = Math.max(host.y, Math.min(frame.y, host.y + host.height - height));
+      if (y !== frame.y || height !== frame.height) frame = { ...frame, y, height, tailY: frame.tailY + frame.y - y };
+    }
     bubbleFrame = frame;
-    placeSurface('bubble', { ...cardCanvasBounds(frame, target), tailY: frame.tailY });
+    const bounds = { ...cardCanvasBounds(frame, target), tailY: frame.tailY };
+    if (host) Object.assign(bounds, { y: host.y, height: host.height, cardY: frame.y - host.y, contentY: target.y - host.y });
+    // On entry return input to the exact native region, even mid-spring.
+    if (host && moving && !rectContains(frame, screen.getCursorScreenPoint())) bounds.staged = true;
+    placeSurface('bubble', bounds, Boolean(host));
     syncBubblePointer();
   }
 
@@ -1163,7 +1530,7 @@ function createEdgeDockController(deps) {
     // The silhouette and its shared content layer follow one spring.
     // Rapid retargets preserve the outline's velocity.
     advanceCardFrame(motion, elapsed, cardSpring, done);
-    paintBubble(motion.frame, motion.to);
+    paintBubble(motion.frame, motion.to, !done);
     if (done) cancelBubbleMotion();
   }
 
@@ -1175,7 +1542,7 @@ function createEdgeDockController(deps) {
     const keys = ['x', 'y', 'width', 'height', 'tailY'];
     if (bubbleMotion && keys.every(key => bubbleMotion.to[key] === target[key])) return;
     // Retarget from the painted frame, never from the previous destination.
-    // Only switches animate; live data/size updates on the same card stay direct.
+    // Card switches and history transitions animate. Live size updates stay direct at rest.
     const from = bubbleFrame || target;
     const moving = bubbleVisible && (animate || bubbleMotion) && !prefersReducedMotion() && !bubbleShapeFailed
       && keys.some(key => from[key] !== target[key]);
@@ -1191,10 +1558,9 @@ function createEdgeDockController(deps) {
     } else {
       paintBubble(target);
     }
-    if (!bubbleVisible) {
-      bubbleVisible = true;
-      setVisible('bubble', true, FADE_IN_MS);
-    }
+    // An opening card stays transparent until the page reports this reveal
+    // painted (edgeDock:bubblePainted). Fading in on the size report would
+    // present the window's previous frame, then an empty card, before the reading.
   }
 
   function applyEffects(effects, options = {}) {
@@ -1227,7 +1593,11 @@ function createEdgeDockController(deps) {
       syncRailPointer();
       syncBubblePointer();
       if (drag) {
+        spendTooltip.close();
         tickDrag(point, current);
+      } else if (!fixedDisplay && current && current.displayId !== handledDisplayId) {
+        // Recover when the saved display becomes available between display notifications.
+        onDisplayChange(null);
       } else if (current) {
         if (refreshFullScreen(Date.now())) {
           syncAlwaysVisible();
@@ -1235,8 +1605,10 @@ function createEdgeDockController(deps) {
           render('rail');
         }
         const { revealed, always, pinned } = intent.snapshot();
-        const trigger = revealed ? current.overshoot : current.trigger;
+        const trigger = revealed && (!fixedDisplay || rectContains(fixedDisplay.bounds, point))
+          ? current.overshoot : current.trigger;
         const bubbleRect = bubbleVisible ? bubbleFrame : null;
+        const inSpendTooltip = spendTooltip.track(point);
         const inRefresh = refreshVisible && rectContains(current.refresh, point);
         const inRefreshCorridor = refreshVisible && rectContains(edgeDockRefreshCorridor(current.rail, current.refresh), point);
         // On a full-height rail the button can share the bottom card's bounds.
@@ -1258,7 +1630,7 @@ function createEdgeDockController(deps) {
           // unreadable state is treated as held.
           inWake: !revealed && rectContains(current.wake, point) && primaryButtonDown() === false,
           inRail: revealed && (rectContains(current.rail, point) || inRefresh || inRefreshCorridor),
-          inBubble: Boolean(bubbleRect && rectContains(bubbleRect, point)),
+          inBubble: inSpendTooltip || Boolean(bubbleRect && rectContains(bubbleRect, point)),
           inCorridor: Boolean(bubbleRect && rectContains(edgeDockCorridorBounds(current.rail, bubbleRect), point)),
           cellIndex: revealed ? edgeDockCellAt(point, current.rail, cells.length, metrics()) : null
         };
@@ -1288,21 +1660,31 @@ function createEdgeDockController(deps) {
   }
 
   function tickDrag(point, current) {
+    const now = Date.now();
+    if (drag.releaseDeadline !== undefined) {
+      if (now >= drag.releaseDeadline) handleDragEnd();
+      return;
+    }
     // A moving window can lose renderer pointerup/capture. Both paint frames
     // and the fallback poll use the OS button state to finish the gesture.
     const buttonDown = primaryButtonDown();
     if (drag.captureLost && buttonDown === null) {
       handleDragEnd({ cancelled: true });
-    } else if (buttonDown === false && Date.now() - drag.startedAt > 80) {
-      handleDragEnd();
+    } else if (buttonDown === false && platform === 'darwin') {
+      // Freeze live cursor tracking, but let an in-flight pointerup supply the drop.
+      if (now - drag.startedAt > 80) drag.releaseDeadline = now + MAC_DRAG_RELEASE_GRACE_MS;
+    } else if (buttonDown === false && now - drag.startedAt > 80) {
+      handleDragEnd({ point });
     } else if (current) {
       followDrag(point, current);
     }
   }
 
   function followDrag(point, current) {
-    let targetDisplay;
-    try { targetDisplay = screen.getDisplayNearestPoint?.(point) || display(); } catch (_) { targetDisplay = display(); }
+    let targetDisplay = fixedDisplay;
+    if (!targetDisplay) {
+      try { targetDisplay = screen.getDisplayNearestPoint?.(point) || display(); } catch (_) { targetDisplay = display(); }
+    }
     // Sized for the display the rail is landing on, which can fit a different
     // size than the one it is leaving; the grab point is kept in page units so
     // it stays under the pointer at either size.
@@ -1335,37 +1717,50 @@ function createEdgeDockController(deps) {
     hideBubble();
     syncRefresh();
     intent.tick({ dragging: true }, Date.now());
+    onWebSurfaceChanged();
     schedulePoll();
   }
 
-  function handleDragEnd({ cancelled = false } = {}) {
+  function handleDragEnd({ cancelled = false, point } = {}) {
     if (!drag) return;
-    const current = layout();
-    if (!cancelled && current) followDrag(screen.getCursorScreenPoint(), current);
+    if (!cancelled && point) {
+      const current = layout();
+      if (current) followDrag(point, current);
+    }
     const gestureId = drag.gestureId;
     const final = cancelled ? null : placementOverride;
     drag = null;
     placementOverride = null;
+    if (platform === 'darwin') keepStationaryAcrossSpaces(windows.rail);
     if (cancelled) cancelRailMotion();
     if (final) {
-      try { onPlacementChange?.(final); } catch (error) { logger(`[edge-dock] placement save failed: ${error.message}`); }
+      try { onPlacementChange?.(final, { allDisplays: Boolean(fixedDisplay) }); } catch (error) { logger(`[edge-dock] placement save failed: ${error.message}`); }
     }
     applyEffects(intent.setAlways(alwaysVisible()));
     send('rail', 'edgeDock:dragEnded', cancelled ? { gestureId, cancelled: true } : { gestureId });
-    positionRail();
+    const displayId = positionRail();
+    if (!fixedDisplay && displayId !== null && displayId !== handledDisplayId && final?.displayId === String(displayId)) {
+      // The drop already placed the rail. Apply the target's visibility without cancelling its morph.
+      if (refreshFullScreen(Date.now(), true)) syncAlwaysVisible();
+      handledDisplayId = displayId;
+    }
     render('rail');
     render('peek');
+    // Dragging suspends foreground plugin demand even when the render payload is unchanged.
+    onWebSurfaceChanged();
   }
 
-  function registerIpc() {
-    if (ipcRegistered) return;
-    ipcRegistered = true;
-    ipcMain.on('edgeDock:ready', (event) => {
+  function registerIpc(ipc) {
+    ipc.on('edgeDock:ready', (event) => {
       const surface = surfaceFor(event.sender);
       if (!surface) return;
       if (platform === 'darwin') windows[surface].setBackgroundColor('#00000000');
       ready[surface] = true;
+      // The page can report ready before did-finish-load; start a waiting unfurl
+      // here so the paint it is about to report has an unfurl to start.
+      if (surface === 'rail' && railUnfurlPending && railVisible) startRailUnfurl();
       render(surface);
+      setSurfaceHidden(surface, surfaceHidden[surface], true);
       if (surface === 'bubble') send('bubble', 'edgeDock:limitProbes', limitProbes());
     });
     // Clicks no longer pin the rail: that state had no clear meaning next to
@@ -1373,7 +1768,7 @@ function createEdgeDockController(deps) {
     // click on the peek handle reveals the rail; a click on a cell opens its
     // card at once; a click on the live-rate readout switches tok/s and TPM,
     // the same toggle the widget's own rate readout offers.
-    ipcMain.on('edgeDock:click', (event, payload) => {
+    ipc.on('edgeDock:click', (event, payload) => {
       const surface = surfaceFor(event.sender);
       if (surface === 'peek') {
         if (peekMode !== 'handle') return;
@@ -1394,7 +1789,7 @@ function createEdgeDockController(deps) {
         showBubble(index);
       }
     });
-    ipcMain.on('edgeDock:pointer', (event) => {
+    ipc.on('edgeDock:pointer', (event) => {
       const surface = surfaceFor(event.sender);
       if (surface === 'rail') { syncRailPointer(); return; }
       if (surface === 'bubble') { syncBubblePointer(); return; }
@@ -1402,14 +1797,24 @@ function createEdgeDockController(deps) {
       const current = layout();
       if (current) trackHandlePointer(screen.getCursorScreenPoint(), current);
     });
-    ipcMain.removeHandler('edgeDock:refreshLimits');
-    ipcMain.on('edgeDock:peekPainted', (event, payload) => {
+    ipc.on('edgeDock:railPainted', (event, payload) => {
+      if (surfaceFor(event.sender) !== 'rail' || railUnfurl?.startedAt !== null || payload?.reveal !== railUnfurl.reveal) return;
+      railUnfurl.startedAt = Date.now();
+    });
+    ipc.on('edgeDock:bubblePainted', (event, payload) => {
+      if (surfaceFor(event.sender) !== 'bubble' || bubbleVisible || !railVisible || bubbleCell === null
+        || payload?.reveal !== bubbleReveal || payload.cellId !== cells[bubbleCell]?.id
+        || bubblePlaced?.cellId !== payload.cellId) return;
+      bubbleVisible = true;
+      setVisible('bubble', true, FADE_IN_MS);
+    });
+    ipc.on('edgeDock:peekPainted', (event, payload) => {
       if (surfaceFor(event.sender) !== 'peek' || !peekPaintPending
         || payload?.mode !== peekMode || payload?.shapeKey !== shapes.peek?.key) return;
       peekPaintPending = false;
       setVisible('peek', peekTargetVisible, FADE_IN_MS);
     });
-    ipcMain.handle('edgeDock:refreshLimits', async (event) => {
+    ipc.handle('edgeDock:refreshLimits', async (event) => {
       if (surfaceFor(event.sender) !== 'peek' || peekMode !== 'refresh' || !refreshVisible || peekPaintPending
         || settings().edgeDockRefreshEnabled !== true || canRefreshLimits() !== true || !onRefreshLimits) return { ok: false, error: 'Not refreshable' };
       // A rebuilt renderer can join the same backend request. Bind its busy and
@@ -1437,30 +1842,42 @@ function createEdgeDockController(deps) {
           });
       }
       return refreshInFlight;
-    });
-    ipcMain.on('edgeDock:dragStart', (event, payload) => {
+    }, { ok: false, error: 'Not refreshable' });
+    ipc.on('edgeDock:dragStart', (event, payload) => {
       if (surfaceFor(event.sender) !== 'rail') return;
       handleDragStart(payload?.grabOffsetY, payload?.grabOffsetX, payload?.gestureId);
     });
-    ipcMain.on('edgeDock:dragFrame', (event, payload) => {
+    ipc.on('edgeDock:dragFrame', (event, payload) => {
       if (platform !== 'win32' || surfaceFor(event.sender) !== 'rail' || !drag || drag.gestureId !== payload?.gestureId) return;
       tickDrag(screen.getCursorScreenPoint(), layout());
     });
-    ipcMain.on('edgeDock:cardFrame', (event, payload) => {
+    ipc.on('edgeDock:cardFrame', (event, payload) => {
       if (surfaceFor(event.sender) === 'bubble') cardFrameDriver.frame(payload?.motionId);
     });
-    ipcMain.on('edgeDock:dragEnd', (event) => {
-      if (surfaceFor(event.sender) !== 'rail') return;
-      handleDragEnd();
-    });
-    ipcMain.on('edgeDock:dragCaptureLost', (event, payload) => {
+    ipc.on('edgeDock:dragEnd', (event, payload) => {
       if (surfaceFor(event.sender) !== 'rail' || !drag || drag.gestureId !== payload?.gestureId) return;
+      if (platform !== 'darwin') {
+        handleDragEnd({ point: screen.getCursorScreenPoint() });
+        return;
+      }
+      const { x, y } = payload?.releasePoint || {};
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        drag.releaseDeadline ??= Date.now() + MAC_DRAG_RELEASE_GRACE_MS;
+        return;
+      }
+      // Match macOS's integer cursor coordinates while dragging so a
+      // fractional pointerup at the same position does not shift the rail.
+      handleDragEnd({ point: { x: Math.trunc(x), y: Math.trunc(y) } });
+    });
+    ipc.on('edgeDock:dragCaptureLost', (event, payload) => {
+      if (surfaceFor(event.sender) !== 'rail' || !drag || drag.gestureId !== payload?.gestureId) return;
+      if (drag.releaseDeadline !== undefined) return;
       drag.captureLost = true;
       // Without capture or a readable native button state, a release outside
       // the clamped rail cannot be observed. Cancel instead of following forever.
       if (primaryButtonDown() === null) handleDragEnd({ cancelled: true });
     });
-    ipcMain.on('edgeDock:bubbleSize', (event, payload) => {
+    ipc.on('edgeDock:bubbleSize', (event, payload) => {
       if (surfaceFor(event.sender) !== 'bubble') return;
       const cellId = String(payload?.cellId || '');
       if (bubbleCell === null || cells[bubbleCell]?.id !== cellId) return;
@@ -1471,11 +1888,49 @@ function createEdgeDockController(deps) {
       // Store the clamped height: reopening this card restores it verbatim, so
       // keeping the raw value here would place a card taller than the work area.
       const switched = bubblePlaced?.cellId !== cellId;
-      bubblePlaced = { cellId, height: bubbleHeight };
-      placeBubble({ animate: switched });
+      // Grow from the original top when there is room below the quota card.
+      const wasExpanded = !switched && bubblePlaced.historyAnchor !== undefined;
+      const historyAnchor = !switched && payload.historyExpanded === true
+        ? bubblePlaced.historyAnchor ?? bubblePlaced.height : undefined;
+      bubblePlaced = { cellId, height: bubbleHeight, ...(historyAnchor === undefined ? {} : { historyAnchor }) };
+      const expanded = historyAnchor !== undefined;
+      placeBubble({ animate: switched || wasExpanded !== expanded || (expanded && payload.historyAnimating === true) });
       render('bubble');
     });
-    ipcMain.on('edgeDock:toggleRateMode', (event) => {
+    ipc.on('edgeDock:showSpendTooltip', (event, payload) => {
+      if (!bubbleVisible || surfaceFor(event.sender) !== 'bubble') return;
+      const cell = cells[bubbleCell];
+      if (cell?.provider !== 'thirdparty' || payload?.cellId !== cell.id) return;
+      const workArea = display()?.workArea;
+      if (workArea) spendTooltip.open(windows.bubble, workArea, payload, screen.getCursorScreenPoint(), resolvedThemeColors());
+    });
+    ipc.on('edgeDock:hideSpendTooltip', event => {
+      if (surfaceFor(event.sender) === 'bubble') spendTooltip.close();
+    });
+    function currentHistoryAccount(sender, request) {
+      if (surfaceFor(sender) !== 'bubble' || typeof request?.key !== 'string' || request.key.length > 2048) return null;
+      const { key, cellId, reveal, interactive } = request;
+      const cell = cells[bubbleCell];
+      const mode = settings().edgeDockHistoryOpenMode;
+      if (!bubbleVisible || bubbleReveal !== reveal || cell?.kind !== 'provider' || cell.id !== cellId
+        || mode === 'off' || (mode === 'click' && interactive !== true)) return null;
+      return cell.accounts.find(({ record }) => record && historyRowKey(record) === key)?.record;
+    }
+    ipc.handle('edgeDock:readLimitHistory', async (event, request) => {
+      if (!readLimitHistory || !currentHistoryAccount(event.sender, request)) return null;
+      try {
+        const history = await readLimitHistory(request.key);
+        return currentHistoryAccount(event.sender, request) ? history : null;
+      } catch (error) {
+        logger(`[edge-dock] quota history read failed: ${error.message}`);
+        return null;
+      }
+    }, null);
+    ipc.on('edgeDock:rememberLimitHistoryWindow', (event, request) => {
+      const account = currentHistoryAccount(event.sender, request);
+      if (account) rememberLimitHistoryWindow?.(account.provider, request.windowKey);
+    });
+    ipc.on('edgeDock:toggleRateMode', (event) => {
       if (surfaceFor(event.sender) !== 'bubble') return;
       try { onToggleRateMode?.(); } catch (error) { logger(`[edge-dock] rate mode toggle failed: ${error.message}`); }
     });
@@ -1484,8 +1939,7 @@ function createEdgeDockController(deps) {
     // re-projects the cards as soon as the credential swap lands; quota refresh
     // continues in the background. The renderer only reports intent and gets
     // the swap outcome back so the button can leave its in-flight label.
-    ipcMain.removeHandler('edgeDock:switchCodexAccount');
-    ipcMain.handle('edgeDock:switchCodexAccount', async (event, payload) => {
+    ipc.handle('edgeDock:switchCodexAccount', async (event, payload) => {
       if (surfaceFor(event.sender) !== 'bubble') return { ok: false, error: 'Unknown surface' };
       const accountId = String(payload?.accountId || '').trim();
       if (!accountId) return { ok: false, error: 'Missing account' };
@@ -1499,11 +1953,10 @@ function createEdgeDockController(deps) {
         logger(`[edge-dock] codex account switch failed: ${error.message}`);
         return { ok: false, error: error?.message || 'Switch failed' };
       }
-    });
+    }, { ok: false, error: 'Unknown surface' });
     // A quota row's refresh button. The renderer names the row's provider and
     // account; the main process decides what that may narrow the probe to.
-    ipcMain.removeHandler('edgeDock:refreshLimitAccount');
-    ipcMain.handle('edgeDock:refreshLimitAccount', async (event, payload) => {
+    ipc.handle('edgeDock:refreshLimitAccount', async (event, payload) => {
       if (surfaceFor(event.sender) !== 'bubble' || !onRefreshLimitAccount) return { ok: false, error: 'Unknown surface' };
       try {
         return await onRefreshLimitAccount(payload?.provider, payload?.account);
@@ -1511,29 +1964,35 @@ function createEdgeDockController(deps) {
         logger(`[edge-dock] limits account refresh failed: ${error.message}`);
         return { ok: false, error: error?.message || 'Refresh failed' };
       }
-    });
+    }, { ok: false, error: 'Unknown surface' });
     // The forecast row on the card is the Limits page's row, link and all. The
     // renderer reports the intent rather than a URL, so the dock's bridge stays
     // a list of named actions instead of gaining a general "open anything" verb.
-    ipcMain.on('edgeDock:openResetForecastSource', (event) => {
+    ipc.on('edgeDock:openResetForecastSource', (event) => {
       if (surfaceFor(event.sender) !== 'bubble') return;
       try { onOpenResetForecastSource?.(); } catch (error) {
         logger(`[edge-dock] opening the reset forecast source failed: ${error.message}`);
       }
     });
-    ipcMain.on('edgeDock:dismiss', (event) => {
+    ipc.on('edgeDock:dismiss', (event) => {
       if (!surfaceFor(event.sender)) return;
       applyEffects(intent.retract());
     });
   }
 
-  function onDisplayChange() {
+  function onDisplayChange(nextDisplay) {
     if (!running) return;
-    cancelRailMotion();
+    const geometryChanged = !fixedDisplay || fixedDisplay.scaleFactor !== nextDisplay.scaleFactor
+      || !sameRect(fixedDisplay.bounds, nextDisplay.bounds) || !sameRect(fixedDisplay.workArea, nextDisplay.workArea);
+    fixedDisplay = nextDisplay;
+    if (geometryChanged) cancelRailMotion();
     repark();
-    if (bubbleCell !== null) invalidateBubblePlacement();
-    positionRail();
-    if (bubbleCell !== null) render('bubble');
+    let displayId = null;
+    if (geometryChanged) {
+      if (bubbleCell !== null) invalidateBubblePlacement();
+      displayId = positionRail();
+      if (bubbleCell !== null) render('bubble');
+    }
     // The dock may now sit on another display (a removed one falls back to the
     // primary), so the cached full-screen state can describe the wrong screen.
     if (refreshFullScreen(Date.now(), true)) {
@@ -1541,14 +2000,7 @@ function createEdgeDockController(deps) {
       render('rail');
     }
     if (!railVisible) showPeek();
-  }
-
-  function attachDisplayListeners() {
-    if (displayListenersAttached) return;
-    displayListenersAttached = true;
-    for (const event of ['display-metrics-changed', 'display-added', 'display-removed']) {
-      screen.on(event, onDisplayChange);
-    }
+    handledDisplayId = displayId;
   }
 
   function start() {
@@ -1557,12 +2009,6 @@ function createEdgeDockController(deps) {
       return;
     }
     running = true;
-    if (platform === 'win32') {
-      powerMonitor?.on('resume', onWake);
-      powerMonitor?.on('unlock-screen', onWake);
-    }
-    registerIpc();
-    attachDisplayListeners();
     buildWindows();
     schedulePoll();
   }
@@ -1587,31 +2033,19 @@ function createEdgeDockController(deps) {
     reorderBackdrops();
   }
 
-  function onWake() {
-    clearTimeout(wakeTopmostTimer);
-    restoreWindowsTopmost();
-    // The shell can finish restoring windows after the power event. One bounded
-    // follow-up also coalesces resume/unlock events; no permanent raise loop.
-    wakeTopmostTimer = setTimeout(() => {
-      wakeTopmostTimer = null;
-      restoreWindowsTopmost();
-    }, WAKE_TOPMOST_RETRY_MS);
-  }
-
   function stop() {
     running = false;
-    if (platform === 'win32') {
-      powerMonitor?.removeListener('resume', onWake);
-      powerMonitor?.removeListener('unlock-screen', onWake);
-    }
-    clearTimeout(wakeTopmostTimer);
-    wakeTopmostTimer = null;
     refreshFeedbackUntil = 0;
     refreshFeedbackWindow = null;
     clearTimeout(pollTimer);
     pollTimer = null;
     drag = null;
     placementOverride = null;
+    handledDisplayId = null;
+    // Forget always-visible too: an always-visible rail ignores a retract, and
+    // a restart (such as unlocking the screen) would otherwise find it already
+    // revealed and show it without the unfurl it plays at launch.
+    intent.setAlways(false);
     intent.retract();
     fullScreen = false;
     fullScreenCheckedAt = -Infinity;
@@ -1619,6 +2053,10 @@ function createEdgeDockController(deps) {
   }
 
   return {
+    registerIpc,
+    onDisplayChange,
+    restoreWindowsTopmost,
+    ownsSender: (sender) => surfaceFor(sender) !== null,
     setLimitProbes(probes) {
       if (running) send('bubble', 'edgeDock:limitProbes', probes);
     },
@@ -1637,29 +2075,37 @@ function createEdgeDockController(deps) {
     sync() {
       previewScale = null;
       previewBubbleScale = null;
-      if (!canUseEdgeDock(settings(), platform)) {
-        if (running) stop();
-        return;
-      }
       start();
+      updateGlassAppearance();
       syncPageZoom();
       refreshFullScreen(Date.now(), true);
       syncAlwaysVisible();
       if (!drag) {
-        positionRail();
+        const displayId = positionRail();
         showPeek();
+        // Only seed the initial display here. A later switch still needs onDisplayChange.
+        handledDisplayId ??= displayId;
       }
       for (const surface of SURFACES) render(surface);
     },
     setCells(nextCells) {
       const next = Array.isArray(nextCells) ? nextCells : [];
-      if (JSON.stringify(next) === JSON.stringify(cells)) return;
+      // The first list counts even when it matches the empty default: it is what
+      // a held reveal waits for.
+      const first = !cellsReceived;
+      cellsReceived = true;
+      if (!first && JSON.stringify(next) === JSON.stringify(cells)) return;
       const previousCells = cells;
       const focusedId = bubbleCell !== null ? previousCells[bubbleCell]?.id || null : null;
       const placedId = bubblePlaced?.cellId || null;
       const previous = cells.map((cell) => cell.id).join(',');
       cells = next;
       if (!running) return;
+      if (heldReveal) {
+        // Laid out on these cells as it shows, so it never opens at a guess.
+        revealRail(heldReveal.withHaptic);
+        return;
+      }
       const structural = previous !== cells.map((cell) => cell.id).join(',');
       if (placedId) {
         const before = previousCells.find((cell) => cell.id === placedId);
@@ -1703,23 +2149,20 @@ function createEdgeDockController(deps) {
         }
       } else appearance = nextAppearance || {};
       if (!running) return;
-      const wanted = liquidGlass();
-      for (const surface of SURFACES) {
-        try {
-          glasses[surface]?.update({ dark: wanted?.dark !== false, style: wanted?.style, tintOpacity: wanted?.tintOpacity, visible: surface !== 'peek' || peekMode === 'refresh' });
-        } catch (error) {
-          logger(`[edge-dock] ${surface} Liquid Glass appearance failed: ${error.message}`);
-        }
-      }
+      updateGlassAppearance();
       for (const surface of SURFACES) render(surface);
     },
-    isRunning: () => running,
+    notifyHistoryChanged() {
+      if (bubbleVisible && cells[bubbleCell]?.kind === 'provider' && settings().edgeDockHistoryOpenMode !== 'off') {
+        send('bubble', 'edgeDock:limitHistoryChanged');
+      }
+    },
     limitsVisible: () => running && (alwaysVisible() || railVisible || bubbleVisible),
     webSurface: (host) => {
       const kind = ['rail', 'bubble'].find(key => windows[key]?.webContents === host);
       return kind ? { kind, visible: running && !drag && visibleTargets[kind] === true && (kind === 'rail' ? railVisible : bubbleVisible) } : null;
     },
-    owns: (win) => Boolean(win) && SURFACES.some((surface) => windows[surface] === win),
+    owns: (win) => Boolean(win) && (spendTooltip.owns(win) || SURFACES.some((surface) => windows[surface] === win)),
     stop
   };
 }

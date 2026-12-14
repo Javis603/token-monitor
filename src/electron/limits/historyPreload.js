@@ -29,5 +29,6 @@ contextBridge.exposeInMainWorld('limitsHistory', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('limitsHistory:render', listener);
     return () => ipcRenderer.removeListener('limitsHistory:render', listener);
-  }
+  },
+  rememberWindow: (provider, windowKey) => ipcRenderer.send('limitsHistory:rememberWindow', provider, windowKey)
 });

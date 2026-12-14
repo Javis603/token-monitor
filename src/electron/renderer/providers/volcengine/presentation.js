@@ -9,6 +9,9 @@
 
   return /** @satisfies {import('../../limits/presentationPolicies').PresentationPolicy} */ ({
     sourceLabel: source => source === 'cli' ? 'arkcli' : '',
-    statusLabels: { unauthorized: "Update API key", notConfigured: "Add API key" }
+    statusLabels: {
+      unauthorized: 'Update API key',
+      notConfigured: source => source === 'cli' ? 'Check arkcli login and plan' : 'Add API key'
+    }
   });
 });

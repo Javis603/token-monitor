@@ -115,6 +115,16 @@ for (const arch of ['arm64', 'x64']) {
     assert.equal(native.calls().some((call) => /makeKey|makeMain|setContentView/.test(call.selector)), false);
   });
 
+  test(`${arch}: Regular tint follows the active background at the same strength`, () => {
+    const native = bridge(arch);
+    const glass = native.create();
+    glass.update({ dark: false, style: 'regular', tintOpacity: 0.79, tintBackground: '#ffffff' });
+    glass.update({ dark: true, style: 'regular', tintOpacity: 0.79, tintBackground: '#003366' });
+    glass.update({ dark: true, style: 'clear', tintOpacity: 0.79, tintBackground: '#003366' });
+    assert.deepEqual(native.calls().filter(call => call.selector === 'colorWithSRGBRed:green:blue:alpha:')
+      .map(call => call.parameters), [[1, 1, 1, 0.79], [0, 0.2, 0.4, 0.79], [0, 0, 0, 0.79]]);
+  });
+
   test(`${arch}: tint updates without a style change and zero restores the system tint`, () => {
     const native = bridge(arch);
     const glass = native.create();

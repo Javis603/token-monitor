@@ -376,7 +376,6 @@ function subscriptionFixture(t, listedThreads) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const sockets = [];
   const source = createLocalUsageSource({ store }, {
-    shouldYield: () => false,
     localExecutorIds: () => new Set(['executor-local']),
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket() {
@@ -781,7 +780,8 @@ for (const [protocol, executorCommand] of [
   });
 }
 
-test('a live notification drives the real collector debounce and exact warm period update', { timeout: 5000 }, async (t) => {
+// Usually under 1s; overloaded Windows runners have taken over 8s here.
+test('a live notification drives the real collector debounce and exact warm period update', { timeout: 20000 }, async (t) => {
   const { home, env, store } = fixture(t);
   const socket = new FakeSocket();
   const sourceModule = require('../../src/shared/providers/codex/localUsageSource');
@@ -821,7 +821,6 @@ test('a live notification drives the real collector debounce and exact warm peri
   await runtime.whenIdle();
   await source.whenIdle();
   assert.equal(scans, 3);
-  assert.equal(store.agentObserverRequested(), true);
   socket.notify('thread/tokenUsage/updated', { threadId: ID, turnId: 'baseline', tokenUsage: { last: LAST, total: TOTAL } });
   socket.notify('thread/tokenUsage/updated', { threadId: ID, turnId: 'turn-1', tokenUsage: { last: LAST, total: addCounters(TOTAL, LAST) } });
   const summary = await received;
@@ -832,10 +831,9 @@ test('a live notification drives the real collector debounce and exact warm peri
   runtime.stop();
   await runtime.whenIdle();
   assert.equal(runtime.getDiagnostics().codexLocalUsage.state, 'stopped');
-  assert.equal(store.agentObserverRequested(), false);
 });
 
-test('visibility switches preserve the live subscription and fence an in-flight visible result', { timeout: 5000 }, async (t) => {
+test('visibility switches preserve the live subscription and fence an in-flight visible result', { timeout: 20000 }, async (t) => {
   const { home, env, store } = fixture(t);
   const socket = new FakeSocket();
   const sourceModule = require('../../src/shared/providers/codex/localUsageSource');
@@ -1010,7 +1008,6 @@ for (const [protocol, executorCommand] of [
     const sockets = [];
     const source = createLocalUsageSource({ store }, {
       pollMs: 5, idlePollMs: 5,
-      shouldYield: () => false,
       localExecutorIds: () => executorIdsFromProcesses(executorCommand),
       readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
       makeSocket() {
@@ -1048,12 +1045,11 @@ for (const [protocol, executorCommand] of [
   });
 }
 
-test('an enabled source without a local executor never opens a socket; agent ownership avoids probes', async (t) => {
+test('an enabled source without a local executor never opens a socket; a busy observer lease avoids probes', async (t) => {
   const { store } = fixture(t);
   let scans = 0;
   let sockets = 0;
   const deps = {
-    shouldYield: () => false,
     localExecutorIds: () => { scans += 1; return new Set(); },
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket: () => { sockets += 1; return { socket: new FakeSocket() }; }
@@ -1064,7 +1060,8 @@ test('an enabled source without a local executor never opens a socket; agent own
   assert.equal(scans, 1);
   assert.equal(sockets, 0);
   source.stop();
-  const standby = createLocalUsageSource({ store }, { ...deps, shouldYield: () => true });
+  assert.equal(store.claimObserver('another-observer'), true);
+  const standby = createLocalUsageSource({ store }, deps);
   standby.start();
   await standby.whenIdle();
   assert.equal(standby.getDiagnostics().state, 'standby');
@@ -1080,7 +1077,6 @@ test('an inconclusive executor probe retains the active local usage connection',
   const source = createLocalUsageSource({ store }, {
     pollMs: 5,
     idlePollMs: 30000,
-    shouldYield: () => false,
     localExecutorIds: () => (++scans === 1 ? new Set(['executor-local']) : null),
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket: () => { queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return { socket }; },
@@ -1169,11 +1165,10 @@ test('separate processes serialize duplicate ledger updates and transfer ownersh
   assert.equal(await rpc(children[1], { method: 'observe', event: event() }), false);
 });
 
-test('live model attribution requires a turn-linked event rather than the thread current model', async (t) => {
+test('live model attribution prefers a turn-linked reroute and otherwise uses the thread model', async (t) => {
   const { store } = fixture(t);
   const socket = new FakeSocket();
   const source = createLocalUsageSource({ store }, {
-    shouldYield: () => false,
     localExecutorIds: () => new Set(['executor-local']),
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket: () => { queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return { socket }; },
@@ -1196,7 +1191,23 @@ test('live model attribution requires a turn-linked event rather than the thread
     threadId: ID, turn: { id: 'turn-nested' },
     tokenUsage: { last: LAST, total: addCounters(addCounters(next, LAST), LAST) }
   });
-  assert.deepEqual(store.rows().map((row) => row.model), ['unknown', 'confirmed-model', 'nested-model']);
+  assert.deepEqual(store.rows().map((row) => row.model), [LOCAL.model, 'confirmed-model', 'nested-model']);
+});
+
+test('Work usage follows the thread model refreshed by discovery between turns', async (t) => {
+  const web = { ...LOCAL, id: 'local-web-task', name: null, originator: 'codex_work_web', threadSource: 'user' };
+  const f = subscriptionFixture(t, [web]);
+  f.source.start();
+  await f.settle();
+  const socket = f.sockets[0];
+  const notify = (turnId, total) => socket.notify('thread/tokenUsage/updated', { threadId: web.id, turnId, tokenUsage: { last: LAST, total } });
+  notify('baseline', TOTAL);
+  const next = addCounters(TOTAL, LAST);
+  notify('turn-configured', next);
+  socket.threads = [{ ...web, model: 'gpt-switched' }];
+  await f.tick();
+  notify('turn-switched', addCounters(next, LAST));
+  assert.deepEqual(f.store.rows().map((row) => [row.turnId, row.model]), [['turn-configured', LOCAL.model], ['turn-switched', 'gpt-switched']]);
 });
 
 test('native replacement removes previously observed Dots usage from retained daily history', async (t) => {

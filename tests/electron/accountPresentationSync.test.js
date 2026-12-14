@@ -5,8 +5,8 @@ const { createAccountPresentationSync } = require('../../src/electron/limits/acc
 const { normalizeSharedSyncValue } = require('../../src/shared/syncContent');
 const { accountName, applyAccountOrder } = require('../../src/electron/renderer/limits/accountSlotsPanel');
 const value = () => ({ deepseek: { labels: { a: 'Personal' }, order: ['a', 'b'] } });
-function fixture({ mode = 'client', status = 200, cache = '', document = { revision: 0, value: null }, conflict = false, localLabels = [] } = {}) {
-  let local = value();
+function fixture({ mode = 'client', status = 200, cache = '', document = { revision: 0, value: null }, conflict = false, provider = 'deepseek', localLabels = [] } = {}) {
+  let local = { [provider]: value().deepseek };
   const calls = [];
   const runtime = createAccountPresentationSync({
     getContext: () => ({ mode, url: 'https://hub' }), identity: () => 'hub',
@@ -18,7 +18,7 @@ function fixture({ mode = 'client', status = 200, cache = '', document = { revis
       if (method === 'GET') return { status: 200, body: structuredClone(document) };
       if (conflict) {
         conflict = false;
-        document = { revision: 2, value: { deepseek: { labels: { c: 'Remote' }, order: ['c', 'a', 'b'] } } };
+        document = { revision: 2, value: { [provider]: { labels: { c: 'Remote' }, order: ['c', 'a', 'b'] } } };
         return { status: 409 };
       }
       document = { revision: document.revision + 1, value: body.value };
@@ -44,6 +44,13 @@ test('409 refetches and replays rename and move while preserving remote names', 
   assert.deepEqual(f.local().deepseek, { labels: { c: 'Remote', a: 'Work' }, order: ['b', 'a', 'c'] });
   assert.deepEqual(f.calls.map(call => call.method), ['GET', 'PUT', 'GET', 'PUT']);
   assert.equal(f.calls.at(-1).body.baseRevision, 2);
+});
+test('a plan label edit keeps the account name and order after a conflict', async () => {
+  const f = fixture({ conflict: true, provider: 'antigravity' });
+  await f.runtime.publish([{ provider: 'antigravity', type: 'planLabel', key: 'c', label: 'Custom plan' }]);
+  assert.deepEqual(f.local().antigravity, { labels: { a: 'Personal', c: 'Remote' }, order: ['c', 'a', 'b'], planLabels: { c: 'Custom plan' } });
+  await f.runtime.publish([{ provider: 'antigravity', type: 'rename', key: 'c', label: 'New name' }]);
+  assert.deepEqual(f.local().antigravity, { labels: { a: 'Personal', c: 'New name' }, order: ['c', 'a', 'b'], planLabels: { c: 'Custom plan' } });
 });
 test('only a never-written document accepts a local seed; caches and clears never reseed', async () => {
   const fresh = fixture(); await fresh.runtime.refresh(); assert.equal(fresh.calls.length, 2);

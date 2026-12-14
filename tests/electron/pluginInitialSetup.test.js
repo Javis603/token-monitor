@@ -24,7 +24,7 @@ async function fixture(t, { manifest = raw(), safeMode = false } = {}) {
   fs.writeFileSync(file, JSON.stringify(manifest));
   fs.writeFileSync(path.join(sourceDirectory, 'ui.mjs'), 'export function mount(){}');
   fs.writeFileSync(path.join(sourceDirectory, 'backend.cjs'), 'exports.activate=()=>({});');
-  const f = await runtimeFixture(t, { sourceDirectory, safeMode, initialSettings: { pluginMainPages: [], notchPluginPages: [], notchEnabled: false, edgeDockEnabled: false, themeColors: { accent: '#112233' }, vendorColors: {} } });
+  const f = await runtimeFixture(t, { sourceDirectory, safeMode, initialSettings: { pluginMainPages: [], notchPluginPages: [], notchEnabled: false, edgeDockEnabled: false, macGlassFollowSystem: true, themeColors: { accent: '#112233' }, vendorColors: {} } });
   return { f, manifest, file };
 }
 
@@ -114,6 +114,7 @@ test('install-and-enable applies all four author suggestions together, using hos
   assert.equal(f.settings.pluginContentSelections['main.home.content'], 'setup-fixture/compact');
   assert.equal(f.settings.pluginStates['setup-fixture'].background, true);
   assert.equal(f.settings.themeColors.accent, '#abcdef');
+  assert.equal(f.settings.macGlassFollowSystem, false);
   assert.equal(f.settings.pluginAuthorSkin.ref, 'setup-fixture/blue');
   assert.equal(f.settings.pluginAuthorSkin.appearance.font, 'mono');
   assert.equal(f.settings.notchEnabled, false);
@@ -157,6 +158,7 @@ for (const mode of ['running', 'paused', 'safe-mode', 'disabled']) for (const op
     assert.equal(f.settings.pluginContentSelections?.['main.home.content'], optOut ? undefined : 'setup-fixture/compact');
     assert.equal(f.settings.pluginStates['setup-fixture'].background, !optOut);
     assert.equal(f.settings.themeColors.accent, optOut ? '#112233' : '#abcdef');
+    assert.equal(f.settings.macGlassFollowSystem, optOut);
     assert.equal(f.settings.pluginStates['setup-fixture'].enabled, true);
     assert.equal(f.invoke('plugins:list').plugins[0].initialSetup.fields.length, 0);
     if (mode === 'paused' || mode === 'safe-mode') {

@@ -23,10 +23,20 @@
         title.textContent = group.label;
         const groupWindows = document.createElement('div');
         groupWindows.className = 'limit-window-group-items';
+        const weeklyExhausted = group.windows.some(/** @param {any} entry */ ({ window }) => (
+          window.kind === 'weekly' && window.showMeter !== false && window.usedPercent === 100
+        ));
         for (const entry of group.windows) {
           const opacity = entry.window.kind === 'session' ? 0.95 : 0.78;
+          const displayWindow = { ...entry.window, label: entry.windowLabel };
+          // A missing reading also hides the meter. Match the service's reason
+          // before treating the five-hour allowance as blocked by the weekly cap.
+          if (weeklyExhausted && displayWindow.kind === 'session' && displayWindow.showMeter === false && !displayWindow.resetsAt
+            && displayWindow.resetDescription?.startsWith('You have hit your weekly limit, the 5-hour limit does not currently apply.')) {
+            Object.assign(displayWindow, { showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: '' });
+          }
           groupWindows.append(tagUsageItem(
-            limitWindowNode(entry.windowLabel, { ...entry.window, label: entry.windowLabel }, color, opacity),
+            limitWindowNode(entry.windowLabel, displayWindow, color, opacity),
             usageItems.limitUsageItemId(entry.window),
             `${group.label} · ${entry.windowLabel}`
           ));
@@ -35,10 +45,7 @@
         windows.append(groupNode);
       }
     } else {
-      const weeklyWindows = windowsForKind(provider, 'weekly');
-      const visibleWindows = weeklyWindows.length > 0
-        ? weeklyWindows.filter(presentationApi.antigravityQuotaWindowVisible)
-        : [null];
+      const visibleWindows = windowsForKind(provider, 'weekly').filter(presentationApi.antigravityQuotaWindowVisible);
       for (const quotaWindow of visibleWindows) {
         const node = limitWindowNode(providerWindowLabel(provider, quotaWindow, 'Weekly'), quotaWindow, color, 0.78);
         node.classList.add('limit-window-wide');

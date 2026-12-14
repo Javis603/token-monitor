@@ -20,7 +20,8 @@ const {
 const { rowIconMaskRules } = require('../../src/electron/renderer/rowIconMasks');
 
 const iconsDir = path.join(__dirname, '..', '..', 'assets', 'icons');
-const HEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+// Six digits only: renderers such as displayColor and the Live Flow beams parse no shorthand.
+const HEX = /^#[0-9a-fA-F]{6}$/;
 
 test('each mark id appears once and names only safe characters', () => {
   // rowIconMasks.js writes ids and file stems into CSS unquoted.
@@ -122,6 +123,26 @@ test('Mistral Vibe uses the existing Mistral mark and brand colour', () => {
   assert.equal(mistral[0].color.toLowerCase(), '#fa520f');
   assert.equal(ROW_ICON_MASKS.mistral, 'mistral');
   assert.equal(trayIconFile('mistral'), 'mistral');
+});
+
+test('ERNIE models use the Wenxin mark and brand colour', () => {
+  const { modelColor, modelVendorFor } = require('../../src/electron/renderer/usageCharts');
+  for (const model of [
+    'ERNIE-4.5-300B-A47B',
+    'ERNIE-X1-Turbo-32K',
+    'ERNIE-Speed-8K',
+    'baidu/ernie-5.5-flash-preview:free',
+    ' ERNIE 5.0 '
+  ]) {
+    assert.equal(modelVendorFor(model), 'ernie', model);
+    assert.equal(modelColor(model), '#167ADF', model);
+  }
+  assert.equal(modelVendorFor('baidu/deepseek-v3'), 'deepseek');
+  assert.equal(modelVendorFor('qianfan-agent-speed-8k'), null);
+  assert.equal(modelVendorFor('ernie-proxy/other-model'), null);
+  assert.equal(modelVendorFor('erniest'), null);
+  assert.equal(ROW_ICON_MASKS.ernie, 'ernie');
+  assert.deepEqual(widgetVendorPalette().ernie, { color: '#167ADF' });
 });
 
 

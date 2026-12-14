@@ -87,6 +87,34 @@ test('bounded cold reads, truncation, replacement and read failures do not inven
   assert.equal(f.read().reasoningEffort, undefined, 'read failure returns no earlier setting');
 });
 
+test('a replacement whose Windows-sized file ID rounds onto the old one is not read as an append', t => {
+  const f = fixture(t);
+  // NTFS file IDs carry a sequence number in the high bits, beyond 2^53, so two
+  // distinct files can share one numeric ino. Only the bigint ino tells them apart.
+  // Each distinct file gets 2^60 + n; every such value rounds to 2^60 as a number.
+  const ids = new Map();
+  const wide = ino => {
+    if (!ids.has(ino)) ids.set(ino, (1n << 60n) + BigInt(ids.size));
+    return ids.get(ino);
+  };
+  const statSync = (file, options) => {
+    const stat = fs.statSync(file, { bigint: true });
+    const ino = wide(stat.ino);
+    if (options?.bigint) return Object.assign(stat, { ino });
+    return Object.assign(fs.statSync(file), { ino: Number(ino) });
+  };
+  const deps = { ...f.deps, fs: { ...f.deps.fs, statSync } };
+  fs.writeFileSync(f.file, start());
+  assert.equal(readCodexSessionState(f.file, deps).reasoningEffort, null);
+  const replacement = f.file + '.replacement';
+  fs.writeFileSync(replacement, turn({ effort: 'low' }));
+  assert.notEqual(fs.statSync(replacement, { bigint: true }).ino, fs.statSync(f.file, { bigint: true }).ino);
+  assert.equal(Number(wide(fs.statSync(replacement, { bigint: true }).ino)),
+    Number(wide(fs.statSync(f.file, { bigint: true }).ino)), 'fixture: numeric IDs collide');
+  fs.renameSync(replacement, f.file);
+  assert.equal(readCodexSessionState(f.file, deps).reasoningEffort, 'low');
+});
+
 for (const compressed of [false, true]) {
   test(`bounded cold ${compressed ? 'compressed' : 'plain'} reads retain catalog effort through archive capture`, t => {
     const f = fixture(t);

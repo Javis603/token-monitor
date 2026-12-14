@@ -179,6 +179,27 @@ test('without an app setting Chromium requests work without touching the session
   assert.deepEqual(h.sent.map((item) => item.kind), ['request', 'fetch']);
 });
 
+test('Claude Web uses the environment proxy even when restoring the Chromium session fails', async () => {
+  const settings = { proxyUrl: 'http://127.0.0.1:7897' };
+  const h = harness(settings, (config) => {
+    if (config.mode === 'system') throw new Error('system restore failed');
+  });
+  await h.apply();
+  settings.proxyUrl = '';
+  h.context.process.env.HTTPS_PROXY = 'http://env-proxy:8080';
+  assert.equal(await h.apply(), false);
+  const cookie = 'sessionKey=sk-ant-synthetic';
+  h.context.createElectronLimitsFetch = ({ getRoute }) => async (url, init) => {
+    assert.equal(getRoute().env.HTTPS_PROXY, 'http://env-proxy:8080');
+    assert.equal(url, 'https://claude.ai/api/organizations');
+    assert.equal(init.headers.cookie, cookie);
+    return 'via-environment';
+  };
+  assert.equal(await h.web({ headers: { cookie } }), 'via-environment');
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.applied.length, 2, 'the Node branch does not retry the Chromium session');
+});
+
 test('aborting MiMo during proxy restoration rejects without resolving or sending later', async () => {
   const clear = deferred();
   const settings = { proxyUrl: 'http://127.0.0.1:7897' };

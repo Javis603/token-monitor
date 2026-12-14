@@ -1,9 +1,10 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { createPromptCacheState, applyPromptCacheEntry } = require('../../sessionPromptCache');
 const { claudeSessionRoots } = require('./paths');
-const { readDesktopSessionTitles } = require('./desktopSessionTitles');
+const { readDesktopSessionMetadata } = require('./desktopSessionTitles');
 const { envValue } = require('../../limits/providerHelpers');
 const { findSessionFiles } = require('../../sessionFiles');
 const { readT3SessionMeta } = require('../../t3/sessionMetadata');
@@ -29,6 +30,8 @@ const LONG_LINE_TAIL_BYTES = 8 * 1024;
 const titleCache = new Map();
 // Provenance of the winning title in the shared catalog-title ledger.
 const DESKTOP_TITLE_SOURCE = 'claude-desktop';
+const COWORK_TITLE_SOURCE = 'claude-cowork';
+const isDesktopSource = source => source === DESKTOP_TITLE_SOURCE || source === COWORK_TITLE_SOURCE;
 const T3_TITLE_SOURCE = 't3';
 const MODEL_VERSION_END = '(?:$|[-@:\\[])';
 const CLAUDE_NATIVE_ONE_MILLION_MODEL = new RegExp(
@@ -215,10 +218,30 @@ function cleanTitle(value) {
 // Only a real prompt starts a new turn, so only it may retire the previous
 // completion — treating a tool_result as one would mark every working session
 // as finished, which is the same mistake `tool_use` guards against.
+//
+// Local slash commands (`/compact`, `/model`) run in the client and get no
+// response. Claude Code introduces each with a meta caveat, then writes the
+// command and its output as plain user records. Without a caveat the command
+// was sent to the model (a prompt command), so that record is a prompt.
+const LOCAL_COMMAND_CAVEAT = /^\s*<local-command-caveat>/;
+const LOCAL_COMMAND_OUTPUT = /^\s*<local-command-std(?:out|err)>/;
+// Stopping a turn — Esc, Stop, rejecting a tool call, or Desktop's "rewind to
+// here", which stops the running turn before it forks a new session — is
+// written as a user text record, never as an assistant stop reason. It ends
+// the turn rather than starting one. Same marker family Claude Code matches.
+const TURN_INTERRUPT = /^\s*\[Request interrupted by user[^\]]*\]/;
+
+function isTurnInterrupt(entry) {
+  if (entry?.type !== 'user' || entry.isMeta === true) return false;
+  const content = entry.message?.content;
+  return TURN_INTERRUPT.test(typeof content === 'string' ? content
+    : Array.isArray(content) && typeof content[0]?.text === 'string' ? content[0].text : '');
+}
+
 function isUserPrompt(entry) {
   if (entry?.isMeta === true || entry?.isCompactSummary === true) return false;
   const content = entry?.message?.content;
-  if (typeof content === 'string') return content.trim().length > 0;
+  if (typeof content === 'string') return content.trim().length > 0 && !LOCAL_COMMAND_OUTPUT.test(content);
   if (!Array.isArray(content)) return false;
   let asked = false;
   for (const block of content) {
@@ -265,6 +288,12 @@ function applyMetadataLine(state, line) {
   try {
     const entry = JSON.parse(line.toString('utf8'));
     applyPromptCacheEntry(state.promptCacheState, entry, 'claude');
+    // A caveat covers only the next message record: the command it introduces.
+    const localCommand = state.localCommandCaveat === true;
+    if (entry?.type === 'user' || entry?.type === 'assistant') {
+      state.localCommandCaveat = entry.isMeta === true && typeof entry.message?.content === 'string'
+        && LOCAL_COMMAND_CAVEAT.test(entry.message.content);
+    }
     if (entry?.type === 'custom-title') {
       const candidate = cleanTitle(entry.customTitle);
       if (candidate) state.customTitle = candidate;
@@ -295,7 +324,11 @@ function applyMetadataLine(state, line) {
       // response. State the same absence so an old pre-compact gauge cannot
       // survive while the compacted conversation is waiting for that response.
       clearContextUsage(state);
-    } else if (isUserPrompt(entry)) {
+    } else if (isTurnInterrupt(entry)) {
+      // Any non-`tool_use` reason reads as ended; the marker is the reason.
+      state.stopReason = 'interrupted';
+      state.userSinceStop = false;
+    } else if (!localCommand && isUserPrompt(entry)) {
       // A prompt accepted after the last completion means that completion no
       // longer describes the current turn: the old `end_turn` would otherwise
       // latch, and the session would read as finished while the new turn is
@@ -364,6 +397,9 @@ function scanRange(fd, start, length, state, fsApi) {
   // A complete final JSONL record is valid even when the writer omitted its
   // newline. Keep the bytes as trailing state too, so a partial concurrent
   // write can still be completed on the next append-only scan.
+  // That replay reads the record again, so a caveat it consumes here must
+  // still be there for the replay, or the command becomes a prompt.
+  const localCommandCaveat = state.localCommandCaveat;
   if (state.droppingLongLine) {
     // EOF is not necessarily the end of the record: a transcript being written
     // right now stops mid-record, and the next tick reads only the bytes that
@@ -380,6 +416,7 @@ function scanRange(fd, start, length, state, fsApi) {
   } else if (state.trailing.length > 0) {
     applyMetadataLine(state, state.trailing);
   }
+  state.localCommandCaveat = localCommandCaveat;
 }
 
 function statIdentity(stat) {
@@ -392,6 +429,7 @@ function emptyIndex() {
     aiTitle: '',
     stopReason: '',
     userSinceStop: false,
+    localCommandCaveat: false,
     trailing: Buffer.alloc(0),
     droppingLongLine: false,
     longLineHead: Buffer.alloc(0),
@@ -442,6 +480,9 @@ function applyLongLineFragments(state, lineTerminated = false) {
   state.longLineHead = Buffer.alloc(0);
   state.longLineTail = Buffer.alloc(0);
   const kind = oversizedRecordKind(head, tail);
+  // A caveat is never this large, but like any message record this consumes one.
+  const localCommand = state.localCommandCaveat === true;
+  if (kind) state.localCommandCaveat = false;
   if (kind === 'assistant') {
     // Effort only uses terminated JSONL records on this bounded path. Keep
     // prior effort at EOF rather than scanning discarded content for closure.
@@ -515,6 +556,7 @@ function applyLongLineFragments(state, lineTerminated = false) {
     state.promptCacheState.previousMessage = '';
     return;
   }
+  if (localCommand) return;
   // This has to agree with what isUserPrompt() accepts, or the same record is a
   // prompt when it fits in one line and not one when it does not. That function
   // takes a plain string content as a real prompt, so this path does too; the
@@ -528,7 +570,7 @@ function applyLongLineFragments(state, lineTerminated = false) {
   // written is matched on the bytes that have arrived.
   const asString = /^"content"\s*:\s*"([^"]*)/.exec(after);
   if (asString) {
-    if (asString[1].trim().length > 0) {
+    if (asString[1].trim().length > 0 && !LOCAL_COMMAND_OUTPUT.test(asString[1])) {
       state.userSinceStop = true;
       if (lineTerminated && !/"isSidechain"\s*:\s*true/.test(flags)) state.reasoningEffort = null;
     }
@@ -568,6 +610,7 @@ function readSessionTitle(filePath, deps = {}) {
         aiTitle: cached.aiTitle || '',
         stopReason: cached.stopReason || '',
         userSinceStop: cached.userSinceStop === true,
+        localCommandCaveat: cached.localCommandCaveat === true,
         ...(Object.hasOwn(cached, 'latestModel') ? { latestModel: cached.latestModel } : {}),
         ...(Object.hasOwn(cached, 'reasoningEffort') ? { reasoningEffort: cached.reasoningEffort } : {}),
         trailing: Buffer.isBuffer(cached.trailing) ? Buffer.from(cached.trailing) : Buffer.alloc(0),
@@ -681,58 +724,94 @@ function resolveSessionMetadata(sessionIds, context) {
     delete invalidated.t3Title;
     metadata.set(key, invalidated);
   }
-  // Read only when some transcript carries no title record of its own.
-  let desktopTitles;
-  const desktopTitle = (sessionId) => {
-    // Like CLAUDE_CONFIG_DIR, a scoped home never inherits the host's LocalAppData.
-    // A worker's copied env is case-sensitive even on Windows.
-    const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
-    desktopTitles ||= readDesktopSessionTitles(home, sessionIds, localAppData);
-    const title = cleanTitle(desktopTitles.titles.get(sessionId));
-    if (desktopTitles.titles.has(sessionId) || !desktopTitles.unavailableSessionIds.has(sessionId)) return title;
-    const key = `claude:${sessionId}`;
-    const cached = metadata.get(key);
-    // An unavailable store cannot remove the last known Desktop title. The
-    // ledger also covers a fresh process with no in-memory reader cache.
-    return cleanTitle(cached?.catalogTitleSource === DESKTOP_TITLE_SOURCE ? cached.catalogTitle
-      : deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE ? deps.t3Titles?.[key] : '');
+  // Match the session's own working directory by identity. A project called
+  // outputs elsewhere is still a valid selection or scan attribution.
+  let defaultOutputId;
+  const projectPeriods = Object.entries({ ...context.periods, ...deps.retainedProjectPeriods });
+
+  // Selected folders belong to individual period rows. Caching them as a
+  // transcript project would overwrite decoded paths in later progress passes.
+  const applyDesktopProject = (key, meta, entry, unavailable) => {
+    if (context.resolveProjects === false || !context.projectIdentity) return false;
+    const sources = deps.catalogProjects;
+    if (!entry?.cowork && !sources?.today?.[key]
+      && sources?.month?.[key] === undefined && sources?.allTime?.[key] === undefined) return false;
+    let outputId;
+    if (entry?.outputCwd) {
+      outputId = context.projectIdentity(entry.outputCwd).projectId;
+    } else if (entry?.cowork || unavailable) {
+      defaultOutputId ||= context.projectIdentity(path.join(home, '.claude', 'cowork', 'outputs')).projectId;
+      outputId = defaultOutputId;
+    }
+    const resolved = entry?.cowork ? !!entry.userSelectedFolders : !unavailable;
+    let selected;
+    for (const folder of entry?.userSelectedFolders || []) {
+      const project = context.projectIdentity(folder);
+      if (project.projectId && project.projectId !== outputId) {
+        selected = project;
+        break;
+      }
+    }
+    // Keep the internal workspace as a fallback, never a transcript override.
+    let transcriptOutput;
+    if (outputId && meta.projectId === outputId) {
+      transcriptOutput = { projectId: outputId, projectLabel: meta.projectLabel };
+      delete meta.projectId;
+      delete meta.projectLabel;
+    }
+    for (const [period, data] of projectPeriods) {
+      const row = data?.sessions?.[key];
+      if (!row) continue;
+      const ledger = sources?.[period];
+      const retained = deps.retainedProjectPeriods?.[period];
+      const savedId = ledger?.[key];
+      const owned = deps.catalogProjectRows?.has(row) || (retained && savedId !== undefined && (row.projectId || null) === savedId);
+      // A transcript read during a Today-only scan cannot establish the
+      // workspace for a retained Month or All Time row.
+      if ((!retained && meta.projectId) || (row.projectId && row.projectId !== outputId && !owned)) {
+        if (ledger) delete ledger[key];
+        continue;
+      }
+      // Only broader rows survive a Today refresh. Remember the workspace
+      // actually displaced on this row, without retaining a filesystem path.
+      const scanKey = period + ':' + key;
+      if (ledger && period !== 'today' && outputId && row.projectId === outputId && !owned) {
+        sources.scanProjects ||= {};
+        sources.scanProjects[scanKey] = { projectId: outputId, projectLabel: row.projectLabel };
+      }
+      const project = selected || sources?.scanProjects?.[scanKey] || (!retained && transcriptOutput);
+      if (!resolved && savedId) {
+        row.projectId = savedId;
+        row.projectLabel = sources.labels?.[savedId] || deps.catalogProjectFallbacks?.[period]?.sessions?.[key]?.projectLabel;
+      } else if (project) {
+        row.projectId = project.projectId;
+        row.projectLabel = project.projectLabel;
+      } else if (owned && row.projectId !== outputId) {
+        delete row.projectId;
+        delete row.projectLabel;
+      }
+      // Keep cleared retained rows protected from Today's project propagation.
+      if (row.projectId || (retained && owned)) deps.catalogProjectRows?.add(row);
+      if (ledger) {
+        if (row.projectId) ledger[key] = row.projectId;
+        // The next watch tick needs to distinguish a cleared row from a new one.
+        else if (retained && owned) ledger[key] = null;
+        else delete ledger[key];
+      }
+    }
+    return resolved;
   };
   const applyFile = (sessionId, filePath) => {
     const cached = metadata.get(`claude:${sessionId}`);
-    let nativeMetadata = cached;
-    if (cached?.t3Title) {
-      nativeMetadata = { ...cached };
-      delete nativeMetadata.title;
-      delete nativeMetadata.t3Title;
-      if (cached.titleFallback) nativeMetadata.title = cached.titleFallback;
-    }
-    const meta = context.fileSessionMetadata(
-      sessionId,
-      filePath,
-      nativeMetadata
-    );
+    const meta = context.fileSessionMetadata(sessionId, filePath, cached);
+    delete meta.t3Title;
     // A transcript supersedes any cached title-only catalog result. Titles are
     // re-derived below, so a Desktop fallback that has since gone away clears.
     delete meta.titleOnly;
     delete meta.title;
     delete meta.catalogTitle;
     delete meta.catalogTitleSource;
-    const transcriptTitle = readSessionTitle(filePath, deps.claudeMetadataDeps);
-    const fallbackTitle = transcriptTitle ? '' : desktopTitle(sessionId);
-    const title = transcriptTitle || fallbackTitle;
-    // A Desktop title rides the catalog-title ledger. Once it is gone with
-    // nothing in its place, record the removal so anchored month/all-time rows
-    // drop that title instead of keeping it until the next full scan.
-    const key = `claude:${sessionId}`;
-    if (!title && !t3Metadata.has(sessionId) && deps.t3Titles?.[key]
-      && deps.catalogTitleSources?.[key] === DESKTOP_TITLE_SOURCE) {
-      invalidatedSessionIds.add(sessionId);
-      deps.invalidatedTitleKeys?.add(key);
-      // A later metadata pass in this collection must not replay the old
-      // anchor if an unrelated Desktop file is still unreadable.
-      meta.catalogTitle = null;
-      meta.catalogTitleSource = DESKTOP_TITLE_SOURCE;
-    }
+    const title = readSessionTitle(filePath, deps.claudeMetadataDeps);
     // The turn boundary rides the same scan and its cache, so asking for it
     // costs no second pass. Reported for every session rather than only a recent
     // one: it is what stops a session reading as running, and gating it on the
@@ -755,38 +834,64 @@ function resolveSessionMetadata(sessionIds, context) {
       ...(index?.promptCacheState?.observation === undefined ? {}
         : { promptCache: index.promptCacheState.observation }),
       ...(title ? { title } : {}),
-      ...(fallbackTitle ? { catalogTitle: fallbackTitle, catalogTitleSource: DESKTOP_TITLE_SOURCE } : {}),
       ...(turnEnded === undefined ? {} : { turnEnded }),
       ...(sessionContext || {})
     });
   };
   const projectFiles = findSessionFiles(roots.projects, sessionIds);
-  for (const [sessionId, filePath] of projectFiles) applyFile(sessionId, filePath);
-  const missingIds = new Set([...sessionIds].filter((sessionId) => !projectFiles.has(sessionId)));
-  const transcriptFiles = findSessionFiles(roots.transcripts, missingIds);
-  for (const [sessionId, filePath] of transcriptFiles) applyFile(sessionId, filePath);
-  // T3's sidebar title may have changed independently of the transcript's
-  // custom/AI title. Native sessions without a usable T3 title keep their own.
+  for (const [id, file] of projectFiles) applyFile(id, file);
+  const missingIds = new Set([...sessionIds].filter(id => !projectFiles.has(id)));
+  for (const [id, file] of findSessionFiles(roots.transcripts, missingIds)) applyFile(id, file);
+  // A scoped home never inherits the host's LocalAppData.
+  const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
+  const store = readDesktopSessionMetadata(home, sessionIds, localAppData, result);
   for (const sessionId of sessionIds) {
-    const cached = metadata.get(`claude:${sessionId}`);
-    // A failed lookup may reuse an explicit override, never an unlabelled title.
-    // A Desktop fallback shares the ledger but is no T3 override.
+    const key = `claude:${sessionId}`;
+    const cached = metadata.get(key);
+    const transcript = result.get(sessionId);
+    const meta = transcript || { titleOnly: true };
+    const entry = store.metadata.get(sessionId);
+    const coworkUnavailable = store.coworkUnavailable(sessionId);
+    const source = deps.catalogTitleSources?.[key];
+    // A readable Code duplicate cannot invalidate a saved Cowork title.
+    const savedCowork = coworkUnavailable && !entry?.cowork && source === COWORK_TITLE_SOURCE;
+    const cowork = !!entry?.coworkTitle || savedCowork;
+    let title = entry?.title;
+    const savedCode = title === undefined && source !== COWORK_TITLE_SOURCE && store.codeUnavailable(sessionId);
+    if (savedCowork || savedCode) {
+      title = isDesktopSource(cached?.catalogTitleSource) ? cached.catalogTitle
+        : isDesktopSource(source) ? deps.t3Titles?.[key] : '';
+    }
+    const sidebarTitle = cowork || !meta.title ? cleanTitle(title) : '';
+    if (sidebarTitle) {
+      meta.title = sidebarTitle;
+      meta.catalogTitle = sidebarTitle;
+      meta.catalogTitleSource = cowork ? COWORK_TITLE_SOURCE : DESKTOP_TITLE_SOURCE;
+    } else if (!t3Metadata.has(sessionId) && deps.t3Titles?.[key] && isDesktopSource(source)) {
+      // Invalidate the override even when a transcript title replaces it.
+      invalidatedSessionIds.add(sessionId);
+      deps.invalidatedTitleKeys?.add(key);
+      meta.catalogTitle = null;
+      meta.catalogTitleSource = DESKTOP_TITLE_SOURCE;
+    }
+    if (applyDesktopProject(key, meta, entry, coworkUnavailable)) meta.catalogProjectResolved = true;
+    const hasMetadata = !!transcript || meta.catalogTitle !== undefined || meta.catalogProjectResolved;
+    // Only an explicit T3 override can supersede a Desktop or transcript title.
     const t3Title = t3Metadata.get(sessionId)?.title || cached?.t3Title
-      || (!invalidatedSessionIds.has(sessionId)
-        && deps.catalogTitleSources?.[`claude:${sessionId}`] !== DESKTOP_TITLE_SOURCE
-        && deps.t3Titles?.[`claude:${sessionId}`]);
-    if (!t3Title) continue;
-    const transcriptMeta = result.get(sessionId);
+      || (!invalidatedSessionIds.has(sessionId) && !isDesktopSource(source) && deps.t3Titles?.[key]);
+    if (!t3Title) {
+      if (!transcript && hasMetadata) result.set(sessionId, meta);
+      continue;
+    }
     result.set(sessionId, {
-      ...(transcriptMeta || cached || {}),
+      ...(hasMetadata ? meta : cached),
       title: t3Title,
       t3Title,
       // Replace Desktop provenance, so a later T3 read miss still reuses it.
-      ...(transcriptMeta?.catalogTitleSource === DESKTOP_TITLE_SOURCE
-        || deps.catalogTitleSources?.[`claude:${sessionId}`] === DESKTOP_TITLE_SOURCE
+      ...(isDesktopSource(meta.catalogTitleSource) || isDesktopSource(source)
         ? { catalogTitleSource: T3_TITLE_SOURCE } : {}),
-      ...(transcriptMeta?.title ? { titleFallback: transcriptMeta.title } : {}),
-      ...(!transcriptMeta ? { titleOnly: true } : {})
+      ...(meta.title ? { titleFallback: meta.title } : {}),
+      ...(!hasMetadata ? { titleOnly: true } : {})
     });
   }
   return result;

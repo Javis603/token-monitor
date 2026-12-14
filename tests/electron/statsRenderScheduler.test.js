@@ -140,7 +140,7 @@ test('hidden payloads keep the latest state and tray updates before visible rend
   assert.deepEqual(trayStats, [{ revision: 1 }, { revision: 2 }, { revision: 3 }]);
 });
 
-test('renderer wires visibility scheduling without deferring tray icon updates', () => {
+test('renderer schedules widget and tray updates independently', () => {
   const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
   const statsPush = app.match(/window\.tokenMonitor\.onStatsPush\?\.\(\(payload\) => \{[\s\S]*?\n\}\);/)?.[0] || '';
@@ -166,7 +166,7 @@ test('renderer wires visibility scheduling without deferring tray icon updates',
   assert.match(app, /onWindowVisibilityPush\?\.\(\(visible\) => \{/);
   assert.match(
     statsPush,
-    /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(incomingStats\)\);[\s\S]*statsRenderScheduler\.request\(\);[\s\S]*maybeUpdateBarsIcon\(\);/
+    /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(incomingStats\)\);[\s\S]*statsRenderScheduler\.request\(\);[\s\S]*maybeUpdateBarsIcon\(\{ coalesceLiveRate: true \}\);/
   );
 });
 
@@ -197,7 +197,7 @@ test('native visibility is resynced after every renderer load without blocking t
   // would leave the 2.5s fallback as the only way a replaced window can appear.
   // The listener must also survive Cmd+Shift+R: tray-mode URLs retain
   // windowHidden=1, so a visible reloaded renderer needs the native truth again.
-  assert.match(visibilityHooks, /win\.webContents\.on\('did-finish-load'/);
+  assert.match(visibilityHooks, /const widgetContents = win\.webContents;\s*if \(!options\.previousWindow\) widgetContents\.on\('did-finish-load'/);
   assert.match(visibilityHooks, /if \(mainWindow\?\.isVisible\(\)\) sendMainWindowVisibility\(mainWindow\);/);
   assert.doesNotMatch(visibilityHooks, /^\s*sendMainWindowVisibility\(win\);/m);
 });

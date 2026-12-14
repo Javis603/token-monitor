@@ -1,5 +1,7 @@
 'use strict';
 
+const { scheduledRefreshScope } = require('./accountScope');
+
 const LIMITS_RESET_BOUNDARY_DELAY_MS = 30 * 1000;
 const LIMITS_RESET_BOUNDARY_MIN_TIMER_MS = 5 * 1000;
 const LIMITS_RESET_BOUNDARY_MAX_TIMER_MS = 2_147_483_647;
@@ -13,14 +15,7 @@ function limitResetBoundaryEntries(limits) {
       provider?.accountEmail,
       provider?.accountLabel
     ].map((value) => String(value || '').trim()).join(':');
-    const scope = {
-      provider: String(provider?.provider || '').trim(),
-      accountKey: String(provider?.accountKey || '').trim(),
-      accountEmail: String(provider?.accountEmail || '').trim().toLowerCase(),
-      accountName: String(provider?.accountName || '').trim(),
-      accountLabel: String(provider?.accountLabel || '').trim(),
-      sourceDetail: String(provider?.sourceDetail || '').trim()
-    };
+    const scope = scheduledRefreshScope(provider);
     for (const window of provider?.windows || []) {
       const resetAt = Date.parse(window?.resetsAt || '');
       if (!Number.isFinite(resetAt)) continue;

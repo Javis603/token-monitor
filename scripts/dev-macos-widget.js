@@ -15,6 +15,7 @@ const {
   widgetVersions
 } = require('./build-macos-widget');
 const { widgetArtifactPaths } = require('./macos-packaging');
+const { WIDGET_RELOAD_LIBRARY } = require('./macos-widget-config');
 const { verifyTeamAppGroupSignature } = require('./verify-macos-widget-app');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -356,13 +357,12 @@ async function signApp({ appPath, identity, config, developmentTeam, artifacts }
   }
 }
 
-function registerAndLaunch(appPath, config) {
+function registerAndLaunch(appPath) {
   const reloader = path.join(appPath, 'Contents', 'Resources', 'TokenMonitorWidgetReloader');
   run(reloader, ['--mode', 'register-host']);
   // ELECTRON_RUN_AS_NODE is useful for the packaged tokscale shim, but letting
   // LaunchServices inherit it makes Electron execute the host as plain Node.
   run('open', [appPath], { env: hostLaunchEnvironment() });
-  run(reloader, [config.widgetKind]);
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -370,6 +370,9 @@ async function main(argv = process.argv.slice(2)) {
   const startedAt = Date.now();
   const args = parseArguments(argv);
   const appPath = resolveAppPath(args.app);
+  if (!fs.existsSync(path.join(appPath, 'Contents', 'Frameworks', WIDGET_RELOAD_LIBRARY))) {
+    throw new Error('The packaged app is missing the Widget timeline reload library. Run npm run pack:mac:widget first.');
+  }
   const config = readWidgetConfig(appPath);
   const developmentTeam = developmentTeamForAppGroup(config.appGroup);
   const identity = resolveDevelopmentIdentity(args.identity);
@@ -395,7 +398,7 @@ async function main(argv = process.argv.slice(2)) {
     extensionPath: installedExtension,
     appGroup: config.appGroup
   });
-  registerAndLaunch(appPath, config);
+  registerAndLaunch(appPath);
   console.log(
     `[mac-widget-dev] deployed and relaunched in ${((Date.now() - startedAt) / 1000).toFixed(1)}s `
     + `(build ${(buildElapsed / 1000).toFixed(1)}s, ${signingMode} signing ${(signingElapsed / 1000).toFixed(1)}s)`

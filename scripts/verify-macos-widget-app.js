@@ -9,8 +9,9 @@ const {
   isTeamPrefixedAppGroup,
   normalizeMacDistributionChannel,
   validateAppGroupForDistribution,
-  validateAppGroupSyntax
-} = require('../src/shared/macWidgetConfig');
+  validateAppGroupSyntax,
+  WIDGET_RELOAD_LIBRARY
+} = require('./macos-widget-config');
 const {
   readProvisioningProfile,
   profileIsRequired,
@@ -149,6 +150,7 @@ function verifyAppGroupSources({ appGroup, config, extensionInfo, appEntitlement
 function verifyFormalCodeSignature({
   appPath,
   extensionPath,
+  reloadLibraryPath,
   appGroup,
   appId,
   widgetBundleId,
@@ -160,6 +162,7 @@ function verifyFormalCodeSignature({
 }) {
   const appSignature = readCodesignMetadata(appPath, execFileSyncImpl, spawnSyncImpl);
   const widgetSignature = readCodesignMetadata(extensionPath, execFileSyncImpl, spawnSyncImpl);
+  const reloadSignature = readCodesignMetadata(reloadLibraryPath, execFileSyncImpl, spawnSyncImpl);
   if (isTeamPrefixedAppGroup(appGroup) && appGroup.slice(0, 10) !== appSignature.teamIdentifier) {
     fail('Team-prefixed App Group does not match the actual signing TeamIdentifier');
   }
@@ -171,6 +174,9 @@ function verifyFormalCodeSignature({
   }
   if (widgetSignature.teamIdentifier !== developmentTeam) {
     fail(`Widget extension TeamIdentifier ${widgetSignature.teamIdentifier || '(missing)'} does not match DEVELOPMENT_TEAM ${developmentTeam}`);
+  }
+  if (reloadSignature.teamIdentifier !== developmentTeam) {
+    fail('Widget timeline reload library TeamIdentifier differs from main app');
   }
   if (!appSignature.authorities.some((authority) => authority.includes('Developer ID Application'))) {
     fail('main app code signature is missing a Developer ID Application authority');
@@ -216,12 +222,14 @@ function verifyWidgetAppStructure(appPath) {
   const extension = path.join(contents, 'PlugIns', 'TokenMonitorWidget.appex');
   const extensionExecutable = path.join(extension, 'Contents', 'MacOS', 'TokenMonitorWidget');
   const reloader = path.join(contents, 'Resources', 'TokenMonitorWidgetReloader');
+  const reloadLibrary = path.join(contents, 'Frameworks', WIDGET_RELOAD_LIBRARY);
   const configPath = path.join(contents, 'Resources', 'token-monitor-widget.json');
   for (const [label, filePath] of [
     ['app Contents', contents],
     ['Widget extension', extension],
     ['Widget extension executable', extensionExecutable],
     ['Widget reloader', reloader],
+    ['Widget timeline reload library', reloadLibrary],
     ['Widget configuration', configPath]
   ]) {
     if (!fs.existsSync(filePath)) fail(`${label} is missing`);
@@ -235,7 +243,7 @@ function verifyWidgetAppStructure(appPath) {
   }
   walk(appPath);
   if (forbidden.length) fail(`build intermediates were packaged: ${forbidden.map((value) => path.basename(value)).join(', ')}`);
-  return { contents, extension, extensionExecutable, reloader, configPath };
+  return { contents, extension, extensionExecutable, reloader, reloadLibrary, configPath };
 }
 
 function verifyMacWidgetApp({
@@ -271,6 +279,7 @@ function verifyMacWidgetApp({
   exactArchitectures(path.join(paths.contents, 'MacOS', appInfo.CFBundleExecutable || 'Token Monitor'), expectedArch, spawnSyncImpl);
   exactArchitectures(paths.extensionExecutable, expectedArch, spawnSyncImpl);
   exactArchitectures(paths.reloader, expectedArch, spawnSyncImpl);
+  exactArchitectures(paths.reloadLibrary, expectedArch, spawnSyncImpl);
 
   if (appInfo.CFBundleIdentifier !== appId) fail(`app bundle identifier does not match ${appId}`);
   if (widgetBundleId && extensionInfo.CFBundleIdentifier !== widgetBundleId) fail('Widget bundle identifier does not match configured value');
@@ -293,6 +302,7 @@ function verifyMacWidgetApp({
     verifyCodesign(resolvedApp, execFileSyncImpl);
     verifyCodesign(paths.extension, execFileSyncImpl);
     verifyCodesign(paths.reloader, execFileSyncImpl);
+    verifyCodesign(paths.reloadLibrary, execFileSyncImpl);
     const appEntitlements = codesignOutput(resolvedApp, spawnSyncImpl);
     const extensionEntitlements = codesignOutput(paths.extension, spawnSyncImpl);
     const reloaderEntitlements = codesignOutput(paths.reloader, spawnSyncImpl);
@@ -308,6 +318,7 @@ function verifyMacWidgetApp({
       verifyFormalCodeSignature({
         appPath: resolvedApp,
         extensionPath: paths.extension,
+        reloadLibraryPath: paths.reloadLibrary,
         appGroup,
         appId,
         widgetBundleId,

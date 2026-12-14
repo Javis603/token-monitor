@@ -7,6 +7,7 @@ const {
   fetchRates,
   parseUsdRates,
   isCacheStale,
+  cachedRateInfo,
   todayUtc
 } = require('../../src/shared/exchangeRates');
 
@@ -14,7 +15,7 @@ function okResponse(json) {
   return { ok: true, status: 200, json: async () => json };
 }
 
-const SAMPLE = { date: '2026-06-22', usd: { cny: 6.778, twd: 31.67, hkd: 7.839, krw: 1382.5, jpy: 150, eur: 0.89, brl: 5.51, gbp: 0.74, cad: 1.41, aud: 1.44, sgd: 1.28, inr: 93.62, chf: 0.82, zar: 18 } };
+const SAMPLE = { date: '2026-06-22', usd: { cny: 6.778, twd: 31.67, hkd: 7.839, krw: 1382.5, jpy: 150, eur: 0.89, brl: 5.51, gbp: 0.74, cad: 1.41, aud: 1.44, sgd: 1.28, inr: 93.62, chf: 0.82, try: 48.2, zar: 18 } };
 
 test('parseUsdRates maps known lowercase codes and forces USD=1', () => {
   const rates = parseUsdRates(SAMPLE);
@@ -26,6 +27,7 @@ test('parseUsdRates maps known lowercase codes and forces USD=1', () => {
   assert.equal(rates.JPY, 150);
   assert.equal(rates.EUR, 0.89);
   assert.equal(rates.BRL, 5.51);
+  assert.equal(rates.TRY, 48.2);
   assert.ok(!('ZAR' in rates)); // unsupported code ignored
 });
 
@@ -77,9 +79,24 @@ test('fetchRates throws when all sources fail', async () => {
 
 test('isCacheStale: fresh same-day, fresh within 24h, stale otherwise', () => {
   const now = Date.parse('2026-06-22T12:00:00Z');
-  assert.equal(isCacheStale({ rates: { CNY: 6.78 }, date: todayUtc(now) }, now), false);
-  assert.equal(isCacheStale({ rates: { CNY: 6.78 }, date: '2026-06-21', fetchedAt: now - 3600_000 }, now), false);
-  assert.equal(isCacheStale({ rates: { CNY: 6.78 }, date: '2026-06-20', fetchedAt: now - 26 * 3600_000 }, now), true);
+  const rates = parseUsdRates(SAMPLE);
+  assert.equal(isCacheStale({ rates, date: todayUtc(now) }, now), false);
+  assert.equal(isCacheStale({ rates, date: '2026-06-21', fetchedAt: now - 3600_000 }, now), false);
+  assert.equal(isCacheStale({ rates, date: '2026-06-20', fetchedAt: now - 26 * 3600_000 }, now), true);
   assert.equal(isCacheStale(null, now), true);
   assert.equal(isCacheStale({ date: todayUtc(now) }, now), true); // no rates
+});
+
+test('a fresh cache from before TRY support needs an immediate refresh', () => {
+  const now = Date.parse('2026-06-22T12:00:00Z');
+  const rates = parseUsdRates(SAMPLE);
+  delete rates.TRY;
+  const info = { source: 'A', date: todayUtc(now), fetchedAt: now };
+  const cache = { rates, ...info };
+  assert.equal(isCacheStale(cache, now), true);
+  assert.equal(cachedRateInfo(cache, 'TRY'), null);
+  assert.deepEqual(cachedRateInfo(cache, 'CNY'), info);
+  rates.TRY = 48.2;
+  assert.equal(isCacheStale(cache, now), false);
+  assert.deepEqual(cachedRateInfo(cache, 'TRY'), info);
 });

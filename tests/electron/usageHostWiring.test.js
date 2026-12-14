@@ -22,9 +22,9 @@ const { normalizePeriod } = require('../../src/shared/usage');
 const ROOT = path.resolve(__dirname, '../..');
 const main = fs.readFileSync(path.join(ROOT, 'src/electron/main.js'), 'utf8');
 
-for (const externalAgent of [false, true]) {
+for (const primeArchive of [false, true]) {
   for (const failure of ['open', 'full-cursor', 'revision-cursor']) {
-    test(`last-good survives ${failure} after worker handoff (${externalAgent ? 'agent refresh' : 'capture'})`, async (t) => {
+    test(`last-good survives ${failure} after worker handoff (${primeArchive ? 'primed' : 'cold'})`, async (t) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-last-good-'));
       let fail = false;
       let revisionFailed = false;
@@ -73,8 +73,8 @@ for (const externalAgent of [false, true]) {
         return { updatedAt: at.toISOString(), today: period(), month: period(), allTime: period() };
       };
       writer.capture(summary('retained', 1000), at);
-      const transform = createUsageTransform({ store, isExternalAgentActive: () => externalAgent, log: () => {} });
-      if (!externalAgent) transform.ensureLoaded();
+      const transform = createUsageTransform({ store, log: () => {} });
+      if (primeArchive) transform.ensureLoaded();
       let worker;
       class ScriptedWorker extends EventEmitter {
         constructor() { super(); worker = this; }
@@ -86,7 +86,7 @@ for (const externalAgent of [false, true]) {
       let delivery;
       let limits;
       const context = { usageTransform: transform, latestUsageHost: null, settings: {},
-        AGENT_PID_PATH: path.join(dir, 'absent.pid'), usageTransformSettings: (settings) => settings,
+        usageTransformSettings: (settings) => settings,
         console: { log: () => {} },
         createUsageHost: (options, host) => {
           delivery = options;
@@ -194,8 +194,7 @@ test('Electron releases prime only on transformed worker delivery and forwards f
     console: { log: () => {} },
     latestUsageHost: null,
     usageTransform: { release: () => { releases += 1; } },
-    createUsageHost: (options) => { captured = options; return { host: true }; },
-    AGENT_PID_PATH: '/agent.pid',
+    createUsageHost: (options) => { captured = options; return { whenIdle: async () => {} }; },
     usageTransformSettings: (settings) => settings,
     settings: {}
   };
@@ -227,18 +226,210 @@ test('Electron releases prime only on transformed worker delivery and forwards f
   assert.equal(captured.onUpdate('worker-cleanup-failed', 'manual', meta), 'updated', 'cleanup must not discard worker data');
 });
 
-test('every device runtime starts its usage runtime through the usage host', () => {
-  const runtimes = main.match(/createDeviceRuntime\(\{/g) || [];
-  const hosted = main.match(/createUsageRuntime: createElectronUsageRuntime,/g) || [];
-  assert.ok(runtimes.length > 0);
-  assert.equal(hosted.length, runtimes.length);
+test('Electron runtime replacement restores the drained in-process anchor', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-anchor-replace-'));
+  const previousDir = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = dir;
+  const anchor = path.join(dir, 'collector-anchor.json');
+  const enteredRename = Promise.withResolvers();
+  const allowRename = Promise.withResolvers();
+  const rename = fs.promises.rename;
+  let tokens = 10;
+  t.mock.method(fs.promises, 'rename', async (source, destination) => {
+    if (destination === anchor && tokens === 20) {
+      enteredRename.resolve();
+      await allowRename.promise;
+    }
+    return rename(source, destination);
+  });
+  const start = main.indexOf('function createElectronUsageRuntime(');
+  const context = {
+    latestUsageHost: null, settings: {},
+    usageTransformSettings: () => ({}),
+    createUsageHost: (options, host) => createUsageHost(options, host, { worker: false })
+  };
+  vm.runInNewContext(main.slice(start, main.indexOf('\n}\n', start) + 3), context);
+  const scans = [];
+  const create = () => createDeviceRuntime({
+    envelope: { deviceId: 'anchor-replace' },
+    usageOptions: {
+      clients: 'claude', allTimeSince: '2024-01-01', homeDir: dir, env: {}, osInfo: {},
+      projectsEnabled: false, historyEnabled: false, intervalMs: 3600000, watchEnabled: false,
+      dailyHistoryArchiveEnabled: false, sessionActivityPolling: false, wslScanEnabled: false,
+      runTokscale: async ({ flags }) => {
+        scans.push(flags);
+        return { entries: [{ client: 'claude', sessionId: 'live', model: 'fixture',
+          input: flags.includes('--since') ? tokens * 10 : tokens, output: 0, cost: 0 }] };
+      }
+    }
+  }, { createUsageRuntime: context.createElectronUsageRuntime, createLimitsRuntime: () => ({ stop() {} }) });
+  let first;
+  let oldHost;
+  let replacement;
+  try {
+    first = create();
+    oldHost = context.latestUsageHost;
+    await oldHost.whenIdle();
+    tokens = 20;
+    assert.equal(await first.tick('manual'), true);
+    await enteredRename.promise;
+    first.stop();
+    scans.length = 0;
+    tokens = 25;
+    replacement = create();
+    await new Promise(setImmediate);
+    allowRename.resolve();
+    await context.latestUsageHost.whenIdle();
+    assert.deepEqual(scans, [['--today']]);
+    assert.equal(replacement.getSnapshot().allTime.totalTokens, 205);
+  } finally {
+    allowRename.resolve();
+    replacement?.stop();
+    first?.stop();
+    await oldHost?.whenIdle();
+    await context.latestUsageHost?.whenIdle();
+    if (previousDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = previousDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test('the worker is handed the agent PID file and exactly the settings the transform reads', () => {
+// Execute the actual entry points without starting Electron, workers or network
+// listeners. Only the top-level declarations are needed, in any source order.
+const collectorFunctions = require('espree').parse(main, { ecmaVersion: 'latest' }).body
+  .filter(node => node.type === 'FunctionDeclaration' && [
+    'electronUsageConfig', 'startLocalCollector', 'startSyncCollector', 'startHostCollector',
+    'startIcloudCollector', 'createDesktopDeviceRuntime', 'activateDeviceRuntime'
+  ].includes(node.id.name))
+  .map(node => main.slice(node.start, node.end)).join('\n');
+
+function collectorHarness(hubMode) {
+  const events = [];
+  const runtime = {};
+  const cloud = { getStatus() {}, async start() {}, async stop() { events.push('cloud-stop'); } };
+  const context = {
+    console: { log: message => events.push(message) },
+    process: { platform: 'darwin' }, app: { getPath: () => '/fixture' }, path,
+    settings: { collectionMode: 'live', collectionIntervalMs: 300000, hubMode, deviceId: 'fixture', icloudWriterId: 'fixture', sessionUsageArchiveEnabled: false },
+    hubModeGeneration: 1, icloudRuntimeEpoch: 0, ICLOUD_DEVICE_PUBLISH_INTERVAL_MS: 1000,
+    hubModeRequestIsCurrent: () => true, currentHubStatsIdentity: () => 'fixture',
+    stopIcloudRuntime() {}, createIcloudSyncStore() {}, createIcloudSyncRuntime: () => cloud,
+    stopLocalCollector() {}, stopSyncCollector() {}, captureMacWidgetProducerOwner: () => 'owner',
+    sendStatus(connected, { reason }) { context.status = [connected, reason]; },
+    effectiveHubConfig: () => ({ url: 'https://example.invalid' }),
+    createSyncUploadScheduler: () => ({}), syncUploadIntervalMs: () => 0, postToHub() {},
+    appVersion: () => 'fixture', defaultDeviceId: () => 'fixture', normalizeHistoryIntervalMs: () => 900000,
+    collectionSchedule: require('../../src/electron/settings/collection.mts').collectionSchedule,
+    collectorWeekStartsOn: () => 0, SYNC_WEEK_STARTS_ON: 1,
+    usageConfigFromSettings: require('../../src/electron/runtimeConfig').usageConfigFromSettings,
+    primeLocalStatsFromAnchor(options, owner) { context.seed = { options, owner }; events.push('seed'); },
+    lastCollectedDevice: { limits: { providers: [] } },
+    electronDeviceEnvelope: () => ({ deviceId: 'fixture' }),
+    electronLimitsConfig: () => ({ enabled: true }), electronLimitsDeps: () => ({ fetch: 'transport' }),
+    usageTransform: { transform() {} }, publishLocalSessionActivity() {}, recordDiagnosticEvent() {},
+    createElectronUsageRuntime() {},
+    createDeviceRuntime(options, deps) {
+      events.push('create');
+      context.options = options;
+      context.deps = deps;
+      return runtime;
+    },
+    usageConfigFingerprint(options) { assert.equal(options, context.options.usageOptions); return 'key'; },
+    usageRuntimeReconciler: { setActiveKey(key) { assert.equal(context.deviceRuntimeHandle, runtime); events.push(key); } },
+    drainPendingLimitInvalidations(handle) { assert.equal(handle, runtime); events.push('limits'); },
+    drainPendingUsageClientRefreshes(handle) { assert.equal(handle, runtime); events.push('usage'); }
+  };
+  vm.runInNewContext(collectorFunctions, context);
+  return { context, events, runtime, cloud };
+}
+
+for (const [mode, start, label] of [
+  ['local', 'startLocalCollector', 'collector'],
+  ['client', 'startSyncCollector', 'sync-collector'],
+  ['host', 'startHostCollector', 'host-collector'],
+  ['icloud', 'startIcloudCollector', 'icloud-collector']
+]) {
+  test(`${mode} starts the worker with the same options used for reconciliation and drains queued actions in order`, async () => {
+    const { context, events } = collectorHarness(mode);
+    await context[start]();
+    const { options, deps } = context;
+    const local = mode === 'local';
+    assert.deepEqual(events, [...(local ? ['seed'] : []), 'create', 'key', 'limits', 'usage']);
+    assert.equal(deps.createUsageRuntime, context.createElectronUsageRuntime);
+    assert.equal(deps.limitsDeps.fetch, 'transport');
+    assert.equal(options.limitsOptions.enabled, true);
+    assert.equal(options.envelope.deviceId, 'fixture');
+    assert.equal(options.initialLimits, context.lastCollectedDevice.limits);
+    assert.equal(options.transformUsage, context.usageTransform.transform);
+    assert.equal(options.onSessionActivity, context.publishLocalSessionActivity);
+    assert.equal(options.onDiagnosticEvent, context.recordDiagnosticEvent);
+    const usage = options.usageOptions;
+    assert.equal(usage.intervalMs, 300000);
+    assert.equal(usage.watchEnabled, true);
+    assert.equal(usage.watchTriggersCollection, true);
+    assert.equal(usage.intervalRequiresActivity, false);
+    assert.equal(usage.weekStartsOn, local ? 0 : 1);
+    assert.equal(usage.dailySessionSyncEnabled, mode === 'client' || mode === 'host');
+    assert.equal(usage.dailyHistoryArchiveEnabled, false);
+    assert.equal(usage.dailyHistoryArchiveWriteEnabled, undefined);
+    assert.equal(Boolean(options.progressive), local);
+    assert.equal(typeof options.onColdPreview === 'function', local);
+    assert.equal(typeof options.onRecord === 'function', local);
+    assert.equal(typeof options.sink?.enqueue === 'function', !local);
+    if (local) {
+      assert.equal(context.seed.options, usage);
+      assert.equal(context.seed.owner, 'owner');
+    }
+    options.onError(new Error('failure'), 'test');
+    if (local) assert.deepEqual(context.status, [false, 'test:failure']);
+    else assert.equal(events.at(-1), `[${label}] test: failure`);
+  });
+}
+
+test('the desktop collector delivers its device record to the configured destination', async () => {
+  for (const [mode, start] of [['client', 'startSyncCollector'], ['host', 'startHostCollector'], ['icloud', 'startIcloudCollector']]) {
+    const { context, events, cloud } = collectorHarness(mode);
+    context.seedInitialLimitProviders = () => {};
+    context.requestSyncDisplayStats = () => {};
+    context.createSyncUploadScheduler = () => ({ enqueue: record => events.push(['client', record.deviceId]) });
+    context.embeddedHub = { hub: { ingest: ({ summary }) => events.push(['host', summary.deviceId]) } };
+    context.settings.lastPostedDeviceId = 'fixture';
+    context.syncContentContext = () => ({ deviceId: 'fixture' });
+    context.sameDestination = () => true;
+    context.getSyncContentRuntime = () => ({
+      status: () => ({ identity: 'fixture' }),
+      prepareUpload: async () => ({ identity: 'fixture', signal: { aborted: false } })
+    });
+    cloud.writeDevice = async record => events.push(['icloud', record.deviceId]);
+    await context[start]();
+    await context.options.sink.enqueue({ deviceId: 'fixture' });
+    // Host enqueue starts asynchronous upload preparation and returns immediately.
+    if (mode === 'host') await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events.at(-1), [mode, 'fixture']);
+    if (mode === 'icloud') assert.equal(context.lastCollectedDevice.syncUploadIntervalMs, 0);
+  }
+});
+
+test('iCloud cleans up its own device runtime if activation fails, leaving a replacement alone', async () => {
+  for (const replaced of [false, true]) {
+    const { context, events, runtime } = collectorHarness('icloud');
+    const replacement = {};
+    context.stopSyncCollector = () => { if (context.deviceRuntimeHandle) events.push('device-stop'); };
+    context.drainPendingLimitInvalidations = () => {
+      assert.equal(context.deviceRuntimeHandle, runtime);
+      if (replaced) context.deviceRuntimeHandle = replacement;
+      throw new Error('activation failed');
+    };
+    await assert.rejects(context.startIcloudCollector(), /activation failed/);
+    assert.equal(context.icloudRuntimeHandle, null);
+    assert.deepEqual(events, ['create', 'key', ...(replaced ? [] : ['device-stop']), 'cloud-stop']);
+  }
+});
+
+test('the worker is handed the settings the transform reads', () => {
   const start = main.indexOf('function createElectronUsageRuntime(');
   assert.ok(start >= 0, 'createElectronUsageRuntime not found');
   const body = main.slice(start, main.indexOf('\n}\n', start));
-  assert.match(body, /agentPidPath: AGENT_PID_PATH/);
   assert.match(body, /transformSettings: usageTransformSettings\(settings\)/);
 });
 
@@ -258,8 +449,6 @@ test('clearing the archive waits for a worker-hosted collector to exit first', (
   assert.ok(body.indexOf('stopLocalCollector()') >= 0 && body.indexOf('stopLocalCollector()') < wait);
   assert.ok(body.indexOf('stopSyncCollector()') >= 0 && body.indexOf('stopSyncCollector()') < wait);
   assert.ok(wait >= 0 && wait < clear, 'the worker must be gone before the archive is deleted');
-  const recheck = body.indexOf('isExternalAgentActive()', wait);
-  assert.ok(recheck > wait && recheck < clear, 'agent ownership is checked again after the wait');
 });
 
 test('a settings change reaches the running worker as soon as it is saved', () => {

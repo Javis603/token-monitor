@@ -169,12 +169,15 @@ test('both direct detail render paths hide the list filter immediately', () => {
     const end = app.indexOf('  const head =', start);
     const hidden = new Set();
     const node = {classList:{add(name) {hidden.add(name);},remove(){}}};
+    const subtotalClasses = new Set();
     const sortClasses = new Set();
     const els = {sessionToolFilter:node, sessionSortToggle:{classList:{add(name){sortClasses.add(name);}}},
+      sessionToolSubtotal:{classList:{add(name){subtotalClasses.add(name);}}},
       breakdown:{classList:{add(){}}},sessionDetail:node,sessionDetailHead:node};
     Function('els', `${app.slice(start, end)}\n}; return ${name};`)(els)();
     assert.equal(hidden.has('hidden'), true, name);
     assert.equal(sortClasses.has('hidden'), true, name);
+    assert.equal(subtotalClasses.has('hidden'), true, name);
   }
 });
 
@@ -204,4 +207,41 @@ test('hiding Sessions hides its toolbar after resolving the replacement view', (
   assert.equal(state.breakdown,'tool');
   assert.equal(reasonixView,'tool');
   assert.equal(hidden,true);
+});
+
+test('a current synced TOTAL list cannot supply missing metrics even for the same device ID', () => {
+  const start = app.indexOf('function renderSessionToolSubtotal(');
+  const end = app.indexOf('\nfunction renderRows(', start);
+  const state = {
+    period: 'allTime', mode: 'sync', sessionToolFilter: 'codex',
+    settings: { deviceId: 'local' },
+    stats: { snapshot: { id: 'current' }, periods: { allTime: { totalTokens: 1000, clients: { codex: 800 } } }, devices: [
+      { deviceId: 'local', periods: { allTime: { clients: { codex: 800 } } } }
+    ] }
+  };
+  const els = {
+    sessionToolSubtotal: { classList: { toggle() {} } }, sessionToolSubtotalLabel: {},
+    sessionToolSubtotalShare: {}, sessionToolSubtotalTokens: {}, sessionToolSubtotalCost: {}
+  };
+  const readings = [];
+  const render = Function('state', 'els', 'allTimeSessions', 'sessionRowsApi', 't', 'formatNumber', 'setTotalCost', 'clientLabels',
+    `${app.slice(start, end)}\nreturn renderSessionToolSubtotal;`)(state, els, { current: () => true },
+    require('../../src/electron/renderer/sessionRows'), (_key, params) => params.percent ?? params.tool,
+    String, (...args) => readings.push(args.slice(0, 2)), { codex: 'Codex' });
+  const rows = [{ kind: 'session', client: 'codex', value: 500, cost: 0.2, unpricedTokens: 25 }];
+  render(rows, false);
+  assert.equal(els.sessionToolSubtotalTokens.textContent, '800');
+  assert.equal(els.sessionToolSubtotalShare.textContent, '80%');
+  assert.deepEqual(readings.at(-1), [null, null]);
+  state.stats.periods.allTime.costUsd = 0;
+  render(rows, false);
+  assert.deepEqual(readings.at(-1), [0, null]);
+  state.stats.periods.allTime.clientUnpricedTokens = { codex: 25 };
+  render(rows, false);
+  assert.deepEqual(readings.at(-1), [0, 25]);
+  delete state.stats.periods.allTime.costUsd;
+  delete state.stats.periods.allTime.clientUnpricedTokens;
+  state.mode = 'local';
+  render(rows, false);
+  assert.deepEqual(readings.at(-1), [0.2, 25]);
 });

@@ -26,7 +26,7 @@ const limitWindowLabels = require('../../src/shared/limits/windowLabels');
 const limitWindowTextApi = require('../../src/shared/limits/windowText');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const i18n = require('../../src/electron/renderer/i18n');
-const { createLimitWindowsView } = require('../../src/electron/renderer/limits/windowsView');
+const { createLimitWindowsView, detailTooltipNode } = require('../../src/electron/renderer/limits/windowsView');
 const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
 const { parseStepfunUsage } = require('../../src/shared/providers/stepfun/limits');
 const { parseFactoryLegacyUsage, parseFactoryTokenRateLimits } = require('../../src/shared/providers/factory/limits');
@@ -1077,7 +1077,7 @@ test('every preference the shared view reads reaches the dock through the appear
   // further out, so the push has to be the projection itself.
   assert.match(main, /controller\.setAppearance\(edgeDockAppearance\(/);
   const controller = fs.readFileSync(path.join(root, 'src/electron/edgeDock/controller.js'), 'utf8');
-  assert.match(controller, /const base = \{ surface, side, platform, osRelease: os\.release\(\), appearance,/);
+  assert.match(controller, /appearance: \{ \.\.\.appearance, themeColors: resolvedThemeColors\(\) \}/);
 });
 
 test('cash-balance cards share the Spend tooltip and its hide/show identity', () => {
@@ -1448,14 +1448,15 @@ test('a third-party card summarizes Today and Month and details every period', (
 });
 
 test('a third-party tooltip keeps account details above spend without duplicate spoken periods', () => {
-  const card = dockView().renderProviderWindows({
+  const provider = {
     provider: 'thirdparty', adapterId: 'newapi-account', status: 'ok', planLabel: 'Account',
     windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 11.42, limit: 30, currency: 'USD' }],
     balance: {
       amount: 11.42, currency: 'USD', todaySpend: 0, weekSpend: 1.44,
       monthSpend: 1.44, allTimeSpend: 18.58, requestCount: 12345, quotaGroup: 'default'
     }
-  }, '#888888');
+  };
+  const card = dockView().renderProviderWindows(provider, '#888888');
   const tooltip = card.find('limit-detail-tooltip');
   const rows = tooltip.children.map((row) => row.text);
   assert.deepEqual(rows, [
@@ -1466,6 +1467,29 @@ test('a third-party tooltip keeps account details above spend without duplicate 
   const spoken = card.find('limit-spend').attributes['aria-label'];
   assert.equal(spoken.match(/Today/g)?.length, 1);
   assert.equal(spoken.match(/Month/g)?.length, 1);
+
+  let detachedRows;
+  const detachedCard = dockView({}, {
+    detachedSpendTooltip: {
+      openIfClipped(_anchor, _tooltip, entries) {
+        const document = { createElement: tag => new FakeElement(tag) };
+        detachedRows = detailTooltipNode(document, entries).children.map(row => row.text);
+        return true;
+      },
+      close() {}
+    }
+  }).renderProviderWindows(provider, '#888888');
+  const trigger = detachedCard.find('limit-spend-info-wrap');
+  trigger.isConnected = true;
+  trigger.getBoundingClientRect = () => ({ top: 80 });
+  const detachedTooltip = detachedCard.find('limit-detail-tooltip');
+  detachedTooltip.childElementCount = detachedTooltip.children.length;
+  detachedTooltip.offsetHeight = 130;
+  detachedTooltip.showPopover = () => { detachedTooltip.opened = true; };
+  detachedTooltip.hidePopover = () => { detachedTooltip.opened = false; };
+  trigger.listeners.pointerenter({ type: 'pointerenter' });
+  assert.equal(detachedTooltip.opened, false);
+  assert.deepEqual(detachedRows, rows);
 });
 
 test('a third-party card falls back to all-time when dashboard periods are unknown', () => {
@@ -2714,15 +2738,23 @@ test('an Antigravity group whose rows are all unchecked goes with them', () => {
   assert.doesNotMatch(card.text, /Claude/);
 });
 
-for (const unavailable of [false, true]) for (const showLimitUsed of [false, true]) test(`Antigravity keeps the original quota pairs above Argon weekly with Claude 5-hour ${unavailable ? 'unavailable' : 'available'} in ${showLimitUsed ? 'used' : 'remaining'} mode`, () => {
+const antigravityWeeklyBlockNote = 'You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 20 hours, 50 minutes.';
+
+for (const state of ['available', 'blocked by weekly quota', 'unavailable']) for (const showLimitUsed of [false, true]) test(`Antigravity keeps the original quota pairs above Argon weekly with Claude 5-hour ${state} in ${showLimitUsed ? 'used' : 'remaining'} mode`, () => {
+  const disabled = state !== 'available';
+  const blocked = state === 'blocked by weekly quota';
+  const weeklyRemaining = state === 'unavailable' ? 25 : 0;
+  const description = blocked ? antigravityWeeklyBlockNote : 'No five-hour reading.';
   const record = normalizeLimitProvider({
     provider: 'antigravity',
     windows: [
       { kind: 'weekly', label: 'Gemini 4 Argon weekly', usedPercent: 63 },
       { kind: 'session', label: 'Gemini 5-hour', usedPercent: 2 },
       { kind: 'weekly', label: 'Gemini weekly', usedPercent: 1 },
-      { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: unavailable ? null : 0, showMeter: !unavailable },
-      { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100 }
+      { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: disabled ? null : 0, showMeter: !disabled,
+        resetDescription: disabled ? description : '' },
+      { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100 - weeklyRemaining,
+        resetsAt: new Date(Date.now() + 20 * 3_600_000).toISOString() }
     ]
   });
   const before = structuredClone(record);
@@ -2747,8 +2779,8 @@ for (const unavailable of [false, true]) for (const showLimitUsed of [false, tru
     'Claude/GPT · Weekly',
     'Gemini 4 Argon · Weekly'
   ]);
-  assert.equal([...card.walk()].filter((node) => node.classNames.has('limit-meter')).length, unavailable ? 4 : 5);
-  const expectedRemaining = [98, 99, unavailable ? null : 100, 0, 37];
+  assert.equal([...card.walk()].filter((node) => node.classNames.has('limit-meter')).length, state === 'unavailable' ? 4 : 5);
+  const expectedRemaining = [98, 99, blocked ? 0 : disabled ? null : 100, weeklyRemaining, 37];
   const rows = [...card.walk()].filter((node) => node.classNames.has('limit-window'));
   rows.forEach((row, index) => {
     const remaining = expectedRemaining[index];
@@ -2762,18 +2794,40 @@ for (const unavailable of [false, true]) for (const showLimitUsed of [false, tru
       assert.equal(Number(fill.style['--bar-scale']), percent / 100);
     }
   });
+  assert.equal(rows[2].find('limit-reset').textContent, state === 'unavailable' ? description : '');
+  assert.match(rows[3].find('limit-reset').textContent, /^Reset /);
   assert.deepEqual(record, before, 'display ordering does not mutate the normalized quota record');
+});
+
+for (const { scenario, weeklyUsed, description } of [
+  { scenario: 'the five-hour reading is missing', weeklyUsed: 100, description: 'No five-hour reading.' },
+  { scenario: 'Weekly rounds to zero', weeklyUsed: 99.9996, description: antigravityWeeklyBlockNote }
+]) test(`Antigravity keeps the five-hour note when ${scenario}`, () => {
+  const record = normalizeLimitProvider({
+    provider: 'antigravity',
+    windows: [
+      { kind: 'session', label: 'Claude/GPT 5-hour', showMeter: false, resetDescription: description },
+      { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: weeklyUsed }
+    ]
+  });
+  const card = dockView().renderProviderWindows(record, '#4285F4');
+  const [session, weekly] = card.find('limit-window-group-items').children;
+  assert.equal(session.find('limit-meter'), null);
+  assert.equal(session.find('limit-reset').textContent, description);
+  assert.match(weekly.text, /0% left/);
 });
 
 test('Antigravity OAuth legacy fallback keeps unknown, exhausted and numeric quotas distinct in both display modes', async () => {
   const resetTime = '2030-06-03T04:00:00Z';
   const providers = await fetchAntigravityLimits({
+    antigravityQuotaSource: 'auto',
     antigravityManagedAccounts: [{
       id: 'legacy', accountEmail: 'legacy@example.com',
       credentials: { accessToken: 'fixture-token', expiresAt: Date.now() + 3600_000,
         clientId: 'client', clientSecret: 'secret', projectId: 'fixture-project' }
     }]
   }, {
+    antigravityCliQuota: async () => null,
     antigravityProbe: async () => { throw new Error('local RPC unavailable'); },
     fetch: async (url) => {
       let payload;
@@ -2814,6 +2868,23 @@ test('Antigravity OAuth legacy fallback keeps unknown, exhausted and numeric quo
   assert.deepEqual(dockView().limitProviderUsageItems([provider]).map((item) => item.label), ['Gemini Flash', 'Claude']);
   assert.deepEqual(limitPresentationApi.limitProviderCompactWindows('antigravity', provider.windows).map((window) => window.label), ['Gemini Flash', 'Claude']);
   assert.deepEqual(provider, before, 'hidden legacy pools retain their source data');
+});
+
+test('Antigravity renders only the quota windows it reports', () => {
+  const view = dockView();
+  const provider = { provider: 'antigravity', status: 'notConfigured', windows: [] };
+  const card = view.renderLimitProviderSolo('antigravity', 'Antigravity', provider, '#4285F4');
+  assert.ok(card.text.includes('Not signed in'), card.text);
+  assert.equal(cardRows(card).length, 0);
+
+  for (const empty of [{ ...provider, accountKey: 'rpc-account' }, { ...provider, status: 'unavailable' }]) {
+    assert.equal(cardRows(view.renderProviderWindows(empty, '#4285F4')).length, 0, empty.status);
+  }
+
+  const reported = view.renderProviderWindows({ ...provider, status: 'ok', windows: [
+    { kind: 'weekly', label: 'Gemini weekly', usedPercent: 60, remainingPercent: 40 }
+  ] }, '#4285F4');
+  assert.equal(cardRows(reported).length, 1);
 });
 
 test('Antigravity hides an all-unknown legacy pool without adding a placeholder quota', () => {
@@ -2883,6 +2954,20 @@ const sparseShapeRecord = (provider) => ({
     { kind: 'billing', metric: 'credits', label: 'Quota', showMeter: false, detail: 'unlimited' }
   ]
 });
+test('grouped Alibaba rows keep a failing account\'s status instead of its region', () => {
+  const at = new Date().toISOString();
+  const rows = [
+    { provider: 'alibaba', accountKey: 'team', region: 'cn', status: 'unauthorized', windows: [] },
+    { provider: 'alibaba', accountKey: 'personal', region: 'cn-personal', status: 'ok', updatedAt: at,
+      windows: [{ kind: 'session', label: '5h', usedPercent: 10 }] }
+  ];
+  const plans = [...dockView().renderLimitProviderGroup('alibaba', 'Alibaba', rows, '#f60').walk()]
+    .filter((node) => node.classNames.has('limit-plan')).map((node) => node.textContent);
+  assert.ok(plans.includes('Sign in again'), plans.join(' | '));
+  assert.ok(plans.includes('CN · Personal'), plans.join(' | '));
+  assert.ok(!plans.includes('CN · Team'), plans.join(' | '));
+});
+
 const windowlessRecord = (provider) => ({ provider, windows: [], balance: { currency: 'USD', planStatus: 'expired' } });
 const shapeRecords = (provider) => [
   everyShapeRecord(provider), legacyShapeRecord(provider), sparseShapeRecord(provider), windowlessRecord(provider)
@@ -3470,6 +3555,40 @@ test('history hover is automatic by default and optional without adding a separa
   } finally { global.setTimeout = nativeSetTimeout; global.clearTimeout = nativeClearTimeout; }
 });
 
+test('Reset forecast blocks new history hover while the rest of the account still opens it', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opened = [];
+  let activeKey = 'previous-account';
+  const history = { key: () => 'codex', activeKey: () => activeKey, open: async key => opened.push(key), enter() {}, leave() {} };
+  const row = dockView({ codexResetForecastEnabled: true }, { history }).renderLimitProviderRow('codex', 'Codex', {
+    provider: 'codex', status: 'ok', windows: [{ kind: 'weekly', usedPercent: 20 }]
+  }, '#123456');
+  row.isConnected = true;
+  row.getBoundingClientRect = () => ({ x: 0, y: 0, width: 300, height: 100 });
+  const forecast = row.find('codex-reset-forecast');
+  const title = row.find('limit-name-title');
+  forecast.closest = selector => selector === '.codex-reset-forecast' ? forecast : null;
+  title.closest = () => null;
+  row.contains = node => [...row.walk()].includes(node);
+  let overForecast = true;
+  const query = row.querySelector.bind(row);
+  row.querySelector = selector => selector === '.codex-reset-forecast:hover' ? (overForecast ? forecast : null) : query(selector);
+
+  row.listeners.pointerenter();
+  assert.deepEqual(opened, [], 'entering through the forecast cannot switch a visible preview');
+  overForecast = false;
+  row.listeners.pointerover({ target: title, relatedTarget: forecast });
+  t.mock.timers.tick(160);
+  assert.deepEqual(opened, ['codex'], 'moving from the forecast to the title restores hover');
+
+  activeKey = '';
+  row.listeners.pointerenter();
+  overForecast = true;
+  row.listeners.pointerover({ target: forecast, relatedTarget: title });
+  t.mock.timers.tick(160);
+  assert.deepEqual(opened, ['codex'], 'moving through the account to the forecast cancels the timer');
+});
+
 test('a spend-only account can open history without inventing a percentage or adding an icon', () => {
   const opened = [];
   const history = { key: () => 'spend-account', open: async (...args) => opened.push(args), enter() {}, leave() {} };
@@ -3663,4 +3782,110 @@ test('rail quota rings preserve the selected vendor color against either glass t
     });
     assert.equal(cell.children[0].style['--ring-color'], selected);
   }
+});
+
+test('a provider awaiting its first reading keeps its name over a one-window ghost', () => {
+  const view = dockView();
+  const row = view.renderLimitProviderPending('codex', 'Codex', '#888888');
+  assert.ok(row.classList.contains('limit-row-pending'));
+  assert.equal(row.getAttribute('aria-busy'), 'true');
+  assert.deepEqual(row.textOf('limit-name-title'), ['Codex']);
+  assert.equal(row.find('limit-windows').getAttribute('aria-hidden'), 'true');
+  assert.deepEqual(view.limitRowShape(row), ['h'], 'never seen: one window');
+  assert.doesNotMatch(row.text, /synced|configured/i, 'a pending provider is not described as missing');
+});
+
+test('a pending provider redraws the layout its row had last time', () => {
+  const view = dockView();
+  const solo = view.renderLimitProviderPending('opencode', 'OpenCode', '#888888', ['hhw']);
+  assert.deepEqual(view.limitRowShape(solo), ['hhw']);
+  assert.equal(solo.querySelectorAll('.limit-meter').length, 3);
+
+  const group = view.renderLimitProviderPending('cursor', 'Cursor', '#888888', ['hh', 'n']);
+  assert.ok(group.classList.contains('limit-row-group'));
+  assert.deepEqual(group.textOf('limit-name-title'), ['Cursor'], 'one provider name over the account ghosts');
+  assert.deepEqual(view.limitRowShape(group), ['hh', 'n']);
+  assert.equal(group.querySelectorAll('.limit-meter').length, 2, 'a note line has no meter');
+});
+
+test('a row whose windows sit in quota groups keeps their pairing in its shape', () => {
+  const element = (className, ...children) => {
+    const node = new FakeElement('div');
+    node.className = className;
+    node.append(...children);
+    return node;
+  };
+  const group = () => element('limit-window-group', element('limit-window-group-title'),
+    element('limit-window-group-items', element('limit-window'), element('limit-window')));
+  const row = element('limit-row', element('limit-head'),
+    element('limit-windows limit-windows-antigravity-grouped', group(), group()));
+  assert.deepEqual(dockView().limitRowShape(row), ['hhhh']);
+});
+
+for (const shape of [null, 'hh', [], ['hx'], ['h'.repeat(9)], Array(7).fill('h'), [1]]) {
+  test(`a stored limit shape of ${JSON.stringify(shape)} falls back to one window`, () => {
+    const view = dockView();
+    assert.deepEqual(view.limitRowShape(view.renderLimitProviderPending('grok', 'Grok', '#888888', shape)), ['h']);
+  });
+}
+
+test('Codex credits render as a note row, appear on the visible usage items checklist, and hide cleanly', () => {
+  const record = {
+    provider: 'codex',
+    windows: [
+      { kind: 'session', label: 'Session', remainingPercent: 70 },
+      { kind: 'weekly', label: '', remainingPercent: 55 },
+      { kind: 'billing', label: 'Monthly', remainingPercent: 40 },
+      { kind: 'session', label: 'Spark', remainingPercent: 90, additional: true },
+      { kind: 'billing', metric: 'credits', label: 'Credits', remaining: 1250.5, currency: 'CREDITS', showMeter: false }
+    ],
+    resetCredits: { availableCount: 2, expirations: [new Date(Date.now() + 86_400_000).toISOString()] }
+  };
+
+  const items = dockView().limitProviderUsageItems([record]);
+  assert.deepEqual(items.map((item) => item.id), [
+    usageItems.limitWindowKey({ kind: 'session', label: 'Session' }),
+    usageItems.limitWindowKey({ kind: 'weekly', label: '' }),
+    usageItems.limitWindowKey({ kind: 'billing', label: 'Monthly' }),
+    usageItems.limitWindowKey({ kind: 'session', label: 'Spark', additional: true }),
+    'credits',
+    'resets'
+  ]);
+  assert.deepEqual(items.map((item) => item.label), ['Session', 'Weekly', 'Monthly', 'Spark', 'Credits', 'Resets']);
+
+  const card = dockView().renderProviderWindows(record, '#10A37F');
+  assert.deepEqual(windowTitles(card), ['Session', 'Weekly', 'Monthly', 'Spark', 'Credits', '2 resets']);
+  const creditsRow = [...card.walk()].find((node) => node.dataset.usageItem === 'credits');
+  assert.ok(creditsRow);
+  assert.equal(creditsRow.classNames.has('limit-window-note'), true);
+  assert.equal(creditsRow.find('limit-spend-summary').textContent, '1250.50');
+
+  const hiddenCard = dockView({ limitProviderHiddenItems: { codex: ['credits'] } })
+    .renderProviderWindows(record, '#10A37F');
+  assert.deepEqual(windowTitles(hiddenCard), ['Session', 'Weekly', 'Monthly', 'Spark', '2 resets']);
+
+  const zero = { ...record, windows: record.windows.map(window => window.metric === 'credits'
+    ? { ...window, remaining: 0 } : window) };
+  const zeroCard = dockView().renderProviderWindows(zero, '#10A37F');
+  assert.equal(zeroCard.find('limit-spend-summary').textContent, '0.00');
+  assert.equal(dockView().limitProviderUsageItems([zero]).some(item => item.id === 'credits'), true);
+
+  const withoutAdditional = dockView({ showCodexAdditionalLimits: false })
+    .renderProviderWindows(record, '#10A37F');
+  assert.deepEqual(windowTitles(withoutAdditional), ['Session', 'Weekly', 'Monthly', 'Credits', '2 resets']);
+
+  const unlimitedRecord = {
+    provider: 'codex',
+    windows: [
+      { kind: 'session', label: 'Session', remainingPercent: 80 },
+      { kind: 'billing', metric: 'credits', label: 'Credits', detail: 'Unlimited', currency: 'CREDITS', showMeter: false }
+    ]
+  };
+  const unlimitedCard = dockView().renderProviderWindows(unlimitedRecord, '#10A37F');
+  assert.deepEqual(windowTitles(unlimitedCard), ['Session', 'Credits']);
+  assert.equal(unlimitedCard.find('limit-spend-summary').textContent, 'Unlimited');
+  assert.deepEqual(dockView().limitProviderUsageItems([unlimitedRecord]).map((item) => item.id), [
+    usageItems.limitWindowKey({ kind: 'session', label: 'Session' }),
+    'credits'
+  ]);
 });

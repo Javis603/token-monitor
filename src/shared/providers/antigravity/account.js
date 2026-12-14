@@ -7,12 +7,13 @@ module.exports = /** @satisfies {import('../../limits/accounts').AccountDeclarat
   accountSlots: true,
   accountSlotOwner: true,
   sources: [
-    { id: 'rpc', kind: 'desktop', relation: 'complement', products: ['antigravity'], labelKey: 'settings.limits.sources.desktop', descriptionKey: 'settings.limits.sources.desktopDescription' },
+    { id: 'cli', kind: 'cli', relation: 'alternative', products: ['antigravity'], labelKey: 'settings.limits.sources.cli', descriptionKey: 'settings.limits.sources.cliDescription' },
+    { id: 'rpc', kind: 'desktop', relation: 'alternative', products: ['antigravity'], labelKey: 'settings.limits.sources.desktop', descriptionKey: 'settings.limits.sources.desktopDescription' },
     { id: 'oauth', kind: 'oauth', relation: 'complement', products: ['antigravity'], labelKey: 'settings.limits.sources.oauth', descriptionKey: 'settings.limits.sources.oauthDescription' }
   ],
   form: { kind: 'custom', fields: [] },
   fetch: 'fetchAntigravityLimits',
-  extraSettingKeys: ['antigravityLocalLimitsEnabled'],
+  extraSettingKeys: ['antigravityQuotaSource'],
   fields: [
     {
       key: 'antigravityManagedAccounts',

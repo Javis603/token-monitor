@@ -488,7 +488,9 @@ async function refreshMinimaxCodeSession(session, deps = {}) {
   const command = minimaxCodeCommand(deps);
   if (!command) throw errorWithStatus('unavailable', 'MiniMax Code CLI unavailable');
   const platform = deps.platform || process.platform;
-  const env = { ...(deps.env || process.env), MINIMAX_DATA_DIR: session.dataDir, MAVIS_DATA_DIR: session.dataDir,
+  const inheritedEnv = deps.env || process.env;
+  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(inheritedEnv, deps.signal) : inheritedEnv;
+  const env = { ...childEnv, MINIMAX_DATA_DIR: session.dataDir, MAVIS_DATA_DIR: session.dataDir,
     MAVIS_REGION: session.regionDir, MAVIS_BUILD_ENV: 'prod' };
   const windowsShim = platform === 'win32' && /\.cmd$/i.test(command);
   // A fixed cmd line with the launcher in env avoids re-expanding path characters.

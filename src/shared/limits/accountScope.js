@@ -49,6 +49,20 @@
       && (scope.provider !== 'alibaba' || !clean(scope.region) || clean(row?.region).toLowerCase() === clean(scope.region).toLowerCase());
   }
 
+  function scheduledRefreshScope(row) {
+    const provider = clean(row?.provider);
+    // The Antigravity CLI row has a display key without a Google account identity.
+    if (provider === 'antigravity' && row.source === 'cli') return { provider };
+    return {
+      provider,
+      accountKey: clean(row?.accountKey),
+      accountEmail: clean(row?.accountEmail).toLowerCase(),
+      accountName: clean(row?.accountName),
+      accountLabel: clean(row?.accountLabel),
+      sourceDetail: clean(row?.sourceDetail)
+    };
+  }
+
   // Which account a running probe is for, named by the identity field rows are
   // matched on — never the credential an account scope may carry instead. A
   // credential-only scope names no row, so it is reported as unmatched.
@@ -73,6 +87,7 @@
     accountIdentityField,
     probeAccount,
     probeCoversRow,
-    rowMatchesScope
+    rowMatchesScope,
+    scheduledRefreshScope
   };
 });

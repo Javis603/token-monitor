@@ -74,7 +74,7 @@ function preloadBridge() {
 function skinHarness(fail = false) {
   const saved = [], errors = [];
   const state = { settings: { themeColors: { chart: '#112233' }, vendorColors: { existing: '#445566' } } };
-  const context = { state, themePresetsApi, pluginBridge: preloadBridge(), queueAppearanceColorChange: write => write(),
+  const context = { state, themePresetsApi, activeThemeKey: 'themeColors', pluginBridge: preloadBridge(), queueAppearanceColorChange: write => write(),
     applyThemeColors() {}, applyVendorColorOverrides() {}, buildAppearanceColorControls() {}, renderSettingsSummaries() {},
     t: (_key, values) => values?.error || _key, setStatus: (...args) => errors.push(args),
     saveSettings: async patch => { if (fail) throw new Error('disk full'); saved.push(JSON.parse(JSON.stringify(patch))); Object.assign(state.settings, patch); } };
@@ -182,15 +182,94 @@ for (const scenario of ['rollback rebuild', 'removed skin', 'changed skin', 'new
 
 test('built-in themes and reset clear author tokens atomically; individual colors retain them', async () => {
   const h = skinHarness();
-  vm.runInContext(extract('selectThemePreset') + '\n' + extract('commitThemeColors'), h.context);
+  vm.runInContext(['matchingThemePresetId', 'storedThemeColors', 'selectThemePreset', 'commitThemeColors'].map(extract).join('\n'), h.context);
   h.context.state.settings.pluginAuthorSkin = { ref: 'removed/skin', appearance: { font: 'mono' } };
-  await h.context.selectThemePreset(themePresetsApi.THEME_PRESETS[0].id);
-  assert.equal(h.saved[0].pluginSkinRef, null);
+  await h.context.selectThemePreset('default');
+  assert.deepEqual(h.saved[0], { macGlassFollowSystem: false, themeBase: 'default', themeColors: {}, pluginSkinRef: null });
   await h.context.commitThemeColors({}, true);
-  assert.deepEqual(h.saved[1], { themeColors: {}, pluginSkinRef: null });
+  assert.deepEqual(h.saved[1], { themeColors: {}, themeBase: 'default', pluginSkinRef: null });
   await h.context.commitThemeColors({ accent: '#123456' });
   assert.deepEqual(h.saved[2], { themeColors: { accent: '#123456' } });
-  assert.match(source, /resetThemeColorsButton\?\.addEventListener\('click', \(\) => queueAppearanceColorChange\(\(\) => commitThemeColors\(\{\}, true\)\)\)/);
+  await h.context.selectThemePreset('system');
+  assert.deepEqual(h.saved[3], { macGlassFollowSystem: true });
+  for (const [preset, bg] of [['dark', '#121212'], ['light', '#ffffff']]) {
+    await h.context.selectThemePreset(preset);
+    assert.equal(h.saved.at(-1).macGlassFollowSystem, false);
+    assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false, themeBase: preset, themeColors: h.saved.at(-1).themeColors, pluginSkinRef: null });
+    assert.equal(h.saved.at(-1).themeColors.bg, bg);
+  }
+
+});
+test('a queued glass color edit targets its original scheme after macOS switches', async () => {
+  const h = skinHarness();
+  h.context.activeThemeKey = 'macGlassLightColors';
+  const applied = [];
+  h.context.applyThemeColors = colors => applied.push(colors);
+  vm.runInContext(['matchingThemePresetId', 'themeBaseColors', 'storedThemeColors', 'commitThemeColors', 'saveThemeColor', 'resetThemeColor'].map(extract).join('\n'), h.context);
+  await h.context.saveThemeColor('macGlassDarkColors', 'muted', '#ABBCCD');
+  assert.deepEqual(h.saved[0], { macGlassDarkColors: { muted: '#abbccd' } });
+  assert.equal(applied[0].bg, themePresetsApi.THEME_PRESETS.find(p => p.id === 'light').colors.bg);
+  await h.context.resetThemeColor('macGlassDarkColors', 'muted');
+  assert.deepEqual(h.saved[1], { macGlassDarkColors: {} });
+  await h.context.commitThemeColors({}, true, 'macGlassLightColors');
+  assert.deepEqual(h.saved[2], { macGlassLightColors: {} });
+  assert.deepEqual(h.context.state.settings.themeColors, { chart: '#112233' });
+});
+test('theme color rows expose resets only for overrides in the current palette', async () => {
+  const h = skinHarness();
+  const { context } = h;
+  const { state, themePresetsApi } = context;
+  state.settings.macGlassLightColors = { text: '#123456' };
+  state.settings.macGlassDarkColors = { muted: '#abcdef' };
+  let colorRows;
+  Object.assign(context, {
+    els: {},
+    renderAppearanceColorRows: (_container, _keys, rows) => { colorRows = rows; }
+  });
+  vm.runInContext(['matchingThemePresetId', 'themeBaseColors', 'storedThemeColors', 'renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
+
+  context.activeThemeKey = 'macGlassDarkColors';
+  context.renderThemeColorGrid();
+  assert.equal(colorRows.hasOverride('text'), false);
+  assert.equal(colorRows.hasOverride('muted'), true);
+  assert.equal(colorRows.colorFor('muted'), '#abcdef');
+  const resetDarkColor = colorRows.reset;
+
+  context.activeThemeKey = 'macGlassLightColors';
+  context.renderThemeColorGrid();
+  assert.equal(colorRows.hasOverride('text'), true);
+  assert.equal(colorRows.hasOverride('muted'), false);
+  assert.equal(colorRows.colorFor('muted'), themePresetsApi.themePalette({}, context.activeThemeKey).muted);
+  await resetDarkColor('muted');
+  assert.deepEqual(h.saved, [{ macGlassDarkColors: {} }]);
+  assert.deepEqual(state.settings.macGlassLightColors, { text: '#123456' });
+
+  context.activeThemeKey = 'themeColors';
+  context.renderThemeColorGrid();
+  assert.equal(colorRows.hasOverride('chart'), true);
+  assert.equal(colorRows.hasOverride('text'), false);
+});
+test('a manual built-in theme shows resets only for edited colors and restores that theme', async () => {
+  const h = skinHarness();
+  const { context } = h;
+  const { state, themePresetsApi } = context;
+  const light = themePresetsApi.THEME_PRESETS.find(p => p.id === 'light').colors;
+  let colorRows;
+  Object.assign(context, { els: {}, activeThemeKey: 'themeColors', renderAppearanceColorRows: (_container, _keys, rows) => { colorRows = rows; } });
+  vm.runInContext(['matchingThemePresetId', 'themeBaseColors', 'storedThemeColors', 'renderThemeColorGrid', 'resetThemeColor', 'commitThemeColors'].map(extract).join('\n'), context);
+  Object.assign(state.settings, { macGlassFollowSystem: false, themeBase: 'light', themeColors: { ...light, accent: '#123456' } });
+  context.renderThemeColorGrid();
+  for (const key of themePresetsApi.INTERFACE_COLOR_KEYS) assert.equal(colorRows.hasOverride(key), key === 'accent', key);
+  await colorRows.reset('accent');
+  assert.deepEqual(themePresetsApi.mergeThemeColors(h.saved.at(-1).themeColors), light);
+  context.renderThemeColorGrid();
+  assert.equal(themePresetsApi.INTERFACE_COLOR_KEYS.some(key => colorRows.hasOverride(key)), false);
+  // Importing Light's exact colours while Dark is the base makes Light the base.
+  state.settings.themeBase = 'dark';
+  await context.commitThemeColors(context.storedThemeColors(light));
+  assert.equal(h.saved.at(-1).themeBase, 'light');
+  context.renderThemeColorGrid();
+  assert.equal(themePresetsApi.INTERFACE_COLOR_KEYS.some(key => colorRows.hasOverride(key)), false);
 });
 test('theme selection uses author identity and has no separate clear button', () => {
   const { Element } = require('../helpers/notchPanel');
@@ -199,12 +278,41 @@ test('theme selection uses author identity and has no separate clear button', ()
   Object.defineProperty(container, 'innerHTML', { set() { container.replaceChildren(); } });
   const h = skinHarness();
   Object.assign(h.context, { document, els: { themePresetChips: container }, selectThemePreset() {} });
+  h.context.state.settings.macGlassFollowSystem = false;
   h.context.state.settings.pluginAuthorSkin = { ref: 'author/mono' };
   h.context.state.pluginCatalog = { plugins: [{ status: 'active', name: 'Author', skins: [{ ref: 'author/mono', name: 'Mono', colors: {} }, { ref: 'other/mono', name: 'Other', colors: {} }] }] };
   vm.runInContext(extract('matchingThemePresetId') + '\n' + extract('renderThemePresetChips'), h.context);
   h.context.renderThemePresetChips();
   const buttons = container.querySelectorAll('button');
-  assert.equal(buttons.length, themePresetsApi.THEME_PRESETS.length + 2);
+  assert.equal(buttons.length, themePresetsApi.THEME_PRESETS.length + 3);
+  assert.equal(buttons[0].dataset.presetId, 'system');
   assert.equal(buttons.filter(b => b.classList.contains('active')).length, 1);
   assert.equal(JSON.parse(buttons.find(b => b.classList.contains('active')).dataset.pluginSkin).ref, 'author/mono');
+  h.context.state.settings.macGlassFollowSystem = true;
+  h.context.renderThemePresetChips();
+  const pressed = () => container.querySelectorAll('button').filter(b => b.getAttribute('aria-pressed') === 'true')
+    .map(b => b.dataset.presetId || JSON.parse(b.dataset.pluginSkin).ref);
+  // A colourless skin does not compete with Follow system.
+  assert.deepEqual(pressed(), ['system', 'author/mono']);
+  h.context.state.pluginCatalog.plugins[0].skins[0].colors = { bg: '#101010' };
+  h.context.renderThemePresetChips();
+  assert.deepEqual(pressed(), ['system']);
+
+});
+test('rebuilding the theme picker keeps focus on the pressed chip', () => {
+  const { Element } = require('../helpers/notchPanel');
+  const document = { activeElement: null, createElement: tag => new Element(tag, document) };
+  const container = document.createElement('div'); container.appendChild = node => container.append(node);
+  Object.defineProperty(container, 'innerHTML', { set() { container.replaceChildren(); } });
+  const h = skinHarness();
+  Object.assign(h.context, { document, els: { themePresetChips: container }, queueAppearanceColorChange: write => write() });
+  vm.runInContext(['matchingThemePresetId', 'renderThemePresetChips'].map(extract).join('\n'), h.context);
+  Object.assign(h.context.state.settings, { macGlassFollowSystem: true, themeColors: { bg: '#304050' } });
+  h.context.renderThemePresetChips();
+  assert.deepEqual(container.querySelectorAll('button').map(b => b.dataset.presetId), ['system', 'light', 'dark', 'default']);
+  const system = container.querySelectorAll('button')[0];
+  system.focus();
+  h.context.renderThemePresetChips();
+  assert.equal(document.activeElement.dataset.presetId, 'system');
+  assert.notEqual(document.activeElement, system);
 });

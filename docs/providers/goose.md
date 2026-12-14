@@ -1,5 +1,5 @@
 ---
-summary: "Local Goose cumulative usage, pinned scanner precedence and upstream date/path limitations."
+summary: "Local Goose call ledger, legacy session counters and scanner path precedence."
 ids: [goose]
 read_when:
   - Changing Goose tracking, source health or watch roots
@@ -14,15 +14,17 @@ read_when:
 
 ## Data sources
 
-The pinned Tokscale parser reads session counters and model configuration from `sessions.db`, without reading conversation content. It prefers each `accumulated_*` counter when non-null, falling back independently to the matching non-accumulated counter. An accumulated zero is authoritative. Sessions without a valid model name are omitted.
+The pinned Tokscale parser reads dated calls from `usage_ledger` in `sessions.db`. The same calls also contribute to Goose’s cumulative session counters, so only the uncovered historical usage stays on the session creation date. Goose’s `carried_forward` entries belong to this historical usage because their original call dates are unavailable. For sessions without ledger entries, each non-null `accumulated_*` counter takes precedence over its matching legacy counter, including an explicit zero. Legacy counters require a valid session model.
 
 Token Monitor counts input + output. Cache is already included in input; the parser's `reasoning` is an inferred gap between the reported total and input + output, not a measured additive bucket. Do not add it to output or totals. Cost is a Tokscale estimate, not Goose's `accumulated_cost`.
 
-The parser treats each cumulative session as one record, so the generic UI's `1 call` is not a real call count, and estimated cost may price the inferred reasoning gap at the output rate without separating cached input for discounts even though Token Monitor's token total does not add that gap again.
+Dated records use the ledger model when available and the session provider. The remaining historical usage is grouped as one record per session and does not provide a historical call count. The estimate may price the inferred reasoning gap at the output rate and does not separate cached input for discounts.
+
+The daily History archive keeps previously captured totals. Live scans assign ledger calls to their actual dates, while older archived dates can retain the previous attribution.
 
 ## Source precedence
 
-The scanner contract follows upstream `3542e1c129d2c5f4c69970c10b9398c0a54e73b2`; `scripts/vendor/tokscale.json` remains the authority for the installed build while the alignment is prepared.
+The scanner contract follows upstream `3542e1c129d2c5f4c69970c10b9398c0a54e73b2`. The installed build is pinned in `scripts/vendor/tokscale.json`.
 
 A raw absolute `GOOSE_PATH_ROOT` is authoritative: only `<root>/data/sessions/sessions.db` is scanned, even if it is absent. Do not trim the value or fall through to default databases. Relative and whitespace-prefixed values are ignored.
 
@@ -45,12 +47,11 @@ The checksum-matched macOS arm64 binary rewrites the SHM wal-index during read-o
 - macOS/Linux local cumulative usage retains its compatibility paths. Windows default discovery is included in the aligned scanner; real Windows runtime acceptance remains separate from source and mocked-platform tests.
 - The legacy macOS `~/Library/Application Support/Block/goose/data/sessions/sessions.db` is still not scanned. Keep it out of watches and presence signals.
 - Goose and the aligned scanner both require a raw absolute `GOOSE_PATH_ROOT`.
-- The entire cumulative session is assigned to `created_at`. Continuing a session on a later day stays on the creation day; the pinned parser does not read `usage_ledger`. Today and daily history therefore cannot represent later-day calls accurately.
 - `TOKSCALE_EXTRA_DIRS` contributes no Goose usage. Keep Goose out of `customScanPaths`.
-- Remote goosed stores, quota collection, title/project/context/duration metadata and conversation reading are outside this integration. The parser reports one message per session; do not present that as a real conversation message count.
+- Remote goosed stores, quota collection, title/project/context/duration metadata and conversation reading are outside this integration.
 
 ## Verification
 
-Run `node --test tests/shared/gooseSources.test.js tests/shared/tokscaleTokenContracts.test.js`, then `node scripts/verify-vendored-tokscale.js` against the checksum-verified pinned binary. The gate exercises cumulative fallback/zero semantics, inferred reasoning, creation-day filters, ordered path shadowing, authoritative overrides, Windows/explicit-home discovery, rejected extra directories and uncheckpointed WAL writes. Real Linux, Windows and WSL execution remain separate platform acceptance checks.
+Run `node --test tests/shared/gooseSources.test.js tests/shared/tokscaleTokenContracts.test.js`, then `node scripts/verify-vendored-tokscale.js` against the checksum-verified pinned binary. The gate exercises cumulative fallback/zero semantics, inferred reasoning, call-date and legacy creation-date filters, ordered path shadowing, authoritative overrides, Windows/explicit-home discovery, rejected extra directories and uncheckpointed WAL writes. Real Linux, Windows and WSL execution remain separate platform acceptance checks.
 
-Sources: [approved integration boundary](https://github.com/Javis603/token-monitor/issues/980#issuecomment-6149136487), [pinned parser](https://github.com/Javis603/tokscale/blob/fa5f0c13324838d1a988fda317597f9b90da7ad0/crates/tokscale-core/src/sessions/goose.rs), [aligned scanner](https://github.com/junhoyeo/tokscale/blob/3542e1c129d2c5f4c69970c10b9398c0a54e73b2/crates/tokscale-core/src/scanner.rs). The SVG mark and README raster use the maintainer-supplied Goose artwork.
+Sources: [approved integration boundary](https://github.com/Javis603/token-monitor/issues/980#issuecomment-6149136487), [pinned parser](https://github.com/Javis603/tokscale/blob/e113fcd66967f7e8606e142c035a7a0ef55e8228/crates/tokscale-core/src/sessions/goose.rs), [aligned scanner](https://github.com/junhoyeo/tokscale/blob/3542e1c129d2c5f4c69970c10b9398c0a54e73b2/crates/tokscale-core/src/scanner.rs). The SVG mark and README raster use the maintainer-supplied Goose artwork.

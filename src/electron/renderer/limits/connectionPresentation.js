@@ -20,7 +20,7 @@
   /**
    * The declared source a reading came through, or null when its provenance
    * does not name one. `sourceDetail` is the finer lane (Codex RPC reports
-   * `app` or `cli` there), so it wins over `source`.
+   * `app` or `cli` there), so it normally wins over `source`.
    * @param {AccountSource[]} sources @param {Reading | null | undefined} reading
    */
   function sourceForReading(sources, reading) {
@@ -29,18 +29,22 @@
     if (!reading.source && !reading.sourceDetail) return null;
     const detail = String(reading.sourceDetail || '').toLowerCase();
     const source = String(reading.source || '').toLowerCase();
-    return (detail && sources.find(entry => entry.id === detail)) || sources.find(entry => entry.id === source) || null;
+    const declared = sources.find(entry => entry.id === source);
+    // An explicit desktop RPC lane also covers RPC served by a CLI process.
+    if (source === 'rpc' && declared?.kind === 'desktop') return declared;
+    return (detail && sources.find(entry => entry.id === detail)) || declared || null;
   }
 
   /**
-   * Read-only summary of where a provider's quota comes from. Collection is
-   * always automatic; the card names the sources and marks those that fresh
-   * readings on this device actually came through.
+   * Summary of where a provider's quota comes from. Most providers show a
+   * read-only source summary; providers with selectable local/remote modes can
+   * pass an inline control and optional confirmation notice inside the card.
    * @param {{ document: Document, t: (key: string, params?: Record<string, string>) => string,
-   * sources: AccountSource[], readings?: Reading[], liveSourceIds?: Iterable<string> }} options
+   * sources: AccountSource[], readings?: Reading[], liveSourceIds?: Iterable<string>,
+   * control?: HTMLElement | null, controlLabelFor?: string, notice?: HTMLElement | null }} options
    * `liveSourceIds` are lanes the account rows attribute to connected accounts.
    */
-  function createConnectionCard({ document, t, sources, readings = [], liveSourceIds = [] }) {
+  function createConnectionCard({ document, t, sources, readings = [], liveSourceIds = [], control = null, controlLabelFor = '', notice = null }) {
     /** @param {string} tag @param {string} className @param {string} [text] */
     const node = (tag, className, text = '') => {
       const el = document.createElement(tag);
@@ -51,7 +55,9 @@
     const panel = node('div', 'limit-provider-connection-sources');
     const card = node('div', 'connection-source-card');
     const copy = node('div', 'connection-source-copy');
-    copy.append(node('span', 'settings-item-title', t('settings.limits.connection.title')));
+    const title = node(controlLabelFor ? 'label' : 'span', 'settings-item-title', t('settings.limits.connection.title'));
+    if (controlLabelFor) /** @type {HTMLLabelElement} */ (title).htmlFor = controlLabelFor;
+    copy.append(title);
     const alternatives = sources.filter(source => source.relation !== 'complement');
     const complements = sources.filter(source => source.relation === 'complement');
     const manual = sources.filter(source => MANUAL_KINDS.includes(source.kind));
@@ -60,9 +66,13 @@
     const primary = manual.find(source => source.kind === 'apiKey') || (sources.length === 1 ? manual[0] : null);
     const automatic = !primary || alternatives.length > 1 || sources.some(source => !MANUAL_KINDS.includes(source.kind));
     const mixed = automatic && complements.length > 0 && alternatives.length <= 1;
-    copy.append(node('span', 'settings-item-desc', t(mixed ? 'settings.limits.sources.mixedSummary' : automatic
-      ? alternatives.length > 1 ? 'settings.limits.sources.auto' : 'settings.limits.sources.detectSummary'
-      : primary?.kind === 'apiKey' ? 'settings.limits.sources.manualApi' : 'settings.limits.sources.manualWeb')));
+    if (control) {
+      copy.append(control);
+    } else {
+      copy.append(node('span', 'settings-item-desc', t(mixed ? 'settings.limits.sources.mixedSummary' : automatic
+        ? alternatives.length > 1 ? 'settings.limits.sources.auto' : 'settings.limits.sources.detectSummary'
+        : primary?.kind === 'apiKey' ? 'settings.limits.sources.manualApi' : 'settings.limits.sources.manualWeb')));
+    }
 
     const fresh = readings.filter(isFresh);
     const live = new Set([...fresh.map(reading => sourceForReading(sources, reading)?.id), ...liveSourceIds]
@@ -101,7 +111,10 @@
       ? [t('settings.limits.sources.reading', { sources: liveNames.join(', ') })] : [])].join(' · '));
     const actions = node('div', 'connection-source-actions');
     actions.append(list);
-    card.append(copy, actions);
+    const main = node('div', 'connection-source-main');
+    main.append(copy, actions);
+    card.append(main);
+    if (notice) card.append(notice);
     panel.append(card);
     return panel;
   }

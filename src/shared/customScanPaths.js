@@ -133,6 +133,9 @@ function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
   const entries = customScanPathEntries(value, options);
   const mod = platformPath(options.platform || process.platform);
   const acp = (options.antigravityAcpPaths || [])
+    // The native scanner can discover these paths directly. Only the legacy
+    // extra-dir transport needs to exclude its unescaped delimiters.
+    .filter(dir => !dir.includes(',') && !/[\r\n]/.test(dir))
     .filter(dir => suppressedCustomScanIds('antigravity', dir, options).includes('antigravity-cli'))
     .map(dir => ({ dir, canonical: canonicalDir(dir, options) }));
   const automatic = acp.filter(({ canonical }) => !entries.some(({ client, dir }) => {

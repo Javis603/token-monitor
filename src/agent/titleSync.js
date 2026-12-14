@@ -28,8 +28,13 @@ function validPolicy(value, enabled) {
   return value?.ok === true && value.enabled === enabled && Number.isSafeInteger(value.generation) && value.generation > 0;
 }
 
-// Unlike desktop preferences, CLI/env consent is a fresh declaration per launch.
-// Persist only the private cleanup responsibility, before any remote admission.
+/**
+ * Persist cleanup responsibility before remote admission. The caller resolves
+ * consent from the current destination, saved settings and launch overrides.
+ * @param {{ dataDir: string, fetchFn: typeof fetch, logger?: Pick<Console, 'warn'>,
+ *   timeoutMs?: number, store?: CredentialStore, fsApi?: typeof fs,
+ *   isAlive?: (pid: number) => boolean, now?: () => number, refreshMs?: number }} options
+ */
 function createAgentTitleSync({ dataDir, fetchFn, logger = console, timeoutMs = 5000,
   store = new CredentialStore(dataDir, { filePath: path.join(dataDir, 'agent-sync-credentials.json') }),
   fsApi = fs, isAlive = pid => {

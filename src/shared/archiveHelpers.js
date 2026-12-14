@@ -64,7 +64,20 @@ function cloneJson(value) {
 // reads or replaces live rows, so its intermediate projection can share them;
 // DeviceState detaches the published record afterwards. Keep every mutable map
 // and other field on the ordinary JSON-copy path.
-function cloneSummaryWithSharedSessions(summary) {
+function detachPeriodMapSessions(map) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+  const detached = new Map();
+  const shell = { ...map };
+  for (const [key, period] of Object.entries(map)) {
+    if (!period || typeof period !== 'object' || !period.sessions
+      || typeof period.sessions !== 'object' || Array.isArray(period.sessions)) continue;
+    detached.set(key, period.sessions);
+    shell[key] = { ...period, sessions: null };
+  }
+  return detached.size ? { shell, detached } : null;
+}
+
+function cloneSummaryWithSharedSessions(summary, shareNativeRanges = false) {
   const shallow = { ...summary };
   const nested = summary?.periods && typeof summary.periods === 'object';
   const source = nested ? summary.periods : summary;
@@ -76,9 +89,14 @@ function cloneSummaryWithSharedSessions(summary) {
     sessions.set(name, period.sessions);
     target[name] = { ...period, sessions: null };
   }
+  const nativeRanges = shareNativeRanges ? detachPeriodMapSessions(summary?.nativeRanges) : null;
+  if (nativeRanges) shallow.nativeRanges = nativeRanges.shell;
   const next = cloneJson(shallow);
   const periods = nested ? next.periods : next;
   for (const [name, rows] of sessions) periods[name].sessions = { ...rows };
+  if (nativeRanges) {
+    for (const [name, rows] of nativeRanges.detached) next.nativeRanges[name].sessions = { ...rows };
+  }
   return next;
 }
 

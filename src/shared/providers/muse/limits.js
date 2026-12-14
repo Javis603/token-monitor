@@ -33,7 +33,9 @@ function existingMuseCli(env = process.env, platform = process.platform, deps = 
   return directories.map((dir) => path.join(dir, name)).find((file) => path.isAbsolute(file) && exists(file)) || null;
 }
 
-function runMuseUsageCli(command, deps = {}) {
+async function runMuseUsageCli(command, deps = {}) {
+  const env = deps.env || process.env;
+  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
   if (deps.signal?.aborted) return Promise.reject(abortError(deps.signal));
   const run = deps.execFile || execFile;
   return new Promise((resolve, reject) => {
@@ -43,7 +45,7 @@ function runMuseUsageCli(command, deps = {}) {
     const child = run(command, ['usage', '--json'], {
       // Quota polling must neither update Muse nor load a project's configuration.
       cwd: os.tmpdir(),
-      env: { ...(deps.env || process.env), MUSE_NO_AUTO_UPDATE: '1' },
+      env: { ...childEnv, MUSE_NO_AUTO_UPDATE: '1' },
       encoding: 'utf8',
       timeout: deps.museCliTimeoutMs || 15000,
       // This read-only probe needs no graceful shutdown. Enforce timeout,

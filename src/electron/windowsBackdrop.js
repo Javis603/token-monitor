@@ -6,7 +6,7 @@
 // SetWindowCompositionAttribute(WCA_ACCENT_POLICY) API. Keep every call lazy
 // and best-effort so an unsupported Windows build can fall back to Acrylic.
 
-const { normalizeWindowsBackdropMode } = require('./windowsBackdropMode');
+const { normalizeWindowsBackdropMode, supportsWindowsMica } = require('./windowsBackdropMode');
 const os = require('node:os');
 
 const DEFAULT_ACCENT_ARGB = 0x3a232323;
@@ -147,7 +147,7 @@ function syncWindowsBackdrop(win, { enabled = true, mode = 'acrylic' } = {}, opt
   // Preserve the saved preference, but use the existing Acrylic path on builds
   // where Electron cannot apply Mica (Windows 11 22H2 starts at build 22621).
   if ((wanted === 'mica' || wanted === 'mica-alt')
-      && !(Number((options.release || os.release()).split('.')[2]) >= 22621)) wanted = 'acrylic';
+      && !supportsWindowsMica(options.release || os.release())) wanted = 'acrylic';
   const previous = windowStates.get(win);
   if (previous?.mode === wanted && !previous.accentCleanupPending) return previous;
   const api = options.api || (wanted === 'accent' || previous?.mode === 'accent' || previous?.accentCleanupPending ? loadAccentApi() : null);
@@ -191,9 +191,8 @@ function syncWindowsBackdrop(win, { enabled = true, mode = 'acrylic' } = {}, opt
 // (or after its predecessor is destroyed) until the material is applied again.
 function refreshWindowsBackdrop(win, options = {}) {
   if ((options.platform || process.platform) !== 'win32' || !win || win.isDestroyed?.()) return false;
-  const state = windowStates.get(win);
-  const material = state?.fallback === true ? 'acrylic'
-    : state?.mode === 'mica-alt' ? 'tabbed' : state?.mode;
+  const applied = windowsAppliedBackdrop(win);
+  const material = applied === 'mica-alt' ? 'tabbed' : applied;
   if (!['acrylic', 'mica', 'tabbed'].includes(material)) return false;
   win.setBackgroundMaterial('none');
   win.setBackgroundColor('#00000000');
@@ -201,9 +200,9 @@ function refreshWindowsBackdrop(win, options = {}) {
   return true;
 }
 
-function windowsAccentActive(win) {
+function windowsAppliedBackdrop(win) {
   const state = windowStates.get(win);
-  return state?.mode === 'accent' && !state.fallback;
+  return state?.fallback ? 'acrylic' : state?.mode || 'transparent';
 }
 
 function windowsBackdropFallback(win) {
@@ -216,6 +215,6 @@ module.exports = {
   createAccentApi,
   refreshWindowsBackdrop,
   syncWindowsBackdrop,
-  windowsAccentActive,
+  windowsAppliedBackdrop,
   windowsBackdropFallback
 };

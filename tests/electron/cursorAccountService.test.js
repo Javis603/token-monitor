@@ -7,10 +7,9 @@ const { canonicalCursorUserId } = require('../../src/shared/providers/cursor/aut
 const { fetchCursorLimits } = require('../../src/shared/providers/cursor/limits');
 const { hashKey } = require('../../src/shared/hashKey');
 
-function createService(accounts, result, { disabled = [], manual = accounts.map(account => account.id), desktop = { state: 'unknown' }, external = false, probeCalls = [] } = {}) {
+function createService(accounts, result, { disabled = [], manual = accounts.map(account => account.id), desktop = { state: 'unknown' }, probeCalls = [] } = {}) {
   const forbidden = () => assert.fail('status must not mutate credentials, settings or Tokscale state');
   return createCursorAccountService({
-    isExternalAgentActive: () => external,
     getCursorDisabledAccountIds: () => disabled,
     getCursorManualAccountIds: () => manual,
     setCursorDisabledAccountIds: forbidden,
@@ -107,15 +106,12 @@ test('Cursor identity addition preserves detected-account visibility rules', asy
   }
 });
 
-test('Cursor external authority blocks discovery and mutation while status exposes only safe identity', async () => {
+test('Cursor status exposes only safe identity', async () => {
   const account = { id: 'opaque', sessionToken: 'private-token' };
-  const service = createService([account], success('user_api'), { external: true });
-  const status = await service.status({ discover: true });
-  assert.equal(status.managementBlocked, true);
+  const service = createService([account], success('user_api'));
+  const status = await service.status();
   assert.equal(status.accounts[0].accountKey, hashKey('cursor', 'user_api'));
   assert.doesNotMatch(JSON.stringify(status), /private-token|sessionToken/);
-  assert.equal((await service.loginManual('private-token')).code, 'EXTERNAL_AGENT_ACTIVE');
-  assert.equal((await service.logout(account.id)).code, 'EXTERNAL_AGENT_ACTIVE');
 });
 
 test('Cursor status probes and counts desktop and manual accounts together', async () => {

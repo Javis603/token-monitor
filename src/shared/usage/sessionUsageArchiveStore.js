@@ -316,8 +316,7 @@ function createSessionUsageArchiveStore(options = {}) {
   }
 
   function refresh(_now, readOptions = {}) {
-    // A widget that yielded ownership to the headless agent must not race that
-    // agent's one-time migration. Until the writer commits the migration marker,
+    // Until the writer commits the migration marker,
     // the legacy JSON remains an atomic, read-only fallback.
     if (!database && (!existsSync(databasePath) || !databaseIsMigrated())) {
       const snapshot = readSessionUsageArchiveSnapshot({ ...options, ...readOptions, databasePath, path: legacyPath });

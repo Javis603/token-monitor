@@ -55,12 +55,17 @@ test('Devin source roots mirror the upstream CLI and Desktop scan roots', () => 
   for (const root of cliDirs) {
     assert.equal(root.sourcePath, path.join(root.dir, 'sessions.db'));
   }
-  assert.deepEqual(desktopDirs.map((root) => root.dir), [
-    '/home/u/Library/Application Support/Devin/User/acp-events',
-    '/home/u/.config/Devin/User/acp-events',
-    '/home/u/.config/devin/User/acp-events',
-    '/home/u/AppData/Roaming/Devin/User/acp-events'
-  ]);
+  for (const base of ['Library/Application Support', '.config', 'AppData/Roaming']) {
+    for (const app of ['Devin', 'devin']) {
+      for (const store of ['acp-events', 'acp-messages']) {
+        assert.ok(desktopDirs.some(row => row.dir === `${home}/${base}/${app}/User/${store}`));
+      }
+    }
+  }
+  const overlapping = clientSourceRoots('devin', { homeDir: home, platform: 'linux', env: { XDG_CONFIG_HOME: home + '/.config/' } });
+  assert.deepEqual(overlapping.devin, roots);
+  const overridden = clientSourceRoots('devin', { homeDir: home, platform: 'linux', env: { XDG_CONFIG_HOME: '/xdg' } });
+  assert.ok(overridden.devin.some(row => row.dir === '/xdg/devin/User/acp-messages'));
   assert.equal(clientSourceRoots('codex', { homeDir: home, env: {}, platform: 'linux' }).devin, undefined);
 });
 
@@ -124,6 +129,7 @@ test('Devin health requires the CLI database or a Desktop acp-events dir', () =>
   const missing = clientSourceChecks('devin', { homeDir: home, env, platform: process.platform });
   assert.deepEqual(missing.devin, [
     { id: 'devin-cli-db', exists: false },
+    { id: 'devin-cli-sessions', exists: false },
     { id: 'devin-desktop-acp', exists: false }
   ]);
   const health = deriveClientHealth('devin', { clients: {} }, { sourceChecks: missing });
@@ -132,6 +138,8 @@ test('Devin health requires the CLI database or a Desktop acp-events dir', () =>
   const cliDir = path.join(home, '.local', 'share', 'devin', 'cli');
   fs.mkdirSync(cliDir, { recursive: true });
   assert.equal(clientSourceChecks('devin', { homeDir: home, env, platform: process.platform }).devin[0].exists, false);
+  fs.mkdirSync(path.join(cliDir, 'sessions'));
+  assert.ok(clientSourceChecks('devin', { homeDir: home, env }).devin.find(row => row.id === 'devin-cli-sessions').exists);
   fs.writeFileSync(path.join(cliDir, 'sessions.db'), '');
   let checks = clientSourceChecks('devin', { homeDir: home, env, platform: process.platform });
   assert.equal(checks.devin.find((check) => check.id === 'devin-cli-db').exists, true);
@@ -143,7 +151,7 @@ test('Devin health requires the CLI database or a Desktop acp-events dir', () =>
   assert.equal(checks.devin.find((check) => check.id === 'devin-desktop-acp').exists, true);
 });
 
-test('Devin watches the CLI db family only; acp-events stays a recursive event tree', () => {
+test('Devin watches CLI usage and metadata writes and Desktop event or database writes', () => {
   const home = tempHome();
   const options = { homeDir: home, env: {}, platform: process.platform };
   const cliDir = path.join(home, '.local', 'share', 'devin', 'cli');
@@ -164,6 +172,14 @@ test('Devin watches the CLI db family only; acp-events stays a recursive event t
   for (const name of ['logs', 'logs/app.log', 'other.db', 'sessions.db.bak', 'nested/sessions.db']) {
     assert.equal(ignored(path.join(cliDir, name)), true, name);
   }
+  for (const name of ['sessions/s1/log.jsonl', 'sessions/s1/meta.json']) {
+    assert.equal(ignored(path.join(cliDir, name)), false);
+    assert.deepEqual(clientsForWatchPath(path.join(cliDir, name), roots), ['devin']);
+  }
+  assert.equal(ignored(path.join(cliDir, 'sessions/s1/debug.jsonl')), true);
+  const messages = path.join(acpDir, '..', 'acp-messages');
+  for (const name of ['session.db', 'session.db-wal']) assert.equal(ignored(path.join(messages, name)), false);
+  assert.equal(ignored(path.join(messages, 'session.db-shm')), true);
   assert.equal(ignored(path.join(acpDir, 'session-1.ndjson')), false);
   assert.equal(ignored(path.join(acpDir, 'nested', 'event.ndjson')), false);
 });
@@ -237,6 +253,9 @@ test('WSL discovery recognizes the Devin CLI database and Desktop event dir', ()
     homeHasData(home, (file) => file === `${home}\\.config\\Devin\\User\\acp-events`),
     ['devin']
   );
+  for (const marker of ['.config\\devin\\User\\acp-messages', '.local\\share\\devin\\cli\\sessions']) {
+    assert.deepEqual(homeHasData(home, file => file === `${home}\\${marker}`), ['devin']);
+  }
   // The Windows-shaped root needs the database itself — an empty cli dir is
   // not evidence Devin ever ran here.
   assert.deepEqual(

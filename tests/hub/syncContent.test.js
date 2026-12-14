@@ -97,6 +97,35 @@ async function readDevice(client) {
 }
 
 for (const runtime of ['Node', 'Worker']) {
+  test(`${runtime}: shared account presentation fills the existing planLabel field without another ingest`, async (t) => {
+    const client = await fixture(t, runtime);
+    const endpoint = '/api/sync/settings/limitAccountPresentation';
+    const reading = { provider: 'antigravity', source: 'cli', accountKey: 'cli-device-a', status: 'ok',
+      updatedAt: new Date().toISOString(), windows: [{ kind: 'weekly', usedPercent: 25 }] };
+    const ingest = { deviceId: 'a', limitsOnly: true, limits: { providers: [reading] } };
+    assert.equal((await client.send('/api/ingest', 'POST', ingest)).status, 200);
+    const readStats = async () => (await client.send('/api/stats')).json();
+    assert.equal((await readStats()).limits.providers[0].planLabel, '');
+    const value = { antigravity: { labels: { 'cli-device-a': 'Work Mac' }, order: ['cli-device-a'], planLabels: { 'cli-device-a': 'Google AI Pro' } } };
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value }, false)).status, 401);
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value })).status, 200);
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value })).status, 409);
+    const stats = await readStats();
+    assert.equal(stats.syncSettingsRevisions.limitAccountPresentation, 1);
+    assert.equal(stats.limits.providers[0].planLabel, 'Google AI Pro');
+    assert.equal(stats.devices[0].limits.providers[0].planLabel, 'Google AI Pro');
+    assert.equal((await readDevice(client)).limits.providers[0].planLabel, 'Google AI Pro');
+    assert.equal((await client.send('/api/ingest', 'POST', ingest)).status, 200);
+    assert.equal((await readStats()).limits.providers[0].planLabel, 'Google AI Pro');
+    if (runtime === 'Worker') assert.doesNotMatch(JSON.stringify(await (await client.send('/api/public/stats', 'GET', undefined, false)).json()), /Google AI Pro|syncSettingsRevisions/);
+    await client.restart(false);
+    assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
+    const cleared = { antigravity: { ...value.antigravity, planLabels: { 'cli-device-a': '' } } };
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 1, value: cleared })).status, 200);
+    assert.deepEqual((await (await client.send(endpoint)).json()).value, cleared);
+    assert.equal((await readStats()).limits.providers[0].planLabel, '');
+  });
+
   test(`${runtime}: account presentation uses authenticated CAS and stays out of public stats`, async (t) => {
     const client = await fixture(t, runtime);
     const endpoint = '/api/sync/settings/limitAccountPresentation';
@@ -112,17 +141,49 @@ for (const runtime of ['Node', 'Worker']) {
     assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
   });
 
+  test(`${runtime}: scoped cleanup cannot purge titles from a newer admission`, async (t) => {
+    const client = await fixture(t, runtime, true);
+    const endpoint = '/api/sync/titles/a';
+    const oldOwner = '00000000-0000-4000-8000-000000000001';
+    const newOwner = '00000000-0000-4000-8000-000000000002';
+    const policy = async payload => {
+      const response = await client.send(endpoint, 'PUT', payload);
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const old = await policy({ enabled: true, owner: oldOwner, claim: true });
+    assert.equal((await client.send('/api/ingest', 'POST', titledPayload(old.generation, 'Old title'))).status, 200);
+    const next = await policy({ enabled: true, owner: newOwner, claim: true });
+    assert.ok(next.generation > old.generation);
+    assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title || '', '');
+    assert.equal((await policy({ enabled: true })).generation, next.generation);
+    assert.equal((await policy({ enabled: true, owner: newOwner })).generation, next.generation);
+    assert.equal((await client.send('/api/ingest', 'POST', titledPayload(next.generation, 'New title'))).status, 200);
+    await client.restart(true);
+    const stale = await policy({ enabled: false, owner: oldOwner });
+    assert.equal(stale.generation, next.generation);
+    assert.equal(stale.enabled, true);
+    assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title, 'New title');
+    const refused = await client.send(endpoint, 'PUT', { enabled: true, owner: oldOwner });
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json()).error, 'title_owner_changed');
+    await policy({ enabled: false, owner: newOwner });
+    assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title || '', '');
+  });
+
   test(`${runtime}: capability, settings and policy share authentication and default off`, async (t) => {
     const client = await fixture(t, runtime);
     assert.deepEqual(await (await client.send('/api/sync/content')).json(), {
-      ok: true, version: 1, sessionTitles: { enabled: false }, sharedSettings: true
+      ok: true, version: 1, sessionTitles: { enabled: false, scopedCleanup: true }, sharedSettings: true
     });
     for (const [endpoint, method, body] of [
       ['/api/sync/content', 'GET'], ['/api/sync/settings/modelAliases', 'GET'],
       ['/api/sync/settings/customPricing', 'PUT', { baseRevision: 0, value: [] }],
       ['/api/sync/titles/a', 'PUT', { enabled: false }]
     ]) assert.equal((await client.send(endpoint, method, body, false)).status, 401);
-    assert.equal((await client.send('/api/sync/titles/a', 'PUT', { enabled: true })).status, 403);
+    const forbidden = await client.send('/api/sync/titles/a', 'PUT', { enabled: true });
+    assert.equal(forbidden.status, 403);
+    assert.equal((await forbidden.json()).error, 'forbidden');
     await client.send('/api/ingest', 'POST', titledPayload(1));
     assert.doesNotMatch(JSON.stringify(await readDevice(client)), /private title|secret preview|secret message|secret legacy|secret name/);
     for (const kind of ['modelAliases', 'customPricing']) {

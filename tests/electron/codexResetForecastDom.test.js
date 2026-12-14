@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
@@ -18,7 +19,7 @@ const view = fs.readFileSync(path.join(root, 'src/electron/renderer/providers/co
 const styles = fs.readFileSync(path.join(root, 'src/electron/renderer/styles.css'), 'utf8');
 
 test('Codex reset forecast is opt-in at both persistence and provider UI boundaries', () => {
-  assert.match(main, /codexResetForecastEnabled: false/);
+  assert.equal(desktopSettings().codexResetForecastEnabled, false);
   assert.match(app, /key: 'codexResetForecastEnabled',[\s\S]*?defaultValue: false/);
   assert.match(main, /settings\?\.codexResetForecastEnabled !== true/);
   assert.equal((main.match(/codexResetForecastEnabled = parseBoolean/g) || []).length, 1);
@@ -75,8 +76,8 @@ test('forecast details use the shared accessible tooltip without repeating third
   // goes through limitDetailInfoNode, which anchors a popover to its own trigger
   // and flips it when the window has no room below. A tooltip that positioned
   // itself would be the one clipped by the panel it scrolls in.
-  assert.match(view, /function limitDetailInfoNode[\s\S]*?attachLimitDetailTooltip\(infoWrap, tooltip\);/);
-  assert.match(view, /tooltip\.classList\.toggle\('is-below', wrap\.getBoundingClientRect\(\)\.top - top < tooltip\.offsetHeight \+ 8\)/);
+  assert.match(view, /function limitDetailInfoNode[\s\S]*?attachLimitDetailTooltip\(infoWrap, tooltip, detachedTooltip\);/);
+  assert.match(view, /tooltip\.classList\.toggle\('is-below', detailTooltipOpensBelow\(wrap\.getBoundingClientRect\(\)\.top - top, tooltip\.offsetHeight\)\)/);
   assert.match(styles, /\.limit-detail-tooltip\s*\{[^}]*position: fixed;/s);
   assert.match(styles, /\.limit-detail-tooltip:\s*popover-open\s*\{/);
   // What stays per-caller is which side it hangs from and how tightly it sets.

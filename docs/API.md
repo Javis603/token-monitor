@@ -231,7 +231,7 @@ Tokscale's `performance.timedOutputTokens` and `performance.timedReasoningTokens
 
 `tokenCoverage` describes all token buckets and cannot apportion output. Input, cache and output coverage may differ; neither the per-entry ratio nor a ratio rebuilt from period totals determines the timed output subtotal. Older Tokscale binaries that omit the new output subtotal retain the legacy whole-row calculation when a positive duration exists; their mixed-timing readings remain approximate until the binary is upgraded. Older agent wire records are accepted as supplied, since the hub cannot reconstruct individual messages.
 
-`modelThroughput` is an optional map keyed by normalized model name with three raw counters (`timedTokens`, `timedOutputTokens`, `timedDurationMs`). Model timed output follows session normalization: cap it at the known model output (or the period bound when unavailable), and use zero when there is no duration. Each model's timing counters are bounded by the corresponding period counters; malformed entries are skipped without discarding other models. A missing or malformed map means unavailable attribution; an empty object is an exact empty baseline. Merge and anchored deltas preserve unavailable attribution, and sync may omit the map under payload pressure. Live model rates use consecutive per-device counter deltas; the first available snapshot establishes a baseline. Both surfaces follow model aliases and share device grouping: show device names using the same resolver as the Devices view and sync settings list (first nonblank `displayName`, `deviceId` or `hostname`, then `device`) when multiple devices contribute to the headline, skip devices without model rows, and omit the heading for a single device. Model-specific ratios within a device need not sum to the headline's duration-weighted ratio.
+`modelThroughput` is an optional map keyed by normalized model name with three raw counters (`timedTokens`, `timedOutputTokens`, `timedDurationMs`). Model timed output follows session normalization: cap it at the known model output (or the period bound when unavailable), and use zero when there is no duration. Each model's timing counters are bounded by the corresponding period counters; malformed entries are skipped without discarding other models. A missing or malformed map means unavailable attribution; an empty object is an exact empty baseline. Merge and anchored deltas preserve unavailable attribution. Under upload pressure, sync drops Month and All Time timing maps first and preserves Today's complete map ahead of session detail. If Today still cannot fit, sync omits the full map so readers can re-establish a baseline. Live model rates use consecutive per-device counter deltas; the first available snapshot establishes a baseline. Both surfaces follow model aliases and share device grouping: show device names using the same resolver as the Devices view and sync settings list (first nonblank `displayName`, `deviceId` or `hostname`, then `device`) when multiple devices contribute to the headline, skip devices without model rows, and omit the heading for a single device. Model-specific ratios within a device need not sum to the headline's duration-weighted ratio.
 
 All three are reported as raw sums rather than a pre-divided rate because a ratio cannot be summed: consumers add each field across devices and periods and divide only at the point of display, which makes a fleet-wide rate duration-weighted. Current producers also set `capabilities.throughput` to `true`. Payloads without these fields are accepted and normalize to `0` with that capability set to `false`, so a later complete snapshot cannot turn the synthetic zeroes into an all-day live-rate delta.
 
@@ -243,7 +243,7 @@ Each native period may include `capabilities.tokenComponents`. Current producers
 
 Daily History aggregation preserves explicit `unclassifiedTokens: 0` on both Tool and Model entries. Zero proves that the remaining input tokens are classified; omitting it would make fixed-range consumers treat an otherwise complete entry as unknown, including after repeated aggregation.
 
-`trackedClients` is optional but recommended for agents and widgets. When it is present, the hub treats omitted clients as intentionally not collected in this payload and preserves their previous usage for that device. This keeps "tracking" as "collect future data" rather than "hide existing history".
+`trackedClients` is optional but recommended for agents and widgets. When it is present, the hub preserves previous usage for clients outside the list if the snapshot omits their usage. It keeps `allTime` and checks `today` and `month` independently. When both snapshots supply a period window, the end instants must match and valid local calendar keys must agree. If either window is missing, the hub compares the UTC day or month of the usage timestamps. A known deadline always prevents carrying usage past that boundary. Delayed uploads use the snapshot timestamps, regardless of when the hub receives them.
 
 `historyAvailable` is an explicit boolean capability for retained History. Current producers send it on every usage snapshot: `true` means History collection is enabled, while `false` means disabled. Fixed-range readers require both `historyAvailable: true` and a retained `history` object; a missing capability (including records passed through an older Hub) is unavailable rather than an inferred zero. The `history` field itself remains interval-gated: omission means "no History update this tick", explicit `null` means unavailable, and an object replaces the retained History.
 
@@ -323,7 +323,9 @@ The difference between the two is therefore not a way to derive archived contrib
 
 Every value is a closed enum and every list is capped — including the client ids themselves, which are bounded in both count and length. A hub that does not recognize a value downgrades it to `unknown` rather than storing it, so an older hub in front of a newer agent degrades instead of passing unvalidated data to renderers. `clients` must be a plain object: an array, or a prototype-sensitive key such as `__proto__`, is refused rather than stored under an invented client id.
 
-A limits-only ingest carries the previous usage forward, so `clientHealth` — along with `clientStatus` and `wslStatus` — travels with it when the payload omits the field. A full update that omits it still clears it: an agent posting complete usage without health is stating that it has none.
+When a device already has usage, an ingest with `limitsOnly: true` keeps those counters, their original `updatedAt` and their original `periodWindows`. If the usage had no windows, UTC expiry still applies even when the refresh supplies windows. Omitting `trackedClients` keeps the previous list so a later usage update can restore paged sessions for a newly untracked client. An explicit list, including an empty list, replaces it.
+
+A limits-only ingest also retains `clientHealth`, `clientStatus` and `wslStatus` when omitted. A full update that omits these fields or `trackedClients` clears them.
 
 `clientHealth` rides on the device record and is returned by the authenticated `GET /api/stats` inside `devices[]`. It is **never** aggregated across devices and never appears on `GET /api/public/stats`, which drops `devices` wholesale — a cross-device rollup is the one shape that would place these diagnostics on the unauthenticated surface.
 
@@ -388,6 +390,12 @@ Hubs that acknowledge `fixedRangeIndexDelta: 1` also accept `indexDelta: {baseRe
 Hub ingest can also acknowledge `dailySessionRanges: 1`. A capable producer can publish one date-keyed index for 31 consecutive device-local dates ending on the accepted usage date. Each date is a separate slice in the same bounded revision. A capable reader sends `daily=1` on index and page GETs and combines the dates covered by its requested range. GETs without the query flag receive the four original fixed ranges projected from the stored dates. The Hub publishes the date index only after all pages pass validation. Once a matching daily revision is published, a producer can send an upload delta to `POST /api/ingest/compact` to restore any History calendar dropped to fit the initial ingest. The Hub keeps the accepted inline Today and Month rows for existing readers, including their omission flags, and leaves the normal upload baseline intact. A missing or mismatched daily revision returns 409 and preserves the inline fallback.
 
 When a producer supplies a complete activity calendar, `history.dailyTotalsRevision` may identify the full `dailyTotals` array by its SHA-256 fingerprint. An upload that omits the array to fit the budget can carry the same revision and the omitted row count. The Hub retains a previously accepted complete calendar only when both match. Its ingest response then includes `historyCalendarRetained: true`, so the producer can skip the compact upload. History disablement and a changed calendar still update the record normally.
+
+## `GET /api/all-time-projects` and `PUT /api/all-time-projects`
+
+When the producer omits an oversized `allTime.projects` rollup, it can include `allTimeProjectsRevision`, a SHA-256 hex digest of the JSON array of project tuples sorted by project key. A supporting Hub acknowledges `allTimeProjectPages: 1` and returns the current readable revision or null as `allTimeProjectsRevision`. If the revisions differ, the producer sends pages in order with `deviceId` in the query and `{revision, page, pageCount, rows}` in the body. A page is limited to 512 KiB of rows and a publication to 32 pages. Only a complete publication matching the device's accepted revision is readable. Restart an interrupted upload at page zero. An unchanged rollup can be reused after a new usage observation. For a page whose ordered keys match the previously published page, a producer can send `baseRevision` and changed rows as `changes` in place of `rows`. A missing base returns 409. Retry with full pages starting at page zero.
+
+Authenticated stats expose the readable revisions as `allTimeProjectRevisions`. GET with `deviceId` returns the revision and page count. Fetch each zero-based `page` with the same `revision`, then verify the digest before using the rollup. The Hub removes the stored pages when the device is deleted or turns off Projects. Legacy readers continue to use the inline rollup and its omission marker.
 
 ## `GET /api/stats`
 
@@ -468,7 +476,7 @@ Returns the hub's shared subscription list.
 ```json
 {
   "ok": true,
-  "version": 1,
+  "version": 2,
   "updatedAt": "2026-08-02T09:14:11.204Z",
   "subscriptions": [
     {
@@ -497,11 +505,13 @@ Unlike usage and limits, subscriptions are **not** part of a device record. A su
 
 Devices in `local` mode keep their own list in the widget's `settings.json` and never call these endpoints. In `client` and `host` mode `settings.json` holds only the last-known copy, so a hub that is unreachable at startup still shows the records; writes made while it is unreachable are refused rather than applied locally, which would fork the shared list.
 
-Both endpoints sit behind the same `secret` gate as every other data route, and the list is never included in `publicStats` / `publicLimits`, which are built from device records alone.
+Subscription endpoints sit behind the same `secret` gate as every other data route. The list is kept out of `publicStats` / `publicLimits`, which are built from device records alone.
 
 `topUps[]` entries are `{ id, date, amountMinor }`, newest first. Amounts are integer hundredths of a unit in the record's own `currency`. Dates are plain `YYYY-MM-DD` calendar days, never timestamps.
 
-## `PUT /api/subscriptions`
+`version` describes the stored shape. Version 2 includes plan history (`periods[]`), explicit unbinding (`bindingMode: "none"`), optional account names for unbound records (`customAccountName`), custom services (`customName`, `customColor`, `customIcon`, `customIconMonochrome`), and credited top-ups (`creditAmountMinor`, `creditCurrency`). `customAccountName` is display text for an individual subscription or top-up with `bindingMode: "none"`, including custom services. Custom service colors use six-digit HEX. An optional custom icon is a 64 × 64 PNG data URL limited to 24 KiB. The desktop app imports PNG and SVG as PNG thumbnails. The optional `customIconMonochrome: true` displays the thumbnail in the theme's text color while preserving its original pixels and alpha. An omitted flag displays the original colors.
+
+## `PUT /api/v2/subscriptions`
 
 Replaces the shared list.
 
@@ -512,7 +522,11 @@ Replaces the shared list.
 }
 ```
 
+This route accepts version 2 writes, including additions, changes and removal of custom icons. A version 1 Hub returns `404` for this route before storing anything, and the client reports that the Hub needs an update.
+
 `subscriptions` must be an array; anything else responds `400` and stores nothing. An empty array is a valid clear, but a malformed or truncated body would otherwise normalize to an empty list and be stored as a perfectly successful replacement.
+
+`PUT /api/subscriptions`, the version 1 write route, responds `426` with `{ "error": "client_outdated" }` and stores nothing: a device built before version 2 would write every record back without those fields. Such a device can still read the list, and has to be updated before it can edit it.
 
 `baseUpdatedAt` is the `updatedAt` the client last read. If it does not match the stored document the hub responds `409` with the current document and writes nothing: a device showing a stale copy would otherwise erase every record added elsewhere since it last looked, and this data exists nowhere else. An empty `baseUpdatedAt` is accepted only against a hub that has never been written to — a hub whose list is empty but whose `updatedAt` is set has had its records deleted, and re-seeding it from a stale cache would undo that.
 
@@ -527,16 +541,18 @@ An accepted write also broadcasts stats to connected stream clients with `reason
 Authenticated capability discovery (never use public health to authorize sending text):
 
 ```json
-{"ok":true,"version":1,"sessionTitles":{"enabled":false},"sharedSettings":true}
+{"ok":true,"version":1,"sessionTitles":{"enabled":false,"scopedCleanup":true},"sharedSettings":true}
 ```
 
 `sessionTitles.enabled` is the server permission, independent of the sending device's local consent. Node `createHub({syncSessionTitles: false})` and Worker `TOKEN_MONITOR_SYNC_SESSION_TITLES` default off. Node Hub and headless agent each accept `TOKEN_MONITOR_SYNC_SESSION_TITLES=1`, `--sync-session-titles` or `--syncSessionTitles`; explicit `=false`/`=0` overrides the environment. Set the flag separately on the server and agent. A missing/unsupported capability endpoint means no titles may be transmitted. The agent caches negotiation per destination/credentials/device/consent. Enabled consent is revalidated at most once a minute. A successfully acknowledged disabled policy is remembered until the destination or consent changes or the cache is invalidated, avoiding repeated revocation writes. Failed negotiation sends usage without text and is retried on a later upload.
 
 ## `PUT /api/sync/titles/:deviceId`
 
-Authenticated body `{"enabled":true}` returns `{"ok":true,"enabled":true,"generation":1}`. A server whose title permission is off returns `403` for enabling. The body requires an actual boolean; malformed/extra fields return `400` without changing policy.
+Authenticated body `{"enabled":true}` returns `{"ok":true,"enabled":true,"generation":1}`. A server whose title permission is off returns `403` for enabling. The body requires an actual boolean; malformed or unknown fields return `400` without changing policy.
 
-The device policy is separate from its record. Enabling a disabled device advances its integer generation; enabling an already enabled device returns the same generation. Every disabling request advances the generation, immediately scrubs all stored titles for that device (including offline devices), persists, and broadcasts stats. Deleting a device keeps a disabled policy tombstone with a newer generation. Turning off the server permission strips persisted titles and revokes enabled policies at startup/read time, so restarting or later re-enabling cannot revive a previously issued token.
+The device policy is separate from its record. Enabling a disabled device advances its integer generation; enabling an already enabled device returns the same generation. An unscoped disabling request advances the generation, immediately scrubs all stored titles for that device (including offline devices), persists, and broadcasts stats. Deleting a device keeps a disabled policy tombstone with a newer generation. Turning off the server permission strips persisted titles and revokes enabled policies at startup/read time, so restarting or later re-enabling cannot revive a previously issued token.
+
+When `sessionTitles.scopedCleanup` is true, a desktop may claim a fresh policy with `{"enabled":true,"owner":"<UUID v4>","claim":true}`. A different owner advances the generation and removes titles shared under the superseded admission, even if the policy is already enabled. An enabled request carrying an owner without `claim` renews only that owner and returns `403` with `error: "title_owner_changed"` if the owner is missing or has been replaced. The desktop then turns off title sharing until the user confirms a new admission. A disabling request with an owner scrubs titles only if that owner still matches. A stale scoped cleanup returns the current enabled flag and generation without changing either or deleting any titles. The legacy boolean-only requests remain supported.
 
 Revocation removes titles from the active server store and invalidates connected stats caches. It cannot remove copies already exported, downloaded or retained in server backups.
 
@@ -564,10 +580,12 @@ Optional `unpricedTokens` on periods, sessions and project rollups counts usage 
 
 ### Automatic account presentation
 
-`limitAccountPresentation` is also an authenticated sync-settings kind. Its value is `{ "deepseek": { "labels": { "accountKey": "Work" }, "order": ["accountKey"] } }`, keyed by registered limits provider. Each provider group accepts only `labels` and `order`, with at most 200 entries in each. Keys are nonblank trimmed strings of at most 256 characters; order keys are unique. Labels use the same normalization as local account-slot labels: at most 256 input characters and 32 normalized Unicode codepoints, with email addresses and URLs refused. An empty or whitespace-only label explicitly clears a previous custom name; the display then falls back to the provider name, email, or generic account name. Unknown providers, extra group fields and malformed or oversized replacements return `400`.
+`limitAccountPresentation` is also an authenticated sync-settings kind. Its value is `{ "deepseek": { "labels": { "accountKey": "Work" }, "order": ["accountKey"] } }`, keyed by registered limits provider. Each provider group accepts `labels` and `order`. The Antigravity group also accepts optional `planLabels`. Each field supports up to 200 entries. Keys are nonblank trimmed strings of at most 256 characters; order keys are unique. Both label maps use the same normalization as local account-slot labels: at most 256 input characters and 32 normalized Unicode codepoints, with email addresses and URLs refused. An empty or whitespace-only label explicitly clears a previous custom value. An account name then falls back to the provider name, email, or generic account name. Unknown providers, extra group fields and malformed or oversized replacements return `400`.
 
 Desktop clients synchronize this group automatically in Hub client and host modes, independently of optional model/pricing sync. Local mode keeps using the local `limitAccountPresentation` store. Hub client and host modes cache the last applied shared document locally for display. Stats revision markers trigger rereads; the group and marker remain absent from unauthenticated Worker public stats. A `400` or `404` from an older Hub silently leaves the local editor usable; stats frames stop scheduling retries until the Hub advertises this group or the destination changes.
 
 Clients replay pending rename/order operations after a `409`, refetching before each retry, up to three write attempts. A later order wins for the accounts it names, retaining other known keys afterward. Desktop surfaces use one order per provider across all source devices, including environment accounts. Unknown keys follow known keys, with local slots in stored order before remote rows in aggregate order; each move publishes the full known list. Existing local presentation can seed only a never-written document; a cache of any Hub never seeds another document. If two devices initialize together, existing remote names win and missing initial names are retained. On a device's first connection to a Hub (before it has applied that Hub's document), user-chosen credential-slot labels missing from the document are published once; explicit shared labels, including empty labels, take precedence. Account keys that differ across platforms refer to different entries, as with subscriptions.
 
 For Hubs supporting this group, unacknowledged rename/order edits are journaled for their original Hub destination and retried on reconnection, including after restart. Switching destinations retains these edits without sending them to the new Hub; returning to the original destination resumes reconciliation. The journal retains at most 200 recent operations across destinations.
+
+Antigravity CLI uses `planLabels[accountKey]` in this document. The Hub applies the shared value to the existing `planLabel` on matching CLI quota rows in authenticated stats, stream and device responses. Existing collectors keep submitting their own quota readings as usual. Edits take effect without another upload from the reporting device. Worker public stats continue to use the collector's quota readings.

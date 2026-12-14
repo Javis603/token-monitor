@@ -445,41 +445,7 @@
   // unrelated unrecognized model look like it belongs to that vendor.
   const fallbackModelColors = ['#6ab4f0', '#5fbf8a', '#a57df0', '#d97bc4', '#f0d66a', '#f06a7b'];
 
-  function modelVendorFor(model) {
-    const name = String(model || '').toLowerCase();
-    if (/^(cursor-)?auto$/.test(name)) return 'cursor';
-    if (/claude|anthropic|sonnet|opus|haiku/.test(name)) return 'claude';
-    if (/gpt|openai|codex|^o[134](?:-|$)|o[134]-(mini|pro|preview)|chatgpt/.test(name)) return 'codex';
-    if (/gemini|gemma|google/.test(name)) return 'gemini';
-    if (/grok|xai/.test(name)) return 'xai';
-    if (/deepseek/.test(name)) return 'deepseek';
-    if (/nemotron|nvidia/.test(name)) return 'nvidia';
-    if (/llama|meta|(?:^|[^a-z0-9])muse-(?:spark|wonder|glimmer|image|voice)(?:-|$)/.test(name)) return 'meta';
-    if (/mistral|mixtral|codestral/.test(name)) return 'mistral';
-    if (/qwen|qwq|qvq|qmodel/.test(name)) return 'qwen';
-    // Kimi's coding-plan catalog also serves bare `k2`/`k3` ids with no `kimi`
-    // prefix (`k3`, `k3-256k`), which the name alternatives cannot see. The
-    // delimited-token alternative mirrors Tokscale's provider identity, and the
-    // two `-agent` ids stay explicit because their suffix is alphanumeric.
-    // Kept inside the same pattern — the widget copies these regexes verbatim
-    // (tests/electron/widgetVendorParity.test.js), so a `||` second test would
-    // drift the two resolvers apart.
-    if (/kimi|moonshot|k2d6-agent|k3-agent|(?:^|[^a-z0-9])k[23](?:[^a-z0-9]|$)/.test(name)) return 'kimi';
-    if (/chatglm|\bglm-|\bzai\b|z\.ai|zhipu/.test(name)) return 'zai';
-    if (/cohere|command-r/.test(name)) return 'cohere';
-    if (/mimo|xiaomi/.test(name)) return 'xiaomi';
-    if (/minimax|\babab/.test(name)) return 'minimax';
-    if (/doubao|\bseed(?:-|$)/.test(name)) return 'doubao';
-    if (/stepfun|step-/.test(name)) return 'stepfun';
-    if (/hy\d|hunyuan/.test(name)) return 'hunyuan';
-    if (/^swe[-_]|devin|cognition/.test(name)) return 'devin';
-    // Inkling (Thinking Machines Lab): bare ids like `inkling-2-small`, plus the
-    // OpenRouter vendor prefix. `thinking[ -]?machines` cannot catch `-thinking`
-    // model suffixes — it requires "machines" to follow.
-    if (/inkling|thinking[ -]?machines/.test(name)) return 'thinkingmachines';
-    if (/^big-pickle$/.test(name)) return 'opencode'; // OpenCode Zen stealth model — no vendor hint in the name
-    return null;
-  }
+  const { modelVendorFor } = vendorPresentation;
 
   function modelColor(model) {
     const vendor = modelVendorFor(model);
@@ -604,10 +570,11 @@
       const top = segs.length - 1;
       const drawn = segs.map((s, i) => {
         const h = Math.max(0, s.height);
+        const segmentClass = o.highlightKey != null && s.key !== o.highlightKey ? 'bar-seg is-dimmed' : 'bar-seg';
         if (i === top && h > 0) {
-          return `<path d="${topRoundedPath(s.x, s.y, s.width, h, o.radius)}" fill="${o.colorFor(s.key)}" class="bar-seg"></path>`;
+          return `<path d="${topRoundedPath(s.x, s.y, s.width, h, o.radius)}" fill="${o.colorFor(s.key)}" class="${segmentClass}"></path>`;
         }
-        return `<rect x="${svgRound(s.x)}" y="${svgRound(s.y)}" width="${svgRound(s.width)}" height="${svgRound(h)}" fill="${o.colorFor(s.key)}" class="bar-seg"></rect>`;
+        return `<rect x="${svgRound(s.x)}" y="${svgRound(s.y)}" width="${svgRound(s.width)}" height="${svgRound(h)}" fill="${o.colorFor(s.key)}" class="${segmentClass}"></rect>`;
       }).join('');
       const tip = o.titleOf(bar);
       const title = tip ? `<desc>${escapeXml(tip)}</desc>` : '';
@@ -742,7 +709,7 @@
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
-    applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow,
+    applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };
 });

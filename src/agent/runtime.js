@@ -2,6 +2,7 @@
 
 const { createDeviceRuntime } = require('../shared/usage/deviceRuntime');
 const { createOrderedSink } = require('../shared/orderedSink');
+const { createLimitsUploadBatcher } = require('../shared/usage/limitsUploadBatcher');
 
 function createAgentDeviceRuntime(options = {}, deps = {}, overrides = {}) {
   const makeDeviceRuntime = deps.createDeviceRuntime || createDeviceRuntime;
@@ -15,18 +16,18 @@ function createAgentDeviceRuntime(options = {}, deps = {}, overrides = {}) {
   return makeDeviceRuntime({
     envelope: options.envelope,
     limitsOptions: options.limitsOptions,
-    // No local live UI: observe state on normal scans, without a perpetual
-    // activity heartbeat driving archive writes and Hub uploads.
+    // The dashboard follows ordinary scans. A separate activity heartbeat
+    // would drive unnecessary archive writes and Hub uploads.
     usageOptions: { ...(overrides.usageOptions || options.usageOptions), sessionActivityPolling: false },
     transformUsage: options.transformUsage,
-    sink,
+    sink: overrides.batchLimitsUploads ? createLimitsUploadBatcher(sink) : sink,
     onRecord: overrides.onRecord || options.onRecord,
     onError: options.onError
   }, deps.deviceRuntimeDeps || {});
 }
 
 function runAgent(options = {}, deps = {}) {
-  const runtime = createAgentDeviceRuntime(options, deps);
+  const runtime = createAgentDeviceRuntime(options, deps, { batchLimitsUploads: true });
   options.onRuntime?.(runtime);
   return runtime;
 }
@@ -43,6 +44,7 @@ async function runAgentOnce(options = {}, deps = {}) {
   const originalUsageError = options.usageOptions?.onError;
   const usageOptions = {
     ...(options.usageOptions || {}),
+    awaitInitialAmpSync: true,
     onError(error, reason) {
       originalUsageError?.(error, reason);
       if (!usageSettled) {

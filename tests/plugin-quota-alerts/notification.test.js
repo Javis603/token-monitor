@@ -46,7 +46,7 @@ test('notification titles consume formal tool names and keep quota detail in the
   const snapshot = await service.query({ version: 1, resource: 'limits' }, () => ({ active: true, pluginId: 'notification-fixture', revision: 1 }));
   const alerts = evaluate(snapshot.rows, 10, new Set(), now, new Map()).triggered;
   assert.equal(alerts.length, 4);
-  for (const [provider, name] of Object.entries({ codex: 'Codex', opencode: 'OpenCode', copilot: 'GitHub Copilot', claude: 'Claude Code' })) {
+  for (const [provider, name] of Object.entries({ codex: 'Codex', opencode: 'OpenCode', copilot: 'GitHub Copilot', claude: 'Claude' })) {
     const alert = alerts.find(alert => alert.provider === provider);
     const payload = await message(alert, now, 'zh-TW');
     assert.equal(payload.title, `${name} 配額不足`);

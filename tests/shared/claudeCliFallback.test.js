@@ -27,12 +27,18 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   test(`disabled Claude CLI fallback preserves OAuth failures without CLI calls on ${platform}`, async () => {
     for (const failure of [429, 503, 'timeout']) {
       const { calls, deps } = depsWithCliCounter(platform);
-      deps.fetch = async () => {
-        if (failure === 'timeout') throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      deps.fetchTimeoutMs = 1;
+      deps.fetch = async (_url, { signal }) => {
+        if (failure === 'timeout') {
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        }
         return { ok: false, status: failure };
       };
       await assert.rejects(fetchClaudeLimits({ claudeCliFallbackEnabled: false }, deps), (error) => {
         assert.equal(error.status, failure === 429 ? 'sourceRateLimited' : 'unavailable');
+        if (failure === 'timeout') assert.equal(error.code, 'REQUEST_TIMEOUT');
         return true;
       });
       assert.deepEqual(calls, { auth: 0, usage: 0, status: 0, spawn: 0 });

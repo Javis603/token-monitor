@@ -13,7 +13,8 @@ test('pending title cleanup stores old connection credentials only in the existi
   try {
     const store = new CredentialStore(dir);
     store.replaceSettingsCredentials({ secret: 'current-hub-secret' });
-    const context = { mode: 'client', url: 'https://old.example', secret: 'old-hub-secret', deviceId: 'one' };
+    const context = { mode: 'client', url: 'https://old.example', secret: 'old-hub-secret', deviceId: 'one',
+      owner: '00000000-0000-4000-8000-000000000001' };
     const queue = createSyncContentCredentialQueue(() => store);
     context.identity = queue.resolveIdentity(context);
     queue.save(context);
@@ -231,13 +232,13 @@ function admissionDiskFixture() {
       request: async (captured, route, method, body) => {
         requests.push({ ...captured, route, method, body });
         if (route === '/api/sync/content') return { status: 200, body: hub.getSyncContent() };
-        const policy = hub.setSyncTitlePolicy(captured.deviceId, body.enabled);
+        const policy = hub.setSyncTitlePolicy(captured.deviceId, body.enabled, body.owner, body.claim);
         if (body.enabled && enableResponseHold) {
           const held = enableResponseHold;
           checkpoint('remote-on');
-          return held.then(() => ({ status: 200, body: policy }));
+          return held.then(() => ({ status: 200, body: { ok: true, ...policy } }));
         }
-        return { status: 200, body: policy };
+        return { status: 200, body: { ok: true, ...policy } };
       }
     });
   }
@@ -278,6 +279,8 @@ test('actual private-store restart revokes held remote admission after switching
     void runtime.configure({ kind: 'sessionTitles', enabled: true, confirmed: true, identity: runtime.status().identity });
     await serverCommitted;
     assert.equal(f.remotePolicy().enabled, true);
+    const owner = f.requests.find(request => request.body?.claim).body.owner;
+    assert.equal(f.remotePolicy().owner, owner);
     assert.equal(f.saved().enabled.sessionTitles, false);
     assert.equal(f.saved().pendingTitleCleanup.length, 1);
     assert.equal(Object.keys(f.privateDocument().credentials.hub.syncTitleCleanup).length, 1);
@@ -293,6 +296,7 @@ test('actual private-store restart revokes held remote admission after switching
       assert.equal(request.secret, 'old-private');
       assert.equal(request.deviceId, 'one');
       assert.equal(request.body.enabled, false);
+      assert.equal(request.body.owner, owner);
     }
     assert.equal(f.remotePolicy().enabled, false);
     assert.equal(runtime.status().enabled.sessionTitles, false);

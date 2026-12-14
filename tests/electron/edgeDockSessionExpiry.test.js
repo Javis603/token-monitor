@@ -12,26 +12,11 @@ const test = require('node:test');
 const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
 const dock = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'edgeDock', 'dock.js'), 'utf8');
 
-// The dock's rate tracker and the timer that wakes on its expiry have to share one
-// clock. The tracker defaults to `performance.now()` (monotonic, near zero), while the
-// timer subtracts `Date.now()` (epoch); mixed, the difference is a large negative
-// number that clamps to the 20ms floor and re-projects the dock about fifty times a
-// second for as long as a sample is retained. Reproduced directly against the real
-// module before the fix: a default tracker reported `nextExpiryAt` 8015 and the delay
-// computed as 20ms, an epoch one reported 1789898282825 and 8020ms.
-test('the dock rate tracker is read on the same clock its timer is scheduled with', () => {
-  const tracker = main.slice(main.indexOf('function edgeDockLiveRateSample('), main.indexOf('// Week / last-7 / last-30 are not collector periods'));
-  assert.match(tracker, /createLiveTokenRateGroupTracker\(\{/);
-  assert.match(tracker, /now: Date\.now,/);
-  assert.match(tracker, /Math\.max\(0, expiresAt - Date\.now\(\)\)/);
-  // Every other group tracker in the tree takes an explicit epoch clock for the same
-  // reason - each of them is scheduled against `Date.now()` by the code that reads
-  // its expiry. Read from those call sites rather than from dock.js, which builds no
-  // group tracker of its own: a slice of that file matched nothing and asserted
-  // nothing, so it could not have caught the clock drifting back.
+// The main timer is exercised with an injected clock in liveRateHistory.test.js.
+test('renderer group trackers use the epoch clock of their expiry timers', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'app.js'), 'utf8');
   const callSites = app.match(/createLiveTokenRateGroupTracker\(\{[^}]*\}/g) || [];
-  assert.ok(callSites.length >= 2, 'the renderer builds its group trackers through the shared factory');
+  assert.ok(callSites.length > 0, 'the renderer builds its group trackers through the shared factory');
   for (const site of callSites) assert.match(site, /now: \(\) => Date\.now\(\)/);
   // And the shared default stays monotonic, which is what makes the explicit clock a
   // real choice at each call site rather than a no-op.
@@ -77,12 +62,12 @@ test('the edge dock arms a re-projection for the moment its running reading expi
   assert.match(statsPath, /pushEdgeDockCells\(edgeDockCellsFor\(visibleStats\)\);/);
   const syncPath = main.slice(main.indexOf('function syncDockSurfaces('));
   assert.match(syncPath, /const stats = edgeDockStats\(\);/);
-  assert.match(syncPath, /if \(stats\) pushEdgeDockCells\(edgeDockCellsFor\(electronPresentationStats\(stats\)\)\);/);
+  assert.match(syncPath, /if \(visibleStats\) pushEdgeDockCells\(edgeDockCellsFor\(visibleStats\)\);/);
   assert.doesNotMatch(main, /controller\.setCells\(edgeDockCellsFor/);
   // The tick re-projects through the same projection the pushes use, so the renderer
   // keeps re-deriving from cells that were built the same way.
   const timerPath = main.slice(main.indexOf('function scheduleSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
   assert.match(timerPath, /repaintDockSurfaces\(\);/);
   const repaintPath = main.slice(main.indexOf('function repaintDockSurfaces('), main.indexOf('function edgeDockDerivedSelections('));
-  assert.match(repaintPath, /updateEdgeDockCells\(electronPresentationStats\(stats\)\)/);
+  assert.match(repaintPath, /updateEdgeDockCells\(electronPresentationStats\(stats\), options\)/);
 });

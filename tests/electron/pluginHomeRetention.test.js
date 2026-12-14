@@ -103,12 +103,12 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
     } }, homeSessionRenderPending: false,
     sessionTooltipShouldHoldRender: () => false, hideHomeActivityTooltip() {}, updateHomeActivity() {}, homeLimitMotion: { capture() {}, animate() {} },
     rendererDom: require('../../src/electron/renderer/domReconcile').create({ nodesFor: node => composition.nodesFor(node) }),
-    homeModuleIds: () => modules, loadHomeHistory() {},
+    homeModuleIds: () => modules, loadHomeHistory() {}, HOME_PERIOD_MODULE_TITLES: {}, HOME_USAGE_MODULE_TITLES: {},
     homeModulePreferencesApi: { homeModuleCount: () => 5, isPluginModuleId: placements.isHomeToken },
     pluginPlacementsApi: placements,
     homeModuleOptions: () => standaloneRefs.map(ref => ({ id: placements.homeToken(ref), label: ref, pluginName: ref.split('/')[0] })),
     homeToolSourceRows: p => Object.entries(p.clients).map(([key, value]) => ({ key, name: key, value })),
-    homeOverviewApi: { homeToolRows: rows => rows.map(row => ({ ...row, share: 1 })), homeActivityScrollTarget: () => 0 },
+    homeOverviewApi: { homeToolRows: rows => rows.map(row => ({ ...row, share: 1 })) },
     applyHomeListMark() {}, iconKindFor: () => 'dot', formatCompact: String, formatPercent: String,
     t: key => key, VIEW_ICON_CLASSES: {}, renderBreakdownChange: id => navigations.push(id),
     renderHomeModelModule() { return context.homeModuleShell('model', 'Models', 'model').module; },
@@ -121,11 +121,11 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
       });
       body.append(scroller); return module;
     },
-    homeActivityProgrammaticScrollers: new WeakSet(), renderAppContent() { context.renderHome(); },
+    renderAppContent() { context.renderHome(); },
     visibleStatsSurface: () => 'main', openViewFromTray() {}, isSettingsPanelOpen: () => false,
     isRendererWindowHidden: () => false
   });
-  vm.runInContext(['homeModuleShell', 'homeNearBlackColor', 'homeVendorColorsEnabled', 'homeVendorRevealColor', 'homeListMarkColor', 'homeSplitRow', 'renderHomeToolModule', 'renderHomePluginModule', 'applyHomeActivityScroll', 'renderHome', 'render'].map(extract).join('\n'), context);
+  vm.runInContext(['homeModuleShell', 'homeNearBlackColor', 'homeVendorColorsEnabled', 'homeVendorRevealColor', 'homeListMarkColor', 'homeSplitRow', 'renderHomeToolModule', 'renderHomePluginModule', 'renderHome', 'render'].map(extract).join('\n'), context);
   return { render: () => context.render(), home, state, document, trace, mutations, navigations, standalone,
     get input() { return input; }, get container() { return container; }, get mounts() { return mounts; },
     get disposals() { return disposals; }, get latest() { return latest; },

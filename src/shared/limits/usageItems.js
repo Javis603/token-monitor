@@ -95,6 +95,26 @@
     return window ? limitWindowKey(window) : '';
   }
 
+  // A quota-history window key: the same identity the history card shows. Money
+  // windows carry their currency beside the window key, so that pair is admitted
+  // too. The stored value is always the canonical serialization, never the
+  // caller's spelling, so a hand-edited file cannot make two equal keys differ.
+  function normalizeHistoryWindowKey(value) {
+    const key = typeof value === 'string' ? value.trim() : '';
+    if (!key || key.length > 400) return '';
+    const window = normalizeWindowKey(key);
+    if (window) return window;
+    try {
+      const parts = JSON.parse(key);
+      if (!Array.isArray(parts) || parts.length !== 2) return '';
+      const [windowKey, rawCurrency] = parts;
+      const currency = typeof rawCurrency === 'string' ? rawCurrency.trim() : '';
+      if (!currency || currency.length > 16) return '';
+      const inner = normalizeWindowKey(windowKey);
+      return inner ? JSON.stringify([inner, currency]) : '';
+    } catch (_) { return ''; }
+  }
+
   // The item a window's row belongs to. `providerId` covers the rows the card
   // draws from a window under another item: Cline folds its spend into the
   // credits row, and older hubs send Claude's spend window and OpenRouter's
@@ -169,6 +189,40 @@
     return normalizeLimitProviderHiddenItems({ ...(value || {}), [normalizedId(providerId)]: [] });
   }
 
+  // The quota-history card remembers the window the user last read, per
+  // provider, so reopening it on another account does not fall back to Weekly.
+  // Unknown providers and keys are dropped for the same reason the hidden-item
+  // list drops them: a stored key is a preference, never data the card reads.
+  function normalizeLimitsHistoryWindows(value) {
+    const result = {};
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
+    const providerIds = new Set((limitProviders?.LIMIT_PROVIDER_IDS || []).map(normalizedId));
+    for (const [key, raw] of Object.entries(value)) {
+      const provider = normalizedId(key);
+      if (!providerIds.has(provider) && !limitProviders.isPluginLimitModuleId(provider)) continue;
+      const window = normalizeHistoryWindowKey(raw);
+      if (window) result[provider] = window;
+    }
+    return result;
+  }
+
+  // The remembered window for one provider, or '' when it has none.
+  function limitsHistoryWindow(value, providerId) {
+    const raw = value && typeof value === 'object' && !Array.isArray(value) ? value[normalizedId(providerId)] : null;
+    return normalizeHistoryWindowKey(raw);
+  }
+
+  // The next setting value with one provider's remembered window replaced, or
+  // removed when no usable key remains.
+  function setLimitsHistoryWindow(value, providerId, windowKey) {
+    const provider = normalizedId(providerId);
+    const next = { ...(value || {}) };
+    const window = normalizeHistoryWindowKey(windowKey);
+    if (window) next[provider] = window;
+    else delete next[provider];
+    return normalizeLimitsHistoryWindows(next);
+  }
+
   // For surfaces that list a provider's windows rather than its card rows (the
   // Home module, the dock's pinned-window picker).
   function isLimitWindowHidden(value, providerId, window) {
@@ -184,9 +238,13 @@
     limitUsageItemId,
     limitWindowKey,
     limitWindowKeys,
+    limitsHistoryWindow,
+    normalizeHistoryWindowKey,
     normalizeLimitProviderHiddenItems,
+    normalizeLimitsHistoryWindows,
     normalizeWindowKey,
     restoreUsageItemDefaults,
+    setLimitsHistoryWindow,
     setUsageItemHidden,
     usageItemFallbackLabel
   };

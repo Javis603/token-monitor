@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 
 final class WidgetSnapshotDecodingTests: XCTestCase {
@@ -508,7 +509,7 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         for (code, symbol, decimals) in [
             ("AUD", "A$", 2), ("BRL", "R$", 2), ("CAD", "CA$", 2),
             ("CHF", "CHF ", 2), ("EUR", "€", 2), ("GBP", "£", 2),
-            ("INR", "₹", 2), ("JPY", "JP¥", 0), ("SGD", "S$", 2)
+            ("INR", "₹", 2), ("JPY", "JP¥", 0), ("SGD", "S$", 2), ("TRY", "₺", 2)
         ] {
             let presentation = WidgetPresentation(
                 currencyCode: code, currencySymbol: symbol, currencyRate: 1,
@@ -695,6 +696,24 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
 
         XCTAssertEqual(reloadCount, 1)
         XCTAssertFalse(RefreshWidgetIntent.openAppWhenRun)
+    }
+
+    func testWidgetInstancesCanPinOppositeAppearancesOrFollowTheSystem() {
+        let first = UsageSummaryWidgetIntent()
+        let second = UsageSummaryWidgetIntent()
+        first.appearance = .light
+        second.appearance = .dark
+
+        for system in [ColorScheme.dark, .light] {
+            XCTAssertEqual(first.appearance.colorScheme(for: system), .light)
+            XCTAssertEqual(second.appearance.colorScheme(for: system), .dark)
+        }
+
+        first.appearance = .automatic
+        for system in [ColorScheme.light, .dark, .light] {
+            XCTAssertEqual(first.appearance.colorScheme(for: system), system)
+            XCTAssertEqual(second.appearance.colorScheme(for: system), .dark)
+        }
     }
 
     func testWidgetFamilyScopeMapsSupportedFamiliesOnly() {

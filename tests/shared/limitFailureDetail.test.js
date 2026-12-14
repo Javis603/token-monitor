@@ -58,6 +58,51 @@ test('failure detail separates what the published status collapses into unavaila
   assert.deepEqual(limitFailureDetail(new SyntaxError('Unexpected token <')), { kind: 'response' });
 });
 
+test('fetchJson preserves caller cancellation before fetch and while reading the body', async () => {
+  for (const [abortBeforeFetch, reason] of [
+    [true, undefined],
+    [false, undefined],
+    [false, new Error('account refresh cancelled')]
+  ]) {
+    const parent = new AbortController();
+    if (abortBeforeFetch) parent.abort(reason);
+    const request = fetchJson('https://example.test/usage', {}, {
+      signal: parent.signal,
+      fetch: async (_url, { signal }) => {
+        signal.throwIfAborted();
+        return { ok: true, json() {
+          parent.abort(reason);
+          signal.throwIfAborted();
+        } };
+      }
+    });
+    await assert.rejects(request, (error) => error === parent.signal.reason);
+  }
+});
+
+test('fetchJson clears a completed request timer and keeps the first abort reason', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let transportSignal;
+  const fetch = async (_url, { signal }) => {
+    transportSignal = signal;
+    return response(200, { ok: true });
+  };
+  assert.deepEqual(await fetchJson('usage', {}, { fetch, fetchTimeoutMs: 10 }), { ok: true });
+  t.mock.timers.tick(10);
+  assert.equal(transportSignal.aborted, false);
+
+  const parent = new AbortController();
+  const pending = fetchJson('usage', {}, {
+    signal: parent.signal, fetchTimeoutMs: 10,
+    fetch: async (_url, { signal }) => {
+      t.mock.timers.tick(10);
+      parent.abort(new Error('late cancellation'));
+      signal.throwIfAborted();
+    }
+  });
+  await assert.rejects(pending, { code: 'REQUEST_TIMEOUT' });
+});
+
 test('failure detail keeps the innermost stage and never treats file errors as network', async () => {
   const inner = await Promise.reject(new Error('net::ERR_CONNECTION_RESET')).catch(limitStage('oauth-profile')).catch((error) => error);
   const relabelled = await Promise.reject(inner).catch(limitStage('outer')).catch((error) => error);

@@ -6,10 +6,9 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorAppSelects = api;
 })(typeof window !== 'undefined' ? window : null, function createAppSelectsApi(controls) {
-  function mount({ document, t, fonts, providerIcon = () => null }) {
+  function mount({ document, t, fonts, providerIcon = () => null, root = document.body }) {
     const window = document.defaultView;
     const managed = new Map();
-    const root = document.body;
 
     function optionsFor(select) {
       const models = /^(modelAliases.*Select|customPricingModelSelect)$/.test(select.id);
@@ -18,9 +17,9 @@
         searchable: models ? true : displayPresets ? false : 'auto',
         searchLabel: () => t('trayComposer.search'),
         emptyLabel: () => t('settings.search.noMatches'),
-        minPopupWidth: models ? 260 : 0,
-        // The Hub picker is a left-aligned line inside the sync status card.
-        align: select.id === 'hubProfileSelect' ? 'start' : 'end',
+        minPopupWidth: models ? 260 : select.id === 'antigravityQuotaSourceSelect' ? 250 : 0,
+        // The Hub and Antigravity pickers are left-aligned inside their cards.
+        align: select.id === 'hubProfileSelect' || select.id === 'antigravityQuotaSourceSelect' ? 'start' : 'end',
         getOptionMeta(option) {
           const descriptionKey = option.dataset.selectDescription;
           const font = /^(interfaceFontPreset|displayFontPreset)$/.test(select.id);

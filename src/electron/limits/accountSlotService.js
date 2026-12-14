@@ -7,6 +7,7 @@ const { hashKey } = require('../../shared/hashKey');
 const { runLimitInvalidation } = require('../deviceRuntimeCoordinator');
 const { randomUUID } = require('node:crypto');
 const { createCredentialCommands, providerSelectionIncluding } = require('./credentialCommands');
+const { replayPresentation } = require('./accountPresentationSync');
 const { accountForm, normalizeAccountField } = require('./accountSettings');
 const { limitProviderEntry } = require('../../shared/limits/registry');
 const { orderAccountRows, defaultIdentityKey, accountSlotKey, normalizeAccountSlots, defaultAccountValues, accountCredentialKey, accountValuesFingerprint } = require('../../shared/limits/accountSlots');
@@ -361,13 +362,22 @@ function createAccountSlotService({ getSettings, write, onChanged, onPresentatio
       const registered = limitProviderEntry(providerId);
       const entry = entryFor(providerId);
       if (!registered || operation !== 'order' && !validKey(accountKey)) return failure('invalidOperation');
+      if (operation === 'planLabel') {
+        if (typeof value !== 'string' || value.length > 256 || !(await presentationAccounts(providerId, operation)).includes(accountKey)) return failure('invalidOperation');
+        const operations = [{ provider: providerId, type: operation, key: accountKey, label: value }];
+        let presentation;
+        try { presentation = replayPresentation(getSettings().limitAccountPresentation, operations); }
+        catch (_) { return failure('invalidOperation'); }
+        await write({ limitAccountPresentation: presentation });
+        publishPresentation(operations);
+        return { ok: true, presentation: getSettings().limitAccountPresentation };
+      }
       if (!entry) {
         // Source-owned accounts expose presentation only, proven by main's current metadata.
         const canonical = new Set(await presentationAccounts(providerId));
         if (operation === 'rename' && (typeof value !== 'string' || value.length > 256 || !canonical.has(accountKey))) return failure('invalidOperation');
         if (operation === 'order' && (!Array.isArray(value) || value.length > 200 || new Set(value).size !== value.length || !value.every(key => validKey(key) && canonical.has(key)))) return failure('invalidOperation');
         if (!['rename', 'order'].includes(operation)) return failure('invalidOperation');
-        const { replayPresentation } = require('./accountPresentationSync');
         const operations = [{ provider: providerId, type: operation, ...(operation === 'rename' ? { key: accountKey, label: value } : { order: value }) }];
         await write({ limitAccountPresentation: replayPresentation(getSettings().limitAccountPresentation, operations) });
         publishPresentation(operations);

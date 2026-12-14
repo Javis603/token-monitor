@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const {
   buildTrayIcon,
@@ -18,7 +19,7 @@ const {
   trayIconOpaqueBounds,
   trimTrayIconPadding,
   windowsTrayIconHeight
-} = require('../../src/electron/tray');
+} = require('../helpers/trayWithElectronStub');
 
 // A 4-bytes-per-pixel buffer with one opaque rectangle, i.e. what
 // nativeImage.toBitmap() hands back for a renderer-composed tray icon.
@@ -127,6 +128,45 @@ test('tray:setIcons does not force-square the generated tray icons', () => {
   assert.notEqual(callEnd, -1, 'resizeTrayIconForPlatform call terminates with });');
   const callText = main.slice(callStart, callEnd + '});'.length);
   assert.doesNotMatch(callText, /square/, 'tray:setIcons must keep generated icons aspect-preserving (no square:true)');
+});
+
+test('macOS reuses the rendered PNG only while its template mode is unchanged', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const start = main.indexOf("  ipcMain.handle('tray:setIcons'");
+  const end = main.indexOf("  ipcMain.handle('usage:fullScan'", start);
+  let setIcons;
+  const decoded = [];
+  const providerTrayIcons = {};
+  const settings = { showTrayProviderBadge: false };
+  vm.runInNewContext(main.slice(start, end), {
+    ipcMain: { handle: (_channel, callback) => { setIcons = callback; } },
+    providerTrayIcons, trayIconSources: new WeakMap(), settings,
+    process: { platform: 'darwin' }, screen: { getPrimaryDisplay: () => ({ scaleFactor: 2 }) },
+    nativeImage: {
+      createFromDataURL: dataUrl => {
+        decoded.push(dataUrl);
+        return { isEmpty: () => false, setTemplateImage(value) { this.template = value; } };
+      }
+    },
+    shouldUseTemplateTrayIcon: require('../helpers/trayWithElectronStub').shouldUseTemplateTrayIcon,
+    prepareTrayIconForPlatform: image => image,
+    updateTrayDisplay() {}
+  });
+  const art = 'data:image/png;base64,one';
+  setIcons(null, { claude: art });
+  const template = providerTrayIcons.claude;
+  assert.equal(template.template, true);
+  setIcons(null, { claude: art });
+  assert.equal(providerTrayIcons.claude, template);
+  assert.equal(decoded.length, 1);
+
+  settings.showTrayProviderBadge = true;
+  setIcons(null, { claude: art });
+  assert.notEqual(providerTrayIcons.claude, template);
+  assert.equal(providerTrayIcons.claude.template, undefined);
+  setIcons(null, { claude: null });
+  setIcons(null, { claude: art });
+  assert.equal(decoded.length, 3);
 });
 
 function recordBuildTrayIcon(options) {

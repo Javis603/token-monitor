@@ -1,13 +1,16 @@
 'use strict';
 
+const { BROWSER_USER_AGENT } = require('../../../shared/browserUserAgent');
+const { createProxyReadyFetch } = require('../../networkProxy');
+
 function abortError() {
   const error = new Error('The operation was aborted');
   error.name = 'AbortError';
   return error;
 }
 
-function createClaudeWebFetch(net) {
-  return function claudeWebFetch(url, options = {}) {
+function createClaudeWebFetch(net, resolveEnvFetch = () => null, ensureNativeProxyReady) {
+  function requestNative(url, options) {
     return new Promise((resolve, reject) => {
       const signal = options.signal;
       let settled = false;
@@ -68,6 +71,14 @@ function createClaudeWebFetch(net) {
       request.on('error', (error) => finish(reject, error));
       request.end();
     });
+  }
+  const nativeFetch = ensureNativeProxyReady ? createProxyReadyFetch(requestNative, ensureNativeProxyReady) : requestNative;
+  return function claudeWebFetch(url, options = {}) {
+    const envFetch = resolveEnvFetch();
+    if (envFetch) {
+      return envFetch(url, { ...options, headers: { ...options.headers, 'user-agent': BROWSER_USER_AGENT } });
+    }
+    return nativeFetch(url, options);
   };
 }
 

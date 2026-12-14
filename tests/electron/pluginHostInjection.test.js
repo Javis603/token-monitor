@@ -10,10 +10,11 @@ test('the production plugin host receives the shared transport without a keyring
   const options = main.slice(start, main.indexOf('userDataDir:', start));
   const literal = options.match(/electron: (\{[^]*?\}),/)[1];
   const context = {};
-  for (const key of ['app','BrowserWindow','Notification','ipcMain','nativeImage','session','shell','dialog']) context[key] = { fixture: key };
+  for (const key of ['app','BrowserWindow','Notification','ipcMain','nativeImage','nativeTheme','session','shell','dialog']) context[key] = { fixture: key };
   const utilityProcess = { fixture: 'utilityProcess' }; context.require = name => { assert.equal(name, 'electron'); return { utilityProcess }; };
   const injected = vm.runInNewContext(`(${literal})`, context);
   assert.equal(Object.hasOwn(injected, 'safeStorage'), false);
   assert.equal(injected.utilityProcess, utilityProcess);
+  assert.equal(injected.nativeTheme, context.nativeTheme);
   assert.match(options, /fetchImpl: electronLimitsFetch\(\)/);
 });

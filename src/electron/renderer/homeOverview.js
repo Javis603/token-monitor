@@ -130,6 +130,13 @@
         : window);
   }
 
+  function limitWarning(remainingPercent) {
+    if (!Number.isFinite(remainingPercent)) return null;
+    if (remainingPercent <= 0) return 'exhausted';
+    if (remainingPercent < 20) return 'low';
+    return null;
+  }
+
   // Where an even burn through the window would leave the remaining share now:
   // the time left until the reset over the window's length. Only a rolling
   // window with a known length and a reset (not an expiry) has such a pace.
@@ -164,7 +171,9 @@
               // Credits windows carry money; their meter percentage is derived
               // here rather than read off the wire.
               remainingPercent: credits
-                ? balanceDisplay.creditsMeterPercent(account, window, { inferBalance: providerId !== 'ollama' || window.showMeter !== false })
+                ? balanceDisplay.creditsMeterPercent(account, window, {
+                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false
+                })
                 : remainingPercent(window),
               remaining: credits
                 ? balanceDisplay.creditsAmount(account, window)
@@ -566,6 +575,7 @@
   // the user is following the end, otherwise their saved offset clamped to the
   // current overflow. Callers re-run this from a ResizeObserver so the measurement
   // is taken after layout settles, not from a too-early requestAnimationFrame.
+  /** @param {{scrollWidth?: number, clientWidth?: number, followEnd?: boolean, savedLeft?: number|null}} [layout] */
   function homeActivityScrollTarget({ scrollWidth, clientWidth, followEnd, savedLeft } = {}) {
     const max = maxScrollLeft(scrollWidth, clientWidth);
     if (followEnd || savedLeft == null) return max;
@@ -577,6 +587,7 @@
   // Turn an observed scroll position into the state we persist. Returns null when
   // the heatmap has not overflowed yet (panel hidden or layout not settled), so a
   // bogus 0 measured too early can never overwrite a real saved/follow-end value.
+  /** @param {{scrollLeft?: number, scrollWidth?: number, clientWidth?: number, endThreshold?: number}} [layout] */
   function homeActivityScrollRecord({ scrollLeft, scrollWidth, clientWidth, endThreshold = 2 } = {}) {
     const max = maxScrollLeft(scrollWidth, clientWidth);
     if (max <= 0) return null;
@@ -608,6 +619,7 @@
     homeActivityScrollTarget,
     homeActivityScrollRecord,
     homeActiveDaysPresentation,
+    limitWarning,
     limitWindowPaceRemainingPercent,
     remainingPercent,
     usedPercent

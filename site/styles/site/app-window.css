@@ -1,0 +1,97 @@
+/* Frames for the App's own renderer pages (published under app/ by
+   app-demo/buildAppDemo.mjs). The pages draw their own window; this sheet only
+   places them, adds the desktop's blur behind their glass, and scales the
+   dashboard down from its real window size when the column is narrower. */
+/* What macOS's HUD vibrancy does behind a window: blur and darken the desktop.
+   The App paints its own translucent tint on top, as it does natively. */
+:root { --vibrancy-hud: blur(22px) saturate(1.15) brightness(0.76); }
+.app-window {
+  position: relative;
+  border-radius: 14px;
+  isolation: isolate;
+}
+.app-window iframe {
+  display: block;
+  border: 0;
+  background: transparent;
+  color-scheme: dark;
+}
+.app-window--widget {
+  width: 340px;
+  height: 650px;
+  /* What macOS vibrancy does for the real window: blur what is behind it. */
+  -webkit-backdrop-filter: var(--vibrancy-hud);
+  backdrop-filter: var(--vibrancy-hud);
+  box-shadow:
+    0 0 0 1px rgba(232, 238, 244, 0.12),
+    0 50px 120px rgba(0, 0, 0, 0.6),
+    0 18px 40px rgba(0, 0, 0, 0.4);
+}
+.app-window--widget iframe { width: 340px; height: 650px; border-radius: 14px; }
+
+/* The tray sits over static wallpaper. Frost a matching slice locally so an
+   animated dock card cannot invalidate part of the tray's backdrop. */
+.desktop-window.app-window--widget {
+  overflow: hidden;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.desktop-window.app-window--widget::before {
+  content: "";
+  position: absolute;
+  left: var(--wallpaper-left);
+  top: var(--wallpaper-top);
+  width: var(--wallpaper-width);
+  height: var(--wallpaper-height);
+  z-index: -1;
+  pointer-events: none;
+  background: var(--demo-wallpaper);
+  filter: var(--vibrancy-hud);
+}
+
+.app-window--dashboard {
+  --app-scale: 1;
+  width: 100%;
+  height: 760px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(30, 33, 38, 0.6);
+  -webkit-backdrop-filter: blur(30px) saturate(1.4);
+  backdrop-filter: blur(30px) saturate(1.4);
+  box-shadow:
+    0 0 0 1px rgba(232, 238, 244, 0.1),
+    var(--shadow-deep);
+}
+.app-window--dashboard iframe {
+  width: 1180px;
+  height: 760px;
+  transform: scale(var(--app-scale));
+  transform-origin: 0 0;
+}
+.app-window--dashboard::before {
+  content: "";
+  position: absolute;
+  inset: 6% 4% -8%;
+  z-index: -1;
+  background:
+    radial-gradient(50% 50% at 30% 60%, rgba(73, 163, 176, 0.2), transparent 70%),
+    radial-gradient(45% 50% at 75% 40%, rgba(204, 124, 94, 0.14), transparent 70%);
+  filter: blur(60px);
+}
+
+.app-window-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  color: var(--ink-mute);
+  font-size: 13px;
+}
+.live-pip {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mint);
+  box-shadow: 0 0 10px var(--mint);
+  animation: live-pulse 2.4s ease-in-out infinite;
+}

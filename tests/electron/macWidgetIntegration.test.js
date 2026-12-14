@@ -51,6 +51,7 @@ const widgetReloaderSource = fs.readFileSync(
   path.join(root, 'scripts', 'TokenMonitorWidgetReloader.swift'),
   'utf8'
 );
+const widgetReloadLibrarySource = fs.readFileSync(path.join(root, 'native', 'macos', 'WidgetTimelineReload.swift'), 'utf8');
 const widgetLocalization = JSON.parse(fs.readFileSync(
   path.join(root, 'native', 'macos', 'TokenMonitorWidget', 'Localizable.xcstrings'),
   'utf8'
@@ -87,7 +88,7 @@ function createWidgetArtifactRoot() {
   const artifactRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-widget-artifacts-'));
   const paths = widgetArtifactPaths(artifactRoot);
   fs.mkdirSync(path.dirname(paths.extensionExecutable), { recursive: true });
-  for (const filePath of [paths.entitlements, paths.extensionExecutable, paths.config, paths.reloader, paths.extensionEntitlements, paths.reloaderEntitlements]) {
+  for (const filePath of [paths.entitlements, paths.extensionExecutable, paths.config, paths.reloader, paths.reloadLibrary, paths.extensionEntitlements, paths.reloaderEntitlements]) {
     fs.writeFileSync(filePath, 'test');
   }
   return artifactRoot;
@@ -122,7 +123,7 @@ test('Widget producers carry lifetime ownership through the sendPush outlet', ()
   for (const signature of [
     'function startHostStats()',
     'function startLocalCollector()',
-    'async function refreshFromTray()'
+    'async function refreshFromTray('
   ]) {
     const source = mainFunctionSource(signature);
     assert.match(source, /const widgetProducerOwner = captureMacWidgetProducerOwner\(\);/);
@@ -559,6 +560,7 @@ test('keeps Widget packaging opt-in and injects artifacts only after a successfu
   assert.equal(mac.minimumSystemVersion, MAC_APP_MIN_VERSION);
   assert.equal(mac.extendInfo.CFBundleURLTypes, undefined);
   assert.equal(mac.extraFiles[0].to, 'PlugIns/TokenMonitorWidget.appex');
+  assert.equal(mac.extraFiles[1].to, 'Frameworks/libTokenMonitorWidgetReload.dylib');
   assert.equal(mac.extraResources[0].to, 'token-monitor-widget.json');
   assert.equal(mac.extraResources[1].to, 'TokenMonitorWidgetReloader');
   assert.equal(mac.sign, 'scripts/sign-macos-with-widget.js');
@@ -661,7 +663,9 @@ test('preserves generic macOS packaging config and fails fast on signing ownersh
       root: artifactRoot
     }).mac;
     assert.equal(enabled.extendInfo.ExistingKey, 'kept');
-    assert.deepEqual(enabled.extraFiles.map((entry) => entry.to), ['base-file', 'PlugIns/TokenMonitorWidget.appex']);
+    assert.deepEqual(enabled.extraFiles.map((entry) => entry.to), [
+      'base-file', 'PlugIns/TokenMonitorWidget.appex', 'Frameworks/libTokenMonitorWidgetReload.dylib'
+    ]);
     assert.deepEqual(enabled.extraResources.map((entry) => entry.to), ['base-resource', 'token-monitor-widget.json', 'TokenMonitorWidgetReloader']);
   } finally {
     fs.rmSync(artifactRoot, { recursive: true, force: true });
@@ -682,13 +686,14 @@ test('uses AppIntent configuration and in-place refresh interactions', () => {
   assert.match(widgetIntentSource, /struct RefreshWidgetIntent: AppIntent/);
   assert.match(widgetIntentSource, /static var openAppWhenRun: Bool \{ false \}/);
   assert.match(widgetIntentSource, /WidgetCenter\.shared\.reloadAllTimelines\(\)/);
-  assert.match(widgetSource, /StaticConfiguration\(kind: TokenMonitorWidgetConfiguration\.activityKind/);
+  assert.match(widgetSource, /AppIntentConfiguration\(kind: TokenMonitorWidgetConfiguration\.activityKind, intent: ActivityWidgetIntent\.self/);
   assert.match(widgetSource, /AppIntentConfiguration\(kind: TokenMonitorWidgetConfiguration\.quotaKind, intent: QuotaWidgetIntent\.self/);
   assert.doesNotMatch(widgetBundleSource, /TokenMonitorLegacyQuotaWidget/);
   assert.match(widgetBundleSource, /TokenMonitorQuotaWidget\(\)/);
   assert.match(widgetSource, /static let quotaKind = "\\\(kind\)\.quota"/);
   assert.doesNotMatch(widgetSource, /legacyQuotaKind|\.quota\.v2/);
-  assert.doesNotMatch(widgetReloaderSource, /\.quota\.v2/);
+  assert.doesNotMatch(widgetReloaderSource, /WidgetCenter/);
+  assert.doesNotMatch(widgetReloadLibrarySource, /\.quota\.v2/);
   assert.match(widgetSource, /com\.tokenmonitor\.dashboard/);
 });
 
@@ -861,7 +866,7 @@ test('Widget build provenance fields are injected into the extension Info.plist'
   }
   assert.match(widgetProject, /TOKEN_MONITOR_WIDGET_KIND = com\.tokenmonitor\.dashboard;/);
   assert.match(widgetProject, /TOKEN_MONITOR_WIDGET_GIT_REVISION = unknown;/);
-  assert.match(widgetBuildSource, /const WIDGET_UI_VERSION = 47;/);
+  assert.match(widgetBuildSource, /const WIDGET_UI_VERSION = 49;/);
   assert.match(widgetBuildSource, /const WIDGET_SCHEMA_VERSION = 10;/);
   assert.match(widgetDevSource, /fs\.rmSync\(extension, \{ recursive: true, force: true \}\)/);
   assert.match(widgetDevSource, /`TOKEN_MONITOR_MARKETING_VERSION=\$\{targetMarketingVersion\}`/);
@@ -870,7 +875,7 @@ test('Widget build provenance fields are injected into the extension Info.plist'
   assert.match(widgetDevSource, /`TOKEN_MONITOR_WIDGET_BUILD_TIMESTAMP=\$\{metadata\.timestamp\}`/);
   const signIndex = widgetDevSource.indexOf('const signingMode = await signApp');
   const verifyTeamIndex = widgetDevSource.indexOf('verifyTeamAppGroupSignature({', signIndex);
-  const launchIndex = widgetDevSource.indexOf('registerAndLaunch(appPath, config);', verifyTeamIndex);
+  const launchIndex = widgetDevSource.indexOf('registerAndLaunch(appPath);', verifyTeamIndex);
   assert.ok(signIndex >= 0 && verifyTeamIndex > signIndex && launchIndex > verifyTeamIndex);
   assert.equal(packageVersion(), packageJson.version);
   assert.match(widgetProject, /MARKETING_VERSION = "\$\(TOKEN_MONITOR_MARKETING_VERSION\)";/);
@@ -953,7 +958,7 @@ test('distribution Widget builds reject implicit example identifiers', () => {
   }));
 });
 
-test('maps the Electron target architecture to both Widget build products', () => {
+test('maps the Electron target architecture to all native Widget build products', () => {
   assert.deepEqual(resolveWidgetArchitecture('arm64'), {
     name: 'arm64', xcodeArch: 'arm64', swiftArch: 'arm64'
   });
@@ -963,7 +968,7 @@ test('maps the Electron target architecture to both Widget build products', () =
   assert.throws(() => resolveWidgetArchitecture('universal'), /TOKEN_MONITOR_WIDGET_ARCH/);
   assert.match(widgetBuildSource, /ARCHS=\$\{architecture\.xcodeArch\}/);
   assert.match(widgetBuildSource, /\$\{architecture\.swiftArch\}-apple-macos14\.0/);
-  assert.match(widgetBuildSource, /assertWidgetArchitecture\(stagedExtension, helperBinary, architecture\)/);
+  assert.match(widgetBuildSource, /assertWidgetArchitecture\(stagedExtension, \[helperBinary, reloadLibrary\], architecture\)/);
 });
 
 test('Widget user-facing strings are localized in every supported language', () => {
@@ -1017,6 +1022,9 @@ test('Widget user-facing strings are localized in every supported language', () 
   for (const key of [
     'Breakdown',
     'Quota Mode',
+    'Appearance',
+    'Light',
+    'Dark',
     'Automatic',
     'Custom',
     'Quota 1',
@@ -1050,6 +1058,17 @@ test('Widget layout uses system margins without retaining the superseded scaffol
   assert.match(widgetInfo, /<key>TMWidgetSchemaVersion<\/key>\s*<string>\$\(TOKEN_MONITOR_WIDGET_SCHEMA_VERSION\)<\/string>/);
   assert.match(widgetProject, /TOKEN_MONITOR_WIDGET_KIND = com\.tokenmonitor\.dashboard;/);
 })
+
+test('all five Widget editors expose a per-instance appearance and allow WidgetKit to replace the background', () => {
+  for (const name of ['UsageSummary', 'Activity', 'Breakdown', 'Quota', 'Dashboard']) {
+    const start = widgetIntentSource.indexOf(`struct ${name}WidgetIntent: WidgetConfigurationIntent {`);
+    assert.notEqual(start, -1, name);
+    const intent = widgetIntentSource.slice(start, widgetIntentSource.indexOf('\n}', start));
+    assert.match(intent, /@Parameter\(title: "Appearance", default: \.automatic\)\s+var appearance: WidgetAppearance/);
+  }
+  assert.match(widgetSource, /\.containerBackground\(for: \.widget\)/);
+  assert.doesNotMatch(widgetSource, /\.containerBackgroundRemovable\(false\)/);
+});
 
 test('registered Widget families stay fixed to their purpose-built sizes', () => {
   assert.match(widgetSource, /TokenMonitorSummaryWidget[\s\S]*\.supportedFamilies\(\[\.systemSmall\]\)/);

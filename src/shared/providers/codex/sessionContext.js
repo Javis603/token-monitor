@@ -115,8 +115,11 @@ function readCodexSessionState(filePath, deps = {}) {
   const fsApi = deps.fs || fs;
   let fd;
   try {
-    const stat = fsApi.statSync(filePath);
-    const identity = `${stat.dev}:${stat.ino}`;
+    const exact = fsApi.statSync(filePath, { bigint: true });
+    const stat = { size: Number(exact.size), mtimeMs: Number(exact.mtimeNs) / 1e6 };
+    // Windows file IDs exceed 2^53, so a numeric ino can round a replacement
+    // onto the old file's identity and turn a rewrite into a bogus append.
+    const identity = `${exact.dev}:${exact.ino}`;
     const cached = cache.get(filePath);
     if (cached?.identity === identity && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return cached;
     const compressed = isCompressedCodexTranscript(filePath);

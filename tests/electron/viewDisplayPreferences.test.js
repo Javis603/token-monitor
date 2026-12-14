@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const {
   defaultViewDisplayPreferences,
@@ -48,23 +49,23 @@ test('defaultViewDisplayPreferences hides the Status view by default', () => {
 });
 
 test('main default settings use the default view display preferences', () => {
-  const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  assert.match(mainSource, /defaultViewDisplayPreferences/);
-  assert.match(mainSource, /hiddenViews:\s*defaultViewDisplayPreferences\(\)\.hiddenViews/);
+  assert.equal(desktopSettings().hiddenViews, defaultViewDisplayPreferences().hiddenViews);
   // On by default since the scan itself reports which workspace a session ran
   // in: enabling projects no longer means reopening every transcript to find one.
-  assert.match(mainSource, /projectsEnabled:\s*parseBoolean\(process\.env\.TOKEN_MONITOR_PROJECTS_ENABLED, true\)/);
+  assert.equal(desktopSettings().projectsEnabled, true);
 });
 
 test('main default settings include independent Home module preferences', () => {
   const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  assert.match(mainSource, /defaultHomeModulePreferences/);
-  assert.match(mainSource, /homeModuleOrder:\s*defaultHomeModulePreferences\(\)\.homeModuleOrder/);
-  assert.match(mainSource, /hiddenHomeModules:\s*defaultHomeModulePreferences\(\)\.hiddenHomeModules/);
-  assert.match(mainSource, /homeLimitProviderOrder:\s*''/);
+  const { defaultHomeModulePreferences } = require('../../src/electron/renderer/homeModulePreferences');
+  const defaults = desktopSettings();
+  const home = defaultHomeModulePreferences();
+  assert.equal(defaults.homeModuleOrder, home.homeModuleOrder);
+  assert.equal(defaults.hiddenHomeModules, home.hiddenHomeModules);
+  assert.equal(defaults.homeLimitProviderOrder, '');
   assert.match(mainSource, /function migrateHomeLimitProviderOrder/);
   assert.match(mainSource, /homeLimitProviderOrder:\s*patch\.homeLimitProviderOrder !== undefined \? migrateHomeLimitProviderOrder\(patch\.homeLimitProviderOrder\) : \(settings\.homeLimitProviderOrder \|\| ''\)/);
-  assert.match(mainSource, /hiddenHomeLimitProviders:\s*''/);
+  assert.equal(defaults.hiddenHomeLimitProviders, '');
 });
 
 test('main and renderer keep their view display options in sync', () => {
@@ -77,7 +78,7 @@ test('main and renderer keep their view display options in sync', () => {
   );
   assert.deepEqual(
     extractViewIds(rendererSource, 'VIEW_DISPLAY_OPTIONS'),
-    ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'status']
+    ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'status']
   );
 });
 

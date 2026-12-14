@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const {
@@ -218,7 +219,7 @@ test('Model settings expose and persist the ranking metric without changing the 
 
   assert.doesNotMatch(index, /name="modelRankingMetric"/);
   assert.match(app, /model: renderModelViewSettingsList/);
-  assert.match(main, /modelRankingMetric:\s*'tokens'/);
+  assert.equal(desktopSettings().modelRankingMetric, 'tokens');
   assert.match(main, /normalizeRankingMetric\(merged\.modelRankingMetric\)/);
   assert.match(main, /modelRankingMetric: normalizeRankingMetric\(patch\.modelRankingMetric \?\? settings\.modelRankingMetric\)/);
   const document = {
@@ -241,7 +242,7 @@ test('Model settings expose and persist the ranking metric without changing the 
     render: () => { renders++; }
   });
   const start = app.indexOf('function renderModelViewSettingsList()');
-  const end = app.indexOf('function renderTrendSettingsList()', start);
+  const end = app.indexOf('function renderProjectSettingsList()', start);
   vm.runInContext(app.slice(start, end), context);
   const [heading, group] = context.renderModelViewSettingsList().children[0].children;
   const [label] = heading.children;

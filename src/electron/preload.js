@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('appearance:nativeMaterial', listener);
     return () => ipcRenderer.removeListener('appearance:nativeMaterial', listener);
   },
+  scanFullUsage: () => ipcRenderer.invoke('usage:fullScan'),
   getStats: (options) => ipcRenderer.invoke('stats:get', options),
   deleteDevice: (deviceId) => ipcRenderer.invoke('devices:delete', deviceId),
   getAllTimeSessions: (snapshotId) => ipcRenderer.invoke('stats:allTimeSessions', snapshotId),
@@ -49,6 +50,11 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   openDashboard: () => ipcRenderer.invoke('dashboard:open'),
   getDashboardHistory: (options) => ipcRenderer.invoke('dashboard:getHistory', options),
   getSyncedFixedPeriod: (...args) => ipcRenderer.invoke('stats:fixedPeriod', ...args),
+  onDashboardLiveRates: (callback) => {
+    const listener = (_event, readings) => { try { callback(readings); } catch (_) {} };
+    ipcRenderer.on('dashboard:liveRates', listener);
+    return () => ipcRenderer.removeListener('dashboard:liveRates', listener);
+  },
   onDashboardHistoryChanged: (callback) => {
     const listener = () => { try { callback(); } catch (_) {} };
     ipcRenderer.on('dashboard:historyChanged', listener);
@@ -56,6 +62,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   },
   dashboard: {
     ready: () => ipcRenderer.send('dashboard:ready'),
+    openAppSettings: () => ipcRenderer.send('dashboard:openAppSettings'),
     minimize: () => ipcRenderer.send('dashboard:minimize'),
     close: () => ipcRenderer.send('dashboard:close')
   },
@@ -80,6 +87,11 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
     ipcRenderer.on('stats:push', listener);
     return () => ipcRenderer.removeListener('stats:push', listener);
+  },
+  onLiveTokenRatePush: (callback) => {
+    const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
+    ipcRenderer.on('liveRate:push', listener);
+    return () => ipcRenderer.removeListener('liveRate:push', listener);
   },
   onWindowVisibilityPush: (callback) => {
     const listener = (_event, visible) => { try { callback(Boolean(visible)); } catch (_) {} };
@@ -179,6 +191,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   installAppUpdate: () => ipcRenderer.invoke('appUpdate:install'),
   dismissAppUpdate: (version) => ipcRenderer.invoke('appUpdate:dismiss', version),
   expandFloatingBubble: () => ipcRenderer.invoke('floatingBubble:expand'),
+  dragWindowsBubble: (offset) => ipcRenderer.invoke('floatingBubble:dragWindows', offset),
   moveFloatingBubble: (delta) => ipcRenderer.invoke('floatingBubble:move', delta),
   signalContentReady: () => ipcRenderer.send('window:contentReady'),
   signalAppearanceReady: () => ipcRenderer.send('window:appearanceReady'),

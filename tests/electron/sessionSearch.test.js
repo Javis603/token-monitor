@@ -49,7 +49,7 @@ test('session search reaches folded subagent titles and returns no matches clean
   assert.deepEqual(filterSessionRows(null, 'review'), []);
 });
 
-test('the search affordance is scoped to the session list and closing it clears the query', () => {
+test('Sessions and Models share the collapsed search affordance', () => {
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const start = app.indexOf('function sessionSearchQuery(');
   const end = app.indexOf('function sessionSearchEmptyNode(', start);
@@ -126,6 +126,19 @@ test('the search affordance is scoped to the session list and closing it clears 
   api.setSessionSearchOpen(true);
   assert.equal(els.breakdown.scrollTop, 0);
   assert.equal(state.sessionPage, 0);
+
+  state.breakdown = 'model';
+  api.setSessionSearchOpen(false);
+  assert.equal(els.sessionSortToggle.classes.has('hidden'), true);
+  assert.equal(els.sessionSearchToggle.classes.has('hidden'), false);
+  assert.equal(els.sessionSearchToggle.attributes['aria-label'], 'models.filter');
+  assert.equal(els.sessionSearchInput.placeholder, 'models.filter');
+  assert.equal(els.sessionSearchHost.classes.has('is-open'), false);
+  assert.equal(els.sessionSearchHost.inert, true);
+
+  state.breakdown = 'tool';
+  api.syncSessionSearchChrome();
+  assert.equal(els.sessionSearchToggle.classes.has('hidden'), true);
 });
 
 test('background renders preserve IME composition until the completed query is committed', () => {
@@ -137,9 +150,10 @@ test('background renders preserve IME composition until the completed query is c
   const handlers = {};
   const input = {
     value: '',
-    addEventListener: (type, handler) => { handlers[type] = handler; }
+    addEventListener: (type, handler) => { handlers[type] = handler; },
+    setAttribute() {}
   };
-  const state = { breakdown: 'session', stats: {}, period: 'today',
+  const state = { breakdown: 'model', stats: {}, period: 'today',
     sessionSearchOpen: true, sessionSearchQuery: '' };
   let renders = 0;
   const sync = Function('state', 'els', 't', 'render',
@@ -342,8 +356,9 @@ test('search renders reuse matching rows without layout motion or rebuilding too
   const calls = { capture: 0, animate: 0, tools: 0, replace: 0, update: 0 };
   const breakdown = {
     children: [],
+    dataset: {},
     replaceChildren(...children) { this.children = children; calls.replace++; },
-    append(child) { this.children.push(child); }
+    append(...children) { this.children.push(...children); }
   };
   const noop = () => {};
   const batch = { active: false, calls: 0 };
@@ -363,6 +378,7 @@ test('search renders reuse matching rows without layout motion or rebuilding too
     sessionRowsApi: { filterSessionRows },
     sessionToolClients: row => [row.client, ...(row.groupRows || []).map(member => member.client)],
     renderSessionToolFilter: data => { calls.tools++; return data; },
+    renderSessionToolSubtotal: noop,
     renderSessionPager: noop,
     setSessionSearchStatus: (query, count) => statuses.push({ query, count }),
     currentCurrency: () => 'USD',
@@ -384,6 +400,7 @@ test('search renders reuse matching rows without layout motion or rebuilding too
     },
     renderToolDetailFooter: noop,
     renderProjectBreakdownFooter: noop,
+    breakdownGhostNodes: pending => [{ textContent: pending ? 'home.usageCollecting' : 'home.noSessions' }, { textContent: '' }],
     sessionSearchEmptyNode: query => ({
       query, dataset: {}, classList: { contains: () => false }, querySelector: () => null
     }),
@@ -461,7 +478,18 @@ test('search renders reuse matching rows without layout motion or rebuilding too
 
   state.period = 'today';
   state.sessionSearchQuery = '';
+  renderRows([], { fromSearch: true });
+  assert.deepEqual(breakdown.children.map(child => child.textContent), ['sessions.reasonixReadFailed', ''],
+    'an empty list with a failure keeps the failure as its reason over the ghosts');
+
+  state.stats = { nativeRangesPending: true };
+  renderRows([], { fromSearch: true });
+  assert.deepEqual(breakdown.children.map(child => child.textContent), ['home.usageCollecting sessions.reasonixReadFailed', ''],
+    'during the first scan the failure line also says usage is still being collected');
+  delete state.stats;
+
   reasonixSessionList.failed = false;
   renderRows([], { fromSearch: true });
-  assert.equal(breakdown.children.length, 0, 'a successful empty result does not display a failure');
+  assert.deepEqual(breakdown.children.map(child => child.textContent), ['home.noSessions', ''],
+    'a successful empty result shows its reason and ghosts, not a failure');
 });

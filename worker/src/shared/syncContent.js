@@ -45,16 +45,21 @@ function normalizeSharedSyncValue(kind, value) {
     const validKey = key => typeof key === 'string' && key.length > 0 && key.length <= 256 && key.trim() === key;
     return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, group]) => {
       if (!LIMIT_PROVIDER_IDS.includes(id)) throw badRequest('unknown provider');
-      onlyKeys(group, ['labels', 'order']);
-      if (!object(group.labels) || Object.keys(group.labels).length > 200 || !Array.isArray(group.order)
-        || group.order.length > 200 || !group.order.every(validKey) || new Set(group.order).size !== group.order.length) throw badRequest('invalid account presentation entries');
-      const labels = Object.fromEntries(Object.entries(group.labels).map(([key, label]) => {
-        if (!validKey(key) || typeof label !== 'string' || label.length > 256) throw badRequest('invalid account label');
-        const clean = normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || '';
-        if (label.trim() && !clean) throw badRequest('invalid account label');
-        return [key, clean];
-      }));
-      return [id, { labels, order: [...group.order] }];
+      onlyKeys(group, id === 'antigravity' ? ['labels', 'order', 'planLabels'] : ['labels', 'order']);
+      if (!Array.isArray(group.order) || group.order.length > 200 || !group.order.every(validKey)
+        || new Set(group.order).size !== group.order.length) throw badRequest('invalid account presentation order');
+      const normalizeLabels = labels => {
+        if (!object(labels) || Object.keys(labels).length > 200) throw badRequest('invalid account presentation labels');
+        return Object.fromEntries(Object.entries(labels).map(([key, label]) => {
+          if (!validKey(key) || typeof label !== 'string' || label.length > 256) throw badRequest('invalid account label');
+          const clean = normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || '';
+          if (label.trim() && !clean) throw badRequest('invalid account label');
+          return [key, clean];
+        }));
+      };
+      const labels = normalizeLabels(group.labels);
+      const planLabels = Object.hasOwn(group, 'planLabels') ? normalizeLabels(group.planLabels) : {};
+      return [id, { labels, order: [...group.order], ...(Object.keys(planLabels).length ? { planLabels } : {}) }];
     }));
   }
   if (kind === 'modelAliases') {
@@ -119,7 +124,7 @@ function nextSharedSyncDocument(kind, stored, payload) {
 }
 
 function syncContentCapability(enabled = false) {
-  return { ok: true, version: 1, sessionTitles: { enabled: enabled === true }, sharedSettings: true };
+  return { ok: true, version: 1, sessionTitles: { enabled: enabled === true, scopedCleanup: true }, sharedSettings: true };
 }
 
 function syncSessionTitlesEnabled(value) {
@@ -139,6 +144,37 @@ function nextTitlePolicy(policy, enabled) {
   if (enabled && previous.enabled) return previous;
   if (previous.generation >= Number.MAX_SAFE_INTEGER) throw new Error('session title generation exhausted');
   return { enabled, generation: previous.generation + 1 };
+}
+
+function suspendTitlePolicy(policy) {
+  const next = nextTitlePolicy(policy, false);
+  return validTitleOwner(policy?.owner) ? { ...next, owner: policy.owner } : next;
+}
+
+function validTitleOwner(value) {
+  return typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+}
+
+function parseTitlePolicyRequest(payload) {
+  onlyKeys(payload, ['enabled', 'owner', 'claim']);
+  const { enabled, owner, claim } = payload;
+  if (typeof enabled !== 'boolean' || (owner !== undefined && !validTitleOwner(owner))
+    || (claim !== undefined && (claim !== true || !owner || !enabled))) throw badRequest('invalid title policy');
+  return { enabled, owner, claim };
+}
+
+function updateTitlePolicy(previous, enabled, owner, claim) {
+  const current = normalizeTitlePolicy(previous);
+  if (owner && !enabled && previous?.owner !== owner) return { current, changed: false };
+  if (owner && enabled && !claim && previous?.owner !== owner) {
+    const error = new Error('title policy ownership changed');
+    error.code = 'title_owner_changed';
+    throw error;
+  }
+  if (enabled && current.enabled && (!owner || previous?.owner === owner)) return { current: previous, changed: false };
+  // A different admission invalidates uploads carrying the previous generation.
+  const next = nextTitlePolicy({ ...current, enabled: false }, enabled);
+  return { current: owner && enabled ? { ...next, owner } : next, changed: true };
 }
 
 function acceptsSessionTitles(serverEnabled, policy, generation) {
@@ -198,6 +234,6 @@ function createSessionTitleSyncNegotiator({ fetchFn, now = Date.now, refreshMs =
 
 module.exports = {
   SHARED_SYNC_KINDS, normalizeSharedSyncValue, emptySharedSyncDocument, nextSharedSyncDocument,
-  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy,
+  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, suspendTitlePolicy, validTitleOwner, parseTitlePolicyRequest, updateTitlePolicy,
   acceptsSessionTitles, createSessionTitleSyncNegotiator
 };

@@ -10,7 +10,7 @@ const sessionLive = require('../../src/shared/sessionLive');
 for (const focus of ['module', 'heading']) test(`Home sessions repaint once at successive expiries and retain ${focus} focus`, () => {
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const source = app.slice(app.indexOf('function stopHomeSessionRepaint()'), app.indexOf('function renderHomeSessionModule('));
-  assert.match(app, /if \(moduleIds\.includes\('session'\)\) scheduleHomeSessionRepaint\(sessionRows\);/);
+  assert.match(app, /if \(state\.stats && moduleIds\.includes\('session'\)\) scheduleHomeSessionRepaint\(sessionRows\);/);
   assert.match(app, /allTimeSessions\.ensure\(\);\s*stopHomeSessionRepaint\(\);/);
 
   let now = 1_000_000;

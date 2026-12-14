@@ -131,6 +131,7 @@ test('native host visibility does not refill settings drafts, while pending sett
     syncPluginTrayDemand() {}, pluginViewHost: null, pluginBridge: null, syncPluginLimitsDemand() {},
     invalidateHubPairingQr() {},
     statsRenderScheduler: { visibilityChanged: () => true, flush: () => flushes++ },
+    liveTokenRateRenderPending: false,
     isRendererWindowHidden: () => false, applyFloatingBubbleState() {},
     isSettingsSurfaceVisible: () => true, syncSettingsForm: () => syncs++,
     renderConnectionStatus() {}, signalContentReady() {}, ensureServiceStatusTicker() {}

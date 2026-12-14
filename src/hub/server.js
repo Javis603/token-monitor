@@ -1,10 +1,13 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
+
 const http = require('node:http');
 const {
   createFixedRangeUploads, fixedRangeRequestPages, retireFixedRangeSnapshot, rememberFixedRangeObservation,
   hasCurrentFixedRangeObservation, withoutFixedRangeObservation
 } = require('../shared/fixedRangeUploads');
+const { createProjectUploads, projectSnapshotMatches, projectPageResponse, expandProjectPage } = require('../shared/projectPages');
 const { dailyRangeKeys, decodeFixedRangePeriod, legacyFixedRangeView, rangesMatchDeviceDay, redactDailyRangeSnapshot, removedPagedClients, restorePagedClientSessions, FIXED_RANGE_HEADER, FIXED_RANGE_VERSION } = require('../shared/fixedRangeSync');
 const { UPLOAD_HEADER, UPLOAD_VERSION, createUploadBaselines } = require('../shared/uploadDelta');
 const path = require('node:path');
@@ -17,12 +20,14 @@ const {
 } = require('../shared/usage');
 const {
   SHARED_SYNC_KINDS, emptySharedSyncDocument, nextSharedSyncDocument,
-  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, acceptsSessionTitles
+  syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, suspendTitlePolicy, acceptsSessionTitles, parseTitlePolicyRequest, updateTitlePolicy
 } = require('../shared/syncContent');
+const { projectLimitPlanLabels } = require('../shared/limits/core');
 const { DEFAULT_STALE_AFTER_MS } = require('../shared/syncUploadInterval');
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
 const {
   emptySubscriptionDocument,
+  findUnsupportedCurrency,
   isStaleSubscriptionWrite,
   subscriptionDocument
 } = require('../shared/subscriptionDisplay');
@@ -41,7 +46,9 @@ const {
 } = require('../shared/hubProtocol');
 const { isAuthorized, readJsonBody, sendJson, sendText } = require('../shared/http');
 const { loadDotEnv, parseArgs, projectRoot, readJson, writeJsonAtomic } = require('../shared/config');
+const { openHubDatabase } = require('./sqliteStore');
 
+const DEFAULT_DATABASE = path.join(projectRoot(), 'data', 'devices.sqlite');
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 5000;
 
@@ -64,25 +71,90 @@ function createHub({
   staleAfterMs = DEFAULT_STALE_AFTER_MS,
   broadcastDelayMs = 100,
   persistIntervalMs = 0,
-  dataFile = path.join(projectRoot(), 'data', 'devices.json'),
+  dataFile = DEFAULT_DATABASE,
+  legacyFile = dataFile === DEFAULT_DATABASE ? path.join(projectRoot(), 'data', 'devices.json') : undefined,
   logger = console
 } = {}) {
   if (!Number.isFinite(persistIntervalMs) || persistIntervalMs < 0 || persistIntervalMs > 2147483647) {
     throw new RangeError('persistIntervalMs must be a finite number between 0 and 2147483647 milliseconds');
   }
-  const store = readJson(dataFile, { version: 1, devices: {} }) || { version: 1, devices: {} };
-  if (!store.devices || typeof store.devices !== 'object') store.devices = {};
-  // Subscriptions are shared by every device on this hub rather than owned by one
-  // of them, so they sit beside the device map rather than inside it.
-  if (!store.subscriptions || typeof store.subscriptions !== 'object') {
-    store.subscriptions = emptySubscriptionDocument();
-  }
   const serverTitlesEnabled = syncSessionTitlesEnabled(syncSessionTitles);
-  store.devices = Object.assign(Object.create(null), store.devices);
-  store.syncTitlePolicies = Object.assign(Object.create(null), store.syncTitlePolicies || {});
-  store.syncSettings = Object.assign(Object.create(null), store.syncSettings || {});
-  store.fixedRanges = Object.assign(Object.create(null), store.fixedRanges || {});
+  const sqlite = dataFile.endsWith('.sqlite');
+  let database;
+  function loadStore() {
+    if (sqlite) {
+      database = openHubDatabase(dataFile, legacyFile, prepareStore);
+      return database.store;
+    }
+    const snapshot = readJson(dataFile, null) || { version: 1, devices: {} };
+    if (prepareStore(snapshot)) {
+      snapshot.version = 1;
+      snapshot.savedAt = new Date().toISOString();
+      writeJsonAtomic(dataFile, snapshot, 0);
+    }
+    return snapshot;
+  }
+
+  function prepareStore(store) {
+    if (!store.devices || typeof store.devices !== 'object') store.devices = {};
+    // Subscriptions are shared by every device on this hub rather than owned by one
+    // of them, so they sit beside the device map rather than inside it.
+    if (!store.subscriptions || typeof store.subscriptions !== 'object') {
+      store.subscriptions = emptySubscriptionDocument();
+    }
+    store.devices = Object.assign(Object.create(null), store.devices);
+    store.syncTitlePolicies = Object.assign(Object.create(null), store.syncTitlePolicies || {});
+    store.syncSettings = Object.assign(Object.create(null), store.syncSettings || {});
+    store.fixedRanges = Object.assign(Object.create(null), store.fixedRanges || {});
+    store.projectPages = Object.assign(Object.create(null), store.projectPages || {});
+    const beforeCleanup = JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]);
+    for (const [id, policy] of Object.entries(store.syncTitlePolicies)) {
+      if (!serverTitlesEnabled && policy?.enabled === true) store.syncTitlePolicies[id] = suspendTitlePolicy(policy);
+    }
+    for (const [id, record] of Object.entries(store.devices)) {
+      store.devices[id] = stripSessionTextFromDeviceRecord(record, {
+        preserveSessionTitles: serverTitlesEnabled && normalizeTitlePolicy(store.syncTitlePolicies[id]).enabled
+      });
+    }
+    for (const id of Object.keys(store.fixedRanges)) {
+      const snapshot = store.fixedRanges[id];
+      if (snapshot.titleGeneration && !acceptsSessionTitles(serverTitlesEnabled, store.syncTitlePolicies[id], snapshot.titleGeneration)) {
+        store.fixedRanges[id] = redactDailyRangeSnapshot(snapshot, store.devices[id]?.periodWindows?.today?.key)
+          || retireFixedRangeSnapshot(snapshot);
+      }
+    }
+    return JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]) !== beforeCleanup;
+  }
+
+  let store = loadStore();
   const fixedRangeUploads = createFixedRangeUploads();
+  const projectUploads = createProjectUploads();
+  function getProjectPages(id) {
+    const snapshot = store.projectPages[id];
+    return projectSnapshotMatches(store.devices[id], snapshot) ? snapshot : undefined;
+  }
+
+  function acceptProjectPage(id, payload) {
+    const published = store.projectPages[id];
+    const expanded = expandProjectPage(payload, published?.revision, published?.pages[payload?.page]);
+    if (!expanded) return { status: 409 };
+    const result = projectUploads.accept(id, expanded, store.devices[id], published);
+    if (!result.snapshot) return result;
+    if (createHash('sha256').update(JSON.stringify(result.snapshot.pages.flat())).digest('hex') !== result.snapshot.revision) {
+      return { status: 400 };
+    }
+    const previous = store.projectPages[id];
+    store.projectPages[id] = result.snapshot;
+    try { queuePersist(); } catch (error) {
+      if (previous) store.projectPages[id] = previous;
+      else delete store.projectPages[id];
+      throw error;
+    }
+    if (statsListeners.size > 0) notifyStatsListeners('all-time-projects');
+    queueStatsBroadcast();
+    return result;
+  }
+
   const legacyRangeViews = new WeakMap();
   function getFixedRanges(id) {
     const snapshot = store.fixedRanges[id];
@@ -146,30 +218,11 @@ function createHub({
   let stopping = false;
   let stopPromise = null;
 
-  // Apply the permission at startup, including records from offline devices.
-  // Keep disabled policies as tombstones so re-enabling cannot reuse old tokens.
-  const beforeCleanup = JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]);
-  for (const [id, policy] of Object.entries(store.syncTitlePolicies)) {
-    if (!serverTitlesEnabled && policy?.enabled === true) store.syncTitlePolicies[id] = nextTitlePolicy(policy, false);
-  }
-  for (const [id, record] of Object.entries(store.devices)) {
-    store.devices[id] = stripSessionTextFromDeviceRecord(record, {
-      preserveSessionTitles: serverTitlesEnabled && normalizeTitlePolicy(store.syncTitlePolicies[id]).enabled
-    });
-  }
-  for (const id of Object.keys(store.fixedRanges)) {
-    const snapshot = store.fixedRanges[id];
-    if (snapshot.titleGeneration && !acceptsSessionTitles(serverTitlesEnabled, store.syncTitlePolicies[id], snapshot.titleGeneration)) {
-      store.fixedRanges[id] = redactDailyRangeSnapshot(snapshot, store.devices[id]?.periodWindows?.today?.key)
-        || retireFixedRangeSnapshot(snapshot);
-    }
-  }
-  if (JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]) !== beforeCleanup) persist();
-
   function persist() {
     store.version = 1;
     store.savedAt = new Date().toISOString();
-    writeJsonAtomic(dataFile, store, 0);
+    if (sqlite) database.write(store);
+    else writeJsonAtomic(dataFile, store, 0);
     clearTimeout(persistTimer);
     persistTimer = null;
     persistPending = false;
@@ -198,6 +251,10 @@ function createHub({
     stats.historyPreview = historyPreview(history);
     stats.historyRevision = historyRevision(history);
     stats.deviceHistoryRevision = deviceHistoryRevision(Object.values(store.devices));
+    stats.allTimeProjectRevisions = Object.fromEntries(Object.keys(store.projectPages).flatMap(id => {
+      const snapshot = getProjectPages(id);
+      return snapshot ? [[id, snapshot.revision]] : [];
+    }));
     stats.fixedRangeRevisions = Object.fromEntries(Object.keys(store.fixedRanges)
       .flatMap(id => {
         const snapshot = getFixedRanges(id);
@@ -209,7 +266,7 @@ function createHub({
     // the steady state and does not put what the user pays into every frame.
     stats.subscriptionsUpdatedAt = store.subscriptions?.updatedAt || '';
     stats.syncSettingsRevisions = Object.fromEntries(SHARED_SYNC_KINDS.map((kind) => [kind, getSyncSettings(kind).revision]));
-    return stats;
+    return projectLimitPlanLabels(stats, getSyncSettings('limitAccountPresentation').value);
   }
 
   function getHistory() {
@@ -337,11 +394,22 @@ function createHub({
     rememberFixedRangeObservation(record, previous);
     const projectsChanged = (previous?.projectsEnabled !== false) !== (record.projectsEnabled !== false);
     const dayChanged = previous?.periodWindows?.today?.key !== record.periodWindows?.today?.key;
-    if (previous?.updatedAt !== record.updatedAt || dayChanged || projectsChanged) fixedRangeUploads.discard(deviceId);
     const snapshot = store.fixedRanges[deviceId];
+    const previousProjects = store.projectPages[deviceId];
+    const previousSavedAt = store.savedAt;
     if (projectsChanged && snapshot?.revision) store.fixedRanges[deviceId] = retireFixedRangeSnapshot(snapshot);
+    if (record.projectsEnabled === false) delete store.projectPages[deviceId];
     store.devices[record.deviceId] = record;
-    queuePersist();
+    try { queuePersist(); } catch (error) {
+      if (previous) store.devices[deviceId] = previous;
+      else delete store.devices[deviceId];
+      if (snapshot) store.fixedRanges[deviceId] = snapshot;
+      if (previousProjects) store.projectPages[deviceId] = previousProjects;
+      store.savedAt = previousSavedAt;
+      throw error;
+    }
+    if (previous?.updatedAt !== record.updatedAt || dayChanged || projectsChanged) fixedRangeUploads.discard(deviceId);
+    if (previous?.allTimeProjectsRevision !== record.allTimeProjectsRevision) projectUploads.discard(deviceId);
     if (statsListeners.size > 0) notifyStatsListeners('ingest');
     queueStatsBroadcast();
     return withoutFixedRangeObservation(record);
@@ -353,19 +421,23 @@ function createHub({
     const previousPolicy = store.syncTitlePolicies[deviceId];
     const previousDevice = store.devices[deviceId];
     const previousRanges = store.fixedRanges[deviceId];
+    const previousProjects = store.projectPages[deviceId];
     const previousSavedAt = store.savedAt;
     store.syncTitlePolicies[deviceId] = nextTitlePolicy(previousPolicy, false);
     delete store.devices[deviceId];
     delete store.fixedRanges[deviceId];
+    delete store.projectPages[deviceId];
     try { persist(); } catch (error) {
       if (previousPolicy) store.syncTitlePolicies[deviceId] = previousPolicy;
       else delete store.syncTitlePolicies[deviceId];
       if (previousDevice) store.devices[deviceId] = previousDevice;
       if (previousRanges) store.fixedRanges[deviceId] = previousRanges;
+      if (previousProjects) store.projectPages[deviceId] = previousProjects;
       store.savedAt = previousSavedAt;
       throw error;
     }
     fixedRangeUploads.discard(deviceId);
+    projectUploads.discard(deviceId);
     broadcastStats('delete');
   }
 
@@ -397,22 +469,23 @@ function createHub({
     return next;
   }
 
-  function setSyncTitlePolicy(deviceId, enabled) {
+  function setSyncTitlePolicy(deviceId, enabled, owner, claim) {
     if (enabled === true && !serverTitlesEnabled) {
       const error = new Error('session title sync is disabled on the server');
       error.code = 'forbidden';
       throw error;
     }
     const previous = store.syncTitlePolicies[deviceId];
-    const next = nextTitlePolicy(previous, enabled);
-    if (enabled && normalizeTitlePolicy(previous).enabled) return next;
+    const { current: next, changed: policyChanged } = updateTitlePolicy(previous, enabled, owner, claim);
+    if (!policyChanged) return next;
     uploadBaselines.forget(deviceId);
     const previousDevice = store.devices[deviceId];
     const previousRanges = store.fixedRanges[deviceId];
     const previousSavedAt = store.savedAt;
     store.syncTitlePolicies[deviceId] = next;
-    if (!enabled && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
-    if (!enabled && previousRanges?.titleGeneration) {
+    const scrubTitles = !enabled || (claim && previous?.owner !== owner);
+    if (scrubTitles && previousDevice) store.devices[deviceId] = stripSessionTextFromDeviceRecord(previousDevice);
+    if (scrubTitles && previousRanges?.titleGeneration) {
       store.fixedRanges[deviceId] = redactDailyRangeSnapshot(previousRanges, previousDevice?.periodWindows?.today?.key)
         || retireFixedRangeSnapshot(previousRanges);
     }
@@ -453,11 +526,9 @@ function createHub({
     // A currency with no exchange rate would be coerced to USD and reported as
     // an amount the user never entered. The endpoint says it validates, so it
     // refuses rather than quietly rewriting what somebody pays.
-    const unsupported = subscriptions.find(
-      (entry) => entry?.currency && !CURRENCY_CODES.includes(String(entry.currency).trim().toUpperCase())
-    );
+    const unsupported = findUnsupportedCurrency(subscriptions, CURRENCY_CODES);
     if (unsupported) {
-      const error = new Error(`unsupported currency: ${String(unsupported.currency).trim().toUpperCase()}`);
+      const error = new Error(`unsupported currency: ${unsupported}`);
       error.code = 'bad_subscriptions';
       throw error;
     }
@@ -516,6 +587,27 @@ function createHub({
 
     if (!isAuthorized(req, secret)) return sendJson(res, 401, { error: 'unauthorized' });
 
+    if (url.pathname === '/api/all-time-projects') {
+      const id = url.searchParams.get('deviceId') || '';
+      if (!id) return sendJson(res, 400, { error: 'deviceId_required' });
+      if (req.method === 'PUT') {
+        let payload;
+        try {
+          payload = await readJsonBody(req);
+        } catch (error) {
+          if (error.code === 'payload_too_large') return sendJson(res, 413, { error: 'payload_too_large' });
+          return sendJson(res, 400, { error: 'invalid_json' });
+        }
+        const { status, complete } = acceptProjectPage(id, payload);
+        return sendJson(res, status, status === 200 ? { complete } : { error: 'project_page_rejected' });
+      }
+      if (req.method === 'GET') {
+        const snapshot = getProjectPages(id);
+        const { status, body, page } = projectPageResponse(snapshot, url.searchParams.get('revision'), url.searchParams.get('page'));
+        return sendJson(res, status, body ?? (status === 200 ? { rows: snapshot.pages[page] } : { error: 'project_page_unavailable' }));
+      }
+    }
+
     if (url.pathname === '/api/fixed-ranges') {
       const deviceId = url.searchParams.get('deviceId') || '';
       if (!deviceId) return sendJson(res, 400, { error: 'deviceId_required' });
@@ -568,15 +660,14 @@ function createHub({
       try {
         const payload = await readJsonBody(req);
         if (settingsMatch) return sendJson(res, 200, { ok: true, ...setSyncSettings(settingsMatch[1], payload) });
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-          || Object.keys(payload).some((key) => key !== 'enabled') || typeof payload.enabled !== 'boolean') {
-          return sendJson(res, 400, { error: 'bad_request', message: 'enabled must be a boolean' });
-        }
-        const policy = setSyncTitlePolicy(decodeURIComponent(titlesMatch[1]), payload.enabled);
+        const { enabled, owner, claim } = parseTitlePolicyRequest(payload);
+        const policy = setSyncTitlePolicy(decodeURIComponent(titlesMatch[1]), enabled, owner, claim);
         return sendJson(res, 200, { ok: true, ...policy });
       } catch (error) {
         if (error.code === 'stale_write') return sendJson(res, 409, { error: 'stale_write', ...error.current });
-        if (error.code === 'forbidden') return sendJson(res, 403, { error: 'forbidden', message: error.message });
+        if (error.code === 'forbidden' || error.code === 'title_owner_changed') {
+          return sendJson(res, 403, { error: error.code, message: error.message });
+        }
         if (error.code === 'payload_too_large') {
           res.shouldKeepAlive = false;
           return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
@@ -586,7 +677,9 @@ function createHub({
     }
 
     if (req.method === 'GET' && url.pathname === '/api/stats') return sendJson(res, 200, getStats());
-    if (req.method === 'GET' && url.pathname === '/api/devices') return sendJson(res, 200, { devices: getDevices() });
+    if (req.method === 'GET' && url.pathname === '/api/devices') {
+      return sendJson(res, 200, projectLimitPlanLabels({ devices: getDevices() }, getSyncSettings('limitAccountPresentation').value));
+    }
     if (req.method === 'GET' && url.pathname === '/api/history') return sendJson(res, 200, getHistory());
 
     if (req.method === 'GET' && url.pathname === '/api/stats/stream') {
@@ -664,6 +757,9 @@ function createHub({
             fixedRanges: 1, fixedRangeDelta: 1, fixedRangeBatch: 1, fixedRangeIndexDelta: 1, dailySessionRanges: 1,
             fixedRangeRevision: getFixedRanges(record.deviceId)?.revision ?? null
           } : {}),
+          ...(record.allTimeProjectsRevision ? {
+            allTimeProjectPages: 1, allTimeProjectsRevision: getProjectPages(record.deviceId)?.revision ?? null
+          } : {}),
           ...(upload ? { upload } : {}),
           ...(!compact && payload.history?.dailyTotalsOmitted > 0 && payload.history.dailyTotalsRevision
             && payload.history.dailyTotalsRevision === record.history?.dailyTotalsRevision
@@ -688,7 +784,15 @@ function createHub({
       return sendJson(res, 200, { ok: true, ...getSubscriptions() });
     }
 
+    // Writes are taken on the version 2 route only. A hub without it answers a
+    // newer device 404 and stores nothing; an older device's write to the old
+    // route would put every record back without plan history, unbinding, custom
+    // services and credits, so it is refused and that device stays read-only.
     if (req.method === 'PUT' && url.pathname === '/api/subscriptions') {
+      return sendJson(res, 426, { error: 'client_outdated', message: 'update Token Monitor on this device to edit subscriptions' });
+    }
+
+    if (req.method === 'PUT' && url.pathname === '/api/v2/subscriptions') {
       try {
         const payload = await readJsonBody(req);
         const stored = setSubscriptions(payload?.subscriptions, payload?.baseUpdatedAt);
@@ -730,6 +834,7 @@ function createHub({
 
   function start() {
     if (stopPromise) return Promise.reject(new Error('Hub is stopping'));
+    if (sqlite && !database) store = loadStore();
     stopping = false;
     return new Promise((resolve, reject) => {
       const onError = (err) => { server.off('listening', onListening); reject(err); };
@@ -768,6 +873,8 @@ function createHub({
         try {
           // Include uploads whose bodies completed while connections drained.
           if (persistPending) persist();
+          database?.close();
+          database = null;
           if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') throw error;
           resolve();
         } catch (error) {
@@ -782,13 +889,14 @@ function createHub({
   return {
     start, stop, server, getStats, getHistory, getDevices, ingest, deleteDevice, onStats, bindHost,
     getSubscriptions, setSubscriptions, getSyncContent, getSyncSettings, setSyncSettings, setSyncTitlePolicy,
+    acceptProjectPage,
+    getProjectPages,
     acceptFixedRange, readFixedRange, restoreHistory: payload => ingestRecord(payload, { historyOnly: true })
   };
 }
 
-if (require.main === module) {
+function standaloneOptions(args, defaultDatabase = DEFAULT_DATABASE) {
   loadDotEnv();
-  const args = parseArgs(process.argv.slice(2));
   if (args.persistIntervalMs === true || (typeof args.persistIntervalMs === 'string' && !args.persistIntervalMs.trim())) {
     console.error('Hub failed to start: --persistIntervalMs requires a numeric value');
     process.exit(1);
@@ -798,10 +906,16 @@ if (require.main === module) {
   const secret = String(args.secret || process.env.TOKEN_MONITOR_SECRET || '').trim();
   const staleAfterMs = Number(args.staleAfterMs || process.env.TOKEN_MONITOR_STALE_AFTER_MS || DEFAULT_STALE_AFTER_MS);
   const persistIntervalMs = Number(args.persistIntervalMs ?? process.env.TOKEN_MONITOR_PERSIST_INTERVAL_MS ?? 0);
-  const dataFile = String(args.dataFile || process.env.TOKEN_MONITOR_DATA_FILE || path.join(projectRoot(), 'data', 'devices.json'));
+  const dataFile = String(args.dataFile || process.env.TOKEN_MONITOR_DATA_FILE || defaultDatabase);
 
   const syncSessionTitles = syncSessionTitlesEnabled(args.syncSessionTitles ?? args['sync-session-titles'] ?? process.env.TOKEN_MONITOR_SYNC_SESSION_TITLES);
-  const hub = createHub({ port, host, deployment: 'standalone', secret, staleAfterMs, dataFile, syncSessionTitles, persistIntervalMs });
+  return { port, host, deployment: 'standalone', secret, staleAfterMs, dataFile, syncSessionTitles, persistIntervalMs };
+}
+
+function runStandalone(args, defaultDatabase) {
+  const options = standaloneOptions(args, defaultDatabase);
+  const { dataFile, persistIntervalMs, secret } = options;
+  const hub = createHub(options);
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {
       hub.stop().catch((error) => {
@@ -823,4 +937,6 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createHub, resolveBindHost };
+if (require.main === module) runStandalone(parseArgs(process.argv.slice(2)));
+
+module.exports = { createHub, resolveBindHost, runStandalone, standaloneOptions };

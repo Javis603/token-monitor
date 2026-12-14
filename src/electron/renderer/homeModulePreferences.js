@@ -5,7 +5,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorHomeModulePreferences = api;
 })(typeof window !== 'undefined' ? window : null, function createHomeModulePreferencesApi() {
-  const DEFAULT_HOME_MODULE_ORDER = 'limits,tool,model,session,device,trends';
+  const DEFAULT_HOME_MODULE_ORDER = 'limits,tool,model,session,device,trends,subscriptions';
 
   const HOME_MODULE_COUNT_MAX = 50;
   // Plugin views placed on Home (`plugin:<pluginId>/<viewId>`). They are kept
