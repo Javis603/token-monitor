@@ -276,6 +276,7 @@ const { stepfunToken } = require('../shared/providers/stepfun/limits');
 // row behind. When ownership of the key changes, the whole provider is rebuilt.
 
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
+const { createSubscriptionOperations } = require('./subscriptions/operations.mts');
 const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
 const { normalizeCompactTokenUnits } = require('../shared/compactTokens');
 const { fetchRates, isCacheStale, cachedRateInfo } = require('../shared/exchangeRates');
@@ -3222,29 +3223,13 @@ let hubSubscriptions = null;
 // cannot be reached kept showing the previous hub's records as though they were
 // this one's.
 let hubSubscriptionsHub = '';
-// One lane per hub for its reads and writes, the same way startMode() serializes
-// hub-side work. Discarding whichever answer came back last is not enough: a read
-// that STARTS after a write can still observe the state before it, come back
-// first, and leave the write invisible on screen and in settings.json. Only
-// ordering the operations themselves removes that.
-//
-// Ordering is not re-basing, though. A write queued behind another does NOT adopt
-// whatever version that one left: its list was built from a particular version,
-// and if what ran ahead of it pulled in another device's records, writing over
-// them under their own token is the silent erase this design exists to prevent.
-// Each write carries the version it was built from and is refused if that has
-// moved on.
-//
-// Per hub rather than one lane for all of them, because ordering is only worth
-// anything against a single shared document: two hubs hold two documents with no
-// ordering between them, and a hub that accepts the connection but answers
-// slowly would otherwise hold up the hub the user is actually looking at.
-const subscriptionQueues = new Map();
-// The last version this device tried to catch up to, and when. Only a failed
-// attempt is ever seen twice — a successful one leaves the document in hand
-// matching the stamp, which settles it before this is consulted.
-let lastSubscriptionCatchUp = { hub: '', version: '', at: 0 };
-const SUBSCRIPTION_RETRY_MS = 60000;
+const { queueSubscriptionOp, maybeAdoptSharedSubscriptionRevision } = createSubscriptionOperations({
+  currentHubIdentity,
+  subscriptionsAreShared,
+  subscriptionsDocumentFor,
+  refreshSharedSubscriptionsNow,
+  pushSettingsToRenderer
+});
 // Monotonic version token for local-mode subscription writes so two windows
 // (Widget and Dashboard) saving against the same snapshot cannot silently
 // overwrite each other.
@@ -3323,23 +3308,6 @@ function persistSubscriptionState() {
   settings.subscriptionsCacheHub = cacheHub;
   console.log('[sync] subscription state could not be written to disk');
   return false;
-}
-
-function queueSubscriptionOp(run) {
-  // Captured on the way in, not when the operation runs: it was decided against
-  // the hub in front of the user now, and a switch before it starts turns it
-  // into work about a hub they have left. Each operation is handed the identity
-  // it was queued for so it can say what to do about that.
-  const hub = currentHubIdentity();
-  const previous = subscriptionQueues.get(hub) || Promise.resolve();
-  const result = previous.then(() => run(hub), () => run(hub));
-  // The lane has to survive a failed operation; the caller still sees the error.
-  const lane = result.then(() => {}, () => {});
-  subscriptionQueues.set(hub, lane);
-  // Dropped once idle, so the map holds the hub in use and, briefly, whichever
-  // one is still draining — not an entry per hub the user has ever typed.
-  lane.then(() => { if (subscriptionQueues.get(hub) === lane) subscriptionQueues.delete(hub); });
-  return result;
 }
 
 // The user can switch hubs while an operation is queued or in flight, and an
@@ -3711,67 +3679,6 @@ async function refreshSharedSubscriptionsNow({ seedFromLocal = false } = {}) {
     console.log(`[sync] subscriptions unavailable: ${error.message}`);
     return false;
   }
-}
-
-// Every hub stamps its stats with the version of the list it holds, so an edit
-// made on another device announces itself on the frames this one already
-// receives instead of being polled for. Both paths carry it — the stream while
-// it is up, and the widget's own stats read when it is not — and nothing is
-// fetched unless the versions disagree, so the steady state costs no requests at
-// all. This is the whole mechanism; there is no periodic subscription read
-// behind it.
-//
-// A missing stamp means no news rather than an empty list: it is also what a
-// local collector's own stats look like. Reading it as "the hub has nothing"
-// would throw away the records on screen.
-//
-// The stamp is not compared against an operation already in flight for this hub,
-// because what that operation will leave behind is not known yet. It is carried
-// into the lane and compared there instead — see runSubscriptionCatchUp().
-function maybeAdoptSharedSubscriptionRevision(stats) {
-  if (!subscriptionsAreShared()) return;
-  const revision = stats?.subscriptionsUpdatedAt;
-  if (typeof revision !== 'string') return;
-  const hub = currentHubIdentity();
-  if (revision === (subscriptionsDocumentFor(hub)?.updatedAt || '')) return;
-  // Getting this far twice for the same version means the last attempt did not
-  // land it. Frames arrive on every ingest from every device, so retrying on each
-  // one would turn a hub that serves /api/stats but not /api/subscriptions into a
-  // request loop. A version that moves is news again and is tried at once — the
-  // wait is a floor on retries, not a polling interval. Paired with its hub for
-  // the reason every version here is: on its own it cannot say which list it
-  // describes.
-  const now = Date.now();
-  if (hub === lastSubscriptionCatchUp.hub
-    && revision === lastSubscriptionCatchUp.version
-    && now - lastSubscriptionCatchUp.at < SUBSCRIPTION_RETRY_MS) return;
-  lastSubscriptionCatchUp = { hub, version: revision, at: now };
-  runSubscriptionCatchUp(revision);
-}
-
-// Queued rather than run, and the version is compared again once it is this
-// operation's turn. By then whatever was in flight has finished and cached its
-// result, which is the only thing that can tell the two cases apart: this
-// device's own write leaves the document at exactly the version the hub
-// broadcast, so there is nothing left to fetch, while a read that was already in
-// flight when the broadcast landed leaves an older one and the fetch happens.
-// Comparing before queueing cannot distinguish them — it would either re-fetch
-// every write this device makes, or discard the only notice of another device's.
-//
-// refreshSharedSubscriptionsNow() rather than refreshSharedSubscriptions(): the
-// lane is held by this operation, so the queueing wrapper would wait on itself.
-//
-// Deliberately not seeded from local: seeding and setting records aside belong
-// to joining a hub, and doing either here would re-answer a question the user
-// has already been asked.
-function runSubscriptionCatchUp(revision) {
-  return queueSubscriptionOp((hub) => {
-    if (!subscriptionOpIsCurrent(hub)) return false;
-    if (revision === (subscriptionsDocumentFor(hub)?.updatedAt || '')) return false;
-    return refreshSharedSubscriptionsNow();
-  })
-    .then((changed) => { if (changed) pushSettingsToRenderer(); })
-    .catch(() => {});
 }
 
 // base is the version the renderer's list was built from AND the hub that issued
