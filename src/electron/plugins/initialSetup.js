@@ -1,7 +1,7 @@
 'use strict';
 const { ID_RE } = require('../../shared/plugins/manifest');
 const { isRef } = require('../../shared/plugins/placements');
-const { PLACEMENT_SURFACES, placementPatch } = require('./placementSettings');
+const { DASHBOARD_SURFACES, PLACEMENT_SURFACES, placementPatch } = require('./placementSettings');
 const { prepareSkinSettings } = require('./skinSettings');
 const MAX_CHOICES = 1024;
 const placementKey = (ref, surface) => `placement:${ref}:${surface}`;
@@ -97,7 +97,7 @@ function initialSetupPlan(settings, plugin, input, { activate = true, context = 
   const choices = { ...review.values, ...input };
   const previous = ownRecord(settings, plugin.id);
   const record = { values: { ...previous.values, ...choices }, applied: [...previous.applied] };
-  const patch = {};
+  const patch = {}, failedPlacements = [];
   const targets = new Set((plugin.views || []).filter(view => view.mode === 'replace').flatMap(view => view.targets));
   const retained = Object.entries(settings.pluginContentSelections || {}).filter(([target, ref]) => !ref.startsWith(`${plugin.id}/`) || targets.has(target));
   if (updating && retained.length !== Object.keys(settings.pluginContentSelections || {}).length) patch.pluginContentSelections = Object.fromEntries(retained);
@@ -105,7 +105,13 @@ function initialSetupPlan(settings, plugin, input, { activate = true, context = 
     const value = choices[field.key], current = { ...settings, ...patch };
     if (field.kind === 'placement' && value) {
       try { Object.assign(patch, placementPatch(current, { ref: field.ref, surface: field.surface, placed: true }, context)); }
-      catch (error) { if (!['page-full', 'edgeDock-full', 'tray-full', 'Notch page storage limit exceeded'].includes(error.message)) throw error; }
+      catch (error) {
+        if (error.message === 'page-full' && DASHBOARD_SURFACES.includes(field.surface)) {
+          failedPlacements.push({ ref: field.ref, surface: field.surface });
+          continue;
+        }
+        if (!['page-full', 'edgeDock-full', 'tray-full', 'Notch page storage limit exceeded'].includes(error.message)) throw error;
+      }
     } else if (field.kind === 'content') {
       const selections = { ...current.pluginContentSelections };
       if (value === null) delete selections[field.target]; else selections[field.target] = value;
@@ -130,7 +136,7 @@ function initialSetupPlan(settings, plugin, input, { activate = true, context = 
       patch.pluginContentSelections = { ...(patch.pluginContentSelections || settings.pluginContentSelections), [target]: options[0] };
     }
   }
-  return { patch, values: choices };
+  return { patch, values: choices, failedPlacements };
 }
 
 module.exports = { normalizeInitialSetup, recordSetupChoice, placementKey, contentKey, contentSelectionGuard, initialSetupReview, initialSetupPlan };

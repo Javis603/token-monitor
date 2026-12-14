@@ -163,6 +163,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     notchPageOrder: [],
     notchBuiltinPages: [...pluginPlacements.NOTCH_BUILTIN_PAGES],
     pluginMainPages: [],
+    pluginDashboard: pluginPlacements.normalizeDashboard(null),
     pluginContentSelections: {},
     pluginContentOrder: {},
     lastViewState: { period: 'today', breakdown: 'home' },

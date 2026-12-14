@@ -1,0 +1,173 @@
+'use strict';
+// Actual Dashboard renderer, preload, scheme, trust and placement IPC with local fixture data.
+const { app, BrowserWindow, ipcMain, protocol, session, utilityProcess } = require('electron');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { createPluginRuntime, registerPluginScheme } = require('../src/electron/plugins/runtime');
+const { CSP_HEADER } = require('../src/electron/contentSecurityPolicy');
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-dashboard-plugin-'));
+const source = path.join(scratch, 'fixture');
+const root = path.resolve(__dirname, '../src/electron');
+app.setPath('userData', path.join(scratch, 'profile'));
+registerPluginScheme(protocol);
+fs.mkdirSync(source);
+fs.writeFileSync(path.join(source, 'backend.cjs'), 'exports.activate = async () => ({ call: () => process.pid });');
+const surfaces = ['dashboard', 'dashboardPage'];
+fs.writeFileSync(path.join(source, 'manifest.json'), JSON.stringify({
+  tmApi: 1, id: 'dashboard-test', name: 'Dashboard test', version: '1.0.0', ui: 'ui.mjs', backend: 'backend.cjs', files: ['ui.mjs', 'backend.cjs'],
+  views: ['Alpha', 'Beta'].map(title => ({ id: title.toLowerCase(), title, surfaces, defaultSurfaces: surfaces }))
+}));
+fs.writeFileSync(path.join(source, 'ui.mjs'), `
+export function mount(container, context) {
+  const input = document.createElement('input');
+  const status = document.createElement('p');
+  container.append(input, status);
+  async function update(ctx) {
+    const filter = await ctx.getDeviceFilter();
+    status.textContent = [ctx.surface, ctx.viewId, ctx.period, filter.deviceId || 'all', ctx.visible].join(' ');
+  }
+  update(context);
+  return {update};
+}`);
+let runtime;
+const deadline = setTimeout(() => app.exit(1), 45000);
+app.whenReady().then(async () => {
+  const webPreferences = { preload: path.join(root, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false };
+  const main = new BrowserWindow({ show: false, webPreferences });
+  const dash = new BrowserWindow({ width: 1100, height: 760, frame: false, webPreferences });
+  const errors = [];
+  dash.webContents.on('console-message', details => {
+    if (details.level === 'error') errors.push(details.message);
+  });
+  let settings = { pluginsEnabled: true, pluginStates: {}, language: 'en', dashboardStageView: '2d' };
+  for (const [channel, value] of Object.entries({
+    'settings:get': settings, 'stats:get': null, 'dashboard:getHistory': { daily: [], monthly: [] },
+    'app:getInfo': { platform: process.platform }, 'stream:status': {}, 'appearance:getNativeMaterial': null
+  })) ipcMain.handle(channel, () => value);
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => callback({
+    responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [CSP_HEADER] }
+  }));
+  runtime = createPluginRuntime({
+    electron: { BrowserWindow, ipcMain, session, utilityProcess, dialog: {
+      showOpenDialog: async () => ({ canceled: false, filePaths: [source] }), showMessageBox: async () => ({ response: 1 })
+    } },
+    userDataDir: scratch, getSettings: () => settings, getContext: () => ({}), getLocale: () => 'en', env: {},
+    isMainSender: event => event.sender === main.webContents,
+    isSurfaceSender: (event, surface) => surfaces.includes(surface) && event.sender === dash.webContents,
+    persistPluginStates: pluginStates => { settings.pluginStates = pluginStates; },
+    persistManagementSettings: patch => Object.assign(settings, patch),
+    applySettingsPatch: patch => { Object.assign(settings, patch); runtime.settingsChanged(); }
+  });
+  await runtime.start();
+  const manage = code => main.webContents.executeJavaScript(code);
+  const js = code => dash.webContents.executeJavaScript(code);
+  async function capture(name) {
+    if (!process.env.TM_PLUGIN_EVIDENCE) return;
+    fs.mkdirSync(process.env.TM_PLUGIN_EVIDENCE, { recursive: true });
+    await js("Promise.allSettled(document.querySelector('.dash-tabs').getAnimations({subtree:true}).map(a => a.finished)).then(() => true)");
+    await js('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
+    const image = await dash.webContents.capturePage();
+    fs.writeFileSync(path.join(process.env.TM_PLUGIN_EVIDENCE, 'dashboard-' + name + '.png'), image.toPNG());
+  }
+  async function wait(code, backendCount) {
+    for (let i = 0; i < 150; i++) {
+      if (await js(code) && (backendCount === undefined || runtime.manager.backendCount() === backendCount)) return;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    throw new Error(code + ' timed out ' + await js('[document.visibilityState, dashPluginPane.innerText.slice(0,150)]') + ' backends=' + runtime.manager.backendCount() + errors.join('\n'));
+  }
+  await main.loadURL('about:blank');
+  await dash.loadFile(path.join(root, 'renderer/dashboard/dashboard.html'));
+  await wait("dashboardPlugins && !document.querySelector('.dash-plugin-tab')");
+  await capture('native');
+  await manage("tokenMonitor.plugins.importPackage('directory').then(p => tokenMonitor.plugins.install(p.token, {trustInstall:true}))");
+  await wait("dashPluginCards.querySelectorAll('input').length === 2");
+  await js("dashPluginCards.scrollIntoView({behavior:'instant'}); dashPluginCards.querySelector('input').value = 'draft'");
+  await wait("dashPluginCards.getBoundingClientRect().bottom <= innerHeight + 1 && dashPluginCards.innerText.includes('dashboard alpha today all true')", 1);
+  await capture('cards');
+  assert.equal(runtime.manager.backendCount(), 1);
+  dash.setSize(820, 720);
+  await wait("dashPluginCards.firstElementChild.offsetWidth === dashPluginCards.clientWidth");
+  await js("dashPluginCards.scrollIntoView({block:'end', behavior:'instant'})");
+  await wait("dashPluginCards.getBoundingClientRect().bottom <= innerHeight + 1 && dashPluginCards.innerText.includes('dashboard beta today all true')");
+  await capture('narrow');
+  dash.setSize(1100, 760);
+  await wait("dashPluginCards.firstElementChild.offsetWidth < dashPluginCards.clientWidth");
+  await js("dashPluginCards.querySelectorAll('button')[1].click()");
+  await wait("dashPluginCards.firstElementChild.dataset.pluginRef === 'dashboard-test/beta'");
+  await js("dashPluginCards.querySelectorAll('button')[2].click()");
+  await wait("dashPluginCards.firstElementChild.offsetWidth === dashPluginCards.clientWidth");
+  const cardPid = await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')");
+  await js("document.querySelector('[data-tab=\"plugin:dashboard-test/alpha\"]').click()");
+  await wait("dashPluginPane.innerText.includes('dashboardPage alpha today all true')", 1);
+  await capture('page');
+  const pid = await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')");
+  assert.equal(runtime.manager.backendCount(), 1);
+  await js("document.querySelectorAll('.dash-plugin-tab')[1].click()");
+  await wait("dashPluginPane.innerText.includes('dashboardPage beta today all true')", 1);
+  assert.equal(await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')"), pid);
+  assert.equal(pid, cardPid);
+  await js("activityTab.click(); dashPluginCards.scrollIntoView({behavior:'instant'})");
+  await wait("dashPluginCards.innerText.includes('dashboard alpha today all true')", 1);
+  assert.equal(await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')"), cardPid);
+  await js("document.querySelectorAll('.dash-plugin-tab')[1].click()");
+  await wait("dashPluginPane.innerText.includes('dashboardPage beta today all true')", 1);
+  assert.equal(await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')"), cardPid);
+  dash.hide();
+  runtime.refreshWindowVisibility(dash);
+  assert.equal(runtime.manager.backendCount(), 0);
+  // Wait for Chromium to observe the hide before restoring the test window.
+  await wait("document.visibilityState === 'hidden'");
+  dash.setAlwaysOnTop(true);
+  dash.show();
+  runtime.refreshWindowVisibility(dash);
+  await wait("dashPluginPane.innerText.includes('dashboardPage beta today all true')", 1);
+  dash.setAlwaysOnTop(false);
+  await js("periodSelect.querySelector('[data-period=month]').click()");
+  await wait("dashPluginPane.innerText.includes('dashboardPage beta month all true')");
+  await js('activityTab.click()');
+  await wait("dashPluginCards.offsetWidth && dashPluginCards.lastElementChild.querySelector('input').value === 'draft'");
+  await js("dashSettingsTrigger.click(); dashPluginOrderList.querySelectorAll('button')[1].click()");
+  await wait("document.querySelector('.dash-plugin-tab').textContent === 'Beta'");
+  await js("dashSettings.hidePopover(); document.querySelector('.dash-plugin-tab').click()");
+  await wait("dashPluginPane.innerText.includes('dashboardPage beta month all true')");
+  dash.setSize(720, 700);
+  await wait("dashPluginMore.offsetWidth && dashPluginMenu.querySelector('.dash-plugin-option:not(.hidden)')");
+  await js('dashPluginMore.click()');
+  await wait("dashPluginMenu.matches(':popover-open')");
+  await capture('overflow');
+  await js("Array.from(dashPluginMenu.children).find(button => button.textContent === 'Alpha').click()");
+  await wait("dashPluginPane.innerText.includes('dashboardPage alpha month all true') && !dashPluginMenu.matches(':popover-open')");
+  dash.setSize(1100, 760);
+  await wait("document.querySelector('.dash-plugin-tab.active')?.textContent === 'Alpha' && !dashPluginMore.offsetWidth");
+  await manage("tokenMonitor.plugins.place('dashboard-test/alpha', 'dashboardPage', false)");
+  await wait("activityPane.offsetWidth && document.querySelectorAll('.dash-plugin-tab').length === 1");
+  // A second package can use the same title without sharing the first page's identity.
+  const manifestFile = path.join(source, 'manifest.json');
+  const other = JSON.parse(fs.readFileSync(manifestFile));
+  other.id = 'another-plugin';
+  other.views = [{ id: 'other', title: 'Beta', surfaces: ['dashboardPage'], defaultSurfaces: ['dashboardPage'] }];
+  fs.writeFileSync(manifestFile, JSON.stringify(other));
+  await manage("tokenMonitor.plugins.importPackage('directory').then(p => tokenMonitor.plugins.install(p.token, {trustInstall:true}))");
+  await wait("document.querySelectorAll('.dash-plugin-tab').length === 2");
+  assert.equal(await js("new Set([...document.querySelectorAll('.dash-plugin-tab')].map(tab => tab.textContent)).size"), 2);
+  await js("document.querySelectorAll('.dash-plugin-tab')[1].click()");
+  await wait("dashPluginPane.innerText.includes('dashboardPage other month all true')");
+  await manage("tokenMonitor.plugins.setEnabled('another-plugin', false)");
+  await wait("activityPane.offsetWidth && document.querySelector('.dash-plugin-tab').textContent === 'Beta'");
+  await js("document.querySelector('.dash-plugin-tab').click()");
+  await manage("tokenMonitor.plugins.setEnabled('dashboard-test', false)");
+  await wait("!document.querySelector('.dash-plugin-tab') && !dashPluginPane.offsetWidth && activityPane.offsetWidth && !dashPluginCards.children.length");
+  assert.deepEqual(errors, []);
+  console.log('Dashboard plugin cards, pages, period, drafts, live install and disable passed');
+}).then(() => finish(0), error => { console.error(error); return finish(1); });
+async function finish(code) {
+  clearTimeout(deadline);
+  await runtime?.dispose();
+  for (const win of BrowserWindow.getAllWindows()) win.destroy();
+  try { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 4 }); }
+  catch (error) { console.error(error); code = 1; }
+  app.exit(code);
+}

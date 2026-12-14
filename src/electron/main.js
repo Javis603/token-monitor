@@ -2070,6 +2070,7 @@ function readSettings() {
     merged.pluginAuthorSkin = normalizePluginAuthorSkin(merged.pluginAuthorSkin);
     delete merged.pluginSkinRef;
     merged.macGlassFollowSystem = parseBoolean(saved.macGlassFollowSystem, defaultFollowSystemAppearance(merged));
+    merged.pluginDashboard = pluginPlacements.normalizeDashboard(merged.pluginDashboard);
     merged.pluginMainPages = pluginPlacements.normalizeRefList(merged.pluginMainPages, 32);
     merged.notchPageOrder = pluginPlacements.normalizeNotchPageOrder(merged.notchPageOrder);
     merged.notchBuiltinPages = pluginPlacements.normalizeNotchBuiltinPages(merged.notchBuiltinPages);
@@ -7901,19 +7902,26 @@ function createDashboardWindow() {
     boundsTimer = setTimeout(() => persistDashboardWindowBounds(win), 400);
   };
   for (const event of ['resize', 'resized', 'move', 'moved']) win.on(event, scheduleBoundsSave);
-  const sendLiveRatesOnReveal = () => {
-    if (dashboardStatsPushWanted()) {
+  const refreshPluginVisibility = () => pluginRuntime?.refreshWindowVisibility(win);
+  win.on('hide', refreshPluginVisibility);
+  win.on('minimize', refreshPluginVisibility);
+  const refreshOnReveal = () => {
+    const refresh = () => {
+      refreshPluginVisibility();
       sendDesktopLiveRatesToDashboard();
+    };
+    if (dashboardStatsPushWanted()) {
+      refresh();
       return;
     }
     // macOS can emit 'show' before the window reports itself visible.
     const timer = setTimeout(() => {
-      if (!quitRequested && win === dashboardWindow) sendDesktopLiveRatesToDashboard();
+      if (!quitRequested && win === dashboardWindow) refresh();
     }, 50);
     timer.unref?.();
   };
-  win.on('show', sendLiveRatesOnReveal);
-  win.on('restore', sendLiveRatesOnReveal);
+  win.on('show', refreshOnReveal);
+  win.on('restore', refreshOnReveal);
   win.on('close', () => persistDashboardWindowBounds(win));
   win.on('closed', () => {
     clearTimeout(boundsTimer);
@@ -8577,6 +8585,7 @@ app.whenReady().then(() => {
       notchPageOrder: pluginPlacements.normalizeNotchPageOrder(patch.notchPageOrder ?? settings.notchPageOrder),
       notchBuiltinPages: pluginPlacements.normalizeNotchBuiltinPages(patch.notchBuiltinPages ?? settings.notchBuiltinPages),
       notchPluginPages: pluginPlacements.normalizeNotchPluginPages('notchPluginPages' in (patch || {}) ? patch.notchPluginPages : settings.notchPluginPages),
+      pluginDashboard: pluginPlacements.normalizeDashboard(patch.pluginDashboard ?? settings.pluginDashboard),
       pluginMainPages: pluginPlacements.normalizeRefList('pluginMainPages' in (patch || {}) ? patch.pluginMainPages : settings.pluginMainPages, 32),
       pluginsEnabled: parseBoolean(patch.pluginsEnabled ?? settings.pluginsEnabled, true),
       // Consent is written only by the plugin manager (plugins:setEnabled),
@@ -9496,7 +9505,7 @@ app.whenReady().then(() => {
         },
         persistManagementSettings: (patch) => {
           // Main-owned transaction state only; never exposed as generic renderer settings.
-          const allowed = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'themeBase', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
+          const allowed = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'themeBase', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginDashboard', 'pluginContentSelections', 'pluginContentOrder'];
           settings = { ...settings, ...Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])) };
           settings.pluginStates = normalizePluginStates(settings.pluginStates);
           saveSettings({ throwOnError: true });
@@ -9539,6 +9548,7 @@ app.whenReady().then(() => {
         surfaceContext: (event, surface) => surface === 'edgeDock' ? edgeDockController?.webSurface(event.sender) : surface === 'notch' ? notchController?.webSurface(event.sender) : null,
         isSurfaceSender: (event, surface) => {
           const win = BrowserWindow.fromWebContents(event.sender);
+          if (surface === 'dashboard' || surface === 'dashboardPage') return Boolean(win && win === dashboardWindow);
           return Boolean(win && (surface === 'edgeDock' ? edgeDockController?.owns(win) : notchController?.owns(win)));
         },
         placementContext: () => {
