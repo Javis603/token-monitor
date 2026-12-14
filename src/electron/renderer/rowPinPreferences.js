@@ -184,21 +184,31 @@
 
   /**
    * Upgrade saved native or standalone pin keys to canonical group/conversation keys seen on rendered rows.
+   * Rejects any replacement that would stop matching a split row in either primary or reference rows.
    * @param {any} value
    * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} rows
    * @param {number} [max]
+   * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} [referenceRows]
    * @returns {{ next: string[], changed: boolean }}
    */
-  function migratePinnedRowKeys(value, rows, max = MAX_PINNED_ROWS) {
+  function migratePinnedRowKeys(value, rows, max = MAX_PINNED_ROWS, referenceRows = undefined) {
     const current = normalizePinnedRowKeys(value, max);
     const list = Array.isArray(rows) ? rows : [];
-    if (current.length === 0 || list.length === 0) return { next: current, changed: false };
+    const extra = Array.isArray(referenceRows) ? referenceRows : [];
+    if (current.length === 0 || (list.length === 0 && extra.length === 0)) return { next: current, changed: false };
     /** @type {string[]} */
     const migrated = [];
     let changed = false;
     for (const saved of current) {
-      const match = list.find((row) => row?.pinKey && isRowPinned([saved], row));
-      const canonical = normalizePinKey(match ? match.pinKey : saved);
+      const primaryMatches = list.filter((row) => row?.pinKey && isRowPinned([saved], row));
+      const extraMatches = extra.filter((row) => row?.pinKey && isRowPinned([saved], row));
+      const allMatches = [...primaryMatches, ...extraMatches];
+      const candidates = [primaryMatches[0]?.pinKey, extraMatches[0]?.pinKey, saved]
+        .map(normalizePinKey)
+        .filter(Boolean);
+      const canonical = candidates.find((candidate) => (
+        allMatches.length === 0 || allMatches.every((row) => isRowPinned([candidate], row))
+      )) || saved;
       if (canonical !== saved) changed = true;
       if (canonical && !migrated.includes(canonical)) migrated.push(canonical);
     }

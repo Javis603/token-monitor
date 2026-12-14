@@ -799,6 +799,16 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
   assert.equal(saves.length, 0);
 
+  // Conversely, when Today has conflicting split rows and truncated Month only retains codex:a, an unrelated unmatched pin
+  // still triggers Month fallback without overwriting session:codex:a with the shared T-split key.
+  state.stats = { periods: { month: { sessions: { ...monthWithBoth, 'codex:a': splitSessions['codex:a'] } } } };
+  state.settings.pinnedSessions = ['session:codex:a', 'session-group:subagents:codex:N'];
+  const todaySplitRows = sessionListRows(sessionRowsForPeriod({ sessions: { ...splitSessions, 'codex:n2': monthWithBoth['codex:n2'] } }), { sortBy: 'tokens' });
+  assert.equal(vmCtx.migratePinnedSessionAliases(todaySplitRows), true);
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a', 'session-group:subagents:t3:T']);
+  saves.length = 0;
+
   // Failed persistence stops automatic retries on subsequent renders until explicit user toggle.
   state.stats = { periods: { month: { sessions: monthWithBoth } } };
   state.settings.pinnedSessions = ['session-group:subagents:codex:N'];

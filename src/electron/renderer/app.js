@@ -16097,7 +16097,7 @@ function migratePinnedSessionAliases(rows) {
       sessionRowsApi.sessionRowsForPeriod(monthPeriod, monthOptions),
       { ...monthOptions, sortBy: state.sessionSort }
     );
-    nextMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, [...monthRows, ...rows]);
+    nextMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, rows, undefined, monthRows);
   }
   const { next, changed } = nextMigration;
   if (!changed) return false;
