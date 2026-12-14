@@ -42,6 +42,44 @@ for (const [name, backend] of Object.entries(backends)) {
     await once(watcher, 'ready', { signal: t.signal });
     assert.deepEqual(events, ['change:new.jsonl']);
   });
+
+  test(`${name} discovery uses the transcript target's timestamp for file links`, { timeout: 15000 }, async t => {
+    const homeDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-startup-links-'));
+    const root = path.join(homeDir, '.claude', 'projects');
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    fs.mkdirSync(root, { recursive: true });
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      for (const [name, targetAge, linkAge] of /** @type {const} */ ([['recent', 2, 60], ['historical', 60, 2]])) {
+        const target = path.join(homeDir, name);
+        const link = path.join(root, name + '.jsonl');
+        fs.writeFileSync(target, '{}\n');
+        fs.utimesSync(target, now, now - targetAge);
+        fs.symlinkSync(target, link, 'file');
+        fs.lutimesSync(link, now, now - linkAge);
+      }
+      const directory = path.join(homeDir, 'external');
+      fs.mkdirSync(directory);
+      fs.writeFileSync(path.join(directory, 'hidden.jsonl'), '{}\n');
+      fs.symlinkSync(directory, path.join(root, 'directory.jsonl'), 'dir');
+    } catch (error) {
+      if (process.platform === 'win32' && error instanceof Error && 'code' in error && error.code === 'EPERM') {
+        return t.skip('Windows symlink privilege unavailable');
+      }
+      throw error;
+    }
+    /** @type {string[]} */
+    const events = [];
+    const watcher = openWatch(backend, {
+      dirs: [root], clients: 'claude', homeDir, watchSinceMs: (now - 30) * 1000
+    }, (/** @type {string} */ event, /** @type {string} */ file) => events.push(event + ':' + file));
+    try {
+      await once(watcher, 'ready', { signal: t.signal });
+      assert.deepEqual(events, ['change:' + path.join(root, 'recent.jsonl')]);
+    } finally {
+      await watcher.close();
+    }
+  });
 }
 
 test('discovery accepts BigInt timestamps and lets real events supersede pending observations', () => {
@@ -53,7 +91,7 @@ test('discovery accepts BigInt timestamps and lets real events supersede pending
     /** @param {string[]} _dirs @param {{ignored?: (file: string, stats: object) => boolean}} options */
     watch(_dirs, options) {
       const stats = { isFile: () => true, mtimeMs: BigInt(Date.now()) };
-      options.ignored?.(file, stats);
+      options.ignored?.(file.split(path.sep).join('/'), stats);
       options.ignored?.(file + '.other', stats);
       options.ignored?.(file + '.other', stats);
       return emitter;

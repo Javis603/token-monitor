@@ -1036,11 +1036,18 @@ function openWatch(chokidar, config = {}, onEvent) {
   let startupChanges = onEvent && Number.isFinite(config.watchSinceMs) ? new Set() : null;
   const filter = startupChanges ? (file, stats) => {
     if (ignored?.(file, stats)) return true;
+    if (!startupChanges || !stats) return false;
+    // Chokidar 6 can report the link itself. A write changes the target's
+    // timestamp, but attribution must still use the watched path.
+    if (stats.isSymbolicLink?.()) {
+      try { stats = fs.statSync(file); } catch (_) { return false; }
+    }
     // mtimeMs can be a bigint on Windows or fractional elsewhere. Include
     // the current millisecond, but don't replay future-dated files on restart.
-    if (startupChanges && stats?.mtimeMs >= config.watchSinceMs && stats.isFile()
+    if (stats.mtimeMs >= config.watchSinceMs && stats.isFile()
       && stats.mtimeMs < Date.now() + 1) {
-      startupChanges.add(file);
+      // Chokidar filters with forward slashes but emits native Windows paths.
+      startupChanges.add(path.normalize(file));
     }
     return false;
   } : ignored;
