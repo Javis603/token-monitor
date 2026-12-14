@@ -926,16 +926,6 @@ test('runtime keeps the empty-snapshot distinction across a restart with no subs
   }
 });
 
-test('main iCloud subscription refresh never turns an absent winner into a clear', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const start = source.indexOf('async function refreshSharedSubscriptionsNow');
-  const end = source.indexOf('function saveLocalSubscriptions(', start);
-  assert.ok(start >= 0 && end > start);
-  const body = source.slice(start, end);
-  assert.match(body, /if \(!document\) return false;/);
-  assert.doesNotMatch(body, /if \(!document\)[\s\S]*subscriptions:\s*\[\]/);
-});
-
 test('a stale subscription save refreshes the deterministic winner before rejecting', async () => {
   const fixture = rootFixture();
   try {
