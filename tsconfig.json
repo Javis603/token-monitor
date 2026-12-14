@@ -14,7 +14,8 @@
   },
   "include": [
     "src/**/*.js",
-    "src/**/*.mts"
+    "src/**/*.mts",
+    "tests/**/*.js"
   ],
   "exclude": [
     "worker",
