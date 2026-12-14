@@ -694,6 +694,41 @@ test('Keychain imports recheck queued sign-ins and discard unstable desktop iden
   assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
 });
 
+test('stale discovery reuses a grant refreshed by another runtime before consumption', async t => {
+  const { home, credPath, cleanup } = withTempHome();
+  t.after(cleanup);
+  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  await runCursorLogin('user_TEST::fixture', { home });
+  let calls = 0;
+  const opts = {
+    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:A'),
+    runSubcommand: async () => {
+      calls++;
+      return JSON.stringify({ accountId: 'user_TEST' });
+    }
+  };
+  await setKeychainEnabled(true, opts);
+  const token = 'cursor-safe-storage:v1:B';
+  opts.sqlite = sqliteReturning(token);
+  const grant = path.join(path.dirname(credPath), 'token-monitor-cursor-keychain.json.' + keychainConsent(opts).generation);
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    const contents = read(name, ...args);
+    // The other runtime completes B immediately after the in-lane read of A.
+    if (name === grant && ++reads === 2) {
+      const digest = require('node:crypto').createHash('sha256').update(token).digest('hex');
+      fs.writeFileSync(grant, JSON.stringify({ accountId: 'user_TEST', digest }));
+    }
+    return contents;
+  });
+  assert.equal((await runCursorDiscover(opts)).accountId, 'user_TEST');
+  assert.equal(calls, 1, 'no second Keychain request for B');
+  assert.equal(readCursorDesktopSignIn(opts).state, 'signed-in');
+});
+
 test('disabling Keychain from another process wins over a pending desktop import', async t => {
   const { home, cleanup } = withTempHome();
   t.after(cleanup);

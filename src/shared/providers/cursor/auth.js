@@ -395,6 +395,13 @@ function grantPath(options, generation) {
   return consentPath(options) + '.' + generation;
 }
 
+function removeGrant(options, generation) {
+  if (!generation) return;
+  const file = grantPath(options, generation);
+  fs.rmSync(file, { force: true });
+  fs.rmSync(file + '.claimed', { force: true });
+}
+
 function keychainConsent(options = {}) {
   if ((options.platform || process.platform) !== 'darwin') return null;
   try {
@@ -412,7 +419,7 @@ function setKeychainEnabled(enabled, options = {}) {
     if (enabled !== true) {
       const generation = activeGrant(options);
       fs.rmSync(consentPath(options), { force: true });
-      if (generation) fs.rmSync(grantPath(options, generation), { force: true });
+      removeGrant(options, generation);
       return false;
     }
     return importEncryptedDesktop(options, true);
@@ -434,11 +441,22 @@ async function importEncryptedDesktop(options, explicit) {
   if (explicit) {
     const previous = activeGrant(options);
     writeCredentialsStoreAtomic(consentPath(options), { generation });
-    if (previous) fs.rmSync(grantPath(options, previous), { force: true });
+    removeGrant(options, previous);
   } else {
-    try { fs.unlinkSync(file); }
-    catch (error) {
-      if (error.code === 'ENOENT') return false; // Another process already consumed consent.
+    // Claim the actual record atomically. Another runtime may have already
+    // refreshed this generation between our read and the rename.
+    const claimed = file + '.claimed';
+    try {
+      fs.renameSync(file, claimed);
+      const current = JSON.parse(fs.readFileSync(claimed, 'utf8'));
+      if (activeGrant(options) !== generation) return false;
+      if (current.digest !== consent.digest || current.accountId !== consent.accountId) {
+        fs.renameSync(claimed, file);
+        return keychainConsent(options)?.digest === digest;
+      }
+      fs.unlinkSync(claimed);
+    } catch (error) {
+      if (error.code === 'ENOENT') return false; // Already claimed or revoked.
       throw error;
     }
   }
