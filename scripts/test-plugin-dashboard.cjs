@@ -95,6 +95,7 @@ export function activate({ ui }) {
   return { mount(container, context) {
     if (!ui || context.ui !== ui) throw Error('Missing UI kit');
     const marks = ui.toolbar(ui.modelIcon('claude-opus-5-5'), ui.providerIcon('OpenAI'));
+    marks.style.color = 'rgb(18, 52, 86)';
     marks.dataset.provider = ui.providerName('openai');
     marks.dataset.color = ui.providerColor('anthropic');
     if (ui.modelIcon('unknown') || ui.providerIcon('__proto__') || ui.providerColor('constructor') || ui.providerName('bad id')) throw Error('Unexpected provider');
@@ -145,7 +146,8 @@ export function activate({ ui }) {
       return marks?.dataset.color === TokenMonitorUsageCharts.modelColors.claude &&
         ['claude','codex'].every(id => {
           const mark = marks.querySelector('.row-icon-' + id);
-          return mark?.getAttribute('aria-hidden') === 'true' && mark.offsetWidth > 0 && getComputedStyle(mark).maskImage !== 'none';
+          return mark && getComputedStyle(mark).color === getComputedStyle(marks).color &&
+            getComputedStyle(mark).opacity === '1' && mark.getAttribute('aria-hidden') === 'true' && mark.offsetWidth > 0 && getComputedStyle(mark).maskImage !== 'none';
         });
     })()`), 'a locally imported plugin can use native model and provider marks');
     await slide('#dashPluginPane .tm-ui-radio[value=month]', '#dashPluginPane .tm-ui-indicator');

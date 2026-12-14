@@ -1382,7 +1382,7 @@ test('dashboard hero removes redundant streak, aligns borderless active status, 
   assert.doesNotMatch(listAnimBody[0], /translateY\(5px\)/);
 
   // Provider icons stay monochrome while progress bars / limit meters keep brand colors.
-  assert.match(css, /\.dash-shell \.row-icon:not\(\.dash-brand-mark\)/);
+  assert.match(css, /\.dash-shell \.row-icon:not\(\.dash-brand-mark, \.tm-ui-mark\)/);
   assert.doesNotMatch(js, /class="[^"]*\brow-icon\b[^"]*"\s+data-c="/);
   assert.doesNotMatch(js, /class="\$\{escapeHtml\(acc\.iconClass\)\}"\s+data-c="/);
   assert.doesNotMatch(js, /els\.drawerIcon\.style\.color\s*=\s*displayColor/);

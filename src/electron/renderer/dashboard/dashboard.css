@@ -441,9 +441,9 @@ html.native-liquid-glass .seg-indicator {
   font-size: 14px;
 }
 
-.dash-shell .row-icon:not(.dash-brand-mark),
+.dash-shell .row-icon:not(.dash-brand-mark, .tm-ui-mark),
 .dash-shell .limit-icon,
-.dash-drawer .row-icon {
+.dash-drawer .row-icon:not(:where(.tm-ui-mark)) {
   color: var(--text);
   opacity: 0.78;
 }
