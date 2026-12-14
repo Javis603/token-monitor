@@ -98,7 +98,7 @@ export function activate({ ui }) {
     const reset = ui.button({label:'Reset', onClick: () => periods.querySelector('input').click()});
     const search = ui.searchInput({label:'Search projects'});
     const controls = ui.toolbar(periods, ui.select({label:'Group by', options}), ui.toggle({label:'Active only'}),
-      ui.slider({label:'Threshold', min:120, max:200, value:160}), search, reset, ui.tooltip(reset, 'Reset period'));
+      ui.slider({label:'Threshold', min:120, max:200, value:160}), search, reset, ui.tooltip(reset, 'Reset period'), ui.tooltip(search, 'Search help'));
     const chart = ui.chart({label:'Usage over time', width:640, height:84});
     const line = document.createElementNS(chart.namespaceURI, 'polyline');
     line.setAttribute('points','0,74 80,64 160,70 240,48 320,50 400,24 480,44 560,14 640,8');
@@ -128,6 +128,18 @@ export function activate({ ui }) {
     await capture('kit-tooltip');
     await js("kitNode('.tm-ui-button').blur()");
     await wait("!kitNode('.tm-ui-tooltip:popover-open')");
+    assert.equal(await js("TokenMonitorPluginUiKit.create(document).input({ type:'range', min:100, max:200, step:5, value:150 }).value"), '150');
+    const inputHint = "document.getElementById(kitNode('.tm-ui-search').getAttribute('aria-describedby')).matches(':popover-open')";
+    dash.webContents.sendInputEvent({ type: 'mouseMove', x: 5, y: 5 });
+    await js("kitNode('.tm-ui-search').focus()");
+    await wait(inputHint);
+    await js("kitNode('.tm-ui-search').blur()");
+    await wait('!' + inputHint);
+    const center = await js("(() => { const r = kitNode('.tm-ui-search').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()");
+    dash.webContents.sendInputEvent({ type: 'mouseMove', ...center });
+    await wait(inputHint);
+    dash.webContents.sendInputEvent({ type: 'mouseMove', x: 5, y: 5 });
+    await wait('!' + inputHint);
     await js("document.documentElement.classList.add('native-liquid-glass')");
     await js("document.documentElement.style.background = 'linear-gradient(120deg, #182334, #30496b 32%, #151820 65%, #273844)'");
     assert.ok(await js("Math.abs(kitNode('.tm-ui-button').offsetTop - kitNode('.tm-ui-select + .select-control-trigger').offsetTop) < 5"));

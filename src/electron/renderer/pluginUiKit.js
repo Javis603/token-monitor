@@ -1,8 +1,23 @@
+// @ts-check
 'use strict';
 
 // Ordinary DOM nodes keep events, state and lifetime local to the mounted view.
-window.TokenMonitorPluginUiKit = {
+/**
+ * @typedef {string | Node} Content
+ * @typedef {{label?: string, value?: string | number, disabled?: boolean}} FieldOptions
+ * @typedef {{min?: number, max?: number, step?: number | 'any'}} Bounds
+ * @typedef {{label: string, value: string, disabled?: boolean, description?: string}} Choice
+ * @typedef {{label: Content, numeric?: boolean, sort?: 'ascending' | 'descending' | 'none' | 'other'}} Column
+ */
+const pluginUiKit = {
+  /** @param {Document} document */
   create(document) {
+    /**
+     * @template {keyof HTMLElementTagNameMap} T
+     * @param {T} tag
+     * @param {string} kind
+     * @param {...(Content | null | undefined)} children
+     */
     function element(tag, kind, ...children) {
       const node = document.createElement(tag);
       node.className = 'tm-ui tm-ui-' + kind;
@@ -10,12 +25,13 @@ window.TokenMonitorPluginUiKit = {
       return node;
     }
 
+    /** @param {{label?: string, onClick?: (event: MouseEvent) => void, disabled?: boolean, variant?: 'default' | 'primary' | 'danger', icon?: Node}} options */
     function button({ label, onClick, disabled = false, variant = 'default', icon }) {
       const node = element('button', 'button', icon ?? label);
       node.dataset.variant = variant;
       if (icon) {
         node.classList.add('icon-button');
-        node.setAttribute('aria-label', label);
+        node.setAttribute('aria-label', label ?? '');
       }
       node.type = 'button';
       node.disabled = disabled;
@@ -23,15 +39,20 @@ window.TokenMonitorPluginUiKit = {
       return node;
     }
 
+    /**
+     * @param {string} type
+     * @param {FieldOptions} options
+     */
     function field(type, { label, value, disabled = false }) {
       const input = element('input', type);
       input.type = type;
       if (label) input.setAttribute('aria-label', label);
       input.disabled = disabled;
-      if (value != null) input.value = value;
+      if (value != null) input.value = String(value);
       return input;
     }
 
+    /** @param {{title?: Content, description?: Content}} options */
     function settingsGroup({ title, description } = {}) {
       const group = element('section', 'settings settings-group');
       if (title != null) group.append(element('h3', 'heading settings-group-header', title));
@@ -39,6 +60,7 @@ window.TokenMonitorPluginUiKit = {
       return group;
     }
 
+    /** @param {{title: Content, description?: Content, control: HTMLElement, stacked?: boolean}} options */
     function settingsRow({ title, description, control, stacked = false }) {
       const caption = element('span', stacked ? 'label settings-field-label' : 'label settings-item-title settings-item-text', title);
       const row = element('label', stacked ? 'field settings-field' : 'row settings-item', caption, control);
@@ -46,6 +68,7 @@ window.TokenMonitorPluginUiKit = {
       return row;
     }
 
+    /** @param {FieldOptions & {checked?: boolean}} options */
     function switchInput({ checked = false, ...options } = {}) {
       const input = field('checkbox', options);
       input.classList.add('settings-switch');
@@ -54,20 +77,24 @@ window.TokenMonitorPluginUiKit = {
       return input;
     }
 
-    function input({ type = 'text', min, max, step, readOnly = false, ...options } = {}) {
+    /** @param {FieldOptions & Bounds & {type?: string, readOnly?: boolean}} options */
+    function input({ type = 'text', min, max, step, value, readOnly = false, ...options } = {}) {
       const node = field(type, options);
       node.classList.add('tm-ui-input');
       node.readOnly = readOnly;
-      if (min != null) node.min = min;
-      if (max != null) node.max = max;
-      if (step != null) node.step = step;
+      if (min != null) node.min = String(min);
+      if (max != null) node.max = String(max);
+      if (step != null) node.step = String(step);
+      if (value != null) node.value = String(value);
       return node;
     }
 
+    /** @param {Content | undefined} message */
     function note(message) {
       return element('p', 'note settings-note', message);
     }
 
+    /** @param {{message?: Content, state?: 'info' | 'loading' | 'success' | 'error'}} options */
     function feedback({ message, state = 'info' } = {}) {
       const node = element('p', 'feedback settings-note', message);
       node.setAttribute('role', 'status');
@@ -76,25 +103,29 @@ window.TokenMonitorPluginUiKit = {
       return node;
     }
 
+    /** @param {FieldOptions & {label: string, placeholder?: string}} options */
     function searchInput(options) {
       const input = field('search', options);
       input.placeholder = options.placeholder ?? options.label;
       return input;
     }
 
+    /** @param {FieldOptions & Bounds} options */
     function slider({ min = 0, max = 100, step = 1, value, ...options }) {
       const input = field('range', options);
       Object.assign(input, { min, max, step });
-      if (value != null) input.value = value;
+      if (value != null) input.value = String(value);
       return input;
     }
 
+    /** @param {{label: string, checked?: boolean, disabled?: boolean}} options */
     function toggle({ label, checked = false, disabled = false }) {
       const input = field('checkbox', { label, disabled });
       input.checked = checked;
       return element('label', 'toggle', input, label);
     }
 
+    /** @param {{label?: string, options: Choice[], value?: string, disabled?: boolean}} options */
     function select({ label, options, value, disabled = false }) {
       const node = element('select', 'select');
       if (label) node.setAttribute('aria-label', label);
@@ -111,6 +142,7 @@ window.TokenMonitorPluginUiKit = {
       return node;
     }
 
+    /** @param {{label: string, options: Choice[], value?: string}} options */
     function segmentedControl({ label, options, value }) {
       const group = element('div', 'segments');
       group.setAttribute('role', 'radiogroup');
@@ -126,6 +158,7 @@ window.TokenMonitorPluginUiKit = {
       return group;
     }
 
+    /** @param {{title?: Content, actions?: Node, content?: Content}} options */
     function card({ title, actions, content } = {}) {
       const card = element('section', 'card');
       if (title || actions) card.append(element('header', 'header', title && element('h3', 'title', title), actions));
@@ -133,6 +166,7 @@ window.TokenMonitorPluginUiKit = {
       return card;
     }
 
+    /** @param {{label: string, columns: Column[], rows: (Content | number | null | undefined)[][], empty?: Content}} options */
     function table({ label, columns, rows, empty }) {
       const table = document.createElement('table');
       table.setAttribute('aria-label', label);
@@ -151,7 +185,8 @@ window.TokenMonitorPluginUiKit = {
         columns.forEach((column, i) => {
           const cell = tr.insertCell();
           if (column.numeric) cell.className = 'tm-ui-number';
-          cell.append(row[i] ?? '');
+          const value = row[i];
+          cell.append(typeof value === 'number' ? String(value) : value ?? '');
         });
       }
       if (!rows.length && empty != null) {
@@ -162,12 +197,14 @@ window.TokenMonitorPluginUiKit = {
       return element('div', 'table', table);
     }
 
+    /** @param {Content} message */
     function emptyState(message) {
       const node = element('div', 'empty', message);
       node.setAttribute('role', 'status');
       return node;
     }
 
+    /** @param {{label: string, width: number, height: number}} options */
     function chart({ label, width, height }) {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('class', 'tm-ui tm-ui-chart');
@@ -177,19 +214,42 @@ window.TokenMonitorPluginUiKit = {
       return svg;
     }
 
-    // Chromium handles focus, hover, Escape and removal in the top layer.
+    // Inputs lack native interest invokers. Keep the same hint popover for
+    // automatic Escape dismissal and anchor it to the triggering control.
+    /**
+     * @param {HTMLElement} target
+     * @param {Content} message
+     */
     function tooltip(target, message) {
       const tip = element('div', 'tooltip', message);
       tip.popover = 'hint';
       tip.setAttribute('role', 'tooltip');
       tip.id = 'tm-ui-' + crypto.randomUUID();
-      target.setAttribute('interestfor', tip.id);
+      if ('interestForElement' in target) {
+        target.setAttribute('interestfor', tip.id);
+      } else {
+        const show = () => {
+          if (tip.isConnected && !tip.matches(':popover-open')) tip.showPopover({ source: target });
+        };
+        const hide = () => {
+          if (!target.matches(':hover, :focus') && tip.matches(':popover-open')) tip.hidePopover();
+        };
+        target.addEventListener('focus', show);
+        target.addEventListener('pointerenter', show);
+        target.addEventListener('blur', hide);
+        target.addEventListener('pointerleave', hide);
+      }
       target.setAttribute('aria-describedby', [target.getAttribute('aria-describedby'), tip.id].filter(Boolean).join(' '));
       return tip;
     }
 
+    /** @param {...Content} items */
+    const actions = (...items) => element('div', 'actions settings-actions', ...items);
+    /** @param {...Content} items */
+    const toolbar = (...items) => element('div', 'toolbar', ...items);
     return Object.freeze({ settingsGroup, settingsRow, note, feedback, input, switch: switchInput,
-      actions: (...items) => element('div', 'actions settings-actions', ...items), button, searchInput, slider, toggle, select, segmentedControl, card, table,
-      emptyState, chart, tooltip, toolbar: (...items) => element('div', 'toolbar', ...items) });
+      actions, button, searchInput, slider, toggle, select, segmentedControl, card, table,
+      emptyState, chart, tooltip, toolbar });
   }
 };
+Object.assign(window, { TokenMonitorPluginUiKit: pluginUiKit });

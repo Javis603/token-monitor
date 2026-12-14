@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,6 +9,7 @@ const { buildDistribution, stageDistribution, packageChangelog, CHANGELOG_FILES 
 const { parsePackage, digest } = require('../../src/electron/plugins/package');
 const { parseIndex } = require('../../src/electron/plugins/catalogSources');
 
+/** @param {import('node:test').TestContext} t */
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-official-dist-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -17,7 +19,7 @@ function fixture(t) {
   fs.cpSync(path.resolve(__dirname, '../../plugins/openai-api-credit'), path.join(source, 'plugins/openai-api-credit'), { recursive: true });
   let sequence = 0;
   function build(version = '0.1.0') {
-    const file = path.join(plugin, 'manifest.json'), manifest = JSON.parse(fs.readFileSync(file));
+    const file = path.join(plugin, 'manifest.json'), manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
     manifest.version = version; fs.writeFileSync(file, JSON.stringify(manifest));
     for (const [locale, name] of Object.entries(CHANGELOG_FILES)) {
       const changelog = path.join(plugin, name), text = fs.readFileSync(changelog, 'utf8');
@@ -27,7 +29,9 @@ function fixture(t) {
     const index = buildDistribution(output, { root: source, repository: 'example/token-monitor' });
     return { output, index, file: path.join(output, `quota-alerts-${version}.tmplugin`) };
   }
-  return { root, source, plugin, target, build, index: () => JSON.parse(fs.readFileSync(path.join(target, 'catalog.json'))) };
+  /** @returns {ReturnType<typeof buildDistribution>} */
+  const index = () => JSON.parse(fs.readFileSync(path.join(target, 'catalog.json'), 'utf8'));
+  return { root, source, plugin, target, build, index };
 }
 
 test('build uses the actual manifest, package parser, automation label and all localized packaged notes', t => {
@@ -75,7 +79,7 @@ test('the 33rd release keeps the newest 32 catalog versions and leaves evicted p
   const versions = f.index().plugins[0].versions;
   assert.equal(versions.length, 32);
   assert.equal(versions[0].version, '0.33.0');
-  assert.equal(versions.at(-1).version, '0.2.0');
+  assert.equal(versions.at(-1)?.version, '0.2.0');
   parseIndex(fs.readFileSync(path.join(f.target, 'catalog.json')));
   const oldFile = path.join(f.target, 'quota-alerts-0.1.0.tmplugin');
   assert.deepEqual(fs.readFileSync(oldFile), original, 'old package remains downloadable');
@@ -113,7 +117,7 @@ test('tampered bytes and mismatched package identity cannot enter the distributi
   fs.appendFileSync(built.file, 'tampered');
   assert.throws(() => stageDistribution(built.output, f.target), /hash mismatch/);
   assert.equal(fs.existsSync(f.target), false);
-  const data = JSON.parse(original); data.manifest.version = '9.0.0';
+  const data = JSON.parse(original.toString('utf8')); data.manifest.version = '9.0.0';
   const bytes = Buffer.from(JSON.stringify(data)); fs.writeFileSync(built.file, bytes);
   built.index.plugins[0].versions[0].sha256 = digest(bytes);
   fs.writeFileSync(path.join(built.output, 'catalog.json'), JSON.stringify(built.index));
@@ -154,6 +158,7 @@ test('official distribution includes OpenAI with its native presentation and pac
   assert.equal(version.sha256, pkg.hash);
   assert.equal(version.engines.tokenMonitor, '>=0.88.0');
   assert.deepEqual(version.types, ['limits']);
+  assert.ok(pkg.manifest);
   assert.deepEqual(entry.presentation, pkg.manifest.presentation);
   assert.deepEqual(entry.presentation, { icon: { native: 'codex' }, color: { palette: 'codex' } });
   const parsed = parseIndex(fs.readFileSync(path.join(built.output, 'catalog.json')));
