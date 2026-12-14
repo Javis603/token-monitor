@@ -126,8 +126,38 @@
   assert(els.sessionSearchHost.inert && document.activeElement === els.sessionSearchToggle, 'second Escape closes search');
   assert(!state.searchRowsCache, 'closing model search releases the list');
 
-  state.stats = initialStats;
+  // Session navigation reuses the projected rows until a new snapshot arrives.
+  const sessions = {};
+  for (let i = 0; i < 204; i++) {
+    const client = i % 2 ? 'claude' : 'codex';
+    sessions[client + ':' + i] = { client, sessionId: String(i), title: 'Test ' + i, totalTokens: 1,
+      models: { 'gpt-5': 1 }, lastUsedAt: new Date(1700000000000 - i * 1000).toISOString() };
+  }
+  const listPeriod = { ...initialStats.periods.today, sessions, clients: { claude: 102, codex: 102 }, totalTokens: 204 };
+  state.stats = { ...initialStats, periods: { ...initialStats.periods, today: listPeriod } };
   setBreakdown('session');
+  render();
+  const list = state.searchRowsCache;
+  const next = els.sessionPagerHost.querySelector('.session-page-next');
+  next.click();
+  assert(state.sessionPage === 1 && els.breakdown.querySelector('.row')?.dataset.key === 'session:codex:100', 'second page starts with the next session');
+  const tool = id => els.sessionToolFilterItems.querySelector('[data-client="' + id + '"]');
+  els.breakdown.scrollTop = 50;
+  tool('codex').focus();
+  tool('codex').click();
+  assert(state.sessionPage === 0 && els.breakdown.scrollTop === 0, 'tool switch resets pagination and scroll');
+  assert(document.activeElement === tool('codex') && tool('codex').getAttribute('aria-pressed') === 'true', 'selected tool retains focus');
+  assert(els.sessionToolSubtotalTokens.textContent === '102', 'subtotal covers every matching session');
+  next.click();
+  assert(next.disabled && els.breakdown.querySelectorAll('.row').length === 2, 'last page reflects the active tool');
+  assert(list && list === state.searchRowsCache, 'tool switches and paging reuse the same session list');
+  state.stats = { ...initialStats, periods: { ...initialStats.periods, today: { ...listPeriod,
+    sessions: { 'claude:1': sessions['claude:1'] }, totalTokens: 1, clients: { claude: 1 } } } };
+  els.sessionPagerHost.querySelector('.session-page-previous').click();
+  assert(!state.sessionToolFilter && els.sessionToolSubtotal.classList.contains('hidden'), 'a fresh snapshot drops an unavailable tool');
+  assert(els.breakdown.querySelector('.row')?.dataset.key === 'session:claude:1', 'navigation cannot bring back stale sessions');
+
+  state.stats = initialStats;
   const untitled = { client: 'codex', sessionId: 'project-test', projectLabel: 'Token Monitor',
     totalTokens: 100, models: { 'gpt-5': 100 }, messageCount: 2 };
   state.stats.periods.today.sessions = { 'codex:project-test': untitled };

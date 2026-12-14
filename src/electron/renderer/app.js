@@ -3287,9 +3287,7 @@ function sessionPageButton(direction) {
   button.append(icon);
   button.addEventListener('click', () => {
     state.sessionPage += direction === 'previous' ? -1 : 1;
-    state.rowSignature = '';
-    els.breakdown.scrollTop = 0;
-    render();
+    renderListChange('page');
   });
   return button;
 }
@@ -3338,105 +3336,42 @@ function renderSessionPager(page) {
   pager.querySelector('.session-page-status').textContent = t('sessions.pageRange', page);
 }
 
-function updateSessionToolScrollButtons() {
-  const strip = els.sessionToolFilterItems;
-  const overflow = strip.scrollWidth > strip.clientWidth + 1;
-  els.sessionToolFilter.classList.toggle('has-overflow', overflow);
-  els.sessionToolPrevious.disabled = !overflow || strip.scrollLeft <= 1;
-  els.sessionToolNext.disabled = !overflow || strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
-}
-
-function scrollSessionTools(direction) {
-  els.sessionToolFilterItems.scrollBy({
-    left: direction * els.sessionToolFilterItems.clientWidth * 0.75,
-    behavior: prefersReducedMotion() ? 'instant' : 'smooth'
-  });
-}
-
-function sessionToolClients(row) {
-  if (row.kind !== 'session' && row.kind !== 'summary') return [];
-  return [row.client, ...(row.groupRows || []).map(member => member.client)].filter(Boolean);
-}
+const sessionToolFilter = window.TokenMonitorSessionToolFilter.create({
+  els, state, knownClients: KNOWN_CLIENTS, clientLabels, clientsWithIcon, currentLocale, t,
+  onChange: () => renderListChange('tool')
+});
 
 const {
   query: sessionSearchQuery, setStatus: setSessionSearchStatus, emptyNode: sessionSearchEmptyNode,
   sync: syncSessionSearchChrome, reset: resetSessionSearch, isOpen: isBreakdownSearchOpen
-} = window.TokenMonitorBreakdownSearch.create({ els, getView: () => state, t, onChange: renderSearchResults });
+} = window.TokenMonitorBreakdownSearch.create({ els, getView: () => state, t, onChange: renderListChange });
 
-function cacheSearchRows(rows) {
+function cacheSearchRows(rows, nextChangeAt = 0) {
   const { stats, settings, period, breakdown } = state;
   // Fixed-range history can replace one period in place before the next repaint.
-  state.searchRowsCache = { stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows };
+  state.searchRowsCache = { stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows, nextChangeAt };
 }
 
-function renderSearchResults(change) {
-  state.sessionPage = 0;
+function renderListChange(change) {
+  const fromSearch = change === 'query' || change === 'toggle';
+  if (change !== 'page') state.sessionPage = 0;
   els.breakdown.scrollTop = 0;
-  if (change === 'toggle') state.rowSignature = '';
+  if (change !== 'query') state.rowSignature = '';
   const cache = state.searchRowsCache;
-  // Query edits only narrow the current list. A changed source or an active
-  // Models plugin still needs the full render and its fresh page context.
-  if (change === 'query' && cache && cache.breakdown === state.breakdown
+  // Keep the existing status timer on navigation. Its callback can run a
+  // little after the deadline, so check the clock before reusing the rows.
+  if (change !== 'toggle' && cache && cache.breakdown === state.breakdown
     && visibleStatsSurface() === 'main' && !state.openSession && !state.periodLoadingReason
     && cache.settings === state.settings && cache.period === state.period
     && cache.stats === state.stats && cache.periodData === state.stats?.periods?.[state.period]
-    && !(state.breakdown === 'model' && pluginContent?.hasTarget('main.model.content'))) {
-    syncSessionSearchChrome();
+    && (!cache.nextChangeAt || Date.now() < cache.nextChangeAt)
+    && !pluginContent?.hasTarget(`main.${state.breakdown}.content`)) {
+    if (fromSearch) syncSessionSearchChrome();
     const incompleteHint = state.breakdown === 'session' && sessionBreakdownIncomplete() ? 'sessions.incomplete' : '';
-    overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch: true, reuseToolFilter: true }));
+    overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch, reuseToolFilter: change !== 'tool' }));
     return;
   }
-  render({ fromSearch: true });
-}
-
-// Filter only the session list; shared projections also feed Home and details.
-function renderSessionToolFilter(rows) {
-  const host = els.sessionToolFilter;
-  const strip = els.sessionToolFilterItems;
-  const clients = [...new Set(rows.flatMap(sessionToolClients))];
-  clients.sort((a, b) => KNOWN_CLIENTS.findIndex(client => client.id === a) - KNOWN_CLIENTS.findIndex(client => client.id === b) || a.localeCompare(b));
-  if (state.sessionToolFilter && (clients.length < 2 || !clients.includes(state.sessionToolFilter))) {
-    state.sessionToolFilter = '';
-    state.sessionPage = 0;
-  }
-  host.classList.toggle('hidden', clients.length < 2);
-  host.setAttribute('aria-label', t('sessions.filterTools'));
-  els.sessionToolPrevious.setAttribute('aria-label', t('sessions.toolsPrevious'));
-  els.sessionToolNext.setAttribute('aria-label', t('sessions.toolsNext'));
-  const signature = JSON.stringify([currentLocale(), clients, state.sessionToolFilter]);
-  if (host.dataset.signature !== signature) {
-    host.dataset.signature = signature;
-    const focused = strip.contains(document.activeElement) ? document.activeElement.dataset.client : null;
-    const buttons = ['', ...clients].map(client => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'session-tool-filter-button';
-      button.dataset.client = client;
-      const label = client ? clientLabels[client] || client : t('sessions.allTools');
-      button.setAttribute('aria-label', label);
-      button.setAttribute('aria-pressed', String(state.sessionToolFilter === client));
-      if (client && clientsWithIcon.has(client)) {
-        const icon = document.createElement('span');
-        icon.className = `row-icon row-icon-${client}`;
-        icon.setAttribute('aria-hidden', 'true');
-        button.append(icon);
-      } else {
-        button.textContent = label;
-      }
-      button.addEventListener('click', () => {
-        state.sessionToolFilter = state.sessionToolFilter === client ? '' : client;
-        state.sessionPage = 0;
-        state.rowSignature = '';
-        els.breakdown.scrollTop = 0;
-        render();
-      });
-      return button;
-    });
-    strip.replaceChildren(...buttons);
-    if (focused !== null) buttons.find(button => button.dataset.client === focused)?.focus({ preventScroll: true });
-  }
-  updateSessionToolScrollButtons();
-  return state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows;
+  render({ fromSearch });
 }
 
 const BREAKDOWN_EMPTY_KEYS = {
@@ -3533,8 +3468,8 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
   }
   if (state.breakdown === 'session') {
     rows = reuseToolFilter
-      ? state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows
-      : renderSessionToolFilter(rows);
+      ? window.TokenMonitorSessionToolFilter.filterRows(rows, state.sessionToolFilter)
+      : sessionToolFilter.render(rows);
     if (!reuseToolFilter) renderSessionToolSubtotal(rows, Boolean(incompleteHint));
     rows = sessionRowsApi.filterSessionRows(rows, searchQuery);
   }
@@ -3891,6 +3826,7 @@ function loadReasonixSessionList() {
   window.tokenMonitor.listReasonixSessions().then((periods) => {
     if (reasonixSessionList !== request) return;
     request.periods = periods;
+    state.searchRowsCache = null;
     statsRenderScheduler.request();
   }, (error) => {
     if (reasonixSessionList !== request) return;
@@ -8149,7 +8085,7 @@ function renderSessionList(period, { incompleteHint = '', fromSearch = false } =
   stopSessionStatusRepaint();
   const { rows, nextChangeAt } = projectSessionList(period);
   const { stats, period: periodKey } = state;
-  cacheSearchRows(rows);
+  cacheSearchRows(rows, nextChangeAt);
   renderRows(rows, { incompleteHint, fromSearch });
   if (!nextChangeAt) return;
   sessionStatusRepaintTimer = setTimeout(() => {
@@ -16867,10 +16803,10 @@ els.sessionSortToggle.addEventListener('click', () => {
   els.breakdown.scrollTop = 0;
   render();
 });
-els.sessionToolFilterItems.addEventListener('scroll', updateSessionToolScrollButtons, { passive: true });
-els.sessionToolPrevious.addEventListener('click', () => scrollSessionTools(-1));
-els.sessionToolNext.addEventListener('click', () => scrollSessionTools(1));
-new ResizeObserver(updateSessionToolScrollButtons).observe(els.sessionToolFilterItems);
+els.sessionToolFilterItems.addEventListener('scroll', sessionToolFilter.updateScrollButtons, { passive: true });
+els.sessionToolPrevious.addEventListener('click', () => sessionToolFilter.scroll(-1, prefersReducedMotion()));
+els.sessionToolNext.addEventListener('click', () => sessionToolFilter.scroll(1, prefersReducedMotion()));
+new ResizeObserver(sessionToolFilter.updateScrollButtons).observe(els.sessionToolFilterItems);
 
 els.toolIconsInput.addEventListener('change', async () => {
   state.settings.showToolIcons = els.toolIconsInput.checked;
