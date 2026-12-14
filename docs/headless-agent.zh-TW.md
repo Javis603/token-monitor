@@ -79,7 +79,7 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 
 標題同步預設關閉，需分別在 Hub 和 agent 上開啟。agent 使用 `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` 或 `--sync-session-titles`，與小工具的標題顯示設定獨立。協定及舊版 agent 的清理說明見[標題同步 API](API.md#put-apisynctitlesdeviceid)。
 
-刪除或遷移 agent 的狀態目錄（若設定了 `TOKEN_MONITOR_SHARED_DIR`，則為該目錄）前，先停止 agent 或其服務，再使用原來的 Hub URL、憑證、裝置 ID 和狀態目錄執行 `npm run agent:once -- --sync-session-titles=false`。確認撤銷成功前不要刪除狀態；仍有清理待處理或狀態警告時，應保留它。這個命令在清理後仍會正常採集並上傳不含標題的用量。
+刪除或遷移 agent 的狀態目錄（若設定了 `TOKEN_MONITOR_SHARED_DIR`，則為該目錄）前，先停止 agent 或其服務，再使用原來的 Hub URL、憑證、裝置 ID 和狀態目錄執行 `tm once --sync-session-titles=false`（Git 原始碼：`npm run agent:once -- --sync-session-titles=false`）。確認撤銷成功前不要刪除狀態；仍有清理待處理或狀態警告時，應保留它。這個命令在清理後仍會正常採集並上傳不含標題的用量。
 
 若不想再次上傳用量，可改為在舊 Hub 上刪除舊裝置，並保持原 agent 停止，避免它重新建立裝置。撤銷無法刪除已匯出的副本或備份。
 
@@ -88,32 +88,38 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 印出 agent 將要傳送的摘要，但不傳送到 hub：
 
 ```bash
-npm run agent:once -- --dry-run
+tm preview
+# Git 原始碼
+# npm run agent:once -- --dry-run
 ```
 
 接著傳送一次真實快照，確認已連線的小工具中出現這台裝置：
 
 ```bash
-npm run agent:once
+tm once
+# Git 原始碼
+# npm run agent:once
 ```
 
 ## 持續執行
 
 ```bash
-npm run agent
+tm run
+# Git 原始碼
+# npm run agent -- run
 ```
 
 常駐的 agent 會監看工具資料，幾秒內回報更新，並定期重新掃描作為備援。按 Ctrl-C 停止。
 
 如需無人值守執行，請交給所在平台的服務管理器啟動，例如 systemd 使用者服務、launchd agent 或工作排程器。無論用哪一種：
 
-- 以你自己的使用者身分、在 checkout 目錄中執行。agent 讀取的是執行帳號主目錄下的工具資料。
-- 讓 Node 位於它的 `PATH` 中。服務管理器啟動時的 `PATH` 很精簡，請加入 `node` 所在的目錄（macOS 和 Linux 上可用 `dirname "$(command -v node)"` 查看）。nvm 等版本管理器的路徑裡帶有 Node 版本號，升級 Node 後要一併更新。
+- 以擁有工具資料的使用者身分執行服務。透過 npm 全域安裝後，可在任何目錄執行 `tm run`。使用 Git 原始碼時，請在專案根目錄執行 `npm run agent -- run`。
+- 將 `node` 和 `tm`（全域安裝）或 `npm`（Git 原始碼）所在的目錄加入服務的 `PATH`。在 macOS 和 Linux 上，可用 `command -v node && command -v tm` 查詢全域安裝後的路徑。透過 nvm 等版本管理器升級 Node 後，請重新確認路徑。
 - 無論以何種方式結束都要重新啟動。agent 收到 SIGTERM 和 SIGHUP 時以狀態 0 結束，所以只在失敗時重啟的策略（例如 systemd 的 `Restart=on-failure`）會讓它停下；請使用 `Restart=always` 或服務管理器中的對應設定。
 
 在 Windows 桌面上，通常直接用小工具更合適。
 
-如果無法常駐程序，可以改為用 cron 等排程器定時執行 `npm run agent:once`。每次都會完整掃描，因此更新頻率取決於排程間隔。
+如果無法常駐程序，可以改為用 cron 等排程器定時執行 `tm once`（Git 原始碼：`npm run agent:once`）。每次都會完整掃描，因此更新頻率取決於排程間隔。
 
 ## 更新
 
@@ -140,4 +146,4 @@ npm ci
 - **請求經過代理**：把 hub 主機加入 `NO_PROXY` 與 `no_proxy`，或為 agent 取消代理環境變數。
 - **兩台裝置互相覆蓋**：為每台機器設定不同的 `TOKEN_MONITOR_DEVICE_ID`。
 - **總量翻倍**：有兩個採集器讀取了同一份工具資料，例如 Windows 小工具的 WSL 掃描與 WSL 內的 agent。請在其中一邊縮小 `TOKEN_MONITOR_CLIENTS`；hub 只會相加裝置總量，不會跨裝置去除重複的 session。
-- **某個工具沒有用量**：執行 `npm run agent:once -- --dry-run`，看摘要中是否有該工具；如果沒有，確認它在 `TOKEN_MONITOR_CLIENTS` 中（或該變數未設定），並且其資料位於目前使用者的主目錄下。
+- **某個工具沒有用量**：執行 `tm preview`（Git 原始碼：`npm run agent:once -- --dry-run`），看摘要中是否有該工具；如果沒有，確認它在 `TOKEN_MONITOR_CLIENTS` 中（或該變數未設定），並且其資料位於目前使用者的主目錄下。

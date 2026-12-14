@@ -100,7 +100,9 @@ Without a saved role, `tm` recognizes an Agent by its saved profile or Hub URL, 
 
 ## Updates
 
-Stop the Agent and Hub, run `tm update`, then restart. Updates use npm’s `latest` tag and keep your settings and databases.
+Stop the Agent and Hub and back up your Hub database before updating. Keep settings and databases outside the global `token-monitor-cli` package directory. npm can replace that directory during an update. The default data directory is separate.
+
+Run `tm update` to install npm’s `latest` version, then restart `tm`.
 
 Interactive dashboards check for updates 15 seconds after launch, then every two hours while current or hourly when an update is available. Set `TOKEN_MONITOR_UPDATE_CHECK=0` or `NO_UPDATE_NOTIFIER=1` to disable checks. Plain logs, non-interactive runs and one-shot commands skip automatic checks.
 
