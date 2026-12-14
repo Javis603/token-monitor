@@ -626,6 +626,62 @@ test('macOS encrypted discovery asks only on opt-in and rotation, then stops aft
   assert.equal(keychainConsent(opts), null);
   assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
   assert.equal(calls, 4, 'a removed account requires explicit consent to import again');
+  await assert.rejects(setKeychainEnabled(true, {
+    ...opts, runSubcommand: async () => { throw new Error('denied'); }
+  }), /denied/);
+  await runCursorLogin('user_TEST::fixture', { home });
+  assert.equal(keychainConsent(opts), null, 'restoring a cookie cannot revive a denied grant');
+});
+
+test('cancelling queued plaintext discovery prevents a later credential write', async t => {
+  const { home, credPath, cleanup } = withTempHome();
+  t.after(cleanup);
+  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  const payload = Buffer.from(JSON.stringify({ sub: 'auth0|user_TEST' })).toString('base64url');
+  const { withCursorLifecycle } = require('../../src/shared/providers/cursor/lifecycle');
+  const gate = Promise.withResolvers();
+  const pending = withCursorLifecycle(() => gate.promise);
+  const controller = new AbortController();
+  const discovery = runCursorDiscover({
+    home, platform: 'darwin', sqlite: sqliteReturning(`header.${payload}.signature`), signal: controller.signal
+  });
+  controller.abort();
+  gate.resolve();
+  await pending;
+  await assert.rejects(discovery, { name: 'AbortError' });
+  assert.equal(fs.existsSync(credPath), false);
+});
+
+test('disabling Keychain from another process wins over a pending desktop import', async t => {
+  const { home, cleanup } = withTempHome();
+  t.after(cleanup);
+  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  await runCursorLogin('user_TEST::fixture', { home });
+  let calls = 0;
+  const opts = {
+    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:initial'),
+    runSubcommand: async () => {
+      if (++calls === 2) {
+        require('node:child_process').execFileSync(process.execPath, ['-e',
+          "require(process.argv[1]).setKeychainEnabled(false, { home: process.argv[2], platform: 'darwin' })",
+          require.resolve('../../src/shared/providers/cursor/auth'), home]);
+      }
+      return JSON.stringify({ accountId: 'user_TEST' });
+    }
+  };
+  assert.equal(await setKeychainEnabled(true, opts), true);
+  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:rotated');
+  await runCursorDiscover(opts);
+  assert.equal(keychainConsent(opts), null);
+  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:later');
+  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
+  assert.equal(calls, 2);
+  assert.equal(await setKeychainEnabled(true, opts), true);
+  assert.equal(calls, 3);
 });
 
 test('Windows and Linux keep the browser-cookie path without a Keychain subprocess', async t => {

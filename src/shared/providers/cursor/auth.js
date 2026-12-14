@@ -294,7 +294,8 @@ function runTokscaleSubcommand(args, {
 async function runCursorLogin(token, {
   label = '',
   home = os.homedir(),
-  activate = true
+  activate = true,
+  signal
 } = {}) {
   token = normalizeCursorSessionToken(token);
   if (!token) {
@@ -344,7 +345,7 @@ async function runCursorLogin(token, {
 
     writeCredentialsStoreAtomic(file, store);
     return accountId;
-  });
+  }, { signal });
 }
 
 // The Cursor desktop sign-in, for deciding which desktop-detected accounts are
@@ -381,12 +382,27 @@ function desktopDigest(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
+// Only an explicit opt-in can publish a generation. A worker may finish
+// writing its own record after revocation, but cannot make it active again.
+function activeGrant(options) {
+  try {
+    const { generation } = JSON.parse(fs.readFileSync(consentPath(options), 'utf8'));
+    return typeof generation === 'string' && /^[a-f0-9]{32}$/.test(generation) ? generation : null;
+  } catch { return null; }
+}
+
+function grantPath(options, generation) {
+  return consentPath(options) + '.' + generation;
+}
+
 function keychainConsent(options = {}) {
   if ((options.platform || process.platform) !== 'darwin') return null;
   try {
-    const record = JSON.parse(fs.readFileSync(consentPath(options), 'utf8'));
+    const generation = activeGrant(options);
+    if (!generation) return null;
+    const record = JSON.parse(fs.readFileSync(grantPath(options, generation), 'utf8'));
     if (typeof record?.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest)) return null;
-    return listAccounts(options).some(account => account.id === record.accountId) ? record : null;
+    return listAccounts(options).some(account => account.id === record.accountId) ? { ...record, generation } : null;
   } catch { return null; }
 }
 
@@ -394,7 +410,9 @@ function setKeychainEnabled(enabled, options = {}) {
   if ((options.platform || process.platform) !== 'darwin') return Promise.resolve(false);
   return withCursorLifecycle(async () => {
     if (enabled !== true) {
+      const generation = activeGrant(options);
       fs.rmSync(consentPath(options), { force: true });
+      if (generation) fs.rmSync(grantPath(options, generation), { force: true });
       return false;
     }
     const token = readCursorDesktopAccessToken(options);
@@ -410,8 +428,14 @@ async function importEncryptedDesktop(token, options, explicit) {
   if (!explicit && consent.digest === digest) return true;
   // Consume consent *before* prompting. A denial, timeout or crash leaves
   // automatic retries disabled. Only a successful import restores it.
-  if (consent) {
-    try { fs.unlinkSync(consentPath(options)); }
+  const generation = explicit ? crypto.randomBytes(16).toString('hex') : consent.generation;
+  const file = grantPath(options, generation);
+  if (explicit) {
+    const previous = activeGrant(options);
+    writeCredentialsStoreAtomic(consentPath(options), { generation });
+    if (previous) fs.rmSync(grantPath(options, previous), { force: true });
+  } else {
+    try { fs.unlinkSync(file); }
     catch (error) {
       if (error.code === 'ENOENT') return false; // Another process already consumed consent.
       throw error;
@@ -420,7 +444,11 @@ async function importEncryptedDesktop(token, options, explicit) {
   const run = options.runSubcommand || runTokscaleSubcommand;
   const { accountId } = JSON.parse(await run(['import-desktop'], { ...options, timeoutMs: 60000 }));
   if (!accountId || !listAccounts(options).some(account => account.id === accountId)) return false;
-  writeCredentialsStoreAtomic(consentPath(options), { accountId, digest });
+  writeCredentialsStoreAtomic(file, { accountId, digest });
+  if (activeGrant(options) !== generation) {
+    fs.rmSync(file, { force: true });
+    return false;
+  }
   return true;
 }
 
@@ -444,7 +472,8 @@ async function runCursorDiscover(options = {}) {
   if (saved) return { discovered: true, accountId: saved.id };
   const accountId = await (options.runLogin || runCursorLogin)(sessionToken, {
     home: options.home,
-    activate: false
+    activate: false,
+    signal: options.signal
   });
   return { discovered: true, accountId };
 }
