@@ -167,6 +167,19 @@
   const projectId = projectRow.querySelector('.row-detail');
   assert(projectRow.querySelector('.row-title').textContent === 'Token Monitor', 'untitled session uses the project name');
   assert(!projectId.classList.contains('hidden') && projectId.textContent === 'project-test', 'project-labelled row retains its visible session ID');
+  // Reduced motion allows manual horizontal scrolling. A changed reading
+  // starts at the beginning while an unchanged one keeps its scroll position.
+  const [projectData] = sessionRowsForPeriod(state.stats.periods.today);
+  const longId = 'project-test-'.repeat(12);
+  renderRows([{ ...projectData, detail: longId }]);
+  projectId.scrollLeft = 40;
+  assert(projectId.scrollLeft > 0, 'a long session ID can be scrolled manually');
+  renderRows([{ ...projectData, detail: longId, value: 101 }]);
+  assert(projectId.scrollLeft > 0, 'a token update keeps the manual reading position');
+  renderRows([{ ...projectData, detail: longId + 'changed' }]);
+  assert(projectId.scrollLeft === 0 && projectId.classList.contains('has-overflow-fade'), 'changed text resets before measuring the fade');
+  renderRows([projectData]);
+  assert(!projectId.classList.contains('has-overflow-fade'), 'a short ID clears the fade');
   projectRow.click();
   assert(els.sessionDetailHead.querySelector('.detail-heading')?.textContent === 'Codex · gpt-5', 'Details retains the tool/model heading');
   state.openSession = null;
