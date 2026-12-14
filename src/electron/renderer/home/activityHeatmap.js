@@ -64,7 +64,12 @@
       const record = overview.homeActivityScrollRecord({
         scrollLeft: scroller.scrollLeft, scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth
       });
-      if (record) {
+      // Widening the viewport can clamp an older week to the new right edge
+      // before ResizeObserver runs. Keep the offset for when it fits again.
+      const clamped = record?.followEnd && !state.homeActivityFollowEnd
+        && state.homeActivityScrollLeft !== null
+        && state.homeActivityScrollLeft >= scroller.scrollWidth - scroller.clientWidth;
+      if (record && !clamped) {
         state.homeActivityScrollLeft = record.scrollLeft;
         state.homeActivityFollowEnd = record.followEnd;
       }
@@ -72,7 +77,7 @@
     }, { signal });
     scroller.addEventListener('click', event => event.stopPropagation(), { signal });
     scroller.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || event.pointerType === 'touch') return;
+      if (drag || event.button !== 0 || event.pointerType === 'touch') return;
       event.preventDefault();
       drag = { x: event.clientX, left: scroller.scrollLeft, id: event.pointerId };
       scroller.classList.add('is-dragging');
@@ -80,6 +85,7 @@
     }, { signal });
     scroller.addEventListener('pointermove', event => {
       if (drag) {
+        if (event.pointerId !== drag.id) return;
         event.preventDefault();
         const previous = scroller.scrollLeft;
         scroller.scrollLeft = drag.left - (event.clientX - drag.x);
@@ -95,8 +101,13 @@
       scroller.classList.remove('is-dragging');
       if (scroller.hasPointerCapture?.(id)) scroller.releasePointerCapture(id);
     }
-    scroller.addEventListener('pointerup', endDrag, { signal });
-    scroller.addEventListener('pointercancel', endDrag, { signal });
+    /** @param {PointerEvent} event */
+    function finishPointer(event) {
+      if (event.pointerId === drag?.id) endDrag();
+    }
+    scroller.addEventListener('pointerup', finishPointer, { signal });
+    scroller.addEventListener('pointercancel', finishPointer, { signal });
+    scroller.addEventListener('lostpointercapture', finishPointer, { signal });
     scroller.addEventListener('pointerleave', hover.hide, { signal });
 
     // A single frame can still measure zero overflow on cold Windows startup.

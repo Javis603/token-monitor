@@ -115,6 +115,26 @@ test('Home activity heatmap keeps a deliberate scroll back across resizes', () =
   assert.equal(f.scroller.scrollLeft, f.max());
 });
 
+test('widening past a saved offset does not opt back into following the newest week', () => {
+  const f = fixture();
+  f.settle();
+  f.userScroll(140);
+  f.resizeTo(580);
+  assert.equal(f.scroller.scrollLeft, 60, 'the viewport temporarily clamps the offset');
+  assert.equal(f.state.homeActivityScrollLeft, 140);
+  assert.equal(f.state.homeActivityFollowEnd, false);
+  f.resizeTo(700);
+  f.resizeTo(300);
+  assert.equal(f.scroller.scrollLeft, 140);
+
+  f.resizeTo(580);
+  f.userScroll(25);
+  f.resizeTo(300);
+  assert.equal(f.scroller.scrollLeft, 25, 'new user input supersedes the saved offset');
+  f.userScroll(f.max());
+  assert.equal(f.state.homeActivityFollowEnd, true);
+});
+
 test('Home activity heatmap records the next user scroll after a restore that Chromium clamps to a no-op', () => {
   const f = fixture();
   f.settle();
@@ -138,7 +158,7 @@ test('Home activity heatmap records a drag that shares a scroll event with a pen
   const down = Object.assign(new Event('pointerdown', { cancelable: true }), {
     button: 0, pointerType: 'mouse', clientX: 100, pointerId: 1
   });
-  const move = Object.assign(new Event('pointermove', { cancelable: true }), { clientX: 180 });
+  const move = Object.assign(new Event('pointermove', { cancelable: true }), { clientX: 180, pointerId: 1 });
   assert.equal(f.scroller.dispatchEvent(down), false, 'suppresses native mouse drag');
   assert.equal(f.scroller.dispatchEvent(move), false);
   assert.equal(f.scroller.scrollLeft, 260);
@@ -148,6 +168,30 @@ test('Home activity heatmap records a drag that shares a scroll event with a pen
   assert.equal(f.state.homeActivityFollowEnd, false);
   f.resizeTo(310);
   assert.equal(f.scroller.scrollLeft, 260);
+});
+
+test('only the captured pointer can move or end a heatmap drag, including capture loss', () => {
+  const f = fixture();
+  f.settle();
+  /** @param {string} type @param {number} pointerId @param {number} clientX */
+  const send = (type, pointerId, clientX) => f.scroller.dispatchEvent(
+    Object.assign(new Event(type, { cancelable: true }), { button: 0, pointerType: 'mouse', pointerId, clientX })
+  );
+  send('pointerdown', 1, 30);
+  send('pointermove', 1, 80);
+  assert.equal(f.scroller.scrollLeft, 290);
+  send('lostpointercapture', 1, 80);
+  send('pointermove', 1, 150);
+  assert.equal(f.scroller.scrollLeft, 290, 'losing capture ends the drag even without pointerup');
+  send('pointerdown', 2, 30);
+  send('pointermove', 1, 160);
+  assert.equal(f.scroller.scrollLeft, 290);
+  send('pointercancel', 1, 160);
+  send('pointermove', 2, 80);
+  assert.equal(f.scroller.scrollLeft, 240);
+  send('pointerup', 2, 80);
+  send('pointermove', 2, 90);
+  assert.equal(f.scroller.scrollLeft, 240);
 });
 
 test('Home activity heatmap leaves vertical wheel and touch gestures to native scrolling', () => {
