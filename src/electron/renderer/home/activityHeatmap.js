@@ -41,11 +41,14 @@
     let drag = null;
 
     function restore() {
+      const { scrollLeft: previous, scrollWidth, clientWidth } = scroller;
+      // Reaching the saved offset exactly changes the limit without a scroll
+      // event. Keep the old limit if a real clamp is still awaiting its event.
+      if (previous === state.homeActivityScrollLeft) lastScrollLimit = scrollWidth - clientWidth;
       const target = overview.homeActivityScrollTarget({
-        scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth,
+        scrollWidth, clientWidth,
         followEnd: state.homeActivityFollowEnd, savedLeft: state.homeActivityScrollLeft
       });
-      const previous = scroller.scrollLeft;
       if (Math.abs(previous - target) > 0.5) {
         scroller.scrollLeft = target;
         if (scroller.scrollLeft !== previous) restoring = true;

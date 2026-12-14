@@ -135,6 +135,35 @@ test('widening past a saved offset does not opt back into following the newest w
   assert.equal(f.state.homeActivityFollowEnd, true);
 });
 
+test('widening exactly to the saved offset leaves the next near-edge scroll in control', () => {
+  const f = fixture();
+  f.settle();
+  f.userScroll(140);
+  f.resizeTo(500);
+  assert.equal(f.max(), 140);
+  assert.equal(f.scroller.scrollLeft, 140);
+  assert.equal(f.state.homeActivityFollowEnd, false);
+  f.userScroll(139);
+  assert.equal(f.state.homeActivityScrollLeft, 139);
+  assert.equal(f.state.homeActivityFollowEnd, true);
+  f.resizeTo(300);
+  assert.equal(f.scroller.scrollLeft, f.max());
+});
+
+test('a delayed clamp event after ResizeObserver still preserves the selected week', () => {
+  const f = fixture();
+  f.settle();
+  f.userScroll(140);
+  f.scroller.clientWidth = 580;
+  f.scroller.scrollLeft = 140; // Chromium clamps before delivering scroll.
+  assert.equal(f.scroller.scrollLeft, 60);
+  f.scroller.resize?.();
+  f.settle();
+  assert.equal(f.state.homeActivityFollowEnd, false);
+  f.resizeTo(300);
+  assert.equal(f.scroller.scrollLeft, 140);
+});
+
 test('a small movement inside the end threshold after a clamp resumes following', () => {
   const f = fixture();
   f.settle();
