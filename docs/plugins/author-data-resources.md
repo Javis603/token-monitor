@@ -11,6 +11,8 @@ This reference describes the current experimental API contract; backward compati
 3. Check `freshness` and row-specific timestamps. The envelope clock follows usage collection; quota freshness follows the individual quota row's `updatedAt` and `status`.
 4. Check field-level evidence. A numeric counter can be a normalized default; its presence alone does not establish measurement support.
 
+For `usage`, `models` and `tools`, the [period query](author-data-settings.md#read-a-snapshot) supports all seven Dashboard selections. Fixed ranges use captured accounting data and do not require the History feature. A Dashboard chart may still have a History fallback when no matching scan is available to plugins.
+
 ### Common usage fields
 
 `usage` rows, session rows, project rows and history buckets use a common usage projection. Model/tool rows expose the subset supported by their attribution maps. A shared field name does not promise that every resource or producer measures it.
