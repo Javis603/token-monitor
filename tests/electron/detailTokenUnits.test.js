@@ -695,22 +695,19 @@ test('session detail, session group header, sessionRows tooltips, and row animat
   // Row number animation uses formatDetailTokens (no flash of exact count in compact mode).
   api.reset();
   const frames = [];
-  const rowStart = appSource.indexOf('function animateRowNumber(');
-  const rowEnd = appSource.indexOf('function cancelRowNumberAnimation(', rowStart);
-  const animContext = {
-    state: { settings: { tokenNumberAnimation: 'count' } },
-    tokenNumberAnimationApi: require('../../src/electron/tokenNumberAnimation'),
-    rowNumberAnimations: new Map(),
-    prefersReducedMotion: () => false,
-    performance: { now: () => 0 },
-    requestAnimationFrame: (cb) => { frames.push(cb); return frames.length; },
-    cancelAnimationFrame() {},
-    easeOutQuart: (t) => 1 - (1 - t) ** 4,
-    formatDetailTokens: (value) => api.formatDetailTokens(value)
-  };
-  vm.runInNewContext(`${appSource.slice(rowStart, rowEnd)}\nglobalThis.animateRowNumber = animateRowNumber;`, animContext);
+  const motion = require('../../src/electron/renderer/rowNumberMotion').create({
+    numbers: require('../../src/electron/tokenNumberAnimation'),
+    mode: () => 'count',
+    reducedMotion: () => false,
+    clock: {
+      performance: { now: () => 0 },
+      requestAnimationFrame: cb => frames.push(cb),
+      cancelAnimationFrame() {}
+    },
+    format: value => api.formatDetailTokens(value)
+  });
   const animEl = document.createElement('div');
-  animContext.animateRowNumber(animEl, 10_000, 50_000, 420);
+  motion.animate(animEl, 10_000, 50_000, 420);
   assert.equal(animEl.textContent, '10K');
   frames.shift()(420);
   assert.equal(animEl.textContent, '50K');

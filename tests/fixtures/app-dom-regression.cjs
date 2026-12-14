@@ -1,4 +1,4 @@
-/* global setBreakdown, KeyboardEvent, render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
+/* global rowNumberAnimations, settleRowNumberAnimations, setBreakdown, KeyboardEvent, render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
 'use strict';
 (async () => {
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
@@ -167,9 +167,26 @@
   const projectId = projectRow.querySelector('.row-detail');
   assert(projectRow.querySelector('.row-title').textContent === 'Token Monitor', 'untitled session uses the project name');
   assert(!projectId.classList.contains('hidden') && projectId.textContent === 'project-test', 'project-labelled row retains its visible session ID');
+
+  // A metadata repaint can land between two usage updates in the same frame.
+  const [projectData] = sessionRowsForPeriod(state.stats.periods.today);
+  const savedSettings = state.settings;
+  state.settings = { ...savedSettings, reduceMotion: 'off', tokenNumberAnimation: 'count' };
+  const reading = projectRow.querySelector('.row-value');
+  renderRows([{ ...projectData, value: 160 }]);
+  const counter = rowNumberAnimations.get(reading);
+  assert(counter && reading.textContent === '100', 'Count begins at the previous value');
+  renderRows([{ ...projectData, value: 160, detail: 'updated detail' }]);
+  assert(rowNumberAnimations.get(reading) === counter, 'a metadata repaint keeps the current Count');
+  renderRows([{ ...projectData, value: 310 }]);
+  assert(reading.textContent === '100', 'retargeting before the next frame keeps the visible value');
+  settleRowNumberAnimations();
+  assert(reading.textContent === '310', 'the replacement Count settles on the new value');
+  state.settings = savedSettings;
+  renderRows([projectData]);
+
   // Reduced motion allows manual horizontal scrolling. A changed reading
   // starts at the beginning while an unchanged one keeps its scroll position.
-  const [projectData] = sessionRowsForPeriod(state.stats.periods.today);
   const longId = 'project-test-'.repeat(12);
   renderRows([{ ...projectData, detail: longId }]);
   projectId.scrollLeft = 40;

@@ -147,7 +147,7 @@ test('compact total stays visible through the count-up, with the font pre-locked
 
 test('unit changes made during the count-up are applied when the animation settles', () => {
   const start = app.indexOf('function easeOutQuart(');
-  const end = app.indexOf('const rowNumberAnimations', start);
+  const end = app.indexOf('const rowBarAnimations', start);
   assert.notEqual(start, -1);
   assert.notEqual(end, -1);
 
