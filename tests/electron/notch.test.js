@@ -20,7 +20,7 @@ function buildNotchData(stats, cells, settings, options) {
 }
 const { EDGE_DOCK_TIMING, EDGE_DOCK_METRICS } = require('../../src/electron/edgeDock/geometry');
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
-const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+const { buildEdgeDockCells, createEdgeDockCellBuilder } = require('../../src/electron/renderer/edgeDock/presentation');
 const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
 const trayLayout = require('../../src/shared/trayLayout');
 const { normalizeNotchPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
@@ -28,7 +28,7 @@ const { normalizeNotchPreferences } = require('../../src/electron/settings/deskt
 const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const configuredDockItemsSource = mainSource.slice(mainSource.indexOf('function configuredDockItemLists('), mainSource.indexOf('function edgeDockShowsLiveRate('));
 const dockForecastSource = configuredDockItemsSource
-  + mainSource.slice(mainSource.indexOf('const EDGE_DOCK_FORECAST_REFRESH_MS'), mainSource.indexOf('function edgeDockCellsFor('));
+  + mainSource.slice(mainSource.indexOf('const EDGE_DOCK_FORECAST_REFRESH_MS'), mainSource.indexOf('function createDockProjection('));
 
 const display = { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1470, height: 956 }, workArea: { x: 0, y: 33, width: 1470, height: 923 } };
 const native = { displayId: 1, frame: { origin: { x: 0, y: 0 }, size: { width: 1470, height: 956 } }, safeTop: 32,
@@ -357,14 +357,15 @@ test('top-only real provider projection updates while the side controller is abs
     desktopQuotaStats: s => s, edgeDockController: null, notchController: controller, pluginRuntime: null,
     updateDesktopLiveRate() {}, edgeDockStats: () => null, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
     notchPanelItems, notchWeek, notchHistory: { read: () => null }, hubModeGeneration: 0,
-    settings: {}, dockSessionExpiry: { schedule() {} },
-    edgeDockCellsFor: (value) => buildEdgeDockCells(value, { limitProviders: 'codex' }),
+    settings, dockSessionExpiry: { schedule() {} },
+    createDockProjection: value => ({ stats: value, options: settings, buildCells: createEdgeDockCellBuilder(value) }),
     notchDataFor: (value, cells) => buildNotchData(value, cells, settings)
   });
   update(input);
   const open = windows[0];
   assert.equal(last(open).cells[0].accounts[0].record.windows[0].remainingPercent, 67);
-  assert.equal(last(open).cells[0].showSessions, true, 'provider details follow the existing sessions preference');
+  assert.equal(last(open).cells[0].showSessions, false, 'the panel gives sessions their own page');
+  assert.ok(last(open).cells.some(cell => cell.metric === 'sessions'));
   input.limits.providers[0].windows[0].remainingPercent = 55;
   update(input);
   assert.equal(last(open).cells[0].accounts[0].record.windows[0].remainingPercent, 55);
@@ -814,20 +815,23 @@ test('panel height caps use current work area without stretching or double scali
 
 test('top and side reuse projection with independent ordered selections', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const fn = source.slice(source.indexOf('function edgeDockCellsFor('), source.indexOf('function updateEdgeDockCells('));
+  const fn = source.slice(source.indexOf('function createDockProjection('), source.indexOf('function updateEdgeDockCells('));
   const settings = { edgeDockItems: [{ type: 'stat', metric: 'today' }], notchItems: [{ type: 'stat', metric: 'sessions', groupBy: 'client' }] };
-  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, buildEdgeDockCells, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, desktopLiveRate: { sample: null, history: [] } };
+  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, createEdgeDockCellBuilder, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, desktopLiveRate: { sample: null, history: [] } };
   vm.createContext(context);vm.runInContext(fn, context);
-  assert.equal(context.edgeDockCellsFor(stats())[0].id, 'stat:today');
-  assert.equal(context.edgeDockCellsFor(stats(), settings.notchItems)[0].id, 'stat:sessions');
-  settings.notchItems = [];assert.equal(context.edgeDockCellsFor(stats(), settings.notchItems).length, 0);
-  assert.equal(context.edgeDockCellsFor(stats())[0].id, 'stat:today');
+  const { buildCells, options } = context.createDockProjection(stats());
+  assert.equal(buildCells(options)[0].id, 'stat:today');
+  assert.equal(buildCells({ ...options, items: settings.notchItems })[0].id, 'stat:sessions');
+  settings.notchItems = [];
+  assert.equal(buildCells({ ...options, items: settings.notchItems }).length, 0);
+  assert.equal(buildCells(options)[0].id, 'stat:today');
   const failure = { limits: { providers: [{ provider: 'codex', status: 'unauthorized', accountKey: 'failed', windows: [] }] } };
   const items = [{ type: 'limit', provider: 'codex' }];
-  assert.equal(context.edgeDockCellsFor(failure, items)[0].accounts.length, 1, 'a side card with nothing else still names the failure');
+  assert.equal(context.createDockProjection(failure).buildCells({ items })[0].accounts.length, 1, 'a side card with nothing else still names the failure');
   const mixed = { limits: { providers: [{ provider: 'codex', status: 'ok', accountKey: 'ok', windows: [{ kind: 'session', remainingPercent: 50 }] }, ...failure.limits.providers] } };
-  assert.equal(context.edgeDockCellsFor(mixed, items)[0].accounts.length, 1);
-  assert.equal(context.edgeDockCellsFor(mixed, items, { includeUnavailableAccounts: true })[0].accounts.length, 2);
+  const both = context.createDockProjection(mixed);
+  assert.equal(both.buildCells({ items })[0].accounts.length, 1);
+  assert.equal(both.buildCells({ items, includeUnavailableAccounts: true })[0].accounts.length, 2);
 });
 
 
@@ -2322,6 +2326,25 @@ test('identical data and size reports do not repeat native visibility or panel p
   f.controller.setLocked(false); assert.equal(primary.getOpacity(), 1);
 });
 
+
+test('a missing summary icon shares the panel grouping without changing which accounts it shows', t => {
+  const input = stats();
+  const icon = trayLayout.createTrayLayoutItem('providerIcon');
+  icon.source.provider = 'codex';
+  const settings = { notchSummaryMode: 'custom', notchCustomLayout: { version: trayLayout.VERSION, items: [icon] } };
+  const items = [{ type: 'stat', metric: 'sessions' }];
+  const nowMs = Date.now();
+  const expected = buildNotchData(input, buildEdgeDockCells(input, { items }), settings, { nowMs });
+  const group = t.mock.method(require('../../src/electron/renderer/sessionRows'), 'groupSessionRows');
+  const buildCells = createEdgeDockCellBuilder(input);
+  buildCells({ items: [{ type: 'stat', metric: 'today' }] });
+  assert.equal(group.mock.callCount(), 0, 'usage totals need no session rows');
+  const cells = buildCells({ items, includeUnavailableAccounts: true });
+  const shared = buildNotchData(input, cells, settings, { buildCells, nowMs });
+  assert.equal(group.mock.callCount(), 1);
+  assert.equal(shared.summary.items[0].providerCell.provider, 'codex');
+  assert.deepEqual(structuredClone(shared), expected);
+});
 
 test('summary icons reuse configured provider projections and only build missing providers', (t) => {
   const presentation = require('../../src/electron/renderer/edgeDock/presentation');

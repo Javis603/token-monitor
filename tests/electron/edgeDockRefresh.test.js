@@ -53,7 +53,7 @@ function fixture() {
     },
     notchController: null,
     dockSessionExpiry: { schedule() {} },
-    buildEdgeDockCells: (stats, options) => ({ stats, derivedPeriods: options.derivedPeriods }),
+    createEdgeDockCellBuilder: stats => options => ({ stats, derivedPeriods: options.derivedPeriods }),
     EDGE_DOCK_DERIVED_PERIODS: ['yesterday', 'week', 'last7', 'last30'],
     fixedPeriodRangesApi: {
       ...require('../../src/electron/renderer/fixedPeriodRanges'),
@@ -732,12 +732,50 @@ for (const entry of ['App', 'Edge Dock']) {
 }
 
 
+test('a push shares session work across surfaces and drops it before the next expiry repaint', t => {
+  const { context } = fixture();
+  const rows = require('../../src/electron/renderer/sessionRows');
+  const { buildNotchData } = require('../../src/electron/notch/data');
+  const { createEdgeDockCellBuilder } = require('../../src/electron/renderer/edgeDock/presentation');
+  const group = t.mock.method(rows, 'groupSessionRows');
+  const project = t.mock.fn(stats => stats);
+  let now = Date.parse('2026-12-14T03:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const session = { sessionId: 'a', client: 'claude', totalTokens: 10, lastUsedAt: new Date(now - 599000).toISOString() };
+  const stats = { periods: { today: { sessions: { 'claude:a': session } } } };
+  const items = [{ type: 'stat', metric: 'sessions', runningOnly: true }];
+  const side = [], top = [];
+  let running = true;
+  context.settings.edgeDockItems = items;
+  context.edgeDockController.isRunning = () => running;
+  context.edgeDockController.setCells = cells => side.push(cells[0].sessions.length);
+  Object.assign(context, {
+    Date, createEdgeDockCellBuilder, desktopQuotaStats: project,
+    notchPanelItems: require('../../src/electron/notch/panel').notchPanelItems,
+    notchController: { isRunning: () => running, setData: data => top.push(data.cells.find(c => c.metric === 'sessions').sessions.length) },
+    notchHistory: { read: () => null },
+    notchDataFor: (input, cells, buildCells) => buildNotchData(input, cells, context.settings, { buildCells })
+  });
+  vm.runInNewContext(main.slice(main.indexOf('function pushNotchCells('), main.indexOf('function ensureEdgeDockController(')), context);
+  context.updateEdgeDockCells(stats);
+  assert.equal(group.mock.callCount(), 1);
+  assert.equal(project.mock.callCount(), 1);
+  now += 2000;
+  context.updateEdgeDockCells(stats);
+  assert.deepEqual(side, [1, 0], 'running-only dock expires the entry');
+  assert.deepEqual(top, [1, 1], 'Notch keeps the recent entry');
+  running = false;
+  context.updateEdgeDockCells(stats);
+  assert.equal(group.mock.callCount(), 2);
+  assert.equal(project.mock.callCount(), 2);
+});
+
 test('manual App refresh feeds an independently enabled Notch through the same snapshot source', async () => {
   const { context, usage, limits } = fixture();
   context.edgeDockController = null;
   context.notchController = { isRunning: () => true };
   let topStats;
-  context.pushNotchCells = (stats) => { topStats = stats; };
+  context.pushNotchCells = ({ stats }) => { topStats = stats; };
   const refreshed = context.refreshManualStats();
   usage.resolve(true);
   await refreshed;

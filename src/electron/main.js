@@ -465,7 +465,7 @@ const {
   normalizeEdgeDockSide,
   edgeDockSideForMode
 } = require('./edgeDock/geometry');
-const { buildEdgeDockCells } = require('./renderer/edgeDock/presentation');
+const { createEdgeDockCellBuilder } = require('./renderer/edgeDock/presentation');
 const edgeDockPresentationApi = require('./renderer/edgeDock/presentation');
 const { createPluginRuntime, registerPluginScheme, normalizePluginAuthorSkin } = require('./plugins/runtime');
 const { prepareSkinSettings } = require('./plugins/skinSettings');
@@ -1726,7 +1726,7 @@ function setZoomFactor(value) {
   if (notchController?.isRunning()) {
     const stats = edgeDockStats();
     const projectedAt = Date.now();
-    const notch = syncNotch(settingsForRenderer(), stats ? electronPresentationStats(stats) : null);
+    const notch = syncNotch(settingsForRenderer(), stats ? createDockProjection(electronPresentationStats(stats)) : null);
     dockSessionExpiry.schedule(projectedAt, { notch });
   }
 }
@@ -5240,7 +5240,7 @@ function previewDockAppearance(patch) {
 let notchRateTimer = null;
 const notchRateTrackers = new Map();
 
-function notchDataFor(visibleStats, cells) {
+function notchDataFor(visibleStats, cells, buildCells) {
   clearTimeout(notchRateTimer);
   notchRateTimer = null;
   if (settings.notchSummaryEnabled === false) {
@@ -5277,7 +5277,7 @@ function notchDataFor(visibleStats, cells) {
   const codexManagedAccounts = codexAccountsForRenderer();
   const activeCodexAccountId = codexPresentationPendingAccountId || codexPresentationActiveAccountId;
   return buildNotchData(visibleStats, cells, settings, {
-    ...compactTokenDisplayOptions(), currency: normalizeCurrency(settings.currency), liveTokenRates,
+    ...compactTokenDisplayOptions(), currency: normalizeCurrency(settings.currency), liveTokenRates, buildCells,
     activeAccountKeys: { codex: codexManagedAccounts.find((account) => account.id === activeCodexAccountId)?.accountKey },
     cellOptions: { codexManagedAccounts, activeCodexAccountId, localDeviceId: settings.deviceId, syncActive: syncProvenanceActive() }
   });
@@ -5346,8 +5346,12 @@ function ensureNotchController() {
   return notchController;
 }
 
-function syncNotch(rendererSettings, visibleStats) {
-  if (process.platform !== 'darwin' || settings?.notchEnabled !== true) {
+function canUseNotch() {
+  return process.platform === 'darwin' && settings?.notchEnabled === true;
+}
+
+function syncNotch(rendererSettings, projection) {
+  if (!canUseNotch()) {
     notchController?.stop();
     clearTimeout(notchRateTimer);
     notchRateTimer = null;
@@ -5357,7 +5361,7 @@ function syncNotch(rendererSettings, visibleStats) {
   const controller = ensureNotchController();
   controller.setAppearance(edgeDockAppearance(rendererSettings));
   controller.sync();
-  const cells = visibleStats ? pushNotchCells(visibleStats) : undefined;
+  const cells = projection ? pushNotchCells(projection) : undefined;
   return controller.isRunning() ? cells : null;
 }
 
@@ -5726,21 +5730,19 @@ async function refreshStatsFromEdgeDock() {
   return { ok: true };
 }
 
-function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options = {}) {
-  visibleStats = desktopQuotaStats(visibleStats);
-  const derivedPeriods = refreshEdgeDockDerivedPeriods(visibleStats);
+function createDockProjection(visibleStats) {
+  const stats = desktopQuotaStats(visibleStats);
+  const derivedPeriods = refreshEdgeDockDerivedPeriods(stats);
   refreshEdgeDockForecast();
   syncCodexPresentationActiveAccount();
-  return buildEdgeDockCells(visibleStats, {
-    includeUnavailableAccounts: options.includeUnavailableAccounts === true,
+  const options = {
     availablePluginRefs: (pluginRuntime?.manager.surfaceCatalog('edgeDock') || []).map(view => view.ref),
     derivedPeriods,
     codexResetForecast: edgeDockForecastWanted() ? edgeDockForecast : null,
-    localDeviceId: settings?.deviceId,
     // What the card's rows need to name the device a reading came from. The
     // dock window is handed cells and nothing else, so both ride the cell.
     syncActive: syncProvenanceActive(),
-    items,
+    items: settings?.edgeDockItems,
     showCodexAdditionalLimits: settings?.showCodexAdditionalLimits,
     limitProviderHiddenItems: settings?.limitProviderHiddenItems,
     codexManagedAccounts: codexAccountsForRenderer(),
@@ -5751,16 +5753,20 @@ function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options
     liveRate: desktopLiveRate.sample,
     liveRateHistory: desktopLiveRate.history,
     tokenRateMode: settings?.tokenRateMode
-  });
+  };
+  return { stats, options, buildCells: createEdgeDockCellBuilder(stats, settings?.deviceId) };
 }
 
 function updateEdgeDockCells(visibleStats, options) {
   updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? edgeDockStats() : null, options);
   if (!visibleStats) return;
   const projectedAt = Date.now();
-  const dockCells = edgeDockController?.isRunning() ? edgeDockCellsFor(visibleStats) : null;
+  const dockRunning = edgeDockController?.isRunning();
+  const notchRunning = notchController?.isRunning();
+  const projection = dockRunning || notchRunning ? createDockProjection(visibleStats) : null;
+  const dockCells = dockRunning ? projection.buildCells(projection.options) : null;
   if (dockCells) edgeDockController.setCells(dockCells);
-  const notch = notchController?.isRunning() ? pushNotchCells(visibleStats) : null;
+  const notch = notchRunning ? pushNotchCells(projection) : null;
   dockSessionExpiry.schedule(projectedAt, { dock: dockCells, notch });
 }
 
@@ -5779,16 +5785,15 @@ const notchHistory = createNotchHistory({
   onError: (error) => console.log(`[notch] history failed: ${error.message}`)
 });
 
-function pushNotchCells(visibleStats) {
-  visibleStats = desktopQuotaStats(visibleStats);
-  const cells = edgeDockCellsFor(visibleStats, notchPanelItems(visibleStats, settings), { includeUnavailableAccounts: true });
-  const data = notchDataFor(visibleStats, cells);
+function pushNotchCells({ stats, options, buildCells }) {
+  const cells = buildCells({ ...options, items: notchPanelItems(stats, settings), includeUnavailableAccounts: true });
+  const data = notchDataFor(stats, cells, buildCells);
   // Tab names and icons are metadata; opening a page alone requests its data.
   if (pluginRuntime) data.panel.pluginCatalog = Object.fromEntries(pluginRuntime.manager.surfaceCatalog('notch')
     .map(view => [view.ref, { title: view.title, icon: view.icon, identityIcon: view.identityIcon }]));
   data.panel.pluginPages = data.panel.pluginPages.filter(ref => Object.hasOwn(data.panel.pluginCatalog || {}, ref));
-  const history = notchHistory.read(visibleStats, { enabled: settings.historyEnabled !== false, generation: hubModeGeneration });
-  if (history) data.panel.week = notchWeek(visibleStats, new Date(), history);
+  const history = notchHistory.read(stats, { enabled: settings.historyEnabled !== false, generation: hubModeGeneration });
+  if (history) data.panel.week = notchWeek(stats, new Date(), history);
   notchController.setData(data);
   return cells;
 }
@@ -5879,15 +5884,17 @@ function syncDockSurfaces(rendererSettings) {
   const visibleStats = stats ? electronPresentationStats(stats) : null;
   updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? stats : null);
   const projectedAt = Date.now();
-  const notch = syncNotch(rendererSettings, visibleStats);
+  const dockEnabled = canUseEdgeDock(settings);
+  const projection = visibleStats && (dockEnabled || canUseNotch()) ? createDockProjection(visibleStats) : null;
+  const notch = syncNotch(rendererSettings, projection);
   let dockCells;
-  if (canUseEdgeDock(settings)) {
+  if (dockEnabled) {
     const controller = ensureEdgeDockController();
     controller.setAppearance(edgeDockAppearance(rendererSettings));
     // Seed the new windows before sync starts them. Provider order and
     // selection can change even when the stats snapshot is unchanged.
-    if (visibleStats) {
-      dockCells = edgeDockCellsFor(visibleStats);
+    if (projection) {
+      dockCells = projection.buildCells(projection.options);
       controller.setCells(dockCells);
     }
     controller.sync();

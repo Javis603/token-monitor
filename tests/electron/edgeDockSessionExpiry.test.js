@@ -48,7 +48,7 @@ test('unchanged deadlines keep one timer even when both surfaces refresh near ex
   const start = main.indexOf('function updateEdgeDockCells(');
   const update = vm.runInNewContext(main.slice(start, main.indexOf('\n}', start) + 2) + '\nupdateEdgeDockCells', {
     Date, dockSessionExpiry, edgeDockController: { isRunning: () => true, setCells },
-    notchController: { isRunning: () => true }, edgeDockCellsFor: () => sessions(11000), pushNotchCells,
+    notchController: { isRunning: () => true }, createDockProjection: () => ({ buildCells: () => sessions(11000) }), pushNotchCells,
     edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false, updateDesktopLiveRate() {}
   });
   for (let i = 0; i < 100; i++) {
@@ -130,7 +130,7 @@ test('settings seed both surfaces before scheduling, then disabling both cancels
     Date, settings: {}, screenUiSuspended: false, dockSessionExpiry,
     edgeDockController: controller, ensureEdgeDockController: () => controller,
     edgeDockStats: () => ({}), electronPresentationStats: () => ({}),
-    canUseEdgeDock: () => enabled, edgeDockCellsFor: () => cells,
+    canUseEdgeDock: () => enabled, canUseNotch: () => enabled, createDockProjection: () => ({ buildCells: () => cells }),
     syncNotch: () => enabled ? sessions(5000) : null,
     edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
     updateDesktopLiveRate() {}, edgeDockAppearance() {}, scheduleEdgeDockPeriodRollover() {},

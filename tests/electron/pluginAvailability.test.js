@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const trayLayout = require('../../src/shared/trayLayout');
-const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+const { createEdgeDockCellBuilder } = require('../../src/electron/renderer/edgeDock/presentation');
 const root = path.join(__dirname, '../../src/electron');
 const ref = 'system-monitor/cpu';
 function source(file, from, to) {
@@ -51,14 +51,17 @@ test('an obsolete failed icon delivery cannot delete a newer successfully cached
 test('production Dock projection removes disabled, missing and master-off views without changing saved items', () => {
   const plugin = { status: 'active', views: [{ ref, surfaces: ['edgeDock'] }] };
   const settings = { edgeDockItems: [{ type: 'plugin', ref }] }, before = JSON.stringify(settings);
-  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: { manager: { list: () => { throw new Error('full catalog must not be described on stats push'); }, surfaceCatalog: surface => plugin.status === 'active' ? plugin.views.filter(view => view.surfaces.includes(surface)) : [] } }, buildEdgeDockCells,
+  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: { manager: { list: () => { throw new Error('full catalog must not be described on stats push'); }, surfaceCatalog: surface => plugin.status === 'active' ? plugin.views.filter(view => view.surfaces.includes(surface)) : [] } }, createEdgeDockCellBuilder,
     refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {},
     edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, syncProvenanceActive: () => false,
     codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: '', codexPresentationActiveAccountId: '',
     desktopLiveRate: { sample: null, history: [] } };
   vm.createContext(context);
-  vm.runInContext(source('main.js', 'function edgeDockCellsFor(', '\nfunction updateEdgeDockCells('), context);
-  const cells = () => context.edgeDockCellsFor({});
+  vm.runInContext(source('main.js', 'function createDockProjection(', '\nfunction updateEdgeDockCells('), context);
+  const cells = () => {
+    const { buildCells, options } = context.createDockProjection({});
+    return buildCells(options);
+  };
   assert.equal(cells().length, 1);
   for (const status of ['disabled', 'pluginsOff', 'safeMode', 'crashed']) {
     plugin.status = status; assert.deepEqual(cells(), []);
@@ -166,13 +169,13 @@ test('mixed custom items keep builtin placeholders and usage rows with their own
 test('Notch stats projection reads only active surface metadata and preserves saved selections', () => {
   let available = [{ ref, title: 'CPU', icon: 'activity' }], result;
   const context = { settings: {}, desktopQuotaStats: s => s, pluginRuntime: { manager: { list() { throw new Error('full catalog on stats push'); }, surfaceCatalog: surface => { assert.equal(surface, 'notch'); return available; } } },
-    edgeDockCellsFor: () => [], notchPanelItems: () => [], notchDataFor: () => ({ panel: { pluginPages: [ref, 'missing/view'] } }),
+    notchPanelItems: () => [], notchDataFor: () => ({ panel: { pluginPages: [ref, 'missing/view'] } }),
     notchHistory: { read: () => null }, hubModeGeneration: 0, notchController: { setData: data => { result = data; } } };
   vm.createContext(context);
   vm.runInContext(source('main.js', 'function pushNotchCells(', '\nfunction ensureEdgeDockController('), context);
-  context.pushNotchCells({});
+  context.pushNotchCells({ stats: {}, buildCells: () => [] });
   assert.equal(JSON.stringify(result.panel.pluginPages), JSON.stringify([ref]));
   assert.equal(result.panel.pluginCatalog[ref].title, 'CPU');
-  available = []; context.pushNotchCells({});
+  available = []; context.pushNotchCells({ stats: {}, buildCells: () => [] });
   assert.equal(result.panel.pluginPages.length, 0);
 });
