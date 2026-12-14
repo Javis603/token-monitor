@@ -223,53 +223,89 @@ test('opening and closing search bypass the tooltip hold', () => {
   assert.equal(renders.length, 4);
 });
 
-test('typing after a session-status repaint uses the refreshed projection cache', () => {
+function sessionListFixture({ paged, nativeSessions, reasonixSessions } = {}) {
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const start = app.indexOf('function scheduleSessionStatusRepaint(');
-  const end = app.indexOf('\n}', start) + 2;
-  const updateStart = app.indexOf('function updateSessionSearchQuery(');
-  const updateEnd = app.indexOf('\n}', updateStart) + 2;
-  const stats = {};
-  const staleRows = [{ key: 'session:1', running: true, context: { percentLeft: 50 } }];
-  const freshRows = [{ key: 'session:1', running: false }];
-  const pagedSession = { running: true };
-  const state = { stats, period: 'today', breakdown: 'session', sessionSearchQuery: '',
-    sessionRowsCache: { stats, period: 'today', rows: staleRows } };
-  let timer;
+  const state = { stats: {}, period: 'today', breakdown: 'session', sessionSearchQuery: '' };
   const rendered = [];
   const dependencies = {
-    rendererDom,
-    state, Date, els: { breakdown: { scrollTop: 120 } },
-    window: { TokenMonitorSessionLive: {
-      sessionWithActivity: (_period, _key, session) => session,
-      nextSessionStatusChangeAt: (sessions) => {
-        assert.deepEqual(sessions, [pagedSession], 'the timer includes paged-only rows');
-        return timer ? 0 : Date.now() + 1000;
-      }
-    } },
-    displayedSessions: () => ({ 'paged:1': pagedSession }),
-    stopSessionStatusRepaint: () => {},
+    state, els: { breakdown: { scrollTop: 120 } },
+    sessionRowsApi: require('../../src/electron/renderer/sessionRows'),
+    sessionPresentationOptions: () => ({ nativeSessions }),
+    syncedSessionPeriod: () => paged && { period: { sessions: paged } },
+    reasonixSessionList: { titlesEnabled: true, periods: { today: reasonixSessions } },
+    clientRowTracked: id => id === 'reasonix',
     visibleStatsSurface: () => 'main',
-    setTimeout: callback => { timer = callback; return 1; },
-    sessionRowsForPeriod: () => freshRows,
-    renderRows: rows => rendered.push(rows),
+    renderRows: (rows, options) => rendered.push({ rows, options }),
     syncSessionSearchChrome: () => {},
     sessionBreakdownIncomplete: () => false,
     overflowText: { batch: callback => callback() },
     render: () => { assert.fail('the fresh cache should avoid a full render'); }
   };
+  const functions = ['displayedSessions', 'projectSessionList', 'stopSessionStatusRepaint',
+    'renderSessionList', 'updateSessionSearchQuery'].map(name => {
+    const start = app.indexOf('function ' + name + '(');
+    return app.slice(start, app.indexOf('\n}', start) + 2);
+  });
   const api = Function(...Object.keys(dependencies),
-    `let sessionStatusRepaintTimer;\n${app.slice(start, end)}\n${app.slice(updateStart, updateEnd)}
-    return { scheduleSessionStatusRepaint, updateSessionSearchQuery };`)(...Object.values(dependencies));
+    `let sessionStatusRepaintTimer;
+    const sessionRowLabelCache = {};
+    ${functions.join('\n')}
+    return { renderSessionList, updateSessionSearchQuery };`)(...Object.values(dependencies));
+  return { ...api, state, rendered, els: dependencies.els };
+}
 
-  api.scheduleSessionStatusRepaint({});
-  timer();
-  assert.equal(rendered[0], freshRows);
+test('local Reasonix rows expire without a stats push and search reuses the idle row', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-01T12:00:00Z') });
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const lastUsedAt = new Date(Date.now() - RUNNING_WINDOW_MS + 2000).toISOString();
+  const local = { client: 'reasonix', sessionId: 'reasonix:local', totalTokens: 5, native: true, lastUsedAt };
+  const api = sessionListFixture({ reasonixSessions: { 'reasonix:local': local } });
+  api.renderSessionList({}, { incompleteHint: 'sessions.incomplete' });
+  assert.equal(api.rendered[0].rows[0].activityState, 'running');
+  t.mock.timers.tick(2000);
+  assert.equal(api.rendered.length, 1);
+  t.mock.timers.tick(100);
+  assert.equal(api.rendered[1].rows[0].activityState, 'idle');
+  assert.equal(api.rendered[1].options.incompleteHint, 'sessions.incomplete');
+  api.updateSessionSearchQuery('reasonix');
+  assert.equal(api.rendered[2].rows, api.rendered[1].rows);
+  assert.equal(api.els.breakdown.scrollTop, 0);
+  t.mock.timers.tick(60_000);
+  assert.equal(api.rendered.length, 3, 'no timer remains after the last expiry');
+});
+
+test('paged usage and native sessions expire in order and refresh the cached context', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-01T12:00:00Z') });
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const session = (id, delay) => ({ client: 'codex', sessionId: id, totalTokens: 5, contextTokens: 50,
+    contextWindow: 100, lastUsedAt: new Date(Date.now() - RUNNING_WINDOW_MS + delay).toISOString() });
+  const api = sessionListFixture({ paged: { 'codex:one': session('one', 2000) },
+    nativeSessions: { 'codex:two': { ...session('two', 4000), native: true } } });
+  api.renderSessionList({});
+  const active = () => api.state.sessionRowsCache.rows.filter(row => row.running).map(row => row.key).sort();
+  assert.deepEqual(active(), ['session:codex:one', 'session:codex:two']);
+  assert.ok(api.state.sessionRowsCache.rows.every(row => row.context));
+  t.mock.timers.tick(2100);
+  assert.deepEqual(active(), ['session:codex:two']);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(active(), []);
   api.updateSessionSearchQuery('review');
-  assert.equal(rendered[1], freshRows);
-  assert.equal(rendered[1][0].running, false);
-  assert.equal(rendered[1][0].context, undefined);
-  assert.equal(dependencies.els.breakdown.scrollTop, 0);
+  assert.equal(api.rendered[3].rows, api.rendered[2].rows);
+  assert.ok(api.rendered[3].rows.every(row => !row.context));
+});
+
+test('an old expiry cannot overwrite a newer snapshot, another period or session details', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-01T12:00:00Z') });
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  for (const change of [{ stats: {} }, { period: 'month' }, { openSession: {} }]) {
+    const api = sessionListFixture();
+    const lastUsedAt = new Date(Date.now() - RUNNING_WINDOW_MS + 2000).toISOString();
+    api.renderSessionList({ sessions: { 'codex:one': { client: 'codex', totalTokens: 5, lastUsedAt } } });
+    Object.assign(api.state, change, { sessionRowsCache: null });
+    t.mock.timers.tick(2100);
+    assert.equal(api.rendered.length, 1);
+    assert.equal(api.state.sessionRowsCache, null);
+  }
 });
 
 test('typing filters the cached session rows instead of rebuilding the projection', () => {

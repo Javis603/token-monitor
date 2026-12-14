@@ -522,7 +522,20 @@
     return data;
   }
 
-  function sessionRowsForPeriod(period, options = {}) {
+  // Collect deadlines from the same inputs that made it into the list, before
+  // grouping. A child can expire before its parent. Keep raw records out of the
+  // row cache and use one clock reading for both the labels and the deadline.
+  function sessionListSnapshot(period, options = {}) {
+    const presentation = { ...options, now: options.now || new Date() };
+    const statusSessions = options.trackStatus === false ? null : [];
+    const rows = sessionRowsForPeriod(period, presentation, statusSessions);
+    return {
+      rows: sessionListRows(rows, presentation),
+      nextChangeAt: statusSessions ? sessionLive.nextSessionStatusChangeAt(statusSessions, presentation.now) : 0
+    };
+  }
+
+  function sessionRowsForPeriod(period, options = {}, statusSessions) {
     const previousLabels = options.rowLabelCache?.entries;
     const nextLabels = options.rowLabelCache && new Map();
     const colors = options.clientColors || {};
@@ -537,7 +550,7 @@
     const botIds = grokBotIdsForPeriod(period, options);
     const rows = Object.entries(period?.sessions || {})
       .map(([key, session]) => {
-        session = sessionLive.sessionWithActivity(period, key, session);
+        session = sessionLive.sessionWithActivity(period, key, session, now);
         const grokBot = isGrokBotSession(session, key) || (session?.client === 'cursor'
           && botIds.has(textValue(session.sessionId) || key.replace(/^cursor:/, '')));
         if (grokBot && session.grokBotSession !== true) session = { ...session, grokBotSession: true };
@@ -555,6 +568,7 @@
         if (isReasonixSyntheticSession(session, key)) return null;
         const value = finiteNumber(session?.totalTokens);
         if (value <= 0) return null;
+        statusSessions?.push(session);
         const { client, titleParts, clientLabel, modelLabel, sessionTitle, detail, message,
           cacheHit, tokenRate, usageMetrics, modelTooltipEntries } =
           sessionRowLabels(session, key, options, previousLabels, nextLabels);
@@ -634,11 +648,15 @@
       if (isReasonixSyntheticSession(session, key)) continue;
       if (usageKeys.has(`session:${key}`)) continue;
       const row = nativeSessionRow(session, key, options, now);
-      if (row) rows.push(row);
+      if (!row) continue;
+      rows.push(row);
+      statusSessions?.push(session);
     }
     for (const [key, session] of Object.entries(options.reasonixSessions || {})) {
       const row = nativeSessionRow(session, key, options, now);
-      if (row) rows.push(row);
+      if (!row) continue;
+      rows.push(row);
+      statusSessions?.push(session);
     }
     return rows.sort((a, b) => b.sortTime - a.sortTime || b.value - a.value || b.cost - a.cost || a.name.localeCompare(b.name));
   }
@@ -983,6 +1001,7 @@
     // session, so both surfaces compose the label from this one helper.
     sessionModelLabel,
     sessionModelTooltipEntries,
+    sessionListSnapshot,
     sessionRowsForPeriod,
     sessionTokenRate
   };

@@ -3929,10 +3929,6 @@ function displayedSessions(periodKey, period = state.stats?.periods?.[periodKey]
   return paged?.period.sessions ?? period?.sessions;
 }
 
-function rawSessionRowsForPeriod(period, options = sessionPresentationOptions()) {
-  return sessionRowsApi.sessionRowsForPeriod({ ...period, sessions: displayedSessions(state.period, period) }, options);
-}
-
 const sessionRowLabelCache = {};
 
 let reasonixSessionList = null;
@@ -3968,18 +3964,23 @@ function loadReasonixSessionList() {
 }
 
 function sessionRowsForPeriod(period) {
+  return projectSessionList(period, { trackStatus: false }).rows;
+}
+
+function projectSessionList(period, { trackStatus = true } = {}) {
   const options = sessionPresentationOptions();
   if (state.breakdown === 'session') {
     options.rowLabelCache = sessionRowLabelCache;
     if (reasonixSessionList?.titlesEnabled === (state.settings?.sessionTitlesEnabled !== false)
       && clientRowTracked('reasonix')) options.reasonixSessions = reasonixSessionList.periods[state.period];
   }
-  const rows = rawSessionRowsForPeriod(period, options);
-  if (rows.length > 0) return sessionRowsApi.sessionListRows(rows, {
-    ...options, sortBy: state.sessionSort, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
+  const snapshot = sessionRowsApi.sessionListSnapshot({
+    ...period, sessions: displayedSessions(state.period, period)
+  }, {
+    ...options, trackStatus, sortBy: state.sessionSort, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
   });
-  if (Number(period?.totalTokens || 0) === 0) return [];
-  return modelRowsForPeriod(period);
+  if (!snapshot.rows.length && Number(period?.totalTokens || 0) !== 0) snapshot.rows = modelRowsForPeriod(period);
+  return snapshot;
 }
 
 const readAllTimeProjects = projectRowsApi.createPagedProjectReader(
@@ -8207,23 +8208,19 @@ function stopSessionStatusRepaint() {
   clearTimeout(sessionStatusRepaintTimer);
   sessionStatusRepaintTimer = null;
 }
-function scheduleSessionStatusRepaint(period, incompleteHint = '') {
+function renderSessionList(period, { incompleteHint = '', fromSearch = false } = {}) {
   stopSessionStatusRepaint();
-  const now = Date.now();
-  const sessions = [
-    ...Object.entries(displayedSessions(state.period, period) || {}).map(([key, session]) => window.TokenMonitorSessionLive.sessionWithActivity(period, key, session)),
-    ...Object.values(state.stats?.nativeSessions?.[state.period] || {})
-  ];
-  const next = window.TokenMonitorSessionLive.nextSessionStatusChangeAt(sessions, now);
-  if (!next) return;
+  const { rows, nextChangeAt } = projectSessionList(period);
+  const { stats, period: periodKey } = state;
+  state.sessionRowsCache = { stats, period: periodKey, rows };
+  renderRows(rows, { incompleteHint, fromSearch });
+  if (!nextChangeAt) return;
   sessionStatusRepaintTimer = setTimeout(() => {
     sessionStatusRepaintTimer = null;
     if (visibleStatsSurface() !== 'main' || state.breakdown !== 'session' || state.openSession) return;
-    const rows = sessionRowsForPeriod(period);
-    state.sessionRowsCache = { stats: state.stats, period: state.period, rows };
-    renderRows(rows, { incompleteHint });
-    scheduleSessionStatusRepaint(period, incompleteHint);
-  }, Math.min(60_000, Math.max(1_000, next - now + 50)));
+    if (state.stats !== stats || state.period !== periodKey) return;
+    renderSessionList(period, { incompleteHint });
+  }, Math.min(60_000, Math.max(1_000, nextChangeAt - Date.now() + 50)));
 }
 
 function renderHomeSessionModule(rows) {
@@ -9136,18 +9133,19 @@ function renderAppContent({ fromSearch = false } = {}) {
     }
     const projectStats = state.breakdown === 'project' && state.period === 'allTime'
       ? readAllTimeProjects(state.stats, state.settings) : state.stats;
-    const rows = projectStats === state.stats ? rowsForPeriod(period) : projectRowsForPeriod(projectStats.periods.allTime, projectStats);
-    state.sessionRowsCache = state.breakdown === 'session'
-      ? { stats: state.stats, period: state.period, rows }
-      : null;
     let incompleteHint = '';
     if (state.breakdown === 'project' && projectRowsApi.projectBreakdownIncomplete(projectStats, state.period)) {
       incompleteHint = 'projects.incomplete';
     } else if (state.breakdown === 'session' && sessionBreakdownIncomplete()) {
       incompleteHint = 'sessions.incomplete';
     }
-    renderRows(rows, { incompleteHint, fromSearch });
-    if (state.breakdown === 'session') scheduleSessionStatusRepaint(period, incompleteHint);
+    if (state.breakdown === 'session') {
+      renderSessionList(period, { incompleteHint, fromSearch });
+    } else {
+      state.sessionRowsCache = null;
+      const rows = projectStats === state.stats ? rowsForPeriod(period) : projectRowsForPeriod(projectStats.periods.allTime, projectStats);
+      renderRows(rows, { incompleteHint, fromSearch });
+    }
   }
   
   renderFloatingBubbleContent();
