@@ -153,6 +153,7 @@ function createCursorUsageSource({ sync, read, onChange, onError, signal, contex
               minIntervalMs: force ? 0 : typeof syncOptions.minIntervalMs === 'function'
                 ? syncOptions.minIntervalMs() : syncOptions.minIntervalMs,
               timeoutMs: syncOptions.timeoutMs ?? CURSOR_EXPLICIT_SYNC_TIMEOUT_MS,
+              onBackfillPending: () => { backfillPending = true; },
               onFailure: kind => {
                 if (backfill) {
                   backfillPending = true;

@@ -595,3 +595,22 @@ test('failed Full scan keeps cached usage and retries history after backoff unti
   await source.refresh();
   assert.deepEqual(calls, [true, true, true, false]);
 });
+
+test('partial Billing V2 coverage resumes on the next sync without retrying unrelated warnings', async t => {
+  const calls = [];
+  t.mock.method(cursorAuth, 'runCursorSync', async ({ backfill }) => {
+    calls.push(backfill);
+    return { synced: true, error: calls.length === 1
+      ? 'account: Cursor Billing V2 backfill incomplete; checked coverage ...; still pending ...'
+      : 'Cursor legacy usage refresh failed; kept Billing V2 usage' };
+  });
+  const { maybeSyncCursor } = createCursorSelfSync({ selfSyncThrottle: createSelfSyncThrottle() });
+  const source = createCursorUsageSource({ context, signal: new AbortController().signal,
+    sync: options => maybeSyncCursor('cursor', undefined, options),
+    read: async () => snapshot()
+  });
+  assert.equal(await source.refresh({ force: true, backfill: true }), true);
+  await source.refresh({ minIntervalMs: 0 });
+  await source.refresh({ minIntervalMs: 0 });
+  assert.deepEqual(calls, [true, true, false]);
+});

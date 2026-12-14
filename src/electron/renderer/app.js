@@ -16436,7 +16436,7 @@ document.getElementById('fullUsageScanButton')?.addEventListener('click', async 
   status.textContent = '';
   try {
     const result = await window.tokenMonitor.scanFullUsage();
-    translate(status, `settings.fullScan.${result}`);
+    if (result !== 'done') translate(status, `settings.fullScan.${result}`);
   } catch (error) {
     console.log(`[refresh] full scan failed: ${error.message}`);
     translate(status, 'settings.fullScan.failed');

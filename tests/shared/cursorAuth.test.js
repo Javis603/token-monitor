@@ -655,3 +655,34 @@ test('Cursor sync includes lifecycle queueing in its timeout', async () => {
     { syncFailureStage: 'timeout' });
   await blocked;
 });
+
+test('aborting desktop import also stops its Keychain helper', { skip: process.platform !== 'darwin' }, async () => {
+  const { runCursorDesktopImport } = require('../../src/shared/providers/cursor/auth');
+  const { spawn } = require('node:child_process');
+  const controller = new AbortController();
+  let helper;
+  const script = `
+    const child = require('node:child_process').spawn('/bin/sleep', ['10'], { stdio: 'ignore' });
+    console.log(child.pid);
+  `;
+  const request = runCursorDesktopImport({
+    signal: controller.signal,
+    tokscaleCommand: () => ({ bin: process.execPath, prefixArgs: ['-e', script], env: process.env }),
+    spawn: (bin, args, options) => {
+      const child = spawn(bin, args, options);
+      child.stdout.once('data', data => {
+        helper = Number(data);
+        controller.abort();
+      });
+      return child;
+    }
+  });
+  try {
+    await assert.rejects(request, { name: 'AbortError' });
+    await waitFor(() => {
+      try { process.kill(helper, 0); return false; } catch (err) { return err.code === 'ESRCH'; }
+    });
+  } finally {
+    if (helper) try { process.kill(helper, 'SIGTERM'); } catch { /* already stopped */ }
+  }
+});

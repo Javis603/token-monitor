@@ -26,7 +26,7 @@ function createCursorSelfSync({ selfSyncThrottle }) {
     options.signal?.addEventListener('abort', cancelAttempt, { once: true });
     if (options.signal?.aborted) cancelAttempt();
     try {
-      await cursorAuth.runCursorSync({
+      const result = await cursorAuth.runCursorSync({
         discover: true,
         onCursorLoginChanged: options.onCursorLoginChanged,
         backfill: options.backfill === true,
@@ -36,6 +36,11 @@ function createCursorSelfSync({ selfSyncThrottle }) {
         terminationOptions: options.terminationOptions,
         onTerminationUnconfirmed: options.onTerminationUnconfirmed
       });
+      // Tokscale returns synced=true with a per-account warning for partial
+      // coverage. Keep the normal cadence and resume only unfinished history.
+      if (options.backfill && result?.error?.includes('Cursor Billing V2 backfill incomplete')) {
+        options.onBackfillPending?.();
+      }
       selfSyncThrottle.completeAttempt('cursor', attempt, false);
     } catch (err) {
       if (options.signal?.aborted) {

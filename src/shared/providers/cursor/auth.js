@@ -209,7 +209,10 @@ function runTokscaleSubcommand(args, {
   return new Promise((resolve, reject) => {
     const tokscaleCommand = resolveTokscaleCommand || require('../../collector').tokscaleCommand;
     const { bin, prefixArgs, env } = tokscaleCommand();
-    const child = spawnFn(bin, [...prefixArgs, 'cursor', ...args], { env, windowsHide: true });
+    // The macOS import starts `security`. Cancel both processes together so
+    // a pending Keychain request cannot outlive the import.
+    const killTree = process.platform === 'darwin' && args[0] === 'import-desktop';
+    const child = spawnFn(bin, [...prefixArgs, 'cursor', ...args], { env, windowsHide: true, detached: killTree });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -217,6 +220,7 @@ function runTokscaleSubcommand(args, {
     let terminalError = null;
     const termination = createSubprocessTermination(child, {
       ...(terminationOptions || {}),
+      killTree,
       onUnconfirmed() {
         const error = terminationUnconfirmedError(terminalError, `tokscale cursor ${args[0]}`);
         try { onTerminationUnconfirmed?.(error); } catch (_) {}
