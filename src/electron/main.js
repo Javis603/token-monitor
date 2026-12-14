@@ -7346,8 +7346,8 @@ function replaceMainWindow(bounds, options = {}) {
         return;
       }
     }
-    const wasFocused = old && !old.isDestroyed() ? old.isFocused() : false;
     if (process.platform === 'win32') transfer = { old, chrome: mainWindowChrome };
+    const wasFocused = old && !old.isDestroyed() ? old.isFocused() : false;
     // Build the new window first so total window count never drops to 0
     // (otherwise window-all-closed fires and quits the app on Windows).
     createWindow(bounds, {
@@ -7383,7 +7383,7 @@ function replaceMainWindow(bounds, options = {}) {
       focus: options.focus === true || (options.focus !== false && wasFocused)
     });
     if (process.platform === 'win32') await restoreRetainedWindowState(next, !options.collapsedFloatingBubble);
-  }).catch(error => {
+  }).catch(async error => {
     // The retained page can already have moved when native setup fails.
     // Keep the old host usable until the replacement is ready to take over.
     if (transfer && !transfer.old.isDestroyed()) {
@@ -7391,6 +7391,19 @@ function replaceMainWindow(bounds, options = {}) {
       mainWindowChrome = transfer.chrome;
       try { restoreRetainedWindowHost(mainWindow); }
       catch (restoreError) { console.warn(`[window] host rollback failed: ${restoreError.message}`); }
+      // Only an expanded host captured a viewport. The opposite direction
+      // keeps its snapshot for the next expansion attempt.
+      if (!transfer.chrome.collapsedFloatingBubble) {
+        if (epoch === mainWindowReplacementEpoch && options.collapsedFloatingBubble) {
+          floatingBubbleState.collapsed = false;
+          floatingBubbleState.side = null;
+          sendFloatingBubbleState();
+          try { if (applyNativeMaterial()) pushSettingsToRenderer(); }
+          catch (restoreError) { console.warn(`[window] material rollback failed: ${restoreError.message}`); }
+        }
+        try { await restoreRetainedWindowState(transfer.old); }
+        catch (restoreError) { console.warn(`[window] view rollback failed: ${restoreError.message}`); }
+      }
     }
     console.warn(`[window] host replacement failed: ${error.message}`);
   });

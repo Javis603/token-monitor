@@ -56,6 +56,7 @@ function fixture(state = {}) {
   };
   vm.createContext(context);
   vm.runInContext(functionSource('replaceMainWindow', 'function discardFailedDashboardWindow('), context);
+  vm.runInContext(functionSource('collapseFloatingBubble', 'function maybeCollapseFloatingBubble('), context);
   vm.runInContext(functionSource('expandFloatingBubble', 'function scheduleFloatingBubbleAutoCollapse('), context);
   return { context, old, creations };
 }
@@ -144,3 +145,39 @@ test('rapid requests keep only the latest host and wait for the preceding viewpo
   assert.equal(creations.length, 3);
   assert.equal(creations[2].bounds.width, 600);
 });
+
+for (const stage of ['create', 'reveal']) {
+  test(`failed collapse during ${stage} restores the expanded host, bubble state and viewport before retry`, async () => {
+    const { context, old } = fixture({ focused: true });
+    const plan = { side: 'left', expandedBounds: old.bounds, collapsedBounds: { width: 38, height: 50 } };
+    const create = context.createWindow;
+    const reveal = context.revealWindow;
+    const notified = [];
+    const restores = [];
+    context.sendFloatingBubbleState = () => notified.push(context.floatingBubbleState.collapsed);
+    context.restoreRetainedWindowHost = win => assert.equal(win, old);
+    context.restoreRetainedWindowState = async (win, restore = true) => { restores.push([win, restore]); };
+    context[stage === 'create' ? 'createWindow' : 'revealWindow'] = () => { throw Error(stage); };
+    for (let i = 0; i < 2; i++) {
+      context.collapseFloatingBubble(plan);
+      await context.mainWindowReplacementTask;
+      assert.equal(context.mainWindow, old);
+      assert.equal(context.mainWindowChrome.collapsedFloatingBubble, false);
+      assert.equal(context.floatingBubbleState.collapsed, false);
+      assert.equal(context.floatingBubbleState.side, null);
+      assert.equal(notified.at(-1), false);
+      assert.deepEqual(restores.splice(0), [[old, true]]);
+    }
+    context.createWindow = create;
+    context.revealWindow = reveal;
+    context.collapseFloatingBubble(plan);
+    await context.mainWindowReplacementTask;
+    assert.equal(context.floatingBubbleState.collapsed, true);
+    assert.equal(context.mainWindowChrome.collapsedFloatingBubble, true);
+    assert.equal(context.expandFloatingBubble({ focus: false }), true);
+    await context.mainWindowReplacementTask;
+    assert.equal(context.floatingBubbleState.collapsed, false);
+    assert.equal(context.mainWindowChrome.collapsedFloatingBubble, false);
+    assert.equal(context.mainWindow.webContents, old.webContents);
+  });
+}

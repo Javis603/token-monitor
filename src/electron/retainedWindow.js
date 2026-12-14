@@ -6,7 +6,8 @@
 // real BaseWindow (not a proxy): dialogs and fromWebContents still get its owner.
 /** @typedef {import('electron').BaseWindow} Host */
 /** @typedef {Host & { webContents: import('electron').WebContents }} PageHost */
-/** @type {WeakMap<Host, { view: import('electron').WebContentsView, owner: Host }>} */
+/** @typedef {{ view: import('electron').WebContentsView, owner: Host }} Page */
+/** @type {WeakMap<Host, Page>} */
 const entries = new WeakMap();
 const { afterVisiblePaint, captureWindowViewState, restoreWindowViewState } = require('./renderer/windowViewState');
 
@@ -22,8 +23,32 @@ function createRetainedWindow({ BaseWindow, WebContentsView }, options, previous
   const { webPreferences = {}, ...windowOptions } = options;
   const win = /** @type {PageHost} */ (new BaseWindow(windowOptions));
   const retained = previous && entries.get(previous);
-  const entry = retained || { view: new WebContentsView({ webPreferences }), owner: win };
-  if (!retained) {
+  let page;
+  try {
+    page = retained || { view: new WebContentsView({ webPreferences }), owner: win };
+    bindRetainedWindow(win, page, !retained, beforeReveal);
+    return win;
+  } catch (error) {
+    // The caller has no reference to this host until construction returns.
+    // A native attach can also throw after moving the view.
+    try {
+      if (retained && previous) restoreRetainedWindowHost(previous);
+      else if (page && !page.view.webContents.isDestroyed()) page.view.webContents.close();
+    } finally {
+      if (!win.isDestroyed()) win.destroy();
+    }
+    throw error;
+  }
+}
+
+/**
+ * @param {PageHost} win
+ * @param {Page} entry
+ * @param {boolean} newPage
+ * @param {((win: Host) => void) | undefined} beforeReveal
+ */
+function bindRetainedWindow(win, entry, newPage, beforeReveal) {
+  if (newPage) {
     entry.view.webContents.on('page-title-updated', (_event, title) => {
       if (entry.owner && !entry.owner.isDestroyed()) entry.owner.setTitle(title);
     });
@@ -33,8 +58,8 @@ function createRetainedWindow({ BaseWindow, WebContentsView }, options, previous
   }
   const { view } = entry;
   view.setBackgroundColor('#00000000');
-  win.contentView.addChildView(view);
   entry.owner = win;
+  win.contentView.addChildView(view);
   if (view.webContents.getTitle()) win.setTitle(view.webContents.getTitle());
   entries.set(win, entry);
   // The desktop host's document-window contract; BaseWindow has no primary page.
@@ -85,12 +110,11 @@ function createRetainedWindow({ BaseWindow, WebContentsView }, options, previous
     timer = setTimeout(reveal, REVEAL_FALLBACK_MS);
     view.webContents.executeJavaScript(`(${afterVisiblePaint.toString()})()`).then(reveal, reveal);
   });
+  resize();
   win.once('closed', () => {
     entries.delete(win);
     if (entry.owner === win && !view.webContents.isDestroyed()) view.webContents.close();
   });
-  resize();
-  return win;
 }
 
 /** @param {Host} win */
@@ -98,7 +122,7 @@ function restoreRetainedWindowHost(win) {
   const entry = entries.get(win);
   if (!entry || entry.owner === win) return;
   const failed = entry.owner;
-  win.contentView.addChildView(entry.view);
+  if (!win.contentView.children.includes(entry.view)) win.contentView.addChildView(entry.view);
   entry.owner = win;
   // Closing the failed host must not close the page it just handed back.
   if (!failed.isDestroyed()) failed.destroy();
