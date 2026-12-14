@@ -25,9 +25,9 @@ npm install -g token-monitor-cli
 tm
 ```
 
-**Using one machine?** Choose **Agent + Hub** and keep the Hub local. Setup saves your choices and exits. Run `tm` again to open the dashboard, then press **Tab** to switch between your device and the Hub.
+For one machine, quit the desktop widget, choose **Agent + Hub** and keep the Hub local. Setup saves and exits. Run `tm` again to open the dashboard.
 
-Quit the Token Monitor desktop widget before starting a local Agent. The first scan may download a pinned Tokscale build from GitHub Releases. The CLI verifies its SHA-256 and caches it locally.
+The first scan may download and verify Tokscale from GitHub Releases.
 
 ![Agent dashboard showing a 30-day token trend, top tools and models, recent sessions and remaining limits](https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/cli-agent.png)
 
@@ -39,11 +39,11 @@ Quit the Token Monitor desktop widget before starting a local Agent. The first s
 | **Agent** | Each additional machine | Scans local usage and sends it to your Hub. |
 | **Hub** | A dedicated server | Receives reports without scanning the server. |
 
-For multiple machines, run one Hub, enable network access and set a shared secret. On each additional machine, run `tm setup`, choose **Agent**, then enter the Hub URL, the same secret and a unique device ID. Save and run `tm` to start the Agent. Use a trusted private network or an HTTPS proxy. Without a secret, the Hub listens only on localhost.
+For multiple machines, enable network access on one Hub and set a shared secret. Use a trusted private network or HTTPS proxy. On each additional machine, choose **Agent** in `tm setup`, enter the Hub URL, secret and a unique device ID, then run `tm`.
 
 ![Hub dashboard ranking six devices by token usage, with last sync times and activity](https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/cli-hub.png)
 
-*Both previews use sample data.* The Hub ranks devices by tokens for the selected period. The dots show how recently each device reported. A half circle marks a stale report, and an empty circle marks one at least a day old.
+*Both dashboards show sample data.*
 
 ## Commands
 
@@ -60,7 +60,9 @@ For multiple machines, run one Hub, enable network access and set a shared secre
 | `tm update --check` / `tm update` | Check for or install a newer release. |
 | `tm --help` / `tm --version` | Show help or the installed version. |
 
-If another tool uses `tm`, use `token-monitor-cli` instead. `tm version` and `tm -v` also print the version.
+If another tool uses `tm`, use `token-monitor-cli` instead.
+
+**Agent + Hub** starts with `tm`. The commands `tm doctor`, `tm preview`, `tm once` and `tm run` use standalone Agent settings and never start the local Hub.
 
 ## Dashboard shortcuts
 
@@ -72,17 +74,15 @@ If another tool uses `tm`, use `token-monitor-cli` instead. `tm version` and `tm
 | `b` / `c` | Toggle panel borders or switch between filled and line charts. |
 | `q` | Quit and restore the terminal. In combined mode this stops both services. |
 
-Widen or enlarge the terminal to see more detail. History shows daily totals for Today and Month, and monthly totals for Total. Quota timers count down to reset. Costs are estimates at API rates. A trailing `+ ?` means some tokens have no known price and are excluded from the estimate.
+Costs are estimates at API rates. `+ ?` marks tokens excluded because their price is unknown.
 
 ## Settings and privacy
 
-**Session titles are private by default.** The Hub must allow title sync and each Agent must opt in. Agent + Hub sends local usage over loopback and keeps its sharing choice separate from the standalone Agent. An explicit `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both choices in combined mode.
+Use `tm settings` to choose tools, control collection or change Hub settings. **Session titles are private by default.** Sharing requires permission from the Hub and consent from each Agent. In combined mode, `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both choices.
 
-The standalone Agent remembers your sharing choice for a specific Hub URL and device ID. Changing either in `tm setup` or `tm settings` resets that choice. If a flag or environment variable temporarily changes either value, saved consent is ignored for that run. It applies again when both original values return.
+Standalone consent applies to one Hub URL and device ID. Saving a change to either resets consent. A temporary override suspends saved consent for that run.
 
-**Even a temporary device ID change can remove stored titles.** If title sharing was active, the Agent asks the original Hub to stop sharing for the old device ID. When the Hub processes that request, it removes the titles stored for that device. Switching back to the original ID does not restore them.
-
-Use `tm settings` to manage tracked tools, file watching, limits, history, project statistics, session archives and WSL scanning on Windows. The Hub has its own connection settings. For **Agent + Hub**, start both with `tm`. The commands `tm doctor`, `tm preview`, `tm once` and `tm run` use the separate Agent settings and do not start the local Hub.
+**Changing the device ID, even temporarily, can delete previously shared titles from the original Hub.** Switching back does not restore them. [Title cleanup guide](https://github.com/Javis603/token-monitor/blob/main/docs/headless-agent.md#title-sync-state-and-migration)
 
 ### Configuration and storage
 
@@ -96,14 +96,12 @@ Flags take priority over environment variables, then saved settings. The npm CLI
 
 The Hub stores its database in `hub/devices.sqlite` under this directory. Set `TOKEN_MONITOR_SHARED_DIR` to override the data directory.
 
-Without a saved role, `tm` recognizes an Agent by its saved profile or Hub URL, and a Hub by its host, port, data file or nonempty default database. A secret alone cannot identify the role. If both or neither match, an interactive terminal asks you to choose. For unattended use, specify the role explicitly.
-
 ## Updates
 
-Stop the Agent and Hub and back up your Hub database before updating. Keep settings and databases outside the global `token-monitor-cli` package directory. npm can replace that directory during an update. The default data directory is separate.
+Stop the Agent and Hub, back up your Hub database, then run `tm update`. Restart the processes you stopped, using your service manager for background services.
 
-Run `tm update` to install npm’s `latest` version. Restart each Agent and Hub you stopped. Use the service manager for background services and the original launch command for foreground processes.
+Keep data outside the global package directory, which npm may replace. The default data directory is separate.
 
-Interactive dashboards check for updates 15 seconds after launch, then every two hours while current or hourly when an update is available. Set `TOKEN_MONITOR_UPDATE_CHECK=0` or `NO_UPDATE_NOTIFIER=1` to disable checks. Plain logs, non-interactive runs and one-shot commands skip automatic checks.
+Set `TOKEN_MONITOR_UPDATE_CHECK=0` to disable dashboard update checks.
 
 [GitHub](https://github.com/Javis603/token-monitor) · [Headless setup and environment variables](https://github.com/Javis603/token-monitor/blob/main/docs/headless-agent.md) · [Report an issue](https://github.com/Javis603/token-monitor/issues)

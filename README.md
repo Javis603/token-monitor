@@ -29,7 +29,7 @@
     <img src=".github/assets/demo.gif">
 </div>
 
-<p align="center"><a href="docs/cli-npm.md">Terminal · Token Monitor CLI</a></p>
+<p align="center"><a href="docs/cli-npm.md">Token Monitor CLI</a></p>
 
 ## What is Token Monitor?
 
@@ -155,35 +155,6 @@ Token usage, AI Tool Limits and session details from the AI coding tools and pro
 </tr>
 </table>
 
-## Why Token Monitor?
-
-Most usage monitors are useful on the machine they run on. Token Monitor is built for multi-device work: each device watches its own local logs, sends summary updates to your hub, and every connected widget sees token changes almost immediately.
-
-## Quick Install
-
-### Desktop app
-
-On macOS, install through the official [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor):
-
-```bash
-brew install --cask token-monitor
-```
-
-Or download the app for macOS, Windows, or Linux from [GitHub Releases](https://github.com/Javis603/token-monitor/releases).
-
-Launch the app to start tracking this device locally, with no hub setup required. See [Installation](#installation) for full details.
-
-### Terminal · Node.js 22.22.0+
-
-```sh
-npm install -g token-monitor-cli
-tm
-```
-
-For one machine, choose **Agent + Hub** to track local usage. Quit the desktop widget first. Once setup saves and exits, run `tm` again. Press **Tab** to switch dashboards.
-
-For multiple machines, run **Hub** on a server and **Agent** on each machine that reports usage. [CLI guide](docs/cli-npm.md)
-
 <details>
 <summary>Agent and Hub dashboards</summary>
 
@@ -192,6 +163,25 @@ For multiple machines, run **Hub** on a server and **Agent** on each machine tha
 ![Hub](.github/assets/cli-hub.png)
 
 </details>
+
+## Why Token Monitor?
+
+Most usage monitors are useful on the machine they run on. Token Monitor is built for multi-device work: each device watches its own local logs, sends summary updates to your hub, and every connected widget sees token changes almost immediately.
+
+## Quick Install
+
+**Desktop app** · [Download for macOS, Windows or Linux](https://github.com/Javis603/token-monitor/releases), or use Homebrew on macOS.
+
+```sh
+brew install --cask token-monitor
+```
+
+**Command line** · Requires [Node.js](https://nodejs.org/en/download) 22.22.0 or later. [CLI guide](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+tm
+```
 
 ## Features
 
@@ -419,16 +409,9 @@ On each Mac signed into the same Apple ID, choose **iCloud Drive** in Settings �
 
 ### Headless agent
 
-On a server, SSH host or WSL without the desktop widget, install the CLI with Node.js 22.22.0 or later.
+On a server, SSH host or WSL without the desktop widget, [install the CLI](docs/cli-npm.md#quick-start) and run `tm setup`. Choose **Agent**. Enter the Hub URL, shared secret and a unique device ID. Save, then run `tm` to start reporting usage.
 
-```sh
-npm install -g token-monitor-cli
-tm setup
-```
-
-Choose **Agent**. Enter the Hub URL, shared secret and a unique device ID. Save, then run `tm` to start reporting usage.
-
-See [docs/headless-agent.md](docs/headless-agent.md) for running it as a service, updating, uninstalling, and troubleshooting. For SQLite-backed tools inside WSL, follow the [WSL SQLite setup](docs/wsl-sqlite-setup.md).
+[Agent guide](docs/headless-agent.md) · [WSL SQLite setup](docs/wsl-sqlite-setup.md)
 
 ## App data
 
@@ -501,7 +484,7 @@ This archive only covers days Token Monitor has already observed; data deleted b
 There are two places to configure Token Monitor; day-to-day use only needs the first:
 
 - **Widget (GUI)** — click the `⚙` button in the bottom-right corner. Sections, in order: General (language, launch at login, updates, network proxy), Main (view order, Home modules, default usage range, and display currency), Window (window behavior, menu bar and floating-bubble layout, tray mode, Edge Dock and Notch Panel, shortcut), Appearance (theme, glass, text size, and colours), Collection (tracked tools, collection cadence, Preserve deleted session usage, WSL scanning, data export, model aliases and pricing), AI Tool Limits (provider selection, limits, and credentials), Subscriptions (plans, renewals, custom services, top-ups, and API value), Multi-device Sync (sync method, saved Hubs, device map, and Additional sync), and Plugins (experimental). The `⇧` button in the title bar cycles the window behavior.
-- **Headless agent & hub** — Use `tm setup` to choose a role or `tm settings` to edit it. Save and restart `tm` to apply changes. [CLI guide](docs/cli-npm.md)
+- **Headless agent & hub** — Use `tm setup` to choose a role or `tm settings` to edit it. Save and restart `tm` to apply changes.
 
 See the [configuration reference](docs/configuration.md) for every setting and all environment variables.
 

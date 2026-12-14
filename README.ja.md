@@ -29,7 +29,7 @@
     <img src=".github/assets/demo.gif">
 </div>
 
-<p align="center"><a href="docs/cli-npm.md">ターミナル · Token Monitor CLI</a></p>
+<p align="center"><a href="docs/cli-npm.md">Token Monitor CLI</a></p>
 
 ## Token Monitor とは
 
@@ -155,35 +155,6 @@ Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 56+ 種類�
 </tr>
 </table>
 
-## Token Monitor を使う理由
-
-多くの使用量モニターは、実行しているマシン上でのみ役立ちます。Token Monitor はマルチデバイス作業のために設計されています。各デバイスがローカルログを監視し、hub にサマリーを送信すると、接続されたすべてのウィジェットがトークンの変化をほぼリアルタイムで確認できます。
-
-## クイックインストール
-
-### デスクトップアプリ
-
-macOS では公式の [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) からインストールできます：
-
-```bash
-brew install --cask token-monitor
-```
-
-または [GitHub Releases](https://github.com/Javis603/token-monitor/releases) から macOS、Windows、Linux 向けのアプリをダウンロードできます。
-
-アプリを起動すると、このデバイスのローカル使用量の追跡が始まります。hub の設定は不要です。詳しくは[インストール](#インストール)をご覧ください。
-
-### ターミナル · Node.js 22.22.0+
-
-```sh
-npm install -g token-monitor-cli
-tm
-```
-
-1 台で使う場合は、デスクトップウィジェットを終了し、**Agent + Hub** を選択してローカルの使用量を記録します。設定を保存してセットアップが終了したら、もう一度 `tm` を実行します。**Tab** でダッシュボードを切り替えられます。
-
-複数台で使う場合は、サーバーで **Hub** を、使用量を送信する各デバイスで **Agent** を実行します。 [CLI ガイド](docs/cli-npm.md)
-
 <details>
 <summary>Agent と Hub のダッシュボードを見る</summary>
 
@@ -192,6 +163,25 @@ tm
 ![Hub](.github/assets/cli-hub.png)
 
 </details>
+
+## Token Monitor を使う理由
+
+多くの使用量モニターは、実行しているマシン上でのみ役立ちます。Token Monitor はマルチデバイス作業のために設計されています。各デバイスがローカルログを監視し、hub にサマリーを送信すると、接続されたすべてのウィジェットがトークンの変化をほぼリアルタイムで確認できます。
+
+## クイックインストール
+
+**デスクトップ版**　[macOS・Windows・Linux 版をダウンロード](https://github.com/Javis603/token-monitor/releases)。macOS では Homebrew でもインストールできます。
+
+```sh
+brew install --cask token-monitor
+```
+
+**コマンドライン版**　[Node.js](https://nodejs.org/en/download) 22.22.0 以降が必要です。 [CLI ガイド](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+tm
+```
 
 ## 機能
 
@@ -418,16 +408,9 @@ npx wrangler deploy
 
 ### Headless agent
 
-デスクトップウィジェットを使わないサーバー、SSH ホスト、WSL では、Node.js 22.22.0 以降で CLI をインストールします。
+デスクトップウィジェットを使わないサーバー、SSH ホスト、WSL では、[CLI をインストール](docs/cli-npm.md#quick-start)して `tm setup` を実行します。 **Agent** を選択し、Hub の URL、共有シークレット、固有のデバイス ID を入力します。保存後に `tm` を実行すると使用量の送信が始まります。
 
-```sh
-npm install -g token-monitor-cli
-tm setup
-```
-
-**Agent** を選択し、Hub の URL、共有シークレット、固有のデバイス ID を入力します。保存後に `tm` を実行すると使用量の送信が始まります。
-
-サービスとしての実行、更新、アンインストール、トラブルシューティングは [docs/headless-agent.md](docs/headless-agent.md) を参照してください。WSL 内の SQLite ベースのツールは [WSL SQLite セットアップ](docs/wsl-sqlite-setup.md) に従ってください。
+[Agent ガイド](docs/headless-agent.md) · [WSL SQLite の設定](docs/wsl-sqlite-setup.md)
 
 ## アプリデータ
 
@@ -498,7 +481,7 @@ npm run pack         # インストーラーなしのアプリディレクトリ
 Token Monitor の設定は 2 か所にあります。日常利用に必要なのは前者だけです。
 
 - **ウィジェット (GUI)** — 右下の `⚙` ボタンで開きます。セクションは順に：一般（言語、ログイン時に起動、アップデート、ネットワークプロキシ）、メイン画面（ビューの順序、ホームモジュール、既定の使用量範囲と表示通貨）、ウィンドウ（ウィンドウ動作、メニューバー／フローティングバブルのレイアウト、トレイモード、エッジドックとノッチパネル、ショートカット）、外観（テーマ、ガラス、文字サイズとカラー）、収集（追跡ツール、収集間隔、削除されたセッション使用量を保持、WSL スキャン、データエクスポート、モデルの別名と価格）、AI ツール制限（プロバイダー選択、制限、認証情報）、サブスクリプション（プラン、更新日、カスタムサービス、チャージ、API 価値）、マルチデバイス同期（同期方法、保存済みの Hub、デバイスマップ、追加同期）、プラグイン（実験的）。タイトルバーの `⇧` ボタンでウィンドウ動作を切り替えます。
-- **Headless agent と hub** — `tm setup` で役割を選び、`tm settings` で設定を変更できます。保存後に `tm` を再起動すると変更が反映されます。 [CLI ガイド](docs/cli-npm.md)
+- **Headless agent と hub** — `tm setup` で役割を選び、`tm settings` で設定を変更できます。保存後に `tm` を再起動すると変更が反映されます。
 
 すべての設定と環境変数の詳細は [設定リファレンス](docs/configuration.md) を参照してください。
 

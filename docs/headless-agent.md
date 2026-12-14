@@ -47,10 +47,10 @@ Run **one collector at a time** per user environment. Quit the desktop app befor
 
 ## Requirements
 
-- Node.js 22.22.0 or newer, plus npm and git.
+- Node.js 22.22.0 or later and npm. Only source installs require Git.
 - A running hub the agent can reach: the in-widget hub, a Node hub, or a Cloudflare Worker (see [Multi-device sync](../README.md#multi-device-sync)), with its URL and shared secret.
 
-## Install
+## Install from source
 
 ```bash
 node --version   # must report v22.22.0 or newer
@@ -149,7 +149,7 @@ On a Windows desktop, the widget is usually the better choice.
 
 For a standalone Agent without a long-running process, run `tm once` (Git checkout: `npm run agent:once`) from a scheduler such as cron instead. Each run does a full scan, so updates arrive only as often as the schedule fires.
 
-## Update
+## Update a Git checkout
 
 Stop the agent or its service first: `npm ci` replaces `node_modules`, including the tokscale binary the agent runs.
 

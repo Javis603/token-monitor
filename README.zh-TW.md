@@ -29,7 +29,7 @@
     <img src=".github/assets/demo.gif">
 </div>
 
-<p align="center"><a href="docs/cli-npm.md">終端機 · Token Monitor CLI</a></p>
+<p align="center"><a href="docs/cli-npm.md">Token Monitor CLI</a></p>
 
 ## 什麼是 Token Monitor？
 
@@ -155,35 +155,6 @@
 </tr>
 </table>
 
-## 為什麼要用 Token Monitor？
-
-大多數用量監控工具只在它執行的那台機器上有用。Token Monitor 是為多裝置工作流而設計的：每台裝置監看自己的本機紀錄、把摘要更新送到你的 hub，每個連線中的小工具幾乎都能即時看到 Token 變化。
-
-## 快速安裝
-
-### 桌面版
-
-macOS 可透過官方 [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) 安裝：
-
-```bash
-brew install --cask token-monitor
-```
-
-也可從 [GitHub Releases](https://github.com/Javis603/token-monitor/releases) 下載 macOS、Windows 或 Linux 版 App。
-
-啟動 App 即可開始追蹤這台裝置的本機用量，無需設定 hub。完整說明請見[安裝](#安裝)。
-
-### 終端機 · Node.js 22.22.0+
-
-```sh
-npm install -g token-monitor-cli
-tm
-```
-
-只用一台電腦時，先結束桌面小工具，再選 **Agent + Hub** 追蹤本機用量。設定儲存後會自動退出，再執行一次 `tm` 即可啟動。按 **Tab** 切換儀表板。
-
-有多台裝置時，在伺服器執行 **Hub**，在各台需要回報用量的裝置執行 **Agent**。 [CLI 指南](docs/cli-npm.md)
-
 <details>
 <summary>預覽 Agent 與 Hub 儀表板</summary>
 
@@ -192,6 +163,25 @@ tm
 ![Hub](.github/assets/cli-hub.png)
 
 </details>
+
+## 為什麼要用 Token Monitor？
+
+大多數用量監控工具只在它執行的那台機器上有用。Token Monitor 是為多裝置工作流而設計的：每台裝置監看自己的本機紀錄、把摘要更新送到你的 hub，每個連線中的小工具幾乎都能即時看到 Token 變化。
+
+## 快速安裝
+
+**桌面版**　[下載 macOS、Windows 或 Linux 版](https://github.com/Javis603/token-monitor/releases)，也可在 macOS 使用 Homebrew 安裝。
+
+```sh
+brew install --cask token-monitor
+```
+
+**命令列版**　需要 [Node.js](https://nodejs.org/en/download) 22.22.0 以上版本。 [CLI 指南](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+tm
+```
 
 ## 功能特色
 
@@ -418,16 +408,9 @@ npx wrangler deploy
 
 ### Headless agent
 
-在沒有桌面小工具的伺服器、SSH 主機或 WSL 中，使用 Node.js 22.22.0 以上版本安裝 CLI。
+在沒有桌面小工具的伺服器、SSH 主機或 WSL 中，[安裝 CLI](docs/cli-npm.md#quick-start) 後執行 `tm setup`。選擇 **Agent**，輸入 Hub 網址、共用密鑰和不重複的裝置 ID。儲存後執行 `tm` 開始回報用量。
 
-```sh
-npm install -g token-monitor-cli
-tm setup
-```
-
-選擇 **Agent**，輸入 Hub 網址、共用密鑰和不重複的裝置 ID。儲存後執行 `tm` 開始回報用量。
-
-以服務方式執行、更新、移除與疑難排解，請見 [docs/headless-agent.zh-TW.md](docs/headless-agent.zh-TW.md)。WSL 內的 SQLite 工具請依照 [WSL SQLite 指南](docs/wsl-sqlite-setup.zh-TW.md)。
+[Agent 指南](docs/headless-agent.zh-TW.md) · [WSL SQLite 設定](docs/wsl-sqlite-setup.zh-TW.md)
 
 ## App 資料
 
@@ -498,7 +481,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
 設定分兩處，日常使用只需要前者：
 
 - **小工具（GUI）**——點右下角的 `⚙` 開啟，分區依序為：一般（語言、登入啟動、更新、網路代理）、主畫面（檢視排序、首頁模組、預設用量範圍與顯示幣別）、視窗（視窗行為、選單列與懸浮小窗排版、托盤模式、側邊欄與瀏海面板、快捷鍵）、外觀（主題、玻璃、文字大小與顏色）、採集（追蹤的工具、採集頻率、保留已刪除會話用量、WSL 掃描、資料匯出、模型別名與單價）、AI 工具額度（供應商選擇、額度與憑證）、訂閱資料（方案、續費、自訂服務、儲值與 API 價值）、多裝置同步（同步方式、已儲存的 Hub、裝置地圖與額外同步）、外掛（實驗性）。標題列的 `⇧` 鈕可循環切換視窗行為。
-- **無頭代理與 hub** — 用 `tm setup` 選擇角色，用 `tm settings` 修改設定。儲存後重新啟動 `tm` 即可套用。 [CLI 指南](docs/cli-npm.md)
+- **無頭代理與 hub** — 用 `tm setup` 選擇角色，用 `tm settings` 修改設定。儲存後重新啟動 `tm` 即可套用。
 
 每一項設定與所有環境變數的完整說明，請見[設定參考文件](docs/configuration.md)。
 

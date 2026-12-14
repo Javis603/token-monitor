@@ -35,10 +35,10 @@ npm 版不会自动复制 Hub 数据库。首次启动前，请先备份数据�
 
 ## 前置条件
 
-- Node.js 22.22.0 或更高版本，以及 npm 和 git。
+- Node.js 22.22.0 或更高版本及 npm。只有从源码安装才需要 Git。
 - 一个 agent 能访问到的 hub：widget 内置 hub、Node hub 或 Cloudflare Worker（见 [多设备同步](../README.zh-CN.md#多设备同步)），并准备好它的 URL 与共享密钥。
 
-## 安装
+## 从源码安装
 
 ```bash
 node --version   # 必须是 v22.22.0 或更高
@@ -131,7 +131,7 @@ tm run
 
 如果独立 Agent 无法常驻运行，可以改为用 cron 等调度器定时运行 `tm once`（Git 源码：`npm run agent:once`）。每次都会完整扫描，因此更新频率取决于定时间隔。
 
-## 更新
+## 更新 Git 源码
 
 先停止 agent 或其服务：`npm ci` 会替换 `node_modules`，包括 agent 正在使用的 tokscale 二进制。
 

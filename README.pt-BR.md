@@ -29,7 +29,7 @@
     <img src=".github/assets/demo.gif">
 </div>
 
-<p align="center"><a href="docs/cli-npm.md">Terminal · Token Monitor CLI</a></p>
+<p align="center"><a href="docs/cli-npm.md">Token Monitor CLI</a></p>
 
 ## O que é o Token Monitor?
 
@@ -155,35 +155,6 @@ Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramenta
 </tr>
 </table>
 
-## Por que o Token Monitor?
-
-A maioria dos monitores de uso só é útil na máquina em que roda. O Token Monitor foi feito para o trabalho multidispositivo: cada dispositivo observa seus próprios registros locais, envia resumos ao seu hub e todos os widgets conectados veem as mudanças de tokens quase imediatamente.
-
-## Instalação rápida
-
-### Aplicativo para desktop
-
-No macOS, instale pelo [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) oficial:
-
-```bash
-brew install --cask token-monitor
-```
-
-Ou baixe o app para macOS, Windows ou Linux nas [GitHub Releases](https://github.com/Javis603/token-monitor/releases).
-
-Abra o app para começar a acompanhar o uso local deste dispositivo, sem configurar um hub. Veja os detalhes em [Instalação](#instalação).
-
-### Terminal · Node.js 22.22.0+
-
-```sh
-npm install -g token-monitor-cli
-tm
-```
-
-Para acompanhar o uso em uma única máquina, feche o widget e escolha **Agent + Hub**. Depois de salvar as configurações e sair do assistente, execute `tm` novamente. Pressione **Tab** para alternar entre os painéis.
-
-Para usar várias máquinas, execute o **Hub** no servidor e o **Agent** em cada dispositivo que envia dados de uso. [Guia da CLI](docs/cli-npm.md)
-
 <details>
 <summary>Ver os painéis do Agent e do Hub</summary>
 
@@ -192,6 +163,25 @@ Para usar várias máquinas, execute o **Hub** no servidor e o **Agent** em cada
 ![Hub](.github/assets/cli-hub.png)
 
 </details>
+
+## Por que o Token Monitor?
+
+A maioria dos monitores de uso só é útil na máquina em que roda. O Token Monitor foi feito para o trabalho multidispositivo: cada dispositivo observa seus próprios registros locais, envia resumos ao seu hub e todos os widgets conectados veem as mudanças de tokens quase imediatamente.
+
+## Instalação rápida
+
+**Aplicativo** · [Baixe para macOS, Windows ou Linux](https://github.com/Javis603/token-monitor/releases) ou use o Homebrew no macOS.
+
+```sh
+brew install --cask token-monitor
+```
+
+**Linha de comando** · Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior. [Guia da CLI](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+tm
+```
 
 ## Recursos
 
@@ -417,16 +407,9 @@ Em cada Mac com login no mesmo Apple ID, escolha **iCloud Drive** em Configuraç
 
 ### Agente headless
 
-Em servidores, hosts SSH ou no WSL sem o widget, instale a CLI com o Node.js 22.22.0 ou posterior.
+Em servidores, hosts SSH ou no WSL sem o widget, [instale a CLI](docs/cli-npm.md#quick-start) e execute `tm setup`. Escolha **Agent** e informe a URL do Hub, o segredo compartilhado e um ID exclusivo para o dispositivo. Salve e execute `tm` para começar a enviar os dados de uso.
 
-```sh
-npm install -g token-monitor-cli
-tm setup
-```
-
-Escolha **Agent** e informe a URL do Hub, o segredo compartilhado e um ID exclusivo para o dispositivo. Salve e execute `tm` para começar a enviar os dados de uso.
-
-Veja [docs/headless-agent.md](docs/headless-agent.md) para executá-lo como serviço, atualizar, desinstalar e solucionar problemas. Para ferramentas com backend SQLite dentro do WSL, siga a [configuração do WSL com SQLite](docs/wsl-sqlite-setup.md).
+[Guia do Agent](docs/headless-agent.md) · [Configuração do SQLite no WSL](docs/wsl-sqlite-setup.md)
 
 ## Dados do app
 
@@ -497,7 +480,7 @@ Este arquivo cobre apenas os dias que o Token Monitor já observou; dados exclu�
 Há dois lugares para configurar o Token Monitor; o uso no dia a dia precisa apenas do primeiro:
 
 - **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (planos, renovações, serviços personalizados, recargas e valor de API), Sincronização multidispositivo (método de sincronização, Hubs salvos, mapa de dispositivos e Sincronização adicional) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
-- **Agente headless e hub** — Use `tm setup` para escolher o modo e `tm settings` para editar as configurações. Salve e reinicie o `tm` para aplicar as alterações. [Guia da CLI](docs/cli-npm.md)
+- **Agente headless e hub** — Use `tm setup` para escolher o modo e `tm settings` para editar as configurações. Salve e reinicie o `tm` para aplicar as alterações.
 
 Consulte a [referência de configuração](docs/configuration.md) para ver todas as configurações e todas as variáveis de ambiente.
 
