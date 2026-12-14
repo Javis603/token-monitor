@@ -2383,9 +2383,9 @@ function animateBreakdownFrom(snapshot, { duration = 420, synchronized = false }
     el.textContent = formatDetailTokens(motion.target);
     el.dataset.motionValue = String(motion.target);
   }
-  // Large session lists have no row or bar motion. Their visible readings
-  // can measure both endpoints together without moving the rows underneath.
-  const rollBatch = animateLayout ? null : [];
+  // Install row transforms before measuring glyphs so each roll starts in
+  // its row's animated position. All visible readings share both layout passes.
+  const rollBatch = [];
   let enteringIndex = 0;
   for (const row of motionRows) {
     // Show the zero placeholder immediately. Tweening from a previous reading
@@ -2437,7 +2437,7 @@ function animateBreakdownFrom(snapshot, { duration = 420, synchronized = false }
     animateReading();
     enteringIndex += 1;
   }
-  if (rollBatch?.length) startRowNumberRolls(rollBatch);
+  if (rollBatch.length) startRowNumberRolls(rollBatch);
 }
 
 function periodBreakdownMotionDuration() {
