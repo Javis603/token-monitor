@@ -17,6 +17,7 @@ const {
   usageConfigFingerprint,
   usageConfigFromSettings
 } = require('../../src/electron/runtimeConfig');
+const { collectionSchedule } = require('../../src/electron/settings/collection.mts');
 const { alibabaVariant } = require('../../src/shared/providers/alibaba/limits');
 const { clineApiKey } = require('../../src/shared/providers/cline/limits');
 
@@ -68,19 +69,10 @@ test('the headless agent defaults WSL scanning off and honors env and CLI opt-in
   assert.equal(resolve(['--wslScan=false'], { TOKEN_MONITOR_WSL_SCAN: '1' }), false);
 });
 
-function fingerprintContext(settings) {
-  const mode = settings.collectionMode;
-  return {
-    intervalMs: mode === 'smart' ? 10 * 60 * 1000 : settings.collectionIntervalMs,
-    historyIntervalMs: settings.historyIntervalMs,
-    watchEnabled: mode !== 'interval',
-    watchTriggersCollection: mode === 'live',
-    intervalRequiresActivity: mode === 'smart'
-  };
-}
-
 function fingerprintForSettings(settings) {
-  return usageConfigFingerprint(usageConfigFromSettings(settings, fingerprintContext(settings)));
+  return usageConfigFingerprint(usageConfigFromSettings(settings, {
+    ...collectionSchedule(settings), historyIntervalMs: settings.historyIntervalMs
+  }));
 }
 
 test('all-time dates are normalized before entering the usage runtime', () => {
@@ -158,8 +150,8 @@ test('every usage structural setting maps to an effective fingerprint change', (
     customScanPaths: { customScanPaths: { claude: [path.resolve('tmp', 'claude-sessions')] } },
     allTimeSince: { allTimeSince: '2025-01-01' },
     collectionIntervalMs: {
-      previous: { collectionMode: 'fixed' },
-      next: { collectionMode: 'fixed', collectionIntervalMs: 15 * 60 * 1000 }
+      previous: { collectionMode: 'interval' },
+      next: { collectionMode: 'interval', collectionIntervalMs: 15 * 60 * 1000 }
     },
     collectionMode: { collectionMode: 'live' },
     historyEnabled: { historyEnabled: false },

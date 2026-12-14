@@ -521,7 +521,8 @@ const {
   normalizeHeatmapMetric,
   readDashboardPreferences
 } = require('./settings/dashboard.mts');
-const { createDefaultSettings, defaultLimitProviderOrder, HUB_DEFAULT_PORT, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT } = require('./settings/defaults.mts');
+const { collectionSchedule, normalizeCollectionPreferences } = require('./settings/collection.mts');
+const { createDefaultSettings, resettableSettingsDefaults, defaultLimitProviderOrder, HUB_DEFAULT_PORT, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT } = require('./settings/defaults.mts');
 
 if (!app.isPackaged) loadDotEnv();
 
@@ -552,15 +553,6 @@ const ZOOM_LIMITS = { min: 0.7, max: 1.6, step: 0.1 };
 const TRAY_CONTENT_VALUES = new Set(['tokens', 'cost', 'both', 'tokensMonth', 'costMonth', 'bothMonth', 'tokensAll', 'costAll', 'bothAll', 'limitsAllSessions', 'liveTokenRate', 'bars', 'barsSession', 'barsWeekly', 'barsAllSessions', 'icon', 'custom']);
 const HUB_MODE_VALUES = new Set(['local', 'client', 'host', 'icloud']);
 const LANGUAGE_VALUES = new Set(LANGUAGE_OPTIONS.map((option) => option.value));
-const COLLECTION_MODE_VALUES = new Set(['live', 'smart', 'interval']);
-const COLLECTION_INTERVAL_OPTIONS = [5 * 60 * 1000, 15 * 60 * 1000, 30 * 60 * 1000];
-// Smart mode's cadence is fixed and resolved directly in collectorIntervalMs(),
-// so it stays out of COLLECTION_INTERVAL_OPTIONS: that list validates the
-// persisted collectionIntervalMs, and admitting 10m there would let a
-// smart-mode value survive a switch back to live/interval and silently
-// change that mode's backstop interval.
-const SMART_COLLECTION_INTERVAL_MS = 10 * 60 * 1000;
-const DEFAULT_COLLECTION_INTERVAL_MS = 5 * 60 * 1000;
 const KNOWN_CLIENT_LIST = KNOWN_CLIENTS.split(',').map((id) => ({ id }));
 const DEFAULT_VIEW_LIST = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'status'].map((id) => ({ id }));
 const DEFAULT_HOME_MODULE_LIST = ['limits', 'tool', 'model', 'session', 'device', 'trends', 'subscriptions'].map((id) => ({ id }));
@@ -630,40 +622,6 @@ function defaultSettings() {
   return createDefaultSettings({ env: process.env, platform: process.platform, getDefaultDeviceId: defaultDeviceId });
 }
 
-function resettableSettingsDefaults() {
-  const defaults = defaultSettings();
-  const keys = [
-    'language', 'startAtLogin', 'automaticAppUpdates', 'discordRpcEnabled',
-    'periodMonthMode', 'currency', 'heatmapMetric', 'homeActiveDaysWindow', 'showExactHomeTrendTokens',
-    'homeModuleCounts', 'homeLimitDisplayMode', 'showHomeLimitBars', 'showHomeLimitProviderNames', 'homeLimitAccountCount',
-    'homeVendorColors', 'homeSessionDisplayMode',
-    'historyIntervalMs', 'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs',
-    'windowBehavior', 'keepAboveTaskbar', 'floatingBubbleTrigger', 'floatingBubbleContent',
-    'hideAppIcon', 'trayContent', 'showTrayProviderBadge',
-    'edgeDockMode', 'edgeDockTriggerRange', 'edgeDockAllDisplays', 'edgeDockSide', 'edgeDockSize', 'edgeDockCustomScale',
-    'edgeDockBubbleSize', 'edgeDockBubbleCustomScale', 'edgeDockMacBackdrop', 'edgeDockWindowsBackdrop',
-    'edgeDockRunningIndicatorEnabled', 'edgeDockWarnColors', 'edgeDockHistoryOpenMode', 'edgeDockHaptic',
-    'notchHoverAction', 'notchShape', 'notchSize', 'notchCustomScale',
-    'notchStyle', 'notchProgressiveBlur', 'notchSummaryEnabled', 'notchSummaryMode',
-    'notchHideSummaryInFullScreen', 'notchRunningIndicatorEnabled', 'notchWarnColors', 'notchHaptic', 'notchSwipeGestures',
-    'systemGlass', 'windowsBackdrop', 'macBackdrop', 'textSize', 'reduceMotion', 'tokenNumberAnimation',
-    'showCompactTotalTokens', 'detailTokensUseCompactUnits', 'compactTokenUnits', 'showLiveTokenRate', 'liveTokenRateScope',
-    'settingsInTitlebar', 'showLiveDot', 'showToolIcons', 'titleIconOnly',
-    'collectionMode', 'exportIntervalMs',
-    'showLimitSource', 'showLimitUsed', 'workbuddyQuotaTotalEnabled', 'syncUploadIntervalMs'
-  ];
-  return {
-    ...Object.fromEntries(keys.map(key => [key, defaults[key]])),
-    limitsRefresh: defaults.limitsRefreshMode === 'adaptive' ? 'adaptive' : String(defaults.limitsRefreshMs)
-  };
-}
-
-function normalizeCollectionMode(value, fallback = 'live') {
-  const next = String(value || '').trim();
-  if (COLLECTION_MODE_VALUES.has(next)) return next;
-  return COLLECTION_MODE_VALUES.has(fallback) ? fallback : 'live';
-}
-
 // Which throughput reading the title-mark reveal shows. 'speed' is estimated output tokens
 // per second of model-busy time; 'burn' is every token per minute of the same window. Both
 // derive from the timed totals the collector already puts on the period — this only picks
@@ -694,31 +652,6 @@ function normalizeSessionContextMetric(value, fallback = 'used') {
   return fallback === 'remaining' ? 'remaining' : 'used';
 }
 
-function normalizeCollectionIntervalMs(value, fallback = DEFAULT_COLLECTION_INTERVAL_MS) {
-  const numeric = Number(value);
-  if (COLLECTION_INTERVAL_OPTIONS.includes(numeric)) return numeric;
-  const fallbackNumeric = Number(fallback);
-  return COLLECTION_INTERVAL_OPTIONS.includes(fallbackNumeric) ? fallbackNumeric : DEFAULT_COLLECTION_INTERVAL_MS;
-}
-
-function collectorIntervalMs() {
-  return normalizeCollectionMode(settings?.collectionMode) === 'smart'
-    ? SMART_COLLECTION_INTERVAL_MS
-    : normalizeCollectionIntervalMs(settings?.collectionIntervalMs);
-}
-
-function collectorWatchEnabled() {
-  return normalizeCollectionMode(settings?.collectionMode) !== 'interval';
-}
-
-function collectorWatchTriggersCollection() {
-  return normalizeCollectionMode(settings?.collectionMode) === 'live';
-}
-
-function collectorIntervalRequiresActivity() {
-  return normalizeCollectionMode(settings?.collectionMode) === 'smart';
-}
-
 function syncUploadIntervalMs() {
   return normalizeSyncUploadIntervalMs(settings?.syncUploadIntervalMs);
 }
@@ -743,17 +676,14 @@ function electronUsageConfig(errorPrefix, { synced = false } = {}) {
     deferAntigravityStartupSync: true,
     commandTimeoutMs: 120 * 1000,
     defaultDeviceId: defaultDeviceId(),
-    intervalMs: collectorIntervalMs(),
+    ...collectionSchedule(settings),
     historyIntervalMs: normalizeHistoryIntervalMs(settings.historyIntervalMs),
-    watchEnabled: collectorWatchEnabled(),
     // No watchUsePolling on purpose. The widget states no preference so the
     // shared default in resolveWatchUsePolling() governs and the widget cannot
     // drift from the headless agent, which has never passed one. That default
     // is native events on every platform. Where the kernel cannot supply watch
     // descriptors the collector degrades to polling by itself;
     // TOKEN_MONITOR_WATCH_POLLING overrides in both directions.
-    watchTriggersCollection: collectorWatchTriggersCollection(),
-    intervalRequiresActivity: collectorIntervalRequiresActivity(),
     watchDebounceMs: 1500,
     weekStartsOn: synced ? SYNC_WEEK_STARTS_ON : collectorWeekStartsOn(),
     onError: (error, reason) => console.log(`[${errorPrefix}] ${reason}: ${error.message}`),
@@ -2006,8 +1936,7 @@ function readSettings() {
     }
     merged.codexDotsEnabled = parseBoolean(merged.codexDotsEnabled, false);
     merged.codexDotsVisible = parseBoolean(merged.codexDotsVisible, true);
-    merged.collectionMode = normalizeCollectionMode(merged.collectionMode);
-    merged.collectionIntervalMs = normalizeCollectionIntervalMs(merged.collectionIntervalMs);
+    Object.assign(merged, normalizeCollectionPreferences(merged));
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
     merged.heatmapMetric = normalizeHeatmapMetric(merged.heatmapMetric);
     Object.assign(merged, readDashboardPreferences(saved, defaults, process.platform));
@@ -2830,7 +2759,6 @@ const diagnosticSnapshotBuilder = createDiagnosticSnapshotBuilder({
       agentRuntime: 'electron-widget',
       commandTimeoutMs: 120 * 1000,
       defaultDeviceId: defaultDeviceId(),
-      intervalMs: collectorIntervalMs(),
       historyIntervalMs: normalizeHistoryIntervalMs(settings?.historyIntervalMs)
     },
     limits: {
@@ -8565,8 +8493,6 @@ app.whenReady().then(() => {
     }
     if (patch.vendorColors !== undefined) normalizedPatch.vendorColors = migrateVendorColors(patch.vendorColors);
     if (patch.deviceIconOverrides !== undefined) normalizedPatch.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(patch.deviceIconOverrides);
-    if (patch.collectionMode !== undefined) normalizedPatch.collectionMode = normalizeCollectionMode(patch.collectionMode, settings.collectionMode);
-    if (patch.collectionIntervalMs !== undefined) normalizedPatch.collectionIntervalMs = normalizeCollectionIntervalMs(patch.collectionIntervalMs, settings.collectionIntervalMs);
     if (patch.syncUploadIntervalMs !== undefined) normalizedPatch.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs, settings.syncUploadIntervalMs);
     if (patch.heatmapMetric !== undefined) normalizedPatch.heatmapMetric = normalizeHeatmapMetric(patch.heatmapMetric, settings.heatmapMetric);
     Object.assign(normalizedPatch, normalizeDashboardPatch(patch, settings, process.platform));
@@ -8726,8 +8652,7 @@ app.whenReady().then(() => {
       historyIntervalMs: normalizeHistoryIntervalMs(patch.historyIntervalMs ?? settings.historyIntervalMs),
       sessionUsageArchiveEnabled,
       wslScanEnabled: parseBoolean(patch.wslScanEnabled ?? settings.wslScanEnabled, false),
-      collectionMode: normalizeCollectionMode(patch.collectionMode ?? settings.collectionMode),
-      collectionIntervalMs: normalizeCollectionIntervalMs(patch.collectionIntervalMs ?? settings.collectionIntervalMs),
+      ...normalizeCollectionPreferences(patch, settings),
       syncUploadIntervalMs: normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs ?? settings.syncUploadIntervalMs),
       serviceProviderDisplayOrder: patch.serviceProviderDisplayOrder !== undefined ? String(patch.serviceProviderDisplayOrder || '') : (settings.serviceProviderDisplayOrder || ''),
       hiddenServiceProviders: patch.hiddenServiceProviders !== undefined ? String(patch.hiddenServiceProviders || '') : (settings.hiddenServiceProviders || ''),
@@ -9215,7 +9140,7 @@ app.whenReady().then(() => {
     return repositoryStars.get();
   });
   ipcMain.handle('app:getInfo', () => ({
-    resettableSettingsDefaults: resettableSettingsDefaults(),
+    resettableSettingsDefaults: resettableSettingsDefaults(defaultSettings()),
     notchCapabilities: notchController?.getCapabilities() || null,
     version: app.getVersion(),
     platform: process.platform,

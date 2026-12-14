@@ -1895,15 +1895,31 @@ test('collection cadence setting is exposed in the Collection panel', () => {
   const syncBody = functionBody(app, 'syncSettingsForm', 'enabledClientSet');
   assert.match(syncBody, /collectionCadenceInput/);
   assert.doesNotMatch(syncBody, /collectionCadenceNote/);
+});
 
-  const listenerSlice = app.slice(
+test('only a fixed interval choice writes the stored collection interval', async () => {
+  const app = readRendererFile('app.js');
+  const input = { value: '', addEventListener(type, listener) { this[type] = listener; } };
+  const writes = [];
+  vm.runInNewContext(app.slice(
     app.indexOf("els.collectionCadenceInput?.addEventListener('change'"),
-    app.indexOf("els.wslScanInput?.addEventListener('change'")
-  );
-  assert.match(listenerSlice, /saveSettings\(\{[\s\S]*collectionMode:/);
-  assert.match(listenerSlice, /collectionIntervalMs:/);
-  assert.match(listenerSlice, /value === 'smart'/);
-  assert.match(listenerSlice, /600000/);
+    app.indexOf("els.trendCollectionInput?.addEventListener('change'")
+  ), {
+    els: { collectionCadenceInput: input },
+    state: { settings: { collectionIntervalMs: 1800000 } },
+    saveSettings: async patch => { writes.push({ ...patch }); }
+  });
+  for (const value of ['1800000', 'smart', 'live', '900000', '300000']) {
+    input.value = value;
+    await input.change();
+  }
+  assert.deepEqual(writes, [
+    { collectionMode: 'interval', collectionIntervalMs: 1800000 },
+    { collectionMode: 'smart' },
+    { collectionMode: 'live' },
+    { collectionMode: 'interval', collectionIntervalMs: 900000 },
+    { collectionMode: 'interval', collectionIntervalMs: 300000 }
+  ]);
 });
 
 test('sync upload interval setting is exposed in the Multi-device Sync panel', () => {
@@ -2617,22 +2633,12 @@ test('remote Hub build status is wired as a separate localized sync hint', () =>
 test('main settings normalize collection cadence and replace only usage when it changes', () => {
   const main = readAccountOwnersAndMain();
   const collector = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'collector.js'), 'utf8');
-  assert.match(main, /function normalizeCollectionMode/);
-  assert.match(main, /function normalizeCollectionIntervalMs/);
-  assert.match(main, /COLLECTION_MODE_VALUES = new Set\(\[[^\]]*'smart'/);
-  assert.match(main, /SMART_COLLECTION_INTERVAL_MS = 10 \* 60 \* 1000/);
-  // Smart's fixed cadence must not enter the persisted-interval allowlist, or a
-  // smart-mode value survives a switch back to live and changes its backstop.
-  assert.doesNotMatch(main, /COLLECTION_INTERVAL_OPTIONS = \[[^\]]*10 \* 60 \* 1000/);
-
   assert.equal(desktopSettings().collectionMode, 'live');
   assert.equal(desktopSettings().collectionIntervalMs, 5 * 60 * 1000);
 
   const usageConfig = functionBody(main, 'electronUsageConfig', 'electronLimitsConfig');
-  assert.match(usageConfig, /intervalMs: collectorIntervalMs\(\)/);
-  assert.match(usageConfig, /watchEnabled: collectorWatchEnabled\(\)/);
-  assert.match(usageConfig, /watchTriggersCollection: collectorWatchTriggersCollection\(\)/);
-  assert.match(usageConfig, /intervalRequiresActivity: collectorIntervalRequiresActivity\(\)/);
+  assert.match(usageConfig, /\.\.\.collectionSchedule\(settings\)/);
+  assert.match(main, /normalizeCollectionPreferences\(merged\)/);
 
   // Every mode watches with native events on every platform, so the widget must
   // state no preference at all: the moment it passes one it can drift from the
@@ -2643,14 +2649,9 @@ test('main settings normalize collection cadence and replace only usage when it 
   assert.doesNotMatch(usageConfig, /^\s*watchUsePolling:/m);
   assert.doesNotMatch(main, /function collectorWatchUsePolling/);
   assert.match(collector, /const watchUsePolling = resolveWatchUsePolling\(options\.watchUsePolling\)/);
-  assert.match(main, /function collectorIntervalRequiresActivity[\s\S]*?=== 'smart'/);
-
   const updateHandler = main.slice(main.indexOf("ipcMain.handle('settings:update'"), main.indexOf("ipcMain.handle('appearance:preview'"));
   assert.match(updateHandler, /const previousRuntimeSettings = JSON\.parse\(JSON\.stringify\(settings\)\);/);
-  assert.match(updateHandler, /normalizedPatch\.collectionMode = normalizeCollectionMode/);
-  assert.match(updateHandler, /normalizedPatch\.collectionIntervalMs = normalizeCollectionIntervalMs/);
-  assert.match(updateHandler, /collectionMode: normalizeCollectionMode/);
-  assert.match(updateHandler, /collectionIntervalMs: normalizeCollectionIntervalMs/);
+  assert.match(updateHandler, /\.\.\.normalizeCollectionPreferences\(patch, settings\)/);
   assert.match(updateHandler, /if \(runtimeChange\.usageStructural\) \{\s*reconfigureUsageRuntimeForMode\(\);\s*\}/);
 });
 
