@@ -30,7 +30,9 @@ function orcaUserDataDirs(options = {}) {
     path.join(home, '.config', 'orca')
   ]));
   const base = platform === 'win32' ? env.APPDATA : platform === 'linux' ? env.XDG_CONFIG_HOME : '';
-  const mod = platform === 'win32' ? path.win32 : path.posix;
+  // Discovery walks the local filesystem even when a different platform
+  // selects the environment variable. Keep native drive paths for Windows.
+  const mod = platform === 'win32' ? path.win32 : path;
   if (base && mod.isAbsolute(base)) roots.add(path.join(base, 'orca'));
   const override = env.ORCA_USER_DATA_PATH;
   if (override && mod.isAbsolute(override)) roots.add(override);

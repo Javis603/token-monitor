@@ -68,6 +68,35 @@ test('Insiders and relocated extension databases refresh local usage without tri
     check.id === 'antigravity-extension-data' && check.exists));
 });
 
+test('extension conversations created after startup are attributed without admitting sibling databases', t => {
+  const { homeDir, env } = fixture(t);
+  const custom = path.join(homeDir, 'custom');
+  const options = { homeDir, env: { ...env, GEMINI_CLI_HOME: custom } };
+  const parents = [
+    path.join(homeDir, '.gemini', 'antigravity-insiders'),
+    path.join(custom, 'antigravity'),
+    path.join(custom, 'antigravity-insiders')
+  ];
+  for (const parent of parents) fs.mkdirSync(parent, { recursive: true });
+  const roots = watchClientRootsForClients('antigravity', options);
+  const attribution = watchAttributionRootsForClients('antigravity', roots, options);
+  const ignore = watchIgnoreMatcher('antigravity', options);
+  const clients = file => clientsForWatchPath(file, attribution, { antigravity: ignore });
+  for (const parent of parents) {
+    const dir = path.join(parent, 'conversations');
+    assert.ok(roots.antigravity.includes(parent));
+    assert.ok(!roots.antigravity.includes(dir));
+    fs.mkdirSync(dir);
+    assert.equal(ignore(dir), false);
+    for (const name of ['chat.db', 'chat.db-wal']) {
+      assert.deepEqual(clients(path.join(dir, name)), ['antigravity']);
+    }
+    assert.deepEqual(clients(path.join(dir, 'chat.db-shm')), []);
+    assert.deepEqual(clients(path.join(parent, 'unrelated.db')), []);
+    assert.deepEqual(clients(path.join(parent, 'conversation_summaries.db-wal')), ['antigravity']);
+  }
+});
+
 test('ACP discovers only conversation directories, watches database updates, and keeps the Tools source count independent', t => {
   const { addProfile, ...options } = fixture(t);
   assert.deepEqual(discoverAntigravityAcpPaths(options), []);

@@ -187,7 +187,7 @@ test('the built-in extension dir overlap is canonicalized, not string-matched', 
     const link = path.join(tmp, 'ag-conversations-link');
     // A junction needs no symlink privilege on Windows and canonicalizes the same way.
     fs.symlinkSync(extensionDir, link, process.platform === 'win32' ? 'junction' : 'dir');
-    const options = { platform: process.platform, home: tmp };
+    const options = { platform: process.platform, home: tmp, env: {} };
     assert.equal(
       tokscaleExtraDirsEnv({ antigravity: [link] }, '', options),
       `antigravity:${link}`
@@ -198,7 +198,7 @@ test('the built-in extension dir overlap is canonicalized, not string-matched', 
 });
 
 test('the built-in extension dir overlap folds Windows case and separators', () => {
-  const options = { platform: 'win32', home: 'C:\\Users\\Me' };
+  const options = { platform: 'win32', home: 'C:\\Users\\Me', env: {} };
   assert.equal(
     tokscaleExtraDirsEnv({ antigravity: ['C:\\USERS\\ME\\.gemini\\antigravity\\conversations'] }, '', options),
     'antigravity:C:\\USERS\\ME\\.gemini\\antigravity\\conversations'

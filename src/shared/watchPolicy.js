@@ -235,9 +235,10 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
   }
   if (rootsByClient.antigravity) {
     const canonicalRoot = (dir) => path.resolve(canonicalWatchPath(dir));
+    const extensionDirs = additionalAntigravityExtensionDirs(options);
     const usageRoots = new Set([
       ...antigravityDataRoots(options.homeDir || os.homedir()), antigravityCliDataDir(options),
-      ...additionalAntigravityExtensionDirs(options),
+      ...extensionDirs,
       ...(options.antigravityAcpPaths ?? discoverAntigravityAcpPaths(options)),
       ...(normalizeCustomScanPaths(options.customScanPaths, options).antigravity || [])
     ].map(canonicalRoot));
@@ -249,6 +250,12 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
     const antigravity = rootsByClient.antigravity.filter((dir) => !summaryDirs.has(canonicalRoot(dir)) || usageRoots.has(canonicalRoot(dir)));
     for (const { file, dir } of summaries) {
       if (watched.has(dir)) antigravity.push(file, `${file}-wal`);
+    }
+    // A watched summary directory can acquire its conversations child after
+    // startup. Attribute that subtree without claiming unrelated siblings.
+    for (const dir of extensionDirs) {
+      const parent = canonicalRoot(path.dirname(dir));
+      if (watched.has(parent)) antigravity.push(path.join(parent, path.basename(dir)));
     }
     attributed.antigravity = [...new Set(antigravity)];
   }
