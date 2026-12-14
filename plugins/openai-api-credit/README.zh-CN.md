@@ -52,7 +52,7 @@ App 在用户数据目录下的 `plugin-credentials/openai-api-credit/credits.js
 如需从仓库根目录打包，请选择尚不存在的输出路径：
 
 ```sh
-node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.0.tmplugin
+node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.1.tmplugin
 ```
 
 ## 许可

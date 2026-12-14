@@ -19,7 +19,7 @@ O plugin usa leituras de cota existentes, sem consultas adicionais aos provedore
 
 Abra **Configurações → Plugins → Descobrir**, selecione **Alertas de cota** no grupo oficial Token Monitor e escolha **Instalar e ativar**. Escolha **Apenas instalar** para mantê-lo desativado. Revise a sugestão de execução em segundo plano; a opção global de plugins e o modo de segurança continuam valendo.
 
-Não é necessário adicionar uma URL de catálogo. Também é possível importar `quota-alerts-0.1.0.tmplugin` ou a pasta completa do código em Configurações → Plugins. Importações locais têm origem local; a identificação oficial vem do catálogo oficial designado pelo App.
+Não é necessário adicionar uma URL de catálogo. Também é possível importar `quota-alerts-0.1.1.tmplugin` ou a pasta completa do código em Configurações → Plugins. Importações locais têm origem local; a identificação oficial vem do catálogo oficial designado pelo App.
 
 ## Uso
 

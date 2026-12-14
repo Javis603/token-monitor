@@ -82,6 +82,89 @@ app.whenReady().then(async () => {
   await dash.loadFile(path.join(root, 'renderer/dashboard/dashboard.html'));
   await wait("dashboardPlugins && !document.querySelector('.dash-plugin-tab')");
   await capture('native');
+  if (process.argv.includes('--kit')) {
+    await checkKit();
+    assert.deepEqual(errors, []);
+    console.log('Plugin UI kit, keyboard, theme, narrow layout and disposal passed');
+    return;
+  }
+  async function checkKit() {
+    fs.writeFileSync(path.join(source, 'ui.mjs'), `
+export function activate({ ui }) {
+  return { mount(container, context) {
+    if (!ui || context.ui !== ui) throw Error('Missing UI kit');
+    const options = [{label:'Daily', value:'day'}, {label:'Monthly', value:'month'}, {label:'Annual', value:'year', disabled:true}];
+    const periods = ui.segmentedControl({label:'Period', options});
+    const reset = ui.button({label:'Reset', onClick: () => periods.querySelector('input').click()});
+    const search = ui.searchInput({label:'Search projects'});
+    const controls = ui.toolbar(periods, ui.select({label:'Group by', options}), ui.toggle({label:'Active only'}),
+      ui.slider({label:'Threshold', min:120, max:200, value:160}), search, reset, ui.tooltip(reset, 'Reset period'));
+    const chart = ui.chart({label:'Usage over time', width:640, height:84});
+    const line = document.createElementNS(chart.namespaceURI, 'polyline');
+    line.setAttribute('points','0,74 80,64 160,70 240,48 320,50 400,24 480,44 560,14 640,8');
+    chart.append(line);
+    const columns = [{label:'Project'}, {label:'Tokens', numeric:true, sort:'descending'}];
+    const rows = [['Desktop', '12,304'], ['Dashboard', '9,120'], ['<Local>', '470']];
+    const render = () => ui.table({label:'Usage', columns, rows:rows.filter(row => row[0].includes(search.value)), empty:'No projects'});
+    let table = render();
+    search.oninput = () => table.replaceWith(table = render());
+    container.append(ui.card({title:'Project usage', actions: controls, content:chart}), table);
+    return {update(next) { if (next.ui !== ui) throw Error('Changed UI kit'); }};
+  }};
+}`);
+    await manage("tokenMonitor.plugins.importPackage('directory').then(p => tokenMonitor.plugins.install(p.token, {trustInstall:true}))");
+    await wait("!!document.querySelector('.dash-plugin-tab')");
+    await js("document.querySelector('.dash-plugin-tab').click()");
+    await wait("!!dashPluginPane.querySelector('.tm-ui-toolbar .select-control-trigger')");
+    await js("window.kitNode = s => dashPluginPane.querySelector(s); kitNode('.tm-ui-radio').focus()");
+    dash.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Right' });
+    dash.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Right' });
+    await wait("kitNode('.tm-ui-radio:checked').value === 'month'");
+    assert.equal(await js("kitNode('.tm-ui-range').value"), '160');
+    assert.equal(await js("kitNode('tbody tr:last-child td').textContent"), '<Local>');
+    await js("kitNode('.tm-ui-button').click(); kitNode('.tm-ui-button').focus()");
+    await wait("kitNode('.tm-ui-radio:checked').value === 'day'");
+    await wait("!!kitNode('.tm-ui-tooltip:popover-open')");
+    await capture('kit-tooltip');
+    await js("kitNode('.tm-ui-button').blur()");
+    await wait("!kitNode('.tm-ui-tooltip:popover-open')");
+    await js("document.documentElement.classList.add('native-liquid-glass')");
+    await js("document.documentElement.style.background = 'linear-gradient(120deg, #182334, #30496b 32%, #151820 65%, #273844)'");
+    assert.ok(await js("Math.abs(kitNode('.tm-ui-button').offsetTop - kitNode('.tm-ui-select + .select-control-trigger').offsetTop) < 5"));
+    await capture('kit-dark');
+    for (const selector of ['.tm-ui-radio:checked + span', '.tm-ui-table th']) {
+      assert.match(await js(`getComputedStyle(kitNode('${selector}')).backgroundColor`), /^rgba\(.*, 0\.\d+\)$/);
+    }
+    dash.webContents.send('appearance:nativeMaterial', { colorScheme: 'light' });
+    await wait("getComputedStyle(document.documentElement).colorScheme === 'light'");
+    await js("document.documentElement.style.background = 'linear-gradient(120deg, #f6f9fb, #dce9fb 35%, #f8f6f1)'");
+    await capture('kit-light');
+    await js("document.documentElement.dataset.reduceMotion = 'on'; kitNode('.tm-ui-card').style.width = '320px'");
+    assert.ok(await js("kitNode('.tm-ui-card').scrollWidth <= kitNode('.tm-ui-card').clientWidth"));
+    assert.ok(await js("parseFloat(getComputedStyle(kitNode('.tm-ui-caption')).transitionDuration) < .001"));
+    await capture('kit-narrow');
+    await js("kitNode('.tm-ui-search').value = 'missing'; kitNode('.tm-ui-search').dispatchEvent(new Event('input'))");
+    await wait("kitNode('.tm-ui-empty')?.textContent === 'No projects'");
+    assert.ok(await js(`(() => {
+      const ui = TokenMonitorPluginUiKit.create(document);
+      const group = ui.settingsGroup({ title: 'Alerts', description: 'Notifications' });
+      const enabled = ui.switch();
+      const primary = ui.button({ label: 'Save', variant: 'primary' });
+      const danger = ui.button({ label: 'Delete', variant: 'danger', disabled: true });
+      const icon = ui.button({ label: 'Reset', icon: document.createElement('span') });
+      const status = ui.feedback({ state: 'loading', message: 'Saving' });
+      group.append(ui.settingsRow({ title: 'Enabled', control: enabled, description: 'Desktop alerts' }),
+        ui.actions(primary, danger, icon), status);
+      kitNode('.tm-ui-card').append(group);
+      enabled.labels[0].click();
+      return enabled.checked && enabled.offsetWidth === 34 && kitNode('.tm-ui-toggle input').offsetWidth < 34 &&
+        getComputedStyle(primary).color !== getComputedStyle(danger).color && danger.disabled &&
+        icon.getAttribute('aria-label') === 'Reset' && status.getAttribute('role') === 'status' &&
+        status.textContent === 'Saving' && group.scrollWidth <= group.clientWidth;
+    })()`));
+    await manage("tokenMonitor.plugins.setEnabled('dashboard-test', false)");
+    await wait("!document.querySelector('.tm-ui-card, .tm-ui-tooltip')");
+  }
   await manage("tokenMonitor.plugins.importPackage('directory').then(p => tokenMonitor.plugins.install(p.token, {trustInstall:true}))");
   await wait("dashPluginCards.querySelectorAll('input').length === 2");
   await js("dashPluginCards.scrollIntoView({behavior:'instant'}); dashPluginCards.querySelector('input').value = 'draft'");
@@ -121,7 +204,11 @@ app.whenReady().then(async () => {
   // Wait for Chromium to observe the hide before restoring the test window.
   await wait("document.visibilityState === 'hidden'");
   dash.setAlwaysOnTop(true);
+  if (process.platform === 'darwin') app.show();
   dash.show();
+  dash.moveTop();
+  dash.focus();
+  dash.webContents.focus();
   runtime.refreshWindowVisibility(dash);
   await wait("dashPluginPane.innerText.includes('dashboardPage beta today all true')", 1);
   dash.setAlwaysOnTop(false);

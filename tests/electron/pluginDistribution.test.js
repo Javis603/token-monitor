@@ -149,7 +149,7 @@ test('official distribution includes OpenAI with its native presentation and pac
   const f = fixture(t), built = f.build();
   const entry = built.index.plugins.find(plugin => plugin.id === 'openai-api-credit');
   assert.ok(entry, 'OpenAI must be in the official publication list');
-  const version = entry.versions[0], file = path.join(built.output, 'openai-api-credit-0.1.0.tmplugin');
+  const version = entry.versions[0], file = path.join(built.output, `openai-api-credit-${version.version}.tmplugin`);
   const pkg = parsePackage(fs.readFileSync(file), { checkCompatibility: false });
   assert.equal(version.sha256, pkg.hash);
   assert.equal(version.engines.tokenMonitor, '>=0.88.0');
