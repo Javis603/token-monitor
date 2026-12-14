@@ -110,7 +110,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     ipcMain: { on: (name, handler) => handlers.set(name, handler) }
   });
   const main = read('src', 'electron', 'main.js');
-  vm.runInContext(main.slice(main.indexOf('const DEFAULT_WINDOW ='), main.indexOf('const ZOOM_LIMITS ='))
+  vm.runInContext(main.slice(main.indexOf('const DEFAULT_WINDOW ='), main.indexOf('const HUB_MODE_VALUES ='))
     + main.slice(main.indexOf('function isBoundsOnScreen('), main.indexOf('let persistBoundsTimer'))
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
