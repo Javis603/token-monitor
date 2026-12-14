@@ -33,6 +33,25 @@
       },
       "versions": [
         {
+          "version": "0.1.1",
+          "url": "https://raw.githubusercontent.com/Javis603/token-monitor/dist/quota-alerts-0.1.1.tmplugin",
+          "sha256": "e5c665760b5f5223a25422a8f7ed34d87ecb368fbebc91fce95018c926303002",
+          "engines": {
+            "tokenMonitor": ">=0.82.0"
+          },
+          "types": [
+            "automation"
+          ],
+          "changelog": {
+            "en": "Quota settings now use the App’s switches, threshold field and status messages on supported versions.",
+            "zh-CN": "在支持新版界面的应用中，配额设置使用内置开关、阈值输入框和状态提示。",
+            "zh-TW": "支援新版介面的應用程式會使用內建開關、門檻輸入欄及狀態提示。",
+            "ko": "지원 버전에서는 할당량 설정에 앱 공통 스위치, 임곗값 입력란과 상태 메시지를 사용합니다.",
+            "ja": "対応バージョンでは、クォータ設定にアプリ共通のスイッチ、しきい値入力欄、ステータス表示を使用します。",
+            "pt-BR": "Em versões compatíveis, as configurações de cota usam os controles, o campo de limite e as mensagens de status do aplicativo."
+          }
+        },
+        {
           "version": "0.1.0",
           "url": "https://raw.githubusercontent.com/Javis603/token-monitor/dist/quota-alerts-0.1.0.tmplugin",
           "sha256": "cbd13ad6a7badfb32c081e004c26ffab334478d15f532cef0e4d614b09816efc",
@@ -90,6 +109,25 @@
         "pt-BR": "plugins/openai-api-credit/README.pt-BR.md"
       },
       "versions": [
+        {
+          "version": "0.1.1",
+          "url": "https://raw.githubusercontent.com/Javis603/token-monitor/dist/openai-api-credit-0.1.1.tmplugin",
+          "sha256": "4d8e56f170e232f0006d735d0f549e02946089ce99ef88d6792145e3e6e589f8",
+          "engines": {
+            "tokenMonitor": ">=0.88.0"
+          },
+          "types": [
+            "limits"
+          ],
+          "changelog": {
+            "en": "On supported versions, the balance picker, billing URL and save messages now use the App’s settings controls.",
+            "zh-CN": "在支持的版本中，余额显示菜单、账单网址输入框和保存提示使用应用内置的设置样式。",
+            "zh-TW": "在支援的版本中，餘額顯示選單、帳單網址欄位及儲存提示會沿用應用程式的設定樣式。",
+            "ko": "지원 버전에서는 잔액 표시 메뉴, 결제 URL 입력란과 저장 메시지에 앱 공통 설정 UI를 사용합니다.",
+            "ja": "対応バージョンでは、残高表示の選択、請求先 URL 欄、保存メッセージにアプリ共通の設定 UI を使用します。",
+            "pt-BR": "Em versões compatíveis, o seletor de saldo, o endereço de cobrança e as mensagens de salvamento usam os controles do aplicativo."
+          }
+        },
         {
           "version": "0.1.0",
           "url": "https://raw.githubusercontent.com/Javis603/token-monitor/dist/openai-api-credit-0.1.0.tmplugin",
