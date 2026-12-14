@@ -30,8 +30,20 @@ const [mine] = subscriptionDisplay.normalizeSubscriptions([{
   amountMinor: 2000, currency: 'USD', updatedAt: '2026-01-02T00:00:00.000Z'
 }]);
 
+/**
+ * @typedef {{ save: [list: unknown[], base: { hub: string, updatedAt?: string }],
+ *   adoptOrphans: [hub: string], discardOrphans: [hub: string] }} Commands
+ * @typedef {`subscriptions:${keyof Commands}`} Channel
+ * @typedef {{ hub: string, version: string, subscriptions: {id: string}[], pending: {id: string}[] }} Snapshot
+ * @typedef {Parameters<typeof registerSubscriptionIpc>[1]} EditorHost
+ */
+
+const decisions = /** @type {const} */ (['adoptOrphans', 'discardOrphans']);
+
 function fixture(mode = 'client') {
   const hub = mode === 'local' ? '' : mode === 'icloud' ? 'icloud' : 'https://a.example';
+  /** @typedef {(event: { sender: ReturnType<typeof receiver>['webContents'] }, ...args: Commands[keyof Commands]) => Promise<Snapshot>} Handler */
+  /** @type {Map<Channel, Handler>} */
   const handlers = new Map();
   /** @type {object[]} */
   const dock = [];
@@ -45,23 +57,29 @@ function fixture(mode = 'client') {
       }
     } };
   }
-  const widget = receiver(), dashboard = receiver();
-  const ctx = vm.createContext({
-    settings: { hubMode: mode, subscriptions: [], subscriptionsCacheHub: hub, subscriptionsOrphaned: { hubUrl: hub, records: [mine] } },
-    hub, hubSubscriptions: { updatedAt: 'v1', subscriptions: [] }, hubSubscriptionsHub: hub,
-    localSubscriptionsVersion: '', localSubscriptionsSeq: 0, pluginRuntime: null,
-    embeddedHub: null, icloudRuntimeHandle: null, subscriptionDisplay, normalizeCurrency, AbortSignal,
-    ipcMain: { handle: (/** @type {string} */ key, /** @type {Function} */ fn) => handlers.set(key, fn) },
-    registerSubscriptionIpc, mainWindow: widget, dashboardWindow: dashboard,
-    syncDockSurfaces: (/** @type {object} */ data) => dock.push(data),
-    effectiveHubConfig: () => ({ url: ctx.hub }),
-    subscriptionsEndpoint: () => ({ v2Url: ctx.hub + '/api/v2/subscriptions', headers: {} }),
-    reads: 0, writes: 0, saveSettings() { ctx.writes++; return true; },
+  /** @satisfies {ReturnType<EditorHost['windows']>} */
+  const [widget, dashboard] = [receiver(), receiver()];
+  /** @satisfies {Pick<EditorHost, 'syncDockSurfaces' | 'settingsForRenderer'>} */
+  const delivery = {
+    syncDockSurfaces: data => dock.push(data),
+    /** @returns {Snapshot} */
     settingsForRenderer() {
       ctx.reads++;
       return { hub: ctx.currentHubIdentity(), version: ctx.subscriptionDocumentVersion(ctx.hubSubscriptions),
         subscriptions: ctx.settings.subscriptions, pending: ctx.pendingOrphanedSubscriptions() };
     }
+  };
+  const ctx = vm.createContext({
+    settings: { hubMode: mode, subscriptions: [], subscriptionsCacheHub: hub, subscriptionsOrphaned: { hubUrl: hub, records: [mine] } },
+    hub, hubSubscriptions: { updatedAt: 'v1', subscriptions: [] }, hubSubscriptionsHub: hub,
+    localSubscriptionsVersion: '', localSubscriptionsSeq: 0, pluginRuntime: null,
+    embeddedHub: null, icloudRuntimeHandle: null, subscriptionDisplay, normalizeCurrency, AbortSignal,
+    ipcMain: { handle: (/** @type {Channel} */ key, /** @type {Handler} */ fn) => handlers.set(key, fn) },
+    registerSubscriptionIpc, mainWindow: widget, dashboardWindow: dashboard,
+    ...delivery,
+    effectiveHubConfig: () => ({ url: ctx.hub }),
+    subscriptionsEndpoint: () => ({ v2Url: ctx.hub + '/api/v2/subscriptions', headers: {} }),
+    reads: 0, writes: 0, saveSettings() { ctx.writes++; return true; }
   });
   vm.runInContext(helpers, ctx);
   Object.assign(ctx, createSubscriptionOperations({
@@ -72,8 +90,15 @@ function fixture(mode = 'client') {
     pushSettingsToRenderer: () => assert.fail('unexpected broadcast')
   }));
   vm.runInContext(registration, ctx);
-  function invoke(/** @type {string} */ action, /** @type {unknown[]} */ args, sender = widget) {
-    return handlers.get('subscriptions:' + action)({ sender: sender.webContents }, ...args);
+  /**
+   * @template {keyof Commands} A
+   * @param {A} action
+   * @param {Commands[A]} args
+   */
+  function invoke(action, args, sender = widget) {
+    const handler = handlers.get(`subscriptions:${action}`);
+    assert.ok(handler, 'missing subscription handler for ' + action);
+    return handler({ sender: sender.webContents }, ...args);
   }
   return { ctx, dock, widget, dashboard, invoke, hub };
 }
@@ -111,17 +136,34 @@ for (const action of ['save', 'adoptOrphans']) {
       const current = { updatedAt: 'winner', subscriptions: [{ id: 'theirs' }] };
       ctx.fetchFromHub = async () => ({ status: 409, json: async () => current });
       ctx.embeddedHub = { hub: { setSubscriptions: async () => { throw Object.assign(new Error(), { code: 'stale_write', current }); } } };
-      const args = action === 'save' ? [[mine], { hub, updatedAt: 'v1' }] : [hub];
-      await assert.rejects(invoke(action, args), /stale_write/);
+      const submit = () => action === 'save' ? invoke('save', [[mine], { hub, updatedAt: 'v1' }]) : invoke('adoptOrphans', [hub]);
+      await assert.rejects(submit(), /stale_write/);
       assert.equal(ctx.reads, 1);
       assert.equal(dock.length, 1);
       assert.equal(dashboard.messages[0], dock[0]);
       assert.equal(widget.messages.length, 0);
       assert.deepEqual(dock, [{ hub, version: 'winner', subscriptions: current.subscriptions, pending: [mine] }]);
-      await assert.rejects(invoke(action, args), /stale_write/);
+      await assert.rejects(submit(), /stale_write/);
       assert.equal(dock.length, 1, 'a stale form or identical winner does not trigger another delivery');
     });
   }
+  test(`late 409 during ${action} reports the Hub switch without publishing the old winner`, async () => {
+    const { ctx, hub, invoke, dock, widget, dashboard } = fixture();
+    ctx.fetchFromHub = async () => ({
+      status: 409,
+      json: async () => {
+        ctx.hub = 'https://b.example';
+        ctx.settings.subscriptionsOrphaned = { hubUrl: ctx.hub, records: [{ id: 'next' }] };
+        return { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] };
+      }
+    });
+    const result = action === 'save' ? invoke('save', [[mine], { hub, updatedAt: 'v1' }]) : invoke('adoptOrphans', [hub]);
+    await assert.rejects(result, { message: 'hub_changed' });
+    assert.deepEqual(ctx.pendingOrphanedSubscriptions(), [{ id: 'next' }]);
+    assert.equal(ctx.hubSubscriptions.updatedAt, 'v1');
+    assert.equal(ctx.writes, 0);
+    assert.equal(dock.length + widget.messages.length + dashboard.messages.length, 0);
+  });
   test(`iCloud ${action} ignores the result of a replaced runtime`, async () => {
     const { ctx, hub, invoke, dock } = fixture('icloud');
     ctx.icloudRuntimeHandle = {
@@ -131,7 +173,7 @@ for (const action of ['save', 'adoptOrphans']) {
         return { winner: { updatedAt: 'late', subscriptions: [mine] } };
       }
     };
-    await assert.rejects(invoke(action, action === 'save' ? [[mine], { hub }] : [hub]), /hub_changed/);
+    await assert.rejects(action === 'save' ? invoke('save', [[mine], { hub }]) : invoke('adoptOrphans', [hub]), /hub_changed/);
     assert.equal(ctx.writes, 0);
     assert.equal(dock.length, 0);
     assert.equal(ctx.hubSubscriptions.updatedAt, 'v1');
@@ -177,7 +219,7 @@ test('late adoption success cannot clear records on a different Hub or a replace
 
 test('orphan decisions are bound to the displayed Hub and discard sends the committed snapshot only to the peer', async () => {
   const { ctx, hub, invoke, dock, dashboard, widget } = fixture();
-  for (const action of ['adoptOrphans', 'discardOrphans']) {
+  for (const action of decisions) {
     await assert.rejects(invoke(action, ['former']), /hub_changed/);
   }
   assert.equal(ctx.writes, 0);
@@ -211,7 +253,7 @@ test('iCloud adoption clears records only when the complete winning list confirm
 });
 
 test('failed cleanup keeps the pending notice and publishes only a confirmed remote change', async () => {
-  for (const action of ['adoptOrphans', 'discardOrphans']) {
+  for (const action of decisions) {
     const { ctx, hub, invoke, dashboard, dock } = fixture();
     ctx.fetchFromHub = async () => ({ ok: true, json: async () => ({ updatedAt: 'v2', subscriptions: [mine] }) });
     ctx.saveSettings = () => false;
@@ -233,7 +275,7 @@ test('unreachable Hub leaves the editor, peer and dock on the held snapshot', as
 });
 
 test('queued decisions cannot adopt or discard a replacement set on the same Hub', async () => {
-  for (const action of ['adoptOrphans', 'discardOrphans']) {
+  for (const action of decisions) {
     const { ctx, hub, invoke, dock } = fixture();
     const ahead = ctx.queueSubscriptionOp(() => {
       ctx.settings.subscriptionsOrphaned.records = [{ id: 'replacement' }];

@@ -148,9 +148,12 @@ export function registerSubscriptionIpc(ipcMain: Pick<IpcMain, 'handle'>, host: 
     try {
       await operation();
     } catch (error) {
+      // The editor re-reads the selected Hub. An earlier Hub's rejection
+      // cannot explain the list the user will see there.
+      if (hub !== host.currentHubIdentity()) throw new Error('hub_changed', { cause: error });
       // A 409 may already have installed the winner. The next stats stamp
       // then matches the cache and won't trigger another refresh.
-      if (hub === host.currentHubIdentity() && error && typeof error === 'object' && 'refreshed' in error && error.refreshed) {
+      if (error && typeof error === 'object' && 'refreshed' in error && error.refreshed) {
         publish(sender);
       }
       throw new Error(subscriptionWriteFailureCode(error, hub === 'icloud'), { cause: error });
