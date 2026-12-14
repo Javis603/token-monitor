@@ -1881,10 +1881,10 @@ test('collection cadence setting is exposed in the Collection panel', () => {
   assert.match(controls, /data-i18n="settings\.collection\.cadence"/);
   assert.match(controls, /value="live"/);
   assert.match(controls, /value="smart"[\s\S]*data-i18n="settings\.collection\.mode\.smart"/);
-  const smartDescription = translate('en', 'settings.collection.mode.smartDesc');
-  assert.match(smartDescription, /10 minutes/i);
-  assert.match(smartDescription, /activity/i);
-  assert.match(smartDescription, /full scan.*hour/i);
+  assert.equal(
+    translate('en', 'settings.collection.mode.smartDesc'),
+    'Every 10 minutes, collect if activity was detected. Run a full scan every hour.'
+  );
   assert.match(controls, /<option value="300000"/);
   assert.match(controls, /<option value="900000"/);
   assert.match(controls, /<option value="1800000"/);
