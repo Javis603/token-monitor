@@ -25,6 +25,8 @@ Declare either or both locations on a view. Users confirm suggested locations du
 {"id":"analysis","title":"Analysis","surfaces":["dashboard","dashboardPage"],"defaultSurfaces":["dashboard"]}
 ```
 
+Overview cards and Dashboard pages each have 32 slots. If a location is full during setup, other placements still apply. Free a slot and enable the missing location in plugin settings.
+
 Reorder plugin tabs in Dashboard settings. Remove a page from the navigation under Settings → Plugins without removing its Overview card.
 
 The two locations have independent mounts and share the plugin backend. Pages mount on first selection. Switching tabs retains mounted views and updates `context.visible`. Use `context.surface` and the available width to choose a layout. The host supplies the card title and controls.

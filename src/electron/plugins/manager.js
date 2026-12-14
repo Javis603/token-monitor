@@ -111,6 +111,7 @@ function createPluginManager({ userDir, dataDir, getSettings, saveStates, getLoc
   function payload(surface) {
     if (DASHBOARD_SURFACES.includes(surface)) {
       const layout = getSettings().pluginDashboard;
+      /** @type {Record<string, ReturnType<typeof descriptor> & {wide: boolean}>} */
       const views = {};
       for (const ref of layout?.[surface] || []) {
         const [id, viewId] = ref.split('/');

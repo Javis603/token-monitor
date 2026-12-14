@@ -7,10 +7,12 @@ const path = require('node:path');
 const { runtimeFixture } = require('../helpers/trustedPlugin');
 const { normalizeDashboard } = require('../../src/shared/plugins/placements');
 const { placementPatch } = require('../../src/electron/plugins/placementSettings');
+const { actionErrorMessage } = require('../../src/electron/renderer/pluginSettings');
+const { translate } = require('../../src/electron/renderer/i18n');
 const { pluginTypes } = require('../../src/electron/plugins/types');
 
 const ref = 'trusted-fixture/panel', second = 'trusted-fixture/second';
-async function setup(t) {
+async function setup(t, { layout, enable = true } = {}) {
   const sourceDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-dashboard-'));
   t.after(() => fs.rmSync(sourceDirectory, { recursive: true, force: true }));
   fs.cpSync(path.resolve(__dirname, '../fixtures/trusted-plugin'), sourceDirectory, { recursive: true });
@@ -23,7 +25,8 @@ async function setup(t) {
   fs.writeFileSync(file, JSON.stringify(manifest));
   const f = await runtimeFixture(t, { sourceDirectory });
   const preview = await f.invoke('plugins:import', 'directory');
-  await f.invoke('plugins:install', preview.token, { trustInstall: true });
+  if (layout) f.settings.pluginDashboard = layout;
+  f.installResult = await f.invoke('plugins:install', preview.token, { trustInstall: enable });
   return f;
 }
 
@@ -55,11 +58,16 @@ test('Dashboard cards and pages are independent placements with retained width a
 
 test('Dashboard demand is limited to visible placements and released with its window', async t => {
   const f = await setup(t);
-  const demand = (win, surface, refs) => f.events.get('plugins:demand')(f.event(win), { surface, refs });
-  demand(f.main, 'dashboard', [ref]);
-  demand(f.notch, 'dashboardPage', [second, 'trusted-fixture/native']);
+  const demand = (win, dashboard, dashboardPage) => f.events.get('plugins:dashboardDemand')(f.event(win), { dashboard, dashboardPage });
+  demand(f.main, [ref], []);
+  demand(f.notch, [], [second, 'trusted-fixture/native']);
   assert.equal(f.children.length, 0);
-  demand(f.notch, 'dashboard', [ref]);
+  demand(f.notch, [ref], []);
+  await new Promise(resolve => setImmediate(resolve));
+  demand(f.notch, [], [ref]);
+  await new Promise(resolve => setImmediate(resolve));
+  demand(f.notch, [second], []);
+  assert.ok(!f.children[0].exited);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.children.length, 1);
   f.notch.hide();
@@ -106,4 +114,25 @@ test('Dashboard page order skips inactive slots and is independent of cards', as
   assert.deepEqual(f.settings.pluginDashboard.dashboardPage, [second, 'other/inactive', ref]);
   assert.deepEqual(Object.keys(f.runtime.payload('dashboardPage').views), [second, ref]);
   assert.deepEqual(Object.keys(f.runtime.payload('dashboard').views), [ref, second]);
+});
+
+for (const enable of [true, false]) test('Dashboard capacity on ' + (enable ? 'install' : 'first enable') + ' preserves successful and duplicate placements', async t => {
+  const dashboard = [ref, ...Array.from({ length: 31 }, (_, index) => 'other/card-' + index)];
+  const f = await setup(t, { layout: { dashboard, dashboardPage: [], wide: [] }, enable });
+  const id = 'trusted-fixture';
+  const result = enable ? f.installResult : await f.invoke('plugins:setEnabled', { id, enabled: true });
+  assert.deepEqual(result.failedPlacements, [{ ref: second, surface: 'dashboard' }]);
+  assert.deepEqual(f.settings.pluginDashboard.dashboard, dashboard);
+  assert.deepEqual(f.settings.pluginDashboard.dashboardPage, [ref]);
+  const pending = () => f.invoke('plugins:list').plugins.find(plugin => plugin.id === id).initialSetup.fields;
+  assert.deepEqual(pending().map(field => field.key), ['placement:' + second + ':dashboard']);
+  const retry = await f.invoke('plugins:place', { ref: second, surface: 'dashboard', placed: true });
+  assert.deepEqual(retry.failedPlacements, result.failedPlacements);
+  const warning = actionErrorMessage(retry, (key, params) => translate('zh-TW', key, params));
+  assert.match(warning, /儀表板卡片.*32.*trusted-fixture\/second/);
+  assert.equal(pending().length, 1);
+  f.settings.pluginDashboard.dashboard.pop();
+  await f.invoke('plugins:place', { ref: second, surface: 'dashboard', placed: true });
+  assert.equal(pending().length, 0);
+  assert.ok(f.settings.pluginDashboard.dashboard.includes(second));
 });

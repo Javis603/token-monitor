@@ -295,11 +295,35 @@ function createPluginRuntime({
     }
     return subscriber;
   }
+  // Cards and pages share one window. Reconcile their union once, so switching
+  // tabs never temporarily drops the last reference to an active backend.
+  function setDashboardDemand(webContents, snapshot) {
+    const subscriber = registerSubscriber(webContents);
+    const active = new Set();
+    for (const surface of DASHBOARD_SURFACES) {
+      const payload = manager.payload(surface);
+      const refs = snapshot?.[surface];
+      const selected = Array.isArray(refs) ? Object.keys(payload.views).filter(ref => refs.includes(ref)) : [];
+      subscriber.demands.set(surface, selected);
+      for (const ref of effectiveDemand(webContents, surface, selected)) active.add(ref);
+      if (!webContents.isDestroyed()) webContents.send('plugins:views', payload);
+    }
+    demand.set(webContents.id, 'dashboard', [...active]);
+  }
+  function refreshSubscriber(subscriber, surfaces) {
+    if (DASHBOARD_SURFACES.some(surface => subscriber.demands.has(surface))) {
+      setDashboardDemand(subscriber.webContents, Object.fromEntries(subscriber.demands));
+    }
+    for (const surface of surfaces) {
+      if (!DASHBOARD_SURFACES.includes(surface) && subscriber.demands.has(surface)) {
+        setDemand(subscriber.webContents, surface, subscriber.demands.get(surface));
+      }
+    }
+  }
   function setDemand(webContents, surface, refs) {
     const subscriber = registerSubscriber(webContents);
     const bitmapRefs = surface === 'notch' ? summaryBitmapRefs(getSettings()) : [];
-    const allowed = DASHBOARD_SURFACES.includes(surface) ? new Set(Object.keys(manager.payload(surface).views))
-      : new Set(manager.list().plugins.filter(plugin => plugin.status === 'active')
+    const allowed = new Set(manager.list().plugins.filter(plugin => plugin.status === 'active')
       .flatMap(plugin => (plugin.views || []).filter(view => (view.surfaces.includes(surface) || view.targets?.length || (view.surfaces.includes('tray') && bitmapRefs.includes(view.ref)))
         && (view.targets?.length || bitmapRefs.includes(view.ref) || !['home', 'page', 'notch', 'edgeDock'].includes(surface) || placementsFor(getSettings(), view.ref)[surface])).map(view => view.ref)));
     const selected = Array.isArray(refs) ? refs.filter(ref => typeof ref === 'string' && allowed.has(ref)).slice(0, 32) : [];
@@ -350,8 +374,9 @@ function createPluginRuntime({
     changedTimer.unref?.();
   });
 
-  function listWithPlacements() {
+  function listWithPlacements(failedPlacements) {
     const list = manager.list();
+    if (failedPlacements?.length) list.failedPlacements = failedPlacements;
     list.limits = { modules: limits.catalog(), providers: limits.records() };
     list.contentSelections = { ...contentSelections() };
     list.contentOrder = { ...(getSettings().pluginContentOrder || {}) };
@@ -522,6 +547,7 @@ function createPluginRuntime({
     await beforeRelease?.();
     for (const id of ids) { network.cancelPlugin(id); validation.invalidate(id); }
     const released = [], recovery = [];
+    let committedPackage;
     try {
       for (const item of affected.filter(item => !item.error)) {
         // Include partially released hosts in recovery if author cleanup fails.
@@ -539,7 +565,7 @@ function createPluginRuntime({
         }
         if (result?.deferred) throw new Error('Automatic plugin update deferred: new unsaved work');
       }
-      await change();
+      committedPackage = await change();
     } finally {
       // Resume after both commit and rollback. Descriptor publication during
       // the transaction was ignored by blocked hosts, so publish once more.
@@ -563,7 +589,7 @@ function createPluginRuntime({
       reloadHosts(reload);
       manager.settingsChanged();
     }
-    return listWithPlacements();
+    return listWithPlacements(committedPackage?.failedPlacements);
   }
 
   async function protectContentSwitch(event, next, excludePluginId) {
@@ -663,11 +689,13 @@ function createPluginRuntime({
       const checkContent = plan ? contentSelectionGuard(getSettings(), plan) : null;
       const choices = plan ? await confirmContentSwitch(event, plugin, plan) : null;
       checkContent?.(getSettings());
+      let failedPlacements;
       const finish = enabled ? await resumeHosts(event, [id]) : await prepareDisable(event, [id]);
       if (enabled === true) {
         try {
           checkContent(getSettings());
-          const patch = initialSetupPlan(getSettings(), plugin, choices, { context: placementContext() }).patch;
+          const { patch, failedPlacements: failures } = initialSetupPlan(getSettings(), plugin, choices, { context: placementContext() });
+          failedPlacements = failures;
           if (Object.keys(patch).length) persistManagementSettings(patch);
           manager.setEnabled(id, true);
         } finally { await finish(); }
@@ -675,7 +703,7 @@ function createPluginRuntime({
         manager.setEnabled(id, false);
         await finish();
       }
-      return listWithPlacements();
+      return listWithPlacements(failedPlacements);
     });
     handle('plugins:setBackground', (event, { id, enabled } = {}) => {
       requireMain(event);
@@ -751,7 +779,13 @@ function createPluginRuntime({
       requireMain(event);
       const view = manager.list().plugins.flatMap((plugin) => plugin.views || []).find((entry) => entry.ref === ref);
       if (!view?.surfaces.includes(surface)) throw new Error('unsupported plugin placement');
-      const patch = placementPatch(getSettings() || {}, { ref: String(ref || ''), surface: String(surface || ''), placed: placed === true }, placementContext());
+      let patch;
+      try {
+        patch = placementPatch(getSettings() || {}, { ref: String(ref || ''), surface: String(surface || ''), placed: placed === true }, placementContext());
+      } catch (error) {
+        if (error.message === 'page-full' && DASHBOARD_SURFACES.includes(surface)) return listWithPlacements([{ ref, surface }]);
+        throw error;
+      }
       const id = view.pluginId;
       applySettingsPatch(patch);
       persistManagementSettings({ pluginInitialSetup: recordSetupChoice(getSettings(), id, placementKey(view.ref, surface), placed === true) });
@@ -840,11 +874,11 @@ function createPluginRuntime({
       if (!subscriber.demands.has(surface)) subscriber.demands.set(surface, []);
       return manager.payload(surface);
     });
+    on('plugins:dashboardDemand', (event, snapshot) => {
+      if (DASHBOARD_SURFACES.every(surface => isSurfaceSender(event, surface))) setDashboardDemand(event.sender, snapshot);
+    });
     on('plugins:demand', (event, { surface, refs } = {}) => {
-      const authorized = DASHBOARD_SURFACES.includes(surface)
-        ? isSurfaceSender(event, surface)
-        : MAIN_SURFACES.has(surface) && mainSender(event);
-      if (!authorized) return;
+      if (!MAIN_SURFACES.has(surface) || !mainSender(event)) return;
       setDemand(event.sender, surface, refs);
     });
     for (const [channel, surface] of [['edgeDock:pluginDemand', 'edgeDock'], ['topNotch:pluginDemand', 'notch']]) {
@@ -889,14 +923,12 @@ function createPluginRuntime({
       if (disposed) return;
       if (win?.webContents && isMainSender({ sender: win.webContents }) && !win.isVisible()) limits.demand(false);
       const subscriber = subscribers.get(win?.webContents?.id);
-      if (subscriber) for (const surface of WINDOW_SURFACES) {
-        if (subscriber.demands.has(surface)) setDemand(subscriber.webContents, surface, subscriber.demands.get(surface));
-      }
+      if (subscriber) refreshSubscriber(subscriber, WINDOW_SURFACES);
       pages.refreshVisibility();
     },
     refreshSurfaces() {
       if (disposed) return;
-        for (const subscriber of subscribers.values()) for (const [surface, refs] of subscriber.demands) {
+      for (const subscriber of subscribers.values()) for (const [surface, refs] of subscriber.demands) {
         if (['notch', 'edgeDock'].includes(surface)) demand.set(subscriber.webContents.id, surface, effectiveDemand(subscriber.webContents, surface, refs));
       }
     },
@@ -930,7 +962,7 @@ function createPluginRuntime({
       limits.reconcile();
         pages.refresh();
       for (const subscriber of subscribers.values()) {
-        for (const surface of SURFACES) if (subscriber.demands.has(surface)) setDemand(subscriber.webContents, surface, subscriber.demands.get(surface));
+        refreshSubscriber(subscriber, SURFACES);
       }
     },
     // Rendered tray items need view state synchronously with the bitmap.

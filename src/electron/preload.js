@@ -336,6 +336,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     skins: () => ipcRenderer.invoke('plugins:skins'),
     views: (surface) => ipcRenderer.invoke('plugins:views', { surface }),
     dashboardLayout: (surface, ref, action) => ipcRenderer.invoke('plugins:dashboardLayout', surface, ref, action),
+    dashboardDemand: snapshot => ipcRenderer.send('plugins:dashboardDemand', snapshot),
     setDemand: (surface, refs) => ipcRenderer.send('plugins:demand', { surface, refs }),
     onViews: (callback) => {
       const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };

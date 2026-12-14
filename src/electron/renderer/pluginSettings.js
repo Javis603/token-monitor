@@ -36,6 +36,8 @@
 
 
   function actionErrorMessage(error, t) {
+    if (error?.failedPlacements?.length) return error.failedPlacements.map(({ ref, surface }) =>
+      t('settings.plugins.dashboardFull', { ref, surface: surfaceLabel(surface, t) })).join(' ');
     const message = String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
     const known = /installed-package-invalid/.test(String(error?.code || '') + ' ' + message)
       ? 'plugins.package.repairRequired'
@@ -235,7 +237,11 @@
         await Promise.all([...authorSettings.values()].map(state => state.editor?.settle()));
         for (const state of authorSettings.values()) state.editor?.pause();
         const next = await action();
-        if (next) { list = next; if (catalogData) catalogData = await api.catalog(); }
+        if (next) {
+          list = next;
+          if (next.failedPlacements?.length) actionError = { error: { failedPlacements: next.failedPlacements }, target: '', scope: errorScope() };
+          if (catalogData) catalogData = await api.catalog();
+        }
       } catch (error) {
         actionError = { error, target: target || (selectedPluginId ? `plugin:${selectedPluginId}` : ''), scope: errorScope() };
       } finally {
@@ -940,7 +946,7 @@
           chip.setAttribute('aria-label', t(placed ? 'settings.plugins.unplace' : 'settings.plugins.place', { view: view.title, surface: surfaceLabel(surface, t) }));
           chip.addEventListener('click', () => void run(async () => {
             const next = await api.place(view.ref, surface, !placed);
-            onPlaced(surface, view.ref, !placed);
+            if (!next.failedPlacements?.length) onPlaced(surface, view.ref, !placed);
             return next;
           }, `view:${view.ref}`));
           chips.append(chip);

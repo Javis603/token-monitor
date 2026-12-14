@@ -91,7 +91,7 @@
     }
   }
 
-  function createPluginViewHost({ document, window, t, onDemand = () => {}, isSurfaceActive = () => true, services = {}, getContext = () => ({}), onLoaded = () => {} }) {
+  function createPluginViewHost({ document, window, t, onDemand = () => {}, onDemandSnapshot, isInViewport, isSurfaceActive = () => true, services = {}, getContext = () => ({}), onLoaded = () => {} }) {
     const intersections = new Map();
     const mounts = new Map(), latest = new Map(), explicit = new Map(), lastDemand = new Map();
     const bridge = window.tokenMonitorTrustedPlugins;
@@ -108,7 +108,7 @@
       const container = mount.container;
       return mount.options.isVisible?.() !== false && document.visibilityState !== 'hidden'
         && isSurfaceActive(mount.surface, container) && container.getClientRects().length > 0
-        && intersections.get(container) !== false;
+        && (isInViewport ? isInViewport(container) : intersections.get(container) !== false);
     }
     function paint(mount) {
       applyAppearance(mount.container, appearance);
@@ -134,10 +134,12 @@
         ui.setVisibility(container, visible);
         if (visible) bySurface.get(mount.surface).add(mount.ref);
       }
+      let changed = false;
       for (const surface of new Set([...lastDemand.keys(), ...bySurface.keys()])) {
         const refs = [...(bySurface.get(surface) || [])].sort(), key = refs.join(',');
-        if (lastDemand.get(surface) !== key) { lastDemand.set(surface, key); onDemand(surface, refs); }
+        if (lastDemand.get(surface) !== key) { lastDemand.set(surface, key); changed = true; onDemand(surface, refs); }
       }
+      if (changed) onDemandSnapshot?.(bySurface);
     }
     function refreshDemand() {
       if (document.visibilityState === 'hidden') { if (frame !== null) window.cancelAnimationFrame(frame); computeDemand(); }

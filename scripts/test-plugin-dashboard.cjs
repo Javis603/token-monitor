@@ -99,6 +99,7 @@ app.whenReady().then(async () => {
   await wait("dashPluginCards.firstElementChild.dataset.pluginRef === 'dashboard-test/beta'");
   await js("dashPluginCards.querySelectorAll('button')[2].click()");
   await wait("dashPluginCards.firstElementChild.offsetWidth === dashPluginCards.clientWidth");
+  const cardPid = await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')");
   await js("document.querySelector('[data-tab=\"plugin:dashboard-test/alpha\"]').click()");
   await wait("dashPluginPane.innerText.includes('dashboardPage alpha today all true')", 1);
   await capture('page');
@@ -107,6 +108,13 @@ app.whenReady().then(async () => {
   await js("document.querySelectorAll('.dash-plugin-tab')[1].click()");
   await wait("dashPluginPane.innerText.includes('dashboardPage beta today all true')", 1);
   assert.equal(await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')"), pid);
+  assert.equal(pid, cardPid);
+  await js("activityTab.click(); dashPluginCards.scrollIntoView({behavior:'instant'})");
+  await wait("dashPluginCards.innerText.includes('dashboard alpha today all true')", 1);
+  assert.equal(await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')"), cardPid);
+  await js("document.querySelectorAll('.dash-plugin-tab')[1].click()");
+  await wait("dashPluginPane.innerText.includes('dashboardPage beta today all true')", 1);
+  assert.equal(await js("tokenMonitorTrustedPlugins.call('dashboard-test', 'pid')"), cardPid);
   dash.hide();
   runtime.refreshWindowVisibility(dash);
   assert.equal(runtime.manager.backendCount(), 0);

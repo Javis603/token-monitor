@@ -7,6 +7,7 @@ function createDashboardPlugins({ state, t, syncSegIndicator }) {
   if (!bridge || !window.TokenMonitorPluginViews) return null;
   const cards = document.getElementById('dashPluginCards');
   const pane = document.getElementById('dashPluginPane');
+  const stage = pane.closest('.dash-stage');
   const navigation = document.querySelector('.dash-tabs');
   const center = navigation.parentElement;
   const periods = document.getElementById('periodSelect');
@@ -28,7 +29,16 @@ function createDashboardPlugins({ state, t, syncSegIndicator }) {
           : window.tokenMonitorTrustedPlugins.host(pluginId, 'dashboard.deviceFilter', device)
       };
     },
-    onDemand: (surface, refs) => bridge.setDemand(surface, refs)
+    // IntersectionObserver still describes the previous tab during the first
+    // animation frame. Read the current clip before releasing the old backend.
+    isInViewport(container) {
+      const bounds = container.getBoundingClientRect();
+      const clip = stage.getBoundingClientRect();
+      return bounds.bottom >= clip.top && bounds.top <= clip.bottom;
+    },
+    onDemandSnapshot: visible => bridge.dashboardDemand(Object.fromEntries(
+      surfaces.map(surface => [surface, [...(visible.get(surface) || [])]])
+    ))
   });
 
   function element(tag, className) {
