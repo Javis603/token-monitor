@@ -273,8 +273,9 @@
       const permission = permissions(slot);
       if (isBusy() || (slot && permission[operation] === false)) return Promise.resolve({ ok: false });
       if (operation === 'planLabel') {
-        if (!slot || !supportsManualPlanLabel(accountReading(slot))) return Promise.resolve({ ok: false });
-        return enqueue(() => ipc.presentation(form.id, selectionKey(form.id, slot), operation, args[1]));
+        const reading = slot && accountReading(slot);
+        if (!supportsManualPlanLabel(reading)) return Promise.resolve({ ok: false });
+        return enqueue(() => ipc.presentation(form.id, selectionKey(form.id, reading), operation, args[1]));
       }
       if (operation === 'move') {
         if (presentationPending || (operationsPending > 0 && remoteAccounts().some(slot => slot.id === args[0])) || rowDrag.isDragging()) return;
@@ -939,7 +940,7 @@
         : localReading(slot);
     }
     function effectivePlanLabel(slot, reading) {
-      const custom = supportsManualPlanLabel(reading) ? presentation.planLabels?.[selectionKey(form.id, slot)] : undefined;
+      const custom = supportsManualPlanLabel(reading) ? presentation.planLabels?.[selectionKey(form.id, reading)] : undefined;
       return custom ?? accountPlan(form.id, slot, reading);
     }
     function render() {
@@ -1029,6 +1030,7 @@
         item.name.parentElement.classList.toggle('is-editing', item.editing);
         item.el.classList.toggle('slot-paused', !slot.enabled);
         item.status.className = sharesStatus ? 'slot-status' : `slot-status slot-${status}`;
+        item.status.hidden = slot.hideStatus === true;
         const lane = rowSource(slot, reading);
         const iconKind = slot.sourceIconKind || lane?.kind;
         if (iconKind) item.sourceIcon.dataset.kind = iconKind;

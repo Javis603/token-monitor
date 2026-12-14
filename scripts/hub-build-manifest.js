@@ -62,7 +62,9 @@ const NODE_RUNTIME_SOURCE_FILES = Object.freeze([
   'src/hub/server.js',
   'src/hub/sqliteStore.js',
   'src/shared/http.js',
-  'src/shared/config.js'
+  'src/shared/config.js',
+  'src/shared/hashKey.js',
+  'src/shared/providers/antigravity/cliDeviceKey.js'
 ]);
 const WORKER_RUNTIME_SOURCE_FILES = Object.freeze([
   'worker/src/index.js',

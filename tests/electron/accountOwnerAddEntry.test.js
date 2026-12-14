@@ -354,6 +354,28 @@ test('Antigravity hides and guards the add-account action in CLI-only mode', asy
   assert.equal(h.add().classList.contains('hidden'), true);
   assert.equal(h.add().disabled, true);
 });
+
+test('Antigravity switches saved CLI accounts while linked-account sign-in is hidden', async () => {
+  const accounts = ['alice', 'bob'].map(id => ({ id, accountKey: id, accountEmail: `${id}@example.test`,
+    source: 'saved-cli', canPause: false, enabled: true }));
+  const switched = [];
+  const h = harness('antigravity', {
+    cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice' }),
+    switchCliAccount: async id => { switched.push(id); return { ok: true, accounts, activeId: id }; }
+  }, {}, [{ provider: 'antigravity', accountKey: 'anonymous-device', source: 'cli', status: 'ok' }]);
+  h.owner.setup();
+  h.owner.setAntigravityAccountExpanded(true);
+  await flush();
+  const rows = h.document.root.querySelectorAll('.slot-row');
+  assert.equal(rows.length, 2);
+  assert.equal(h.add().classList.contains('hidden'), true);
+  assert.equal(rows[0].classList.contains('is-current'), true);
+  assert.equal(rows[1].querySelector('.slot-status').hidden, true);
+  await rows[1].querySelector('.slot-inline-action').click();
+  assert.deepEqual(switched, ['bob']);
+  assert.equal(rows[0].classList.contains('is-current'), false);
+  assert.equal(rows[1].classList.contains('is-current'), true);
+});
 test('MiMo preserves a newer draft entered while refreshing saved accounts', async () => {
   let refresh;
   const h = harness('mimo', { addAccount: async () => ({ ok: true }) });
@@ -547,4 +569,22 @@ test('Codex settings switch the chosen workspace and preserve the active account
   assert.equal(row('personal').classList.contains('is-current'), false);
   assert.doesNotMatch(row('team').querySelector('.slot-detail').textContent, /currentAccount/);
   assert.equal(h.nodes.codexAccountSwitchError.classList.contains('hidden'), true);
+});
+
+test('Antigravity marks an unsaved CLI login before quota arrives and updates after external login', async () => {
+  let activeId = 'first';
+  const h = harness('antigravity', {
+    cliAccounts: async () => ({ ok: true, accounts: [], activeId, activeEmail: activeId && activeId + '@example.test' })
+  });
+  h.owner.setup();
+  for (activeId of ['first', 'second', null]) {
+    h.owner.setAntigravityAccountExpanded(true);
+    await flush();
+    const rows = h.document.root.querySelectorAll('.slot-row');
+    assert.equal(rows.length, activeId ? 1 : 0);
+    if (activeId) {
+      assert.equal(rows[0].classList.contains('is-current'), true);
+      assert.equal(rows[0].querySelector('.slot-inline-action').hidden, true);
+    }
+  }
 });
