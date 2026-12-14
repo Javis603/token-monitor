@@ -7970,6 +7970,17 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
 .live-rate-chart path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
 .live-rate-chart .live-rate-chart-baseline { stroke: var(--line); stroke-width: 1; }
 .live-rate-chart circle { fill: currentColor; }
+.live-rate-chart circle[data-rate-motion="live"] {
+  animation: rate-endpoint-breathe 2.4s ease-in-out infinite;
+}
+.live-rate-chart circle[data-rate-motion="idle"] {
+  fill-opacity: 0.55;
+  transition: fill-opacity 450ms ease-out;
+}
+@keyframes rate-endpoint-breathe {
+  0%, 100% { r: 2.3px; fill-opacity: 1; }
+  50% { r: 2.95px; fill-opacity: 0.68; }
+}
 .live-rate-models { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .live-rate-device { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
 .live-rate-device.is-separated { margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--row-divider); }
