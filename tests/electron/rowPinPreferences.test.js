@@ -809,7 +809,7 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a', 'session-group:subagents:t3:T']);
   saves.length = 0;
 
-  // Failed persistence stops automatic retries on subsequent renders until explicit user toggle.
+  // Failed persistence stops write retries on subsequent renders while keeping resolved aliases active for display.
   state.stats = { periods: { month: { sessions: monthWithBoth } } };
   state.settings.pinnedSessions = ['session-group:subagents:codex:N'];
   shouldFailSave = true;
@@ -817,10 +817,12 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   await Promise.resolve();
   // Simulate saveSettings catch reloading persisted settings and rendering again.
   state.settings.pinnedSessions = ['session-group:subagents:codex:N'];
-  assert.equal(vmCtx.migratePinnedSessionAliases(rawTodayRows), false);
+  assert.equal(vmCtx.migratePinnedSessionAliases(rawTodayRows), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session-group:subagents:t3:T']);
   assert.equal(saves.length, 1);
 
   // Explicit user toggle clears the failure latched state, and successful migration upgrades N -> T cleanly.
+  state.settings.pinnedSessions = ['session-group:subagents:codex:N'];
   shouldFailSave = false;
   await vmCtx.togglePinnedBreakdownRow({ key: 'session:claude:big' });
   await vmCtx.togglePinnedBreakdownRow({ key: 'session:claude:big' });

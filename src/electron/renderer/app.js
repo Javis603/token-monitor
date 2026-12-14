@@ -16101,12 +16101,13 @@ function migratePinnedSessionAliases(rows) {
   }
   const { next, changed } = nextMigration;
   if (!changed) return false;
-  const attemptKey = JSON.stringify([current, next]);
-  if (failedPinnedSessionMigration === attemptKey) return false;
   state.settings = { ...state.settings, pinnedSessions: next };
-  void saveSettings({ pinnedSessions: next }).catch(() => {
-    failedPinnedSessionMigration = attemptKey;
-  });
+  const attemptKey = JSON.stringify([current, next]);
+  if (failedPinnedSessionMigration !== attemptKey) {
+    void saveSettings({ pinnedSessions: next }).catch(() => {
+      failedPinnedSessionMigration = attemptKey;
+    });
+  }
   return true;
 }
 
