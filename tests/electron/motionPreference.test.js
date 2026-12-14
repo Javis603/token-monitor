@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeAppearancePatch, readAppearancePreferences } = require('../../src/electron/settings/appearance.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
@@ -38,8 +39,8 @@ test('appearance exposes and persists the three-state motion control', () => {
   assert.equal(desktopSettings().reduceMotion, 'system');
   assert.match(main, /require\('\.\/motionPreference'\)/);
   assert.doesNotMatch(main, /function normalizeReduceMotion|REDUCE_MOTION_VALUES/);
-  assert.match(main, /motionPreferenceApi\.normalize\(patch\.reduceMotion \?\? settings\.reduceMotion\)/);
-  assert.match(main, /merged\.reduceMotion = motionPreferenceApi\.normalize\(merged\.reduceMotion\)/);
+  assert.equal(readAppearancePreferences({ reduceMotion: 'on' }, undefined).reduceMotion, 'on');
+  assert.equal(normalizeAppearancePatch({ reduceMotion: 'off' }, desktopSettings()).reduceMotion, 'off');
 });
 
 test('enabling reduced motion settles active row counters immediately', () => {

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
+const { normalizeAppearancePatch, readAppearancePreferences } = require('../../src/electron/settings/appearance.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
@@ -15,7 +16,6 @@ const rendererDir = path.join(electronDir, 'renderer');
 const appSource = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
 const htmlSource = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
 const cssSource = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
-const mainSource = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
 const dockSource = fs.readFileSync(path.join(rendererDir, 'edgeDock', 'dock.js'), 'utf8');
 const detailTokenDisplaySource = fs.readFileSync(path.join(rendererDir, 'detailTokenDisplay.js'), 'utf8');
 const i18n = require('../../src/electron/renderer/i18n');
@@ -226,8 +226,9 @@ function fakeDocument() {
 test('detailTokensUseCompactUnits is a default-off appearance preference wired across main, HTML, CSS, and all bundled locales', () => {
   assert.equal(desktopSettings().detailTokensUseCompactUnits, false);
   assert.equal(resettableSettingsDefaults(desktopSettings()).detailTokensUseCompactUnits, false);
-  assert.match(mainSource, /merged\.detailTokensUseCompactUnits = parseBoolean\(merged\.detailTokensUseCompactUnits, false\);/);
-  assert.match(mainSource, /detailTokensUseCompactUnits:\s*parseBoolean\(patch\.detailTokensUseCompactUnits \?\? settings\.detailTokensUseCompactUnits, false\)/);
+  const loaded = readAppearancePreferences({ detailTokensUseCompactUnits: 'on' }, undefined);
+  assert.equal(loaded.detailTokensUseCompactUnits, true);
+  assert.equal(normalizeAppearancePatch({ detailTokensUseCompactUnits: false }, { ...desktopSettings(), ...loaded }).detailTokensUseCompactUnits, false);
 
   assert.match(htmlSource, /id="detailTokensUseCompactUnitsInput" type="checkbox"/);
   assert.match(htmlSource, /data-reset-setting="detailTokensUseCompactUnits"/);

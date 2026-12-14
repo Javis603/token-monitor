@@ -31,7 +31,6 @@ const { exportFileSet, exportSignature, EXPORT_FILENAMES } = require('../shared/
 const { normalizeTrayLayout } = require('../shared/trayLayout');
 const fontSettingsApi = require('../shared/fontSettings');
 const motionPreferenceApi = require('./motionPreference');
-const tokenNumberAnimationApi = require('./tokenNumberAnimation');
 const { createRepositoryStars } = require('./repositoryStars');
 const { clearBackgroundImage, getBackgroundImage, importBackgroundImage } = require('./backgroundImage');
 const { createClientSourceIpcHandlers } = require('./clientSourceIpc');
@@ -258,7 +257,6 @@ const { stepfunToken } = require('../shared/providers/stepfun/limits');
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
 const { createSubscriptionOperations } = require('./subscriptions/operations.mts');
 const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
-const { normalizeCompactTokenUnits } = require('../shared/compactTokens');
 const { fetchRates, isCacheStale, cachedRateInfo } = require('../shared/exchangeRates');
 const {
   captureArchivedClientUsage,
@@ -457,7 +455,6 @@ const { createWindowVisibilityActions } = require('./plugins/windowVisibility');
 const pluginWindowActions = createWindowVisibilityActions(syncPluginWindowVisibility);
 const { DERIVED_PERIODS: EDGE_DOCK_DERIVED_PERIODS } = require('./renderer/edgeDock/items');
 const fixedPeriodRangesApi = require('./renderer/fixedPeriodRanges');
-const { normalizeBackgroundImageOpacity } = require('./renderer/glassRendering');
 const tokenRateApi = require('./renderer/tokenRatePresentation');
 const { createDesktopLiveRates } = require('./liveRate/desktopLiveRates.mts');
 const { toPolygons } = require('./renderer/edgeDock/shapes');
@@ -471,17 +468,14 @@ const { performMacHaptic } = require('./edgeDock/macHaptics');
 const { primaryButtonDown } = require('./edgeDock/pointerButtons');
 const { dragWindowsBubble } = require('./windowsBubbleDrag');
 const { keepStationaryAcrossSpaces, preventAppActivation, releaseStationarySpace, setMoveToActiveSpace } = require('./macosSpaceBehavior');
-const { normalizeWindowsBackdropMode } = require('./windowsBackdropMode');
 const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAppliedBackdrop, windowsBackdropFallback } = require('./windowsBackdrop');
 const {
   isLiquidGlassBackdrop,
   liquidGlassStyle,
   liquidGlassTint,
-  normalizeLiquidGlassTint,
-  normalizeMacBackdropMode,
   edgeDockBackdropMode
 } = require('./macBackdropMode');
-const { defaultFollowSystemAppearance, isLightHex, normalizeOverrides, normalizeThemeBase, INTERFACE_COLOR_KEYS, DEFAULT_THEME, themePalette, themePaletteKey } = require('./renderer/themePresets');
+const { isLightHex, DEFAULT_THEME, themePalette, themePaletteKey } = require('./renderer/themePresets');
 const {
   attachNativeMaterialVisibility,
   syncNativeMaterialVisibility,
@@ -496,6 +490,7 @@ const {
 const {
   edgeDockMenuPatch, normalizeEdgeDockPreferences, normalizeHistoryOpenMode, normalizeNotchPreferences, notchMenuPatch
 } = require('./settings/desktopSurfaces.mts');
+const { dockAppearancePreviewPatch, normalizeAppearancePatch, readAppearancePreferences } = require('./settings/appearance.mts');
 const { normalizeViewPatch, readViewPreferences } = require('./settings/viewPreferences.mts');
 const { collectionSchedule, normalizeCollectionPreferences } = require('./settings/collection.mts');
 const { createDefaultSettings, resettableSettingsDefaults, defaultLimitProviderOrder, HUB_DEFAULT_PORT } = require('./settings/defaults.mts');
@@ -572,18 +567,6 @@ if (!gotLock) app.exit(0);
 
 function defaultSettings() {
   return createDefaultSettings({ env: process.env, platform: process.platform, getDefaultDeviceId: defaultDeviceId });
-}
-
-// Which throughput reading the title-mark reveal shows. 'speed' is estimated output tokens
-// per second of model-busy time; 'burn' is every token per minute of the same window. Both
-// derive from the timed totals the collector already puts on the period — this only picks
-// the framing, and neither costs an extra scan.
-function normalizeTokenRateMode(value) {
-  return value === 'burn' ? 'burn' : 'speed';
-}
-
-function normalizeLiveTokenRateScope(value) {
-  return value === 'device' ? 'device' : 'all';
 }
 
 function syncUploadIntervalMs() {
@@ -1076,19 +1059,6 @@ function migrateLimitProviders(value) {
 
 function migrateLimitProviderOrder(value) {
   return require('./plugins/limits').desktopProviderPreference(value, parseLimitProviders) || defaultLimitProviderOrder();
-}
-
-function migrateVendorColors(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  const colors = { ...value };
-  if (colors.kilo === undefined && colors.kilocode !== undefined) colors.kilo = colors.kilocode;
-  delete colors.kilocode;
-  // `micode` was the tracked-client id for MiMo before it was unified with the
-  // limits-provider id. The `xiaomi` key beside it is a different axis (the
-  // model vendor) and deliberately keeps its own override.
-  if (colors.mimo === undefined && colors.micode !== undefined) colors.mimo = colors.micode;
-  delete colors.micode;
-  return colors;
 }
 
 const SERVICE_STATUS_REFRESH_VALUES = new Set([0, 60000, 120000, 300000, 900000, 1800000]);
@@ -1767,7 +1737,6 @@ function readSettings() {
       seededClientSplitsPending = true;
     }
     merged.customScanPaths = normalizeCustomScanPaths(merged.customScanPaths);
-    merged.backgroundImageOpacity = normalizeBackgroundImageOpacity(merged.backgroundImageOpacity);
     // A missing settings file is the only reliable fresh-install signal: a
     // missing limitProviders field also occurs when an existing installation
     // upgrades, where changing the user's effective defaults would be wrong.
@@ -1815,26 +1784,8 @@ function readSettings() {
     Object.assign(merged, normalizeCollectionPreferences(merged));
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
     Object.assign(merged, readDashboardPreferences(saved, defaults, process.platform));
-    merged.reduceMotion = motionPreferenceApi.normalize(merged.reduceMotion);
-    for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
-      merged[key] = normalizeOverrides(merged[key], INTERFACE_COLOR_KEYS);
-    }
-    merged.themeBase = normalizeThemeBase(merged.themeBase);
-    merged.macGlassTint = normalizeLiquidGlassTint(merged.macGlassTint, 'liquid-glass');
-    merged.macClearGlassTint = normalizeLiquidGlassTint(merged.macClearGlassTint, 'liquid-glass-clear');
-    merged.tokenNumberAnimation = tokenNumberAnimationApi.normalize(merged.tokenNumberAnimation);
-    merged.showLiveTokenRate = parseBoolean(merged.showLiveTokenRate, false);
-    merged.liveTokenRateScope = normalizeLiveTokenRateScope(merged.liveTokenRateScope);
-    merged.detailTokensUseCompactUnits = parseBoolean(merged.detailTokensUseCompactUnits, false);
-    merged.compactTokenUnits = normalizeCompactTokenUnits(merged.compactTokenUnits);
-    merged.modelAliases = normalizeModelAliases(merged.modelAliases);
     merged.syncContentState = normalizeSyncContentState(merged.syncContentState);
     merged.hubSyncSessionTitles = parseBoolean(merged.hubSyncSessionTitles, false);
-    merged.modelAliasGrouping = normalizeModelAliasGrouping(merged.modelAliasGrouping);
-    merged.textSize = fontSettingsApi.normalizeTextSize(merged.textSize);
-    merged.interfaceFontFamily = fontSettingsApi.normalizeFontFamily(merged.interfaceFontFamily);
-    merged.displayFontFamily = fontSettingsApi.normalizeFontFamily(merged.displayFontFamily);
-    merged.tokenRateMode = normalizeTokenRateMode(merged.tokenRateMode);
     if (saved.serviceProviderDisplayOrder !== undefined) {
       merged.serviceProviderDisplayOrder = String(saved.serviceProviderDisplayOrder || '');
     }
@@ -1861,7 +1812,6 @@ function readSettings() {
     merged.language = normalizeLanguageSetting(merged.language);
     merged.currency = normalizeCurrency(merged.currency);
     merged.currencyRates = normalizeCurrencyOverrides(merged.currencyRates);
-    merged.vendorColors = migrateVendorColors(merged.vendorColors);
     merged.cursorDisabledAccountIds = normalizeCursorDisabledAccountIds(merged.cursorDisabledAccountIds);
     merged.cursorManualAccountIds = normalizeCursorAccountIds(merged.cursorManualAccountIds);
     merged.hubHostPort = normalizeHubPort(merged.hubHostPort);
@@ -1882,7 +1832,7 @@ function readSettings() {
     merged.pluginContentSelections = pluginPlacements.normalizeContentSelections(merged.pluginContentSelections);
     merged.pluginAuthorSkin = normalizePluginAuthorSkin(merged.pluginAuthorSkin);
     delete merged.pluginSkinRef;
-    merged.macGlassFollowSystem = parseBoolean(saved.macGlassFollowSystem, defaultFollowSystemAppearance(merged));
+    Object.assign(merged, readAppearancePreferences(merged, saved.macGlassFollowSystem));
     merged.pluginDashboard = pluginPlacements.normalizeDashboard(merged.pluginDashboard);
     merged.pluginMainPages = pluginPlacements.normalizeRefList(merged.pluginMainPages, 32);
     merged.trayCustomLayout = normalizeTrayLayout(merged.trayCustomLayout);
@@ -5076,14 +5026,7 @@ function dockAppearanceSettings() {
 }
 
 function previewDockAppearance(patch) {
-  const preview = {};
-  for (const key of ['glassOpacity', 'glassBlur']) {
-    const value = Number(patch?.[key]);
-    if (patch?.[key] !== undefined && Number.isFinite(value)) preview[key] = Math.max(0, Math.min(100, value));
-  }
-  for (const [key, mode] of [['macGlassTint', 'liquid-glass'], ['macClearGlassTint', 'liquid-glass-clear']]) {
-    if (patch?.[key] !== undefined) preview[key] = normalizeLiquidGlassTint(patch[key], mode);
-  }
+  const preview = dockAppearancePreviewPatch(patch);
   if (Object.keys(preview).length === 0) return;
   // A range input previews before its change event commits the preference.
   // Share glass controls with the floating surfaces, keeping their own styles
@@ -8172,12 +8115,6 @@ app.whenReady().then(() => {
       const bypassError = noProxyError(patch.noProxy);
       if (bypassError) throw new Error(bypassError);
     }
-    if (patch.macGlassFollowSystem !== undefined) normalizedPatch.macGlassFollowSystem = parseBoolean(patch.macGlassFollowSystem, true);
-    if (patch.themeBase !== undefined) normalizedPatch.themeBase = normalizeThemeBase(patch.themeBase);
-    for (const key of ['macGlassLightColors', 'macGlassDarkColors']) {
-      if (patch[key] !== undefined) normalizedPatch[key] = normalizeOverrides(patch[key], INTERFACE_COLOR_KEYS);
-    }
-    if (patch.vendorColors !== undefined) normalizedPatch.vendorColors = migrateVendorColors(patch.vendorColors);
     if (patch.deviceIconOverrides !== undefined) normalizedPatch.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(patch.deviceIconOverrides);
     if (patch.syncUploadIntervalMs !== undefined) normalizedPatch.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs, settings.syncUploadIntervalMs);
     Object.assign(normalizedPatch, normalizeDashboardPatch(patch, settings, process.platform));
@@ -8200,34 +8137,7 @@ app.whenReady().then(() => {
       codexDotsVisible: parseBoolean(patch.codexDotsVisible ?? settings.codexDotsVisible, true),
       customScanPaths: normalizeCustomScanPaths(patch.customScanPaths ?? settings.customScanPaths),
       refreshMs: Math.max(5000, Number(patch.refreshMs ?? settings.refreshMs ?? 15000)),
-      glassOpacity: Math.max(0, Math.min(100, Number(patch.glassOpacity ?? settings.glassOpacity ?? 35))),
-      glassBlur: Math.max(0, Math.min(100, Number(patch.glassBlur ?? settings.glassBlur ?? 0))),
-      macGlassTint: normalizeLiquidGlassTint(patch.macGlassTint ?? settings.macGlassTint, 'liquid-glass'),
-      macClearGlassTint: normalizeLiquidGlassTint(patch.macClearGlassTint ?? settings.macClearGlassTint, 'liquid-glass-clear'),
-      backgroundImageOpacity: normalizeBackgroundImageOpacity(patch.backgroundImageOpacity ?? settings.backgroundImageOpacity),
-      systemGlass: patch.systemGlass ?? settings.systemGlass ?? true,
-      windowsBackdrop: normalizeWindowsBackdropMode(patch.windowsBackdrop ?? settings.windowsBackdrop),
-      macBackdrop: normalizeMacBackdropMode(patch.macBackdrop ?? settings.macBackdrop),
-      reduceMotion: motionPreferenceApi.normalize(patch.reduceMotion ?? settings.reduceMotion),
-      tokenNumberAnimation: tokenNumberAnimationApi.normalize(patch.tokenNumberAnimation ?? settings.tokenNumberAnimation),
-      showLiveDot: patch.showLiveDot ?? settings.showLiveDot ?? true,
-      showToolIcons: patch.showToolIcons ?? settings.showToolIcons ?? true,
-      titleIconOnly: parseBoolean(patch.titleIconOnly ?? settings.titleIconOnly, false),
-      showCompactTotalTokens: parseBoolean(patch.showCompactTotalTokens ?? settings.showCompactTotalTokens, false),
-      detailTokensUseCompactUnits: parseBoolean(patch.detailTokensUseCompactUnits ?? settings.detailTokensUseCompactUnits, false),
-      showLiveTokenRate: parseBoolean(patch.showLiveTokenRate ?? settings.showLiveTokenRate, false),
-      liveTokenRateScope: normalizeLiveTokenRateScope(patch.liveTokenRateScope ?? settings.liveTokenRateScope),
-      compactTokenUnits: normalizeCompactTokenUnits(patch.compactTokenUnits ?? settings.compactTokenUnits),
-      modelAliases: normalizeModelAliases(patch.modelAliases ?? settings.modelAliases),
-      modelAliasGrouping: normalizeModelAliasGrouping(patch.modelAliasGrouping ?? settings.modelAliasGrouping),
-      textSize: fontSettingsApi.normalizeTextSize(patch.textSize ?? settings.textSize),
-      interfaceFontFamily: fontSettingsApi.normalizeFontFamily(
-        patch.interfaceFontFamily ?? settings.interfaceFontFamily
-      ),
-      displayFontFamily: fontSettingsApi.normalizeFontFamily(
-        patch.displayFontFamily ?? settings.displayFontFamily
-      ),
-      tokenRateMode: normalizeTokenRateMode(patch.tokenRateMode ?? settings.tokenRateMode),
+      ...normalizeAppearancePatch(patch, settings),
       floatingBubbleEnabled: parseBoolean(patch.floatingBubbleEnabled ?? settings.floatingBubbleEnabled, false),
       ...normalizeNotchPreferences(settings, patch),
       ...normalizeEdgeDockPreferences(settings, patch),
