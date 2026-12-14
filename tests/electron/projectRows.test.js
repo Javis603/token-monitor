@@ -480,3 +480,20 @@ test('projectRowsForPeriod updates existing project recency from nativeSessions 
   });
   assert.deepEqual(rows.map(row => row.key), ['alpha', 'beta']);
 });
+
+test('projectRowsForPeriod keeps token order for recent sort when fallbackToTokensOnMissingRecency sees untimestamped rollups', () => {
+  const period = {
+    projects: {
+      heavyOld: { label: 'HeavyOld', tokens: 900, clients: { codex: 900 } },
+      midOld: { label: 'MidOld', tokens: 400, clients: { codex: 400 } },
+      lightMonth: { label: 'LightMonth', tokens: 100, clients: { claude: 100 } }
+    },
+    sessions: {
+      'claude:light': { client: 'claude', projectLabel: 'LightMonth', totalTokens: 100, lastUsedAt: '2026-12-14T08:00:00Z' }
+    }
+  };
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'recent', fallbackToTokensOnMissingRecency: true }).map(row => row.key),
+    ['heavyold', 'midold', 'lightmonth']
+  );
+});

@@ -17,7 +17,7 @@
    * change the filter, even if a stats push repaints the controls mid-edit.
    * @param {object} host
    * @param {Controls} host.els
-   * @param {() => {breakdown: string, openSession: unknown, sessionSort: string, projectSort?: string}} host.getView
+   * @param {() => {breakdown: string, openSession: unknown, sessionSort: string, projectSort?: string, projectSortAvailable?: boolean}} host.getView
    * @param {(key: string, args?: Record<string, string | number>) => string} host.t
    * @param {(change: 'toggle' | 'query') => void} host.onChange
    */
@@ -46,7 +46,7 @@
       const projects = view.breakdown === 'project';
       const models = view.breakdown === 'model';
       const visible = sessions || models;
-      const sortVisible = sessions || projects;
+      const sortVisible = sessions || (projects && view.projectSortAvailable !== false);
       const open = visible && expanded;
       const sortMode = projects ? view.projectSort : view.sessionSort;
       sort.classList.toggle('hidden', !sortVisible);

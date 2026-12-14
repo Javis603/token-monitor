@@ -261,7 +261,7 @@
       project.sortTime = Math.max(project.sortTime, projectTimestampValue(session));
     }
     const sortBy = options.sortBy === 'recent' ? 'recent' : 'tokens';
-    const sorted = Array.from(projects.values()).map((project) => {
+    const rows = Array.from(projects.values()).map((project) => {
       const color = options.stableColor ? options.stableColor(project.key, options.fallbackColors || ['#73bdf5']) : '#73bdf5';
       const shareBy = options.shareBy === 'model' ? 'model' : 'tool';
       const shares = shareBy === 'model' ? project.modelTokens : project.clientTokens;
@@ -301,10 +301,15 @@
         accordionRows,
         stale: false
       };
-    }).sort((a, b) => {
+    });
+    const hasMissingRecency = sortBy === 'recent'
+      && options.fallbackToTokensOnMissingRecency === true
+      && rows.some((row) => row.value > 0 && !(row.sortTime > 0));
+    const effectiveSortBy = hasMissingRecency ? 'tokens' : sortBy;
+    const sorted = rows.sort((a, b) => {
       const recent = (b.sortTime || 0) - (a.sortTime || 0);
       const tokens = b.value - a.value;
-      return (sortBy === 'recent' ? recent || tokens : tokens || recent)
+      return (effectiveSortBy === 'recent' ? recent || tokens : tokens || recent)
         || b.cost - a.cost
         || a.name.localeCompare(b.name);
     });

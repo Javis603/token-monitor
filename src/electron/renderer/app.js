@@ -3207,10 +3207,17 @@ const sessionToolFilter = window.TokenMonitorSessionToolFilter.create({
   onChange: () => renderListChange('tool')
 });
 
+let activeProjectStats = null;
+
 const {
   query: sessionSearchQuery, setStatus: setSessionSearchStatus, emptyNode: sessionSearchEmptyNode,
   sync: syncSessionSearchChrome, reset: resetSessionSearch, isOpen: isBreakdownSearchOpen
-} = window.TokenMonitorBreakdownSearch.create({ els, getView: () => state, t, onChange: renderListChange });
+} = window.TokenMonitorBreakdownSearch.create({
+  els,
+  getView: () => ({ ...state, projectSortAvailable: isProjectSortAvailable(activeProjectStats || state.stats) }),
+  t,
+  onChange: renderListChange
+});
 
 function cacheSearchRows(rows, nextChangeAt = 0, sessionDay = '') {
   const { stats, settings, period, breakdown } = state;
@@ -3731,17 +3738,71 @@ const readAllTimeProjects = projectRowsApi.createPagedProjectReader(
   () => statsRenderScheduler.request()
 );
 
+function allTimeProjectRecencyUnavailable(stats = state.stats) {
+  if (!stats) return false;
+  if (projectRowsApi.projectBreakdownIncomplete(stats, 'allTime')) return true;
+  if (Number(stats.sessionDetailsOmitted?.month || 0) > 0 && !Object.keys(stats.fixedRangeRevisions || {}).length) {
+    return true;
+  }
+  const localId = state.settings?.deviceId;
+  const devices = Array.isArray(stats.devices) ? stats.devices : [];
+  return devices.some((device) => {
+    if (!device || typeof device !== 'object') return false;
+    const allTimeTokens = Number(device.periods?.allTime?.totalTokens || 0);
+    if (allTimeTokens <= 0) return false;
+    const monthTokens = Number(device.periods?.month?.totalTokens || 0);
+    const monthOmitted = Number(device.sessionDetailsOmitted?.month || 0) > 0;
+    const monthRecoverable = Boolean(stats.fixedRangeRevisions?.[device.deviceId]);
+    if (localId && device.deviceId === localId) {
+      return monthOmitted && !monthRecoverable && allTimeTokens <= monthTokens;
+    }
+    return allTimeTokens > monthTokens
+      || !device.periods?.month
+      || (monthOmitted && !monthRecoverable);
+  });
+}
+
+function isProjectSortAvailable(stats = state.stats, periodName = state.period) {
+  if (periodName !== 'allTime') return true;
+  return !allTimeProjectRecencyUnavailable(stats);
+}
+
+function projectRecencyPendingOrUnavailable(stats = state.stats, periodName = state.period) {
+  if (periodName === 'today' || periodName === 'month') {
+    const incomplete = typeof sessionRowsApi !== 'undefined'
+      ? sessionRowsApi.sessionBreakdownIncomplete(stats, periodName)
+      : Number(stats?.sessionDetailsOmitted?.[periodName] || 0) > 0;
+    const detailsAvailable = typeof syncedSessionPeriod === 'function'
+      ? Boolean(syncedSessionPeriod()?.detailsAvailable)
+      : false;
+    return incomplete && !detailsAvailable;
+  }
+  if (periodName === 'allTime') {
+    if (allTimeProjectRecencyUnavailable(stats)) return true;
+    if (stats?.snapshot && typeof allTimeSessions !== 'undefined'
+      && typeof allTimeSessions?.loaded === 'function' && !allTimeSessions.loaded()) {
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
 function projectRowsForPeriod(period, stats = state.stats) {
   const sessions = stats === state.stats && period === state.stats?.periods?.[state.period]
     ? displayedSessions(state.period, period)
     : period?.sessions;
   const projectPeriod = sessions === period?.sessions ? period : { ...period, sessions };
+  const sortBy = state.projectSort === 'recent' && !projectRecencyPendingOrUnavailable(stats, state.period)
+    ? 'recent'
+    : 'tokens';
   return projectRowsApi.projectRowsForPeriod(projectPeriod, {
     clientLabels,
     clientColors,
     stableColor,
     shareBy: state.settings?.projectBreakdownMode,
-    sortBy: state.projectSort,
+    sortBy,
+    fallbackToTokensOnMissingRecency: state.period === 'allTime',
     pinnedKeys: typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedProjects') : state.settings?.pinnedProjects,
     modelColor,
     fallbackColors: fallbackModelColors,
@@ -8928,6 +8989,14 @@ function renderAppContent({ fromSearch = false } = {}) {
     }
     const projectStats = state.breakdown === 'project' && state.period === 'allTime'
       ? readAllTimeProjects(state.stats, state.settings) : state.stats;
+    if (state.breakdown === 'project') {
+      activeProjectStats = projectStats;
+      try {
+        syncSessionSearchChrome();
+      } finally {
+        activeProjectStats = null;
+      }
+    }
     let incompleteHint = '';
     if (state.breakdown === 'project' && projectRowsApi.projectBreakdownIncomplete(projectStats, state.period)) {
       incompleteHint = 'projects.incomplete';
@@ -16092,7 +16161,7 @@ function migratePinnedSessionAliases(rows) {
   let nextMigration = initialMigration;
   if (initialMigration.changed || hasUnmatched) {
     const baseOptions = sessionPresentationOptions();
-    const referenceRows = ['month', 'allTime']
+    const referenceRows = ['today', 'month', 'allTime']
       .filter((periodKey) => periodKey !== state.period)
       .flatMap((periodKey) => {
         const direct = state.stats?.periods?.[periodKey];
@@ -16789,6 +16858,7 @@ for (const input of els.reduceMotionInputs || []) {
 els.liveDotInput.addEventListener('change', saveAppearanceFromControls);
 els.sessionSortToggle.addEventListener('click', () => {
   if (state.breakdown === 'project') {
+    if (typeof isProjectSortAvailable === 'function' && !isProjectSortAvailable()) return;
     state.projectSort = state.projectSort === 'recent' ? 'tokens' : 'recent';
   } else {
     state.sessionSort = state.sessionSort === 'tokens' ? 'recent' : 'tokens';

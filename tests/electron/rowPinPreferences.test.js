@@ -220,6 +220,21 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
   assert.equal(state.sessionSort, 'tokens');
   assert.equal(state.projectSort, 'recent');
   assert.equal(state.sessionPage, 0);
+
+  // When projectSortAvailable is false (e.g. remote allTime without lifetime recency), hide the sort toggle.
+  let projectSortAvailable = false;
+  const gatedSearch = ctx.window.TokenMonitorBreakdownSearch.create({
+    els,
+    getView: () => ({ ...state, projectSortAvailable }),
+    t: ctx.t,
+    onChange() {}
+  });
+  state.breakdown = 'project';
+  gatedSearch.sync();
+  assert.equal(els.sessionSortToggle.classes.has('hidden'), true);
+  projectSortAvailable = true;
+  gatedSearch.sync();
+  assert.equal(els.sessionSortToggle.classes.has('hidden'), false);
 });
 
 test('row pin button toggles pin settings without triggering row detail or accordion clicks', async () => {
@@ -533,7 +548,7 @@ test('projects Newest sort recovers omitted session pages for today and month re
   const needsEnd = app.indexOf('function sessionBreakdownIncomplete(', needsStart);
   const displayedStart = app.indexOf('function displayedSessions(');
   const displayedEnd = app.indexOf('const sessionRowLabelCache', displayedStart);
-  const projectRowsStart = app.indexOf('function projectRowsForPeriod(');
+  const projectRowsStart = app.indexOf('function allTimeProjectRecencyUnavailable(');
   const projectRowsEnd = app.indexOf('function rowsForPeriod(', projectRowsStart);
 
   const monthPeriod = {
@@ -552,7 +567,7 @@ test('projects Newest sort recovers omitted session pages for today and month re
     'claude:b1': { client: 'claude', projectLabel: 'Project B', totalTokens: 1, lastUsedAt: '2026-12-14T09:00:00Z' },
     'claude:c1': { client: 'claude', projectLabel: 'Project C', totalTokens: 100, lastUsedAt: '2026-12-14T08:00:00Z' }
   };
-  /** @type {{ breakdown: string, period: string, projectSort: string, stats: any, settings: { pinnedProjects: string[] }, syncedFixedPeriod: any }} */
+  /** @type {{ breakdown: string, period: string, projectSort: string, stats: any, settings: { pinnedProjects: string[], deviceId?: string }, syncedFixedPeriod: any }} */
   const state = {
     breakdown: 'project',
     period: 'month',
@@ -595,6 +610,54 @@ test('projects Newest sort recovers omitted session pages for today and month re
   // Once paged sessions arrive, Project B (09:00, 1 token) precedes Project C (08:00, 100 tokens).
   state.syncedFixedPeriod = { key: 'month-key', snapshot: { detailsAvailable: true, period: { sessions: pagedSessions } } };
   assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((/** @type {{ key?: string }} */ row) => row.key), ['project b', 'project c', 'project a']);
+
+  // Remote allTime lifetime activity without pre-month sessions keeps token sorting active and hides Newest sort.
+  const allTimePeriod = {
+    totalTokens: 1000,
+    projects: {
+      a: { label: 'Project A', tokens: 500 },
+      b: { label: 'Project B', tokens: 100 },
+      c: { label: 'Project C', tokens: 300 }
+    },
+    sessions: {
+      'claude:b1': { client: 'claude', projectLabel: 'Project B', totalTokens: 100, lastUsedAt: '2026-12-14T09:00:00Z' }
+    }
+  };
+  state.period = 'allTime';
+  state.projectSort = 'recent';
+  state.settings = { pinnedProjects: [], deviceId: 'local-dev' };
+  state.stats = {
+    snapshot: { id: 1, source: 'sync' },
+    devices: [
+      { deviceId: 'local-dev', periods: { month: { totalTokens: 100 }, allTime: { totalTokens: 100 } } },
+      { deviceId: 'remote-dev', periods: { month: { totalTokens: 100 }, allTime: { totalTokens: 900 } } }
+    ],
+    periods: { allTime: allTimePeriod }
+  };
+  vm.runInNewContext('globalThis.isProjectSortAvailable = isProjectSortAvailable;', context);
+  assert.equal(context.isProjectSortAvailable(), false);
+  assert.deepEqual(context.projectRowsForPeriod(allTimePeriod).map((/** @type {{ key?: string }} */ row) => row.key), ['project a', 'project c', 'project b']);
+
+  // Single local device with loaded allTime sessions allows Newest sorting accurately.
+  context.allTimeSessions = { loaded: () => true };
+  state.stats = {
+    snapshot: { id: 2, source: 'local' },
+    devices: [
+      { deviceId: 'local-dev', periods: { month: { totalTokens: 100 }, allTime: { totalTokens: 900 } } }
+    ],
+    periods: {
+      allTime: {
+        ...allTimePeriod,
+        sessions: {
+          ...allTimePeriod.sessions,
+          'claude:a1': { client: 'claude', projectLabel: 'Project A', totalTokens: 500, lastUsedAt: '2026-11-10T09:00:00Z' },
+          'claude:c1': { client: 'claude', projectLabel: 'Project C', totalTokens: 300, lastUsedAt: '2026-11-20T09:00:00Z' }
+        }
+      }
+    }
+  };
+  assert.equal(context.isProjectSortAvailable(), true);
+  assert.deepEqual(context.projectRowsForPeriod(state.stats.periods.allTime).map((/** @type {{ key?: string }} */ row) => row.key), ['project b', 'project c', 'project a']);
 });
 
 test('pinned sessions stay at the top across sort toggles while unpinned order matches existing sorting', () => {
@@ -827,6 +890,19 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
   vmCtx.state.syncedFixedPeriodCache = null;
+
+  // Switching from Today (retaining split conflicts) to Month (retaining only codex:a) also preserves session:codex:a.
+  state.period = 'month';
+  state.stats = {
+    periods: {
+      today: { sessions: splitSessions },
+      month: { sessions: { 'codex:a': splitSessions['codex:a'] } },
+      allTime: { sessions: { 'codex:a': splitSessions['codex:a'] } }
+    }
+  };
+  assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
+  state.period = 'today';
 
   // Failed persistence stops write retries on subsequent renders while keeping resolved aliases active for display.
   state.stats = { periods: { month: { sessions: monthWithBoth } } };
