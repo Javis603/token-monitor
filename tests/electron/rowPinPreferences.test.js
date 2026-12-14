@@ -3,12 +3,15 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { CredentialStore, persistSettingsAndCredentials } = require('../../src/shared/credentialStore');
 
 const {
   MAX_PINNED_ROWS,
+  displayPinnedRowKeys,
   isRowPinned,
   migratePinnedRowKeys,
   normalizePinnedRowKeys,
@@ -97,7 +100,7 @@ test('orderRowsWithPins floats pinned rows ahead while preserving unpinned order
   assert.deepEqual(orderRowsWithPins(rows, ['c', 'b']).map((row) => row.key), ['b', 'c', 'a']);
 });
 
-test('pinnedProjects and pinnedSessions persist through main settings normalization round-trip', () => {
+test('pinnedProjects and pinnedSessions persist through main settings normalization round-trip', (t) => {
   const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
   const defaults = fs.readFileSync(path.join(electronDir, 'settings', 'defaults.mts'), 'utf8');
   const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
@@ -107,24 +110,61 @@ test('pinnedProjects and pinnedSessions persist through main settings normalizat
 
   assert.match(defaults, /pinnedProjects:\s*\[\]\s*as string\[\]/);
   assert.match(defaults, /pinnedSessions:\s*\[\]\s*as string\[\]/);
-  assert.match(main, /merged\.pinnedProjects\s*=\s*normalizePinnedRowKeys\(merged\.pinnedProjects\)/);
-  assert.match(main, /merged\.pinnedSessions\s*=\s*normalizePinnedRowKeys\(merged\.pinnedSessions\)/);
-  assert.match(main, /pinnedProjects:\s*normalizePinnedRowKeys\('pinnedProjects' in normalizedPatch/);
-  assert.match(main, /pinnedSessions:\s*normalizePinnedRowKeys\('pinnedSessions' in normalizedPatch/);
 
-  // Simulate persisted settings reload round-trip.
-  const saved = {
+  const loadStart = main.indexOf('    merged.pinnedProjects = normalizePinnedRowKeys(');
+  const loadEnd = main.indexOf('    if (saved.sessionUsageArchiveEnabled !== undefined)', loadStart);
+  const patchStart = main.indexOf('      pinnedProjects: normalizePinnedRowKeys(');
+  const patchEnd = main.indexOf('      historyIntervalMs:', patchStart);
+  assert.ok(loadStart >= 0 && loadEnd > loadStart);
+  assert.ok(patchStart >= 0 && patchEnd > patchStart);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-pin-settings-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const settingsPath = path.join(tmpDir, 'settings.json');
+  const store = new CredentialStore(tmpDir);
+
+  /** @param {Record<string, any>} current @param {Record<string, any>} patch */
+  const applyMainPinPatch = (current, patch) => {
+    const normalizedPatch = { ...patch };
+    /** @type {any} */
+    const patchCtx = {
+      settings: current,
+      normalizedPatch,
+      normalizePinnedRowKeys
+    };
+    const merged = vm.runInNewContext(`({ ${main.slice(patchStart, patchEnd)} showToolIcons: normalizedPatch.showToolIcons ?? settings.showToolIcons })`, patchCtx);
+    const next = { ...current, ...merged };
+    persistSettingsAndCredentials({ store, settingsPath, settings: next, previousSettings: current });
+    return next;
+  };
+  const reloadFromDisk = () => {
+    const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    /** @type {any} */
+    const loadCtx = {
+      merged: { pinnedProjects: [], pinnedSessions: [], showToolIcons: true, ...saved },
+      normalizePinnedRowKeys
+    };
+    vm.runInNewContext(main.slice(loadStart, loadEnd), loadCtx);
+    return loadCtx.merged;
+  };
+
+  let state = applyMainPinPatch({ pinnedProjects: [], pinnedSessions: [], showToolIcons: true }, {
     pinnedProjects: ['alpha', 'beta', 'alpha'],
     pinnedSessions: Array.from({ length: 12 }, (_, index) => `session:codex:id-${index}`)
-  };
-  const reloaded = {
-    pinnedProjects: normalizePinnedRowKeys(saved.pinnedProjects),
-    pinnedSessions: normalizePinnedRowKeys(saved.pinnedSessions)
-  };
+  });
+  let reloaded = reloadFromDisk();
   assert.deepEqual(reloaded.pinnedProjects, ['alpha', 'beta']);
   assert.equal(reloaded.pinnedSessions.length, 10);
   assert.equal(reloaded.pinnedSessions[0], 'session:codex:id-2');
   assert.equal(reloaded.pinnedSessions[9], 'session:codex:id-11');
+
+  // An unrelated settings update preserves both pinned lists on disk.
+  applyMainPinPatch(state, { showToolIcons: false });
+  reloaded = reloadFromDisk();
+  assert.equal(reloaded.showToolIcons, false);
+  assert.deepEqual(reloaded.pinnedProjects, ['alpha', 'beta']);
+  assert.equal(reloaded.pinnedSessions.length, 10);
+  assert.equal(reloaded.pinnedSessions[0], 'session:codex:id-2');
 });
 
 test('Projects view exposes the sort toggle independently of Sessions sort and search', () => {
@@ -223,9 +263,10 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
 
   // When projectSortAvailable is false (e.g. remote allTime without lifetime recency), hide the sort toggle.
   let projectSortAvailable = false;
+  let projectSortPending = false;
   const gatedSearch = ctx.window.TokenMonitorBreakdownSearch.create({
     els,
-    getView: () => ({ ...state, projectSortAvailable }),
+    getView: () => ({ ...state, projectSortAvailable, projectSortPending }),
     t: ctx.t,
     onChange() {}
   });
@@ -233,8 +274,17 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
   gatedSearch.sync();
   assert.equal(els.sessionSortToggle.classes.has('hidden'), true);
   projectSortAvailable = true;
+  projectSortPending = true;
+  state.projectSort = 'recent';
   gatedSearch.sync();
   assert.equal(els.sessionSortToggle.classes.has('hidden'), false);
+  assert.equal(els.sessionSortToggle.classes.has('is-pending'), true);
+  assert.equal(els.sessionSortToggle.attributes['aria-busy'], 'true');
+  assert.equal(els.sessionSortToggle.textContent, 'Newest…');
+  projectSortPending = false;
+  gatedSearch.sync();
+  assert.equal(els.sessionSortToggle.classes.has('is-pending'), false);
+  assert.equal(els.sessionSortToggle.textContent, 'Newest');
 
   // When readAllTimeProjects clears projectsIncomplete on the recovered copy, click activation uses the recovered snapshot.
   const recoveredStats = {
@@ -269,24 +319,36 @@ test('row pin button toggles pin settings without triggering row detail or accor
   const clickStart = app.indexOf("els.breakdown.addEventListener('click'", toggleEnd);
   const clickEnd = app.indexOf("els.breakdown.addEventListener('keydown'", clickStart);
 
+  const pushStart = app.indexOf('function setRendererSettings(');
+  const pushEnd = app.indexOf('function periodContentAvailability(', pushStart);
+
   /** @type {any[]} */
   const saves = [];
   /** @type {Set<Record<string, any>>} */
   const pendingSettingsPatches = new Set();
   let renders = 0;
   let openedDetail = 0;
-  /** @type {{ breakdown: string, period: string, sessionPage: number, searchRowsCache: any, stats: any, settings: { pinnedProjects: string[], pinnedSessions: string[] } }} */
+  let holdSave = false;
+  let failSave = false;
+  /** @type {() => void} */
+  let releaseSave = () => {};
+  /** @type {(reason?: any) => void} */
+  let rejectSave = () => {};
+  /** @type {{ breakdown: string, period: string, sessionPage: number, searchRowsCache: any, stats: any, currentTotal: number, openSession: any, settings: { pinnedProjects: string[], pinnedSessions: string[] } }} */
   const state = {
     breakdown: 'project',
     period: 'today',
     sessionPage: 3,
     searchRowsCache: null,
     stats: { periods: { today: {} } },
+    currentTotal: 0,
+    openSession: null,
     settings: { pinnedProjects: [], pinnedSessions: [] }
   };
   /** @type {(event: any) => void} */
   let breakdownClick = () => {};
   const els = {
+    totalTokens: { textContent: '' },
     breakdown: {
       /** @param {string} type @param {(event: any) => void} fn */
       addEventListener(type, fn) {
@@ -301,12 +363,34 @@ test('row pin button toggles pin settings without triggering row detail or accor
     pendingSettingsPatches,
     failedPinnedSessionMigration: '',
     rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
+    tokenNumberAnimationApi: { normalize: () => 'none' },
+    fixedPeriodRangesApi: { slotForSelection: () => '', normalizeMonthMode: () => 'month' },
+    detailTokenDisplayApi: { reset() {} },
+    allTimeSessions: { invalidate() {}, ensure() {} },
+    currentLocale: () => 'en',
+    updateTotalCompact() {},
     settleOffscreenBreakdownNumbers() {},
     render: () => { renders += 1; },
     /** @param {Record<string, any>} patch */
     saveSettings: async (patch) => {
       pendingSettingsPatches.add(patch);
       saves.push(patch);
+      if (holdSave) {
+        try {
+          await new Promise((resolve, reject) => {
+            releaseSave = () => resolve(true);
+            rejectSave = reject;
+          });
+        } finally {
+          pendingSettingsPatches.delete(patch);
+        }
+        return true;
+      }
+      pendingSettingsPatches.delete(patch);
+      if (failSave) {
+        state.settings = { pinnedProjects: [], pinnedSessions: [] };
+        throw new Error('disk full');
+      }
       return true;
     },
     sessionRowsApi: { sessionRowDetailAvailable: () => true },
@@ -318,7 +402,7 @@ test('row pin button toggles pin settings without triggering row detail or accor
     window: { TokenMonitorDomReconcile: { data: () => ({}) } }
   };
   vm.runInNewContext(
-    `${app.slice(helperStart, helperEnd)}\n${app.slice(toggleStart, toggleEnd)}\n${app.slice(clickStart, clickEnd)}\nglobalThis.effectivePinnedKeys = effectivePinnedKeys;`,
+    `${app.slice(helperStart, helperEnd)}\n${app.slice(pushStart, pushEnd)}\n${app.slice(toggleStart, toggleEnd)}\n${app.slice(clickStart, clickEnd)}\nglobalThis.effectivePinnedKeys = effectivePinnedKeys;\nglobalThis.setRendererSettings = setRendererSettings;\nglobalThis.pinErrorState = () => pinSaveFailedField;`,
     ctx
   );
 
@@ -332,15 +416,28 @@ test('row pin button toggles pin settings without triggering row detail or accor
   assert.equal(openedDetail, 0);
   assert.equal(state.sessionPage, 3);
 
-  // An older push containing [alpha] arrives while beta is still pending: UI keeps [alpha, beta].
-  state.settings.pinnedProjects = ['alpha'];
+  // An older push containing [alpha] arrives through setRendererSettings while beta is still pending: UI keeps [alpha, beta].
+  holdSave = true;
   const betaRow = { dataset: { key: 'beta' } };
   const betaPinButton = { dataset: { rowPin: 'true' }, closest: (/** @type {string} */ sel) => (sel === '.row' ? betaRow : null) };
   breakdownClick({ target: betaPinButton });
-  await Promise.resolve();
+  ctx.setRendererSettings({ pinnedProjects: ['alpha'], pinnedSessions: [] });
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedProjects)), ['alpha', 'beta']);
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.effectivePinnedKeys('pinnedProjects'))), ['alpha', 'beta']);
   assert.deepEqual(JSON.parse(JSON.stringify(saves[1])), { pinnedProjects: ['alpha', 'beta'] });
-  pendingSettingsPatches.clear();
+  holdSave = false;
+  releaseSave();
+  await Promise.resolve();
+
+  // Failed persistence records pinSaveFailedField for both Projects and Sessions so the user sees an error to retry.
+  failSave = true;
+  const gammaRow = { dataset: { key: 'gamma' } };
+  const gammaPinButton = { dataset: { rowPin: 'true' }, closest: (/** @type {string} */ sel) => (sel === '.row' ? gammaRow : null) };
+  breakdownClick({ target: gammaPinButton });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ctx.pinErrorState(), 'pinnedProjects');
+  failSave = false;
+  assert.equal(typeof rejectSave, 'function');
 
   // Clicking a grouped subagent row uses its stable alias target stored on row.dataset.
   state.breakdown = 'session';
@@ -355,9 +452,16 @@ test('row pin button toggles pin settings without triggering row detail or accor
   };
   const sessionPinButton = { dataset: { rowPin: 'true' }, closest: (/** @type {string} */ sel) => (sel === '.row' ? sessionRow : null) };
   breakdownClick({ target: sessionPinButton });
-  await Promise.resolve();
-  assert.deepEqual(JSON.parse(JSON.stringify(saves[2])), { pinnedSessions: ['session:claude:p'] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(JSON.parse(JSON.stringify(saves[3])), { pinnedSessions: ['session:claude:p'] });
+  assert.equal(ctx.pinErrorState(), '');
   assert.equal(state.sessionPage, 0);
+
+  failSave = true;
+  breakdownClick({ target: sessionPinButton });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ctx.pinErrorState(), 'pinnedSessions');
+  failSave = false;
   assert.equal(openedDetail, 0);
   pendingSettingsPatches.clear();
 
@@ -634,6 +738,28 @@ test('projects Newest sort recovers omitted session pages for today and month re
   state.syncedFixedPeriod = { key: 'month-key', snapshot: { detailsAvailable: true, period: { sessions: pagedSessions } } };
   assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((/** @type {{ key?: string }} */ row) => row.key), ['project b', 'project c', 'project a']);
 
+  // Unrecoverable Today/Month omission hides Newest sort instead of advertising Newest while stuck on token sort.
+  vm.runInNewContext('globalThis.isProjectSortAvailable = isProjectSortAvailable; globalThis.isProjectSortPending = isProjectSortPending;', context);
+  state.period = 'month';
+  state.syncedFixedPeriod = null;
+  state.stats = {
+    snapshot: { id: 0, source: 'sync' },
+    sessionDetailsOmitted: { month: 2 },
+    periods: { month: monthPeriod }
+  };
+  assert.equal(context.isProjectSortAvailable(), false);
+  // Once published fixed-range revisions make recovery possible, Newest is available and marked pending until pages arrive.
+  state.stats = {
+    snapshot: { id: 0, source: 'sync' },
+    sessionDetailsOmitted: { month: 2 },
+    fixedRangeRevisions: { 'local-dev': 'rev-1' },
+    devices: [{ deviceId: 'local-dev', sessionDetailsOmitted: { month: 2 }, periodWindows: { today: { key: '2026-12-14' } } }],
+    periods: { month: monthPeriod }
+  };
+  state.projectSort = 'recent';
+  assert.equal(context.isProjectSortAvailable(), true);
+  assert.equal(context.isProjectSortPending(), true);
+
   // Remote allTime lifetime activity without pre-month sessions keeps token sorting active and hides Newest sort.
   const allTimePeriod = {
     totalTokens: 1000,
@@ -661,8 +787,9 @@ test('projects Newest sort recovers omitted session pages for today and month re
   assert.equal(context.isProjectSortAvailable(), false);
   assert.deepEqual(context.projectRowsForPeriod(allTimePeriod).map((/** @type {{ key?: string }} */ row) => row.key), ['project a', 'project c', 'project b']);
 
-  // Single local device with loaded allTime sessions allows Newest sorting accurately.
-  context.allTimeSessions = { loaded: () => true };
+  // Single local device waits for current() allTime session pull even when an older pull from the same source loaded.
+  let isAllTimeCurrent = false;
+  context.allTimeSessions = { loaded: () => true, current: () => isAllTimeCurrent };
   state.stats = {
     snapshot: { id: 2, source: 'local' },
     devices: [
@@ -680,6 +807,10 @@ test('projects Newest sort recovers omitted session pages for today and month re
     }
   };
   assert.equal(context.isProjectSortAvailable(), true);
+  assert.equal(context.isProjectSortPending(), true);
+  assert.deepEqual(context.projectRowsForPeriod(state.stats.periods.allTime).map((/** @type {{ key?: string }} */ row) => row.key), ['project a', 'project c', 'project b']);
+  isAllTimeCurrent = true;
+  assert.equal(context.isProjectSortPending(), false);
   assert.deepEqual(context.projectRowsForPeriod(state.stats.periods.allTime).map((/** @type {{ key?: string }} */ row) => row.key), ['project b', 'project c', 'project a']);
 });
 
@@ -708,31 +839,33 @@ test('pinned sessions stay at the top across sort toggles while unpinned order m
 });
 
 test('handleBreakdownRowKeydown ignores Enter/Space inside nested pin button', () => {
-  let clicked = 0;
-  let prevented = false;
-  /** @typedef {{ dataset: { rowPin: string }, closest: (selector: string) => ({ click: () => void } | null) }} PinButtonDouble */
-  /** @typedef {{ key: string, target: PinButtonDouble, preventDefault: () => void }} BreakdownKeydownEvent */
-  const row = {
-    click() { clicked += 1; }
-  };
-  /** @type {PinButtonDouble} */
-  const pinButton = {
-    dataset: { rowPin: 'true' },
-    closest(selector) {
-      if (selector.includes('.row[role="button"]')) return row;
-      return null;
-    }
-  };
-  /** @type {BreakdownKeydownEvent} */
-  const event = {
-    key: 'Enter',
-    target: pinButton,
-    preventDefault() { prevented = true; }
-  };
-  const result = handleBreakdownRowKeydown(event);
-  assert.equal(result, false);
-  assert.equal(prevented, false);
-  assert.equal(clicked, 0);
+  for (const key of ['Enter', ' ']) {
+    let clicked = 0;
+    let prevented = false;
+    /** @typedef {{ dataset: { rowPin: string }, closest: (selector: string) => ({ click: () => void } | null) }} PinButtonDouble */
+    /** @typedef {{ key: string, target: PinButtonDouble, preventDefault: () => void }} BreakdownKeydownEvent */
+    const row = {
+      click() { clicked += 1; }
+    };
+    /** @type {PinButtonDouble} */
+    const pinButton = {
+      dataset: { rowPin: 'true' },
+      closest(selector) {
+        if (selector.includes('.row[role="button"]')) return row;
+        return null;
+      }
+    };
+    /** @type {BreakdownKeydownEvent} */
+    const event = {
+      key,
+      target: pinButton,
+      preventDefault() { prevented = true; }
+    };
+    const result = handleBreakdownRowKeydown(event);
+    assert.equal(result, false);
+    assert.equal(prevented, false);
+    assert.equal(clicked, 0);
+  }
 });
 
 test('pinned standalone session retains pin precedence when grouped with subagent', () => {
@@ -950,6 +1083,40 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
   vmCtx.state.syncedFixedPeriodCache = null;
+
+  // Clicking Pin on standalone T3 rollout codex:a preserves session:codex:a so split Month rows keep A pinned.
+  const clickedPins = togglePinnedRowKey([], todayOnlySplitA.find((/** @type {{ key: string }} */ row) => row.key === 'session:codex:a'));
+  assert.deepEqual(clickedPins, ['session:codex:a']);
+  const splitMonthAfterClick = sessionListRows(sessionRowsForPeriod({ sessions: splitSessions }), { sortBy: 'tokens', pinnedKeys: clickedPins });
+  assert.equal(splitMonthAfterClick[0].key, 'session:codex:a');
+  assert.equal(isRowPinned(clickedPins, splitMonthAfterClick[0]), true);
+
+  // Opening an unconflicted period before Month loads expands T-split for display only without discarding session:codex:a.
+  const unsplitDisjoint = {
+    'codex:a': { client: 'codex', sessionId: 'a', t3ThreadId: 'T-split', totalTokens: 50, costUsd: 0.5, lastUsedAt: '2026-12-13T09:00:00Z' },
+    'codex:b': { client: 'codex', sessionId: 'b', t3ThreadId: 'T-split', totalTokens: 40, costUsd: 0.4, lastUsedAt: '2026-12-14T09:00:00Z' }
+  };
+  const unsplitGroupRows = sessionListRows(sessionRowsForPeriod({ sessions: unsplitDisjoint }), { sortBy: 'tokens' });
+  const onlyB = sessionListRows(sessionRowsForPeriod({ sessions: { 'codex:b': unsplitDisjoint['codex:b'] } }), { sortBy: 'tokens' });
+  state.period = 'today';
+  state.stats = { periods: { month: { sessions: unsplitDisjoint } } };
+  state.settings.pinnedSessions = ['session:codex:a'];
+  vm.runInNewContext('globalThis.resolveDisplayPinnedSessionKeys = resolveDisplayPinnedSessionKeys;', vmCtx);
+  assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
+  const displayPins = vmCtx.resolveDisplayPinnedSessionKeys(onlyB);
+  assert.deepEqual(JSON.parse(JSON.stringify(displayPins)), ['session:codex:a', 'session-group:subagents:t3:T-split']);
+  assert.equal(isRowPinned(displayPins, onlyB[0]), true);
+  assert.deepEqual(displayPinnedRowKeys(['session:codex:a'], onlyB, undefined, unsplitGroupRows), ['session:codex:a', 'session-group:subagents:t3:T-split']);
+  // Unpinning via the display-aliased disjoint rollout removes the underlying saved rollout key cleanly.
+  await vmCtx.togglePinnedBreakdownRow(onlyB[0]);
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), []);
+  saves.length = 0;
+  state.settings.pinnedSessions = ['session:codex:a'];
+  // Once Month loads with split conflicts, persisted session:codex:a restores the split row pin directly.
+  const lateSplitMonth = sessionListRows(sessionRowsForPeriod({ sessions: splitSessions }), { sortBy: 'tokens', pinnedKeys: state.settings.pinnedSessions });
+  assert.equal(isRowPinned(state.settings.pinnedSessions, lateSplitMonth.find((/** @type {{ key: string }} */ row) => row.key === 'session:codex:a')), true);
 
   // Failed persistence stops write retries on subsequent renders while keeping resolved aliases active for display.
   state.stats = { periods: { month: { sessions: monthWithBoth } } };

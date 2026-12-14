@@ -4666,6 +4666,9 @@ input.tm-ui-input:focus,
   white-space: nowrap;
   -webkit-app-region: no-drag;
 }
+.session-sort-toggle.is-pending {
+  opacity: 0.72;
+}
 .session-search-toggle {
   display: grid;
   place-items: center;

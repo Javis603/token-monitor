@@ -2937,6 +2937,7 @@
       'roleYou': 'You',
       'rows.pin': 'Pin {name} to top',
       'rows.unpin': 'Unpin {name}',
+      'rows.pinSaveFailed': 'Could not save pinned item. Please try again.',
       'sortNewest': '↕ Newest',
       'sortMostTokens': '↕ Most tokens'
     }),
@@ -5857,6 +5858,7 @@
       'roleYou': '你',
       'rows.pin': '置頂 {name}',
       'rows.unpin': '取消置頂 {name}',
+      'rows.pinSaveFailed': '無法儲存置頂設定，請再試一次。',
       'sortNewest': '↕ 最新',
       'sortMostTokens': '↕ Token 最多'
     }),
@@ -8777,6 +8779,7 @@
       'roleYou': '你',
       'rows.pin': '置顶 {name}',
       'rows.unpin': '取消置顶 {name}',
+      'rows.pinSaveFailed': '无法保存置顶设置，请重试。',
       'sortNewest': '↕ 最新',
       'sortMostTokens': '↕ Token 最多'
     }),
@@ -11661,6 +11664,7 @@
       'settings.windowBehavior.normal': '일반 창',
       'rows.pin': '{name} 상단 고정',
       'rows.unpin': '{name} 고정 해제',
+      'rows.pinSaveFailed': '고정 설정을 저장하지 못했습니다. 다시 시도해 주세요.',
       'sortMostTokens': '↕ 토큰 많은 순',
       'sortNewest': '↕ 최신',
       'status.hubStreamLive': 'Hub 스트림 연결됨',
@@ -14581,6 +14585,7 @@
       'settings.windowBehavior.normal': '通常ウィンドウ',
       'rows.pin': '{name}を先頭に固定',
       'rows.unpin': '{name}の固定を解除',
+      'rows.pinSaveFailed': 'ピン留め設定を保存できませんでした。もう一度お試しください。',
       'sortMostTokens': '↕ トークン数順',
       'sortNewest': '↕ 最新',
       'status.hubStreamLive': 'Hubストリーム接続中',
@@ -17532,6 +17537,7 @@
       "roleYou": "Tú",
       "rows.pin": "Fijar {name} arriba",
       "rows.unpin": "Desfijar {name}",
+      "rows.pinSaveFailed": "No se pudo guardar el elemento fijado. Inténtalo de nuevo.",
       "sortNewest": "↕ Más recientes",
       "sortMostTokens": "↕ Más tokens"
     }),
@@ -20452,6 +20458,7 @@
       'roleYou': 'Você',
       'rows.pin': 'Fixar {name} no topo',
       'rows.unpin': 'Desafixar {name}',
+      'rows.pinSaveFailed': 'Não foi possível salvar o item fixado. Tente novamente.',
       'sortNewest': '↕ Mais recentes',
       'sortMostTokens': '↕ Mais tokens'
     })

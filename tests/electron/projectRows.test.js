@@ -497,3 +497,18 @@ test('projectRowsForPeriod keeps token order for recent sort when fallbackToToke
     ['heavyold', 'midold', 'lightmonth']
   );
 });
+
+test('projectRowsForPeriod preserves tokens -> cost -> name tie order in Most tokens mode', () => {
+  const period = {
+    projects: {
+      newerCheap: { label: 'NewerCheap', tokens: 500, costUsd: 1, clients: { codex: 500 } },
+      olderExpensive: { label: 'OlderExpensive', tokens: 500, costUsd: 4, clients: { claude: 500 } }
+    },
+    sessions: {
+      'codex:new': { client: 'codex', projectLabel: 'NewerCheap', totalTokens: 500, lastUsedAt: '2026-12-14T10:00:00Z' },
+      'claude:old': { client: 'claude', projectLabel: 'OlderExpensive', totalTokens: 500, lastUsedAt: '2026-12-14T08:00:00Z' }
+    }
+  };
+  assert.deepEqual(projectRowsForPeriod(period, { sortBy: 'tokens' }).map(row => row.key), ['olderexpensive', 'newercheap']);
+  assert.deepEqual(projectRowsForPeriod(period, { sortBy: 'recent' }).map(row => row.key), ['newercheap', 'olderexpensive']);
+});

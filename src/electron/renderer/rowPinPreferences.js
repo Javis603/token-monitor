@@ -151,10 +151,12 @@
   function conversationPinFields(rowKey, client, t3ThreadId, nativeSessionId, t3Aliases) {
     const t3Key = t3ThreadId ? `session-group:subagents:t3:${t3ThreadId}` : '';
     const nativeKey = client === 'codex' && nativeSessionId ? `session-group:subagents:codex:${nativeSessionId}` : '';
-    const pinKey = t3Key || nativeKey;
-    if (!pinKey) return null;
+    if (!t3Key && !nativeKey) return null;
+    // A single standalone T3 rollout may split under conflicting parents in another period,
+    // so persist the clicked rollout identity while keeping shared aliases for matching.
+    const pinKey = t3Key ? rowKey : nativeKey;
     const knownAliases = t3ThreadId ? t3Aliases?.get(`t3:${t3ThreadId}`) : null;
-    const pinMatchKeys = Array.from(new Set([pinKey, nativeKey, ...(knownAliases || []), rowKey].filter(Boolean)));
+    const pinMatchKeys = Array.from(new Set([pinKey, t3Key, nativeKey, ...(knownAliases || []), rowKey].filter(Boolean)));
     return { pinKey, pinMatchKeys };
   }
 
@@ -175,16 +177,41 @@
         ...(Array.isArray(row?.pinMatchKeys) ? row.pinMatchKeys : [])
       ])
       : [];
+    const promoteSharedT3 = !conversationId.startsWith('t3:') || mainKeys.length > 1;
     const pinKey = splitIdentity
       ? (mainKeys[0] || groupKey)
-      : (mainKeys.length > 1 || conversationPinKey ? (conversationPinKey || groupKey) : (mainKeys[0] || groupKey));
-    const pinMatchKeys = Array.from(new Set([pinKey, groupKey, ...aliasConversationKeys, ...mainKeys].filter(Boolean)));
+      : (mainKeys.length > 1 || (conversationPinKey && promoteSharedT3) ? (conversationPinKey || groupKey) : (mainKeys[0] || groupKey));
+    const pinMatchKeys = Array.from(new Set([pinKey, conversationPinKey, groupKey, ...aliasConversationKeys, ...mainKeys].filter(Boolean)));
     return { pinKey, pinMatchKeys };
   }
 
+  /** @param {string} key @returns {boolean} */
+  function isRolloutPinKey(key) {
+    return typeof key === 'string' && key.startsWith('session:');
+  }
+
   /**
-   * Upgrade saved native or standalone pin keys to canonical group/conversation keys seen on rendered rows.
-   * Rejects any replacement that would stop matching a split row in either primary or reference rows.
+   * Resolve canonical alias candidate across primary and reference rows when every match accepts it.
+   * @param {string} saved
+   * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} list
+   * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} extra
+   * @returns {string}
+   */
+  function resolveCanonicalAlias(saved, list, extra) {
+    const primaryMatches = list.filter((row) => row?.pinKey && isRowPinned([saved], row));
+    const extraMatches = extra.filter((row) => row?.pinKey && isRowPinned([saved], row));
+    const allMatches = [...primaryMatches, ...extraMatches];
+    const candidates = [primaryMatches[0]?.pinKey, extraMatches[0]?.pinKey, saved]
+      .map(normalizePinKey)
+      .filter((candidate) => Boolean(candidate) && (candidate === saved || !isRolloutPinKey(candidate)));
+    return candidates.find((candidate) => (
+      allMatches.length === 0 || allMatches.every((row) => isRowPinned([candidate], row))
+    )) || saved;
+  }
+
+  /**
+   * Upgrade saved native conversation keys to canonical group/conversation keys seen on rendered rows.
+   * Rollout keys (`session:...`) remain preserved in persisted settings so later split periods restore pins cleanly.
    * @param {any} value
    * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} rows
    * @param {number} [max]
@@ -200,15 +227,7 @@
     const migrated = [];
     let changed = false;
     for (const saved of current) {
-      const primaryMatches = list.filter((row) => row?.pinKey && isRowPinned([saved], row));
-      const extraMatches = extra.filter((row) => row?.pinKey && isRowPinned([saved], row));
-      const allMatches = [...primaryMatches, ...extraMatches];
-      const candidates = [primaryMatches[0]?.pinKey, extraMatches[0]?.pinKey, saved]
-        .map(normalizePinKey)
-        .filter(Boolean);
-      const canonical = candidates.find((candidate) => (
-        allMatches.length === 0 || allMatches.every((row) => isRowPinned([candidate], row))
-      )) || saved;
+      const canonical = isRolloutPinKey(saved) ? saved : resolveCanonicalAlias(saved, list, extra);
       if (canonical !== saved) changed = true;
       if (canonical && !migrated.includes(canonical)) migrated.push(canonical);
     }
@@ -219,9 +238,31 @@
     return { next, changed: true };
   }
 
+  /**
+   * Expand saved pin keys with verified shared display aliases without discarding original rollout keys.
+   * @param {any} value
+   * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} rows
+   * @param {number} [max]
+   * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} [referenceRows]
+   * @returns {string[]}
+   */
+  function displayPinnedRowKeys(value, rows, max = MAX_PINNED_ROWS, referenceRows = undefined) {
+    const current = normalizePinnedRowKeys(value, max);
+    const list = Array.isArray(rows) ? rows : [];
+    const extra = Array.isArray(referenceRows) ? referenceRows : [];
+    if (current.length === 0 || (list.length === 0 && extra.length === 0)) return current;
+    const out = [...current];
+    for (const saved of current) {
+      const canonical = resolveCanonicalAlias(saved, list, extra);
+      if (canonical && !out.includes(canonical)) out.push(canonical);
+    }
+    return out;
+  }
+
   return {
     MAX_PINNED_ROWS,
     conversationPinFields,
+    displayPinnedRowKeys,
     isRowPinned,
     migratePinnedRowKeys,
     normalizePinnedRowKeys,

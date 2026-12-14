@@ -1,20 +1,23 @@
+// @ts-check
 'use strict';
 
+/** @param {any} root @param {(projectKeyApi: any, aliases: any, rowPinPreferences: any) => any} factory */
 (function exposeProjectRows(root, factory) {
   const projectKeyApi = typeof module === 'object' && module.exports
     ? require('../../shared/projectKey')
-    : root?.TokenMonitorProjectKey;
-  const aliases = typeof module === 'object' && module.exports ? require('./modelAliases') : root?.TokenMonitorModelAliases;
+    : /** @type {any} */ (root)?.TokenMonitorProjectKey;
+  const aliases = typeof module === 'object' && module.exports ? require('./modelAliases') : /** @type {any} */ (root)?.TokenMonitorModelAliases;
   const rowPinPreferences = typeof module === 'object' && module.exports
     ? require('./rowPinPreferences')
-    : root?.TokenMonitorRowPinPreferences;
+    : /** @type {any} */ (root)?.TokenMonitorRowPinPreferences;
   const api = factory(projectKeyApi, aliases, rowPinPreferences);
   if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.TokenMonitorProjectRows = api;
-})(typeof window !== 'undefined' ? window : null, function createProjectRowsApi(projectKeyApi, aliases, rowPinPreferences) {
+  if (root) /** @type {any} */ (root).TokenMonitorProjectRows = api;
+})(typeof window !== 'undefined' ? window : null, /** @param {any} projectKeyApi @param {any} aliases @param {any} rowPinPreferences */ function createProjectRowsApi(projectKeyApi, aliases, rowPinPreferences) {
   const { canonicalProjectKey, deterministicProjectLabel } = projectKeyApi;
-  const orderRowsWithPins = rowPinPreferences?.orderRowsWithPins || ((rows) => rows);
+  const orderRowsWithPins = rowPinPreferences?.orderRowsWithPins || ((/** @type {any[]} */ rows) => rows);
 
+  /** @param {any} entry @returns {number} */
   function projectTimestampValue(entry) {
     const raw = entry?.lastUsedAt || entry?.startedAt;
     if (!raw) return 0;
@@ -22,6 +25,7 @@
     return Number.isFinite(ms) && ms > 0 ? ms : 0;
   }
 
+  /** @param {any} value @param {any} total @returns {number} */
   function unpricedTokensFor(value, total) {
     const missing = Number(value);
     const tokens = Number(total);
@@ -29,6 +33,7 @@
       ? Math.min(Math.max(0, tokens), Math.max(0, Math.round(missing))) : 0;
   }
 
+  /** @param {Record<string, number>} target @param {any} models @param {number} tokenLimit */
   function addModelTokens(target, models, tokenLimit) {
     if (!models || typeof models !== 'object' || Array.isArray(models)) return;
     let remaining = Math.max(0, Number(tokenLimit) || 0);
@@ -43,19 +48,26 @@
   }
 
   // Unknown client slugs such as `constructor` must not resolve to Object.prototype members.
+  /** @param {Record<string, string> | undefined} labels @param {string} key @returns {string} */
   function ownLabel(labels, key) {
     return labels && Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : '';
   }
 
+  /** @param {any} stats @param {string} period @returns {boolean} */
   function projectBreakdownIncomplete(stats, period) {
     if (period === 'allTime') return stats?.projectsIncomplete === true;
     return Number(stats?.periodProjectsOmitted?.[period] || 0) > 0;
   }
 
+  /** @param {(snapshot: any, deviceId: string) => any} read @param {() => void} repaint */
   function createPagedProjectReader(read, repaint) {
+    /** @type {Map<string, any>} */
     const entries = new Map();
+    /** @type {any} */
     let source;
+    /** @type {any} */
     let memo;
+    /** @param {any} stats @param {any} settings */
     return function attach(stats, settings) {
       if (source !== stats?.snapshot?.source || settings?.projectsEnabled === false) {
         entries.clear();
@@ -64,7 +76,7 @@
       }
       if (!stats?.snapshot || settings?.projectsEnabled === false) return stats;
       const revisions = new Map(Object.entries(stats.allTimeProjectRevisions || {}).filter(([id]) =>
-        stats.devices?.some(device => device.deviceId === id && device.allTimeProjectsOmitted && !device.allTimeProjectsIncomplete && device.projectsEnabled !== false)));
+        stats.devices?.some((/** @type {any} */ device) => device.deviceId === id && device.allTimeProjectsOmitted && !device.allTimeProjectsIncomplete && device.projectsEnabled !== false)));
       for (const [id, entry] of entries) {
         if (revisions.get(id) !== entry.revision) entries.delete(id);
       }
@@ -100,18 +112,20 @@
         for (const row of Object.values(projects)) modelIds.push(...Object.keys(row.models || {}));
       }
       const resolve = aliases.createModelAliasResolver(settings?.modelAliases, modelIds, settings?.modelAliasGrouping);
+      /** @param {Record<string, any> | undefined} rows */
       const projectRows = rows => Object.fromEntries(Object.entries(rows || {}).map(([key, row]) => {
         if (!row.models) return [key, row];
+        /** @type {Record<string, number>} */
         const models = Object.create(null);
         const { rawProjectModels, ...project } = row;
         for (const [model, tokens] of Object.entries(rawProjectModels || row.models)) {
           const name = resolve(model);
-          models[name] = (models[name] || 0) + tokens;
+          models[name] = (models[name] || 0) + Number(tokens);
         }
         return [key, { ...project, models }];
       }));
       const projects = Object.assign(Object.create(null), projectRows(allTime.projects));
-      const devices = stats.devices.map(device => {
+      const devices = stats.devices.map((/** @type {any} */ device) => {
         const recovered = available.has(device.deviceId) ? projectRows(available.get(device.deviceId)) : null;
         if (!recovered) {
           const period = device.periods?.allTime;
@@ -123,13 +137,15 @@
             projects[key] = value;
             continue;
           }
+          /** @type {Record<string, any>} */
           const project = { ...previous, label: deterministicProjectLabel(previous.label, value.label) };
           for (const field of ['tokens', 'costUsd', 'unpricedTokens']) {
             project[field] = (previous[field] || 0) + (value[field] || 0);
           }
           for (const field of ['clients', 'models']) {
+            /** @type {Record<string, number>} */
             const counts = Object.assign(Object.create(null), previous[field]);
-            for (const [key, count] of Object.entries(value[field] || {})) counts[key] = (counts[key] || 0) + count;
+            for (const [k, count] of Object.entries(value[field] || {})) counts[k] = (counts[k] || 0) + Number(count);
             project[field] = counts;
           }
           projects[key] = project;
@@ -137,7 +153,7 @@
         return { ...device, allTimeProjectsOmitted: false,
           periods: { ...device.periods, allTime: { ...device.periods?.allTime, projects: recovered } } };
       });
-      const projectsIncomplete = devices.some(device => device.allTimeProjectsOmitted || device.allTimeProjectsIncomplete
+      const projectsIncomplete = devices.some((/** @type {any} */ device) => device.allTimeProjectsOmitted || device.allTimeProjectsIncomplete
         || (device.projectsEnabled === false && device.periods?.allTime?.totalTokens > 0));
       const result = { ...stats, devices, projectsIncomplete, periods: { ...stats.periods, allTime: { ...allTime, projects } } };
       memo = { stats, settings, result };
@@ -145,6 +161,7 @@
     };
   }
 
+  /** @param {Record<string, number> | undefined} clients @param {((client: string) => string) | undefined} colorFor @param {string} [fallbackColor] */
   function clientGradient(clients, colorFor, fallbackColor = '#73bdf5') {
     const entries = Object.entries(clients || {})
       .map(([client, value]) => ({ client, value: Math.max(0, Number(value || 0)) }))
@@ -168,10 +185,25 @@
     return `linear-gradient(90deg, ${stops.join(', ')})`;
   }
 
+  /**
+   * @typedef {object} ProjectAccumulator
+   * @property {string} key
+   * @property {string} name
+   * @property {number} value
+   * @property {number} cost
+   * @property {number} sortTime
+   * @property {number} [unpricedTokens]
+   * @property {Set<string>} clients
+   * @property {Record<string, number>} clientTokens
+   * @property {Record<string, number>} modelTokens
+   */
+
+  /** @param {any} period @param {Record<string, any>} [options] */
   function projectRowsForPeriod(period, options = {}) {
+    /** @type {Map<string, ProjectAccumulator>} */
     const projects = new Map();
     // Callers may fold client aliases so the bar, drawer and legend share one attribution.
-    const clientKey = typeof options.clientKey === 'function' ? options.clientKey : (client) => client;
+    const clientKey = typeof options.clientKey === 'function' ? options.clientKey : (/** @type {string} */ client) => client;
     const rollupEntries = Object.entries(period?.projects || {});
     if (rollupEntries.length > 0) {
       for (const [rawKey, entry] of rollupEntries) {
@@ -185,8 +217,11 @@
           const client = clientKey(rawClient);
           if (tokens > 0) clientTokens[client] = (clientTokens[client] || 0) + tokens;
         }
-        if (!projects.has(key)) projects.set(key, { key, name, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
-        const project = projects.get(key);
+        let project = projects.get(key);
+        if (!project) {
+          project = { key, name, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) };
+          projects.set(key, project);
+        }
         project.name = deterministicProjectLabel(project.name, name);
         project.sortTime = Math.max(project.sortTime, projectTimestampValue(entry));
         const tokens = Math.max(0, Number(entry.tokens || 0));
@@ -203,8 +238,8 @@
       for (const session of Object.values(period?.sessions || {})) {
         const label = String(session?.projectLabel || '').trim().normalize('NFC');
         const key = canonicalProjectKey(label);
-        if (!key || !projects.has(key)) continue;
-        const project = projects.get(key);
+        const project = key ? projects.get(key) : undefined;
+        if (!project) continue;
         project.sortTime = Math.max(project.sortTime, projectTimestampValue(session));
       }
     } else {
@@ -212,8 +247,11 @@
         const label = String(session?.projectLabel || '').trim().normalize('NFC');
         const key = canonicalProjectKey(label);
         if (!key || !label) continue;
-        if (!projects.has(key)) projects.set(key, { key, name: label, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
-        const project = projects.get(key);
+        let project = projects.get(key);
+        if (!project) {
+          project = { key, name: label, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) };
+          projects.set(key, project);
+        }
         project.name = deterministicProjectLabel(project.name, label);
         project.sortTime = Math.max(project.sortTime, projectTimestampValue(session));
         const sessionTokens = Math.max(0, Number(session.totalTokens || 0));
@@ -236,8 +274,11 @@
       const name = String(entry.label || rawKey || '').trim().normalize('NFC');
       const key = canonicalProjectKey(name || rawKey);
       if (!key || !name) continue;
-      if (!projects.has(key)) projects.set(key, { key, name, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) });
-      const project = projects.get(key);
+      let project = projects.get(key);
+      if (!project) {
+        project = { key, name, value: 0, cost: 0, sortTime: 0, clients: new Set(), clientTokens: Object.create(null), modelTokens: Object.create(null) };
+        projects.set(key, project);
+      }
       project.name = deterministicProjectLabel(project.name, name);
       project.sortTime = Math.max(project.sortTime, projectTimestampValue(entry));
       const tokens = Math.max(0, Number(entry.tokens || 0));
@@ -256,8 +297,8 @@
     for (const session of Object.values(options.nativeSessions || {})) {
       const label = String(session?.projectLabel || '').trim().normalize('NFC');
       const key = canonicalProjectKey(label);
-      if (!key || !projects.has(key)) continue;
-      const project = projects.get(key);
+      const project = key ? projects.get(key) : undefined;
+      if (!project) continue;
       project.sortTime = Math.max(project.sortTime, projectTimestampValue(session));
     }
     const sortBy = options.sortBy === 'recent' ? 'recent' : 'tokens';
@@ -268,6 +309,7 @@
       const attributedTokens = Object.values(shares).reduce((sum, value) => sum + Number(value || 0), 0);
       const boundedShares = Object.assign(Object.create(null), shares);
       if (project.value > attributedTokens) boundedShares[''] = project.value - attributedTokens;
+      /** @param {string} value */
       const shareColor = (value) => {
         if (shareBy === 'model') {
           if (!value) return options.unknownModelColor || 'var(--muted)';
@@ -309,7 +351,7 @@
     const sorted = rows.sort((a, b) => {
       const recent = (b.sortTime || 0) - (a.sortTime || 0);
       const tokens = b.value - a.value;
-      return (effectiveSortBy === 'recent' ? recent || tokens : tokens || recent)
+      return (effectiveSortBy === 'recent' ? recent || tokens : tokens)
         || b.cost - a.cost
         || a.name.localeCompare(b.name);
     });
