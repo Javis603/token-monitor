@@ -13,6 +13,7 @@
 <p align="center">
     <a href="https://github.com/Javis603/token-monitor/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=eceff4&labelColor=3b4252&color=5e81ac" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" /><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" alt="GitHub Stars" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" alt="最新リリース" /></picture></a>
+    <a href="https://www.npmjs.com/package/token-monitor-cli"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" alt="npm CLI" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" alt="総ダウンロード数" /></picture></a>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-13%2B-4c566a?style=flat&logo=apple&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" alt="macOS 13 以降" /></picture>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Windows-10%2B-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" alt="Windows 10 以降" /></picture>
@@ -27,6 +28,8 @@
 <div align="center">
     <img src=".github/assets/demo.gif">
 </div>
+
+<p align="center"><a href="docs/cli-npm.md">ターミナル · Token Monitor CLI</a></p>
 
 ## Token Monitor とは
 
@@ -158,6 +161,8 @@ Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 56+ 種類�
 
 ## クイックインストール
 
+### デスクトップアプリ
+
 macOS では公式の [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) からインストールできます：
 
 ```bash
@@ -167,6 +172,26 @@ brew install --cask token-monitor
 または [GitHub Releases](https://github.com/Javis603/token-monitor/releases) から macOS、Windows、Linux 向けのアプリをダウンロードできます。
 
 アプリを起動すると、このデバイスのローカル使用量の追跡が始まります。hub の設定は不要です。詳しくは[インストール](#インストール)をご覧ください。
+
+### ターミナル · Node.js 22.22.0+
+
+```sh
+npm install -g token-monitor-cli
+tm
+```
+
+1 台で使う場合は、デスクトップウィジェットを終了し、**Agent + Hub** を選択してローカルの使用量を記録します。設定を保存してセットアップが終了したら、もう一度 `tm` を実行します。**Tab** でダッシュボードを切り替えられます。
+
+複数台で使う場合は、サーバーで **Hub** を、使用量を送信する各デバイスで **Agent** を実行します。 [CLI ガイド](docs/cli-npm.md)
+
+<details>
+<summary>Agent と Hub のダッシュボードを見る</summary>
+
+![Agent](.github/assets/cli-agent.png)
+
+![Hub](.github/assets/cli-hub.png)
+
+</details>
 
 ## 機能
 
@@ -369,6 +394,10 @@ Token Monitor が実行中の間のみ hub が動作します。アプリを終�
 
 #### オプション B — Node hub をセルフホスト（常時 headless マシン）
 
+CLI のインストール後に `tm setup` で **Hub** を選択し、ネットワークアクセスを許可して共有シークレットを設定します。保存後に `tm` で起動します。信頼できるプライベートネットワークか HTTPS リバースプロキシを使用してください。
+
+**Git から取得したソースで実行**
+
 ```bash
 # 常時起動のマシンで
 cp .env.example .env
@@ -398,7 +427,9 @@ npx wrangler deploy
 
 ### Headless agent
 
-サーバー、SSH ホスト、WSL 内など、AI ツールは使うがデスクトップウィジェットを動かさないマシンでは headless agent を実行します。そのマシンの使用量を収集して hub（オプション A、B、C）に送信します。Node.js 22.22+ と git が必要です。
+デスクトップウィジェットを使わないサーバー、SSH ホスト、WSL では、`tm setup` で **Agent** を選択します。Hub の URL、共有シークレット、固有のデバイス ID を入力して保存し、`tm` で使用量の送信を開始します。
+
+**Git から取得したソースで実行** · Node.js 22.22.0+
 
 ```bash
 git clone https://github.com/Javis603/token-monitor.git
@@ -407,6 +438,8 @@ npm ci
 npm run agent -- setup            # このデバイスを設定
 npm run agent                     # 常駐実行
 ```
+
+ソースから実行する場合も、`npm run tm` で役割を選び、`npm run tm -- settings` で設定を変更できます。
 
 サービスとしての実行、更新、アンインストール、トラブルシューティングは [docs/headless-agent.md](docs/headless-agent.md) を参照してください。WSL 内の SQLite ベースのツールは [WSL SQLite セットアップ](docs/wsl-sqlite-setup.md) に従ってください。
 
@@ -479,7 +512,7 @@ npm run pack         # インストーラーなしのアプリディレクトリ
 Token Monitor の設定は 2 か所にあります。日常利用に必要なのは前者だけです。
 
 - **ウィジェット (GUI)** — 右下の `⚙` ボタンで開きます。セクションは順に：一般（言語、ログイン時に起動、アップデート、ネットワークプロキシ）、メイン画面（ビューの順序、ホームモジュール、既定の使用量範囲と表示通貨）、ウィンドウ（ウィンドウ動作、メニューバー／フローティングバブルのレイアウト、トレイモード、エッジドックとノッチパネル、ショートカット）、外観（テーマ、ガラス、文字サイズとカラー）、収集（追跡ツール、収集間隔、削除されたセッション使用量を保持、WSL スキャン、データエクスポート、モデルの別名と価格）、AI ツール制限（プロバイダー選択、制限、認証情報）、サブスクリプション（プラン、更新日、カスタムサービス、チャージ、API 価値）、マルチデバイス同期（同期方法、保存済みの Hub、デバイスマップ、追加同期）、プラグイン（実験的）。タイトルバーの `⇧` ボタンでウィンドウ動作を切り替えます。
-- **Headless agent と hub** — エージェントは `npm run agent -- setup` で設定できます。どちらも環境変数とプロジェクトルートの `.env` に対応しています。詳細は [docs/configuration.md](docs/configuration.md#headless-agent--hub-env) を参照。
+- **Headless agent と hub** — `tm settings` で保存済みの設定を編集できます。どちらの方法でも環境変数を使用できます。プロジェクト直下の `.env` は Git のソースから実行する場合のみ読み込まれます。 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
 
 すべての設定と環境変数の詳細は [設定リファレンス](docs/configuration.md) を参照してください。
 

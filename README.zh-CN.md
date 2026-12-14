@@ -13,6 +13,7 @@
 <p align="center">
     <a href="https://github.com/Javis603/token-monitor/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=eceff4&labelColor=3b4252&color=5e81ac" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" /><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" alt="GitHub Stars" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" alt="最新发布" /></picture></a>
+    <a href="https://www.npmjs.com/package/token-monitor-cli"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" alt="npm CLI" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" alt="总下载量" /></picture></a>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-13%2B-4c566a?style=flat&logo=apple&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" alt="macOS 13 或更新" /></picture>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Windows-10%2B-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" alt="Windows 10 或更新" /></picture>
@@ -27,6 +28,8 @@
 <div align="center">
     <img src=".github/assets/demo.gif">
 </div>
+
+<p align="center"><a href="docs/cli-npm.md">终端 · Token Monitor CLI</a></p>
 
 ## Token Monitor 是什么？
 
@@ -158,6 +161,8 @@
 
 ## 快速安装
 
+### 桌面版
+
 macOS 可通过官方 [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) 安装：
 
 ```bash
@@ -167,6 +172,26 @@ brew install --cask token-monitor
 也可从 [GitHub Releases](https://github.com/Javis603/token-monitor/releases) 下载 macOS、Windows 或 Linux 版 App。
 
 启动 App 即可开始追踪这台设备的本地用量，无需配置 hub。完整说明请见[安装](#安装)。
+
+### 终端 · Node.js 22.22.0+
+
+```sh
+npm install -g token-monitor-cli
+tm
+```
+
+只用一台电脑时，先退出桌面小部件，再选 **Agent + Hub** 跟踪本机用量。设置保存后会自动退出，再运行一次 `tm` 即可启动。按 **Tab** 切换仪表盘。
+
+有多台设备时，在服务器上运行 **Hub**，在各台需要上报用量的设备上运行 **Agent**。 [CLI 指南](docs/cli-npm.md)
+
+<details>
+<summary>预览 Agent 和 Hub 仪表盘</summary>
+
+![Agent](.github/assets/cli-agent.png)
+
+![Hub](.github/assets/cli-hub.png)
+
+</details>
 
 ## 功能特性
 
@@ -369,6 +394,10 @@ brew install --cask token-monitor
 
 #### 方案 B——自托管 Node hub（长期开机的无头机器）
 
+安装 CLI 后，运行 `tm setup`，选择 **Hub**，允许网络访问并设置共享密钥。保存后运行 `tm` 启动。请使用可信的专用网络或 HTTPS 反向代理。
+
+**从 Git 源码运行**
+
 ```bash
 # 在长期开机的机器上
 cp .env.example .env
@@ -398,7 +427,9 @@ npx wrangler deploy
 
 ### Headless agent
 
-在服务器、SSH 主机或 WSL 内——任何使用 AI 工具但没有桌面小部件的地方——运行 headless agent。它会采集该机器的用量并上传到你的 hub（方案 A、B 或 C）。需要 Node.js 22.22+ 与 git。
+在没有桌面小部件的服务器、SSH 主机或 WSL 中，运行 `tm setup` 并选择 **Agent**。输入 Hub 地址、共享密钥和唯一的设备 ID，保存后运行 `tm` 开始上报用量。
+
+**从 Git 源码运行** · Node.js 22.22.0+
 
 ```bash
 git clone https://github.com/Javis603/token-monitor.git
@@ -407,6 +438,8 @@ npm ci
 npm run agent -- setup            # 配置这台设备
 npm run agent                     # 持续运行
 ```
+
+从源码运行时，也可以用 `npm run tm` 选择角色，用 `npm run tm -- settings` 修改设置。
 
 以服务方式运行、更新、卸载与排查，请见 [docs/headless-agent.zh-CN.md](docs/headless-agent.zh-CN.md)。WSL 内的 SQLite 工具请按照 [WSL SQLite 指南](docs/wsl-sqlite-setup.zh-CN.md)。
 
@@ -479,7 +512,7 @@ npm run pack         # 未打包的 app 目录（无安装包），方便本机�
 设置分两处，日常使用只需要前者：
 
 - **小部件（GUI）**——点右下角的 `⚙` 打开，分区依次为：常规（语言、登录启动、更新、网络代理）、主画面（视图排序、首页模块、默认用量范围与显示币别）、窗口（窗口行为、菜单栏与悬浮小窗排版、托盘模式、侧边栏与刘海面板、快捷键）、外观（主题、玻璃、文字大小与颜色）、采集（追踪的工具、采集频率、保留已删除会话用量、WSL 扫描、数据导出、模型别名与单价）、AI 工具额度（提供方选择、额度与凭据）、订阅资料（方案、续费、自定义服务、充值与 API 价值）、多设备同步（同步方式、已保存的 Hub、设备地图与额外同步）、插件（实验性）。标题栏的 `⇧` 按钮可循环切换窗口行为。
-- **无头代理与 hub** — 运行 `npm run agent -- setup` 配置代理。两者都支持环境变量和项目根目录的 `.env`。详见 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)。
+- **无头代理与 hub** — 使用 `tm settings` 编辑已保存的设置。两种安装方式都支持环境变量，只有从 Git 源码运行时才会加载项目根目录下的 `.env`。 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
 
 每一项设置与所有环境变量的完整说明，请见[设置参考文档](docs/configuration.md)。
 

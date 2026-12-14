@@ -13,6 +13,7 @@
 <p align="center">
     <a href="https://github.com/Javis603/token-monitor/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=eceff4&labelColor=3b4252&color=5e81ac" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" /><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" alt="GitHub Stars" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" alt="Latest release" /></picture></a>
+    <a href="https://www.npmjs.com/package/token-monitor-cli"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" alt="npm CLI" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" alt="Total downloads" /></picture></a>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-13%2B-4c566a?style=flat&logo=apple&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" alt="macOS 13 or later" /></picture>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Windows-10%2B-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" alt="Windows 10 or later" /></picture>
@@ -27,6 +28,8 @@
 <div align="center">
     <img src=".github/assets/demo.gif">
 </div>
+
+<p align="center"><a href="docs/cli-npm.md">Terminal · Token Monitor CLI</a></p>
 
 ## O que é o Token Monitor?
 
@@ -158,6 +161,8 @@ A maioria dos monitores de uso só é útil na máquina em que roda. O Token Mon
 
 ## Instalação rápida
 
+### Aplicativo para desktop
+
 No macOS, instale pelo [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) oficial:
 
 ```bash
@@ -167,6 +172,26 @@ brew install --cask token-monitor
 Ou baixe o app para macOS, Windows ou Linux nas [GitHub Releases](https://github.com/Javis603/token-monitor/releases).
 
 Abra o app para começar a acompanhar o uso local deste dispositivo, sem configurar um hub. Veja os detalhes em [Instalação](#instalação).
+
+### Terminal · Node.js 22.22.0+
+
+```sh
+npm install -g token-monitor-cli
+tm
+```
+
+Para acompanhar o uso em uma única máquina, feche o widget e escolha **Agent + Hub**. Depois de salvar as configurações e sair do assistente, execute `tm` novamente. Pressione **Tab** para alternar entre os painéis.
+
+Para usar várias máquinas, execute o **Hub** no servidor e o **Agent** em cada dispositivo que envia dados de uso. [Guia da CLI](docs/cli-npm.md)
+
+<details>
+<summary>Ver os painéis do Agent e do Hub</summary>
+
+![Agent](.github/assets/cli-agent.png)
+
+![Hub](.github/assets/cli-hub.png)
+
+</details>
 
 ## Recursos
 
@@ -368,6 +393,10 @@ O hub fica ativo enquanto o Token Monitor estiver em execução — sair do apli
 
 #### Opção B — Hub Node auto-hospedado (máquina headless sempre ligada)
 
+Após instalar a CLI, execute `tm setup`, selecione **Hub**, habilite o acesso pela rede e defina um segredo compartilhado. Salve e execute `tm` para iniciar. Use uma rede privada confiável ou um proxy reverso HTTPS.
+
+**A partir do código-fonte via Git**
+
 ```bash
 # on the always-on machine
 cp .env.example .env
@@ -397,7 +426,9 @@ Em cada Mac com login no mesmo Apple ID, escolha **iCloud Drive** em Configuraç
 
 ### Agente headless
 
-Execute o agente headless em servidores, hosts SSH ou dentro do WSL — em qualquer lugar onde você usa ferramentas de IA sem o widget de desktop. Ele coleta o uso dessa máquina e o envia ao seu hub (Opção A, B ou C). Requer Node.js 22.22+ e git.
+Em servidores, hosts SSH ou no WSL sem o widget, execute `tm setup` e escolha **Agent**. Informe a URL do Hub, o segredo compartilhado e um ID exclusivo para o dispositivo. Salve e execute `tm` para começar a enviar os dados de uso.
+
+**A partir do código-fonte via Git** · Node.js 22.22.0+
 
 ```bash
 git clone https://github.com/Javis603/token-monitor.git
@@ -406,6 +437,8 @@ npm ci
 npm run agent -- setup            # configure este dispositivo
 npm run agent                     # execução contínua
 ```
+
+No repositório clonado, use `npm run tm` para escolher o modo e `npm run tm -- settings` para editar as configurações.
 
 Veja [docs/headless-agent.md](docs/headless-agent.md) para executá-lo como serviço, atualizar, desinstalar e solucionar problemas. Para ferramentas com backend SQLite dentro do WSL, siga a [configuração do WSL com SQLite](docs/wsl-sqlite-setup.md).
 
@@ -478,7 +511,7 @@ Este arquivo cobre apenas os dias que o Token Monitor já observou; dados exclu�
 Há dois lugares para configurar o Token Monitor; o uso no dia a dia precisa apenas do primeiro:
 
 - **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (planos, renovações, serviços personalizados, recargas e valor de API), Sincronização multidispositivo (método de sincronização, Hubs salvos, mapa de dispositivos e Sincronização adicional) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
-- **Agente headless e hub** — Configure o agente com `npm run agent -- setup`. Ambos aceitam variáveis de ambiente e o arquivo `.env` na raiz do projeto. Veja [docs/configuration.md](docs/configuration.md#headless-agent--hub-env).
+- **Agente headless e hub** — Edite as configurações salvas com `tm settings`. Ambas as instalações aceitam variáveis de ambiente. Somente a execução pelo código-fonte via Git carrega o arquivo `.env` da raiz do projeto. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
 
 Consulte a [referência de configuração](docs/configuration.md) para ver todas as configurações e todas as variáveis de ambiente.
 
