@@ -481,6 +481,7 @@
       sourceDevice: session.sourceDevice || options.localSourceDevice,
       nativeSessionId: textValue(session?.nativeSessionId),
       t3ThreadId: textValue(session?.t3ThreadId),
+      ...conversationPinFields(`session:${key}`, client, textValue(session?.t3ThreadId), textValue(session?.nativeSessionId)),
       modelTokens: session?.models || (session?.model ? { [session.model]: value } : {}),
       parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
       subagent: subagent || undefined,
@@ -632,6 +633,7 @@
           sourceDevice: session.sourceDevice,
           nativeSessionId: textValue(session?.nativeSessionId),
           t3ThreadId: textValue(session?.t3ThreadId),
+          ...conversationPinFields(`session:${key}`, client, textValue(session?.t3ThreadId), textValue(session?.nativeSessionId)),
           titled: Boolean(sessionTitle) || undefined,
           // Raw per-model tokens, so a group row can rebuild its model label and
           // tooltip from every member rather than from one of them.
@@ -756,6 +758,13 @@
   // The group row is the parent's own row with the group's totals: members are
   // disjoint sessions, so their sum is the whole group and nothing is counted
   // twice. Its id moves to the group page, where the parent is listed first.
+  function conversationPinFields(rowKey, client, t3ThreadId, nativeSessionId) {
+    const conversationId = t3ThreadId ? `t3:${t3ThreadId}` : client === 'codex' && nativeSessionId ? `codex:${nativeSessionId}` : '';
+    if (!conversationId) return null;
+    const pinKey = `session-group:subagents:${conversationId}`;
+    return { pinKey, pinMatchKeys: [pinKey, rowKey] };
+  }
+
   function sessionConversationIdentity(row) {
     if (row.t3ThreadId) return `t3:${row.t3ThreadId}`;
     return row.client === 'codex' && row.nativeSessionId ? `codex:${row.nativeSessionId}` : row.key;
@@ -814,9 +823,13 @@
     const activity = activityParts.join(' · ');
     const base = { ...main[0] };
     delete base.unpricedTokens;
+    const conversationId = sessionConversationIdentity(parent);
     const groupKey = `session-group:${id}`;
     const mainKeys = Array.from(new Set(main.map(row => row?.key).filter(Boolean)));
-    const pinKey = mainKeys[0] || groupKey;
+    const conversationPinKey = !splitIdentity && conversationId !== mainKeys[0]
+      ? `session-group:subagents:${conversationId.replace(/^session:/, '')}`
+      : '';
+    const pinKey = mainKeys.length > 1 || conversationPinKey ? (conversationPinKey || groupKey) : (mainKeys[0] || groupKey);
     const pinMatchKeys = Array.from(new Set([pinKey, groupKey, ...mainKeys]));
     return {
       ...base,

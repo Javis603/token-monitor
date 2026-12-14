@@ -1440,3 +1440,45 @@ test('pinned standalone session retains pin precedence when grouped with subagen
   assert.deepEqual(pinnedFromGroup, ['session:claude:p']);
   assert.deepEqual(togglePinnedRowKey(pinnedFromGroup, grouped[0]), []);
 });
+
+test('multi-rollout conversation pins stay stable across periods with disjoint rollouts', () => {
+  const { isRowPinned, togglePinnedRowKey } = require('../../src/electron/renderer/rowPinPreferences');
+  const monthSessions = {
+    'codex:a': { client: 'codex', sessionId: 'a', t3ThreadId: 'thread-1', totalTokens: 100, costUsd: 1, lastUsedAt: '2026-12-13T08:00:00Z' },
+    'codex:c': { client: 'codex', sessionId: 'c', t3ThreadId: 'thread-1', totalTokens: 120, costUsd: 1, lastUsedAt: '2026-12-13T09:00:00Z' },
+    'codex:b': { client: 'codex', sessionId: 'b', t3ThreadId: 'thread-1', totalTokens: 80, costUsd: 1, lastUsedAt: '2026-12-14T10:00:00Z' },
+    'claude:other': { client: 'claude', sessionId: 'other', totalTokens: 9000, costUsd: 9, lastUsedAt: '2026-12-14T11:00:00Z' }
+  };
+  const dec13Sessions = {
+    'codex:a': monthSessions['codex:a'],
+    'codex:c': monthSessions['codex:c'],
+    'claude:other': monthSessions['claude:other']
+  };
+  const todaySessions = {
+    'codex:b': monthSessions['codex:b'],
+    'claude:other': monthSessions['claude:other']
+  };
+
+  // Pinning in Month stores the stable conversation-group key instead of newest rollout B.
+  const monthInitial = sessionListRows(sessionRowsForPeriod({ sessions: monthSessions }), { sortBy: 'tokens' });
+  const monthGroup = monthInitial.find((row) => row.key === 'session-group:subagents:t3:thread-1');
+  const savedPins = togglePinnedRowKey([], monthGroup);
+  assert.deepEqual(savedPins, ['session-group:subagents:t3:thread-1']);
+
+  // Month, Dec 13 range (excluding rollout B), and Today (standalone B) all remain pinned first.
+  const monthPinned = sessionListRows(sessionRowsForPeriod({ sessions: monthSessions }), { sortBy: 'tokens', pinnedKeys: savedPins });
+  assert.deepEqual(monthPinned.map((row) => row.key), ['session-group:subagents:t3:thread-1', 'session:claude:other']);
+  assert.equal(isRowPinned(savedPins, monthPinned[0]), true);
+
+  const dec13Pinned = sessionListRows(sessionRowsForPeriod({ sessions: dec13Sessions }), { sortBy: 'tokens', pinnedKeys: savedPins });
+  assert.deepEqual(dec13Pinned.map((row) => row.key), ['session-group:subagents:t3:thread-1', 'session:claude:other']);
+  assert.equal(isRowPinned(savedPins, dec13Pinned[0]), true);
+
+  const todayPinned = sessionListRows(sessionRowsForPeriod({ sessions: todaySessions }), { sortBy: 'tokens', pinnedKeys: savedPins });
+  assert.deepEqual(todayPinned.map((row) => row.key), ['session:codex:b', 'session:claude:other']);
+  assert.equal(isRowPinned(savedPins, todayPinned[0]), true);
+
+  // Standalone rollout keys continue matching as aliases when present in the visible range.
+  const dec13Alias = sessionListRows(sessionRowsForPeriod({ sessions: dec13Sessions }), { sortBy: 'tokens', pinnedKeys: ['session:codex:c'] });
+  assert.deepEqual(dec13Alias.map((row) => row.key), ['session-group:subagents:t3:thread-1', 'session:claude:other']);
+});
