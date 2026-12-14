@@ -11,19 +11,21 @@ const { planWindowTransition } = require('../../src/electron/windowPresentation.
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-const helpers = ['applySavedWindowSettings', 'applySavedTraySettings', 'pushSettingsToRenderer', 'refreshLimitStatsPresentation', 'publishSettingsChange',
-  'applyEffectiveRates', 'refreshExchangeRates'].map(name => {
+const helpers = [
+  'cloneSettingsSnapshot', 'saveSettings', 'queueWindowChange', 'applySavedWindowSettings', 'applySavedTraySettings',
+  'pushSettingsToRenderer', 'refreshLimitStatsPresentation', 'publishSettingsChange', 'applyEffectiveRates', 'refreshExchangeRates'
+].map(name => {
   const source = main.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))?.[0];
   assert.ok(source, name);
   return source;
 });
-const start = main.indexOf('    if (settings.automaticAppUpdates &&', main.indexOf('  function applySettingsPatch('));
+const start = main.indexOf('    const nextSettingsState = settings;', main.indexOf('  function applySettingsPatch('));
 const end = main.indexOf('\n  }', start);
 assert.ok(start > 0 && end > start);
 
-// Exercise the post-save path with real settings/renderer publication functions.
-// The persistence, window and collector boundaries stay outside the fixture.
-function save(patch = {}, { stale = false, stats = true, initial = {}, collapsed = false, platform = process.platform } = {}) {
+// Replay successive commits and publication in the same main process. Keep
+// storage, login items, native windows and the collector outside the fixture.
+function fixture({ stale = false, stats = true, initial = {}, collapsed = false, platform = process.platform } = {}) {
   /** @type {string[]} */
   const calls = [];
   /** @param {string} name */
@@ -41,12 +43,16 @@ function save(patch = {}, { stale = false, stats = true, initial = {}, collapsed
     send(channel) { calls.push(name + '.' + channel); }
   } });
   const context = vm.createContext({
-    settings: { ...previous, ...patch }, previousRuntimeSettings: previous, previousSettingsState: previous,
-    patch, planSettingsPublication, planWindowTransition: (/** @type {typeof previous} */ before, /** @type {typeof previous} */ after) =>
+    pendingWindowChange: null, settings: previous, persistedSettingsSnapshot: structuredClone(previous),
+    contentRuntime: { beforeDestinationChange: noop, invalidate: noop, receiverPermissionChanged: noop },
+    syncContentContext: noop, normalizeSyncContentState: noop, latestUsageHost: null,
+    ensureCredentialStore: noop, persistSettingsAndCredentials: noop, settingsPath: 'fixture',
+    refreshTrayContextMenu: noop, reportCredentialStorageError: noop, configureWindowToggleShortcut: noop,
+    applyLoginItem: (/** @type {boolean} */ value) => value, sessionProxy: { apply: async () => false },
+    planSettingsPublication, planWindowTransition: (/** @type {typeof previous} */ before, /** @type {typeof previous} */ after) =>
       planWindowTransition(before, after, platform),
     ...require('../../src/electron/trayModeSettings.mts'), floatingBubbleState: { collapsed },
-    previousAutomaticAppUpdates: true, proxySettingChanged: false,
-    receiverPermissionChanged: false, limitContext: {}, classifySettingsChange: () => ({}),
+    previousAutomaticAppUpdates: true, limitContext: {}, classifySettingsChange: () => ({}),
     settingsLimitInvalidationPlan: () => [], applyWindowSettings: effect('main'), applyNativeMaterial: effect('material'),
     applyDashboardWindowBehavior: effect('dashboard'), syncTaskbarZOrder: effect('keeper'),
     ensureTray: effect('create'), destroyTray: effect('destroy'), applyMacActivationPolicy: effect('policy'),
@@ -64,8 +70,24 @@ function save(patch = {}, { stale = false, stats = true, initial = {}, collapsed
     settingsForRenderer: record('project'), syncDockSurfaces: record('sync'), repaintDockSurfaces: record('repaint'),
     sendStatsPresentationToRenderer: record('stats')
   });
-  vm.runInContext(helpers.join('\n') + '\n(function save() {' + main.slice(start, end) + '})()', context);
-  return { calls, context, windows };
+  const commit = vm.runInContext(helpers.join('\n') + `
+    (function save(patch) {
+      const previousSettingsState = settings;
+      const previousRuntimeSettings = cloneSettingsSnapshot(settings);
+      const previousStartAtLogin = settings.startAtLogin;
+      const previousCustomModelPricing = JSON.stringify(settings.customModelPricing || []);
+      const previousProxyKey = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']);
+      settings = { ...settings, ...patch };
+      ${main.slice(start, end)}
+    })`, context);
+  return { calls, context, windows, commit };
+}
+
+/** @param {object} patch @param {Parameters<typeof fixture>[0]} [options] */
+function save(patch, options) {
+  const run = fixture(options);
+  run.commit(patch);
+  return run;
 }
 
 const push = ['project', 'history', 'sync', 'main.settings:push', 'dashboard.settings:push'];
@@ -205,6 +227,57 @@ test('removing the tray restores regular activation for a hidden macOS widget', 
   context.applyMacActivationPolicy();
   const before = context.settings;
   context.settings = { ...before, showTrayIcon: false };
-  context.applySavedTraySettings(planWindowTransition(before, context.settings, 'darwin'));
+  context.applySavedTraySettings(context.queueWindowChange(before));
   assert.deepEqual(policies, ['accessory', 'regular']);
+});
+
+test('a failed login-item write leaves committed window, dashboard and bubble effects due on retry', () => {
+  const { commit, context, windows } = fixture({ initial: { startAtLogin: false, floatingBubbleEnabled: true } });
+  const patch = { startAtLogin: true, windowBehavior: 'normal', floatingBubbleEnabled: false, dashboardWindowBehavior: 'floating' };
+  let writes = 0;
+  context.persistSettingsAndCredentials = () => { if (++writes === 2) throw Error('disk full'); };
+  assert.throws(() => commit(patch), /disk full/);
+  assert.equal(context.settings.windowBehavior, 'normal');
+  assert.equal(context.persistedSettingsSnapshot.startAtLogin, true);
+  assert.deepEqual(windows, []);
+  commit(patch);
+  assert.deepEqual(windows.splice(0), ['main', 'dashboard', 'bubble', 'material']);
+  commit(patch);
+  assert.deepEqual(windows, ['material']);
+});
+
+test('a failed first write leaves no native work and a later edit applies the latest committed values', () => {
+  const { context, windows, commit } = fixture();
+  context.persistSettingsAndCredentials = () => { throw Error('first write'); };
+  assert.throws(() => commit({ windowBehavior: 'desktop' }), /first write/);
+  context.persistSettingsAndCredentials = () => {};
+  commit({ language: 'fr' });
+  assert.deepEqual(windows.splice(0), ['material']);
+  context.configureWindowToggleShortcut = () => { throw Error('after commit'); };
+  assert.throws(() => commit({ windowBehavior: 'normal' }), /after commit/);
+  context.configureWindowToggleShortcut = () => {};
+  context.applyWindowSettings = () => windows.push(context.settings.windowBehavior);
+  commit({ windowBehavior: 'desktop', hideAppIcon: true });
+  assert.deepEqual(windows, ['desktop', 'material', 'policy']);
+});
+
+test('a failed tray transition retries without replaying completed window and bubble effects', () => {
+  const { context, windows, commit } = fixture({ initial: { floatingBubbleEnabled: true } });
+  context.enterTrayMode = () => { throw Error('tray failed'); };
+  assert.throws(() => commit({ trayMode: true, windowBehavior: 'normal' }), /tray failed/);
+  assert.deepEqual(windows.splice(0), ['main', 'bubble', 'material']);
+  context.enterTrayMode = () => windows.push('enter');
+  commit({ language: 'fr' });
+  assert.deepEqual(windows.splice(0), ['material', 'enter']);
+  commit({ trayMode: true });
+  assert.deepEqual(windows, ['material']);
+});
+
+test('cancelling an unapplied tray entry does not reveal a hidden window via exitTrayMode', () => {
+  const { context, windows, commit } = fixture();
+  context.configureWindowToggleShortcut = () => { throw Error('after commit'); };
+  assert.throws(() => commit({ trayMode: true }), /after commit/);
+  context.configureWindowToggleShortcut = () => {};
+  commit({ trayMode: false });
+  assert.ok(!windows.includes('exit'));
 });

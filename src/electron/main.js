@@ -5793,6 +5793,27 @@ function setNotchFromMenu(patch = {}) {
   pushSettingsToRenderer();
 }
 
+// A second write (e.g. the login item) or a native call can fail after
+// committing settings. Carry only unfinished effects, never an old settings
+// object. A retry always applies the latest committed values.
+let pendingWindowChange = null;
+
+function queueWindowChange(previous) {
+  const change = planWindowTransition(previous, settings);
+  const pending = pendingWindowChange?.effects;
+  if (pending) {
+    // Opposite requests cancel before the first transition starts. Calling
+    // exitTrayMode for an entry we never attempted would reveal a hidden window.
+    const cancelTray = pending.trayModeChanged && change.trayModeChanged && !pendingWindowChange.trayStarted;
+    for (const key of Object.keys(pending)) {
+      if (pending[key]) change[key] = true;
+    }
+    if (cancelTray) change.trayModeChanged = false;
+  }
+  pendingWindowChange = { effects: change, trayStarted: pendingWindowChange?.trayStarted ?? false };
+  return change;
+}
+
 function applySavedWindowSettings(change) {
   if (change.main) applyWindowSettings();
   else if ((change.taskbarEntry || change.taskbarKeeper) && mainWindow && !mainWindow.isDestroyed()) {
@@ -5805,38 +5826,40 @@ function applySavedWindowSettings(change) {
   }
   if (change.dashboard) applyDashboardWindowBehavior(dashboardWindow);
   if (change.bubble) syncFloatingBubbleAvailability();
+  const { trayModeChanged, trayIconChanged, activation } = change;
+  pendingWindowChange.effects = { trayModeChanged, trayIconChanged, activation };
 }
 
 function applySavedTraySettings(change) {
   // Both mode transitions already reconcile the tray and activation policy.
   if (change.trayModeChanged) {
+    pendingWindowChange.trayStarted = true;
     if (settings.trayMode) enterTrayMode();
     else exitTrayMode();
-    return;
+  } else {
+    if (change.trayIconChanged) {
+      if (settings.showTrayIcon) ensureTray();
+      else destroyTray();
+    }
+    if (change.activation) applyMacActivationPolicy();
   }
-  if (change.trayIconChanged) {
-    if (settings.showTrayIcon) ensureTray();
-    else destroyTray();
-  }
-  if (change.activation) applyMacActivationPolicy();
+  pendingWindowChange = null;
 }
 
 function setWindowPresentationFromMenu(value) {
-  if (value === 'tray' && settings.trayMode) return;
+  if (value === 'tray' && settings.trayMode && !pendingWindowChange) return;
   const previous = settings;
   settings = value === 'tray'
     ? { ...previous, trayMode: true }
     : normalizeWindowBehaviorSettings(previous, { trayMode: false, windowBehavior: value });
-  saveSettings();
-  const change = planWindowTransition(previous, settings);
-  if (change.trayModeChanged) {
-    applySavedWindowSettings(change);
-    applySavedTraySettings(change);
-  } else {
-    // Explicit menu actions also bring back a hidden or collapsed widget.
-    applyWindowSettings();
-    focusExistingWindow();
-  }
+  if (!saveSettings()) return;
+  const change = queueWindowChange(previous);
+  // Explicit menu actions also bring back a hidden or collapsed widget.
+  const reveal = !change.trayModeChanged && !settings.trayMode;
+  if (reveal) change.main = true;
+  applySavedWindowSettings(change);
+  applySavedTraySettings(change);
+  if (reveal) focusExistingWindow();
   pushSettingsToRenderer();
 }
 
@@ -8170,6 +8193,7 @@ app.whenReady().then(() => {
         syncContentState: normalizeSyncContentState(persistedSettingsSnapshot?.syncContentState || settings.syncContentState) };
       throw error;
     }
+    const windowChange = queueWindowChange(previousRuntimeSettings);
     contentRuntime.invalidate();
     const receiverPermissionChanged = settings.hubSyncSessionTitles !== previousSettingsState.hubSyncSessionTitles;
     if (receiverPermissionChanged) contentRuntime.receiverPermissionChanged(settings.hubSyncSessionTitles);
@@ -8212,7 +8236,6 @@ app.whenReady().then(() => {
     if (settings.discordRpcEnabled && latestStats && (!previousRuntimeSettings.discordRpcEnabled || publication.formatChanged)) {
       updateDiscordRpcDisplay(latestStats);
     }
-    const windowChange = planWindowTransition(previousRuntimeSettings, settings);
     applySavedWindowSettings(windowChange);
     applyNativeMaterial();
     const runtimeChange = classifySettingsChange(previousRuntimeSettings, settings);

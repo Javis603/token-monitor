@@ -76,7 +76,7 @@ test('actual settings candidate and saveSettings rollback commit palette + snaps
   assert.match(apply, /const skinSelection = preparePluginSkinSettings\(patch, settings, pluginRuntime\)/);
   const assignment = apply.match(/pluginAuthorSkin: skinSelection\.authorSkin,/); assert.ok(assignment);
   const start = apply.indexOf('    const nextSettingsState = settings;');
-  const end = apply.indexOf('    contentRuntime.invalidate();', start); assert.ok(start >= 0 && end > start);
+  const end = apply.indexOf('    const windowChange = queueWindowChange(', start); assert.ok(start >= 0 && end > start);
   const transaction = apply.slice(start, end);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-preset-save-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'settings.json'); writePrivateJsonAtomic(file, old);
