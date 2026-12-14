@@ -1,20 +1,29 @@
+// @ts-check
 'use strict';
 (function expose(root, factory) {
  if (typeof module === 'object' && module.exports) module.exports = { create: factory };
- if (root) root.TokenMonitorCursorAccountOwner = { create: factory };
+ if (root) /** @type {Window & {TokenMonitorCursorAccountOwner?: {create: typeof factory}}} */ (root).TokenMonitorCursorAccountOwner = { create: factory };
 })(typeof window !== 'undefined' ? window : null, /**
- * @param {{document: Document, window: Window & any, initial: object,
+ * @typedef {ReturnType<typeof import('../../../providers/cursor/accountService').createCursorAccountService>} CursorService
+ * @typedef {Awaited<ReturnType<CursorService['status']>>} CursorStatus
+ * @typedef {CursorStatus['accounts'][number]} Account
+ * @param {{document: Document, window: {tokenMonitor: {cursor: Pick<CursorService, 'status' | 'setKeychainEnabled' | 'loginManual' | 'logout' | 'setAccountEnabled'>, openExternal: (url: string) => void},
+ * TokenMonitorLegacyAccountList: typeof import('../legacyAccountList')},
+ * initial: {cursorAccount: {status: CursorStatus | null, busy: boolean, error: string}, cursorAccountExpanded: boolean},
  * getSettings: () => object, getAccountContext: () => object,
  * preserveScroll: Function, localProviderStatuses: Function, [capability: string]: any}} host
  * Named host callbacks compose provider state with shared settings publication.
  * The owner retains login/cancellation and editor generations across repaints.
  */ function create(host) {
+ /** @type {ReturnType<typeof window.TokenMonitorLegacyAccountList.create> | undefined} */
  let accountList;
  let statusRevision = 0;
+ let keychainBusy = false;
  // Host exposes named capabilities, never the application state object.
  const { document, window, setAccountGroupExpanded, isSettingsSurfaceVisible, accountShellApi, t, accountShellErrors, setCursorStatusText, setSettingsSectionExpanded, renderSettingsSummaries, refreshStats, setAccountShellError, accountProfileSaves } = host;
  const state = {cursorAccount: host.initial.cursorAccount, cursorAccountExpanded: host.initial.cursorAccountExpanded};
  Object.defineProperty(state, 'settings', { get: host.getSettings });
+/** @param {boolean} expanded */
 function setCursorAccountExpanded(expanded) {
   setAccountGroupExpanded('cursor', expanded, 'cursorAccountExpanded');
 }
@@ -35,18 +44,27 @@ function renderCursorStatus() {
 
   const status = state.cursorAccount.status;
   const encrypted = status?.discoveryNotice === 'encrypted-storage';
-  document.getElementById('cursorAccountsNote')?.classList.toggle('hidden', encrypted);
-  document.getElementById('cursorDiscoveryNotice')?.classList.toggle('hidden', !encrypted);
+  const showKeychain = Boolean(status?.keychainAvailable && (encrypted || status.keychainEnabled));
+  const hideDesktopFallback = encrypted || showKeychain;
+  document.getElementById('cursorAccountsNote')?.classList.toggle('hidden', hideDesktopFallback);
+  document.getElementById('cursorCookieMissing')?.classList.toggle('hidden', hideDesktopFallback);
+  document.getElementById('cursorDiscoveryNotice')?.classList.toggle('hidden', !encrypted || status.keychainAvailable);
+  const input = /** @type {HTMLInputElement | null} */ (document.getElementById('cursorKeychainInput'));
+  document.getElementById('cursorKeychainRow')?.classList.toggle('hidden', !showKeychain);
+  if (input) {
+    if (!keychainBusy) input.checked = status?.keychainEnabled === true;
+    input.disabled = keychainBusy || state.cursorAccount.busy;
+  }
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
-      sourceLabel: account => account.sourceName,
+      sourceLabel: /** @param {{sourceName: string}} account */ account => account.sourceName,
       editor: { submit: 'cursorManualSubmit', nodes: ['cursorManualDetails'], visibility: 'cursorManualDetails', cancel: () => setCursorManualExpanded(false) },
     document, provider: 'cursor', label: host.providerLabel || 'Cursor',
     add: () => setCursorManualExpanded(document.getElementById('cursorManualDetails')?.classList.contains('hidden')), container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
-    enabled: (account, value) => window.tokenMonitor.cursor.setAccountEnabled(account.id, value),
-    remove: account => window.tokenMonitor.cursor.logout(account.id),
-    changed: result => { if (result.status) { statusRevision++; state.cursorAccount = { status: result.status, error: "", busy: false }; } }, refresh: refreshCursorStatus, busy: () => state.cursorAccount.busy,
+    enabled: /** @param {Account} account @param {boolean} value */ (account, value) => window.tokenMonitor.cursor.setAccountEnabled(account.id, value),
+    remove: /** @param {Account} account */ account => window.tokenMonitor.cursor.logout(account.id),
+    changed: /** @param {{status?: CursorStatus}} result */ result => { if (result.status) { statusRevision++; state.cursorAccount = { status: result.status, error: "", busy: false }; } }, refresh: refreshCursorStatus, busy: () => state.cursorAccount.busy,
     readings: () => host.localProviderStatuses('cursor'),
     // A failed or pending status check says so in place of the count.
     status: { element: () => document.getElementById('cursorAccountStatus'), empty: () => t('settings.cursor.notLoggedIn'),
@@ -84,20 +102,22 @@ async function refreshCursorStatus({ force = false, discover = false } = {}) {
     state.cursorAccount = { status, error: '', busy: false };
   } catch (err) {
     if (revision !== statusRevision) return;
-    state.cursorAccount = { ...state.cursorAccount, error: err.message, busy: false };
+    state.cursorAccount = { ...state.cursorAccount, error: err instanceof Error ? err.message : String(err), busy: false };
   }
   renderCursorStatus();
 }
 
+/** @param {boolean} enabled */
 function setCursorCheckboxesEnabled(enabled) {
   const row = document.querySelector('#clientDisplayList .tool-preference-row[data-client="cursor"]');
-  const input = row?.querySelector('input[data-preference="track"]');
+  const input = /** @type {HTMLInputElement | null | undefined} */ (row?.querySelector('input[data-preference="track"]'));
   row?.classList.toggle('disabled', !enabled);
   if (input) {
     input.disabled = !enabled;
     input.setAttribute('aria-description', enabled ? '' : t('settings.cursor.loginRequired'));
   }
 }
+/** @param {boolean | undefined} expanded */
 function setCursorManualExpanded(expanded) {
   const next = Boolean(expanded);
   document.getElementById('cursorAddAccountButton')?.setAttribute('aria-expanded', String(next));
@@ -105,10 +125,26 @@ function setCursorManualExpanded(expanded) {
   document.getElementById('cursorManualPanel')?.classList.toggle('expanded', next);
 }
 function setup() {
-  document.getElementById('cursorSettingsToggle').addEventListener('click', () => {
+  const keychain = /** @type {HTMLInputElement | null} */ (document.getElementById('cursorKeychainInput'));
+  keychain?.addEventListener('change', async () => {
+    const enabled = keychain.checked;
+    keychainBusy = true;
+    setAccountShellError('cursor', '');
+    renderCursorStatus();
+    let ok = false;
+    try { ok = (await window.tokenMonitor.cursor.setKeychainEnabled(enabled)).ok; }
+    catch { /* Show the localized error below. */ }
+    finally { keychainBusy = false; }
+    await refreshCursorStatus({ force: true });
+    if (!ok) {
+      setAccountShellError('cursor', t('settings.cursor.keychainFailed'));
+      renderCursorStatus();
+    }
+  });
+  document.getElementById('cursorSettingsToggle')?.addEventListener('click', () => {
     const expanding = !state.cursorAccountExpanded;
     setCursorAccountExpanded(expanding);
-    if (expanding && !state.cursorAccount.busy) void refreshCursorStatus({ discover: true });
+    if (expanding && !state.cursorAccount.busy && !keychainBusy) void refreshCursorStatus({ discover: true });
   });
   setCursorAccountExpanded(false);
 
@@ -121,13 +157,13 @@ function setup() {
   });
   setCursorManualExpanded(false);
 
-  document.getElementById('cursorLoginButton').addEventListener('click', () => {
+  document.getElementById('cursorLoginButton')?.addEventListener('click', () => {
     window.tokenMonitor.openExternal('https://cursor.com');
   });
 
   const cursorManualSubmit = document.getElementById('cursorManualSubmit');
-  cursorManualSubmit.addEventListener('click', () => accountProfileSaves.run('cursor', cursorManualSubmit, async () => {
-    const input = document.getElementById('cursorManualInput');
+  cursorManualSubmit?.addEventListener('click', () => accountProfileSaves.run('cursor', cursorManualSubmit, async () => {
+    const input = /** @type {HTMLTextAreaElement} */ (document.getElementById('cursorManualInput'));
     setAccountShellError('cursor', '');
     const draft = input.value;
     const result = await window.tokenMonitor.cursor.loginManual(draft);

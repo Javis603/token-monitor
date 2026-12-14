@@ -22,6 +22,7 @@ const CURSOR_EXPLICIT_SYNC_TIMEOUT_MS = 1_830_000;
 const CURSOR_DESKTOP_TOKEN_KEY = 'cursorAuth/accessToken';
 const CURSOR_SAFE_STORAGE_PREFIX = 'cursor-safe-storage:';
 
+/** @param {unknown} value */
 function isEncryptedCursorDesktopToken(value) {
   return typeof value === 'string' && value.trim().toLowerCase().startsWith(CURSOR_SAFE_STORAGE_PREFIX);
 }
@@ -155,6 +156,10 @@ function writeCredentialsStoreAtomic(file, store) {
   }
 }
 
+/**
+ * @param {string} id
+ * @returns {{id: string, sessionToken: string, userId: string | null, label: string | null, createdAt: string | null, expiresAt: string | null} | null}
+ */
 function normalizeAccount(id, acct) {
   if (!id || !acct || typeof acct !== 'object' || typeof acct.sessionToken !== 'string' || !acct.sessionToken) return null;
   return {
@@ -173,7 +178,7 @@ function listAccounts({ home = os.homedir() } = {}) {
   const active = typeof parsed.activeAccountId === 'string' ? parsed.activeAccountId : '';
   return Object.entries(parsed.accounts)
     .map(([id, acct]) => normalizeAccount(id, acct))
-    .filter(Boolean)
+    .filter(account => account !== null)
     .sort((left, right) => {
       const leftRank = left.id === active ? 0 : 1;
       const rightRank = right.id === active ? 0 : 1;
@@ -354,15 +359,79 @@ function readCursorDesktopSignIn(options = {}) {
   let accessToken;
   try { accessToken = readCursorDesktopAccessToken(options); } catch (_) { return { state: 'unknown' }; }
   if (!accessToken) return { state: 'signed-out' };
-  if (isEncryptedCursorDesktopToken(accessToken)) return { state: 'unknown', reason: 'encrypted-storage' };
+  if (isEncryptedCursorDesktopToken(accessToken)) {
+    const consent = keychainConsent(options);
+    if (consent && consent.digest === desktopDigest(accessToken)) {
+      return { state: 'signed-in', userId: consent.accountId };
+    }
+    return { state: 'unknown', reason: 'encrypted-storage' };
+  }
   const userId = canonicalCursorUserId(extractUserId(normalizeCursorSessionToken(accessToken) || ''));
   return userId ? { state: 'signed-in', userId } : { state: 'unknown' };
+}
+
+// Local to the device, never carried in settings sync or sent to a renderer.
+// A successful import authorizes future changes. An unchanged ciphertext can
+// reuse the saved account without asking Keychain again, even after a restart.
+function consentPath(options) {
+  return path.join(path.dirname(credentialsPath(options.home)), 'token-monitor-cursor-keychain.json');
+}
+
+function desktopDigest(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function keychainConsent(options = {}) {
+  if ((options.platform || process.platform) !== 'darwin') return null;
+  try {
+    const record = JSON.parse(fs.readFileSync(consentPath(options), 'utf8'));
+    if (typeof record?.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest)) return null;
+    return listAccounts(options).some(account => account.id === record.accountId) ? record : null;
+  } catch { return null; }
+}
+
+function setKeychainEnabled(enabled, options = {}) {
+  if ((options.platform || process.platform) !== 'darwin') return Promise.resolve(false);
+  return withCursorLifecycle(async () => {
+    if (enabled !== true) {
+      fs.rmSync(consentPath(options), { force: true });
+      return false;
+    }
+    const token = readCursorDesktopAccessToken(options);
+    if (!isEncryptedCursorDesktopToken(token)) return false;
+    return importEncryptedDesktop(token, options, true);
+  });
+}
+
+async function importEncryptedDesktop(token, options, explicit) {
+  const consent = keychainConsent(options);
+  const digest = desktopDigest(token);
+  if (!explicit && !consent) return false;
+  if (!explicit && consent.digest === digest) return true;
+  // Consume consent *before* prompting. A denial, timeout or crash leaves
+  // automatic retries disabled. Only a successful import restores it.
+  if (consent) {
+    try { fs.unlinkSync(consentPath(options)); }
+    catch (error) {
+      if (error.code === 'ENOENT') return false; // Another process already consumed consent.
+      throw error;
+    }
+  }
+  const run = options.runSubcommand || runTokscaleSubcommand;
+  const { accountId } = JSON.parse(await run(['import-desktop'], { ...options, timeoutMs: 60000 }));
+  if (!accountId || !listAccounts(options).some(account => account.id === accountId)) return false;
+  writeCredentialsStoreAtomic(consentPath(options), { accountId, digest });
+  return true;
 }
 
 async function runCursorDiscover(options = {}) {
   const accessToken = readCursorDesktopAccessToken(options);
   if (!accessToken) return { discovered: false, reason: 'not-signed-in' };
   if (isEncryptedCursorDesktopToken(accessToken)) {
+    if (keychainConsent(options)) {
+      const imported = await withCursorLifecycle(() => importEncryptedDesktop(accessToken, options, false), { signal: options.signal });
+      if (imported) return { discovered: true, accountId: keychainConsent(options)?.accountId };
+    }
     return { discovered: false, reason: 'encrypted-storage' };
   }
   const sessionToken = normalizeCursorSessionToken(accessToken);
@@ -371,6 +440,8 @@ async function runCursorDiscover(options = {}) {
     error.code = 'CURSOR_DESKTOP_TOKEN_INVALID';
     throw error;
   }
+  const saved = listAccounts(options).find(account => account.sessionToken === sessionToken);
+  if (saved) return { discovered: true, accountId: saved.id };
   const accountId = await (options.runLogin || runCursorLogin)(sessionToken, {
     home: options.home,
     activate: false
@@ -415,10 +486,16 @@ function parseCursorSyncResult(stdout) {
 }
 
 async function runCursorSync(options = {}) {
-  const { runSubcommand = runTokscaleSubcommand, ...subprocessOptions } = options;
+  const { runSubcommand = runTokscaleSubcommand, discover, backfill, ...subprocessOptions } = options;
+  if (discover) {
+    try { await runCursorDiscover(options); } catch { /* Saved accounts remain usable. */ }
+  }
+  // Unified subscriptions launched in October 2026. Allow a lead-in before
+  // launch. Tokscale skips covered history per account and resumes gaps.
+  const since = backfill ? '2022-01-01' : '2026-10-01';
   return withCursorLifecycle(async () => {
     const stdout = await runSubcommand(
-      ['sync', '--json'],
+      ['sync', '--json', '--stored-only', '--billing-since', since],
       { ...subprocessOptions, timeoutMs: options.timeoutMs ?? CURSOR_EXPLICIT_SYNC_TIMEOUT_MS }
     );
     return parseCursorSyncResult(stdout);
@@ -436,6 +513,8 @@ module.exports = {
   credentialsPath,
   cursorDesktopStateCandidates,
   isEncryptedCursorDesktopToken,
+  keychainConsent,
+  setKeychainEnabled,
   listAccounts,
   normalizeCursorSessionToken,
   readActiveAccount,

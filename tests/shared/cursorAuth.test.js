@@ -11,6 +11,8 @@ const path = require('node:path');
 const {
   CURSOR_EXPLICIT_SYNC_TIMEOUT_MS,
   CURSOR_BACKGROUND_SYNC_TIMEOUT_MS,
+  keychainConsent,
+  setKeychainEnabled,
   canonicalCursorUserId,
   listAccounts,
   normalizeCursorSessionToken,
@@ -388,18 +390,18 @@ test('runCursorLogin throws on empty token', async () => {
   } finally { cleanup(); }
 });
 
-test('manual Cursor sync covers the upstream dynamic budget and preserves a custom budget', async () => {
+test('Cursor sync requests migration history by default and older history on full scan with a custom budget', async () => {
   const calls = [];
   const runSubcommand = async (args, options) => {
     calls.push({ args, timeoutMs: options.timeoutMs });
     return JSON.stringify({ synced: true, rows: 1 });
   };
   await runCursorSync({ runSubcommand });
-  await runCursorSync({ runSubcommand, timeoutMs: 1234 });
+  await runCursorSync({ runSubcommand, timeoutMs: 1234, backfill: true });
   assert.equal(CURSOR_EXPLICIT_SYNC_TIMEOUT_MS, 1_830_000);
   assert.deepEqual(calls, [
-    { args: ['sync', '--json'], timeoutMs: 1_830_000 },
-    { args: ['sync', '--json'], timeoutMs: 1234 }
+    { args: ['sync', '--json', '--stored-only', '--billing-since', '2026-10-01'], timeoutMs: 1_830_000 },
+    { args: ['sync', '--json', '--stored-only', '--billing-since', '2022-01-01'], timeoutMs: 1234 }
   ]);
 });
 
@@ -582,4 +584,60 @@ test('desktop-detected Cursor accounts follow the desktop sign-in state', () => 
   assert.equal(isCursorDetectedAccountCurrent({ desktop: { state: 'unknown' }, userId: 'user_A' }), true);
   assert.equal(isCursorDetectedAccountCurrent({ desktop: { state: 'unknown' }, userId: 'user_A', unauthorized: true }), false);
   assert.equal(isCursorDetectedAccountCurrent({ desktop: signedIn, userId: '' }), true);
+});
+
+test('macOS encrypted discovery asks only on opt-in and rotation, then stops after denial', async t => {
+  const { home, credPath, cleanup } = withTempHome();
+  t.after(cleanup);
+  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  let calls = 0;
+  const opts = {
+    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:opaque'),
+    runSubcommand: async args => {
+      assert.deepEqual(args, ['import-desktop']);
+      calls++;
+      if (calls === 2) throw new Error('denied');
+      return JSON.stringify({ accountId: 'user_TEST' });
+    }
+  };
+  await runCursorLogin('user_TEST::fixture', { home });
+  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
+  assert.equal(calls, 0);
+  assert.equal(await setKeychainEnabled(true, opts), true);
+  assert.equal((await runCursorDiscover(opts)).accountId, 'user_TEST');
+  assert.deepEqual(readCursorDesktopSignIn(opts), { state: 'signed-in', userId: 'user_TEST' });
+  assert.equal(calls, 1);
+  assert.ok(!JSON.stringify(keychainConsent(opts)).includes('opaque'));
+  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:changed');
+  await assert.rejects(runCursorDiscover(opts), /denied/);
+  assert.equal(keychainConsent(opts), null);
+  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
+  assert.equal(calls, 2);
+  assert.equal(await setKeychainEnabled(true, opts), true);
+  assert.equal(await setKeychainEnabled(false, opts), false);
+  assert.equal(keychainConsent(opts), null);
+  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
+  assert.equal(readActiveAccount({ home }).id, 'user_TEST');
+  assert.equal(calls, 3);
+  await setKeychainEnabled(true, opts);
+  fs.unlinkSync(credPath);
+  assert.equal(keychainConsent(opts), null);
+  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
+  assert.equal(calls, 4, 'a removed account requires explicit consent to import again');
+});
+
+test('Windows and Linux keep the browser-cookie path without a Keychain subprocess', async t => {
+  const { home, cleanup } = withTempHome();
+  t.after(cleanup);
+  for (const platform of ['win32', 'linux']) {
+    const opts = { home, platform, env: {}, sqlite: sqliteReturning('cursor-safe-storage:v1:fixture'),
+      runSubcommand: async () => assert.fail('unexpected import') };
+    const [file] = require('../../src/shared/providers/cursor/desktopState').cursorDesktopStateCandidates(opts);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '');
+    assert.equal(await setKeychainEnabled(true, opts), false);
+    assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
+  }
 });

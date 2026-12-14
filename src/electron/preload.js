@@ -211,6 +211,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   },
   setTrayIcons: (icons) => ipcRenderer.invoke('tray:setIcons', icons),
   cursor: {
+    setKeychainEnabled: enabled => ipcRenderer.invoke('cursor:setKeychainEnabled', enabled),
     loginManual: (token) => ipcRenderer.invoke('cursor:loginManual', token),
     setAccountEnabled: (accountId, enabled) => ipcRenderer.invoke('cursor:setAccountEnabled', accountId, enabled),
     logout: (accountId) => ipcRenderer.invoke('cursor:logout', accountId),

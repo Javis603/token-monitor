@@ -12,7 +12,12 @@ test('collector routes forced Cursor refresh to the explicit budget without exte
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-cursor-budget-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const calls = [];
-  t.mock.method(cursorAuth, 'runCursorSync', async options => calls.push(options.timeoutMs));
+  const backfills = [];
+  t.mock.method(cursorAuth, 'runCursorSync', async options => {
+    assert.equal(options.discover, true);
+    backfills.push(options.backfill);
+    calls.push(options.timeoutMs);
+  });
   const options = {
     clients: 'cursor', homeDir: home, osInfo: {}, env: {}, deviceId: 'test', agentVersion: 'test',
     historyEnabled: false, includeHistory: false, projectsEnabled: false, wslScanEnabled: false,
@@ -29,5 +34,6 @@ test('collector routes forced Cursor refresh to the explicit budget without exte
     t.mock.method(Date, 'now', () => 2_000_000 + calls.length * 1_000_000);
     await collectUsageOnce({ ...options, ...selection });
   }
+  assert.deepEqual(backfills, [false, false, true, false, false]);
   assert.deepEqual(calls, [150_000, 1_830_000, 1_830_000, 150_000, 1234]);
 });

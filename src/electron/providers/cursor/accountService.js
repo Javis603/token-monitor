@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const cursorAuth = require('../../../shared/providers/cursor/auth');
@@ -8,14 +9,20 @@ const { isCursorDetectedAccountCurrent } = require('../../../shared/providers/cu
 
 /**
  * Owns cursor account workflows and process-local state.
- * @param {object} deps Provider-scoped persistence and named host IO capabilities.
+ * @param {{getCursorDisabledAccountIds: () => string[], getCursorManualAccountIds: () => string[],
+ * setCursorDisabledAccountIds: (ids: string[]) => void, setCursorManualAccountIds: (ids: string[]) => void,
+ * saveSettings: (opts: {throwOnError: boolean}) => void, reconfigureLimits: () => void,
+ * queueLimitInvalidation: Function, refreshUsage: () => void, fetch?: typeof globalThis.fetch,
+ * auth?: typeof cursorAuth, probe?: typeof cursorProbe}} deps
  */
 function createCursorAccountService(deps) {
   const { getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch, auth = cursorAuth, probe = cursorProbe } = deps;
+  /** @type {{value: Awaited<ReturnType<typeof cursorStatusValue>> | null, at: number}} */
   let cursorStatusCache = { value: null, at: 0 };
   const knownAccountMetadata = new Map();
   const CURSOR_STATUS_TTL_MS = 30 * 1000;
-  const normalizeManualCookie = input => auth.normalizeCursorSessionToken(input);
+  const normalizeManualCookie = auth.normalizeCursorSessionToken;
+  /** @param {{id: string, userId?: string | null}} account */
   function accountKeyFor(account, verifiedUserId = '') {
     const id = String(account.id || '').trim();
     const canonical = [verifiedUserId, account.userId, id].map(cursorAuth.canonicalCursorUserId).find(Boolean);
@@ -74,15 +81,41 @@ function createCursorAccountService(deps) {
       knownAccountMetadata.set(account.id, { sessionToken: account.sessionToken, metadata });
       return metadata;
     }));
-    const safeAccounts = listedAccounts.filter(Boolean);
+    const safeAccounts = listedAccounts.filter(account => account !== null);
+    /** @type {'' | 'encrypted-storage'} */
+    const discoveryNotice = desktop?.reason === 'encrypted-storage' ? 'encrypted-storage' : '';
     return {
       loggedIn: safeAccounts.length > 0,
       accounts: safeAccounts,
-      discoveryNotice: desktop?.reason === 'encrypted-storage' ? 'encrypted-storage' : '',
+      discoveryNotice,
+      keychainEnabled: Boolean(auth.keychainConsent?.()),
+      keychainAvailable: process.platform === 'darwin',
       linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length
     };
   }
 
+  /** @param {boolean} enabled */
+  async function setKeychainEnabled(enabled) {
+    if (process.platform !== 'darwin' || typeof enabled !== 'boolean') return { ok: false };
+    try {
+      const applied = await auth.setKeychainEnabled(enabled);
+      if (enabled && !applied) return { ok: false };
+      if (enabled) {
+        void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
+        refreshUsage();
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    } finally {
+      cursorStatusCache = { value: null, at: 0 };
+    }
+  }
+
+  /**
+   * @param {string} raw
+   * @returns {Promise<{ok: false, error: string} | {ok: true, email: string, status: Awaited<ReturnType<typeof cursorStatusValue>>}>}
+   */
   async function loginManual(raw) {
       const token = normalizeManualCookie(raw);
       if (!token) return { ok: false, error: 'Empty or malformed token' };
@@ -104,10 +137,11 @@ function createCursorAccountService(deps) {
         refreshUsage();
         return { ok: true, email: probeResult.user.email, status: await cursorStatusValue() };
       } catch (err) {
-        return { ok: false, error: err.message };
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
 
+  /** @param {string} accountId @param {boolean} enabled */
   async function setAccountEnabled(accountId, enabled) {
       try {
         const id = String(accountId || '').trim();
@@ -124,10 +158,11 @@ function createCursorAccountService(deps) {
         void queueLimitInvalidation({ provider: 'cursor' }, 'account-toggle', { clear: true });
         return { ok: true, status: await cursorStatusValue() };
       } catch (err) {
-        return { ok: false, error: err.message };
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
 
+  /** @param {string} accountId */
   async function logout(accountId) {
       try {
         const removeId = String(accountId || '').trim();
@@ -147,10 +182,11 @@ function createCursorAccountService(deps) {
         refreshUsage();
         return { ok: true, status: await cursorStatusValue() };
       } catch (err) {
-        return { ok: false, error: err.message };
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
 
+  /** @param {{force?: boolean, discover?: boolean}} [options] */
   async function status(options = {}) {
       const now = Date.now();
       if (options?.force !== true && options?.discover !== true && cursorStatusCache.value && now - cursorStatusCache.at < CURSOR_STATUS_TTL_MS) {
@@ -160,6 +196,6 @@ function createCursorAccountService(deps) {
       cursorStatusCache = { value, at: now };
       return value;
     }
-  return { cursorStatusValue, loginManual, setAccountEnabled, logout, status, presentationAccounts };
+  return { cursorStatusValue, setKeychainEnabled, loginManual, setAccountEnabled, logout, status, presentationAccounts };
 }
 module.exports = { createCursorAccountService };

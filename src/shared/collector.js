@@ -254,7 +254,9 @@ function tokscaleCommand(options = {}) {
   const extraDirsEnv = customExtraDirs
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }
     : process.env;
-  const env = tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform);
+  // Even an offline/local report can otherwise trigger CLI desktop discovery.
+  const env = { ...tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform),
+    TOKSCALE_CURSOR_SKIP_DESKTOP_IMPORT: '1' };
   const command = useDirect
     ? { bin: resolved.path, prefixArgs: [], env }
     : { bin: process.execPath, prefixArgs: [TOKSCALE_BIN_JS], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
@@ -1308,6 +1310,7 @@ async function collectUsageOnce(options) {
     await maybeSyncCursor(syncClients, options.logger, {
       minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'cursor'),
       explicit: selfSyncSelected(options.forceSelfSync, 'cursor'),
+      backfill: options.forceSelfSync === true,
       signal: options.signal,
       timeoutMs: options.selfSyncTimeoutMs,
       terminationOptions: options.subprocessTerminationOptions,
@@ -3327,6 +3330,7 @@ function startCollector(options) {
           const refresh = cursorSource.refresh({
             context,
             force: selfSyncSelected(tickOptions.forceSelfSync, 'cursor'),
+            backfill: tickOptions.forceSelfSync === true,
             source: selfSyncSelected(tickOptions.sourceSelfSync, 'cursor'),
             minIntervalMs: () => selfSyncThrottle.minIntervalForTick(tickOptions, 'cursor'),
             timeoutMs: options.selfSyncTimeoutMs,

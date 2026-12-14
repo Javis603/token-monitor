@@ -50,15 +50,20 @@ test('account commands connect the preload to the matching lazy owner without fo
       });
     };
   }
+  const unused = () => assert.fail('IPC forwarding must not invoke provider dependencies');
   const { api, handlers } = connect({
-    cursor: track('cursor', createCursorAccountService({})),
+    cursor: track('cursor', createCursorAccountService({
+      getCursorDisabledAccountIds: unused, getCursorManualAccountIds: unused,
+      setCursorDisabledAccountIds: unused, setCursorManualAccountIds: unused,
+      saveSettings: unused, reconfigureLimits: unused, queueLimitInvalidation: unused, refreshUsage: unused
+    })),
     opencode: track('opencode', createOpencodeAccountService({})),
     thirdparty: track('thirdparty', createThirdpartyAccountService({}))
   });
   assert.equal(requests.length, 0);
   const cases = {
     cursor: {
-      loginManual: ['token'], setAccountEnabled: ['id', false], logout: ['id'], status: [{ discover: true }]
+      setKeychainEnabled: [true], loginManual: ['token'], setAccountEnabled: ['id', false], logout: ['id'], status: [{ discover: true }]
     },
     opencode: {
       saveCookie: ['cookie'], logout: [], status: [], getProfiles: [],

@@ -534,3 +534,44 @@ test('usage moving between native-range days republishes the snapshot and its re
   const { days: _days, ...withoutDays } = { ...first };
   assert.equal(snapshotUsageKey({ ...withoutDays, revision: 1 }), snapshotUsageKey(legacy));
 });
+
+test('full scan keeps its historical backfill request when a desktop event arrives during sync', async () => {
+  const first = deferred();
+  const calls = [];
+  const source = createCursorUsageSource({
+    context, signal: new AbortController().signal,
+    read: async () => snapshot(),
+    sync: async options => {
+      calls.push(options.backfill);
+      if (calls.length === 1) await first.promise;
+      return true;
+    }
+  });
+  const running = source.refresh();
+  await flush();
+  source.refresh({ force: true, backfill: true });
+  source.refresh({ source: true });
+  first.resolve();
+  await running;
+  await source.refresh();
+  assert.deepEqual(calls, [false, true, false]);
+});
+
+test('a context change retries the same forced Cursor history range', async t => {
+  const calls = [];
+  const source = createCursorUsageSource({ context, signal: new AbortController().signal,
+    read: async () => snapshot(),
+    sync: async ({ backfill, minIntervalMs, signal }) => {
+      calls.push([backfill, minIntervalMs]);
+      if (calls.length === 1) await new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      return true;
+    }
+  });
+  t.after(() => source.stop());
+  const running = source.refresh({ force: true, backfill: true, minIntervalMs: 60000 });
+  await flush();
+  await source.ensureContext({ ...context, pricing: 'updated' });
+  await running;
+  assert.deepEqual(calls, [[true, 0], [true, 0]]);
+});
