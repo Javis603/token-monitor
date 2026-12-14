@@ -133,7 +133,7 @@ function fixture(platform = 'linux') {
     section('const MAIN_WINDOW_HIBERNATE_MS', 'function stopPersistBoundsTimer('),
     section('function updateTrayDisplay(', 'function recordDiagnosticEvent('),
     section('function showPopover(', 'function currentWindowToggleShortcutStatus('),
-    section('function syncNotch(', '// The dock renderer'),
+    section('function canUseNotch(', '// The dock renderer'),
     section('function syncDockSurfaces(', 'function sendStatsPresentationToRenderer('),
     section('function handleWindowToggleShortcut(', 'function trayMenuLocale('),
     section('function enterTrayMode(', 'function exitTrayMode()'),

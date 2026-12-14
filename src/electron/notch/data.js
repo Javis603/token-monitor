@@ -190,7 +190,8 @@ function buildNotchData(stats, cells, settings, options = {}) {
   const iconProviders = [...new Set(resolved.items.map(item => item.type === 'icon' ? item.provider : item.iconProvider)
     .filter(provider => provider && provider !== 'app').map(provider => limitProviderForClient(provider) || provider))];
   const missingIconProviders = iconProviders.filter(provider => !cells.some(cell => cell.provider === provider));
-  const iconCells = missingIconProviders.length ? presentation.buildEdgeDockCells(stats, {
+  const buildCells = options.buildCells || (cellOptions => presentation.buildEdgeDockCells(stats, cellOptions));
+  const iconCells = missingIconProviders.length ? buildCells({
     ...settings, localDeviceId: settings.deviceId, ...(options.cellOptions || {}),
     items: missingIconProviders.map((provider) => ({ type: 'limit', provider }))
   }) : [];
