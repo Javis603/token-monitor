@@ -11,7 +11,7 @@ const {
 } = require('../shared/trayText');
 const { codexAccountDisplayLabel } = require('./renderer/accountIdentity');
 const { EDGE_DOCK_MODES, normalizeEdgeDockMode } = require('./edgeDock/geometry');
-const { normalizeNotchHoverAction } = require('./notch/controller');
+const { normalizeNotchHoverAction } = require('./notch/preferences.mts');
 const { translate: translateMessage } = require('./renderer/i18n');
 
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon.png');

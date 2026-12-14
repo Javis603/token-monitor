@@ -8,13 +8,7 @@ const presentation = require('../renderer/edgeDock/presentation');
 const { notchWeek } = require('./panel');
 const { normalizeNotchPluginPages, normalizeNotchBuiltinPages, normalizeNotchPageOrder } = require('../../shared/plugins/placements');
 
-const NOTCH_SUMMARY_MODES = Object.freeze(['auto', 'sessions', 'tray', 'custom']);
-
-// `auto` adapts to what is happening; `sessions` stays quiet between sessions;
-// `tray` mirrors the menu-bar preset; `custom` reads the notch's own layout.
-function notchSummaryMode(settings = {}) {
-  return NOTCH_SUMMARY_MODES.includes(settings.notchSummaryMode) ? settings.notchSummaryMode : 'sessions';
-}
+const { NOTCH_SUMMARY_MODES, notchSummaryMode } = require('./preferences.mts');
 
 // Ordinary tray presets select canonical provider/account pairs before layout.
 // Custom layouts continue to use their own source selectors unchanged.

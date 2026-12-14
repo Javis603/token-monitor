@@ -449,7 +449,7 @@ const { applyWindowsChrome } = require('./windowsChrome');
 const { installWindowsNonActivatingInput } = require('./windowsNonActivatingInput');
 const { canUseEdgeDock, createEdgeDockController, edgeDockSupported } = require('./edgeDock/controller');
 const { createWindowsDockBackdrop } = require('./edgeDock/windowsBackdrop');
-const { createNotchController, normalizeNotchStyle, normalizeNotchShape, normalizeNotchHoverAction, normalizeNotchHoverDelay } = require('./notch/controller');
+const { createNotchController } = require('./notch/controller');
 const { createMacNotchWave } = require('./notch/macNativeWave');
 const { buildNotchData, notchSummaryMode, summaryLayout: notchSummaryLayout } = require('./notch/data');
 const { NOTCH_PANEL_STAT_ITEMS, notchLimitItems, notchPanelItems, notchWeek } = require('./notch/panel');
@@ -457,17 +457,11 @@ const { createNotchHistory } = require('./notch/history');
 const trayLayoutApi = require('../shared/trayLayout');
 const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
-  normalizeEdgeDockCustomScale,
   normalizeEdgeDockDisplayId,
-  normalizeEdgeDockDisplayPlacements,
   normalizeEdgeDockFloatingX,
-  normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
   normalizeEdgeDockSide,
-  edgeDockSideForMode,
-  normalizeEdgeDockSize,
-  normalizeEdgeDockTriggerRange,
-  normalizeEdgeDockBubbleSize
+  edgeDockSideForMode
 } = require('./edgeDock/geometry');
 const { buildEdgeDockCells } = require('./renderer/edgeDock/presentation');
 const edgeDockPresentationApi = require('./renderer/edgeDock/presentation');
@@ -479,7 +473,7 @@ const pluginPlacements = require('../shared/plugins/placements');
 let pluginRuntime = null;
 const { createWindowVisibilityActions } = require('./plugins/windowVisibility');
 const pluginWindowActions = createWindowVisibilityActions(syncPluginWindowVisibility);
-const { DERIVED_PERIODS: EDGE_DOCK_DERIVED_PERIODS, normalizeEdgeDockItems } = require('./renderer/edgeDock/items');
+const { DERIVED_PERIODS: EDGE_DOCK_DERIVED_PERIODS } = require('./renderer/edgeDock/items');
 const fixedPeriodRangesApi = require('./renderer/fixedPeriodRanges');
 const { normalizeBackgroundImageOpacity } = require('./renderer/glassRendering');
 const tokenRateApi = require('./renderer/tokenRatePresentation');
@@ -495,10 +489,7 @@ const { performMacHaptic } = require('./edgeDock/macHaptics');
 const { primaryButtonDown } = require('./edgeDock/pointerButtons');
 const { dragWindowsBubble } = require('./windowsBubbleDrag');
 const { keepStationaryAcrossSpaces, preventAppActivation, releaseStationarySpace, setMoveToActiveSpace } = require('./macosSpaceBehavior');
-const {
-  normalizeWindowsBackdropMode,
-  normalizeWindowsDockBackdropMode
-} = require('./windowsBackdropMode');
+const { normalizeWindowsBackdropMode } = require('./windowsBackdropMode');
 const { refreshWindowsBackdrop, syncWindowsBackdrop, windowsAppliedBackdrop, windowsBackdropFallback } = require('./windowsBackdrop');
 const {
   isLiquidGlassBackdrop,
@@ -506,7 +497,6 @@ const {
   liquidGlassTint,
   normalizeLiquidGlassTint,
   normalizeMacBackdropMode,
-  normalizeEdgeDockBackdropMode,
   edgeDockBackdropMode
 } = require('./macBackdropMode');
 const { defaultFollowSystemAppearance, isLightHex, normalizeOverrides, normalizeThemeBase, INTERFACE_COLOR_KEYS, DEFAULT_THEME, themePalette, themePaletteKey } = require('./renderer/themePresets');
@@ -522,6 +512,9 @@ const {
   normalizeHeatmapMetric,
   readDashboardPreferences
 } = require('./settings/dashboard.mts');
+const {
+  edgeDockMenuPatch, normalizeEdgeDockPreferences, normalizeHistoryOpenMode, normalizeNotchPreferences, notchMenuPatch
+} = require('./settings/desktopSurfaces.mts');
 const { collectionSchedule, normalizeCollectionPreferences } = require('./settings/collection.mts');
 const { createDefaultSettings, resettableSettingsDefaults, defaultLimitProviderOrder, HUB_DEFAULT_PORT, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT } = require('./settings/defaults.mts');
 
@@ -607,10 +600,6 @@ function normalizePeriodMonthMode(value) {
 
 function normalizeProjectBreakdownMode(value) {
   return value === 'model' ? 'model' : 'tool';
-}
-
-function normalizeHistoryOpenMode(value) {
-  return value === 'click' || value === 'off' ? value : 'hover';
 }
 
 function normalizeHomeLimitAccountCount(value) {
@@ -2020,47 +2009,7 @@ function readSettings() {
     merged.floatingBubbleTrigger = merged.floatingBubbleTrigger === 'hover' ? 'hover' : 'click';
     merged.floatingBubbleContent = normalizeTrayContent(merged.floatingBubbleContent, 'icon');
     merged.floatingBubbleCustomLayout = normalizeTrayLayout(merged.floatingBubbleCustomLayout);
-    merged.notchEnabled = parseBoolean(merged.notchEnabled, false);
-    merged.notchStyle = normalizeNotchStyle(merged.notchStyle);
-    merged.notchShape = normalizeNotchShape(merged.notchShape);
-    merged.notchSize = normalizeEdgeDockSize(merged.notchSize);
-    merged.notchCustomScale = normalizeEdgeDockCustomScale(merged.notchCustomScale);
-    merged.notchItems = normalizeEdgeDockItems(merged.notchItems);
-    merged.notchRunningIndicatorEnabled = parseBoolean(merged.notchRunningIndicatorEnabled, false);
-    merged.notchWarnColors = parseBoolean(merged.notchWarnColors, false);
-    merged.notchHoverAction = normalizeNotchHoverAction(merged.notchHoverAction);
-    merged.notchHoverDelay = normalizeNotchHoverDelay(merged.notchHoverDelay);
-    merged.notchSwipeGestures = parseBoolean(merged.notchSwipeGestures, true);
-    merged.notchHaptic = parseBoolean(merged.notchHaptic, true);
-    merged.notchProgressiveBlur = parseBoolean(merged.notchProgressiveBlur, true);
-    merged.notchHideSummaryInFullScreen = parseBoolean(merged.notchHideSummaryInFullScreen, true);
-    merged.notchRefreshEnabled = parseBoolean(merged.notchRefreshEnabled, false);
-    merged.notchSummaryMode = notchSummaryMode(merged);
-    merged.notchSummaryEnabled = parseBoolean(merged.notchSummaryEnabled, true);
-    merged.notchCustomLayout = normalizeTrayLayout(merged.notchCustomLayout);
-    merged.notchDisplayId = normalizeEdgeDockDisplayId(merged.notchDisplayId);
-    merged.edgeDockEnabled = parseBoolean(merged.edgeDockEnabled, false);
-    merged.edgeDockAllDisplays = parseBoolean(merged.edgeDockAllDisplays, false);
-    merged.edgeDockRefreshEnabled = parseBoolean(merged.edgeDockRefreshEnabled, false);
-    merged.edgeDockRunningIndicatorEnabled = parseBoolean(merged.edgeDockRunningIndicatorEnabled, true);
-    merged.edgeDockSide = normalizeEdgeDockSide(merged.edgeDockSide);
-    merged.edgeDockAllDisplaysSide = merged.edgeDockAllDisplaysSide == null ? null : normalizeEdgeDockSide(merged.edgeDockAllDisplaysSide);
-    merged.edgeDockDisplayPlacements = normalizeEdgeDockDisplayPlacements(merged.edgeDockDisplayPlacements);
-    merged.edgeDockFloatingX = normalizeEdgeDockFloatingX(merged.edgeDockFloatingX);
-    merged.edgeDockOffset = normalizeEdgeDockOffset(merged.edgeDockOffset);
-    merged.edgeDockDisplayId = normalizeEdgeDockDisplayId(merged.edgeDockDisplayId);
-    merged.edgeDockMode = normalizeEdgeDockMode(merged.edgeDockMode);
-    merged.edgeDockTriggerRange = normalizeEdgeDockTriggerRange(merged.edgeDockTriggerRange);
-    merged.edgeDockHaptic = parseBoolean(merged.edgeDockHaptic, true);
-    merged.edgeDockWarnColors = parseBoolean(merged.edgeDockWarnColors, false);
-    merged.edgeDockHistoryOpenMode = normalizeHistoryOpenMode(merged.edgeDockHistoryOpenMode);
-    merged.edgeDockMacBackdrop = normalizeEdgeDockBackdropMode(merged.edgeDockMacBackdrop);
-    merged.edgeDockWindowsBackdrop = normalizeWindowsDockBackdropMode(merged.edgeDockWindowsBackdrop);
-    merged.edgeDockBubbleSize = normalizeEdgeDockBubbleSize(merged.edgeDockBubbleSize);
-    merged.edgeDockBubbleCustomScale = normalizeEdgeDockCustomScale(merged.edgeDockBubbleCustomScale);
-    merged.edgeDockSize = normalizeEdgeDockSize(merged.edgeDockSize);
-    merged.edgeDockCustomScale = normalizeEdgeDockCustomScale(merged.edgeDockCustomScale);
-    merged.edgeDockItems = normalizeEdgeDockItems(merged.edgeDockItems);
+    Object.assign(merged, normalizeNotchPreferences(merged), normalizeEdgeDockPreferences(merged));
     merged.pluginsEnabled = parseBoolean(merged.pluginsEnabled, true);
     merged.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(merged.deviceIconOverrides);
     merged.pluginStates = normalizePluginStates(merged.pluginStates);
@@ -2072,9 +2021,6 @@ function readSettings() {
     merged.macGlassFollowSystem = parseBoolean(saved.macGlassFollowSystem, defaultFollowSystemAppearance(merged));
     merged.pluginDashboard = pluginPlacements.normalizeDashboard(merged.pluginDashboard);
     merged.pluginMainPages = pluginPlacements.normalizeRefList(merged.pluginMainPages, 32);
-    merged.notchPageOrder = pluginPlacements.normalizeNotchPageOrder(merged.notchPageOrder);
-    merged.notchBuiltinPages = pluginPlacements.normalizeNotchBuiltinPages(merged.notchBuiltinPages);
-    merged.notchPluginPages = pluginPlacements.normalizeNotchPluginPages(merged.notchPluginPages);
     merged.trayCustomLayout = normalizeTrayLayout(merged.trayCustomLayout);
     merged.showTrayProviderBadge = parseBoolean(merged.showTrayProviderBadge, false);
     merged.windowToggleShortcut = normalizeWindowToggleShortcut(merged.windowToggleShortcut);
@@ -6216,30 +6162,14 @@ function setTrayContentFromMenu(value) {
 }
 
 function setEdgeDockFromMenu(patch = {}) {
-  if (patch.edgeDockEnabled !== undefined) settings.edgeDockEnabled = parseBoolean(patch.edgeDockEnabled, false);
-  if (patch.edgeDockMode !== undefined) settings.edgeDockMode = normalizeEdgeDockMode(patch.edgeDockMode);
-  if (patch.edgeDockSide !== undefined) {
-    if (settings.edgeDockAllDisplays === true) settings.edgeDockAllDisplaysSide = normalizeEdgeDockSide(patch.edgeDockSide);
-    else {
-      settings.edgeDockSide = normalizeEdgeDockSide(patch.edgeDockSide);
-      settings.edgeDockFloatingX = null;
-    }
-  }
+  Object.assign(settings, edgeDockMenuPatch(settings, patch));
   saveSettings();
   // Also re-syncs the dock itself (pushSettingsToRenderer → syncEdgeDock).
   pushSettingsToRenderer();
 }
 
 function setNotchFromMenu(patch = {}) {
-  const normalizers = {
-    notchEnabled: value => parseBoolean(value, false),
-    notchHoverAction: normalizeNotchHoverAction,
-    notchSummaryEnabled: value => parseBoolean(value, true),
-    notchHideSummaryInFullScreen: value => parseBoolean(value, true),
-  };
-  for (const [key, normalize] of Object.entries(normalizers)) {
-    if (patch[key] !== undefined) settings[key] = normalize(patch[key]);
-  }
+  Object.assign(settings, notchMenuPatch(patch));
   saveSettings();
   pushSettingsToRenderer();
 }
@@ -8530,7 +8460,6 @@ app.whenReady().then(() => {
     // The history card writes its own window choice per provider; anything else
     // saved here keeps the stored value rather than clearing it.
     if (patch.limitsHistoryWindows !== undefined) normalizedPatch.limitsHistoryWindows = normalizeLimitsHistoryWindows(patch.limitsHistoryWindows);
-    const edgeDockAllDisplays = parseBoolean(patch.edgeDockAllDisplays ?? settings.edgeDockAllDisplays, false);
     settings = normalizeWindowBehaviorSettings({
       ...settings,
       ...normalizedPatch,
@@ -8576,15 +8505,8 @@ app.whenReady().then(() => {
       ),
       tokenRateMode: normalizeTokenRateMode(patch.tokenRateMode ?? settings.tokenRateMode),
       floatingBubbleEnabled: parseBoolean(patch.floatingBubbleEnabled ?? settings.floatingBubbleEnabled, false),
-      notchEnabled: parseBoolean(patch.notchEnabled ?? settings.notchEnabled, false),
-      notchStyle: normalizeNotchStyle(patch.notchStyle ?? settings.notchStyle),
-      notchShape: normalizeNotchShape(patch.notchShape ?? settings.notchShape),
-      notchSize: normalizeEdgeDockSize(patch.notchSize ?? settings.notchSize),
-      notchCustomScale: normalizeEdgeDockCustomScale(patch.notchCustomScale ?? settings.notchCustomScale),
-      notchItems: normalizeEdgeDockItems('notchItems' in (patch || {}) ? patch.notchItems : settings.notchItems),
-      notchPageOrder: pluginPlacements.normalizeNotchPageOrder(patch.notchPageOrder ?? settings.notchPageOrder),
-      notchBuiltinPages: pluginPlacements.normalizeNotchBuiltinPages(patch.notchBuiltinPages ?? settings.notchBuiltinPages),
-      notchPluginPages: pluginPlacements.normalizeNotchPluginPages('notchPluginPages' in (patch || {}) ? patch.notchPluginPages : settings.notchPluginPages),
+      ...normalizeNotchPreferences(settings, patch),
+      ...normalizeEdgeDockPreferences(settings, patch),
       pluginDashboard: pluginPlacements.normalizeDashboard(patch.pluginDashboard ?? settings.pluginDashboard),
       pluginMainPages: pluginPlacements.normalizeRefList('pluginMainPages' in (patch || {}) ? patch.pluginMainPages : settings.pluginMainPages, 32),
       pluginsEnabled: parseBoolean(patch.pluginsEnabled ?? settings.pluginsEnabled, true),
@@ -8592,44 +8514,6 @@ app.whenReady().then(() => {
       // never by a generic settings patch from a renderer.
       pluginStates: normalizePluginStates(settings.pluginStates),
       pluginAuthorSkin: skinSelection.authorSkin,
-      notchRunningIndicatorEnabled: parseBoolean(patch.notchRunningIndicatorEnabled ?? settings.notchRunningIndicatorEnabled, false),
-      notchWarnColors: parseBoolean(patch.notchWarnColors ?? settings.notchWarnColors, false),
-      notchHoverAction: normalizeNotchHoverAction(patch.notchHoverAction ?? settings.notchHoverAction),
-      notchHoverDelay: normalizeNotchHoverDelay(patch.notchHoverDelay ?? settings.notchHoverDelay),
-      notchSwipeGestures: parseBoolean(patch.notchSwipeGestures ?? settings.notchSwipeGestures, true),
-      notchHaptic: parseBoolean(patch.notchHaptic ?? settings.notchHaptic, true),
-      notchProgressiveBlur: parseBoolean(patch.notchProgressiveBlur ?? settings.notchProgressiveBlur, true),
-      notchHideSummaryInFullScreen: parseBoolean(patch.notchHideSummaryInFullScreen ?? settings.notchHideSummaryInFullScreen, true),
-      notchRefreshEnabled: parseBoolean(patch.notchRefreshEnabled ?? settings.notchRefreshEnabled, false),
-      notchSummaryMode: notchSummaryMode({ notchSummaryMode: patch.notchSummaryMode ?? settings.notchSummaryMode }),
-      notchSummaryEnabled: parseBoolean(patch.notchSummaryEnabled ?? settings.notchSummaryEnabled, true),
-      notchCustomLayout: normalizeTrayLayout(patch.notchCustomLayout ?? settings.notchCustomLayout),
-      notchDisplayId: normalizeEdgeDockDisplayId(patch.notchDisplayId ?? settings.notchDisplayId),
-      edgeDockEnabled: parseBoolean(patch.edgeDockEnabled ?? settings.edgeDockEnabled, false),
-      edgeDockAllDisplays,
-      edgeDockRefreshEnabled: parseBoolean(patch.edgeDockRefreshEnabled ?? settings.edgeDockRefreshEnabled, false),
-      edgeDockRunningIndicatorEnabled: parseBoolean(patch.edgeDockRunningIndicatorEnabled ?? settings.edgeDockRunningIndicatorEnabled, true),
-      edgeDockSide: normalizeEdgeDockSide((edgeDockAllDisplays ? undefined : patch.edgeDockSide) ?? settings.edgeDockSide),
-      edgeDockAllDisplaysSide: edgeDockAllDisplays && patch.edgeDockSide != null
-        ? normalizeEdgeDockSide(patch.edgeDockSide) : settings.edgeDockAllDisplaysSide,
-      edgeDockDisplayPlacements: settings.edgeDockDisplayPlacements,
-      edgeDockFloatingX: patch.edgeDockSide !== undefined && !edgeDockAllDisplays ? null : normalizeEdgeDockFloatingX(settings.edgeDockFloatingX),
-      edgeDockOffset: normalizeEdgeDockOffset(patch.edgeDockOffset ?? settings.edgeDockOffset),
-      edgeDockDisplayId: normalizeEdgeDockDisplayId(patch.edgeDockDisplayId ?? settings.edgeDockDisplayId),
-      edgeDockMode: normalizeEdgeDockMode(patch.edgeDockMode ?? settings.edgeDockMode),
-      edgeDockTriggerRange: normalizeEdgeDockTriggerRange(patch.edgeDockTriggerRange ?? settings.edgeDockTriggerRange),
-      edgeDockHaptic: parseBoolean(patch.edgeDockHaptic ?? settings.edgeDockHaptic, true),
-      edgeDockWarnColors: parseBoolean(patch.edgeDockWarnColors ?? settings.edgeDockWarnColors, false),
-      edgeDockHistoryOpenMode: normalizeHistoryOpenMode(patch.edgeDockHistoryOpenMode ?? settings.edgeDockHistoryOpenMode),
-      edgeDockMacBackdrop: normalizeEdgeDockBackdropMode(patch.edgeDockMacBackdrop ?? settings.edgeDockMacBackdrop),
-      edgeDockWindowsBackdrop: normalizeWindowsDockBackdropMode(patch.edgeDockWindowsBackdrop ?? settings.edgeDockWindowsBackdrop),
-      edgeDockBubbleSize: normalizeEdgeDockBubbleSize(patch.edgeDockBubbleSize ?? settings.edgeDockBubbleSize),
-      edgeDockBubbleCustomScale: normalizeEdgeDockCustomScale(patch.edgeDockBubbleCustomScale ?? settings.edgeDockBubbleCustomScale),
-      edgeDockSize: normalizeEdgeDockSize(patch.edgeDockSize ?? settings.edgeDockSize),
-      edgeDockCustomScale: normalizeEdgeDockCustomScale(patch.edgeDockCustomScale ?? settings.edgeDockCustomScale),
-      // `null` is a real value here (back to the automatic default), so the
-      // patch is checked for presence rather than coalesced.
-      edgeDockItems: normalizeEdgeDockItems('edgeDockItems' in (patch || {}) ? patch.edgeDockItems : settings.edgeDockItems),
       discordRpcEnabled: patch.discordRpcEnabled ?? settings.discordRpcEnabled ?? false,
       limitsEnabled: parseBoolean(patch.limitsEnabled ?? settings.limitsEnabled, true),
       // Sourced from settings only, never from the patch: subscriptions:save is
