@@ -1876,12 +1876,15 @@ test('active Codex account labels are always shown for multi-account limits rows
 
 test('collection cadence setting is exposed in the Collection panel', () => {
   const html = readRendererFile('index.html');
-  const i18n = readRendererFile('i18n.js');
+  const { translate } = require('../../src/electron/renderer/i18n');
   const controls = html.match(/<div class="settings-subgroup usage-collection-settings settings-page-card"[\s\S]*?<select id="collectionCadenceInput"[\s\S]*?<\/select>[\s\S]*?<\/div>/)?.[0] || '';
   assert.match(controls, /data-i18n="settings\.collection\.cadence"/);
   assert.match(controls, /value="live"/);
   assert.match(controls, /value="smart"[\s\S]*data-i18n="settings\.collection\.mode\.smart"/);
-  assert.match(i18n, /"settings\.collection\.mode\.smartDesc": "Collect after agent activity, with hourly reconciliation\."/);
+  assert.equal(
+    translate('en', 'settings.collection.mode.smartDesc'),
+    'Every 10 minutes, collect if activity was detected. Run a full scan every hour.'
+  );
   assert.match(controls, /<option value="300000"/);
   assert.match(controls, /<option value="900000"/);
   assert.match(controls, /<option value="1800000"/);
