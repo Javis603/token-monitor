@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
@@ -1029,12 +1030,12 @@ test('an in-flight Dashboard refresh preserves a hidden invalidation for restore
 });
 
 test('heatmap metric preserves the legacy cost default and normalizes settings', () => {
-  const main = read('src', 'electron', 'main.js');
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const html = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.html');
   assert.equal(desktopSettings().heatmapMetric, 'cost');
-  assert.match(main, /merged\.heatmapMetric = normalizeHeatmapMetric\(merged\.heatmapMetric\)/);
-  assert.match(main, /normalizedPatch\.heatmapMetric = normalizeHeatmapMetric\(patch\.heatmapMetric, settings\.heatmapMetric\)/);
+  const { preferences } = readViewPreferences({ heatmapMetric: 'tokens' }, desktopSettings());
+  assert.equal(preferences.heatmapMetric, 'tokens');
+  assert.equal(normalizeViewPatch({ heatmapMetric: 'bad' }, preferences).heatmapMetric, 'tokens');
   assert.match(js, /computeHeatmapIntensities\(state\.history\?\.daily \|\| \[\]\)/);
   assert.match(js, /heatmapMetric:\s*'cost'/);
   assert.match(html, /class="seg-btn active" data-val="cost" aria-pressed="true"/);
