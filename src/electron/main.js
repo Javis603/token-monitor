@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { contentSecurityPolicyForRequest } = require('./contentSecurityPolicy');
-const { initializeHubProfiles, hubProfilesForRenderer, prepareHubProfilePatch } = require('./hubProfiles');
+const { initializeHubProfiles, prepareHubProfilePatch } = require('./hubProfiles');
 const { app, BaseWindow, BrowserWindow, WebContentsView, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences, webContents } = require('electron');
 // The renderer's 8 MiB semi-space keeps the long-lived widget lean.
 const RENDERER_JS_FLAGS = '--max-semi-space-size=8 --expose-gc';
@@ -23,7 +23,7 @@ const { createRetainedWindow, restoreRetainedWindowHost, captureRetainedWindowSt
 const { createIdleHeapCollector } = require('./idleHeap');
 const { autoUpdater } = require('electron-updater');
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, readJson, sharedDataDir } = require('../shared/config');
-const { CredentialStore, credentialSettingsForRenderer, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writePrivateJsonAtomic } = require('../shared/credentialStore');
+const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writePrivateJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
 const { appVersion } = require('../shared/appVersion');
 const { macWidgetRuntimeSupport } = require('../shared/macSystemRequirements');
@@ -187,7 +187,7 @@ const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean, pars
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
 const { limitAccountRefreshScope, limitProviderUrlAllowed } = require('../shared/limits/accounts');
 const { normalizeHistoryWindowKey, normalizeLimitsHistoryWindows, limitsHistoryWindow, setLimitsHistoryWindow } = require('../shared/limits/usageItems');
-const { accountFieldProjection, accountStatusProjection, currentAccountField, finalAccountSettings, limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, normalizeAccountPatch, rendererOmittedAccountKeys } = require('./limits/accountSettings');
+const { currentAccountField, finalAccountSettings, normalizeAccountPatch } = require('./limits/accountSettings');
 const { createOwnerSlotPersistence } = require('./limits/ownerSlotPersistence');
 function ordinarySlotPersistence(provider) {
   return createOwnerSlotPersistence(provider, () => settings, () => accountSlotService, id => {
@@ -256,7 +256,7 @@ const { stepfunToken } = require('../shared/providers/stepfun/limits');
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
 const { createSubscriptionOperations } = require('./subscriptions/operations.mts');
 const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
-const { fetchRates, isCacheStale, cachedRateInfo } = require('../shared/exchangeRates');
+const { fetchRates, isCacheStale } = require('../shared/exchangeRates');
 const {
   captureArchivedClientUsage,
   normalizeArchivedClientUsage,
@@ -305,7 +305,6 @@ const {
 } = require('./macWidget/historyStore');
 const { createMacWidgetLaunchServicesRecovery } = require('./macWidget/launchServicesRecovery');
 const { projectLimitStatsForDisplay } = require('./limits/statsPresentation');
-const { accountKey: antigravityAccountKey } = require('../shared/providers/antigravity/oauth');
 const { normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
 const { DEFAULT_WIDGET_KIND, requestMacWidgetReload, resetMacWidgetReloadThrottle } = require('./macWidget/reloader');
 const { WIDGET_DEMAND_MARKER, WIDGET_DEMAND_PROVISIONAL_MARKER, createMacWidgetDemandState } = require('./macWidget/demand');
@@ -480,6 +479,7 @@ const {
 } = require('./settings/desktopSurfaces.mts');
 const { dockAppearancePreviewPatch, normalizeAppearancePatch, readAppearancePreferences } = require('./settings/appearance.mts');
 const { clampZoom, ZOOM_LIMITS, normalizeTrayContent, readWindowPreferences, normalizeWindowPatch } = require('./settings/windowPreferences.mts');
+const { projectRendererSettings } = require('./settings/renderer.mts');
 const { planSettingsPublication } = require('./settings/publication.mts');
 const { normalizeViewPatch, readViewPreferences } = require('./settings/viewPreferences.mts');
 const { collectionSchedule, normalizeCollectionPreferences } = require('./settings/collection.mts');
@@ -4785,12 +4785,6 @@ function currentWindowToggleShortcutStatus() {
   return windowShortcutRegistration.status(settings?.windowToggleShortcut);
 }
 
-// Strip OpenCode session cookies from a profiles map before it reaches the
-// renderer; the UI only needs the profile name and enabled flag, not the value.
-// Default-deny: name every field allowed through instead of spreading the stored
-// profile. A spread hands any field added later to the renderer verbatim, which
-// is exactly how a credential leaks.
-
 // The command carries identity only. Resolve at commit time, after any IPC
 // awaits, and persist the host-declared palette and finite tokens together.
 function preparePluginSkinSettings(patch, current, runtime) {
@@ -4817,74 +4811,33 @@ function assertPluginSkinRequest(event, patch) {
 }
 
 function settingsForRenderer() {
-  // Default-deny every credential field added to the canonical store. The two
-  // hub secrets remain explicit exceptions because the existing sync UI must
-  // prefill/copy them; provider credentials only cross as blank/configured state.
-  const redactedCredentials = credentialSettingsForRenderer(settings, {
-    expose: ['hubHostSecret', 'secret']
-  });
-  const rendererSettings = { ...settings };
-  rendererSettings.edgeDockSide = edgeDockSideForMode(settings);
-  delete rendererSettings.edgeDockAllDisplaysSide;
-  delete rendererSettings.edgeDockDisplayPlacements;
-  delete rendererSettings.icloudRetiredDeviceIds;
-  delete rendererSettings.icloudWriterId;
-  delete rendererSettings.limitAccountPresentationCacheIdentity;
-  delete rendererSettings.limitAccountPresentationPending;
-  delete rendererSettings.syncContentState;
-  delete rendererSettings.pluginSkinRef;
-  delete rendererSettings.antigravityLocalAccount;
-  // Usage retained for untracked clients: only the collector transform reads
-  // it, and it is most of the settings payload a renderer would clone and keep.
-  delete rendererSettings.archivedClientUsage;
-  rendererSettings.pluginAuthorSkin = normalizePluginAuthorSkin(settings.pluginAuthorSkin);
-  for (const key of rendererOmittedAccountKeys()) delete rendererSettings[key];
   const locale = trayMenuLocale();
-  const localAntigravityEmail = String(settings.antigravityLocalAccount?.accountEmail || '').trim().toLowerCase();
-  const showLocalAntigravityAccount = settings.antigravityQuotaSource === 'auto' && settings.limitsEnabled !== false
-    && parseLimitProviders(settings.limitProviders).includes('antigravity') && localAntigravityEmail.includes('@');
-  return {
-    ...rendererSettings,
-    antigravityLocalAccount: showLocalAntigravityAccount ? {
-      provider: 'antigravity', accountEmail: localAntigravityEmail, accountKey: antigravityAccountKey(localAntigravityEmail)
-    } : null,
+  // Bind the subscription version and device icons to the same hub on this read.
+  const hub = currentHubIdentity();
+  const claude = claudeAccountService();
+  return projectRendererSettings(settings, {
     windowsAppliedBackdrop: windowsAppliedBackdrop(mainWindow),
     windowsBackdropFallback: windowsBackdropFallback(mainWindow),
     syncContentStatus: getSyncContentRuntime().status(),
     locale,
     calendarLocale: collectorCalendarLocale(),
-    syncWeekStartsOn: SYNC_WEEK_STARTS_ON,
     fontContext: windowsFontContext(locale),
-    deviceIconScope: currentHubIdentity() || 'local',
-    ...redactedCredentials,
-    hubProfiles: hubProfilesForRenderer(settings),
-    // On a hub the shared list is the truth; settings.subscriptions is only the
-    // last-known cache behind it.
+    hub,
     subscriptions: effectiveSubscriptions(),
     subscriptionsShared: subscriptionsAreShared(),
-    // Which version of the shared list the one above was taken from, so an edit
-    // built on it can say what it was built on rather than inheriting whatever
-    // this process holds by the time the write goes out — and which hub issued
-    // that version, because it does not mean anything without one.
-    subscriptionsHub: currentHubIdentity(),
-    subscriptionsUpdatedAt: subscriptionDocumentVersion(subscriptionsDocumentFor(currentHubIdentity())),
+    subscriptionsUpdatedAt: subscriptionDocumentVersion(subscriptionsDocumentFor(hub)),
     subscriptionsOrphaned: pendingOrphanedSubscriptions(),
-    ...accountFieldProjection(settings, process.env),
-    claudeManagedAccounts: claudeAccountService().accounts(),
+    claudeManagedAccounts: claude.accounts(),
     codexManagedAccounts: codexAccountsForRenderer(),
     antigravityManagedAccounts: antigravityAccountsForRenderer(),
     workbuddyManagedAccounts: workbuddyAccountsForRenderer(),
     mimoManagedAccounts: mimoAccountsForRenderer(),
-    ...accountStatusProjection(settings, process.env),
-    claudeWebLegacyAccount: claudeAccountService().legacyAccount(),
-    claudeWebLoginStatuses: claudeAccountService().loginStatuses(),
-    limitAccountForms: limitAccountFormsForRenderer(),
-    limitConnectionSources: limitConnectionSourcesForRenderer(),
-    currencyRatesEffective: effectiveRates || resolveEffectiveRates(rateCache?.rates || {}, settings?.currencyRates || {}),
-    currencyRateInfo: cachedRateInfo(rateCache, normalizeCurrency(settings.currency)),
-    windowToggleShortcutStatus: currentWindowToggleShortcutStatus(),
-    networkProxySource: networkProxySource(settings, process.env)
-  };
+    claudeWebLegacyAccount: claude.legacyAccount(),
+    claudeWebLoginStatuses: claude.loginStatuses(),
+    effectiveRates,
+    rateCache,
+    windowToggleShortcutStatus: currentWindowToggleShortcutStatus()
+  }, process.env);
 }
 
 // The tray sits in system-integrated UI (menubar / taskbar / panel), whose theme

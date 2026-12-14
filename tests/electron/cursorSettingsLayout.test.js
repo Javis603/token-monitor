@@ -1,5 +1,7 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -965,13 +967,9 @@ test('Zed account panel follows the manual browser Cookie flow without exposing 
   const preload = fs.readFileSync(path.join(rendererDir, '..', 'preload.js'), 'utf8');
   assert.doesNotMatch(preload, /zed:addAccount|zed:accounts|zed:cancelLogin/);
   const main = readAccountOwnersAndMain();
-  const settingsForRenderer = functionBody(main, 'settingsForRenderer', 'pushSettingsToRenderer');
-  assert.match(settingsForRenderer, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
-  assert.match(settingsForRenderer, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  const { accountFieldProjection, accountStatusProjection } = require('../../src/electron/limits/accountSettings');
-  assert.equal(accountFieldProjection({ zedCookie: 'private' }).zedCookie, 'set');
-  assert.equal(accountStatusProjection({ zedCookie: 'private' }, {}).zedCookieConfigured, true);
-  assert.doesNotMatch(settingsForRenderer, /zedCookie:\s*settings\?\.zedCookie,/);
+  const zed = renderSettings({ zedCookie: 'private' });
+  assert.equal(zed.zedCookie, 'set');
+  assert.equal(zed.zedCookieConfigured, true);
   assert.doesNotMatch(main, /runZedOAuthLogin|readZedCredential|ipcMain\.handle\('zed:addAccount'/);
 
   const { limitProviderUrlAllowed } = require('../../src/shared/limits/accounts');
@@ -1133,7 +1131,7 @@ test('Claude Web account panel stores a redacted cookie and opens only the usage
   // The cookie is checked in main before it can replace a working one: a paste
   // that is not one sk-ant- sessionKey (a multi-line paste included) is refused
   // as a format error.
-  const { normalizeAccountField, accountFieldProjection, accountStatusProjection } = require('../../src/electron/limits/accountSettings');
+  const { normalizeAccountField } = require('../../src/electron/limits/accountSettings');
   assert.throws(() => normalizeAccountField('claudeWebCookie', 'sessionKey=abc'), /sk-ant-/);
   assert.throws(() => normalizeAccountField('claudeWebCookie', 'sk-ant-sid01-a\nsk-ant-sid01-b'), /sk-ant-/);
   // Storing the rotated key is covered in credentialCommands.test.js.
@@ -1142,11 +1140,8 @@ test('Claude Web account panel stores a redacted cookie and opens only the usage
     /onClaudeWebCookieRenewed: \(\{ cookie \}\) => \{\s*renewed\.claudeWebCookie = cookie;/);
   assert.doesNotMatch(main, /claudeWebCookieMutationRevision|ipcMain\.handle\('claude:saveCookie'/);
 
-  const rendererSettings = functionBody(main, 'settingsForRenderer', 'pushSettingsToRenderer');
-  assert.match(rendererSettings, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
-  assert.match(rendererSettings, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  assert.equal(accountFieldProjection({ claudeWebCookie: 'private' }).claudeWebCookie, 'set');
-  const claudeStatus = accountStatusProjection({ claudeWebCookie: 'private' }, {});
+  const claudeStatus = renderSettings({ claudeWebCookie: 'private' });
+  assert.equal(claudeStatus.claudeWebCookie, 'set');
   assert.equal(claudeStatus.claudeWebCookieConfigured, true);
   assert.equal(claudeStatus.claudeWebCookieSource, 'settings');
   const allowlist = functionBody(main, 'isAllowedExternalUrl', 'revealWindow');
@@ -1361,11 +1356,7 @@ test('Factory API key validation keeps its translated rejection message', () => 
 });
 
 test('Factory identifies environment and Droid .env credentials separately', () => {
-  const main = readAccountOwnersAndMain();
-  const settingsBody = functionBody(main, 'settingsForRenderer', 'systemDarkTrayUi');
-  assert.match(settingsBody, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  const { accountStatusProjection } = require('../../src/electron/limits/accountSettings');
-  const projected = accountStatusProjection({}, { FACTORY_API_KEY: 'env-key' });
+  const projected = renderSettings({}, {}, { FACTORY_API_KEY: 'env-key' });
   assert.equal(projected.factoryCredentialSource, 'env');
 
   const app = readRendererFile('app.js');
@@ -1687,39 +1678,21 @@ test('opencode status env account avoids saved profile names', () => {
 test('settingsForRenderer strips provider cookies before they reach the renderer', () => {
   const main = readAccountOwnersAndMain();
   const credentialStore = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'credentialStore.js'), 'utf8');
-  const body = main.slice(
-    main.indexOf('function settingsForRenderer'),
-    main.indexOf('function pushSettingsToRenderer')
-  );
-  assert.ok(body, 'settingsForRenderer should exist');
-  assert.match(body, /credentialSettingsForRenderer\(settings, \{\s*expose: \['hubHostSecret', 'secret'\]\s*\}\)/);
-  assert.match(body, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
-  assert.match(body, /rendererOmittedAccountKeys\(\)/);
-  const { accountFieldProjection, rendererOmittedAccountKeys } = require('../../src/electron/limits/accountSettings');
-  const fields = accountFieldProjection({ opencodeCookie: 'private', opencodeProfiles: { default: { cookie: 'private', apiKey: 'private' } } });
+  const fields = renderSettings({
+    opencodeCookie: 'private', opencodeProfiles: { default: { cookie: 'private', apiKey: 'private', futureSecret: 'private' } },
+    workbuddyAccessToken: 'private', workbuddyDepartmentInfo: 'private'
+  });
   assert.equal(fields.opencodeCookie, 'set');
   assert.deepEqual({ ...fields.opencodeProfiles.default }, { enabled: true, cookie: 'set', apiKey: 'set' });
   for (const key of ['workbuddyAccessToken', 'workbuddyDepartmentInfo']) {
-    assert.ok(rendererOmittedAccountKeys().includes(key));
+    assert.equal(Object.hasOwn(fields, key), false);
   }
-  assert.doesNotMatch(body, /workbuddyLocalApp/);
+  assert.equal(Object.hasOwn(fields, 'workbuddyLocalApp'), false);
   assert.doesNotMatch(main, /workbuddySession|workbuddyBrowserSession/);
-  assert.doesNotMatch(body, /workbuddyBrowserSessionEnabled: settings\?\.workbuddyBrowserSessionEnabled/);
-  // That redactor must name the fields it forwards. A spread of the stored
-  // profile hands any field added later to the renderer verbatim, which is how
-  // the API key would have leaked when profiles gained one.
-  const accountSettingsSource = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'limits', 'accountSettings.js'), 'utf8');
-  const opencodeRedactor = accountSettingsSource.slice(
-    accountSettingsSource.indexOf('function redactOpencodeProfilesForRenderer'),
-    accountSettingsSource.indexOf('function redactOpenRouterProfilesForRenderer')
-  );
-  assert.doesNotMatch(opencodeRedactor, /\.\.\.profile/);
-  assert.match(opencodeRedactor, /cookie: profile\?\.cookie \? 'set' : ''/);
-  assert.match(opencodeRedactor, /apiKey: profile\?\.apiKey \? 'set' : ''/);
+  assert.equal(Object.hasOwn(fields, 'workbuddyBrowserSessionEnabled'), false);
   const { CREDENTIAL_SETTING_PATHS } = require('../../src/shared/credentialStore');
   assert.deepEqual(CREDENTIAL_SETTING_PATHS.kimiWebAccessToken, ['providers', 'kimi', 'webAccessToken']);
-  const { accountStatusProjection } = require('../../src/electron/limits/accountSettings');
-  assert.equal(accountStatusProjection({ kimiWebAccessToken: 'private' }, {}).kimiWebAccessTokenConfigured, true);
+  assert.equal(renderSettings({ kimiWebAccessToken: 'private' }).kimiWebAccessTokenConfigured, true);
   const mimoRendererShape = main.slice(
     main.indexOf('function mimoAccountsForRenderer'),
     main.indexOf('function mimoManagedAccountsForCollector')

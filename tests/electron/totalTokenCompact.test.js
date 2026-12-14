@@ -94,7 +94,6 @@ test('compact total is an opt-in appearance preference', () => {
   assert.equal(edited.compactTokenUnits, 'localized');
   assert.match(main, /function compactTokenDisplayOptions\(\)[\s\S]*?locale: trayMenuLocale\(\)/);
   assert.match(main, /function updateDiscordRpcDisplay\(stats\)[\s\S]*?compactTokenDisplayOptions\(\)/);
-  assert.match(main, /function settingsForRenderer\(\)[\s\S]*?locale: trayMenuLocale\(\)/);
   assert.match(app, /showCompactTotalTokensInput: document\.getElementById\('showCompactTotalTokensInput'\)/);
   assert.match(app, /compactTokenUnitsInput: document\.getElementById\('compactTokenUnitsInput'\)/);
   assert.match(app, /showCompactTotalTokens: false/);

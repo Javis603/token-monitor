@@ -1,4 +1,6 @@
 'use strict';
+
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -67,7 +69,9 @@ test('load/read normalization retains only valid copied author tokens and drops 
   h.merged = { pluginAuthorSkin: value, pluginSkinRef: 'untrusted/command' };
   vm.runInContext(lines.join('\n'), h);
   assert.deepEqual(plain(h.merged), { pluginAuthorSkin: { ref: value.ref, appearance: tokens } });
-  assert.match(extract(main, 'settingsForRenderer'), /pluginAuthorSkin = normalizePluginAuthorSkin/);
+  const projected = renderSettings({ pluginAuthorSkin: value, pluginSkinRef: 'untrusted/command' });
+  assert.deepEqual(projected.pluginAuthorSkin, { ref: value.ref, appearance: tokens });
+  assert.equal(Object.hasOwn(projected, 'pluginSkinRef'), false);
 });
 test('actual settings candidate and saveSettings rollback commit palette + snapshot together', t => {
   const h = helpers(); const old = { themeColors: { accent: '#000000' }, pluginAuthorSkin: null, syncContentState: {} };
