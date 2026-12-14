@@ -88,7 +88,7 @@ function createCursorAccountService(deps) {
       loggedIn: safeAccounts.length > 0,
       accounts: safeAccounts,
       discoveryNotice,
-      keychainEnabled: Boolean(auth.keychainConsent?.()),
+      keychainEnabled: auth.isKeychainEnabled?.() ?? false,
       keychainAvailable: process.platform === 'darwin',
       linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length
     };
@@ -190,7 +190,7 @@ function createCursorAccountService(deps) {
   async function status(options = {}) {
       const now = Date.now();
       if (options?.force !== true && options?.discover !== true && cursorStatusCache.value && now - cursorStatusCache.at < CURSOR_STATUS_TTL_MS) {
-        return cursorStatusCache.value;
+        return { ...cursorStatusCache.value, keychainEnabled: auth.isKeychainEnabled?.() ?? false };
       }
       const value = await cursorStatusValue({ discover: options?.discover === true });
       cursorStatusCache = { value, at: now };

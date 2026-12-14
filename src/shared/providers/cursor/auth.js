@@ -16,6 +16,7 @@ const { cursorDesktopStateCandidates } = require('./desktopState');
 
 const MAX_SYNC_EXIT_CODE = 2 ** 31 - 1;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
+const KEYCHAIN_IMPORT_TIMEOUT_MS = 60_000;
 const CURSOR_BACKGROUND_SYNC_TIMEOUT_MS = 150_000;
 // Upstream explicit sync has a dynamic budget capped at 1800 seconds.
 const CURSOR_EXPLICIT_SYNC_TIMEOUT_MS = 1_830_000;
@@ -326,6 +327,9 @@ async function runCursorLogin(token, {
     }
 
     const existing = store.accounts[accountId];
+    // An external logout can bypass runCursorLogout. Re-adding its cookie
+    // must not reactivate the previous account's Keychain permission.
+    if (!existing) revokeAccountGrant({ home }, accountId);
     const activeIsValid = Boolean(normalizeAccount(
       store.activeAccountId,
       store.accounts[store.activeAccountId]
@@ -402,15 +406,43 @@ function removeGrant(options, generation) {
   fs.rmSync(file + '.claimed', { force: true });
 }
 
+function readGrant(options, generation, claimed = false) {
+  if (!generation) return null;
+  try {
+    const file = grantPath(options, generation) + (claimed ? '.claimed' : '');
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (typeof record?.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest)) return null;
+    return { ...record, generation };
+  } catch { return null; }
+}
+
+function revokeAccountGrant(options, accountId) {
+  const generation = activeGrant(options);
+  const record = readGrant(options, generation) || readGrant(options, generation, true);
+  if (record?.accountId === accountId && activeGrant(options) === generation) {
+    fs.rmSync(consentPath(options), { force: true });
+    removeGrant(options, generation);
+  }
+}
+
 function keychainConsent(options = {}) {
   if ((options.platform || process.platform) !== 'darwin') return null;
+  const record = readGrant(options, activeGrant(options));
+  return record && listAccounts(options).some(account => account.id === record.accountId) ? record : null;
+}
+
+// A claimed grant is visible to Settings so it can be revoked, but never
+// authorizes discovery. Bound the indication if the importing process dies.
+function isKeychainEnabled(options = {}) {
+  if ((options.platform || process.platform) !== 'darwin') return false;
+  const generation = activeGrant(options);
+  if (!generation) return false;
+  const record = readGrant(options, generation);
+  if (record) return listAccounts(options).some(account => account.id === record.accountId);
   try {
-    const generation = activeGrant(options);
-    if (!generation) return null;
-    const record = JSON.parse(fs.readFileSync(grantPath(options, generation), 'utf8'));
-    if (typeof record?.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest)) return null;
-    return listAccounts(options).some(account => account.id === record.accountId) ? { ...record, generation } : null;
-  } catch { return null; }
+    const claimed = fs.statSync(grantPath(options, generation) + '.claimed');
+    return Date.now() - claimed.mtimeMs < KEYCHAIN_IMPORT_TIMEOUT_MS;
+  } catch { return false; }
 }
 
 function setKeychainEnabled(enabled, options = {}) {
@@ -431,6 +463,7 @@ async function importEncryptedDesktop(options, explicit) {
   const token = readCursorDesktopAccessToken(options);
   if (!isEncryptedCursorDesktopToken(token)) return false;
   const consent = keychainConsent(options);
+  if (explicit && !consent && isKeychainEnabled(options)) return false;
   const digest = desktopDigest(token);
   if (!explicit && !consent) return false;
   if (!explicit && consent.digest === digest) return true;
@@ -438,6 +471,7 @@ async function importEncryptedDesktop(options, explicit) {
   // automatic retries disabled. Only a successful import restores it.
   const generation = explicit ? crypto.randomBytes(16).toString('hex') : consent.generation;
   const file = grantPath(options, generation);
+  const claimed = file + '.claimed';
   if (explicit) {
     const previous = activeGrant(options);
     writeCredentialsStoreAtomic(consentPath(options), { generation });
@@ -445,7 +479,6 @@ async function importEncryptedDesktop(options, explicit) {
   } else {
     // Claim the actual record atomically. Another runtime may have already
     // refreshed this generation between our read and the rename.
-    const claimed = file + '.claimed';
     try {
       fs.renameSync(file, claimed);
       const current = JSON.parse(fs.readFileSync(claimed, 'utf8'));
@@ -454,19 +487,28 @@ async function importEncryptedDesktop(options, explicit) {
         fs.renameSync(claimed, file);
         return keychainConsent(options)?.digest === digest;
       }
-      fs.unlinkSync(claimed);
+      const now = new Date();
+      fs.utimesSync(claimed, now, now);
     } catch (error) {
       if (error.code === 'ENOENT') return false; // Already claimed or revoked.
       throw error;
     }
   }
   const run = options.runSubcommand || runTokscaleSubcommand;
-  const { accountId } = JSON.parse(await run(['import-desktop'], { ...options, timeoutMs: 60000 }));
-  if (!accountId || !listAccounts(options).some(account => account.id === accountId)) return false;
-  // The CLI reads Cursor independently. If the login changed during import,
-  // keep the saved account but do not authorize a possibly unrelated sign-in.
-  if (readCursorDesktopAccessToken(options) !== token) return false;
-  writeCredentialsStoreAtomic(file, { accountId, digest });
+  let published = false;
+  try {
+    const timeoutMs = Math.min(KEYCHAIN_IMPORT_TIMEOUT_MS, remainingSyncBudget(options));
+    const { accountId } = JSON.parse(await run(['import-desktop'], { ...options, timeoutMs }));
+    if (!accountId || !listAccounts(options).some(account => account.id === accountId)) return false;
+    // The CLI reads Cursor independently. A switch during import must not
+    // authorize a different login. Keep the claim visible until publication.
+    if (readCursorDesktopAccessToken(options) !== token || activeGrant(options) !== generation) return false;
+    writeCredentialsStoreAtomic(explicit ? file : claimed, { accountId, digest });
+    if (!explicit) fs.renameSync(claimed, file);
+    published = true;
+  } finally {
+    if (!explicit && !published) fs.rmSync(claimed, { force: true });
+  }
   if (activeGrant(options) !== generation) {
     fs.rmSync(file, { force: true });
     return false;
@@ -510,7 +552,14 @@ async function runCursorLogout({
   const target = String(accountId || label || '').trim();
   const args = target ? ['logout', '--name', target] : ['logout'];
   return withCursorLifecycle(
-    () => runSubcommand(args, { ...options, timeoutMs }),
+    async () => {
+      const id = accountId ? target : (label
+        ? listAccounts(options).find(account => account.label === target)?.id
+        : readActiveAccount(options)?.id);
+      const result = await runSubcommand(args, { ...options, timeoutMs });
+      if (id) revokeAccountGrant(options, id);
+      return result;
+    },
     { signal: options.signal }
   );
 }
@@ -536,7 +585,29 @@ function parseCursorSyncResult(stdout) {
   };
 }
 
+function remainingSyncBudget({ deadline }) {
+  if (deadline === undefined) return Infinity;
+  const remaining = Math.ceil(deadline - performance.now());
+  if (remaining <= 0) throw annotateSyncError(new Error('Cursor sync timed out'), 'timeout');
+  return remaining;
+}
+
 async function runCursorSync(options = {}) {
+  const timeoutMs = options.timeoutMs ?? CURSOR_EXPLICIT_SYNC_TIMEOUT_MS;
+  const deadline = performance.now() + timeoutMs;
+  const budget = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, budget.signal]) : budget.signal;
+  const timer = setTimeout(() => {
+    budget.abort(annotateSyncError(new Error(`Cursor sync timed out after ${timeoutMs}ms`), 'timeout'));
+  }, timeoutMs);
+  try {
+    return await syncSavedAccounts({ ...options, signal, deadline });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function syncSavedAccounts(options) {
   const { runSubcommand = runTokscaleSubcommand, discover, backfill, ...subprocessOptions } = options;
   if (discover) {
     try { await runCursorDiscover(options); } catch { /* Saved accounts remain usable. */ }
@@ -547,7 +618,7 @@ async function runCursorSync(options = {}) {
   return withCursorLifecycle(async () => {
     const stdout = await runSubcommand(
       ['sync', '--json', '--stored-only', '--billing-since', since],
-      { ...subprocessOptions, timeoutMs: options.timeoutMs ?? CURSOR_EXPLICIT_SYNC_TIMEOUT_MS }
+      { ...subprocessOptions, timeoutMs: remainingSyncBudget(options) }
     );
     return parseCursorSyncResult(stdout);
   }, { signal: options.signal });
@@ -565,6 +636,7 @@ module.exports = {
   cursorDesktopStateCandidates,
   isEncryptedCursorDesktopToken,
   keychainConsent,
+  isKeychainEnabled,
   setKeychainEnabled,
   listAccounts,
   normalizeCursorSessionToken,
