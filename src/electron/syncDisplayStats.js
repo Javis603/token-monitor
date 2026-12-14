@@ -208,6 +208,42 @@ function withoutAllTimeSessions(record) {
   return summary;
 }
 
+// The attached detail is this device's freshest copy, while the history
+// preview it splits still describes the Hub's earlier upload. Detail that
+// outcounts its point would render an entry above the untouched total curve —
+// a difference the unknown bucket cannot reconcile — so incompatible detail
+// stays withheld until matching history arrives. Detail the observations agree
+// on (equal or undercounting, which the unknown bucket absorbs) stays attached.
+function dailyDetailFitsHistory(stats) {
+  const days = stats?.dailySessionPeriods;
+  const preview = stats?.historyPreview;
+  if (!days || !preview) return true;
+  const pointTokens = (points, keyPattern, keyField) => {
+    const map = new Map();
+    for (const point of (Array.isArray(points) ? points : [])) {
+      const key = String(point?.[keyField] || '');
+      if (keyPattern.test(key)) map.set(key, Math.max(0, Number(point?.tokens) || 0));
+    }
+    return map;
+  };
+  const daily = pointTokens(preview.daily, /^\d{4}-\d{2}-\d{2}$/, 'date');
+  const monthly = pointTokens(preview.monthly, /^\d{4}-\d{2}$/, 'month');
+  const monthDetail = new Map();
+  for (const [key, period] of Object.entries(days)) {
+    let sum = 0;
+    for (const row of Object.values(period?.sessions || {})) {
+      sum += Math.max(0, Number(row?.totalTokens) || 0);
+    }
+    if (!daily.has(key) || sum > daily.get(key)) return false;
+    const month = key.slice(0, 7);
+    monthDetail.set(month, (monthDetail.get(month) || 0) + sum);
+  }
+  for (const [month, sum] of monthDetail) {
+    if (!monthly.has(month) || sum > monthly.get(month)) return false;
+  }
+  return true;
+}
+
 function composeLocalSyncStats(hubStats, localDevice, options = {}) {
   if (!localDevice?.deviceId) return hubStats;
   if (hubStats && !Array.isArray(hubStats.devices)) return hubStats;
@@ -271,6 +307,7 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
   // device (the aggregate discards it), so carry this device's copy forward
   // or the Trends entry split has nothing to derive from.
   attachLocalDailySessions(displayStats, localDevice);
+  if (!dailyDetailFitsHistory(displayStats)) delete displayStats.dailySessionPeriods;
 
   for (const key of ['sessionDetailsOmitted', 'periodProjectsOmitted']) {
     if (hasOwn(aggregate, key)) displayStats[key] = aggregate[key];

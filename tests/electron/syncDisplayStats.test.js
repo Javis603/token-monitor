@@ -252,6 +252,86 @@ test('composeLocalSyncStats carries the local device daily session detail into t
     'a hub-side copy never poses as the local detail');
 });
 
+test('composeLocalSyncStats withholds daily detail that outcounts its history points', () => {
+  // Client mode publishes before the upload lands, so the preview still
+  // describes the Hub's earlier totals. Detail above its point would render
+  // an entry above the untouched total curve — the unknown bucket cannot
+  // reconcile that — so the incompatible detail is withheld until matching
+  // history arrives, while equal or undercounting detail stays attached.
+  const hubStats = aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z'));
+  hubStats.historyPreview = {
+    daily: [
+      { date: '2026-12-07', tokens: 30, cost: 0, activeTimeMs: 0 },
+      { date: '2026-12-06', tokens: 200, cost: 0, activeTimeMs: 0 }
+    ],
+    monthly: [{ month: '2026-12', tokens: 230, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const detail = (tokens, entry) => ({
+    dailySessionPeriods: {
+      '2026-12-07': { totalTokens: tokens, clients: { codex: tokens },
+        sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: tokens, sessionEntry: entry } } },
+      '2026-12-06': { totalTokens: 40, clients: { codex: 40 },
+        sessions: { 'codex:s0': { client: 'codex', sessionId: 's0', totalTokens: 40, sessionEntry: entry } } }
+    }
+  });
+  const overcounting = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    ...detail(100, 't3')
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(overcounting.dailySessionPeriods, undefined,
+    'detail above its point is withheld instead of outcounting the curve');
+
+  // Undercounting detail rides the unknown bucket, so it stays attached.
+  const agreeHub = aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z'));
+  agreeHub.historyPreview = {
+    daily: [
+      { date: '2026-12-07', tokens: 150, cost: 0, activeTimeMs: 0 },
+      { date: '2026-12-06', tokens: 40, cost: 0, activeTimeMs: 0 }
+    ],
+    monthly: [{ month: '2026-12', tokens: 190, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const undercounting = composeLocalSyncStats(agreeHub, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    ...detail(100, 't3')
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(undercounting.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'detail the point covers or undercounts stays attached for the entry split');
+
+  // A missing daily point means the Hub history has not reached that day yet:
+  // the same withholding applies until matching history arrives.
+  const staleHub = aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z'));
+  staleHub.historyPreview = {
+    daily: [{ date: '2026-12-06', tokens: 40, cost: 0, activeTimeMs: 0 }],
+    monthly: [{ month: '2026-12', tokens: 40, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const uncovered = composeLocalSyncStats(staleHub, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    ...detail(100, 't3')
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(uncovered.dailySessionPeriods, undefined,
+    'detail for a day the history has not reached stays withheld');
+
+  // Without a history preview at all there is nothing to contradict — the
+  // detail rides along and the entry split stays available.
+  const noPreview = composeLocalSyncStats(aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z')), device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    ...detail(100, 't3')
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(noPreview.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'absent history cannot contradict the detail');
+});
+
 test('the local cold-start presentation restores native views from the anchor seed', () => {
   const nativeSessions = { today: { session: { client: 'codex', totalTokens: 0, tokenDataUnavailable: true } }, month: {}, allTime: {} };
   const nativeProjects = { today: { project: { label: 'Project', tokens: 25 } }, month: {}, allTime: {} };
