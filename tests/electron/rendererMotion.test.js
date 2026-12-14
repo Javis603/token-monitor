@@ -201,9 +201,5 @@ test('Home history visuals reveal left to right only when entering the view', ()
   assert.equal((app.match(/duration: HOME_HISTORY_MOTION_MS/g) || []).length, 1);
   assert.match(app, /querySelector\('\.area-line'\)\?\.animate\(\[\s*\{ clipPath: 'inset\(0 100% 0 0\)' \},\s*\{ clipPath: 'inset\(0 0 0 0\)' \}/);
   assert.match(app, /if \(prefersReducedMotion\(\)\) return/);
-  assert.match(app, /new ResizeObserver\(applySettledLayout\)/);
-  assert.match(
-    app,
-    /setupHomeActivityScroller\(scroller, reveal\)/
-  );
+  assert.match(app, /homeActivityHeatmap\.bind\(scroller, reveal\)/);
 });
