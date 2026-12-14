@@ -76,7 +76,7 @@ const { spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDir } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
 const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
@@ -249,7 +249,7 @@ function tokscaleCommand(options = {}) {
   const customExtraDirs = tokscaleExtraDirsEnv(
     options.customScanPaths,
     process.env.TOKSCALE_EXTRA_DIRS,
-    { platform: options.platform || process.platform, home: options.homeDir, antigravityAcpPaths: options.antigravityAcpPaths }
+    { platform: options.platform || process.platform, home: options.homeDir, env: options.env, antigravityAcpPaths: options.antigravityAcpPaths }
   );
   const extraDirsEnv = customExtraDirs
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }
@@ -3555,7 +3555,7 @@ function startCollector(options) {
     const watchOptions = {
       ...sourceOptions,
       antigravityAcpPaths,
-      ...(trackedClients.has('antigravity') ? { orcaUserDataDir: orcaUserDataDir(sourceOptions) } : {}),
+      ...(trackedClients.has('antigravity') ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) } : {}),
       codexHomes: customCodexHomes(),
       qoderMigrationSources: trackedClients.has('qoder') ? qoderMigrationWatchSources(sourceOptions) : [],
       ...(trackedClients.has('senpi') ? { senpiSources: senpiWatchSources(sourceOptions) } : {})
@@ -3704,7 +3704,7 @@ function startCollector(options) {
           clients,
           customScanPaths: sourceOptions.customScanPaths,
           antigravityAcpPaths,
-          orcaUserDataDir: watchOptions.orcaUserDataDir,
+          orcaUserDataDirs: watchOptions.orcaUserDataDirs,
           cursorDesktopRoots: sourceSyncRootsByClient.cursor || [],
           homeDir: sourceOptions.homeDir,
           env: sourceOptions.env,

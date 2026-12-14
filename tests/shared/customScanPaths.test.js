@@ -151,6 +151,15 @@ test('an Antigravity custom root overlapping the built-in extension dir drops on
     tokscaleExtraDirsEnv({ antigravity: [`${home}/.gemini/antigravity/conversations`] }, '', options),
     `antigravity:${home}/.gemini/antigravity/conversations`
   );
+  for (const dir of [
+    '/home/me/.gemini/antigravity-insiders/conversations',
+    '/relocated/antigravity/conversations',
+    '/relocated/antigravity-insiders/conversations/profile'
+  ]) {
+    assert.equal(tokscaleExtraDirsEnv({ antigravity: [dir] }, '', {
+      ...options, env: { GEMINI_CLI_HOME: '/relocated' }
+    }), `antigravity:${dir}`);
+  }
   // A nested custom root is also already inside the built-in extension walk,
   // including a child whose name merely starts with '..'.
   assert.equal(
@@ -178,7 +187,7 @@ test('the built-in extension dir overlap is canonicalized, not string-matched', 
     const link = path.join(tmp, 'ag-conversations-link');
     // A junction needs no symlink privilege on Windows and canonicalizes the same way.
     fs.symlinkSync(extensionDir, link, process.platform === 'win32' ? 'junction' : 'dir');
-    const options = { platform: process.platform, home: tmp };
+    const options = { platform: process.platform, home: tmp, env: {} };
     assert.equal(
       tokscaleExtraDirsEnv({ antigravity: [link] }, '', options),
       `antigravity:${link}`
@@ -189,7 +198,7 @@ test('the built-in extension dir overlap is canonicalized, not string-matched', 
 });
 
 test('the built-in extension dir overlap folds Windows case and separators', () => {
-  const options = { platform: 'win32', home: 'C:\\Users\\Me' };
+  const options = { platform: 'win32', home: 'C:\\Users\\Me', env: {} };
   assert.equal(
     tokscaleExtraDirsEnv({ antigravity: ['C:\\USERS\\ME\\.gemini\\antigravity\\conversations'] }, '', options),
     'antigravity:C:\\USERS\\ME\\.gemini\\antigravity\\conversations'
