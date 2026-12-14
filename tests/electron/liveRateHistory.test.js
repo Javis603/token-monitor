@@ -514,6 +514,46 @@ test('live rate chart resumes from the displayed frame and retires visible segme
   assert.match(interrupted.frames[0].d, /M-0.61,25.00 /, 'a second reading keeps the half-finished exit');
 });
 
+test('interrupted live charts retain cubic controls, exit deadlines and the displayed playback position', () => {
+  const { updatePlot } = require('../../src/electron/renderer/liveRateCard');
+  const svg = {};
+  const path = { setAttribute() {}, animate(frames) { return { frames, cancel() {} }; } };
+  const initial = Array.from({ length: 60 }, (_, i) => ({ at: i * 3000, y: [40, 25][i] ?? 10 }));
+  const draw = (points, age = 0, opening = false) => {
+    const plot = { mode: 'speed', points };
+    updatePlot(svg, plot, { now: points.at(-1).at + age, live: true, animate: true, opening, path, circle: path });
+    return plot;
+  };
+  const append = (points, delta) => [...points.slice(1), { at: points.at(-1).at + delta, y: 20 }];
+  const coords = frame => frame.d.match(/-?[\d.]+/g).map(Number);
+  const first = draw(initial);
+  first.line.currentTime = 1000;
+  const roll = draw(append(initial, 1000));
+  roll.line.currentTime = 250;
+  let plot = draw(append(roll.points, 250));
+  const [a, b] = roll.line.frames.map(coords);
+  const resumed = coords(plot.line.frames[0]);
+  a.slice(0, -1).forEach((v, i) => assert.ok(Math.abs((v + b[i]) / 2 - resumed[i]) < 0.006,
+    `coordinate ${i} must resume from the interpolated path`));
+  for (let i = 0; i < 100; i++) {
+    plot.line.currentTime = 250;
+    plot = draw(append(plot.points, 250));
+    assert.equal(plot.frames[0].vertices.length, 62, 'each exit finishes after its original 500 ms');
+  }
+  plot.line.currentTime = 750;
+  const settled = draw(append(plot.points, 750));
+  assert.equal(settled.frames[0].vertices.length, 61, 'completed exits stay retired after the transition');
+  const fresh = draw(initial, 0, true);
+  fresh.line.currentTime = 3250;
+  const delayed = draw(append(initial, 3000), 250);
+  assert.equal(delayed.line.frames[0].offset * 34000, delayed.line.currentTime);
+  assert.equal(delayed.dot.currentTime, 0);
+  assert.match(delayed.line.frames[0].d, / -0\.20,25\.00 C/);
+  const opened = draw(initial, 250, true);
+  assert.equal(opened.line.currentTime, 250);
+  assert.equal(opened.line.frames[0].offset, 0);
+});
+
 test('Dashboard keeps its gradient and halo aligned with the scrolling rate chart', () => {
   const { buildLiveVelocityModel } = require('../../src/electron/renderer/dashboard/dashboardModel');
   const js = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/dashboard/dashboard.js'), 'utf8');
