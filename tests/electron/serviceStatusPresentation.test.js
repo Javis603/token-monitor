@@ -106,3 +106,30 @@ test('agoBucket buckets into seconds, minutes, and hours', () => {
   assert.deepEqual(agoBucket(3_600_000), { unit: 'hours', value: 1 });
   assert.deepEqual(agoBucket(7_500_000), { unit: 'hours', value: 2 });
 });
+
+test('Muse keeps its community-report provenance explicit in Chinese and English', () => {
+  const source = {
+    id: 'muse',
+    incidentTitle: '4,128 community reports in the last hour',
+    description: 'Community reports: widespread problems right now',
+    componentIssues: []
+  };
+  const chinese = localizeProvider(source, 'zh-CN');
+  // The headline is what the status row shows, so the provenance must live in
+  // the title too — otherwise the row reads like an official Meta status.
+  assert.equal(statusHeadline(chinese), '近一小时 4,128 条社区反馈');
+  assert.equal(chinese.description, '社区报告：当前大量用户反馈故障');
+  for (const locale of ['en', 'zh-TW', 'ja']) {
+    const english = localizeProvider(source, locale);
+    assert.equal(statusHeadline(english), '4,128 community reports in the last hour', locale);
+    assert.match(english.description, /^Community reports:/, locale);
+  }
+  const recovered = localizeProvider({
+    ...source,
+    incidentTitle: '',
+    description: 'Community reports: problems in the last hour, now recovering'
+  }, 'zh-CN');
+  assert.equal(recovered.description, '社区报告：近一小时有故障反馈，正在恢复');
+  assert.equal(localizeProvider(source, 'zh-CN').incidentTitle, chinese.incidentTitle);
+  assert.equal(source.incidentTitle, '4,128 community reports in the last hour');
+});

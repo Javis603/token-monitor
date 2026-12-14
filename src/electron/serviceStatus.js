@@ -72,6 +72,19 @@ const SERVICE_STATUS_PROVIDERS = [
     summaryFormat: 'instatus'
   },
   {
+    id: 'muse',
+    label: 'Muse',
+    // Muse has no official status page: Instatus' own FAQ says so, and Meta's
+    // generic status site never publishes Muse events. The only live reading
+    // is Instatus Now's crowd-sourced report page. It exposes no JSON API —
+    // the 5-minute report buckets live in the page's Next.js Flight payload —
+    // so a dedicated summarizer reads them and labels the result as community
+    // reports, never as an official status.
+    pageUrl: 'https://instatus.com/now/ai.meta.com',
+    summaryUrl: 'https://instatus.com/now/ai.meta.com',
+    summaryFormat: 'instatus-now'
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     // status.deepseek.com moved off Atlassian Statuspage to a Flashcat-hosted
@@ -470,6 +483,78 @@ function summarizeOpenCodeProvider(provider, payload, options = {}) {
   }
 }
 
+// Instatus Now pages are crowd-sourced: the live reading is server-rendered
+// into a Next.js Flight payload rather than exposed as an API. Pull the
+// 5-minute report buckets out of that payload and read the newest bucket's
+// `down` flag — the same signal behind the page's "Yes, it's down" headline.
+// Any format drift or missing bucket is unknown, never a false green.
+const INSTATUS_NOW_PUSH_RE = /self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g;
+const INSTATUS_NOW_WINDOW_POINTS = 12; // 5-minute buckets = one hour
+
+function parseInstatusNowChartData(html) {
+  const text = String(html || '');
+  let match;
+  let payload = '';
+  INSTATUS_NOW_PUSH_RE.lastIndex = 0;
+  while ((match = INSTATUS_NOW_PUSH_RE.exec(text))) payload += JSON.parse(match[1]);
+  if (!payload) throw new Error('No status payload');
+  const marker = '"chartData":[';
+  const start = payload.indexOf(marker);
+  if (start < 0) throw new Error('Missing chart data');
+  const arrayStart = start + marker.length - 1;
+  let depth = 0;
+  let end = -1;
+  for (let index = arrayStart; index < payload.length; index += 1) {
+    if (payload[index] === '[') depth += 1;
+    else if (payload[index] === ']' && --depth === 0) { end = index; break; }
+  }
+  if (end < 0) throw new Error('Incomplete chart data');
+  const points = JSON.parse(payload.slice(arrayStart, end + 1));
+  if (!Array.isArray(points) || points.length < 2) throw new Error('No chart points');
+  return points;
+}
+
+function summarizeInstatusNowProvider(provider, html, options = {}) {
+  const checkedAt = options.checkedAt || new Date().toISOString();
+  try {
+    const points = parseInstatusNowChartData(html).map((point) => {
+      if (!point || typeof point !== 'object' || !point.x
+        || !Number.isFinite(Number(point.y)) || typeof point.down !== 'boolean') {
+        throw new Error('Unexpected chart point');
+      }
+      return { x: String(point.x), y: Number(point.y), down: point.down };
+    });
+    const latest = points.at(-1);
+    const recent = points.slice(-INSTATUS_NOW_WINDOW_POINTS);
+    const reports = recent.reduce((total, point) => total + (Math.max(0, point.y) || 0), 0);
+    // A current down bucket is an outage; reports that peaked within the hour
+    // but have since stopped are a recovery/degradation, not a false green.
+    const indicator = latest.down ? 'major' : (recent.some((point) => point.down) ? 'minor' : 'none');
+    return {
+      id: provider.id,
+      label: provider.label,
+      pageUrl: provider.pageUrl,
+      status: providerTone(indicator),
+      indicator,
+      description: indicator === 'major'
+        ? 'Community reports: widespread problems right now'
+        : indicator === 'minor'
+          ? 'Community reports: problems in the last hour, now recovering'
+          : 'Community reports: no widespread problems',
+      checkedAt,
+      updatedAt: latest.x,
+      componentIssues: [],
+      // Crowd reports have no components or formal incidents; the report count
+      // is the headline instead of a misleading "Incidents: 1" counter.
+      incidentTitle: indicator === 'none' ? '' : `${reports.toLocaleString('en-US')} community reports in the last hour`,
+      incidentCount: 0,
+      maintenanceCount: 0
+    };
+  } catch (error) {
+    return summarizeStatuspageProvider(provider, null, { checkedAt, error });
+  }
+}
+
 // The abort timer must stay armed while the body is read as well: a server
 // that sends headers and then stalls the body would otherwise leave the
 // request pending forever and freeze the cached status snapshot.
@@ -481,7 +566,7 @@ async function fetchBodyWithTimeout(fetchImpl, url, timeoutMs, format) {
   try {
     const response = await fetchImpl(url, init);
     if (!response?.ok) throw new Error(`HTTP ${response?.status || 'error'}`);
-    return format === 'atom-feed' ? await response.text() : await response.json();
+    return format === 'atom-feed' || format === 'instatus-now' ? await response.text() : await response.json();
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -517,6 +602,9 @@ function createServiceStatusClient(options = {}) {
         if (provider.summaryFormat === 'opencode-json') {
           return summarizeOpenCodeProvider(provider, body, { checkedAt });
         }
+        if (provider.summaryFormat === 'instatus-now') {
+          return summarizeInstatusNowProvider(provider, body, { checkedAt });
+        }
         return summarizeStatuspageProvider(provider, body, { checkedAt });
       } catch (error) {
         return summarizeStatuspageProvider(provider, null, { checkedAt, error });
@@ -536,6 +624,7 @@ module.exports = {
   createServiceStatusClient,
   summarizeAtomFeedProvider,
   summarizeInstatusProvider,
+  summarizeInstatusNowProvider,
   summarizeOpenCodeProvider,
   summarizeStatuspageProvider
 };

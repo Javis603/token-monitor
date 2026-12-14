@@ -22,7 +22,33 @@
     return [...words, english].filter(Boolean).join(' ');
   }
 
+  // Muse has no official status page; its reading is crowd-sourced from
+  // Instatus Now. Keep that provenance explicit in both languages so the row
+  // is never mistaken for an official Meta status.
+  const MUSE_DESCRIPTIONS = {
+    'Community reports: widespread problems right now': '社区报告：当前大量用户反馈故障',
+    'Community reports: problems in the last hour, now recovering': '社区报告：近一小时有故障反馈，正在恢复',
+    'Community reports: no widespread problems': '社区报告：近一小时无集中故障反馈',
+    'Unable to check status': '无法查询状态'
+  };
+
+  function localizeMuseReports(value, language) {
+    const text = String(value || '').trim();
+    if (language !== 'zh-CN') return text;
+    const match = text.match(/^([\d,]+) community reports in the last hour$/);
+    return match ? `近一小时 ${match[1]} 条社区反馈` : text;
+  }
+
   function localizeProvider(provider, language) {
+    if (provider.id === 'muse') {
+      return {
+        ...provider,
+        incidentTitle: localizeMuseReports(provider.incidentTitle, language),
+        description: language === 'zh-CN'
+          ? (MUSE_DESCRIPTIONS[provider.description] || provider.description)
+          : provider.description
+      };
+    }
     if (provider.id !== 'deepseek') return provider;
     const descriptions = {
       'All Systems Operational': '所有系统运行正常',

@@ -180,6 +180,9 @@ test('status external links admit provider roots and reject unrelated Google URL
   });
   assert.equal(allowed('https://status.minimax.io/'), true);
   assert.equal(allowed('https://status.minimaxi.com/'), true);
+  // Muse's crowd-sourced reading lives at a /now/ path, not the host root.
+  assert.equal(allowed('https://instatus.com/now/ai.meta.com'), true);
+  assert.equal(allowed('https://instatus.com/now/someone-else'), false);
   for (const url of [
     'https://www.google.com/appsstatus/dashboard', 'https://www.google.com/', 'https://www.google.com/?q=test', 'https://www.google.com/#test',
     'https://www.google.com/appsstatus/dashboard?q=test', 'https://www.google.com/appsstatus/dashboard#test'

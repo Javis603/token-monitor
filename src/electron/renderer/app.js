@@ -327,6 +327,7 @@ const SERVICE_STATUS_PLACEHOLDERS = [
   { id: 'kimi', label: 'Kimi', pageUrl: 'https://status.moonshot.cn' },
   { id: 'github', label: 'Copilot', pageUrl: 'https://www.githubstatus.com' },
   { id: 'zed', label: 'Zed', pageUrl: 'https://status.zed.dev' },
+  { id: 'muse', label: 'Muse', pageUrl: 'https://instatus.com/now/ai.meta.com' },
   { id: 'deepseek', label: 'DeepSeek', pageUrl: 'https://status.deepseek.com' },
   { id: 'devin', label: 'Devin', pageUrl: 'https://www.devinstatus.com' },
   { id: 'minimax', label: 'MiniMax (China)', pageUrl: 'https://status.minimaxi.com' },

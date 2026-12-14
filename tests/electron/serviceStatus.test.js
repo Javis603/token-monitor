@@ -12,6 +12,7 @@ const {
   createServiceStatusClient,
   summarizeAtomFeedProvider,
   summarizeInstatusProvider,
+  summarizeInstatusNowProvider,
   summarizeOpenCodeProvider,
   summarizeStatuspageProvider
 } = require('../../src/electron/serviceStatus');
@@ -124,7 +125,7 @@ test('default providers cover the tracked tools with per-format summary endpoint
   const ids = SERVICE_STATUS_PROVIDERS.map((entry) => entry.id);
   assert.deepEqual(ids, [
     'claude', 'openai', 'opencode', 'cursor', 'factory', 'kimi', 'github',
-    'zed', 'deepseek', 'devin', 'minimax', 'minimax-intl'
+    'zed', 'muse', 'deepseek', 'devin', 'minimax', 'minimax-intl'
   ]);
   assert.equal(new Set(ids).size, ids.length);
   for (const entry of SERVICE_STATUS_PROVIDERS) {
@@ -146,6 +147,10 @@ test('default providers cover the tracked tools with per-format summary endpoint
   // OpenCode and Zed publish non-Statuspage feeds with their own shape.
   assert.equal(byId.get('opencode').summaryFormat, 'opencode-json');
   assert.equal(byId.get('zed').summaryFormat, 'instatus');
+  // Muse has no official status page; its reading is crowd-sourced from the
+  // Instatus Now page, not an official JSON endpoint.
+  assert.equal(byId.get('muse').summaryFormat, 'instatus-now');
+  assert.equal(byId.get('muse').pageUrl, 'https://instatus.com/now/ai.meta.com');
   for (const entry of SERVICE_STATUS_PROVIDERS.filter((item) => !item.summaryFormat)) {
     assert.match(entry.summaryUrl, /\/api\/v2\/summary\.json$/);
   }
@@ -658,4 +663,114 @@ test('OpenCode headlines describe upstream issues and fall back for unknown or m
     { service: 'go', status: 'degraded', reason: 'upstream' },
     { service: 'payg', status: 'partial_outage', reason: 'errors' }
   ]).description, 'Partial Service Outage');
+});
+
+// Muse has no official status page; the only live reading is Instatus Now's
+// crowd-sourced page, whose chartData lives inside a Next.js Flight payload.
+function instatusNowHtml(...points) {
+  const flight = `0:{"chartData":${JSON.stringify(points)}}\n`;
+  return `<html><script>self.__next_f.push([1,${JSON.stringify(flight)}])</script></html>`;
+}
+
+const museProvider = {
+  id: 'muse',
+  label: 'Muse',
+  pageUrl: 'https://instatus.com/now/ai.meta.com',
+  summaryUrl: 'https://instatus.com/now/ai.meta.com',
+  summaryFormat: 'instatus-now'
+};
+
+test('summarizeInstatusNowProvider reads a live crowd-sourced outage from the Flight payload', () => {
+  const result = summarizeInstatusNowProvider(museProvider, instatusNowHtml(
+    { x: '2026-12-14T05:38:00Z', y: 4, down: false },
+    { x: '2026-12-14T05:43:00Z', y: 401, down: true }
+  ), { checkedAt: '2026-12-14T05:50:00Z' });
+
+  assert.deepEqual(result, {
+    id: 'muse',
+    label: 'Muse',
+    pageUrl: 'https://instatus.com/now/ai.meta.com',
+    status: 'outage',
+    indicator: 'major',
+    description: 'Community reports: widespread problems right now',
+    checkedAt: '2026-12-14T05:50:00Z',
+    updatedAt: '2026-12-14T05:43:00Z',
+    componentIssues: [],
+    incidentTitle: '405 community reports in the last hour',
+    incidentCount: 0,
+    maintenanceCount: 0
+  });
+});
+
+test('summarizeInstatusNowProvider degrades when hourly reports peaked but stopped', () => {
+  const result = summarizeInstatusNowProvider(museProvider, instatusNowHtml(
+    { x: '2026-12-14T05:38:00Z', y: 120, down: true },
+    { x: '2026-12-14T05:43:00Z', y: 0, down: false }
+  ));
+  assert.equal(result.status, 'degraded');
+  assert.equal(result.indicator, 'minor');
+  assert.match(result.description, /^Community reports:/);
+  assert.equal(result.incidentTitle, '120 community reports in the last hour');
+});
+
+test('summarizeInstatusNowProvider reports ok without a down bucket in the last hour', () => {
+  const result = summarizeInstatusNowProvider(museProvider, instatusNowHtml(
+    { x: '2026-12-14T05:38:00Z', y: 2, down: false },
+    { x: '2026-12-14T05:43:00Z', y: 1, down: false }
+  ));
+  assert.equal(result.status, 'ok');
+  assert.equal(result.indicator, 'none');
+  assert.equal(result.incidentTitle, '');
+  assert.match(result.description, /^Community reports: no widespread problems/);
+});
+
+test('summarizeInstatusNowProvider limits the report count to the latest hour', () => {
+  const points = [];
+  for (let index = 0; index < 13; index += 1) {
+    const minutes = index * 5;
+    const hour = String(4 + Math.floor(minutes / 60)).padStart(2, '0');
+    points.push({
+      x: `2026-12-14T${hour}:${String(minutes % 60).padStart(2, '0')}:00Z`,
+      y: index === 0 ? 9999 : 10,
+      down: index === 12
+    });
+  }
+  const result = summarizeInstatusNowProvider(museProvider, instatusNowHtml(...points));
+  // The 9,999-report bucket sits outside the 12-point window; only 12 x 10 count.
+  assert.equal(result.incidentTitle, '120 community reports in the last hour');
+});
+
+test('summarizeInstatusNowProvider fails safe on drifted or truncated pages', () => {
+  const truncated = `<html><script>self.__next_f.push([1,${JSON.stringify('0:{"chartData":[{"x":"2026-12-14T05:43:00Z"')}])</script></html>`;
+  for (const html of [
+    '<html>no flight payload</html>',
+    instatusNowHtml({ x: '2026-12-14T05:43:00Z', y: 1 }),
+    truncated
+  ]) {
+    const result = summarizeInstatusNowProvider(museProvider, html);
+    assert.equal(result.status, 'unknown', html);
+    assert.equal(result.indicator, 'unknown', html);
+    assert.match(result.error, /\S/, html);
+  }
+});
+
+test('service status client fetches the crowd-sourced Muse page as text', async () => {
+  let requested;
+  const client = createServiceStatusClient({
+    providers: [museProvider],
+    now: () => 0,
+    fetchImpl: async (url) => {
+      requested = url;
+      return { ok: true, text: async () => instatusNowHtml(
+        { x: '2026-12-14T05:38:00Z', y: 1, down: false },
+        { x: '2026-12-14T05:43:00Z', y: 88, down: true }
+      ) };
+    }
+  });
+
+  const result = await client.getServiceStatus({});
+
+  assert.equal(requested, museProvider.summaryUrl);
+  assert.equal(result.providers[0].status, 'outage');
+  assert.equal(result.providers[0].incidentTitle, '89 community reports in the last hour');
 });
