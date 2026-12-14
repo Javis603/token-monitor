@@ -35,6 +35,7 @@
     const { signal } = controller;
     const hover = createHover(host, scroller);
     let restoring = false;
+    let lastScrollLimit = scroller.scrollWidth - scroller.clientWidth;
     let ready = false;
     /** @type {{x: number, left: number, id: number}|null} */
     let drag = null;
@@ -53,7 +54,11 @@
     }
 
     scroller.addEventListener('scroll', () => {
-      scroller.classList.toggle('is-scrolled', scroller.scrollLeft > 2);
+      const { scrollLeft, scrollWidth, clientWidth } = scroller;
+      const limit = scrollWidth - clientWidth;
+      const limitShrank = limit < lastScrollLimit;
+      lastScrollLimit = limit;
+      scroller.classList.toggle('is-scrolled', scrollLeft > 2);
       // Chromium reports our own restore a frame later, possibly after a resize.
       // Recording it as user input would turn off right-edge following.
       if (restoring) {
@@ -61,14 +66,12 @@
         hover.update();
         return;
       }
-      const record = overview.homeActivityScrollRecord({
-        scrollLeft: scroller.scrollLeft, scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth
-      });
+      const record = overview.homeActivityScrollRecord({ scrollLeft, scrollWidth, clientWidth });
       // Widening the viewport can clamp an older week to the new right edge
-      // before ResizeObserver runs. Keep the offset for when it fits again.
-      const clamped = record?.followEnd && !state.homeActivityFollowEnd
-        && state.homeActivityScrollLeft !== null
-        && state.homeActivityScrollLeft >= scroller.scrollWidth - scroller.clientWidth;
+      // before ResizeObserver runs. Later moves at the same width are user
+      // input, even one pixel inside the follow-end threshold.
+      const clamped = limitShrank && record?.followEnd && !state.homeActivityFollowEnd
+        && state.homeActivityScrollLeft !== null && state.homeActivityScrollLeft >= limit;
       if (record && !clamped) {
         state.homeActivityScrollLeft = record.scrollLeft;
         state.homeActivityFollowEnd = record.followEnd;

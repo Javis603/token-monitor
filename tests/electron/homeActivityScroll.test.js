@@ -135,6 +135,19 @@ test('widening past a saved offset does not opt back into following the newest w
   assert.equal(f.state.homeActivityFollowEnd, true);
 });
 
+test('a small movement inside the end threshold after a clamp resumes following', () => {
+  const f = fixture();
+  f.settle();
+  f.userScroll(140);
+  f.resizeTo(580);
+  assert.equal(f.scroller.scrollLeft, 60);
+  f.userScroll(59);
+  assert.equal(f.state.homeActivityScrollLeft, 59);
+  assert.equal(f.state.homeActivityFollowEnd, true);
+  f.resizeTo(300);
+  assert.equal(f.scroller.scrollLeft, f.max());
+});
+
 test('Home activity heatmap records the next user scroll after a restore that Chromium clamps to a no-op', () => {
   const f = fixture();
   f.settle();
