@@ -10308,6 +10308,7 @@ function handleDocumentHoverLeave() {
 }
 
 let floatingBubbleDrag = null;
+let pendingBubbleDrop = null;
 
 function floatingBubblePointerOffset(event) {
   const rect = els.floatingBubbleTab?.getBoundingClientRect?.();
@@ -10336,12 +10337,13 @@ function finishFloatingBubbleDrag(pointerId) {
 
 function handleFloatingBubblePointerDown(event) {
   if (!state.floatingBubble.collapsed || event.button !== 0) return;
+  pendingBubbleDrop = null;
   clearHoverRevealTimer();
   floatingBubbleDrag = {
     pointerId: event.pointerId,
     startX: event.screenX,
     startY: event.screenY,
-    ...floatingBubblePointerOffset(event),
+    offset: floatingBubblePointerOffset(event),
     moved: false
   };
   els.floatingBubbleTab?.setPointerCapture?.(event.pointerId);
@@ -10351,19 +10353,39 @@ function handleFloatingBubblePointerDown(event) {
 function handleFloatingBubblePointerMove(event) {
   const drag = floatingBubbleDrag;
   if (!drag || drag.pointerId !== event.pointerId) return;
+  if (drag.native) return;
   const totalDx = event.screenX - drag.startX;
   const totalDy = event.screenY - drag.startY;
   if (!drag.moved && Math.hypot(totalDx, totalDy) < 4) return;
+  const firstMove = !drag.moved;
   drag.moved = true;
   els.floatingBubbleTab?.classList.add('dragging');
-  const move = window.tokenMonitor.moveFloatingBubble?.({
-    offsetX: drag.offsetX,
-    offsetY: drag.offsetY,
-    offsetRatioX: drag.offsetRatioX,
-    offsetRatioY: drag.offsetRatioY
-  });
-  move?.catch?.(() => {});
   event.preventDefault();
+  if (firstMove && event.pointerType === 'mouse' && state.appInfo?.platform === 'win32') {
+    drag.native = true;
+    window.tokenMonitor.dragWindowsBubble(drag.offset).catch(() => false).then(handled => {
+      if (pendingBubbleDrop === drag) {
+        pendingBubbleDrop = null;
+        if (!handled) moveBubbleToCursor(drag);
+        return;
+      }
+      if (floatingBubbleDrag !== drag) return;
+      drag.native = false;
+      if (handled) {
+        finishFloatingBubbleDrag(drag.pointerId);
+        suppressHoverRevealUntilReentry = true;
+      } else {
+        moveBubbleToCursor(drag);
+      }
+    });
+    return;
+  }
+  moveBubbleToCursor(drag);
+}
+
+function moveBubbleToCursor(drag) {
+  const move = window.tokenMonitor.moveFloatingBubble?.(drag.offset);
+  move?.catch?.(() => {});
 }
 
 function handleFloatingBubblePointerUp(event) {
@@ -10372,13 +10394,14 @@ function handleFloatingBubblePointerUp(event) {
   if (!drag.moved) window.tokenMonitor.expandFloatingBubble?.();
   else {
     suppressHoverRevealUntilReentry = true;
-    const move = window.tokenMonitor.moveFloatingBubble?.({
-      offsetX: drag.offsetX,
-      offsetY: drag.offsetY,
-      offsetRatioX: drag.offsetRatioX,
-      offsetRatioY: drag.offsetRatioY
-    });
-    move?.catch?.(() => {});
+    if (drag.native) {
+      // The button may already be up when main checks it. Save the release
+      // point now, before the cursor can move away during the IPC round trip.
+      drag.offset = { ...drag.offset, dropX: event.screenX, dropY: event.screenY };
+      pendingBubbleDrop = drag;
+    } else {
+      moveBubbleToCursor(drag);
+    }
   }
   event.preventDefault();
 }
