@@ -37,38 +37,23 @@ test('the anchor seed publishes through sendPush, not straight to the renderer',
 
 // The read-only rule itself is covered in tests/shared/usageTransform.test.js;
 // this pins that main hands the transform the real agent check and store.
-test('an external agent keeps anchor archive loading read-only', () => {
+test('anchor projection loads the local archive through the usage transform', () => {
   const start = main.indexOf('const usageTransform = createUsageTransform({');
   assert.ok(start >= 0, 'createUsageTransform call not found');
   const call = main.slice(start, main.indexOf('});', start));
   assert.match(call, /store: sessionUsageArchiveStore/);
-  assert.match(call, /isExternalAgentActive[,\n]/);
   const prime = functionSource('function primeLocalStatsFromAnchor(');
   assert.match(prime, /usageTransform\.ensureLoaded\(\)/);
 });
 
 test('only the seed waits for the renderer, so the deferral cannot queue up', () => {
-  const push = functionSource('function sendPush(');
-  // Live stats send directly. Deferring all of them would add a
-  // did-finish-load listener per frame while the renderer loads, and the
-  // renderer's own refreshStats() on init already covers what gets dropped.
-  assert.match(push, /if \(options\.deferToRenderer\)/);
-  assert.match(push, /else if \(mainWindow && !mainWindow\.isDestroyed\(\)\)/);
+  // visibleStatsDelta.test.js exercises delivery, including an overtaken seed.
   assert.equal((main.match(/deferToRenderer: true/g) || []).length, 1, 'exactly one caller may defer');
-  // The queued snapshot is only delivered while it is still what was published
-  // last; deferredWindowSend.test.js covers the behaviour.
-  assert.match(push, /latestStats === deferred/);
 });
 
-test('the seed runs before the collector and only on a cold start', () => {
-  const localCollector = functionSource('function startLocalCollector()');
-  const seedAt = localCollector.indexOf('primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner);');
-  const runtimeAt = localCollector.indexOf('createDeviceRuntime(');
-  assert.ok(seedAt >= 0, 'the seed has to run');
-  assert.ok(runtimeAt > seedAt, 'the seed has to land before the first scan starts');
-
+test('the seed only runs on a cold start and never replaces the last collected device', () => {
   // Without this guard a settings change would replace lastCollectedDevice with
-  // an anchor record carrying no limits, and initialLimits below reads from it.
+  // an anchor record carrying no limits, and the next runtime reads its initial limits from it.
   const prime = functionSource('function primeLocalStatsFromAnchor(');
   assert.match(prime, /if \(lastCollectedDevice\) return;/);
   assert.doesNotMatch(prime, /lastCollectedDevice =/);
@@ -105,7 +90,6 @@ test('untracking with only a Hub snapshot retries after the first complete scan'
     settings: { deviceId, clients: 'codex,claude', hubMode: 'client', sessionUsageArchiveEnabled: false },
     mode: 'sync',
     lastCollectedDevice: null,
-    isExternalAgentActive: () => false,
     localDeviceRecord: () => ({ deviceId, periods: { allTime: { sessions: {} } } })
   };
   vm.runInNewContext(

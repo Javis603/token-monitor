@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
@@ -776,11 +777,12 @@ test('session archive retention has its own setting separate from Trends', () =>
   assert.match(app, /window\.tokenMonitor\.getArchivedSessionCount\(\)/);
   assert.match(app, /sessionUsageArchiveEnabled === false[\s\S]{0,160}sessionArchivePaused/);
   assert.match(css, /\.session-archive-clear\s*\{[\s\S]*?width:\s*auto;[\s\S]*?font-size:\s*0\.625rem;/);
-  assert.match(main, /sessionUsageArchiveEnabled:\s*parseBoolean\(process\.env\.TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED,\s*true\)/);
+  assert.equal(desktopSettings().sessionUsageArchiveEnabled, true);
+  assert.equal(desktopSettings({ TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED: '0' }).sessionUsageArchiveEnabled, false);
   assert.doesNotMatch(main, /sessionUsageArchiveCount:/);
   assert.match(main, /settings\?\.sessionUsageArchiveEnabled === false/);
   assert.match(main, /ipcMain\.handle\('sessionUsageArchive:clear'/);
-  assert.match(agent, /TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED,\s*true\)/);
+  assert.match(agent, /TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED \?\? preferences\.sessionArchive,\s*true\)/);
   assert.match(preload, /clearSessionUsageArchive/);
   assert.doesNotMatch(app, /historyEnabled[\s\S]{0,120}sessionUsageArchiveEnabled|sessionUsageArchiveEnabled[\s\S]{0,120}historyEnabled/);
 });
@@ -870,7 +872,7 @@ test('the session context gauge has its own setting, separate from AI Tool Limit
   // The gauge is a session working budget, not a provider quota, so it must not
   // ride on the limits preference — and its default is `used`, matching the
   // readouts the clients themselves show.
-  assert.match(main, /sessionContextMetric: 'used'/);
+  assert.equal(desktopSettings().sessionContextMetric, 'used');
   assert.match(main, /function normalizeSessionContextMetric\(value, fallback = 'used'\)/);
   assert.match(main, /normalizeSessionContextMetric\(patch\.sessionContextMetric \?\? settings\.sessionContextMetric\)/);
   assert.match(app, /state\.settings\?\.sessionContextMetric !== 'remaining'/);

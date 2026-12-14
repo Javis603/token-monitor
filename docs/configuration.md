@@ -1,11 +1,12 @@
 # Configuration
 
-Token Monitor has two configuration surfaces:
+Choose the configuration method for your runtime.
 
 - **Widget (GUI)** — everything the desktop app does, configured from the `⚙` settings panel. This is the only surface most people need.
-- **`.env`** — for the headless agent and standalone hub, which have no UI.
+- **Headless agent** — run `npm run agent -- setup` in a terminal. See the [agent guide](headless-agent.md#configure).
+- **Environment variables or `.env`** — for unattended agents and the standalone hub.
 
-The widget reads `.env` values as *first-run defaults*; once you change a setting in the GUI, the saved value takes over. The agent and hub follow the precedence **CLI flag → env var (real or `.env`) → built-in default**.
+The widget reads `.env` values as *first-run defaults*; once you change a setting in the GUI, the saved value takes over. The agent and hub use **CLI flag → environment → project `.env` → saved agent settings (agent only) → built-in default**.
 
 ---
 
@@ -66,7 +67,7 @@ The `⇧` button in the title bar cycles the window behavior.
 
 ## Headless agent & hub (`.env`)
 
-The agent and hub have no UI. Configure them with a `.env` file in the project root (copy it from `.env.example`):
+For unattended configuration, use a `.env` file in the project root (copy it from `.env.example`):
 
 ```env
 TOKEN_MONITOR_HUB_URL=               # required in sync mode — Worker URL or http://<lan-ip>:17321
@@ -99,7 +100,7 @@ TOKEN_MONITOR_WORKBUDDY_LOCALE=       # headless only — en or zh
 
 Provider credentials (Grok, DeepSeek, Minimax, Copilot, GLM / GLM Team, Volcengine, Qoder, Command Code, WorkBuddy, Ollama, Kimi, Alibaba Token Plan, …) and proxy settings live in the same file. **`.env.example` is the complete, authoritative list** — start from it rather than copying keys by hand, since it stays in sync with the code. The desktop widget automatically reads the session owned by the local WorkBuddy app when that provider is enabled; the WorkBuddy token fields above remain only for headless/CLI deployments.
 
-The widget reads most settings as first-run defaults. WorkBuddy follows the same provider switch as other auto-detected integrations on macOS and Windows; Linux local-app monitoring is unsupported. Desktop users do not copy a token, and the WorkBuddy token fields above apply only to the headless agent/CLI. The agent and hub take a CLI flag over an env var over the built-in default.
+The widget reads most settings as first-run defaults. WorkBuddy follows the same provider switch as other auto-detected integrations on macOS and Windows; Linux local-app monitoring is unsupported. Desktop users do not copy a token, and the WorkBuddy token fields above apply only to the headless agent/CLI.
 
 **Hub storage.** Desktop Host stores `hub-devices.sqlite` in the app data directory. Standalone defaults to `data/devices.sqlite`. Keep the directory on a local writable filesystem, including the SQLite WAL and shared-memory files. Run one Hub per database. Stop the Hub before copying the database for backup, or use SQLite's online backup support.
 

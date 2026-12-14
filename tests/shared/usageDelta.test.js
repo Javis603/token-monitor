@@ -85,6 +85,21 @@ test('applyPeriodDelta adds the today delta to totals and per-client/model maps 
   assert.deepEqual(result.modelOutputs, { 'claude-opus-4-8': 155, 'gpt-5.5': 55 });
 });
 
+test('only the period capability flags use boolean deltas, even when breakdown names overlap', () => {
+  const sample = tokens => period({
+    models: { client: tokens, sessionId: tokens, throughput: tokens },
+    clientModels: { capabilities: { throughput: tokens } },
+    projects: { throughput: { label: 'Throughput', tokens, clients: { claude: tokens } } }
+  });
+  const anchor = sample(10);
+  anchor.capabilities.throughput = false;
+  const result = applyPeriodDelta(sample(40), sample(15), anchor);
+  assert.equal(result.capabilities.throughput, false);
+  assert.deepEqual(result.models, sample(45).models);
+  assert.equal(result.clientModels.capabilities.throughput, 45);
+  assert.deepEqual(result.projects.throughput, sample(45).projects.throughput);
+});
+
 test('applyPeriodDelta covers session-level cache and reasoning token fields', () => {
   const baseMonth = period({
     sessions: {

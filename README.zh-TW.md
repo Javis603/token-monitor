@@ -407,7 +407,7 @@ npx wrangler deploy
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci
-cp .env.example .env              # 設定 TOKEN_MONITOR_HUB_URL、TOKEN_MONITOR_SECRET 與不重複的 TOKEN_MONITOR_DEVICE_ID
+npm run agent -- setup            # 設定這台裝置
 npm run agent                     # 持續執行
 ```
 
@@ -482,7 +482,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
 設定分兩處，日常使用只需要前者：
 
 - **小工具（GUI）**——點右下角的 `⚙` 開啟，分區依序為：一般（語言、登入啟動、更新、網路代理）、主畫面（檢視排序、首頁模組、預設用量範圍與顯示幣別）、視窗（視窗行為、選單列與懸浮小窗排版、托盤模式、側邊欄與瀏海面板、快捷鍵）、外觀（主題、玻璃、文字大小與顏色）、採集（追蹤的工具、採集頻率、保留已刪除會話用量、WSL 掃描、資料匯出、模型別名與單價）、AI 工具額度（供應商選擇、額度與憑證）、訂閱資料（方案、續費、自訂服務、儲值與 API 價值）、多裝置同步（同步方式、已儲存的 Hub、裝置地圖與額外同步）、外掛（實驗性）。標題列的 `⇧` 鈕可循環切換視窗行為。
-- **無頭代理與 hub**——沒有 UI，用專案根目錄的 `.env` 設定（從 `.env.example` 複製）；優先序為 CLI 旗標 → 環境變數 → 內建預設。詳見 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)。
+- **無頭代理與 hub** — 執行 `npm run agent -- setup` 設定代理。兩者都支援環境變數與專案根目錄的 `.env`。詳見 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)。
 
 每一項設定與所有環境變數的完整說明，請見[設定參考文件](docs/configuration.md)。
 

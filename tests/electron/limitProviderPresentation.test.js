@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const { rendererStyles } = require('../helpers/rendererStyles');
 const uploadedIcon = require('../fixtures/subscriptionIcon');
 const vm = require('node:vm');
@@ -1032,7 +1033,7 @@ test('limit percent tray mode renders provider icons into a generated tray image
   assert.match(maybeUpdateBarsIcon, /TokenMonitorTrayText\.isGeneratedTrayIconMode\(mode\)/);
   assert.match(maybeUpdateBarsIcon, /edgeDockAvailable\(\) && state\.settings\?\.edgeDockEnabled === true\) edgeDockComposer\?\.render\(\)/);
   assert.match(maybeUpdateBarsIcon, /state\.settings\?\.notchEnabled === true\) notchItemsComposer\?\.render\(\)/);
-  assert.match(maybeUpdateBarsIcon, /trayDataUrlForMode\(mode, 44, colors, \{ trayInk: true \}\)/);
+  assert.match(maybeUpdateBarsIcon, /trayDataUrlForMode\(mode, 44, colors, \{ trayInk: true, skipCustomFrame \}\)/);
   // The tray ink must come from the platform-aware helper, not the app theme:
   // macOS needs the black its template inversion expects, while a dark Windows
   // taskbar needs light ink or the icon disappears into it.
@@ -1047,14 +1048,13 @@ test('limit percent tray mode renders provider icons into a generated tray image
   assert.match(updateTrayDisplay, /const limitText = formatTrayText/);
   assert.match(updateTrayDisplay, /trayImageMode[\s\S]*?\? '' : limitText/);
   assert.match(main, /if \(dataUrl === null\) \{[\s\S]*?delete providerTrayIcons\[id\]/);
-  assert.match(main, /if \(shouldUseTemplateTrayIcon\(id, process\.platform, settings\?\.showTrayProviderBadge\)\) sized\.setTemplateImage\(true\)/);
   assert.doesNotMatch(main, /process\.platform === 'darwin'\) sized\.setTemplateImage\(true\)/);
 });
 
 test('hidden Settings keeps the custom tray clock running without refreshing composer DOM', async () => {
   const app = readRendererFile('app.js');
   const syncClock = functionBody(app, 'syncCustomTrayClockTimer', 'refreshTrayComposers');
-  const maybeUpdateBarsIcon = `async ${functionBody(app, 'maybeUpdateBarsIcon', 'loadImage')}`;
+  const maybeUpdateBarsIcon = functionBody(app, 'customTrayFrame', 'trayComposerProviderIcon');
   const intervals = [];
   let bubbleRenders = 0;
   let scheduledRenders = 0;
@@ -1096,14 +1096,72 @@ test('hidden Settings keeps the custom tray clock running without refreshing com
   assert.equal(scheduledRenders, 1);
 });
 
+test('macOS tray skips unchanged resolved pixels and coalesces burst updates to the latest reading', async () => {
+  const app = readRendererFile('app.js');
+  const bitmapCode = functionBody(app, 'customTrayFrame', 'trayComposerProviderIcon');
+  const providerCode = functionBody(app, 'customTrayItemProvider', 'renderCustomTrayItemCanvas');
+  const timers = new Map();
+  const written = [];
+  let now = 0;
+  let paintCount = 0;
+  let timerId = 0;
+  const rate = { type: 'text', metric: 'liveTokenRate', fontStyle: 'normal', text: '40 tok/s', available: true };
+  const icon = { type: 'icon', provider: 'codex' };
+  const context = {
+    isSettingsSurfaceVisible: () => false,
+    syncTrayProviderIconDemand() {},
+    syncCustomTrayClockTimer() {},
+    trayLayoutApi: { liveTokenRateItems: () => [rate] },
+    trayProviderImages: {},
+    state: { appInfo: { platform: 'darwin' }, settings: { trayContent: 'custom', trayCustomLayout: {} } },
+    performance: { now: () => now },
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, due: now + delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    window: {
+      TokenMonitorTrayText: require('../../src/shared/trayText'),
+      tokenMonitor: { async setTrayIcons(icons) { written.push(icons.custom); } }
+    },
+    trayDataUrlForMode(_mode, _size, _colors, options) {
+      if (options.skipCustomFrame?.([icon, rate], false)) return undefined;
+      paintCount++;
+      return rate.text;
+    }
+  };
+  const update = vm.runInNewContext(`${providerCode}\n${bitmapCode}\nmaybeUpdateBarsIcon`, context);
+  await update({ coalesceLiveRate: true });
+  rate.liveTokenRate = { speed: 40.1 };
+  await update();
+  assert.equal(paintCount, 1, 'new accounting metadata with the same ink does not touch the canvas');
+  assert.deepEqual(written, ['40 tok/s']);
+
+  now = 100;
+  rate.text = '42 tok/s';
+  await update({ coalesceLiveRate: true });
+  now = 500;
+  rate.text = '50 tok/s';
+  await update({ coalesceLiveRate: true });
+  assert.equal(paintCount, 1);
+  assert.equal(timers.size, 1);
+  const [id, { callback, due }] = [...timers][0];
+  assert.equal(due, 1000);
+  timers.delete(id);
+  now = due;
+  callback();
+  assert.deepEqual(written, ['40 tok/s', '50 tok/s']);
+
+  context.trayProviderImages.codex = {};
+  await update();
+  rate.available = false;
+  await update();
+  assert.equal(paintCount, 4, 'an arriving provider mark and the idle ink each invalidate the frame immediately');
+});
+
 test('provider tray badges are opt-in and keep monochrome assets visible', () => {
   const app = readRendererFile('app.js');
   const html = readRendererFile('index.html');
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const defaults = functionBody(main, 'defaultSettings', 'normalizeCollectionMode');
   const providerImage = functionBody(app, 'providerImageToPngDataUrl', 'deliverTrayProviderIcons');
 
-  assert.match(defaults, /showTrayProviderBadge:\s*false/);
+  assert.equal(desktopSettings().showTrayProviderBadge, false);
   assert.match(html, /<input id="showTrayProviderBadgeInput" type="checkbox" \/>/);
   assert.match(html, /data-i18n="settings\.display\.trayProviderBadge"/);
   assert.match(app, /showTrayProviderBadgeInput: document\.getElementById\('showTrayProviderBadgeInput'\)/);
@@ -1514,7 +1572,7 @@ test('Codex renders Monthly quota and manual reset credits below rolling windows
   assert.match(renderProviderWindows, /if \(!session && !monthly\) weeklyNode\.classList\.add\('limit-window-wide'\);/);
   assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, monthly\), monthly, color, 0\.68\)/);
   assert.match(renderProviderWindows, /monthlyNode\.classList\.add\('limit-window-wide'\);/);
-  assert.match(main, /showCodexAdditionalLimits: true/);
+  assert.equal(desktopSettings().showCodexAdditionalLimits, true);
   assert.match(main, /showCodexAdditionalLimits = parseBoolean\(merged\.showCodexAdditionalLimits, true\)/);
   assert.match(main, /showCodexAdditionalLimits: parseBoolean\(patch\.showCodexAdditionalLimits \?\? settings\.showCodexAdditionalLimits, true\)/);
   // The edge dock builds the same rows from the same view, so the preference
@@ -2681,7 +2739,6 @@ test('OpenCode local DB fallback is off by default', () => {
   const app = readRendererFile('app.js');
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
   const renderList = functionBody(app, 'limitProviderSettingsList', 'onToolTrackingToggle');
-  const defaults = functionBody(main, 'defaultSettings', 'normalizeCollectionMode');
   const updateHandler = main.slice(
     main.indexOf("ipcMain.handle('settings:update'"),
     main.indexOf("ipcMain.handle('settings:openConfig'")
@@ -2721,7 +2778,7 @@ test('OpenCode local DB fallback is off by default', () => {
   const input = settingsContext.result?.children?.[0]?.children?.[1];
   assert.equal(input?.checked, false);
 
-  assert.match(defaults, /opencodeLocalLimitsEnabled:\s*false/);
+  assert.equal(desktopSettings().opencodeLocalLimitsEnabled, false);
   assert.match(updateHandler, /opencodeLocalLimitsEnabled:\s*parseBoolean\(patch\.opencodeLocalLimitsEnabled \?\? settings\.opencodeLocalLimitsEnabled, false\)/);
 });
 
@@ -4049,7 +4106,7 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
 test('the settings row is titled by account and carries the plan name in its meta', () => {
   const app = readRendererFile('app.js');
   const accountLabel = functionBody(app, 'subscriptionRowAccountLabel', 'subscriptionRowMeta');
-  const title = `${accountLabel}\n${functionBody(app, 'subscriptionRecordTitle', 'subscriptionRecordDetail')}`;
+  const title = `${accountLabel}\n${functionBody(app, 'subscriptionRecordTitle', 'subscriptionRowAccountLabel')}`;
   const meta = functionBody(app, 'subscriptionRowMeta', 'subscriptionSettingsGroupLabel');
 
   // The service heading above the rows names the provider, so a row leads with

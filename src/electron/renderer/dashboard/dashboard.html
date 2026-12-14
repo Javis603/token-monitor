@@ -67,6 +67,7 @@
                   <option value="stagger" data-i18n="dashboard.settings.flowModeStagger">Staggered</option>
                 </select>
               </div>
+              <label class="checkbox-label settings-item"><span class="settings-item-text" data-i18n="dashboard.settings.flowTooltips">Live Flow hover details</span><input type="checkbox" id="dashShowFlowTooltips"></label>
             </section>
             <section class="dash-settings-group" aria-labelledby="dashAppearanceTitle">
               <h3 id="dashAppearanceTitle" class="settings-group-header" data-i18n="settings.appearance.title">Appearance</h3>
@@ -242,6 +243,10 @@
                     <h2 class="dash-section-title" data-i18n="dashboard.breakdown.title">Attribution</h2>
                     <span id="dashBreakdownSummary" class="dash-surface-sub"></span>
                   </div>
+                  <div class="seg seg--sm" data-control="breakdownMetric">
+                    <button type="button" class="seg-btn active" data-sort="tokens" aria-pressed="true" data-i18n="dashboard.heatmap.tokens">Tokens</button>
+                    <button type="button" class="seg-btn" data-sort="cost" aria-pressed="false" data-i18n="dashboard.heatmap.cost">Cost</button>
+                  </div>
                   <div class="seg seg--sm" data-control="breakdownMode">
                     <button type="button" class="seg-btn active" data-bd="both" aria-pressed="true" data-i18n="dashboard.breakdown.all">All</button>
                     <button type="button" class="seg-btn" data-bd="client" aria-pressed="false" data-i18n="dashboard.breakdown.tools">Tools</button>
@@ -374,6 +379,7 @@
     <script src="../subscriptionEditor.js"></script>
     <script src="subscriptionsDrawer.js"></script>
     <script src="subscriptionsView.js"></script>
+    <script src="../../../shared/dashboardUsage.js"></script>
     <script src="dashboardModel.js"></script>
     <script src="activitySkyline3d.js"></script>
     <script src="topologyBeams.js"></script>

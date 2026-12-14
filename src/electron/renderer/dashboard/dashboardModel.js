@@ -6,6 +6,7 @@
   /** @type {any} */
   const win = root;
   const api = factory(
+    isNode ? require('../../../shared/dashboardUsage') : win?.TokenMonitorDashboardUsage,
     isNode ? require('../usageCharts') : win?.TokenMonitorUsageCharts,
     isNode ? require('../../../shared/vendorPresentation') : win?.TokenMonitorVendorPresentation,
     isNode ? require('../../../shared/deviceKind') : win?.TokenMonitorDeviceKind,
@@ -26,7 +27,8 @@
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorDashboardModel = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard */ function createDashboardModelApi(
+})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard */ function createDashboardModelApi(
+  dashboardUsage,
   usageCharts,
   vendorPresentation,
   deviceKindApi,
@@ -45,6 +47,8 @@
   sessionRowsApi,
   reasonixSessionGuard
 ) {
+  const { summarizeHeroActivity, computeTokenAnatomy } = dashboardUsage;
+
   /** @param {unknown} value */
   function n(value) {
     const parsed = Number(value);
@@ -102,12 +106,10 @@
   }
 
   /** @param {any} device @param {string} periodKey */
-  function deviceProjectRollup(device, periodKey) {
-    const projects = device?.periods?.[periodKey]?.projects;
-    if (!projects || Object.keys(projects).length === 0) return undefined;
-    if (n(device.periodProjectsOmitted?.[periodKey]) > 0) return undefined;
-    if (periodKey === 'allTime' && (device.allTimeProjectsOmitted || device.allTimeProjectsIncomplete)) return undefined;
-    return projects;
+  function deviceProjectsIncomplete(device, periodKey) {
+    if (n(device.periodProjectsOmitted?.[periodKey]) > 0) return true;
+    return periodKey === 'allTime' && Boolean(device.allTimeProjectsOmitted || device.allTimeProjectsIncomplete
+      || (device.projectsEnabled === false && device.periods?.allTime?.totalTokens > 0));
   }
 
   /** @param {string} client */
@@ -707,103 +709,6 @@
   }
 
   /**
-   * History owns these metrics. Sum each device's calendar selection before
-   * combining devices, since a fleet may be on both sides of midnight.
-   *
-   * @param {Array<{ history: any, range?: { start: string, end: string } | null, empty?: boolean, liveUsageDay?: string }>} sources
-   * @param {string} periodKey
-   */
-  function summarizeHeroActivity(sources, periodKey) {
-    /** @type {any[]} */
-    const rows = [];
-    for (const { history, range, empty, liveUsageDay } of sources) {
-      if (periodKey === 'allTime') {
-        if (history?.summary) rows.push(history.summary);
-        else if (!empty) rows.push(null);
-        continue;
-      }
-      const selected = range && history?.daily?.filter((/** @type {any} */ row) =>
-        row.date >= range.start && row.date <= range.end);
-      if (range && liveUsageDay && liveUsageDay >= range.start && liveUsageDay <= range.end
-        && !selected?.some((/** @type {any} */ row) => row.date === liveUsageDay)) {
-        return { activeTimeMs: null, messages: null };
-      }
-      if (selected?.length) rows.push(...selected);
-      else if (!empty) rows.push(null);
-    }
-
-    /** @param {'activeTimeMs' | 'messages'} field */
-    const sum = (field) => rows.length && rows.every(row => Number.isFinite(row?.[field]))
-      ? rows.reduce((total, row) => total + Math.max(0, row[field]), 0)
-      : null;
-    return { activeTimeMs: sum('activeTimeMs'), messages: sum('messages') };
-  }
-
-  /**
-   * Fail-closed Token Anatomy breakdown (`cacheRead`, `cacheWrite`, `cacheMiss`, `output`, `unclassified`).
-   * Never absorbs `unclassifiedTokens` into cache-miss/prompt input.
-   *
-   * @param {any} periodData
-   * @param {any[]} [dailyFallback]
-   */
-  function computeTokenAnatomy(periodData, dailyFallback = []) {
-    let totalTokens = Math.max(0, n(periodData?.totalTokens));
-    let cacheRead = Math.max(0, n(periodData?.cacheReadTokens));
-    let cacheWrite = Math.max(0, n(periodData?.cacheWriteTokens));
-    let output = Math.max(0, n(periodData?.outputTokens));
-    let unclassified = Math.max(0, n(periodData?.unclassifiedTokens));
-
-    if (!periodData && Array.isArray(dailyFallback) && dailyFallback.length > 0) {
-      for (const d of dailyFallback) {
-        totalTokens += Math.max(0, n(d?.tokens));
-        output += Math.max(0, n(d?.outputTokens));
-        cacheRead += Math.max(0, n(d?.cacheReadTokens));
-        cacheWrite += Math.max(0, n(d?.cacheWriteTokens));
-        unclassified += Math.max(0, n(d?.unclassifiedTokens));
-      }
-      if (cacheRead === 0 && cacheWrite === 0 && output === 0 && totalTokens > 0) {
-        unclassified = totalTokens;
-      }
-    } else if (periodData?.capabilities?.tokenComponents === false && periodData.unclassifiedTokens == null) {
-      // Older periods may flag incomplete components without counting the unknown portion.
-      unclassified = Math.max(0, totalTokens - cacheRead - cacheWrite - output);
-    }
-
-    const accounted = cacheRead + cacheWrite + output + unclassified;
-    const explicitInput = periodData?.inputTokens != null ? Math.max(0, n(periodData.inputTokens)) : null;
-    const cacheMiss = explicitInput != null
-      ? Math.max(0, explicitInput - cacheRead - cacheWrite)
-      : Math.max(0, totalTokens - accounted);
-
-    const denominator = totalTokens > 0 ? totalTokens : Math.max(1, cacheRead + cacheWrite + cacheMiss + output + unclassified);
-    const cachePromptDenominator = cacheRead + cacheWrite + cacheMiss;
-    const cacheHitRate = cachePromptDenominator > 0 ? Math.max(0, Math.min(1, cacheRead / cachePromptDenominator)) : null;
-
-    const rawSegments = [
-      { key: 'cacheRead', labelKey: 'dashboard.tooltip.inputCacheHit', tokens: cacheRead },
-      { key: 'cacheWrite', labelKey: 'dashboard.anatomy.cacheWrite', tokens: cacheWrite },
-      { key: 'cacheMiss', labelKey: 'dashboard.tooltip.inputCacheMiss', tokens: cacheMiss },
-      { key: 'output', labelKey: 'dashboard.tooltip.output', tokens: output },
-      { key: 'unclassified', labelKey: 'dashboard.tooltip.unclassified', tokens: unclassified }
-    ];
-
-    const segments = rawSegments
-      .filter((s) => s.tokens > 0)
-      .map((s) => ({ ...s, share: s.tokens / denominator }));
-
-    return {
-      totalTokens,
-      cacheRead,
-      cacheWrite,
-      cacheMiss,
-      output,
-      unclassified,
-      cacheHitRate,
-      segments
-    };
-  }
-
-  /**
    * Computes Token Anatomy from a `session:getDetail` IPC payload (`totals` + `exchanges[].tokens`).
    * In `sessionDetail.js`, each exchange's `tokens.input` is already uncached prompt input
    * (excluding `cacheRead` and `cacheWrite`).
@@ -843,6 +748,101 @@
     });
   }
 
+  /** @param {any} group */
+  function computeSessionGroupAnatomy(group) {
+    let totalTokens = 0;
+    let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
+    let outputTokens = 0;
+    for (const member of group.groupRows) {
+      // A zero-usage carryover may still have last period's raw counters.
+      if (!member.totalTokens) continue;
+      const raw = member.raw;
+      // Session input excludes cached tokens. Reconcile each member separately
+      // so an overcount cannot mask missing components on another member.
+      const read = n(raw?.cacheReadTokens);
+      const write = n(raw?.cacheWriteTokens);
+      const output = n(raw?.outputTokens);
+      if (n(raw?.inputTokens) + read + write + output !== member.totalTokens) return null;
+      totalTokens += member.totalTokens;
+      cacheReadTokens += read;
+      cacheWriteTokens += write;
+      outputTokens += output;
+    }
+    if (!totalTokens || totalTokens !== group.totalTokens) return null;
+    return computeTokenAnatomy({ totalTokens, cacheReadTokens, cacheWriteTokens, outputTokens });
+  }
+
+  /** @param {any} workspace @param {any[]} sessions */
+  function workspaceMembers(workspace, sessions) {
+    const key = projectRowsApi.canonicalProjectKey(workspace.name);
+    if (!key || !workspace.tokens) return [];
+    // The overview already scopes sessions to the current period and device.
+    // A parent and its agents can belong to different workspaces.
+    const groupRows = [];
+    for (const session of sessions) {
+      for (const member of session.groupRows || [session]) {
+        if (projectRowsApi.canonicalProjectKey(member.projectLabel) === key) groupRows.push(member);
+      }
+    }
+    return groupRows;
+  }
+
+  /** @param {any} workspace @param {any[]} sessions */
+  function computeWorkspaceAnatomy(workspace, sessions) {
+    return computeSessionGroupAnatomy({ groupRows: workspaceMembers(workspace, sessions), totalTokens: workspace.tokens });
+  }
+
+  /** @param {any} workspace @param {any[]} sessions */
+  function workspaceModelRows(workspace, sessions) {
+    let models = workspace.modelTokens;
+    // Live Flow may have a session-only hub before its workspace rollup arrives.
+    // Use the same per-session bounds as the workspace list in that case.
+    if (!models) {
+      const members = workspaceMembers(workspace, sessions);
+      const [row] = projectRowsApi.projectRowsForPeriod({ sessions: members });
+      models = row?.modelTokens;
+    }
+    return buildModelRows({ models }, [], workspace.tokens);
+  }
+
+  /** @param {any} period @param {'client'|'model'} kind @param {string} id */
+  function attributionAnatomy(period, kind, id) {
+    const totals = { totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, unclassifiedTokens: 0 };
+    for (const [key, tokens] of Object.entries(period?.[kind + 's'] || {})) {
+      if ((kind === 'client' ? canonicalClientKey(key) : key) !== id) continue;
+      const parts = fixedPeriodRanges.attributionComponents(period, kind, key, tokens);
+      totals.totalTokens += n(tokens);
+      totals.cacheReadTokens += parts.cacheReadTokens;
+      totals.cacheWriteTokens += parts.cacheWriteTokens;
+      totals.outputTokens += parts.outputTokens;
+      totals.unclassifiedTokens += parts.unclassifiedTokens;
+    }
+    return computeTokenAnatomy(totals);
+  }
+
+  /** @param {any} session @param {string} periodKey @param {string} kind @param {string} id @returns {number} */
+  function attributedTokens(session, periodKey, kind, id) {
+    // A live group may contain a resumed member carrying historical model totals.
+    if (session.groupRows) {
+      return session.groupRows.reduce((/** @type {number} */ sum, /** @type {any} */ member) =>
+        sum + attributedTokens(member, periodKey, kind, id), 0);
+    }
+    if (session.sourcePeriodKey && session.sourcePeriodKey !== periodKey) return 0;
+    return kind === 'client' ? (session.client === id ? session.totalTokens : 0)
+      : n(ownValue(session.models, id));
+  }
+
+  /** @param {any} overview @param {string} kind @param {string} id */
+  function attributionSessions(overview, kind, id) {
+    const matches = [];
+    for (const session of overview.sessions) {
+      const tokens = attributedTokens(session, overview.periodKey, kind, id);
+      if (tokens > 0) matches.push({ key: session.key, title: session.title, tokens });
+    }
+    return matches.sort((a, b) => b.tokens - a.tokens);
+  }
+
   /**
    * Builds ranked tool (client) breakdown rows for a period (or daily series fallback).
    *
@@ -853,15 +853,17 @@
   function buildToolRows(periodData, dailyFallback, totalTokens) {
     /** @type {Record<string, { tokens: number, cost: number, unpricedTokens: number }>} */
     const map = {};
-    if (periodData?.clients) {
+    if (periodData?.clients || periodData?.clientCosts) {
       const foldedTokens = foldClientNumbers(periodData.clients);
       const foldedCosts = foldClientNumbers(periodData.clientCosts);
       const foldedUnpriced = foldClientNumbers(periodData.clientUnpricedTokens);
-      for (const [id, tokens] of Object.entries(foldedTokens)) {
-        if (tokens <= 0) continue;
+      for (const id of new Set([...Object.keys(foldedTokens), ...Object.keys(foldedCosts)])) {
+        const tokens = n(foldedTokens[id]);
+        const cost = n(foldedCosts[id]);
+        if (!tokens && !cost) continue;
         map[id] = {
           tokens,
-          cost: Math.max(0, n(foldedCosts[id])),
+          cost,
           unpricedTokens: Math.max(0, n(foldedUnpriced[id]))
         };
       }
@@ -870,7 +872,7 @@
         for (const [rawId, v] of Object.entries(d?.perClient || {})) {
           const id = canonicalClientKey(rawId);
           const tokens = Math.max(0, n(/** @type {any} */ (v)?.tokens));
-          if (!id || tokens <= 0) continue;
+          if (!id || (tokens <= 0 && !(v?.cost > 0))) continue;
           if (!map[id]) map[id] = { tokens: 0, cost: 0, unpricedTokens: 0 };
           map[id].tokens += tokens;
           map[id].cost += Math.max(0, n(/** @type {any} */ (v)?.cost));
@@ -923,13 +925,14 @@
   function buildModelRows(periodData, dailyFallback, totalTokens) {
     /** @type {Record<string, { tokens: number, cost: number, unpricedTokens: number }>} */
     const map = {};
-    if (periodData?.models) {
-      for (const [model, rawTokens] of Object.entries(periodData.models)) {
-        const tokens = Math.max(0, n(rawTokens));
-        if (!model || tokens <= 0) continue;
+    if (periodData?.models || periodData?.modelCosts) {
+      for (const model of new Set([...Object.keys(periodData.models || {}), ...Object.keys(periodData.modelCosts || {})])) {
+        const tokens = Math.max(0, n(periodData.models?.[model]));
+        const cost = Math.max(0, n(periodData.modelCosts?.[model]));
+        if (!model || (!tokens && !cost)) continue;
         map[model] = {
           tokens,
-          cost: Math.max(0, n(periodData.modelCosts?.[model])),
+          cost,
           unpricedTokens: Math.max(0, n(periodData.modelUnpricedTokens?.[model]))
         };
       }
@@ -937,7 +940,7 @@
       for (const d of dailyFallback || []) {
         for (const [model, v] of Object.entries(d?.perModel || {})) {
           const tokens = Math.max(0, n(/** @type {any} */ (v)?.tokens));
-          if (!model || tokens <= 0) continue;
+          if (!model || (tokens <= 0 && !(v?.cost > 0))) continue;
           if (!map[model]) map[model] = { tokens: 0, cost: 0, unpricedTokens: 0 };
           map[model].tokens += tokens;
           map[model].cost += Math.max(0, n(/** @type {any} */ (v)?.cost));
@@ -1531,12 +1534,14 @@
 
     let scopedPeriod = aggregatePeriod;
     let scopedRollupDevice = null;
+    let projectsIncomplete = projectRowsApi.projectBreakdownIncomplete(stats, periodKey);
     if (selectedDeviceId !== 'all') {
       const device = (stats?.devices || []).find((/** @type {any} */ item) =>
         String(item.deviceId || item.id || '').trim() === selectedDeviceId);
       if (isDevicePeriodExpired(device, periodKey, nowMs)) return [];
-      const deviceProjects = deviceProjectRollup(device, periodKey);
-      if (deviceProjects) scopedRollupDevice = device;
+      if (device) projectsIncomplete = deviceProjectsIncomplete(device, periodKey);
+      const deviceProjects = projectsIncomplete ? undefined : device?.periods?.[periodKey]?.projects;
+      if (deviceProjects && Object.keys(deviceProjects).length) scopedRollupDevice = device;
       const filteredSessions = Object.fromEntries(
         Object.entries(aggregatePeriod.sessions || {})
           .filter(([, s]) => resolveOwnedSessionDeviceId(s, { isNativeLocal: false, localId, synced }) === selectedDeviceId)
@@ -1552,6 +1557,7 @@
 
     const rows = projectRowsApi.projectRowsForPeriod(scopedPeriod, {
       clientKey: canonicalClientKey,
+      allowSessionModelAttribution: !projectsIncomplete,
       clientColors: clientColorsMap,
       clientLabels: clientCatalog?.CLIENT_LABELS || {},
       modelColor,
@@ -1579,7 +1585,7 @@
       const activeWorkspaces = new Set();
       /** @param {any} entry */
       const recordMemberDevice = (entry) => {
-        const memberLabel = String(entry?.projectLabel || '').trim().toLowerCase();
+        const memberLabel = projectRowsApi.canonicalProjectKey(entry?.projectLabel);
         if (!memberLabel) return;
         const meta = metaFor(memberLabel);
         const confirmedDevId = resolveOwnedSessionDeviceId(entry, {
@@ -1613,7 +1619,7 @@
     const maxTokens = rows[0]?.value || 1;
     const totalTokens = rows.reduce(/** @param {number} sum @param {any} r */ (sum, r) => sum + n(r.value), 0) || 1;
     return rows.map(/** @param {any} row */ (row) => {
-      const meta = metaByProject.get(String(row.name || '').trim().toLowerCase());
+      const meta = metaByProject.get(row.key);
       return {
         ...row,
         // Marks are the bar's legend: same attribution, same colours, and
@@ -2294,8 +2300,8 @@
     const flowMode = options.flowMode === 'stagger' ? 'stagger' : 'sync';
     const fleet = overview?.fleet || {};
     const hero = overview?.hero || {};
-    const tools = Array.isArray(overview?.tools) ? overview.tools : [];
-    const models = Array.isArray(overview?.models) ? overview.models : [];
+    const tools = Array.isArray(overview?.tools) ? overview.tools.filter(row => row.tokens > 0) : [];
+    const models = Array.isArray(overview?.models) ? overview.models.filter(row => row.tokens > 0) : [];
     const sessions = Array.isArray(overview?.sessions) ? overview.sessions : [];
     const workspaces = Array.isArray(overview?.workspaces) ? overview.workspaces : [];
     const workspaceFlowOffsets = options.workspaceFlowOffsets ?? new Map();
@@ -2430,14 +2436,14 @@
       /** @type {Map<string, any>} */
       const wsLookup = new Map();
       for (const ws of workspaces) {
-        const nameKey = String(ws?.name || '').trim().toLowerCase();
+        const nameKey = projectRowsApi.canonicalProjectKey(ws?.name);
         if (nameKey && !wsLookup.has(nameKey)) wsLookup.set(nameKey, ws);
       }
 
       /** @param {any} s */
       const sessionHubKey = (s) => {
-        const label = String(s?.projectLabel || '').trim();
-        return label ? `ws:${label.toLowerCase()}` : '';
+        const key = projectRowsApi.canonicalProjectKey(s?.projectLabel);
+        return key ? `ws:${key}` : '';
       };
 
       // Rank workspace hubs across all sessions/workspaces in scope by live activity then volume.
@@ -2453,7 +2459,7 @@
           const hubId = sessionHubKey(member);
           if (!hubId) continue;
           const label = String(member?.projectLabel || '').trim();
-          const ws = label ? wsLookup.get(label.toLowerCase()) : null;
+          const ws = wsLookup.get(projectRowsApi.canonicalProjectKey(label));
           let hub = candidateHubs.get(hubId);
           if (!hub) {
             hub = {
@@ -2514,7 +2520,7 @@
       for (const ws of workspaces) {
         const label = String(ws?.name || '').trim();
         if (!label) continue;
-        const hubId = `ws:${label.toLowerCase()}`;
+        const hubId = `ws:${projectRowsApi.canonicalProjectKey(label)}`;
         if (!candidateHubs.has(hubId)) {
           candidateHubs.set(hubId, {
             id: hubId,
@@ -2556,14 +2562,13 @@
         .filter((s) => memberHubKeys(s).some(/** @param {string} key */ key => !key || visibleHubSet.has(key)))
         .slice(0, maxEndpoints)
         .map((s) => {
-          const epDeviceId = resolveSessionDeviceId(s);
-          const memberDeviceIds = Array.isArray(s.groupRows) && s.groupRows.length > 0
-            ? Array.from(new Set(s.groupRows.map((/** @type {any} */ m) => resolveSessionDeviceId(m)).filter(Boolean)))
-            : (epDeviceId ? [epDeviceId] : []);
+          // Unknown owners disqualify the group label but not individual edges.
+          const owners = new Set((s.groupRows?.length ? s.groupRows : [s]).map(resolveSessionDeviceId));
+          const memberDeviceIds = Array.from(owners).filter(Boolean);
           return {
             id: String(s.key),
             hubId: memberHubKeys(s).find(/** @param {string} key */ key => visibleHubSet.has(key)) || '',
-            deviceId: epDeviceId,
+            deviceId: owners.size === 1 ? memberDeviceIds[0] || '' : '',
             memberDeviceIds,
             title: String(s.title || s.sessionId || s.key),
             client: String(s.client || ''),
@@ -3297,8 +3302,14 @@
     summarizeDaily,
     buildFleetModel,
     selectScopedHistory,
+    attributionAnatomy,
+    attributionSessions,
+    attributedTokens,
     computeTokenAnatomy,
     computeSessionDetailAnatomy,
+    computeSessionGroupAnatomy,
+    computeWorkspaceAnatomy,
+    workspaceModelRows,
     buildToolRows,
     buildModelRows,
     buildQuotaAccounts,

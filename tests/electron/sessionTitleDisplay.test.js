@@ -89,8 +89,8 @@ test('saving the title preference immediately republishes Today and Home data fr
     projectLimitStatsForDisplay: value => value,
     migrateCodexAdditionalLimits: noop, scheduleMacWidgetSnapshot: noop, captureMacWidgetProducerOwner: noop, pluginRuntime: null,
     repaintDockSurfaces: noop, updateTrayDisplay: noop,
-    rendererSnapshots: { stamp: (_raw, value) => value }, rendererStats: value => value,
-    fingerprintStats: () => null,
+    ...require('../../src/electron/statsDelivery.mts'),
+    rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     lastRendererStatsFingerprint: null,
     mainWindowStatsPushWanted: () => true,
     pushSettingsToRenderer() { events.push('settings'); },
@@ -99,7 +99,8 @@ test('saving the title preference immediately republishes Today and Home data fr
     } } }
   };
   const sourceGuard = source.slice(source.indexOf('function latestStatsMatchCurrentSource('), source.indexOf('// Two options'));
-  vm.runInNewContext(`${sourceGuard}\n${source.slice(projectionStart, projectionEnd)}\n${source.slice(presentationPushStart, presentationPushEnd)}\n${source.slice(refreshStart, refreshEnd)}\nfunction saveDisplayPreference() {${source.slice(updateStart, updateEnd)}}`, context);
+  const deliver = source.slice(source.indexOf('function deliverStatsPush('), source.indexOf('function dashboardStatsPushWanted('));
+  vm.runInNewContext(`${deliver}\n${sourceGuard}\n${source.slice(projectionStart, projectionEnd)}\n${source.slice(presentationPushStart, presentationPushEnd)}\n${source.slice(refreshStart, refreshEnd)}\nfunction saveDisplayPreference() {${source.slice(updateStart, updateEnd)}}`, context);
   for (const enabled of [false, true]) {
     context.previousSettingsState = { sessionTitlesEnabled: !enabled };
     context.settings = { sessionTitlesEnabled: enabled };

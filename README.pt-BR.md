@@ -406,7 +406,7 @@ Execute o agente headless em servidores, hosts SSH ou dentro do WSL — em qualq
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci
-cp .env.example .env              # defina TOKEN_MONITOR_HUB_URL, TOKEN_MONITOR_SECRET e um TOKEN_MONITOR_DEVICE_ID único
+npm run agent -- setup            # configure este dispositivo
 npm run agent                     # execução contínua
 ```
 
@@ -481,7 +481,7 @@ Este arquivo cobre apenas os dias que o Token Monitor já observou; dados exclu�
 Há dois lugares para configurar o Token Monitor; o uso no dia a dia precisa apenas do primeiro:
 
 - **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (planos, renovações, serviços personalizados, recargas e valor de API), Sincronização multidispositivo (método de sincronização, Hubs salvos, mapa de dispositivos e Sincronização adicional) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
-- **Agente headless e hub** — sem interface; configurados por um arquivo `.env` na raiz do projeto (copie de `.env.example`), com precedência: flag de CLI → variável de ambiente → padrão interno. Veja [docs/configuration.md](docs/configuration.md#headless-agent--hub-env).
+- **Agente headless e hub** — Configure o agente com `npm run agent -- setup`. Ambos aceitam variáveis de ambiente e o arquivo `.env` na raiz do projeto. Veja [docs/configuration.md](docs/configuration.md#headless-agent--hub-env).
 
 Consulte a [referência de configuração](docs/configuration.md) para ver todas as configurações e todas as variáveis de ambiente.
 

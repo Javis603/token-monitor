@@ -306,6 +306,9 @@ function createDisplayDock(deps, fixedDisplay) {
   // card never paints into a window still at the previous card's size.
   let bubblePlaced = null;
   let bubbleShapeFailed = false;
+  // The last fixed Windows card host each window was asked for, with the bounds it
+  // read back (see placeSurface).
+  const fixedHostRequests = new WeakMap();
   let bubbleVisible = false;
   let bubbleReveal = 0;
   let railVisible = false;
@@ -567,7 +570,7 @@ function createDisplayDock(deps, fixedDisplay) {
     const revealing = visible && !visibleTargets[surface];
     visibleTargets[surface] = visible;
     onWebSurfaceChanged();
-    const ignore = !(visible && (surface !== 'peek' || peekTakesPointer()));
+    const ignore = !visible || (surface === 'peek' && !peekTakesPointer()) || shapes[surface]?.staged === true;
     if (surface === 'peek') setPeekIgnoresMouse(win, ignore, visible);
     else if (surface === 'rail' && platform === 'darwin') syncRailPointer();
     else if (surface === 'bubble' && platform === 'darwin') syncBubblePointer();
@@ -1068,7 +1071,7 @@ function createDisplayDock(deps, fixedDisplay) {
   // Moves a surface and, when its silhouette changed, re-derives the shape: the
   // mask is applied in the same tick as the bounds change so the material is
   // never visible as a rectangle, and the renderer is re-rendered with the path.
-  function placeSurface(surface, bounds) {
+  function placeSurface(surface, bounds, fixedHost = false) {
     const win = windows[surface];
     if (!alive(win) || !bounds) return;
     if (parks(surface)) placed[surface] = { ...bounds };
@@ -1079,24 +1082,43 @@ function createDisplayDock(deps, fixedDisplay) {
     }
     const { x, y, width, height } = bounds;
     const previousBounds = win.getBounds();
-    if (previousBounds.x !== x || previousBounds.y !== y || previousBounds.width !== width || previousBounds.height !== height) {
-      win.setBounds({ x, y, width, height });
-    }
-    const side = layout()?.side || placement().side;
     const currentDisplay = display();
     const displayKey = `${currentDisplay?.id ?? ''}:${currentDisplay?.scaleFactor ?? ''}`;
+    // At fractional scales Chromium can read back a DIP rect one off from the
+    // request. Treat the host as placed while it still reads back the same.
+    const applied = fixedHost ? fixedHostRequests.get(win) : null;
+    const hostInPlace = applied?.displayKey === displayKey && sameRect(applied.request, bounds)
+      && sameRect(applied.readback, previousBounds);
+    if (!fixedHost && surface === 'bubble') fixedHostRequests.delete(win);
+    if (!hostInPlace && !sameRect(previousBounds, bounds)) {
+      const request = { x, y, width, height };
+      win.setBounds(request);
+      if (fixedHost) fixedHostRequests.set(win, { displayKey, request, readback: win.getBounds() });
+    }
+    const side = layout()?.side || placement().side;
     const key = `${displayKey}:${side}:${surface === 'rail' ? `${railMorphProgress()}${railUnfurl ? `:u${railBodyLength(height)}` : ''}` : ''}:${width}x${height}:${bounds.tailY ?? ''}:${bounds.cardY ?? ''}:${bounds.cardHeight ?? ''}:${bounds.contentY ?? ''}:${bounds.contentHeight ?? ''}:${surface === 'peek' ? `${peekMode}${peekMode === 'handle' ? `:${handleSize().width}x${handleSize().length}` : ''}` : ''}`;
-    if (shapes[surface]?.key === key) return;
+    const staged = bounds.staged === true;
+    const wasStaged = shapes[surface]?.staged === true;
+    const shapeKey = staged ? key + 'moving' : key;
+    if (shapes[surface]?.key === shapeKey) {
+      // The page kept its shape this frame, so the trailing glass catches up.
+      if (staged) backdrops.get(win)?.update(backdropShapes.get(win));
+      return;
+    }
     const built = commandsFor(surface, bounds, side);
     const closed = Array.isArray(built) ? built : built.closed;
     const outline = Array.isArray(built) ? built : built.outline;
     if (surface === 'rail' && platform === 'darwin') railHitPolygons = toPolygons(closed);
-    shapes[surface] = { key, width, height, d: toSvgPath(closed), outline: toSvgPath(outline),
+    shapes[surface] = { key: shapeKey, width, height, d: toSvgPath(closed), outline: toSvgPath(outline),
+      ...(staged ? { staged } : {}),
       ...(surface === 'rail' && railUnfurl ? { body: railBody(height) } : {}),
       ...(surface === 'bubble' ? { contentBounds: { y: bounds.cardY, height: bounds.cardHeight },
         contentTarget: { y: bounds.contentY, height: bounds.contentHeight } } : {}) };
+    // Chromium presents the sent shape after the native underlay. While
+    // moving, give the helper the preceding frame. Flush on entry or rest.
+    const previousShape = staged && backdropShapes.get(win);
     backdropShapes.set(win, { key, commands: closed });
-    backdrops.get(win)?.update(backdropShapes.get(win));
+    backdrops.get(win)?.update(previousShape || backdropShapes.get(win));
     if (glasses[surface] && (surface !== 'peek' || peekMode === 'refresh') && shapeGlass(surface, closed, width, height)) {
       // Shaped Liquid Glass needs no mask.
     } else if (builtGlass && platform === 'darwin' && nativeMaterial[surface]) {
@@ -1116,7 +1138,17 @@ function createDisplayDock(deps, fixedDisplay) {
       let shaped = false;
       try {
         if (win.setShape && !(surface === 'bubble' && bubbleShapeFailed)) {
-          win.setShape(shapeRectsFromPolygons(toPolygons(closed), width, height));
+          // While moving over the rail, let Chromium clip the fill and reading in
+          // one frame. The stage itself must never intercept background clicks.
+          if (staged) {
+            if (!wasStaged) {
+              win.setIgnoreMouseEvents(true);
+              win.setShape([]);
+            }
+          } else {
+            win.setShape(shapeRectsFromPolygons(toPolygons(closed), width, height));
+            if (wasStaged) win.setIgnoreMouseEvents(!visibleTargets.bubble);
+          }
           shaped = true;
         }
       } catch (error) {
@@ -1124,6 +1156,7 @@ function createDisplayDock(deps, fixedDisplay) {
       }
       if (surface === 'bubble' && !shaped && !bubbleShapeFailed) {
         bubbleShapeFailed = true;
+        if (staged || wasStaged) win.setIgnoreMouseEvents(!visibleTargets.bubble);
         cancelBubbleMotion();
         // Remove any previously accepted region before using a small rectangle.
         try { win.setShape?.([]); } catch {
@@ -1471,9 +1504,22 @@ function createDisplayDock(deps, fixedDisplay) {
     bubbleMotion = null;
   }
 
-  function paintBubble(frame, target = frame) {
+  function paintBubble(frame, target = frame, moving = false) {
+    // Resizing the transparent HWND can stall Chromium and expose unpainted rows.
+    // Keep its canvas stable, including across rapid reversals. If shaping failed
+    // the rectangular fallback must still fit the card.
+    const host = platform === 'win32' && !bubbleShapeFailed ? display()?.workArea : null;
+    if (host) {
+      const height = Math.min(frame.height, host.height);
+      const y = Math.max(host.y, Math.min(frame.y, host.y + host.height - height));
+      if (y !== frame.y || height !== frame.height) frame = { ...frame, y, height, tailY: frame.tailY + frame.y - y };
+    }
     bubbleFrame = frame;
-    placeSurface('bubble', { ...cardCanvasBounds(frame, target), tailY: frame.tailY });
+    const bounds = { ...cardCanvasBounds(frame, target), tailY: frame.tailY };
+    if (host) Object.assign(bounds, { y: host.y, height: host.height, cardY: frame.y - host.y, contentY: target.y - host.y });
+    // On entry return input to the exact native region, even mid-spring.
+    if (host && moving && !rectContains(frame, screen.getCursorScreenPoint())) bounds.staged = true;
+    placeSurface('bubble', bounds, Boolean(host));
     syncBubblePointer();
   }
 
@@ -1484,7 +1530,7 @@ function createDisplayDock(deps, fixedDisplay) {
     // The silhouette and its shared content layer follow one spring.
     // Rapid retargets preserve the outline's velocity.
     advanceCardFrame(motion, elapsed, cardSpring, done);
-    paintBubble(motion.frame, motion.to);
+    paintBubble(motion.frame, motion.to, !done);
     if (done) cancelBubbleMotion();
   }
 

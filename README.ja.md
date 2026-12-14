@@ -407,7 +407,7 @@ npx wrangler deploy
 git clone https://github.com/Javis603/token-monitor.git
 cd token-monitor
 npm ci
-cp .env.example .env              # TOKEN_MONITOR_HUB_URL、TOKEN_MONITOR_SECRET、重複しない TOKEN_MONITOR_DEVICE_ID を設定
+npm run agent -- setup            # このデバイスを設定
 npm run agent                     # 常駐実行
 ```
 
@@ -482,7 +482,7 @@ npm run pack         # インストーラーなしのアプリディレクトリ
 Token Monitor の設定は 2 か所にあります。日常利用に必要なのは前者だけです。
 
 - **ウィジェット (GUI)** — 右下の `⚙` ボタンで開きます。セクションは順に：一般（言語、ログイン時に起動、アップデート、ネットワークプロキシ）、メイン画面（ビューの順序、ホームモジュール、既定の使用量範囲と表示通貨）、ウィンドウ（ウィンドウ動作、メニューバー／フローティングバブルのレイアウト、トレイモード、エッジドックとノッチパネル、ショートカット）、外観（テーマ、ガラス、文字サイズとカラー）、収集（追跡ツール、収集間隔、削除されたセッション使用量を保持、WSL スキャン、データエクスポート、モデルの別名と価格）、AI ツール制限（プロバイダー選択、制限、認証情報）、サブスクリプション（プラン、更新日、カスタムサービス、チャージ、API 価値）、マルチデバイス同期（同期方法、保存済みの Hub、デバイスマップ、追加同期）、プラグイン（実験的）。タイトルバーの `⇧` ボタンでウィンドウ動作を切り替えます。
-- **Headless agent と hub** — UI なし。プロジェクトルートの `.env`（`.env.example` をコピー）で設定します。優先順位は CLI フラグ → 環境変数 → 既定値。詳しくは [docs/configuration.md](docs/configuration.md#headless-agent--hub-env) を参照。
+- **Headless agent と hub** — エージェントは `npm run agent -- setup` で設定できます。どちらも環境変数とプロジェクトルートの `.env` に対応しています。詳細は [docs/configuration.md](docs/configuration.md#headless-agent--hub-env) を参照。
 
 すべての設定と環境変数の詳細は [設定リファレンス](docs/configuration.md) を参照してください。
 

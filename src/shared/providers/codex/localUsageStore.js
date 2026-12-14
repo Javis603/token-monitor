@@ -54,9 +54,6 @@ function createLocalUsageStore(options = {}) {
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1), owner TEXT NOT NULL,
         pid INTEGER NOT NULL, expires_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS agent_observer_intent (
-        singleton INTEGER PRIMARY KEY CHECK(singleton = 1), pid INTEGER NOT NULL, expires_at INTEGER NOT NULL
-      );
       COMMIT;
     `); } catch (error) {
       database.close();
@@ -180,21 +177,7 @@ function createLocalUsageStore(options = {}) {
     open()?.prepare('DELETE FROM observer WHERE owner = ?').run(owner);
   }
 
-  function requestAgentObserver() {
-    open(true)?.prepare('INSERT OR REPLACE INTO agent_observer_intent VALUES (1, ?, ?)').run(process.pid, Date.now() + 60000);
-  }
-
-  function agentObserverRequested() {
-    const row = open()?.prepare('SELECT * FROM agent_observer_intent WHERE singleton = 1').get();
-    return Boolean(row && row.expires_at > Date.now());
-  }
-
-  function releaseAgentObserver() {
-    open()?.prepare('DELETE FROM agent_observer_intent WHERE pid = ?').run(process.pid);
-  }
-
-  return { observe, updateThread, rows, close, claimObserver, releaseObserver,
-    requestAgentObserver, agentObserverRequested, releaseAgentObserver };
+  return { observe, updateThread, rows, close, claimObserver, releaseObserver };
 }
 
 module.exports = { createLocalUsageStore, localUsageDatabasePath, usageCounters };

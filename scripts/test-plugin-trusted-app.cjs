@@ -6,13 +6,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+const { desktopSettings } = require('../tests/fixtures/desktopSettings');
 const assert = require('node:assert/strict');
 const { createPluginRuntime, registerPluginScheme } = require('../src/electron/plugins/runtime');
 const root = path.resolve(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-trusted-app-'));
 const evidence = process.env.TM_PLUGIN_EVIDENCE || scratch;
 if (process.env.TM_WINDOW_FOCUS_ONLY === '1' || process.env.TM_PLUGIN_UPDATE_FLOW === '1') app.setPath('userData', scratch);
-const pageKeys = ['home', 'tool', 'device', 'model', 'project', 'session', 'status', 'limits', 'trends'];
+const pageKeys = ['home', 'tool', 'device', 'model', 'project', 'session', 'status', 'limits', 'trends', 'subscriptions'];
 const fixtureDir = path.join(scratch, 'author-source');
 fs.cpSync(path.join(root, 'tests/fixtures/trusted-plugin'), fixtureDir, { recursive: true });
 const manifest = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'manifest.json')));
@@ -104,33 +105,31 @@ function assertConsoleClean(expected = []) {
   const unexpected = errors.filter(text => !text.includes('Electron Security Warning') && !text.includes('Autofill.') && !expected.some(value => text.includes(value)));
   assert.deepEqual(unexpected, [], 'unexpected renderer console errors');
 }
-const deadline = setTimeout(() => { console.error('App fixture deadline'); app.exit(1); }, 90000);
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-function defaults() {
-  const source = fs.readFileSync(path.join(root, 'src/electron/main.js'), 'utf8');
-  const fn = source.slice(source.indexOf('function defaultSettings()'), source.indexOf('\nfunction normalizeCollectionMode('));
-  return vm.runInNewContext(fn + ';defaultSettings()', {
-    process: { env: {} }, HUB_DEFAULT_PORT: 17321, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT: 3,
-    ...require('../src/shared/limits/collector'), ...require('../src/shared/currency'),
-    ...require('../src/shared/trayLayout'), ...require('../src/shared/clientTracking'),
-    ...require('../src/electron/syncUploadScheduler'), ...require('../src/electron/syncContentRuntime'),
-    ...require('../src/electron/renderer/viewDisplayPreferences'), ...require('../src/electron/renderer/homeModulePreferences'),
-    ...require('../src/electron/limits/accountSettings'),
-    normalizeLiquidGlassTint: require('../src/electron/macBackdropMode').normalizeLiquidGlassTint,
-    fontSettingsApi: require('../src/shared/fontSettings'), pluginPlacements: require('../src/shared/plugins/placements'),
-    normalizeHistoryIntervalMs: () => 60000, defaultDeviceId: () => 'fixture', defaultLimitProviderOrder: () => ''
-  });
+const baseline = process.env.TM_DESKTOP_BASELINE
+  ? require('./desktop-baseline.cjs').createBaseline(process.env.TM_DESKTOP_BASELINE)
+  : null;
+if (baseline) {
+  app.commandLine.appendSwitch('js-flags', '--max-semi-space-size=8 --expose-gc');
+  app.commandLine.appendSwitch('process-per-site');
+  app.dock?.hide();
 }
+const deadline = setTimeout(() => { console.error('App fixture deadline'); app.exit(1); }, 90000 + (baseline?.durationMs || 0));
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function waitFor(js, label) {
   for (let i = 0; i < 150; i++) { if (await win.webContents.executeJavaScript(js)) return; await pause(40); }
   console.log('TIMEOUT STATE', await win.webContents.executeJavaScript("({view:state.breakdown, surface:visibleStatsSurface(), settings:isSettingsPanelOpen(), hidden:isRendererWindowHidden(), navigation:els.viewSwitcher.outerHTML, extensions:Array.from(document.querySelectorAll('.plugin-content'),node=>({target:node.dataset.pluginTarget,audit:node.dataset.audit,html:node.innerHTML.slice(0,200)}))})"));
   throw new Error(`Timed out: ${label}`);
 }
 app.whenReady().then(async () => {
-  let settings = { ...defaults(), language: 'zh-TW', systemGlass: false, reduceMotion: 'on', tokenNumberAnimation: 'off', refreshMs: 3600000 };
+  let settings = { ...desktopSettings(), language: 'zh-TW', systemGlass: false, reduceMotion: 'on', tokenNumberAnimation: 'off', refreshMs: 3600000 };
   const period = { totalTokens: 125000, costUsd: 4.25, inputTokens: 100000, outputTokens: 25000, cachedInputTokens: 0, sessions: [], models: { 'gpt-5': 100000, 'claude-sonnet': 25000 }, modelCosts: { 'gpt-5': 3.25, 'claude-sonnet': 1 }, clients: { codex: 125000 }, clientCosts: { codex: 4.25 }, devices: [], projects: { fixture: { label: 'Synthetic project', tokens: 125000, costUsd: 4.25, clients: { codex: 125000 } } } };
   const stats = { updatedAt: new Date().toISOString(), periods: { today: period, month: { ...period, totalTokens: 750000 }, allTime: period }, devices: [], limits: { providers: [] } };
-  win = new BrowserWindow({ show: true, width: 400, height: 820, backgroundColor: '#17181a', webPreferences: { preload: path.join(root, 'src/electron/preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(process.env.TM_UPDATE_CONSENT === '1' ? { backgroundThrottling: false, offscreen: true } : {}) } });
+  if (baseline) {
+    settings.trayContent = 'liveTokenRate';
+    settings.showTrayIcon = true;
+    Object.assign(period, { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 });
+  }
+  win = new BrowserWindow({ show: !baseline, width: 400, height: 820, backgroundColor: '#17181a', webPreferences: { preload: path.join(root, 'src/electron/preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(process.env.TM_UPDATE_CONSENT === '1' ? { backgroundThrottling: false, offscreen: true } : {}) } });
   win.webContents.on('console-message', (_event, level, message) => { if (level >= 2) { errors.push(message); console.log('RENDERER', message); } });
   win.webContents.on('render-process-gone', (_event, details) => { console.error(details); app.exit(1); });
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (_details, callback) => callback({ cancel: true }));
@@ -148,6 +147,7 @@ app.whenReady().then(async () => {
     'tokscale:status': () => ({ available: true, version: 'fixture' }),
     'appearance:getBackgroundImage': () => null
   };
+  if (baseline) handlers['tray:setIcons'] = baseline.onIcons;
   // Every non-plugin invoke gets an isolated stub. Unexpected use remains visible.
   const preload = fs.readFileSync(path.join(root, 'src/electron/preload.js'), 'utf8');
   for (const [, channel] of preload.matchAll(/ipcRenderer\.invoke\('([^']+)'/g)) {
@@ -202,6 +202,16 @@ app.whenReady().then(async () => {
   const js = source => win.webContents.executeJavaScript(source);
   const capture = async () => { await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'); return win.webContents.capturePage(); };
   await waitFor("state.stats?.periods?.today?.totalTokens === 125000", 'App initialization');
+  if (baseline) {
+    const report = await baseline.run(win, stats);
+    assertConsoleClean();
+    await runtime.dispose();
+    win.destroy();
+    clearTimeout(deadline);
+    console.log(JSON.stringify(report));
+    app.exit(0);
+    return;
+  }
   if (process.env.TM_DOM_REGRESSION === '1') {
     // DOM focus coverage remains available without OS desktop activation.
     win.webContents.debugger.attach('1.3');
@@ -1071,6 +1081,9 @@ app.whenReady().then(async () => {
     await waitFor(`document.querySelector('[data-plugin-target="${target}"] [data-audit-native]')`, target);
     assert.equal(await js(`document.querySelector('[data-plugin-target="${target}"] [data-audit-native]').closest('.plugin-content').previousElementSibling.hidden`), true);
     await js(`tokenMonitorTrustedPlugins.selectContent(${JSON.stringify(target)},null).then(applyPluginCatalog)`);
+    if (key === 'subscriptions') {
+      await waitFor("!els.subscriptionsPanel.hidden && els.subscriptionsPanel.querySelector('.home-empty-action')", 'native subscription page restored');
+    }
     coveredPages.push(key);
   }
   await js("openViewFromTray('session');openSessionDetail({client:'codex',sessionId:'synthetic-session',title:'Synthetic session'})");

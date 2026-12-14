@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { runManualDeviceRefresh } = require('../../src/electron/deviceRuntimeCoordinator');
-const { createStatsPublicationBatcher } = require('../../src/electron/statsPublisher');
+const { createStatsPublicationBatcher, createRendererSnapshots } = require('../../src/electron/statsPublisher');
 
 const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const refreshSource = main.slice(main.indexOf('let manualStatsRefreshInFlight ='), main.indexOf('function managedPricingSidecarPath('));
@@ -79,10 +79,9 @@ function fixture() {
     getLimitsHistoryStore: () => ({ record: (...args) => calls.push(['history', ...args]) }),
     limitsHistoryController: null,
     migrateCodexAdditionalLimits() {},
-    rendererSnapshots: { stamp: (_, stats) => stats },
-    rendererStats: (stats) => stats,
-    buildStatsDelta: () => ({ delta: null, fingerprint: null }),
-    fingerprintStats: () => null,
+    rendererSnapshots: createRendererSnapshots({ source: () => context.hubModeGeneration }),
+    ...require('../../src/electron/statsDelivery.mts'),
+    fingerprintStats: require('../../src/shared/statsDelta').fingerprintStats,
     lastRendererStatsFingerprint: null,
     scheduleMacWidgetSnapshot() {},
     pluginRuntime: null,
@@ -512,6 +511,11 @@ for (const first of ['App', 'native']) test(`${first} manual refresh starts one 
   limits.resolve();
 });
 
+// The IPC reply is a projection. Check which original record its stamp addresses.
+function publishedRecord(context, reply) {
+  return context.rendererSnapshots.get(reply.snapshot.id, reply.snapshot.source);
+}
+
 function clientFixture() {
   const fixtureResult = fixture();
   const { context } = fixtureResult;
@@ -552,9 +556,9 @@ test('a concurrent cached IPC publication cannot suppress a fresh Hub response',
   const start = main.indexOf("  ipcMain.handle('stats:get',");
   vm.runInNewContext(main.slice(start, main.indexOf("  ipcMain.handle('devices:delete',", start)), context);
   const pending = handler({}, {});
-  assert.equal(await handler({}, { streamCache: true }), cached);
+  assert.equal(publishedRecord(context, await handler({}, { streamCache: true })), cached);
   response.resolve(fresh);
-  assert.equal(await pending, fresh);
+  assert.equal(publishedRecord(context, await pending), fresh);
   assert.deepEqual(notifications, [[cached, true], [fresh, false]]);
 });
 
@@ -578,12 +582,12 @@ for (const coldStart of [false, true]) test(`a pending Hub fallback cannot repla
   assert.equal((await context.refreshStatsFromEdgeDock()).ok, true);
   assert.equal(context.dockStats, manual);
   response.resolve({ updatedAt: 'stale' });
-  assert.equal(await pending, coldStart ? manual : old, 'a superseded fallback returns a current snapshot');
+  assert.equal(publishedRecord(context, await pending), coldStart ? manual : old, 'a superseded fallback returns a current snapshot');
   assert.equal(context.dockStats, manual, 'the late fallback does not reach the dock or rate observer');
   assert.equal(cached, manual, 'the late response does not overwrite the newer Hub cache');
 
   context.fetchFromHub = async () => ({ ok: true, json: async () => reset });
-  assert.equal(await handler({}, {}), reset, 'a read started after the manual refresh can publish a reset');
+  assert.equal(publishedRecord(context, await handler({}, {})), reset, 'a read started after the manual refresh can publish a reset');
   assert.equal(context.dockStats, reset);
   assert.equal(cached, reset);
 });

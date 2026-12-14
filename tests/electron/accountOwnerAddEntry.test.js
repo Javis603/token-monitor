@@ -254,15 +254,6 @@ test('WorkBuddy footer retains both realm protocols and cancel/retry', async () 
   pending[1]({ ok: false, errorCode: 'cancelled' }); await second;
   assert.equal(h.add().disabled, false);
 });
-test('Cursor external-agent gate disables the common add footer', async () => {
-  const h = harness('cursor');
-  h.owner.state.cursorAccount.status.managementBlocked = true;
-  await h.render();
-  assert.equal(h.add().disabled, true);
-  await h.add().click();
-  assert.equal(h.nodes.cursorManualDetails.classList.contains('hidden'), true);
-});
-
 test('third-party editing clears another profile draft credentials and restores only selected metadata', async () => {
   const h = harness('thirdparty', { getProfiles: async () => ({ profiles: { selected: { adapter: 'sub2api', baseUrl: 'http://selected.example', canonicalAccountKey: 'selected-key' } } }) });
   await h.render();
@@ -444,9 +435,6 @@ test('Cursor initial discovery failure keeps the shared manual-login footer reac
   assert.equal(h.add().disabled, false);
   await h.add().click();
   assert.equal(h.nodes.cursorManualDetails.classList.contains('hidden'), false);
-  h.owner.state.cursorAccount = { error: 'discovery unavailable', busy: false, status: { accounts: [], managementBlocked: true } };
-  await h.render();
-  assert.equal(h.add().disabled, true, 'a known external-agent gate still blocks management on error');
 });
 
 for (const removeLast of [false, true]) test(`MiniMax billing is in the Add account form, removeLast=${removeLast}`, async () => {
