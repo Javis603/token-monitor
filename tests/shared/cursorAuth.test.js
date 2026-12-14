@@ -861,3 +861,59 @@ test('logout in another runtime revokes a claimed grant even if the CLI saves th
   assert.equal(isKeychainEnabled(options), false);
   assert.equal(keychainConsent(options), null);
 });
+
+test('a second runtime sees the first manual Keychain prompt and cannot replace it', async t => {
+  const { home, cleanup } = withTempHome();
+  t.after(cleanup);
+  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  const token = 'cursor-safe-storage:v1:first';
+  const options = { home, platform: 'darwin', sqlite: sqliteReturning(token) };
+  const attempt = async () => {
+    const auth = require(process.argv[1]);
+    let prompts = 0;
+    const opts = {
+      home: process.argv[2], platform: 'darwin', sqlite: sqliteReturning(process.argv[3]),
+      runSubcommand: async () => {
+        prompts++;
+        return JSON.stringify({ accountId: 'user_TEST' });
+      }
+    };
+    const enabled = auth.isKeychainEnabled(opts);
+    const usable = Boolean(auth.keychainConsent(opts));
+    await auth.setKeychainEnabled(true, opts);
+    process.stdout.write(JSON.stringify({ enabled, usable, prompts }));
+  };
+  options.runSubcommand = async () => {
+    const result = require('node:child_process').execFileSync(process.execPath, ['-e',
+      `${sqliteReturning.toString()}; (${attempt.toString()})()`,
+      require.resolve('../../src/shared/providers/cursor/auth'), home, token]);
+    assert.deepEqual(JSON.parse(result), { enabled: true, usable: false, prompts: 0 });
+    return JSON.stringify({ accountId: 'user_TEST' });
+  };
+  await runCursorLogin('user_TEST::fixture', { home });
+  assert.equal(await setKeychainEnabled(true, options), true);
+  assert.equal(keychainConsent(options).accountId, 'user_TEST');
+});
+
+test('manual Keychain prompts release their claim on failure or revocation and allow retry', async t => {
+  const { options } = await rotatingDesktop(t);
+  await setKeychainEnabled(false, options);
+  await assert.rejects(setKeychainEnabled(true, {
+    ...options, runSubcommand: async () => { throw new Error('timed out'); }
+  }), /timed out/);
+  assert.equal(isKeychainEnabled(options), false);
+  assert.equal(await setKeychainEnabled(true, {
+    ...options,
+    runSubcommand: async () => {
+      require('node:child_process').execFileSync(process.execPath, ['-e',
+        "require(process.argv[1]).setKeychainEnabled(false, { home: process.argv[2], platform: 'darwin' })",
+        require.resolve('../../src/shared/providers/cursor/auth'), options.home]);
+      return JSON.stringify({ accountId: 'user_TEST' });
+    }
+  }), false);
+  assert.equal(isKeychainEnabled(options), false);
+  assert.equal(keychainConsent(options), null);
+  assert.equal(await setKeychainEnabled(true, options), true);
+});

@@ -462,20 +462,36 @@ async function importEncryptedDesktop(options, explicit) {
   // Read inside the lifecycle lane. The desktop may have changed while queued.
   const token = readCursorDesktopAccessToken(options);
   if (!isEncryptedCursorDesktopToken(token)) return false;
+  const previous = explicit ? activeGrant(options) : null;
   const consent = keychainConsent(options);
   if (explicit && !consent && isKeychainEnabled(options)) return false;
   const digest = desktopDigest(token);
   if (!explicit && !consent) return false;
-  if (!explicit && consent.digest === digest) return true;
+  if (consent?.digest === digest) return true;
   // Consume consent *before* prompting. A denial, timeout or crash leaves
   // automatic retries disabled. Only a successful import restores it.
   const generation = explicit ? crypto.randomBytes(16).toString('hex') : consent.generation;
   const file = grantPath(options, generation);
   const claimed = file + '.claimed';
   if (explicit) {
-    const previous = activeGrant(options);
-    writeCredentialsStoreAtomic(consentPath(options), { generation });
-    removeGrant(options, previous);
+    // Publish the pending marker and generation together. linkSync refuses
+    // to overwrite a competing first opt-in, even if both saw no generation.
+    writeCredentialsStoreAtomic(claimed, { generation });
+    try {
+      if (previous) {
+        if (activeGrant(options) !== previous) {
+          fs.rmSync(claimed, { force: true });
+          return false;
+        }
+        fs.rmSync(consentPath(options), { force: true });
+        removeGrant(options, previous);
+      }
+      fs.linkSync(claimed, consentPath(options));
+    } catch (error) {
+      fs.rmSync(claimed, { force: true });
+      if (error.code === 'EEXIST') return false;
+      throw error;
+    }
   } else {
     // Claim the actual record atomically. Another runtime may have already
     // refreshed this generation between our read and the rename.
@@ -503,11 +519,12 @@ async function importEncryptedDesktop(options, explicit) {
     // The CLI reads Cursor independently. A switch during import must not
     // authorize a different login. Keep the claim visible until publication.
     if (readCursorDesktopAccessToken(options) !== token || activeGrant(options) !== generation) return false;
-    writeCredentialsStoreAtomic(explicit ? file : claimed, { accountId, digest });
-    if (!explicit) fs.renameSync(claimed, file);
+    // Atomic replacement leaves the generation pointer on its original inode.
+    writeCredentialsStoreAtomic(claimed, { accountId, digest });
+    fs.renameSync(claimed, file);
     published = true;
   } finally {
-    if (!explicit && !published) fs.rmSync(claimed, { force: true });
+    if (!published) fs.rmSync(claimed, { force: true });
   }
   if (activeGrant(options) !== generation) {
     fs.rmSync(file, { force: true });
