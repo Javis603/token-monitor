@@ -80,6 +80,8 @@ Widen or enlarge the terminal to see more detail. History shows daily totals for
 
 The standalone Agent remembers your sharing choice for a specific Hub URL and device ID. Changing either in `tm setup` or `tm settings` resets that choice. If a flag or environment variable temporarily changes either value, saved consent is ignored for that run. It applies again when both original values return.
 
+**Even a temporary device ID change can remove stored titles.** If title sharing was active, the Agent asks the original Hub to stop sharing for the old device ID. When the Hub processes that request, it removes the titles stored for that device. Switching back to the original ID does not restore them.
+
 Use `tm settings` to manage tracked tools, file watching, limits, history, project statistics, session archives and WSL scanning on Windows. The Hub has its own connection settings. In combined mode, `tm doctor` and `tm once` still use the separate Agent settings.
 
 ### Configuration and storage
@@ -101,7 +103,11 @@ Without a saved role, `tm` recognizes an Agent by its saved profile or Hub URL, 
 You can keep using `npm run tm`, `npm run agent` and `npm run hub` with the checkout’s `.env`. Installing the npm CLI does not move your data.
 
 - **Agent** · Stop the old Agent first. Use the same OS user, data directory and device ID to keep your local state and Hub record. If you set `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your environment variables to the new process or run `tm setup`.
-- **Hub** · Stop the old server first. Run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with your actual path and existing network settings. Flags apply only to that run. For future starts, save the database path, host, port and shared secret in `tm settings` or set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` in the service environment. Without the secret, remote Agents cannot connect.
+- **Hub** · Stop the old server first. For a single run, use `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with your actual path and existing network settings. Flags apply only to that run.
+
+  For future starts, run `tm setup` and select **Hub**. Then open `tm settings` to save the original database path under **Hub database** and check the host, port and shared secret under **Hub connection**. Save before starting `tm`.
+
+  For a service, you can instead set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` in the service environment. Without the secret, remote Agents cannot connect.
 
 ## Updates
 
