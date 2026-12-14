@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeAppearancePatch } = require('../../src/electron/settings/appearance.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
@@ -88,9 +89,9 @@ test('compact total is an opt-in appearance preference', () => {
   assert.match(css, /\.total-compact\s*\{[^}]*font-weight:\s*500/s);
   assert.equal(desktopSettings().showCompactTotalTokens, false);
   assert.equal(desktopSettings().compactTokenUnits, 'western');
-  assert.match(main, /showCompactTotalTokens:\s*parseBoolean\(patch\.showCompactTotalTokens \?\? settings\.showCompactTotalTokens, false\)/);
-  assert.match(main, /compactTokenUnits:\s*normalizeCompactTokenUnits\(patch\.compactTokenUnits \?\? settings\.compactTokenUnits\)/);
-  assert.match(main, /require\('\.\.\/shared\/compactTokens'\)/);
+  const edited = normalizeAppearancePatch({ showCompactTotalTokens: 'on', compactTokenUnits: 'localized' }, desktopSettings());
+  assert.equal(edited.showCompactTotalTokens, true);
+  assert.equal(edited.compactTokenUnits, 'localized');
   assert.match(main, /function compactTokenDisplayOptions\(\)[\s\S]*?locale: trayMenuLocale\(\)/);
   assert.match(main, /function updateDiscordRpcDisplay\(stats\)[\s\S]*?compactTokenDisplayOptions\(\)/);
   assert.match(main, /function settingsForRenderer\(\)[\s\S]*?locale: trayMenuLocale\(\)/);

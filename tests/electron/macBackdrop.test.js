@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { dockAppearancePreviewPatch, normalizeAppearancePatch } = require('../../src/electron/settings/appearance.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const { normalizeEdgeDockPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
 const vm = require('node:vm');
@@ -68,7 +69,7 @@ test('floating glass previews share live tints without replacing styles or saved
     updates.push([source.macBackdrop, source.edgeDockMacBackdrop, liquidGlassTint(source), liquidGlassTint(source, 'liquid-glass-clear')]);
   };
   context = vm.createContext({
-    settings, screenUiSuspended: false, syncPluginQuotaSurfaceDemand() {}, process: { platform: 'darwin' }, normalizeLiquidGlassTint,
+    settings, screenUiSuspended: false, syncPluginQuotaSurfaceDemand() {}, process: { platform: 'darwin' }, dockAppearancePreviewPatch,
     edgeDockStats: () => null, updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     settingsForRenderer: () => { throw new Error('preview must not project account settings'); },
     edgeDockController: { setAppearance: read, isRunning: () => true, stop() {} },
@@ -98,7 +99,7 @@ test('frosted glass previews deliver opacity and depth to both floating renderer
     updates.push([value.glassOpacity, value.glassBlur]);
   };
   const context = vm.createContext({
-    settings, screenUiSuspended: false, syncPluginQuotaSurfaceDemand() {}, process: { platform: 'darwin' }, normalizeLiquidGlassTint,
+    settings, screenUiSuspended: false, syncPluginQuotaSurfaceDemand() {}, process: { platform: 'darwin' }, dockAppearancePreviewPatch,
     edgeDockStats: () => null, updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     settingsForRenderer: () => { throw new Error('preview must not project account settings'); },
     edgeDockController: { setAppearance: receive, isRunning: () => true, stop() {} },
@@ -127,7 +128,7 @@ test('stopped floating controllers retain preview values without projection or d
     isVisible() { throw new Error('running hidden windows must not be skipped'); },
     setAppearance(value, options) { assert.equal(options.preview, true); updates.push([id, { ...value }]); }
   });
-  const context = vm.createContext({ settings, normalizeLiquidGlassTint,
+  const context = vm.createContext({ settings, dockAppearancePreviewPatch,
     settingsForRenderer() { throw new Error('must not project account settings'); },
     edgeDockAppearance() { throw new Error('must not rebuild the full appearance'); },
     edgeDockController: controller('dock'), notchController: controller('notch') });
@@ -216,7 +217,7 @@ test('the macOS style control appears only where Liquid Glass exists and System 
 test('main process persists the macOS style and feeds it to the native material', () => {
   assert.equal(desktopSettings().macBackdrop, 'vibrancy');
   assert.match(app, /macBackdrop: 'vibrancy', reduceMotion/);
-  assert.match(main, /macBackdrop: normalizeMacBackdropMode\(patch\.macBackdrop \?\? settings\.macBackdrop\)/);
+  assert.equal(normalizeAppearancePatch({ macBackdrop: 'liquid-glass' }, desktopSettings()).macBackdrop, 'liquid-glass');
   assert.match(main, /liquidGlass: isLiquidGlassBackdrop\(source\.macBackdrop\)/);
 });
 
