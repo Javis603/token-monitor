@@ -14,12 +14,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { senpiWatchSources } = require('./providers/senpi/paths');
 const {
-  antigravityCliDataDir, canonicalWatchPath, canonicalWatchFilePath,
+  additionalAntigravityExtensionDirs, antigravityCliDataDir, canonicalWatchPath, canonicalWatchFilePath,
   clientSourceRoots, copilotExporterWatch
 } = require('./clientSources');
 const { dirExists } = require('./clientSourceObservations');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDir } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
 const { activityWatchIgnored, comparablePath } = require('./sessionActivityWatch');
 const { tokscaleHomeDir } = require('./tokscaleConfig');
 const { antigravityDataRoots } = require('./providers/antigravity/selfSync');
@@ -174,9 +174,9 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
     // Watch the parent so a summary DB or WAL created after startup is seen.
     // Its policy below admits only those exact files, never the surrounding tree.
     const summaryDirs = antigravityMetadataWatchSources(options).map(({ dir }) => dir).filter(dirExists);
-    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
-    const acpRoots = [...acpDirs, ...summaryDirs];
-    if (!/[,\r\n]/.test(orcaRoot) && dirExists(orcaRoot)) acpRoots.push(orcaRoot);
+    const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
+    const acpRoots = [...acpDirs, ...summaryDirs, ...additionalAntigravityExtensionDirs(options).filter(dirExists)];
+    for (const { dir } of orcaRoots) if (dirExists(dir)) acpRoots.push(dir);
     if (acpRoots.length > 0) {
       rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...acpRoots])];
     }
@@ -237,11 +237,12 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
     const canonicalRoot = (dir) => path.resolve(canonicalWatchPath(dir));
     const usageRoots = new Set([
       ...antigravityDataRoots(options.homeDir || os.homedir()), antigravityCliDataDir(options),
+      ...additionalAntigravityExtensionDirs(options),
       ...(options.antigravityAcpPaths ?? discoverAntigravityAcpPaths(options)),
       ...(normalizeCustomScanPaths(options.customScanPaths, options).antigravity || [])
     ].map(canonicalRoot));
-    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
-    if (!/[,\r\n]/.test(orcaRoot)) usageRoots.add(canonicalRoot(orcaRoot));
+    const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
+    for (const { dir } of orcaRoots) usageRoots.add(canonicalRoot(dir));
     const summaries = antigravityMetadataWatchSources(options);
     const summaryDirs = new Set(summaries.map(({ dir }) => dir));
     const watched = new Set(rootsByClient.antigravity.map(canonicalRoot));
@@ -400,6 +401,10 @@ function isCodexHome(dir) {
 }
 const pruneCodexHome = (parts) => !CODEX_HOME_TRANSCRIPT_DIRS.has(parts[0]) || pruneDependencyTrees(parts);
 
+function isClaudeTranscript(name) {
+  return name.endsWith('.jsonl') || name.endsWith('.jsonl.zst');
+}
+
 function ignoreDesktopTranscriptPath(parts, resolved) {
   const marker = parts.indexOf('.claude');
   const discovery = marker < 0 ? parts : parts.slice(0, marker);
@@ -415,7 +420,7 @@ function ignoreDesktopTranscriptPath(parts, resolved) {
     try { stat = fs.lstatSync(current); } catch (_) {
       // A removed directory or transcript must still invalidate the scan.
       // Missing entries cannot cause chokidar to descend into a new tree.
-      return marker < 0 || parts.length <= marker + 2 ? false : !resolved.endsWith('.jsonl');
+      return marker < 0 || parts.length <= marker + 2 ? false : !isClaudeTranscript(resolved);
     }
     const laneRoot = marker >= 0 && index === marker + 1;
     const transcriptFile = marker >= 0 && index === parts.length - 1 && index > marker + 1;
@@ -427,13 +432,13 @@ function ignoreDesktopTranscriptPath(parts, resolved) {
         // A previously admitted link can outlive its target. Keep its removal
         // signal; a missing target cannot cause traversal outside the source.
         const missing = error.code === 'ENOENT' || error.code === 'ENOTDIR';
-        return !missing || (!laneRoot && !resolved.endsWith('.jsonl'));
+        return !missing || (!laneRoot && !isClaudeTranscript(resolved));
       }
       if (laneRoot ? !stat.isDirectory() : !stat.isFile()) return true;
     }
     if (index < parts.length - 1 || !transcriptFile) {
       if (!stat.isDirectory()) return true;
-    } else if (!stat.isDirectory() && (!stat.isFile() || !resolved.endsWith('.jsonl'))) {
+    } else if (!stat.isDirectory() && (!stat.isFile() || !isClaudeTranscript(resolved))) {
       return true;
     }
   }
@@ -533,7 +538,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
 
   // Claude's parser and source fingerprint also read same-stem agent metadata.
   bound('claude', sourceRoots('claude', 'claude-projects', 'claude-transcripts'),
-    recursiveSourceFiles((name) => name.endsWith('.jsonl') || name.endsWith('.meta.json')));
+    recursiveSourceFiles((name) => isClaudeTranscript(name) || name.endsWith('.meta.json')));
   // Codex compresses a finished rollout to `.jsonl.zst` beside it. chokidar
   // holds a native watcher per discovered file, so an archive that can never
   // grow again keeps a descriptor for the rest of the session — 5.8k of them on
@@ -665,19 +670,22 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     return false;
   });
   if (antigravityEnabled) {
-    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
-    const orcaSessions = descendantPrefix(path.join(orcaRoot, 'agy-sessions'));
+    const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
+    const orcaSessions = orcaRoots.map(({ dir }) => descendantPrefix(path.join(dir, 'agy-sessions')));
     const ignoreConversation = recursiveSourceFiles(name => /\.db(?:-wal)?$/.test(name));
+    bound('antigravity', additionalAntigravityExtensionDirs(options), ignoreConversation);
     // Orca creates a new slot for an isolated chat. Keep the directory chain
     // live while pruning the rest of Orca's state and each slot's side files.
-    bound('antigravity', [orcaRoot], (parts, resolved) => {
-      if (parts[0] !== 'agy-sessions' || /[,\r\n]/.test(parts[1] || '')) return true;
-      if (parts.length <= 2) return false;
-      if (parts[2] === 'conversations') return parts.length > 3 && ignoreConversation(parts, resolved);
-      return parts.length !== 3 || !/^conversation_summaries\.db(?:-wal)?$/.test(parts[2]);
-    });
+    for (const { dir, requiresExtraDirs } of orcaRoots) {
+      bound('antigravity', [dir], (parts, resolved) => {
+        if (parts[0] !== 'agy-sessions' || (requiresExtraDirs && /[,\r\n]/.test(parts[1] || ''))) return true;
+        if (parts.length <= 2) return false;
+        if (parts[2] === 'conversations') return parts.length > 3 && ignoreConversation(parts, resolved);
+        return parts.length !== 3 || !/^conversation_summaries\.db(?:-wal)?$/.test(parts[2]);
+      });
+    }
     bound('antigravity', sourceRoots('antigravity', ANTIGRAVITY_ACP_SOURCE_ID)
-      .filter(dir => dir.startsWith(orcaSessions)), ignoreConversation);
+      .filter(dir => orcaSessions.some(prefix => dir.startsWith(prefix))), ignoreConversation);
     for (const { file, dir } of antigravityMetadataWatchSources(options)) {
       const name = path.basename(file);
       bound('antigravity', [dir], directChildOnly((child) => child === name || child === `${name}-wal`));
@@ -1000,7 +1008,7 @@ function openWatch(chokidar, config = {}, onEvent) {
   const ignored = activityWatchIgnored(watchIgnoreMatcher(config.clients, {
     customScanPaths: config.customScanPaths,
     antigravityAcpPaths: config.antigravityAcpPaths,
-    orcaUserDataDir: config.orcaUserDataDir,
+    orcaUserDataDirs: config.orcaUserDataDirs,
     cursorDesktopRoots: config.cursorDesktopRoots,
     homeDir: config.homeDir,
     env: config.env,

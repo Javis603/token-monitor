@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { EventEmitter, once } = require('node:events');
+const { clientSourceRoots } = require('../../src/shared/clientSources');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
 const { discoverAntigravityAcpPaths, ANTIGRAVITY_ACP_SOURCE_ID } = require('../../src/shared/providers/antigravity/acpPaths');
 const { clientSourceChecks, visibleDiagnosticRoots } = require('../../src/shared/clientSourceObservations');
@@ -32,6 +33,40 @@ function fixture(t) {
   };
   return { homeDir, env, addProfile };
 }
+
+test('a Gemini home alias does not duplicate the extension roots', t => {
+  const { homeDir } = fixture(t);
+  const base = path.join(homeDir, '.gemini');
+  const link = path.join(homeDir, 'alias');
+  fs.mkdirSync(base);
+  fs.symlinkSync(base, link, 'junction');
+  for (const value of [base + path.sep, link]) {
+    const options = { homeDir, env: { GEMINI_CLI_HOME: value } };
+    const roots = clientSourceRoots('antigravity', options).antigravity;
+    assert.equal(roots.filter(root => root.id === 'antigravity-extension-data').length, 2);
+  }
+});
+
+test('Insiders and relocated extension databases refresh local usage without triggering desktop sync', t => {
+  const { homeDir, env } = fixture(t);
+  const custom = path.join(homeDir, 'custom');
+  const options = { homeDir, env: { ...env, GEMINI_CLI_HOME: custom } };
+  const dirs = [
+    path.join(homeDir, '.gemini', 'antigravity-insiders', 'conversations'),
+    path.join(custom, 'antigravity', 'conversations'),
+    path.join(custom, 'antigravity-insiders', 'conversations')
+  ];
+  for (const dir of dirs) fs.mkdirSync(dir, { recursive: true });
+  const watched = watchClientRootsForClients('antigravity', options).antigravity;
+  const ignore = watchIgnoreMatcher('antigravity', options);
+  for (const dir of dirs) {
+    assert.ok(watched?.includes(dir));
+    assert.equal(ignore(path.join(dir, 'chat.db-wal')), false);
+  }
+  assert.deepEqual(selfSyncSourceRootsForClients('antigravity', options), {});
+  assert.ok(clientSourceChecks('antigravity', options).antigravity.some(check =>
+    check.id === 'antigravity-extension-data' && check.exists));
+});
 
 test('ACP discovers only conversation directories, watches database updates, and keeps the Tools source count independent', t => {
   const { addProfile, ...options } = fixture(t);
@@ -102,19 +137,19 @@ test('Orca ACP discovers the platform profile and watches it under Antigravity',
   const linuxOptions = { homeDir, platform: 'linux', env: { ...env, XDG_CONFIG_HOME: xdgConfig } };
 
   assert.deepEqual(discoverAntigravityAcpPaths({ homeDir, env, platform: 'darwin' }), [t3, mac]);
-  assert.deepEqual(discoverAntigravityAcpPaths(windowsOptions), [t3, win]);
-  assert.deepEqual(discoverAntigravityAcpPaths(linuxOptions), [t3, linux]);
+  assert.deepEqual(discoverAntigravityAcpPaths(windowsOptions), [t3, mac, win]);
+  assert.deepEqual(discoverAntigravityAcpPaths(linuxOptions), [t3, mac, linux]);
   assert.deepEqual(discoverAntigravityAcpPaths({
     ...linuxOptions, env: { ...linuxOptions.env, ORCA_USER_DATA_PATH: path.join(homeDir, 'custom Orca') }
-  }), [t3, custom]);
+  }), [t3, mac, linux, custom]);
 
   const roots = watchClientRootsForClients('antigravity', windowsOptions);
   assert.ok(roots.antigravity.includes(win));
   const sources = visibleDiagnosticRoots('antigravity', windowsOptions).antigravity;
-  assert.deepEqual(sources.filter(source => source.id === ANTIGRAVITY_ACP_SOURCE_ID).map(source => source.dir), [t3, win]);
+  assert.deepEqual(sources.filter(source => source.id === ANTIGRAVITY_ACP_SOURCE_ID).map(source => source.dir), [t3, mac, win]);
   const attribution = watchAttributionRootsForClients('antigravity', roots, windowsOptions);
   const ignore = watchIgnoreMatcher('antigravity', windowsOptions);
-  for (const wal of [path.join(win, 'session.db-wal'), path.join(path.dirname(win), 'conversation_summaries.db-wal')]) {
+  for (const wal of [path.join(mac, 'session.db-wal'), path.join(win, 'session.db-wal'), path.join(path.dirname(win), 'conversation_summaries.db-wal')]) {
     assert.deepEqual(clientsForWatchPath(wal, attribution, { antigravity: ignore }), ['antigravity']);
   }
   assert.equal(ignore(path.join(win, 'chat.db-shm')), true);

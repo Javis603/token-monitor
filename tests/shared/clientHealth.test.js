@@ -520,6 +520,10 @@ test('the default Cursor cache stays home-relative while Antigravity follows the
   }, {
     id: 'antigravity-extension-data',
     dir: path.join(homeDir, '.gemini', 'antigravity', 'conversations')
+  }, {
+    id: 'antigravity-extension-data',
+    dir: path.win32.join(homeDir, '.gemini', 'antigravity-insiders', 'conversations'),
+    optional: true
   }]);
   // The sync lock lives inside the Antigravity cache, so it has to move with it.
   assert.equal(
@@ -546,6 +550,10 @@ test('TOKSCALE_CONFIG_DIR moves both self-synced caches', () => {
   }, {
     id: 'antigravity-extension-data',
     dir: path.join(homeDir, '.gemini', 'antigravity', 'conversations')
+  }, {
+    id: 'antigravity-extension-data',
+    dir: path.win32.join(homeDir, '.gemini', 'antigravity-insiders', 'conversations'),
+    optional: true
   }]);
 });
 
@@ -824,6 +832,7 @@ test('diagnostic roots expose antigravity native sources without treating them a
     'antigravity-ide-source',
     'antigravity-cli-data',
     'tokscale-antigravity-cache',
+    'antigravity-extension-data',
     'antigravity-extension-data'
   ]);
   assert.deepEqual(

@@ -128,6 +128,8 @@ test('Antigravity IDE and T3 ACP use the same detail reader and local date filte
   const localDay = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(value => String(value).padStart(2, '0')).join('-');
   for (const [dir, env, prompt] of [
     [path.join(home, '.gemini', 'antigravity-ide', 'conversations'), {}, 'From IDE'],
+    [path.join(home, 'custom-gemini', 'antigravity-insiders', 'conversations'),
+      { GEMINI_CLI_HOME: path.join(home, 'custom-gemini') }, 'From Insiders'],
     [path.join(home, 'custom-t3', 'userdata', 'providers', 'antigravity', 'profile', 'antigravity-acp', 'conversations'),
       { T3CODE_HOME: path.join(home, 'custom-t3') },
       '<user_request>\n[t3 info: The task "fixture-task:123" is attached to this prompt, and the user request follows.]\n\nFrom ACP\n</user_request>']
@@ -136,7 +138,7 @@ test('Antigravity IDE and T3 ACP use the same detail reader and local date filte
     const args = { client: 'antigravity', sessionId, home, env };
     const detail = readSessionDetail({ ...args, period: `range:${localDay}:${localDay}` });
     assert.equal(detail.found, true);
-    assert.match(detail.exchanges[0].promptPreview, /^From (IDE|ACP)$/);
+    assert.match(detail.exchanges[0].promptPreview, /^From (IDE|Insiders|ACP)$/);
     assert.equal(detail.exchanges[0].turns[0].timestamp, timestamp);
     assert.deepEqual(readSessionDetail({ ...args, period: 'range:2026-01-01:2026-01-01' }).exchanges, []);
     fs.rmSync(file);

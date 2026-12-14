@@ -151,6 +151,15 @@ test('an Antigravity custom root overlapping the built-in extension dir drops on
     tokscaleExtraDirsEnv({ antigravity: [`${home}/.gemini/antigravity/conversations`] }, '', options),
     `antigravity:${home}/.gemini/antigravity/conversations`
   );
+  for (const dir of [
+    '/home/me/.gemini/antigravity-insiders/conversations',
+    '/relocated/antigravity/conversations',
+    '/relocated/antigravity-insiders/conversations/profile'
+  ]) {
+    assert.equal(tokscaleExtraDirsEnv({ antigravity: [dir] }, '', {
+      ...options, env: { GEMINI_CLI_HOME: '/relocated' }
+    }), `antigravity:${dir}`);
+  }
   // A nested custom root is also already inside the built-in extension walk,
   // including a child whose name merely starts with '..'.
   assert.equal(

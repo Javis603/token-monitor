@@ -180,6 +180,19 @@ function dirContains(root, leaf, mod) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${mod.sep}`) && !mod.isAbsolute(rel));
 }
 
+// Stable under ~/.gemini already has a native desktop watcher. Keep the
+// remaining scanner roots shared between discovery and custom-path suppression.
+function additionalAntigravityExtensionDirs(options = {}) {
+  const mod = platformPath(options.platform || process.platform);
+  const base = mod.join(options.homeDir || os.homedir(), '.gemini');
+  const dirs = [mod.join(base, 'antigravity-insiders', 'conversations')];
+  const configured = (options.env || process.env).GEMINI_CLI_HOME;
+  if (options.useEnvRoot !== false && configured?.trim() && canonicalDir(configured, options) !== canonicalDir(base, options)) {
+    for (const app of ['antigravity', 'antigravity-insiders']) dirs.push(mod.join(configured, app, 'conversations'));
+  }
+  return dirs;
+}
+
 // Persisted Antigravity roots may name the built-in extension directory: before
 // the IDE extension source existed, that was the workaround for reading its
 // generation databases through the CLI parser. The built-in scan now covers it,
@@ -191,15 +204,19 @@ function suppressedCustomScanIds(client, dir, options = {}) {
   const ids = tokscaleCustomScanClientIds(client);
   if (client !== 'antigravity') return ids;
   const platform = options.platform || process.platform;
-  const join = platform === 'win32' ? path.win32.join : path.posix.join;
-  const home = options.home || os.homedir();
-  const extensionDir = canonicalDir(join(home, '.gemini', 'antigravity', 'conversations'), options);
   const mod = platformPath(platform);
-  if (!dirContains(extensionDir, canonicalDir(dir, options), mod)) return ids;
+  const homeDir = options.home || os.homedir();
+  const roots = [
+    mod.join(homeDir, '.gemini', 'antigravity', 'conversations'),
+    ...additionalAntigravityExtensionDirs({ ...options, homeDir })
+  ];
+  const target = canonicalDir(dir, options);
+  if (!roots.some(root => dirContains(canonicalDir(root, options), target, mod))) return ids;
   return ids.filter((id) => id !== 'antigravity-cli');
 }
 
 module.exports = {
+  additionalAntigravityExtensionDirs,
   CUSTOM_SCAN_PATH_LIMIT_ERRORS,
   CUSTOM_SCAN_CLIENT_IDS,
   MAX_CUSTOM_SCAN_PATHS,
