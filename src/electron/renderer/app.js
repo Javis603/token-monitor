@@ -16896,14 +16896,9 @@ els.deviceIconInput?.addEventListener('change', async event => {
 });
 els.collectionCadenceInput?.addEventListener('change', async () => {
   const value = els.collectionCadenceInput.value;
-  await saveSettings({
-    collectionMode: value === 'live' ? 'live' : value === 'smart' ? 'smart' : 'interval',
-    collectionIntervalMs: value === 'smart'
-      ? 600000
-      : value === 'live'
-        ? Number(state.settings.collectionIntervalMs || 300000)
-        : Number(value)
-  });
+  await saveSettings(value === 'live' || value === 'smart'
+    ? { collectionMode: value }
+    : { collectionMode: 'interval', collectionIntervalMs: Number(value) });
 });
 els.trendCollectionInput?.addEventListener('change', async () => {
   const enabled = els.trendCollectionInput.checked;
