@@ -1411,3 +1411,32 @@ test('handleBreakdownRowKeydown ignores Enter/Space inside nested pin button', (
   assert.equal(prevented, false);
   assert.equal(clicked, 0);
 });
+
+test('pinned standalone session retains pin precedence when grouped with subagent', () => {
+  const { isRowPinned, togglePinnedRowKey } = require('../../src/electron/renderer/rowPinPreferences');
+  const standalone = [
+    { key: 'session:claude:other', kind: 'session', client: 'claude', name: 'Other', value: 900, cost: 9, sortTime: 300 },
+    { key: 'session:claude:p', kind: 'session', client: 'claude', name: 'Parent', value: 100, cost: 1, sortTime: 100 }
+  ];
+  const withSubagent = [
+    ...standalone,
+    { key: 'session:claude:child', kind: 'session', client: 'claude', parentKey: 'session:claude:p', name: 'Child', value: 150, cost: 1.5, sortTime: 200 }
+  ];
+
+  // Standalone pin keeps parent first before grouping.
+  assert.deepEqual(
+    groupSessionRows(standalone, { sortBy: 'tokens', pinnedKeys: ['session:claude:p'] }).map((row) => row.key),
+    ['session:claude:p', 'session:claude:other']
+  );
+
+  // Once child subagent groups under parent, group retains pin precedence and stable pinKey.
+  const grouped = groupSessionRows(withSubagent, { sortBy: 'tokens', pinnedKeys: ['session:claude:p'] });
+  assert.deepEqual(grouped.map((row) => row.key), ['session-group:subagents:claude:p', 'session:claude:other']);
+  assert.equal(grouped[0].pinKey, 'session:claude:p');
+  assert.equal(isRowPinned(['session:claude:p'], grouped[0]), true);
+
+  // Pinning while grouped stores standalone parent key so reverting to standalone keeps pin; unpinning clears it.
+  const pinnedFromGroup = togglePinnedRowKey([], grouped[0]);
+  assert.deepEqual(pinnedFromGroup, ['session:claude:p']);
+  assert.deepEqual(togglePinnedRowKey(pinnedFromGroup, grouped[0]), []);
+});

@@ -2296,6 +2296,12 @@ const {
 const rowRenderFingerprints = new WeakMap();
 const toolDetailData = new WeakMap();
 
+function effectivePinnedKeys(field) {
+  if (field !== 'pinnedProjects' && field !== 'pinnedSessions') return [];
+  const merged = Object.assign({}, state.settings, ...pendingSettingsPatches);
+  return rowPinPreferencesApi.normalizePinnedRowKeys(merged[field]);
+}
+
 function prefersReducedMotion() {
   return motionPreferenceApi.shouldReduceMotion(state.settings?.reduceMotion, reducedMotionMedia?.matches);
 }
@@ -2856,7 +2862,7 @@ function updateRowLive(row, activityState, activityAt) {
   dot.classList.add('pulse');
 }
 
-function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, activity, detail, sessionDetailHeading, value, cost, unpricedTokens, barValue, max, color, barBackground, accordionRows, deviceDetail, stale, platform, local, client, clientLabel, sourceDevice, kind, modelSource, cacheReadTokens, outputTokens, unclassifiedTokens, modelRows, modelLabel, modelTooltipEntries, titleModelLabel, reasoningEffort, tokenDataUnavailable, sessionDetailAvailable, sessionGroup, running, activityState, context, promptCache, contextSnapshot, sortTime }) {
+function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, activity, detail, sessionDetailHeading, value, cost, unpricedTokens, barValue, max, color, barBackground, accordionRows, deviceDetail, stale, platform, local, client, clientLabel, sourceDevice, kind, modelSource, cacheReadTokens, outputTokens, unclassifiedTokens, modelRows, modelLabel, modelTooltipEntries, titleModelLabel, reasoningEffort, tokenDataUnavailable, sessionDetailAvailable, sessionGroup, running, activityState, context, promptCache, contextSnapshot, sortTime, allowPin = false, pinKey, pinMatchKeys }) {
   const width = rowWidth(barValue, max);
   const isExpanded = row.classList.contains('expanded');
   // `running` still drives the row class for layout, but the mark's own state
@@ -3082,15 +3088,27 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
   const rowHead = row.querySelector('.row-head');
   const hasAccordion = row.classList.contains('has-accordion');
   accordionInner.inert = !row.classList.contains('expanded');
-  const pinnable = state.breakdown === 'project'
-    || (state.breakdown === 'session' && !state.openSession && (kind === 'session' || kind === 'summary'));
-  const pinnedList = state.breakdown === 'project'
-    ? state.settings?.pinnedProjects
+  const pinnable = allowPin === true && (state.breakdown === 'project'
+    || (state.breakdown === 'session' && !state.openSession && (kind === 'session' || kind === 'summary')));
+  const pinnedField = state.breakdown === 'project'
+    ? 'pinnedProjects'
     : state.breakdown === 'session'
-      ? state.settings?.pinnedSessions
-      : null;
+      ? 'pinnedSessions'
+      : '';
+  const pinnedList = pinnable && pinnedField
+    ? (typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys(pinnedField) : state.settings?.[pinnedField])
+    : null;
   const rowKey = row.dataset.key || '';
-  const pinned = pinnable && Array.isArray(pinnedList) && pinnedList.includes(rowKey);
+  if (pinnable) {
+    row.dataset.pinKey = pinKey || rowKey;
+    if (Array.isArray(pinMatchKeys) && pinMatchKeys.length > 0) row.dataset.pinMatchKeys = JSON.stringify(pinMatchKeys);
+    else delete row.dataset.pinMatchKeys;
+  } else {
+    delete row.dataset.pinKey;
+    delete row.dataset.pinMatchKeys;
+  }
+  const matchKeys = Array.isArray(pinMatchKeys) && pinMatchKeys.length > 0 ? pinMatchKeys : [pinKey || rowKey];
+  const pinned = Boolean(pinnable && Array.isArray(pinnedList) && matchKeys.some((candidate) => candidate && pinnedList.includes(candidate)));
   row.classList.toggle('is-pinned', pinned);
   const pinButton = row.querySelector('.row-pin-button');
   if (pinButton) {
@@ -3397,8 +3415,8 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
     // either it or the limits meters has to invalidate these rows.
     showLimitUsed: state.settings?.showLimitUsed === true,
     sessionContextMetric: state.settings?.sessionContextMetric === 'remaining' ? 'remaining' : 'used',
-    pinnedProjects: state.settings?.pinnedProjects || [],
-    pinnedSessions: state.settings?.pinnedSessions || []
+    pinnedProjects: (typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedProjects') : state.settings?.pinnedProjects) || [],
+    pinnedSessions: (typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedSessions') : state.settings?.pinnedSessions) || []
   };
   const nextFingerprints = new Map(visibleRows.map((row) => [
     row.key,
@@ -3435,7 +3453,7 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
       if (!row) continue;
       const fingerprint = nextFingerprints.get(rowData.key);
       if (rowRenderFingerprints.get(row) === fingerprint) continue;
-      updateRow(row, { ...rowData, barValue: rowData.barValue ?? rowData.value, max });
+      updateRow(row, { ...rowData, allowPin: true, barValue: rowData.barValue ?? rowData.value, max });
       rowRenderFingerprints.set(row, fingerprint);
     }
   });
@@ -3702,7 +3720,7 @@ function projectSessionList(period, { trackStatus = true, now } = {}) {
   const snapshot = sessionRowsApi.sessionListSnapshot({
     ...period, sessions: displayedSessions(state.period, period)
   }, {
-    ...options, now, trackStatus, sortBy: state.sessionSort, pinnedKeys: state.settings?.pinnedSessions, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
+    ...options, now, trackStatus, sortBy: state.sessionSort, pinnedKeys: typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedSessions') : state.settings?.pinnedSessions, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
   });
   if (!snapshot.rows.length && Number(period?.totalTokens || 0) !== 0) snapshot.rows = modelRowsForPeriod(period);
   return snapshot;
@@ -3714,13 +3732,17 @@ const readAllTimeProjects = projectRowsApi.createPagedProjectReader(
 );
 
 function projectRowsForPeriod(period, stats = state.stats) {
-  return projectRowsApi.projectRowsForPeriod(period, {
+  const sessions = stats === state.stats && period === state.stats?.periods?.[state.period]
+    ? displayedSessions(state.period, period)
+    : period?.sessions;
+  const projectPeriod = sessions === period?.sessions ? period : { ...period, sessions };
+  return projectRowsApi.projectRowsForPeriod(projectPeriod, {
     clientLabels,
     clientColors,
     stableColor,
     shareBy: state.settings?.projectBreakdownMode,
     sortBy: state.projectSort,
-    pinnedKeys: state.settings?.pinnedProjects,
+    pinnedKeys: typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedProjects') : state.settings?.pinnedProjects,
     modelColor,
     fallbackColors: fallbackModelColors,
     unknownClientLabel: t('projects.unknownTool'),
@@ -6667,7 +6689,8 @@ function warmSyncedFixedPeriod() {
 }
 
 function needsPagedSessions() {
-  return state.breakdown === 'session' && (state.period === 'today' || state.period === 'month')
+  return (state.breakdown === 'session' || (state.breakdown === 'project' && state.projectSort === 'recent'))
+    && (state.period === 'today' || state.period === 'month')
     && state.stats?.sessionDetailsOmitted?.[state.period] > 0;
 }
 
@@ -8565,7 +8588,17 @@ function setRendererSettings(next) {
   const previousLocale = currentLocale();
   const detailCompactChanged = (state.settings?.detailTokensUseCompactUnits === true) !== (next.detailTokensUseCompactUnits === true);
   const detailUnitsChanged = (state.settings?.compactTokenUnits === 'localized') !== (next.compactTokenUnits === 'localized');
-  state.settings = next;
+  if (typeof pendingSettingsPatches !== 'undefined' && typeof effectivePinnedKeys === 'function' && pendingSettingsPatches.size > 0) {
+    state.settings = {
+      ...next,
+      ...(Array.from(pendingSettingsPatches).some((patch) => Object.hasOwn(patch, 'pinnedProjects'))
+        ? { pinnedProjects: effectivePinnedKeys('pinnedProjects') } : {}),
+      ...(Array.from(pendingSettingsPatches).some((patch) => Object.hasOwn(patch, 'pinnedSessions'))
+        ? { pinnedSessions: effectivePinnedKeys('pinnedSessions') } : {})
+    };
+  } else {
+    state.settings = next;
+  }
   const localeChanged = previousLocale !== currentLocale();
   if (next.periodTabOrder?.length) ensureVisiblePeriod(next.periodTabOrder);
   else if (restoringPeriodTabs && fixedPeriodRangesApi.slotForSelection(state.period) === 'month') {
@@ -15550,8 +15583,8 @@ pluginViewHost = pluginViewsApi && pluginBridge ? pluginViewsApi.createPluginVie
       quota: limitWindowsView,
       credentials: call => window.TokenMonitorPluginCredentials.create({ document, call, t, localize: value => window.TokenMonitorPluginLocalized.localize(value, state.settings?.language),
         statusInHeader: container => Boolean(container.closest('[data-limit-module]')) }),
-      usageRow: data => { const node = rowTemplate(data); updateRow(node, { ...data, barValue: data.barValue ?? data.value, max: data.max ?? data.value, color: data.color || 'var(--accent)' }); return node; },
-      updateUsageRow: updateRow,
+      usageRow: data => { const node = rowTemplate(data); updateRow(node, { ...data, allowPin: false, barValue: data.barValue ?? data.value, max: data.max ?? data.value, color: data.color || 'var(--accent)' }); return node; },
+      updateUsageRow: (row, data) => updateRow(row, { ...data, allowPin: false }),
       quotaProvider: (id, label, record, color) => renderLimitProviderSolo(id, label, record, color),
       quotaGroup: (id, label, records, color) => renderLimitProviderGroup(id, label, records, color)
     },
@@ -16043,21 +16076,21 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-async function togglePinnedBreakdownRow(key) {
-  if (!key) return;
+async function togglePinnedBreakdownRow(target) {
+  if (!target) return;
   const field = state.breakdown === 'project'
     ? 'pinnedProjects'
     : state.breakdown === 'session'
       ? 'pinnedSessions'
       : '';
   if (!field) return;
-  const current = Object.assign({}, state.settings, ...pendingSettingsPatches)[field];
-  const next = rowPinPreferencesApi.togglePinnedRowKey(current, key);
+  const next = rowPinPreferencesApi.togglePinnedRowKey(effectivePinnedKeys(field), target);
   if (state.settings) state.settings = { ...state.settings, [field]: next };
+  const saving = saveSettings({ [field]: next });
   if (state.breakdown === 'session') state.sessionPage = 0;
   render();
   try {
-    await saveSettings({ [field]: next });
+    await saving;
   } catch (_) {}
 }
 
@@ -16065,7 +16098,11 @@ els.breakdown.addEventListener('scroll', settleOffscreenBreakdownNumbers, { pass
 els.breakdown.addEventListener('click', (event) => {
   if (event.target?.dataset?.rowPin === 'true') {
     const rowEl = event.target.closest?.('.row');
-    if (rowEl?.dataset?.key) void togglePinnedBreakdownRow(rowEl.dataset.key);
+    if (rowEl?.dataset?.key) {
+      let pinMatchKeys;
+      try { pinMatchKeys = rowEl.dataset.pinMatchKeys ? JSON.parse(rowEl.dataset.pinMatchKeys) : undefined; } catch (_) {}
+      void togglePinnedBreakdownRow({ key: rowEl.dataset.key, pinKey: rowEl.dataset.pinKey, pinMatchKeys });
+    }
     return;
   }
   if (event.target?.dataset?.detailTokenToggle === 'true') return;

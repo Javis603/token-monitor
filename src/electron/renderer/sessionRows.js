@@ -814,9 +814,15 @@
     const activity = activityParts.join(' · ');
     const base = { ...main[0] };
     delete base.unpricedTokens;
+    const groupKey = `session-group:${id}`;
+    const mainKeys = Array.from(new Set(main.map(row => row?.key).filter(Boolean)));
+    const pinKey = mainKeys[0] || groupKey;
+    const pinMatchKeys = Array.from(new Set([pinKey, groupKey, ...mainKeys]));
     return {
       ...base,
-      key: `session-group:${id}`,
+      key: groupKey,
+      pinKey,
+      pinMatchKeys,
       kind: 'summary',
       // An untitled row is named by client and model, so its name follows the
       // group's models too.

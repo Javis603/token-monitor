@@ -11,6 +11,7 @@ const {
   isRowPinned,
   normalizePinnedRowKeys,
   orderRowsWithPins,
+  rowPinKeys,
   togglePinnedRowKey
 } = require('../../src/electron/renderer/rowPinPreferences');
 const { translate } = require('../../src/electron/renderer/i18n');
@@ -53,6 +54,23 @@ test('togglePinnedRowKey adds, removes and evicts oldest entry beyond limit', ()
   pinned = togglePinnedRowKey(pinned, 'proj-5');
   assert.equal(pinned.length, 9);
   assert.equal(isRowPinned(pinned, 'proj-5'), false);
+});
+
+test('rowPinPreferences resolves stable alias keys across grouped/standalone rows', () => {
+  const groupRow = {
+    key: 'session-group:subagents:claude:p',
+    pinKey: 'session:claude:p',
+    pinMatchKeys: ['session:claude:p', 'session-group:subagents:claude:p']
+  };
+  assert.deepEqual(rowPinKeys(groupRow), ['session:claude:p', 'session-group:subagents:claude:p']);
+  assert.equal(isRowPinned(['session:claude:p'], groupRow), true);
+  assert.equal(isRowPinned(['session-group:subagents:claude:p'], groupRow), true);
+  assert.deepEqual(togglePinnedRowKey(['session:claude:p'], groupRow), []);
+  assert.deepEqual(togglePinnedRowKey([], groupRow), ['session:claude:p']);
+  assert.deepEqual(
+    orderRowsWithPins([{ key: 'other' }, groupRow], ['session:claude:p']).map((row) => row.key),
+    ['session-group:subagents:claude:p', 'other']
+  );
 });
 
 test('orderRowsWithPins floats pinned rows ahead while preserving unpinned order', () => {
@@ -170,8 +188,10 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
 
 test('row pin button toggles pin settings without triggering row detail or accordion clicks', async () => {
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+  const helperStart = app.indexOf('function effectivePinnedKeys(');
+  const helperEnd = app.indexOf('function prefersReducedMotion(', helperStart);
   const toggleStart = app.indexOf('async function togglePinnedBreakdownRow(');
-  const toggleEnd = app.indexOf('els.breakdown.addEventListener(\'scroll\'', toggleStart);
+  const toggleEnd = app.indexOf("els.breakdown.addEventListener('scroll'", toggleStart);
   const clickStart = app.indexOf("els.breakdown.addEventListener('click'", toggleEnd);
   const clickEnd = app.indexOf("els.breakdown.addEventListener('keydown'", clickStart);
 
@@ -194,56 +214,69 @@ test('row pin button toggles pin settings without triggering row detail or accor
       }
     }
   };
+  const ctx = {
+    state,
+    els,
+    pendingSettingsPatches,
+    rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
+    settleOffscreenBreakdownNumbers() {},
+    render: () => { renders += 1; },
+    saveSettings: async (patch) => {
+      pendingSettingsPatches.add(patch);
+      saves.push(patch);
+      return true;
+    },
+    sessionRowsApi: { sessionRowDetailAvailable: () => true },
+    openSessionDetail: () => { openedDetail += 1; },
+    renderSessionGroupDetail() {},
+    sessionRowsForPeriod: () => [],
+    displayedSessions: () => ({}),
+    reasonixSessionList: null,
+    window: { TokenMonitorDomReconcile: { data: () => ({}) } }
+  };
   vm.runInNewContext(
-    `${app.slice(toggleStart, toggleEnd)}\n${app.slice(clickStart, clickEnd)}`,
-    {
-      state,
-      els,
-      pendingSettingsPatches,
-      rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
-      settleOffscreenBreakdownNumbers() {},
-      render: () => { renders += 1; },
-      saveSettings: async (patch) => { saves.push(patch); return true; },
-      sessionRowsApi: { sessionRowDetailAvailable: () => true },
-      openSessionDetail: () => { openedDetail += 1; },
-      renderSessionGroupDetail() {},
-      sessionRowsForPeriod: () => [],
-      displayedSessions: () => ({}),
-      reasonixSessionList: null,
-      window: { TokenMonitorDomReconcile: { data: () => ({}) } }
-    }
+    `${app.slice(helperStart, helperEnd)}\n${app.slice(toggleStart, toggleEnd)}\n${app.slice(clickStart, clickEnd)}\nglobalThis.effectivePinnedKeys = effectivePinnedKeys;`,
+    ctx
   );
 
   const projectRow = { dataset: { key: 'alpha' } };
   const pinButton = { dataset: { rowPin: 'true' }, closest: (sel) => (sel === '.row' ? projectRow : null) };
   breakdownClick({ target: pinButton });
   await Promise.resolve();
-  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedProjects)), ['alpha']);
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.effectivePinnedKeys('pinnedProjects'))), ['alpha']);
   assert.deepEqual(JSON.parse(JSON.stringify(saves)), [{ pinnedProjects: ['alpha'] }]);
   assert.equal(renders, 1);
   assert.equal(openedDetail, 0);
   assert.equal(state.sessionPage, 3);
 
-  // Pending settings patches are merged so concurrent pins are not overwritten by an older snapshot.
-  state.settings.pinnedProjects = [];
-  pendingSettingsPatches.add({ pinnedProjects: ['alpha'] });
+  // An older push containing [alpha] arrives while beta is still pending: UI keeps [alpha, beta].
+  state.settings.pinnedProjects = ['alpha'];
   const betaRow = { dataset: { key: 'beta' } };
   const betaPinButton = { dataset: { rowPin: 'true' }, closest: (sel) => (sel === '.row' ? betaRow : null) };
   breakdownClick({ target: betaPinButton });
   await Promise.resolve();
-  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedProjects)), ['alpha', 'beta']);
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.effectivePinnedKeys('pinnedProjects'))), ['alpha', 'beta']);
   assert.deepEqual(JSON.parse(JSON.stringify(saves[1])), { pinnedProjects: ['alpha', 'beta'] });
   pendingSettingsPatches.clear();
 
+  // Clicking a grouped subagent row uses its stable alias target stored on row.dataset.
   state.breakdown = 'session';
-  const sessionRow = { dataset: { key: 'session:codex:s1', client: 'codex' } };
+  const sessionRow = {
+    dataset: {
+      key: 'session-group:subagents:claude:p',
+      client: 'claude',
+      sessionGroup: 'subagents:claude:p',
+      pinKey: 'session:claude:p',
+      pinMatchKeys: JSON.stringify(['session:claude:p', 'session-group:subagents:claude:p'])
+    }
+  };
   const sessionPinButton = { dataset: { rowPin: 'true' }, closest: (sel) => (sel === '.row' ? sessionRow : null) };
   breakdownClick({ target: sessionPinButton });
   await Promise.resolve();
-  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:s1']);
-  assert.deepEqual(JSON.parse(JSON.stringify(saves[2])), { pinnedSessions: ['session:codex:s1'] });
+  assert.deepEqual(JSON.parse(JSON.stringify(saves[2])), { pinnedSessions: ['session:claude:p'] });
   assert.equal(state.sessionPage, 0);
   assert.equal(openedDetail, 0);
+  pendingSettingsPatches.clear();
 
   // Verify row pin translations exist in every locale with {name} placeholder.
   for (const locale of ['en', 'zh-TW', 'zh-CN', 'ko', 'ja', 'es', 'pt-BR']) {
@@ -252,8 +285,10 @@ test('row pin button toggles pin settings without triggering row detail or accor
   }
 });
 
-test('updateRow toggles pin button visibility and aria state for project and session rows only', () => {
+test('updateRow toggles pin button visibility and aria state for application-owned rows only', () => {
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+  const helperStart = app.indexOf('function effectivePinnedKeys(');
+  const helperEnd = app.indexOf('function prefersReducedMotion(', helperStart);
   const rowTemplateStart = app.indexOf('function rowTemplate(');
   const rowTemplateEnd = app.indexOf('const DEVICE_DELETE_CONFIRMATION_MS', rowTemplateStart);
   const updateRowStart = app.indexOf('function updateRow(');
@@ -314,15 +349,18 @@ test('updateRow toggles pin button visibility and aria state for project and ses
     return { FakeElement: El };
   })();
 
+  const pendingSettingsPatches = new Set();
   const state = {
     breakdown: 'project',
-    settings: { pinnedProjects: ['token-monitor'], pinnedSessions: ['session:codex:s1'] }
+    settings: { pinnedProjects: ['token-monitor'], pinnedSessions: ['session:claude:p'] }
   };
   const context = {
     document: { createElement: tag => new FakeElement(tag), createTextNode: text => { const el = new FakeElement('#text'); el._text = text; return el; } },
     rendererDom: { reconcileChildren: (p, n) => p.replaceChildren(...n), data: () => ({}) },
     window: { TokenMonitorDomReconcile: { data: () => ({}) } },
     state,
+    pendingSettingsPatches,
+    rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
     rowLiveMarkup: '',
     overflowText: { update() {} },
     bindHoverMarquee() {},
@@ -345,12 +383,13 @@ test('updateRow toggles pin button visibility and aria state for project and ses
     detailTokenDisplaySignature: () => 'sig'
   };
   vm.runInNewContext(
-    `${app.slice(rowTemplateStart, rowTemplateEnd)}\n${app.slice(updateRowStart, updateRowEnd)}\nglobalThis.rowTemplate = rowTemplate;\nglobalThis.updateRow = updateRow;`,
+    `${app.slice(helperStart, helperEnd)}\n${app.slice(rowTemplateStart, rowTemplateEnd)}\n${app.slice(updateRowStart, updateRowEnd)}\nglobalThis.rowTemplate = rowTemplate;\nglobalThis.updateRow = updateRow;`,
     context
   );
 
+  // Application-owned project row shows pin button.
   const projectRow = context.rowTemplate({ key: 'token-monitor', name: 'Token Monitor' });
-  context.updateRow(projectRow, { name: 'Token Monitor', value: 100, cost: 1, max: 100, barValue: 100, color: '#6ab4f0' });
+  context.updateRow(projectRow, { name: 'Token Monitor', value: 100, cost: 1, max: 100, barValue: 100, color: '#6ab4f0', allowPin: true });
   const projectPin = projectRow.querySelector('.row-pin-button');
   assert.equal(projectPin.dataset.rowPin, 'true');
   assert.equal(projectPin.classList.contains('hidden'), false);
@@ -359,9 +398,44 @@ test('updateRow toggles pin button visibility and aria state for project and ses
   assert.equal(projectPin.getAttribute('aria-pressed'), 'true');
   assert.equal(projectPin.getAttribute('aria-label'), 'Unpin Token Monitor');
 
+  // Pending pin patches are reflected immediately even before settings:update push includes them.
+  pendingSettingsPatches.add({ pinnedProjects: ['token-monitor', 'other-proj'] });
+  const pendingRow = context.rowTemplate({ key: 'other-proj', name: 'Other Project' });
+  context.updateRow(pendingRow, { name: 'Other Project', value: 80, cost: 1, max: 100, barValue: 80, color: '#6ab4f0', allowPin: true });
+  assert.equal(pendingRow.querySelector('.row-pin-button').classList.contains('is-pinned'), true);
+  pendingSettingsPatches.clear();
+
+  // Plugin rows calling ctx.native.usageRow omit allowPin and stay unpinnable even in Projects view.
+  const pluginRow = context.rowTemplate({ key: 'plugin-usage', name: 'Plugin Metric' });
+  context.updateRow(pluginRow, { name: 'Plugin Metric', value: 50, cost: 0.5, max: 100, barValue: 50, color: '#6ab4f0' });
+  assert.equal(pluginRow.querySelector('.row-pin-button').classList.contains('hidden'), true);
+  assert.equal(pluginRow.querySelector('.row-pin-button').getAttribute('aria-pressed'), null);
+  assert.match(app, /usageRow:\s*data\s*=>\s*\{[^}]*allowPin:\s*false/);
+  assert.match(app, /updateUsageRow:\s*\(row,\s*data\)\s*=>\s*updateRow\(row,\s*\{\s*\.\.\.data,\s*allowPin:\s*false\s*\}\)/);
+
+  // Session-group row matches a saved standalone session pin via pinKey / pinMatchKeys.
   state.breakdown = 'session';
+  const groupedRow = context.rowTemplate({ key: 'session-group:subagents:claude:p', name: 'Parent Chat', kind: 'summary' });
+  context.updateRow(groupedRow, {
+    name: 'Parent Chat',
+    kind: 'summary',
+    client: 'claude',
+    value: 90,
+    cost: 1,
+    max: 100,
+    barValue: 90,
+    color: '#6ab4f0',
+    allowPin: true,
+    pinKey: 'session:claude:p',
+    pinMatchKeys: ['session:claude:p', 'session-group:subagents:claude:p']
+  });
+  assert.equal(groupedRow.querySelector('.row-pin-button').classList.contains('is-pinned'), true);
+  assert.equal(groupedRow.querySelector('.row-pin-button').getAttribute('aria-pressed'), 'true');
+  assert.equal(groupedRow.dataset.pinKey, 'session:claude:p');
+  assert.deepEqual(JSON.parse(groupedRow.dataset.pinMatchKeys), ['session:claude:p', 'session-group:subagents:claude:p']);
+
   const sessionRow = context.rowTemplate({ key: 'session:codex:s2', name: 'Other Session', kind: 'session' });
-  context.updateRow(sessionRow, { name: 'Other Session', kind: 'session', client: 'codex', value: 50, cost: 0.5, max: 100, barValue: 50, color: '#6ab4f0' });
+  context.updateRow(sessionRow, { name: 'Other Session', kind: 'session', client: 'codex', value: 50, cost: 0.5, max: 100, barValue: 50, color: '#6ab4f0', allowPin: true });
   const sessionPin = sessionRow.querySelector('.row-pin-button');
   assert.equal(sessionPin.classList.contains('hidden'), false);
   assert.equal(sessionPin.classList.contains('is-pinned'), false);
@@ -370,8 +444,8 @@ test('updateRow toggles pin button visibility and aria state for project and ses
 
   // Inside an open session-group detail view, member rows hide the pin button.
   state.openSession = { kind: 'session-group' };
-  const memberRow = context.rowTemplate({ key: 'session:codex:s1', name: 'Member', kind: 'session' });
-  context.updateRow(memberRow, { name: 'Member', kind: 'session', client: 'codex', value: 50, cost: 0.5, max: 100, barValue: 50, color: '#6ab4f0' });
+  const memberRow = context.rowTemplate({ key: 'session:claude:p', name: 'Member', kind: 'session' });
+  context.updateRow(memberRow, { name: 'Member', kind: 'session', client: 'claude', value: 50, cost: 0.5, max: 100, barValue: 50, color: '#6ab4f0' });
   const memberPin = memberRow.querySelector('.row-pin-button');
   assert.equal(memberPin.classList.contains('hidden'), true);
   assert.equal(memberRow.classList.contains('is-pinned'), false);
@@ -379,8 +453,78 @@ test('updateRow toggles pin button visibility and aria state for project and ses
 
   state.breakdown = 'tool';
   const toolRow = context.rowTemplate({ key: 'codex', name: 'Codex' });
-  context.updateRow(toolRow, { name: 'Codex', value: 50, cost: 0.5, max: 100, barValue: 50, color: '#6ab4f0' });
+  context.updateRow(toolRow, { name: 'Codex', value: 50, cost: 0.5, max: 100, barValue: 50, color: '#6ab4f0', allowPin: true });
   const toolPin = toolRow.querySelector('.row-pin-button');
   assert.equal(toolPin.classList.contains('hidden'), true);
   assert.equal(toolPin.getAttribute('aria-pressed'), null);
+});
+
+test('projects Newest sort recovers omitted session pages for today and month recency', () => {
+  const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+  const helperStart = app.indexOf('function effectivePinnedKeys(');
+  const helperEnd = app.indexOf('function prefersReducedMotion(', helperStart);
+  const needsStart = app.indexOf('function needsPagedSessions(');
+  const needsEnd = app.indexOf('function sessionBreakdownIncomplete(', needsStart);
+  const displayedStart = app.indexOf('function displayedSessions(');
+  const displayedEnd = app.indexOf('const sessionRowLabelCache', displayedStart);
+  const projectRowsStart = app.indexOf('function projectRowsForPeriod(');
+  const projectRowsEnd = app.indexOf('function rowsForPeriod(', projectRowsStart);
+
+  const monthPeriod = {
+    totalTokens: 101,
+    projects: {
+      a: { label: 'Project A', tokens: 500 },
+      b: { label: 'Project B', tokens: 1 },
+      c: { label: 'Project C', tokens: 100 }
+    },
+    sessions: {
+      'claude:a1': { client: 'claude', projectLabel: 'Project A', totalTokens: 500, lastUsedAt: '2026-12-14T07:00:00Z' }
+    }
+  };
+  const pagedSessions = {
+    ...monthPeriod.sessions,
+    'claude:b1': { client: 'claude', projectLabel: 'Project B', totalTokens: 1, lastUsedAt: '2026-12-14T09:00:00Z' },
+    'claude:c1': { client: 'claude', projectLabel: 'Project C', totalTokens: 100, lastUsedAt: '2026-12-14T08:00:00Z' }
+  };
+  const state = {
+    breakdown: 'project',
+    period: 'month',
+    projectSort: 'tokens',
+    stats: {
+      sessionDetailsOmitted: { month: 2 },
+      periods: { month: monthPeriod }
+    },
+    settings: { pinnedProjects: [] },
+    syncedFixedPeriod: null
+  };
+  const context = {
+    state,
+    pendingSettingsPatches: new Set(),
+    rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
+    projectRowsApi: require('../../src/electron/renderer/projectRows'),
+    clientLabels: { claude: 'Claude Code' },
+    clientColors: { claude: '#f07178' },
+    stableColor: () => '#73bdf5',
+    modelColor: () => '#73bdf5',
+    fallbackModelColors: ['#73bdf5'],
+    t: (key) => key,
+    syncedFixedPeriodKey: () => 'month-key'
+  };
+  vm.runInNewContext(
+    `${app.slice(helperStart, helperEnd)}\n${app.slice(needsStart, needsEnd)}\n${app.slice(displayedStart, displayedEnd)}\n${app.slice(projectRowsStart, projectRowsEnd)}\nglobalThis.needsPagedSessions = needsPagedSessions;\nglobalThis.projectRowsForPeriod = projectRowsForPeriod;`,
+    context
+  );
+
+  // Token sorting works immediately without fetching session pages.
+  assert.equal(context.needsPagedSessions(), false);
+  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((row) => row.key), ['project a', 'project c', 'project b']);
+
+  // Switching to Newest marks paged sessions needed and keeps token fallback until pages arrive.
+  state.projectSort = 'recent';
+  assert.equal(context.needsPagedSessions(), true);
+  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((row) => row.key), ['project a', 'project c', 'project b']);
+
+  // Once paged sessions arrive, Project B (09:00, 1 token) precedes Project C (08:00, 100 tokens).
+  state.syncedFixedPeriod = { key: 'month-key', snapshot: { detailsAvailable: true, period: { sessions: pagedSessions } } };
+  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((row) => row.key), ['project b', 'project c', 'project a']);
 });

@@ -14,6 +14,27 @@
     return typeof value === 'string' ? value.trim() : '';
   }
 
+  /** @param {any} rowOrKey @returns {string[]} */
+  function rowPinKeys(rowOrKey) {
+    if (typeof rowOrKey === 'string') {
+      const single = normalizePinKey(rowOrKey);
+      return single ? [single] : [];
+    }
+    if (!rowOrKey || typeof rowOrKey !== 'object') return [];
+    const candidates = [
+      rowOrKey.pinKey,
+      rowOrKey.key,
+      ...(Array.isArray(rowOrKey.pinMatchKeys) ? rowOrKey.pinMatchKeys : [])
+    ];
+    /** @type {string[]} */
+    const keys = [];
+    for (const candidate of candidates) {
+      const normalized = normalizePinKey(candidate);
+      if (normalized && !keys.includes(normalized)) keys.push(normalized);
+    }
+    return keys;
+  }
+
   /** @param {any} value @param {number} [max] @returns {string[]} */
   function normalizePinnedRowKeys(value, max = MAX_PINNED_ROWS) {
     if (!Array.isArray(value)) return [];
@@ -31,32 +52,31 @@
     return out.length > limit ? out.slice(-limit) : out;
   }
 
-  /** @param {any} value @param {any} key @param {number} [max] @returns {string[]} */
-  function togglePinnedRowKey(value, key, max = MAX_PINNED_ROWS) {
-    const normalizedKey = normalizePinKey(key);
+  /** @param {any} value @param {any} rowOrKey @param {number} [max] @returns {string[]} */
+  function togglePinnedRowKey(value, rowOrKey, max = MAX_PINNED_ROWS) {
+    const candidates = rowPinKeys(rowOrKey);
+    const primaryKey = candidates[0] || '';
     const current = normalizePinnedRowKeys(value, max);
-    if (!normalizedKey) return current;
-    const index = current.indexOf(normalizedKey);
-    if (index >= 0) {
-      current.splice(index, 1);
-      return current;
-    }
+    if (!primaryKey) return current;
+    const candidateSet = new Set(candidates);
+    const remaining = current.filter((entry) => !candidateSet.has(entry));
+    if (remaining.length < current.length) return remaining;
     const limit = Number.isFinite(Number(max)) ? Math.max(0, Math.trunc(Number(max))) : MAX_PINNED_ROWS;
     if (limit === 0) return [];
-    current.push(normalizedKey);
+    current.push(primaryKey);
     return current.length > limit ? current.slice(-limit) : current;
   }
 
-  /** @param {any} pinnedKeys @param {any} key @returns {boolean} */
-  function isRowPinned(pinnedKeys, key) {
-    const normalizedKey = normalizePinKey(key);
-    if (!normalizedKey) return false;
-    if (pinnedKeys instanceof Set) return pinnedKeys.has(normalizedKey);
-    return Array.isArray(pinnedKeys) && pinnedKeys.some((entry) => normalizePinKey(entry) === normalizedKey);
+  /** @param {any} pinnedKeys @param {any} rowOrKey @returns {boolean} */
+  function isRowPinned(pinnedKeys, rowOrKey) {
+    const candidates = rowPinKeys(rowOrKey);
+    if (candidates.length === 0) return false;
+    if (pinnedKeys instanceof Set) return candidates.some((key) => pinnedKeys.has(key));
+    return Array.isArray(pinnedKeys) && pinnedKeys.some((entry) => candidates.includes(normalizePinKey(entry)));
   }
 
   /**
-   * @template {{ key?: string }} T
+   * @template {{ key?: string, pinKey?: string, pinMatchKeys?: string[] }} T
    * @param {T[]} rows
    * @param {any} pinnedKeys
    * @returns {T[]}
@@ -74,8 +94,8 @@
     /** @type {T[]} */
     const unpinned = [];
     for (const row of list) {
-      const key = normalizePinKey(row?.key);
-      if (key && pinnedSet.has(key)) pinned.push(row);
+      const keys = rowPinKeys(row);
+      if (keys.some((key) => pinnedSet.has(key))) pinned.push(row);
       else unpinned.push(row);
     }
     return [...pinned, ...unpinned];
@@ -86,6 +106,7 @@
     isRowPinned,
     normalizePinnedRowKeys,
     orderRowsWithPins,
+    rowPinKeys,
     togglePinnedRowKey
   };
 });
