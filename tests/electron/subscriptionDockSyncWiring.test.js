@@ -275,3 +275,59 @@ test('queued decisions cannot adopt or discard a replacement set on the same Hub
     assert.equal(dock.length, 0);
   }
 });
+
+test('a malformed embedded read cannot displace a confirmed list', async () => {
+  const { ctx } = await fixture('host');
+  const before = ctx.api.snapshot();
+  ctx.embedded = { getSubscriptions: () => ({ updatedAt: 'broken' }), setSubscriptions: () => assert.fail() };
+  assert.equal(await ctx.api.refresh(), false);
+  assert.deepEqual(ctx.api.snapshot(), before);
+  assert.equal(ctx.writes, 0);
+});
+
+for (const mode of ['host', 'client']) {
+  test(`${mode} confirms every adopted record before clearing the notice`, async () => {
+    for (const changed of [false, true]) {
+      const { ctx, invoke, hub, dock, widget, dashboard } = await fixture(mode);
+      const second = { ...mine, id: 'second' };
+      ctx.settings.subscriptionsOrphaned.records.push(second);
+      const winner = { updatedAt: 'v2', subscriptions: changed ? [mine, { ...second, note: 'changed' }] : [mine] };
+      ctx.embedded = { getSubscriptions: () => assert.fail(), setSubscriptions: () => winner };
+      ctx.fetchFromHub = async () => Response.json(winner);
+      await assert.rejects(invoke('adoptOrphans', [hub]), /stale_write/);
+      assert.deepEqual(ctx.api.snapshot().subscriptionsOrphaned, [mine, second]);
+      assert.deepEqual(ctx.api.read(), winner.subscriptions);
+      assert.equal(dock.length, 1);
+      assert.deepEqual(dashboard.messages, dock);
+      assert.equal(widget.messages.length, 0);
+
+      const confirmed = { updatedAt: 'v3', subscriptions: [second, mine] };
+      ctx.embedded = { getSubscriptions: () => assert.fail(), setSubscriptions: () => confirmed };
+      ctx.fetchFromHub = async () => Response.json(confirmed);
+      const retry = await invoke('adoptOrphans', [hub]);
+      assert.deepEqual(retry.pending, []);
+      assert.deepEqual(retry.subscriptions, confirmed.subscriptions);
+    }
+  });
+}
+
+test('Hub adoption accepts canonical records and refuses records that cannot be stored', async () => {
+  const { ctx, invoke, hub } = await fixture();
+  ctx.settings.subscriptionsOrphaned.records = [{ id: 'incomplete' }];
+  ctx.fetchFromHub = async () => assert.fail('must not overwrite a shared record with an invalid one');
+  await assert.rejects(invoke('adoptOrphans', [hub]), /write_failed/);
+  assert.equal(ctx.api.snapshot().subscriptionsOrphaned.length, 1);
+  const legacy = { id: 'legacy', provider: 'codex', amountMinor: 2000, currency: 'USD', startDate: '2026-01-01' };
+  const unsupported = { ...legacy, currency: 'XYZ' };
+  ctx.settings.subscriptionsOrphaned.records = [unsupported];
+  await assert.rejects(invoke('adoptOrphans', [hub]), /hub_rejected/);
+  assert.deepEqual(ctx.api.snapshot().subscriptionsOrphaned, [unsupported]);
+  ctx.settings.subscriptionsOrphaned.records = [legacy];
+  ctx.fetchFromHub = async (_, options) => {
+    const subscriptions = subscriptionDisplay.normalizeSubscriptions(JSON.parse(String(options.body)).subscriptions);
+    return Response.json({ updatedAt: 'saved', subscriptions });
+  };
+  const saved = await invoke('adoptOrphans', [hub]);
+  assert.equal(saved.pending.length, 0);
+  assert.equal(saved.subscriptions[0].id, 'legacy');
+});

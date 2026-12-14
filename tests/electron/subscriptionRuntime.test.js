@@ -187,3 +187,33 @@ test('queued writes stay on their Hub and cannot borrow another Hub’s revision
   await assert.rejects(api.editor.save([], { hub, updatedAt: 'b-v2' }), { code: 'stale_write' });
   assert.equal(api.snapshot().subscriptionsUpdatedAt, '');
 });
+
+for (const mode of ['host', 'client']) {
+  test(`${mode} keeps the last disk cache on an unwritten Hub but persists an explicit deletion`, async () => {
+    const { state } = fixture();
+    state.settings.hubMode = mode;
+    state.settings.subscriptions = [local];
+    let reply = { updatedAt: '', subscriptions: [] };
+    const open = () => createDesktopSubscriptions({
+      getSettings: () => state.settings, effectiveHubConfig: () => ({ url: hub }),
+      saveSettings() { state.saves++; return true; },
+      embeddedHub: () => mode === 'host' ? { getSubscriptions: () => reply, setSubscriptions: () => assert.fail() } : null,
+      fetchFromHub: async () => Response.json(reply), cloudRuntime: () => null,
+      pushSettingsToRenderer: () => assert.fail(), refreshBusinessData() { state.publications++; }
+    });
+    const api = open();
+    assert.deepEqual(api.read(), [local]);
+    await api.refresh({ seedFromLocal: true });
+    assert.deepEqual(api.read(), [], 'online view follows the selected Hub');
+    assert.equal(api.forPersistence().subscriptions[0]?.id, local.id, 'ordinary saves retain the offline list');
+    assert.equal(state.saves, 0);
+    assert.equal(await api.refresh(), false);
+    assert.equal(state.publications, 1);
+    assert.deepEqual(open().read(), [local], 'offline startup can still use the saved copy');
+    reply = { updatedAt: 'deleted', subscriptions: [] };
+    assert.equal(await api.refresh(), true);
+    assert.deepEqual(api.forPersistence().subscriptions, []);
+    assert.deepEqual(open().read(), [], 'offline startup respects confirmed deletions');
+    assert.equal(state.saves, 1);
+  });
+}

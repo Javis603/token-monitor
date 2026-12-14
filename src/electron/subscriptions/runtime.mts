@@ -100,6 +100,12 @@ export function createDesktopSubscriptions(host: Host) {
       && settings.subscriptionsCacheHub === hub && !missing.length) return false;
 
     held = { hub, document: doc };
+    // An unwritten Hub answers the online view, but has not confirmed a
+    // deletion. Leave this Hub's last disk cache intact for offline startup.
+    if (hub !== 'icloud' && !doc.updatedAt && settings.subscriptionsCacheHub === hub) {
+      host.refreshBusinessData();
+      return true;
+    }
     localRevision++;
     const next = {
       subscriptions: doc.subscriptions, subscriptionsCacheHub: hub,
@@ -151,7 +157,8 @@ export function createDesktopSubscriptions(host: Host) {
       }
       throw error;
     }
-    cacheSharedSubscriptions(stored, hub);
+    const refreshed = cacheSharedSubscriptions(stored, hub);
+    return { stored, refreshed };
   }
 
   async function refreshNow(seedFromLocal = false) {

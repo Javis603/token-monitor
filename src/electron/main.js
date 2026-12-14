@@ -254,8 +254,7 @@ const { stepfunToken } = require('../shared/providers/stepfun/limits');
 // row behind. When ownership of the key changes, the whole provider is rebuilt.
 
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
-const { createDesktopSubscriptions } = require('./subscriptions/runtime.mts');
-const { registerSubscriptionIpc } = require('./subscriptions/editor.mts');
+const { connectDesktopSubscriptions } = require('./subscriptions/desktop.mts');
 const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
 const { fetchRates, isCacheStale } = require('../shared/exchangeRates');
 const {
@@ -2991,15 +2990,13 @@ function getSyncContentRuntime() {
 // Shared subscriptions
 // ---------------------------------------------------------------------------
 
-const desktopSubscriptions = createDesktopSubscriptions({
-  getSettings: () => settings,
-  saveSettings,
-  effectiveHubConfig,
-  fetchFromHub,
-  embeddedHub: () => settings.hubMode === 'host' ? embeddedHub?.hub ?? null : null,
-  cloudRuntime: () => icloudRuntimeHandle,
-  refreshBusinessData: () => pluginRuntime?.refreshBusinessData(),
-  pushSettingsToRenderer
+const desktopSubscriptions = connectDesktopSubscriptions({
+  get settings() { return settings; },
+  get embeddedHub() { return embeddedHub; },
+  get cloudRuntime() { return icloudRuntimeHandle; },
+  get pluginRuntime() { return pluginRuntime; },
+  saveSettings, effectiveHubConfig, fetchFromHub, pushSettingsToRenderer,
+  settingsForRenderer, syncDockSurfaces, windows: () => [mainWindow, dashboardWindow]
 });
 const {
   currentHubIdentity, maybeAdoptSharedSubscriptionRevision, read: effectiveSubscriptions
@@ -7250,10 +7247,7 @@ app.whenReady().then(() => {
     return true;
   });
 
-  registerSubscriptionIpc(ipcMain, {
-    editor: desktopSubscriptions.editor, currentHubIdentity,
-    settingsForRenderer, syncDockSurfaces, windows: () => [mainWindow, dashboardWindow]
-  });
+  desktopSubscriptions.registerIpc(ipcMain);
 
   ipcMain.handle('sessionUsageArchive:clear', async () => {
     // A worker-hosted collector writes both archives from its own thread, so it

@@ -1,7 +1,7 @@
 import type { Document, RecordWithId } from './editor.mts';
 
 type EmbeddedHub = {
-  getSubscriptions(): Document | Promise<Document>;
+  getSubscriptions(): unknown;
   setSubscriptions(list: unknown, base: string): Document | Promise<Document>;
 };
 
@@ -37,12 +37,16 @@ export function createSubscriptionHub(access: HubAccess) {
     });
   }
 
-  async function read() {
-    const hub = access.embeddedHub();
-    if (hub) return hub.getSubscriptions();
+  async function readRemote() {
     const response = await request('/api/subscriptions', {});
     if (!response.ok) throw new Error(`Hub ${response.status}`);
-    const doc = hubDocument(await response.json(), true);
+    return response.json();
+  }
+
+  async function read() {
+    // The embedded store may contain a legacy or partially migrated document.
+    const hub = access.embeddedHub();
+    const doc = hubDocument(await (hub ? hub.getSubscriptions() : readRemote()), true);
     if (!doc) throw new Error('Invalid Hub subscription list');
     return doc;
   }

@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const { limitProviderEntry } = require('../../src/shared/limits/registry');
 const { accountKey: antigravityAccountKey } = require('../../src/shared/providers/antigravity/oauth');
 const { CREDENTIAL_SETTING_PATHS } = require('../../src/shared/credentialStore');
+const { connectDesktopSubscriptions } = require('../../src/electron/subscriptions/desktop.mts');
 const { projectRendererSettings } = require('../../src/electron/settings/renderer.mts');
 const { rendererSettings } = require('../fixtures/rendererSettings');
 const { limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, rendererOmittedAccountKeys } = require('../../src/electron/limits/accountSettings');
@@ -123,7 +124,7 @@ test('only detached immutable registry data is reused between renderer reads', (
   assert.ok(!JSON.stringify(second).includes('private-env'));
 });
 
-test('main reads the current Hub, locale and managed accounts on every settings request', () => {
+test('main projects the current Hub, locale and accounts for settings reads and subscription IPC', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = main.indexOf('function settingsForRenderer(');
   const end = main.indexOf('function systemDarkTrayUi(', start);
@@ -131,16 +132,38 @@ test('main reads the current Hub, locale and managed accounts on every settings 
   let hub = '';
   let id = 'first';
   let locale = 'en';
-  const settings = { claudeWebCookie: 'private-cookie', subscriptions: [{ id: 'cached' }] };
-  /** @type {() => ReturnType<typeof rendererSettings>} */
-  const project = vm.runInNewContext(`${main.slice(start, end)}; settingsForRenderer`, {
+  const settings = {
+    hubMode: 'local', claudeWebCookie: 'private-cookie', subscriptions: [{ id: 'cached' }],
+    subscriptionsCacheHub: '', subscriptionsOrphaned: []
+  };
+  const init = main.indexOf('const desktopSubscriptions =');
+  const stop = main.indexOf('function stopSyncCollector(', init);
+  const register = main.match(/desktopSubscriptions\.registerIpc\(ipcMain\);/);
+  assert.ok(init >= 0 && stop > init && register);
+  /** @typedef {ReturnType<typeof rendererSettings>} Payload */
+  /** @typedef {(event: {sender: object}, list: object[], base: {hub: string, updatedAt: string}) => Promise<Payload>} Save */
+  /** @type {Map<string, Save>} */
+  const handlers = new Map();
+  /** @type {Payload[]} */
+  const dock = [];
+  /** @type {{ project(): Payload, refresh(): Promise<boolean> }} */
+  const { project, refresh } = vm.runInNewContext(`
+    ${main.slice(init, stop)}
+    ${main.slice(start, end)}
+    ${register[0]}
+    ({ project: settingsForRenderer, refresh: desktopSubscriptions.refresh })
+  `, {
+    connectDesktopSubscriptions, ipcMain: { handle: handlers.set.bind(handlers) },
+    saveSettings: () => true, effectiveHubConfig: () => ({ url: hub }),
+    fetchFromHub: async (/** @type {string} */ _url, /** @type {RequestInit} */ init) => Response.json(init.method
+      ? { updatedAt: 'edited', subscriptions: JSON.parse(String(init.body)).subscriptions }
+      : { updatedAt: hub + '/version', subscriptions: [{ id }] }),
+    embeddedHub: null, icloudRuntimeHandle: null, pluginRuntime: null, dashboardWindow: null,
+    pushSettingsToRenderer: () => assert.fail(), syncDockSurfaces: (/** @type {Payload} */ data) => dock.push(data),
     settings, projectRendererSettings, process: { env: {} },
     mainWindow: null, windowsAppliedBackdrop: () => 'transparent', windowsBackdropFallback: () => false,
     getSyncContentRuntime: () => ({ status: () => ({ enabled: {} }) }),
     trayMenuLocale: () => locale, collectorCalendarLocale: () => 'en-GB', windowsFontContext: () => undefined,
-    desktopSubscriptions: { snapshot: () => ({
-      hub, subscriptions: [{ id }], subscriptionsShared: !!hub, subscriptionsUpdatedAt: hub && hub + '/version', subscriptionsOrphaned: []
-    }) },
     codexAccountsForRenderer: () => [], antigravityAccountsForRenderer: () => [],
     workbuddyAccountsForRenderer: () => [], mimoAccountsForRenderer: () => [],
     claudeAccountService: () => ({ accounts: () => [{ id }], legacyAccount: () => null, loginStatuses: () => ({ [id]: 'ok' }) }),
@@ -154,6 +177,8 @@ test('main reads the current Hub, locale and managed accounts on every settings 
   id = 'next';
   locale = 'zh-TW';
   settings.claudeWebCookie = '';
+  settings.hubMode = 'client';
+  await refresh();
   const remote = project();
   assert.equal(remote.subscriptionsHub, hub);
   assert.equal(remote.deviceIconScope, hub);
@@ -164,4 +189,14 @@ test('main reads the current Hub, locale and managed accounts on every settings 
   assert.deepEqual(remote.claudeManagedAccounts, [{ id }]);
   assert.deepEqual(remote.claudeWebLoginStatuses, { next: 'ok' });
   assert.equal(remote.claudeWebCookie, '');
+  const save = handlers.get('subscriptions:save');
+  assert.ok(save);
+  const base = { hub, updatedAt: remote.subscriptionsUpdatedAt };
+  const saved = await save({ sender: {} }, [], base);
+  assert.equal(saved.subscriptionsUpdatedAt, 'edited');
+  assert.deepEqual(saved.subscriptions, []);
+  assert.equal(dock[0], saved);
+  assert.equal(project().subscriptionsUpdatedAt, 'edited');
+  hub = 'https://other.example';
+  await assert.rejects(save({ sender: {} }, [], base), /hub_changed/);
 });

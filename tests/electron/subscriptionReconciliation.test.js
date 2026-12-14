@@ -3,6 +3,9 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const { createDesktopSubscriptions } = require('../../src/electron/subscriptions/runtime.mts');
 
 /** @typedef {{ id: string, amountMinor?: number }} Entry */
@@ -242,4 +245,27 @@ test('a marked cache is never seeded or offered to a different Hub', async () =>
   assert.deepEqual(desktop.pending(), []);
   desktop.state.url = 'https://former.example';
   assert.deepEqual(desktop.pending(), [mine]);
+});
+
+test('main forwards iCloud subscription clears only from the current runtime', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const start = main.indexOf('const runtime = createIcloudSyncRuntime(', main.indexOf('async function startIcloudCollector('));
+  const end = main.indexOf('onError:', start);
+  assert.ok(start >= 0 && end > start);
+  const options = main.slice(start, end);
+  const callback = options.slice(options.indexOf('onSubscriptions:'));
+  let current = true;
+  const desktop = fixture('icloud', {
+    subscriptions: [theirs], subscriptionsCacheHub: 'icloud', subscriptionsOrphaned: { hubUrl: '', records: [] }
+  });
+  /** @type {(document: List) => void} */
+  const update = vm.runInNewContext(`({ ${callback} }).onSubscriptions`, {
+    icloudRequestIsCurrent: () => current, desktopSubscriptions: { receiveCloud: desktop.update }
+  });
+  update({ updatedAt: 'deleted', revisionToken: 'v2', subscriptions: [] });
+  assert.deepEqual(desktop.visible(), []);
+  current = false;
+  update(winner);
+  assert.deepEqual(desktop.visible(), []);
+  assert.equal(desktop.state.pushes, 1);
 });
