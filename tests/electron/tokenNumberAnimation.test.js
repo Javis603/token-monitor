@@ -133,30 +133,27 @@ function harness(style = 'roll') {
     format: context.formatDetailTokens,
     clock
   });
-  Object.assign(context, {
-    rowNumberAnimations: rows.active, animateRowNumber: rows.animate, cancelRowNumberAnimation: rows.cancel,
-    settleRowNumberAnimations: rows.settleAll, startRowNumberRolls: rows.startRolls
-  });
-  const rowStart = source.indexOf('function captureBreakdownMotion(');
-  const rowEnd = source.indexOf('function periodBreakdownMotionDuration(', rowStart);
-  /** @typedef {Map<string, {value: number, rollSnapshot: ReturnType<typeof animationApi.capture>}>} RowSnapshot */
   /** @type {{
    *   animateTotalNumber(el: HTMLElement, from: number, to: number, duration?: number, options?: {synchronized: boolean}): void,
    *   cancelNumberAnimation(): void, headlineNumberIsAnimatingTo(value: number): boolean,
-   *   captureBreakdownMotion(): RowSnapshot | null,
-   *   animateBreakdownFrom(snapshot: RowSnapshot, options?: {synchronized: boolean}): void,
    *   value(): number
    * }} */
   const renderer = vm.runInNewContext(`${source.slice(start, end)}
-  let breakdownNumberMotionVisibleOnly = false;
-  ${source.slice(rowStart, rowEnd)}
   ({
-    animateTotalNumber, cancelNumberAnimation, headlineNumberIsAnimatingTo, captureBreakdownMotion, animateBreakdownFrom,
+    animateTotalNumber, cancelNumberAnimation, headlineNumberIsAnimatingTo,
     value: () => numberAnimValue
   });`, context);
   const api = { ...renderer, animateRowNumber: rows.animate, cancelRowNumberAnimation: rows.cancel,
     settleRowNumberAnimations: rows.settleAll, rowMotion: rows.active.get.bind(rows.active) };
-  return { context, api, compactValues, pendingFrames: clock.pendingFrames, tick: clock.tick };
+  /** @param {object} list @param {Parameters<typeof import('../../src/electron/renderer/breakdownMotion').create>[0]['animateBar']} animateBar */
+  function bindList(list, animateBar) {
+    return require('../../src/electron/renderer/breakdownMotion').create({
+      list: /** @type {HTMLElement} */ (list), policy: require('../../src/electron/renderer/breakdownRenderPolicy'),
+      numbers: animationApi, counters: rows, mode: () => context.state.settings.tokenNumberAnimation,
+      isSession: () => context.state.breakdown === 'session', reducedMotion: context.prefersReducedMotion, animateBar
+    });
+  }
+  return { context, api, bindList, compactValues, pendingFrames: clock.pendingFrames, tick: clock.tick };
 }
 
 test('missing or unknown animation preferences use digit roll and preserve an explicit counter choice', () => {
@@ -599,7 +596,7 @@ test('a period switch interrupting a live wave keeps departing clocks and reswee
 
 /** @param {number} count */
 function rollList(count) {
-  const { api, context, tick } = harness();
+  const { api, context, tick, bindList } = harness();
   context.state.breakdown = 'session';
   let dirty = false;
   let layouts = 0;
@@ -629,22 +626,19 @@ function rollList(count) {
     el.getBoundingClientRect = () => row.getBoundingClientRect();
     return row;
   });
-  Object.assign(context, {
-    els: { breakdown: { querySelectorAll: () => rows,
-      getBoundingClientRect: () => ({ top: 0, bottom: 100, left: 0, right: 100 }) } },
-    animateBarBetween(/** @type {unknown} */ _fill, /** @type {number} */ from, /** @type {number} */ to) {
-      bars.push([from, to]);
-    }
-  });
-  return { api, rows, tick, moves, bars, layouts: () => layouts };
+  const motion = bindList({
+    querySelectorAll: () => rows,
+    getBoundingClientRect: () => ({ top: 0, bottom: 100, left: 0, right: 100 })
+  }, (_fill, from, to) => bars.push([from, to]));
+  return { api: { ...api, ...motion }, rows, tick, moves, bars, layouts: () => layouts };
 }
 
 test('compact rows keep independent offsets and bars while sharing both roll layout passes', () => {
   const { api, rows, tick, moves, bars, layouts } = rollList(5);
-  const snapshot = required(api.captureBreakdownMotion());
+  const snapshot = required(api.capture());
   for (const [index, row] of rows.entries()) row.dataset.motionValue = String(200 + index);
   [rows[0].top, rows[4].top] = [rows[4].top, rows[0].top];
-  api.animateBreakdownFrom(snapshot);
+  api.animateFrom(snapshot);
   assert.equal(layouts(), 2);
   assert.deepEqual(moves, ['translate3d(0, -80px, 0)', 'translate3d(0, 80px, 0)']);
   assert.deepEqual(bars, [[0, 0.2], [0.01, 0.4], [0.02, 0.6], [0.03, 0.8], [0.04, 1]]);
@@ -654,7 +648,7 @@ test('compact rows keep independent offsets and bars while sharing both roll lay
 
 test('large session pages measure visible roll endpoints in two passes and settle each row independently', () => {
   const { api, rows, tick, moves, bars, layouts } = rollList(100);
-  api.animateBreakdownFrom(new Map());
+  api.animateFrom(new Map());
   assert.equal(layouts(), 2, 'the old and new readings each require one layout for all visible rows');
   assert.equal(moves.length, 0);
   assert.equal(bars.length, 0);
@@ -666,11 +660,11 @@ test('large session pages measure visible roll endpoints in two passes and settl
   assert.equal(animationApi.capture(values[0]), null);
   assert.ok(animationApi.capture(values[1]));
   const snapshot = new Map(values.slice(0, 5).map((el, index) => [String(index),
-    { value: 100 + index, rollSnapshot: animationApi.capture(el) }]));
+    { layout: null, value: 100 + index, rollSnapshot: animationApi.capture(el) }]));
   api.cancelRowNumberAnimation(values[1]);
   values[1].textContent = '88';
   rows[1].dataset.motionValue = '88';
-  api.animateBreakdownFrom(snapshot, { synchronized: true });
+  api.animateFrom(snapshot, { synchronized: true });
   assert.equal(values[1].children[0].textContent, '88');
   const glyphs = required(animationApi.capture(values[1]));
   assert.ok(glyphs.some(glyph => glyph.key === 'reading:0' && glyph.char === '88'), 'period changes roll the whole value');
@@ -919,7 +913,7 @@ test('a pushed animation preference settles the current headline before the next
   const { api, context, tick, compactValues } = harness();
   const el = element();
   const row = element();
-  Object.assign(context, { els: { totalTokens: el } });
+  Object.assign(context, { els: { totalTokens: el }, settleRowNumberAnimations: api.settleRowNumberAnimations });
   context.state.currentTotal = 2000;
   let pluginRefreshes = 0;
   Object.assign(context, { pluginViewHost: { refreshMotion: () => { pluginRefreshes++; } },
@@ -1015,24 +1009,24 @@ test('concurrent row animations share one frame and retain independent deadlines
 });
 
 test('a refreshed list restarts Count from the unrounded snapshot after replacing the target', () => {
-  const { api, context, tick, pendingFrames } = harness('count');
+  const { api, bindList, tick, pendingFrames } = harness('count');
   const value = element();
   const row = {
     dataset: { key: 'session:1', motionValue: '100' },
     getBoundingClientRect: () => ({ top: 0 }),
     querySelector: (/** @type {string} */ selector) => selector === '.row-value' ? value : null
   };
-  Object.assign(context, { els: { breakdown: { querySelectorAll: () => [row] } }, animateBarBetween() {} });
+  const motion = bindList({ querySelectorAll: () => [row] }, () => {});
   api.animateRowNumber(value, 0, 100, 600);
   tick(300);
   assert.equal(value.textContent, '94');
-  const snapshot = required(api.captureBreakdownMotion());
+  const snapshot = required(motion.capture());
   assert.equal(snapshot.get(row.dataset.key)?.value, 93.75);
 
   // updateRow cancels a changed target before animateBreakdownFrom runs.
   api.cancelRowNumberAnimation(value);
   row.dataset.motionValue = value.dataset.motionValue = value.textContent = '310';
-  api.animateBreakdownFrom(snapshot);
+  motion.animateFrom(snapshot);
   assert.equal(value.textContent, '94');
   assert.equal(api.rowMotion(value)?.from, 93.75);
   assert.equal(pendingFrames(), 1);

@@ -139,7 +139,7 @@ test('an open live rate card repaints immediately for system and manual motion c
   const input = { ...motionControl(), checked: true, value: 'off' };
   const events = [];
   let open = true;
-  vm.runInNewContext(section('function applyReduceMotionPreference(', 'function captureBreakdownMotion(')
+  vm.runInNewContext(section('function applyReduceMotionPreference(', 'function periodBreakdownMotionDuration(')
     + section('for (const input of els.reduceMotionInputs || []) {', 'els.liveDotInput.addEventListener')
     + section("reducedMotionMedia?.addEventListener?.('change'", '// The main process sends tray navigation'), {
     state, reducedMotionMedia: media, motionPreferenceApi: motionPreference, pluginViewHost: null,

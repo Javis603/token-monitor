@@ -42,8 +42,15 @@
       el.dataset.motionValue = String(Number(target) || 0);
     }
 
+    /** @param {ReadonlySet<HTMLElement>} [keep] */
+    function settleExcept(keep) {
+      for (const [el, motion] of active) {
+        if (!keep?.has(el)) settle(el, motion.target);
+      }
+    }
+
     function settleAll() {
-      for (const [el, motion] of active) settle(el, motion.target);
+      settleExcept();
     }
 
     // Roll glyphs run in Web Animations. Only counters need intermediate
@@ -104,7 +111,7 @@
       if (frame === null) frame = clock.requestAnimationFrame(advanceRows);
     }
 
-    return { active, animate, cancel, settleAll, startRolls };
+    return { active, animate, cancel, settleAll, settleExcept, startRolls };
   }
 
   return { create };
