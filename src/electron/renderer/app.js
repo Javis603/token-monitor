@@ -7977,7 +7977,11 @@ function renderSessionList(period, { incompleteHint = '', fromSearch = false } =
   stopSessionStatusRepaint();
   // Even idle rows switch from a time to a dated label at local midnight.
   const now = new Date();
-  const { rows, nextChangeAt } = projectSessionList(period, { now });
+  const initial = projectSessionList(period, { now });
+  const migrated = state.settings?.pinnedSessions?.length && typeof migratePinnedSessionAliases === 'function'
+    ? migratePinnedSessionAliases(initial.rows)
+    : false;
+  const { rows, nextChangeAt } = migrated ? projectSessionList(period, { now }) : initial;
   const { stats, period: periodKey } = state;
   cacheSearchRows(rows, nextChangeAt, localDayKey(now));
   renderRows(rows, { incompleteHint, fromSearch });
@@ -16075,6 +16079,21 @@ document.addEventListener('keydown', (event) => {
     setPeriodMenuOpen(false, { restoreFocus: true });
   }
 });
+
+function migratePinnedSessionAliases(rows) {
+  if (!state.settings || !Array.isArray(rows)) return false;
+  if (Array.from(pendingSettingsPatches).some((patch) => Object.hasOwn(patch, 'pinnedSessions'))) return false;
+  const { next, changed } = rowPinPreferencesApi.migratePinnedRowKeys(
+    effectivePinnedKeys('pinnedSessions'),
+    rows,
+    undefined,
+    state.stats?.periods?.month?.sessions
+  );
+  if (!changed) return false;
+  state.settings = { ...state.settings, pinnedSessions: next };
+  void saveSettings({ pinnedSessions: next }).catch(() => {});
+  return true;
+}
 
 async function togglePinnedBreakdownRow(target) {
   if (!target) return;

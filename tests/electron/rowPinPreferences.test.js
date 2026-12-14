@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -9,11 +10,23 @@ const vm = require('node:vm');
 const {
   MAX_PINNED_ROWS,
   isRowPinned,
+  migratePinnedRowKeys,
   normalizePinnedRowKeys,
   orderRowsWithPins,
   rowPinKeys,
   togglePinnedRowKey
 } = require('../../src/electron/renderer/rowPinPreferences');
+const {
+  groupSessionRows,
+  handleBreakdownRowKeydown,
+  sessionListRows,
+  sessionRowsForPeriod
+} = /** @type {{
+  groupSessionRows: (rows: any[], options?: Record<string, any>) => any[],
+  handleBreakdownRowKeydown: (event: { key: string, target: { dataset: { rowPin: string }, closest: (selector: string) => ({ click: () => void } | null) }, preventDefault: () => void }) => boolean,
+  sessionListRows: (rows: any[], options?: Record<string, any>) => any[],
+  sessionRowsForPeriod: (period: Record<string, any>, options?: Record<string, any>) => any[]
+}} */ (require('../../src/electron/renderer/sessionRows'));
 const { translate } = require('../../src/electron/renderer/i18n');
 
 const rootDir = path.join(__dirname, '..', '..');
@@ -37,6 +50,7 @@ test('rowPinPreferences normalizes, deduplicates, preserves case and caps at MAX
 });
 
 test('togglePinnedRowKey adds, removes and evicts oldest entry beyond limit', () => {
+  /** @type {string[]} */
   let pinned = [];
   for (let index = 0; index < 10; index += 1) {
     pinned = togglePinnedRowKey(pinned, `proj-${index}`);
@@ -120,8 +134,22 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
   const clickStart = app.indexOf("els.sessionSortToggle.addEventListener('click'");
   const clickEnd = app.indexOf('els.sessionToolFilterItems.addEventListener', clickStart);
 
+  /**
+   * @returns {{
+   *   classes: Set<string>,
+   *   attributes: Record<string, string>,
+   *   ownerDocument: { createElement: () => any },
+   *   value: string,
+   *   textContent: string,
+   *   classList: { toggle: (name: string, enabled?: boolean) => void },
+   *   setAttribute: (name: string, value: string) => void,
+   *   addEventListener: (type: string, fn: () => void) => void,
+   *   dispatch: (type: string) => void
+   * }}
+   */
   const node = () => {
     const classes = new Set();
+    /** @type {Record<string, () => void>} */
     const listeners = {};
     return {
       classes,
@@ -153,7 +181,9 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
     searchRowsCache: null
   };
   let renders = 0;
+  /** @type {{ sync: () => void }} */
   let searchApi;
+  /** @type {{ window: any, state: typeof state, els: typeof els, t: (key: string) => string, render: () => void }} */
   const ctx = {
     window: {},
     state,
@@ -201,25 +231,32 @@ test('row pin button toggles pin settings without triggering row detail or accor
   const clickStart = app.indexOf("els.breakdown.addEventListener('click'", toggleEnd);
   const clickEnd = app.indexOf("els.breakdown.addEventListener('keydown'", clickStart);
 
+  /** @type {any[]} */
   const saves = [];
+  /** @type {Set<Record<string, any>>} */
   const pendingSettingsPatches = new Set();
   let renders = 0;
   let openedDetail = 0;
+  /** @type {{ breakdown: string, period: string, sessionPage: number, searchRowsCache: any, stats: any, settings: { pinnedProjects: string[], pinnedSessions: string[] } }} */
   const state = {
     breakdown: 'project',
     period: 'today',
     sessionPage: 3,
+    searchRowsCache: null,
     stats: { periods: { today: {} } },
     settings: { pinnedProjects: [], pinnedSessions: [] }
   };
-  let breakdownClick;
+  /** @type {(event: any) => void} */
+  let breakdownClick = () => {};
   const els = {
     breakdown: {
+      /** @param {string} type @param {(event: any) => void} fn */
       addEventListener(type, fn) {
         if (type === 'click') breakdownClick = fn;
       }
     }
   };
+  /** @type {any} */
   const ctx = {
     state,
     els,
@@ -227,6 +264,7 @@ test('row pin button toggles pin settings without triggering row detail or accor
     rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
     settleOffscreenBreakdownNumbers() {},
     render: () => { renders += 1; },
+    /** @param {Record<string, any>} patch */
     saveSettings: async (patch) => {
       pendingSettingsPatches.add(patch);
       saves.push(patch);
@@ -246,7 +284,7 @@ test('row pin button toggles pin settings without triggering row detail or accor
   );
 
   const projectRow = { dataset: { key: 'alpha' } };
-  const pinButton = { dataset: { rowPin: 'true' }, closest: (sel) => (sel === '.row' ? projectRow : null) };
+  const pinButton = { dataset: { rowPin: 'true' }, closest: (/** @type {string} */ sel) => (sel === '.row' ? projectRow : null) };
   breakdownClick({ target: pinButton });
   await Promise.resolve();
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.effectivePinnedKeys('pinnedProjects'))), ['alpha']);
@@ -258,7 +296,7 @@ test('row pin button toggles pin settings without triggering row detail or accor
   // An older push containing [alpha] arrives while beta is still pending: UI keeps [alpha, beta].
   state.settings.pinnedProjects = ['alpha'];
   const betaRow = { dataset: { key: 'beta' } };
-  const betaPinButton = { dataset: { rowPin: 'true' }, closest: (sel) => (sel === '.row' ? betaRow : null) };
+  const betaPinButton = { dataset: { rowPin: 'true' }, closest: (/** @type {string} */ sel) => (sel === '.row' ? betaRow : null) };
   breakdownClick({ target: betaPinButton });
   await Promise.resolve();
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.effectivePinnedKeys('pinnedProjects'))), ['alpha', 'beta']);
@@ -276,7 +314,7 @@ test('row pin button toggles pin settings without triggering row detail or accor
       pinMatchKeys: JSON.stringify(['session:claude:p', 'session-group:subagents:claude:p'])
     }
   };
-  const sessionPinButton = { dataset: { rowPin: 'true' }, closest: (sel) => (sel === '.row' ? sessionRow : null) };
+  const sessionPinButton = { dataset: { rowPin: 'true' }, closest: (/** @type {string} */ sel) => (sel === '.row' ? sessionRow : null) };
   breakdownClick({ target: sessionPinButton });
   await Promise.resolve();
   assert.deepEqual(JSON.parse(JSON.stringify(saves[2])), { pinnedSessions: ['session:claude:p'] });
@@ -301,31 +339,43 @@ test('updateRow toggles pin button visibility and aria state for application-own
   const updateRowEnd = app.indexOf('function applyHomeListMark(', updateRowStart);
   const { FakeElement } = (() => {
     class ClassList {
-      constructor() { this.set = new Set(); }
+      constructor() { /** @type {Set<string>} */ this.set = new Set(); }
+      /** @param {...string} names */
       add(...names) { for (const n of names) if (n) this.set.add(n); }
+      /** @param {...string} names */
       remove(...names) { for (const n of names) this.set.delete(n); }
+      /** @param {string} name @param {boolean} [force] @returns {boolean} */
       toggle(name, force) {
         const next = force === undefined ? !this.set.has(name) : Boolean(force);
         if (next) this.set.add(name); else this.set.delete(name);
         return next;
       }
+      /** @param {string} name @returns {boolean} */
       contains(name) { return this.set.has(name); }
     }
     class El {
+      /** @param {string} [tag] */
       constructor(tag = 'div') {
         this.tagName = tag.toUpperCase();
+        /** @type {El[]} */
         this.children = [];
+        /** @type {Record<string, string>} */
         this.dataset = {};
         this.style = { setProperty() {}, removeProperty() {} };
+        /** @type {Map<string, string>} */
         this.attributes = new Map();
         this.classList = new ClassList();
+        this._text = '';
       }
       set className(v) { this.classList.set = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
       get className() { return [...this.classList.set].join(' '); }
       set textContent(v) { this._text = String(v ?? ''); this.children = []; }
-      get textContent() { return this.children.length ? this.children.map(c => c.textContent).join('') : (this._text || ''); }
+      /** @returns {string} */
+      get textContent() { return this.children.length ? this.children.map((/** @type {El} */ c) => c.textContent).join('') : (this._text || ''); }
+      /** @param {string} markup */
       set innerHTML(markup) {
         this.children = [];
+        /** @type {El[]} */
         const stack = [this];
         for (const match of markup.matchAll(/<\/?([a-z0-9-]+)([^>]*)>/gi)) {
           const [full, tag, attrs] = match;
@@ -339,10 +389,15 @@ test('updateRow toggles pin button visibility and aria state for application-own
           if (!full.endsWith('/>')) stack.push(child);
         }
       }
+      /** @param {...El} nodes */
       replaceChildren(...nodes) { this.children = nodes; }
+      /** @param {string} n @param {string | boolean | number} v */
       setAttribute(n, v) { this.attributes.set(n, String(v)); }
+      /** @param {string} n @returns {string | null} */
       getAttribute(n) { return this.attributes.get(n) ?? null; }
+      /** @param {string} n */
       removeAttribute(n) { this.attributes.delete(n); }
+      /** @param {string} sel @returns {El | null} */
       querySelector(sel) {
         for (const child of this.children) {
           if (sel.startsWith('.') && child.classList.contains(sel.slice(1))) return child;
@@ -356,13 +411,15 @@ test('updateRow toggles pin button visibility and aria state for application-own
   })();
 
   const pendingSettingsPatches = new Set();
+  /** @type {{ breakdown: string, openSession: any, settings: { pinnedProjects: string[], pinnedSessions: string[] } }} */
   const state = {
     breakdown: 'project',
+    openSession: null,
     settings: { pinnedProjects: ['token-monitor'], pinnedSessions: ['session:claude:p'] }
   };
-  const context = {
-    document: { createElement: tag => new FakeElement(tag), createTextNode: text => { const el = new FakeElement('#text'); el._text = text; return el; } },
-    rendererDom: { reconcileChildren: (p, n) => p.replaceChildren(...n), data: () => ({}) },
+  const ctx = /** @type {any} */ ({
+    document: { createElement: (/** @type {string} */ tag) => new FakeElement(tag), createTextNode: (/** @type {string} */ text) => { const el = new FakeElement('#text'); el._text = text; return el; } },
+    rendererDom: { reconcileChildren: (/** @type {any} */ p, /** @type {any[]} */ n) => p.replaceChildren(...n), data: () => ({}) },
     window: { TokenMonitorDomReconcile: { data: () => ({}) } },
     state,
     pendingSettingsPatches,
@@ -370,7 +427,7 @@ test('updateRow toggles pin button visibility and aria state for application-own
     rowLiveMarkup: '',
     overflowText: { update() {} },
     bindHoverMarquee() {},
-    setHoverMarqueeText(el, text) { el.textContent = text || ''; },
+    setHoverMarqueeText(/** @type {any} */ el, /** @type {string} */ text) { el.textContent = text || ''; },
     rowWidth: () => 50,
     iconKindFor: () => ({ kind: 'dot' }),
     rowNumberAnimations: new Map(),
@@ -379,15 +436,16 @@ test('updateRow toggles pin button visibility and aria state for application-own
     updateRowLive() {},
     applyBarScale() {},
     sessionRowsApi: require('../../src/electron/renderer/sessionRows'),
-    formatNumber: n => String(n),
-    formatDetailTokens: n => String(n),
+    formatNumber: (/** @type {number} */ n) => String(n),
+    formatDetailTokens: (/** @type {number} */ n) => String(n),
     decorateDetailTokenElement() {},
-    formatCost: n => `$${Number(n || 0).toFixed(2)}`,
-    t: (key, params) => translate('en', key, params),
+    formatCost: (/** @type {number} */ n) => `$${Number(n || 0).toFixed(2)}`,
+    t: (/** @type {string} */ key, /** @type {Record<string, any>} */ params) => translate('en', key, params),
     renderToolDetailAccordion() {},
     renderDeviceAccordion() {},
     detailTokenDisplaySignature: () => 'sig'
-  };
+  });
+  const context = ctx;
   vm.runInNewContext(
     `${app.slice(helperStart, helperEnd)}\n${app.slice(rowTemplateStart, rowTemplateEnd)}\n${app.slice(updateRowStart, updateRowEnd)}\nglobalThis.rowTemplate = rowTemplate;\nglobalThis.updateRow = updateRow;`,
     context
@@ -492,6 +550,7 @@ test('projects Newest sort recovers omitted session pages for today and month re
     'claude:b1': { client: 'claude', projectLabel: 'Project B', totalTokens: 1, lastUsedAt: '2026-12-14T09:00:00Z' },
     'claude:c1': { client: 'claude', projectLabel: 'Project C', totalTokens: 100, lastUsedAt: '2026-12-14T08:00:00Z' }
   };
+  /** @type {{ breakdown: string, period: string, projectSort: string, stats: any, settings: { pinnedProjects: string[] }, syncedFixedPeriod: any }} */
   const state = {
     breakdown: 'project',
     period: 'month',
@@ -503,6 +562,7 @@ test('projects Newest sort recovers omitted session pages for today and month re
     settings: { pinnedProjects: [] },
     syncedFixedPeriod: null
   };
+  /** @type {any} */
   const context = {
     state,
     pendingSettingsPatches: new Set(),
@@ -513,7 +573,7 @@ test('projects Newest sort recovers omitted session pages for today and month re
     stableColor: () => '#73bdf5',
     modelColor: () => '#73bdf5',
     fallbackModelColors: ['#73bdf5'],
-    t: (key) => key,
+    t: (/** @type {string} */ key) => key,
     syncedFixedPeriodKey: () => 'month-key'
   };
   vm.runInNewContext(
@@ -523,14 +583,205 @@ test('projects Newest sort recovers omitted session pages for today and month re
 
   // Token sorting works immediately without fetching session pages.
   assert.equal(context.needsPagedSessions(), false);
-  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((row) => row.key), ['project a', 'project c', 'project b']);
+  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((/** @type {{ key?: string }} */ row) => row.key), ['project a', 'project c', 'project b']);
 
   // Switching to Newest marks paged sessions needed and keeps token fallback until pages arrive.
   state.projectSort = 'recent';
   assert.equal(context.needsPagedSessions(), true);
-  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((row) => row.key), ['project a', 'project c', 'project b']);
+  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((/** @type {{ key?: string }} */ row) => row.key), ['project a', 'project c', 'project b']);
 
   // Once paged sessions arrive, Project B (09:00, 1 token) precedes Project C (08:00, 100 tokens).
   state.syncedFixedPeriod = { key: 'month-key', snapshot: { detailsAvailable: true, period: { sessions: pagedSessions } } };
-  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((row) => row.key), ['project b', 'project c', 'project a']);
+  assert.deepEqual(context.projectRowsForPeriod(monthPeriod).map((/** @type {{ key?: string }} */ row) => row.key), ['project b', 'project c', 'project a']);
+});
+
+test('pinned sessions stay at the top across sort toggles while unpinned order matches existing sorting', () => {
+  const rows = [
+    { key: 'session:codex:small-new', kind: 'session', name: 'Small New', value: 100, cost: 1, sortTime: 30 },
+    { key: 'session:claude:big-old', kind: 'session', name: 'Big Old', value: 500, cost: 2, sortTime: 10 },
+    { key: 'session:codex:mid-mid', kind: 'session', name: 'Mid', value: 300, cost: 1.5, sortTime: 20 }
+  ];
+
+  // Unpinned matches existing Newest and Most tokens orders.
+  assert.deepEqual(groupSessionRows(rows, { sortBy: 'recent' }).map((/** @type {{ key: string }} */ row) => row.key), [
+    'session:codex:small-new', 'session:codex:mid-mid', 'session:claude:big-old'
+  ]);
+  assert.deepEqual(groupSessionRows(rows, { sortBy: 'tokens' }).map((/** @type {{ key: string }} */ row) => row.key), [
+    'session:claude:big-old', 'session:codex:mid-mid', 'session:codex:small-new'
+  ]);
+
+  // Pinned rows stay ahead under both sort modes.
+  assert.deepEqual(groupSessionRows(rows, { sortBy: 'recent', pinnedKeys: ['session:claude:big-old'] }).map((/** @type {{ key: string }} */ row) => row.key), [
+    'session:claude:big-old', 'session:codex:small-new', 'session:codex:mid-mid'
+  ]);
+  assert.deepEqual(groupSessionRows(rows, { sortBy: 'tokens', pinnedKeys: ['session:codex:small-new'] }).map((/** @type {{ key: string }} */ row) => row.key), [
+    'session:codex:small-new', 'session:claude:big-old', 'session:codex:mid-mid'
+  ]);
+});
+
+test('handleBreakdownRowKeydown ignores Enter/Space inside nested pin button', () => {
+  let clicked = 0;
+  let prevented = false;
+  /** @typedef {{ dataset: { rowPin: string }, closest: (selector: string) => ({ click: () => void } | null) }} PinButtonDouble */
+  /** @typedef {{ key: string, target: PinButtonDouble, preventDefault: () => void }} BreakdownKeydownEvent */
+  const row = {
+    click() { clicked += 1; }
+  };
+  /** @type {PinButtonDouble} */
+  const pinButton = {
+    dataset: { rowPin: 'true' },
+    closest(selector) {
+      if (selector.includes('.row[role="button"]')) return row;
+      return null;
+    }
+  };
+  /** @type {BreakdownKeydownEvent} */
+  const event = {
+    key: 'Enter',
+    target: pinButton,
+    preventDefault() { prevented = true; }
+  };
+  const result = handleBreakdownRowKeydown(event);
+  assert.equal(result, false);
+  assert.equal(prevented, false);
+  assert.equal(clicked, 0);
+});
+
+test('pinned standalone session retains pin precedence when grouped with subagent', () => {
+  const standalone = [
+    { key: 'session:claude:other', kind: 'session', client: 'claude', name: 'Other', value: 900, cost: 9, sortTime: 300 },
+    { key: 'session:claude:p', kind: 'session', client: 'claude', name: 'Parent', value: 100, cost: 1, sortTime: 100 }
+  ];
+  const withSubagent = [
+    ...standalone,
+    { key: 'session:claude:child', kind: 'session', client: 'claude', parentKey: 'session:claude:p', name: 'Child', value: 150, cost: 1.5, sortTime: 200 }
+  ];
+
+  // Standalone pin keeps parent first before grouping.
+  assert.deepEqual(
+    groupSessionRows(standalone, { sortBy: 'tokens', pinnedKeys: ['session:claude:p'] }).map((/** @type {{ key: string }} */ row) => row.key),
+    ['session:claude:p', 'session:claude:other']
+  );
+
+  // Once child subagent groups under parent, group retains pin precedence and stable pinKey.
+  const grouped = groupSessionRows(withSubagent, { sortBy: 'tokens', pinnedKeys: ['session:claude:p'] });
+  assert.deepEqual(grouped.map((/** @type {{ key: string }} */ row) => row.key), ['session-group:subagents:claude:p', 'session:claude:other']);
+  assert.equal(grouped[0].pinKey, 'session:claude:p');
+  assert.equal(isRowPinned(['session:claude:p'], grouped[0]), true);
+
+  // Pinning while grouped stores standalone parent key so reverting to standalone keeps pin; unpinning clears it.
+  const pinnedFromGroup = togglePinnedRowKey([], grouped[0]);
+  assert.deepEqual(pinnedFromGroup, ['session:claude:p']);
+  assert.deepEqual(togglePinnedRowKey(pinnedFromGroup, grouped[0]), []);
+});
+
+test('multi-rollout conversation pins stay stable across periods with disjoint rollouts', () => {
+  const monthSessions = {
+    'codex:a': { client: 'codex', sessionId: 'a', t3ThreadId: 'thread-1', totalTokens: 100, costUsd: 1, lastUsedAt: '2026-12-13T08:00:00Z' },
+    'codex:c': { client: 'codex', sessionId: 'c', t3ThreadId: 'thread-1', totalTokens: 120, costUsd: 1, lastUsedAt: '2026-12-13T09:00:00Z' },
+    'codex:b': { client: 'codex', sessionId: 'b', t3ThreadId: 'thread-1', totalTokens: 80, costUsd: 1, lastUsedAt: '2026-12-14T10:00:00Z' },
+    'claude:other': { client: 'claude', sessionId: 'other', totalTokens: 9000, costUsd: 9, lastUsedAt: '2026-12-14T11:00:00Z' }
+  };
+  const dec13Sessions = {
+    'codex:a': monthSessions['codex:a'],
+    'codex:c': monthSessions['codex:c'],
+    'claude:other': monthSessions['claude:other']
+  };
+  const todaySessions = {
+    'codex:b': monthSessions['codex:b'],
+    'claude:other': monthSessions['claude:other']
+  };
+
+  // Pinning in Month stores the stable conversation-group key instead of newest rollout B.
+  const monthInitial = sessionListRows(sessionRowsForPeriod({ sessions: monthSessions }), { sortBy: 'tokens' });
+  const monthGroup = monthInitial.find((/** @type {{ key: string }} */ row) => row.key === 'session-group:subagents:t3:thread-1');
+  const savedPins = togglePinnedRowKey([], monthGroup);
+  assert.deepEqual(savedPins, ['session-group:subagents:t3:thread-1']);
+
+  // Month, Dec 13 range (excluding rollout B), and Today (standalone B) all remain pinned first.
+  const monthPinned = sessionListRows(sessionRowsForPeriod({ sessions: monthSessions }), { sortBy: 'tokens', pinnedKeys: savedPins });
+  assert.deepEqual(monthPinned.map((/** @type {{ key: string }} */ row) => row.key), ['session-group:subagents:t3:thread-1', 'session:claude:other']);
+  assert.equal(isRowPinned(savedPins, monthPinned[0]), true);
+
+  const dec13Pinned = sessionListRows(sessionRowsForPeriod({ sessions: dec13Sessions }), { sortBy: 'tokens', pinnedKeys: savedPins });
+  assert.deepEqual(dec13Pinned.map((/** @type {{ key: string }} */ row) => row.key), ['session-group:subagents:t3:thread-1', 'session:claude:other']);
+  assert.equal(isRowPinned(savedPins, dec13Pinned[0]), true);
+
+  const todayPinned = sessionListRows(sessionRowsForPeriod({ sessions: todaySessions }), { sortBy: 'tokens', pinnedKeys: savedPins });
+  assert.deepEqual(todayPinned.map((/** @type {{ key: string }} */ row) => row.key), ['session:codex:b', 'session:claude:other']);
+  assert.equal(isRowPinned(savedPins, todayPinned[0]), true);
+
+  // Standalone rollout keys continue matching as aliases when present in the visible range.
+  const dec13Alias = sessionListRows(sessionRowsForPeriod({ sessions: dec13Sessions }), { sortBy: 'tokens', pinnedKeys: ['session:codex:c'] });
+  assert.deepEqual(dec13Alias.map((/** @type {{ key: string }} */ row) => row.key), ['session-group:subagents:t3:thread-1', 'session:claude:other']);
+});
+
+test('saved Codex native pin survives T3 linkage across periods and migrates canonically', async () => {
+  const beforeLink = {
+    'codex:n1': { client: 'codex', sessionId: 'n1', nativeSessionId: 'N', totalTokens: 50, costUsd: 0.5, lastUsedAt: '2026-12-13T09:00:00Z' },
+    'claude:big': { client: 'claude', sessionId: 'big', totalTokens: 5000, costUsd: 5, lastUsedAt: '2026-12-14T10:00:00Z' }
+  };
+  const standaloneBefore = sessionListRows(sessionRowsForPeriod({ sessions: beforeLink }), { sortBy: 'tokens' });
+  const savedPins = togglePinnedRowKey([], standaloneBefore.find((/** @type {{ key: string }} */ row) => row.key === 'session:codex:n1'));
+  assert.deepEqual(savedPins, ['session-group:subagents:codex:N']);
+
+  // Period contains only linked rollout N2 while N still exists in month fallback sessions.
+  const monthWithBoth = {
+    'codex:n1': { ...beforeLink['codex:n1'], t3ThreadId: 'T' },
+    'codex:n2': { client: 'codex', sessionId: 'n2', nativeSessionId: 'N2', t3ThreadId: 'T', totalTokens: 40, costUsd: 0.4, lastUsedAt: '2026-12-14T11:00:00Z' },
+    'claude:big': beforeLink['claude:big']
+  };
+  const todayOnlyN2 = {
+    'codex:n2': monthWithBoth['codex:n2'],
+    'claude:big': beforeLink['claude:big']
+  };
+  // While N is visible alongside N2 (in month), N2 carries N's alias directly in pinMatchKeys.
+  const rowsInMonth = sessionListRows(
+    sessionRowsForPeriod({ sessions: monthWithBoth }),
+    { sortBy: 'tokens', pinnedKeys: savedPins }
+  );
+  assert.equal(rowsInMonth[0].key, 'session-group:subagents:t3:T');
+  assert.equal(isRowPinned(savedPins, rowsInMonth[0]), true);
+
+  // Even when Today contains only N2, persistent migration resolves N -> T from month fallback sessions.
+  const rawTodayRows = sessionListRows(sessionRowsForPeriod({ sessions: todayOnlyN2 }), { sortBy: 'tokens' });
+  const migrated = migratePinnedRowKeys(savedPins, rawTodayRows, MAX_PINNED_ROWS, monthWithBoth);
+  assert.deepEqual(migrated, { next: ['session-group:subagents:t3:T'], changed: true });
+
+  // Once migrated, N2 stays pinned in Today even without N in month or today.
+  const isolatedToday = sessionListRows(sessionRowsForPeriod({ sessions: todayOnlyN2 }), { sortBy: 'tokens', pinnedKeys: migrated.next });
+  assert.equal(isolatedToday[0].key, 'session:codex:n2');
+  assert.equal(isRowPinned(migrated.next, isolatedToday[0]), true);
+
+  // Verify app.js migratePinnedSessionAliases upgrades from stats.periods.month and saves canonically once.
+  const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+  const helperStart = app.indexOf('function effectivePinnedKeys(');
+  const helperEnd = app.indexOf('function prefersReducedMotion(', helperStart);
+  const migrateStart = app.indexOf('function migratePinnedSessionAliases(');
+  const migrateEnd = app.indexOf('async function togglePinnedBreakdownRow(', migrateStart);
+  /** @type {any[]} */
+  const saves = [];
+  /** @type {{ stats: any, settings: { pinnedSessions: string[] } }} */
+  const state = {
+    stats: { periods: { month: { sessions: monthWithBoth } } },
+    settings: { pinnedSessions: ['session-group:subagents:codex:N'] }
+  };
+  /** @type {any} */
+  const vmCtx = {
+    state,
+    pendingSettingsPatches: new Set(),
+    rowPinPreferencesApi: require('../../src/electron/renderer/rowPinPreferences'),
+    /** @param {Record<string, any>} patch */
+    saveSettings: async (patch) => { saves.push(patch); return true; }
+  };
+  vm.runInNewContext(
+    `${app.slice(helperStart, helperEnd)}\n${app.slice(migrateStart, migrateEnd)}\nglobalThis.migratePinnedSessionAliases = migratePinnedSessionAliases;`,
+    vmCtx
+  );
+  assert.equal(vmCtx.migratePinnedSessionAliases(rawTodayRows), true);
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session-group:subagents:t3:T']);
+  assert.deepEqual(JSON.parse(JSON.stringify(saves)), [{ pinnedSessions: ['session-group:subagents:t3:T'] }]);
+  assert.equal(vmCtx.migratePinnedSessionAliases(isolatedToday), false);
+  assert.equal(saves.length, 1);
 });

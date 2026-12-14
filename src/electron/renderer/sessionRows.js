@@ -23,6 +23,12 @@
     ? require('./rowPinPreferences')
     : root?.TokenMonitorRowPinPreferences;
   const orderRowsWithPins = rowPinPreferences?.orderRowsWithPins || ((rows) => rows);
+  const t3AliasesByThread = rowPinPreferences?.t3AliasesByThread || (() => new Map());
+  const conversationPinFields = rowPinPreferences?.conversationPinFields || (() => null);
+  const subagentGroupPinFields = rowPinPreferences?.subagentGroupPinFields || (({ groupKey, main }) => ({
+    pinKey: main?.[0]?.key || groupKey,
+    pinMatchKeys: [groupKey, ...(main || []).map((row) => row?.key).filter(Boolean)]
+  }));
   const sessionActivityState = sessionLive.sessionActivityState;
   const sessionContextForRow = sessionLive.sessionContextForRow;
   const isGrokBotSession = sessionLive.isGrokBotSession;
@@ -481,7 +487,7 @@
       sourceDevice: session.sourceDevice || options.localSourceDevice,
       nativeSessionId: textValue(session?.nativeSessionId),
       t3ThreadId: textValue(session?.t3ThreadId),
-      ...conversationPinFields(`session:${key}`, client, textValue(session?.t3ThreadId), textValue(session?.nativeSessionId)),
+      ...conversationPinFields(`session:${key}`, client, textValue(session?.t3ThreadId), textValue(session?.nativeSessionId), t3AliasesByThread(undefined, options)),
       modelTokens: session?.models || (session?.model ? { [session.model]: value } : {}),
       parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
       subagent: subagent || undefined,
@@ -553,6 +559,7 @@
     // A day may contain only Claude usage from a bot conversation that used a
     // grok-bot model earlier. Join evidence by conversation id, never by model.
     const botIds = grokBotIdsForPeriod(period, options);
+    const t3Aliases = t3AliasesByThread(period, options);
     const rows = Object.entries(period?.sessions || {})
       .map(([key, session]) => {
         session = sessionLive.sessionWithActivity(period, key, session, now);
@@ -633,7 +640,7 @@
           sourceDevice: session.sourceDevice,
           nativeSessionId: textValue(session?.nativeSessionId),
           t3ThreadId: textValue(session?.t3ThreadId),
-          ...conversationPinFields(`session:${key}`, client, textValue(session?.t3ThreadId), textValue(session?.nativeSessionId)),
+          ...conversationPinFields(`session:${key}`, client, textValue(session?.t3ThreadId), textValue(session?.nativeSessionId), t3Aliases),
           titled: Boolean(sessionTitle) || undefined,
           // Raw per-model tokens, so a group row can rebuild its model label and
           // tooltip from every member rather than from one of them.
@@ -650,16 +657,17 @@
       .filter(Boolean);
     if (nextLabels) options.rowLabelCache.entries = nextLabels;
     const usageKeys = new Set(rows.map((row) => row.key));
+    const nativeOptions = t3Aliases.size > 0 ? { ...options, _t3Aliases: t3Aliases } : options;
     for (const [key, session] of Object.entries(options.nativeSessions || {})) {
       if (isReasonixSyntheticSession(session, key)) continue;
       if (usageKeys.has(`session:${key}`)) continue;
-      const row = nativeSessionRow(session, key, options, now);
+      const row = nativeSessionRow(session, key, nativeOptions, now);
       if (!row) continue;
       rows.push(row);
       statusSessions?.push(session);
     }
     for (const [key, session] of Object.entries(options.reasonixSessions || {})) {
-      const row = nativeSessionRow(session, key, options, now);
+      const row = nativeSessionRow(session, key, nativeOptions, now);
       if (!row) continue;
       rows.push(row);
       statusSessions?.push(session);
@@ -758,15 +766,6 @@
   // The group row is the parent's own row with the group's totals: members are
   // disjoint sessions, so their sum is the whole group and nothing is counted
   // twice. Its id moves to the group page, where the parent is listed first.
-  function conversationPinFields(rowKey, client, t3ThreadId, nativeSessionId) {
-    const t3Key = t3ThreadId ? `session-group:subagents:t3:${t3ThreadId}` : '';
-    const nativeKey = client === 'codex' && nativeSessionId ? `session-group:subagents:codex:${nativeSessionId}` : '';
-    const pinKey = t3Key || nativeKey;
-    if (!pinKey) return null;
-    const pinMatchKeys = Array.from(new Set([pinKey, nativeKey, rowKey].filter(Boolean)));
-    return { pinKey, pinMatchKeys };
-  }
-
   function sessionConversationIdentity(row) {
     if (row.t3ThreadId) return `t3:${row.t3ThreadId}`;
     return row.client === 'codex' && row.nativeSessionId ? `codex:${row.nativeSessionId}` : row.key;
@@ -827,18 +826,7 @@
     delete base.unpricedTokens;
     const conversationId = sessionConversationIdentity(parent);
     const groupKey = `session-group:${id}`;
-    const mainKeys = Array.from(new Set(main.map(row => row?.key).filter(Boolean)));
-    const conversationPinKey = !splitIdentity && conversationId !== mainKeys[0]
-      ? `session-group:subagents:${conversationId.replace(/^session:/, '')}`
-      : '';
-    const aliasConversationKeys = !splitIdentity
-      ? main.flatMap(row => [
-        row?.t3ThreadId ? `session-group:subagents:t3:${row.t3ThreadId}` : '',
-        row?.client === 'codex' && row?.nativeSessionId ? `session-group:subagents:codex:${row.nativeSessionId}` : ''
-      ])
-      : [];
-    const pinKey = mainKeys.length > 1 || conversationPinKey ? (conversationPinKey || groupKey) : (mainKeys[0] || groupKey);
-    const pinMatchKeys = Array.from(new Set([pinKey, groupKey, ...aliasConversationKeys, ...mainKeys].filter(Boolean)));
+    const { pinKey, pinMatchKeys } = subagentGroupPinFields({ groupKey, conversationId, main, splitIdentity });
     return {
       ...base,
       key: groupKey,
