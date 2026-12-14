@@ -16161,24 +16161,38 @@ function migratePinnedSessionAliases(rows) {
   let nextMigration = initialMigration;
   if (initialMigration.changed || hasUnmatched) {
     const baseOptions = sessionPresentationOptions();
-    const referenceRows = ['today', 'month', 'allTime']
-      .filter((periodKey) => periodKey !== state.period)
-      .flatMap((periodKey) => {
-        const direct = state.stats?.periods?.[periodKey];
-        const cached = periodKey === 'allTime' ? state.syncedFixedPeriodCache?.get('allTime')?.snapshot?.period : null;
-        return [direct, cached]
-          .filter((refPeriod) => refPeriod?.sessions && (
+    const cacheScope = typeof syncedFixedPeriodScope === 'function' ? syncedFixedPeriodScope() : '';
+    const cache = state.syncedFixedPeriodCache;
+    const hasCache = typeof cache?.get === 'function' && typeof cache?.keys === 'function';
+    const referenceKeys = new Set([
+      ...Object.keys(state.stats?.periods || {}),
+      ...Object.keys(state.stats?.nativeRanges || {}),
+      ...Object.keys(state.stats?.nativeSessions || {}),
+      ...(hasCache ? cache.keys() : [])
+    ]);
+    referenceKeys.delete(state.period);
+    const referenceRows = Array.from(referenceKeys).flatMap((periodKey) => {
+      const direct = state.stats?.periods?.[periodKey];
+      const native = state.stats?.nativeRanges?.[periodKey];
+      const cachedEntry = hasCache ? cache.get(periodKey) : null;
+      const cached = cachedEntry && (!cachedEntry.scope || !cacheScope || cachedEntry.scope === cacheScope)
+        ? cachedEntry.snapshot?.period
+        : null;
+      return [direct, native, cached]
+        .filter((refPeriod, index, list) => refPeriod?.sessions
+          && list.indexOf(refPeriod) === index
+          && (
             Object.keys(refPeriod.sessions).length > 0
             || Object.keys(state.stats?.nativeSessions?.[periodKey] || {}).length > 0
           ))
-          .flatMap((refPeriod) => {
-            const refOptions = { ...baseOptions, nativeSessions: state.stats?.nativeSessions?.[periodKey] || {} };
-            return sessionRowsApi.groupSessionRows(
-              sessionRowsApi.sessionRowsForPeriod(refPeriod, refOptions),
-              { ...refOptions, sortBy: state.sessionSort }
-            );
-          });
-      });
+        .flatMap((refPeriod) => {
+          const refOptions = { ...baseOptions, nativeSessions: state.stats?.nativeSessions?.[periodKey] || {} };
+          return sessionRowsApi.groupSessionRows(
+            sessionRowsApi.sessionRowsForPeriod(refPeriod, refOptions),
+            { ...refOptions, sortBy: state.sessionSort }
+          );
+        });
+    });
     if (referenceRows.length > 0) {
       nextMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, rows, undefined, referenceRows);
     }
@@ -16858,7 +16872,10 @@ for (const input of els.reduceMotionInputs || []) {
 els.liveDotInput.addEventListener('change', saveAppearanceFromControls);
 els.sessionSortToggle.addEventListener('click', () => {
   if (state.breakdown === 'project') {
-    if (typeof isProjectSortAvailable === 'function' && !isProjectSortAvailable()) return;
+    const projectStats = typeof readAllTimeProjects === 'function' && state.period === 'allTime' && state.stats
+      ? readAllTimeProjects(state.stats, state.settings)
+      : state.stats;
+    if (typeof isProjectSortAvailable === 'function' && !isProjectSortAvailable(projectStats)) return;
     state.projectSort = state.projectSort === 'recent' ? 'tokens' : 'recent';
   } else {
     state.sessionSort = state.sessionSort === 'tokens' ? 'recent' : 'tokens';

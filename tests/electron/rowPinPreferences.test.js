@@ -235,6 +235,29 @@ test('Projects view exposes the sort toggle independently of Sessions sort and s
   projectSortAvailable = true;
   gatedSearch.sync();
   assert.equal(els.sessionSortToggle.classes.has('hidden'), false);
+
+  // When readAllTimeProjects clears projectsIncomplete on the recovered copy, click activation uses the recovered snapshot.
+  const recoveredStats = {
+    projectsIncomplete: false,
+    devices: [{ deviceId: 'local-dev', periods: { month: { totalTokens: 100 }, allTime: { totalTokens: 500 } } }]
+  };
+  /** @type {any} */
+  const recoveredCtx = {
+    state: { breakdown: 'project', period: 'allTime', projectSort: 'tokens', stats: { projectsIncomplete: true }, settings: { deviceId: 'local-dev' } },
+    els: { breakdown: { scrollTop: 10 }, sessionSortToggle: node() },
+    render: () => {},
+    readAllTimeProjects: () => recoveredStats,
+    isProjectSortAvailable: (/** @type {{ projectsIncomplete?: boolean }} */ stats) => stats?.projectsIncomplete !== true
+  };
+  vm.runInNewContext(app.slice(clickStart, clickEnd), recoveredCtx);
+  recoveredCtx.els.sessionSortToggle.dispatch('click');
+  assert.equal(recoveredCtx.state.projectSort, 'recent');
+
+  // Unrecovered project stats keep blocking clicks.
+  recoveredCtx.readAllTimeProjects = () => ({ projectsIncomplete: true });
+  recoveredCtx.state.projectSort = 'tokens';
+  recoveredCtx.els.sessionSortToggle.dispatch('click');
+  assert.equal(recoveredCtx.state.projectSort, 'tokens');
 });
 
 test('row pin button toggles pin settings without triggering row detail or accordion clicks', async () => {
@@ -903,6 +926,30 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
   state.period = 'today';
+
+  // Loaded derived periods (e.g. last7 in stats.periods and cached week snapshot) also protect split pin session:codex:a.
+  state.stats = {
+    periods: {
+      today: { sessions: { 'codex:a': splitSessions['codex:a'] } },
+      month: { sessions: { 'codex:a': splitSessions['codex:a'] } },
+      allTime: { sessions: { 'codex:a': splitSessions['codex:a'] } },
+      last7: { sessions: splitSessions }
+    }
+  };
+  assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
+
+  state.stats = {
+    periods: {
+      today: { sessions: { 'codex:a': splitSessions['codex:a'] } },
+      month: { sessions: { 'codex:a': splitSessions['codex:a'] } },
+      allTime: { sessions: { 'codex:a': splitSessions['codex:a'] } }
+    }
+  };
+  vmCtx.state.syncedFixedPeriodCache = new Map([['week', { snapshot: { period: { sessions: splitSessions } } }]]);
+  assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
+  vmCtx.state.syncedFixedPeriodCache = null;
 
   // Failed persistence stops write retries on subsequent renders while keeping resolved aliases active for display.
   state.stats = { periods: { month: { sessions: monthWithBoth } } };
