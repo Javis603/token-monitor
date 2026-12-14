@@ -396,15 +396,6 @@ Token Monitor が実行中の間のみ hub が動作します。アプリを終�
 
 CLI のインストール後に `tm setup` で **Hub** を選択し、ネットワークアクセスを許可して共有シークレットを設定します。保存後に `tm` で起動します。信頼できるプライベートネットワークか HTTPS リバースプロキシを使用してください。
 
-**Git から取得したソースで実行**
-
-```bash
-# 常時起動のマシンで
-cp .env.example .env
-# TOKEN_MONITOR_SECRET を非公開の値に設定してから:
-npm run hub
-```
-
 #### オプション C — Cloudflare Worker hub（ネットワーク間、iPhone 含む）
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Javis603/token-monitor/tree/main/worker)
@@ -427,19 +418,14 @@ npx wrangler deploy
 
 ### Headless agent
 
-デスクトップウィジェットを使わないサーバー、SSH ホスト、WSL では、`tm setup` で **Agent** を選択します。Hub の URL、共有シークレット、固有のデバイス ID を入力して保存し、`tm` で使用量の送信を開始します。
+デスクトップウィジェットを使わないサーバー、SSH ホスト、WSL では、Node.js 22.22.0 以降で CLI をインストールします。
 
-**Git から取得したソースで実行** · Node.js 22.22.0+
-
-```bash
-git clone https://github.com/Javis603/token-monitor.git
-cd token-monitor
-npm ci
-npm run agent -- setup            # このデバイスを設定
-npm run agent                     # 常駐実行
+```sh
+npm install -g token-monitor-cli
+tm setup
 ```
 
-ソースから実行する場合も、`npm run tm -- setup` で役割を選び、`npm run tm -- settings` で設定を変更できます。
+**Agent** を選択し、Hub の URL、共有シークレット、固有のデバイス ID を入力します。保存後に `tm` を実行すると使用量の送信が始まります。
 
 サービスとしての実行、更新、アンインストール、トラブルシューティングは [docs/headless-agent.md](docs/headless-agent.md) を参照してください。WSL 内の SQLite ベースのツールは [WSL SQLite セットアップ](docs/wsl-sqlite-setup.md) に従ってください。
 
@@ -482,7 +468,7 @@ npm run pack         # インストーラーなしのアプリディレクトリ
     デバイス C agent        ──▶
 ```
 
-ウィジェットは **設定 → マルチデバイス同期** に応じてローカル/同期を選択します。hub は `npm run hub`、Cloudflare Worker、またはウィジェット内 Host モードで実行できます。Hub Client/Host モードでは hub が SSE で集計統計をプッシュし、1 台の変更は通常数秒以内に他のデバイスに反映されます。iCloud Drive モードはファイルを直接同期する eventual consistency の方式で、反映に時間がかかる場合があります。
+ウィジェットは **設定 → マルチデバイス同期** に応じてローカル/同期を選択します。hub は `tm hub`、Cloudflare Worker、またはウィジェット内 Host モードで実行できます。Hub Client/Host モードでは hub が SSE で集計統計をプッシュし、1 台の変更は通常数秒以内に他のデバイスに反映されます。iCloud Drive モードはファイルを直接同期する eventual consistency の方式で、反映に時間がかかる場合があります。
 
 ## セッションデータの保持期間
 
@@ -512,7 +498,7 @@ npm run pack         # インストーラーなしのアプリディレクトリ
 Token Monitor の設定は 2 か所にあります。日常利用に必要なのは前者だけです。
 
 - **ウィジェット (GUI)** — 右下の `⚙` ボタンで開きます。セクションは順に：一般（言語、ログイン時に起動、アップデート、ネットワークプロキシ）、メイン画面（ビューの順序、ホームモジュール、既定の使用量範囲と表示通貨）、ウィンドウ（ウィンドウ動作、メニューバー／フローティングバブルのレイアウト、トレイモード、エッジドックとノッチパネル、ショートカット）、外観（テーマ、ガラス、文字サイズとカラー）、収集（追跡ツール、収集間隔、削除されたセッション使用量を保持、WSL スキャン、データエクスポート、モデルの別名と価格）、AI ツール制限（プロバイダー選択、制限、認証情報）、サブスクリプション（プラン、更新日、カスタムサービス、チャージ、API 価値）、マルチデバイス同期（同期方法、保存済みの Hub、デバイスマップ、追加同期）、プラグイン（実験的）。タイトルバーの `⇧` ボタンでウィンドウ動作を切り替えます。
-- **Headless agent と hub** — npm でインストールした場合は `tm settings`、Git から取得したソースで実行する場合は `npm run tm -- settings` で設定を編集できます。どちらの方法でも環境変数を使用できます。プロジェクト直下の `.env` は Git のソースから実行する場合のみ読み込まれます。 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
+- **Headless agent と hub** — `tm setup` で役割を選び、`tm settings` で設定を変更できます。保存後に `tm` を再起動すると変更が反映されます。 [CLI ガイド](docs/cli-npm.md)
 
 すべての設定と環境変数の詳細は [設定リファレンス](docs/configuration.md) を参照してください。
 

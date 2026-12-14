@@ -396,15 +396,6 @@ brew install --cask token-monitor
 
 安裝 CLI 後，執行 `tm setup`，選擇 **Hub**，開放網路連線並設定共用密鑰。儲存後執行 `tm` 啟動。請使用受信任的私人網路或 HTTPS 反向代理。
 
-**從 Git 原始碼執行**
-
-```bash
-# 在會持續開機的機器上
-cp .env.example .env
-# 把 TOKEN_MONITOR_SECRET 設成你私有的值，然後：
-npm run hub
-```
-
 #### 選項 C——Cloudflare Worker hub（跨網路，包括 iPhone）
 
 [![部署到 Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Javis603/token-monitor/tree/main/worker)
@@ -427,19 +418,14 @@ npx wrangler deploy
 
 ### Headless agent
 
-在沒有桌面小工具的伺服器、SSH 主機或 WSL 中，執行 `tm setup` 並選擇 **Agent**。輸入 Hub 網址、共用密鑰和不重複的裝置 ID，儲存後執行 `tm` 開始回報用量。
+在沒有桌面小工具的伺服器、SSH 主機或 WSL 中，使用 Node.js 22.22.0 以上版本安裝 CLI。
 
-**從 Git 原始碼執行** · Node.js 22.22.0+
-
-```bash
-git clone https://github.com/Javis603/token-monitor.git
-cd token-monitor
-npm ci
-npm run agent -- setup            # 設定這台裝置
-npm run agent                     # 持續執行
+```sh
+npm install -g token-monitor-cli
+tm setup
 ```
 
-從原始碼執行時，也可以用 `npm run tm -- setup` 選擇角色，用 `npm run tm -- settings` 修改設定。
+選擇 **Agent**，輸入 Hub 網址、共用密鑰和不重複的裝置 ID。儲存後執行 `tm` 開始回報用量。
 
 以服務方式執行、更新、移除與疑難排解，請見 [docs/headless-agent.zh-TW.md](docs/headless-agent.zh-TW.md)。WSL 內的 SQLite 工具請依照 [WSL SQLite 指南](docs/wsl-sqlite-setup.zh-TW.md)。
 
@@ -482,7 +468,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
     裝置 C agent  ──▶
 ```
 
-小工具會根據 設定 → 多裝置同步 決定走本地或同步模式。hub 本身可以是獨立的 `npm run hub` 程序、Cloudflare Worker，或直接跑在某一個小工具裡（Host 模式）。在 Hub Client 和 Host 模式下，hub 透過 Server-Sent Events 把彙總後的統計推送給每個連線中的小工具，所以一台裝置上的更新通常會在數秒內出現在其他裝置上。iCloud Drive 模式直接同步檔案，具有最終一致性，更新可能需要更長時間才會出現。
+小工具會根據 設定 → 多裝置同步 決定走本地或同步模式。hub 本身可以是獨立的 `tm hub` 程序、Cloudflare Worker，或直接跑在某一個小工具裡（Host 模式）。在 Hub Client 和 Host 模式下，hub 透過 Server-Sent Events 把彙總後的統計推送給每個連線中的小工具，所以一台裝置上的更新通常會在數秒內出現在其他裝置上。iCloud Drive 模式直接同步檔案，具有最終一致性，更新可能需要更長時間才會出現。
 
 ## 會話資料保留期
 
@@ -512,7 +498,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
 設定分兩處，日常使用只需要前者：
 
 - **小工具（GUI）**——點右下角的 `⚙` 開啟，分區依序為：一般（語言、登入啟動、更新、網路代理）、主畫面（檢視排序、首頁模組、預設用量範圍與顯示幣別）、視窗（視窗行為、選單列與懸浮小窗排版、托盤模式、側邊欄與瀏海面板、快捷鍵）、外觀（主題、玻璃、文字大小與顏色）、採集（追蹤的工具、採集頻率、保留已刪除會話用量、WSL 掃描、資料匯出、模型別名與單價）、AI 工具額度（供應商選擇、額度與憑證）、訂閱資料（方案、續費、自訂服務、儲值與 API 價值）、多裝置同步（同步方式、已儲存的 Hub、裝置地圖與額外同步）、外掛（實驗性）。標題列的 `⇧` 鈕可循環切換視窗行為。
-- **無頭代理與 hub** — 使用 npm 安裝後，執行 `tm settings` 編輯已儲存的設定。從 Git 原始碼執行時，請用 `npm run tm -- settings`。兩種安裝方式都支援環境變數，只有從 Git 原始碼執行時才會載入專案根目錄的 `.env`。 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
+- **無頭代理與 hub** — 用 `tm setup` 選擇角色，用 `tm settings` 修改設定。儲存後重新啟動 `tm` 即可套用。 [CLI 指南](docs/cli-npm.md)
 
 每一項設定與所有環境變數的完整說明，請見[設定參考文件](docs/configuration.md)。
 

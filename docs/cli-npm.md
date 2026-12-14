@@ -98,29 +98,9 @@ The Hub stores its database in `hub/devices.sqlite` under this directory. Set `T
 
 Without a saved role, `tm` recognizes an Agent by its saved profile or Hub URL, and a Hub by its host, port, data file or nonempty default database. A secret alone cannot identify the role. If both or neither match, an interactive terminal asks you to choose. For unattended use, specify the role explicitly.
 
-## Switching from a Git checkout
-
-You can keep using `npm run tm`, `npm run agent` and `npm run hub` with the checkout’s `.env`. Installing the npm CLI does not move your data.
-
-- **Agent** · Stop the old Agent first. Use the same OS user, data directory and device ID to keep your local state and Hub record. If you set `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your environment variables to the new process or run `tm setup`.
-- **Hub or Agent + Hub** · Stop the old server and back up its data file. **Check title sync before the first start.** Starting the Hub with title sync off removes stored session titles. The installed CLI does not load the checkout’s `.env`. If title sync was enabled there, keep it enabled during setup or set `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` for the standalone Hub before its first start. In **Agent + Hub**, the environment variable `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both the Hub and local Agent choices. Leave it unset if they differ.
-
-### Reuse the Hub data file
-
-Run `tm setup` and select **Hub** for a standalone server or **Agent + Hub** if this machine also collects usage. In combined mode, keep the local device ID and the local Agent’s title-sharing choice. At **Allow devices to sync session titles?**, match the old Hub’s setting.
-
-Before starting `tm`, check the port and access settings under **Hub connection** in `tm settings`. Setup offers **This machine only** (`127.0.0.1`) or **Other devices** (all IPv4 interfaces). Remote Agents need the original shared secret.
-
-- **Specific network address** · For a standalone Hub bound to one network interface, set `TOKEN_MONITOR_HOST` to the original address on every start. **Agent + Hub** requires a loopback or wildcard address.
-- **Local Hub with a shared secret** · **This machine only** saves an empty secret. To keep authentication on loopback, supply the original `TOKEN_MONITOR_SECRET` on every start.
-- **SQLite** · In `tm settings`, set **Hub database** to the absolute path of the original `.sqlite` file. Save before starting `tm`.
-- **Legacy JSON** · **Hub database** only accepts SQLite paths. Set `TOKEN_MONITOR_DATA_FILE` to the absolute path of the original `.json` file on every start.
-
-For a standalone Hub service, set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` and `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the service environment. For a one-off standalone Hub, `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` overrides the data path only for that run. Keep the same network and title settings in effect.
-
 ## Updates
 
-For a global npm installation, stop the Agent and Hub, run `tm update`, then restart. Updates use npm’s `latest` tag and keep your settings and databases. For unpublished local builds, install the newer tarball instead.
+Stop the Agent and Hub, run `tm update`, then restart. Updates use npm’s `latest` tag and keep your settings and databases.
 
 Interactive dashboards check for updates 15 seconds after launch, then every two hours while current or hourly when an update is available. Set `TOKEN_MONITOR_UPDATE_CHECK=0` or `NO_UPDATE_NOTIFIER=1` to disable checks. Plain logs, non-interactive runs and one-shot commands skip automatic checks.
 

@@ -8,7 +8,7 @@ Headless agent 可以独立于桌面小组件运行采集。它扫描本机上�
 
 在源码目录执行 `npm run tm` 可选择或启动角色。用 `npm run tm -- setup` 切换角色，`npm run tm -- settings` 修改当前角色的设置。源码版会读取项目的 `.env`，Hub 默认使用 `data/devices.sqlite`。直接执行 `npm run hub` 会直接启动 Hub 并沿用已保存的 Hub 设置，在交互式终端打开仪表板。可用 `npm run hub -- --plain` 查看纯文本日志，重定向输出时也会自动使用纯文本。
 
-在源码目录运行 `npm run pack:cli`，把 `dist/cli/` 生成的安装包复制到目标机器，用实际路径运行 `npm install -g /path/to/token-monitor-cli.tgz`。未保存角色时，`tm` 和 `npm run tm` 根据 Agent 设置或 Hub 网址识别 Agent，根据 Hub 监听地址、端口、数据文件路径或非空的默认数据库识别 Hub。两者都有或都没有时，会在终端提示选择。仅有密钥不足以判断角色。下方源码示例中的 `npm run agent --` 或 `npm run --silent agent --` 可换成 `tm`。安装版不读取工作目录的 `.env`。
+使用 `npm install -g token-monitor-cli` 安装 CLI。未保存角色时，`tm` 和 `npm run tm` 根据 Agent 设置或 Hub 网址识别 Agent，根据 Hub 监听地址、端口、数据文件路径或非空的默认数据库识别 Hub。两者都有或都没有时，会在终端提示选择。仅有密钥不足以判断角色。下方源码示例中的 `npm run agent --` 或 `npm run --silent agent --` 可换成 `tm`。安装版不读取工作目录的 `.env`。
 
 用 `tm setup` 选择 Agent、Hub 或 Agent + Hub，之后运行 `tm` 会启动已保存的角色。组合模式会将用量同步到本机 Hub，按 Tab 切换仪表板，按 q 同时停止两者。
 
@@ -20,7 +20,9 @@ Headless agent 可以独立于桌面小组件运行采集。它扫描本机上�
 
 更新原来的 Git 目录后，可以照常启动并沿用该目录的 `.env`。切换到 npm 版时，请先停止旧 Agent，并将原有环境变量传给新进程，包括自定义的 `TOKEN_MONITOR_SHARED_DIR`。同一用户、相同数据目录会共享 Agent 状态。沿用原来的 Hub 地址和设备 ID，就能接续同一条设备记录。
 
-npm 版不会自动复制 Hub 数据库。请先停止旧 Hub，沿用原来的连接和验证设置，再运行 `tm hub --dataFile "/原来的项目目录/data/devices.sqlite"`。请换成实际的绝对路径。如果每次都要使用这个文件，请在服务或终端环境设置 `TOKEN_MONITOR_DATA_FILE`。
+npm 版不会自动复制 Hub 数据库。首次启动前，请先备份数据文件并保留原来的标题同步设置。关闭标题同步启动 Hub 会清除已保存的标题。请先阅读[完整迁移步骤](headless-agent.md#switching-from-a-git-checkout)。
+
+请先停止旧 Hub，沿用原来的连接和验证设置，再运行 `tm hub --dataFile "/原来的项目目录/data/devices.sqlite"`。请换成实际的绝对路径。如果每次都要使用这个文件，请在服务或终端环境设置 `TOKEN_MONITOR_DATA_FILE`。
 
 ## 什么时候需要
 

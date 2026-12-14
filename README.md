@@ -397,15 +397,6 @@ The hub runs while Token Monitor is running — quitting (not just closing the w
 
 With the CLI installed, run `tm setup`, choose **Hub**, enable network access and set a shared secret. Run `tm` to start it. Use a trusted private network or an HTTPS proxy.
 
-**From a Git checkout**
-
-```bash
-# on the always-on machine
-cp .env.example .env
-# set TOKEN_MONITOR_SECRET to something private, then:
-npm run hub
-```
-
 #### Option C — Cloudflare Worker hub (across networks, including iPhone)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Javis603/token-monitor/tree/main/worker)
@@ -428,19 +419,14 @@ On each Mac signed into the same Apple ID, choose **iCloud Drive** in Settings �
 
 ### Headless agent
 
-On a server, SSH host or WSL without the desktop widget, run `tm setup` and choose **Agent**. Enter the Hub URL, shared secret and a unique device ID. Save, then run `tm` to start reporting usage.
+On a server, SSH host or WSL without the desktop widget, install the CLI with Node.js 22.22.0 or later.
 
-**From a Git checkout** · Node.js 22.22.0+
-
-```bash
-git clone https://github.com/Javis603/token-monitor.git
-cd token-monitor
-npm ci
-npm run agent -- setup            # configure this device
-npm run agent                     # run continuously
+```sh
+npm install -g token-monitor-cli
+tm setup
 ```
 
-From a Git checkout, use `npm run tm -- setup` to choose a role and `npm run tm -- settings` to edit its settings.
+Choose **Agent**. Enter the Hub URL, shared secret and a unique device ID. Save, then run `tm` to start reporting usage.
 
 See [docs/headless-agent.md](docs/headless-agent.md) for running it as a service, updating, uninstalling, and troubleshooting. For SQLite-backed tools inside WSL, follow the [WSL SQLite setup](docs/wsl-sqlite-setup.md).
 
@@ -485,7 +471,7 @@ Mode B — Sync (opt-in, multi-device)
     device C agent  ──▶
 ```
 
-The widget chooses local vs sync mode based on Settings → Multi-device Sync. The hub itself can run as a separate `npm run hub` process, a Cloudflare Worker, or directly inside one of the widgets (Host mode). In Hub Client and Host modes, the hub pushes aggregated stats to every connected widget over Server-Sent Events, so updates on one device usually appear on the others within a few seconds. iCloud Drive mode syncs files directly; propagation is eventually consistent and may take longer.
+The widget chooses local vs sync mode based on Settings → Multi-device Sync. The hub itself can run as a separate `tm hub` process, a Cloudflare Worker, or directly inside one of the widgets (Host mode). In Hub Client and Host modes, the hub pushes aggregated stats to every connected widget over Server-Sent Events, so updates on one device usually appear on the others within a few seconds. iCloud Drive mode syncs files directly; propagation is eventually consistent and may take longer.
 
 ## Session data retention
 
@@ -515,7 +501,7 @@ This archive only covers days Token Monitor has already observed; data deleted b
 There are two places to configure Token Monitor; day-to-day use only needs the first:
 
 - **Widget (GUI)** — click the `⚙` button in the bottom-right corner. Sections, in order: General (language, launch at login, updates, network proxy), Main (view order, Home modules, default usage range, and display currency), Window (window behavior, menu bar and floating-bubble layout, tray mode, Edge Dock and Notch Panel, shortcut), Appearance (theme, glass, text size, and colours), Collection (tracked tools, collection cadence, Preserve deleted session usage, WSL scanning, data export, model aliases and pricing), AI Tool Limits (provider selection, limits, and credentials), Subscriptions (plans, renewals, custom services, top-ups, and API value), Multi-device Sync (sync method, saved Hubs, device map, and Additional sync), and Plugins (experimental). The `⇧` button in the title bar cycles the window behavior.
-- **Headless agent & hub** — Edit saved settings with `tm settings` after an npm install or `npm run tm -- settings` from a Git checkout. Both installations accept environment variables. Only a Git checkout loads the project’s `.env`. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)
+- **Headless agent & hub** — Use `tm setup` to choose a role or `tm settings` to edit it. Save and restart `tm` to apply changes. [CLI guide](docs/cli-npm.md)
 
 See the [configuration reference](docs/configuration.md) for every setting and all environment variables.
 
