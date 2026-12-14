@@ -385,6 +385,7 @@ test('sparse rate charts form one consistent line with one endpoint', () => {
   assert.match(svg.attributes['aria-label'], /tok\/s/);
   const dots = svg.children.filter(child => child.tag === 'circle');
   assert.equal(dots.length, 1, 'isolated old readings must not become a scatter plot');
+  assert.equal(dots[0].attributes.r, '2.3', 'the resting radius matches both ends of the pulse');
   assert.equal(Number(dots[0].attributes.cx), 144, 'the latest sample ends at the right edge');
   const paths = svg.children.filter(child => child.tag === 'path');
   assert.equal(paths.length, 2, 'a baseline and a single continuous plot');

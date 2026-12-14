@@ -419,7 +419,7 @@
       const dot = document.createElementNS(ns, 'circle');
       dot.setAttribute('cx', latest.x);
       dot.setAttribute('cy', latest.y);
-      dot.setAttribute('r', '2');
+      dot.setAttribute('r', '2.3');
       svg.append(dot);
     }
     return svg;
