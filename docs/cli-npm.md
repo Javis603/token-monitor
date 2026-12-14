@@ -25,7 +25,7 @@ npm install -g token-monitor-cli
 tm
 ```
 
-**Using one machine?** Choose **Agent + Hub** and keep the Hub local. Press **Tab** to switch between your device and the Hub. Next time, just run `tm`.
+**Using one machine?** Choose **Agent + Hub** and keep the Hub local. Setup saves your choices and exits. Run `tm` again to open the dashboard, then press **Tab** to switch between your device and the Hub.
 
 Quit the Token Monitor desktop widget before starting a local Agent. The first scan may download a pinned Tokscale build from GitHub Releases. The CLI verifies its SHA-256 and caches it locally.
 
@@ -39,7 +39,7 @@ Quit the Token Monitor desktop widget before starting a local Agent. The first s
 | **Agent** | Each additional machine | Scans local usage and sends it to your Hub. |
 | **Hub** | A dedicated server | Receives reports without scanning the server. |
 
-For multiple machines, run one Hub, enable network access and set a shared secret. On each additional machine, run `tm setup`, choose **Agent**, then enter the Hub URL, the same secret and a unique device ID. Use a trusted private network or an HTTPS proxy. Without a secret, the Hub listens only on localhost.
+For multiple machines, run one Hub, enable network access and set a shared secret. On each additional machine, run `tm setup`, choose **Agent**, then enter the Hub URL, the same secret and a unique device ID. Save and run `tm` to start the Agent. Use a trusted private network or an HTTPS proxy. Without a secret, the Hub listens only on localhost.
 
 ![Hub dashboard ranking six devices by token usage, with last sync times and activity](https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/cli-hub.png)
 
@@ -76,7 +76,9 @@ Widen or enlarge the terminal to see more detail. History shows daily totals for
 
 ## Settings and privacy
 
-**Session titles are private by default.** The Hub must allow title sync and each Agent must opt in. Agent + Hub sends local usage over loopback and keeps its sharing choice separate from the standalone Agent. Changing the standalone Agent’s Hub URL or device ID resets its saved consent. An explicit `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both choices in combined mode.
+**Session titles are private by default.** The Hub must allow title sync and each Agent must opt in. Agent + Hub sends local usage over loopback and keeps its sharing choice separate from the standalone Agent. An explicit `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both choices in combined mode.
+
+The standalone Agent remembers your sharing choice for a specific Hub URL and device ID. Changing either in `tm setup` or `tm settings` resets that choice. If a flag or environment variable temporarily changes either value, saved consent is ignored for that run. It applies again when both original values return.
 
 Use `tm settings` to manage tracked tools, file watching, limits, history, project statistics, session archives and WSL scanning on Windows. The Hub has its own connection settings. In combined mode, `tm doctor` and `tm once` still use the separate Agent settings.
 
@@ -99,7 +101,7 @@ Without a saved role, `tm` recognizes an Agent by its saved profile or Hub URL, 
 You can keep using `npm run tm`, `npm run agent` and `npm run hub` with the checkout’s `.env`. Installing the npm CLI does not move your data.
 
 - **Agent** · Stop the old Agent first. Use the same OS user, data directory and device ID to keep your local state and Hub record. If you set `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your environment variables to the new process or run `tm setup`.
-- **Hub** · Stop the old server first. Run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with your actual path and existing network settings. This flag lasts one run. Save the absolute SQLite path in `tm settings` or set `TOKEN_MONITOR_DATA_FILE` for future starts.
+- **Hub** · Stop the old server first. Run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with your actual path and existing network settings. Flags apply only to that run. For future starts, save the database path, host, port and shared secret in `tm settings` or set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` in the service environment. Without the secret, remote Agents cannot connect.
 
 ## Updates
 
