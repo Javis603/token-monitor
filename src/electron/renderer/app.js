@@ -16089,15 +16089,30 @@ function migratePinnedSessionAliases(rows) {
   if (current.length === 0) return false;
   const initialMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, rows);
   const hasUnmatched = current.some((saved) => !rows.some((row) => row?.pinKey && rowPinPreferencesApi.isRowPinned([saved], row)));
-  const monthPeriod = (initialMigration.changed || hasUnmatched) && state.period !== 'month' ? state.stats?.periods?.month : null;
   let nextMigration = initialMigration;
-  if (monthPeriod?.sessions) {
-    const monthOptions = { ...sessionPresentationOptions(), nativeSessions: state.stats?.nativeSessions?.month || {} };
-    const monthRows = sessionRowsApi.groupSessionRows(
-      sessionRowsApi.sessionRowsForPeriod(monthPeriod, monthOptions),
-      { ...monthOptions, sortBy: state.sessionSort }
-    );
-    nextMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, rows, undefined, monthRows);
+  if (initialMigration.changed || hasUnmatched) {
+    const baseOptions = sessionPresentationOptions();
+    const referenceRows = ['month', 'allTime']
+      .filter((periodKey) => periodKey !== state.period)
+      .flatMap((periodKey) => {
+        const direct = state.stats?.periods?.[periodKey];
+        const cached = periodKey === 'allTime' ? state.syncedFixedPeriodCache?.get('allTime')?.snapshot?.period : null;
+        return [direct, cached]
+          .filter((refPeriod) => refPeriod?.sessions && (
+            Object.keys(refPeriod.sessions).length > 0
+            || Object.keys(state.stats?.nativeSessions?.[periodKey] || {}).length > 0
+          ))
+          .flatMap((refPeriod) => {
+            const refOptions = { ...baseOptions, nativeSessions: state.stats?.nativeSessions?.[periodKey] || {} };
+            return sessionRowsApi.groupSessionRows(
+              sessionRowsApi.sessionRowsForPeriod(refPeriod, refOptions),
+              { ...refOptions, sortBy: state.sessionSort }
+            );
+          });
+      });
+    if (referenceRows.length > 0) {
+      nextMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, rows, undefined, referenceRows);
+    }
   }
   const { next, changed } = nextMigration;
   if (!changed) return false;

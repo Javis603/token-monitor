@@ -809,6 +809,25 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a', 'session-group:subagents:t3:T']);
   saves.length = 0;
 
+  // Loaded allTime conflicts (older than Month) also protect split pin session:codex:a even when Today and Month only retain a.
+  state.stats = {
+    periods: {
+      month: { sessions: { 'codex:a': splitSessions['codex:a'] } },
+      allTime: { sessions: splitSessions }
+    }
+  };
+  state.settings.pinnedSessions = ['session:codex:a'];
+  assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
+  assert.equal(saves.length, 0);
+
+  // Synced cached allTime conflicts also protect split pin session:codex:a when stats.periods.allTime is empty.
+  state.stats = { periods: { month: { sessions: { 'codex:a': splitSessions['codex:a'] } }, allTime: { sessions: {} } } };
+  vmCtx.state.syncedFixedPeriodCache = new Map([['allTime', { snapshot: { period: { sessions: splitSessions } } }]]);
+  assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
+  vmCtx.state.syncedFixedPeriodCache = null;
+
   // Failed persistence stops write retries on subsequent renders while keeping resolved aliases active for display.
   state.stats = { periods: { month: { sessions: monthWithBoth } } };
   state.settings.pinnedSessions = ['session-group:subagents:codex:N'];
