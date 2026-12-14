@@ -449,6 +449,7 @@ const {
 const { applyWindowsChrome } = require('./windowsChrome');
 const { installWindowsNonActivatingInput } = require('./windowsNonActivatingInput');
 const { canUseEdgeDock, createEdgeDockController, edgeDockSupported } = require('./edgeDock/controller');
+const { createDockSessionExpiry } = require('./edgeDock/sessionExpiry.mts');
 const { createWindowsDockBackdrop } = require('./edgeDock/windowsBackdrop');
 const { createNotchController } = require('./notch/controller');
 const { createMacNotchWave } = require('./notch/macNativeWave');
@@ -1722,7 +1723,12 @@ function setZoomFactor(value) {
   settings.zoomFactor = next;
   saveSettings();
   applyZoomFactor();
-  if (notchController?.isRunning()) syncNotch(settingsForRenderer());
+  if (notchController?.isRunning()) {
+    const stats = edgeDockStats();
+    const projectedAt = Date.now();
+    const notch = syncNotch(settingsForRenderer(), stats ? electronPresentationStats(stats) : null);
+    dockSessionExpiry.schedule(projectedAt, { notch });
+  }
 }
 
 function adjustZoom(delta) {
@@ -5340,19 +5346,19 @@ function ensureNotchController() {
   return notchController;
 }
 
-function syncNotch(rendererSettings) {
+function syncNotch(rendererSettings, visibleStats) {
   if (process.platform !== 'darwin' || settings?.notchEnabled !== true) {
     notchController?.stop();
     clearTimeout(notchRateTimer);
     notchRateTimer = null;
     notchRateTrackers.clear();
-    return;
+    return null;
   }
   const controller = ensureNotchController();
   controller.setAppearance(edgeDockAppearance(rendererSettings));
   controller.sync();
-  const stats = edgeDockStats();
-  if (stats) pushNotchCells(electronPresentationStats(stats));
+  const cells = visibleStats ? pushNotchCells(visibleStats) : undefined;
+  return controller.isRunning() ? cells : null;
 }
 
 // The dock renderer is a floating surface outside the widget, so it gets an
@@ -5751,33 +5757,15 @@ function edgeDockCellsFor(visibleStats, items = settings?.edgeDockItems, options
 function updateEdgeDockCells(visibleStats, options) {
   updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? edgeDockStats() : null, options);
   if (!visibleStats) return;
-  if (edgeDockController?.isRunning()) pushEdgeDockCells(edgeDockCellsFor(visibleStats));
-  if (notchController?.isRunning()) pushNotchCells(visibleStats);
+  const projectedAt = Date.now();
+  const dockCells = edgeDockController?.isRunning() ? edgeDockCellsFor(visibleStats) : null;
+  if (dockCells) edgeDockController.setCells(dockCells);
+  const notch = notchController?.isRunning() ? pushNotchCells(visibleStats) : null;
+  dockSessionExpiry.schedule(projectedAt, { dock: dockCells, notch });
 }
 
-// Hand cells to the controller and arm the expiry timer from them. Split out from
-// the guard above because the settings path calls it before the controller is
-// running: `setCells` stores the list regardless, and `sync()` starts the windows
-// afterwards, so the timer is armed there once the surface actually exists.
-function pushEdgeDockCells(cells) {
-  edgeDockLastCells = cells;
-  edgeDockController?.setCells(cells);
-  scheduleSessionExpiry();
-}
+const dockSessionExpiry = createDockSessionExpiry(repaintDockSurfaces);
 
-// Running is a function of time: a session crosses the ten-minute window with no
-// new data at all, so the cells pushed at the last tick go stale on their own. The
-// renderer re-derives what it draws from the rows it already holds, but the cells
-// themselves (and the rail's height, which depends on the cell list) only change
-// when the main process re-projects. This wakes exactly when the soonest running
-// row in the current cells expires, instead of polling on a fixed period.
-let edgeDockSessionExpiryTimer = null;
-const EDGE_DOCK_EXPIRY_FLOOR_MS = 1_000;
-
-// The cells most recently handed to the controller, so the expiry timer can be
-// armed from what is actually on screen rather than re-projecting to find out.
-let edgeDockLastCells = [];
-let notchLastCells = [];
 // Remote History reloads are throttled: past days move at most once per collection.
 const NOTCH_REMOTE_HISTORY_INTERVAL_MS = 60 * 1000;
 const notchHistory = createNotchHistory({
@@ -5793,8 +5781,8 @@ const notchHistory = createNotchHistory({
 
 function pushNotchCells(visibleStats) {
   visibleStats = desktopQuotaStats(visibleStats);
-  notchLastCells = edgeDockCellsFor(visibleStats, notchPanelItems(visibleStats, settings), { includeUnavailableAccounts: true });
-  const data = notchDataFor(visibleStats, notchLastCells);
+  const cells = edgeDockCellsFor(visibleStats, notchPanelItems(visibleStats, settings), { includeUnavailableAccounts: true });
+  const data = notchDataFor(visibleStats, cells);
   // Tab names and icons are metadata; opening a page alone requests its data.
   if (pluginRuntime) data.panel.pluginCatalog = Object.fromEntries(pluginRuntime.manager.surfaceCatalog('notch')
     .map(view => [view.ref, { title: view.title, icon: view.icon, identityIcon: view.identityIcon }]));
@@ -5802,39 +5790,7 @@ function pushNotchCells(visibleStats) {
   const history = notchHistory.read(visibleStats, { enabled: settings.historyEnabled !== false, generation: hubModeGeneration });
   if (history) data.panel.week = notchWeek(visibleStats, new Date(), history);
   notchController.setData(data);
-  scheduleSessionExpiry();
-}
-
-// The soonest moment any sessions cell stops reading as running, or 0 when none
-// of them does. A quiet cell never becomes running on its own, so 0 means there
-// is nothing to wake for and the timer must not be armed.
-function edgeDockNextSessionExpiry(cells) {
-  let soonest = 0;
-  // A stale expiry is not a wake-up: taking one would clamp the delay to the floor
-  // and re-project on every pass. Only a moment still ahead can schedule anything,
-  // and the re-projection that follows a real expiry drops the row's expiry to 0.
-  const now = Date.now();
-  for (const cell of Array.isArray(cells) ? cells : []) {
-    if (cell?.metric !== 'sessions') continue;
-    const expiresAt = Number(cell.runningExpiresAt) || 0;
-    if (expiresAt > now && (!soonest || expiresAt < soonest)) soonest = expiresAt;
-  }
-  return soonest;
-}
-
-function scheduleSessionExpiry() {
-  if (edgeDockSessionExpiryTimer) clearTimeout(edgeDockSessionExpiryTimer);
-  edgeDockSessionExpiryTimer = null;
-  if (!edgeDockController?.isRunning() && !notchController?.isRunning()) return;
-  const cells = [...(edgeDockController?.isRunning() ? edgeDockLastCells : []),
-    ...(notchController?.isRunning() ? notchLastCells : [])];
-  const expiresAt = edgeDockNextSessionExpiry(cells);
-  if (!expiresAt) return;
-  const delay = Math.max(EDGE_DOCK_EXPIRY_FLOOR_MS, expiresAt - Date.now() + 50);
-  edgeDockSessionExpiryTimer = setTimeout(() => {
-    edgeDockSessionExpiryTimer = null;
-    repaintDockSurfaces();
-  }, delay);
+  return cells;
 }
 
 function ensureEdgeDockController() {
@@ -5922,26 +5878,25 @@ function syncDockSurfaces(rendererSettings) {
   const stats = edgeDockStats();
   const visibleStats = stats ? electronPresentationStats(stats) : null;
   updateDesktopLiveRate(edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource() ? stats : null);
-  syncNotch(rendererSettings);
-  if (!canUseEdgeDock(settings)) {
+  const projectedAt = Date.now();
+  const notch = syncNotch(rendererSettings, visibleStats);
+  let dockCells;
+  if (canUseEdgeDock(settings)) {
+    const controller = ensureEdgeDockController();
+    controller.setAppearance(edgeDockAppearance(rendererSettings));
+    // Seed the new windows before sync starts them. Provider order and
+    // selection can change even when the stats snapshot is unchanged.
+    if (visibleStats) {
+      dockCells = edgeDockCellsFor(visibleStats);
+      controller.setCells(dockCells);
+    }
+    controller.sync();
+  } else {
     edgeDockController?.stop();
     edgeDockPeriodRead = null;
     scheduleEdgeDockPeriodRollover(null);
-    syncPluginQuotaSurfaceDemand();
-    return;
   }
-  const controller = ensureEdgeDockController();
-  controller.setAppearance(edgeDockAppearance(rendererSettings));
-  // Provider selection and order are settings too, so re-project on every sync
-  // rather than waiting for the next stats push to reorder the rail.
-  // Through the same path as a stats push, so the session-expiry timer is armed
-  // from these cells too: a settings change replaces what is on screen just as a
-  // push does, and skipping the reschedule here left the rail on a stale reading.
-  if (visibleStats) pushEdgeDockCells(edgeDockCellsFor(visibleStats));
-  controller.sync();
-  // Now that the controller is running (sync() starts it when enabled), arm the
-  // timer against the cells that were just handed over.
-  scheduleSessionExpiry();
+  dockSessionExpiry.schedule(projectedAt, { dock: edgeDockController?.isRunning() ? dockCells : null, notch });
   syncPluginQuotaSurfaceDemand();
 }
 
@@ -7909,6 +7864,7 @@ function suspendScreenUi() {
   if (screenUiSuspended || quitRequested || !settings?.trayMode
     || process.platform !== 'darwin' || hasDependentAppWindow()) return;
   screenUiSuspended = true;
+  dockSessionExpiry.cancel();
   edgeDockController?.stop();
   notchController?.stop({ preserveSummary: true });
   hidePopover();
@@ -9413,6 +9369,7 @@ app.on('before-quit', () => {
   if (appUpdateBackgroundTimer) clearInterval(appUpdateBackgroundTimer);
   stopTaskbarZOrderKeeper();
   unregisterWindowToggleShortcut();
+  dockSessionExpiry.cancel();
   edgeDockController?.stop();
   notchController?.dispose();
   releaseStationarySpace();

@@ -55,6 +55,7 @@ function fixture(platform = 'linux') {
   }
   const controller = kind => ({
     owns: win => win.kind === kind,
+    isRunning: () => [...windows].some(win => win.kind === kind),
     setAppearance() {},
     stop(options = {}) {
       surfaceEvents.push(`${kind}:stop${options.preserveSummary ? ':preserveSummary' : ''}`);
@@ -91,7 +92,8 @@ function fixture(platform = 'linux') {
     suspendWindowMaximized() {}, setWindowMaximizable() {},
     ensureEdgeDockController: () => edgeDockController,
     ensureNotchController: () => notchController,
-    canUseEdgeDock: () => true, edgeDockAppearance() {}, edgeDockStats() {}, scheduleSessionExpiry() {},
+    canUseEdgeDock: () => true, edgeDockAppearance() {}, edgeDockStats() {},
+    dockSessionExpiry: { schedule() {}, cancel() { context.cancelledExpiry = true; } },
     updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     syncPluginQuotaSurfaceDemand() {}, dockAppearancePreview: null,
     ipcMain: new EventEmitter(),
@@ -174,6 +176,7 @@ test('screen lock destroys the tray UI and unlock rebuilds the dock and notch wh
   context.rendererHiddenStatsNeeded = () => true;
   powerMonitor.emit('lock-screen');
   assert.equal(run.suspended(), true);
+  assert.equal(context.cancelledExpiry, true);
   assert.equal(run.timer(HIBERNATE_MS), undefined);
   assert.equal(original.isDestroyed(), true);
   assert.equal(context.mainWindow, null);

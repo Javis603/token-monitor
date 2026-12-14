@@ -351,16 +351,15 @@ test('top-only real provider projection updates while the side controller is abs
   const settings = { edgeDockEnabled: false, notchEnabled: true, limitProviders: 'codex', trayContent: 'tokens' };
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = main.indexOf('function updateEdgeDockCells(');
-  const code = main.slice(start, main.indexOf('\n// Hand cells', start))
-    + main.slice(main.indexOf('function pushNotchCells('), main.indexOf('// The soonest moment any sessions cell'));
+  const code = main.slice(start, main.indexOf('\nconst dockSessionExpiry =', start))
+    + main.slice(main.indexOf('function pushNotchCells('), main.indexOf('function ensureEdgeDockController('));
   const update = vm.runInNewContext(`${code}; updateEdgeDockCells`, {
     desktopQuotaStats: s => s, edgeDockController: null, notchController: controller, pluginRuntime: null,
     updateDesktopLiveRate() {}, edgeDockStats: () => null, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
     notchPanelItems, notchWeek, notchHistory: { read: () => null }, hubModeGeneration: 0,
-    settings: {}, scheduleSessionExpiry() {}, notchLastCells: [],
+    settings: {}, dockSessionExpiry: { schedule() {} },
     edgeDockCellsFor: (value) => buildEdgeDockCells(value, { limitProviders: 'codex' }),
-    notchDataFor: (value, cells) => buildNotchData(value, cells, settings),
-    pushEdgeDockCells() { assert.fail('side is disabled'); }
+    notchDataFor: (value, cells) => buildNotchData(value, cells, settings)
   });
   update(input);
   const open = windows[0];
@@ -832,18 +831,17 @@ test('top and side reuse projection with independent ordered selections', () => 
 });
 
 
-test('top-only independent session item schedules a main-process re-projection at expiry', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('function edgeDockNextSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
-  const input = stats();
-  const cells = buildEdgeDockCells(input, { items: [{ type: 'stat', metric: 'sessions' }] });
-  let wake, delay;
-  const context = { Date, edgeDockSessionExpiryTimer: null, EDGE_DOCK_EXPIRY_FLOOR_MS: 1000, edgeDockLastCells: [], notchLastCells: cells, edgeDockController: null, notchController: { isRunning: () => true }, setTimeout: (callback, ms) => { wake = callback;delay = ms;return 1; }, clearTimeout() {}, latestStats: input, electronPresentationStats: (s) => s, repaintDockSurfaces: () => assert.equal(input.periods.today.totalTokens, 100) };
-  vm.runInNewContext(`${source}; scheduleSessionExpiry();`, context);
-  assert.ok(delay > 590000 && delay <= 601000);
-  wake();
+test('top-only independent session item schedules a main-process re-projection at expiry', t => {
+  const { createDockSessionExpiry } = require('../../src/electron/edgeDock/sessionExpiry.mts');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const cells = buildEdgeDockCells(stats(), { items: [{ type: 'stat', metric: 'sessions' }] });
+  const repaint = t.mock.fn();
+  createDockSessionExpiry(repaint).schedule(Date.now(), { notch: cells });
+  t.mock.timers.tick(590000);
+  assert.equal(repaint.mock.callCount(), 0);
+  t.mock.timers.tick(11000);
+  assert.equal(repaint.mock.callCount(), 1);
 });
-
 
 test('summary icon reuses the provider headline and sessions independently of selected top items', () => {
   const input = stats();
