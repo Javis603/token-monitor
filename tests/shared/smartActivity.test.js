@@ -16,7 +16,7 @@ installInProcessWatchHost(test);
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{watchEnabled: boolean, watchTriggersCollection?: boolean, clients?: string}} [watch]
+ * @param {{watchEnabled: boolean, watchTriggersCollection?: boolean, intervalRequiresActivity?: boolean, clients?: string}} [watch]
  */
 async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: false }) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-smart-'));
@@ -46,8 +46,8 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
   let rejectPublication = false;
   const handle = startCollector({
     homeDir: dir, clients: 'claude,codex', deviceId: 'test', agentVersion: 'test',
-    allTimeSince: '2024-01-01', ...watch, watchUsePolling: false,
-    intervalMs: 600000, intervalRequiresActivity: true,
+    allTimeSince: '2024-01-01', watchUsePolling: false,
+    intervalMs: 600000, intervalRequiresActivity: true, ...watch,
     anchorPersistenceEnabled: false, sessionActivityPolling: false,
     codexLocalUsageEnabled: false, limitsEnabled: false, historyEnabled: false,
     runAntigravitySync: async () => {},
@@ -107,7 +107,7 @@ test('a write discovered during watcher startup waits for the next Smart check a
 });
 
 test('Live picks up a startup write once through its normal debounce', async t => {
-  const f = await smart(t, { watchEnabled: true });
+  const f = await smart(t, { watchEnabled: true, intervalRequiresActivity: false });
   f.discoverWrite();
   t.mock.timers.tick(1000);
   await f.handle.whenIdle();

@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { installSourceEnvGuard } = require('../helpers/sourceEnv');
 const { openWatch } = require('../../src/shared/watchPolicy');
+const { createWatcherCoordinator } = require('../../src/shared/watcherHost');
 
 installSourceEnvGuard(test);
 
@@ -64,3 +65,40 @@ test('discovery accepts BigInt timestamps and lets real events supersede pending
   emitter.emit('ready');
   assert.deepEqual(events, ['unlink:' + file, 'change:' + file + '.other']);
 });
+
+for (const ready of [false, true]) {
+  test(`fallback recovers only the current startup window when the worker exits ${ready ? 'after' : 'before'} ready`, t => {
+    const day = 86400000;
+    const started = Date.now() - 5 * day;
+    let now = started;
+    t.mock.method(Date, 'now', () => now);
+    class Worker extends EventEmitter {
+      unref() {}
+      /** @param {{revision: number}} message */
+      postMessage({ revision }) {
+        // An obsolete owner's readiness must not close this owner's gap.
+        this.emit('message', { type: 'ready', revision: ready ? revision : revision - 1 });
+        now += 5 * day;
+        this.emit('exit', 1);
+      }
+    }
+    const fallback = Object.assign(new EventEmitter(), { close() {} });
+    /** @param {string[]} _dirs @param {{ignored: (file: string, stats: object) => boolean}} options */
+    function watch(_dirs, options) {
+      const isFile = () => true;
+      options.ignored('historical.jsonl', { isFile, mtimeMs: started - day });
+      options.ignored('first-day.jsonl', { isFile, mtimeMs: started + 100 });
+      options.ignored('handoff.jsonl', { isFile, mtimeMs: now });
+      return fallback;
+    }
+    t.mock.method(require('../../src/shared/fileWatcher'), 'watch', watch);
+    /** @type {string[]} */
+    const files = [];
+    const host = createWatcherCoordinator({ Worker }).acquire({ dirs: [], watchSinceMs: started }, {
+      onEvent(/** @type {string} */ _event, /** @type {string} */ file) { files.push(file); }
+    });
+    t.after(() => host.close());
+    fallback.emit('ready');
+    assert.deepEqual(files, ready ? ['handoff.jsonl'] : ['first-day.jsonl', 'handoff.jsonl']);
+  });
+}
