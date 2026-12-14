@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -6,39 +7,34 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { limitProviderEntry } = require('../../src/shared/limits/registry');
-const { parseLimitProviders } = require('../../src/shared/limits/collector');
 const { accountKey: antigravityAccountKey } = require('../../src/shared/providers/antigravity/oauth');
-const { normalizePluginAuthorSkin } = require('../../src/electron/plugins/runtime');
-const { networkProxySource } = require('../../src/electron/networkProxy');
-const { hubProfilesForRenderer } = require('../../src/electron/hubProfiles');
-const { CREDENTIAL_SETTING_PATHS, credentialSettingsForRenderer } = require('../../src/shared/credentialStore');
-const { normalizeCurrency } = require('../../src/shared/currency');
-const { cachedRateInfo } = require('../../src/shared/exchangeRates');
-const {
-  accountFieldProjection,
-  accountStatusProjection,
-  limitAccountFormsForRenderer,
-  limitConnectionSourcesForRenderer,
-  rendererOmittedAccountKeys
-} = require('../../src/electron/limits/accountSettings');
+const { CREDENTIAL_SETTING_PATHS } = require('../../src/shared/credentialStore');
+const { projectRendererSettings } = require('../../src/electron/settings/renderer.mts');
+const { rendererSettings } = require('../fixtures/rendererSettings');
+const { limitAccountFormsForRenderer, limitConnectionSourcesForRenderer, rendererOmittedAccountKeys } = require('../../src/electron/limits/accountSettings');
 
 test('the main settings IPC projection hides provider secrets while retaining configured state', () => {
   const secrets = [];
+  /** @type {Record<string, unknown>} */
   const settings = { language: 'en', hubHostSecret: 'allowed-host-secret', secret: 'allowed-client-secret' };
   for (const key of Object.keys(CREDENTIAL_SETTING_PATHS)) {
     if (key === 'hubHostSecret' || key === 'secret') continue;
     const value = `private-${key}-sentinel`;
     secrets.push(value);
-    settings[key] = key === 'hubProfiles'
-      ? [{ id: 'home', name: 'Home', hubUrl: 'https://home.example/private?token=hidden', secret: value, deviceId: 'laptop' }]
-      : key.endsWith('AccountSlots')
-      ? [limitProviderEntry(key.replace(/AccountSlots$/, ''))?.accountSlotOwner
+    if (key === 'hubProfiles') {
+      settings[key] = [{ id: 'home', name: 'Home', hubUrl: 'https://home.example/private?token=hidden', secret: value, deviceId: 'laptop' }];
+    } else if (key.endsWith('AccountSlots')) {
+      const entry = limitProviderEntry(key.replace(/AccountSlots$/, ''));
+      /** @type {{kind: string, key: string}[]} */
+      const fields = entry?.fields || [];
+      settings[key] = [entry?.accountSlotOwner
         ? { id: 'saved', owner: { credential: { apiKey: value }, metadata: {} } }
-        : { id: 'saved', values: Object.fromEntries((limitProviderEntry(key.replace(/AccountSlots$/, ''))?.fields || [])
-          .filter(field => field.kind === 'credential').map(field => [field.key, value])) }]
-      : key.endsWith('Profiles')
-      ? { work: { enabled: true, cookie: value, apiKey: value, accessToken: value, futureSecret: value } }
-      : value;
+        : { id: 'saved', values: Object.fromEntries(fields.filter(field => field.kind === 'credential').map(field => [field.key, value])) }];
+    } else if (key.endsWith('Profiles')) {
+      settings[key] = { work: { enabled: true, cookie: value, apiKey: value, accessToken: value, futureSecret: value } };
+    } else {
+      settings[key] = value;
+    }
   }
   for (const [key, slots] of Object.entries(settings)) {
     if (key.endsWith('AccountSlots')) assert.ok(JSON.stringify(slots).includes(`private-${key}-sentinel`), `${key} fixture contains its credential`);
@@ -59,31 +55,7 @@ test('the main settings IPC projection hides provider secrets while retaining co
   Object.assign(settings, { edgeDockAllDisplays: true, edgeDockSide: 'right', edgeDockAllDisplaysSide: 'left' });
   settings.edgeDockDisplayPlacements = { 1: { side: 'right', offset: 0.25, floatingX: null } };
   const snapshot = structuredClone(settings);
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const start = main.indexOf('function settingsForRenderer(');
-  const end = main.indexOf('function systemDarkTrayUi(', start);
-  assert.ok(start >= 0 && end > start);
-
-  // Execute the production projection with real registry redactors. App services
-  // are fixtures; this is not an Electron runtime test. The extracted source has
-  // no source map and deliberately receives no credit against main.js coverage.
-  const project = vm.runInNewContext(`${main.slice(start, end)}; settingsForRenderer`, {
-    settings, parseLimitProviders, antigravityAccountKey, mainWindow: null, windowsAppliedBackdrop: () => 'transparent', windowsBackdropFallback: () => false,
-    edgeDockSideForMode: require('../../src/electron/edgeDock/geometry').edgeDockSideForMode,
-    networkProxySource, normalizePluginAuthorSkin, credentialSettingsForRenderer, hubProfilesForRenderer, accountFieldProjection, accountStatusProjection,
-    limitAccountFormsForRenderer,
-  limitConnectionSourcesForRenderer, rendererOmittedAccountKeys, process: { env: {} },
-    getSyncContentRuntime: () => ({ status: () => ({ enabled: {} }) }),
-    trayMenuLocale: () => 'en', collectorCalendarLocale: () => 'en-GB', SYNC_WEEK_STARTS_ON: 1, windowsFontContext: () => undefined,
-    effectiveSubscriptions: () => [], subscriptionsAreShared: () => false,
-    currentHubIdentity: () => 'local', subscriptionDocumentVersion: () => 0,
-    subscriptionsDocumentFor: () => null, pendingOrphanedSubscriptions: () => [],
-    codexAccountsForRenderer: () => [], antigravityAccountsForRenderer: () => [],
-    workbuddyAccountsForRenderer: () => [], mimoAccountsForRenderer: () => [],
-    claudeAccountService: () => ({ accounts: () => [], legacyAccount: () => null, loginStatuses: () => [] }),
-    normalizeCurrency, cachedRateInfo, effectiveRates: {}, rateCache: null,
-    currentWindowToggleShortcutStatus: () => ({})
-  });
+  const project = () => rendererSettings(settings);
   const projected = structuredClone(project());
   assert.equal(projected.edgeDockSide, 'left');
   assert.equal(projected.edgeDockAllDisplaysSide, undefined);
@@ -95,9 +67,7 @@ test('the main settings IPC projection hides provider secrets while retaining co
   assert.deepEqual(projected.hubProfiles, [{ id: 'home', name: 'Home', endpoint: 'home.example' }]);
   assert.equal(projected.deepseekApiKeyConfigured, true);
   assert.equal(projected.deepseekApiKey, '');
-  assert.equal(projected.opencodeProfiles.work.cookie, 'set');
-  assert.equal(projected.opencodeProfiles.work.apiKey, 'set');
-  assert.equal(projected.opencodeProfiles.work.futureSecret, undefined);
+  assert.deepEqual(projected.opencodeProfiles, { work: { enabled: true, cookie: 'set', apiKey: 'set' } });
   assert.equal(projected.icloudWriterId, undefined);
   assert.equal(projected.icloudRetiredDeviceIds, undefined);
   assert.equal(projected.syncContentState, undefined);
@@ -123,4 +93,75 @@ test('the main settings IPC projection hides provider secrets while retaining co
   settings.limitsEnabled = true;
   settings.limitProviders = 'codex';
   assert.equal(project().antigravityLocalAccount, null);
+});
+
+test('only detached immutable registry data is reused between renderer reads', () => {
+  const first = rendererSettings({ currency: 'USD' });
+  const second = rendererSettings({ currency: 'EUR' }, {
+    windowsAppliedBackdrop: 'mica', windowsBackdropFallback: true,
+    effectiveRates: { EUR: 0.9 }, rateCache: { rates: { EUR: 0.9 }, date: '2026-12-01', source: 'demo', fetchedAt: 1 }
+  }, { FACTORY_API_KEY: 'private-env' });
+  assert.notEqual(first, second);
+  assert.equal(first.limitAccountForms, second.limitAccountForms);
+  assert.equal(first.limitConnectionSources, second.limitConnectionSources);
+  const sources = limitConnectionSourcesForRenderer();
+  assert.deepEqual(second.limitConnectionSources, sources);
+  assert.notEqual(second.limitConnectionSources[0].sources, sources[0].sources);
+  assert.ok(Object.isFrozen(first.limitAccountForms[0].fields));
+  assert.ok(Object.isFrozen(first.limitConnectionSources[0].sources));
+  const copy = structuredClone(first);
+  copy.limitAccountForms[0].fields.length = 0;
+  copy.limitConnectionSources.length = 0;
+  assert.deepEqual(second.limitAccountForms, limitAccountFormsForRenderer());
+  assert.ok(second.limitConnectionSources.length > 0);
+  assert.equal(second.windowsAppliedBackdrop, 'mica');
+  assert.equal(second.windowsBackdropFallback, true);
+  assert.deepEqual(second.currencyRatesEffective, { EUR: 0.9 });
+  assert.equal(second.currencyRateInfo?.source, 'demo');
+  assert.notEqual(first.factoryCredentialSource, 'env');
+  assert.equal(second.factoryCredentialSource, 'env');
+  assert.ok(!JSON.stringify(second).includes('private-env'));
+});
+
+test('main reads the current Hub, locale and managed accounts on every settings request', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const start = main.indexOf('function settingsForRenderer(');
+  const end = main.indexOf('function systemDarkTrayUi(', start);
+  assert.ok(start >= 0 && end > start);
+  let hub = '';
+  let id = 'first';
+  let locale = 'en';
+  const settings = { claudeWebCookie: 'private-cookie', subscriptions: [{ id: 'cached' }] };
+  /** @type {() => ReturnType<typeof rendererSettings>} */
+  const project = vm.runInNewContext(`${main.slice(start, end)}; settingsForRenderer`, {
+    settings, projectRendererSettings, process: { env: {} },
+    mainWindow: null, windowsAppliedBackdrop: () => 'transparent', windowsBackdropFallback: () => false,
+    getSyncContentRuntime: () => ({ status: () => ({ enabled: {} }) }),
+    trayMenuLocale: () => locale, collectorCalendarLocale: () => 'en-GB', windowsFontContext: () => undefined,
+    effectiveSubscriptions: () => [{ id }], subscriptionsAreShared: () => !!hub,
+    currentHubIdentity: () => hub, subscriptionDocumentVersion: (/** @type {string} */ doc) => doc,
+    subscriptionsDocumentFor: (/** @type {string} */ key) => key && key + '/version', pendingOrphanedSubscriptions: () => [],
+    codexAccountsForRenderer: () => [], antigravityAccountsForRenderer: () => [],
+    workbuddyAccountsForRenderer: () => [], mimoAccountsForRenderer: () => [],
+    claudeAccountService: () => ({ accounts: () => [{ id }], legacyAccount: () => null, loginStatuses: () => ({ [id]: 'ok' }) }),
+    effectiveRates: {}, rateCache: null, currentWindowToggleShortcutStatus: () => ({})
+  });
+  const local = project();
+  assert.equal(local.deviceIconScope, 'local');
+  assert.equal(local.claudeWebCookie, 'set');
+  assert.equal(local.locale, 'en');
+  hub = 'https://hub.example';
+  id = 'next';
+  locale = 'zh-TW';
+  settings.claudeWebCookie = '';
+  const remote = project();
+  assert.equal(remote.subscriptionsHub, hub);
+  assert.equal(remote.deviceIconScope, hub);
+  assert.equal(remote.subscriptionsUpdatedAt, hub + '/version');
+  assert.equal(remote.subscriptionsShared, true);
+  assert.deepEqual(remote.subscriptions, [{ id }]);
+  assert.equal(remote.locale, locale);
+  assert.deepEqual(remote.claudeManagedAccounts, [{ id }]);
+  assert.deepEqual(remote.claudeWebLoginStatuses, { next: 'ok' });
+  assert.equal(remote.claudeWebCookie, '');
 });

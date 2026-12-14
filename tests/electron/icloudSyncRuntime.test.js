@@ -1,5 +1,7 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -1013,8 +1015,7 @@ test('iCloud writer identity persists before startup and cannot be patched from 
   const start = main.slice(main.indexOf('async function startIcloudCollector()'), main.indexOf('\nfunction startSyncCollector()', main.indexOf('async function startIcloudCollector()')));
   assert.match(start, /if \(!settings\.icloudWriterId\) \{\s*settings\.icloudWriterId = settings\.deviceId;\s*if \(!saveSettings\(\)\) throw/);
   assert.match(start, /writerId: settings\.icloudWriterId/);
-  const renderer = main.slice(main.indexOf('function settingsForRenderer()'), main.indexOf('\nfunction ', main.indexOf('function settingsForRenderer()') + 1));
-  assert.match(renderer, /delete rendererSettings\.icloudWriterId/);
+  assert.equal(Object.hasOwn(renderSettings({ icloudWriterId: 'private' }), 'icloudWriterId'), false);
   const patchStart = main.indexOf('function applySettingsPatch(');
   assert.ok(patchStart >= 0);
   const patch = main.slice(patchStart);

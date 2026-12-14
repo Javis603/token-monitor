@@ -1,5 +1,7 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -2174,17 +2176,15 @@ test('Grok is automatic provider UI, while env token remains documented for head
   const html = readRendererFile('index.html');
   const app = readRendererFile('app.js');
   const i18n = readRendererFile('i18n.js');
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   const envExample = fs.readFileSync(path.join(__dirname, '..', '..', '.env.example'), 'utf8');
   const grokLimits = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'providers', 'grok', 'limits.js'), 'utf8');
-  const rendererSettings = main.slice(
-    main.indexOf('function settingsForRenderer'),
-    main.indexOf('function pushSettingsToRenderer')
-  );
+  const projected = renderSettings();
 
   assert.doesNotMatch(html, /grokAccountGroup|grokSettingsToggle|settings\.grok\./);
   assert.doesNotMatch(app, /grokAccountExpanded|renderGrokStatus|grokAccountLinked|grokCookieConfigured/);
-  assert.doesNotMatch(rendererSettings, /grokCookieConfigured|grokCookieSource|grokAuthJsonPath/);
+  for (const key of ['grokCookieConfigured', 'grokCookieSource', 'grokAuthJsonPath']) {
+    assert.equal(Object.hasOwn(projected, key), false);
+  }
   assert.match(envExample, /GROK_BEARER_TOKEN=/);
   assert.match(grokLimits, /GROK_BEARER_TOKEN/);
   assert.match(app, /'Run grok login': 'settings\.limits\.status\.runGrokLogin'/);
@@ -2223,16 +2223,9 @@ test('Cline exposes its API key through the settings and credential-store patter
   assert.equal(form.status.configuredKey, 'clineCredentialConfigured');
   assert.match(app, /window\.tokenMonitor\.limits\.saveCredential\(id, values\)/);
   assert.match(preload, /saveCredential: \(providerId, values\) => ipcRenderer\.invoke\('limits:saveCredential'/);
-  // The key itself never crosses to the renderer: the projection carries the
-  // boolean and the source label only, never a `clineApiKey` field.
-  const projection = main.slice(
-    main.indexOf('function settingsForRenderer'),
-    main.indexOf('function pushSettingsToRenderer')
-  );
-  assert.doesNotMatch(projection, /clineApiKey:/);
-  assert.match(projection, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  const { accountStatusProjection, finalAccountSettings, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
-  const clineStatus = accountStatusProjection({ clineApiKey: 'stored' }, {});
+  const { finalAccountSettings, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
+  const clineStatus = renderSettings({ clineApiKey: 'stored' });
+  assert.equal(clineStatus.clineApiKey, '');
   assert.equal(clineStatus.clineCredentialConfigured, true);
   assert.equal(clineStatus.clineCredentialSource, 'settings');
   // Settings + credential store + IPC, the pattern the pattern-bound test above
