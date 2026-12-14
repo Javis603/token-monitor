@@ -1,11 +1,6 @@
 import qrcode from '../../../node_modules/qrcode-generator/dist/qrcode.mjs';
 
-export function drawHubPairingQr(canvas, url, secret) {
-  if (!secret || secret.length > 512 || /[\u0000-\u001f\u007f]/.test(secret)) {
-    throw new Error('Invalid Hub secret');
-  }
-  const payload = JSON.stringify({ type: 'token-monitor-hub', version: 1, url, secret })
-    .replace(/[^\x00-\x7f]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+export function drawHubPairingQr(canvas, payload) {
   const qr = qrcode(0, 'M');
   qr.addData(payload, 'Byte');
   qr.make();

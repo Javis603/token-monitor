@@ -11002,17 +11002,21 @@ function isPublicHttpsHubPairingUrl(url) {
     && !host.endsWith('.ts.net');
 }
 
-function hasHubPairingSecret(secret) {
-  return typeof secret === 'string' && secret.length <= 512
-    && Boolean(secret.trim()) && !/[\u0000-\u001f\u007f]/.test(secret);
+function hubPairingPayload(url, secret) {
+  if (typeof secret !== 'string' || secret.length > 512
+    || !secret.trim() || /[\u0000-\u001f\u007f]/.test(secret)) return null;
+  const payload = JSON.stringify({ type: 'token-monitor-hub', version: 1, url, secret })
+    .replace(/[^\x00-\x7f]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  // The ASCII payload uses one byte per character. Version 40 at level M holds 2,331 bytes.
+  return payload.length <= 2331 ? payload : null;
 }
 
 function currentClientHubForPairing() {
   if (state.settings?.hubMode !== 'client' || els.hubModeOptions.value !== 'client'
     || clientConnectionEditing || clientConnectionHasDraft() || hubSaveBusy) return null;
   const { hubUrl: url, secret } = state.settings;
-  return isPublicHttpsHubPairingUrl(url) && hasHubPairingSecret(secret)
-    ? { mode: 'client', url, secret } : null;
+  const payload = isPublicHttpsHubPairingUrl(url) ? hubPairingPayload(url, secret) : null;
+  return payload ? { mode: 'client', url, payload } : null;
 }
 
 function syncClientHubPairingUi() {
@@ -11032,17 +11036,17 @@ function currentHubForPairing(url) {
     return saved?.url === url ? saved : null;
   }
   const info = state.hubInfo;
-  const secret = els.hubSecretInput?.value;
-  if (els.hubModeOptions.value !== 'host' || !info?.listening || info.error || !hasHubPairingSecret(secret)) return null;
-  return (info.lanAddresses || []).some(({ address }) =>
+  if (els.hubModeOptions.value !== 'host' || !info?.listening || info.error) return null;
+  const payload = hubPairingPayload(url, els.hubSecretInput?.value);
+  return payload && (info.lanAddresses || []).some(({ address }) =>
     supportsHostPairing(address) && hubAddressUrl(address, info.listeningPort) === url)
-    ? { mode: 'host', url, secret } : null;
+    ? { mode: 'host', url, payload } : null;
 }
 
 function isHubPairingCurrent(selection) {
   if (!state.settingsSections?.sync || !isSettingsSurfaceVisible()) return false;
   const current = currentHubForPairing(selection.url);
-  return current?.mode === selection.mode && current.secret === selection.secret;
+  return current?.mode === selection.mode && current.payload === selection.payload;
 }
 
 function closeHubPairingQr() {
@@ -11074,7 +11078,7 @@ function hubAddressRow(addr, port) {
   copy.textContent = '⧉';
   copy.addEventListener('click', () => copyToClipboard(url, copy));
   row.append(code, ifaceLabel, copy);
-  if (supportsHostPairing(addr.address) && hasHubPairingSecret(els.hubSecretInput?.value) && els.hubPairingDialog) {
+  if (els.hubPairingDialog && supportsHostPairing(addr.address) && hubPairingPayload(url, els.hubSecretInput?.value)) {
     const pair = document.createElement('button');
     pair.type = 'button';
     pair.className = 'hub-pairing-button';
@@ -11146,7 +11150,7 @@ async function showHubPairingQr(url, trigger) {
   let rendered = false;
   try {
     if (draw) {
-      draw(canvas, selection.url, selection.secret);
+      draw(canvas, selection.payload);
       rendered = true;
     }
   } catch (_) {

@@ -300,7 +300,10 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
 test('Host Hub pairing still offers private Wi-Fi and Tailscale', async () => {
   const rendered = [];
   const { url, dialog, context, lan, tailscale } = hubPairingFixture(async () => ({
-    drawHubPairingQr(_canvas, address, secret) { rendered.push([address, secret]); }
+    drawHubPairingQr(_canvas, payload) {
+      const { url, secret } = JSON.parse(payload);
+      rendered.push([url, secret]);
+    }
   }));
   for (const { address, interface: label } of [lan, tailscale]) {
     const row = context.hubAddressRow({ address, interface: label }, 17321);
@@ -339,7 +342,10 @@ test('leaving Host mode while the QR module loads prevents opening the dialog', 
 test('client Pair phone encodes only the saved public HTTPS address and secret', async () => {
   const rendered = [];
   const { url, dialog, context, button } = hubPairingFixture(async () => ({
-    drawHubPairingQr(_canvas, address, secret) { rendered.push([address, secret]); }
+    drawHubPairingQr(_canvas, payload) {
+      const { url, secret } = JSON.parse(payload);
+      rendered.push([url, secret]);
+    }
   }), 'client');
   context.syncHubConnectionUi();
   assert.equal(button.hidden, false);
@@ -382,6 +388,54 @@ test('client Pair phone stays hidden for unsupported saved URLs, secrets and ope
   context.hasDraft = true;
   context.syncHubConnectionUi();
   assert.equal(button.hidden, true);
+});
+
+test('Pair phone stays hidden for oversized encoded secrets in host and client modes', async () => {
+  const secret = '\u00e9'.repeat(512);
+  let encoderLoads = 0;
+  const loadPairingQr = () => { encoderLoads++; };
+  const client = hubPairingFixture(loadPairingQr, 'client');
+  client.context.state.settings.secret = secret;
+  client.context.syncHubConnectionUi();
+  assert.equal(client.button.hidden, true);
+  await client.context.showHubPairingQr(client.url, { isConnected: true });
+  assert.equal(client.dialog.open, false);
+
+  const { url, context, lan, dialog } = hubPairingFixture(loadPairingQr);
+  context.els.hubSecretInput.value = secret;
+  const row = context.hubAddressRow(lan, 17321);
+  assert.equal(row.querySelector('.hub-pairing-button'), null);
+  assert.ok(row.querySelector('.icon-button'), 'the address can still be copied');
+  await context.showHubPairingQr(url, { isConnected: true });
+  assert.equal(dialog.open, false);
+  assert.equal(encoderLoads, 0);
+});
+
+test('client pairing renders a v1 code at the encoded byte limit', async () => {
+  const { drawHubPairingQr } = await import('../../src/electron/renderer/hubPairingQr.mjs');
+  const secret = '\u00e9'.repeat(374) + 'abc';
+  let payload;
+  const { url, dialog, context, button } = hubPairingFixture(async () => ({
+    drawHubPairingQr(canvas, encoded) {
+      payload = encoded;
+      drawHubPairingQr(canvas, encoded);
+    }
+  }), 'client');
+  context.els.hubPairingQr.getContext = () => ({ fillRect() {} });
+  context.state.settings.secret = secret;
+  context.syncHubConnectionUi();
+  assert.equal(button.hidden, false);
+  await context.showHubPairingQr(url, { isConnected: true });
+  assert.equal(dialog.open, true);
+  assert.equal(context.els.hubPairingError.hidden, true);
+  assert.ok(context.els.hubPairingQr.width > 0);
+  assert.equal(Buffer.byteLength(payload), 2331);
+  assert.deepEqual(JSON.parse(payload), { type: 'token-monitor-hub', version: 1, url, secret });
+
+  context.state.settings.secret = secret + 'd';
+  context.syncHubConnectionUi();
+  assert.equal(button.hidden, true);
+  assert.equal(dialog.open, false);
 });
 
 test('client pairing clears the dialog when its saved connection or surface changes', async () => {
