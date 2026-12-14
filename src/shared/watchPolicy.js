@@ -176,7 +176,7 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
     const summaryDirs = antigravityMetadataWatchSources(options).map(({ dir }) => dir).filter(dirExists);
     const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
     const acpRoots = [...acpDirs, ...summaryDirs, ...additionalAntigravityExtensionDirs(options).filter(dirExists)];
-    for (const { dir } of orcaRoots) if (dirExists(dir)) acpRoots.push(dir);
+    for (const dir of orcaRoots) if (dirExists(dir)) acpRoots.push(dir);
     if (acpRoots.length > 0) {
       rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...acpRoots])];
     }
@@ -242,7 +242,7 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
       ...(normalizeCustomScanPaths(options.customScanPaths, options).antigravity || [])
     ].map(canonicalRoot));
     const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
-    for (const { dir } of orcaRoots) usageRoots.add(canonicalRoot(dir));
+    for (const dir of orcaRoots) usageRoots.add(canonicalRoot(dir));
     const summaries = antigravityMetadataWatchSources(options);
     const summaryDirs = new Set(summaries.map(({ dir }) => dir));
     const watched = new Set(rootsByClient.antigravity.map(canonicalRoot));
@@ -671,14 +671,14 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   });
   if (antigravityEnabled) {
     const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
-    const orcaSessions = orcaRoots.map(({ dir }) => descendantPrefix(path.join(dir, 'agy-sessions')));
+    const orcaSessions = orcaRoots.map(dir => descendantPrefix(path.join(dir, 'agy-sessions')));
     const ignoreConversation = recursiveSourceFiles(name => /\.db(?:-wal)?$/.test(name));
     bound('antigravity', additionalAntigravityExtensionDirs(options), ignoreConversation);
     // Orca creates a new slot for an isolated chat. Keep the directory chain
     // live while pruning the rest of Orca's state and each slot's side files.
-    for (const { dir, requiresExtraDirs } of orcaRoots) {
+    for (const dir of orcaRoots) {
       bound('antigravity', [dir], (parts, resolved) => {
-        if (parts[0] !== 'agy-sessions' || (requiresExtraDirs && /[,\r\n]/.test(parts[1] || ''))) return true;
+        if (parts[0] !== 'agy-sessions') return true;
         if (parts.length <= 2) return false;
         if (parts[2] === 'conversations') return parts.length > 3 && ignoreConversation(parts, resolved);
         return parts.length !== 3 || !/^conversation_summaries\.db(?:-wal)?$/.test(parts[2]);

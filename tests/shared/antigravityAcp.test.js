@@ -100,16 +100,16 @@ test('ACP discovers only conversation directories, watches database updates, and
 });
 
 test('automatically discovered ACP roots overlap safely with manually configured paths', t => {
-  const { addProfile, homeDir } = fixture(t);
+  const { addProfile, homeDir, env } = fixture(t);
   const first = addProfile('first');
   const child = path.join(first, 'nested');
   fs.mkdirSync(child);
   const parent = path.dirname(first);
-  const options = { home: homeDir, antigravityAcpPaths: [first] };
+  const options = { home: homeDir, env, antigravityAcpPaths: [first] };
   const cliRoots = manual => tokscaleExtraDirsEnv({ antigravity: manual }, '', options)
     .split(',').filter(entry => entry.startsWith('antigravity-cli:'));
-  assert.deepEqual(cliRoots([]), [`antigravity-cli:${first}`]);
-  assert.deepEqual(cliRoots([first, child]), [`antigravity-cli:${first}`]);
+  assert.deepEqual(cliRoots([]), []);
+  assert.deepEqual(cliRoots([first, child]), []);
   assert.deepEqual(cliRoots([parent]), [`antigravity-cli:${parent}`]);
 
   const extension = path.join(homeDir, '.gemini', 'antigravity', 'conversations');
@@ -155,6 +155,27 @@ test('Orca ACP discovers the platform profile and watches it under Antigravity',
   assert.equal(ignore(path.join(win, 'chat.db-shm')), true);
   assert.equal(ignore(path.join(path.dirname(win), 'brain', 'attachment.db')), true);
   assert.equal(ignore(path.join(roaming, 'orca', 'unrelated.db')), true);
+});
+
+test('native T3 and Orca roots stay out of extra dirs, including relocated paths with commas', t => {
+  const { addProfile, homeDir, env } = fixture(t);
+  const t3 = addProfile('primary');
+  const custom = path.join(homeDir, 'Orca, custom');
+  const standard = path.join(homeDir, '.config', 'orca');
+  const slot = root => path.join(root, 'agy-sessions', 'slot', 'conversations');
+  for (const dir of [standard, custom]) fs.mkdirSync(slot(dir), { recursive: true });
+  const options = { homeDir, env: { ...env, ORCA_USER_DATA_PATH: custom } };
+  const paths = discoverAntigravityAcpPaths(options);
+  assert.deepEqual(paths, [t3, slot(standard), slot(custom)]);
+  assert.deepEqual(discoverAntigravityAcpPaths({ ...options, useEnvRoot: false }), [slot(standard)]);
+  const roots = watchClientRootsForClients('antigravity', options).antigravity;
+  assert.ok(paths.every(dir => roots.includes(dir)));
+  assert.equal(watchIgnoreMatcher('antigravity', options)(path.join(slot(custom), 'a.db-wal')), false);
+  const args = { home: homeDir, env: options.env, antigravityAcpPaths: paths };
+  assert.equal(tokscaleExtraDirsEnv({}, 'claude:/inherited', args), 'claude:/inherited');
+  const manual = path.join(homeDir, 'manual');
+  assert.deepEqual(tokscaleExtraDirsEnv({ antigravity: [slot(standard), manual] }, '', args)
+    .split(',').filter(value => value.startsWith('antigravity-cli:')), [`antigravity-cli:${manual}`]);
 });
 
 test('ACP watches a profile with a comma without sending it through the extra-dir transport', t => {
@@ -238,4 +259,27 @@ test('an Orca slot under a shared catalog root refreshes all windows and History
     runtime.stop();
     await runtime.whenIdle();
   }
+});
+
+test('redirected Windows HOME keeps scanner roots distinct from profile-only ACP paths', () => {
+  const home = 'C:\\Users\\alice';
+  const env = { HOME: 'D:\\data', APPDATA: home + '\\AppData\\Roaming' };
+  const options = { platform: 'win32', homeDir: home, env };
+  const { additionalAntigravityExtensionDirs } = require('../../src/shared/customScanPaths');
+  const extension = (base, name) => path.win32.join(base, '.gemini', name, 'conversations');
+  const stable = extension(env.HOME, 'antigravity');
+  const insiders = extension(env.HOME, 'antigravity-insiders');
+  assert.deepEqual(additionalAntigravityExtensionDirs(options), [stable, insiders]);
+  assert.deepEqual(additionalAntigravityExtensionDirs({ ...options, useEnvRoot: false }),
+    [extension(home, 'antigravity-insiders')]);
+  const t3 = base => path.win32.join(base, '.t3', 'userdata', 'providers', 'antigravity', 'one', 'antigravity-acp', 'conversations');
+  const orca = base => path.win32.join(base, 'orca', 'agy-sessions', 'one', 'conversations');
+  const profile = t3(home);
+  const antigravityAcpPaths = [t3(env.HOME), orca(env.APPDATA), profile, orca(home + '\\.config')];
+  const args = { ...options, home, antigravityAcpPaths };
+  const parent = path.win32.dirname(profile);
+  assert.equal(tokscaleExtraDirsEnv({ antigravity: [parent] }, '', { ...args, antigravityAcpPaths: [profile] }),
+    `antigravity:${parent},antigravity-cli:${parent}`);
+  assert.equal(tokscaleExtraDirsEnv({ antigravity: [insiders, profile] }, '', args),
+    [`antigravity:${insiders}`, `antigravity:${profile}`, `antigravity-cli:${profile}`, `antigravity-cli:${orca(home + '\\.config')}`].join(','));
 });
