@@ -1030,17 +1030,45 @@ function openWatch(chokidar, config = {}, onEvent) {
     error.code = WATCH_POLLING_LIMIT_CODE;
     throw error;
   }
+  // ignoreInitial suppresses even writes made while the watcher child was
+  // starting. Both Chokidar versions pass file stats to the filter during
+  // discovery. Reuse them after polling admission, without another tree walk.
+  let startupChanges = onEvent && Number.isFinite(config.watchSinceMs) ? new Set() : null;
+  const filter = startupChanges ? (file, stats) => {
+    if (ignored?.(file, stats)) return true;
+    if (!startupChanges || !stats) return false;
+    // Chokidar 6 can report the link itself. A write changes the target's
+    // timestamp, but attribution must still use the watched path.
+    if (stats.isSymbolicLink?.()) {
+      try { stats = fs.statSync(file); } catch (_) { return false; }
+    }
+    // mtimeMs can be a bigint on Windows or fractional elsewhere. Include
+    // the current millisecond, but don't replay future-dated files on restart.
+    if (stats.mtimeMs >= config.watchSinceMs && stats.isFile()
+      && stats.mtimeMs < Date.now() + 1) {
+      // Chokidar filters with forward slashes but emits native Windows paths.
+      startupChanges.add(path.normalize(file));
+    }
+    return false;
+  } : ignored;
   // Chokidar 4 treats an empty override as unset. Chokidar 6 reads the
   // environment synchronously and rejects the zero it gets from an empty string.
   const emptyInterval = process.env.CHOKIDAR_INTERVAL === '';
   if (emptyInterval) delete process.env.CHOKIDAR_INTERVAL;
   let watcher;
   try {
-    watcher = chokidar.watch(config.dirs, watcherOptions(usePolling, ignored));
+    watcher = chokidar.watch(config.dirs, watcherOptions(usePolling, filter));
   } finally {
     if (emptyInterval) process.env.CHOKIDAR_INTERVAL = '';
   }
+  if (startupChanges) watcher.on('ready', () => {
+    if (!startupChanges) return;
+    const changes = startupChanges;
+    startupChanges = null;
+    for (const file of changes) onEvent('change', file);
+  });
   if (onEvent) watcher.on('all', (event, filePath) => {
+    startupChanges?.delete(filePath);
     // Reuse the matcher that saw initial discovery. Keep the reported path so
     // the collector can still apply every other client's own source policy.
     const unlinkedExporter = event === 'unlink' && copilotExporter?.matches(path.resolve(filePath))
