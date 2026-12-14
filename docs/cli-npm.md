@@ -27,7 +27,7 @@ npm install -g token-monitor-cli
 tm setup
 ```
 
-For one machine, choose **Agent + Hub** and keep the Hub local. Save, then run `tm` to open the dashboard.
+For one machine, choose **Agent + Hub** and keep the Hub local. If switching from **Agent**, review **Agent features** in advanced settings before saving. The new role enables usage history by default. Run `tm` to open the dashboard.
 
 The first scan may download and verify Tokscale from GitHub Releases.
 
