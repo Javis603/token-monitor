@@ -7391,6 +7391,9 @@ function replaceMainWindow(bounds, options = {}) {
       mainWindowChrome = transfer.chrome;
       try { restoreRetainedWindowHost(mainWindow); }
       catch (restoreError) { console.warn(`[window] host rollback failed: ${restoreError.message}`); }
+      // Applying settings to the hidden replacement stops the keeper. The original host
+      // stayed visible, so there is no show event to restart it on rollback.
+      syncTaskbarZOrder();
       // Only an expanded host captured a viewport. The opposite direction
       // keeps its snapshot for the next expansion attempt.
       if (!transfer.chrome.collapsedFloatingBubble) {
