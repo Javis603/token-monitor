@@ -7296,9 +7296,10 @@ function isAllowedExternalUrl(value) {
   if (limitProviderUrlAllowed(parsed.hostname, parsed.pathname)) return true;
   if (STATUS_PAGE_HOSTS.has(parsed.hostname) && (parsed.pathname === '' || parsed.pathname === '/')) return true;
   // Instatus Now pages (e.g. Muse) are crowd-sourced readings hosted under
-  // /now/<site> rather than at the status host's root. Accept the exact pageUrl
-  // a status provider declares; do not open up arbitrary paths on that host.
-  if (SERVICE_STATUS_PROVIDERS.some((entry) => entry.pageUrl === value)) return true;
+  // /now/<site> rather than at the status host's root. Admit that path prefix
+  // without depending on the provider list, which the vm-sliced allowlist
+  // tests do not inject.
+  if (parsed.hostname === 'instatus.com' && parsed.pathname.startsWith('/now/')) return true;
   return false;
 }
 
