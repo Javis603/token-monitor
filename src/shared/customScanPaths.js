@@ -1,11 +1,11 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { CLIENT_IDS, FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
 const { LEGACY_CLIENT_ID_ALIASES } = require('./clientTracking');
 const { tokscaleCustomScanClientIds } = require('./tokscaleClientMapping');
+const { tokscaleHomeDir } = require('./tokscaleConfig');
 
 const MAX_CUSTOM_SCAN_PATHS = 64;
 const MAX_CUSTOM_SCAN_PATHS_PER_CLIENT = 16;
@@ -152,8 +152,42 @@ function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
     ));
     return ids.filter(id => !(covered && id === 'antigravity-cli')).map(id => `${id}:${dir}`);
   });
-  return [String(inherited || '').trim(), ...additions, ...automatic.map(({ dir }) => `antigravity-cli:${dir}`)]
-    .filter(Boolean).join(',');
+  const configured = [
+    String(inherited || '').trim(),
+    ...additions,
+    ...automatic.map(({ dir }) => `antigravity-cli:${dir}`)
+  ].filter(Boolean).join(',');
+  return mergeProfileScanRoots(configured, options);
+}
+
+// Tokscale walks nested roots twice. Merge profile directories with the actual
+// scanner entries so an inherited or saved parent wins, but a narrower selection
+// never hides its siblings. Keep unrelated entries in their original spelling.
+function mergeProfileScanRoots(configured, options) {
+  if (!options.profileScanRoots?.length) return configured;
+  const mod = platformPath(options.platform || process.platform);
+  let roots = configured.split(',').filter(Boolean).map((entry) => {
+    const separator = entry.indexOf(':'); // Keep the drive letter in Windows paths.
+    const id = entry.slice(0, separator).trim();
+    const dir = entry.slice(separator + 1).trim();
+    if (separator < 1 || !dir) return { entry };
+    // Only these two ids share the database parser. Plain antigravity reads JSONL.
+    const scanner = id === 'antigravity-extension' ? 'antigravity-cli' : id;
+    return { entry, scanner, canonical: canonicalDir(dir, options) };
+  });
+  for (const { client, dir } of options.profileScanRoots) {
+    if (/[,\0\r\n]/.test(dir)) continue; // No escaping in TOKSCALE_EXTRA_DIRS.
+    const canonical = canonicalDir(dir, options);
+    for (const scanner of suppressedCustomScanIds(client, dir, options)) {
+      const covering = roots.filter(root => root.scanner === scanner && dirContains(root.canonical, canonical, mod));
+      // Even when a parent wins, drop any saved child or duplicate alias of this root.
+      const keep = covering.find(root => root.canonical !== canonical) || covering[0];
+      roots = roots.filter(root => root === keep || root.scanner !== scanner
+        || !dirContains(canonical, root.canonical, mod));
+      if (!keep) roots.push({ entry: `${scanner}:${dir}`, scanner, canonical });
+    }
+  }
+  return roots.map(root => root.entry).join(',');
 }
 
 function platformPath(platform) {
@@ -187,12 +221,16 @@ function dirContains(root, leaf, mod) {
 // custom one. The reverse containment must keep the leg: a custom root holding
 // the extension directory may also hold databases elsewhere under it, and
 // dropping the leg would silently lose that usage.
+//
+// The built-in root hangs off Tokscale's home, not the profile: on Windows an
+// absolute %HOME% moves it, and the same directory under the profile is then
+// read by nothing unless the CLI leg stays.
 function suppressedCustomScanIds(client, dir, options = {}) {
   const ids = tokscaleCustomScanClientIds(client);
   if (client !== 'antigravity') return ids;
   const platform = options.platform || process.platform;
   const join = platform === 'win32' ? path.win32.join : path.posix.join;
-  const home = options.home || os.homedir();
+  const home = tokscaleHomeDir({ env: options.env, platform, homeDir: options.home });
   const extensionDir = canonicalDir(join(home, '.gemini', 'antigravity', 'conversations'), options);
   const mod = platformPath(platform);
   if (!dirContains(extensionDir, canonicalDir(dir, options), mod)) return ids;

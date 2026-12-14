@@ -70,7 +70,8 @@ test('automatically discovered ACP roots overlap safely with manually configured
   const child = path.join(first, 'nested');
   fs.mkdirSync(child);
   const parent = path.dirname(first);
-  const options = { home: homeDir, antigravityAcpPaths: [first] };
+  // The built-in extension dir hangs off Tokscale's home; pin it to the fixture.
+  const options = { home: homeDir, env: {}, antigravityAcpPaths: [first] };
   const cliRoots = manual => tokscaleExtraDirsEnv({ antigravity: manual }, '', options)
     .split(',').filter(entry => entry.startsWith('antigravity-cli:'));
   assert.deepEqual(cliRoots([]), [`antigravity-cli:${first}`]);

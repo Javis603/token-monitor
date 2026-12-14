@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { simpleHostSourceRoots } = require('./clientSourceRegistration');
-const { normalizeCustomScanPaths } = require('./customScanPaths');
+const { CUSTOM_SCAN_CLIENT_IDS, normalizeCustomScanPaths } = require('./customScanPaths');
 const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
 const { tokscaleConfigDir, tokscaleHomeDir } = require('./tokscaleConfig');
 const { claudeSessionRoots } = require('./providers/claude/paths');
@@ -225,7 +225,10 @@ function clineCliSessionRoot(home) {
 // paths contain the user's home directory and never leave this process, so a
 // health record carries the id instead — CLIENT_SOURCE_CHECK_IDS in
 // clientHealth.js is the allowlist every id here must appear in.
-function clientSourceRoots(clientsCsv, options = {}) {
+//
+// These are the roots for one home. clientSourceRoots() below adds the second
+// copy when Tokscale's home is not the user profile.
+function homeSourceRoots(clientsCsv, options = {}) {
   const home = options.homeDir || os.homedir();
   const platform = options.platform || process.platform;
   const env = options.env || process.env;
@@ -588,11 +591,86 @@ function clientSourceRoots(clientsCsv, options = {}) {
   return byClient;
 }
 
+// Tokscale's home when it is not the user profile, else null. Only Windows can
+// disagree: an absolute native %HOME% wins there (paths.rs home_dir()), while
+// tools that ask the OS for the home directory keep writing under the profile.
+function redirectedScanHome({ homeDir, env, platform }) {
+  if (platform !== 'win32') return null;
+  const profile = homeDir || os.homedir();
+  const scanHome = tokscaleHomeDir({ env, platform, homeDir: profile });
+  return path.win32.relative(profile, scanHome) === '' ? null : scanHome;
+}
+
+// Sources the scan reads through a dedicated reader or a separate handover, so
+// a second copy cannot be supplied as an extra directory.
+const HOME_BOUND_SOURCE_IDS = new Set([ANTIGRAVITY_ACP_SOURCE_ID, 'claude-desktop-transcripts', 'claude-desktop-cache']);
+// Senpi finds its roots by walking the disk under its own home rules, so it is
+// resolved once and keeps following Tokscale's home.
+const SINGLE_HOME_CLIENTS = new Set(['senpi']);
+const EXTRA_SCAN_CLIENT_IDS = CUSTOM_SCAN_CLIENT_IDS.filter((id) => !SINGLE_HOME_CLIENTS.has(id));
+const EXTRA_SCAN_CLIENTS = new Set(EXTRA_SCAN_CLIENT_IDS);
+
+// Health checks and watch candidates retain existing profile paths alongside
+// Tokscale's own roots, even for exact files that only Tokscale's home supplies
+// to the scan. Only eligible profile directories are marked `extraScan` for
+// the collector to hand over (profileScanRoots()).
+// Rewriting the subprocess's HOME instead would lose the tools that honour it.
+function clientSourceRoots(clientsCsv, options = {}) {
+  const byClient = homeSourceRoots(clientsCsv, options);
+  const env = options.env || process.env;
+  const scanHome = redirectedScanHome({ homeDir: options.homeDir, env, platform: options.platform || process.platform });
+  if (!scanHome) return byClient;
+  const clients = Object.keys(byClient).filter((client) => !SINGLE_HOME_CLIENTS.has(client)).join(',');
+  const scanned = homeSourceRoots(clients, { ...options, homeDir: scanHome });
+  const profileEnv = Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== 'HOME'));
+  const underProfile = homeSourceRoots(clients, { ...options, env: profileEnv });
+  const dirKey = (root) => root.dir.toLowerCase();
+  const rootKey = (root) => `${root.id}\0${(root.sourcePath || root.dir).toLowerCase()}`;
+  for (const [client, roots] of Object.entries(byClient)) {
+    if (!scanned[client]) continue;
+    const scannedDirs = new Set(scanned[client].map(dirKey));
+    const extraScan = (root) => EXTRA_SCAN_CLIENTS.has(client) && !root.sourcePath && !root.custom
+      // Before the two homes are merged, only Amp's sync cache is optional.
+      && !(root.id === 'amp-threads' && root.optional)
+      && !HOME_BOUND_SOURCE_IDS.has(root.id) && !scannedDirs.has(dirKey(root));
+    const known = new Set(roots.map(rootKey));
+    for (const root of roots) if (extraScan(root)) root.extraScan = true;
+    // A missing copy says nothing once the other one exists, hence `optional`.
+    for (const root of scanned[client]) {
+      if (known.has(rootKey(root))) continue;
+      known.add(rootKey(root));
+      roots.push({ ...root, optional: true });
+    }
+    for (const root of underProfile[client] || []) {
+      if (known.has(rootKey(root)) || !extraScan(root)) continue;
+      known.add(rootKey(root));
+      roots.push({ ...root, optional: true, extraScan: true });
+    }
+  }
+  return byClient;
+}
+
 // The Antigravity CLI's parse-local directory is watched and checked as a
 // source; unlike the IDE cache, it is written by agy rather than our self-sync.
 function antigravityCliDataDir({ homeDir = os.homedir(), env = process.env } = {}) {
   const geminiHome = env.GEMINI_CLI_HOME || path.join(homeDir, '.gemini');
   return path.join(geminiHome, 'antigravity-cli', 'conversations');
+}
+
+// The profile directories the scan needs handed over: every `extraScan` root
+// that exists, plus the CLI directory above, which lives outside the root table.
+// Empty unless Tokscale's home is redirected, so the usual setup pays nothing.
+function profileScanRoots(options = {}) {
+  const env = options.env || process.env;
+  const scanHome = redirectedScanHome({ homeDir: options.homeDir, env, platform: options.platform || process.platform });
+  if (!scanHome) return [];
+  const roots = Object.entries(clientSourceRoots(EXTRA_SCAN_CLIENT_IDS.join(','), { ...options, customScanPaths: null }))
+    .flatMap(([client, list]) => list.filter((root) => root.extraScan).map(({ dir }) => ({ client, dir })));
+  const cliDir = antigravityCliDataDir({ homeDir: options.homeDir || os.homedir(), env });
+  if (cliDir !== antigravityCliDataDir({ homeDir: scanHome, env })) roots.push({ client: 'antigravity', dir: cliDir });
+  return roots.filter(({ dir }) => {
+    try { return fs.statSync(dir).isDirectory(); } catch (_) { return false; }
+  });
 }
 
 module.exports = {
@@ -601,5 +679,6 @@ module.exports = {
   canonicalWatchFilePath,
   cherryStudioTranscriptRoots,
   clientSourceRoots,
-  copilotExporterWatch
+  copilotExporterWatch,
+  profileScanRoots
 };

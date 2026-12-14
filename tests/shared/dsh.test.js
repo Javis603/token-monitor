@@ -57,10 +57,12 @@ test('DSH sessions dir is shared by watcher and client health', () => {
     const sessionsDir = path.join(home, '.dsh', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const expected = [{ id: DSH_SOURCE_CHECK_ID, dir: sessionsDir }];
-    assert.deepEqual(clientSourceRoots('dsh').dsh, expected);
-    assert.deepEqual(clientWatchCandidates('dsh').dsh, [sessionsDir]);
-    assert.deepEqual(watchPathsForClients('dsh'), [sessionsDir]);
-    const checks = clientSourceChecks('dsh');
+    // No HOME of the host's: a redirected one on Windows adds a second copy.
+    const options = { env: {} };
+    assert.deepEqual(clientSourceRoots('dsh', options).dsh, expected);
+    assert.deepEqual(clientWatchCandidates('dsh', options).dsh, [sessionsDir]);
+    assert.deepEqual(watchPathsForClients('dsh', options), [sessionsDir]);
+    const checks = clientSourceChecks('dsh', options);
     assert.deepEqual(checks.dsh, [{ id: DSH_SOURCE_CHECK_ID, exists: true }]);
     const health = deriveClientHealth('dsh', { clients: {} }, { sourceChecks: checks });
     assert.equal(health.clients.dsh.source.state, 'detected');
