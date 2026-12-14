@@ -79,9 +79,13 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 
 标题同步默认关闭，需分别在 Hub 和 agent 上开启。agent 使用 `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` 或 `--sync-session-titles`，与 widget 的标题显示设置独立。协议及旧版 agent 的清理说明见[标题同步 API](API.md#put-apisynctitlesdeviceid)。
 
+**Agent + Hub** · 停止组合进程，打开 `tm settings`（源码版使用 `npm run tm -- settings`），关闭本机 Agent 的 **Share session titles**，选择 **Save changes**。保留 Hub 的 **Allow title sync** 设置，让其他设备继续同步标题。
+
+从启动环境中移除 `TOKEN_MONITOR_SYNC_SESSION_TITLES`，同时检查服务配置或源码目录的 `.env`。保留原来的设备 ID、Hub 连接设置和状态目录，用 `tm`（源码版使用 `npm run tm`）重新启动组合模式。Hub 确认撤销前请保留状态。如果仍有待清理请求或状态警告，请保持进程运行以便重试，并排查连接或存储问题。
+
 **仅适用于独立 Agent。** 删除或迁移 agent 的状态目录（若设置了 `TOKEN_MONITOR_SHARED_DIR`，则为该目录）前，先停止 agent 或其服务，再使用原来的 Hub URL、凭据、设备 ID 和状态目录运行 `tm once --sync-session-titles=false`（Git 源码：`npm run agent:once -- --sync-session-titles=false`）。确认撤销成功前不要删除状态；仍有清理待处理或状态警告时，应保留它。这个命令在清理后仍会正常采集并上传不含标题的用量。
 
-若不想再次上传用量，可改为在旧 Hub 上删除旧设备，并保持原 agent 停止，避免它重新创建设备。撤销无法删除已导出的副本或备份。
+若不想再次上传用量，可改为在旧 Hub 上删除旧设备，并保持原 agent 停止，避免它重新创建设备。撤销无法删除已导出的副本或备份。删除设备也会删除该设备的用量记录。
 
 ## 验证
 
@@ -143,7 +147,7 @@ npm ci
 
 如果这个 agent 曾经同步过标题，删除状态目录前必须完成[标题同步清理](#标题同步状态与迁移)。仅删除本地状态文件，不会撤销旧 Hub 上的标题。
 
-停止并移除服务，删除 checkout，再删除 agent 的状态目录：Linux 为 `~/.config/Token Monitor/`，macOS 为 `~/Library/Application Support/Token Monitor/`，Windows 为 `%APPDATA%\Token Monitor\`（若设置了 `TOKEN_MONITOR_SHARED_DIR` 则为该目录）。如果这台机器也装了 widget，这同时也是 widget 的数据目录。tokscale 的设置与价格缓存位于 `%APPDATA%\tokscale\`（Windows）或 `~/.config/tokscale/`（其他系统）；除非你也在使用 tokscale CLI，否则一并删除。要把设备从面板中移除，请在已连接 widget 的设备列表中删除它。
+停止并移除服务。删除项目或状态目录前，请先备份 Hub 数据库和其他所需数据。全局安装的 CLI 可用 `npm uninstall -g token-monitor-cli` 卸载，源码版可删除项目目录。如果 widget 或 Hub 仍在使用状态目录，请保留它。npm 版 Hub 的默认数据库位于该目录下的 `hub/devices.sqlite`。状态目录位置：Linux 为 `~/.config/Token Monitor/`，macOS 为 `~/Library/Application Support/Token Monitor/`，Windows 为 `%APPDATA%\Token Monitor\`（若设置了 `TOKEN_MONITOR_SHARED_DIR` 则为该目录）。如果这台机器也装了 widget，这同时也是 widget 的数据目录。tokscale 的设置与价格缓存位于 `%APPDATA%\tokscale\`（Windows）或 `~/.config/tokscale/`（其他系统）；除非你也在使用 tokscale CLI，否则一并删除。要把设备从面板中移除，请在已连接 widget 的设备列表中删除它。
 
 ## 排查
 

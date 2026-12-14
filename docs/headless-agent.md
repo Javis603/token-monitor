@@ -97,9 +97,13 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 Title sync is off by default and needs opt-in on both the Hub and agent. For the agent, use `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` or `--sync-session-titles`. The widget's title-display setting is independent. See the [title-sync API](API.md#put-apisynctitlesdeviceid) for protocol and legacy-agent cleanup details.
 
+**Agent + Hub** · Stop the combined process. In `tm settings` (Git checkout: `npm run tm -- settings`), turn off **Share session titles** for the local Agent and select **Save changes**. Leave the Hub’s **Allow title sync** unchanged so other devices can keep sharing.
+
+Unset `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the launch environment, including the service configuration or checkout’s `.env`. Restart the saved combined role with `tm` (Git checkout: `npm run tm`) using the original device ID, Hub connection and state directory. Keep the state until the Hub confirms revocation. If you see pending cleanup or state warnings, leave the process running to retry and resolve any connection or storage errors.
+
 **Standalone Agent only.** Before deleting or moving the agent's state directory (`TOKEN_MONITOR_SHARED_DIR`, if set), stop the agent/service and run `tm once --sync-session-titles=false` (Git checkout: `npm run agent:once -- --sync-session-titles=false`) with the original Hub URL, credentials, Device ID and state directory. Keep the state until revocation is confirmed; pending cleanup or state warnings mean it must be retained. This command still collects and uploads usage without titles after cleanup.
 
-To avoid another usage upload, delete the old device on the old Hub instead. Keep the original agent stopped so it cannot recreate the device. Revocation does not remove exported copies or backups.
+To avoid another usage upload, delete the old device on the old Hub instead. Keep the original agent stopped so it cannot recreate the device. Revocation does not remove exported copies or backups. Deleting the device also removes its usage record.
 
 ## Verify
 
@@ -161,7 +165,7 @@ Then start it again. The next start fetches the pinned tokscale build if it chan
 
 Before removing the state directory, complete [title-sync cleanup](#title-sync-state-and-migration) if this agent has ever shared titles. Deleting the local journal alone does not revoke titles on old Hubs.
 
-Stop and remove the service, delete the checkout, and delete the agent's state directory: `~/.config/Token Monitor/` on Linux, `~/Library/Application Support/Token Monitor/` on macOS, `%APPDATA%\Token Monitor\` on Windows (or `TOKEN_MONITOR_SHARED_DIR` if you set it). On a machine that also has the widget installed, this is the widget's data directory too. tokscale keeps its settings and pricing cache in `%APPDATA%\tokscale\` on Windows and `~/.config/tokscale/` elsewhere; delete it too unless you also use the tokscale CLI. To remove the device from the dashboard, delete it from a connected widget's device list.
+Stop and remove the service. Back up the Hub database and any other data you need before removing a checkout or state directory. Uninstall the global CLI with `npm uninstall -g token-monitor-cli` or remove the checkout. Keep the state directory if the widget or Hub still uses it. The default npm Hub database is in `hub/devices.sqlite` inside this directory. State directory locations: `~/.config/Token Monitor/` on Linux, `~/Library/Application Support/Token Monitor/` on macOS, `%APPDATA%\Token Monitor\` on Windows (or `TOKEN_MONITOR_SHARED_DIR` if you set it). On a machine that also has the widget installed, this is the widget's data directory too. tokscale keeps its settings and pricing cache in `%APPDATA%\tokscale\` on Windows and `~/.config/tokscale/` elsewhere; delete it too unless you also use the tokscale CLI. To remove the device from the dashboard, delete it from a connected widget's device list.
 
 ## Troubleshooting
 
