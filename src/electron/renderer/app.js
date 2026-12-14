@@ -2277,8 +2277,17 @@ function animateTotalNumber(el, from, to, duration, options) {
   animateNumber(el, from, to, duration, () => updateTotalCompact(to), options);
 }
 
-const rowNumberAnimations = new Map();
 const rowBarAnimations = new Map();
+const {
+  active: rowNumberAnimations, animate: animateRowNumber, cancel: cancelRowNumberAnimation,
+  settleAll: settleRowNumberAnimations, startRolls: startRowNumberRolls
+} = window.TokenMonitorRowNumberMotion.create({
+  numbers: tokenNumberAnimationApi,
+  mode: () => state.settings?.tokenNumberAnimation,
+  reducedMotion: prefersReducedMotion,
+  format: formatDetailTokens,
+  clock: window
+});
 let breakdownNumberMotionVisibleOnly = false;
 const rowRenderFingerprints = new WeakMap();
 const toolDetailData = new WeakMap();
@@ -2306,18 +2315,6 @@ function settleMotionAnimations() {
     try { animation.finish(); } catch (_) { animation.cancel(); }
   }
   rowBarAnimations.clear();
-}
-
-function settleRowNumberAnimations() {
-  for (const [el, motion] of rowNumberAnimations) {
-    cancelAnimationFrame(motion.handle);
-    motion.settleRoll?.();
-    const target = Number(motion.target ?? el.dataset.motionTarget ?? el.dataset.motionValue ?? 0);
-    el.textContent = formatDetailTokens(target);
-    el.dataset.motionValue = String(target);
-    delete el.dataset.motionTarget;
-  }
-  rowNumberAnimations.clear();
 }
 
 function applyReduceMotionPreference(value) {
@@ -2354,74 +2351,6 @@ function captureBreakdownMotion() {
     });
   }
   return snapshot;
-}
-
-function animateRowNumber(el, from, to, duration = 420, capturedRoll = null, { synchronized = false, rollBatch = null } = {}) {
-  const previous = rowNumberAnimations.get(el);
-  if (previous?.target === to && !prefersReducedMotion()) return;
-  const rolling = tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'roll';
-  const rollSnapshot = rolling ? capturedRoll || tokenNumberAnimationApi.capture(el) : null;
-  if (previous) {
-    cancelAnimationFrame(previous.handle);
-    previous.settleRoll?.();
-  }
-  const startValue = Number.isFinite(previous?.value) ? previous.value : from;
-  if (!Number.isFinite(startValue) || !Number.isFinite(to) || startValue === to || prefersReducedMotion()) {
-    el.textContent = formatDetailTokens(to);
-    el.dataset.motionValue = String(Number(to) || 0);
-    delete el.dataset.motionTarget;
-    rowNumberAnimations.delete(el);
-    return;
-  }
-  const startedAt = performance.now();
-  const delta = to - startValue;
-  const motion = { handle: 0, target: to, value: startValue };
-  if (rolling) {
-    duration = tokenNumberAnimationApi.duration;
-    motion.value = to;
-    const reading = { el, fromText: formatDetailTokens(startValue), toText: formatDetailTokens(to),
-      increasing: to > startValue, snapshot: rollSnapshot, period: synchronized, whole: synchronized };
-    if (rollBatch) rollBatch.push({ reading, motion });
-    else [motion.settleRoll] = tokenNumberAnimationApi.beginRolls([reading]);
-  } else {
-    el.textContent = formatDetailTokens(startValue);
-  }
-  el.dataset.motionValue = String(motion.value);
-  el.dataset.motionTarget = String(to);
-  function frame(now) {
-    if (prefersReducedMotion()) {
-      motion.settleRoll?.();
-      el.textContent = formatDetailTokens(to);
-      el.dataset.motionValue = String(Number(to) || 0);
-      delete el.dataset.motionTarget;
-      if (rowNumberAnimations.get(el) === motion) rowNumberAnimations.delete(el);
-      return;
-    }
-    const progress = Math.min(1, (now - startedAt) / duration);
-    if (!rolling) {
-      motion.value = startValue + delta * easeOutQuart(progress);
-      el.textContent = formatDetailTokens(motion.value);
-      el.dataset.motionValue = String(motion.value);
-    }
-    if (progress < 1) {
-      motion.handle = requestAnimationFrame(frame);
-    } else {
-      motion.settleRoll?.();
-      delete el.dataset.motionTarget;
-      if (rowNumberAnimations.get(el) === motion) rowNumberAnimations.delete(el);
-    }
-  }
-  motion.handle = requestAnimationFrame(frame);
-  rowNumberAnimations.set(el, motion);
-}
-
-function cancelRowNumberAnimation(el) {
-  if (!el) return;
-  const motion = rowNumberAnimations.get(el);
-  if (motion) cancelAnimationFrame(motion.handle);
-  motion?.settleRoll?.();
-  rowNumberAnimations.delete(el);
-  delete el.dataset.motionTarget;
 }
 
 function settleOffscreenBreakdownNumbers() {
@@ -2508,10 +2437,7 @@ function animateBreakdownFrom(snapshot, { duration = 420, synchronized = false }
     animateReading();
     enteringIndex += 1;
   }
-  if (rollBatch?.length) {
-    const settlers = tokenNumberAnimationApi.beginRolls(rollBatch.map(entry => entry.reading));
-    rollBatch.forEach(({ motion }, index) => { motion.settleRoll = settlers[index]; });
-  }
+  if (rollBatch?.length) startRowNumberRolls(rollBatch);
 }
 
 function periodBreakdownMotionDuration() {

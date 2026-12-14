@@ -120,21 +120,13 @@ test('unrelated rerenders do not truncate an in-flight headline count', () => {
   assert.doesNotMatch(renderTotal, /else \{\s*cancelNumberAnimation\(\)/);
 });
 
-test('row motion preserves matching targets and continues changed targets from the visual state', () => {
+test('bar motion preserves matching targets and continues changed targets from the visual state', () => {
   const app = read('app.js');
-  const animateRowNumber = app.slice(
-    app.indexOf('function animateRowNumber('),
-    app.indexOf('function animateBreakdownFrom(', app.indexOf('function animateRowNumber('))
-  );
   const animateBarBetween = app.slice(
     app.indexOf('function animateBarBetween('),
     app.indexOf('function captureTrendBarMotion(', app.indexOf('function animateBarBetween('))
   );
 
-  assert.match(app, /const rowNumberAnimations = new Map\(\);\s*const rowBarAnimations = new Map\(\);/);
-  assert.match(animateRowNumber, /if \(previous\?\.target === to && !prefersReducedMotion\(\)\) return;/);
-  assert.match(animateRowNumber, /const startValue = Number\.isFinite\(previous\?\.value\) \? previous\.value : from;/);
-  assert.match(animateRowNumber, /const motion = \{ handle: 0, target: to, value: startValue \}/);
   assert.match(animateBarBetween, /const previousIsActive = previous\?\.animation\.pending \|\| previous\?\.animation\.playState === 'running';/);
   assert.match(animateBarBetween, /if \(previousIsActive && Math\.abs\(previous\.target - toScale\) < 0\.001\) return;/);
   assert.ok(
@@ -162,7 +154,7 @@ test('headline counting respects reduced-motion preferences', () => {
   const app = read('app.js');
   const animateNumber = app.slice(
     app.indexOf('function animateNumber('),
-    app.indexOf('const rowNumberAnimations', app.indexOf('function animateNumber('))
+    app.indexOf('const rowBarAnimations', app.indexOf('function animateNumber('))
   );
 
   assert.match(animateNumber, /if \(prefersReducedMotion\(\)\) \{[\s\S]*?el\.textContent = formatNumber\(to\);[\s\S]*?onDone\(\);[\s\S]*?return;/);

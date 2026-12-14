@@ -60,7 +60,7 @@ function harness(count = 100) {
   };
   const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   vm.runInNewContext([
-    section('function captureBreakdownMotion()', 'function animateRowNumber('),
+    section('function captureBreakdownMotion()', 'function settleOffscreenBreakdownNumbers('),
     section('function settleOffscreenBreakdownNumbers()', '// A period switch'),
     section('function animateBreakdownFrom(', 'function periodBreakdownMotionDuration('),
     'this.api = { captureBreakdownMotion, animateBreakdownFrom, settleOffscreenBreakdownNumbers };'
