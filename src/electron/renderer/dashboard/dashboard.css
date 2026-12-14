@@ -955,16 +955,9 @@ html.native-high-contrast .dash-stage {
 .dash-velocity-spark .dash-velocity-endpoint {
   fill: currentColor;
 }
-.dash-velocity-spark .dash-velocity-endpoint[data-rate-motion="live"] {
-  animation: rate-endpoint-breathe 2.4s ease-in-out infinite;
-}
 .dash-velocity-spark .dash-velocity-endpoint[data-rate-motion="idle"] {
   fill-opacity: 0.55;
   transition: fill-opacity 450ms ease-out;
-}
-@keyframes rate-endpoint-breathe {
-  0%, 100% { r: 2.3px; fill-opacity: 1; }
-  50% { r: 2.95px; fill-opacity: 0.68; }
 }
 
 .dash-velocity-spark .dash-velocity-endpoint-halo {
