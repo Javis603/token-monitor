@@ -7,17 +7,21 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { installSourceEnvGuard } = require('../helpers/sourceEnv');
+const { installSourceEnvGuard, SOURCE_ENV_KEYS } = require('../helpers/sourceEnv');
 const { openWatch } = require('../../src/shared/watchPolicy');
 const { createWatcherCoordinator } = require('../../src/shared/watcherHost');
 
-installSourceEnvGuard(test);
+installSourceEnvGuard(test, [...SOURCE_ENV_KEYS, 'CHOKIDAR_USEPOLLING', 'TOKEN_MONITOR_WATCH_POLLING']);
 
-const backends = {
-  platform: require('../../src/shared/fileWatcher'),
-  ...(process.platform === 'darwin' ? { 'Chokidar 6': require('chokidar').default } : {})
-};
-for (const [name, backend] of Object.entries(backends)) {
+const backends = [
+  { name: 'platform', backend: require('../../src/shared/fileWatcher'), usePolling: false }
+];
+if (process.platform === 'darwin') {
+  // Only the extra Chokidar 6 run uses polling. Its recursive macOS watcher can
+  // replay fixture creation as an add during discovery, before ready.
+  backends.push({ name: 'Chokidar 6 (polling)', backend: require('chokidar').default, usePolling: true });
+}
+for (const { name, backend, usePolling } of backends) {
   test(`${name} discovery recovers only accepted files modified during watcher startup`, { timeout: 15000 }, async t => {
     const homeDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-startup-'));
     const root = path.join(homeDir, '.claude', 'projects');
@@ -33,7 +37,7 @@ for (const [name, backend] of Object.entries(backends)) {
     /** @type {string[]} */
     const events = [];
     const watcher = openWatch(backend, {
-      dirs: [root], clients: 'claude', homeDir, watchSinceMs: (now - 30) * 1000
+      dirs: [root], clients: 'claude', homeDir, usePolling, watchSinceMs: (now - 30) * 1000
     }, (/** @type {string} */ event, /** @type {string} */ file) => events.push(event + ':' + path.basename(file)));
     t.after(async () => {
       await watcher.close();
@@ -71,7 +75,7 @@ for (const [name, backend] of Object.entries(backends)) {
     /** @type {string[]} */
     const events = [];
     const watcher = openWatch(backend, {
-      dirs: [root], clients: 'claude', homeDir, watchSinceMs: (now - 30) * 1000
+      dirs: [root], clients: 'claude', homeDir, usePolling, watchSinceMs: (now - 30) * 1000
     }, (/** @type {string} */ event, /** @type {string} */ file) => events.push(event + ':' + file));
     try {
       await once(watcher, 'ready', { signal: t.signal });
@@ -92,6 +96,7 @@ test('discovery accepts BigInt timestamps and lets real events supersede pending
     watch(_dirs, options) {
       const stats = { isFile: () => true, mtimeMs: BigInt(Date.now()) };
       options.ignored?.(file.split(path.sep).join('/'), stats);
+      options.ignored?.(file + '.added', stats);
       options.ignored?.(file + '.other', stats);
       options.ignored?.(file + '.other', stats);
       return emitter;
@@ -100,8 +105,9 @@ test('discovery accepts BigInt timestamps and lets real events supersede pending
   openWatch(backend, { dirs: [path.dirname(file)], watchSinceMs: Date.now() - 1000 },
     (/** @type {string} */ event, /** @type {string} */ target) => events.push(event + ':' + target));
   emitter.emit('all', 'unlink', file);
+  emitter.emit('all', 'add', file + '.added');
   emitter.emit('ready');
-  assert.deepEqual(events, ['unlink:' + file, 'change:' + file + '.other']);
+  assert.deepEqual(events, ['unlink:' + file, 'add:' + file + '.added', 'change:' + file + '.other']);
 });
 
 for (const ready of [false, true]) {
