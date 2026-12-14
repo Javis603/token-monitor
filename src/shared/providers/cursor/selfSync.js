@@ -28,6 +28,7 @@ function createCursorSelfSync({ selfSyncThrottle }) {
     try {
       await cursorAuth.runCursorSync({
         discover: true,
+        onCursorLoginChanged: options.onCursorLoginChanged,
         backfill: options.backfill === true,
         signal: options.signal,
         timeoutMs: options.timeoutMs ?? (options.explicit === true

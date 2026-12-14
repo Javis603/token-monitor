@@ -21,7 +21,7 @@ Manual setup needs the `WorkosCursorSessionToken` cookie from `cursor.com`. Use 
 
 Within the same runtime, login, logout and sync share one lifecycle lane. This prevents operations in that runtime from racing the collector's background sync; separate threads and processes do not share the lane. Aborted queued work leaves promptly; a failed operation does not poison the lane. Tokscale subprocess timeouts and aborts request termination and wait for the shared close/forced-termination barrier.
 
-Manual sync and the continuous collector default to 1,830 seconds, allowing for Tokscale’s dynamic budget of up to 1,800 seconds. One-shot collection defaults to 150 seconds. Queueing, desktop discovery and usage sync share that budget or the caller’s override. A Keychain import can use up to 60 seconds of the remaining time. Expiry requests cancellation, and waiting for subprocess shutdown can extend the elapsed time. The continuous collector keeps local sources responsive during the import instead of shortening the network deadline; its existing throttle/cadence still applies.
+Manual sync and the continuous collector default to 1,830 seconds, allowing for Tokscale’s dynamic budget of up to 1,800 seconds. One-shot collection defaults to 150 seconds. Queueing, desktop discovery and usage sync share that budget or the caller’s override. Keychain imports run separately in the desktop app with a 60-second timeout. Expiry requests cancellation, and waiting for subprocess shutdown can extend the elapsed time. The continuous collector keeps local sources responsive during the import instead of shortening the network deadline; its existing throttle/cadence still applies.
 
 Only accounts added manually by Token Monitor may be removed from its UI. Desktop discovery remains ambient ownership.
 
@@ -33,7 +33,9 @@ The desktop's quota cards follow the same current-account rules as its settings 
 
 ## Self-sync and sessions
 
-Token Monitor owns desktop discovery. The bundled CLI imports an encrypted macOS session on request and returns only an account ID. Saved-account sync and implicit report commands skip the CLI's own desktop discovery. The local Keychain preference records an account ID and a digest of the encrypted value, never the Keychain password. Account discovery runs on startup, opening account settings and before a Cursor usage sync. Ordinary Limits probes never initiate a Keychain request.
+Only the desktop app’s main process can request a Keychain import. It checks for changes at startup and when opening account settings. During usage sync the collector can notify the desktop app of a changed encrypted login without sending credentials. The current sync can finish using the saved accounts. A successful import schedules another Cursor sync. Limits probes never request Keychain access.
+
+The standalone agent can discover plain desktop logins and sync saved accounts. If an encrypted login changes while the app is closed, open the app to refresh it or add a browser cookie. The bundled CLI skips implicit desktop discovery. An explicit Keychain import returns only an account ID. The local permission is bound to that account’s creation time and the encrypted login digest. A missing or unreadable permission requires a new opt-in.
 
 Routine Cursor usage sync requests Billing V2 coverage from October 1, 2026 UTC, ahead of the unified subscription rollout. This is a migration target, not a guarantee of available history. Tokscale retains legacy rows, tracks completed windows per account, resumes gaps on subsequent syncs and refreshes recent usage incrementally. For earlier V2-only events, use **Settings → Collection → Full scan**. This requests history from January 2022 across all saved accounts and can take longer. Repeat a full scan after an interruption to resume from Tokscale's recorded coverage. Only Cursor usage items are eligible. Grok Bot billing items and ambiguous overlaps may be absent from the totals.
 

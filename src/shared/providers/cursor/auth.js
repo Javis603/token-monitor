@@ -16,7 +16,6 @@ const { cursorDesktopStateCandidates } = require('./desktopState');
 
 const MAX_SYNC_EXIT_CODE = 2 ** 31 - 1;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
-const KEYCHAIN_IMPORT_TIMEOUT_MS = 60_000;
 const CURSOR_BACKGROUND_SYNC_TIMEOUT_MS = 150_000;
 // Upstream explicit sync has a dynamic budget capped at 1800 seconds.
 const CURSOR_EXPLICIT_SYNC_TIMEOUT_MS = 1_830_000;
@@ -327,9 +326,6 @@ async function runCursorLogin(token, {
     }
 
     const existing = store.accounts[accountId];
-    // An external logout can bypass runCursorLogout. Re-adding its cookie
-    // must not reactivate the previous account's Keychain permission.
-    if (!existing) revokeAccountGrant({ home }, accountId);
     const activeIsValid = Boolean(normalizeAccount(
       store.activeAccountId,
       store.accounts[store.activeAccountId]
@@ -386,160 +382,32 @@ function desktopDigest(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
-// Only an explicit opt-in can publish a generation. A worker may finish
-// writing its own record after revocation, but cannot make it active again.
-function activeGrant(options) {
-  try {
-    const { generation } = JSON.parse(fs.readFileSync(consentPath(options), 'utf8'));
-    return typeof generation === 'string' && /^[a-f0-9]{32}$/.test(generation) ? generation : null;
-  } catch { return null; }
-}
-
-function grantPath(options, generation) {
-  return consentPath(options) + '.' + generation;
-}
-
-function removeGrant(options, generation) {
-  if (!generation) return;
-  const file = grantPath(options, generation);
-  fs.rmSync(file, { force: true });
-  fs.rmSync(file + '.claimed', { force: true });
-}
-
-function readGrant(options, generation, claimed = false) {
-  if (!generation) return null;
-  try {
-    const file = grantPath(options, generation) + (claimed ? '.claimed' : '');
-    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (typeof record?.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest)) return null;
-    return { ...record, generation };
-  } catch { return null; }
-}
-
-function revokeAccountGrant(options, accountId) {
-  const generation = activeGrant(options);
-  const record = readGrant(options, generation) || readGrant(options, generation, true);
-  if (record?.accountId === accountId && activeGrant(options) === generation) {
-    fs.rmSync(consentPath(options), { force: true });
-    removeGrant(options, generation);
-  }
-}
-
+// Only Electron main writes this record. Readers bind it to the saved
+// account's creation time so a removed and re-added cookie cannot revive it.
 function keychainConsent(options = {}) {
   if ((options.platform || process.platform) !== 'darwin') return null;
-  const record = readGrant(options, activeGrant(options));
-  return record && listAccounts(options).some(account => account.id === record.accountId) ? record : null;
-}
-
-// A claimed grant is visible to Settings so it can be revoked, but never
-// authorizes discovery. Bound the indication if the importing process dies.
-function isKeychainEnabled(options = {}) {
-  if ((options.platform || process.platform) !== 'darwin') return false;
-  const generation = activeGrant(options);
-  if (!generation) return false;
-  const record = readGrant(options, generation);
-  if (record) return listAccounts(options).some(account => account.id === record.accountId);
   try {
-    const claimed = fs.statSync(grantPath(options, generation) + '.claimed');
-    return Date.now() - claimed.mtimeMs < KEYCHAIN_IMPORT_TIMEOUT_MS;
-  } catch { return false; }
+    const { accountId, createdAt, digest } = JSON.parse(fs.readFileSync(consentPath(options), 'utf8'));
+    if (typeof accountId !== 'string' || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return null;
+    const account = listAccounts(options).find(item => item.id === accountId);
+    return account && account.createdAt === createdAt ? { accountId, digest } : null;
+  } catch { return null; }
 }
 
-function setKeychainEnabled(enabled, options = {}) {
-  if ((options.platform || process.platform) !== 'darwin') return Promise.resolve(false);
-  return withCursorLifecycle(async () => {
-    if (enabled !== true) {
-      const generation = activeGrant(options);
-      fs.rmSync(consentPath(options), { force: true });
-      removeGrant(options, generation);
-      return false;
-    }
-    return importEncryptedDesktop(options, true);
-  });
-}
-
-async function importEncryptedDesktop(options, explicit) {
-  // Read inside the lifecycle lane. The desktop may have changed while queued.
-  const token = readCursorDesktopAccessToken(options);
-  if (!isEncryptedCursorDesktopToken(token)) return false;
-  const previous = explicit ? activeGrant(options) : null;
-  const consent = keychainConsent(options);
-  if (explicit && !consent && isKeychainEnabled(options)) return false;
-  const digest = desktopDigest(token);
-  if (!explicit && !consent) return false;
-  if (consent?.digest === digest) return true;
-  // Consume consent *before* prompting. A denial, timeout or crash leaves
-  // automatic retries disabled. Only a successful import restores it.
-  const generation = explicit ? crypto.randomBytes(16).toString('hex') : consent.generation;
-  const file = grantPath(options, generation);
-  const claimed = file + '.claimed';
-  if (explicit) {
-    // Publish the pending marker and generation together. linkSync refuses
-    // to overwrite a competing first opt-in, even if both saw no generation.
-    writeCredentialsStoreAtomic(claimed, { generation });
-    try {
-      if (previous) {
-        if (activeGrant(options) !== previous) {
-          fs.rmSync(claimed, { force: true });
-          return false;
-        }
-        fs.rmSync(consentPath(options), { force: true });
-        removeGrant(options, previous);
-      }
-      fs.linkSync(claimed, consentPath(options));
-    } catch (error) {
-      fs.rmSync(claimed, { force: true });
-      if (error.code === 'EEXIST') return false;
-      throw error;
-    }
-  } else {
-    // Claim the actual record atomically. Another runtime may have already
-    // refreshed this generation between our read and the rename.
-    try {
-      fs.renameSync(file, claimed);
-      const current = JSON.parse(fs.readFileSync(claimed, 'utf8'));
-      if (activeGrant(options) !== generation) return false;
-      if (current.digest !== consent.digest || current.accountId !== consent.accountId) {
-        fs.renameSync(claimed, file);
-        return keychainConsent(options)?.digest === digest;
-      }
-      const now = new Date();
-      fs.utimesSync(claimed, now, now);
-    } catch (error) {
-      if (error.code === 'ENOENT') return false; // Already claimed or revoked.
-      throw error;
-    }
-  }
+async function runCursorDesktopImport(options) {
   const run = options.runSubcommand || runTokscaleSubcommand;
-  let published = false;
-  try {
-    const timeoutMs = Math.min(KEYCHAIN_IMPORT_TIMEOUT_MS, remainingSyncBudget(options));
-    const { accountId } = JSON.parse(await run(['import-desktop'], { ...options, timeoutMs }));
-    if (!accountId || !listAccounts(options).some(account => account.id === accountId)) return false;
-    // The CLI reads Cursor independently. A switch during import must not
-    // authorize a different login. Keep the claim visible until publication.
-    if (readCursorDesktopAccessToken(options) !== token || activeGrant(options) !== generation) return false;
-    // Atomic replacement leaves the generation pointer on its original inode.
-    writeCredentialsStoreAtomic(claimed, { accountId, digest });
-    fs.renameSync(claimed, file);
-    published = true;
-  } finally {
-    if (!published) fs.rmSync(claimed, { force: true });
-  }
-  if (activeGrant(options) !== generation) {
-    fs.rmSync(file, { force: true });
-    return false;
-  }
-  return true;
+  const { accountId } = JSON.parse(await run(['import-desktop'], { ...options, timeoutMs: 60_000 }));
+  return listAccounts(options).find(account => account.id === accountId);
 }
 
 async function runCursorDiscover(options = {}) {
   const accessToken = readCursorDesktopAccessToken(options);
   if (!accessToken) return { discovered: false, reason: 'not-signed-in' };
   if (isEncryptedCursorDesktopToken(accessToken)) {
-    if (keychainConsent(options)) {
-      const imported = await withCursorLifecycle(() => importEncryptedDesktop(options, false), { signal: options.signal });
-      if (imported) return { discovered: true, accountId: keychainConsent(options)?.accountId };
+    const consent = keychainConsent(options);
+    if (consent) {
+      if (consent.digest === desktopDigest(accessToken)) return { discovered: true, accountId: consent.accountId };
+      options.onCursorLoginChanged?.();
     }
     return { discovered: false, reason: 'encrypted-storage' };
   }
@@ -569,14 +437,7 @@ async function runCursorLogout({
   const target = String(accountId || label || '').trim();
   const args = target ? ['logout', '--name', target] : ['logout'];
   return withCursorLifecycle(
-    async () => {
-      const id = accountId ? target : (label
-        ? listAccounts(options).find(account => account.label === target)?.id
-        : readActiveAccount(options)?.id);
-      const result = await runSubcommand(args, { ...options, timeoutMs });
-      if (id) revokeAccountGrant(options, id);
-      return result;
-    },
+    () => runSubcommand(args, { ...options, timeoutMs }),
     { signal: options.signal }
   );
 }
@@ -603,7 +464,6 @@ function parseCursorSyncResult(stdout) {
 }
 
 function remainingSyncBudget({ deadline }) {
-  if (deadline === undefined) return Infinity;
   const remaining = Math.ceil(deadline - performance.now());
   if (remaining <= 0) throw annotateSyncError(new Error('Cursor sync timed out'), 'timeout');
   return remaining;
@@ -653,8 +513,9 @@ module.exports = {
   cursorDesktopStateCandidates,
   isEncryptedCursorDesktopToken,
   keychainConsent,
-  isKeychainEnabled,
-  setKeychainEnabled,
+  consentPath,
+  desktopDigest,
+  runCursorDesktopImport,
   listAccounts,
   normalizeCursorSessionToken,
   readActiveAccount,

@@ -1,6 +1,7 @@
 // @ts-check
 'use strict';
 
+const { createCursorKeychain } = require('./keychain');
 const cursorAuth = require('../../../shared/providers/cursor/auth');
 const { normalizeCursorDisabledAccountIds, normalizeCursorAccountIds } = require('../../runtimeConfig');
 const cursorProbe = require('../../../shared/providers/cursor/probe');
@@ -13,12 +14,13 @@ const { isCursorDetectedAccountCurrent } = require('../../../shared/providers/cu
  * setCursorDisabledAccountIds: (ids: string[]) => void, setCursorManualAccountIds: (ids: string[]) => void,
  * saveSettings: (opts: {throwOnError: boolean}) => void, reconfigureLimits: () => void,
  * queueLimitInvalidation: Function, refreshUsage: () => void, fetch?: typeof globalThis.fetch,
- * auth?: typeof cursorAuth, probe?: typeof cursorProbe}} deps
+ * keychain?: ReturnType<typeof createCursorKeychain>, auth?: typeof cursorAuth, probe?: typeof cursorProbe}} deps
  */
 function createCursorAccountService(deps) {
   const { getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch, auth = cursorAuth, probe = cursorProbe } = deps;
   /** @type {{value: Awaited<ReturnType<typeof cursorStatusValue>> | null, at: number}} */
   let cursorStatusCache = { value: null, at: 0 };
+  const keychain = deps.keychain ?? createCursorKeychain();
   const knownAccountMetadata = new Map();
   const CURSOR_STATUS_TTL_MS = 30 * 1000;
   const normalizeManualCookie = auth.normalizeCursorSessionToken;
@@ -44,7 +46,10 @@ function createCursorAccountService(deps) {
   async function cursorStatusValue({ discover = false } = {}) {
     let accounts = auth.listAccounts();
     if (discover) {
-      try { await auth.runCursorDiscover(); } catch (_) { /* signed-out or unavailable Cursor app */ }
+      try {
+        const result = await auth.runCursorDiscover();
+        if (result?.reason === 'encrypted-storage') await refreshKeychain();
+      } catch (_) { /* signed-out or unavailable Cursor app */ }
       accounts = auth.listAccounts();
     }
     const disabled = new Set(normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds()));
@@ -88,27 +93,34 @@ function createCursorAccountService(deps) {
       loggedIn: safeAccounts.length > 0,
       accounts: safeAccounts,
       discoveryNotice,
-      keychainEnabled: auth.isKeychainEnabled?.() ?? false,
-      keychainAvailable: process.platform === 'darwin',
+      keychainEnabled: keychain.enabled(),
+      keychainAvailable: keychain.available,
       linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length
     };
   }
 
-  /** @param {boolean} enabled */
-  async function setKeychainEnabled(enabled) {
-    if (process.platform !== 'darwin' || typeof enabled !== 'boolean') return { ok: false };
+  async function refreshKeychain(explicit = false) {
     try {
-      const applied = await auth.setKeychainEnabled(enabled);
-      if (enabled && !applied) return { ok: false };
-      if (enabled) {
-        void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
-        refreshUsage();
-      }
+      if (!await keychain.refresh(explicit)) return { ok: false };
+      void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
+      refreshUsage();
       return { ok: true };
     } catch {
       return { ok: false };
     } finally {
       cursorStatusCache = { value: null, at: 0 };
+    }
+  }
+
+  /** @param {boolean} enabled */
+  async function setKeychainEnabled(enabled) {
+    if (!keychain.available || typeof enabled !== 'boolean') return { ok: false };
+    if (enabled) return refreshKeychain(true);
+    try {
+      keychain.disable();
+      return { ok: true };
+    } catch {
+      return { ok: false };
     }
   }
 
@@ -170,6 +182,7 @@ function createCursorAccountService(deps) {
         if (!removeId || !manual.has(removeId)) {
           return { ok: false, error: 'Only manually added Cursor accounts can be removed' };
         }
+        keychain.disable(removeId);
         await auth.runCursorLogout({ accountId: removeId });
         const disabled = normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds())
           .filter((id) => id !== removeId);
@@ -190,12 +203,12 @@ function createCursorAccountService(deps) {
   async function status(options = {}) {
       const now = Date.now();
       if (options?.force !== true && options?.discover !== true && cursorStatusCache.value && now - cursorStatusCache.at < CURSOR_STATUS_TTL_MS) {
-        return { ...cursorStatusCache.value, keychainEnabled: auth.isKeychainEnabled?.() ?? false };
+        return { ...cursorStatusCache.value, keychainEnabled: keychain.enabled() };
       }
       const value = await cursorStatusValue({ discover: options?.discover === true });
       cursorStatusCache = { value, at: now };
       return value;
     }
-  return { cursorStatusValue, setKeychainEnabled, loginManual, setAccountEnabled, logout, status, presentationAccounts };
+  return { cursorStatusValue, refreshKeychain, setKeychainEnabled, loginManual, setAccountEnabled, logout, status, presentationAccounts };
 }
 module.exports = { createCursorAccountService };

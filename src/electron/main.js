@@ -1976,6 +1976,7 @@ function createElectronUsageRuntime(options) {
   latestUsageHost = createUsageHost({
     ...options,
     ...(startBarrier ? { startBarrier } : {}),
+    onCursorLoginChanged: () => cursorAccountService().refreshKeychain(),
     onUpdate: releaseOnWorkerDelivery(options.onUpdate),
     ...(options.onPreview ? { onPreview: releaseOnWorkerDelivery(options.onPreview) } : {})
   }, {

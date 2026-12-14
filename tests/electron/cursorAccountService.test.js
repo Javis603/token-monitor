@@ -18,9 +18,9 @@ function createService(accounts, result, { disabled = [], manual = accounts.map(
     reconfigureLimits: forbidden,
     queueLimitInvalidation: forbidden,
     refreshUsage: forbidden,
+    keychain: { enabled: isKeychainEnabled ?? (() => false), available: true },
     auth: {
       listAccounts: () => accounts,
-      isKeychainEnabled,
       canonicalCursorUserId,
       readCursorDesktopSignIn: () => desktop,
       runCursorDiscover: forbidden,

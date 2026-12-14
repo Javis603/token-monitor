@@ -2442,6 +2442,7 @@ function startCollector(options) {
     context: { day: localTodayKey(collectionDate(options.now)), pricing: pricingRevision, calendar: collectionCalendarKey(collectionDate(options.now)) },
     sync: (syncOptions) => maybeSyncCursor('cursor', log, {
       ...syncOptions,
+      onCursorLoginChanged: options.onCursorLoginChanged,
       terminationOptions: options.subprocessTerminationOptions,
       onTerminationUnconfirmed: () => emitDiagnosticEvent({ subsystem: 'collector', code: 'subprocess-termination-unconfirmed', operation: 'cursor-sync' })
     }),

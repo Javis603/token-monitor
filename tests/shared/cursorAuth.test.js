@@ -12,8 +12,6 @@ const {
   CURSOR_EXPLICIT_SYNC_TIMEOUT_MS,
   CURSOR_BACKGROUND_SYNC_TIMEOUT_MS,
   keychainConsent,
-  isKeychainEnabled,
-  setKeychainEnabled,
   canonicalCursorUserId,
   listAccounts,
   normalizeCursorSessionToken,
@@ -589,53 +587,6 @@ test('desktop-detected Cursor accounts follow the desktop sign-in state', () => 
   assert.equal(isCursorDetectedAccountCurrent({ desktop: signedIn, userId: '' }), true);
 });
 
-test('macOS encrypted discovery asks only on opt-in and rotation, then stops after denial', async t => {
-  const { home, credPath, cleanup } = withTempHome();
-  t.after(cleanup);
-  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, '');
-  let calls = 0;
-  const opts = {
-    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:opaque'),
-    runSubcommand: async args => {
-      assert.deepEqual(args, ['import-desktop']);
-      calls++;
-      if (calls === 2) throw new Error('denied');
-      return JSON.stringify({ accountId: 'user_TEST' });
-    }
-  };
-  await runCursorLogin('user_TEST::fixture', { home });
-  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
-  assert.equal(calls, 0);
-  assert.equal(await setKeychainEnabled(true, opts), true);
-  assert.equal((await runCursorDiscover(opts)).accountId, 'user_TEST');
-  assert.deepEqual(readCursorDesktopSignIn(opts), { state: 'signed-in', userId: 'user_TEST' });
-  assert.equal(calls, 1);
-  assert.ok(!JSON.stringify(keychainConsent(opts)).includes('opaque'));
-  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:changed');
-  await assert.rejects(runCursorDiscover(opts), /denied/);
-  assert.equal(keychainConsent(opts), null);
-  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
-  assert.equal(calls, 2);
-  assert.equal(await setKeychainEnabled(true, opts), true);
-  assert.equal(await setKeychainEnabled(false, opts), false);
-  assert.equal(keychainConsent(opts), null);
-  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
-  assert.equal(readActiveAccount({ home }).id, 'user_TEST');
-  assert.equal(calls, 3);
-  await setKeychainEnabled(true, opts);
-  fs.unlinkSync(credPath);
-  assert.equal(keychainConsent(opts), null);
-  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
-  assert.equal(calls, 4, 'a removed account requires explicit consent to import again');
-  await assert.rejects(setKeychainEnabled(true, {
-    ...opts, runSubcommand: async () => { throw new Error('denied'); }
-  }), /denied/);
-  await runCursorLogin('user_TEST::fixture', { home });
-  assert.equal(keychainConsent(opts), null, 'restoring a cookie cannot revive a denied grant');
-});
-
 test('cancelling queued plaintext discovery prevents a later credential write', async t => {
   const { home, credPath, cleanup } = withTempHome();
   t.after(cleanup);
@@ -657,111 +608,6 @@ test('cancelling queued plaintext discovery prevents a later credential write', 
   assert.equal(fs.existsSync(credPath), false);
 });
 
-test('Keychain imports recheck queued sign-ins and discard unstable desktop identity', async t => {
-  const { home, cleanup } = withTempHome();
-  t.after(cleanup);
-  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, '');
-  await runCursorLogin('user_TEST::fixture', { home });
-  let calls = 0;
-  const opts = {
-    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:A'),
-    runSubcommand: async () => {
-      calls++;
-      return JSON.stringify({ accountId: 'user_TEST' });
-    }
-  };
-  assert.equal(await setKeychainEnabled(true, opts), true);
-  const { withCursorLifecycle } = require('../../src/shared/providers/cursor/lifecycle');
-  const gate = Promise.withResolvers();
-  const pending = withCursorLifecycle(() => gate.promise);
-  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:B');
-  const queued = runCursorDiscover(opts);
-  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:C');
-  gate.resolve();
-  await pending;
-  assert.equal((await queued).accountId, 'user_TEST');
-  assert.equal(readCursorDesktopSignIn(opts).state, 'signed-in');
-  await runCursorDiscover(opts);
-  assert.equal(calls, 2, 'the queued import already covered C');
-
-  await setKeychainEnabled(false, opts);
-  const rotate = async () => {
-    opts.sqlite = sqliteReturning('cursor-safe-storage:v1:D');
-    return JSON.stringify({ accountId: 'user_TEST' });
-  };
-  opts.runSubcommand = rotate;
-  assert.equal(await setKeychainEnabled(true, opts), false);
-  assert.equal(keychainConsent(opts), null);
-  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
-});
-
-test('stale discovery reuses a grant refreshed by another runtime before consumption', async t => {
-  const { home, credPath, cleanup } = withTempHome();
-  t.after(cleanup);
-  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, '');
-  await runCursorLogin('user_TEST::fixture', { home });
-  let calls = 0;
-  const opts = {
-    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:A'),
-    runSubcommand: async () => {
-      calls++;
-      return JSON.stringify({ accountId: 'user_TEST' });
-    }
-  };
-  await setKeychainEnabled(true, opts);
-  const token = 'cursor-safe-storage:v1:B';
-  opts.sqlite = sqliteReturning(token);
-  const grant = path.join(path.dirname(credPath), 'token-monitor-cursor-keychain.json.' + keychainConsent(opts).generation);
-  const read = fs.readFileSync;
-  let reads = 0;
-  t.mock.method(fs, 'readFileSync', (name, ...args) => {
-    const contents = read(name, ...args);
-    // The other runtime completes B immediately after the in-lane read of A.
-    if (name === grant && ++reads === 2) {
-      const digest = require('node:crypto').createHash('sha256').update(token).digest('hex');
-      fs.writeFileSync(grant, JSON.stringify({ accountId: 'user_TEST', digest }));
-    }
-    return contents;
-  });
-  assert.equal((await runCursorDiscover(opts)).accountId, 'user_TEST');
-  assert.equal(calls, 1, 'no second Keychain request for B');
-  assert.equal(readCursorDesktopSignIn(opts).state, 'signed-in');
-});
-
-test('disabling Keychain from another process wins over a pending desktop import', async t => {
-  const { home, cleanup } = withTempHome();
-  t.after(cleanup);
-  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, '');
-  await runCursorLogin('user_TEST::fixture', { home });
-  let calls = 0;
-  const opts = {
-    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:initial'),
-    runSubcommand: async () => {
-      if (++calls === 2) {
-        require('node:child_process').execFileSync(process.execPath, ['-e',
-          "require(process.argv[1]).setKeychainEnabled(false, { home: process.argv[2], platform: 'darwin' })",
-          require.resolve('../../src/shared/providers/cursor/auth'), home]);
-      }
-      return JSON.stringify({ accountId: 'user_TEST' });
-    }
-  };
-  assert.equal(await setKeychainEnabled(true, opts), true);
-  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:rotated');
-  await runCursorDiscover(opts);
-  assert.equal(keychainConsent(opts), null);
-  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:later');
-  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
-  assert.equal(calls, 2);
-  assert.equal(await setKeychainEnabled(true, opts), true);
-  assert.equal(calls, 3);
-});
-
 test('Windows and Linux keep the browser-cookie path without a Keychain subprocess', async t => {
   const { home, cleanup } = withTempHome();
   t.after(cleanup);
@@ -771,149 +617,41 @@ test('Windows and Linux keep the browser-cookie path without a Keychain subproce
     const [file] = require('../../src/shared/providers/cursor/desktopState').cursorDesktopStateCandidates(opts);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '');
-    assert.equal(await setKeychainEnabled(true, opts), false);
     assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
   }
 });
 
-async function rotatingDesktop(t) {
-  const { home, credPath, cleanup } = withTempHome();
-  t.after(cleanup);
-  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, '');
-  await runCursorLogin('user_TEST::fixture', { home });
-  const options = {
-    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:A'),
-    runSubcommand: async () => JSON.stringify({ accountId: 'user_TEST' })
-  };
-  await setKeychainEnabled(true, options);
-  options.sqlite = sqliteReturning('cursor-safe-storage:v1:B');
-  return { options, credPath };
-}
-
-test('background rotation stays checked but cannot start another import', async t => {
-  const { options } = await rotatingDesktop(t);
-  let calls = 0;
-  options.runSubcommand = async () => {
-    calls++;
-    assert.equal(isKeychainEnabled(options), true);
-    assert.equal(keychainConsent(options), null);
-    assert.equal((await runCursorDiscover(options)).discovered, false);
-    throw new Error('denied');
-  };
-  await assert.rejects(runCursorDiscover(options), /denied/);
-  assert.equal(isKeychainEnabled(options), false);
-  assert.equal(calls, 1);
-});
-
-test('logout revokes just the linked grant before the same account is re-added', async t => {
-  const { options, credPath } = await rotatingDesktop(t);
-  const grant = keychainConsent(options);
-  await runCursorLogout({ ...options, accountId: 'other', runSubcommand: async () => {} });
-  assert.deepEqual(keychainConsent(options), grant);
-  await runCursorLogout({ ...options, accountId: 'user_TEST', runSubcommand: async () => fs.unlinkSync(credPath) });
-  assert.equal(fs.existsSync(path.join(path.dirname(credPath), 'token-monitor-cursor-keychain.json')), false);
-  await runCursorLogin('user_TEST::new', options);
-  assert.equal(keychainConsent(options), null);
-});
-
-test('a manual login after external removal cannot revive the old grant', async t => {
-  const { options, credPath } = await rotatingDesktop(t);
-  fs.unlinkSync(credPath);
-  await runCursorLogin('user_TEST::new', options);
-  assert.equal(keychainConsent(options), null);
-});
-
-test('Cursor sync shares its budget with desktop import and lifecycle queueing', async t => {
-  const { options } = await rotatingDesktop(t);
-  const budgets = [];
-  await runCursorSync({ ...options, discover: true, timeoutMs: 5000, runSubcommand: async ([cmd], opts) => {
-    budgets.push(opts.timeoutMs);
-    if (cmd === 'import-desktop') {
-      await new Promise(resolve => setTimeout(resolve, 20));
-      return JSON.stringify({ accountId: 'user_TEST' });
-    }
-    return JSON.stringify({ synced: true });
-  } });
-  assert.equal(budgets.length, 2);
-  assert.ok(budgets[0] <= 5000 && budgets[1] < budgets[0]);
-  const blocked = runCursorLogout({ ...options, runSubcommand: () => new Promise(resolve => setTimeout(resolve, 40)) });
-  await assert.rejects(runCursorSync({ ...options, discover: true, timeoutMs: 5 }), { syncFailureStage: 'timeout' });
-  await blocked;
-});
-
-test('logout in another runtime revokes a claimed grant even if the CLI saves the account again', async t => {
-  const { options, credPath } = await rotatingDesktop(t);
-  const saved = fs.readFileSync(credPath);
-  options.runSubcommand = async () => {
-    require('node:child_process').execFileSync(process.execPath, ['-e', `
-      const auth = require(process.argv[1]);
-      const opts = { home: process.argv[2], platform: 'darwin' };
-      require('node:assert/strict').equal(auth.isKeychainEnabled(opts), true);
-      auth.runCursorLogout({ ...opts, accountId: 'user_TEST',
-        runSubcommand: async () => require('node:fs').unlinkSync(auth.credentialsPath(opts.home)) });
-    `, require.resolve('../../src/shared/providers/cursor/auth'), options.home]);
-    fs.writeFileSync(credPath, saved);
-    return JSON.stringify({ accountId: 'user_TEST' });
-  };
-  assert.equal((await runCursorDiscover(options)).discovered, false);
-  assert.equal(isKeychainEnabled(options), false);
-  assert.equal(keychainConsent(options), null);
-});
-
-test('a second runtime sees the first manual Keychain prompt and cannot replace it', async t => {
+test('headless sync never imports encrypted credentials, even after an authorized login changes', async t => {
   const { home, cleanup } = withTempHome();
   t.after(cleanup);
-  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
+  const auth = require('../../src/shared/providers/cursor/auth');
+  const options = { home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:new') };
+  const [file] = auth.cursorDesktopStateCandidates(options);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, '');
-  const token = 'cursor-safe-storage:v1:first';
-  const options = { home, platform: 'darwin', sqlite: sqliteReturning(token) };
-  const attempt = async () => {
-    const auth = require(process.argv[1]);
-    let prompts = 0;
-    const opts = {
-      home: process.argv[2], platform: 'darwin', sqlite: sqliteReturning(process.argv[3]),
-      runSubcommand: async () => {
-        prompts++;
-        return JSON.stringify({ accountId: 'user_TEST' });
-      }
-    };
-    const enabled = auth.isKeychainEnabled(opts);
-    const usable = Boolean(auth.keychainConsent(opts));
-    await auth.setKeychainEnabled(true, opts);
-    process.stdout.write(JSON.stringify({ enabled, usable, prompts }));
-  };
-  options.runSubcommand = async () => {
-    const result = require('node:child_process').execFileSync(process.execPath, ['-e',
-      `${sqliteReturning.toString()}; (${attempt.toString()})()`,
-      require.resolve('../../src/shared/providers/cursor/auth'), home, token]);
-    assert.deepEqual(JSON.parse(result), { enabled: true, usable: false, prompts: 0 });
-    return JSON.stringify({ accountId: 'user_TEST' });
-  };
   await runCursorLogin('user_TEST::fixture', { home });
-  assert.equal(await setKeychainEnabled(true, options), true);
-  assert.equal(keychainConsent(options).accountId, 'user_TEST');
+  const { id, createdAt } = readActiveAccount({ home });
+  fs.writeFileSync(auth.consentPath(options), JSON.stringify({ accountId: id, createdAt, digest: 'a'.repeat(64) }));
+  const commands = [];
+  const runSubcommand = async args => {
+    commands.push(args);
+    return JSON.stringify({ synced: true });
+  };
+  await runCursorSync({ ...options, discover: true, runSubcommand });
+  let notifications = 0;
+  await runCursorSync({ ...options, discover: true, runSubcommand, onCursorLoginChanged(...args) {
+    assert.deepEqual(args, []);
+    notifications++;
+  } });
+  assert.equal(notifications, 1);
+  assert.equal(commands.length, 2);
+  for (const args of commands) assert.deepEqual(args.slice(0, 3), ['sync', '--json', '--stored-only']);
+  assert.equal(keychainConsent(options).accountId, id);
 });
 
-test('manual Keychain prompts release their claim on failure or revocation and allow retry', async t => {
-  const { options } = await rotatingDesktop(t);
-  await setKeychainEnabled(false, options);
-  await assert.rejects(setKeychainEnabled(true, {
-    ...options, runSubcommand: async () => { throw new Error('timed out'); }
-  }), /timed out/);
-  assert.equal(isKeychainEnabled(options), false);
-  assert.equal(await setKeychainEnabled(true, {
-    ...options,
-    runSubcommand: async () => {
-      require('node:child_process').execFileSync(process.execPath, ['-e',
-        "require(process.argv[1]).setKeychainEnabled(false, { home: process.argv[2], platform: 'darwin' })",
-        require.resolve('../../src/shared/providers/cursor/auth'), options.home]);
-      return JSON.stringify({ accountId: 'user_TEST' });
-    }
-  }), false);
-  assert.equal(isKeychainEnabled(options), false);
-  assert.equal(keychainConsent(options), null);
-  assert.equal(await setKeychainEnabled(true, options), true);
+test('Cursor sync includes lifecycle queueing in its timeout', async () => {
+  const blocked = runCursorLogout({ accountId: 'test', runSubcommand: () => new Promise(resolve => setTimeout(resolve, 40)) });
+  await assert.rejects(runCursorSync({ timeoutMs: 5, runSubcommand: async () => assert.fail('expired sync') }),
+    { syncFailureStage: 'timeout' });
+  await blocked;
 });
