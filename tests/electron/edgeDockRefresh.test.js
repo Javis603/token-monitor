@@ -11,7 +11,7 @@ const { createStatsPublicationBatcher, createRendererSnapshots } = require('../.
 const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const refreshSource = main.slice(main.indexOf('let manualStatsRefreshInFlight ='), main.indexOf('function managedPricingSidecarPath('));
 const dockSource = main.slice(main.indexOf('function configuredDockItemLists('), main.indexOf('function edgeDockShowsLiveRate('))
-  + main.slice(main.indexOf('// Only ranges without a matching local snapshot'), main.indexOf('// Hand cells to the controller'));
+  + main.slice(main.indexOf('// Only ranges without a matching local snapshot'), main.indexOf('const dockSessionExpiry ='));
 const pushSource = main.slice(main.indexOf('function sendPush('), main.indexOf('function statsHistoryRevision('));
 
 function deferred() {
@@ -47,9 +47,12 @@ function fixture() {
     electronPresentationStats: (stats) => stats,
     desktopQuotaStats: stats => stats,
     syncPluginQuotaSurfaceDemand() {},
-    edgeDockController: { isRunning: () => true },
+    edgeDockController: {
+      isRunning: () => true, setAppearance() {}, sync() {},
+      setCells(cells) { context.dockStats = cells.stats; context.dockPeriods = cells.derivedPeriods; }
+    },
     notchController: null,
-    pushEdgeDockCells: (cells) => { context.dockStats = cells.stats; context.dockPeriods = cells.derivedPeriods; },
+    dockSessionExpiry: { schedule() {} },
     buildEdgeDockCells: (stats, options) => ({ stats, derivedPeriods: options.derivedPeriods }),
     EDGE_DOCK_DERIVED_PERIODS: ['yesterday', 'week', 'last7', 'last30'],
     fixedPeriodRangesApi: {
@@ -441,9 +444,8 @@ test('dock re-projections keep manual stats through settings updates but never a
     screenUiSuspended: false,
     canUseEdgeDock: () => true,
     syncNotch() {},
-    ensureEdgeDockController: () => ({ setAppearance() {}, sync() {} }),
-    edgeDockAppearance: () => ({}),
-    scheduleSessionExpiry() {}
+    ensureEdgeDockController: () => context.edgeDockController,
+    edgeDockAppearance: () => ({})
   });
   vm.runInNewContext(syncSource, context);
   context.syncDockSurfaces({});
@@ -454,10 +456,9 @@ test('dock re-projections keep manual stats through settings updates but never a
   limits.resolve();
 });
 
-test('forecast completion and session expiry re-project the manually refreshed dock source', async () => {
+test('forecast completion and session expiry re-project the manually refreshed dock source', async t => {
   const { context, usage, limits } = fixture();
   const forecast = deferred();
-  const timers = [];
   context.latestStats = { updatedAt: 'old' };
   context.settings.codexResetForecastEnabled = true;
   context.codexResetForecastClient = { getForecast: () => forecast.promise };
@@ -466,19 +467,12 @@ test('forecast completion and session expiry re-project the manually refreshed d
   forecast.resolve({ status: 'ready' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(context.dockStats, context.localStats, 'forecast completion must retain the manual snapshot');
-  Object.assign(context, {
-    Date,
-    edgeDockSessionExpiryTimer: null,
-    edgeDockLastCells: [{ metric: 'sessions', runningExpiresAt: Date.now() + 1000 }],
-    EDGE_DOCK_EXPIRY_FLOOR_MS: 20,
-    setTimeout: (callback) => { timers.push(callback); return timers.length; },
-    clearTimeout() {}
-  });
-  const schedulerSource = main.slice(main.indexOf('function edgeDockNextSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
-  vm.runInNewContext(schedulerSource, context);
-  context.scheduleSessionExpiry();
-  assert.equal(timers.length, 1);
-  timers[0]();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const { createDockSessionExpiry } = require('../../src/electron/edgeDock/sessionExpiry.mts');
+  const expiry = createDockSessionExpiry(context.repaintDockSurfaces);
+  context.dockStats = null;
+  expiry.schedule(Date.now(), { dock: [{ metric: 'sessions', runningExpiresAt: Date.now() + 1000 }] });
+  t.mock.timers.tick(1050);
   assert.equal(context.dockStats, context.localStats, 'session expiry must retain the manual snapshot');
   limits.resolve();
 });

@@ -167,9 +167,9 @@ test('Notch stats projection reads only active surface metadata and preserves sa
   let available = [{ ref, title: 'CPU', icon: 'activity' }], result;
   const context = { settings: {}, desktopQuotaStats: s => s, pluginRuntime: { manager: { list() { throw new Error('full catalog on stats push'); }, surfaceCatalog: surface => { assert.equal(surface, 'notch'); return available; } } },
     edgeDockCellsFor: () => [], notchPanelItems: () => [], notchDataFor: () => ({ panel: { pluginPages: [ref, 'missing/view'] } }),
-    notchHistory: { read: () => null }, hubModeGeneration: 0, notchController: { setData: data => { result = data; } }, scheduleSessionExpiry() {} };
+    notchHistory: { read: () => null }, hubModeGeneration: 0, notchController: { setData: data => { result = data; } } };
   vm.createContext(context);
-  vm.runInContext('let notchLastCells;\n' + source('main.js', 'function pushNotchCells(', '\n// The soonest'), context);
+  vm.runInContext(source('main.js', 'function pushNotchCells(', '\nfunction ensureEdgeDockController('), context);
   context.pushNotchCells({});
   assert.equal(JSON.stringify(result.panel.pluginPages), JSON.stringify([ref]));
   assert.equal(result.panel.pluginCatalog[ref].title, 'CPU');
