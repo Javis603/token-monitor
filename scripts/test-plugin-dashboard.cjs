@@ -150,6 +150,8 @@ export function activate({ ui }) {
     const point = await js(`(() => { const r = ${trigger}.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
     dash.webContents.sendInputEvent({ type: 'mouseMove', ...point });
     await wait(selectHint);
+    await wait("kitNode('.tm-ui-tooltip:popover-open.content-blur-surface') && document.querySelector('#dashShell.content-blur-source') !== null");
+    await js("kitNode('.tm-ui-tooltip:popover-open').getAnimations().map(a => a.finish()).length");
     await capture('kit-select-hover');
     dash.webContents.sendInputEvent({ type: 'mouseMove', x: 5, y: 5 });
     await wait('!' + selectHint);
@@ -162,16 +164,46 @@ export function activate({ ui }) {
     await js(`${trigger}.blur()`);
     await wait('!' + selectHint);
     await capture('kit-dark');
-    for (const selector of ['.tm-ui-radio:checked + span', '.tm-ui-table th']) {
-      assert.match(await js(`getComputedStyle(kitNode('${selector}')).backgroundColor`), /^rgba\(.*, 0\.\d+\)$/);
-    }
+    await wait("!document.querySelector('#dashShell.content-blur-source')");
+    const compareStyles = async (kit, native, properties) => {
+      const readStyles = selector => js(`(() => {
+        const style = getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
+        return Object.fromEntries(${JSON.stringify(properties)}.map(key => [key, style[key]]));
+      })()`);
+      assert.deepEqual(await readStyles(kit), await readStyles(native), kit);
+    };
+    await compareStyles('.tm-ui-card', '.dash-glass-card', ['backgroundColor', 'borderColor', 'borderRadius', 'padding']);
+    await compareStyles('.tm-ui-title', '.dash-section-title', ['fontWeight', 'fontSize', 'letterSpacing', 'opacity']);
+    await compareStyles('.tm-ui-radio:checked + span', '#periodSelect .seg-indicator', ['backgroundColor', 'boxShadow', 'borderColor']);
+    await compareStyles('.tm-ui-search', '#dashTrendFilterSearch', ['padding', 'backgroundColor', 'borderRadius']);
+    assert.equal(await js("getComputedStyle(kitNode('.tm-ui-table th')).backgroundColor"), 'rgba(0, 0, 0, 0)');
     dash.webContents.send('appearance:nativeMaterial', { colorScheme: 'light' });
     await wait("getComputedStyle(document.documentElement).colorScheme === 'light'");
     await js("document.documentElement.style.background = 'linear-gradient(120deg, #f6f9fb, #dce9fb 35%, #f8f6f1)'");
     await capture('kit-light');
+    await js("kitNode('.tm-ui-search').focus()");
+    await wait(inputHint);
+    await js("kitNode('.tm-ui-tooltip:popover-open').getAnimations().map(a => a.finish()).length");
+    await capture('kit-tooltip-light');
+    await js("document.getElementById('dashTooltip').showPopover()");
+    const material = ['backgroundColor', 'backgroundImage', 'boxShadow', 'borderColor', 'borderRadius',
+      'backdropFilter', 'padding', 'fontSize', 'lineHeight', 'color', 'transitionDuration'];
+    await compareStyles('.tm-ui-tooltip:popover-open', '#dashTooltip', material);
+    for (const mode of ['flat', 'native-high-contrast', 'native-reduced-transparency', 'native-material-opaque']) {
+      const root = mode === 'flat' ? 'document.body' : 'document.documentElement';
+      await js(`${root}.classList.add('${mode}')`);
+      await compareStyles('.tm-ui-tooltip:popover-open', '#dashTooltip', material);
+      if (mode !== 'native-high-contrast') {
+        assert.equal(await js("getComputedStyle(kitNode('.tm-ui-tooltip:popover-open')).backgroundImage"), 'none');
+      }
+      await js(`${root}.classList.remove('${mode}')`);
+    }
+    await js("document.getElementById('dashTooltip').hidePopover(); kitNode('.tm-ui-search').blur()");
+    await wait('!' + inputHint);
     await js("document.documentElement.dataset.reduceMotion = 'on'; kitNode('.tm-ui-card').style.width = '320px'");
     assert.ok(await js("kitNode('.tm-ui-card').scrollWidth <= kitNode('.tm-ui-card').clientWidth"));
     assert.ok(await js("parseFloat(getComputedStyle(kitNode('.tm-ui-caption')).transitionDuration) < .001"));
+    assert.ok(await js("parseFloat(getComputedStyle(kitNode('.tm-ui-tooltip')).transitionDuration) < .001"));
     await capture('kit-narrow');
     await js("kitNode('.tm-ui-search').value = 'missing'; kitNode('.tm-ui-search').dispatchEvent(new Event('input'))");
     await wait("kitNode('.tm-ui-empty')?.textContent === 'No projects'");
@@ -192,6 +224,20 @@ export function activate({ ui }) {
         icon.getAttribute('aria-label') === 'Reset' && status.getAttribute('role') === 'status' &&
         status.textContent === 'Saving' && group.scrollWidth <= group.clientWidth;
     })()`));
+    // The settings host normally stretches form fields to the panel width.
+    const sizes = await js(`(() => {
+      const ui = TokenMonitorPluginUiKit.create(document);
+      const panel = document.createElement('div');
+      panel.className = 'settings-panel';
+      const toggle = ui.toggle({ label: 'Test' });
+      const periods = ui.segmentedControl({ label: 'Period', options: [{ label: 'Day', value: 'day' }] });
+      panel.append(toggle, periods);
+      kitNode('.tm-ui-card').append(panel);
+      return [getComputedStyle(toggle).display, toggle.querySelector('input').offsetWidth, periods.querySelector('input').offsetWidth];
+    })()`);
+    assert.equal(sizes[0], 'flex');
+    assert.ok(sizes[1] > 0 && sizes[1] < 34);
+    assert.equal(sizes[2], 1);
     await manage("tokenMonitor.plugins.setEnabled('dashboard-test', false)");
     await wait("!document.querySelector('.tm-ui-card, .tm-ui-tooltip')");
   }

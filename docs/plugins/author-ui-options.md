@@ -129,7 +129,7 @@ export function mount(container, { ui }) {
 - `searchInput({ label, placeholder, value })` and `slider({ label, min, max, step, value })` return inputs. `toggle({ label, checked })` returns a label containing a checkbox. Read `event.target.checked` on change. These controls and `button({ label, onClick })` accept `disabled`.
 - `tooltip(target, message)` links a focusable control to a hint popover. Append both nodes in the same view. Hover or focus shows the hint. Keep essential information in a visible label.
 - `table({ label, columns, rows, empty })` wraps a semantic table in a horizontal scroller. Pass arrays of cell values or nodes. Columns support a label node, numeric alignment and an optional `sort` value for `aria-sort`. Supply a button and reorder the rows yourself for interactive sorting.
-- `chart({ label, width, height })` creates a responsive SVG image with a logical viewBox. Append SVG elements using `document.createElementNS(svg.namespaceURI, tag)`. Lines use the divider color, polylines and points use the chart color, and text uses theme contrast. Supply scales, data and an accessible summary or equivalent table.
+- `chart({ label, width, height })` creates a responsive SVG image with a logical viewBox. Append SVG elements using `document.createElementNS(svg.namespaceURI, tag)`. Lines and labels use Dashboard grid and axis styles. Polylines and points use the chart color. Supply scales, data and an accessible summary or equivalent table.
 
 ### Settings and feedback
 
