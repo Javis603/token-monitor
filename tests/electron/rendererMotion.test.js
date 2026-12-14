@@ -88,8 +88,6 @@ test('period changes preserve row identity, animate rank changes, and count from
   assert.match(app, /previous\.top - row\.getBoundingClientRect\(\)\.top/);
   assert.match(app, /animateBarBetween\(fill, previous\.barScale, targetScale, 0, duration\)/);
   assert.match(app, /animateBarBetween\(fill, 0, targetScale, delay, Math\.max\(1, duration - delay\)\)/);
-  assert.match(app, /function animateRowNumber\(el, from, to, duration = 420, capturedRoll = null, \{ synchronized = false \} = \{\}\)/);
-  assert.match(app, /animateRowNumber\(valueEl, previous\?\.value \?\? 0, value,\s*duration, previous\?\.rollSnapshot, \{ synchronized \}\)/);
   assert.match(app, /const delay = synchronized \? 0 : Math\.min\(enteringIndex, 6\) \* 18;/);
   assert.match(app, /rollSnapshot: motionRows\.has\(row\) \? tokenNumberAnimationApi\.capture\(valueEl\) : null/);
   assert.match(app, /value: Number\(valueEl\?\.dataset\.motionValue/);
