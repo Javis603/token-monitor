@@ -27,7 +27,14 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
   if (watch.clients?.includes('antigravity')) fs.mkdirSync(path.dirname(catalog), { recursive: true });
   t.mock.method(os, 'homedir', () => dir);
   const watcher = Object.assign(new EventEmitter(), { close() {} });
-  t.mock.method(require('../../src/shared/fileWatcher'), 'watch', () => watcher);
+  /** @type {{ignored?: (file: string, stats: object) => boolean}} */
+  let watcherOptions = {};
+  /** @param {string[]} _dirs @param {typeof watcherOptions} options */
+  function openWatcher(_dirs, options) {
+    watcherOptions = options;
+    return watcher;
+  }
+  t.mock.method(require('../../src/shared/fileWatcher'), 'watch', openWatcher);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   /** @type {string[]} */
   const updates = [];
@@ -75,9 +82,41 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
     setPublicationFailure(value) { rejectPublication = value; },
     change(file = path.join(projects, 'one.jsonl')) { tokens++; watcher.emit('all', 'change', file); },
     catalogWrite() { watcher.emit('all', 'change', `${catalog}-wal`); },
+    discoverWrite() {
+      tokens++;
+      const file = path.join(projects, 'one.jsonl');
+      const stats = { isFile: () => true, mtimeMs: Date.now() };
+      watcherOptions.ignored?.(file, stats);
+      watcherOptions.ignored?.(file, stats);
+      watcher.emit('ready');
+    },
     interval() { t.mock.timers.tick(600000); }
   };
 }
+
+test('a write discovered during watcher startup waits for the next Smart check and targets its client', async t => {
+  const f = await smart(t);
+  f.discoverWrite();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 1);
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 2);
+  assert.deepEqual(f.scans.slice(3), ['claude']);
+});
+
+test('Live picks up a startup write once through its normal debounce', async t => {
+  const f = await smart(t, { watchEnabled: true });
+  f.discoverWrite();
+  t.mock.timers.tick(1000);
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 1);
+  t.mock.timers.tick(1000);
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 2);
+  assert.deepEqual(f.scans.slice(3), ['claude']);
+});
 
 test('a failed idle refresh cannot start polling when only interval gating is enabled', async t => {
   const f = await smart(t, { watchEnabled: false });

@@ -3696,6 +3696,8 @@ function startCollector(options) {
     try {
       const host = createWatcherHost(
         {
+          // The first usage scan runs concurrently with child startup.
+          watchSinceMs: Date.now(),
           dirs,
           usageDirs,
           activitySources,
