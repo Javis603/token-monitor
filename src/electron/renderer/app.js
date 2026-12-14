@@ -16087,18 +16087,19 @@ function migratePinnedSessionAliases(rows) {
   if (Array.from(pendingSettingsPatches).some((patch) => Object.hasOwn(patch, 'pinnedSessions'))) return false;
   const current = effectivePinnedKeys('pinnedSessions');
   if (current.length === 0) return false;
-  let candidateRows = rows;
+  const initialMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, rows);
   const hasUnmatched = current.some((saved) => !rows.some((row) => row?.pinKey && rowPinPreferencesApi.isRowPinned([saved], row)));
-  const monthPeriod = hasUnmatched && state.period !== 'month' ? state.stats?.periods?.month : null;
+  const monthPeriod = (initialMigration.changed || hasUnmatched) && state.period !== 'month' ? state.stats?.periods?.month : null;
+  let nextMigration = initialMigration;
   if (monthPeriod?.sessions) {
     const monthOptions = { ...sessionPresentationOptions(), nativeSessions: state.stats?.nativeSessions?.month || {} };
     const monthRows = sessionRowsApi.groupSessionRows(
       sessionRowsApi.sessionRowsForPeriod(monthPeriod, monthOptions),
       { ...monthOptions, sortBy: state.sessionSort }
     );
-    candidateRows = [...rows, ...monthRows];
+    nextMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, [...monthRows, ...rows]);
   }
-  const { next, changed } = rowPinPreferencesApi.migratePinnedRowKeys(current, candidateRows);
+  const { next, changed } = nextMigration;
   if (!changed) return false;
   const attemptKey = JSON.stringify([current, next]);
   if (failedPinnedSessionMigration === attemptKey) return false;

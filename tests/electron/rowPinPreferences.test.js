@@ -793,6 +793,9 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   state.stats = { periods: { month: { sessions: splitSessions } } };
   state.settings.pinnedSessions = ['session:codex:a'];
   assert.equal(vmCtx.migratePinnedSessionAliases(rawTodayRows), false);
+  // Even when Today contains only unconflicted codex:a (matching T-split), Month conflict preserves session:codex:a.
+  const todayOnlySplitA = sessionListRows(sessionRowsForPeriod({ sessions: { 'codex:a': splitSessions['codex:a'] } }), { sortBy: 'tokens' });
+  assert.equal(vmCtx.migratePinnedSessionAliases(todayOnlySplitA), false);
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), ['session:codex:a']);
   assert.equal(saves.length, 0);
 
