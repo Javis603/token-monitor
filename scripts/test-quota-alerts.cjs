@@ -12,7 +12,7 @@ fixtureApp.version = '0.82.0';
 const { createPluginRuntime, registerPluginScheme } = require('../src/electron/plugins/runtime');
 const root = path.resolve(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-quota-alerts-ui-'));
-const evidence = path.join(root, 'artifacts/quota-alerts/0.1.0');
+const evidence = process.env.TM_PLUGIN_EVIDENCE || path.join(root, 'artifacts/quota-alerts', require('../plugins/quota-alerts/manifest.json').version);
 const archive = path.join(scratch, 'quota-alerts.tmplugin');
 require('./build-plugin-package').main([path.join(root, 'plugins/quota-alerts'), archive]);
 app.setPath('userData', path.join(scratch, 'profile'));
@@ -84,6 +84,11 @@ app.whenReady().then(async () => {
   const fixtureHtml = path.join(scratch, 'settings.html');
   fs.writeFileSync(fixtureHtml, '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Quota settings fixture</title></head><body style="font:14px system-ui;color:#eee;background:#24272c"><main id="mount"></main></body></html>');
   await control.loadFile(fixtureHtml); control.setSize(520, 820); control.show();
+  const renderer = path.join(root, 'src/electron/renderer');
+  for (const file of ['styles.css', 'pluginViews.css']) {
+    await control.webContents.insertCSS(fs.readFileSync(path.join(renderer, file), 'utf8'));
+  }
+  await js(fs.readFileSync(path.join(renderer, 'pluginUiKit.js'), 'utf8') + ';void 0');
   await js(fs.readFileSync(path.join(root, 'src/electron/renderer/pluginUi.js'), 'utf8'));
   await js(`window.fixtureHost=TokenMonitorPluginUi.createHost({document,window,bridge:tokenMonitorTrustedPlugins,onError:error=>console.error(error.message)});
     tokenMonitor.plugins.setDemand('settings',['quota-alerts/panel']);
@@ -98,12 +103,16 @@ app.whenReady().then(async () => {
   assert.equal(await js("document.querySelector('[name=lowQuota]').getAttribute('role')"), 'switch');
   assert.equal(await js("document.querySelectorAll('.qa-settings input').length"), 3);
   assert.equal(await js("document.querySelectorAll('.qa-settings button').length"), 1);
+  assert.equal(await js("document.querySelectorAll('.tm-ui-settings .tm-ui-row .settings-switch').length"), 2);
+  assert.equal(await js("getComputedStyle(document.querySelector('[name=lowQuota]')).width"), '34px');
+  assert.equal(await js("document.querySelector('.tm-ui-row .tm-ui-input').max"), '99');
   await screenshot('before.png');
   assert.equal(await js("document.querySelector('[data-channel=os]').disabled"), false);
   const beforeTest = await js("tokenMonitorTrustedPlugins.call('quota-alerts','preferences.get')");
   await js("document.querySelector('[data-channel=os]').click()");
   await waitFor(() => notices.length === 1, 'manual test with both automatic alerts off');
   await waitFor(() => js("document.querySelector('[data-channel=os]').disabled===false"), 'manual test completion');
+  assert.equal(await js("document.querySelector('.qa-feedback').dataset.state"), 'success');
   assert.deepEqual(await js("tokenMonitorTrustedPlugins.call('quota-alerts','preferences.get')"), beforeTest);
   record('manual test works with both alerts off and does not change preferences');
   await js("document.querySelector('[name=lowQuota]').click()");
@@ -115,6 +124,8 @@ app.whenReady().then(async () => {
   for (const [locale, dictionary] of Object.entries(messages)) {
     await js(`document.documentElement.lang=${JSON.stringify(locale)}`);
     await waitFor(() => js(`document.querySelector('[name=recovery]').parentElement.textContent.includes(${JSON.stringify(dictionary.recovery)})`), locale);
+    await waitFor(() => js(`document.querySelector('.qa-feedback').textContent === ${JSON.stringify(dictionary.saved)}`), locale + ' saved feedback');
+    await pause(100);
     await screenshot(`locale-${locale}.png`);
   }
   await js("document.documentElement.lang='en'");

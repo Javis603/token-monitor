@@ -8,6 +8,7 @@
   if (root) root.TokenMonitorPluginUi = api;
 })(typeof window !== 'undefined' ? window : null, function createApi() {
   function createHost({ document, window, bridge, services = {}, importModule = url => import(url), onError = () => {}, onLoaded = () => {} }) {
+    const ui = window.TokenMonitorPluginUiKit?.create(document);
     const owners = new WeakMap(), drains = new WeakMap(), requests = new WeakMap();
     const modules = new Map(), mounts = new Map(), blocked = new Set(), jobs = new Map(), failures = new Map();
     let disposed = false;
@@ -46,7 +47,7 @@
         let latestData = descriptor.data, released = false;
         cleanup.push(() => { released = true; });
         const ctx = {
-          ...services, pluginId: descriptor.pluginId,
+          ...services, ui, pluginId: descriptor.pluginId,
           host: { call: (method, args) => bridge.host(descriptor.pluginId, method, args) },
           data: {
             query: query => bridge.host(descriptor.pluginId, 'data.query', query),
@@ -106,7 +107,7 @@
       return modules.get(key);
     }
     function context(record) {
-      return { ...record.context, viewId: record.descriptor.id, ref: record.descriptor.ref,
+      return { ...record.context, ui, viewId: record.descriptor.id, ref: record.descriptor.ref,
         data: record.descriptor.data, container: record.container, headerActions: record.headerActions };
     }
     function update(record) {

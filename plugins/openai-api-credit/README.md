@@ -52,7 +52,7 @@ Import a newer package through **Settings → Plugins** and review the update. N
 To build from the repository root, choose an output path that does not already exist:
 
 ```sh
-node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.0.tmplugin
+node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.1.tmplugin
 ```
 
 ## License

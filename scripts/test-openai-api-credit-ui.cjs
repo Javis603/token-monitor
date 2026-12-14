@@ -21,7 +21,7 @@ const evidence = process.env.TM_PLUGIN_EVIDENCE || scratch;
 
 const fixtureDir=path.join(scratch,'source');
 fs.cpSync(path.join(root,'plugins/openai-api-credit'),fixtureDir,{recursive:true});
-const fixturePackage=path.join(scratch,'openai-api-credit-0.1.0.tmplugin');
+const fixturePackage=path.join(scratch,'openai-api-credit.tmplugin');
 const packaged=require('../src/electron/plugins/package').packageDirectory(fixtureDir);
 fs.writeFileSync(fixturePackage,packaged.bytes);console.log('Tested package SHA-256:',packaged.hash);
 let responseStatus=200,requests=0,copiedText;
@@ -106,11 +106,14 @@ app.whenReady().then(async () => {
   };
   const saved=()=>`${credentialBox}.querySelector('[role=status]').textContent===t('plugins.credentials.valid')`;
   await showSettings();
+  await waitFor(`${moduleBox}.querySelector('.tm-ui-row [data-openai-mode] + .select-control-trigger')`, 'kit display picker');
+  assert.ok(await js(`!!${moduleBox}.querySelector('.tm-ui-field .tm-ui-input[readonly]')`));
   assert.equal(await js(`${credentialBox}.querySelector('[data-credential-action=clear]').hidden`),true,'empty state has no clear action');
   assert.equal(await js(`${moduleBox}.querySelector('[data-openai-reload]').hidden`),true,'no routine display reload action');
   await js(`(async()=>{const current=await tokenMonitorTrustedPlugins.host('openai-api-credit','settings.get');await tokenMonitorTrustedPlugins.host('openai-api-credit','settings.update',{schemaVersion:current.schemaVersion,expectedRevision:current.revision,patch:{displayMode:'balance'}});const select=${moduleBox}.querySelector('[data-openai-mode]');select.value='balance';select.dispatchEvent(new Event('change'));})()`);
   await waitFor(`${moduleBox}.textContent.includes('設定已在另一個介面更新')`,'real settings revision conflict');
   assert.equal(await js(`${moduleBox}.querySelector('[data-openai-reload]').hidden`),false);
+  assert.ok(await js(`!!${moduleBox}.querySelector('.tm-ui-feedback[data-state=error]')`));
   assert.equal(await js(`${moduleBox}.querySelector('[data-openai-mode]').value`),'balance','conflict retains draft');
   await js(`${moduleBox}.querySelector('[data-openai-reload]').click()`);
   await waitFor(`${moduleBox}.querySelector('[data-openai-reload]').hidden`,'reload recovers and disappears');
@@ -131,7 +134,7 @@ app.whenReady().then(async () => {
   await capture('openai-manual-empty.png');
   const guide=`${moduleBox}.querySelector('[data-openai-setup]')`;
   assert.equal(await js(`${guide}.querySelectorAll('strong').length`),4,'four short native steps');
-  assert.equal(await js(`${guide}.className`),'settings-note');
+  assert.ok(await js(`${guide}.matches('.settings-note.tm-ui-note')`));
   assert.equal(await js(`${moduleBox}.querySelectorAll('details').length`),0,'no separate help disclosure');
   assert.equal(await js(`${moduleBox}.querySelector('[data-openai-url]').readOnly`),true,'public billing address can be selected without editing');
   assert.deepEqual(await js(`[...${guide}.querySelectorAll('code')].map(node=>node.textContent)`),

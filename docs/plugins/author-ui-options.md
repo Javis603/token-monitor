@@ -94,6 +94,67 @@ Use any bundled CSS, DOM and canvas implementation. Optional host variables incl
 
 The renderer has no Node integration. Use `ctx.backend.call` for network/files/compute. The backend has the OS user's authority; moving a request there is not an isolation guarantee. Bundle dependencies ahead of time, include every asset in `files`, and use CSS files rather than inline script execution. See [package limits and installation](distribution-design.md#package-format).
 
+## Desktop plugin UI kit
+
+Desktop renderer modules share the same optional `ui` object in `activate(ctx)`, `mount(container, context)` and `update(context)`. Check for `context.ui` if supporting older releases. The kit returns ordinary DOM nodes, so existing CSS and event handlers can coexist with it. Supply localized labels. Strings render as text. Append returned nodes inside your view and remove them with the view. Native tray menus and backend code have no DOM.
+
+```js
+export function mount(container, { ui }) {
+  const options = [{ value: 'week', label: 'Week' }, { value: 'month', label: 'Month' }];
+  const period = ui.segmentedControl({ label: 'Period', options, value: 'week' });
+  const search = ui.searchInput({ label: 'Search projects' });
+  const clear = ui.button({ label: 'Clear', onClick() { search.value = ''; render(); } });
+  const actions = ui.toolbar(period, search, clear, ui.tooltip(clear, 'Clear search'));
+  const content = document.createElement('div');
+  const card = ui.card({ title: 'Usage', actions, content });
+  const projects = [{ name: 'Desktop', week: 25, month: 80 }];
+  function render() {
+    const key = period.querySelector(':checked').value;
+    const rows = projects.filter(p => p.name.includes(search.value)).map(p => [p.name, p[key]]);
+    content.replaceChildren(ui.table({
+      label: 'Project usage', columns: [{ label: 'Project' }, { label: 'Tokens', numeric: true }],
+      rows, empty: 'No matching projects'
+    }));
+  }
+  period.addEventListener('change', render);
+  search.addEventListener('input', render);
+  render();
+  container.append(card);
+  return { dispose() { card.remove(); } };
+}
+```
+
+- `toolbar(...nodes)` wraps controls. `card({ title, actions, content })` accepts optional header text, actions and body content. `emptyState(message)` creates a status area.
+- `segmentedControl({ label, options, value })` returns a labelled group of native radios with arrow-key navigation. `select({ label, options, value, disabled })` returns a single select. Use unique string values and `{ value, label, disabled? }` options. Select options can also have a description.
+- `searchInput({ label, placeholder, value })` and `slider({ label, min, max, step, value })` return inputs. `toggle({ label, checked })` returns a label containing a checkbox. Read `event.target.checked` on change. These controls and `button({ label, onClick })` accept `disabled`.
+- `tooltip(target, message)` links a focusable control to a hint popover. Append both nodes in the same view. Hover or focus shows the hint. Keep essential information in a visible label.
+- `table({ label, columns, rows, empty })` wraps a semantic table in a horizontal scroller. Pass arrays of cell values or nodes. Columns support a label node, numeric alignment and an optional `sort` value for `aria-sort`. Supply a button and reorder the rows yourself for interactive sorting.
+- `chart({ label, width, height })` creates a responsive SVG image with a logical viewBox. Append SVG elements using `document.createElementNS(svg.namespaceURI, tag)`. Lines and labels use Dashboard grid and axis styles. Polylines and points use the chart color. Supply scales, data and an accessible summary or equivalent table.
+
+### Settings and feedback
+
+Use the same controls in plugin settings and quota module views. The host still manages credentials through `ctx.native.credentials`. On releases without `ui`, provide a plain DOM fallback if your manifest supports those versions.
+
+```js
+const group = ui.settingsGroup({ title: 'Alerts', description: 'Choose when to notify.' });
+const enabled = ui.switch({ checked: true });
+const threshold = ui.input({ type: 'number', min: 1, max: 99, step: 1, value: 10 });
+const status = ui.feedback();
+const retry = ui.button({ label: 'Retry', onClick: save });
+retry.hidden = true;
+group.append(
+  ui.settingsRow({ title: 'Low quota', control: enabled }),
+  ui.settingsRow({ title: 'Threshold (%)', control: threshold, description: 'From 1 to 99' }),
+  ui.actions(retry), status
+);
+container.append(group);
+```
+
+- A row labels its control. Set `stacked: true` for a wide field. Use `ui.note(message)` for static help. Titles and descriptions accept text or DOM nodes.
+- `ui.switch()` returns a checkbox input with switch semantics. Read `checked` on change. `ui.input()` defaults to text and accepts `readOnly`. For standalone inputs, provide a localized `label`.
+- Buttons accept `variant` (`default`, `primary` or `danger`). Supply an `icon` node for an icon-only button. The label remains its accessible name.
+- `ui.feedback({ state, message })` returns a polite status region. Update `dataset.state` (`info`, `loading`, `success` or `error`) and `textContent` together. Localize the message, including after a language change. Keep retry and reload buttons in `ui.actions(...buttons)` so the plugin controls when each action is safe.
+
 ## Shared dropdowns in the desktop App
 
 Ordinary single-select elements automatically use shared dropdowns in desktop plugin settings, embedded content and detached pages. No import or opt-in is needed:

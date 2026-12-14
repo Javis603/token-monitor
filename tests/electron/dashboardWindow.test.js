@@ -1205,7 +1205,8 @@ test('dashboard tooltips stay anchored above pointer and survive live renderNow 
   const renderNowBody = /function renderNow\(\)\s*\{([\s\S]*?)\n\}\n\nconst dashboardRenderScheduler/.exec(js);
   assert.ok(renderNowBody, 'renderNow exists');
   assert.doesNotMatch(renderNowBody[1], /\bhideTooltip\(\)/, 'live refreshes must not unconditionally dismiss active hover tooltips');
-  assert.match(css, /\.dash-tooltip\s*\{[^}]*backdrop-filter:\s*blur\(28px\)/);
+  const shared = read('src', 'electron', 'renderer', 'styles.css');
+  assert.match(shared, /\.tm-ui-tooltip,\s*\.dash-tooltip\s*\{[^}]*backdrop-filter:\s*blur\(28px\)/);
   assert.match(css, /\.seg-indicator\s*\{/);
   assert.match(js, /function syncSegIndicator/);
 

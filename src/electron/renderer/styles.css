@@ -680,7 +680,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   pointer-events: none;
   transition-delay: 0ms;
 }
-.icon-button, .refresh-button, .settings-actions button, .shortcut-recorder button, .tab, .mode-button, .home-empty-action, .home-module-empty-action {
+.icon-button, .refresh-button, .tm-ui-button, .settings-actions button, .shortcut-recorder button, .tab, .mode-button, .home-empty-action, .home-module-empty-action {
   border: 1px solid var(--line);
   border-radius: 7px;
   background: rgba(var(--overlay-rgb), var(--control-alpha));
@@ -703,7 +703,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   -webkit-mask: url("icons/actions/settings.svg") center / contain no-repeat;
   mask: url("icons/actions/settings.svg") center / contain no-repeat;
 }
-.icon-button:hover, .refresh-button:hover, .mode-button:hover, .settings-actions button:hover, .shortcut-recorder button:hover { border-color: var(--line-strong); background: rgba(var(--overlay-rgb), 0.072); }
+.icon-button:hover, .tm-ui-button:enabled:hover, .refresh-button:hover, .mode-button:hover, .settings-actions button:hover, .shortcut-recorder button:hover { border-color: var(--line-strong); background: rgba(var(--overlay-rgb), 0.072); }
 .icon-button.active { border-color: rgba(var(--accent-rgb), 0.58); color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }
 /* The settings panel is a plain view on the widget glass (like the main
    breakdown), not a recessed slab: the section cards carry all the surface
@@ -761,7 +761,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
    .settings-switch (tracked tools, limit providers); other compact list
    checkboxes keep their native accent-color look. */
 .settings-panel .checkbox-label > input[type="checkbox"],
-.settings-panel input[type="checkbox"].settings-switch {
+:is(.settings-panel input[type="checkbox"], input.tm-ui-checkbox).settings-switch {
   appearance: none;
   -webkit-appearance: none;
   flex: 0 0 auto;
@@ -777,7 +777,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   transition: background 180ms ease, border-color 180ms ease;
 }
 .settings-panel .checkbox-label > input[type="checkbox"]::before,
-.settings-panel input[type="checkbox"].settings-switch::before {
+:is(.settings-panel input[type="checkbox"], input.tm-ui-checkbox).settings-switch::before {
   content: "";
   position: absolute;
   top: 2px;
@@ -790,33 +790,33 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background 180ms ease;
 }
 .settings-panel .checkbox-label > input[type="checkbox"]:checked,
-.settings-panel input[type="checkbox"].settings-switch:checked {
+:is(.settings-panel input[type="checkbox"], input.tm-ui-checkbox).settings-switch:checked {
   border-color: rgba(var(--accent-rgb), 0.5);
   background: rgba(var(--accent-rgb), 0.88);
 }
 .settings-panel .checkbox-label > input[type="checkbox"]:checked::before,
-.settings-panel input[type="checkbox"].settings-switch:checked::before {
+:is(.settings-panel input[type="checkbox"], input.tm-ui-checkbox).settings-switch:checked::before {
   transform: translateX(14px);
   background: rgb(var(--panel-rgb));
 }
 /* Mixed (Qoder tracks one of its two editions): the knob rests mid-track. */
-.settings-panel input[type="checkbox"].settings-switch:indeterminate {
+:is(.settings-panel input[type="checkbox"], input.tm-ui-checkbox).settings-switch:indeterminate {
   border-color: rgba(var(--accent-rgb), 0.38);
   background: rgba(var(--accent-rgb), 0.32);
 }
-.settings-panel input[type="checkbox"].settings-switch:indeterminate::before {
+:is(.settings-panel input[type="checkbox"], input.tm-ui-checkbox).settings-switch:indeterminate::before {
   transform: translateX(7px);
   background: rgb(var(--accent-rgb));
 }
 .settings-panel .checkbox-label > input[type="checkbox"]:focus-visible,
-.settings-panel input[type="checkbox"].settings-switch:focus-visible {
+:is(.settings-panel input[type="checkbox"], input.tm-ui-checkbox).settings-switch:focus-visible {
   outline: 1px solid rgba(115, 189, 245, 0.72);
   outline-offset: 2px;
 }
 /* Disabled switch (e.g. Tray-only mode while the tray icon is off): dim it and
    drop the pointer so it doesn't read as an available control. */
 .settings-panel .checkbox-label > input[type="checkbox"]:disabled,
-.settings-panel input[type="checkbox"].settings-switch:disabled {
+:is(.settings-panel input[type="checkbox"], input.tm-ui-checkbox).settings-switch:disabled {
   opacity: 0.4;
   cursor: default;
 }
@@ -886,6 +886,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
 .wsl-panel-help { margin: 2px 0 0 10px; line-height: 1.45; }
 /* Modern settings row: text (title + optional desc) left, control right. */
 .settings-panel label.settings-item,
+.tm-ui-row,
 .settings-panel .settings-item {
   display: flex;
   flex-wrap: wrap; /* row line 1 = title + control; a description wraps to a full-width line 2 */
@@ -964,12 +965,15 @@ span.settings-note.settings-item-desc {
 }
 .settings-item-value strong { color: var(--text); font-weight: 600; }
 /* .settings-panel prefix outweighs the panel-wide `select { width: 100% }` default */
+.tm-ui-row > .select-control-trigger,
+.tm-ui-row > select,
 .settings-panel .settings-item > select,
 .settings-panel .settings-item > .select-control-trigger {
   flex: 0 0 auto;
   width: auto;
   max-width: 58%;
 }
+.tm-ui-row > input[type="number"],
 .settings-panel .settings-item > input[type="number"] {
   flex: 0 0 64px;
   width: 64px;
@@ -4142,6 +4146,7 @@ p.settings-list-group-label { padding: 2px 0 0; }
   overflow-y: auto;
   padding-right: 4px;
 }
+input.tm-ui-input,
 .settings-panel input,
 .settings-panel select,
 .settings-panel textarea,
@@ -4290,7 +4295,8 @@ html.is-windows .settings-panel select option {
   background-color: rgb(var(--panel-rgb));
   color: var(--text);
 }
-.settings-panel input[type="range"] {
+.settings-panel input[type="range"],
+input.tm-ui-range {
   appearance: none;
   -webkit-appearance: none;
   height: 20px;
@@ -4298,14 +4304,16 @@ html.is-windows .settings-panel select option {
   border: 0;
   background: transparent;
 }
-.settings-panel input[type="range"]::-webkit-slider-runnable-track {
+.settings-panel input[type="range"]::-webkit-slider-runnable-track,
+input.tm-ui-range::-webkit-slider-runnable-track {
   /* One thin line with a single continuous faint→full accent gradient across the
      whole track (macOS-style); the thumb rides on it as the position indicator. */
   height: 2px;
   border-radius: 999px;
   background: linear-gradient(to right, rgba(var(--accent-rgb), 0.22), rgb(var(--accent-rgb)));
 }
-.settings-panel input[type="range"]::-webkit-slider-thumb {
+.settings-panel input[type="range"]::-webkit-slider-thumb,
+input.tm-ui-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 13px;
   height: 13px;
@@ -4314,6 +4322,7 @@ html.is-windows .settings-panel select option {
   background: rgb(var(--accent-rgb));
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
+input.tm-ui-input:focus,
 .settings-panel input:focus,
 .settings-panel textarea:focus,
 .subs-picker .settings-list-search-input:focus { border-color: rgba(115, 189, 245, 0.72); }
@@ -8190,6 +8199,32 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
     filter 190ms cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0s;
   will-change: opacity, transform, filter;
+}
+/* Dashboard and plugin hints share their surface. Each host positions its
+   own popover. With contentBlur, the source behind it supplies the blur. */
+.tm-ui.tm-ui-tooltip,
+.dash-tooltip {
+  padding: 8px 11px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text);
+  border: 1px solid rgba(var(--line-rgb), 0.18);
+  background:
+    linear-gradient(180deg, rgba(var(--overlay-rgb), 0.08), rgba(var(--overlay-rgb), 0.025)),
+    rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.78));
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(var(--overlay-rgb), 0.12);
+  -webkit-backdrop-filter: blur(28px) saturate(125%);
+  backdrop-filter: blur(28px) saturate(125%);
+  transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip) {
+  border-color: var(--line-strong);
+}
+:is(body.flat, html.native-reduced-transparency, html.native-material-opaque) :is(.dash-tooltip, .tm-ui-tooltip) {
+  background: rgb(var(--glass-rgb)) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 .content-blur-definitions { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 /* One content filter per source, regardless of how many higher surfaces cover
