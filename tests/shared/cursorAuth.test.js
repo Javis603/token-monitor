@@ -654,6 +654,46 @@ test('cancelling queued plaintext discovery prevents a later credential write', 
   assert.equal(fs.existsSync(credPath), false);
 });
 
+test('Keychain imports recheck queued sign-ins and discard unstable desktop identity', async t => {
+  const { home, cleanup } = withTempHome();
+  t.after(cleanup);
+  const file = path.join(home, 'Library/Application Support/Cursor/User/globalStorage/state.vscdb');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  await runCursorLogin('user_TEST::fixture', { home });
+  let calls = 0;
+  const opts = {
+    home, platform: 'darwin', sqlite: sqliteReturning('cursor-safe-storage:v1:A'),
+    runSubcommand: async () => {
+      calls++;
+      return JSON.stringify({ accountId: 'user_TEST' });
+    }
+  };
+  assert.equal(await setKeychainEnabled(true, opts), true);
+  const { withCursorLifecycle } = require('../../src/shared/providers/cursor/lifecycle');
+  const gate = Promise.withResolvers();
+  const pending = withCursorLifecycle(() => gate.promise);
+  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:B');
+  const queued = runCursorDiscover(opts);
+  opts.sqlite = sqliteReturning('cursor-safe-storage:v1:C');
+  gate.resolve();
+  await pending;
+  assert.equal((await queued).accountId, 'user_TEST');
+  assert.equal(readCursorDesktopSignIn(opts).state, 'signed-in');
+  await runCursorDiscover(opts);
+  assert.equal(calls, 2, 'the queued import already covered C');
+
+  await setKeychainEnabled(false, opts);
+  const rotate = async () => {
+    opts.sqlite = sqliteReturning('cursor-safe-storage:v1:D');
+    return JSON.stringify({ accountId: 'user_TEST' });
+  };
+  opts.runSubcommand = rotate;
+  assert.equal(await setKeychainEnabled(true, opts), false);
+  assert.equal(keychainConsent(opts), null);
+  assert.equal((await runCursorDiscover(opts)).reason, 'encrypted-storage');
+});
+
 test('disabling Keychain from another process wins over a pending desktop import', async t => {
   const { home, cleanup } = withTempHome();
   t.after(cleanup);

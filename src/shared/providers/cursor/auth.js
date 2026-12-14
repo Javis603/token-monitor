@@ -415,13 +415,14 @@ function setKeychainEnabled(enabled, options = {}) {
       if (generation) fs.rmSync(grantPath(options, generation), { force: true });
       return false;
     }
-    const token = readCursorDesktopAccessToken(options);
-    if (!isEncryptedCursorDesktopToken(token)) return false;
-    return importEncryptedDesktop(token, options, true);
+    return importEncryptedDesktop(options, true);
   });
 }
 
-async function importEncryptedDesktop(token, options, explicit) {
+async function importEncryptedDesktop(options, explicit) {
+  // Read inside the lifecycle lane. The desktop may have changed while queued.
+  const token = readCursorDesktopAccessToken(options);
+  if (!isEncryptedCursorDesktopToken(token)) return false;
   const consent = keychainConsent(options);
   const digest = desktopDigest(token);
   if (!explicit && !consent) return false;
@@ -444,6 +445,9 @@ async function importEncryptedDesktop(token, options, explicit) {
   const run = options.runSubcommand || runTokscaleSubcommand;
   const { accountId } = JSON.parse(await run(['import-desktop'], { ...options, timeoutMs: 60000 }));
   if (!accountId || !listAccounts(options).some(account => account.id === accountId)) return false;
+  // The CLI reads Cursor independently. If the login changed during import,
+  // keep the saved account but do not authorize a possibly unrelated sign-in.
+  if (readCursorDesktopAccessToken(options) !== token) return false;
   writeCredentialsStoreAtomic(file, { accountId, digest });
   if (activeGrant(options) !== generation) {
     fs.rmSync(file, { force: true });
@@ -457,7 +461,7 @@ async function runCursorDiscover(options = {}) {
   if (!accessToken) return { discovered: false, reason: 'not-signed-in' };
   if (isEncryptedCursorDesktopToken(accessToken)) {
     if (keychainConsent(options)) {
-      const imported = await withCursorLifecycle(() => importEncryptedDesktop(accessToken, options, false), { signal: options.signal });
+      const imported = await withCursorLifecycle(() => importEncryptedDesktop(options, false), { signal: options.signal });
       if (imported) return { discovered: true, accountId: keychainConsent(options)?.accountId };
     }
     return { discovered: false, reason: 'encrypted-storage' };
