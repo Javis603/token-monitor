@@ -3109,8 +3109,10 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
     }
     decorateDetailTokenElement(valueEl, value);
   }
-  valueEl.dataset.motionValue = String(Number(value) || 0);
+  // The row holds the target. An active counter owns its unrounded snapshot,
+  // including through metadata-only updates between frames.
   row.dataset.motionValue = String(Number(value) || 0);
+  if (!rowNumberAnimations.has(valueEl)) valueEl.dataset.motionValue = row.dataset.motionValue;
   const costEl = row.querySelector('.row-cost');
   const costLabelText = formatCost(cost || 0, unpricedTokens);
   costEl.textContent = unpricedTokens > 0 ? (cost > 0 ? `${formatCost(cost)} + ?` : '—') : costLabelText;

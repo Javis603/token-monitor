@@ -61,6 +61,7 @@
           const progress = 1 - (1 - elapsed / motion.duration) ** 4;
           motion.value = motion.from + (motion.target - motion.from) * progress;
           el.textContent = format(motion.value);
+          el.dataset.motionValue = String(motion.value);
         }
       }
       if (active.size) frame = clock.requestAnimationFrame(advanceRows);

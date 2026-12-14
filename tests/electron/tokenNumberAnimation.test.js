@@ -137,19 +137,21 @@ function harness(style = 'roll') {
     rowNumberAnimations: rows.active, animateRowNumber: rows.animate, cancelRowNumberAnimation: rows.cancel,
     settleRowNumberAnimations: rows.settleAll, startRowNumberRolls: rows.startRolls
   });
-  const rowStart = source.indexOf('function settleOffscreenBreakdownNumbers(');
+  const rowStart = source.indexOf('function captureBreakdownMotion(');
   const rowEnd = source.indexOf('function periodBreakdownMotionDuration(', rowStart);
+  /** @typedef {Map<string, {value: number, rollSnapshot: ReturnType<typeof animationApi.capture>}>} RowSnapshot */
   /** @type {{
    *   animateTotalNumber(el: HTMLElement, from: number, to: number, duration?: number, options?: {synchronized: boolean}): void,
    *   cancelNumberAnimation(): void, headlineNumberIsAnimatingTo(value: number): boolean,
-   *   animateBreakdownFrom(snapshot: Map<string, {value: number, rollSnapshot: ReturnType<typeof animationApi.capture>}>, options?: {synchronized: boolean}): void,
+   *   captureBreakdownMotion(): RowSnapshot | null,
+   *   animateBreakdownFrom(snapshot: RowSnapshot, options?: {synchronized: boolean}): void,
    *   value(): number
    * }} */
   const renderer = vm.runInNewContext(`${source.slice(start, end)}
   let breakdownNumberMotionVisibleOnly = false;
   ${source.slice(rowStart, rowEnd)}
   ({
-    animateTotalNumber, cancelNumberAnimation, headlineNumberIsAnimatingTo, animateBreakdownFrom,
+    animateTotalNumber, cancelNumberAnimation, headlineNumberIsAnimatingTo, captureBreakdownMotion, animateBreakdownFrom,
     value: () => numberAnimValue
   });`, context);
   const api = { ...renderer, animateRowNumber: rows.animate, cancelRowNumberAnimation: rows.cancel,
@@ -975,6 +977,33 @@ test('concurrent row animations share one frame and retain independent deadlines
     api.cancelRowNumberAnimation(first);
     assert.equal(pendingFrames(), 0, 'cancelling the last row releases the frame');
   }
+});
+
+test('a refreshed list restarts Count from the unrounded snapshot after replacing the target', () => {
+  const { api, context, tick, pendingFrames } = harness('count');
+  const value = element();
+  const row = {
+    dataset: { key: 'session:1', motionValue: '100' },
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelector: (/** @type {string} */ selector) => selector === '.row-value' ? value : null
+  };
+  Object.assign(context, { els: { breakdown: { querySelectorAll: () => [row] } }, animateBarBetween() {} });
+  api.animateRowNumber(value, 0, 100, 600);
+  tick(300);
+  assert.equal(value.textContent, '94');
+  const snapshot = required(api.captureBreakdownMotion());
+  assert.equal(snapshot.get(row.dataset.key)?.value, 93.75);
+
+  // updateRow cancels a changed target before animateBreakdownFrom runs.
+  api.cancelRowNumberAnimation(value);
+  row.dataset.motionValue = value.dataset.motionValue = value.textContent = '310';
+  api.animateBreakdownFrom(snapshot);
+  assert.equal(value.textContent, '94');
+  assert.equal(api.rowMotion(value)?.from, 93.75);
+  assert.equal(pendingFrames(), 1);
+  tick(900);
+  assert.equal(value.textContent, '310');
+  assert.equal(pendingFrames(), 0);
 });
 
 test('retargeted counters continue from their visible value and settle together on reduced motion', () => {
