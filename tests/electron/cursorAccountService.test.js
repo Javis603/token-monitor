@@ -122,3 +122,13 @@ test('Cursor status probes and counts desktop and manual accounts together', asy
   assert.deepEqual(status.accounts.map(account => account.source), ['desktop', 'web']);
   assert.equal(status.linkedCount, 2);
 });
+
+test('Cursor status surfaces encrypted desktop storage notice without hiding saved accounts', async () => {
+  const service = createService([{ id: 'user_manual', sessionToken: 'web' }], success(null), {
+    desktop: { state: 'unknown', reason: 'encrypted-storage' }
+  });
+  const status = await service.status();
+  assert.equal(status.loggedIn, true);
+  assert.equal(status.accounts[0].source, 'web');
+  assert.equal(status.discoveryNotice, 'encrypted-storage');
+});

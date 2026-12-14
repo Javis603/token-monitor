@@ -1107,6 +1107,7 @@
                 </span>
               </button>
               <div id="cursorSettingsDetails" class="cursor-settings-details hidden">
+                <p id="cursorDiscoveryNotice" class="settings-note hidden" data-i18n="settings.cursor.encryptedStorageNote">Cursor desktop sign-in uses encrypted storage and cannot be detected automatically. Use Add account below with your browser cookie instead.</p>
                 <div id="cursorAccountList" class="managed-account-list"></div>
                 <div id="cursorManualPanel" class="opencode-add-form">
                   <button id="cursorAddAccountButton" class="opencode-add-summary" type="button" aria-expanded="false" aria-controls="cursorManualDetails">
@@ -1117,7 +1118,7 @@
                   </button>
                   <div id="cursorManualDetails" class="opencode-add-details accordion-animated-container hidden">
                     <div class="accordion-animation-inner opencode-add-body">
-                      <p class="settings-note" data-i18n="settings.cursor.accountsNote">Token Monitor automatically detects accounts signed in to the Cursor desktop app.</p>
+                      <p id="cursorAccountsNote" class="settings-note" data-i18n="settings.cursor.accountsNote">Token Monitor automatically detects accounts signed in to the Cursor desktop app.</p>
                       <div class="settings-actions">
                         <button id="cursorLoginButton" data-i18n="settings.cursor.openBrowser">Open Cursor dashboard</button>
                       </div>

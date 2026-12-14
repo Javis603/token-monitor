@@ -34,6 +34,9 @@ function renderCursorStatus() {
   });
 
   const status = state.cursorAccount.status;
+  const encrypted = status?.discoveryNotice === 'encrypted-storage';
+  document.getElementById('cursorAccountsNote')?.classList.toggle('hidden', encrypted);
+  document.getElementById('cursorDiscoveryNotice')?.classList.toggle('hidden', !encrypted);
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
       sourceLabel: account => account.sourceName,

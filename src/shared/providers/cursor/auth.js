@@ -20,6 +20,11 @@ const CURSOR_BACKGROUND_SYNC_TIMEOUT_MS = 150_000;
 // Upstream explicit sync has a dynamic budget capped at 1800 seconds.
 const CURSOR_EXPLICIT_SYNC_TIMEOUT_MS = 1_830_000;
 const CURSOR_DESKTOP_TOKEN_KEY = 'cursorAuth/accessToken';
+const CURSOR_SAFE_STORAGE_PREFIX = 'cursor-safe-storage:';
+
+function isEncryptedCursorDesktopToken(value) {
+  return typeof value === 'string' && value.trim().toLowerCase().startsWith(CURSOR_SAFE_STORAGE_PREFIX);
+}
 
 function annotateSyncError(error, failureStage, exitCode = null) {
   const target = error instanceof Error ? error : new Error(String(error || 'Cursor sync failed'));
@@ -349,6 +354,7 @@ function readCursorDesktopSignIn(options = {}) {
   let accessToken;
   try { accessToken = readCursorDesktopAccessToken(options); } catch (_) { return { state: 'unknown' }; }
   if (!accessToken) return { state: 'signed-out' };
+  if (isEncryptedCursorDesktopToken(accessToken)) return { state: 'unknown', reason: 'encrypted-storage' };
   const userId = canonicalCursorUserId(extractUserId(normalizeCursorSessionToken(accessToken) || ''));
   return userId ? { state: 'signed-in', userId } : { state: 'unknown' };
 }
@@ -356,6 +362,9 @@ function readCursorDesktopSignIn(options = {}) {
 async function runCursorDiscover(options = {}) {
   const accessToken = readCursorDesktopAccessToken(options);
   if (!accessToken) return { discovered: false, reason: 'not-signed-in' };
+  if (isEncryptedCursorDesktopToken(accessToken)) {
+    return { discovered: false, reason: 'encrypted-storage' };
+  }
   const sessionToken = normalizeCursorSessionToken(accessToken);
   if (!sessionToken || !extractUserId(sessionToken)) {
     const error = new Error('Cursor desktop access token has an invalid account identity');
@@ -426,6 +435,7 @@ module.exports = {
   canonicalCursorUserId,
   credentialsPath,
   cursorDesktopStateCandidates,
+  isEncryptedCursorDesktopToken,
   listAccounts,
   normalizeCursorSessionToken,
   readActiveAccount,

@@ -78,6 +78,7 @@ function createCursorAccountService(deps) {
     return {
       loggedIn: safeAccounts.length > 0,
       accounts: safeAccounts,
+      discoveryNotice: desktop?.reason === 'encrypted-storage' ? 'encrypted-storage' : '',
       linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length
     };
   }
