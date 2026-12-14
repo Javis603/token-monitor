@@ -199,8 +199,6 @@ const {
   breakdownPage,
   rowRenderFingerprint,
   rowWidth,
-  shouldAnimateBreakdownRows,
-  visibleBreakdownNumberRows,
   toolIconsEnabled
 } = breakdownRenderPolicyApi;
 const deviceBreakdownApi = window.TokenMonitorDeviceBreakdown;
@@ -2278,17 +2276,21 @@ function animateTotalNumber(el, from, to, duration, options) {
 }
 
 const rowBarAnimations = new Map();
-const {
-  active: rowNumberAnimations, animate: animateRowNumber, cancel: cancelRowNumberAnimation,
-  settleAll: settleRowNumberAnimations, startRolls: startRowNumberRolls
-} = window.TokenMonitorRowNumberMotion.create({
+const rowCounters = window.TokenMonitorRowNumberMotion.create({
   numbers: tokenNumberAnimationApi,
   mode: () => state.settings?.tokenNumberAnimation,
   reducedMotion: prefersReducedMotion,
   format: formatDetailTokens,
   clock: window
 });
-let breakdownNumberMotionVisibleOnly = false;
+const { active: rowNumberAnimations, cancel: cancelRowNumberAnimation, settleAll: settleRowNumberAnimations } = rowCounters;
+const {
+  capture: captureBreakdownMotion, animateFrom: animateBreakdownFrom, settleOffscreen: settleOffscreenBreakdownNumbers
+} = window.TokenMonitorBreakdownMotion.create({
+  list: els.breakdown, policy: breakdownRenderPolicyApi, numbers: tokenNumberAnimationApi, counters: rowCounters,
+  mode: () => state.settings?.tokenNumberAnimation, isSession: () => state.breakdown === 'session',
+  reducedMotion: prefersReducedMotion, animateBar: animateBarBetween
+});
 const rowRenderFingerprints = new WeakMap();
 const toolDetailData = new WeakMap();
 
@@ -2323,121 +2325,6 @@ function applyReduceMotionPreference(value) {
   pluginViewHost?.refreshMotion();
   if (motionPreferenceApi.shouldReduceMotion(preference, reducedMotionMedia?.matches)) settleMotionAnimations();
   return preference;
-}
-
-function captureBreakdownMotion() {
-  const rows = Array.from(els.breakdown?.querySelectorAll('.row[data-key]') || []);
-  if (prefersReducedMotion()) return null;
-  const animateLayout = shouldAnimateBreakdownRows(rows.length, { reducedMotion: prefersReducedMotion() });
-  if (!animateLayout && state.breakdown !== 'session') return null;
-  const visibleNumbersOnly = !animateLayout || tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'roll';
-  const motionRows = new Set(!visibleNumbersOnly ? rows : visibleBreakdownNumberRows(rows,
-    els.breakdown.getBoundingClientRect(), row => row.querySelector('.row-value')?.getBoundingClientRect()));
-  const snapshot = new Map();
-  for (const row of rows) {
-    // Keep cheap old values for every key: a reordered row may become visible
-    // after the update. Only visible readings need a glyph/layout snapshot.
-    const valueEl = row.querySelector('.row-value');
-    const rect = animateLayout ? row.getBoundingClientRect() : null;
-    const fill = animateLayout ? row.querySelector('.bar-fill') : null;
-    const trackWidth = fill?.parentElement?.getBoundingClientRect().width || 0;
-    const fillWidth = fill?.getBoundingClientRect().width || 0;
-    snapshot.set(row.dataset.key, {
-      layoutCaptured: animateLayout,
-      top: rect?.top,
-      value: Number(valueEl?.dataset.motionValue || row.dataset.motionValue || 0),
-      rollSnapshot: motionRows.has(row) ? tokenNumberAnimationApi.capture(valueEl) : null,
-      barScale: trackWidth > 0 ? Math.max(0, Math.min(1, fillWidth / trackWidth)) : 0
-    });
-  }
-  return snapshot;
-}
-
-function settleOffscreenBreakdownNumbers() {
-  if (!breakdownNumberMotionVisibleOnly || rowNumberAnimations.size === 0) return;
-  const visible = new Set(visibleBreakdownNumberRows([...rowNumberAnimations.keys()],
-    els.breakdown.getBoundingClientRect(), el => el.getBoundingClientRect()));
-  for (const [el, motion] of rowNumberAnimations) {
-    if (visible.has(el)) continue;
-    cancelRowNumberAnimation(el);
-    el.textContent = formatDetailTokens(motion.target);
-    el.dataset.motionValue = String(motion.target);
-  }
-}
-
-// A period switch (synchronized) starts every row on the headline's frame,
-// each sweeping its own reading left to right; live updates keep the gentle
-// entering stagger.
-function animateBreakdownFrom(snapshot, { duration = 420, synchronized = false } = {}) {
-  if (!snapshot || prefersReducedMotion()) return;
-  const rows = Array.from(els.breakdown?.querySelectorAll('.row[data-key]') || []);
-  const animateLayout = shouldAnimateBreakdownRows(rows.length, { reducedMotion: prefersReducedMotion() });
-  if (!animateLayout && state.breakdown !== 'session') return;
-  breakdownNumberMotionVisibleOnly = !animateLayout || tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'roll';
-  const motionRows = !breakdownNumberMotionVisibleOnly ? rows : visibleBreakdownNumberRows(rows,
-    els.breakdown.getBoundingClientRect(), row => row.querySelector('.row-value')?.getBoundingClientRect());
-  const animatedValues = new Set(motionRows.map(row => row.querySelector('.row-value')));
-  for (const [el, motion] of rowNumberAnimations) {
-    if (animatedValues.has(el)) continue;
-    cancelRowNumberAnimation(el);
-    el.textContent = formatDetailTokens(motion.target);
-    el.dataset.motionValue = String(motion.target);
-  }
-  // Install row transforms before measuring glyphs so each roll starts in
-  // its row's animated position. All visible readings share both layout passes.
-  const rollBatch = [];
-  let enteringIndex = 0;
-  for (const row of motionRows) {
-    // Show the zero placeholder immediately. Tweening from a previous reading
-    // would briefly show token values we don't have for this session.
-    if (row.dataset.tokenDataUnavailable === 'true') {
-      cancelRowNumberAnimation(row.querySelector('.row-value'));
-      continue;
-    }
-    const previous = snapshot.get(row.dataset.key);
-    const value = Number(row.dataset.motionValue || 0);
-    const valueEl = row.querySelector('.row-value');
-    const animateReading = () => {
-      if (!breakdownNumberMotionVisibleOnly || !previous || previous.value !== value || rowNumberAnimations.has(valueEl)) {
-        animateRowNumber(valueEl, previous?.value ?? 0, value,
-          duration, previous?.rollSnapshot, { synchronized, rollBatch });
-      }
-    };
-    // Crossing back under the row budget cannot recover the old geometry.
-    // Keep number motion, but do not treat the uncaptured bar scale as zero.
-    if (!animateLayout || previous?.layoutCaptured === false) {
-      animateReading();
-      continue;
-    }
-    const fill = row.querySelector('.bar-fill');
-    const targetScale = Math.max(0, Math.min(1, Number(fill?.style.getPropertyValue('--bar-scale')) || 0));
-    if (previous) {
-      const deltaY = previous.top - row.getBoundingClientRect().top;
-      if (Math.abs(deltaY) > 0.5) {
-        row.animate([
-          { transform: `translate3d(0, ${deltaY}px, 0)` },
-          { transform: 'translate3d(0, 0, 0)' }
-        ], { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
-      }
-      animateBarBetween(fill, previous.barScale, targetScale, 0, duration);
-      animateReading();
-      continue;
-    }
-    const delay = synchronized ? 0 : Math.min(enteringIndex, 6) * 18;
-    row.animate([
-      { opacity: 0, transform: 'translate3d(0, 7px, 0)' },
-      { opacity: 1, transform: 'translate3d(0, 0, 0)' }
-    ], {
-      duration: 240,
-      delay,
-      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-      fill: 'backwards'
-    });
-    animateBarBetween(fill, 0, targetScale, delay, Math.max(1, duration - delay));
-    animateReading();
-    enteringIndex += 1;
-  }
-  if (rollBatch.length) startRowNumberRolls(rollBatch);
 }
 
 function periodBreakdownMotionDuration() {

@@ -84,13 +84,6 @@ test('period changes preserve row identity, animate rank changes, and count from
   assert.doesNotMatch(handler, /animateBreakdownFrom\(snapshot, \{ duration: periodBreakdownMotionDuration\(\) \}\)/,
     'every period switch path synchronizes the breakdown');
   assert.doesNotMatch(handler, /state\.currentTotal = 0/);
-  assert.match(app, /barScale: trackWidth > 0 \? Math\.max\(0, Math\.min\(1, fillWidth \/ trackWidth\)\) : 0/);
-  assert.match(app, /previous\.top - row\.getBoundingClientRect\(\)\.top/);
-  assert.match(app, /animateBarBetween\(fill, previous\.barScale, targetScale, 0, duration\)/);
-  assert.match(app, /animateBarBetween\(fill, 0, targetScale, delay, Math\.max\(1, duration - delay\)\)/);
-  assert.match(app, /const delay = synchronized \? 0 : Math\.min\(enteringIndex, 6\) \* 18;/);
-  assert.match(app, /rollSnapshot: motionRows\.has\(row\) \? tokenNumberAnimationApi\.capture\(valueEl\) : null/);
-  assert.match(app, /value: Number\(valueEl\?\.dataset\.motionValue/);
 });
 
 test('live row updates count and resize bars together without slowing the headline', () => {
@@ -102,7 +95,6 @@ test('live row updates count and resize bars together without slowing the headli
   assert.match(app, /if \(liveMotionSnapshot\) animateBreakdownFrom\(liveMotionSnapshot, \{ duration: 600 \}\)/);
   assert.match(app, /const animationFrom = numberAnimHandle \? numberAnimValue : state\.currentTotal/);
   assert.match(app, /animateTotalNumber\(els\.totalTokens, animationFrom, nextTotal, state\.periodMotionActive \? 800 : 1000,\s*\{ synchronized: state\.periodMotionActive \}\)/);
-  assert.match(app, /if \(!breakdownNumberMotionVisibleOnly \|\| !previous \|\| previous\.value !== value \|\| rowNumberAnimations\.has\(valueEl\)\)/);
 });
 
 test('unrelated rerenders do not truncate an in-flight headline count', () => {
