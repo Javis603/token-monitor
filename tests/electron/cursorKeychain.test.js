@@ -158,3 +158,22 @@ test('explicit retry waits for revoked import cleanup and remains revocable', as
   assert.equal(await retry, true);
   assert.ok(auth.keychainConsent(options));
 });
+
+test('only removing the linked account cancels a retry queued behind revocation', async t => {
+  const { options, calls, keychain } = await desktop(t);
+  await keychain.refresh(true);
+  options.token += '-rotated';
+  const cleanup = Promise.withResolvers();
+  options.prompt = () => cleanup.promise;
+  const background = keychain.refresh();
+  keychain.disable();
+  const retry = keychain.refresh(true);
+  keychain.disable('other');
+  assert.equal(keychain.enabled(), true);
+  keychain.disable('user_TEST');
+  cleanup.resolve();
+  await background;
+  await assert.rejects(retry, { name: 'AbortError' });
+  assert.equal(calls.length, 2);
+  assert.equal(keychain.enabled(), false);
+});

@@ -3303,6 +3303,7 @@ function startCollector(options) {
       await job.promise;
       if (stopped || runtimeSignal.aborted) return false;
     }
+    let cursorFullScanFailed = false;
     if (cursorSource) {
       const context = { day: localTodayKey(collectionDate(options.now)), pricing: pricingFingerprint(options), calendar: collectionCalendarKey(collectionDate(options.now)) };
       try {
@@ -3337,7 +3338,11 @@ function startCollector(options) {
             timeoutMs: options.selfSyncTimeoutMs,
             ...(selfSyncSelected(consumed, 'cursor') ? { onFailure: restoreCursorSource } : {})
           });
-          if (selfSyncSelected(tickOptions.forceSelfSync, 'cursor') && await refresh === false) return false;
+          if (selfSyncSelected(tickOptions.forceSelfSync, 'cursor') && await refresh === false) {
+            // A Full scan still owes the other clients a local scan and History.
+            if (tickOptions.forceSelfSync !== true) return false;
+            cursorFullScanFailed = true;
+          }
         }
       } catch (error) {
         if (stopped) return false;
@@ -3350,9 +3355,10 @@ function startCollector(options) {
       }
     }
     // Capture the per-pass History result before draining any later ticks.
-    const response = (result) => tickOptions.reportHistoryOutcome && result
-      ? { ok: true, historyFailed: result.historyFailed }
-      : Boolean(result);
+    const response = (result) => {
+      if (cursorFullScanFailed || !result) return false;
+      return tickOptions.reportHistoryOutcome ? { ok: true, historyFailed: result.historyFailed } : true;
+    };
     if (tickInFlight) {
       tickPending = true;
       pendingForceHistory = pendingForceHistory || Boolean(tickOptions.forceHistory);

@@ -33,7 +33,8 @@ function createCursorKeychain(options = {}) {
     if (pending && !(explicit && pending.controller.signal.aborted)) return false;
     const controller = new AbortController();
     const { signal } = controller;
-    const request = { controller, accountId: auth.keychainConsent(options)?.accountId };
+    // Revocation removed the consent file, but logout must still cancel a queued retry.
+    const request = { controller, accountId: pending?.accountId ?? auth.keychainConsent(options)?.accountId };
     if (!explicit && !request.accountId) return false;
     pending = request;
     try {
