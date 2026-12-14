@@ -7,7 +7,7 @@ const { themeCssVarEntries } = require('../renderer/themePresets');
 const SCREEN_MARGIN = 8;
 const GAP = 4;
 
-function createSpendTooltip({ platform, rendererDir, installNonActivatingInput, logger }) {
+function createSpendTooltip({ platform, rendererDir, installNonActivatingInput, keepStationaryAcrossSpaces, logger }) {
   let win = null;
   let sharedView = null;
   let ready = false;
@@ -81,6 +81,7 @@ function createSpendTooltip({ platform, rendererDir, installNonActivatingInput, 
         ...(platform === 'darwin' ? { type: 'panel', roundedCorners: false } : { type: 'toolbar', thickFrame: false })
       });
       const contents = parent.webContents.clone();
+      contents.setZoomMode('isolated');
       sharedView = new WebContentsView({ webContents: contents });
       sharedView.setBackgroundColor('#00000000');
       const { width, height } = tooltip.getContentBounds();
@@ -92,6 +93,7 @@ function createSpendTooltip({ platform, rendererDir, installNonActivatingInput, 
       installNonActivatingInput(tooltip);
       if (platform === 'darwin') {
         tooltip.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+        keepStationaryAcrossSpaces(tooltip);
         tooltip.setHiddenInMissionControl?.(true);
       }
       contents.setWindowOpenHandler(() => ({ action: 'deny' }));

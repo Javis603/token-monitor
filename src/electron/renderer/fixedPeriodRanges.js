@@ -182,20 +182,31 @@
       cacheReadTokens,
       cacheWriteTokens,
       outputTokens,
-      unclassifiedTokens: exact
-        ? 0
-        : hasExplicitUnclassified
-          ? Math.min(remainder, Math.max(0, finiteNumber(unclassifiedValue)))
-          : remainder
+      // A fixed range can combine a live page with History from a device
+      // without component counters. Preserve its explicit unknown share.
+      unclassifiedTokens: hasExplicitUnclassified
+        ? Math.min(remainder, Math.max(0, finiteNumber(unclassifiedValue)))
+        : exact ? 0 : remainder
     };
+  }
+
+  function attributionComponents(period, axis, id, tokens) {
+    const unknown = axis + 'UnclassifiedTokens';
+    return liveComponentValues(
+      tokens,
+      period[axis + 'CacheReads']?.[id],
+      period[axis + 'CacheWrites']?.[id],
+      period[axis + 'Outputs']?.[id],
+      period.capabilities?.tokenComponents === true,
+      period[unknown]?.[id],
+      Object.prototype.hasOwnProperty.call(period, unknown)
+    );
   }
 
   function rowFromLivePeriod(period, date, previous = {}) {
     const retained = { ...previous };
     delete retained.unpricedTokens;
     const tokenComponentsAvailable = period?.capabilities?.tokenComponents === true;
-    const hasClientUnclassified = Object.prototype.hasOwnProperty.call(period || {}, 'clientUnclassifiedTokens');
-    const hasModelUnclassified = Object.prototype.hasOwnProperty.call(period || {}, 'modelUnclassifiedTokens');
     const perClient = {};
     const clients = new Set([
       ...Object.keys(period?.clients || {}),
@@ -203,15 +214,7 @@
     ]);
     for (const client of clients) {
       const tokens = finiteNumber(period?.clients?.[client]);
-      const components = liveComponentValues(
-        tokens,
-        period?.clientCacheReads?.[client],
-        period?.clientCacheWrites?.[client],
-        period?.clientOutputs?.[client],
-        tokenComponentsAvailable,
-        period?.clientUnclassifiedTokens?.[client],
-        hasClientUnclassified
-      );
+      const components = attributionComponents(period, 'client', client, tokens);
       perClient[client] = {
         tokens,
         cost: finiteNumber(period?.clientCosts?.[client]),
@@ -227,15 +230,7 @@
     ]);
     for (const model of models) {
       const tokens = finiteNumber(period?.models?.[model]);
-      const components = liveComponentValues(
-        tokens,
-        period?.modelCacheReads?.[model],
-        period?.modelCacheWrites?.[model],
-        period?.modelOutputs?.[model],
-        tokenComponentsAvailable,
-        period?.modelUnclassifiedTokens?.[model],
-        hasModelUnclassified
-      );
+      const components = attributionComponents(period, 'model', model, tokens);
       perModel[model] = {
         tokens,
         cost: finiteNumber(period?.modelCosts?.[model]),
@@ -778,6 +773,7 @@
     PERIOD_TAB_OPTIONS,
     MIN_PERIOD_TABS,
     MAX_PERIOD_TABS,
+    attributionComponents,
     createLatestRequestCoordinator,
     dailyForRange,
     dayKeyAddDays,

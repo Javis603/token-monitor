@@ -156,6 +156,111 @@ test('workspace attribution follows each member of a cross-project session group
   ]);
 });
 
+test('cost-only attribution survives empty token maps without adding Live Flow nodes', () => {
+  const today = { totalTokens: 0, costUsd: 2.5, clients: {}, clientCosts: { codex: 2.5 }, modelCosts: { GPT: 2.5 } };
+  const stats = { periods: { today }, devices: [{ deviceId: 'mac', periods: { today } }] };
+  const overview = model.buildScopedOverview({ stats, periodKey: 'today' });
+  assert.deepEqual(overview.tools.map(r => [r.id, r.tokens, r.cost]), [['codex', 0, 2.5]]);
+  assert.deepEqual(overview.models.map(r => [r.id, r.tokens, r.cost]), [['GPT', 0, 2.5]]);
+  assert.equal(overview.topology.devices.length, 1);
+  assert.equal(overview.topology.hubs.length, 0);
+  assert.equal(overview.topology.endpoints.length, 0);
+});
+
+test('workspace model fallback uses the selected device project coverage', () => {
+  const session = {
+    client: 'codex', projectLabel: 'Repo', sourceDevice: { deviceId: 'mac' },
+    totalTokens: 40, models: { A: 30, B: 10 }
+  };
+  const stats = {
+    mode: 'sync', periods: { today: { sessions: { s: session } } }, periodProjectsOmitted: { today: 1 },
+    devices: [{ deviceId: 'mac', periodProjectsOmitted: { today: 0 } }, { deviceId: 'pc', periodProjectsOmitted: { today: 1 } }]
+  };
+  const models = () => model.buildWorkspaceList({ stats, selectedDeviceId: 'mac' })[0].modelTokens;
+  assert.deepEqual({ ...models() }, { A: 30, B: 10 });
+  stats.devices[0].periodProjectsOmitted.today = 1;
+  assert.deepEqual({ ...models() }, {});
+});
+
+test('all-time workspace model attribution follows the selected device coverage', () => {
+  const session = {
+    client: 'codex', projectLabel: 'Repo', sourceDevice: { deviceId: 'mac' },
+    totalTokens: 40, models: { A: 30, B: 10 }
+  };
+  const stats = {
+    mode: 'sync', projectsIncomplete: true, periods: { allTime: { sessions: { s: session } } },
+    devices: [{ deviceId: 'mac', periods: { allTime: { totalTokens: 40 } } }, { deviceId: 'pc', allTimeProjectsOmitted: true }]
+  };
+  const models = () => model.buildWorkspaceList({ stats, selectedDeviceId: 'mac', periodKey: 'allTime' })[0].modelTokens;
+  assert.deepEqual({ ...models() }, { A: 30, B: 10 });
+  for (const flag of ['allTimeProjectsOmitted', 'allTimeProjectsIncomplete']) {
+    stats.devices[0][flag] = true;
+    assert.deepEqual({ ...models() }, {}, flag);
+    delete stats.devices[0][flag];
+  }
+  stats.devices[0].projectsEnabled = false;
+  assert.deepEqual({ ...models() }, {});
+});
+
+test('workspace composition follows scoped members across devices, projects and periods', () => {
+  const first = {
+    client: 'codex', sessionId: 'first', projectLabel: 'Café', sourceDevice: { deviceId: 'a' },
+    totalTokens: 100, inputTokens: 10, cacheReadTokens: 60, cacheWriteTokens: 10, outputTokens: 20
+  };
+  const second = {
+    client: 'claude', sessionId: 'second', projectLabel: 'CAFE\u0301', sourceDevice: { deviceId: 'b' },
+    totalTokens: 50, inputTokens: 20, cacheReadTokens: 20, outputTokens: 10
+  };
+  const other = { ...first, sessionId: 'other', projectLabel: 'Other', parentSessionId: 'first' };
+  const today = { totalTokens: 250, sessions: { 'codex:first': first, 'claude:second': second, 'codex:other': other } };
+  const month = { totalTokens: 200, sessions: { 'codex:first': { ...first, totalTokens: 200, cacheReadTokens: 160 } } };
+  const stats = {
+    mode: 'sync', localDeviceId: 'a', periods: { today, month },
+    devices: ['a', 'b'].map(deviceId => ({ deviceId, periods: { today: { totalTokens: deviceId === 'a' ? 200 : 50 }, month } }))
+  };
+  const read = (selectedDeviceId, periodKey) => {
+    const overview = model.buildScopedOverview({ stats, selectedDeviceId, periodKey });
+    const ws = overview.workspaces.find(row => row.key === 'café');
+    return model.computeWorkspaceAnatomy(ws, overview.sessions);
+  };
+  const fleet = model.buildScopedOverview({ stats, periodKey: 'today' });
+  assert.deepEqual(fleet.workspaces.find(w => w.key === 'café').deviceTokens, { a: 100, b: 50 });
+  assert.deepEqual(fleet.topology.hubs.map(h => h.id).sort(), ['ws:café', 'ws:other']);
+  const all = read('all', 'today');
+  assert.deepEqual(all.segments.map(s => s.tokens), [30, 80, 10, 30]);
+  assert.equal(all.cacheHitRate, 80 / 120);
+  assert.equal(read('a', 'today').cacheHitRate, 60 / 80);
+  assert.equal(read('b', 'today').cacheHitRate, 20 / 40);
+  assert.equal(read('all', 'month').cacheHitRate, 160 / 180);
+});
+
+test('workspace model shares use scoped project totals and only fall back to members on session-only hubs', () => {
+  const session = { client: 'codex', sessionId: 'one', projectLabel: 'Repo', totalTokens: 40, models: { A: 30, B: 10 }, sourceDevice: { deviceId: 'a' } };
+  const stats = {
+    mode: 'sync', localDeviceId: 'a',
+    periods: { today: {
+      totalTokens: 150, sessions: { 'codex:one': session },
+      projects: { repo: { label: 'Repo', tokens: 150, models: { A: 100, B: 50 } } }
+    } },
+    devices: [
+      { deviceId: 'a', periods: { today: { totalTokens: 100, projects: { repo: { label: 'Repo', tokens: 100, models: { A: 75, B: 15 } } } } } },
+      { deviceId: 'b', periods: { today: { totalTokens: 50 } } }
+    ]
+  };
+  const read = selectedDeviceId => {
+    const overview = model.buildScopedOverview({ stats, selectedDeviceId });
+    return model.workspaceModelRows(overview.workspaces[0], overview.sessions).map(r => [r.label, r.tokens]);
+  };
+  assert.deepEqual(read('all'), [['A', 100], ['B', 50]]);
+  assert.deepEqual(read('a'), [['A', 75], ['B', 15]]);
+  const hub = { name: 'Repo', tokens: 40 };
+  const rows = model.workspaceModelRows(hub, [{ groupRows: [
+    session, { ...session, projectLabel: 'Other' }, { ...session, totalTokens: 0 }
+  ] }]);
+  assert.deepEqual(rows.map(r => [r.label, r.tokens]), [['A', 30], ['B', 10]]);
+  assert.deepEqual(model.workspaceModelRows({ ...hub, modelTokens: {} }, [session]), []);
+});
+
 test('selected workspace and Flow use the device rollup when session details are truncated', () => {
   const session = { client: 'codex', sessionId: 'one', projectLabel: 'Repo', totalTokens: 40, sourceDevice: { deviceId: 'a' } };
   const stats = {
@@ -168,6 +273,7 @@ test('selected workspace and Flow use the device rollup when session details are
   };
   const overview = model.buildScopedOverview({ stats, selectedDeviceId: 'a' });
   assert.equal(overview.workspaces[0].tokens, 100);
+  assert.equal(model.computeWorkspaceAnatomy(overview.workspaces[0], overview.sessions), null);
   assert.equal(overview.topology.devToHub[0].tokens, 100);
   assert.equal(overview.topology.hubToEnd[0].tokens, 40);
   const capped = model.buildTopologyGraph({
@@ -551,9 +657,9 @@ test('computeTokenAnatomy fails closed on unclassifiedTokens and computes cacheH
   assert.equal(exact.unclassified, 0);
   assert.equal(Math.round(exact.cacheHitRate * 100), 67);
   assert.deepEqual(exact.segments.map((s) => s.labelKey), [
-    'dashboard.tooltip.inputCacheHit',
+    'dashboard.anatomy.input',
+    'dashboard.anatomy.cacheRead',
     'dashboard.anatomy.cacheWrite',
-    'dashboard.tooltip.inputCacheMiss',
     'dashboard.tooltip.output'
   ]);
 
@@ -655,6 +761,65 @@ test('buildLiveVelocityModel projects Edge Dock speed/burn telemetry and scopes 
   assert.equal(scopedBurn.primaryValue, 3600);
   assert.equal(scopedBurn.secondaryValue, 60);
   assert.deepEqual(scopedBurn.models.map((m) => m.id), ['gpt-5']);
+  assert.deepEqual(scopedBurn.models[0].deviceRates, [], 'one device needs no device label');
+});
+
+test('buildLiveVelocityModel keeps one row per model and names the devices it runs on', () => {
+  const now = 1_760_000_000_000;
+  const sample = {
+    speed: 56,
+    burn: 3360,
+    deviceCount: 2,
+    idle: false,
+    devices: [
+      { id: 'mac', name: 'macbook-m5', models: [{ model: 'gpt-6.2-sol', speed: 30, burn: 1800 }, { model: 'codex-auto-review', speed: 4, burn: 240 }] },
+      { id: 'imac', name: 'imac-m1', models: [{ model: 'gpt-6.2-sol', speed: 22, burn: 1320 }] }
+    ]
+  };
+  const vel = model.buildLiveVelocityModel({ sample, rateMode: 'speed', selectedDeviceId: 'all', now });
+  assert.deepEqual(vel.models.map((m) => [m.id, m.value, m.deviceRates]), [
+    ['gpt-6.2-sol', 52, [{ name: 'macbook-m5', value: 30 }, { name: 'imac-m1', value: 22 }]],
+    ['codex-auto-review', 4, [{ name: 'macbook-m5', value: 4 }]]
+  ]);
+
+  const sameNames = model.buildLiveVelocityModel({
+    sample: {
+      speed: 30,
+      devices: [
+        { id: 'a', name: 'MacBook', models: [{ model: 'gpt-6.2-sol', speed: 20 }] },
+        { id: 'b', name: 'MacBook', models: [{ model: 'gpt-6.2-sol', speed: 10 }] }
+      ]
+    },
+    rateMode: 'speed',
+    selectedDeviceId: 'all',
+    now
+  });
+  assert.deepEqual(sameNames.models[0].deviceRates, [{ name: 'MacBook', value: 20 }, { name: 'MacBook', value: 10 }],
+    'devices sharing a display name stay separate');
+
+  const unattributed = model.buildLiveVelocityModel({
+    sample: {
+      speed: 30,
+      devices: [
+        { id: 'a', name: 'macbook-m5', models: [{ model: 'gpt-6.2-sol', speed: 20 }] },
+        { id: 'b', name: 'imac-m1', speed: 10, models: [] }
+      ]
+    },
+    rateMode: 'speed',
+    selectedDeviceId: 'all',
+    now
+  });
+  assert.deepEqual(unattributed.models[0].deviceRates, [{ name: 'macbook-m5', value: 20 }],
+    'a second producing device without a model breakdown still labels the row');
+
+  // The rate tracker lists only devices with a model breakdown and counts the rest.
+  const trackerShape = model.buildLiveVelocityModel({
+    sample: { speed: 30, deviceCount: 2, devices: [{ id: 'a', name: 'macbook-m5', models: [{ model: 'gpt-6.2-sol', speed: 20 }] }] },
+    rateMode: 'speed',
+    selectedDeviceId: 'all',
+    now
+  });
+  assert.deepEqual(trackerShape.models[0].deviceRates, [{ name: 'macbook-m5', value: 20 }]);
 });
 
 test('isometricHeatmapSvg renders a CSP-safe 3D skyline sorted back-to-front with gradients and month labels', () => {
@@ -1103,6 +1268,25 @@ test('buildLiveVelocityModel isolates sparkline history per selected device with
   assert.equal(projectedSeries.points.length, 1);
 });
 
+test('group composition counts each member once and ignores historical counters on zero-usage members', () => {
+  const parent = { totalTokens: 80, raw: { inputTokens: 10, cacheReadTokens: 65, outputTokens: 5 } };
+  const child = { totalTokens: 20, raw: { inputTokens: 4, cacheReadTokens: 10, cacheWriteTokens: 4, outputTokens: 2 } };
+  const group = {
+    totalTokens: 100, raw: parent.raw,
+    groupRows: [parent, child, { totalTokens: 0, raw: { cacheReadTokens: 500 } }]
+  };
+  const anatomy = model.computeSessionGroupAnatomy(group);
+  assert.deepEqual(anatomy.segments.map(s => [s.key, s.tokens, s.share]), [
+    ['cacheMiss', 14, 0.14], ['cacheRead', 75, 0.75], ['cacheWrite', 4, 0.04], ['output', 7, 0.07]
+  ]);
+  assert.equal(model.computeSessionGroupAnatomy({ ...group, totalTokens: 99 }), null);
+  assert.equal(model.computeSessionGroupAnatomy({ totalTokens: 0, groupRows: [{ totalTokens: 0 }] }), null);
+  assert.equal(model.computeSessionGroupAnatomy({ ...group, groupRows: [parent, { totalTokens: 20 }] }), null);
+  assert.equal(model.computeSessionGroupAnatomy({
+    ...group, groupRows: [{ ...parent, totalTokens: 79 }, { ...child, totalTokens: 21 }]
+  }), null);
+});
+
 test('computeSessionDetailAnatomy aggregates exchanges[].tokens from session:getDetail payloads', () => {
   const anatomy = model.computeSessionDetailAnatomy({
     found: true,
@@ -1119,6 +1303,9 @@ test('computeSessionDetailAnatomy aggregates exchanges[].tokens from session:get
   assert.equal(anatomy.output, 200);
   assert.equal(anatomy.unclassified, 0);
   assert.equal(anatomy.cacheHitRate, 600 / 800);
+  assert.deepEqual(anatomy.segments.map(s => [s.key, s.tokens]), [
+    ['cacheMiss', 150], ['cacheRead', 600], ['cacheWrite', 50], ['output', 200]
+  ]);
 
   const fallback = model.computeSessionDetailAnatomy({
     found: true,
@@ -1552,6 +1739,7 @@ test('buildSessionList folds subagents, background reviews, and Grok Bot runs wh
       today: {
         totalTokens: 6400,
         costUsd: 3.2,
+        clients: { antigravity: 4500, codex: 1400, cursor: 500 },
         sessions: {
           'antigravity:parent-1': {
             client: 'antigravity',
@@ -1690,6 +1878,150 @@ test('buildSessionList folds subagents, background reviews, and Grok Bot runs wh
   assert.ok(ep);
   assert.equal(ep.subagentCount, 2);
   assert.equal(ep.modelLabel, 'gemini-3-pro +2');
+
+  // Conversations are the list's top-level rows; automated groups are not conversations.
+  const { status, conversations } = overview.sessionSummary;
+  assert.deepEqual({ status, conversations }, { status: 'ready', conversations: 1 });
+  const antigravity = overview.tools.find((row) => row.id === 'antigravity');
+  assert.equal(antigravity.sessionCount, 1);
+  const codex = overview.tools.find((row) => row.id === 'codex');
+  assert.equal(codex.sessionCount, undefined, 'automated runs alone give a tool no conversations');
+});
+
+test('session summary counts only complete session lists', () => {
+  const now = Date.now();
+  const lastUsedAt = new Date(now).toISOString();
+  const session = (id) => ({ client: 'claude', sessionId: id, totalTokens: 10, lastUsedAt, title: id });
+  const today = (sessions) => ({ totalTokens: 20, clients: { claude: 20 }, ...(sessions ? { sessions } : {}) });
+  const summary = (stats) => model.buildScopedOverview({ stats, periodKey: 'today', nowMs: now }).sessionSummary;
+
+  const complete = summary({ periods: { today: today({ 'claude:a': session('a'), 'claude:b': session('b') }) } });
+  assert.equal(complete.status, 'ready');
+  assert.equal(complete.conversations, 2);
+
+  const truncated = summary({
+    periods: { today: today({ 'claude:a': session('a') }) },
+    sessionDetailsOmitted: { today: 4 }
+  });
+  assert.equal(truncated.status, 'unavailable', 'a truncated list is not a floor: orphaned subagents can fold later');
+
+  assert.equal(summary({ periods: { today: today(null) } }).status, 'unavailable');
+  assert.equal(summary({ periods: { today: today({}) } }).status, 'unavailable', 'a Hub-normalized empty map with usage is not zero');
+  assert.equal(summary({ periods: { today: { totalTokens: 0 } } }).status, 'ready', 'no usage is a real zero');
+  assert.equal(summary(null).status, 'unavailable', 'a period not loaded yet is not a zero');
+  assert.equal(summary({ periods: { today: { totalTokens: 0, costUsd: 2.5, sessions: {} } } }).status, 'unavailable',
+    'cost-only usage without session rows is not a zero');
+
+  const syncedAllTime = model.buildScopedOverview({
+    stats: { mode: 'sync', periods: { allTime: { ...today({ 'claude:a': session('a') }) } } },
+    periodKey: 'allTime',
+    nowMs: now
+  }).sessionSummary;
+  assert.equal(syncedAllTime.status, 'unavailable', "synced all-time lists lack other devices' older sessions");
+
+  const pending = model.buildScopedOverview({
+    stats: { periods: { today: today({ 'claude:a': session('a') }) } },
+    periodKey: 'today',
+    sessionsPending: true,
+    nowMs: now
+  }).sessionSummary;
+  assert.equal(pending.status, 'unavailable', 'a list still being pulled is not counted');
+
+  const detailMissing = model.buildScopedOverview({
+    stats: {
+      localDeviceId: 'mac',
+      devices: [
+        { deviceId: 'mac', displayName: 'Mac', periods: { today: { totalTokens: 10, clients: { claude: 10 } } } },
+        { deviceId: 'pc', displayName: 'PC', periods: { today: { totalTokens: 10, clients: { claude: 10 } } } }
+      ],
+      periods: { today: today({ 'claude:a': { ...session('a'), sourceDevice: { deviceId: 'mac', name: 'Mac' } } }) }
+    },
+    periodKey: 'today',
+    nowMs: now
+  }).sessionSummary;
+  assert.equal(detailMissing.status, 'unavailable', 'a device with usage but no session rows leaves the count incomplete');
+
+  const carriedOver = model.buildScopedOverview({
+    stats: {
+      localDeviceId: 'mac',
+      devices: [{ deviceId: 'pc', displayName: 'PC', periods: { today: { totalTokens: 10, clients: { claude: 10 } } } }],
+      periods: {
+        today: { totalTokens: 10, clients: { claude: 10 }, sessions: {} },
+        month: { totalTokens: 50, sessions: { 'claude:old': { ...session('old'), totalTokens: 40, turnEnded: false, sourceDevice: { deviceId: 'pc', name: 'PC' } } } }
+      }
+    },
+    periodKey: 'today',
+    selectedDeviceId: 'pc',
+    nowMs: now
+  });
+  assert.equal(carriedOver.sessions.length, 1, 'the still-running month session is carried into today');
+  assert.equal(carriedOver.sessionSummary.status, 'unavailable', "a carried-over row does not stand in for today's missing detail");
+});
+
+test('a grouped conversation counts once under each tool it ran in', () => {
+  const now = Date.now();
+  const lastUsedAt = new Date(now).toISOString();
+  const overview = model.buildScopedOverview({
+    stats: {
+      periods: {
+        today: {
+          totalTokens: 600,
+          clients: { claude: 100, codex: 500 },
+          sessions: {
+            'claude:p': { client: 'claude', sessionId: 'p', totalTokens: 100, lastUsedAt, turnEnded: true, title: 'parent' },
+            'codex:c': { client: 'codex', sessionId: 'c', parentClient: 'claude', parentSessionId: 'p', totalTokens: 500, lastUsedAt, turnEnded: true, title: 'child' }
+          }
+        }
+      }
+    },
+    periodKey: 'today',
+    nowMs: now
+  });
+  assert.equal(overview.sessionSummary.conversations, 1);
+  const byId = Object.fromEntries(overview.tools.map((row) => [row.id, row.sessionCount]));
+  assert.deepEqual(byId, { claude: 1, codex: 1 });
+});
+
+test('running sessions follow live activity rather than the selected period', () => {
+  const now = Date.now();
+  const running = { client: 'claude', sessionId: 'live', totalTokens: 10, lastUsedAt: new Date(now).toISOString(), turnEnded: false, title: 'live' };
+  const stats = {
+    localDeviceId: 'mac',
+    devices: [{ deviceId: 'mac', displayName: 'Mac', periods: { today: { totalTokens: 10, clients: { claude: 10 } } } }],
+    periods: {
+      today: { totalTokens: 10, clients: { claude: 10 }, sessions: { 'claude:live': running } },
+      month: { totalTokens: 10, clients: { claude: 10 }, sessions: { 'claude:live': running } },
+      yesterday: { totalTokens: 0, sessions: {} }
+    }
+  };
+  for (const periodKey of ['today', 'month', 'yesterday']) {
+    assert.equal(model.buildScopedOverview({ stats, periodKey, nowMs: now }).runningSessions, 1, periodKey);
+  }
+  const yesterday = model.buildScopedOverview({ stats, periodKey: 'yesterday', nowMs: now });
+  assert.deepEqual(yesterday.liveSessions.map((s) => s.key), ['claude:live'], 'the counted rows are returned for expiry scheduling');
+
+  const noDevices = { periods: stats.periods };
+  for (const periodKey of ['today', 'yesterday']) {
+    assert.equal(model.buildScopedOverview({ stats: noDevices, periodKey, nowMs: now }).runningSessions, 1,
+      `${periodKey} without device metadata`);
+  }
+
+  const review = (id, deviceId) => ({
+    client: 'codex', sessionId: id, sessionKind: 'background-review', totalTokens: 10,
+    lastUsedAt: new Date(now).toISOString(), turnEnded: false, sourceDevice: { deviceId, name: deviceId }
+  });
+  const twoDevices = {
+    localDeviceId: 'mac',
+    devices: ['mac', 'pc'].map((deviceId) => ({ deviceId, displayName: deviceId, periods: { today: { totalTokens: 10, clients: { codex: 10 } } } })),
+    periods: {
+      today: { totalTokens: 20, clients: { codex: 20 }, sessions: { 'codex:r1': review('r1', 'mac'), 'codex:r2': review('r2', 'pc') } },
+      yesterday: { totalTokens: 0, sessions: {} }
+    }
+  };
+  const todayRunning = model.buildScopedOverview({ stats: twoDevices, periodKey: 'today', nowMs: now }).runningSessions;
+  assert.equal(todayRunning, 2);
+  assert.equal(model.buildScopedOverview({ stats: twoDevices, periodKey: 'yesterday', nowMs: now }).runningSessions, todayRunning,
+    'background runs on two devices count per device on every period');
 });
 
 test('buildScopedOverview keeps mixed-device subagent group unowned and splits Live Flow edges by member device', () => {
@@ -1908,6 +2240,8 @@ test('a synced fixed page keeps uncovered device History without counting covere
 
   const exact = {
     totalTokens: 110000, costUsd: 3, clients: { codex: 110000 },
+    capabilities: { tokenComponents: true },
+    clientCacheReads: { codex: 70000 }, clientOutputs: { codex: 10000 },
     projects: { repo: { label: 'Mac Repo', tokens: 110000 } },
     sessions: { 'codex:mac': { client: 'codex', sessionId: 'mac', totalTokens: 110000,
       projectLabel: 'Mac Repo', sourceDevice: { deviceId: 'mac' } } }
@@ -1921,6 +2255,9 @@ test('a synced fixed page keeps uncovered device History without counting covere
   assert.equal(overview.hero.tokens, 310000);
   assert.equal(overview.hero.cost, 5);
   assert.equal(overview.tools.find(row => row.id === 'codex').tokens, 310000);
+  const combinedTool = model.attributionAnatomy(overview.periodData, 'client', 'codex');
+  assert.equal(combinedTool.unclassified, 200000);
+  assert.equal(combinedTool.cacheMiss, 30000);
   assert.equal(overview.sessionsIncomplete, true);
   assert.equal(overview.hero.messages, 6);
   assert.equal(overview.hero.activeTimeMs, 2000);
@@ -2546,4 +2883,97 @@ test('workspace and Flow hub client marks use canonical ids ordered by tokens', 
 
   const unpriced = model.buildTopologyGraph({ sessions: [{ ...session('u', 'codex', 10), unpricedTokens: 10 }] });
   assert.equal(unpriced.hubs[0].unpricedTokens, 10);
+});
+
+test('Trends tool selection folds legacy aliases and projects the same accounting for charts and ledger', () => {
+  const history = [
+    { date: '2026-11-26', tokens: 40, cost: 1, perClient: { codex: { tokens: 40, cost: 1 } } },
+    {
+      date: '2026-11-28', tokens: 200, cost: 7, unpricedTokens: 21,
+      perClient: {
+        antigravity: { tokens: 20, cost: 1, unpricedTokens: 4 },
+        'antigravity-cli': { tokens: 10, cost: 2, unpricedTokens: 6 },
+        codex: { tokens: 30, cost: 1, unpricedTokens: 3 },
+        claude: { tokens: 140, cost: 3, unpricedTokens: 8 }
+      }
+    }
+  ];
+  const selected = model.filterTrendDaily(history, 'client', new Set(['antigravity', 'codex']));
+  const daily = usageCharts.dailyWindow(selected, { todayKey: '2026-11-28' });
+  const bars = usageCharts.dailyBarsChart(daily);
+  const candles = usageCharts.candleChart(daily, { metric: 'cost', bucketDays: 3 });
+  const ledger = model.buildDailyLedger(selected);
+  assert.deepEqual(bars.bars.map(row => [row.total, row.hasRecord]), [[40, true], [0, false], [60, true]]);
+  assert.deepEqual(bars.keys, ['codex', 'antigravity']);
+  assert.equal(candles.candles[0].close, 4);
+  assert.equal(ledger[0].tokens, 60);
+  assert.equal(ledger[0].cost, 4);
+  assert.equal(ledger[0].unpricedTokens, 13);
+  assert.equal(ledger[0].deltaPercent, null);
+  assert.equal(history[1].tokens, 200);
+  assert.strictEqual(model.filterTrendDaily(history, 'client', new Set()), history);
+});
+
+test('Trends model selection uses model accounting and recalculates the ledger day change', () => {
+  const history = [
+    { date: '2026-11-27', tokens: 20, cost: 1, perModel: { 'gpt-5': { tokens: 20, cost: 1 } } },
+    {
+      date: '2026-11-28', tokens: 100, cost: 4,
+      perClient: { codex: { tokens: 100, cost: 4 } },
+      perModel: { 'gpt-5': { tokens: 30, cost: 2 }, 'gpt-5-mini': { tokens: 70, cost: 2 } }
+    },
+    { date: '2026-11-29', tokens: 80, cost: 3, perModel: { 'gpt-5-mini': { tokens: 80, cost: 3 } } }
+  ];
+  const selected = model.filterTrendDaily(history, 'model', new Set(['gpt-5']));
+  const ledger = model.buildDailyLedger(selected, 'model');
+  assert.deepEqual(ledger.map(row => row.tokens), [0, 30, 20]);
+  assert.deepEqual(ledger.map(row => row.deltaPercent), [-100, 50, null]);
+  assert.equal(ledger[0].topClient, null);
+  assert.equal(ledger[1].topClient.label, 'gpt-5');
+  assert.deepEqual(ledger[1].raw.perModel, { 'gpt-5': { tokens: 30, cost: 2 } });
+  assert.deepEqual(usageCharts.dailyBarsChart(selected, { stackBy: 'model', metric: 'cost' }).bars.map(row => row.total), [1, 2, 0]);
+});
+
+test('attribution anatomy folds tool aliases, counts prompt tokens only and preserves missing data', () => {
+  const period = {
+    capabilities: { tokenComponents: true },
+    clients: { antigravity: 60, 'antigravity-cli': 40 },
+    clientCacheReads: { antigravity: 40, 'antigravity-cli': 20 },
+    clientOutputs: { antigravity: 20 }, clientCacheWrites: { 'antigravity-cli': 10 },
+    models: { A: 80 }, modelCacheReads: { A: 30 }, modelOutputs: { A: 20 }
+  };
+  const tool = model.attributionAnatomy(period, 'client', 'antigravity');
+  assert.equal(tool.cacheHitRate, 0.75);
+  assert.equal(tool.cacheWrite, 10);
+  assert.equal(model.attributionAnatomy(period, 'model', 'A').cacheHitRate, 0.5);
+  assert.equal(model.attributionAnatomy({ models: { A: 100 } }, 'model', 'A').unclassified, 100);
+  const uncached = { models: { A: 100 }, capabilities: { tokenComponents: true } };
+  assert.equal(model.attributionAnatomy(uncached, 'model', 'A').cacheHitRate, 0);
+});
+
+test('attribution anatomy treats history without component counters as unknown alongside exact usage', () => {
+  const mixed = {
+    capabilities: { tokenComponents: true },
+    models: { A: 140 }, modelCacheReads: { A: 30 }, modelOutputs: { A: 20 },
+    modelUnclassifiedTokens: { A: 60 },
+    clients: { codex: 140 }, clientCacheReads: { codex: 30 }, clientOutputs: { codex: 20 },
+    clientUnclassifiedTokens: { codex: 60 }
+  };
+  for (const [axis, id] of [['model', 'A'], ['client', 'codex']]) {
+    const { unclassified, cacheMiss } = model.attributionAnatomy(mixed, axis, id);
+    assert.deepEqual({ unclassified, cacheMiss }, { unclassified: 60, cacheMiss: 30 });
+  }
+});
+
+test('linked sessions use just the model portion of mixed sessions and exclude other periods', () => {
+  const sessions = [
+    { key: 'a', client: 'codex', totalTokens: 100, models: { A: 5, B: 95 } },
+    { key: 'b', client: 'codex', totalTokens: 50, models: { A: 50 } },
+    { key: 'c', client: 'codex', totalTokens: 200, models: { A: 200 }, sourcePeriodKey: 'month' }
+  ];
+  const group = { groupRows: sessions, models: { A: 255 } };
+  assert.equal(model.attributedTokens(group, 'today', 'model', 'A'), 55);
+  const overview = { periodKey: 'today', sessions };
+  assert.deepEqual(model.attributionSessions(overview, 'model', 'A').map(r => [r.key, r.tokens]), [['b', 50], ['a', 5]]);
+  assert.deepEqual(model.attributionSessions(overview, 'client', 'codex').map(r => r.tokens), [100, 50]);
 });

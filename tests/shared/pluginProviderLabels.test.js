@@ -14,7 +14,7 @@ test('formal limits data uses canonical tool names while retaining provider/acco
   const result = await service.query({ version: 1, resource: 'limits' }, auth);
   assert.equal(result.availability, 'available');
   const names = Object.fromEntries(result.rows.map(row => [row.provider, row.providerLabel]));
-  assert.deepEqual(names, { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', copilot: 'GitHub Copilot', 'unlisted-provider': 'unlisted-provider' });
+  assert.deepEqual(names, { codex: 'Codex', claude: 'Claude', opencode: 'OpenCode', copilot: 'GitHub Copilot', 'unlisted-provider': 'unlisted-provider' });
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_ACCOUNT_KEY|NEVER_EXPOSE|WRONG_NAME/);
   const firstIds = Object.fromEntries(result.rows.map(row => [row.provider, row.accountId]));
   service.publish({ updatedAt: new Date().toISOString(), limits: { providers: providers.map(provider => ({ ...provider, providerLabel: 'RENAMED_SOURCE_TEXT' })) } });

@@ -302,3 +302,32 @@ test('mode absent behaves exactly like mode "override" (backward compatible)', a
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('installed Agent verifies and reuses its own scanner without overwriting npm files', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agent-scanner-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'tokscale');
+  fs.writeFileSync(target, 'upstream');
+  const payload = Buffer.from('verified scanner');
+  const options = {
+    ...dependencies(target),
+    cacheDir: dir,
+    requestedKey: 'darwin-arm64',
+    manifest: manifestFor(payload),
+    download: async () => payload,
+    smoke: () => 'test'
+  };
+  const inspect = () => ensureVendoredTokscale({ ...options, checkOnly: true, download: () => assert.fail('doctor downloaded') });
+  assert.equal((await inspect()).status, 'missing');
+  assert.deepEqual(fs.readdirSync(dir), ['tokscale']);
+  const { targetBinPath } = await ensureVendoredTokscale(options);
+  assert.equal((await inspect()).targetBinPath, targetBinPath);
+  assert.deepEqual(fs.readFileSync(targetBinPath), payload);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'upstream');
+  const cached = await ensureVendoredTokscale({ ...options, download: () => assert.fail('downloaded twice') });
+  assert.equal(cached.status, 'matched');
+  fs.writeFileSync(targetBinPath, 'corrupt');
+  assert.equal((await inspect()).status, 'mismatch');
+  assert.equal((await ensureVendoredTokscale(options)).status, 'installed');
+  assert.deepEqual(fs.readFileSync(targetBinPath), payload);
+});

@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 const preferences = require('../../src/electron/renderer/homeModulePreferences');
 const { limitFillPercent } = require('../../src/electron/renderer/limits/displayMode');
@@ -531,7 +533,7 @@ test('Home bars do not invent percentages for unknown, unlimited or non-meter wi
 test('Home display mode persists separately from low-limit highlighting and is translated', () => {
   const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
-  assert.match(main, /homeLimitDisplayMode: 'default',/);
+  assert.equal(desktopSettings().homeLimitDisplayMode, 'default');
   assert.match(main, /merged\.homeLimitDisplayMode = homeLimitDisplay\.mode;/);
   assert.match(main, /homeLimitDisplayMode: normalizeHomeLimitDisplayMode\(patch\.homeLimitDisplayMode \?\? settings\.homeLimitDisplayMode\)/);
   assert.match(app, /saveSettings\(\{ homeLimitDisplayMode: displayInput\.value \}\)/);
@@ -557,10 +559,10 @@ test('Home low-limit indicators and vendor colours persist through the settings 
   const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
 
-  assert.match(main, /homeVendorColors:\s*false/);
+  assert.equal(desktopSettings().homeVendorColors, false);
   assert.match(main, /merged\.homeVendorColors = parseBoolean\(merged\.homeVendorColors, false\)/);
   assert.match(main, /homeVendorColors:\s*parseBoolean\(patch\.homeVendorColors \?\? settings\.homeVendorColors, false\)/);
-  assert.match(main, /'homeLimitAccountCount',\s*'homeVendorColors',/, 'vendor colours offer a reset');
+  assert.equal(resettableSettingsDefaults(desktopSettings()).homeVendorColors, false);
   assert.match(app, /vendorColorsInput\.checked = homeVendorColorsEnabled\(\)/);
   assert.match(app, /saveSettings\(\{ homeVendorColors: vendorColorsInput\.checked \}\)/);
   assert.match(app, /addRenderedSettingReset\(vendorColors, vendorColorsText, vendorColorsTitle, 'homeVendorColors'\)/);
@@ -569,7 +571,7 @@ test('Home low-limit indicators and vendor colours persist through the settings 
     assert.ok(messages['settings.home.vendorColors']);
   }
 
-  assert.match(main, /showHomeLimitBars:\s*false/);
+  assert.equal(desktopSettings().showHomeLimitBars, false);
   assert.match(main, /merged\.showHomeLimitBars = parseBoolean\(merged\.showHomeLimitBars, false\)/);
   assert.match(main, /showHomeLimitBars:\s*parseBoolean\(patch\.showHomeLimitBars \?\? settings\.showHomeLimitBars, false\)/);
   assert.match(app, /statusInput\.checked = state\.settings\?\.showHomeLimitBars === true/);
@@ -604,7 +606,7 @@ test('Home multi-account provider names are opt-in and persist through the setti
   const app = read('src/electron/renderer/app.js');
   const css = read('src/electron/renderer/styles.css');
 
-  assert.match(main, /showHomeLimitProviderNames:\s*false/);
+  assert.equal(desktopSettings().showHomeLimitProviderNames, false);
   assert.match(main, /merged\.showHomeLimitProviderNames = parseBoolean\(merged\.showHomeLimitProviderNames, false\)/);
   assert.match(main, /showHomeLimitProviderNames:\s*parseBoolean\(patch\.showHomeLimitProviderNames \?\? settings\.showHomeLimitProviderNames, false\)/);
   // A provider's row count is its account count — except MiMo, whose two
@@ -648,8 +650,7 @@ test('Home account display count defaults to three and is configurable', () => {
   const app = read('src/electron/renderer/app.js');
   const html = read('src/electron/renderer/index.html');
 
-  assert.match(main, /HOME_LIMIT_ACCOUNT_COUNT_DEFAULT = 3/);
-  assert.match(main, /homeLimitAccountCount: HOME_LIMIT_ACCOUNT_COUNT_DEFAULT/);
+  assert.equal(desktopSettings().homeLimitAccountCount, 3);
   assert.match(main, /merged\.homeLimitAccountCount = normalizeHomeLimitAccountCount\(merged\.homeLimitAccountCount\)/);
   assert.match(main, /homeLimitAccountCount: normalizeHomeLimitAccountCount\(patch\.homeLimitAccountCount \?\? settings\.homeLimitAccountCount\)/);
   assert.match(app, /limit: state\.settings\?\.homeLimitAccountCount \?\? 3/);

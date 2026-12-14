@@ -7,14 +7,16 @@ read_when:
 
 # Desktop account owners
 
-`src/electron/main.js` assembles provider services and retains IPC, windows, transport construction, the global settings transaction and publication. Provider owners receive named capabilities for their own account/profile fields, persistence, invalidation and host IO. New command consumers can call these owners without loading Electron main or receiving credential-bearing settings.
+`src/electron/main.js` assembles provider services and owns IPC startup, windows, transport construction, the global settings transaction and publication. Provider owners receive named capabilities for their own account/profile fields, persistence, invalidation and host IO. New command consumers can call these owners without loading Electron main or receiving credential-bearing settings.
+
+[`limits/providerAccountIpc.mts`](../src/electron/limits/providerAccountIpc.mts) registers the Cursor, OpenCode and third-party commands that forward arguments unchanged. Keep this list explicit and paired with the corresponding preload methods. Account services also expose internal probes and persistence callbacks that must stay private. Commands that need sender identity, cancellation routing or argument conversion keep their dedicated handlers.
 
 | Provider | Owner and command boundary |
 | --- | --- |
 | Claude | Existing `claude/managedAccounts.js`: Web accounts, organization selection, credential resolution, identity observations and renewal. `renewCookie()` routes managed renewals to `renew()` and owns legacy-cookie compare-and-swap. |
 | Codex | `codex/accountService.js`: normalization/hydration, workspace labels, isolated managed homes, login/rollback, live-auth preservation and switching, account CRUD and targeted refresh. `login(request, { ownerId, onStatus })`, `selectWorkspace(request, ownerId)` and `cancelLogin(request)` own flow fencing; IPC supplies sender identity and publishes safe status. `switchSystemAccount(id, publish)` holds the credential-swap lane through host publication. |
 | OpenCode | `opencode/accountService.js`: `saveCookie`, `logout`, `status`, `getProfiles`, profile CRUD, credential move/remove/merge and ambient-key ownership. Pairing remains an explicit caller assertion through `merge: true`; detected keys remain references to the external authority. |
-| Cursor | `cursor/accountService.js`: `loginManual`, `logout`, `setAccountEnabled`, `status` and discovery/cache state. Tokscale remains credential authority; the external-agent gate still blocks credential management and discovery. Injected `auth` and `probe` support isolated fixtures. |
+| Cursor | `cursor/accountService.js`: `loginManual`, `logout`, `setAccountEnabled`, `status` and discovery/cache state. Tokscale remains the credential authority. Injected `auth` and `probe` support isolated fixtures. |
 | Antigravity | `antigravity/accountService.js`: OAuth singleflight/cancellation, complete credential records, account CRUD, renderer/collector projections and renewal CAS. `oauthLogin` is an injectable login boundary; production uses the existing OAuth implementation. |
 | MiMo | `mimo/accountService.js`: validated console-cookie CRUD, stable account metadata, detected Desktop metadata, collector credentials and legacy cookie-file migration. Console and Desktop membership remain separate products; this extraction introduces no new migration or credential copying between them. |
 | WorkBuddy | Existing `workbuddy/managedAccounts.js`: realm validation, login/generation fences, credential resolution/renewal singleflight and account lifecycle. Main retains safe IPC error mapping and publication/invalidation composition. |
@@ -30,6 +32,8 @@ Renderer methods explicitly project metadata or configured-state fields. Collect
 Global settings loading still invokes provider normalization and existing startup migrations, including legacy OpenCode-cookie seeding and Codex additional-limits migration. Those compatibility paths, provider transport assembly and presentation selection remain in main. The extraction does not change settings keys, IPC channels, account identity/history or shared account-slot policy.
 
 ## Focused validation
+
+[`providerAccountIpc.test.js`](../tests/electron/providerAccountIpc.test.js) drives the actual preload through an in-memory IPC bridge. It checks the exposed commands, lazy service lookup, argument order, rejected calls and the legacy two-argument OpenCode cookie save.
 
 `tests/electron/providerOwners.test.js` exercises provider boundaries without Electron or a visible app: cancellation and workspace fences, Codex auth rollback/path confinement, credential CAS, credential-free projections, external Cursor authority, explicit OpenCode pairing and slot-renewal promise forwarding. Existing managed-account, OAuth, profile algebra and source tests cover the underlying provider implementations. Source fixtures inspect owner definitions alongside the main wiring; renderer fixture assertions remain renderer-owned.
 

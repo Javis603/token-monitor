@@ -1,5 +1,7 @@
 'use strict';
 
+const providerPresentationPolicies = require('./renderer/limits/presentationPolicies');
+
 // A published stats snapshot is read by every surface the main process feeds —
 // renderer, tray, edge dock, Widget — and each of them asks for the presentation
 // projection of the same object. The projection walks every session, so it runs
@@ -86,6 +88,22 @@ function withoutSessionDetail(period, keepProjects = false) {
   return summary;
 }
 
+function projectDesktopPlanLabels(record) {
+  const providers = record?.limits?.providers;
+  if (!Array.isArray(providers)) return record;
+  const projectedProviders = providers.map(provider => {
+    const policy = providerPresentationPolicies[provider?.provider];
+    if (!policy?.planLabel) return provider;
+    const label = provider.planLabel || policy.legacyPlanLabel?.(provider);
+    if (typeof label !== 'string') return provider;
+    const planLabel = policy.planLabel(label, provider);
+    return planLabel === label ? provider : { ...provider, planLabel };
+  });
+  return projectedProviders.some((provider, index) => provider !== providers[index])
+    ? { ...record, limits: { ...record.limits, providers: projectedProviders } }
+    : record;
+}
+
 // The shape the renderer receives, cut at the IPC boundary because structured
 // clone copies every byte on the main thread. Main keeps the full snapshot: the
 // exporter, tray, edge dock and Widget read it there.
@@ -97,14 +115,16 @@ function withoutSessionDetail(period, keepProjects = false) {
 //   every publish would clone it for nothing nearly every time.
 function rendererStats(stats, { dashboard = false } = {}) {
   if (!stats || typeof stats !== 'object') return stats;
-  const result = { ...stats };
+  const result = { ...projectDesktopPlanLabels(stats) };
   const allTime = stats.periods?.allTime;
   if (allTime && typeof allTime === 'object' && 'sessions' in allTime) {
     const { sessions: _sessions, ...summary } = allTime;
     result.periods = { ...stats.periods, allTime: summary };
   }
   if (Array.isArray(stats.devices)) {
-    result.devices = stats.devices.map((device) => {
+    result.devices = stats.devices.map((record) => {
+      // Account controls can prefer their own device's reading to the aggregate.
+      const device = projectDesktopPlanLabels(record);
       if (!device?.periods || typeof device.periods !== 'object') return device;
       const periods = {};
       for (const [name, period] of Object.entries(device.periods)) periods[name] = withoutSessionDetail(period, dashboard);
@@ -169,4 +189,4 @@ function createRendererSnapshots(options = {}) {
   };
 }
 
-module.exports = { createRendererSnapshots, createStatsPresentationCache, createStatsPublicationBatcher, rendererStats };
+module.exports = { createRendererSnapshots, createStatsPresentationCache, createStatsPublicationBatcher, projectDesktopPlanLabels, rendererStats };

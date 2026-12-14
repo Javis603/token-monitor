@@ -98,15 +98,14 @@ export default function PluginsShowcase() {
   return (
     <div className="plugins-showcase-grid">
       <div className="plugins-left-stage">
-        <div className="plugins-placement-bar" role="tablist" aria-label="Plugin placement surface">
+        <div className="plugins-placement-bar" role="group" aria-label="Plugin placement surface">
           {PLACEMENTS.map(function (p) {
             var active = placement === p.id;
             return (
               <button
                 key={p.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
+                aria-pressed={active}
                 className={active ? "is-active" : ""}
                 onClick={function () { setPlacement(p.id); }}
               >

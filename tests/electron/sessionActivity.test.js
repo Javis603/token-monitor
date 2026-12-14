@@ -100,7 +100,7 @@ test('renderer activity survives late detail loads on the same accounting snapsh
 });
 
 
-function mainActivityHarness(hubMode, externalAgent = false) {
+function mainActivityHarness(hubMode) {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const body = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start) + start.length));
   const clock = Date.now();
@@ -116,15 +116,13 @@ function mainActivityHarness(hubMode, externalAgent = false) {
   const context = {
     console, Date, AbortSignal, settings: { hubMode }, mode: 'sync', hubModeGeneration: 1,
     lastCollectedDevice: local, localDevice: null, localStats: null, latestStats: null, statsPushSource: null,
-    statsPushRevision: 0, lastExportAt: 0, edgeDockManualStats: null, deviceRuntimeHandle: {},
-    ...projection, ...syncDisplay, rendererStats: publisher.rendererStats,
-    buildStatsDelta: () => ({ delta: null, fingerprint: null }),
-    fingerprintStats: () => null,
+    statsPushRevision: 0, manualStatsRevision: 0, lastExportAt: 0, edgeDockManualStats: null, deviceRuntimeHandle: {},
+    ...projection, ...syncDisplay,
+    ...require('../../src/electron/statsDelivery.mts'),
+    fingerprintStats: require('../../src/shared/statsDelta').fingerprintStats,
     lastRendererStatsFingerprint: null,
     rendererSnapshots: publisher.createRendererSnapshots({ source: () => context.currentHubStatsIdentity() }),
     snapshotLocalDevices: new WeakMap(), presentationCache: publisher.createStatsPresentationCache(),
-    isExternalAgentActive: () => externalAgent,
-    canRefreshUsageRuntime: require('../../src/electron/deviceRuntimeCoordinator').canRefreshUsageRuntime,
     embeddedHub: { hub: { getStats: aggregate } }, icloudRuntimeHandle: { getStats: aggregate },
     currentHubStatsCache: () => null, currentHubStatsIdentity: () => hubMode,
     effectiveHubConfig: () => ({ url: 'https://fixture.invalid' }),
@@ -171,6 +169,24 @@ test('stats reads adopt the published snapshot used by subsequent activity patch
   }
 });
 
+test('iCloud stats use captured live ranges for this Mac while cloud publication is pending', () => {
+  const f = mainActivityHarness('icloud');
+  f.local.nativeRanges = { week: f.local.today };
+  const stats = f.aggregate();
+  stats.fixedRangeRevisions = { local: 'older', remote: 'published' };
+  f.context.sendPush({ event: 'stats', data: { stats } });
+  const captured = f.context.latestStats;
+  assert.equal(captured.localFixedRangeRevision, JSON.stringify(['local', f.local.updatedAt]));
+  assert.equal(captured.fixedRangeRevisions.remote, 'published');
+  assert.equal(Object.hasOwn(captured.fixedRangeRevisions, 'local'), false);
+  assert.equal(f.context.snapshotLocalDevices.get(captured).localDevice, f.local);
+
+  f.context.lastCollectedDevice = { ...f.local, nativeRanges: undefined };
+  f.context.sendPush({ event: 'stats', data: { stats: { ...f.aggregate(), fixedRangeRevisions: { local: 'older' } } } });
+  assert.equal(f.context.latestStats.localFixedRangeRevision, undefined);
+  assert.equal(Object.hasOwn(f.context.latestStats.fixedRangeRevisions, 'local'), false);
+});
+
 test('full aggregates and reads preserve local waiting and unknown clears without changing accounting', async () => {
   for (const mode of ['host', 'icloud']) {
     const f = mainActivityHarness(mode);
@@ -201,12 +217,12 @@ test('a full push arriving during a stats read supersedes the old response', asy
   assert.equal(pulled.snapshot.id, f.pushes.at(-1).data.stats.snapshot.id);
 });
 
-test('activity follows existing Electron runtime ownership with an HTTP agent alive', () => {
+test('host and iCloud both publish local activity', () => {
   for (const mode of ['host', 'icloud']) {
-    const f = mainActivityHarness(mode, true);
+    const f = mainActivityHarness(mode);
     f.context.sendPush({ event: 'stats', data: { stats: f.aggregate() } });
     f.context.publishLocalSessionActivity(f.patch('waiting'));
-    assert.equal(f.state(f.context.latestStats), mode === 'icloud' ? 'waiting' : 'running');
+    assert.equal(f.state(f.context.latestStats), 'waiting');
   }
 });
 
@@ -262,14 +278,11 @@ test('a new Hub local collector batch cannot attribute the old Hub push revision
         return batch;
       },
       createSyncUploadScheduler: () => ({ enqueue: async () => {}, flush() {}, stop() {} }),
-      createDeviceRuntime: options => { sink = options.sink; return {}; },
-      createElectronUsageRuntime() {}, stopSyncCollector() {}, updateDiscordRpcDisplay() {},
+      createDesktopDeviceRuntime: (_usage, delivery) => { sink = delivery.sink; return {}; },
+      activateDeviceRuntime() {}, stopSyncCollector() {}, updateDiscordRpcDisplay() {},
       captureMacWidgetProducerOwner() {}, syncUploadIntervalMs: () => 300_000, postToHub() {},
       seedInitialLimitProviders() {}, usageTransform: { transform: record => record },
-      electronUsageConfig: () => ({}), electronDeviceEnvelope: () => ({}),
-      electronLimitsConfig: () => ({}), electronLimitsDeps: () => ({}),
-      recordDiagnosticEvent() {}, drainPendingRuntimeActions() {}, usageConfigFingerprint: () => '',
-      usageRuntimeReconciler: { setActiveKey() {} }
+      electronUsageConfig: () => ({})
     });
     vm.runInNewContext(source.slice(source.indexOf('const SYNC_STATS_PUBLISH_WINDOW_MS ='),
       source.indexOf('// Host mode:', source.indexOf('function startSyncCollector('))), f.context);

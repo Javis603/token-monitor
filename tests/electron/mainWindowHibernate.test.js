@@ -55,6 +55,7 @@ function fixture(platform = 'linux') {
   }
   const controller = kind => ({
     owns: win => win.kind === kind,
+    isRunning: () => [...windows].some(win => win.kind === kind),
     setAppearance() {},
     stop(options = {}) {
       surfaceEvents.push(`${kind}:stop${options.preserveSummary ? ':preserveSummary' : ''}`);
@@ -91,7 +92,9 @@ function fixture(platform = 'linux') {
     suspendWindowMaximized() {}, setWindowMaximizable() {},
     ensureEdgeDockController: () => edgeDockController,
     ensureNotchController: () => notchController,
-    canUseEdgeDock: () => true, edgeDockAppearance() {}, edgeDockStats() {}, scheduleSessionExpiry() {},
+    canUseEdgeDock: () => true, edgeDockAppearance() {}, edgeDockStats() {},
+    dockSessionExpiry: { schedule() {}, cancel() { context.cancelledExpiry = true; } },
+    updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     syncPluginQuotaSurfaceDemand() {}, dockAppearancePreview: null,
     ipcMain: new EventEmitter(),
     DEFAULT_WINDOW: { width: 340, height: 650 }, WINDOW_LIMITS: {},
@@ -117,6 +120,7 @@ function fixture(platform = 'linux') {
     scheduleMainWindowShowSync() {}, sendFloatingBubbleState() {}, sendMainWindowVisibility() {},
     restoreWindowMaximizedForReveal: () => false, revealWindow: win => win.show(),
     sendMainWindowEvent: channel => summons.push(channel),
+    sendDesktopLiveRateToWidget: () => summons.push('liveRate:push'),
     setTimeout(callback, ms) {
       const timer = { callback, ms, unref() { this.unrefed = true; } };
       timers.add(timer);
@@ -129,7 +133,7 @@ function fixture(platform = 'linux') {
     section('const MAIN_WINDOW_HIBERNATE_MS', 'function stopPersistBoundsTimer('),
     section('function updateTrayDisplay(', 'function recordDiagnosticEvent('),
     section('function showPopover(', 'function currentWindowToggleShortcutStatus('),
-    section('function syncNotch(', '// The dock renderer'),
+    section('function canUseNotch(', '// The dock renderer'),
     section('function syncDockSurfaces(', 'function sendStatsPresentationToRenderer('),
     section('function handleWindowToggleShortcut(', 'function trayMenuLocale('),
     section('function enterTrayMode(', 'function exitTrayMode()'),
@@ -172,6 +176,7 @@ test('screen lock destroys the tray UI and unlock rebuilds the dock and notch wh
   context.rendererHiddenStatsNeeded = () => true;
   powerMonitor.emit('lock-screen');
   assert.equal(run.suspended(), true);
+  assert.equal(context.cancelledExpiry, true);
   assert.equal(run.timer(HIBERNATE_MS), undefined);
   assert.equal(original.isDestroyed(), true);
   assert.equal(context.mainWindow, null);
@@ -205,6 +210,20 @@ test('a macOS main window rebuilt after screen lock restores its transparent can
   assert.equal(next.visible, true);
   next.webContents.emit('did-finish-load');
   assert.deepEqual(next.backgroundColors, ['#00000000', '#00000000'], 'a reload restores it again');
+});
+
+test('reloading retained Windows contents replays the speed card after a host transfer', () => {
+  const { context, original, addWindow, summons } = fixture('win32');
+  context.settings.showLiveTokenRate = true;
+  const next = addWindow('widget');
+  next.webContents = original.webContents;
+  context.mainWindow = next;
+  original.destroy();
+  next.webContents.emit('did-finish-load');
+  assert.deepEqual(summons, ['liveRate:push']);
+  context.mainWindow = addWindow('widget');
+  next.webContents.emit('did-finish-load');
+  assert.deepEqual(summons, ['liveRate:push'], 'a detached page cannot replay to the new widget');
 });
 
 test('a dependent window preserves the UI and keeps the existing Notch lock behavior', () => {
@@ -384,6 +403,35 @@ test('theme changes invalidate cached provider tray icons while hibernated', () 
   assert.deepEqual(Object.keys(context.providerTrayIcons), []);
   assert.equal(context.defaultTrayIcon, null);
   assert.deepEqual(updates, ['update']);
+});
+
+test('unchanged macOS tray visuals are not repainted, including after unrelated stats updates', () => {
+  const run = fixture('darwin');
+  const { context } = run;
+  const calls = [];
+  const installTray = () => {
+    context.tray = {
+      isDestroyed: () => false,
+      setTitle: title => calls.push(['title', title]),
+      setToolTip() {},
+      setImage: icon => calls.push(['image', icon])
+    };
+  };
+  context.settings.trayContent = 'custom';
+  const icon = context.providerTrayIcons.custom = { image: 1 };
+  installTray();
+  context.updateTrayDisplay();
+  context.latestStats = { updatedAt: 1 };
+  context.updateTrayDisplay();
+  assert.deepEqual(calls, [['title', ''], ['image', icon]]);
+
+  const updatedIcon = context.providerTrayIcons.custom = { image: 2 };
+  context.updateTrayDisplay();
+  assert.deepEqual(calls.at(-1), ['image', updatedIcon]);
+
+  installTray();
+  context.updateTrayDisplay();
+  assert.deepEqual(calls.slice(-2), [['title', ''], ['image', updatedIcon]]);
 });
 
 test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', () => {

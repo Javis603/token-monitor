@@ -128,10 +128,7 @@ test('third-party credentials stay local while renderer metadata is redacted', (
   const normalized = { thirdPartyProfiles: { example: { apiKey: 'secret' } } };
   normalizeAccountPatch(normalized, normalized);
   assert.equal(Object.hasOwn(normalized, 'thirdPartyProfiles'), false);
-  assert.match(main, /ipcMain\.handle\('thirdparty:saveProfile'/);
-  assert.match(main, /ipcMain\.handle\('thirdparty:deleteProfile'/);
-  assert.match(main, /ipcMain\.handle\('thirdparty:renameProfile'/);
-  assert.match(main, /ipcMain\.handle\('thirdparty:setProfileEnabled'/);
+  assert.match(main, /registerProviderAccountIpc\(ipcMain,\s*\{[^}]*\bthirdparty:\s*thirdpartyAccountService\b/);
   assert.match(main, /thirdPartyLimits\.fetchThirdPartyAccount\(\{ name, \.\.\.profile \}/);
   assert.match(main, /surfaceAccessTokenErrors: true/);
   assert.match(main, /onEnrichmentAccessTokenError/);

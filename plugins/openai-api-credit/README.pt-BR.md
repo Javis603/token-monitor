@@ -52,7 +52,7 @@ Importe um pacote mais recente em **Configurações → Plugins** e revise a atu
 Para compilar na raiz do repositório, escolha um caminho de saída que ainda não exista:
 
 ```sh
-node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.0.tmplugin
+node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.1.tmplugin
 ```
 
 ## Licença

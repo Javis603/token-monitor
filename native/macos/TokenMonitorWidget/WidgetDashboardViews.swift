@@ -650,6 +650,7 @@ enum WidgetVendorIdentity {
             value.range(of: pattern, options: .regularExpression) != nil
         }
         if matches("^(cursor-)?auto$") { return "cursor" }
+        if matches("(?:^\\s*|[/])ernie(?:[-_.:\\s][^/]*)?$") { return "ernie" }
         if matches("claude|anthropic|sonnet|opus|haiku") { return "claude" }
         if matches("gpt|openai|codex|^o[134](?:-|$)|o[134]-(mini|pro|preview)|chatgpt") { return "codex" }
         if matches("gemini|gemma|google") { return "gemini" }

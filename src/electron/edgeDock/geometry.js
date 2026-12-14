@@ -96,6 +96,10 @@ function normalizeEdgeDockSide(value) {
   return EDGE_DOCK_SIDES.includes(value) ? value : 'right';
 }
 
+function edgeDockSideForMode(settings = {}, allDisplays = settings.edgeDockAllDisplays === true) {
+  return normalizeEdgeDockSide(allDisplays ? settings.edgeDockAllDisplaysSide ?? settings.edgeDockSide : settings.edgeDockSide);
+}
+
 function normalizeEdgeDockOffset(value) {
   const number = Number(value);
   if (value === null || value === undefined || value === '' || !Number.isFinite(number)) {
@@ -169,6 +173,17 @@ function normalizeEdgeDockDisplayId(value) {
   if (value === null || value === undefined || value === '') return null;
   const id = String(value).trim();
   return id || null;
+}
+
+function normalizeEdgeDockDisplayPlacements(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value)
+    .filter(([id, placement]) => /^-?\d+$/.test(id) && placement && typeof placement === 'object' && !Array.isArray(placement))
+    .map(([id, { side, offset, floatingX }]) => [id, {
+      side: normalizeEdgeDockSide(side),
+      offset: normalizeEdgeDockOffset(offset),
+      floatingX: normalizeEdgeDockFloatingX(floatingX)
+    }]));
 }
 
 function rectContains(rect, point) {
@@ -628,10 +643,12 @@ module.exports = {
   edgeDockTriggerBounds,
   normalizeEdgeDockCustomScale,
   normalizeEdgeDockDisplayId,
+  normalizeEdgeDockDisplayPlacements,
   normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
   normalizeEdgeDockSide,
+  edgeDockSideForMode,
   normalizeEdgeDockSize,
   normalizeEdgeDockTriggerRange,
   railLength,

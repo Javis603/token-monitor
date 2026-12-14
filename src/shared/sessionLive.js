@@ -1,11 +1,7 @@
 'use strict';
 
-// The two display facts about a session that more than one surface has to
-// agree on: whether it is still being written to, and how much of its context
-// window is left. Both derive from the session record the scan produced, so
-// they live here rather than in either renderer - the Sessions list and an
-// Edge Dock card show the same session, and a session that reads as running in
-// one and not the other is a bug the user can see.
+// Share session timestamps, usage labels, activity and context headroom
+// across the desktop and terminal views of the same scan.
 //
 // These are deliberately NOT the collector's decisions. src/shared/
 // sessionContext.js owns when a transcript is worth reading (a wider window,
@@ -21,6 +17,106 @@
   function finiteNumber(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number : 0;
+  }
+
+  function formatNumber(value) {
+    return Math.round(finiteNumber(value)).toLocaleString('en-US');
+  }
+
+  function pad2(value) {
+    return String(value).padStart(2, '0');
+  }
+
+  function validDate(value) {
+    const date = value ? new Date(value) : null;
+    return date && !Number.isNaN(date.getTime()) ? date : null;
+  }
+
+  function sameLocalDay(a, b) {
+    return a.getFullYear() === b.getFullYear()
+      && a.getMonth() === b.getMonth()
+      && a.getDate() === b.getDate();
+  }
+
+  function compactSessionTime(value, now = new Date()) {
+    const date = validDate(value);
+    if (!date) return '';
+    const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+    return sameLocalDay(date, now)
+      ? time
+      : `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${time}`;
+  }
+
+  function sessionModelLabel(session) {
+    const models = Object.entries(session?.models || {})
+      .filter(([, value]) => finiteNumber(value) > 0)
+      .map(([model]) => model)
+      .sort();
+    const raw = (session?.groupRows?.[0] || session)?.latestModel;
+    const latest = typeof raw === 'string' ? raw.trim() : '';
+    if (latest) {
+      const others = models.filter(model => model !== latest).length;
+      return `${latest}${others ? ` +${others}` : ''}`;
+    }
+    if (models.length === 0) return '';
+    if (models.length === 1) return models[0];
+    return `${models.length} models`;
+  }
+
+  function messageLabel(session) {
+    const count = finiteNumber(session?.messageCount);
+    if (count <= 0) return '';
+    // A session's "message count" is tokscale's count of usage-bearing replies,
+    // not conversation messages: Claude writes one API response as several
+    // content-block lines de-duplicated by message id, and Codex counts
+    // token_count events. `calls` is what the number actually is (a request
+    // count) and keeps this row a spending readout rather than a transcript
+    // readout; Session Detail resolves the same records into "turns" and
+    // Reply #N instead, because it has the boundaries to group them by.
+    // Deliberately NOT localized, matching the Limits view's fixed English
+    // wording: this is a billing unit, and a translated counter reads as a
+    // different measure in each locale (the Chinese candidates all read as
+    // something closer to "invocations" than to billable calls).
+    return `${formatNumber(count)} ${count === 1 ? 'call' : 'calls'}`;
+  }
+
+  // The session's own generation speed: the footer's tok/s ratio over just
+  // this session's timed entries. A client that reports no durations leaves
+  // both counters at 0 and the row without a reading.
+  function sessionTokenRate(session) {
+    const durationMs = finiteNumber(session?.timedDurationMs);
+    const output = Math.min(
+      Math.max(0, finiteNumber(session?.outputTokens)),
+      Math.max(0, finiteNumber(session?.timedOutputTokens))
+    );
+    return durationMs > 0 && output > 0 ? output * 1000 / durationMs : 0;
+  }
+
+  // Not localized, like the footer's rate and `calls`: tok/s is a unit.
+  function tokenRateLabel(session) {
+    const rate = Math.round(sessionTokenRate(session));
+    return rate > 0 ? `${formatNumber(rate)} tok/s` : '';
+  }
+
+  // Share of the session's input the provider served from cache - the same
+  // split the Tool detail prints as "Input (Cache Hit)". A session with no
+  // cache traffic either way says nothing about caching (several clients never
+  // report it), so it gets no reading rather than a 0% that reads as a miss.
+  function sessionCacheHitPercent(session) {
+    const cacheRead = Math.max(0, finiteNumber(session?.cacheReadTokens));
+    const cacheWrite = Math.max(0, finiteNumber(session?.cacheWriteTokens));
+    if (cacheRead <= 0 && cacheWrite <= 0 && session?.cacheReported !== true) return null;
+    const input = Math.max(0, finiteNumber(session?.inputTokens)) + cacheRead + cacheWrite;
+    return input > 0 ? cacheRead / input * 100 : null;
+  }
+
+  // A bare percentage: the line has no room for a label in a narrow window, and
+  // an icon would either look like a clock beside the time or borrow the
+  // footer's ⚡, which already means speed.
+  function cacheHitLabel(session) {
+    const percent = sessionCacheHitPercent(session);
+    if (percent === null) return '';
+    return percent > 0 && percent < 1 ? '<1%' : `${Math.round(Math.min(100, percent))}%`;
   }
 
   function timestampMs(value) {
@@ -272,6 +368,8 @@
   }
 
   return {
+    formatNumber, validDate, compactSessionTime, sessionModelLabel, messageLabel,
+    sessionTokenRate, tokenRateLabel, sessionCacheHitPercent, cacheHitLabel,
     CONTEXT_TONES,
     RUNNING_WINDOW_MS,
     LIVE_ACTIVITY_TTL_MS,

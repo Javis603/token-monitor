@@ -66,8 +66,7 @@ test('the snapshot names every tracked tool row', () => {
   // The Swift fallback for an unnamed row is value.capitalized, which would
   // print "Codebuddy" and "Qodercn", so every tool row has to arrive named. An
   // id that is both a tool and a limits provider takes the limits name, so the
-  // two rows for it agree: "Claude" and "Grok", where the app's usage rows say
-  // "Claude Code" and "Grok Build".
+  // two rows for it agree: "Grok", where the app's usage row says "Grok Build".
   for (const id of CLIENT_IDS) {
     const row = toolRowFor(id);
     assert.equal(row?.id, id, `"${id}" should reach the snapshot`);

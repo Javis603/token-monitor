@@ -337,7 +337,7 @@ test('main answers the archived count from the local record, not a composed snap
   const preload = fs.readFileSync(path.join(electronDir, 'preload.js'), 'utf8');
   assert.match(preload, /getArchivedSessionCount: \(\) => ipcRenderer\.invoke\('stats:archivedSessionCount'\)/);
   assert.match(main, /createLocalArchivedSessionCounter\(\(\) => lastCollectedDevice \|\| anchorSeedDevice\)/);
-  assert.match(main, /ipcMain\.handle\('stats:archivedSessionCount', \(\) => \(\s*settings\?\.hubMode !== 'icloud' && !canRefreshUsageRuntime\(mode, isExternalAgentActive\)\s*\? null\s*: localArchivedSessionCount\(\)\s*\)\)/);
+  assert.match(main, /ipcMain\.handle\('stats:archivedSessionCount', \(\) => localArchivedSessionCount\(\)\)/);
   assert.match(fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8'), /clearSessionUsageArchive\(\);[\s\S]{0,300}archivedSessionCountCleared\(\);\s*await refreshStats\(\);/);
   assert.match(main, /sessionUsageArchiveStore\.clear\(\);[\s\S]{0,120}localArchivedSessionCount\.archiveCleared\(\);\s*return \{ ok: true \};/);
 });

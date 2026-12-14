@@ -378,7 +378,7 @@ test('persisted past days are reused after a restart only when they still fit', 
   assert.equal((await watch(anchorWith(tampered))).nativeRanges, undefined);
 });
 
-test('the first anchored scan after restart keeps the daily session publication', async t => {
+test('a restart upgrades a legacy anchor and then reuses its daily session publication', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-daily-anchor-'));
   const previousShared = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = directory;
@@ -403,18 +403,19 @@ test('the first anchored scan after restart keeps the daily session publication'
       return report([['today', 20]]);
     }
   });
-  async function collect() {
-    const runtime = freshCollector().startCollector(options);
+  async function collect(dailySessionSyncEnabled = true) {
+    const runtime = freshCollector().startCollector({ ...options, dailySessionSyncEnabled });
     try { await runtime.whenIdle(); }
     finally { runtime.stop(); await runtime.whenIdle(); }
     return capture.at(-1)?.dailySessionPeriods;
   }
+  assert.equal(await collect(false), undefined, 'the saved legacy anchor does not have daily sessions');
   const initial = await collect();
   assert.equal(Object.keys(initial || {}).length, 31);
   const persisted = JSON.parse(fs.readFileSync(path.join(directory, 'collector-anchor.json'), 'utf8'));
   assert.equal(Object.keys(persisted.dailySessionPastDays || {}).length, 30);
   const restored = await collect();
-  assert.deepEqual(calls, ['full', '--today']);
+  assert.deepEqual(calls, ['full', 'full', '--today']);
   assert.deepEqual(Object.keys(restored || {}), Object.keys(initial));
   const yesterday = initial[persisted.nativePastRanges.starts.yesterday];
   assert.equal(yesterday.sessions['claude:past'].totalTokens, 10);

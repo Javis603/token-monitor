@@ -301,14 +301,11 @@ for (const stalledRequest of ['unfinished POST', 'late SSE']) {
   }, async (t) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-shutdown-signal-'));
     const dataFile = path.join(directory, 'devices.json');
-    const listener = net.createServer();
-    listener.listen(0, '127.0.0.1');
-    await once(listener, 'listening');
-    const port = listener.address().port;
-    await new Promise((resolve) => listener.close(resolve));
+    // Let the Hub bind its own port: a probed-then-released port can be taken
+    // by a concurrent test before the child listens.
     const child = spawn(process.execPath, [
       path.resolve(__dirname, '../../src/hub/server.js'), '--host=127.0.0.1',
-      `--port=${port}`, `--dataFile=${dataFile}`, '--persistIntervalMs=300000'
+      '--port=0', `--dataFile=${dataFile}`, '--persistIntervalMs=300000'
     ], { env: { ...process.env, TOKEN_MONITOR_SECRET: 'synthetic-shutdown-secret' } });
     const exited = once(child, 'exit');
     let output = '', stderr = '', socket;
@@ -320,9 +317,11 @@ for (const stalledRequest of ['unfinished POST', 'late SSE']) {
       await exited;
       fs.rmSync(directory, { recursive: true, force: true });
     });
+    let port;
     await waitFor(() => {
       assert.equal(child.exitCode, null, stderr);
-      return output.includes('hub listening');
+      port = Number(output.match(/hub listening on http:\/\/\S+:(\d+)\n/)?.[1]);
+      return port > 0;
     }, 'standalone Hub did not start');
     const response = await fetch(`http://127.0.0.1:${port}/api/ingest`, {
       method: 'POST', headers: { authorization: 'Bearer synthetic-shutdown-secret', 'content-type': 'application/json' },

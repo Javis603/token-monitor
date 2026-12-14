@@ -129,8 +129,8 @@ test('main process reapplies the complete Space policy before showing either mod
   assert.doesNotMatch(main, /mainWindow\.show\(\);\s*mainWindow\.focus\(\);/);
 });
 
-function fakeSkyLightKoffi({ windowNumbers = new Map([[100n, 7n], [200n, 8n]]), space = 55n } = {}) {
-  const selectors = new Map([['window', 11n], ['windowNumber', 31n], ['numberWithLongLong:', 32n], ['arrayWithObject:', 33n]]);
+function fakeSkyLightKoffi({ windowNumbers = new Map([[100n, 7n], [200n, 8n]]), space = 55n, userSpaces = (windows) => `spaces:${windows}` } = {}) {
+  const selectors = new Map([['window', 11n], ['windowNumber', 31n], ['numberWithLongLong:', 32n], ['arrayWithObject:', 33n], ['release', 34n]]);
   const calls = [];
   const loaded = [];
   return {
@@ -144,7 +144,11 @@ function fakeSkyLightKoffi({ windowNumbers = new Map([[100n, 7n], [200n, 8n]]), 
           if (name === 'objc_getClass') return (className) => `class:${className}`;
           if (name === 'objc_msgSend' && argumentTypes.length === 2) {
             // `window` on a view handle, then `windowNumber` on that window.
-            return (receiver, selector) => selector === 11n ? receiver + 1n : windowNumbers.get(receiver - 1n) ?? 0n;
+            // `release` on the Space list SkyLight copied for a window.
+            return (receiver, selector) => {
+              if (selector === 34n) return calls.push(['release', receiver]);
+              return selector === 11n ? receiver + 1n : windowNumbers.get(receiver - 1n) ?? 0n;
+            };
           }
           if (name === 'objc_msgSend' && argumentTypes[2] === 'int64_t') return (_class, _selector, value) => `number:${value}`;
           if (name === 'objc_msgSend') return (_class, _selector, object) => [object];
@@ -153,6 +157,8 @@ function fakeSkyLightKoffi({ windowNumbers = new Map([[100n, 7n], [200n, 8n]]), 
           if (name === 'SLSSpaceSetAbsoluteLevel') return (...args) => { calls.push(['level', ...args]); return 0; };
           if (name === 'SLSShowSpaces') return (...args) => calls.push(['show', ...args]);
           if (name === 'SLSAddWindowsToSpaces') return (...args) => calls.push(['add', ...args]);
+          if (name === 'SLSCopySpacesForWindows') return (...args) => { calls.push(['copy', ...args]); return userSpaces(args[2]); };
+          if (name === 'SLSRemoveWindowsFromSpaces') return (...args) => calls.push(['remove', ...args]);
           if (name === 'SLSHideSpaces') return (...args) => calls.push(['hide', ...args]);
           if (name === 'SLSSpaceDestroy') return (...args) => calls.push(['destroy', ...args]);
           return () => 0n;
@@ -162,8 +168,8 @@ function fakeSkyLightKoffi({ windowNumbers = new Map([[100n, 7n], [200n, 8n]]), 
   };
 }
 
-test('SkyLight bridge shows one stationary Space and adds each window to it', () => {
-  const koffi = fakeSkyLightKoffi();
+test('SkyLight bridge shows one stationary Space and moves each window into it from the user Spaces', () => {
+  const koffi = fakeSkyLightKoffi({ userSpaces: (windows) => (windows[0] === 'number:7' ? 'user-spaces' : 0n) });
   const api = createMacSpaceApi(koffi);
   assert.equal(koffi.loaded.some((file) => file.includes('SkyLight')), false, 'activation-only callers never load SkyLight');
   assert.equal(api.keepStationaryAcrossSpaces(100n), true);
@@ -172,7 +178,14 @@ test('SkyLight bridge shows one stationary Space and adds each window to it', ()
     ['create', 9, 1, 0n],
     ['level', 9, 55n, STATIONARY_SPACE_LEVEL],
     ['show', 9, ['number:55']],
+    // The window joins the stationary Space before it leaves the user Spaces,
+    // so it is never left on none.
+    ['copy', 9, 7, ['number:7']],
     ['add', 9, ['number:7'], ['number:55']],
+    ['remove', 9, ['number:7'], 'user-spaces'],
+    ['release', 'user-spaces'],
+    // A window on no user Space has nothing to leave.
+    ['copy', 9, 7, ['number:8']],
     ['add', 9, ['number:8'], ['number:55']]
   ]);
 });
@@ -206,7 +219,7 @@ test('SkyLight bridge hides and destroys its Space once, and a later window crea
   assert.deepEqual(koffi.calls, [['hide', 9, ['number:55']], ['destroy', 9, 55n]]);
   koffi.calls.length = 0;
   api.keepStationaryAcrossSpaces(200n);
-  assert.deepEqual(koffi.calls.map(([call]) => call), ['create', 'level', 'show', 'add']);
+  assert.deepEqual(koffi.calls.map(([call]) => call), ['create', 'level', 'show', 'copy', 'add', 'remove', 'release']);
 });
 
 test('releasing the stationary Space is a no-op away from macOS and never throws', () => {

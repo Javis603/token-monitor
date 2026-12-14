@@ -38,7 +38,7 @@
   // `portableAccountKey: true` keeps configured accounts separate across devices.
   // Omit it for device-local credential identities that collapse by provider.
   const LIMIT_PROVIDER_CATALOG = Object.freeze([
-    { id: 'claude', portableAccountKey: true, label: 'Claude', settingsLabel: 'Claude Code' },
+    { id: 'claude', portableAccountKey: true, label: 'Claude' },
     { id: 'codex', portableAccountKey: true, label: 'Codex' },
     { id: 'opencode', portableAccountKey: true, label: 'OpenCode' },
     { id: 'cursor', portableAccountKey: true, label: 'Cursor' },

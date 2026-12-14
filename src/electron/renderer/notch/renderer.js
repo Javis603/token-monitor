@@ -183,7 +183,7 @@
         if (target.classList.contains('notch-text-run')) fitNotchTypeface(target);
       }
       const head = contentLayer.querySelector('.notch-summary');
-      if (head) { reportNotchSlots(head); animateNotchNumbers(); }
+      if (head) { reportNotchSlots(head); animateNotchNumbers(); if (typeof syncNativeWave === 'function') syncNativeWave(state.payload?.motion); }
     });
 
     function notchText(item, row, key, used) {
@@ -542,7 +542,41 @@
       shapeLayer.querySelector('.notch-glass-rim').setAttribute('d', frame.shape.d);
     }
 
-    function applyNotchMotion(frame) {
+    let lastNativeWaveKey = JSON.stringify([0, []]);
+    function syncNativeWave(frame) {
+      const epoch = frame?.nativeWaveEpoch ?? 0;
+      const eligible = state.payload?.nativeWave === true && Boolean(frame?.shape)
+        && !(frame.progress > 0) && state.payload?.expanded !== true && frame.moving !== true
+        && state.payload?.summaryMeasurement?.measuring !== true
+        && root.classList?.contains?.('is-notch-resting') !== false
+        && !(typeof prefersReducedMotion === 'function' && prefersReducedMotion() === true);
+      const waves = eligible ? [...(contentLayer.querySelectorAll?.('.notch-summary .notch-wave') || [])] : [];
+      const bars = [];
+      if (waves.length) {
+        root.classList?.toggle('has-native-notch-wave', true);
+        for (const wave of waves) {
+          const nodes = [...(wave.querySelectorAll?.('i') || [])];
+          const color = nodes.length ? (window.getComputedStyle?.(nodes[0])?.backgroundColor || 'rgb(255,255,255)') : 'rgb(255,255,255)';
+          const measured = nodes.map(n => n.getBoundingClientRect?.()).filter(r => r && r.width > 0 && r.height > 0);
+          if (measured.length === nodes.length) {
+            for (const r of measured) {
+              bars.push({
+                x: notchLogicalPoint(r.left),
+                y: notchLogicalPoint(r.top),
+                width: notchLogicalPoint(r.width),
+                height: notchLogicalPoint(r.height),
+                color
+              });
+            }
+          }
+        }
+      }
+      if (!bars.length) root.classList?.toggle('has-native-notch-wave', false);
+      const key = JSON.stringify([epoch, bars]);
+      if (key !== lastNativeWaveKey) { lastNativeWaveKey = key; bridge.setNativeWave?.({ epoch, bars }); }
+    }
+
+    function applyNotchMotion(frame, { syncWave = true } = {}) {
       if (!frame?.shape) return;
       const shape = frame.shape;
       if (!shapeLayer.firstChild) updateShape({ shape });
@@ -581,6 +615,7 @@
       }
       const resting = !(frame.progress > 0) && state.payload?.expanded !== true;
       root.classList?.toggle('is-notch-resting', resting);
+      if (syncWave && typeof syncNativeWave === 'function') syncNativeWave(frame);
       const body = contentLayer.querySelector('.notch-body');
       if (body) {
         body.inert = frame.progress < 1;
@@ -701,7 +736,11 @@
     });
 
 
+    const reducedMotionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const onReducedMotionChange = () => { if (state.payload?.motion) syncNativeWave(state.payload.motion); };
+    reducedMotionMedia?.addEventListener?.('change', onReducedMotionChange);
     window.addEventListener('pagehide', () => {
+      reducedMotionMedia?.removeEventListener?.('change', onReducedMotionChange);
       for (const held of notchNumbers.values()) stopNotchNumber(held);
     }, { once: true });
 

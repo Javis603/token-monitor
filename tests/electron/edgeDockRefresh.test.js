@@ -6,12 +6,12 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { runManualDeviceRefresh } = require('../../src/electron/deviceRuntimeCoordinator');
-const { createStatsPublicationBatcher } = require('../../src/electron/statsPublisher');
+const { createStatsPublicationBatcher, createRendererSnapshots } = require('../../src/electron/statsPublisher');
 
 const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const refreshSource = main.slice(main.indexOf('let manualStatsRefreshInFlight ='), main.indexOf('function managedPricingSidecarPath('));
 const dockSource = main.slice(main.indexOf('function configuredDockItemLists('), main.indexOf('function edgeDockShowsLiveRate('))
-  + main.slice(main.indexOf('// Only ranges without a matching local snapshot'), main.indexOf('// Hand cells to the controller'));
+  + main.slice(main.indexOf('// Only ranges without a matching local snapshot'), main.indexOf('const dockSessionExpiry ='));
 const pushSource = main.slice(main.indexOf('function sendPush('), main.indexOf('function statsHistoryRevision('));
 
 function deferred() {
@@ -47,10 +47,13 @@ function fixture() {
     electronPresentationStats: (stats) => stats,
     desktopQuotaStats: stats => stats,
     syncPluginQuotaSurfaceDemand() {},
-    edgeDockController: { isRunning: () => true },
+    edgeDockController: {
+      isRunning: () => true, setAppearance() {}, sync() {},
+      setCells(cells) { context.dockStats = cells.stats; context.dockPeriods = cells.derivedPeriods; }
+    },
     notchController: null,
-    pushEdgeDockCells: (cells) => { context.dockStats = cells.stats; context.dockPeriods = cells.derivedPeriods; },
-    buildEdgeDockCells: (stats, options) => ({ stats, derivedPeriods: options.derivedPeriods }),
+    dockSessionExpiry: { schedule() {} },
+    createEdgeDockCellBuilder: stats => options => ({ stats, derivedPeriods: options.derivedPeriods }),
     EDGE_DOCK_DERIVED_PERIODS: ['yesterday', 'week', 'last7', 'last30'],
     fixedPeriodRangesApi: {
       ...require('../../src/electron/renderer/fixedPeriodRanges'),
@@ -70,7 +73,8 @@ function fixture() {
     codexAccountsForRenderer: () => [],
     codexPresentationPendingAccountId: '',
     codexPresentationActiveAccountId: '',
-    edgeDockRateHistory: require('../../src/electron/renderer/tokenRatePresentation').createLiveTokenRateHistory(), edgeDockLiveRateSample: () => null,
+    desktopLiveRate: { sample: null, history: [] },
+    updateDesktopLiveRate() {},
     statsHistoryRevision: (stats) => stats?.historyRevision,
     injectLocalDeviceStatus: (stats) => stats,
     getAccountPresentationSync: () => ({ notifyStats() {}, refresh: async () => {} }),
@@ -78,10 +82,9 @@ function fixture() {
     getLimitsHistoryStore: () => ({ record: (...args) => calls.push(['history', ...args]) }),
     limitsHistoryController: null,
     migrateCodexAdditionalLimits() {},
-    rendererSnapshots: { stamp: (_, stats) => stats },
-    rendererStats: (stats) => stats,
-    buildStatsDelta: () => ({ delta: null, fingerprint: null }),
-    fingerprintStats: () => null,
+    rendererSnapshots: createRendererSnapshots({ source: () => context.hubModeGeneration }),
+    ...require('../../src/electron/statsDelivery.mts'),
+    fingerprintStats: require('../../src/shared/statsDelta').fingerprintStats,
     lastRendererStatsFingerprint: null,
     scheduleMacWidgetSnapshot() {},
     pluginRuntime: null,
@@ -155,6 +158,25 @@ test('runtime or mode replacement does not join an obsolete refresh', async () =
   nextUsage.resolve(true);
   await next;
   limits.resolve();
+});
+
+test('a pending Host read follows the new source after mode reconciliation', async () => {
+  const { context } = fixture();
+  const reply = deferred();
+  const switching = deferred();
+  context.mode = 'sync';
+  context.settings.hubMode = 'host';
+  context.embeddedHub = { hub: { getStats: () => reply.promise } };
+  context.hubModeRequestIsCurrent = (generation, mode) =>
+    generation === context.hubModeGeneration && mode === context.settings.hubMode;
+  const read = context.fetchStats();
+  context.hubModeGeneration++;
+  context.settings.hubMode = 'local';
+  context.modeQueue = switching.promise.then(() => { context.mode = 'local'; });
+  reply.resolve({ updatedAt: 'stale host' });
+  await new Promise(resolve => setImmediate(resolve));
+  switching.resolve();
+  assert.equal(await read, context.localStats);
 });
 
 test('Edge Dock refresh is available without local collection or limits', async () => {
@@ -422,9 +444,8 @@ test('dock re-projections keep manual stats through settings updates but never a
     screenUiSuspended: false,
     canUseEdgeDock: () => true,
     syncNotch() {},
-    ensureEdgeDockController: () => ({ setAppearance() {}, sync() {} }),
-    edgeDockAppearance: () => ({}),
-    scheduleSessionExpiry() {}
+    ensureEdgeDockController: () => context.edgeDockController,
+    edgeDockAppearance: () => ({})
   });
   vm.runInNewContext(syncSource, context);
   context.syncDockSurfaces({});
@@ -435,10 +456,9 @@ test('dock re-projections keep manual stats through settings updates but never a
   limits.resolve();
 });
 
-test('forecast completion and session expiry re-project the manually refreshed dock source', async () => {
+test('forecast completion and session expiry re-project the manually refreshed dock source', async t => {
   const { context, usage, limits } = fixture();
   const forecast = deferred();
-  const timers = [];
   context.latestStats = { updatedAt: 'old' };
   context.settings.codexResetForecastEnabled = true;
   context.codexResetForecastClient = { getForecast: () => forecast.promise };
@@ -447,25 +467,18 @@ test('forecast completion and session expiry re-project the manually refreshed d
   forecast.resolve({ status: 'ready' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(context.dockStats, context.localStats, 'forecast completion must retain the manual snapshot');
-  Object.assign(context, {
-    Date,
-    edgeDockSessionExpiryTimer: null,
-    edgeDockLastCells: [{ metric: 'sessions', runningExpiresAt: Date.now() + 1000 }],
-    EDGE_DOCK_EXPIRY_FLOOR_MS: 20,
-    setTimeout: (callback) => { timers.push(callback); return timers.length; },
-    clearTimeout() {}
-  });
-  const schedulerSource = main.slice(main.indexOf('function edgeDockNextSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
-  vm.runInNewContext(schedulerSource, context);
-  context.scheduleSessionExpiry();
-  assert.equal(timers.length, 1);
-  timers[0]();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const { createDockSessionExpiry } = require('../../src/electron/edgeDock/sessionExpiry.mts');
+  const expiry = createDockSessionExpiry(context.repaintDockSurfaces);
+  context.dockStats = null;
+  expiry.schedule(Date.now(), { dock: [{ metric: 'sessions', runningExpiresAt: Date.now() + 1000 }] });
+  t.mock.timers.tick(1050);
   assert.equal(context.dockStats, context.localStats, 'session expiry must retain the manual snapshot');
   limits.resolve();
 });
 
 test('App manual-button IPC uses the shared entry; other stats reads retain their options', () => {
-  assert.match(main, /options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true\s+\? refreshManualStats\(\)\s+: fetchStats\(\{ \.\.\.options, onStreamCacheHit:[\s\S]*?\}\s*\)/);
+  assert.match(main, /const manual = options\?\.force === true && options\?\.feedback === true && options\.forceHistory !== true;[\s\S]*?await \(manual\s+\? refreshManualStats\(\)\s+: fetchStats\(\{\s+\.\.\.options,\s+onStreamCacheHit:[\s\S]*?\}\s*\)/);
 });
 
 for (const first of ['App', 'native']) test(`${first} manual refresh starts one shared plugin refresh without waiting for quota`, async () => {
@@ -491,6 +504,11 @@ for (const first of ['App', 'native']) test(`${first} manual refresh starts one 
   await native(); assert.equal(pluginCalls, 2, 'a later manual action can retry');
   limits.resolve();
 });
+
+// The IPC reply is a projection. Check which original record its stamp addresses.
+function publishedRecord(context, reply) {
+  return context.rendererSnapshots.get(reply.snapshot.id, reply.snapshot.source);
+}
 
 function clientFixture() {
   const fixtureResult = fixture();
@@ -532,10 +550,40 @@ test('a concurrent cached IPC publication cannot suppress a fresh Hub response',
   const start = main.indexOf("  ipcMain.handle('stats:get',");
   vm.runInNewContext(main.slice(start, main.indexOf("  ipcMain.handle('devices:delete',", start)), context);
   const pending = handler({}, {});
-  assert.equal(await handler({}, { streamCache: true }), cached);
+  assert.equal(publishedRecord(context, await handler({}, { streamCache: true })), cached);
   response.resolve(fresh);
-  assert.equal(await pending, fresh);
+  assert.equal(publishedRecord(context, await pending), fresh);
   assert.deepEqual(notifications, [[cached, true], [fresh, false]]);
+});
+
+for (const coldStart of [false, true]) test(`a pending Hub fallback cannot replace an accepted manual snapshot or cache (${coldStart ? 'cold start' : 'published'})`, async () => {
+  const { context, response, old } = clientFixture();
+  const manual = { updatedAt: 'manual' };
+  const reset = { updatedAt: 'reset' };
+  let cached, handler;
+  Object.assign(context, {
+    latestStats: coldStart ? null : old,
+    latestStatsMatchCurrentSource: () => Boolean(context.latestStats),
+    statsPushSource: null,
+    currentHubStatsCache: () => cached,
+    setLatestHubStatsCache: stats => { cached = stats; },
+    ipcMain: { handle: (_name, fn) => { handler = fn; } }
+  });
+  const start = main.indexOf("  ipcMain.handle('stats:get',");
+  vm.runInNewContext(main.slice(start, main.indexOf("  ipcMain.handle('devices:delete',", start)), context);
+  const pending = handler({}, {});
+  context.fetchFromHub = async () => ({ ok: true, json: async () => manual });
+  assert.equal((await context.refreshStatsFromEdgeDock()).ok, true);
+  assert.equal(context.dockStats, manual);
+  response.resolve({ updatedAt: 'stale' });
+  assert.equal(publishedRecord(context, await pending), coldStart ? manual : old, 'a superseded fallback returns a current snapshot');
+  assert.equal(context.dockStats, manual, 'the late fallback does not reach the dock or rate observer');
+  assert.equal(cached, manual, 'the late response does not overwrite the newer Hub cache');
+
+  context.fetchFromHub = async () => ({ ok: true, json: async () => reset });
+  assert.equal(publishedRecord(context, await handler({}, {})), reset, 'a read started after the manual refresh can publish a reset');
+  assert.equal(context.dockStats, reset);
+  assert.equal(cached, reset);
 });
 
 test('App-only Client refresh updates the dock and replaces its previous manual snapshot', async () => {
@@ -591,10 +639,12 @@ test('runtime replacement without a mode change invalidates the dock manual sour
 test('Settings gets completed local quotas before Host, iCloud, or cold Client stats', () => {
   const { accountStatus } = require('../../src/electron/renderer/limits/accountSlotsPanel');
   const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
+  const { projectDesktopPlanLabels, rendererStats } = require('../../src/electron/statsPublisher');
   const app = fs.readFileSync(require.resolve('../../src/electron/renderer/app.js'), 'utf8');
   const scope = { provider: 'antigravity', account: null };
   const reading = { provider: 'antigravity', status: 'ok' };
-  const result = { updatedAt: '2026-11-19T10:01:00.000Z', providers: [reading] };
+  const muse = { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Muse Power' };
+  const result = { updatedAt: '2026-11-19T10:01:00.000Z', providers: [reading, muse] };
   const oldLimits = { updatedAt: result.updatedAt, providers: [] };
 
   for (const hubMode of ['host', 'icloud', 'client']) {
@@ -619,6 +669,7 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
     const microtasks = [];
     const mainContext = vm.createContext({
       settings: { deviceId: 'here', hubMode }, edgeDockController: null,
+      projectDesktopPlanLabels,
       mainWindow: { isDestroyed: () => false, webContents: { send(_channel, { probes, local }) {
         renderer.setLimitProbes(probes, local);
       } } },
@@ -631,9 +682,10 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
     microtasks.shift()();
     assert.deepEqual(trace, ['checking', 'connected'], hubMode);
     assert.deepEqual(renderer.localProviderStatuses('antigravity'), [reading], hubMode);
+    assert.equal(renderer.localProviderStatuses('muse')[0].planLabel, 'Power', hubMode);
     assert.equal(state.stats, previousStats, 'the usage/sync snapshot has not arrived');
 
-    state.stats = { devices: [{ deviceId: 'here', limits: { ...result, providers: [{ ...reading, stale: true }] } }] };
+    state.stats = rendererStats({ devices: [{ deviceId: 'here', limits: { ...result, providers: [{ ...reading, stale: true }, muse] } }] });
     assert.equal(renderer.localProviderStatuses('antigravity')[0].stale, true, 'return to published presentation once it catches up');
     mainContext.clearSettingsLimitState();
     state.stats = previousStats;
@@ -680,12 +732,50 @@ for (const entry of ['App', 'Edge Dock']) {
 }
 
 
+test('a push shares session work across surfaces and drops it before the next expiry repaint', t => {
+  const { context } = fixture();
+  const rows = require('../../src/electron/renderer/sessionRows');
+  const { buildNotchData } = require('../../src/electron/notch/data');
+  const { createEdgeDockCellBuilder } = require('../../src/electron/renderer/edgeDock/presentation');
+  const group = t.mock.method(rows, 'groupSessionRows');
+  const project = t.mock.fn(stats => stats);
+  let now = Date.parse('2026-12-14T03:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const session = { sessionId: 'a', client: 'claude', totalTokens: 10, lastUsedAt: new Date(now - 599000).toISOString() };
+  const stats = { periods: { today: { sessions: { 'claude:a': session } } } };
+  const items = [{ type: 'stat', metric: 'sessions', runningOnly: true }];
+  const side = [], top = [];
+  let running = true;
+  context.settings.edgeDockItems = items;
+  context.edgeDockController.isRunning = () => running;
+  context.edgeDockController.setCells = cells => side.push(cells[0].sessions.length);
+  Object.assign(context, {
+    Date, createEdgeDockCellBuilder, desktopQuotaStats: project,
+    notchPanelItems: require('../../src/electron/notch/panel').notchPanelItems,
+    notchController: { isRunning: () => running, setData: data => top.push(data.cells.find(c => c.metric === 'sessions').sessions.length) },
+    notchHistory: { read: () => null },
+    notchDataFor: (input, cells, buildCells) => buildNotchData(input, cells, context.settings, { buildCells })
+  });
+  vm.runInNewContext(main.slice(main.indexOf('function pushNotchCells('), main.indexOf('function ensureEdgeDockController(')), context);
+  context.updateEdgeDockCells(stats);
+  assert.equal(group.mock.callCount(), 1);
+  assert.equal(project.mock.callCount(), 1);
+  now += 2000;
+  context.updateEdgeDockCells(stats);
+  assert.deepEqual(side, [1, 0], 'running-only dock expires the entry');
+  assert.deepEqual(top, [1, 1], 'Notch keeps the recent entry');
+  running = false;
+  context.updateEdgeDockCells(stats);
+  assert.equal(group.mock.callCount(), 2);
+  assert.equal(project.mock.callCount(), 2);
+});
+
 test('manual App refresh feeds an independently enabled Notch through the same snapshot source', async () => {
   const { context, usage, limits } = fixture();
   context.edgeDockController = null;
   context.notchController = { isRunning: () => true };
   let topStats;
-  context.pushNotchCells = (stats) => { topStats = stats; };
+  context.pushNotchCells = ({ stats }) => { topStats = stats; };
   const refreshed = context.refreshManualStats();
   usage.resolve(true);
   await refreshed;
@@ -705,7 +795,10 @@ test('generic settings/account refresh waits for new limits without dispatching 
   assert.equal(await request, context.localStats);
 });
 
-for (const historyEnabled of [true, false]) test(`manual refresh reconciles older-only usage with History ${historyEnabled ? 'on' : 'off'}`, async () => {
+for (const historyEnabled of [true, false]) test(`manual refresh reconciles older-only usage with History ${historyEnabled ? 'on' : 'off'}`, async (t) => {
+  // Freeze the calendar (timers stay real): crossing local midnight between the
+  // startup scan and the manual refresh legitimately promotes it to a full scan.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date().setHours(12, 0, 0, 0) });
   const { startCollector, localTodayKey } = require('../../src/shared/collector');
   const { context } = fixture();
   const calls = [];

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
 const motionPreference = require(path.join(rendererDir, '..', 'motionPreference.js'));
@@ -34,7 +35,7 @@ test('appearance exposes and persists the three-state motion control', () => {
   assert.match(html, /name="reduceMotionOption" value="system"[\s\S]*?name="reduceMotionOption" value="on"[\s\S]*?name="reduceMotionOption" value="off"/);
   assert.match(app, /reduceMotion: els\.reduceMotionInputs\?\.find\(\(input\) => input\.checked\)\?\.value \|\| 'system'/);
   assert.match(app, /document\.documentElement\.dataset\.reduceMotion = preference/);
-  assert.match(main, /reduceMotion: 'system'/);
+  assert.equal(desktopSettings().reduceMotion, 'system');
   assert.match(main, /require\('\.\/motionPreference'\)/);
   assert.doesNotMatch(main, /function normalizeReduceMotion|REDUCE_MOTION_VALUES/);
   assert.match(main, /motionPreferenceApi\.normalize\(patch\.reduceMotion \?\? settings\.reduceMotion\)/);
@@ -116,4 +117,75 @@ test('the dock fades read the system reduce-motion setting on every platform it 
   const start = main.indexOf('function ensureEdgeDockController()');
   const dock = main.slice(start, main.indexOf('applyShapeMask: (win, commands', start));
   assert.match(dock, /edgeDockSupported\(process\.platform\) && systemPreferences\?\.getAnimationSettings\?\.\(\)\.prefersReducedMotion === true/);
+});
+
+// The renderer registers one change listener per control.
+/** @returns {{ addEventListener: (type: string, handler: () => void | Promise<void>) => void,
+ *   change: () => void | Promise<void> }} */
+function motionControl() {
+  return {
+    change() { assert.fail('missing motion listener'); },
+    addEventListener(type, handler) {
+      assert.equal(type, 'change');
+      this.change = handler;
+    }
+  };
+}
+
+test('an open live rate card repaints immediately for system and manual motion changes', async () => {
+  const vm = require('node:vm');
+  const app = read('app.js');
+  const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const state = { settings: { reduceMotion: 'system' } };
+  const media = { ...motionControl(), matches: true };
+  const input = { ...motionControl(), checked: true, value: 'off' };
+  const events = [];
+  let open = true;
+  vm.runInNewContext(section('function applyReduceMotionPreference(', 'function captureBreakdownMotion(')
+    + section('for (const input of els.reduceMotionInputs || []) {', 'els.liveDotInput.addEventListener')
+    + section("reducedMotionMedia?.addEventListener?.('change'", '// The main process sends tray navigation'), {
+    state, reducedMotionMedia: media, motionPreferenceApi: motionPreference, pluginViewHost: null,
+    document: { documentElement: { dataset: {} } },
+    els: { reduceMotionInputs: [input], liveTokenRateCard: { matches: () => open } },
+    settleMotionAnimations() { events.push('finish'); },
+    renderLiveTokenRate() {
+      events.push(motionPreference.shouldReduceMotion(state.settings.reduceMotion, media.matches) ? 'static' : 'scroll');
+    },
+    saveAppearanceFromControls() { events.push('save'); }
+  });
+  media.change();
+  assert.deepEqual(events.splice(0), ['finish', 'static']);
+  await input.change();
+  assert.deepEqual(events.splice(0), ['scroll', 'save']);
+  media.change();
+  assert.deepEqual(events, [], 'an explicit preference ignores system changes');
+  input.value = 'on';
+  await input.change();
+  assert.deepEqual(events.splice(0), ['finish', 'static', 'save']);
+  open = false;
+  input.value = 'off';
+  await input.change();
+  assert.deepEqual(events, ['save']);
+});
+
+test('Edge Dock repaints a visible rate bubble when the system motion preference changes', () => {
+  const vm = require('node:vm');
+  const dock = read('edgeDock/dock.js');
+  const start = dock.indexOf("reducedMotionMedia?.addEventListener?.('change'");
+  const state = { payload: { appearance: { reduceMotion: 'system' }, cell: { metric: 'liveRate' } } };
+  const media = motionControl();
+  const paints = [];
+  assert.notEqual(start, -1);
+  vm.runInNewContext(dock.slice(start, dock.indexOf('\n});', start) + 4), {
+    reducedMotionMedia: media, state, surface: 'bubble', motionPreferenceApi: motionPreference,
+    appearance: () => state.payload.appearance, render: payload => paints.push(payload)
+  });
+  media.change();
+  assert.deepEqual(paints, [state.payload]);
+  state.payload.appearance.reduceMotion = 'off';
+  media.change();
+  state.payload.appearance.reduceMotion = 'system';
+  state.payload.cell.metric = 'sessions';
+  media.change();
+  assert.equal(paints.length, 1);
 });

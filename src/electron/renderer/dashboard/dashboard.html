@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Usage Dashboard</title>
     <link rel="stylesheet" href="../styles.css" />
+    <link rel="stylesheet" href="../pluginViews.css" />
     <link rel="stylesheet" href="dashboard.css" />
     <script src="../../../shared/clientCatalog.js"></script>
     <script src="../../../shared/vendorPresentation.js"></script>
@@ -26,6 +27,8 @@
           <nav class="dash-tabs" aria-label="Dashboard views">
             <button id="activityTab" type="button" class="dash-tab active" data-tab="activity" data-i18n="dashboard.tab.activity">Overview</button>
             <button id="trendsTab" type="button" class="dash-tab" data-tab="trends" data-i18n="dashboard.tab.trends">Trends</button>
+            <button id="subscriptionsTab" type="button" class="dash-tab" data-tab="subscriptions" data-i18n="dashboard.tab.subscriptions">Subscriptions</button>
+            <button id="dashPluginMore" type="button" class="dash-tab hidden" popovertarget="dashPluginMenu" data-i18n-aria-label="settings.edgeDock.moreOptions">⋯</button>
           </nav>
         </div>
 
@@ -36,6 +39,7 @@
           <button id="closeBtn" type="button" class="icon-button" aria-label="Close">×</button>
         </div>
       </header>
+      <div id="dashPluginMenu" class="settings-help-popover" popover="auto"></div>
       <p id="dashShortcutSaveError" class="dash-shortcut-save-error hidden" role="alert" data-i18n="dashboard.settings.saveFailed"></p>
       <section id="dashSettings" class="settings-help-popover dash-settings" popover="auto" role="dialog" aria-labelledby="dashSettingsTitle">
         <div id="dashSettingsMain">
@@ -53,12 +57,24 @@
               <label class="checkbox-label settings-item"><span class="settings-item-text" data-i18n="settings.home.showLimitBars">Highlight low limits</span><input type="checkbox" id="dashHighlightLowLimits"></label>
               <button type="button" id="dashQuotaOrderOpen" class="main-view-link" aria-controls="dashQuotaOrder" data-i18n="dashboard.settings.quotaOrder">Limit provider order</button>
               <div class="settings-item">
+                <label for="dashRibbonMode" class="settings-item-text settings-item-title" data-i18n="dashboard.settings.ribbonMode">Usage bar grouping</label>
+                <select id="dashRibbonMode">
+                  <option value="tools" data-i18n="dashboard.settings.ribbonTools">AI tools</option>
+                  <option value="tokens" data-i18n="dashboard.settings.ribbonTokens">Token types</option>
+                </select>
+              </div>
+              <div class="settings-item">
                 <label for="dashFlowMode" class="settings-item-text settings-item-title" data-i18n="dashboard.settings.flowMode">Live Flow animation</label>
                 <select id="dashFlowMode">
                   <option value="sync" data-i18n="dashboard.settings.flowModeSync">Synchronized</option>
                   <option value="stagger" data-i18n="dashboard.settings.flowModeStagger">Staggered</option>
                 </select>
               </div>
+              <label class="checkbox-label settings-item"><span class="settings-item-text" data-i18n="dashboard.settings.flowTooltips">Live Flow hover details</span><input type="checkbox" id="dashShowFlowTooltips"></label>
+            </section>
+            <section id="dashPluginOrder" class="dash-settings-group hidden">
+              <h3 class="settings-group-header" data-i18n="settings.plugins.surface.dashboardPage">Dashboard page</h3>
+              <div id="dashPluginOrderList"></div>
             </section>
             <section class="dash-settings-group" aria-labelledby="dashAppearanceTitle">
               <h3 id="dashAppearanceTitle" class="settings-group-header" data-i18n="settings.appearance.title">Appearance</h3>
@@ -109,20 +125,24 @@
                     <span id="dashHeroCoverage" class="dash-hero-coverage hidden" role="status"></span>
                   </div>
                   <dl class="dash-hero-activity">
-                    <div>
-                      <dt class="dash-hero-metric-label dash-hero-metric-time" data-i18n="trends.activeTime">Active time</dt>
-                      <dd id="dashHeroActiveTime" class="dash-hero-meta-v">—</dd>
+                    <div hidden>
+                      <dt class="dash-hero-metric-label dash-hero-metric-sessions" data-i18n="dashboard.work.sessions">Sessions</dt>
+                      <dd id="dashHeroSessions" class="dash-hero-meta-v">—</dd>
                     </div>
                     <div>
                       <dt class="dash-hero-metric-label dash-hero-metric-messages" data-i18n="dashboard.stat.messages">Messages</dt>
                       <dd id="dashHeroMessages" class="dash-hero-meta-v">—</dd>
+                    </div>
+                    <div>
+                      <dt class="dash-hero-metric-label dash-hero-metric-time" data-i18n="trends.activeTime">Active time</dt>
+                      <dd id="dashHeroActiveTime" class="dash-hero-meta-v">—</dd>
                     </div>
                   </dl>
                 </div>
                 <div class="dash-hero-tracks">
                   <div id="dashHeroRibbon" class="dash-ribbon" aria-hidden="true"></div>
                   <div class="dash-hero-legend">
-                    <div id="dashHeroAnatomy" class="dash-anatomy"></div>
+                    <div id="dashHeroAnatomy" class="dash-anatomy" role="group"></div>
                     <span id="dashHeroCacheItem" class="dash-hero-meta-item hidden">
                       <span class="dash-hero-metric-label dash-hero-metric-cache" data-i18n="dashboard.hero.cacheHit">Cache hit</span>
                       <strong id="dashHeroCache" class="dash-hero-meta-v">—</strong>
@@ -230,6 +250,10 @@
                     <h2 class="dash-section-title" data-i18n="dashboard.breakdown.title">Attribution</h2>
                     <span id="dashBreakdownSummary" class="dash-surface-sub"></span>
                   </div>
+                  <div class="seg seg--sm" data-control="breakdownMetric">
+                    <button type="button" class="seg-btn active" data-sort="tokens" aria-pressed="true" data-i18n="dashboard.heatmap.tokens">Tokens</button>
+                    <button type="button" class="seg-btn" data-sort="cost" aria-pressed="false" data-i18n="dashboard.heatmap.cost">Cost</button>
+                  </div>
                   <div class="seg seg--sm" data-control="breakdownMode">
                     <button type="button" class="seg-btn active" data-bd="both" aria-pressed="true" data-i18n="dashboard.breakdown.all">All</button>
                     <button type="button" class="seg-btn" data-bd="client" aria-pressed="false" data-i18n="dashboard.breakdown.tools">Tools</button>
@@ -239,8 +263,10 @@
                 <div id="dashBreakdown" class="dash-breakdown"></div>
               </section>
             </div>
+            <div id="dashPluginCards" class="dash-plugin-cards hidden"></div>
           </section>
 
+          <section id="dashPluginPane" class="dash-pane hidden"></section>
           <section id="trendsPane" class="dash-pane hidden">
             <div class="dash-glass-card dash-trends-open">
               <div class="dash-controls">
@@ -253,9 +279,20 @@
                     <button type="button" class="seg-btn active" data-tmetric="tokens" aria-pressed="true" data-i18n="dashboard.heatmap.tokens">Tokens</button>
                     <button type="button" class="seg-btn" data-tmetric="cost" aria-pressed="false" data-i18n="dashboard.heatmap.cost">Cost</button>
                   </div>
-                  <div class="seg" data-control="stack">
-                    <button type="button" class="seg-btn active" data-stack="client" aria-pressed="true" data-i18n="dashboard.stack.client">By tool</button>
-                    <button type="button" class="seg-btn" data-stack="model" aria-pressed="false" data-i18n="dashboard.stack.model">By model</button>
+                  <div class="dash-trend-series-controls">
+                    <div class="seg" data-control="stack">
+                      <button type="button" class="seg-btn active" data-stack="client" aria-pressed="true" data-i18n="dashboard.stack.client">By tool</button>
+                      <button type="button" class="seg-btn" data-stack="model" aria-pressed="false" data-i18n="dashboard.stack.model">By model</button>
+                    </div>
+                    <button id="dashTrendFilterTrigger" type="button" class="dash-trend-filter-trigger" popovertarget="dashTrendFilter" aria-expanded="false" aria-haspopup="dialog"><span></span></button>
+                  </div>
+                  <div id="dashTrendFilter" class="settings-help-popover dash-trend-filter" popover="auto" role="dialog" aria-label="Filter trends">
+                    <input id="dashTrendFilterSearch" type="search" autocomplete="off" autofocus>
+                    <div id="dashTrendFilterOptions" class="dash-trend-filter-options"></div>
+                    <div class="dash-trend-filter-actions">
+                      <button id="dashTrendFilterClear" type="button" class="seg-btn" data-i18n="dashboard.filter.clear">Clear selection</button>
+                      <button type="button" class="seg-btn" popovertarget="dashTrendFilter" popovertargetaction="hide" data-i18n="dashboard.filter.done">Done</button>
+                    </div>
                   </div>
                   <div id="rangeSelect" class="dash-range-group"></div>
                 </div>
@@ -272,6 +309,8 @@
               <div id="dashDailyLedger" class="dash-ledger"></div>
             </section>
           </section>
+
+          <section id="subscriptionsPane" class="dash-pane hidden" data-i18n-aria-label="dashboard.tab.subscriptions" aria-label="Subscriptions"></section>
         </main>
       </div>
 
@@ -324,6 +363,7 @@
     <script src="../tokenRatePresentation.js"></script>
     <script src="../../tokenNumberAnimation.js"></script>
     <script src="../usageCharts.js"></script>
+    <script src="../liveRateCard.js"></script>
     <script src="../i18n.js"></script>
     <script src="../../../shared/currency.js"></script>
     <script src="../../../shared/compactMoney.js"></script>
@@ -333,12 +373,27 @@
     <script src="../glassRendering.js"></script>
     <script src="../contentBlur.js"></script>
     <script src="../selectControl.js"></script>
+    <script src="../appearanceColorPicker.js"></script>
+    <script src="../appSelects.js"></script>
     <script src="../verticalDragSort.js"></script>
     <script src="../rowDragController.js"></script>
     <script src="../settingsListFilter.js"></script>
     <script src="../../windowsBackdropMode.js"></script>
     <script src="../accountIdentity.js"></script>
+    <script src="../overlayScrollbar.js" data-surfaces="dashboard"></script>
+    <script src="../../../shared/subscriptionDisplay.js"></script>
+    <script src="../../../shared/subscriptionText.js"></script>
+    <script src="../subscriptionUi.js"></script>
+    <script src="../subscriptionAppearance.js"></script>
+    <script src="../subscriptionEditor.js"></script>
+    <script src="subscriptionsDrawer.js"></script>
+    <script src="subscriptionsView.js"></script>
+    <script src="../../../shared/dashboardUsage.js"></script>
     <script src="dashboardModel.js"></script>
+    <script src="../pluginUiKit.js"></script>
+    <script src="../pluginUi.js"></script>
+    <script src="../pluginViews.js"></script>
+    <script src="dashboardPlugins.js"></script>
     <script src="activitySkyline3d.js"></script>
     <script src="topologyBeams.js"></script>
     <script src="dashboard.js"></script>

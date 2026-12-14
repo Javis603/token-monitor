@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { tokscaleHomeDir } = require('./tokscaleConfig');
+const { profileOnlyAcpPaths } = require('./providers/antigravity/acpPaths');
 const { CLIENT_IDS, FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
 const { LEGACY_CLIENT_ID_ALIASES } = require('./clientTracking');
 const { tokscaleCustomScanClientIds } = require('./tokscaleClientMapping');
@@ -131,26 +133,17 @@ function customScanPathsFingerprint(value, options = {}) {
 
 function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
   const entries = customScanPathEntries(value, options);
-  const mod = platformPath(options.platform || process.platform);
-  const acp = (options.antigravityAcpPaths || [])
-    .filter(dir => suppressedCustomScanIds('antigravity', dir, options).includes('antigravity-cli'))
-    .map(dir => ({ dir, canonical: canonicalDir(dir, options) }));
-  const automatic = acp.filter(({ canonical }) => !entries.some(({ client, dir }) => {
-    if (client !== 'antigravity') return false;
-    const root = canonicalDir(dir, options);
-    // A manually selected parent can contain other conversations as well.
-    return root !== canonical && dirContains(root, canonical, mod)
-      && suppressedCustomScanIds(client, dir, options).includes('antigravity-cli');
-  }));
-  const additions = entries.flatMap(({ client, dir }) => {
-    const ids = suppressedCustomScanIds(client, dir, options);
-    const covered = client === 'antigravity' && automatic.some(({ canonical }) => (
-      dirContains(canonical, canonicalDir(dir, options), mod)
-    ));
-    return ids.filter(id => !(covered && id === 'antigravity-cli')).map(id => `${id}:${dir}`);
-  });
-  return [String(inherited || '').trim(), ...additions, ...automatic.map(({ dir }) => `antigravity-cli:${dir}`)]
-    .filter(Boolean).join(',');
+  const additions = entries.flatMap(({ client, dir }) =>
+    suppressedCustomScanIds(client, dir, options).map(id => ({ id, dir }))
+  );
+  const profilePaths = profileOnlyAcpPaths(options.antigravityAcpPaths || [], { ...options, homeDir: options.home });
+  for (const dir of profilePaths) {
+    const target = canonicalDir(dir, options);
+    if (additions.some(entry => entry.id === 'antigravity-cli' &&
+      dirContains(canonicalDir(entry.dir, options), target, path.win32))) continue;
+    if (!coveredByAntigravityExtension(target, options)) additions.push({ id: 'antigravity-cli', dir });
+  }
+  return [String(inherited || '').trim(), ...additions.map(({ id, dir }) => `${id}:${dir}`)].filter(Boolean).join(',');
 }
 
 function platformPath(platform) {
@@ -177,6 +170,33 @@ function dirContains(root, leaf, mod) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${mod.sep}`) && !mod.isAbsolute(rel));
 }
 
+// The desktop watcher already covers Stable under the profile. Scan-path
+// suppression also needs that root when Tokscale uses the same home.
+function antigravityExtensionDirs(options, includeProfileStable) {
+  const mod = platformPath(options.platform || process.platform);
+  const profile = options.homeDir || os.homedir();
+  const home = options.useEnvRoot === false ? profile : tokscaleHomeDir(options);
+  const base = mod.join(home, '.gemini');
+  const dirs = [];
+  if (includeProfileStable || mod.relative(profile, home)) dirs.push(mod.join(base, 'antigravity', 'conversations'));
+  dirs.push(mod.join(base, 'antigravity-insiders', 'conversations'));
+  const configured = (options.env || process.env).GEMINI_CLI_HOME;
+  if (options.useEnvRoot !== false && configured?.trim() && canonicalDir(configured, options) !== canonicalDir(base, options)) {
+    for (const app of ['antigravity', 'antigravity-insiders']) dirs.push(mod.join(configured, app, 'conversations'));
+  }
+  return dirs;
+}
+
+function additionalAntigravityExtensionDirs(options = {}) {
+  return antigravityExtensionDirs(options, false);
+}
+
+function coveredByAntigravityExtension(target, options) {
+  const mod = platformPath(options.platform || process.platform);
+  return antigravityExtensionDirs({ ...options, homeDir: options.home }, true)
+    .some(root => dirContains(canonicalDir(root, options), target, mod));
+}
+
 // Persisted Antigravity roots may name the built-in extension directory: before
 // the IDE extension source existed, that was the workaround for reading its
 // generation databases through the CLI parser. The built-in scan now covers it,
@@ -187,16 +207,15 @@ function dirContains(root, leaf, mod) {
 function suppressedCustomScanIds(client, dir, options = {}) {
   const ids = tokscaleCustomScanClientIds(client);
   if (client !== 'antigravity') return ids;
-  const platform = options.platform || process.platform;
-  const join = platform === 'win32' ? path.win32.join : path.posix.join;
-  const home = options.home || os.homedir();
-  const extensionDir = canonicalDir(join(home, '.gemini', 'antigravity', 'conversations'), options);
-  const mod = platformPath(platform);
-  if (!dirContains(extensionDir, canonicalDir(dir, options), mod)) return ids;
+  const mod = platformPath(options.platform || process.platform);
+  const target = canonicalDir(dir, options);
+  const coveredByAcp = options.antigravityAcpPaths?.some(root => dirContains(canonicalDir(root, options), target, mod));
+  if (!coveredByAcp && !coveredByAntigravityExtension(target, options)) return ids;
   return ids.filter((id) => id !== 'antigravity-cli');
 }
 
 module.exports = {
+  additionalAntigravityExtensionDirs,
   CUSTOM_SCAN_PATH_LIMIT_ERRORS,
   CUSTOM_SCAN_CLIENT_IDS,
   MAX_CUSTOM_SCAN_PATHS,

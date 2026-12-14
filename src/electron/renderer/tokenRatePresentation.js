@@ -354,6 +354,7 @@
     return { getSample, nextExpiryAt, observe, reset };
   }
 
+  const LIVE_RATE_MAX_POINTS = 60;
   const LIVE_RATE_HISTORY_MS = 5 * 60 * 1000;
 
   // Ephemeral display history, fed only by real matched-counter observations.
@@ -379,16 +380,49 @@
     return { observe, getSamples, reset, nextExpiryAt };
   }
 
+  /**
+   * @param {ReadonlyArray<{ at: number, speed: number, burn: number }>} samples
+   * @param {number} now
+   * @param {'speed' | 'burn'} mode
+   * @returns {{ points: Array<{ at: number, x: number, y: number }>, peak: number }}
+   */
   function liveTokenRateChart(samples, now, mode) {
-    const visible = samples.filter(sample => sample.at >= now - LIVE_RATE_HISTORY_MS && sample.at <= now).slice(-60);
+    const visible = samples.filter(sample => sample.at >= now - LIVE_RATE_HISTORY_MS && sample.at <= now).slice(-LIVE_RATE_MAX_POINTS);
     const peak = Math.max(1, ...visible.map(sample => mode === 'burn' ? sample.burn : sample.speed));
-    // This compact sparkline represents sample order, not elapsed wall time.
+    // The initial SVG uses sample order. The scrolling plot positions points by timestamp.
     // A lone observation stays at the endpoint; never fabricate earlier points.
     const points = visible.map((sample, index) => ({
+      at: sample.at,
       x: visible.length > 1 ? index / (visible.length - 1) * 144 : 144,
       y: 58 - (mode === 'burn' ? sample.burn : sample.speed) / peak * 48
     }));
     return { points, peak };
+  }
+
+  function liveTokenRateChartSvg(document, points, label) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '-3 0 150 64');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', label);
+    const baseline = document.createElementNS(ns, 'path');
+    baseline.setAttribute('d', 'M0 59H144');
+    baseline.setAttribute('class', 'live-rate-chart-baseline');
+    svg.append(baseline);
+    if (points.length > 1) {
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', points.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '));
+      svg.append(path);
+    }
+    const latest = points.at(-1);
+    if (latest) {
+      const dot = document.createElementNS(ns, 'circle');
+      dot.setAttribute('cx', latest.x);
+      dot.setAttribute('cy', latest.y);
+      dot.setAttribute('r', '2.3');
+      svg.append(dot);
+    }
+    return svg;
   }
 
   function isSharedSyncMode(hubMode) {
@@ -661,7 +695,10 @@
     createTokenRateBoostController,
     isSharedSyncMode,
     liveTokenRateTooltipEntries,
+    LIVE_RATE_HISTORY_MS,
+    LIVE_RATE_MAX_POINTS,
     liveTokenRateChart,
+    liveTokenRateChartSvg,
     positiveNumber,
     selectLiveTokenRatePeriods,
     tokenBurnPerMinute,

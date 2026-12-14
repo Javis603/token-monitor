@@ -12,6 +12,7 @@ window.renderTooltip = function renderTooltip({ entries, font, theme, maxWidth, 
   root.style.setProperty('--tooltip-max-width', `calc(${maxWidth}px - 14px)`);
   root.style.setProperty('--tooltip-max-height', `calc(${maxHeight}px - 14px)`);
   root.replaceChildren(detailTooltipNode(document, entries));
+  window.TokenMonitorOverlayScrollbar?.sync(root);
   const { width, height } = root.getBoundingClientRect();
   return { width, height };
 };

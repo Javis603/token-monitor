@@ -4,6 +4,8 @@ on:
   push:
     branches: ['main']
     paths:
+      - 'package.json'
+      - 'package-lock.json'
       - 'site/**'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
@@ -18,11 +20,11 @@ on:
       - 'docs/plugins/validation.md'
       # The landing page embeds the App's own renderer pages (site/app-demo/):
       # their markup, styles and scripts, the shared modules they load, the
-      # main-process notch/dock builders and geometry, and main.js's
-      # defaultSettings(). A change to any of them changes the live demo.
+      # main-process notch/dock builders and geometry, and desktop defaults.
       - 'src/electron/renderer/**'
       - 'src/shared/**'
       - 'src/electron/*.js'
+      - 'src/electron/settings/**'
       - 'src/electron/edgeDock/**'
       - 'src/electron/notch/**'
       - 'src/electron/limits/**'
@@ -31,6 +33,8 @@ on:
       - '.github/workflows/pages.yml'
   pull_request:
     paths:
+      - 'package.json'
+      - 'package-lock.json'
       - 'site/**'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
@@ -45,11 +49,11 @@ on:
       - 'docs/plugins/validation.md'
       # The landing page embeds the App's own renderer pages (site/app-demo/):
       # their markup, styles and scripts, the shared modules they load, the
-      # main-process notch/dock builders and geometry, and main.js's
-      # defaultSettings(). A change to any of them changes the live demo.
+      # main-process notch/dock builders and geometry, and desktop defaults.
       - 'src/electron/renderer/**'
       - 'src/shared/**'
       - 'src/electron/*.js'
+      - 'src/electron/settings/**'
       - 'src/electron/edgeDock/**'
       - 'src/electron/notch/**'
       - 'src/electron/limits/**'
@@ -76,7 +80,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: '^24.24.0'
           cache: npm
           cache-dependency-path: |
             package-lock.json

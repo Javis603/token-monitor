@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const {
   DEFAULT_HOME_MODULE_ORDER,
@@ -25,10 +26,10 @@ const modules = [
   { id: 'trends', label: 'Activity' }
 ];
 
-test('defaultHomeModulePreferences includes Sessions and shows it by default', () => {
-  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends');
+test('defaultHomeModulePreferences includes Sessions and Subscriptions by default', () => {
+  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends,subscriptions');
   assert.deepEqual(defaultHomeModulePreferences(), {
-    homeModuleOrder: 'limits,tool,model,session,device,trends',
+    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions',
     hiddenHomeModules: 'tool,device'
   });
 });
@@ -117,7 +118,7 @@ test('Home limits reset a layout saved before `default` existed, once', () => {
   // true, which would skip the reset for every upgrading install.
   const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   assert.match(mainSource, /migrateHomeLimitDisplayMode\(saved\.homeLimitDisplayMode, saved\.homeLimitDisplayModeDefaulted\)/);
-  assert.match(mainSource, /homeLimitDisplayModeDefaulted: true,/);
+  assert.equal(desktopSettings().homeLimitDisplayModeDefaulted, true);
 });
 
 test('Home session display falls back to compact for anything but detailed', () => {

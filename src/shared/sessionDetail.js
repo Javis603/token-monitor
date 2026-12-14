@@ -11,6 +11,7 @@ const {
   userPromptText
 } = require('./providers/codebuddy/transcript');
 const codebuddyExtension = require('./providers/codebuddy/extension');
+const { readAntigravitySessionEvents } = require('./providers/antigravity/sessionDetail');
 const { readReasonixSessionEvents } = require('./providers/reasonix/sessionDetail');
 const opencodeSession = require('./providers/opencode/session');
 const { createLocalUsageStore } = require('./providers/codex/localUsageStore');
@@ -208,6 +209,7 @@ function parseCodexTranscriptData(lines) {
   let sawSessionMeta = false;
   let pendingTools = [];
   let adjacentPrompt = null;
+  let previousUsageCheckpoint = null;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -276,7 +278,20 @@ function parseCodexTranscriptData(lines) {
         reasoning: u.reasoning_output_tokens
       });
       if (tokens.total === 0) { pendingTools = []; continue; } // empty bookkeeping tick — skip
-      events.push({ kind: 'turn', timestamp: obj.timestamp || '', tokens, tools: uniqueTools(pendingTools) });
+      // Repeated usage records share a timestamp, a cumulative checkpoint and turn usage.
+      // Keep later records with the same counters, including in concatenated archives.
+      const timestamp = obj.timestamp || '';
+      const cumulative = payload.info.total_token_usage;
+      const hasCheckpoint = typeof timestamp === 'string' && timestamp
+        && Number.isSafeInteger(cumulative?.total_tokens) && cumulative.total_tokens > 0;
+      const checkpoint = hasCheckpoint
+        ? [timestamp, cumulative.total_tokens, num(cumulative.input_tokens), num(cumulative.cached_input_tokens),
+          num(cumulative.output_tokens), num(cumulative.reasoning_output_tokens),
+          tokens.input, tokens.cacheRead, tokens.output, tokens.reasoning].join(':')
+        : null;
+      if (checkpoint !== null && checkpoint === previousUsageCheckpoint) continue;
+      previousUsageCheckpoint = checkpoint;
+      events.push({ kind: 'turn', timestamp, tokens, tools: uniqueTools(pendingTools) });
       pendingTools = [];
     }
   }
@@ -514,6 +529,7 @@ function groupEvents(events) {
       const turnEntry = {
         ...(event.type ? { type: event.type } : {}),
         timestamp: event.timestamp,
+        ...(event.replyText ? { replyText: event.replyText } : {}),
         tokens: event.tokens,
         tokensAvailable: event.tokensAvailable !== false,
         tools: event.tools,
@@ -686,6 +702,19 @@ function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, h
 function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, customScanPaths, deps = {} }) {
   if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, deps });
   if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, home, deps });
+  if (client === 'antigravity') {
+    const { found, events, error } = readAntigravitySessionEvents({ sessionId, home, env, useEnvRoots, customScanPaths });
+    const now = new Date((deps.now || Date.now)());
+    const exchanges = filterExchangesByPeriod(groupEvents(events), period === 'allTime' ? 'total' : period, now);
+    // Match the existing estimate for providers that report tokens but no actual cost.
+    distributeCost(exchanges, sessionCost);
+    return {
+      found, client, sessionId, period, exchanges,
+      totals: totalsOf(exchanges, exchanges.some(exchange => exchange.tokens.total > 0) ? sessionCost : 0),
+      tokenDataUnavailable: exchanges.length > 0 && exchanges.every(exchange => exchange.tokens.total === 0),
+      ...(error ? { error } : {})
+    };
+  }
   const filePath = resolveSessionFile(client, sessionId, home, { env, useEnvRoots, customScanPaths, fs: deps.fs });
   if (!filePath && client === 'codebuddy') {
     return readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, home, env, deps });

@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   pointer: () => ipcRenderer.send('edgeDock:pointer'),
   dragStart: (grabOffsetY, grabOffsetX, gestureId) => ipcRenderer.send('edgeDock:dragStart', { grabOffsetY, grabOffsetX, gestureId }),
   dragFrame: (gestureId) => ipcRenderer.send('edgeDock:dragFrame', { gestureId }),
-  dragEnd: () => ipcRenderer.send('edgeDock:dragEnd'),
+  dragEnd: (gestureId, releasePoint) => ipcRenderer.send('edgeDock:dragEnd', { gestureId, releasePoint }),
   dragCaptureLost: (gestureId) => ipcRenderer.send('edgeDock:dragCaptureLost', { gestureId }),
   onDragEnded: (callback) => {
     const listener = (_event, payload) => callback(payload);
@@ -29,8 +29,10 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
     return () => ipcRenderer.removeListener('edgeDock:cardMotion', listener);
   },
   reportBubbleSize: (cellId, height, historyExpanded, historyAnimating) => ipcRenderer.send('edgeDock:bubbleSize', { cellId, height, historyExpanded, historyAnimating }),
+  bubblePainted: (reveal, cellId) => ipcRenderer.send('edgeDock:bubblePainted', { reveal, cellId }),
   // Read history on demand for an account in the currently open quota card.
   readLimitHistory: (request) => ipcRenderer.invoke('edgeDock:readLimitHistory', request),
+  rememberLimitHistoryWindow: (request) => ipcRenderer.send('edgeDock:rememberLimitHistoryWindow', request),
   onLimitHistoryChanged(callback) {
     const listener = () => callback();
     ipcRenderer.on('edgeDock:limitHistoryChanged', listener);

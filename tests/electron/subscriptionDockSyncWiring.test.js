@@ -58,3 +58,15 @@ test('the dock is re-synced from the settings the write left behind', () => {
   const appearance = main.slice(main.indexOf('function edgeDockAppearance('));
   assert.match(appearance.slice(0, appearance.indexOf('\n}')), /= settingsForRenderer\(\)/);
 });
+
+test('a rejected Hub write that refreshes the cache notifies the peer window', () => {
+  const stale = main.slice(main.indexOf('function staleSubscriptionWriteError('));
+  assert.match(stale.slice(0, stale.indexOf('\n}')), /error\.refreshed = cacheSharedSubscriptions\(current, hub\);/);
+  for (const channel of ['subscriptions:save', 'subscriptions:adoptOrphans']) {
+    assert.match(
+      handlerSource(channel),
+      /\} catch \(error\) \{[\s\S]*?if \(error\?\.refreshed\) notifyPeerWindowOfSubscriptions\(event\.sender, settingsForRenderer\(\)\);/,
+      `${channel} leaves the peer window behind after a 409 refresh`
+    );
+  }
+});

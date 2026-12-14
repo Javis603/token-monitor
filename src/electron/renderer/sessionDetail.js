@@ -39,6 +39,7 @@
     return {
       key: `turn:${index}`,
       label: Object.hasOwn(nonReplyLabels, turn.type) ? nonReplyLabels[turn.type] : `Reply #${replyIndex + 1}`,
+      ...(turn.replyText ? { replyText: turn.replyText } : {}),
       value: finiteNumber(turn.tokens && turn.tokens.total),
       tokensAvailable: turn.tokensAvailable !== false,
       cost: finiteNumber(turn.costEstimate),

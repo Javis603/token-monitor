@@ -21,7 +21,7 @@ test('the GUI fixture bootstraps its target host without launching Electron or c
   };
   vm.runInNewContext(fs.readFileSync(script, 'utf8'), {
     require: id => id === 'electron' ? electron : id === 'node:fs' ? { ...fs, mkdtempSync: () => scratch } : scriptRequire(id),
-    __dirname: path.dirname(script), console, setTimeout: () => 0, clearTimeout() {}, process: { argv: [] }
+    __dirname: path.dirname(script), console, setTimeout: () => 0, clearTimeout() {}, process: { argv: [], env: {} }
   }, { filename: script });
   assert.equal(ready, true, 'package compatibility must not abort before the GUI entry point');
   assert.equal(profile, path.join(scratch, 'profile'));

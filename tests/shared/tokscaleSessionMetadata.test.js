@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -262,11 +263,11 @@ test('a scan that attributes one client leaves the other client to its own resol
 
 test('the headless agent and the widget agree on the Projects default', () => {
   const agentSource = fs.readFileSync(path.join(__dirname, '../../src/agent/agent.js'), 'utf8');
-  const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 
   // One setting, one default: a widget and an agent on the same machine post to
   // the same hub, and a per-entry-point default would make them disagree about
   // whether this device reports projects at all.
-  assert.match(agentSource, /TOKEN_MONITOR_PROJECTS_ENABLED,\s*true\)/);
-  assert.match(mainSource, /TOKEN_MONITOR_PROJECTS_ENABLED,\s*true\)/);
+  assert.match(agentSource, /TOKEN_MONITOR_PROJECTS_ENABLED \?\? preferences\.projects,\s*true\)/);
+  assert.equal(desktopSettings().projectsEnabled, true);
+  assert.equal(desktopSettings({ TOKEN_MONITOR_PROJECTS_ENABLED: '0' }).projectsEnabled, false);
 });

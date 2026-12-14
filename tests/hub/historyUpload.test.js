@@ -16,7 +16,7 @@ for (const kind of ['Node', 'Worker']) {
     const base = 'https://hub.invalid';
     if (kind === 'Node') {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-history-upload-'));
-      const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', dataFile: path.join(directory, 'devices.json') });
+      const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', dataFile: path.join(directory, 'devices.sqlite') });
       await hub.start();
       t.after(async () => { await hub.stop(); fs.rmSync(directory, { recursive: true, force: true }); });
       const local = `http://127.0.0.1:${hub.server.address().port}`;

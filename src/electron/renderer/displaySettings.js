@@ -16,7 +16,7 @@
       intro: 'settings.display.edgeDockNote',
       options: ['edgeDockOptions', 'edgeDockComposerRow'],
       cards: [
-        { header: 'settings.displayModes.group.placement', ids: ['edgeDockModeLabel', 'edgeDockTriggerRangeRow', 'edgeDockSideLabel'] },
+        { header: 'settings.displayModes.group.placement', ids: ['edgeDockModeLabel', 'edgeDockTriggerRangeRow', 'edgeDockAllDisplaysInput', 'edgeDockSideLabel'] },
         { header: 'settings.displayModes.group.items', ids: ['edgeDockComposer', 'edgeDockHistoryOpenModeInput', 'edgeDockWarnColorsInput', 'edgeDockRunningIndicatorInput'] },
         {
           header: 'settings.displayModes.group.sizingAppearance',
@@ -321,7 +321,7 @@
         const modeKey = `settings.edgeDock.mode.${mode}`;
         const side = prefs.edgeDockSide === 'left' ? 'left' : 'right';
         const parts = [t(modeKey)];
-        if (!Number.isFinite(prefs.edgeDockFloatingX)) parts.push(t(`settings.edgeDockSide.${side}`));
+        if (prefs.edgeDockAllDisplays === true || !Number.isFinite(prefs.edgeDockFloatingX)) parts.push(t(`settings.edgeDockSide.${side}`));
         return parts.join(' · ');
       }
       if (id === 'notch') {

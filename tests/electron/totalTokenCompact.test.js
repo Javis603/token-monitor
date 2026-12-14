@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
@@ -85,8 +86,8 @@ test('compact total is an opt-in appearance preference', () => {
   assert.match(css, /\.total-number-row\s*\{[^}]*display:\s*flex/s);
   assert.match(css, /\.total-compact\s*\{[^}]*white-space:\s*nowrap/s);
   assert.match(css, /\.total-compact\s*\{[^}]*font-weight:\s*500/s);
-  assert.match(main, /showCompactTotalTokens:\s*false/);
-  assert.match(main, /compactTokenUnits:\s*'western'/);
+  assert.equal(desktopSettings().showCompactTotalTokens, false);
+  assert.equal(desktopSettings().compactTokenUnits, 'western');
   assert.match(main, /showCompactTotalTokens:\s*parseBoolean\(patch\.showCompactTotalTokens \?\? settings\.showCompactTotalTokens, false\)/);
   assert.match(main, /compactTokenUnits:\s*normalizeCompactTokenUnits\(patch\.compactTokenUnits \?\? settings\.compactTokenUnits\)/);
   assert.match(main, /require\('\.\.\/shared\/compactTokens'\)/);

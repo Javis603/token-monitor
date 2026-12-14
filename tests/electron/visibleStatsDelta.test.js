@@ -13,16 +13,8 @@ const main = fs.readFileSync(path.join(root, 'src/electron/main.js'), 'utf8');
 const renderer = fs.readFileSync(path.join(root, 'src/electron/renderer/app.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'src/electron/renderer/index.html'), 'utf8');
 
-test('main sends visible session changes as a delta from a compact fingerprint', () => {
-  assert.match(main, /require\('\.\.\/shared\/statsDelta'\)/);
-  assert.match(main, /let lastRendererStatsFingerprint = null/);
-  assert.match(main, /buildStatsDelta\(lastRendererStatsFingerprint, copy\)/);
-  assert.match(main, /data: \{ \.\.\.data, statsDelta: built\.delta \}/);
-  assert.match(main, /lastRendererStatsFingerprint = rendererFingerprint/);
-  assert.match(main, /const fingerprint = fingerprintStats\(copy\)/);
-  assert.match(main, /lastRendererStatsFingerprint = fingerprint/);
-  assert.match(main, /event\.sender === mainWindow\.webContents/);
-  assert.match(main, /if \(win === mainWindow\) lastRendererStatsFingerprint = null/);
+test('reloading the main window drops the previous renderer baseline', () => {
+  assert.match(main, /if \(widgetContents === mainWindow\?\.webContents\) \{\s*lastRendererStatsFingerprint = null/);
 });
 
 test('the renderer loads the delta decoder before its stats handler', () => {
@@ -44,15 +36,27 @@ function recoveryFixture() {
       sent.push(payload);
     }
   };
+  const effects = [];
+  const noop = () => {};
   let getStats;
   const mainScope = {
     hubModeGeneration: 1,
     currentHubStatsIdentity: () => 'client|test-hub',
     mainWindow: { isDestroyed: () => false, webContents: sender },
-    dashboardStatsPushWanted: () => false,
+    sendWhenRendererReady: require('../../src/electron/deferredWindowSend').sendWhenRendererReady,
+    mainWindowStatsPushWanted: () => true, dashboardWindow: null, dashboardWindowReady: false,
+    latestStats: null, latestStatsSource: null, lastRendererStatsFingerprint: null,
+    statsPushSource: null, statsPushRevision: 0, manualStatsRevision: 0, edgeDockManualStats: null,
+    settings: {}, injectLocalDeviceStatus: stats => stats,
+    getSyncContentRuntime: () => ({ notifyStats: noop }), getAccountPresentationSync: () => ({ notifyStats: noop }),
+    getLimitsHistoryStore: () => ({ record: () => effects.push('history') }), limitsHistoryController: null,
+    migrateCodexAdditionalLimits: noop, syncCodexPresentationActiveAccount: noop,
+    scheduleMacWidgetSnapshot: () => effects.push('widget'), pluginRuntime: { publishStats: () => effects.push('plugins') },
+    updateEdgeDockCells: () => effects.push('dock'), updateTrayDisplay: () => effects.push('tray'),
+    maybeAdoptSharedSubscriptionRevision: noop,
     mode: 'sync',
     rendererSnapshots: snapshots,
-    rendererStats: value => value,
+    ...require('../../src/electron/statsDelivery.mts'),
     electronPresentationStats: value => value,
     fingerprintStats,
     ipcMain: { handle: (_name, handler) => { getStats = handler; } },
@@ -60,27 +64,20 @@ function recoveryFixture() {
   };
   vm.runInNewContext(
     excerpt(main, 'function latestStatsMatchCurrentSource(', '// Two options')
+      + excerpt(main, 'function sendPush(', 'let rateCache')
+      + excerpt(main, 'function sendMainWindowEvent(', 'async function refreshFromTray(')
       + excerpt(main, 'function sendStatsPresentationToRenderer(', 'function refreshLimitStatsPresentation(')
       + excerpt(main, "ipcMain.handle('stats:get',", "ipcMain.handle('devices:delete',"),
     mainScope
   );
 
   const publish = (total, full = false) => {
-    mainScope.latestStats = makeStats(total);
-    mainScope.latestStatsSource = { generation: mainScope.hubModeGeneration, identity: mainScope.currentHubStatsIdentity() };
-    const stats = snapshots.stamp(mainScope.latestStats, mainScope.latestStats);
-    const built = buildStatsDelta(mainScope.lastRendererStatsFingerprint, stats);
-    mainScope.lastRendererStatsFingerprint = built.fingerprint;
-    sender.send('stats:push', {
-      event: 'stats',
-      data: { reason: 'local', ...(built.delta && !full ? { statsDelta: built.delta } : { stats }) }
-    });
-    return stats;
+    mainScope.sendPush({ event: 'stats', data: { reason: full ? 'read' : 'local', stats: makeStats(total) } });
+    return mainScope.lastRendererStatsFingerprint;
   };
 
   let receive;
   const replies = [];
-  const noop = () => {};
   const rendererScope = {
     window: {
       TokenMonitorStatsDelta: { applyStatsDelta },
@@ -117,10 +114,12 @@ function recoveryFixture() {
   publish(1);
   deliver();
   publish(2);
-  sent.shift(); // Drop one delta to desynchronize the renderer.
+  assert.ok(sent.shift().data.statsDelta, 'drop a real delta to desynchronize the renderer');
+  effects.length = 0;
 
   return {
-    mainScope, rendererScope, snapshots, sent, replies, deliver, deliverNext, publish,
+    mainScope, rendererScope, snapshots, sent, replies, deliver, deliverNext, publish, effects,
+    read: target => getStats({ sender: target }, {}),
     recover: (eventSender = sender) => getStats({ sender: eventSender }, { deltaResync: true }),
     total: () => rendererScope.state.stats.periods.today.sessions['claude:s1'].total,
     evict() {
@@ -234,4 +233,91 @@ test('a presentation refresh cannot stamp unpublished previous-Hub stats with a 
   };
   assert.equal(f.mainScope.sendStatsPresentationToRenderer({ force: true }), true);
   assert.equal(f.sent[0].data.stats.snapshot.source, f.mainScope.hubModeGeneration);
+});
+
+test('a failed send resets the widget baseline and presentation never repeats publication effects', () => {
+  const f = recoveryFixture();
+  const sender = f.mainScope.mainWindow.webContents;
+  const send = sender.send;
+  sender.send = () => { throw new Error('closed'); };
+  f.publish(3);
+  assert.equal(f.mainScope.lastRendererStatsFingerprint, null);
+  sender.send = send;
+  f.publish(4);
+  assert.ok(f.sent[0].data.stats);
+  assert.equal(f.sent[0].data.statsDelta, undefined);
+  const publication = ['history', 'widget', 'plugins', 'dock', 'tray'];
+  assert.deepEqual(f.effects.splice(0), [...publication, ...publication]);
+  assert.equal(f.mainScope.sendStatsPresentationToRenderer(), true);
+  assert.equal(f.sent[1].data.reason, 'presentation');
+  assert.ok(f.sent[1].data.stats);
+  assert.deepEqual(f.effects, []);
+});
+
+test('Dashboard reads retain device projects and do not change the widget delta base', async () => {
+  const f = recoveryFixture();
+  const dashboard = {};
+  f.mainScope.dashboardWindow = { isDestroyed: () => false, webContents: dashboard };
+  f.mainScope.mainWindowStatsPushWanted = () => false;
+  const original = f.mainScope.lastRendererStatsFingerprint;
+  const today = { sessions: { a: {} }, projects: { repo: {} } };
+  const stats = { periods: { allTime: today }, devices: [{ periods: { today } }] };
+  f.mainScope.fetchStats = async () => stats;
+  const copy = await f.read(dashboard);
+  assert.equal(copy.devices[0].periods.today.projects, today.projects);
+  assert.equal(copy.devices[0].periods.today.sessions, undefined);
+  assert.equal(copy.periods.allTime.sessions, undefined);
+  assert.equal(f.mainScope.lastRendererStatsFingerprint, original);
+  const widget = await f.read(f.mainScope.mainWindow.webContents);
+  assert.equal(widget.devices[0].periods.today.projects, undefined);
+  assert.deepEqual(widget.snapshot, copy.snapshot);
+  assert.deepEqual(f.mainScope.lastRendererStatsFingerprint.snapshot, widget.snapshot);
+  assert.equal(f.sent.length, 0);
+});
+
+test('a pending or failed cold-start seed is never the base of a live delta', () => {
+  const f = recoveryFixture();
+  const sender = f.mainScope.mainWindow.webContents;
+  const send = sender.send;
+  let finish;
+  sender.isLoading = () => true;
+  sender.once = (event, fn) => { assert.equal(event, 'did-finish-load'); finish = fn; };
+  const seed = () => f.mainScope.sendPush({
+    event: 'stats', data: { reason: 'anchor', stats: { periods: {} } }
+  }, { deferToRenderer: true, skipExport: true });
+
+  f.mainScope.lastRendererStatsFingerprint = null;
+  seed();
+  assert.equal(f.sent.length, 0);
+  f.publish(3);
+  assert.ok(f.sent[0].data.stats, 'the first live frame is full if it overtakes the seed');
+  finish();
+  assert.equal(f.sent.length, 1, 'the outdated seed stays dropped');
+
+  sender.isLoading = () => false;
+  sender.send = () => { throw new Error('closed'); };
+  seed();
+  sender.send = send;
+  f.publish(4);
+  assert.ok(f.sent[1].data.stats);
+  seed();
+  f.publish(5);
+  assert.deepEqual(f.sent[3].data.statsDelta.baseSnapshot, f.sent[2].data.stats.snapshot);
+});
+
+test('a hidden widget still receives status and activity without advancing its delta base', () => {
+  const f = recoveryFixture();
+  f.mainScope.mainWindowStatsPushWanted = () => false;
+  const previous = f.mainScope.lastRendererStatsFingerprint;
+  f.publish(3);
+  assert.equal(f.sent.length, 0);
+  const status = { event: 'status', data: { connected: false } };
+  const activity = { event: 'session-activity', data: { patch: {} } };
+  f.mainScope.sendPush(status);
+  f.mainScope.sendPush(activity);
+  assert.deepEqual(f.sent, [status, activity]);
+  assert.equal(f.mainScope.lastRendererStatsFingerprint, previous);
+  assert.equal(f.mainScope.sendStatsPresentationToRenderer(), false);
+  assert.equal(f.mainScope.sendStatsPresentationToRenderer({ force: true }), true);
+  assert.ok(f.sent[2].data.stats);
 });

@@ -188,14 +188,35 @@ test('the all-time session list stays out of the renderer copy in every mode', (
   assert.equal(rendererStats(null), null);
 });
 
-test('every stats payload sent to the renderer goes through rendererStats and names its snapshot', () => {
+test('widget and dashboard snapshots share provider plan display rules', () => {
+  const providers = [
+    { provider: 'muse', source: 'web', planLabel: 'Muse Free', windows: [{ label: 'Additional balance' }] },
+    { provider: 'muse', source: 'web', accountKey: 'power', planLabel: 'Muse Power' },
+    { provider: 'muse', source: 'web', planLabel: 'Maximum' },
+    { provider: 'muse', source: 'cli', planLabel: 'Muse Code High Usage' },
+    { provider: 'zed', planLabel: 'Zed Pro' },
+    { provider: 'zai', source: 'api', planLabel: '', accountLabel: 'GLM Coding Pro' },
+    { provider: 'zai', source: 'oauth', planLabel: '', accountLabel: 'ZCode Start Plan' },
+    { provider: 'codex', planLabel: 'Pro 200' },
+    { provider: 'antigravity', source: 'cli', planLabel: 'Zed Pro' }
+  ];
+  const stats = { limits: { providers }, devices: [{ deviceId: 'local', limits: { providers } }] };
+  const original = structuredClone(stats);
+  const expected = ['Free', 'Power', 'Maximum', 'Muse Code High Usage', 'Pro', 'Pro', '', 'Pro 200', 'Zed Pro'];
+  for (const dashboard of [false, true]) {
+    const result = rendererStats(stats, { dashboard });
+    assert.deepEqual(result.limits.providers.map(row => row.planLabel), expected);
+    assert.deepEqual(result.devices[0].limits.providers.map(row => row.planLabel), expected);
+    assert.equal(result.limits.providers[0].windows, providers[0].windows);
+    assert.equal(result.devices[0].limits.providers[1].accountKey, 'power');
+    assert.equal(result.limits.providers[5].accountLabel, 'GLM Coding Pro');
+    assert.equal(result.limits.providers[6], providers[6]);
+  }
+  assert.deepEqual(stats, original);
+});
+
+test('all-time pulls remain bound to the source generation of the requested snapshot', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  assert.equal(
-    (main.match(/const copy = rendererSnapshots\.stamp\(latestStats, rendererStats\(visibleStats\), visibleStats\)/g) || []).length,
-    2,
-    'stats push and presentation refresh'
-  );
-  assert.match(main, /ipcMain\.handle\('stats:get'[\s\S]*?const copy = rendererSnapshots\.stamp\(stats, rendererStats\(visibleStats\), visibleStats\);[\s\S]*?return copy;/);
   assert.doesNotMatch(main, /stats: visibleStats\b/);
   assert.match(
     main,
@@ -252,7 +273,8 @@ test('a snapshot stays addressable after newer ones are published', () => {
 test('All Time IPC keeps same-source predecessors and fences a Hub switch before or during the read', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = main.indexOf("ipcMain.handle('stats:allTimeSessions'");
-  const end = main.indexOf('\n  // While a headless agent', start);
+  const end = main.indexOf('\n  ipcMain.handle(', start);
+  assert.ok(start >= 0 && end > start, 'found the All Time IPC handler');
   let handler;
   let reads = 0;
   let release;

@@ -20,9 +20,7 @@ function arkcli() {
   const calls = [];
   return { calls, env: {}, runArkcli: async args => {
     calls.push(args);
-    if (args[0] === 'auth') return { logged_in: true, auth_method: 'sso', active_profile: { name: 'test' } };
-    if (args[0] === 'plans') return { plans: [] };
-    throw Error('unexpected quota call');
+    return { viewer: { account_id: 'fixture', auth_method: 'sso', region: 'cn-beijing' }, items: [] };
   }, fetch: () => assert.fail('CLI must not read API') };
 }
 test('Volcengine probe without draft credentials cannot validate using CLI', async () => {
@@ -58,7 +56,7 @@ test('Volcengine snapshot runs CLI once and independently queries saved API cred
   await LIMIT_PROVIDER_FETCHERS.volcengine({ volcengineAccountSlots: [
     { id: 'one', values: { volcengineApiKey: 'saved-one' } }, { id: 'two', values: { volcengineApiKey: 'saved-two' } }
   ] }, f);
-  assert.equal(f.calls.filter(a => a[0] === 'auth').length, 1); assert.equal(http, 2);
+  assert.deepEqual(f.calls, [['usage', 'plan', '--format', 'json']]); assert.equal(http, 2);
 });
 test('Factory draft probing cannot borrow an ambient or Droid credential', async () => {
   const { fetchFactoryLimits } = require('../../src/shared/providers/factory/limits');

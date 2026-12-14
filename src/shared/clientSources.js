@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { simpleHostSourceRoots } = require('./clientSourceRegistration');
-const { normalizeCustomScanPaths } = require('./customScanPaths');
+const { additionalAntigravityExtensionDirs, normalizeCustomScanPaths } = require('./customScanPaths');
 const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
 const { tokscaleConfigDir, tokscaleHomeDir } = require('./tokscaleConfig');
 const { claudeSessionRoots } = require('./providers/claude/paths');
@@ -306,7 +306,10 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ['tokscale-antigravity-cache', path.join(tokscaleConfigRoot, 'antigravity-cache')],
     ['antigravity-extension-data', path.join(home, '.gemini', 'antigravity', 'conversations')]);
   if (byClient.antigravity) {
-    const dirs = options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env });
+    for (const dir of additionalAntigravityExtensionDirs({ ...options, homeDir: home, env, platform })) {
+      byClient.antigravity.push({ id: 'antigravity-extension-data', dir, optional: true });
+    }
+    const dirs = options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ ...options, homeDir: home, env, platform });
     byClient.antigravity.push(...dirs.map(dir => ({ id: ANTIGRAVITY_ACP_SOURCE_ID, dir, optional: true })));
   }
   // Antigravity keeps its own roots under this home; do not watch `.gemini` itself.
@@ -577,7 +580,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   );
   // fx (vercel-labs): one home-relative `~/.fx/sessions` tree on every
   // platform (clients.rs PathRoot::Home), holding per-session
-  // `usage-v2.json` snapshots plus the shared `index.json` titles file.
+  // `usage-v2.json` snapshots, v2 session logs and the shared `index.json` titles file.
   add('fx', ...simpleHostSourceRoots('fx', home));
   const customScanPaths = normalizeCustomScanPaths(options.customScanPaths, { platform });
   for (const [client, dirs] of Object.entries(customScanPaths)) {
@@ -590,12 +593,13 @@ function clientSourceRoots(clientsCsv, options = {}) {
 
 // The Antigravity CLI's parse-local directory is watched and checked as a
 // source; unlike the IDE cache, it is written by agy rather than our self-sync.
-function antigravityCliDataDir({ homeDir = os.homedir(), env = process.env } = {}) {
-  const geminiHome = env.GEMINI_CLI_HOME || path.join(homeDir, '.gemini');
+function antigravityCliDataDir({ homeDir = os.homedir(), env = process.env, useEnvRoot = true } = {}) {
+  const geminiHome = nonBlankEnvPath('GEMINI_CLI_HOME', path.join(homeDir, '.gemini'), useEnvRoot ? env : {});
   return path.join(geminiHome, 'antigravity-cli', 'conversations');
 }
 
 module.exports = {
+  additionalAntigravityExtensionDirs,
   antigravityCliDataDir,
   canonicalWatchPath,
   canonicalWatchFilePath,

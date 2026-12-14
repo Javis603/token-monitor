@@ -323,7 +323,7 @@ test('every non-default brand vendor has a display label', () => {
     if (id === 'default') continue;
     assert.ok(VENDOR_LABELS[id], `no label for vendor ${id}`);
   }
-  assert.equal(vendorLabel('claude'), 'Claude Code');
+  assert.equal(vendorLabel('claude'), 'Claude');
   assert.equal(vendorLabel('somethingnew'), 'Somethingnew'); // graceful fallback
 });
 

@@ -5,7 +5,7 @@
   // states the account, quota, balance, reset and update time. It keeps the
   // selector and the reading on one line above an unlabelled trend sparkline
   // and the daily bars; the section titles become accessible names.
-  function create({ nonActivating = false, onSelect, layout = 'card' } = {}) {
+  function create({ nonActivating = false, onSelect, rememberWindow, layout = 'card' } = {}) {
     const element = document.createElement('section');
     element.className = 'quota-history-content';
     element.innerHTML = `
@@ -173,6 +173,8 @@
         option.setAttribute('aria-pressed', String(item === entry));
         if (nonActivating) option.addEventListener('mousedown', event => event.preventDefault());
         option.addEventListener('click', () => {
+          // Clicking the visible fallback also replaces the saved preference.
+          rememberWindow?.(payload.provider, item.key);
           if (selected === item.key) return;
           const restoreFocus = !nonActivating && document.activeElement === option;
           selected = item.key; hoveredBucket = '';
@@ -211,8 +213,10 @@
 
     function update(next, { opening = false } = {}) {
       const accountChanged = payload?.key !== next.key || payload?.source !== next.source;
-      if (accountChanged || !next.windows.some(entry => entry.key === selected)) {
-        selected = next.windows.find(entry => entry.window.kind === 'weekly')?.key || next.windows[0]?.key || '';
+      if (opening || accountChanged || !next.windows.some(entry => entry.key === selected)) {
+        selected = next.windows.find(entry => entry.key === next.preferredWindow)?.key
+          || next.windows.find(entry => entry.window.kind === 'weekly')?.key
+          || next.windows[0]?.key || '';
         hoveredBucket = '';
       }
       if (opening) hoveredBucket = '';

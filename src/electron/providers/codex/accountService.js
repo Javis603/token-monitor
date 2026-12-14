@@ -570,12 +570,17 @@ function createCodexAccountService(deps) {
         movedToFinal = false;
         throw error;
       }
+      try {
+        pushSettingsToRenderer?.();
+      } catch (error) {
+        console.warn('[codex] Could not publish settings after adding account:', error?.message || error);
+      }
       void queueLimitInvalidation({
         provider: 'codex',
         accountId: account.id,
         accountKey: account.accountKey || ''
       }, 'account-added');
-      return { ok: true, account };
+      return { ok: true, account, accounts: codexAccountsForRenderer() };
     } finally {
       if (!accountCommitted) await removeManagedHomeIfSafe(tempHome).catch(() => {});
     }

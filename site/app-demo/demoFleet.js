@@ -51,7 +51,7 @@ var DEVICES = [
     share: 0.66,
     todayClients: { claude: 0.61, codex: 0.39 },
     clients: { claude: 0.56, codex: 0.36, kimi: 0.04, copilot: 0.04 },
-    projects: { "checkout-web": 0.7, "mobile-app": 0.3 },
+    projects: { "checkout-web": 1 },
     limits: true
   },
   {
@@ -63,9 +63,9 @@ var DEVICES = [
     deviceKind: "desktop",
     agentRuntime: "widget",
     share: 0.23,
-    todayClients: { antigravity: 0.84, opencode: 0.16 },
+    todayClients: { antigravity: 0.55, opencode: 0.45 },
     clients: { antigravity: 0.77, opencode: 0.14, codex: 0.06, amp: 0.03 },
-    projects: { "data-pipeline": 1 }
+    projects: { "checkout-web": 0.3, "mobile-app": 0.7 }
   },
   {
     deviceId: "windows-pc",
@@ -78,16 +78,18 @@ var DEVICES = [
     share: 0.11,
     todayClients: { cursor: 1 },
     clients: { cursor: 0.78, codex: 0.1, kimi: 0.05, copilot: 0.04, droid: 0.03 },
-    projects: { "mobile-app": 1 }
+    projects: { "data-pipeline": 1 }
   }
 ];
 
+// Keep sessions from the same workspace together in recency order. Mac mini
+// runs both workspaces so the middle device shows the staggered pulses.
 var SESSIONS = [
   { device: "macbook-pro", client: "claude", id: "migrate-checkout-server-actions", title: "Migrate checkout to server actions", tokens: 210000000, effort: "high", minutesAgo: 0.4, running: true, context: [612000, 1000000], project: "checkout-web", rateShare: 0.32 },
-  { device: "macbook-pro", client: "codex", id: "fix-flaky-ios-snapshot-tests", title: "Fix flaky iOS snapshot tests", tokens: 130000000, effort: "xhigh", minutesAgo: 0.9, running: true, context: [438000, 950000], project: "mobile-app", rateShare: 0.24 },
-  { device: "mac-mini", client: "antigravity", id: "backfill-events-warehouse", title: "Backfill events into the warehouse", tokens: 80000000, minutesAgo: 1.7, running: true, context: [286000, 1000000], project: "data-pipeline", rateShare: 0.18 },
-  { device: "windows-pc", client: "cursor", id: "audit-design-token-coverage", title: "Audit design tokens", tokens: 42000000, minutesAgo: 2.4, running: true, context: [148000, 320000], project: "mobile-app", rateShare: 0.14 },
-  { device: "mac-mini", client: "opencode", id: "parallelise-nightly-etl", title: "Parallelise nightly ETL", tokens: 20000000, minutesAgo: 3.1, running: true, context: [97000, 256000], project: "data-pipeline", rateShare: 0.12 }
+  { device: "macbook-pro", client: "codex", id: "fix-checkout-snapshot-tests", title: "Fix checkout snapshot tests", tokens: 130000000, effort: "xhigh", minutesAgo: 0.9, running: true, context: [438000, 950000], project: "checkout-web", rateShare: 0.24 },
+  { device: "mac-mini", client: "opencode", id: "verify-checkout-rollback", title: "Verify checkout rollback", tokens: 20000000, minutesAgo: 1.7, running: true, context: [97000, 256000], project: "checkout-web", rateShare: 0.12 },
+  { device: "mac-mini", client: "antigravity", id: "profile-android-cold-starts", title: "Profile Android cold starts", tokens: 80000000, minutesAgo: 2.4, running: true, context: [286000, 1000000], project: "mobile-app", rateShare: 0.18 },
+  { device: "windows-pc", client: "cursor", id: "audit-warehouse-schema", title: "Audit warehouse schema", tokens: 42000000, minutesAgo: 3.1, running: true, context: [148000, 320000], project: "data-pipeline", rateShare: 0.14 }
 ];
 
 function mulberry32(seed) {
@@ -579,10 +581,15 @@ export function demoStats(now, previous, activityAt = now, activityDay) {
   var sampleAt = activityAt.getTime();
   var rateBaselineAt = previous?.sampleAt ?? sampleAt - DEMO_UPDATE_MS;
   var baseline = previous?.stats || demoStatsWithThroughputAt(stats, rateBaselineAt, activityDay);
-  var tracker = tokenRate.createLiveTokenRateGroupTracker({ now: () => now.getTime() });
-  tracker.reset(tokenRate.selectLiveTokenRatePeriods(baseline, baseline.localDeviceId, "client").entries);
-  var liveRate = tracker.observe(tokenRate.selectLiveTokenRatePeriods(stats, stats.localDeviceId, "client").entries).sample;
-  return { stats, history: cachedHistory.history, records, sampleAt, activityDay, rateBaselineAt, liveRate };
+  function rateForScope(scope) {
+    var tracker = tokenRate.createLiveTokenRateGroupTracker({ now: () => now.getTime() });
+    tracker.reset(tokenRate.selectLiveTokenRatePeriods(baseline, baseline.localDeviceId, "client", scope).entries);
+    return tracker.observe(tokenRate.selectLiveTokenRatePeriods(stats, stats.localDeviceId, "client", scope).entries).sample;
+  }
+  return {
+    stats, history: cachedHistory.history, records, sampleAt, activityDay, rateBaselineAt,
+    liveRate: rateForScope("all"), localLiveRate: rateForScope("device")
+  };
 }
 
 function fleetHistory(records) {

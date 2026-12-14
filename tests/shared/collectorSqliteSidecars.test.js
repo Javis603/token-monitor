@@ -25,7 +25,8 @@ const sources = [
   ['devin', '.local/share/devin/cli/sessions.db'],
   ['openclaw', '.openclaw/agents/main/agent/openclaw-agent.sqlite'],
   ['opencode', '.local/share/opencode/opencode.db'],
-  ['mimo', '.local/share/mimocode/mimocode.db']
+  ['mimo', '.local/share/mimocode/mimocode.db'],
+  ['qoder', 'Library/Application Support/com.qoder.stable/sessionMigration.sqlite']
 ];
 
 for (const [client, relative] of sources) {
@@ -33,7 +34,16 @@ for (const [client, relative] of sources) {
     // Match the canonical paths emitted by the native watcher on Windows,
     // where the temporary directory can otherwise retain an 8.3 alias.
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-sqlite-watch-')));
-    const database = path.join(home, relative);
+    const qoder = client === 'qoder';
+    const customAppData = path.join(home, 'custom-app-data');
+    // Only discovery gets this platform override. The watcher must use the
+    // captured paths instead of rediscovering from its own process platform.
+    const qoderDiscovery = process.platform === 'linux'
+      ? { platform: 'win32', env: { APPDATA: customAppData } }
+      : { platform: 'linux', env: { XDG_CONFIG_HOME: customAppData } };
+    const database = qoder
+      ? path.join(customAppData, 'com.qoder.stable', 'sessionMigration.sqlite')
+      : path.join(home, relative);
     fs.mkdirSync(path.dirname(database), { recursive: true });
     fs.writeFileSync(database, '');
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -49,7 +59,9 @@ for (const [client, relative] of sources) {
 
     const chokidar = require('../../src/shared/fileWatcher');
     let onEvent;
-    t.mock.method(chokidar, 'watch', () => {
+    let ignored;
+    t.mock.method(chokidar, 'watch', (_dirs, options) => {
+      ignored = options.ignored;
       const watcher = {
         on(event, handler) { if (event === 'all') onEvent = handler; return watcher; },
         close() {}
@@ -57,18 +69,47 @@ for (const [client, relative] of sources) {
       return watcher;
     });
     let scans = 0;
+    let graphScans = 0;
+    let failNextScan = false;
+    let failNextGraph = false;
+    let qoderModel = 'gpt-5';
+    let qoderTokens = 9;
+    const historyDate = '2026-01-03';
+    const historyToday = '2026-01-04';
+    const archivePath = path.join(home, 'history.json');
+    let latestHistory;
+    if (qoder) {
+      const { retainDailyHistory, retainLiveDailyHistory } = require('../../src/shared/dailyHistoryArchive');
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      retainLiveDailyHistory({
+        totalTokens: 22, costUsd: 1, outputTokens: 2, capabilities: { tokenComponents: true },
+        clients: { qoder: 9, claude: 13 }, clientCosts: { qoder: 1 }, clientOutputs: { qoder: 2 },
+        models: { 'gpt-5': 9, opus: 13 }, modelOutputs: { 'gpt-5': 2 },
+        clientModels: { qoder: { 'gpt-5': 9 }, claude: { opus: 13 } }, clientModelCosts: { qoder: { 'gpt-5': 1 } }
+      }, { path: archivePath, timeZone, todayKey: historyDate });
+      retainDailyHistory({ contributions: [
+        { date: '2026-01-02', clients: [{ client: 'qoder', modelId: 'retained', tokens: { input: 7 }, messages: 1 }] },
+        { date: historyDate, clients: [{ client: 'claude', modelId: 'opus', tokens: { input: 13 }, messages: 1 }] }
+      ] }, { path: archivePath, timeZone, todayKey: historyToday });
+    }
     const updates = [];
     const overlap = client === 'hermes';
     const runtime = startCollector({
       clients: overlap ? 'hermes,antigravity' : client, homeDir: home, allTimeSince: '2024-01-01',
       ...(overlap ? { env: { ANTIGRAVITY_HOME: home } } : {}),
+      ...(qoder ? { ...qoderDiscovery, now: new Date(`${historyToday}T12:00:00`) } : {}),
       deviceId: 'sqlite-sidecar-test', agentVersion: 'test', commandTimeoutMs: 1000,
       intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 10,
-      historyEnabled: false, dailyHistoryArchiveEnabled: false,
+      historyEnabled: qoder, dailyHistoryArchiveEnabled: qoder,
+      dailyHistoryArchiveOptions: { path: archivePath },
       anchorPersistenceEnabled: false, projectsEnabled: false,
       wslScanEnabled: false, sessionActivityPolling: false,
       async runTokscale() {
         scans += 1;
+        if (failNextScan) {
+          failNextScan = false;
+          throw new Error('transient scan failure');
+        }
         // Model the measured SQLite read side effects, with no client writing usage.
         onEvent('change', `${database}-shm`);
         if (scans === 1) {
@@ -77,10 +118,29 @@ for (const [client, relative] of sources) {
         }
         return { entries: [] };
       },
-      onUpdate(_summary, reason) { updates.push(reason); }
+      async runGraph() {
+        graphScans += 1;
+        if (failNextGraph) {
+          failNextGraph = false;
+          throw new Error('transient History failure');
+        }
+        return { contributions: qoder ? [{ date: historyDate, clients: [
+          { client: 'qoder', modelId: qoderModel, tokens: { input: qoderTokens - 2, output: 2 },
+            cost: qoderModel === 'auto' ? 0 : 1, messages: 1 }
+        ] }] : [] };
+      },
+      onUpdate(summary, reason) {
+        updates.push(reason);
+        if (summary.history) latestHistory = summary.history;
+      }
     });
     t.after(async () => { runtime.stop(); await runtime.whenIdle(); });
     await runtime.whenIdle();
+    if (qoder) {
+      assert.equal(ignored?.(path.join(path.dirname(database), 'settings.json')) ?? false, true,
+        'the watcher prunes unrelated files using the same discovery snapshot');
+      assert.equal(ignored(`${database}-wal`), false);
+    }
     assert.equal(scans, 3, 'startup scans Today, Month and All Time serially');
     await delay(60);
     assert.equal(scans, 3, 'scanner SHM and empty WAL writes must not start a feedback loop');
@@ -96,13 +156,52 @@ for (const [client, relative] of sources) {
 
     for (const suffix of ['-wal', '']) {
       const previous = scans;
+      const expected = previous + (client === 'qoder' ? 3 : 1);
       if (suffix === '-wal') fs.writeFileSync(`${database}-wal`, Buffer.alloc(64, 1));
       onEvent('change', database + suffix);
       await delay(40);
       await runtime.whenIdle();
-      assert.equal(scans, previous + 1, `${suffix || 'database'} changes still request a Today scan`);
+      assert.equal(scans, expected,
+        `${suffix || 'database'} changes refresh the affected report windows`);
       await delay(30);
-      assert.equal(scans, previous + 1, 'the resulting scan cannot trigger itself');
+      assert.equal(scans, expected, 'the resulting scan cannot trigger itself');
+    }
+    if (client === 'qoder') {
+      const assertHistory = (tokens, models) => {
+        const { daily } = latestHistory;
+        assert.equal(daily.find(day => day.date === '2026-01-02').perClient.qoder.tokens, 7);
+        const day = daily.find(day => day.date === historyDate);
+        assert.equal(day.perClient.claude.tokens, 13);
+        assert.equal(day.perClient.qoder.tokens, tokens);
+        assert.deepEqual(Object.fromEntries(Object.entries(day.perModel).map(([id, row]) => [id, row.tokens])),
+          { opus: 13, ...models });
+      };
+      qoderModel = 'auto';
+      failNextScan = true;
+      onEvent('change', database);
+      await delay(40);
+      await runtime.whenIdle();
+      const afterFailure = scans;
+      const historyBeforeRetry = graphScans;
+      failNextGraph = true;
+      assert.equal(await runtime.refreshClient('qoder'), true);
+      assert.equal(scans, afterFailure + 3, 'retry all windows after a failed ledger refresh');
+      assert.equal(graphScans, historyBeforeRetry + 1, 'rescan History with the windows');
+      assert.equal(await runtime.refreshClient('qoder'), true);
+      assert.equal(scans, afterFailure + 6, 'retry all windows after a failed History refresh');
+      assert.equal(graphScans, historyBeforeRetry + 2, 'retry History after a graph failure');
+      assertHistory(9, { auto: 9 });
+      assert.equal(await runtime.refreshClient('qoder'), true);
+      assert.equal(scans, afterFailure + 7, 'return to a Today scan after successful reconciliation');
+      qoderModel = 'gpt-5';
+      qoderTokens = 5;
+      await runtime.tick('manual', { forceHistory: true });
+      assertHistory(9, { auto: 9 });
+      const { readDailyHistoryArchive } = require('../../src/shared/dailyHistoryArchive');
+      const archived = readDailyHistoryArchive({ path: archivePath });
+      const scoped = archived.calendars[Intl.DateTimeFormat().resolvedOptions().timeZone];
+      const qoderRows = Object.values(scoped.liveDays[historyDate].observations).filter(row => row.client === 'qoder');
+      assert.deepEqual(qoderRows.map(row => [row.modelId, row.tokens, row.cost]), [['auto', 9, 0]]);
     }
   });
 }

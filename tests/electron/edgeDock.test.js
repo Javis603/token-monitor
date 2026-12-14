@@ -161,7 +161,7 @@ test('a card commits after its reported height is clamped to the work area', () 
         const { root, contentLayer, stagingLayer, providerCard, statCard, fitCardTotal,
           clampBreakdownList, reserveAccountHeight, bridge, commitCard } = deps;
         const dockHistory = null;
-        let observedResizableCard = null;
+        let observedResizableCard = null, cardPaintReport = 0;
         const bubbleSizeObserver = null, pluginContent = null;
         const cardDom = { reconcile: (_previous, next) => next }, cardResetAnimator = { capture() {} }, pendingResetSnapshots = new WeakMap();
         ${source}
@@ -216,6 +216,7 @@ test('sidebar history retries a superseded open and discards a refresh after fol
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const source = dock.slice(dock.indexOf('const dockHistory ='), dock.indexOf('async function openDockHistory('));
   const reads = [];
+  const choices = [];
   let fold;
   const fixture = Function('deps', `
     const { bridge, setTimeout, clearTimeout } = deps;
@@ -224,9 +225,13 @@ test('sidebar history retries a superseded open and discards a refresh after fol
     function openDockHistory() {}
     function renderBubble() {}
     ${source}
-    return { read: readDockHistory, enter: dockHistory.enter, leave: dockHistory.leave, expanded: () => inlineHistory };
+    return { read: readDockHistory, enter: dockHistory.enter, leave: dockHistory.leave,
+      rememberWindow: dockHistory.rememberWindow, expanded: () => inlineHistory };
   `)({
-    bridge: { readLimitHistory: request => new Promise(resolve => reads.push({ request, resolve })) },
+    bridge: {
+      readLimitHistory: request => new Promise(resolve => reads.push({ request, resolve })),
+      rememberLimitHistoryWindow: request => choices.push(request)
+    },
     setTimeout: callback => { fold = callback; },
     clearTimeout: () => { fold = null; }
   });
@@ -238,6 +243,8 @@ test('sidebar history retries a superseded open and discards a refresh after fol
   reads[1].resolve(data);
   await explicit;
   assert.deepEqual(fixture.expanded(), { data, interactive: true });
+  fixture.rememberWindow('codex', 'weekly');
+  assert.deepEqual(choices, [{ ...reads[1].request, windowKey: 'weekly' }]);
   fixture.leave('a');
   assert.equal(fold, undefined, 'clicked history stays pinned');
 
@@ -253,6 +260,8 @@ test('sidebar history retries a superseded open and discards a refresh after fol
   reads[3].resolve({ key: 'b', updated: true });
   await refresh;
   assert.equal(fixture.expanded(), null);
+  fixture.rememberWindow('codex', 'session');
+  assert.equal(choices.length, 1, 'a folded history section cannot save a choice');
 });
 
 test('reopening hides the previous reading before a delayed placement acknowledgement', () => {
@@ -260,17 +269,19 @@ test('reopening hides the previous reading before a delayed placement acknowledg
   const document = { createElement: tag => new Element(tag, document) };
   const contentLayer = document.createElement('div'), stagingLayer = document.createElement('div');
   const root = document.createElement('main'); root.append(contentLayer, stagingLayer);
-  const reports = [], switches = [];
+  const reports = [], switches = [], painted = [], frames = [];
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const commitSource = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
   const renderSource = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
   const renderBubble = Function('deps', `
-    const { document, root, contentLayer, stagingLayer, reports, switches } = deps;
+    const { document, root, contentLayer, stagingLayer, reports, switches, painted, frames } = deps;
     const window = { TokenMonitorCardLayout: deps.cardLayoutApi };
+    const requestAnimationFrame = callback => frames.push(callback);
     const CARD_SCROLL_SELECTOR = '.scroll';
     const overflowText = { refresh() {}, preserveReading() {} };
     const cardResetAnimator = { capture() {}, animate() {} };
     const clearCardSwitch = () => {};
+    const state = { payload: {} };
     const captureCardSwitch = (_old, _same, opening) => { switches.push(opening); return null; };
     const animateCardSwitch = () => {};
     const animateSessionActivity = () => {};
@@ -281,7 +292,8 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     };
     const statCard = providerCard;
     const fitCardTotal = () => {}, clampBreakdownList = () => {}, reserveAccountHeight = () => {};
-    const bridge = { reportBubbleSize: (cellId, height) => reports.push({ cellId, height }) };
+    const bridge = { reportBubbleSize: (cellId, height) => reports.push({ cellId, height }),
+      bubblePainted: (reveal, cellId) => painted.push([reveal, cellId]) };
     const pluginContent = null, bubbleSizeObserver = null;
     const cardDom = { reconcile: (_previous, next) => next }, pendingResetSnapshots = new WeakMap();
     const dockHistory = null;
@@ -290,7 +302,8 @@ test('reopening hides the previous reading before a delayed placement acknowledg
     ${commitSource}
     ${renderSource}
     return renderBubble;
-  `)({ document, root, contentLayer, stagingLayer, reports, switches, cardLayoutApi });
+  `)({ document, root, contentLayer, stagingLayer, reports, switches, painted, frames, cardLayoutApi });
+  const flushFrames = () => { while (frames.length) frames.shift()(); };
   const today = { id: 'today', kind: 'stat', height: 180 };
   const month = { id: 'month', kind: 'stat', height: 240 };
   const paint = (cell, reveal, placed) => renderBubble({ side: 'right', cell, reveal, placed });
@@ -303,15 +316,29 @@ test('reopening hides the previous reading before a delayed placement acknowledg
   assert.deepEqual(reports, [placed(month)]);
   assert.equal(contentLayer.children[0], old, 'retain DOM until the measured size is accepted');
   assert.equal(old.style.visibility, 'hidden', 'old content cannot flash while waiting for placement');
+  flushFrames();
+  painted.length = 0;
   paint(month, 2, placed(month));
   const current = contentLayer.children[0];
   assert.equal(current.dataset.cellId, 'month');
   assert.notEqual(current.style.visibility, 'hidden', 'the committed reading is visible');
   assert.equal(switches.at(-1), true, 'reopening does not crossfade the hidden old reading');
+  assert.deepEqual(painted, [], 'the opening is reported only after the committed reading has painted');
+  // A data refresh re-measures the card before that report fires.
+  const taller = { ...month, height: 300 };
+  paint(taller, 2, null);
+  flushFrames();
+  assert.deepEqual(painted, [], 'a re-measured card drops the paint report of the reading it replaces');
+  paint(taller, 2, placed(taller));
+  flushFrames();
+  assert.deepEqual(painted, [[2, 'month']], 'the painted opening reports its reveal and card');
   paint(today, 2, placed(month));
   assert.notEqual(current.style.visibility, 'hidden', 'a continuous switch keeps the current reading visible while measuring');
   paint(today, 2, placed(today));
   assert.equal(switches.at(-1), false, 'continuous switches retain their animation');
+  paint(month, 2, placed(month));
+  flushFrames();
+  assert.deepEqual(painted, [[2, 'month'], [2, 'month']], 'a commit superseded before it painted is not reported');
 });
 
 test('a no-cell payload unmounts committed and staged plugin cards and removes their header actions', async () => {
@@ -596,7 +623,8 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   // `calls` stays English on purpose, matching the Limits view's fixed wording:
   // it is a billing unit, and every Chinese candidate reads as a different
   // measure (closer to "invocations") than to billable calls.
-  assert.match(readRendererFile('sessionRows.js'), /formatNumber\(count\)\} \$\{count === 1 \? 'call' : 'calls'\}/);
+  assert.equal(sessionLive.messageLabel({ messageCount: 1 }), '1 call');
+  assert.equal(sessionLive.messageLabel({ messageCount: 1234 }), '1,234 calls');
   assert.doesNotMatch(app, /callsLabel/);
   const i18n = readRendererFile('i18n.js');
   assert.doesNotMatch(i18n, /'session\.calls':/);
@@ -1217,6 +1245,32 @@ test('the sessions rail and mixed rows name their tools for assistive technology
   assert.doesNotMatch(container, /sr-only', `\$\{session\.client\}/);
 });
 
+// A card switch is laid out while the card springs. Building every collapsed
+// group's hidden rows stalled the page for several frames, so the card defers
+// them until the group opens.
+test('the detail card builds collapsed session groups only once opened', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const container = dock.slice(dock.indexOf('function sessionsContainer('), dock.indexOf('function providerCard('));
+  assert.match(container, /if \(surface !== 'bubble' \|\| family\.open\) \{\s*family\.append\(sessionsContainer\(session\.groupRows/);
+  // Opening the group re-renders the card, which builds its rows.
+  assert.match(container, /if \(state\.payload\?\.cell && surface === 'bubble'\) renderBubble\(state\.payload\);/);
+});
+
+// A collapsed group's rows are not built, but their writes still count as seen:
+// opening the group must flare only writes that arrive after that.
+test('a write seen while its group was collapsed does not flare when the group opens', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('const lastActivityBySession ='), dock.indexOf('const sessionActivityPulses ='));
+  const { rememberActivity, stateMark } = Function('el', 't', 'presentation',
+    `const SESSION_STATE_GLYPHS = ''; ${source}; return { rememberActivity, stateMark };`)(
+    () => ({ dataset: {}, setAttribute() {} }), key => key, {});
+  const member = at => ({ key: 'child', lastUsedAt: new Date(at).toISOString() });
+  stateMark(member(1000), 'child', 'running');
+  rememberActivity(member(2000));
+  assert.equal(stateMark(member(2000), 'child', 'running').dataset.activityPulse, undefined);
+  assert.equal(stateMark(member(3000), 'child', 'running').dataset.activityPulse, '3000');
+});
+
 // The tooltip was wrong twice over: its wording belonged to the live-rate item, whose
 // readout really does toggle on click, and a `title` needs the pointer to rest while
 // hovering this cell opens a card after 70ms. It is gone, and the toggle wording stays
@@ -1234,8 +1288,9 @@ test('the sessions rate line carries no unreachable tooltip', () => {
   // The toggle wording is still used by the cell that really does toggle, so this
   // is a scoping fix rather than a removal of the affordance.
   const liveRateCard = dock.slice(dock.indexOf('function appendLiveRate('), dock.indexOf('function statCard('));
-  assert.match(liveRateCard, /t\('edgeDock\.rate\.switch'\)/);
-  const toggle = controller.slice(controller.indexOf("ipcMain.on('edgeDock:click'"), controller.indexOf("ipcMain.on('edgeDock:dragStart'"));
+  assert.match(liveRateCard, /const cardApi = window\.TokenMonitorLiveRateCard;[\s\S]*cardApi\.render\(card,/);
+  assert.match(readRendererFile('liveRateCard.js'), /t\('edgeDock\.rate\.switch'\)/);
+  const toggle = controller.slice(controller.indexOf("ipc.on('edgeDock:click'"), controller.indexOf("ipc.on('edgeDock:dragStart'"));
   assert.match(toggle, /metric === 'liveRate'/);
   assert.doesNotMatch(toggle, /cellDetail/);
   // And the retired key is gone from every locale rather than left as dead copy.
@@ -1297,6 +1352,38 @@ test('the self-repaint cadence matches what each surface actually needs', () => 
   assert.doesNotMatch(dock, /setInterval\(/);
 });
 
+test('retained Edge Dock surfaces stop self-repaint timers while hidden', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const cadence = dock.slice(dock.indexOf('function selfRepaintDelayMs('), dock.indexOf('function repaintSelf('));
+  const scheduler = dock.slice(dock.indexOf('let selfRepaintTimer ='), dock.indexOf('bridge.ready();'));
+  let hidden = false;
+  let onVisibility;
+  let repaintCount = 0;
+  const timers = new Map();
+  const payload = { cell: null };
+  const arm = Function('surface', 'root', 'state', 'BUBBLE_REPAINT_MS', 'sessionsExpiryDelayMs', 'repaintSelf', 'setTimeout', 'clearTimeout', 'bridge',
+    `${cadence}\n${scheduler}\nreturn scheduleSelfRepaint;`)(
+    'bubble', { classList: { contains: () => hidden, toggle: (_name, value) => { hidden = value; } } },
+    { payload }, 30_000, () => 0, () => { repaintCount++; },
+    (callback, delay) => { assert.equal(delay, 30_000); timers.set(callback, delay); return callback; },
+    timer => timers.delete(timer), { onVisibility: (callback) => { onVisibility = callback; } });
+
+  assert.equal(timers.size, 0, 'an empty card does not start a clock');
+  payload.cell = { id: 'codex' };
+  arm();
+  assert.equal(timers.size, 1);
+  onVisibility({ hidden: true });
+  assert.equal(timers.size, 0, 'fade-out cancels the clock');
+  assert.equal(repaintCount, 0, 'hiding does not repaint');
+  arm();
+  assert.equal(timers.size, 0, 'hidden pushes do not start it again');
+  onVisibility({ hidden: false });
+  assert.equal(repaintCount, 1, 'reveal repaints the stale card immediately');
+  assert.equal(timers.size, 1, 'reveal restores the countdown clock');
+  [...timers.keys()][0]();
+  assert.equal(repaintCount, 2);
+});
+
 // The wait has to be recomputed from the rows, not read off the cell. `runningExpiresAt`
 // describes the payload as it was projected and a repaint does not re-project, so once
 // the soonest expiry passed that field stayed in the past: the surface woke once and then
@@ -1353,7 +1440,7 @@ test('the standalone sessions card prunes the activity cache against its whole l
 // permanently blank - the cell existed but nothing ever computed its sample.
 test('the live-rate tracker is kept alive by a rate-mode sessions item', () => {
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
-  const gate = main.slice(main.indexOf('function edgeDockShowsLiveRate()'), main.indexOf('function edgeDockLiveRateSample('));
+  const gate = main.slice(main.indexOf('function edgeDockShowsLiveRate()'), main.indexOf('function desktopLiveRateDemand('));
   assert.match(gate, /item\.metric === 'liveRate'/);
   assert.match(gate, /item\.metric === 'sessions' && item\.cellDetail === 'rate'/);
 });
@@ -2080,6 +2167,57 @@ test('two balance-only accounts leave the one closest to empty on the rail', () 
   const [mixed] = buildEdgeDockCells({ limits: { providers: [money('poor', 'sha256:p', 0.18), quota] } }, { limitProviders: 'thirdparty' });
   assert.equal(mixed.windowKind, 'weekly');
   assert.equal(mixed.credits, null);
+});
+
+test('active Codex credits-only account stays the rail headline in active account mode', () => {
+  const activeCredits = provider('codex', {
+    accountKey: 'sha256:active',
+    accountEmail: 'cbp@example.com',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Credits', remaining: 320.5, currency: 'CREDITS', showMeter: false }]
+  });
+  const managedQuota = provider('codex', {
+    accountKey: 'sha256:managed',
+    accountEmail: 'plus@example.com',
+    sourceDetail: 'managed',
+    windows: [{ kind: 'session', label: 'Session', remainingPercent: 80 }]
+  });
+  const [wallet] = activeCredits.windows;
+  const cellFor = (window, { hiddenItems, accountMode = 'active', sibling = managedQuota } = {}) => {
+    const active = { ...activeCredits, windows: [window] };
+    return buildEdgeDockCells({ limits: { providers: [active, sibling] } }, {
+      items: normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', accountMode }]),
+      limitProviderHiddenItems: hiddenItems
+    })[0];
+  };
+  const funded = cellFor(wallet);
+  assert.equal(funded.status, 'ok');
+  assert.equal(funded.remainingPercent, null);
+  assert.deepEqual(funded.credits, { amount: 320.5, currency: 'CREDITS' });
+
+  const unlimitedWindow = { ...wallet, remaining: null, detail: 'Unlimited' };
+  const unlimited = cellFor(unlimitedWindow);
+  assert.equal(unlimited.creditsUnlimited, true);
+  assert.equal(unlimited.remainingPercent, null);
+
+  const lowest = cellFor(unlimitedWindow, {
+    accountMode: 'lowest',
+    sibling: { ...managedQuota, windows: [{ ...wallet, remaining: 13 }] }
+  });
+  assert.deepEqual(lowest.credits, { amount: 13, currency: 'CREDITS' });
+
+  const zeroWindow = { ...wallet, remaining: 0 };
+  const zero = cellFor(zeroWindow);
+  assert.equal(zero.remainingPercent, null);
+  assert.deepEqual(zero.credits, { amount: 0, currency: 'CREDITS' });
+
+  for (const fallback of [
+    cellFor(wallet, { hiddenItems: { codex: ['credits'] } }),
+    cellFor(unlimitedWindow, { hiddenItems: { codex: ['credits'] } }),
+    cellFor(zeroWindow, { hiddenItems: { codex: ['credits'] } })
+  ]) {
+    assert.equal(fallback.remainingPercent, 80);
+    assert.equal(fallback.credits, null);
+  }
 });
 
 test('a pinned rail window ignores automatic exhaustion and keeps its identity across refreshes', () => {
@@ -3033,37 +3171,57 @@ test('the handle retreats into the edge while the window can still show it', () 
   assert.match(dock, /root\.classList\.toggle\('is-handle-hidden', payload\.peeking !== true\);/);
 });
 
-test('live rate card renders device model rows with vendor marks and retains every row', () => {
+test('shared live rate card preserves the released Edge Dock labels and model details', () => {
   const devices = [{ id: 'a', name: 'MacBook', models: [{ model: 'gpt-6.1-sol', speed: 40, burn: 2400 }] }, { id: 'b', name: 'Desktop', models: Array.from({ length: 8 }, (_, i) => ({ model: `claude-${i}`, speed: i + 1, burn: 60 * (i + 1) })) }];
-  const [cell] = buildEdgeDockCells({}, { items: [{ type: 'stat', metric: 'liveRate' }], liveRate: { speed: 76, burn: 4560, idle: false, devices } });
+  const sample = { speed: 76, burn: 4560, idle: false, devices, deviceCount: 2 };
+  const [cell] = buildEdgeDockCells({}, { items: [{ type: 'stat', metric: 'liveRate' }], liveRate: sample });
   assert.deepEqual(cell.rateDevices, devices);
-  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
-  const body = dock.slice(dock.indexOf('function appendLiveRateDetails('), dock.indexOf('function statCard('));
-  const node = (tag, className, text) => ({ tag, className, text, dataset: {}, children: [], classes: new Set(), classList: { toggle(name, enabled) { if (enabled) this.owner.classes.add(name); else this.owner.classes.delete(name); } }, setAttribute() {}, append(...children) { this.children.push(...children); } });
-  const createNode = (...args) => { const result = node(...args); result.classList.owner = result; return result; };
-  const render = Function('window', 'el', 'formatRate', 'markNode', 'modelVendorFor', `return (${body})`)(
-    { TokenMonitorTokenRate: require('../../src/electron/renderer/tokenRatePresentation') }, createNode, String,
-    (vendor) => createNode('span', vendor), require('../../src/electron/renderer/usageCharts').modelVendorFor
-  );
-  const card = node('section', '');
-  render(card, cell);
-  const rows = card.children[0].children.filter((row) => row.className === 'edge-dock-rate-model');
+  const { describe, render } = require('../../src/electron/renderer/liveRateCard');
+  const { translate } = require('../../src/electron/renderer/i18n');
+  const createNode = tag => {
+    const classes = new Set();
+    return {
+      tag, ownerDocument: document, dataset: {}, classes, children: [], attributes: {},
+      classList: { toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); } },
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      setAttribute(name, value) { this.attributes[name] = value; }
+    };
+  };
+  const document = { createElement: createNode, createElementNS: (_namespace, tag) => createNode(tag) };
+  const draw = (sample, mode = 'speed') => {
+    const card = createNode('section');
+    const t = (key, values) => translate('en', key, values);
+    const details = describe({ t, locale: 'en', mode, sample });
+    return { card, ...details, ...render(card, { t, details, history: [] }) };
+  };
+
+  const footer = draw(sample);
+  assert.equal(footer.reading, '76 tok/s');
+  assert.equal(footer.secondary, '≈ 4.6K TPM');
+  assert.equal(footer.figure.tag, 'button');
+  assert.equal(footer.figure.children[2].textContent, '⇄');
+  const idle = draw({ ...sample, idle: true }, 'burn');
+  assert.equal(idle.secondary, '≈ 76 tok/s');
+  assert.equal(idle.card.children[0].children[0].textContent, 'Live rate');
+  assert.equal(idle.card.children[0].children[1].children[1].textContent, 'Idle');
+  const modelList = footer.card.children[2];
+  const rows = modelList.children.filter(row => row.className === 'live-rate-model');
   assert.equal(rows.length, 9);
-  assert.equal(rows[0].children[0].className, 'codex');
-  assert.equal(rows[0].children[2].text, '40 tok/s');
-  assert.equal(rows[1].children[0].className, 'claude');
-  const headings = card.children[0].children.filter((row) => row.className === 'edge-dock-rate-device');
-  assert.deepEqual(headings.map((row) => row.text), ['MacBook', 'Desktop']);
+  assert.match(rows[0].children[0].className, /row-icon-codex/);
+  assert.equal(rows[0].children[2].textContent, '40 tok/s');
+  assert.match(rows[1].children[0].className, /row-icon-claude/);
+  const headings = modelList.children.filter(row => row.className === 'live-rate-device');
+  assert.deepEqual(headings.map((row) => row.textContent), ['MacBook', 'Desktop']);
   assert.deepEqual(headings.map((row) => row.classes.has('is-separated')), [false, true]);
-  const single = node('section', '');
-  render(single, { rateDevices: [devices[0]] });
-  assert.equal(single.children[0].children.some((row) => row.className === 'edge-dock-rate-device'), false);
-  const mixed = node('section', '');
-  render(mixed, { rateDevices: [devices[0]], deviceCount: 2 });
-  assert.equal(mixed.children[0].children[0].text, 'MacBook');
-  const empty = node('section', '');
-  render(empty, { rateDevices: [] });
-  assert.equal(empty.children.length, 0);
+  const single = draw({ ...sample, speed: 40, devices: [devices[0]], deviceCount: 1 });
+  assert.equal(single.card.children[2].children[0].children[2].textContent, '40 tok/s', 'the released card shows every model rate');
+  const mixed = draw({ ...sample, devices: [devices[0]] });
+  assert.equal(mixed.card.children[2].children[0].textContent, 'MacBook');
+  assert.match(mixed.secondary, /2 devices/);
+  const waiting = draw(null);
+  assert.equal(waiting.card.children.length, 2);
+  assert.equal(waiting.card.children[0].children[1].children[1].textContent, 'Waiting for activity');
 });
 
 test('refresh placement preserves rail bounds and stays accessible at either display edge', () => {
@@ -3479,7 +3637,7 @@ for (const eventType of ['lostpointercapture', 'pointercancel']) {
     const starts = [], ends = [], captureLosses = [];
     let acknowledge;
     const bind = Function('bridge', 'railNode', 'indexFromTarget', 'DRAG_THRESHOLD_PX', 'state', `${source}; return bindRailGestures;`)(
-      { dragStart: (...args) => starts.push(args), dragEnd: () => ends.push(true), dragCaptureLost: id => captureLosses.push(id), onDragEnded: fn => { acknowledge = fn; } }, rail, () => 0, 5, { payload: { platform: 'darwin' } });
+      { dragStart: (...args) => starts.push(args), dragEnd: (...args) => ends.push(args), dragCaptureLost: id => captureLosses.push(id), onDragEnded: fn => { acknowledge = fn; } }, rail, () => 0, 5, { payload: { platform: 'darwin' } });
     bind(rail);
     const event = { button: 0, pointerId: 1, screenX: 10, screenY: 20, clientX: 25, clientY: 40 };
     handlers.get('pointerdown')(event);
@@ -3501,8 +3659,8 @@ for (const eventType of ['lostpointercapture', 'pointercancel']) {
     handlers.get(eventType)({ ...event, pointerId: 2, type: eventType });
     assert.equal(captureLosses.length, 1, 'another pointer cannot report capture loss for this drag');
     acknowledge({ gestureId: starts[0][2] + 1 });
-    handlers.get('pointerup')({ ...event, type: 'pointerup' });
-    assert.equal(ends.length, 1, 'a stale acknowledgement cannot clear this drag');
+    handlers.get('pointerup')({ ...event, type: 'pointerup', screenX: 110, screenY: 30 });
+    assert.deepEqual(ends, [[starts[0][2], { x: 110, y: 30 }]], 'a stale acknowledgement cannot clear the drop at pointerup');
     handlers.get('pointerdown')(event);
     handlers.get('pointermove')({ ...event, screenX: 100 });
     acknowledge({ gestureId: starts[1][2] });
@@ -3513,8 +3671,12 @@ for (const eventType of ['lostpointercapture', 'pointercancel']) {
     handlers.get(eventType)({ ...event, type: eventType });
     handlers.get('pointermove')({ ...event, pointerId: 2, buttons: 0 });
     assert.equal(ends.length, 1, 'another pointer cannot finish this drag');
-    handlers.get('pointermove')({ ...event, buttons: 0 });
-    assert.equal(ends.length, 2, 'an unpressed move finishes even without native button-state support');
+    handlers.get('pointermove')({ ...event, type: 'pointermove', buttons: 0 });
+    assert.deepEqual(ends[1], [starts[2][2]], 'an unpressed move confirms release without moving the drop');
+    handlers.get('pointermove')({ ...event, type: 'pointermove', buttons: 0 });
+    assert.equal(ends.length, 2, 'subsequent hover does not restart the release wait');
+    handlers.get('pointerup')({ ...event, type: 'pointerup', screenX: 210, screenY: 40 });
+    assert.deepEqual(ends[2], [starts[2][2], { x: 210, y: 40 }], 'the release can still supply its drop position');
   });
 }
 
@@ -3690,9 +3852,9 @@ test('whole-card transitions retain repaint progress and clean up interrupted ou
   }
 });
 
-for (const kind of ['provider', 'stat']) {
+for (const platform of ['win32', 'darwin']) for (const kind of ['provider', 'stat']) {
   for (const acknowledgeImmediately of [false, true]) {
-    test(`switching plugin → ${kind} → plugin during the fade commits the live card (${acknowledgeImmediately ? 'placed' : 'awaiting size'})`, async () => {
+    test(`switching plugin → ${kind} → plugin commits the live card (${platform}, ${acknowledgeImmediately ? 'placed' : 'awaiting size'})`, async () => {
       const { Element } = require('../helpers/notchPanel');
       class CardElement extends Element {
         querySelectorAll(selector) {
@@ -3728,7 +3890,7 @@ for (const kind of ['provider', 'stat']) {
       };
       const root = el('main', ''), contentLayer = el('div', ''), stagingLayer = el('div', '');
       root.append(contentLayer, stagingLayer);
-      const reports = [];
+      const reports = [], painted = [];
       let mounts = 0;
       const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
       const source = dock.slice(dock.indexOf('const cardSwitch ='), dock.indexOf('const bubbleSizeObserver ='));
@@ -3739,8 +3901,9 @@ for (const kind of ['provider', 'stat']) {
             isHidden: () => false, readOpacity: () => '1' })
         } };
         const { document, el, root, contentLayer, stagingLayer, bridge, pluginHost } = deps;
+        const state = { payload: { platform: deps.platform } };
         const surface = 'bubble', CARD_SCROLL_SELECTOR = '.edge-dock-accounts, .edge-dock-session-list', BREAKDOWN_VISIBLE_ROWS = 6;
-        const prefersReducedMotion = () => false;
+        const prefersReducedMotion = () => false, requestAnimationFrame = () => {};
         const animateSessionActivity = () => {};
         const overflowText = { refresh() {}, preserveReading() {} };
         const cardResetAnimator = { capture() {}, animate() {} };
@@ -3752,8 +3915,8 @@ for (const kind of ['provider', 'stat']) {
         ${pluginSource}
         ${source}
         return { renderBubble };
-      `)({ cardLayoutApi, cardSwitchApi: require('../../src/electron/renderer/cardSwitch'), document, el, root, contentLayer, stagingLayer,
-        bridge: { reportBubbleSize: (id, height) => reports.push({ id, height }) },
+      `)({ platform, cardLayoutApi, cardSwitchApi: require('../../src/electron/renderer/cardSwitch'), document, el, root, contentLayer, stagingLayer,
+        bridge: { reportBubbleSize: (id, height) => reports.push({ id, height }), bubblePainted: (reveal, id) => painted.push([reveal, id]) },
         pluginHost: { state: () => ({ title: 'Plugin reading' }), mount: body => { mounts++; body.textContent = 'Live plugin content'; } }
       });
       const plugin = { id: 'plugin', kind: 'plugin', ref: 'fixture/view' };
@@ -3763,10 +3926,13 @@ for (const kind of ['provider', 'stat']) {
       const original = contentLayer.children[0];
       paint(other, { cellId: other.id, height: 240 });
       const ghost = contentLayer.children[1];
-      assert.equal(ghost.dataset.cellId, plugin.id);
-      assert.equal(ghost.classList.contains('edge-dock-card-plugin'), true);
-      assert.equal(ghost.getAttribute('aria-hidden'), 'true');
-      assert.equal(ghost.inert, true);
+      if (platform === 'win32') assert.equal(ghost, undefined, 'never overlay the previous reading');
+      else {
+        assert.equal(ghost.dataset.cellId, plugin.id);
+        assert.equal(ghost.classList.contains('edge-dock-card-plugin'), true);
+        assert.equal(ghost.getAttribute('aria-hidden'), 'true');
+        assert.equal(ghost.inert, true);
+      }
 
       paint(plugin, acknowledgeImmediately ? { cellId: plugin.id, height: 180 } : { cellId: other.id, height: 240 });
       if (!acknowledgeImmediately) {
@@ -3787,10 +3953,16 @@ for (const kind of ['provider', 'stat']) {
       assert.equal(mounts, mounted);
       await Promise.resolve();
       assert.deepEqual(contentLayer.children, [active], 'rapid selection cancels the outgoing copy without removing the live plugin');
+      await new Promise(resolve => setTimeout(resolve, 60));
+      renderBubble({ side: 'right', cell: plugin, reveal: 1, placed: { cellId: plugin.id, height: 180 } });
+      painted.length = 0;
       renderBubble({ side: 'right', cell: plugin, reveal: 2, placed: { cellId: plugin.id, height: 180 } });
       assert.equal(contentLayer.children[0], active, 'reopening retains the selected plugin mount');
       assert.notEqual(active.style.visibility, 'hidden', 'retained plugin content is restored on reopening');
       assert.equal(mounts, mounted);
+      renderBubble({ side: 'right', cell: plugin, reveal: 2, placed: { cellId: plugin.id, height: 180 } });
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.deepEqual(painted, [[2, plugin.id]], 'only the latest commit of the reopened plugin reports its reveal painted');
     });
   }
 }
