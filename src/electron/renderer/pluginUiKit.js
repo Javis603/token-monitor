@@ -225,9 +225,10 @@ const pluginUiKit = {
       tip.popover = 'hint';
       tip.setAttribute('role', 'tooltip');
       tip.id = 'tm-ui-' + crypto.randomUUID();
-      if ('interestForElement' in target) {
-        target.setAttribute('interestfor', tip.id);
-      } else {
+      // Enhanced selects mirror this attribute onto their visible button.
+      // Native selects still need the pointer and focus handlers below.
+      if ('interestForElement' in target || target.localName === 'select') target.setAttribute('interestfor', tip.id);
+      if (!('interestForElement' in target)) {
         const show = () => {
           if (tip.isConnected && !tip.matches(':popover-open')) tip.showPopover({ source: target });
         };

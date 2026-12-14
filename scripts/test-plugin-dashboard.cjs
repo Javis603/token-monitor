@@ -89,6 +89,7 @@ app.whenReady().then(async () => {
     return;
   }
   async function checkKit() {
+    dash.focus(); dash.webContents.focus();
     fs.writeFileSync(path.join(source, 'ui.mjs'), `
 export function activate({ ui }) {
   return { mount(container, context) {
@@ -97,7 +98,8 @@ export function activate({ ui }) {
     const periods = ui.segmentedControl({label:'Period', options});
     const reset = ui.button({label:'Reset', onClick: () => periods.querySelector('input').click()});
     const search = ui.searchInput({label:'Search projects'});
-    const controls = ui.toolbar(periods, ui.select({label:'Group by', options}), ui.toggle({label:'Active only'}),
+    const period = ui.select({label:'Group by', options});
+    const controls = ui.toolbar(periods, period, ui.tooltip(period, 'Select a period'), ui.toggle({label:'Active only'}),
       ui.slider({label:'Threshold', min:120, max:200, value:160}), search, reset, ui.tooltip(reset, 'Reset period'), ui.tooltip(search, 'Search help'));
     const chart = ui.chart({label:'Usage over time', width:640, height:84});
     const line = document.createElementNS(chart.namespaceURI, 'polyline');
@@ -143,6 +145,22 @@ export function activate({ ui }) {
     await js("document.documentElement.classList.add('native-liquid-glass')");
     await js("document.documentElement.style.background = 'linear-gradient(120deg, #182334, #30496b 32%, #151820 65%, #273844)'");
     assert.ok(await js("Math.abs(kitNode('.tm-ui-button').offsetTop - kitNode('.tm-ui-select + .select-control-trigger').offsetTop) < 5"));
+    const trigger = "kitNode('.tm-ui-select + .select-control-trigger')";
+    const selectHint = `document.getElementById(${trigger}.getAttribute('aria-describedby')).matches(':popover-open')`;
+    const point = await js(`(() => { const r = ${trigger}.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+    dash.webContents.sendInputEvent({ type: 'mouseMove', ...point });
+    await wait(selectHint);
+    await capture('kit-select-hover');
+    dash.webContents.sendInputEvent({ type: 'mouseMove', x: 5, y: 5 });
+    await wait('!' + selectHint);
+    await js("kitNode('.tm-ui-radio:checked').focus()");
+    dash.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
+    dash.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
+    await wait(`document.activeElement === ${trigger}`);
+    await wait(selectHint);
+    await capture('kit-select-focus');
+    await js(`${trigger}.blur()`);
+    await wait('!' + selectHint);
     await capture('kit-dark');
     for (const selector of ['.tm-ui-radio:checked + span', '.tm-ui-table th']) {
       assert.match(await js(`getComputedStyle(kitNode('${selector}')).backgroundColor`), /^rgba\(.*, 0\.\d+\)$/);
