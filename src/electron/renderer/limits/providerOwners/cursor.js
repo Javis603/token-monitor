@@ -53,7 +53,8 @@ function renderCursorStatus() {
   document.getElementById('cursorKeychainRow')?.classList.toggle('hidden', !showKeychain);
   if (input) {
     if (!keychainBusy) input.checked = status?.keychainEnabled === true;
-    input.disabled = keychainBusy || state.cursorAccount.busy;
+    // Discovery may itself be waiting for Keychain. Keep revocation reachable.
+    input.disabled = keychainBusy || (state.cursorAccount.busy && !input.checked);
   }
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
@@ -134,10 +135,11 @@ function setup() {
     let ok = false;
     try { ok = (await window.tokenMonitor.cursor.setKeychainEnabled(enabled)).ok; }
     catch { /* Show the localized error below. */ }
-    finally { keychainBusy = false; }
-    await refreshCursorStatus({ force: true });
-    if (!ok) {
-      setAccountShellError('cursor', t('settings.cursor.keychainFailed'));
+    try {
+      await refreshCursorStatus({ force: true });
+      if (!ok) setAccountShellError('cursor', t('settings.cursor.keychainFailed'));
+    } finally {
+      keychainBusy = false;
       renderCursorStatus();
     }
   });

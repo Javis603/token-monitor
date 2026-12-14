@@ -622,3 +622,39 @@ test('Cursor leaves Keychain off after denial and accepts a manual retry', async
   assert.equal(attempts, 2);
   assert.equal(input.checked, true);
 });
+
+test('Cursor allows revoking Keychain while expansion is discovering a changed login', async () => {
+  const discovery = Promise.withResolvers();
+  const refresh = Promise.withResolvers();
+  const enabled = { accounts: [], keychainAvailable: true, keychainEnabled: true };
+  const changes = [];
+  let initial = true;
+  const h = harness('cursor', {
+    status: async ({ discover }) => {
+      if (initial) return enabled;
+      return discover ? discovery.promise : refresh.promise;
+    },
+    setKeychainEnabled: async value => { changes.push(value); return { ok: true }; }
+  });
+  h.owner.setup();
+  await flush();
+  initial = false;
+  const { cursorKeychainInput: input, cursorSettingsToggle: toggle } = h.nodes;
+  toggle.listeners.click();
+  assert.equal(h.owner.state.cursorAccount.busy, true);
+  assert.equal(input.checked, true);
+  assert.equal(input.disabled, false);
+
+  input.checked = false;
+  const revoking = input.listeners.change({ target: input });
+  await flush();
+  assert.deepEqual(changes, [false]);
+  assert.equal(input.checked, false);
+  assert.equal(input.disabled, true);
+  refresh.resolve({ ...enabled, keychainEnabled: false, discoveryNotice: 'encrypted-storage' });
+  await revoking;
+  discovery.resolve(enabled);
+  await flush();
+  assert.equal(input.checked, false);
+  assert.equal(input.disabled, false);
+});
