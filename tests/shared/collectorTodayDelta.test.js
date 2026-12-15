@@ -525,7 +525,15 @@ test('startCollector: watch ticks reuse the full-scan anchor, manual ticks resca
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = recordingSpawn(calls, 50);
+  const liveCalls = [];
+  const record = recordingSpawn(calls, 50);
+  childProcess.spawn = (bin, args, options) => {
+    if (options.env.TEST_LIVE_SCAN) liveCalls.push(args);
+    return record(bin, args);
+  };
+  // Mark the command even on a CI host where the native policy is inactive.
+  t.mock.method(require('../../src/shared/tokscaleProcess'), 'liveScanEnvironment',
+    env => ({ ...env, TEST_LIVE_SCAN: '1' }));
   // Use an isolated shared data dir so the test doesn't pick up a real
   // collector-anchor.json left by the actual app (anchor persistence).
   const tmpShared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-shared-'));
@@ -563,6 +571,15 @@ test('startCollector: watch ticks reuse the full-scan anchor, manual ticks resca
     await waitForUpdates(updates, 3);
     assert.equal(calls.length, fullScans + 1 + 1);
     assert.ok(calls.at(-1).includes('--window'));
+
+    await handle.tick('watch:change:file.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    assert.ok(calls.at(-1).includes('--today'));
+    assert.equal(liveCalls.length, 1);
+    assert.equal(updates.at(-1).summary.today.totalTokens, 50);
+    await handle.tick('interval', { todayOnly: true, targetClients: ['claude'] });
+    await handle.tick('manual', { todayOnly: true, targetClients: ['claude'] });
+    assert.equal(calls.length, 6);
+    assert.deepEqual(liveCalls, [calls[3]], 'only the targeted watch tick uses the Live pool');
 
     handle.stop();
   } finally {

@@ -72,7 +72,7 @@ const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDa
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
-const { spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS } = require('./tokscaleProcess');
+const { liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS } = require('./tokscaleProcess');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
@@ -451,6 +451,7 @@ function runCursorAwareTokscale(clientFilter, operation, signal, lifecycleHeld =
 function runTokscale({
   clients,
   flags,
+  liveScan = false,
   commandTimeoutMs,
   signal,
   terminationOptions,
@@ -471,6 +472,7 @@ function runTokscale({
 }) {
   throwIfAborted(signal);
   const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  if (liveScan) command.env = liveScanEnvironment(command.env);
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve(emptyResult);
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
@@ -1343,7 +1345,10 @@ async function collectUsageOnce(options) {
       if (cachedAntigravityToday) {
         freshPartitions.antigravity = copyAntigravityUsage(cachedAntigravityToday);
       } else if (scanClients) {
-        const todayJson = await runTokscaleFn({ clients: scanClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
+        const todayJson = await runTokscaleFn({
+          clients: scanClients, flags: ['--today'], commandTimeoutMs, signal: options.signal,
+          liveScan: targetRequested && options.watchEvent === true
+        });
         throwIfAborted(options.signal);
         const bundle = extractScanBundle(todayJson);
         freshPartitions = bundle.byClient;
@@ -2878,6 +2883,7 @@ function startCollector(options) {
       if (scansAntigravity && selfSyncSelected(consumedSourceSync, 'antigravity')) {
         antigravitySourceScanDue = true;
       }
+      const watchEvent = String(reason || '').startsWith('watch:');
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
@@ -2936,6 +2942,7 @@ function startCollector(options) {
         cachedAntigravityToday: catalogOnly ? cachedAntigravityToday : undefined,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
+        watchEvent,
         wslAnchor: anchored ? wslAnchor : null,
         wslStatus: anchored ? wslStatusAnchor : null,
         lastActivityDays: activityDaysAnchor,
@@ -3158,7 +3165,7 @@ function startCollector(options) {
       try {
         transformedSummary = await onUpdate?.(summary, reason);
       } finally {
-        const isWatchTick = anchored && String(reason || '').startsWith('watch:') && !stopped;
+        const isWatchTick = anchored && watchEvent && !stopped;
         if (anchorChanged) {
           if (isWatchTick) deferredAnchorWrite = { pricingRevision: tickPricingRevision, sourceRevision: tickSourceRevision };
           else queueAnchorWrite(tickPricingRevision, tickSourceRevision);
