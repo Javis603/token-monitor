@@ -123,7 +123,11 @@ test('a multi-tool pulse bands every tool colour, first tool at the front', () =
 test('a multi-tool link draws one gradient pulse every cycle instead of alternating', () => {
   /** @type {Array<Array<[number, string]>>} */
   const gradients = [];
-  const ctx = new Proxy({}, {
+  const operations = [];
+  const ctx = new Proxy({
+    beginPath() { operations.push('beginPath'); },
+    stroke() { operations.push('stroke'); }
+  }, {
     get: (target, key) => (key in target ? target[key]
       : String(key).startsWith('create') ? () => {
         /** @type {Array<[number, string]>} */
@@ -144,7 +148,10 @@ test('a multi-tool link draws one gradient pulse every cycle instead of alternat
   const rgb = (color) => color.match(/\d+/g).slice(0, 3).map(Number);
   for (const timeMs of [150, 1150]) {
     gradients.length = 0;
+    operations.length = 0;
     renderer.draw(timeMs);
+    assert.deepEqual(operations, ['beginPath', 'stroke', 'stroke', 'stroke', 'stroke']);
+    assert.equal(gradients.length, 4);
     const halo = gradients[0];
     const [tailR, , tailB] = rgb(halo[0][1]);
     const [headR, , headB] = rgb(halo[halo.length - 1][1]);

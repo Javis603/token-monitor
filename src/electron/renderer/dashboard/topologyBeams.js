@@ -176,27 +176,35 @@
   }
 
   /**
-   * Strokes the [d0, d1] slice with a gradient laid
-   * from the slice's start to its end. Edges run left to right, so the chord
-   * is a faithful stand-in for arc position over a short slice.
+   * Trace the visible slice once. Canvas keeps the current path across strokes,
+   * so the halo and crest can share it while using different gradients.
    * @param {CanvasRenderingContext2D} ctx
    * @param {ReturnType<typeof buildPathLut>} lut
-   * @param {number} d0 @param {number} d1 @param {number} width
-   * @param {Array<[number, string]>} stops
+   * @param {number} d0 @param {number} d1
    */
-  function strokeSlice(ctx, lut, d0, d1, width, stops) {
-    if (d1 - d0 < 0.5) return;
+  function traceSlice(ctx, lut, d0, d1) {
     const n = Math.max(4, Math.min(24, Math.ceil((d1 - d0) / 3)));
     const a = pointAt(lut, d0);
     const b = pointAt(lut, d1);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    for (let i = 1; i < n; i++) {
+      const p = pointAt(lut, d0 + (d1 - d0) * (i / n));
+      ctx.lineTo(p.x, p.y);
+    }
+    ctx.lineTo(b.x, b.y);
+    return { a, b };
+  }
+
+  /**
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {ReturnType<typeof traceSlice>} slice
+   * @param {number} width
+   * @param {Array<[number, string]>} stops
+   */
+  function strokeSlice(ctx, { a, b }, width, stops) {
     const gradient = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
     for (const [pos, color] of stops) gradient.addColorStop(pos, color);
-    ctx.beginPath();
-    for (let i = 0; i <= n; i++) {
-      const p = pointAt(lut, d0 + (d1 - d0) * (i / n));
-      if (i === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
-    }
     ctx.lineWidth = width;
     ctx.strokeStyle = gradient;
     ctx.stroke();
@@ -394,10 +402,11 @@
       }
       /** @param {(w: number, rgb: number[]) => string} color @returns {Array<[number, string]>} */
       const stops = (color) => samples.map(([w, rgb], i) => [i / 10, color(w, rgb)]);
-      strokeSlice(ctx, lut, d0, d1, rail + 7, stops((w, rgb) => rgba(rgb, w * (dark ? 0.06 : 0.04) * env)));
-      strokeSlice(ctx, lut, d0, d1, rail + 3.6, stops((w, rgb) => rgba(rgb, w * (dark ? 0.13 : 0.08) * env)));
-      strokeSlice(ctx, lut, d0, d1, rail + 1, stops((w, rgb) => rgba(rgb, w * (dark ? 0.5 : 0.36) * env)));
-      strokeSlice(ctx, lut, d0, d1, Math.max(1.25, rail * 0.75),
+      const slice = traceSlice(ctx, lut, d0, d1);
+      strokeSlice(ctx, slice, rail + 7, stops((w, rgb) => rgba(rgb, w * (dark ? 0.06 : 0.04) * env)));
+      strokeSlice(ctx, slice, rail + 3.6, stops((w, rgb) => rgba(rgb, w * (dark ? 0.13 : 0.08) * env)));
+      strokeSlice(ctx, slice, rail + 1, stops((w, rgb) => rgba(rgb, w * (dark ? 0.5 : 0.36) * env)));
+      strokeSlice(ctx, slice, Math.max(1.25, rail * 0.75),
         stops((w, rgb) => rgba(mix(rgb, edge.crest, w * (dark ? 0.55 : 0.3)), w * (dark ? 0.95 : 0.88) * env)));
     }
 
