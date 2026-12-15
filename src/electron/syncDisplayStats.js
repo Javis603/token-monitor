@@ -45,6 +45,11 @@ function attachLocalDailySessions(stats, localDevice) {
     }
   }
   if (Object.keys(carried).length) stats.dailySessionPeriods = carried;
+  // The finish chain attaches the history preview before this helper in every
+  // mode, so the same displayed-point contract as the synced path applies here:
+  // detail that outcounts its point stays withheld until matching history
+  // arrives instead of rendering an entry above the total curve.
+  if (!dailyDetailFitsHistory(stats)) delete stats.dailySessionPeriods;
   return stats;
 }
 
@@ -311,7 +316,6 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
   // device (the aggregate discards it), so carry this device's copy forward
   // or the Trends entry split has nothing to derive from.
   attachLocalDailySessions(displayStats, localDevice);
-  if (!dailyDetailFitsHistory(displayStats)) delete displayStats.dailySessionPeriods;
 
   for (const key of ['sessionDetailsOmitted', 'periodProjectsOmitted']) {
     if (hasOwn(aggregate, key)) displayStats[key] = aggregate[key];

@@ -212,6 +212,38 @@ test('composeLocalOnlySummary carries the device daily session detail into the s
   // Without daily detail on the device the field stays absent (Unknown fallback).
   const plain = composeLocalOnlySummary(device('local', 100), (value) => value);
   assert.equal(plain.dailySessionPeriods, undefined);
+
+  // The local finish chain attaches the history preview before the detail, and
+  // the same contract as the synced path applies: a failed History read keeps
+  // the older preview, so fresh detail that outcounts its displayed point is
+  // withheld until matching History arrives.
+  const detail = {
+    '2026-12-07': {
+      totalTokens: 100,
+      clients: { codex: 100 },
+      sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+    }
+  };
+  const preview = (tokens) => ({
+    daily: [{ date: '2026-12-07', tokens, cost: 0, activeTimeMs: 0 }],
+    monthly: [{ month: '2026-12', tokens, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  });
+  const detailed = device('local', 100, { dailySessionPeriods: detail });
+  const withheld = composeLocalOnlySummary(detailed, (value) => {
+    value.historyPreview = preview(30);
+    attachLocalDailySessions(value, detailed);
+    return value;
+  });
+  assert.equal(withheld.dailySessionPeriods, undefined,
+    'local detail above its displayed point is withheld like the synced path');
+  const fitting = composeLocalOnlySummary(detailed, (value) => {
+    value.historyPreview = preview(100);
+    attachLocalDailySessions(value, detailed);
+    return value;
+  });
+  assert.equal(fitting.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'local detail that fits its displayed point stays attached');
 });
 
 test('composeLocalSyncStats carries the local device daily session detail into the synced snapshot', () => {
