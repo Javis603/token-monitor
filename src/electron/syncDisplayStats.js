@@ -21,12 +21,15 @@ function hasOwn(object, key) {
   return Object.prototype.hasOwnProperty.call(object || {}, key);
 }
 
-// Only the upload needs the daily breakdown. Retained renderer snapshots
-// read this device's fixed ranges directly, including their session rows.
+// The retained display record keeps this device's daily session detail: the
+// connected-mode composition re-attaches it for the Trends entry split, and
+// the map is a frozen shared view, so retention costs one reference — local
+// mode's record already retains it. The copy leaves the destination-bound
+// summary unstamped and unaliased; uploads serialize the raw summary and
+// never pass through here.
 /** @param {DisplayRecord} record @returns {DisplayRecord} */
-function localDisplayRecord({ dailySessionPeriods: _days, ...record }) {
-  record.receivedAt = new Date().toISOString();
-  return record;
+function localDisplayRecord(record) {
+  return { ...record, receivedAt: new Date().toISOString() };
 }
 
 /** @param {unknown} value @returns {number | null} */
@@ -53,6 +56,7 @@ function nonNegativeNumber(value) {
 function attachLocalDailySessions(stats, localDevice) {
   if (!stats || typeof stats !== 'object') return stats;
   delete stats.dailySessionPeriods;
+  delete stats.dailySessionPeriodsWithheld;
   const days = localDevice?.dailySessionPeriods;
   if (!days || typeof days !== 'object' || Array.isArray(days)) return stats;
   /** @type {Record<string, DailyDetailPeriod>} */
@@ -71,6 +75,10 @@ function attachLocalDailySessions(stats, localDevice) {
   // history arrives instead of rendering an entry above the total curve.
   const compatible = compatibleDailyDetail(stats, stats.dailySessionPeriods);
   if (compatible !== stats.dailySessionPeriods) {
+    // Tell a day the guard withheld from a day whose attribution is genuinely
+    // gone: a Trends selection whose entry vanished only because its days are
+    // withheld must survive until the detail returns (see renderTrends).
+    stats.dailySessionPeriodsWithheld = true;
     if (Object.keys(compatible).length) stats.dailySessionPeriods = compatible;
     else delete stats.dailySessionPeriods;
   }

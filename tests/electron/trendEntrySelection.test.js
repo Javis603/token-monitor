@@ -60,4 +60,20 @@ test('Trends keeps the entry selection while daily detail is temporarily withhel
   ctx.renderTrends();
   assert.equal(state.trendEntryFilter, '',
     'a detail that no longer offers the entry still clears the selection');
+
+  // Only some days were withheld while compatible days for other entries
+  // remain: the selected entry is missing from the choices because its day is
+  // withheld, not because the attribution is lost — the selection survives
+  // until the detail returns, and a complete detail without the entry still
+  // clears it.
+  state.trendEntryFilter = 't3';
+  chartApi.entryTrendChoices = () => ['codex-cli', 'unknown'];
+  state.stats.dailySessionPeriodsWithheld = true;
+  ctx.renderTrends();
+  assert.equal(state.trendEntryFilter, 't3',
+    'a partly withheld detail does not reset the selection');
+  delete state.stats.dailySessionPeriodsWithheld;
+  ctx.renderTrends();
+  assert.equal(state.trendEntryFilter, '',
+    'a complete detail that no longer offers the entry clears the selection');
 });

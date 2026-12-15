@@ -417,7 +417,12 @@ test('the desktop collector delivers its device record to the configured destina
     assert.equal(record.deviceId, 'fixture');
     assert.equal(record.dailySessionPeriods, dailySessionPeriods);
     assert.equal(context.lastCollectedDevice.nativeRanges, nativeRanges);
-    assert.equal(Object.hasOwn(context.lastCollectedDevice, 'dailySessionPeriods'), false);
+    // The retained display record keeps the local daily session detail for
+    // the Trends entry split — local mode's record always did — while the
+    // destination record stays a separate, unstamped object.
+    assert.equal(Object.hasOwn(context.lastCollectedDevice, 'dailySessionPeriods'), true);
+    assert.notEqual(context.lastCollectedDevice, record);
+    assert.equal(record.receivedAt, undefined);
     if (mode === 'icloud') assert.equal(context.lastCollectedDevice.syncUploadIntervalMs, 0);
   }
 });

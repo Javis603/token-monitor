@@ -14,7 +14,8 @@ const {
   completeLocalSyncStats,
   composeLocalOnlySummary,
   composeLocalSyncStats,
-  composeLocalSyncSummary
+  composeLocalSyncSummary,
+  localDisplayRecord
 } = require('../../src/electron/syncDisplayStats');
 const { createStatsStreamReceiver, prepareSseFanout } = require('../../src/shared/hubProtocol');
 const { parseSseBlock } = require('../../src/electron/sseEventReader');
@@ -283,6 +284,31 @@ test('composeLocalSyncStats carries the local device daily session detail into t
   }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
   assert.equal(guarded.dailySessionPeriods, undefined,
     'a hub-side copy never poses as the local detail');
+});
+
+test('a sink-retained record carries the local detail into connected composition', () => {
+  // The client, host and iCloud sinks store localDisplayRecord(summary) as the
+  // retained record that later compositions read as the local device. The
+  // record must keep the bounded daily detail — the connected-mode Trends
+  // entry split re-attaches it — while the upload serializes the raw summary
+  // and never passes through the retained record.
+  const days = {
+    '2026-12-07': {
+      totalTokens: 100,
+      clients: { codex: 100 },
+      sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+    }
+  };
+  const retained = localDisplayRecord(device('local', 100, { dailySessionPeriods: days }));
+  const hubStats = aggregateDevices([device('remote', 50)], 0, Date.parse('2026-07-16T00:01:00.000Z'));
+  hubStats.historyPreview = {
+    daily: [{ date: '2026-12-07', tokens: 100, cost: 0, activeTimeMs: 0 }],
+    monthly: [{ month: '2026-12', tokens: 100, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const display = composeLocalSyncSummary(hubStats, retained, { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(display.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'the retained record still carries the daily detail the connected split needs');
 });
 
 test('composeLocalSyncStats withholds daily detail that outcounts its history points', () => {
