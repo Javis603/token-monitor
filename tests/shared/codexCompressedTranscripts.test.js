@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { MAX_COMPRESSED_BYTES, MAX_DECODED_BYTES, readCompressedCodexTranscript } = require('../../src/shared/providers/codex/transcript');
+const { MAX_COMPRESSED_BYTES, MAX_DECODED_BYTES, readCompressedCodexTranscript, withTranscriptRead } = require('../../src/shared/providers/codex/transcript');
 const { resolveSessionFile, findCodexSessionFiles, preferredCodexSessionFile } = require('../../src/shared/sessionFiles');
 const { nativeIdForFile } = require('../../src/shared/providers/codex/sessionIdentity');
 const { readCodexSessionState } = require('../../src/shared/providers/codex/sessionContext');
@@ -269,4 +269,37 @@ test('compressed Codex discovery does not follow symlinks', t => {
   const root = path.join(f.codexHome, 'sessions');
   if (!symlinkOrSkip(t, f.compressed, path.join(root, 'linked.jsonl.zst'))) return;
   assert.equal(resolveSessionFile('codex', 'linked', f.home, { env: {} }), '');
+});
+
+test('a single metadata lookup decodes a compressed Codex rollout once', t => {
+  const f = fixture(t);
+  const decode = t.mock.method(zlib, 'zstdDecompressSync');
+  const periods = { today: { sessions: { [`codex:${ID}`]: { client: 'codex', sessionId: ID, totalTokens: 140 } } } };
+  applySessionMetadata(periods, f.home, { scopedHome: true, now: NOW,
+    readCodexMeta: () => new Map(), readT3Meta: () => new Map() });
+  const row = periods.today.sessions[`codex:${ID}`];
+  assert.equal(row.nativeSessionId, NATIVE_ID);
+  assert.equal(row.projectLabel, 'project');
+  assert.equal(row.lastUsedAt, '2026-10-12T12:00:01.000Z');
+  assert.equal(row.contextTokens, 140);
+  assert.equal(row.waitingForInput, true);
+  assert.equal(decode.mock.callCount(), 1);
+  // A detail read after this lookup must not reuse the decoded bytes.
+  assert.equal(readCompressedCodexTranscript(f.compressed).toString(), text);
+  assert.equal(decode.mock.callCount(), 2);
+});
+
+test('a scoped Codex decode rechecks replacements and releases its bytes on throw', t => {
+  const f = fixture(t);
+  const replacement = text.replace('/work/project', '/work/changed');
+  const decode = t.mock.method(zlib, 'zstdDecompressSync');
+  assert.throws(() => withTranscriptRead(f.compressed, () => {
+    assert.equal(readCompressedCodexTranscript(f.compressed).toString(), text);
+    fs.unlinkSync(f.compressed);
+    f.write(zlib.zstdCompressSync(Buffer.from(replacement)));
+    assert.equal(readCompressedCodexTranscript(f.compressed).toString(), replacement);
+    throw new Error('interrupted lookup');
+  }), /interrupted lookup/);
+  assert.equal(readCompressedCodexTranscript(f.compressed).toString(), replacement);
+  assert.equal(decode.mock.callCount(), 3);
 });
