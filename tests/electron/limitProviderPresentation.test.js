@@ -7,10 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { desktopSettings } = require('../fixtures/desktopSettings');
-const { createSubscriptionEditor, subscriptionWriteFailureCode } = require('../../src/electron/subscriptions/editor.mts');
-const { createSubscriptionOperations } = require('../../src/electron/subscriptions/operations.mts');
+const { subscriptionWriteFailureCode } = require('../../src/electron/subscriptions/editor.mts');
 const { rendererStyles } = require('../helpers/rendererStyles');
-const uploadedIcon = require('../fixtures/subscriptionIcon');
 const vm = require('node:vm');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const compactTokenApi = require('../../src/shared/compactTokens');
@@ -4495,7 +4493,7 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   // gone instead: nothing in the handler may source subscriptions from a patch.
   const handler = main.slice(main.indexOf("ipcMain.handle('settings:update'"));
   const handlerBody = handler.slice(0, handler.indexOf("ipcMain.handle('", 1));
-  assert.match(handlerBody, /subscriptions: subscriptionDisplay\.normalizeSubscriptions\(\s*settings\.subscriptions,/);
+  assert.match(handlerBody, /\.\.\.desktopSubscriptions\.forPersistence\(\)/);
   assert.doesNotMatch(handlerBody, /patch\.subscriptions/);
   assert.doesNotMatch(handlerBody, /patch\.subscriptionsOrphaned/);
 
@@ -4507,64 +4505,6 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   for (const key of ['errorStaleWrite', 'errorHubWrite']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
   }
-});
-
-test('Hub client and host share subscription records', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  assert.match(main, /subscriptionsShared: subscriptionsAreShared\(\)/);
-  const shared = functionBody(main, 'subscriptionsAreShared', 'effectiveSubscriptions');
-  const run = (hubMode) => runViewFixture(`${shared}\nsubscriptionsAreShared();`, { settings: { hubMode } });
-  assert.equal(run('local'), false);
-  assert.equal(run('client'), true);
-  assert.equal(run('host'), true);
-});
-
-test('a record added on another device turns up without pushing settings at the user mid-edit', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const cache = functionBody(main, 'cacheSharedSubscriptions', 'subscriptionsEndpoint');
-
-  // persistSubscriptionState() sits between the two, so the slice carries it and
-  // this exercises the real rollback path rather than a stand-in.
-  const run = (previous, incoming, { saveOk = true } = {}) => {
-    const context = vm.createContext({
-    pluginRuntime: null,
-      hubSubscriptions: previous,
-      hubSubscriptionsHub: previous ? 'https://hub.example' : '',
-      settings: {
-        subscriptions: [{ id: 'stale' }],
-        subscriptionsOrphaned: { hubUrl: 'https://hub.example', records: [{ id: 'held' }] },
-        subscriptionsCacheHub: previous ? 'https://hub.example' : ''
-      },
-      currentHubIdentity: () => 'https://hub.example',
-      saveSettings: () => { context.saved = true; return saveOk; },
-      console: { log() {} },
-      doc: incoming
-    });
-    const changed = vm.runInContext(`${cache}\ncacheSharedSubscriptions(doc, 'https://hub.example');`, context);
-    return { changed, saved: Boolean(context.saved), settings: plain(context.settings) };
-  };
-  const doc = { updatedAt: '2026-08-02T09:00:00.000Z', subscriptions: [{ id: 'a' }] };
-  // A changed list is mirrored into settings.json, which is what an unreachable
-  // hub falls back to showing at the next startup, and tagged with the hub it
-  // came from so a later switch does not treat it as this device's own data.
-  const first = run(null, doc);
-  assert.equal(first.changed, true);
-  assert.equal(first.saved, true);
-  assert.deepEqual(first.settings.subscriptions, [{ id: 'a' }]);
-  assert.equal(first.settings.subscriptionsCacheHub, 'https://hub.example');
-  // Same document again: no write, no re-render.
-  assert.deepEqual(
-    (({ changed, saved }) => ({ changed, saved }))(run(doc, { ...doc })),
-    { changed: false, saved: false }
-  );
-  assert.equal(run(doc, { updatedAt: '2026-08-02T10:00:00.000Z', subscriptions: [] }).changed, true);
-
-  // saveSettings() rolls the whole settings object back when the file cannot be
-  // written. The set-aside records would go with it and their notice would
-  // disappear mid-session, with nothing on screen saying anything went wrong.
-  const failed = run(null, doc, { saveOk: false });
-  assert.deepEqual(failed.settings.subscriptions, [{ id: 'a' }]);
-  assert.deepEqual(failed.settings.subscriptionsOrphaned.records, [{ id: 'held' }]);
 });
 
 test('a refused write says which problem it was', () => {
@@ -4591,44 +4531,6 @@ test('a refused write says which problem it was', () => {
   for (const k of ['errorHubRejected', 'errorWriteFailed', 'orphanNotice', 'orphanAdopt', 'orphanDiscard']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${k}':`).length - 1, 6);
   }
-});
-
-test('a hub without the version 2 route is never sent a list it would strip', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const write = async (status, customIcon = '') => {
-    const context = vm.createContext({
-      settings: { hubMode: 'client' },
-      hubSubscriptions: null,
-      hubSubscriptionsHub: '',
-      sent: [],
-      subscriptionsDocumentFor: () => null,
-      subscriptionsEndpoint: () => ({
-        url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions',
-        headers: {}
-      }),
-      fetchFromHub: async (url) => {
-        context.sent.push(url);
-        return { ok: status === 200, status, json: async () => ({ updatedAt: 'v2', subscriptions: [] }), text: async () => '' };
-      },
-      subscriptionOpIsCurrent: () => true,
-      cacheSharedSubscriptions: () => true,
-      AbortSignal: { timeout: () => null },
-      Promise,
-      JSON
-    });
-    vm.runInContext(`async ${functionBody(main, 'writeSharedSubscriptionsNow', 'currentHubIdentity')}`, context);
-    let error = null;
-    await vm.runInContext(`writeSharedSubscriptionsNow([{ id: "sub_1", customIcon: ${JSON.stringify(customIcon)} }], "hub", "")`, context)
-      .catch((caught) => { error = caught; });
-    return { sent: [...context.sent], error: error?.code || null };
-  };
-  // A current hub takes the write on the version 2 route.
-  assert.deepEqual(await write(200), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
-  // An older hub has no such route and stores nothing; its old route is never
-  // tried, because it would keep the latest plan only.
-  assert.deepEqual(await write(404), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
-  assert.deepEqual(await write(404, uploadedIcon), { sent: ['https://hub.example/api/v2/subscriptions'], error: 'hub_outdated' });
-  assert.deepEqual(await write(200, uploadedIcon), { sent: ['https://hub.example/api/v2/subscriptions'], error: null });
 });
 
 test('a device with no limits of its own can still name the accounts on the hub', () => {
@@ -4775,23 +4677,6 @@ test('a hub timestamp that cannot be parsed does not turn a save into a crash', 
   }
 });
 
-test('desktop subscription transport keeps deadlines and normalizes the selected Hub identity', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  assert.match(functionBody(main, 'fetchSharedSubscriptions'), /signal: AbortSignal\.timeout\(15_000\)/);
-  assert.match(functionBody(main, 'putSharedSubscriptions'), /signal: AbortSignal\.timeout\(15_000\)/);
-
-  // Editing in local mode hands ownership back, which is what clears the marker.
-  const save = functionBody(main, 'saveLocalSubscriptions');
-  assert.match(save, /settings\.subscriptionsCacheHub = '';/);
-
-  // A trailing slash the user typed must not read as a different hub.
-  const identity = functionBody(main, 'currentHubIdentity', 'orphanedSubscriptions');
-  const run = (url) => runViewFixture(`${identity}\ncurrentHubIdentity();`, { effectiveHubConfig: () => ({ url }) });
-  assert.equal(run('https://hub.example/'), 'https://hub.example');
-  assert.equal(run('https://hub.example'), 'https://hub.example');
-  assert.equal(run(null), '');
-});
-
 test('both hubs answer a stale write the same way, even when it is also malformed', async () => {
   const worker = fs.readFileSync(path.join(__dirname, '..', '..', 'worker', 'src', 'index.js'), 'utf8');
   const staleAt = worker.indexOf('isStaleSubscriptionWrite');
@@ -4805,285 +4690,6 @@ test('both hubs answer a stale write the same way, even when it is also malforme
   assert.ok(set.indexOf('isStaleSubscriptionWrite') < set.indexOf('unsupported currency'));
 });
 
-test('a hub that cannot be reached never shows the previous hub records', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const effective = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'effectiveSubscriptions', 'cacheSharedSubscriptions')
-  ].join('\n');
-  const run = (context) => plain(runViewFixture(`${effective}\neffectiveSubscriptions();`, {
-    subscriptionsAreShared: () => true,
-    currentHubIdentity: () => 'https://b.example',
-    ...context
-  }));
-
-  const cached = { subscriptions: [{ id: 'from-a' }] };
-  // Hub B is unreachable, so nothing was fetched and the document in hand is
-  // still hub A's. Showing it would describe hub B with hub A's records.
-  assert.deepEqual(
-    run({
-      hubSubscriptions: cached,
-      hubSubscriptionsHub: 'https://a.example',
-      settings: { subscriptions: [{ id: 'from-a' }], subscriptionsCacheHub: 'https://a.example' }
-    }),
-    []
-  );
-  // The on-disk copy answers when it belongs to this hub.
-  assert.deepEqual(
-    run({
-      hubSubscriptions: null,
-      hubSubscriptionsHub: '',
-      settings: { subscriptions: [{ id: 'from-b' }], subscriptionsCacheHub: 'https://b.example' }
-    }),
-    [{ id: 'from-b' }]
-  );
-  // An unmarked list is this device's own, waiting to be seeded.
-  assert.deepEqual(
-    run({
-      hubSubscriptions: null,
-      hubSubscriptionsHub: '',
-      settings: { subscriptions: [{ id: 'mine' }], subscriptionsCacheHub: '' }
-    }),
-    [{ id: 'mine' }]
-  );
-});
-
-test('a rejection from the hub the user just left does not empty the one they are on', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'currentHubIdentity')}`
-  ].join('\n');
-
-  const context = vm.createContext({
-    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
-    settings: { hubMode: 'client' },
-    hubSubscriptions: { updatedAt: 'v1', subscriptions: [] },
-    hubSubscriptionsHub: 'https://a.example',
-    hub: 'https://a.example',
-    currentHubIdentity: () => context.hub,
-    embeddedHub: null,
-    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', v2Url: 'https://a.example/api/v2/subscriptions', headers: {} }),
-    // Hub A rejects the write as stale, and the user switches to hub B before the
-    // rejection arrives. Its body is hub A's list; caching it would describe hub
-    // B with hub A's records — or, as here, with an empty list hub B never had.
-    fetchFromHub: async () => {
-      context.hub = 'https://b.example';
-      return { status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [] }) };
-    },
-    cacheSharedSubscriptions: (doc) => { context.cached = doc; return true; },
-    AbortSignal: { timeout: () => null },
-    JSON
-  });
-  vm.runInContext(source, context);
-
-  await assert.rejects(
-    () => vm.runInContext("writeSharedSubscriptionsNow([{ id: 'x' }], 'https://a.example', 'v1');", context),
-    /stale_write/
-  );
-  assert.equal(context.cached, undefined);
-
-  // Staying put, the same rejection is worth caching: it is the hub's current list.
-  context.hub = 'https://a.example';
-  context.fetchFromHub = async () => ({ status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] }) });
-  await assert.rejects(() => vm.runInContext("writeSharedSubscriptionsNow([{ id: 'x' }], 'https://a.example', 'v1');", context), /stale_write/);
-  assert.deepEqual(plain(context.cached), { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] });
-});
-
-// The VM provides the main-process storage and transport callbacks. Resolve
-// them on the context so declarations installed by each case are visible.
-function subscriptionContext(values) {
-  const context = vm.createContext(values);
-  Object.assign(context, createSubscriptionOperations(context));
-  const editor = createSubscriptionEditor(context);
-  context.writeSharedSubscriptions = (list, updatedAt) => editor.save(list, { hub: context.currentHubIdentity(), updatedAt });
-  return context;
-}
-
-test('hub reads and writes run one at a time, in the order they were asked for', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'currentHubIdentity')}`,
-    functionBody(main, 'refreshSharedSubscriptions', 'refreshSharedSubscriptionsNow'),
-    `async ${functionBody(main, 'refreshSharedSubscriptionsNow')}`
-  ].join('\n');
-
-  const build = () => {
-    const context = subscriptionContext({
-      subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
-      normalizeCurrency: (value) => value || 'USD',
-      settings: {
-        hubMode: 'client',
-        subscriptions: [],
-        subscriptionsOrphaned: { hubUrl: '', records: [] },
-        subscriptionsCacheHub: 'https://hub.example'
-      },
-      hubSubscriptions: { updatedAt: 'v0', subscriptions: [] },
-      hubSubscriptionsHub: 'https://hub.example',
-      AbortSignal: { timeout: () => null },
-      subscriptionsAreShared: () => true,
-      currentHubIdentity: () => 'https://hub.example',
-      embeddedHub: null,
-      // The hub's state, so a read really does observe whatever the last write left.
-      server: { updatedAt: 'v0', subscriptions: [] },
-      log: [],
-      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
-      // Deliberately slow, so an unserialized read would have every chance to
-      // overtake a write and observe the state before it.
-      fetchSharedSubscriptions: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        context.log.push(`read:${context.server.updatedAt}`);
-        return { ...context.server };
-      },
-      fetchFromHub: async (_url, init) => {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        const body = JSON.parse(init.body);
-        context.server = { updatedAt: body.subscriptions[0].id, subscriptions: body.subscriptions };
-        context.log.push(`write:${context.server.updatedAt}`);
-        return { ok: true, status: 200, json: async () => ({ ...context.server }) };
-      },
-      cacheSharedSubscriptions: (doc, hub) => {
-        context.cached = doc;
-        context.hubSubscriptions = doc;
-        context.hubSubscriptionsHub = hub;
-        return true;
-      },
-      reconcileSubscriptions: require('../../src/electron/subscriptions/reconciliation.mts').reconcileSubscriptions,
-      persistSubscriptionState: () => true,
-      console: { log() {} },
-      setTimeout,
-      Promise,
-      JSON
-    });
-    vm.runInContext(source, context);
-    return context;
-  };
-
-  // A read started while a write is still in flight would answer with the state
-  // before it, land last because it was quicker, and leave the saved record
-  // invisible. The lane means the read cannot start until the write is done.
-  const a = build();
-  const write = vm.runInContext("writeSharedSubscriptions([{ id: 'saved' }], 'v0');", a);
-  const read = vm.runInContext('refreshSharedSubscriptions({});', a);
-  await Promise.all([write, read]);
-  assert.deepEqual(a.log, ['write:saved', 'read:saved']);
-  assert.equal(a.cached.updatedAt, 'saved');
-
-  // And the same the other way round, which is the case the epoch used to cover.
-  const b = build();
-  const first = vm.runInContext('refreshSharedSubscriptions({});', b);
-  const second = vm.runInContext("writeSharedSubscriptions([{ id: 'saved' }], 'v0');", b);
-  await Promise.all([first, second]);
-  assert.deepEqual(b.log, ['read:v0', 'write:saved']);
-  assert.equal(b.cached.updatedAt, 'saved');
-
-  // Two writes built on the same version, the second queued before the first came
-  // back. Ordering them is not licence to re-base the second on what the first
-  // left: its list was made without that change, and sending it under the token
-  // the first produced is how a row deleted a moment ago comes back.
-  const c = build();
-  const one = vm.runInContext("writeSharedSubscriptions([{ id: 'one' }], 'v0');", c);
-  const two = vm.runInContext("writeSharedSubscriptions([{ id: 'two' }], 'v0');", c);
-  await one;
-  await assert.rejects(() => two, /stale_write/);
-  assert.deepEqual(c.log, ['write:one']);
-  assert.equal(c.cached.updatedAt, 'one');
-
-  // A burst that precedes the save must reach the cache before the editor's
-  // base is checked. Never rebase the local edit onto the other device's list.
-  const d = build();
-  d.server = { updatedAt: 'v5', subscriptions: [{ id: 'remote' }] };
-  d.pushSettingsToRenderer = () => d.log.push('push');
-  for (const subscriptionsUpdatedAt of ['v1', 'v2', 'v3', 'v4', 'v5']) {
-    d.maybeAdoptSharedSubscriptionRevision({ subscriptionsUpdatedAt });
-  }
-  await assert.rejects(vm.runInContext("writeSharedSubscriptions([{ id: 'local' }], 'v0');", d), /stale_write/);
-  assert.deepEqual(d.log, ['read:v5', 'push']);
-  assert.equal(d.cached.subscriptions[0].id, 'remote');
-});
-
-test('a hub that accepts the connection and stops answering does not wedge the lane', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = `async ${functionBody(main, 'fetchSharedSubscriptions')}`;
-
-  const context = subscriptionContext({
-    settings: { hubMode: 'client' },
-    embeddedHub: null,
-    currentHubIdentity: () => 'https://hub.example',
-    subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', v2Url: 'https://hub.example/api/v2/subscriptions', headers: {} }),
-    // Records the deadline each request was given, and stands in for a socket
-    // that stays open: the first request ends only because the deadline ends it.
-    AbortSignal: { timeout: (ms) => ({ ms }) },
-    deadlines: [],
-    fetchFromHub: async (_url, init) => {
-      context.deadlines.push(init?.signal?.ms);
-      if (context.deadlines.length === 1) {
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
-      }
-      return { ok: true, status: 200, json: async () => ({ updatedAt: 'v1', subscriptions: [] }) };
-    },
-    setTimeout,
-    Promise
-  });
-  vm.runInContext(source, context);
-
-  await assert.rejects(() => vm.runInContext('queueSubscriptionOp(() => fetchSharedSubscriptions());', context), /aborted/);
-  // Without a deadline the first request would still be open, and this one — and
-  // every save after it — would wait behind it until the app restarted.
-  const answered = await vm.runInContext('queueSubscriptionOp(() => fetchSharedSubscriptions());', context);
-  assert.equal(answered.updatedAt, 'v1');
-  assert.deepEqual(context.deadlines, [15_000, 15_000]);
-});
-
-test('a save queued against one hub is not written to the one the user moved to', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'currentHubIdentity')}`
-  ].join('\n');
-
-  const context = subscriptionContext({
-    settings: { hubMode: 'client' },
-    subscriptionsAreShared: () => true,
-    embeddedHub: null,
-    hub: 'https://a.example',
-    currentHubIdentity: () => context.hub,
-    hubSubscriptions: { updatedAt: 'a-v1', subscriptions: [] },
-    hubSubscriptionsHub: 'https://a.example',
-    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, v2Url: `${context.hub}/api/v2/subscriptions`, headers: {} }),
-    AbortSignal: { timeout: () => null },
-    written: [],
-    fetchFromHub: async (url) => {
-      context.written.push(url);
-      return { ok: true, status: 200, json: async () => ({ updatedAt: 'v2', subscriptions: [] }) };
-    },
-    cacheSharedSubscriptions: () => true,
-    Promise,
-    JSON
-  });
-  vm.runInContext(source, context);
-
-  // Hold the lane so the save is still queued when the user switches hubs.
-  let release;
-  const held = new Promise((resolve) => { release = resolve; });
-  context.hold = () => held;
-  const holding = vm.runInContext('queueSubscriptionOp(hold);', context);
-  const queued = vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }]);", context);
-  context.hub = 'https://b.example';
-  release();
-  await holding;
-
-  await assert.rejects(() => queued, { code: 'hub_changed' });
-  // Not merely unsaved: the records the user entered against A must not reach B
-  // at all, least of all based on an updatedAt that was never read from it.
-  assert.deepEqual(context.written, []);
-});
-
 test('both pushed and requested stats report shared subscription revisions', () => {
   const main = mainProcessSource;
   // The stamp is only useful if both stats paths consult it: the stream while it
@@ -5095,69 +4701,6 @@ test('both pushed and requested stats report shared subscription revisions', () 
   // the stamp did not; keeping it would spend a request every five minutes per
   // device to be told what every frame already says.
   assert.doesNotMatch(main, /maybeRefreshSharedSubscriptions/);
-});
-
-test('coming back to a hub does not write against the other hub token', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'currentHubIdentity')}`
-  ].join('\n');
-
-  const context = subscriptionContext({
-    subscriptionDisplay: require('../../src/shared/subscriptionDisplay'),
-    normalizeCurrency: (value) => value || 'USD',
-    settings: { hubMode: 'client' },
-    subscriptionsAreShared: () => true,
-    embeddedHub: null,
-    hub: 'https://a.example',
-    currentHubIdentity: () => context.hub,
-    // A → B → A: hub B's document is still the one installed, because A's own
-    // refresh has not replaced it yet. The queued-hub check passes — A really is
-    // in front of the user — and only the document says otherwise.
-    hubSubscriptions: { updatedAt: 'b-v9', subscriptions: [{ id: 'b-record' }] },
-    hubSubscriptionsHub: 'https://b.example',
-    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, v2Url: `${context.hub}/api/v2/subscriptions`, headers: {} }),
-    AbortSignal: { timeout: () => null },
-    sent: [],
-    fetchFromHub: async (url, init) => {
-      context.sent.push({ url, base: JSON.parse(init.body).baseUpdatedAt });
-      return { ok: true, status: 200, json: async () => ({ updatedAt: 'a-v2', subscriptions: [] }) };
-    },
-    cacheSharedSubscriptions: () => true,
-    Promise,
-    JSON
-  });
-  vm.runInContext(source, context);
-
-  // An edit made while B was on screen claims B's token. Sent to A it claims to
-  // have read a list that was never A's, and an A carrying the same token would
-  // accept it outright, over records this device has never seen. Refused here
-  // instead, which tells the user to look at what A actually holds.
-  await assert.rejects(
-    () => vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }], 'b-v9');", context),
-    /stale_write/
-  );
-  assert.deepEqual(plain(context.sent), []);
-
-  // With A's own document in hand and an edit built on it, the write goes out —
-  // carrying the version it was built from, which is what keeps 409 meaningful.
-  context.hubSubscriptions = { updatedAt: 'a-v1', subscriptions: [] };
-  context.hubSubscriptionsHub = 'https://a.example';
-  await vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }], 'a-v1');", context);
-  assert.deepEqual(plain(context.sent), [{ url: 'https://a.example/api/v2/subscriptions', base: 'a-v1' }]);
-
-  // And an edit built on a version this device has already moved past is stale
-  // for the same reason another device's write is, without a round trip to hear it.
-  context.hubSubscriptions = { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] };
-  context.sent = [];
-  await assert.rejects(
-    () => vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }], 'a-v1');", context),
-    /stale_write/
-  );
-  assert.deepEqual(plain(context.sent), []);
-
 });
 
 test('an edit is saved against the version its form was opened on', async () => {

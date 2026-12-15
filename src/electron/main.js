@@ -254,9 +254,7 @@ const { stepfunToken } = require('../shared/providers/stepfun/limits');
 // row behind. When ownership of the key changes, the whole provider is rebuilt.
 
 const subscriptionDisplay = require('../shared/subscriptionDisplay');
-const { reconcileSubscriptions } = require('./subscriptions/reconciliation.mts');
-const { registerSubscriptionIpc } = require('./subscriptions/editor.mts');
-const { createSubscriptionOperations } = require('./subscriptions/operations.mts');
+const { connectDesktopSubscriptions } = require('./subscriptions/desktop.mts');
 const { CURRENCY_CODES, normalizeCurrency, resolveEffectiveRates, configureRates } = require('../shared/currency');
 const { fetchRates, isCacheStale } = require('../shared/exchangeRates');
 const {
@@ -2996,302 +2994,20 @@ function getSyncContentRuntime() {
 
 // ---------------------------------------------------------------------------
 // Shared subscriptions
-//
-// A subscription describes an account, not a machine, so devices that share a hub
-// share ONE list rather than each carrying a copy. settings.subscriptions stays
-// the local store in local mode, and doubles as the last-known cache in sync mode
-// so a hub that is unreachable at startup shows the records instead of an empty
-// list. The hub is the authority whenever it answers; writes made while it does
-// not answer are refused rather than written locally, because a local write would
-// fork the shared list with no way to tell later which side was right.
 // ---------------------------------------------------------------------------
 
-let hubSubscriptions = null;
-// Which hub the document in hand came from. Without it, switching to a hub that
-// cannot be reached kept showing the previous hub's records as though they were
-// this one's.
-let hubSubscriptionsHub = '';
-const { queueSubscriptionOp, maybeAdoptSharedSubscriptionRevision } = createSubscriptionOperations({
-  currentHubIdentity,
-  subscriptionsAreShared,
-  subscriptionsDocumentFor,
-  refreshSharedSubscriptionsNow,
-  pushSettingsToRenderer
+const desktopSubscriptions = connectDesktopSubscriptions({
+  get settings() { return settings; },
+  get embeddedHub() { return embeddedHub; },
+  get cloudRuntime() { return icloudRuntimeHandle; },
+  get pluginRuntime() { return pluginRuntime; },
+  saveSettings, effectiveHubConfig, fetchFromHub, pushSettingsToRenderer,
+  settingsForRenderer, syncDockSurfaces, windows: () => [mainWindow, dashboardWindow]
 });
-// Monotonic version token for local-mode subscription writes so two windows
-// (Widget and Dashboard) saving against the same snapshot cannot silently
-// overwrite each other.
-let localSubscriptionsSeq = 0;
-let localSubscriptionsVersion = '';
+const {
+  currentHubIdentity, maybeAdoptSharedSubscriptionRevision, read: effectiveSubscriptions
+} = desktopSubscriptions;
 
-function subscriptionsAreShared() {
-  return settings?.hubMode === 'client' || settings?.hubMode === 'host' || settings?.hubMode === 'icloud';
-}
-
-// The document in hand, but only when it is the one this hub answered with.
-// Everything that reads it has to ask, because the two are not kept in step: a
-// switch to another hub and back leaves that hub's document installed while the
-// first is in front of the user again, until its own refresh replaces it.
-// Neither the records in it nor the updatedAt on it describe the hub being asked
-// about, and both are load-bearing — one is what gets written, the other is what
-// the hub checks it against.
-function subscriptionsDocumentFor(hub) {
-  return hubSubscriptionsHub === hub ? hubSubscriptions : null;
-}
-
-function effectiveSubscriptions() {
-  if (!subscriptionsAreShared()) return settings.subscriptions || [];
-  const hub = currentHubIdentity();
-  const doc = subscriptionsDocumentFor(hub);
-  if (doc) return doc.subscriptions;
-  // The on-disk copy only answers for this hub, or for no hub at all — in which
-  // case it is this device's own list, waiting to be seeded. Another hub's
-  // records are not an answer to "what is on this one", so nothing is shown
-  // rather than something wrong.
-  const cacheHub = String(settings.subscriptionsCacheHub || '');
-  return cacheHub === hub || cacheHub === '' ? (settings.subscriptions || []) : [];
-}
-
-// Returns whether anything actually changed. Callers use that to decide whether
-// to push settings at the renderer: a push re-renders the whole settings form,
-// which would fight whatever the user is typing in it.
-function cacheSharedSubscriptions(doc, hub) {
-  // Identity counts as a change on its own: two hubs can hold the same
-  // updatedAt — an empty one, most obviously, when neither has been written to —
-  // and comparing timestamps alone left the marker pointing at the previous hub,
-  // so an offline restart came back showing its records.
-  const changed = (hubSubscriptions?.updatedAt || '') !== (doc.updatedAt || '')
-    || (hubSubscriptions?.revisionToken || '') !== (doc.revisionToken || '')
-    || String(settings.subscriptionsCacheHub || '') !== hub;
-  hubSubscriptions = doc;
-  hubSubscriptionsHub = hub;
-  if (changed) {
-    settings.subscriptions = doc.subscriptions;
-    settings.subscriptionsCacheHub = hub;
-    if (typeof localSubscriptionsVersion === 'string') {
-      localSubscriptionsSeq += 1;
-      localSubscriptionsVersion = `local:${localSubscriptionsSeq}`;
-    }
-    persistSubscriptionState();
-  }
-  // Cache ownership commits in memory even when disk persistence fails. Only
-  // the currently selected backend may invalidate its captured business data.
-  if (hub === currentHubIdentity()) pluginRuntime?.refreshBusinessData();
-  return changed;
-}
-
-// saveSettings() rolls the WHOLE settings object back to its last persisted
-// snapshot when the file cannot be written, so a failed write here would discard
-// the set-aside records this refresh just computed along with the cache — and
-// their notice would vanish until the next restart, with nothing on screen
-// saying anything went wrong. Re-apply both: disk is behind, but what the user
-// still has to decide about stays in front of them.
-function persistSubscriptionState() {
-  const subscriptions = settings.subscriptions;
-  const orphaned = settings.subscriptionsOrphaned;
-  const cacheHub = settings.subscriptionsCacheHub;
-  if (saveSettings()) return true;
-  settings.subscriptions = subscriptions;
-  settings.subscriptionsOrphaned = orphaned;
-  settings.subscriptionsCacheHub = cacheHub;
-  console.log('[sync] subscription state could not be written to disk');
-  return false;
-}
-
-// The user can switch hubs while an operation is queued or in flight, and an
-// answer about the hub they left is not an answer about the one they are on.
-function subscriptionOpIsCurrent(hub) {
-  return hub === currentHubIdentity();
-}
-
-function subscriptionsEndpoint() {
-  const { url: hubUrl, secret } = effectiveHubConfig();
-  if (!hubUrl) return null;
-  const base = hubUrl.replace(/\/$/, '');
-  return {
-    url: `${base}/api/subscriptions`,
-    v2Url: `${base}/api/v2/subscriptions`,
-    headers: secret ? { authorization: `Bearer ${secret}` } : {}
-  };
-}
-
-async function fetchSharedSubscriptions() {
-  // A host-mode widget is the hub, so it reads its own store rather than looping
-  // back over HTTP to itself — the same shortcut fetchHubStats() takes.
-  if (settings.hubMode === 'host' && embeddedHub) return embeddedHub.hub.getSubscriptions();
-  const endpoint = subscriptionsEndpoint();
-  if (!endpoint) return null;
-  // A hub that accepts the connection and then never answers would hold this
-  // lane open for the rest of the session, and every later read and save for that
-  // hub behind it. fetch() has no deadline of its own, so it gets the same 15s
-  // the other hub requests use.
-  const response = await fetchFromHub(endpoint.url, { headers: endpoint.headers, signal: AbortSignal.timeout(15_000) });
-  if (!response.ok) throw new Error(`Hub ${response.status}: ${(await response.text()).slice(0, 200)}`);
-  return response.json();
-}
-
-// Explicit edits must carry the version the user saw. Initial seeding
-// instead uses the version just read, without installing a temporary cache.
-async function writeSharedSubscriptionsNow(list, hub, baseUpdatedAt) {
-  if (baseUpdatedAt !== (subscriptionsDocumentFor(hub)?.updatedAt || '')) {
-    throw Object.assign(new Error('stale_write'), { code: 'stale_write' });
-  }
-  let stored;
-  try {
-    stored = await putSharedSubscriptions(list, baseUpdatedAt);
-  } catch (error) {
-    if (error.code === 'stale_write' && error.current && subscriptionOpIsCurrent(hub)) {
-      error.refreshed = cacheSharedSubscriptions(error.current, hub);
-    }
-    throw error;
-  }
-  if (subscriptionOpIsCurrent(hub)) cacheSharedSubscriptions(stored, hub);
-}
-
-// Both transports return the stored document or reject with the winning
-// document on conflict. Only the caller knows whether to set records aside.
-async function putSharedSubscriptions(list, baseUpdatedAt) {
-  if (settings.hubMode === 'host' && embeddedHub) {
-    return embeddedHub.hub.setSubscriptions(list, baseUpdatedAt);
-  }
-  const endpoint = subscriptionsEndpoint();
-  if (!endpoint) throw new Error('hub not configured');
-  // Written through the version 2 route. A hub built before plan history,
-  // unbinding, custom services and credits does not have it and stores nothing
-  // (its old route would store the list without them and still answer 200), so
-  // it has to be updated before this device can write.
-  const response = await fetchFromHub(endpoint.v2Url, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json', ...endpoint.headers },
-    body: JSON.stringify({ subscriptions: list, baseUpdatedAt }),
-    signal: AbortSignal.timeout(15_000)
-  });
-  if (response.status === 404) throw Object.assign(new Error('hub_outdated'), { code: 'hub_outdated' });
-  // Someone else wrote the list since this device last read it. Overwriting would
-  // erase their records silently, and they exist nowhere else.
-  if (response.status === 409) {
-    const current = await response.json().catch(() => null);
-    throw Object.assign(new Error('stale_write'), { code: 'stale_write', current });
-  }
-  if (!response.ok) {
-    // The hub answered, so it is reachable — a 401 is the wrong secret and a 400
-    // is a bad payload. Reporting either as "could not reach the hub" sends the
-    // user looking at their network instead of their settings.
-    const rejected = new Error(`Hub ${response.status}: ${(await response.text()).slice(0, 200)}`);
-    rejected.code = 'rejected';
-    rejected.status = response.status;
-    throw rejected;
-  }
-  return response.json();
-}
-
-// Which hub the set-aside records were held back from. Offering them to a
-// different hub would file this device's records somewhere they never belonged.
-// Trimmed the same way subscriptionsEndpoint() trims it, so a trailing slash the
-// user typed does not read as a different hub and strand them.
-function currentHubIdentity() {
-  if (typeof settings !== 'undefined' && settings?.hubMode === 'icloud') return 'icloud';
-  return String(effectiveHubConfig().url || '').replace(/\/$/, '');
-}
-
-function subscriptionDocumentVersion(doc) {
-  if (!subscriptionsAreShared()) {
-    return typeof localSubscriptionsVersion === 'string' ? localSubscriptionsVersion : '';
-  }
-  if (!doc) return '';
-  return settings?.hubMode === 'icloud'
-    ? String(doc.revisionToken || '')
-    : String(doc.updatedAt || '');
-}
-
-function orphanedSubscriptions() {
-  const stored = settings.subscriptionsOrphaned;
-  // Tolerates the bare array this field held before it carried a hub.
-  if (Array.isArray(stored)) return { hubUrl: '', records: stored };
-  return { hubUrl: String(stored?.hubUrl || ''), records: Array.isArray(stored?.records) ? stored.records : [] };
-}
-
-// Empty unless they belong to the hub in front of the user right now: a set held
-// back from another hub, or from before a switch to local mode, has nowhere to
-// go, and offering to adopt it promises something that cannot happen.
-function pendingOrphanedSubscriptions() {
-  const { hubUrl, records } = orphanedSubscriptions();
-  if (!subscriptionsAreShared() || hubUrl !== currentHubIdentity()) return [];
-  return records;
-}
-
-function clearOrphanedSubscriptions() {
-  const pending = settings.subscriptionsOrphaned;
-  settings.subscriptionsOrphaned = { hubUrl: '', records: [] };
-  if (saveSettings()) return true;
-  // The persisted snapshot may predate an in-memory adoption decision.
-  settings.subscriptionsOrphaned = pending;
-  return false;
-}
-
-function refreshSharedSubscriptions(options = {}) {
-  // Nothing left to answer for a hub the user has moved off: the switch enqueues
-  // its own refresh for the hub they moved to, and this one would only spend a
-  // request to be discarded on arrival.
-  return queueSubscriptionOp((hub) => (subscriptionOpIsCurrent(hub) ? refreshSharedSubscriptionsNow(options) : false));
-}
-
-async function refreshSharedSubscriptionsNow({ seedFromLocal = false } = {}) {
-  if (!subscriptionsAreShared()) {
-    const had = Boolean(hubSubscriptions);
-    hubSubscriptions = null;
-    hubSubscriptionsHub = '';
-    return had;
-  }
-  // A document fetched from another hub is not an answer about this one, and
-  // holding on to it is what made an unreachable new hub show the old one's list.
-  const hub = currentHubIdentity();
-  if (hubSubscriptions && hubSubscriptionsHub !== hub) {
-    hubSubscriptions = null;
-    hubSubscriptionsHub = '';
-  }
-
-  const cloud = settings.hubMode === 'icloud';
-  const runtime = cloud ? icloudRuntimeHandle : null;
-  if (cloud && !runtime) return false;
-
-  try {
-    return await reconcileSubscriptions({
-      source: cloud
-        ? { kind: 'icloud', runtime }
-        : { kind: 'hub', read: fetchSharedSubscriptions, write: putSharedSubscriptions },
-      isCurrent: () => subscriptionOpIsCurrent(hub) && (!cloud || runtime === icloudRuntimeHandle),
-      localRecords: () => settings.subscriptionsCacheHub ? [] : (settings.subscriptions || []),
-      seedFromLocal,
-      commit(document, pending) {
-        // Persist the notice and the replacement cache together. A marked
-        // cache cannot be the source of a new adoption decision.
-        if (pending.length) settings.subscriptionsOrphaned = { hubUrl: hub, records: pending };
-        return cacheSharedSubscriptions(document, hub);
-      }
-    });
-  } catch (error) {
-    if (cloud) throw error;
-    console.log(`[sync] subscriptions unavailable: ${error.message}`);
-    return false;
-  }
-}
-
-function saveLocalSubscriptions(list, version) {
-  if (localSubscriptionsVersion && version !== localSubscriptionsVersion) {
-    throw Object.assign(new Error('stale_write'), { code: 'stale_write' });
-  }
-  settings.subscriptions = subscriptionDisplay.normalizeSubscriptions(list, { currencyApi: { normalizeCurrency } });
-  // An edit here makes these records local again and eligible for a later join.
-  settings.subscriptionsCacheHub = '';
-  if (!saveSettings()) throw Object.assign(new Error('settings write failed'), { code: 'write_failed' });
-  localSubscriptionsSeq += 1;
-  localSubscriptionsVersion = `local:${localSubscriptionsSeq}`;
-  pluginRuntime?.refreshBusinessData();
-}
-
-// `options` is forwarded verbatim to the runtime; the quit path passes
-// `skipCloseWatchers` (see stopAll).
 function stopSyncCollector(options = {}) {
   usageRuntimeReconciler.cancel();
   usageRuntimeReconciler.setActiveKey(null);
@@ -3414,24 +3130,13 @@ async function startIcloudCollector() {
       });
       const stateChanged = status.state !== lastIcloudStatusState;
       lastIcloudStatusState = status.state;
-      if (connected && stateChanged && status.lastSuccessfulReconciliation && !subscriptionsDocumentFor('icloud')) {
+      if (connected && stateChanged && status.lastSuccessfulReconciliation && !desktopSubscriptions.hasCloudDocument()) {
         void reconcileSharedSubscriptions();
       }
       sendHubPush({ type: 'icloud', info: getHubInfo() });
     },
     onSubscriptions: (document) => {
-      if (!icloudRequestIsCurrent()) return;
-      // Discovery can run before the mode queue. The initial reconciliation
-      // must compare any owned records before a winner can replace them.
-      const localOwnedSubscriptions = !settings.subscriptionsCacheHub && settings.subscriptions.length > 0;
-      if (localOwnedSubscriptions || !document) return;
-      const changed = cacheSharedSubscriptions({
-        version: 1,
-        updatedAt: document.updatedAt || '',
-        subscriptions: document.subscriptions || [],
-        revisionToken: document.revisionToken || ''
-      }, 'icloud');
-      if (changed) pushSettingsToRenderer();
+      if (icloudRequestIsCurrent()) desktopSubscriptions.receiveCloud(document);
     },
     onError: ({ category }) => {
       if (icloudRequestIsCurrent()) {
@@ -4559,8 +4264,6 @@ function assertPluginSkinRequest(event, patch) {
 
 function settingsForRenderer() {
   const locale = trayMenuLocale();
-  // Bind the subscription version and device icons to the same hub on this read.
-  const hub = currentHubIdentity();
   const claude = claudeAccountService();
   return projectRendererSettings(settings, {
     windowsAppliedBackdrop: windowsAppliedBackdrop(mainWindow),
@@ -4569,11 +4272,7 @@ function settingsForRenderer() {
     locale,
     calendarLocale: collectorCalendarLocale(),
     fontContext: windowsFontContext(locale),
-    hub,
-    subscriptions: effectiveSubscriptions(),
-    subscriptionsShared: subscriptionsAreShared(),
-    subscriptionsUpdatedAt: subscriptionDocumentVersion(subscriptionsDocumentFor(hub)),
-    subscriptionsOrphaned: pendingOrphanedSubscriptions(),
+    ...desktopSubscriptions.snapshot(),
     claudeManagedAccounts: claude.accounts(),
     codexManagedAccounts: codexAccountsForRenderer(),
     antigravityManagedAccounts: antigravityAccountsForRenderer(),
@@ -5885,7 +5584,7 @@ function startMode() {
 // downstream is waiting to hear about them.
 async function reconcileSharedSubscriptions() {
   try {
-    await refreshSharedSubscriptions({ seedFromLocal: true });
+    await desktopSubscriptions.refresh({ seedFromLocal: true });
     // Unconditional, unlike the stamp comparison: a mode change swaps which list
     // is showing, and the renderer is holding the previous mode's one.
     pushSettingsToRenderer();
@@ -7554,12 +7253,7 @@ app.whenReady().then(() => {
     return true;
   });
 
-  registerSubscriptionIpc(ipcMain, {
-    currentHubIdentity, subscriptionsAreShared, queueSubscriptionOp, subscriptionsDocumentFor,
-    pendingOrphanedSubscriptions, clearOrphanedSubscriptions, saveLocalSubscriptions,
-    writeSharedSubscriptionsNow, cloudRuntime: () => icloudRuntimeHandle, cacheSharedSubscriptions,
-    settingsForRenderer, syncDockSurfaces, windows: () => [mainWindow, dashboardWindow]
-  });
+  desktopSubscriptions.registerIpc(ipcMain);
 
   ipcMain.handle('sessionUsageArchive:clear', async () => {
     // A worker-hosted collector writes both archives from its own thread, so it
@@ -7833,19 +7527,8 @@ app.whenReady().then(() => {
       // the one write path, because it knows whether this device owns the list
       // or shares it with a hub. Reading the patch here would let any caller
       // fork the shared list past that decision.
-      subscriptions: subscriptionDisplay.normalizeSubscriptions(
-        settings.subscriptions,
-        { currencyApi: { normalizeCurrency } }
-      ),
-      subscriptionsCacheHub: String(settings.subscriptionsCacheHub || ''),
+      ...desktopSubscriptions.forPersistence(),
       icloudWriterId: String(settings.icloudWriterId || ''),
-      subscriptionsOrphaned: {
-        hubUrl: orphanedSubscriptions().hubUrl,
-        records: subscriptionDisplay.normalizeSubscriptions(
-          orphanedSubscriptions().records,
-          { currencyApi: { normalizeCurrency } }
-        )
-      },
       limitProviders: patch.limitProviders !== undefined ? migrateLimitProviders(patch.limitProviders) : settings.limitProviders,
       limitProviderOrder: patch.limitProviderOrder !== undefined ? migrateLimitProviderOrder(patch.limitProviderOrder) : settings.limitProviderOrder,
       ...normalizeViewPatch(patch, settings),

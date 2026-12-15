@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import subscriptionDisplay from '../../shared/subscriptionDisplay.js';
+import currency from '../../shared/currency.js';
 import type { IpcMain, WebContents } from 'electron';
 import type { createSubscriptionOperations } from './operations.mts';
 
@@ -19,7 +22,7 @@ type Host = {
   pendingOrphanedSubscriptions(): RecordWithId[];
   clearOrphanedSubscriptions(): boolean;
   saveLocalSubscriptions(list: unknown, version: string): void;
-  writeSharedSubscriptionsNow(list: unknown, hub: string, version: string): Promise<void>;
+  writeSharedSubscriptionsNow(list: unknown, hub: string, version: string): Promise<{ stored: Document; refreshed: boolean }>;
   cloudRuntime(): CloudRuntime | null;
   cacheSharedSubscriptions(doc: Document & { version: 1 }, hub: string): boolean;
 };
@@ -44,6 +47,22 @@ export function subscriptionWriteFailureCode(error: unknown, cloud = false) {
   }
 }
 
+// Normalize once before sending so generated period IDs and timestamps
+// are stable when comparing the Hub's reply. Do not silently coerce a price.
+function recordsForHub(records: RecordWithId[]) {
+  if (subscriptionDisplay.findUnsupportedCurrency(records, currency.CURRENCY_CODES)) throw failure('rejected');
+  const normalized = subscriptionDisplay.normalizeSubscriptions(records, { currencyApi: currency });
+  if (normalized.length !== records.length) throw failure('write_failed');
+  return normalized;
+}
+
+function confirmAdoption(expected: RecordWithId[], winner: Document, refreshed: boolean) {
+  const records = new Map(winner.subscriptions.map(entry => [entry.id, entry]));
+  if (expected.some(entry => !isDeepStrictEqual(records.get(entry.id), entry))) {
+    throw failure('stale_write', refreshed);
+  }
+}
+
 export function createSubscriptionEditor(host: Host) {
   function checkHub(hub: string) {
     if (hub !== host.currentHubIdentity()) throw failure('hub_changed');
@@ -56,18 +75,21 @@ export function createSubscriptionEditor(host: Host) {
     if (hub === 'icloud' && !cloud) throw failure('icloud_unavailable');
     let list: unknown;
     let version: string;
+    let adopting: RecordWithId[] | undefined;
     if ('orphans' in edit) {
+      adopting = cloud ? edit.orphans : recordsForHub(edit.orphans);
       const held = cloud ? cloud.getSubscriptions() : host.subscriptionsDocumentFor(hub);
       const merged = new Map((held?.subscriptions || []).map(entry => [entry.id, entry]));
-      for (const orphan of edit.orphans) merged.set(orphan.id, orphan);
+      for (const orphan of adopting) merged.set(orphan.id, orphan);
       list = [...merged.values()];
       version = (cloud ? held?.revisionToken : held?.updatedAt) || '';
     } else {
       ({ list, version } = edit);
     }
     if (!cloud) {
-      await host.writeSharedSubscriptionsNow(list, hub, version);
+      const { stored, refreshed } = await host.writeSharedSubscriptionsNow(list, hub, version);
       checkHub(hub);
+      if (adopting) confirmAdoption(adopting, stored, refreshed);
       return;
     }
 
@@ -79,12 +101,9 @@ export function createSubscriptionEditor(host: Host) {
       version: 1, updatedAt: winner.updatedAt || '', subscriptions: winner.subscriptions,
       revisionToken: result.revisionToken || ''
     }, hub);
-    if (!('orphans' in edit)) return;
+    if (!adopting) return;
     if (!winner || result.errors?.length) throw failure('icloud_adoption_unconfirmed', refreshed);
-    const records = new Map(winner.subscriptions.map(entry => [entry.id, entry]));
-    if (edit.orphans.some(entry => JSON.stringify(records.get(entry.id)) !== JSON.stringify(entry))) {
-      throw failure('stale_write', refreshed);
-    }
+    confirmAdoption(adopting, winner, refreshed);
   }
 
   async function save(list: unknown, base?: { hub?: string; updatedAt?: string }) {
@@ -123,13 +142,15 @@ export function createSubscriptionEditor(host: Host) {
 }
 
 type Delivery = {
+  editor: ReturnType<typeof createSubscriptionEditor>;
+  currentHubIdentity(): string;
   settingsForRenderer(): object;
   syncDockSurfaces(settings: object): void;
   windows(): ({ isDestroyed(): boolean; webContents: Pick<WebContents, 'send'> } | null)[];
 };
 
-export function registerSubscriptionIpc(ipcMain: Pick<IpcMain, 'handle'>, host: Host & Delivery) {
-  const editor = createSubscriptionEditor(host);
+export function registerSubscriptionIpc(ipcMain: Pick<IpcMain, 'handle'>, host: Delivery) {
+  const { editor } = host;
 
   // The sender consumes the reply or re-reads on rejection. Echoing a push
   // to it would repaint the editor while the user is working.

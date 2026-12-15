@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,19 +12,23 @@ const { mergedLocalAllTimeSessions } = require('../../src/shared/localSessions')
 const { materializeActivity } = require('../../src/shared/sessionActivityProjection');
 const { completeLocalSyncStats, composeLocalSyncSummary, composeLocalOnlySummary } = require('../../src/electron/syncDisplayStats');
 const main = fs.readFileSync(process.env.BUSINESS_MAIN_SOURCE || path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-function functionSource(name) {
+function functionSource(/** @type {string} */ name) {
   const start = main.indexOf(`function ${name}(`);
   assert.ok(start >= 0);
   return main.slice(start, main.indexOf('\n}', start) + 2);
 }
 const auth = { active: true, pluginId: 'probe' };
-const deviceRef = id => `device_${require('node:crypto').createHmac('sha256', 'adapter-test').update(JSON.stringify(['probe', 'default', '1', 'device', id])).digest('base64url')}`;
+const deviceRef = (/** @type {string} */ id) => `device_${require('node:crypto').createHmac('sha256', 'adapter-test').update(JSON.stringify(['probe', 'default', '1', 'device', id])).digest('base64url')}`;
 const query = { version: 1, resource: 'sessions', period: 'allTime' };
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function device(deviceId) {
-  const session = totalTokens => ({ sessionId: 's', client: 'codex', totalTokens, costUsd: 0 });
+function device(/** @type {string} */ deviceId) {
+  const session = (/** @type {number} */ totalTokens) => ({ sessionId: 's', client: 'codex', totalTokens, costUsd: 0 });
   return { deviceId, updatedAt: new Date().toISOString(), today: { totalTokens: 10, sessions: { s: session(10) } }, month: { totalTokens: 20, sessions: { s: session(20) } }, allTime: { totalTokens: 300, sessions: { s: session(100), old: { ...session(200), sessionId: 'old' } } } };
 }
+/**
+ * @param {object} stats
+ * @param {{localDevice: ReturnType<typeof device> | null} | null} [captured]
+ */
 function sessionService(stats, captured) {
   const snapshotLocalDevices = new WeakMap();
   if (captured) snapshotLocalDevices.set(stats, captured);
@@ -34,19 +39,28 @@ function sessionService(stats, captured) {
   service.publish(stats);
   return service;
 }
+
+/** @typedef {{ id: string, totalTokens: number }} SessionRow */
+/** @param {SessionRow[]} rows */
+function sortedTokens(rows) {
+  return rows.map(row => row.totalTokens).sort((a, b) => a - b);
+}
+
 test('App all-time adapter never promotes remote Month detail; scopes and mixed coverage follow provenance', async () => {
   const remote = aggregateDevices([buildSyncPayload(device('remote'))], 0);
   const local = device('local');
   for (const kind of ['remote', 'mixed', 'local']) {
-    const stats = kind === 'remote' ? remote : kind === 'mixed' ? composeLocalSyncSummary(remote, local) : composeLocalOnlySummary(local, s => s);
+    const stats = kind === 'remote' ? remote : kind === 'mixed' ? composeLocalSyncSummary(remote, local) : composeLocalOnlySummary(local, (/** @type {typeof local} */ s) => s);
     const service = sessionService(stats, kind === 'local' ? null : { localDevice: kind === 'mixed' ? local : null });
     try {
       const result = await service.query(query, auth);
       assert.equal(result.aggregateCoverage.kind, kind === 'remote' ? 'unavailable' : kind === 'mixed' ? 'partial' : 'authorizedCollection');
-      assert.deepEqual(result.rows.map(r => r.totalTokens).sort((a, b) => a - b), kind === 'remote' ? [] : [100, 200]);
+      assert.deepEqual(sortedTokens(result.rows), kind === 'remote' ? [] : [100, 200]);
       if (kind !== 'remote') {
         const today = await service.query({ ...query, period: 'today' }, auth);
-        assert.ok(today.rows.some(row => row.id === result.rows.find(row => row.totalTokens === 100).id), 'aggregate session identity is stable across periods');
+        const match = result.rows.find((/** @type {SessionRow} */ row) => row.totalTokens === 100);
+        assert.ok(match);
+        assert.ok(today.rows.some((/** @type {SessionRow} */ row) => row.id === match.id), 'aggregate session identity is stable across periods');
       }
       const devices = await service.query({ version: 1, resource: 'devices' }, auth);
       for (const d of devices.rows) {
@@ -59,34 +73,45 @@ test('App all-time adapter never promotes remote Month detail; scopes and mixed 
       assert.equal(restricted.rows.length, 0);
       const localOnly = await service.query({ ...query, filter: { deviceId: deviceRef('local') } }, auth);
       assert.equal(localOnly.aggregateCoverage.kind, kind === 'remote' ? 'unavailable' : 'authorizedCollection');
-      if (kind !== 'remote') assert.deepEqual(localOnly.rows.map(r => r.totalTokens).sort((a, b) => a - b), [100, 200]);
+      if (kind !== 'remote') assert.deepEqual(sortedTokens(localOnly.rows), [100, 200]);
     } finally { service.dispose(); }
   }
 });
-function subscriptionContext() {
-  const context = { settings: { hubMode: 'client', subscriptions: [], subscriptionsCacheHub: 'fixture' }, hubSubscriptions: { updatedAt: 'one', subscriptions: [{ id: 'sub', provider: 'codex', amountMinor: 100 }] }, hubSubscriptionsHub: 'fixture', currentHubIdentity: () => context.settings.hubMode === 'local' ? '' : 'fixture', persistSubscriptionState: () => true, saveSettings: () => true, settingsForRenderer: () => ({}), subscriptionDisplay: { normalizeSubscriptions: list => list }, normalizeCurrency: x => x, hubChangedError: () => new Error('hub changed') };
-  vm.createContext(context);
-  context.localSubscriptionsVersion = '';
-  context.localSubscriptionsSeq = 0;
-  vm.runInContext(['subscriptionsAreShared', 'subscriptionsDocumentFor', 'effectiveSubscriptions', 'cacheSharedSubscriptions', 'saveLocalSubscriptions'].map(functionSource).join('\n'), context);
-  return context;
-}
 for (const mode of ['remote', 'local']) test(`canonical ${mode} subscription commit republishes without stats and delivers invalidation`, async () => {
-  const context = subscriptionContext();
-  if (mode === 'local') { context.settings.hubMode = 'local'; context.settings.subscriptions = context.hubSubscriptions.subscriptions; }
+  const { createDesktopSubscriptions } = require('../../src/electron/subscriptions/runtime.mts');
+  const remote = mode === 'remote';
+  const entry = { id: 'sub', provider: 'codex', amountMinor: 100, startDate: '2026-01-01', currency: 'USD' };
+  let url = remote ? 'https://fixture.example' : '';
+  const settings = { hubMode: remote ? 'client' : 'local', subscriptions: [entry], subscriptionsCacheHub: url, subscriptionsOrphaned: [] };
+  let saveOk = true;
+  let leave = false;
   const service = createBusinessDataService();
   const stats = { updatedAt: new Date().toISOString() };
   let publishes = 0;
-  context.pluginRuntime = { refreshBusinessData() { publishes++; service.publish(stats, { subscriptions: context.effectiveSubscriptions() }); } };
-  context.pluginRuntime.refreshBusinessData();
-  const q = { version: 1, resource: 'subscriptions' }, events = [];
-  service.subscribe('owner', q, () => auth, event => events.push(event));
+  function refreshBusinessData() {
+    publishes++;
+    service.publish(stats, { subscriptions: api.read() });
+  }
+  const next = [{ ...entry, amountMinor: 900 }];
+  const api = createDesktopSubscriptions({
+    getSettings: () => settings, saveSettings: () => saveOk, refreshBusinessData,
+    effectiveHubConfig: () => ({ url }), embeddedHub: () => null, cloudRuntime: () => null,
+    pushSettingsToRenderer: () => assert.fail(),
+    async fetchFromHub() {
+      if (leave) url = 'https://other.example';
+      return Response.json(leave ? { updatedAt: 'three', subscriptions: [] } : { updatedAt: 'two', subscriptions: next });
+    }
+  });
+  refreshBusinessData();
+  const q = { version: 1, resource: 'subscriptions' };
+  /** @type {{ type: string }[]} */
+  const events = [];
+  service.subscribe('owner', q, () => auth, (/** @type {{ type: string }} */ event) => events.push(event));
   await flush();
   const before = await service.query(q, auth);
-  const next = [{ id: 'sub', provider: 'codex', amountMinor: 900 }];
   try {
-    if (mode === 'remote') context.cacheSharedSubscriptions({ updatedAt: 'two', subscriptions: next }, 'fixture');
-    else context.saveLocalSubscriptions(next, '');
+    if (remote) await api.refresh();
+    else await api.editor.save(next, { hub: '' });
     const after = await service.query(q, auth);
     assert.equal(after.rows[0].amountMinor, 900);
     assert.equal(before.rows[0].amountMinor, 100, 'prior DTO remains immutable');
@@ -95,11 +120,12 @@ for (const mode of ['remote', 'local']) test(`canonical ${mode} subscription com
     assert.equal(events.length, 2);
     assert.equal(events[1].type, 'invalidate');
     if (mode === 'remote') {
-      context.cacheSharedSubscriptions({ updatedAt: 'three', subscriptions: [] }, 'other');
+      leave = true;
+      await api.refresh();
       assert.equal(publishes, 2, 'off-source commits cannot republish selected data');
     } else {
-      context.saveSettings = () => false;
-      assert.throws(() => context.saveLocalSubscriptions([], 'local:1'), { code: 'write_failed' });
+      saveOk = false;
+      await assert.rejects(api.editor.save([], { hub: '', updatedAt: 'local:1' }), { code: 'write_failed' });
       assert.equal(publishes, 2, 'failed local persistence cannot publish');
     }
   } finally { service.dispose(); }
@@ -147,21 +173,21 @@ test('App business context captures host calendar/rates and rate changes republi
     CURRENCY_CODES: currency.CURRENCY_CODES, resolveEffectiveRates: currency.resolveEffectiveRates,
     configureRates: () => {}, pluginRuntime: { refreshBusinessData() { publishes++; } },
     subscriptionDisplay: { todayString: () => '2026-10-23' }, effectiveSubscriptions: () => [],
-    statsHistoryRevision: stats => stats.historyRevision, trayMenuLocale: () => 'en', Intl };
+    statsHistoryRevision: (/** @type {{ historyRevision?: string }} */ stats) => stats.historyRevision, trayMenuLocale: () => 'en', Intl };
   vm.createContext(context);
-  vm.runInContext(functionSource('applyEffectiveRates'), context);
+  const applyEffectiveRates = vm.runInContext(`${functionSource('applyEffectiveRates')}; applyEffectiveRates`, context);
   const start = main.indexOf('extras: stats =>', main.indexOf('        businessAdapters:'));
   const end = main.indexOf('\n          loadAllTime:', start);
   const extras = vm.runInContext(`({ ${main.slice(start, end)} }).extras`, context);
-  context.applyEffectiveRates();
+  applyEffectiveRates();
   assert.equal(publishes, 1);
   const first = extras({ historyRevision: 'h1' });
   assert.equal(first.subscriptionContext.date, '2026-10-23');
   assert.equal(first.subscriptionContext.rates.HKD, 8);
   assert.notEqual(first.subscriptionContext.rates, context.effectiveRates);
-  context.applyEffectiveRates(); assert.equal(publishes, 1, 'unchanged rates do not create invalidation work');
+  applyEffectiveRates(); assert.equal(publishes, 1, 'unchanged rates do not create invalidation work');
   context.settings.currencyRates.HKD = 10;
-  context.applyEffectiveRates(); assert.equal(publishes, 2, 'host rate update republishes existing data only');
+  applyEffectiveRates(); assert.equal(publishes, 2, 'host rate update republishes existing data only');
   assert.equal(first.subscriptionContext.rates.HKD, 8, 'prior captured conversion remains immutable');
   assert.equal(extras({}).subscriptionContext.rates.HKD, 10);
 });
