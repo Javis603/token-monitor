@@ -11147,6 +11147,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 /* Plugin identity and task-specific tools share the compact settings scale. */
 .plugin-identity { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
 .plugin-identity-art { width: 32px; height: 32px; flex: 0 0 32px; display: grid; place-items: center; border-radius: 8px; background: rgba(var(--overlay-rgb), .06); color: var(--text); overflow: hidden; }
+.plugin-identity-art span { align-items: center; justify-content: center; }
 .plugin-identity-art img { display: block; width: 26px; height: 26px; object-fit: contain; }
 .plugin-identity-art .pv-icon { display: block; }
 .plugin-identity .plugin-card-title { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }

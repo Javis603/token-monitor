@@ -1,4 +1,5 @@
 import type { CloudRuntime, Document, RecordWithId } from './editor.mts';
+import { hubDocument } from './hub.mts';
 
 type HubSource = {
   kind: 'hub';
@@ -19,14 +20,6 @@ function isConflict(error: unknown): error is { code: 'stale_write'; current?: u
   return !!error && typeof error === 'object' && 'code' in error && error.code === 'stale_write';
 }
 
-// A 409 can carry the list that won a first-write race. An error body
-// without a versioned list cannot take ownership of the device's records.
-function hasWinner(value: unknown): value is Document {
-  return !!value && typeof value === 'object'
-    && 'updatedAt' in value && typeof value.updatedAt === 'string' && !!value.updatedAt
-    && 'subscriptions' in value && Array.isArray(value.subscriptions);
-}
-
 async function readHub({ isCurrent, localRecords, seedFromLocal }: Reconciliation, hub: HubSource) {
   const document = await hub.read();
   if (!document || !isCurrent()) return null;
@@ -36,11 +29,10 @@ async function readHub({ isCurrent, localRecords, seedFromLocal }: Reconciliatio
   if (document.updatedAt || !local.length) return document;
   if (!seedFromLocal) return null;
   try {
-    const stored = await hub.write(local, '');
-    return hasWinner(stored) ? stored : null;
+    return await hub.write(local, '');
   } catch (error) {
     if (!isConflict(error)) throw error;
-    return hasWinner(error.current) ? error.current : null;
+    return hubDocument(error.current);
   }
 }
 

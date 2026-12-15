@@ -113,11 +113,12 @@ test('without the worker the collector starts on this thread with the options un
 test('the worker receives data only; callbacks stay with the owner', async () => {
   FakeWorker.reset();
   const coordinator = createUsageHostCoordinator({ Worker: FakeWorker });
-  const { options } = recorder();
+  const { options, events } = recorder();
 
   const first = coordinator.create({
     ...options,
     intervalMs: 60000,
+    onCursorLoginChanged: (...args) => events.push(args),
     startBarrier: Promise.resolve()
   }, { transformSettings: { projectsEnabled: false } });
   await flush();
@@ -125,7 +126,9 @@ test('the worker receives data only; callbacks stay with the owner', async () =>
   const { workerData } = FakeWorker.last();
   assert.deepEqual(workerData.options, { clients: 'codex', intervalMs: 60000 });
   assert.deepEqual(workerData.transformSettings, { projectsEnabled: false });
-  assert.deepEqual(workerData.callbacks, { preview: true, error: true, logger: true });
+  assert.deepEqual(workerData.callbacks, { cursorLoginChanged: true, preview: true, error: true, logger: true });
+  FakeWorker.last().reply({ type: 'cursorLoginChanged' });
+  assert.deepEqual(events, [[]]);
 
   coordinator.create({ clients: 'codex', dailyHistoryArchiveWriteEnabled: false });
   first.stop();

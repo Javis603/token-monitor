@@ -1250,6 +1250,18 @@ function verifyClaudeCompressedTranscript(binPath) {
   }
 }
 
+// Never probe a real desktop login or contact Cursor during validation.
+function verifyCursorCommands(binPath) {
+  const commands = [['sync', ['--stored-only', '--billing-since']]];
+  if (process.platform === 'darwin') commands.push(['import-desktop', []]);
+  for (const [command, flags] of commands) {
+    const result = spawnSync(binPath, ['cursor', command, '--help'], { encoding: 'utf8', timeout: 15000 });
+    if (result.status !== 0 || !flags.every(flag => result.stdout.includes(flag))) {
+      throw new Error(`Bundled Tokscale lacks the managed Cursor ${command} command or required options`);
+    }
+  }
+}
+
 function main() {
   const manifest = loadManifest();
   const isUpstream = manifestMode(manifest) === 'upstream';
@@ -1263,6 +1275,7 @@ function main() {
     );
   }
 
+  verifyCursorCommands(binPath);
   verifyVibeArchiveContract(binPath);
   verifyReportTimezoneContract(binPath);
   verifyClaudeCompressedTranscript(binPath);

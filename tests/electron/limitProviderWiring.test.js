@@ -491,7 +491,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
   for (const url of allowed) assert.equal(isAllowedExternalUrl(url), true, url);
 
   const cursorOwnerSource = fs.readFileSync(path.join(ROOT, 'src/electron/renderer/limits/providerOwners/cursor.js'), 'utf8');
-  const cursorLoginStart = cursorOwnerSource.indexOf("  document.getElementById('cursorLoginButton').addEventListener");
+  const cursorLoginStart = cursorOwnerSource.indexOf("  document.getElementById('cursorLoginButton')?.addEventListener");
   assert.notEqual(cursorLoginStart, -1, 'Cursor owner binds its login button');
   const cursorLoginEnd = cursorOwnerSource.indexOf('\n  });', cursorLoginStart) + '\n  });'.length;
   let cursorLogin;
