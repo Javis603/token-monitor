@@ -292,6 +292,18 @@ Device records live in the Durable Object's SQLite storage, keyed by
 See [Cloudflare's Durable Object storage pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend)
 for current limits and rates.
 
+On the Workers Free plan, written rows are usually the first limit reached.
+Each usage update from a desktop app in **Live** sync mode writes a few rows,
+and Live mode uploads every few seconds while a tracked tool is active. Several
+devices in heavy use all day can exceed the free daily row limit. Once the
+limit is reached, uploads fail until the daily reset. To stay within it, set
+**Settings → Multi-device Sync → Sync upload frequency** to
+**Every 10 minutes** or longer on some or all devices, or move to the Workers
+Paid plan.
+
+After pulling a new release, run `wrangler deploy` again from `worker/`.
+Pulling the code doesn't update the deployed Worker.
+
 ## Tail logs
 
 ```bash

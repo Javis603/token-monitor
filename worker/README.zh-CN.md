@@ -251,6 +251,10 @@ iOS 小部件没有省电的推送通道，所以运行时会自行每隔几分�
 
 设备记录存放在 Durable Object 的 SQLite 存储中，以 `dev:<deviceId>` 为键。同步上传也可能存储会话和项目详情。当前限额和费率请参阅 [Cloudflare Durable Object 存储定价](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend)。
 
+在 Workers 免费套餐下，通常最先用完的是写入行数（rows written）。桌面应用在**实时**同步模式下，每次用量更新都会写入几行；只要有受追踪的工具在运行，实时模式每隔几秒就会上传一次。多台设备全天高强度使用时，可能超过免费套餐的每日行数限额。超出后，上传会失败，直到每日额度重置。若要控制在限额内，可在部分或全部设备上把**设置 → 多设备同步 → 同步上传频率**设为**每 10 分钟**或更长，或者升级到 Workers 付费套餐。
+
+拉取新版本后，请在 `worker/` 中重新运行 `wrangler deploy`。只拉取代码不会更新已部署的 Worker。
+
 ## Tail 日志
 
 ```bash
