@@ -1,14 +1,17 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { GRID_WEEKS, shortModelLabel, buildFinaleTileSlots, buildRecapSnapshot } = require('../../src/electron/renderer/dashboard/recapModel');
+const { GRID_WEEKS, shortModelLabel, buildFinaleTileSlots, buildRecapSnapshot } = require('../../src/electron/renderer/dashboard/recap/model');
 
+/** @param {number} year @param {number} month1 @param {number} day */
 function isoDay(year, month1, day) {
   return `${year}-${String(month1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+/** @param {string} iso @param {number} delta */
 function addDayIso(iso, delta) {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
@@ -207,6 +210,7 @@ test('recapModel derives chronological phases, toolTakeover, modelShift, costVol
       perModel: { 'gemini-3.1-pro': { tokens: 10_000_000 } }
     }
   ];
+  /** @type {Record<string, string>} */
   const labels = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
   const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', clientLabel: (id) => labels[id] || id });
   assert.equal(snap.phases.length, 3);
@@ -290,6 +294,7 @@ test('recapModel filters partial/current months out of peakBeatsMonth and comput
     { date: '2026-12-04', tokens: 1_000_000 },
     { date: '2026-12-05', tokens: 1_000_000 }
   ];
+  /** @type {Record<string, string>} */
   const labels = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
   const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', clientLabel: (id) => labels[id] || id });
   assert.equal(snap.peakBeatsMonth?.month, '2026-07');
@@ -344,6 +349,7 @@ test('recapModel aggregates top-4 tools + other, weekday cadence, and prompt cac
       perClient: { claude: { tokens: 40_000_000 } }
     }
   ];
+  /** @type {Record<string, string>} */
   const labels = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
   const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', clientLabel: (id) => labels[id] || id });
   assert.equal(snap.hasCost, false);
@@ -427,6 +433,7 @@ test('recapModel translates physical scale and aggregates in-scope session proje
     { date: '2026-05-01', tokens: 50_000_000, outputTokens: 16_000_000, cost: 25 },
     { date: '2026-05-02', tokens: 50_000_000, outputTokens: 16_000_000, cost: 25 }
   ];
+  /** @param {number} y @param {number} m @param {number} d @param {number} hh @param {number} mm */
   const mkLocalTs = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm, 0).toISOString();
   const sessions = [
     { totalTokens: 40_000_000, lastUsedAt: mkLocalTs(2026, 5, 1, 10, 0), client: 'claude', latestModel: 'anthropic/claude-sonnet-4-6-20250929', projectLabel: 'Alpha' },
@@ -442,9 +449,9 @@ test('recapModel translates physical scale and aggregates in-scope session proje
   ];
 
   const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions });
-  assert.equal(snap.booksCount, undefined);
-  assert.equal(snap.estCodeLines, undefined);
-  assert.equal(snap.reactMultiples, undefined);
+  assert.equal('booksCount' in snap, false);
+  assert.equal('estCodeLines' in snap, false);
+  assert.equal('reactMultiples' in snap, false);
   assert.equal(snap.hasProjects, true);
   assert.equal(snap.projectCount, 6);
   assert.equal(snap.projects.length, 5);
@@ -489,6 +496,7 @@ test('recapModel gates 24h local clock at 5 sessions, bounds bossThread duration
       perModel: { 'gpt-5': { tokens: 21_000_000 } }
     }
   ];
+  /** @param {number} y @param {number} m @param {number} d @param {number} hh @param {number} mm */
   const mkLocalTs = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm, 0).toISOString();
 
   // < 5 timestamped sessions -> hasHourly remains false
@@ -550,9 +558,11 @@ test('recapModel gates 24h local clock at 5 sessions, bounds bossThread duration
   assert.equal(snap.chronotype, 'nightOwl');
   assert.ok(snap.nightSharePct >= 80);
   assert.ok(snap.nightVsMorningRatio >= 10);
+  assert.ok(snap.latestNightSession);
   assert.equal(snap.latestNightSession.timeText, '02:15');
   assert.equal(snap.latestNightSession.projectLabel, 'PostMidnight');
 
+  assert.ok(snap.bossThread);
   assert.equal(snap.bossThread.tokens, 18_000_000);
   assert.equal(snap.bossThread.subagentCount, 3);
   assert.equal(snap.bossThread.modelLabel, 'gpt-5');
@@ -573,6 +583,7 @@ test('recapModel derives chronological origin journey, tool debut timeline, and 
     { date: '2026-05-12', tokens: 45_000_000, perClient: { claude: { tokens: 10_000_000 }, codex: { tokens: 35_000_000 } } },
     { date: '2026-06-18', tokens: 50_000_000, perClient: { codex: { tokens: 40_000_000 }, gemini: { tokens: 10_000_000 } }, perModel: { 'openai/gpt-5': { tokens: 40_000_000 } } }
   ];
+  /** @type {Record<string, string>} */
   const labels = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
   const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', clientLabel: (id) => labels[id] || id });
   assert.ok(snap.journey);
@@ -596,6 +607,7 @@ test('recapModel derives chronological origin journey, tool debut timeline, and 
   const noClientSnap = buildRecapSnapshot({
     daily: [{ date: '2026-03-01', tokens: 5_000_000 }]
   }, { todayKey: '2026-12-06' });
+  assert.ok(noClientSnap.journey);
   assert.equal(noClientSnap.journey.startDate, '2026-03-01');
   assert.equal(noClientSnap.journey.firstToolId, '');
   assert.deepEqual(noClientSnap.journey.toolTimeline, []);
@@ -649,6 +661,7 @@ test('recapModel computes telemetry, per-model costs, multi-device shares, dynam
       }
     }
   ];
+  /** @param {number} m @param {number} d @param {number} h */
   const mkTs = (m, d, h) => new Date(2026, m - 1, d, h, 30, 0).toISOString();
   const sessions = [
     { totalTokens: 300_000_000, lastUsedAt: mkTs(5, 3, 23), client: 'claude', latestModel: 'anthropic/claude-opus-4-6', projectLabel: 'TokenMonitor', durationMs: 3_600_000 },

@@ -6,9 +6,9 @@
   /** @type {any} */
   const win = root;
   const api = factory(
-    isNode ? require('../usageCharts') : win?.TokenMonitorUsageCharts,
-    isNode ? require('../../../shared/vendorPresentation') : win?.TokenMonitorVendorPresentation,
-    isNode ? require('../../../shared/clientCatalog') : win?.TokenMonitorClientCatalog
+    isNode ? require('../../usageCharts') : win?.TokenMonitorUsageCharts,
+    isNode ? require('../../../../shared/vendorPresentation') : win?.TokenMonitorVendorPresentation,
+    isNode ? require('../../../../shared/clientCatalog') : win?.TokenMonitorClientCatalog
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapModel = api;
