@@ -177,10 +177,20 @@ function createRendererSnapshots(options = {}) {
   }
 
   return {
+    clear(current) {
+      // Main still holds the latest record. Only older entries can release
+      // historical data. Leave tags and the source generation intact for wake.
+      byId.delete(tags.get(current)?.id);
+      const releasedHistory = byId.size > 0;
+      byId.clear();
+      return releasedHistory;
+    },
     updateActivity(previous, next) {
       const tag = tagFor(previous);
       tags.set(next, tag);
-      remember(tag, next);
+      // Activity can arrive without an accounting push to either window.
+      // Only a stamped snapshot can be the target of a renderer pull.
+      if (byId.has(tag.id)) remember(tag, next);
       return { ...tag };
     },
     stamp(stats, copy, projection) {

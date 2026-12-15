@@ -90,6 +90,8 @@ function fixture(platform = 'linux') {
   const context = vm.createContext({
     app, powerMonitor, path, console, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
+    idleHeapCollector: null,
+    rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     settings: { trayMode: true, showTrayIcon: true, notchEnabled: true, zoomFactor: 1.25 },
     BrowserWindow: class extends Window {
       constructor(options) { super(options); mainWindowsCreated += 1; }
@@ -603,6 +605,25 @@ test('quiet hibernation trims unused resources once in the surviving renderer af
     assert.deepEqual(calls, [kind]);
     assert.equal(run.timer(RETRY_MS), undefined);
   }
+});
+
+test('hibernation retires renderer pulls while the Dock keeps running', () => {
+  const run = fixture('darwin');
+  const { rendererSnapshots: snapshots } = run.context;
+  let resets = 0;
+  run.context.idleHeapCollector = { resetThreshold: () => { resets += 1; } };
+  const dock = run.addWindow('dock');
+  const stats = { periods: {} };
+  const { id } = snapshots.stamp(stats, {}).snapshot;
+  run.original.hide();
+  assert.equal(snapshots.get(id, 1), stats, 'a hidden page can still read its snapshot');
+  run.fire(HIBERNATE_MS);
+  assert.equal(dock.isDestroyed(), false);
+  assert.equal(snapshots.get(id, 1), null);
+  assert.equal(resets, 1);
+  run.context.createWindow();
+  const fresh = snapshots.stamp(stats, {});
+  assert.equal(snapshots.get(fresh.snapshot.id, 1), stats, 'wake can publish the same record again');
 });
 
 test('late card loads coalesce by renderer and wait for Dock, Notch and dependent windows to go idle', () => {
