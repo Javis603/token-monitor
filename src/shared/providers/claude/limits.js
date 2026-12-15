@@ -34,6 +34,7 @@ const {
   uniqueStrings
 } = require('../../limits/providerHelpers');
 const { limitStage } = require('../../limits/failureDetail');
+const { assertClaudeOutboundAllowed, withClaudeCliProxyEnvironment } = require('../../claudeExitIPGuard');
 
 const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const CLAUDE_PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
@@ -62,6 +63,46 @@ const CLAUDE_PREPAID_IDLE_TTL_FACTOR = 6;
 const CLAUDE_PREPAID_CACHE_STATE_KEY = 'claude.prepaid-cache';
 const CLAUDE_SESSION_WINDOW_MINUTES = 5 * 60;
 const CLAUDE_WEEKLY_WINDOW_MINUTES = 7 * 24 * 60;
+
+function claudeGuardSettings(options = {}, deps = {}) {
+  const raw = deps.claudeGuardSettings;
+  const base = typeof raw === 'function' ? raw() || {} : (raw || {});
+  const keys = ['claudeProxyUrl', 'claudeRequiredExitIP', 'claudeOutboundDisabled', 'proxyUrl', 'noProxy'];
+  const settings = {};
+  for (const key of keys) {
+    if (base[key] !== undefined) settings[key] = base[key];
+    if (options[key] !== undefined) settings[key] = options[key];
+  }
+  return settings;
+}
+
+async function assertClaudeOutbound(options = {}, deps = {}, env = deps.env || process.env) {
+  return assertClaudeOutboundAllowed({
+    ...(deps.claudeExitIPGuard || {}),
+    settings: claudeGuardSettings(options, deps),
+    env,
+    signal: deps.signal
+  });
+}
+
+// The exit-IP probe has to observe the same proxy the child will use, including
+// a system proxy that resolveLimitsCliEnv injects only into the child env.
+async function guardedClaudeChildEnv(env, deps, platform) {
+  const resolvedEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const guard = await assertClaudeOutbound({}, deps, resolvedEnv);
+  logClaudeGuardResult(deps, guard, 'cli');
+  return claudeCliEnv(resolvedEnv, {}, deps, platform);
+}
+
+function claudeCliEnv(env, options = {}, deps = {}, platform = process.platform) {
+  return withClaudeCliProxyEnvironment(env, claudeGuardSettings(options, deps), platform);
+}
+
+function logClaudeGuardResult(deps, result, source) {
+  if (!result || result.skipped || typeof deps.logger !== 'function') return;
+  deps.logger(`[limits] Claude exit IP guard passed (${source}): ${result.actualExitIP} via ${result.proxySource}${result.cached ? ' cache' : ''}`);
+}
+
 function shouldTryClaudeCliFallback(error) {
   return ['notConfigured', 'sourceRateLimited', 'unavailable', 'error'].includes(error?.status);
 }
@@ -395,7 +436,9 @@ function readMacKeychainSecret(service, deps = {}) {
   });
 }
 
-function fetchClaudeWebJson(url, headers, deps = {}, options = {}) {
+async function fetchClaudeWebJson(url, headers, deps = {}, options = {}) {
+  const guard = await assertClaudeOutbound(options.guardOptions || {}, deps);
+  logClaudeGuardResult(deps, guard, 'web');
   const viaChromium = typeof deps.claudeWebFetch === 'function';
   const webDeps = viaChromium ? { ...deps, fetch: deps.claudeWebFetch } : deps;
   // Chromium sends its own browser agent, and setting one here would override it
@@ -589,8 +632,10 @@ function mapClaudeUsageToProvider(usage, meta = {}) {
   });
 }
 
-async function refreshClaudeAccessToken(refreshToken, deps = {}) {
+async function refreshClaudeAccessToken(refreshToken, deps = {}, options = {}) {
   if (!refreshToken) throw errorWithStatus('unauthorized', 'No refresh token available');
+  const guard = await assertClaudeOutbound(options, deps);
+  logClaudeGuardResult(deps, guard, 'oauth-refresh');
   const fetchFn = deps.fetch || fetch;
   const url = deps.claudeTokenUrl || CLAUDE_OAUTH_TOKEN_URL;
   const timeoutMs = Number(deps.fetchTimeoutMs || 12000);
@@ -665,7 +710,9 @@ async function persistClaudeRefresh(credentials, refreshed, deps = {}) {
   await writeClaudeCredentials(credentials.filePath, credentials.fileShape, refreshed, deps).catch(() => {});
 }
 
-function callClaudeUsage(accessToken, deps = {}) {
+async function callClaudeUsage(accessToken, deps = {}, options = {}) {
+  const guard = await assertClaudeOutbound(options, deps);
+  logClaudeGuardResult(deps, guard, 'oauth-usage');
   return fetchJson(`${CLAUDE_USAGE_URL}?${CLAUDE_RESET_GRANTS_QUERY}`, {
     accept: 'application/json',
     authorization: `Bearer ${accessToken}`,
@@ -674,7 +721,9 @@ function callClaudeUsage(accessToken, deps = {}) {
   }, deps).catch(limitStage('oauth-usage'));
 }
 
-function callClaudeProfile(accessToken, deps = {}) {
+async function callClaudeProfile(accessToken, deps = {}, options = {}) {
+  const guard = await assertClaudeOutbound(options, deps);
+  logClaudeGuardResult(deps, guard, 'oauth-profile');
   return fetchJson(CLAUDE_PROFILE_URL, {
     accept: 'application/json',
     authorization: `Bearer ${accessToken}`,
@@ -1158,7 +1207,8 @@ async function fetchClaudeWebLimits(cookie, deps = {}, options = {}) {
     }
   };
   const fetchWebJson = (url, stage) => fetchClaudeWebJson(url, session.headers(), deps, {
-    onResponse: observeResponse
+    onResponse: observeResponse,
+    guardOptions: options
   }).catch(limitStage(stage));
   const fingerprint = claudeWebIdentityFingerprint(cookie);
   const selectedId = normalizeClaudeWebOrganizationId(options.claudeWebOrganizationId);
@@ -1312,14 +1362,14 @@ function claudeOauthAccountIdentity(profile) {
   };
 }
 
-async function resolveClaudeOauthIdentity(credentials, deps = {}) {
+async function resolveClaudeOauthIdentity(credentials, deps = {}, options = {}) {
   const fingerprint = claudeOauthIdentityFingerprint(credentials);
   const fresh = claudeCachedIdentity(fingerprint, deps);
   if (fresh) return fresh.identity;
   const stale = claudeCachedIdentity(fingerprint, deps, { allowStale: true });
   try {
     const identity = claudeOauthAccountIdentity(
-      await callClaudeProfile(credentials.accessToken, deps)
+      await callClaudeProfile(credentials.accessToken, deps, options)
     );
     return cacheClaudeIdentity(fingerprint, { identity }, deps).identity;
   } catch (error) {
@@ -1353,7 +1403,7 @@ async function refreshClaudeCredentials(currentCredentials, deps = {}, options =
   if (!currentCredentials.refreshToken) {
     throw errorWithStatus('unauthorized', 'No refresh token available');
   }
-  const refreshed = await refreshClaudeAccessToken(currentCredentials.refreshToken, deps)
+  const refreshed = await refreshClaudeAccessToken(currentCredentials.refreshToken, deps, options)
     .catch(limitStage('oauth-refresh'));
   await persistClaudeRefresh(currentCredentials, refreshed, deps);
   return { ...currentCredentials, ...refreshed };
@@ -1490,6 +1540,7 @@ async function fetchClaudeAccountsLimits(options = {}, deps = {}) {
 }
 
 async function fetchClaudeLimits(options = {}, deps = {}) {
+  deps = { ...deps, claudeGuardSettings: claudeGuardSettings(options, deps) };
   const nowMs = (deps.now || Date.now)();
   const platform = deps.platform || process.platform;
   const webCookie = claudeWebCookie(deps.env || process.env, options);
@@ -1516,23 +1567,23 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
 
     let usage;
     try {
-      usage = await callClaudeUsage(credentials.accessToken, deps);
+      usage = await callClaudeUsage(credentials.accessToken, deps, options);
     } catch (error) {
       if (error?.status !== 'unauthorized') throw error;
       const previousCredentials = credentials;
       credentials = await refreshClaudeCredentials(credentials, deps, options);
       carryClaudeCachedIdentity(previousCredentials, credentials, deps);
-      usage = await callClaudeUsage(credentials.accessToken, deps);
+      usage = await callClaudeUsage(credentials.accessToken, deps, options);
     }
 
     try {
-      oauthIdentity = await resolveClaudeOauthIdentity(credentials, deps);
+      oauthIdentity = await resolveClaudeOauthIdentity(credentials, deps, options);
     } catch (error) {
       if (error?.cause?.status !== 'unauthorized') throw error;
       const previousCredentials = credentials;
       credentials = await refreshClaudeCredentials(credentials, deps, options);
       carryClaudeCachedIdentity(previousCredentials, credentials, deps);
-      oauthIdentity = await resolveClaudeOauthIdentity(credentials, deps);
+      oauthIdentity = await resolveClaudeOauthIdentity(credentials, deps, options);
     }
     const provider = mapClaudeUsageToProvider(usage, {
       ...oauthIdentity,
@@ -2062,8 +2113,8 @@ async function runClaudePosixProbe(slashCommand, exitMarkerRegex, deps = {}, dir
   const platform = deps.platform || process.platform;
   const command = existingClaudeCommandCandidates(claudeCommandCandidates(env, platform), deps)[0];
   if (!command) throw errorWithStatus('notConfigured', 'Claude CLI not found');
+  const childEnv = await guardedClaudeChildEnv(env, deps, platform);
   const { dir: probeDir, identity } = await prepareClaudeProbeDir(deps);
-  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
   const runEnv = {
     ...childEnv,
     DISABLE_AUTOUPDATER: '1',
@@ -2132,7 +2183,7 @@ async function runClaudeDirectCommand(args, deps = {}, timeoutMs = 12000, captur
   if (!command) throw errorWithStatus('notConfigured', 'Claude CLI not found');
   const invocation = claudeDirectInvocation(command, args, platform, env);
   const run = captured ? runClaudeCapturedCommand : runProcessText;
-  const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const childEnv = await guardedClaudeChildEnv(env, deps, platform);
   return run(invocation.command, invocation.args, {
     ...deps,
     env: withClaudePathHints(childEnv, platform),

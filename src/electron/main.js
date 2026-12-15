@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
+const { isIP } = require('node:net');
 const { contentSecurityPolicyForRequest } = require('./contentSecurityPolicy');
 const { initializeHubProfiles, prepareHubProfilePatch } = require('./hubProfiles');
 const { app, BaseWindow, BrowserWindow, WebContentsView, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences, webContents } = require('electron');
@@ -54,17 +55,24 @@ const { isLimitWindowHidden: historyWindowHidden } = require('../shared/limits/u
 const { maskEmailAddress: historyMaskEmail } = require('./renderer/accountIdentity');
 const { vendorColors: historyVendorColors } = require('../shared/vendorPresentation');
 const {
+  claudeOutboundRouteForSettings,
+  claudeProxyUrlError,
   createDesktopHubFetch,
   createSessionProxyApplier,
   createProxyReadyFetch,
+  effectiveClaudeProxy,
   networkProxySource,
+  normalizeClaudeProxyUrl,
   normalizeNoProxy,
   noProxyError,
   normalizeProxyUrl,
+  AppProxyAgent,
   outboundRouteForSettings,
   proxyUrlError,
   sessionProxyConfig
 } = require('./networkProxy');
+const { createOutboundFetch } = require('../shared/outboundFetch');
+const { isClaudeOutboundUrl, normalizeClaudeRequiredExitIP, proxyEnvironmentForRoute } = require('../shared/claudeExitIPGuard');
 const {
   expandedBoundsForCollapse,
   normalWindowBounds,
@@ -97,12 +105,28 @@ function electronLimitsFetch() {
 
 // Read per request: the app proxy setting can change after a caller captured
 // its fetch, and `settings` is still null while this module loads.
-function networkProxyRoute() {
-  return outboundRouteForSettings(settings || {}, process.env);
+function networkProxyRoute(input) {
+  return isClaudeOutboundUrl(input)
+    ? claudeOutboundRouteForSettings(settings || {}, process.env)
+    : outboundRouteForSettings(settings || {}, process.env);
 }
 
 function claudeWebEnvironmentFetch() {
-  return networkProxySource(settings || {}, process.env) === 'environment' ? electronLimitsFetch() : null;
+  const claudeProxy = effectiveClaudeProxy(settings || {}, process.env);
+  const environmentRoute = networkProxySource(settings || {}, process.env) === 'environment';
+  return claudeProxy || environmentRoute ? electronLimitsFetch() : null;
+}
+
+// Probe through the same stack the Claude request will use. An explicit proxy
+// uses the app dispatcher; a direct route uses Chromium so the OS proxy is not
+// invisible to the exit-IP check.
+function claudeGuardProbeTransport(route, env) {
+  if (route?.proxyUrl) {
+    const fetchFn = createOutboundFetch(proxyEnvironmentForRoute(route, env), { EnvHttpProxyAgent: AppProxyAgent });
+    return (url, init) => fetchFn(url, init);
+  }
+  const netFetch = electronLimitsFetch();
+  return (url, init) => netFetch(url, init);
 }
 
 // The Chromium half of the app proxy setting, so net.fetch/net.request callers
@@ -133,8 +157,26 @@ function ensureMimoExchangeFetch() {
 // Most of them are what an account save is gated on, so leaving one on the
 // global fetch refuses to save an account on exactly the machines this
 // transport exists for.
+function claudeGuardSettingsSnapshot() {
+  const current = settings || {};
+  return {
+    claudeProxyUrl: current.claudeProxyUrl,
+    claudeRequiredExitIP: current.claudeRequiredExitIP,
+    claudeOutboundDisabled: current.claudeOutboundDisabled,
+    proxyUrl: current.proxyUrl,
+    noProxy: current.noProxy
+  };
+}
+
 function electronProviderDeps(deps = {}) {
-  return { ...deps, fetch: electronLimitsFetch(), mimoExchangeFetch: ensureMimoExchangeFetch(), museWebFetch: ensureMimoExchangeFetch() };
+  return {
+    ...deps,
+    fetch: electronLimitsFetch(),
+    mimoExchangeFetch: ensureMimoExchangeFetch(),
+    museWebFetch: ensureMimoExchangeFetch(),
+    claudeGuardSettings: claudeGuardSettingsSnapshot,
+    claudeExitIPGuard: { createTransport: claudeGuardProbeTransport }
+  };
 }
 const {
   DEFAULT_CLIENTS,
@@ -870,7 +912,9 @@ function electronLimitsDeps() {
     onUpdate: updateSettingsLocalLimits,
     onEvent: (event) => {
       if (event?.type === 'probe-start' || event?.type === 'probe-finish') publishLimitProbes(event.probes);
-    }
+    },
+    claudeGuardSettings: claudeGuardSettingsSnapshot,
+    claudeExitIPGuard: { createTransport: claudeGuardProbeTransport }
   };
 }
 
@@ -1753,6 +1797,8 @@ function readSettings() {
     Object.assign(merged, view.preferences);
     homeLimitDisplayModePending = view.homeLimitDisplayModePending;
     merged.claudeCliFallbackEnabled = parseBoolean(merged.claudeCliFallbackEnabled, true);
+    merged.claudeRequiredExitIP = normalizeClaudeRequiredExitIP(merged.claudeRequiredExitIP);
+    merged.claudeOutboundDisabled = parseBoolean(merged.claudeOutboundDisabled, false);
     merged.antigravityQuotaSource = normalizeAntigravityQuotaSource(saved.antigravityQuotaSource);
     delete merged.antigravityLocalLimitsEnabled;
     merged.codexResetForecastEnabled = parseBoolean(merged.codexResetForecastEnabled, false);
@@ -7469,6 +7515,14 @@ app.whenReady().then(() => {
       const bypassError = noProxyError(patch.noProxy);
       if (bypassError) throw new Error(bypassError);
     }
+    if (patch.claudeProxyUrl !== undefined) {
+      const claudeProxyError = claudeProxyUrlError(patch.claudeProxyUrl);
+      if (claudeProxyError) throw new Error(claudeProxyError);
+    }
+    if (patch.claudeRequiredExitIP !== undefined) {
+      const requiredExitIP = normalizeClaudeRequiredExitIP(patch.claudeRequiredExitIP);
+      if (requiredExitIP && isIP(requiredExitIP) === 0) throw new Error('claude_required_exit_ip_invalid');
+    }
     if (patch.deviceIconOverrides !== undefined) normalizedPatch.deviceIconOverrides = require('./renderer/deviceIcons').normalizeDeviceIconOverrides(patch.deviceIconOverrides);
     if (patch.syncUploadIntervalMs !== undefined) normalizedPatch.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(patch.syncUploadIntervalMs, settings.syncUploadIntervalMs);
     Object.assign(normalizedPatch, normalizeDashboardPatch(patch, settings, process.platform));
@@ -7546,6 +7600,11 @@ app.whenReady().then(() => {
       // so the transport fails closed on it rather than silently going direct.
       proxyUrl: patch.proxyUrl !== undefined ? normalizeProxyUrl(patch.proxyUrl) : String(settings.proxyUrl || ''),
       noProxy: patch.noProxy !== undefined ? normalizeNoProxy(patch.noProxy) : String(settings.noProxy || ''),
+      claudeProxyUrl: patch.claudeProxyUrl !== undefined ? normalizeClaudeProxyUrl(patch.claudeProxyUrl) : String(settings.claudeProxyUrl || ''),
+      claudeRequiredExitIP: patch.claudeRequiredExitIP !== undefined
+        ? normalizeClaudeRequiredExitIP(patch.claudeRequiredExitIP)
+        : normalizeClaudeRequiredExitIP(settings.claudeRequiredExitIP),
+      claudeOutboundDisabled: parseBoolean(patch.claudeOutboundDisabled ?? settings.claudeOutboundDisabled, false),
       ...finalAccountSettings(patch, settings),
       customModelPricing: patch.customModelPricing !== undefined
         ? normalizeCustomPricingSetting(patch.customModelPricing)

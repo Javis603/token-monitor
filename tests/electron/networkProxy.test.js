@@ -7,8 +7,10 @@ const { MockAgent, getGlobalDispatcher, setGlobalDispatcher } = require('undici'
 
 const {
   AppProxyAgent,
+  claudeOutboundRouteForSettings,
   createDesktopHubFetch,
   createSessionProxyApplier,
+  effectiveClaudeProxy,
   networkProxySource,
   noProxyError,
   normalizeNoProxy,
@@ -17,7 +19,8 @@ const {
   proxyUrlError,
   sessionProxyConfig
 } = require('../../src/electron/networkProxy');
-const { resolveProxyConfig } = require('../../src/shared/outboundFetch');
+const { BLOCKING_PROXY_URL, isClaudeOutboundUrl } = require('../../src/shared/claudeExitIPGuard');
+const { createOutboundFetch, resetOutboundFetchCache, resolveProxyConfig } = require('../../src/shared/outboundFetch');
 
 test('desktop Hub requests keep local addresses direct and use the current route for remote requests', async () => {
   const calls = [];
@@ -338,4 +341,90 @@ test('an install without a proxy setting never touches the session', async () =>
   const applier = createSessionProxyApplier({ getSession: () => session, getConfig: () => null });
   assert.equal(await applier.apply(), false);
   assert.deepEqual(session.calls, []);
+});
+
+
+test('Claude outbound URL classification is limited to Anthropic and Claude hosts', () => {
+  for (const url of [
+    'https://api.anthropic.com/api/oauth/usage',
+    'https://console.anthropic.com/v1/oauth/token',
+    'https://claude.ai/api/organizations',
+    'https://sub.claude.ai/usage'
+  ]) assert.equal(isClaudeOutboundUrl(url), true, url);
+  for (const url of [
+    'https://example.com',
+    'https://anthropic.com.evil.example',
+    'https://notclaude.ai',
+    'http://100.64.0.10:17321/api/ingest'
+  ]) assert.equal(isClaudeOutboundUrl(url), false, url);
+});
+
+test('claudeProxyUrl is Claude-only and does not alter the ordinary app proxy route', () => {
+  const settings = {
+    proxyUrl: 'http://127.0.0.1:7000',
+    noProxy: '100.64.0.10',
+    claudeProxyUrl: 'http://127.0.0.1:7899'
+  };
+  const ordinary = outboundRouteForSettings(settings, {});
+  assert.equal(ordinary.env.http_proxy, 'http://127.0.0.1:7000');
+  assert.equal(ordinary.env.no_proxy, '100.64.0.10');
+
+  const claude = claudeOutboundRouteForSettings(settings, {});
+  assert.equal(claude.env.http_proxy, 'http://127.0.0.1:7899');
+  assert.equal(claude.env.https_proxy, 'http://127.0.0.1:7899');
+  // Claude bypasses are deliberately empty: a generic no_proxy entry must never
+  // turn Claude back into a direct connection.
+  assert.equal(claude.env.no_proxy, '');
+  assert.equal(effectiveClaudeProxy(settings, {}).url, 'http://127.0.0.1:7899');
+});
+
+test('an invalid Claude proxy route fails closed to the blocking proxy', () => {
+  const route = claudeOutboundRouteForSettings({ claudeProxyUrl: 'http://user:pass@127.0.0.1:7899' }, {});
+  assert.equal(route.env.http_proxy, BLOCKING_PROXY_URL);
+  assert.equal(route.env.https_proxy, BLOCKING_PROXY_URL);
+});
+
+function listen(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+  });
+}
+
+async function startRecordingProxy(t) {
+  const connects = [];
+  const proxy = http.createServer((_req, res) => res.writeHead(400).end());
+  proxy.on('connect', (req, socket) => {
+    connects.push(req.url);
+    socket.end('HTTP/1.1 502 Refused\r\n\r\n');
+  });
+  const port = await listen(proxy);
+  t.after(() => proxy.close());
+  return { url: `http://127.0.0.1:${port}`, connects };
+}
+
+test('the Claude route uses its own proxy even when the ordinary bypass list is a wildcard', async (t) => {
+  t.after(resetOutboundFetchCache);
+  const appProxy = await startRecordingProxy(t);
+  const claudeProxy = await startRecordingProxy(t);
+  const settings = {
+    proxyUrl: appProxy.url,
+    noProxy: '*',
+    claudeProxyUrl: claudeProxy.url
+  };
+
+  const claudeRoute = claudeOutboundRouteForSettings(settings, {});
+  await assert.rejects(createOutboundFetch(claudeRoute.env, claudeRoute.deps)('https://api.anthropic.com/api/oauth/usage', {
+    signal: AbortSignal.timeout(2000)
+  }));
+  assert.deepEqual(claudeProxy.connects, ['api.anthropic.com:443']);
+  assert.deepEqual(appProxy.connects, []);
+
+  const ordinaryRoute = outboundRouteForSettings(settings, {});
+  await assert.rejects(createOutboundFetch(ordinaryRoute.env, ordinaryRoute.deps)('https://direct-only.invalid/', {
+    signal: AbortSignal.timeout(2000)
+  }));
+  // The wildcard still applies to non-Claude traffic, so that request never reaches either proxy.
+  assert.deepEqual(appProxy.connects, []);
+  assert.deepEqual(claudeProxy.connects, ['api.anthropic.com:443']);
 });

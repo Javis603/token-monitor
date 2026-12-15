@@ -3,6 +3,13 @@
 const { BlockList, isIP } = require('node:net');
 const { Agent, Dispatcher, EnvHttpProxyAgent } = require('undici');
 const { cleanProxyUrl, resolveProxyConfig } = require('../shared/outboundFetch');
+const {
+  isClaudeOutboundUrl,
+  normalizeClaudeProxyUrl,
+  parseClaudeProxyUrl,
+  proxyEnvironmentForRoute,
+  resolveClaudeProxyRoute
+} = require('../shared/claudeExitIPGuard');
 
 /**
  * App-scoped proxy for the widget's outbound provider traffic (#988).
@@ -297,6 +304,33 @@ function effectiveAppProxy(settings = {}) {
   };
 }
 
+/** The Claude-only proxy override, or null when Claude follows the ordinary route. */
+function effectiveClaudeProxy(settings = {}, env = process.env) {
+  const route = resolveClaudeProxyRoute(settings, env);
+  return route.source === 'claude'
+    ? { url: route.proxyUrl, invalid: route.invalid, error: route.error }
+    : null;
+}
+
+function claudeProxyUrlError(value) {
+  return parseClaudeProxyUrl(value).error;
+}
+
+/**
+ * Node-side route for Claude traffic only. A configured claudeProxyUrl is a
+ * hard override: it deliberately ignores no_proxy so a bypass entry cannot turn
+ * Claude back into a direct connection. Without it, the existing app/env route
+ * is preserved unchanged.
+ */
+function claudeOutboundRouteForSettings(settings = {}, env = process.env) {
+  const route = resolveClaudeProxyRoute(settings, env);
+  if (route.source !== 'claude' && route.source !== 'app') return { env, deps: {} };
+  return {
+    env: proxyEnvironmentForRoute(route, env),
+    deps: { EnvHttpProxyAgent: AppProxyAgent }
+  };
+}
+
 /**
  * Where the widget's provider traffic is routed from, for the settings form.
  * `invalid` is a hand-edited settings.json value the form would have refused;
@@ -439,12 +473,17 @@ function createProxyReadyFetch(fetchImpl, ensureReady) {
 
 module.exports = {
   AppProxyAgent,
+  claudeOutboundRouteForSettings,
+  claudeProxyUrlError,
   createDesktopHubFetch,
   createProxyReadyFetch,
   createSessionProxyApplier,
   effectiveAppProxy,
+  effectiveClaudeProxy,
+  isClaudeOutboundUrl,
   isImplicitBypassHost,
   networkProxySource,
+  normalizeClaudeProxyUrl,
   noProxyError,
   normalizeNoProxy,
   normalizeProxyUrl,

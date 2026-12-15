@@ -617,6 +617,8 @@ Object.assign(els, {
   automaticAppUpdatesNote: document.getElementById('automaticAppUpdatesNote'),
   proxyUrlInput: document.getElementById('proxyUrlInput'),
   noProxyInput: document.getElementById('noProxyInput'),
+  claudeProxyUrlInput: document.getElementById('claudeProxyUrlInput'),
+  claudeRequiredExitIPInput: document.getElementById('claudeRequiredExitIPInput'),
   networkProxySource: document.getElementById('networkProxySource'),
   proxyUrlError: document.getElementById('proxyUrlError'),
   appUpdateLatest: document.getElementById('appUpdateLatest'),
@@ -1963,15 +1965,22 @@ function renderSettingsAppUpdateRow() {
 // revision lets a save that finishes after a newer edit leave that edit alone.
 const networkProxyDrafts = {
   proxyUrl: { revision: 0, dirty: false },
-  noProxy: { revision: 0, dirty: false }
+  noProxy: { revision: 0, dirty: false },
+  claudeProxyUrl: { revision: 0, dirty: false },
+  claudeRequiredExitIP: { revision: 0, dirty: false }
 };
 // The last refused save, kept until that field is edited again so the next
 // settings push does not wipe the reason off screen.
 let networkProxyError = null;
-const PROXY_SETTING_ERROR_CODES = ['proxy_invalid_url', 'proxy_unsupported_scheme', 'proxy_credentials_unsupported', 'proxy_bypass_unsupported', 'proxy_bypass_too_long'];
+const PROXY_SETTING_ERROR_CODES = ['proxy_invalid_url', 'proxy_unsupported_scheme', 'proxy_credentials_unsupported', 'proxy_bypass_unsupported', 'proxy_bypass_too_long', 'claude_required_exit_ip_invalid'];
 
 function networkProxyInput(field) {
-  return field === 'proxyUrl' ? els.proxyUrlInput : els.noProxyInput;
+  return {
+    proxyUrl: els.proxyUrlInput,
+    noProxy: els.noProxyInput,
+    claudeProxyUrl: els.claudeProxyUrlInput,
+    claudeRequiredExitIP: els.claudeRequiredExitIPInput
+  }[field];
 }
 
 function syncNetworkProxyControls() {
@@ -17060,6 +17069,10 @@ els.proxyUrlInput?.addEventListener('input', () => markNetworkProxyDraft('proxyU
 els.proxyUrlInput?.addEventListener('change', () => saveNetworkProxySetting('proxyUrl'));
 els.noProxyInput?.addEventListener('input', () => markNetworkProxyDraft('noProxy'));
 els.noProxyInput?.addEventListener('change', () => saveNetworkProxySetting('noProxy'));
+els.claudeProxyUrlInput?.addEventListener('input', () => markNetworkProxyDraft('claudeProxyUrl'));
+els.claudeProxyUrlInput?.addEventListener('change', () => saveNetworkProxySetting('claudeProxyUrl'));
+els.claudeRequiredExitIPInput?.addEventListener('input', () => markNetworkProxyDraft('claudeRequiredExitIP'));
+els.claudeRequiredExitIPInput?.addEventListener('change', () => saveNetworkProxySetting('claudeRequiredExitIP'));
 els.glassInput.addEventListener('change', saveAppearanceFromControls);
 els.blurInput.addEventListener('change', saveAppearanceFromControls);
 els.backgroundImageOpacityInput?.addEventListener('change', saveAppearanceFromControls);

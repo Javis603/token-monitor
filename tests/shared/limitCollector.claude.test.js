@@ -8,8 +8,35 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { aggregateLimits } = require('../../src/shared/limits/core');
-const { claudeCommandCandidates, claudeWebCookie, fetchClaudeLimits, mapClaudeCliUsageToProvider, mapClaudeUsageToProvider, normalizeClaudeWebCookieInput } = require('../../src/shared/limits/collector');
-const { listClaudeWebOrganizations, rankClaudeCredentialFiles, runClaudeAuthStatus, touchClaudeAuthPath, wslClaudeCredentialPaths } = require('../../src/shared/providers/claude/limits');
+const { claudeCommandCandidates, claudeWebCookie, fetchClaudeLimits: fetchClaudeLimitsRaw, mapClaudeCliUsageToProvider, mapClaudeUsageToProvider, normalizeClaudeWebCookieInput } = require('../../src/shared/limits/collector');
+const {
+  listClaudeWebOrganizations: listClaudeWebOrganizationsRaw,
+  rankClaudeCredentialFiles,
+  runClaudeAuthStatus: runClaudeAuthStatusRaw,
+  touchClaudeAuthPath: touchClaudeAuthPathRaw,
+  wslClaudeCredentialPaths
+} = require('../../src/shared/providers/claude/limits');
+
+// These cases mock Claude itself. The exit-IP lock has its own tests and must
+// not open a real probe from every fixture.
+function withoutClaudeExitGuard(deps = {}) {
+  return {
+    ...deps,
+    claudeGuardSettings: { claudeRequiredExitIP: 'off', ...(deps.claudeGuardSettings || {}) }
+  };
+}
+function fetchClaudeLimits(options, deps) {
+  return fetchClaudeLimitsRaw(options, withoutClaudeExitGuard(deps));
+}
+function listClaudeWebOrganizations(cookie, deps) {
+  return listClaudeWebOrganizationsRaw(cookie, withoutClaudeExitGuard(deps));
+}
+function runClaudeAuthStatus(deps) {
+  return runClaudeAuthStatusRaw(withoutClaudeExitGuard(deps));
+}
+function touchClaudeAuthPath(deps) {
+  return touchClaudeAuthPathRaw(withoutClaudeExitGuard(deps));
+}
 const { claudeProbeDir } = require('../../src/shared/providers/claude/probe');
 const probeTempRoot = process.platform === 'win32' ? os.homedir() : os.tmpdir();
 

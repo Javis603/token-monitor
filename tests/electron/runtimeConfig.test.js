@@ -199,7 +199,10 @@ test('diagnostic configuration projects effective normalized values without cred
     limitsRefreshMode: 'fixed',
     limitsRefreshMs: 5 * 60 * 1000,
     networkProxySource: 'system',
-    claudeCliFallbackEnabled: true
+    claudeCliFallbackEnabled: true,
+    claudeProxyUrl: '',
+    claudeRequiredExitIP: '',
+    claudeOutboundDisabled: false
   });
   assert.equal(JSON.stringify(configuration).includes('secret'), false);
 });

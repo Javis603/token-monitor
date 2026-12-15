@@ -34,6 +34,7 @@ const {
 } = require('../shared/usage/sessionUsageArchiveStore');
 const { projectDailySessionPeriods } = require('../shared/usage/usageTransform');
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
+const { createClaudeRoutedFetch } = require('../shared/claudeExitIPGuard');
 
 loadDotEnv();
 // Direct source launches also claim the lock. The CLI already holds it
@@ -308,15 +309,23 @@ async function main() {
     onRecord: dashboard?.record,
     onError: reportError
   };
+  const agentDeps = {
+    deviceRuntimeDeps: {
+      limitsDeps: {
+        fetch: createClaudeRoutedFetch(process.env, { settings: limitsOptions }),
+        claudeGuardSettings: limitsOptions
+      }
+    }
+  };
   if (once) {
     try {
-      await runAgentOnce(runtimeOptions);
+      await runAgentOnce(runtimeOptions, agentDeps);
     } finally {
       sessionUsageArchiveStore?.close();
     }
     return;
   }
-  runtimeHandle = runAgent(runtimeOptions);
+  runtimeHandle = runAgent(runtimeOptions, agentDeps);
 }
 
 main().catch(async (error) => {

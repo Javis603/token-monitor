@@ -53,7 +53,7 @@ function createElectronNetFetch(net) {
 function createElectronLimitsFetch({ net, env = process.env, getRoute = () => ({ env, deps: {} }) } = {}) {
   const netFetch = createElectronNetFetch(net);
   return async function electronLimitsFetch(input, init) {
-    const route = getRoute();
+    const route = getRoute(input);
     const proxy = resolveProxyConfig(route.env);
     const transport = proxy.httpProxy || proxy.httpsProxy ? createOutboundFetch(route.env, route.deps || {}) : netFetch;
     return transport(input, init);

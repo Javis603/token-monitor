@@ -71,6 +71,9 @@ const LIMITS_RECONFIGURE_KEYS = Object.freeze([
   'cursorManualAccountIds',
   'opencodeLocalLimitsEnabled',
   'claudeCliFallbackEnabled',
+  'claudeProxyUrl',
+  'claudeRequiredExitIP',
+  'claudeOutboundDisabled',
   'antigravityQuotaSource'
 ]);
 const SINK_STRUCTURAL_KEYS = Object.freeze(['syncUploadIntervalMs']);
@@ -152,6 +155,9 @@ function limitsConfigFromSettings(settings = {}, context = {}) {
     limitsRefreshMs: normalizeLimitsRefreshMs(settings.limitsRefreshMs),
     claudePrepaidBalanceEnabled: settings.claudePrepaidBalanceEnabled !== false,
     claudeCliFallbackEnabled: settings.claudeCliFallbackEnabled !== false,
+    claudeProxyUrl: String(settings.claudeProxyUrl || '').trim(),
+    claudeRequiredExitIP: String(settings.claudeRequiredExitIP || '').trim(),
+    claudeOutboundDisabled: settings.claudeOutboundDisabled === true,
     antigravityQuotaSource: normalizeAntigravityQuotaSource(settings.antigravityQuotaSource),
     opencodeLocalLimitsEnabled: settings.opencodeLocalLimitsEnabled === true,
     opencodeAmbientEnabled: settings.opencodeAmbientEnabled !== false,
@@ -226,7 +232,10 @@ function diagnosticConfigurationFromSettings(settings = {}, context = {}) {
     limitsRefreshMode: limits.limitsRefreshMode,
     limitsRefreshMs: limits.limitsRefreshMs,
     networkProxySource: networkProxySource(settings, context.limits?.env),
-    claudeCliFallbackEnabled: limits.claudeCliFallbackEnabled
+    claudeCliFallbackEnabled: limits.claudeCliFallbackEnabled,
+    claudeProxyUrl: limits.claudeProxyUrl,
+    claudeRequiredExitIP: limits.claudeRequiredExitIP,
+    claudeOutboundDisabled: limits.claudeOutboundDisabled
   };
 }
 

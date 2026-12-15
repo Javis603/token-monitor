@@ -270,6 +270,9 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     automaticAppUpdates: false,
     proxyUrl: '',
     noProxy: '',
+    claudeProxyUrl: '',
+    claudeRequiredExitIP: '',
+    claudeOutboundDisabled: false,
     language: 'auto',
     ...accountSettings.initialAccountSettings(env),
     appUpdate: {

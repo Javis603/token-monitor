@@ -76,9 +76,10 @@ for (const proxyUrl of ['http://127.0.0.1:7897', 'socks5://invalid']) {
     const h = harness({ proxyUrl }, () => pending.promise);
     const startupApply = h.apply();
     const runtime = createLimitsRuntime({
-      limitProviders: ['claude'], claudeWebCookie: 'sessionKey=sk-ant-synthetic-test-only', claudePrepaidBalanceEnabled: false
+      limitProviders: ['claude'], claudeWebCookie: 'sessionKey=sk-ant-synthetic-test-only', claudePrepaidBalanceEnabled: false, claudeCliFallbackEnabled: false
     }, {
-      autoStart: false, autoRetry: false, env: {},
+      autoStart: false, autoRetry: false, env: {}, platform: 'linux',
+      claudeGuardSettings: { claudeRequiredExitIP: 'off' },
       claudeWebFetch: vm.runInContext('electronClaudeWebFetch', h.context),
       fetch: h.limits(), providerRuntimeState: new Map()
     });
@@ -101,9 +102,10 @@ for (const proxyUrl of ['http://127.0.0.1:7897', 'socks5://invalid']) {
     const h = harness({ proxyUrl }, () => failing ? pending.promise : undefined);
     const startupApply = h.apply();
     const runtime = createLimitsRuntime({
-      limitProviders: ['claude'], claudeWebCookie: 'sessionKey=sk-ant-synthetic-test-only', claudePrepaidBalanceEnabled: false
+      limitProviders: ['claude'], claudeWebCookie: 'sessionKey=sk-ant-synthetic-test-only', claudePrepaidBalanceEnabled: false, claudeCliFallbackEnabled: false
     }, {
-      autoStart: false, autoRetry: false, env: {},
+      autoStart: false, autoRetry: false, env: {}, platform: 'linux',
+      claudeGuardSettings: { claudeRequiredExitIP: 'off' },
       claudeWebFetch: vm.runInContext('electronClaudeWebFetch', h.context), fetch: h.limits(),
       providerRuntimeState: new Map()
     });
