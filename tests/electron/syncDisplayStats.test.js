@@ -332,6 +332,79 @@ test('composeLocalSyncStats withholds daily detail that outcounts its history po
     'absent history cannot contradict the detail');
 });
 
+test('a complete collector payload survives the truncated daily preview', () => {
+  // The producer covers 30 past days plus Today — 31 date keys — while the
+  // preview retains at most 30 daily rows, so every complete upload leaves its
+  // oldest day without a displayed point. That truncation is not a mismatch:
+  // the detail stays attached, and only a displayed point can still withhold it.
+  const keys = Array.from({ length: 31 }, (_, i) => {
+    const day = new Date(Date.UTC(2026, 11, 8));
+    day.setUTCDate(day.getUTCDate() - i);
+    return day.toISOString().slice(0, 10);
+  });
+  const dayTokens = new Map(keys.map((key, index) => [key, 10 + index]));
+  const detail = Object.fromEntries(keys.map((key) => [key, {
+    totalTokens: dayTokens.get(key),
+    clients: { codex: dayTokens.get(key) },
+    sessions: { [`codex:${key}`]: { client: 'codex', sessionId: key, totalTokens: dayTokens.get(key), sessionEntry: 't3' } }
+  }]));
+  const monthSum = (month) => [...dayTokens]
+    .filter(([key]) => key.startsWith(`${month}-`))
+    .reduce((sum, [, tokens]) => sum + tokens, 0);
+  const hubStats = aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z'));
+  hubStats.historyPreview = {
+    daily: keys.slice(0, 30).map((key) => ({ date: key, tokens: dayTokens.get(key), cost: 0, activeTimeMs: 0 })),
+    monthly: [
+      { month: '2026-12', tokens: monthSum('2026-12'), cost: 0, activeTimeMs: 0 },
+      { month: '2026-11', tokens: monthSum('2026-11'), cost: 0, activeTimeMs: 0 }
+    ],
+    summary: {}
+  };
+  const local = device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: detail
+  });
+  const kept = composeLocalSyncStats(hubStats, local, { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(kept.dailySessionPeriods['2026-11-08'].sessions['codex:2026-11-08'].sessionEntry, 't3',
+    'the truncated oldest day does not invalidate a complete payload');
+
+  // An overcounted displayed day still withholds the whole detail.
+  const overcounting = {
+    ...detail,
+    '2026-12-05': {
+      ...detail['2026-12-05'],
+      totalTokens: 9999,
+      sessions: { 'codex:2026-12-05': { client: 'codex', sessionId: '2026-12-05', totalTokens: 9999, sessionEntry: 't3' } }
+    }
+  };
+  const rejected = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: overcounting
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(rejected.dailySessionPeriods, undefined,
+    'a displayed point the detail outcounts still withholds the payload');
+
+  // So does an overcounted displayed month.
+  const shrunk = {
+    ...hubStats,
+    historyPreview: {
+      ...hubStats.historyPreview,
+      monthly: hubStats.historyPreview.monthly.map((point) => (
+        point.month === '2026-11' ? { ...point, tokens: point.tokens - 1 } : point))
+    }
+  };
+  const monthRejected = composeLocalSyncStats(shrunk, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: detail
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(monthRejected.dailySessionPeriods, undefined,
+    'a displayed month the detail outcounts still withholds the payload');
+});
+
 test('the local cold-start presentation restores native views from the anchor seed', () => {
   const nativeSessions = { today: { session: { client: 'codex', totalTokens: 0, tokenDataUnavailable: true } }, month: {}, allTime: {} };
   const nativeProjects = { today: { project: { label: 'Project', tokens: 25 } }, month: {}, allTime: {} };

@@ -214,6 +214,10 @@ function withoutAllTimeSessions(record) {
 // a difference the unknown bucket cannot reconcile — so incompatible detail
 // stays withheld until matching history arrives. Detail the observations agree
 // on (equal or undercounting, which the unknown bucket absorbs) stays attached.
+// Only displayed points can be contradicted: the preview truncates the daily
+// curve to its most recent rows while the detail covers one day more, so the
+// oldest covered day has no point to compare against, and the renderer never
+// reads detail for a day or month it does not plot.
 function dailyDetailFitsHistory(stats) {
   const days = stats?.dailySessionPeriods;
   const preview = stats?.historyPreview;
@@ -234,12 +238,12 @@ function dailyDetailFitsHistory(stats) {
     for (const row of Object.values(period?.sessions || {})) {
       sum += Math.max(0, Number(row?.totalTokens) || 0);
     }
-    if (!daily.has(key) || sum > daily.get(key)) return false;
+    if (daily.has(key) && sum > daily.get(key)) return false;
     const month = key.slice(0, 7);
     monthDetail.set(month, (monthDetail.get(month) || 0) + sum);
   }
   for (const [month, sum] of monthDetail) {
-    if (!monthly.has(month) || sum > monthly.get(month)) return false;
+    if (monthly.has(month) && sum > monthly.get(month)) return false;
   }
   return true;
 }
