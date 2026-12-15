@@ -1,7 +1,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
+const sqlite = require('node:sqlite');
 
 const { collectUsageOnce: collectUsage, localTodayKey, startCollector } = require('../../src/shared/collector');
 const { emptyPeriod } = require('../../src/shared/usage');
@@ -300,4 +304,83 @@ test('wslStatus disabled when wslScanEnabled is false (no scan run)', async () =
   });
   assert.equal(called, 0);
   assert.deepEqual(summary.wslStatus, { state: 'disabled', detected: [], withData: [] });
+});
+
+test('a WSL refresh keeps held attribution when the WSL catalog goes unavailable', async (t) => {
+  // WSL rows decorate against the WSL home's own catalog, so the fixture mounts
+  // a real one under a plain directory; the scan is stubbed at collectWslUsage
+  // and calls the real decoration hook the collector supplies.
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-restore-'));
+  t.after(() => fs.rmSync(host, { recursive: true, force: true }));
+  const wslHome = path.join(host, 'wsl-home');
+  const statePath = path.join(wslHome, '.t3', 'userdata', 'statev2.sqlite');
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  const seedCatalog = (claims) => {
+    const db = new sqlite.DatabaseSync(statePath);
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+      CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+    `);
+    for (const [threadId, providerId, nativeId] of claims) {
+      db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)')
+        .run(threadId, 'New thread', JSON.stringify({ lineage: { parentThreadId: null, relationshipToParent: null } }));
+      db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?)')
+        .run(providerId, threadId, 'codex', JSON.stringify({ nativeThreadRef: { nativeId, driver: 'codex', strength: 'strong' } }));
+    }
+    db.close();
+  };
+  seedCatalog([['app-thread', 'p1', 'wsl-s1']]);
+
+  const wslRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = 9;
+    period.clients = { codex: 9 };
+    period.sessions = { 'codex:wsl-s1': { client: 'codex', sessionId: 'wsl-s1', totalTokens: 9 } };
+    return period;
+  };
+  let captured = null;
+  const base = {
+    clients: 'codex,claude',
+    platform: 'win32',
+    allTimeSince: '2025-01-01',
+    commandTimeoutMs: 1000,
+    deviceId: 'dev1',
+    limitsEnabled: false,
+    historyEnabled: false,
+    runTokscale: windowsTokscale,
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: wslRow(), month: wslRow(), allTime: wslRow() };
+      // The real decoration hook, scoped to the WSL home's own catalog.
+      options.decoratePeriods(bundle, wslHome);
+      return { bundle, detected: ['codex'] };
+    },
+    onAnchorComputed: (x) => { captured = x; }
+  };
+
+  // The WSL catalog binds the session, so the fresh scan establishes t3.
+  const first = await collectUsageOnce(base);
+  assert.equal(first.today.sessions['codex:wsl-s1'].sessionEntry, 't3');
+  const wslAnchor = captured.wslBundle;
+
+  // The WSL catalog disappears: the fresh scan derives nothing, and the frozen
+  // bundle's confirmed entry rides back instead of publishing Unknown and
+  // replacing the anchor that held it.
+  fs.rmSync(statePath);
+  const unavailable = await collectUsageOnce({ ...base, wslAnchor, refreshWsl: true });
+  assert.equal(unavailable.today.sessions['codex:wsl-s1'].sessionEntry, 't3',
+    'the held WSL entry survives an unavailable WSL catalog');
+  assert.equal(captured.wslBundle.today.sessions['codex:wsl-s1'].sessionEntry, 't3',
+    'the refreshed WSL anchor keeps the held entry');
+
+  // A verified conflict read by the WSL pass itself still clears the entry.
+  seedCatalog([['thread-a', 'pa', 'wsl-s1'], ['thread-b', 'pb', 'wsl-s1']]);
+  const conflict = await collectUsageOnce({ ...base, wslAnchor: captured.wslBundle, refreshWsl: true });
+  assert.equal(conflict.today.sessions['codex:wsl-s1'].sessionEntry, undefined,
+    'the WSL pass owns its verified conflicts');
+  assert.equal(captured.wslBundle.today.sessions['codex:wsl-s1']?.sessionEntry, undefined,
+    'the refreshed WSL anchor does not resurrect the revoked entry');
 });

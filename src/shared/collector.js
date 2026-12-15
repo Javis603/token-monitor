@@ -1723,6 +1723,36 @@ async function collectUsageOnce(options) {
   let wslBundle = emptyWslBundle();
   let wslDetected = [];
   if (normalizedClients && options.wslScanEnabled === true) {
+    // WSL rows decorate against the WSL homes' own catalog, so the revocations
+    // this tick records are WSL-local: the frozen WSL bundle restores a held
+    // entry only where the WSL pass itself did not revoke it, and a host row
+    // with the same key never witnesses for WSL.
+    const wslEntryRevokedKeys = new Set();
+    const decorateWslPeriods = (periods, home) => applySessionMetadata(periods, home, {
+      scopedHome: true,
+      resolveProjects: projectsEnabled,
+      metadataCache: new Map(),
+      revokedT3ThreadKeys: new Set(),
+      entryRevokedKeys: wslEntryRevokedKeys
+    });
+    // Fill-only on purpose: a conclusive WSL read derives the row's own entry,
+    // so only a row the WSL catalog left unanswered receives the frozen
+    // bundle's value back — an interval refresh that cannot read the catalog
+    // must not publish Unknown over a confirmed entry and replace the anchor
+    // that held it.
+    const restoreWslHeldEntries = (fresh) => {
+      const prior = options.wslAnchor;
+      if (!fresh || !prior) return;
+      for (const period of [fresh.today, fresh.month, fresh.allTime]) {
+        for (const [key, row] of Object.entries(period?.sessions || {})) {
+          if (!row || row.sessionEntry || wslEntryRevokedKeys.has(key)) continue;
+          const held = prior.today?.sessions?.[key]?.sessionEntry
+            ?? prior.month?.sessions?.[key]?.sessionEntry
+            ?? prior.allTime?.sessions?.[key]?.sessionEntry;
+          if (held) row.sessionEntry = held;
+        }
+      }
+    };
     if (options.refreshWsl) {
       const wslResult = await collectWsl({
         clients: normalizedClients,
@@ -1733,10 +1763,11 @@ async function collectUsageOnce(options) {
         signal: options.signal,
         runTokscale: runTokscaleFn,
         logger: options.logger,
-        decoratePeriods: (periods, home) => applySessionMetadata(periods, home, { scopedHome: true, resolveProjects: projectsEnabled })
+        decoratePeriods: decorateWslPeriods
       });
       wslBundle = wslResult.bundle;
       wslDetected = wslResult.detected;
+      restoreWslHeldEntries(wslBundle);
     } else if (options.wslAnchor) {
       wslBundle = options.wslAnchor;
     } else if (!anchorUsed) {
@@ -1749,10 +1780,11 @@ async function collectUsageOnce(options) {
         signal: options.signal,
         runTokscale: runTokscaleFn,
         logger: options.logger,
-        decoratePeriods: (periods, home) => applySessionMetadata(periods, home, { scopedHome: true, resolveProjects: projectsEnabled })
+        decoratePeriods: decorateWslPeriods
       });
       wslBundle = wslResult.bundle;
       wslDetected = wslResult.detected;
+      restoreWslHeldEntries(wslBundle);
     }
   }
   // The host periods are already normalized. Re-normalizing them here walked
