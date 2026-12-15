@@ -372,7 +372,9 @@ for (const [mode, start, label] of [
     assert.equal(usage.watchTriggersCollection, true);
     assert.equal(usage.intervalRequiresActivity, false);
     assert.equal(usage.weekStartsOn, local ? 0 : 1);
-    assert.equal(usage.dailySessionSyncEnabled, mode === 'client' || mode === 'host');
+    // Local opts into the daily-session detail without the sync week start;
+    // only iCloud keeps it off.
+    assert.equal(usage.dailySessionSyncEnabled, mode !== 'icloud');
     assert.equal(usage.dailyHistoryArchiveEnabled, false);
     assert.equal(usage.dailyHistoryArchiveWriteEnabled, undefined);
     assert.equal(Boolean(options.progressive), local);
