@@ -1189,6 +1189,10 @@ test('a repricing rebuild recognizes the conclusive unbind without the frozen an
     clients: 'codex',
     homeDir: home,
     env: {},
+    // The test needs only the in-memory anchor: persistence would read and
+    // overwrite the developer's real collector-anchor.json, because the
+    // anchor path comes from the shared data dir, not from homeDir.
+    anchorPersistenceEnabled: false,
     osInfo: {},
     now: new Date(2026, 10, 25, 12, 0, 0),
     projectsEnabled: false,
@@ -1236,8 +1240,10 @@ test('a repricing rebuild recognizes the conclusive unbind without the frozen an
   unbindDb.prepare("DELETE FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id = 'p1'").run();
   unbindDb.close();
   failNextScan = true;
-  try { await handle.tick('manual'); } catch (_) { /* the fixture fails the first rebuild */ }
+  assert.equal(await handle.tick('manual'), false, 'the failed rebuild reports an unsuccessful tick');
+  assert.equal(updates.length, 1, 'the failed rebuild publishes no update');
   assert.ok(await handle.tick('manual'), 'the retry must succeed');
+  assert.equal(updates.length, 2, 'the retry publishes the rebuilt update');
   const rebuilt = updates.at(-1);
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(rebuilt[period].sessions['codex:bound-native'].sessionEntry, 'codex-cli',
@@ -2357,9 +2363,28 @@ test('a corrupt persisted row entry cannot erase frozen-row attribution across a
   // The restart's full scan omits the session entirely.
   sessions.length = 0;
   const restartUpdates = [];
-  handle = startCollector(collectorOptions(restartUpdates));
+  const restartOptions = collectorOptions(restartUpdates);
+  const restartWindows = [];
+  const restartWindowsScan = restartOptions.runTokscaleWindows;
+  restartOptions.runTokscaleWindows = async ({ windows }) => {
+    restartWindows.push(...windows.map(({ name }) => name));
+    return restartWindowsScan({ windows });
+  };
+  // Only the anchor-trust window takes the injected clock; loop() judges the
+  // saved fullScanAt with the wall clock. Pin it past the fixture's noon so
+  // the restart takes the full-scan path on any day this test runs — a wall
+  // clock inside the fixture hour would run Today-only and never exercise
+  // the intended rebuild.
+  const realNow = Date.now;
+  Date.now = () => new Date(2026, 10, 25, 12, 30, 0).getTime();
+  t.after(() => {
+    Date.now = realNow;
+  });
+  handle = startCollector(restartOptions);
   for (let attempt = 0; attempt < 200 && !restartUpdates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(restartUpdates.length, 1);
+  assert.ok(restartWindows.includes('month'),
+    'the restart takes the full-scan path and rescans the month window');
   const restarted = restartUpdates.at(-1);
   assert.equal(restarted.today.sessions['antigravity:conv-a'], undefined,
     'the scan omits the session, so no served row carries it');
