@@ -213,6 +213,7 @@ function createFixture(options = {}) {
     rememberLimitHistoryWindow: options.rememberLimitHistoryWindow,
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
+    onCardPageLoaded: options.onCardPageLoaded,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
     cardSpring: options.cardSpring,
     isFullScreen: options.isFullScreen,
@@ -272,28 +273,36 @@ function createFixture(options = {}) {
 
 test('a fixed rail loads its auxiliary pages on demand and keeps them across visits', t => {
   const advance = mockDockClock(t);
-  const fixture = createFixture({ canRefreshLimits: () => true });
+  const loaded = [];
+  const fixture = createFixture({ canRefreshLimits: () => true, onCardPageLoaded: id => loaded.push(id) });
   t.after(() => fixture.controller.stop());
   const { controller, screen, windowFor } = fixture;
   const rail = windowFor('rail'), bubble = windowFor('bubble'), peek = windowFor('peek');
+  bubble.webContents.getProcessId = () => 17;
   const loads = () => [rail, peek, bubble].map(win => win.loads || 0);
   controller.setAppearance({ language: 'ja' });
   controller.sync();
   advance(1000);
   assert.deepEqual(loads(), [1, 0, 0]);
+  assert.deepEqual(loaded, []);
   const point = { x: rail.bounds.x + 30, y: rail.bounds.y + 45 };
   screen.point = point;
   advance(80);
   assert.deepEqual(loads(), [1, 1, 1], 'start loading during hover intent');
+  assert.deepEqual(loaded, [17]);
+  assert.equal(controller.isInteracting(), true, 'the hover delay is part of the interaction');
   assert.equal(sentPayload(bubble, 'bubble').cell, null);
   advance(300);
   assert.equal(sentPayload(bubble, 'bubble').cell.id, 'claude');
   assert.equal(sentPayload(bubble, 'bubble').appearance.language, 'ja');
   screen.point = { x: 100, y: 100 };
   advance(1000);
+  assert.equal(controller.isInteracting(), false);
   screen.point = point;
   advance(400);
   assert.deepEqual(loads(), [1, 1, 1]);
+  assert.equal(controller.isInteracting(), true);
+  assert.deepEqual(loaded, [17], 'reopening a warm page does not request another trim');
 });
 
 test('a forwarded move warms the card only over the rail and cannot open it on its own', t => {

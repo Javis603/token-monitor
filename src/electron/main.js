@@ -1123,6 +1123,7 @@ let mainWindowHibernateTimer = null;
 let mainWindowHibernated = false;
 let mainWindowPopoverReveal = null;
 let screenUiSuspended = false;
+const pendingDockTrims = new Set();
 
 function supportsMainWindowHibernate() {
   // Windows keeps a WebContentsView across BaseWindow replacements. Its
@@ -1151,6 +1152,19 @@ function trimHibernatedRenderer(processId) {
   }
 }
 
+// A deferred card can load after the widget's one-time trim. Keep the page
+// ready for repeat visits and release unused resources on a quiet pass.
+function dockCardPageLoaded(processId) {
+  if (mainWindowHibernated && !screenUiSuspended && processId > 0) pendingDockTrims.add(processId);
+}
+
+function trimIdleDockRenderers() {
+  if (!pendingDockTrims.size || !mainWindowHibernated || screenUiSuspended) return;
+  if (edgeDockController?.isInteracting() || notchController?.isInteracting() || hasDependentAppWindow()) return;
+  for (const processId of pendingDockTrims) trimHibernatedRenderer(processId);
+  pendingDockTrims.clear();
+}
+
 function cancelMainWindowHibernate() {
   clearTimeout(mainWindowHibernateTimer);
   mainWindowHibernateTimer = null;
@@ -1158,6 +1172,7 @@ function cancelMainWindowHibernate() {
 
 function hibernateMainWindow() {
   cancelMainWindowHibernate();
+  pendingDockTrims.clear();
   const win = mainWindow;
   mainWindowHibernated = true;
   mainWindowPopoverReveal = null;
@@ -5020,6 +5035,7 @@ function pushNotchCells({ stats, options, buildCells }) {
 function ensureEdgeDockController() {
   if (edgeDockController) return edgeDockController;
   edgeDockController = createEdgeDockController({
+    onCardPageLoaded: supportsMainWindowHibernate() ? dockCardPageLoaded : undefined,
     windowsBackdrop: process.platform === 'win32'
       ? createWindowsDockBackdrop({ app, screen, logger: (message) => console.log(message) }) : null,
     BrowserWindow,
@@ -7244,7 +7260,10 @@ app.whenReady().then(() => {
   createWindow();
   idleHeapCollector = createIdleHeapCollector({
     isIdle: appIsIdleForHeapCollection,
-    collectRenderers: collectIdleRendererHeaps
+    collectRenderers() {
+      trimIdleDockRenderers();
+      return collectIdleRendererHeaps();
+    }
   });
   idleHeapCollector.start();
   syncLoginItemSettingFromOs();

@@ -214,6 +214,7 @@ function createEdgeDockController(deps) {
       for (const { dock } of docks.values()) dock.notifyHistoryChanged();
     },
     isRunning: () => docks.size > 0,
+    isInteracting: () => [...docks.values()].some(({ dock }) => dock.isInteracting()),
     limitsVisible: () => [...docks.values()].some(({ dock }) => dock.limitsVisible()),
     owns: (win) => [...docks.values()].some(({ dock }) => dock.owns(win)),
     webSurface(host) {
@@ -257,6 +258,7 @@ function createDisplayDock(deps, fixedDisplay) {
     cardSpring = CARD_SPRING,
     onPlacementChange,
     onWebSurfaceChanged = () => {},
+    onCardPageLoaded,
     applyShapeMask,
     installNonActivatingInput = () => {},
     keepStationaryAcrossSpaces = () => false,
@@ -921,6 +923,11 @@ function createDisplayDock(deps, fixedDisplay) {
       win.webContents.setZoomMode('isolated');
       win.webContents.setZoomFactor(surface === 'bubble' ? bubbleScale() : dockScale());
     });
+    if (surface === 'bubble' && onCardPageLoaded) {
+      win.webContents.once('did-finish-load', () => {
+        if (windows.bubble === win) onCardPageLoaded(win.webContents.getProcessId());
+      });
+    }
     win.webContents.on('did-finish-load', () => {
       // A shared renderer can retain an opaque background after navigation.
       // Windows exposes the full canvas while the card's native clip is lifted.
@@ -2194,6 +2201,8 @@ function createDisplayDock(deps, fixedDisplay) {
       }
     },
     limitsVisible: () => running && (alwaysVisible() || railVisible || bubbleVisible),
+    isInteracting: () => Boolean(drag || railMotion || railUnfurl || pointerOnRail || refreshHovered
+      || bubbleCell !== null || !surfaceHidden.bubble),
     webSurface: (host) => {
       const kind = ['rail', 'bubble'].find(key => windows[key]?.webContents === host);
       return kind ? { kind, visible: running && !drag && visibleTargets[kind] === true && (kind === 'rail' ? railVisible : bubbleVisible) } : null;
