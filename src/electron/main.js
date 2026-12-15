@@ -350,7 +350,8 @@ const {
   composeLocalSyncSummary,
   projectLocalActivity,
   localActivityPatch,
-  localSnapshotReplay
+  localSnapshotReplay,
+  localDisplayRecord
 } = require('./syncDisplayStats');
 const {
   createRendererSnapshots,
@@ -3144,13 +3145,14 @@ async function startIcloudCollector() {
       return;
     }
     const sink = {
+      readOnlyPeriods: true,
       async enqueue(summary) {
         seedInitialLimitProviders(summary);
         const visibleSummary = {
           ...summary,
           syncUploadIntervalMs: 0
         };
-        lastCollectedDevice = { ...visibleSummary, receivedAt: new Date().toISOString() };
+        lastCollectedDevice = localDisplayRecord(visibleSummary);
         const retiredDeviceIds = settings.icloudRetiredDeviceIds || [];
         const written = await runtime.writeDevice(visibleSummary, { retiredDeviceIds });
         if (written && icloudRequestIsCurrent() && settings.deviceId === visibleSummary.deviceId) {
@@ -3210,13 +3212,14 @@ function startSyncCollector() {
     onError: (error) => console.log(`[sync-collector] post failed: ${error.message}`)
   });
   const sink = {
+    readOnlyPeriods: true,
     async enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
       const visibleSummary = {
         ...summary,
         syncUploadIntervalMs: syncUploadIntervalMs()
       };
-      lastCollectedDevice = { ...visibleSummary, receivedAt: new Date().toISOString() };
+      lastCollectedDevice = localDisplayRecord(visibleSummary);
       requestSyncDisplayStats({
         reason: 'local',
         at: new Date().toISOString(),
@@ -3239,10 +3242,11 @@ function startSyncCollector() {
 function startHostCollector() {
   stopSyncCollector();
   const sink = {
+    readOnlyPeriods: true,
     enqueue(summary) {
       seedInitialLimitProviders(summary);
       const visibleSummary = summary;
-      lastCollectedDevice = { ...visibleSummary, receivedAt: new Date().toISOString() };
+      lastCollectedDevice = localDisplayRecord(visibleSummary);
       if (!embeddedHub) return;
       const handle = embeddedHub;
       const uploadIdentity = getSyncContentRuntime().status().identity;

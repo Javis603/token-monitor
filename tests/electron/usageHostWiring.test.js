@@ -308,6 +308,7 @@ function collectorHarness(hubMode) {
   const runtime = {};
   const cloud = { getStatus() {}, async start() {}, async stop() { events.push('cloud-stop'); } };
   const context = {
+    ...require('../../src/electron/syncDisplayStats'),
     console: { log: message => events.push(message) },
     process: { platform: 'darwin' }, app: { getPath: () => '/fixture' }, path,
     settings: { collectionMode: 'live', collectionIntervalMs: 300000, hubMode, deviceId: 'fixture', icloudWriterId: 'fixture', sessionUsageArchiveEnabled: false },
@@ -377,6 +378,7 @@ for (const [mode, start, label] of [
     assert.equal(typeof options.onColdPreview === 'function', local);
     assert.equal(typeof options.onRecord === 'function', local);
     assert.equal(typeof options.sink?.enqueue === 'function', !local);
+    if (!local) assert.equal(options.sink.readOnlyPeriods, true);
     if (local) {
       assert.equal(context.seed.options, usage);
       assert.equal(context.seed.owner, 'owner');
@@ -392,8 +394,8 @@ test('the desktop collector delivers its device record to the configured destina
     const { context, events, cloud } = collectorHarness(mode);
     context.seedInitialLimitProviders = () => {};
     context.requestSyncDisplayStats = () => {};
-    context.createSyncUploadScheduler = () => ({ enqueue: record => events.push(['client', record.deviceId]) });
-    context.embeddedHub = { hub: { ingest: ({ summary }) => events.push(['host', summary.deviceId]) } };
+    context.createSyncUploadScheduler = () => ({ enqueue: record => events.push(['client', record]) });
+    context.embeddedHub = { hub: { ingest: ({ summary }) => events.push(['host', summary]) } };
     context.settings.lastPostedDeviceId = 'fixture';
     context.syncContentContext = () => ({ deviceId: 'fixture' });
     context.sameDestination = () => true;
@@ -401,12 +403,19 @@ test('the desktop collector delivers its device record to the configured destina
       status: () => ({ identity: 'fixture' }),
       prepareUpload: async () => ({ identity: 'fixture', signal: { aborted: false } })
     });
-    cloud.writeDevice = async record => events.push(['icloud', record.deviceId]);
+    cloud.writeDevice = async record => events.push(['icloud', record]);
     await context[start]();
-    await context.options.sink.enqueue({ deviceId: 'fixture' });
+    const dailySessionPeriods = { '2026-01-01': { totalTokens: 7 } };
+    const nativeRanges = { week: { totalTokens: 7 } };
+    await context.options.sink.enqueue({ deviceId: 'fixture', dailySessionPeriods, nativeRanges });
     // Host enqueue starts asynchronous upload preparation and returns immediately.
     if (mode === 'host') await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(events.at(-1), [mode, 'fixture']);
+    const [destination, record] = events.at(-1);
+    assert.equal(destination, mode);
+    assert.equal(record.deviceId, 'fixture');
+    assert.equal(record.dailySessionPeriods, dailySessionPeriods);
+    assert.equal(context.lastCollectedDevice.nativeRanges, nativeRanges);
+    assert.equal(Object.hasOwn(context.lastCollectedDevice, 'dailySessionPeriods'), false);
     if (mode === 'icloud') assert.equal(context.lastCollectedDevice.syncUploadIntervalMs, 0);
   }
 });
