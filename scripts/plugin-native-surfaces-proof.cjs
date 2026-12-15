@@ -116,7 +116,15 @@ module.exports = async function proof({ BrowserWindow, ipcMain, win, runtime, se
     const railWin = await bySurface('rail');
     assert.equal(await railWin.webContents.executeJavaScript("document.querySelectorAll('.edge-dock-cell').length>=2"), true);
     fs.writeFileSync(path.join(evidence, 'dock-rail.png'), (await railWin.webContents.capturePage()).toPNG());
+    const cell = await railWin.webContents.executeJavaScript("document.querySelector('.edge-dock-cell').getBoundingClientRect().toJSON()");
+    const rail = railWin.getContentBounds();
+    const zoom = railWin.webContents.getZoomFactor();
     assert.equal(pages.has('bubble'), false);
+    // Click before the next hover poll, then stay on the cell while the card loads.
+    screen.point = {
+      x: rail.x + Math.round((cell.x + cell.width / 2) * zoom),
+      y: rail.y + Math.round((cell.y + cell.height / 2) * zoom)
+    };
     ipcMain.emit('edgeDock:click', { sender: railWin.webContents }, { cellIndex: 0 });
     const cardWin = await bySurface('bubble');
     for (let i = 0; i < 100 && !cardWin.getOpacity(); i++) await pause(30);
@@ -124,6 +132,7 @@ module.exports = async function proof({ BrowserWindow, ipcMain, win, runtime, se
     assert.ok(Math.abs(cardWin.webContents.getZoomFactor() - 0.85) < 1e-6, 'first navigation preserves small card zoom');
     assert.equal(await cardWin.webContents.executeJavaScript("document.body.textContent.includes('API credits')"), true);
     fs.writeFileSync(path.join(evidence, 'dock-card.png'), (await cardWin.webContents.capturePage()).toPNG());
+    screen.point = { x: 600, y: 15 };
     // Remove built-in readings so their fallback artwork cannot satisfy this proof.
     await js("state.stats={...state.stats,limits:{...state.stats.limits,providers:[]}}");
     const sourceProviders = await js("TokenMonitorTrayText.pickConfiguredLimitProviders(desktopSurfaceStats(),{limitProviders:state.settings.limitProviders,limitProviderOrder:state.settings.limitProviderOrder}).map(pick=>pick.provider)");
