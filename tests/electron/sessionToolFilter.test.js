@@ -192,14 +192,16 @@ test('hiding Sessions hides its toolbar after resolving the replacement view', (
   const state = {breakdown:'session',openSession:null};
   let hidden = false;
   let reasonixView;
-  const render = Function('state', 'els', 'visibleStatsSurface', 'statsRenderScheduler', 'ensureBreakdownVisible',
+  const labels = { entries: new Map([['session', {}]]) };
+  const render = Function('state', 'sessionRowLabelCache', 'els', 'visibleStatsSurface', 'statsRenderScheduler', 'ensureBreakdownVisible',
     'loadReasonixSessionList', 'syncSessionSearchChrome',
-    `${app.slice(start,end)}\n}; return renderAppContent;`)(state,
+    `${app.slice(start,end)}\n}; return renderAppContent;`)(state, labels,
     {sessionToolFilter:{classList:{add(name){hidden=name==='hidden';}}}},
     ()=>'main', {request(){}}, ()=>{state.breakdown='tool';}, ()=>{reasonixView=state.breakdown;}, ()=>{});
   render();
   assert.equal(state.breakdown,'tool');
   assert.equal(reasonixView,'tool');
+  assert.equal(labels.entries, null, 'leaving Sessions releases cached labels');
   assert.equal(hidden,true);
 });
 
