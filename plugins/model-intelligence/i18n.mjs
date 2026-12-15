@@ -21,8 +21,8 @@ const messages = {
     "empty": "No matching models",
     "reset": "Reset",
     "sources": "Sources & method",
-    "method": "Highest score per model. Base USD rates per million tokens, excluding caching and long-context tiers. Each point on the frontier improves on every cheaper option. Prices use the input share above.",
-    "top": "Top within budget",
+    "method": "Highest score per model. Base USD rates per million tokens using a 3:1 input/output blend, excluding caching and long-context tiers. Each point on the frontier improves on every cheaper option.",
+    "top": "Top scored",
     "selected": "Selected",
     "rates": "Pricing",
     "source": "Source",
@@ -62,7 +62,7 @@ const messages = {
     "read": "Cache read",
     "write": "Cache write",
     "unknown": "Estimated mix",
-    "costNote": "API estimate only. Unclassified tokens use the slider. Missing cache rates use the input price."
+    "costNote": "API estimate only. Unclassified tokens use a 3:1 input/output blend. Missing cache rates use the input price."
   },
   "zh-TW": {
     "mine": "我的模型",
@@ -86,8 +86,8 @@ const messages = {
     "empty": "沒有符合條件的模型",
     "reset": "重設",
     "sources": "來源與計算方式",
-    "method": "每個模型取最高分。按上方輸入比例計算每百萬 tokens 的美元基本價，不含快取及長上下文費率。前沿上的每款模型都比更便宜的選項得分高。",
-    "top": "預算內最高分",
+    "method": "每個模型取最高分。按 3:1 輸入/輸出比例計算每百萬 tokens 的美元基本價，不含快取及長上下文費率。前沿上的每款模型都比更便宜的選項得分高。",
+    "top": "最高分",
     "selected": "已選模型",
     "rates": "價格",
     "source": "來源",
@@ -127,7 +127,7 @@ const messages = {
     "read": "快取讀取",
     "write": "快取寫入",
     "unknown": "比例估算",
-    "costNote": "僅為 API 費用試算。未分類用量按滑桿比例估算，缺少快取價格時按輸入價計算。"
+    "costNote": "僅為 API 費用試算。未分類用量按 3:1 輸入/輸出比例估算，缺少快取價格時按輸入價計算。"
   },
   "zh-CN": {
     "mine": "我的模型",
@@ -151,8 +151,8 @@ const messages = {
     "empty": "没有符合条件的模型",
     "reset": "重置",
     "sources": "来源与计算方式",
-    "method": "每个模型取最高分。按上方输入比例计算每百万 tokens 的美元基础价，不含缓存及长上下文费率。前沿上的每款模型都比更便宜的选项得分高。",
-    "top": "预算内最高分",
+    "method": "每个模型取最高分。按 3:1 输入/输出比例计算每百万 tokens 的美元基础价，不含缓存及长上下文费率。前沿上的每款模型都比更便宜的选项得分高。",
+    "top": "最高分",
     "selected": "已选模型",
     "rates": "价格",
     "source": "来源",
@@ -192,7 +192,7 @@ const messages = {
     "read": "缓存读取",
     "write": "缓存写入",
     "unknown": "比例估算",
-    "costNote": "仅为 API 费用估算。未分类用量按滑块比例估算，缺少缓存价格时按输入价计算。"
+    "costNote": "仅为 API 费用估算。未分类用量按 3:1 输入/输出比例估算，缺少缓存价格时按输入价计算。"
   },
   "ja": {
     "mine": "マイモデル",
@@ -216,8 +216,8 @@ const messages = {
     "empty": "該当モデルなし",
     "reset": "リセット",
     "sources": "出典と計算方法",
-    "method": "各モデルの最高点。入力比率に基づく百万トークン当たりの基本ドル料金で、キャッシュと長文料金は除外。フロンティア上の各モデルは、より安価な全モデルより高得点です。",
-    "top": "予算内の最高点",
+    "method": "各モデルの最高点。入力3:出力1の比率に基づく百万トークン当たりの基本ドル料金で、キャッシュと長文料金は除外。フロンティア上の各モデルは、より安価な全モデルより高得点です。",
+    "top": "最高点",
     "selected": "選択中",
     "rates": "料金",
     "source": "出典",
@@ -257,7 +257,7 @@ const messages = {
     "read": "キャッシュ読取",
     "write": "キャッシュ書込",
     "unknown": "比率で推定",
-    "costNote": "API 料金の概算です。未分類分はスライダーの比率、キャッシュ単価がない場合は入力単価を使います。"
+    "costNote": "API 料金の概算です。未分類分は入力3:出力1の比率、キャッシュ単価がない場合は入力単価を使います。"
   },
   "ko": {
     "mine": "내 모델",
@@ -281,8 +281,8 @@ const messages = {
     "empty": "일치하는 모델 없음",
     "reset": "초기화",
     "sources": "출처 및 계산 방법",
-    "method": "모델별 최고 점수입니다. 입력 비율에 따른 백만 토큰당 기본 달러 가격이며 캐시 및 긴 문맥 요금은 제외합니다. 경계에 있는 각 모델은 더 저렴한 모든 옵션보다 점수가 높습니다.",
-    "top": "예산 내 최고점",
+    "method": "모델별 최고 점수입니다. 입력 3:출력 1 비율에 따른 백만 토큰당 기본 달러 가격이며 캐시 및 긴 문맥 요금은 제외합니다. 경계에 있는 각 모델은 더 저렴한 모든 옵션보다 점수가 높습니다.",
+    "top": "최고점",
     "selected": "선택한 모델",
     "rates": "가격",
     "source": "출처",
@@ -322,7 +322,7 @@ const messages = {
     "read": "캐시 읽기",
     "write": "캐시 쓰기",
     "unknown": "비율 추정",
-    "costNote": "API 예상 요금입니다. 미분류 토큰은 슬라이더 비율로, 캐시 요금이 없으면 입력 요금으로 계산합니다."
+    "costNote": "API 예상 요금입니다. 미분류 토큰은 3:1 입출력 비율로, 캐시 요금이 없으면 입력 요금으로 계산합니다."
   },
   "es": {
     "mine": "Mis modelos",
@@ -346,8 +346,8 @@ const messages = {
     "empty": "No hay resultados",
     "reset": "Restablecer",
     "sources": "Fuentes y método",
-    "method": "Mejor puntuación de cada modelo. Tarifas base en USD por millón de tokens según la proporción de entrada indicada, sin caché ni tarifas de contexto largo. Cada modelo de la frontera supera a todos los más baratos.",
-    "top": "Mejor dentro del presupuesto",
+    "method": "Mejor puntuación de cada modelo. Tarifas base en USD por millón de tokens con mezcla 3:1 de entrada/salida, sin caché ni tarifas de contexto largo. Cada modelo de la frontera supera a todos los más baratos.",
+    "top": "Mejor puntuación",
     "selected": "Selección",
     "rates": "Tarifas",
     "source": "Fuente",
@@ -387,7 +387,7 @@ const messages = {
     "read": "Lectura de caché",
     "write": "Escritura en caché",
     "unknown": "Proporción estimada",
-    "costNote": "Estimación de API. Los tokens sin clasificar usan la proporción elegida. Sin tarifa de caché se usa la de entrada."
+    "costNote": "Estimación de API. Los tokens sin clasificar usan una mezcla 3:1 de entrada/salida. Sin tarifa de caché se usa la de entrada."
   },
   "pt-BR": {
     "mine": "Meus modelos",
@@ -411,8 +411,8 @@ const messages = {
     "empty": "Nenhum modelo encontrado",
     "reset": "Redefinir",
     "sources": "Fontes e método",
-    "method": "Melhor nota de cada modelo. Preço base em USD por milhão de tokens conforme a proporção de entrada, sem cache ou contexto longo. Cada modelo na fronteira supera todos os mais baratos.",
-    "top": "Melhor no orçamento",
+    "method": "Melhor nota de cada modelo. Preço base em USD por milhão de tokens na proporção 3:1 de entrada/saída, sem cache ou contexto longo. Cada modelo na fronteira supera todos os mais baratos.",
+    "top": "Maior nota",
     "selected": "Seleção",
     "rates": "Preço",
     "source": "Fonte",
@@ -452,7 +452,7 @@ const messages = {
     "read": "Leitura de cache",
     "write": "Gravação em cache",
     "unknown": "Proporção estimada",
-    "costNote": "Estimativa da API. Tokens não classificados usam a proporção escolhida. Sem tarifa de cache, usa-se a de entrada."
+    "costNote": "Estimativa da API. Tokens não classificados usam proporção 3:1 de entrada/saída. Sem tarifa de cache, usa-se a de entrada."
   }
 };
 

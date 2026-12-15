@@ -1,6 +1,6 @@
 # Evaluación de modelos
 
-Compara puntuaciones y precios de API en el panel. Filtra por presupuesto o por los modelos usados en el dispositivo y el periodo seleccionados. Incluye consulta sin conexión y actualización manual.
+Compara puntuaciones y precios de API en el panel, o filtra por los modelos usados en el dispositivo y el periodo seleccionados. Incluye consulta sin conexión y actualización manual.
 
 ## Instalación y compatibilidad
 

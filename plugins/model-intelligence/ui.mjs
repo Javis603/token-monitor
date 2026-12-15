@@ -6,6 +6,7 @@ import { plot, vendor, presentation } from './chart.mjs';
 import { labels } from './i18n.mjs';
 
 const dimensions = ['intelligence','engineering','ui'];
+const BLENDED_INPUT_SHARE = 75;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -57,9 +58,6 @@ function mount(container, context, backend, data) {
   function setup() {
     number = new Intl.NumberFormat(locale, { maximumFractionDigits:6, useGrouping:false });
     percentage = new Intl.NumberFormat(locale, {style:'percent', maximumFractionDigits:1, signDisplay:'exceptZero'});
-    const budget = ui.select({ label:t.budget, options:[] });
-    budget.setAttribute('aria-label', t.budget + ' · ' + t.unit);
-    const mix = ui.slider({ label:t.input + ' %', min:0, max:100, step:5, value:75 });
     const versus = ui.select({ label:t.versus, options:[] });
     const provider = ui.select({ label:t.providers, options:[] });
     const search = ui.searchInput({ label:t.search, placeholder:t.search });
@@ -68,11 +66,7 @@ function mount(container, context, backend, data) {
       options:dimensions.map(value => ({value,label:t[value]}))
     });
     tabs.onchange = event => { metric = event.target.value; resetFilters({keepMine:true}); refresh(); };
-    const budgetLabel = element('label','mi-budget',t.budget);
-    budgetLabel.append(budget);
-    const mixLabel = element('label','mi-mix');
-    mixLabel.append(element('span',''),mix,element('span',''));
-    const toolbar = ui.toolbar(tabs,ui.toolbar(budgetLabel,mixLabel));
+    const toolbar = ui.toolbar(tabs);
     toolbar.classList.add('mi-toolbar');
     const hero = element('div','mi-hero');
     const figure = ui.card({title:t.title, actions:element('small','mi-front',t.frontier)});
@@ -160,16 +154,11 @@ function mount(container, context, backend, data) {
       element('p','',t.method + ' ' + t.elo),element('p','mi-attribution'));
     root.append(notes);
     renderSources();
-    options(budget, [['Infinity',t.any], ...[.1,.25,.5,1,2,4,6,8,10,16,20,40].map(n=>[String(n),money(n)])]);
-    budget.onchange = refresh;
-    el('.mi-mix input').oninput = refresh;
     el('.mi-versus select').onchange = event => { comparison = event.target.value; showSelection(); };
     el('.mi-reset').onclick = () => {
       explorer.reset();
       comparison = '';
       selected = '';
-      budget.value = 'Infinity';
-      el('.mi-mix input').value = 75;
       resetFilters();
       refresh();
     };
@@ -196,11 +185,7 @@ function mount(container, context, backend, data) {
   }
 
   function refresh() {
-    const share = Number(el('.mi-mix input').value);
-    el('.mi-mix span').textContent = t.input + ' ' + share + '%';
-    el('.mi-mix span:last-child').textContent = t.output + ' ' + (100-share) + '%';
-    const limit = Number(el('.mi-budget select').value);
-    rows = rank(models,metric,share,limit);
+    rows = rank(models,metric,BLENDED_INPUT_SHARE,Infinity);
     const providers = [...new Set(rows.map(vendor))].sort();
     options(el('.mi-filters select'), [['',t.providers], ...providers.map(name=>[name,vendorName(name)])]);
     el('.mi-figure h3').textContent = indexTitle(metric);
@@ -372,7 +357,7 @@ function mount(container, context, backend, data) {
     const matched = usage?.size ? profile : null;
     highlightProvider(provider,usage);
     renderEstimate(matched);
-    explorer.update({active,reference,rows,t,metric,share:Number(el('.mi-mix input').value),profile:matched,
+    explorer.update({active,reference,rows,t,metric,share:BLENDED_INPUT_SHARE,profile:matched,
       money,percentage,modelMark,color,chooseB(row) { comparison=row.id; showSelection(); }});
     el('.mi-message').textContent = (mine ? (usageState === 'ready' ? t.unused : t[usageState]) : t.empty) + ' ';
     const list = rows.filter(r => (!usage || usage.has(r.id)) && (!provider || vendor(r) === provider) && (!efficient || r.efficient)
@@ -529,18 +514,16 @@ function mount(container, context, backend, data) {
         renderTable(false);
       }
       if (next.locale === locale) return;
-      const values = ['.mi-budget select','.mi-mix input','.mi-filters select','[type=search]'];
+      const values = ['.mi-filters select','[type=search]'];
       const saved = values.map(selector => el(selector).value);
       const frontier = el('[type=checkbox]').checked;
       observer.disconnect();
       locale = next.locale;
       t = labels(locale);
       setup();
+      refresh();
       el(values[0]).value = saved[0];
       el(values[1]).value = saved[1];
-      refresh();
-      el(values[2]).value = saved[2];
-      el(values[3]).value = saved[3];
       el('[type=checkbox]').checked = frontier;
       renderTable();
     },

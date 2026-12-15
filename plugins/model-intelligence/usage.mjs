@@ -1,18 +1,33 @@
 // Keep model revisions and variants separate. Accept unqualified names only
 // when a single benchmark entry owns the alias.
+function aliasKey(value) {
+  return value.trim().toLowerCase()
+    .replace(/^(?:openrouter|models|vertex_ai|vertex|bedrock)\//, '')
+    .replace(/^(?:(?:global|us|eu|apac|au|jp)\.)?(?:anthropic|amazon|cohere|deepseek|meta|mistral)\./, '')
+    .replace(/-v\d+:\d+$/, '')
+    .replace(/:(?:free|nitro|floor|online|exacto)$/, '')
+    .replace(/\[1m\]$/, '')
+    .replace(/(?<=\d)\.(?=\d)/g, '-');
+}
+
 export function usageProfile(models, usage) {
   const ids = new Map();
+  const register = (key, id) => {
+    ids.set(key, ids.has(key) && ids.get(key) !== id ? null : id);
+  };
   for (const { id, slug, name } of models) {
     for (const value of [id, slug, name, id.split('/').pop(), slug?.split('/').pop()]) {
       if (!value) continue;
-      const key = value.toLowerCase();
-      ids.set(key, ids.has(key) && ids.get(key) !== id ? null : id);
+      const key = aliasKey(value);
+      register(key, id);
+      const claudeSwapped = key.match(/^claude-(\d+(?:-\d+)*)-(haiku|sonnet|opus|fable)(-\d{8})?$/);
+      if (claudeSwapped) register(`claude-${claudeSwapped[2]}-${claudeSwapped[1]}${claudeSwapped[3] ?? ''}`, id);
     }
   }
   const totals = new Map();
   const profile = { totals, input:0, output:0, read:0, write:0, unknown:0 };
   for (const { model, totalTokens, outputTokens, cacheReadTokens, cacheWriteTokens, unclassifiedTokens } of usage) {
-    const id = ids.get(model?.trim().toLowerCase());
+    const id = model ? ids.get(aliasKey(model)) : undefined;
     if (!id || !(totalTokens > 0)) continue;
     totals.set(id, (totals.get(id) ?? 0) + totalTokens);
     const read = cacheReadTokens ?? 0, write = cacheWriteTokens ?? 0, unknown = unclassifiedTokens ?? 0;

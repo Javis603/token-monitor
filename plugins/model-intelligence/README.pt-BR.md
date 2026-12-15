@@ -1,6 +1,6 @@
 # Avaliação de modelos
 
-Compare pontuações e preços de API no painel. Filtre pelo orçamento ou pelos modelos usados no dispositivo e no período selecionados. Consulte dados offline ou atualize manualmente.
+Compare pontuações e preços de API no painel ou filtre pelos modelos usados no dispositivo e no período selecionados. Consulte dados offline ou atualize manualmente.
 
 ## Instalação e compatibilidade
 

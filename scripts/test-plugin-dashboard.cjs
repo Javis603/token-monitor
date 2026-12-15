@@ -377,10 +377,8 @@ export function activate({ ui }) {
     await js("document.querySelector('.mi-root tbody .mi-name').click()");
     assert.ok(await js("document.querySelector('.mi-root tbody tr').classList.contains('mi-selected')"));
     await js("document.querySelector('.mi-chart .mi-point').dispatchEvent(new MouseEvent('click'))");
-    await js("const budget = document.querySelector('.mi-budget select'); budget.value='2'; budget.dispatchEvent(new Event('change'))");
-    assert.ok(await js("Array.from(document.querySelectorAll('.mi-root tbody td:last-child')).every(td => Number(td.innerText.slice(1)) <= 2)"));
-    await js("const mix = document.querySelector('.mi-mix input'); mix.value='100'; mix.dispatchEvent(new Event('input'))");
-    assert.ok(await js("Array.from(document.querySelectorAll('.mi-root tbody tr')).every(tr => tr.cells[5].innerText === tr.cells[7].innerText)"));
+    assert.equal(await js("getComputedStyle(document.querySelector('.dash-header-center')).getPropertyValue('-webkit-app-region')"), 'drag');
+    assert.equal(await js("getComputedStyle(document.querySelector('.dash-tabs')).getPropertyValue('-webkit-app-region')"), 'no-drag');
     const firstModel = () => js("document.querySelector('.mi-model strong').textContent");
     const original = await firstModel();
     await js("document.querySelector('.mi-swap').click()");
@@ -393,9 +391,7 @@ export function activate({ ui }) {
     settings.locale = 'zh-TW';
     runtime.settingsChanged();
     dash.webContents.send('settings:push', { locale: 'zh-TW' });
-    await wait("document.querySelector('.mi-budget').innerText.includes('預算')");
-    assert.equal(await js("document.querySelector('.mi-mix input').value"), '100');
-    assert.equal(await js("document.querySelector('.mi-budget select').value"), '2');
+    await wait("document.querySelector('.mi-compare h3').innerText.includes('比較')");
     await js("document.querySelector('.mi-reset').click()");
     await js("document.documentElement.classList.add('native-liquid-glass')");
     await js("document.documentElement.style.background = 'linear-gradient(125deg, #151c29, #38578a 30%, #14181f 60%, #24456b)'");
