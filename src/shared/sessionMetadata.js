@@ -442,6 +442,7 @@ function applyT3SessionParents(periods, home = os.homedir(), deps = {}, targets,
       revokeT3SessionLinks(session);
       delete session.sessionEntry;
       deps.revokedT3ThreadKeys?.add(`${session.client}:${session.sessionId}`);
+      deps.entryRevokedKeys?.add(`${session.client}:${session.sessionId}`);
       continue;
     }
     // A conflict unattributes the session even when nothing links it yet: a
@@ -452,6 +453,7 @@ function applyT3SessionParents(periods, home = os.homedir(), deps = {}, targets,
     if (conflict) {
       delete session.sessionEntry;
       deps.revokedT3ThreadKeys?.add(`${session.client}:${session.sessionId}`);
+      deps.entryRevokedKeys?.add(`${session.client}:${session.sessionId}`);
       continue;
     }
     // A conclusive catalog read that finds no binding after a prior verified
@@ -467,6 +469,7 @@ function applyT3SessionParents(periods, home = os.homedir(), deps = {}, targets,
       && deps.priorT3Bindings?.has(`${session.client}:${session.sessionId}`)) {
       if (session.sessionEntry === SESSION_ENTRY_T3) delete session.sessionEntry;
       deps.revokedT3ThreadKeys?.add(`${session.client}:${session.sessionId}`);
+      deps.entryRevokedKeys?.add(`${session.client}:${session.sessionId}`);
     }
     if (link && matches.every(fact => fact.threadId === link.threadId)) {
       const completeParentRead = parentReadIsComplete(session, link);

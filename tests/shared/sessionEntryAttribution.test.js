@@ -788,6 +788,112 @@ test('anchored Antigravity ticks preserve CLI and ACP entries while revoking ent
   assert.equal(watchConflict.dailySessionPeriods[closedDay].sessions['antigravity:acp-conv'].sessionEntry, undefined);
 });
 
+test('a Codex conflict clears the saved Today partition and the closed-day copy', async t => {
+  // The anchor persistence and the cleanup gates live in the collector's tick
+  // loop, so this drives a real handle instead of a bare collectUsageOnce.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-codex-conflict-'));
+  const dir = path.join(home, '.t3', 'userdata');
+  fs.mkdirSync(dir, { recursive: true });
+  const statePath = path.join(dir, 'statev2.sqlite');
+  const stateDb = new sqlite.DatabaseSync(statePath);
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)')
+    .run('app-thread', 'New thread', JSON.stringify({ lineage: { parentThreadId: null, relationshipToParent: null } }));
+  stateDb.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?)')
+    .run('p1', 'app-thread', 'codex', JSON.stringify({ nativeThreadRef: { nativeId: 'bound-native', driver: 'codex', strength: 'strong' } }));
+  stateDb.close();
+  const shared = path.join(home, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(() => {
+    handle?.stop();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const updates = [];
+  // The targeted refresh runs for another client while the Codex session is
+  // idle today: its partition row survives the tick only through the anchor.
+  let entries = [
+    { client: 'codex', sessionId: 'bound-native', model: 'm', input: 10 },
+    { client: 'claude', sessionId: 'claude-s1', model: 'm', input: 5 }
+  ];
+  const report = () => ({ entries });
+  handle = startCollector({
+    clients: 'codex,claude',
+    homeDir: home,
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: false,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: true,
+    dailySessionSyncEnabled: true,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    runTokscale: async () => report(),
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  const full = updates[0];
+  const closedDay = full.nativeRangeWindows.yesterday.start;
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(full[period].sessions['codex:bound-native'].sessionEntry, 't3');
+  }
+  assert.equal(full.dailySessionPeriods[closedDay].sessions['codex:bound-native'].sessionEntry, 't3');
+  await handle.whenIdle();
+
+  // A second T3 claim on the same Codex session makes the identity ambiguous.
+  const conflictDb = new sqlite.DatabaseSync(statePath);
+  conflictDb.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)')
+    .run('thread-b', 'Thread B', JSON.stringify({ lineage: {} }));
+  conflictDb.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?)')
+    .run('pb', 'thread-b', 'codex', JSON.stringify({ nativeThreadRef: { nativeId: 'bound-native', driver: 'codex', strength: 'strong' } }));
+  conflictDb.close();
+  entries = [{ client: 'claude', sessionId: 'claude-s1', model: 'm', input: 5 }];
+  assert.ok(await handle.tick('watch', { todayOnly: true, targetClients: ['claude'] }), 'the conflict tick must succeed');
+  const conflict = updates.at(-1);
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(conflict[period].sessions['codex:bound-native'].sessionEntry, undefined);
+  }
+  assert.equal(conflict.dailySessionPeriods[closedDay].sessions['codex:bound-native'].sessionEntry, undefined,
+    'the closed-day copy does not keep the revoked entry');
+  await handle.whenIdle();
+  const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(savedAnchor.todayPartitions?.codex?.sessions?.['codex:bound-native']?.sessionEntry, undefined,
+    'the saved partition row does not keep the revoked entry');
+  assert.equal(
+    savedAnchor.dailySessionPastDays?.[closedDay]?.sessions?.['codex:bound-native']?.sessionEntry, undefined,
+    'the saved daily copy does not keep the revoked entry');
+
+  // A later tick whose catalog read is unavailable must not resurrect t3 from
+  // the partitions or the frozen windows the merge and the held pass read.
+  fs.writeFileSync(statePath, 'this is not a database');
+  assert.ok(await handle.tick('watch', { todayOnly: true, targetClients: ['claude'] }), 'the unavailable tick must succeed');
+  const unavailable = updates.at(-1);
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(unavailable[period].sessions['codex:bound-native']?.sessionEntry, undefined,
+      'an unavailable read cannot restore the revoked entry');
+  }
+  await handle.whenIdle();
+});
+
 test('an entry-only upgrade syncs the saved Yesterday range and survives an unavailable next tick', async t => {
   // The saved anchor carries the pre-upgrade CLI label in yesterday's range;
   // the fresh today window proves t3. The upgrade must join the saved range,

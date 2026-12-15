@@ -1264,6 +1264,11 @@ async function collectUsageOnce(options) {
     t3Titles: {},
     catalogTitleSources: {},
     revokedT3ThreadKeys: new Set(),
+    // Verified entry revocations only — the shared pass writes it wherever it
+    // deletes a sessionEntry, and the cleanup gates read it because the
+    // metadata-cache conflict flag exists for Antigravity rows alone. Link-only
+    // cleanups never land here, so a valid ACP attribution survives them.
+    entryRevokedKeys: new Set(),
     changedT3ThreadKeys: new Set(),
     completeT3ParentRows: new WeakSet(),
     catalogProjects: { today: {}, month: {}, allTime: {}, labels: {} },
@@ -1563,15 +1568,19 @@ async function collectUsageOnce(options) {
         for (const period of [today, month, allTime]) if (period.sessions?.[key]) targets.add(period.sessions[key]);
       }
       sessionIdentitiesComplete = applyT3SessionParents({ today, month, allTime }, options.homeDir || os.homedir(), localSessionMetadataDeps, targets);
-      // A verified conflict can revoke a link even when another store is locked.
-      for (const key of Object.keys(today.sessions || {})) {
-        const currentToday = today.sessions[key];
-        const metadata = localSessionMetadataDeps.metadataCache.get(key);
-        // A verified conflict is the only entry revocation: the key set is
-        // the link-cleanup propagation channel and also carries link-only
-        // cleanups (unbound Antigravity rows), which must not strip a launch
-        // entry that still has current evidence.
-        const entryRevoked = metadata?.t3ThreadConflict;
+        // A verified conflict can revoke a link even when another store is locked.
+        for (const key of Object.keys(today.sessions || {})) {
+          const currentToday = today.sessions[key];
+          const metadata = localSessionMetadataDeps.metadataCache.get(key);
+          // A verified conflict is the only entry revocation: the key set is
+          // the link-cleanup propagation channel and also carries link-only
+          // cleanups (unbound Antigravity rows), which must not strip a launch
+          // entry that still has current evidence. The revocation set records
+          // what the shared pass itself deleted — the metadata flag exists for
+          // Antigravity rows alone, so a Codex conflict reaches the partition
+          // and the daily copy only through it.
+          const entryRevoked = metadata?.t3ThreadConflict
+            || localSessionMetadataDeps.entryRevokedKeys.has(key);
         const revoked = entryRevoked || metadata?.t3ThreadRevoked;
         if (revoked) {
           if (entryRevoked) localSessionMetadataDeps.revokedT3ThreadKeys.add(key);
@@ -1901,10 +1910,10 @@ async function collectUsageOnce(options) {
         ...past[key],
         sessions: Object.fromEntries(Object.entries(past[key].sessions).map(([id, row]) => [id, { ...row }]))
       }]));
-      const { metadataCache, revokedT3ThreadKeys } = localSessionMetadataDeps;
+      const { metadataCache, revokedT3ThreadKeys, entryRevokedKeys } = localSessionMetadataDeps;
       for (const period of Object.values(days)) {
         for (const [key, row] of Object.entries(period.sessions)) {
-          const entryRevoked = metadataCache.get(key)?.t3ThreadConflict;
+          const entryRevoked = metadataCache.get(key)?.t3ThreadConflict || entryRevokedKeys.has(key);
           const revoked = entryRevoked || metadataCache.get(key)?.t3ThreadRevoked;
           if (!revoked) continue;
           if (!(row.t3ThreadId || row.t3ParentLink)) {
