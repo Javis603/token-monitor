@@ -539,3 +539,18 @@ test('a delayed Dots visibility reply keeps the settings saved by a later write'
   assert.equal(reply.codexDotsVisible, false);
   assert.equal(reply.clients, 'codex,claude');
 });
+
+test('a suspended iCloud sink restart cannot stop the replacement collector', async () => {
+  const { context, events } = collectorHarness('icloud');
+  let finish;
+  context.stopIcloudRuntime = () => {
+    context.icloudRuntimeEpoch++;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  context.stopSyncCollector = () => assert.fail('new owner already took over');
+  const pending = context.startIcloudCollector();
+  context.icloudRuntimeEpoch++;
+  finish();
+  await pending;
+  assert.deepEqual(events, []);
+});

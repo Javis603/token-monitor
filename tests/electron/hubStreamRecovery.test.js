@@ -229,7 +229,7 @@ test('the periodic fallback reuses fresh stream data and downloads only when it 
   let downloads = 0;
   const cached = { devices: [{ deviceId: 'remote' }], marker: 'stream' };
   const context = vm.createContext({
-    hubModeGeneration: 1, settings: { hubMode: 'client' }, mode: 'sync', streamConnected: true,
+    hubModeGeneration: 1, settings: { hubMode: 'client' }, mode: 'sync', streamConnected: true, sourceLifecycle: { pending: null },
     latestHubStatsReceivedAt: new Date().toISOString(), lastCollectedDevice: null, HUB_STREAM_CACHE_FRESH_MS: 5 * 60 * 1000,
     Date, AbortSignal, Boolean, currentHubStatsIdentity: () => 'client|hub', ownsUsageRuntime: () => false,
     effectiveHubConfig: () => ({ url: 'https://hub.invalid', secret: 's' }),

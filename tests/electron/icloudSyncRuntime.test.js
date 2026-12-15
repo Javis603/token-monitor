@@ -627,16 +627,10 @@ test('main awaits old iCloud runtime teardown before mode or sink replacement', 
     main.indexOf('async function startIcloudCollector()'),
     main.indexOf('\nfunction startSyncCollector()', main.indexOf('async function startIcloudCollector()'))
   );
-  const startMode = main.slice(
-    main.indexOf('function startMode()'),
-    main.indexOf('\nasync function reconcileSharedSubscriptions()', main.indexOf('function startMode()'))
-  );
   const restart = main.slice(
     main.indexOf('function restartDeviceRuntimeForMode()'),
     main.indexOf('\nfunction usageCollectorNameForMode()', main.indexOf('function restartDeviceRuntimeForMode()'))
   );
-  assert.match(startIcloud, /await stopIcloudRuntime\(\)/);
-  assert.match(startMode, /const icloudStop = stopIcloudRuntime\(\);[\s\S]*await icloudStop[\s\S]*await stopIcloudRuntime\(\)/);
   assert.match(restart, /if \(settings\.hubMode === 'icloud'\) \{\s*return startIcloudCollector\(\)\.catch\(\(error\) => \{/);
   assert.match(restart, /recordDiagnosticEvent\(\{ subsystem: 'icloud', code: 'icloud-start-failed' \}\)/);
   assert.match(startIcloud, /catch \(error\) \{[\s\S]*if \(icloudRuntimeHandle === runtime\)[\s\S]*icloudRuntimeHandle = null;[\s\S]*await runtime\.stop\(\)/);

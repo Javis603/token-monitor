@@ -34,7 +34,7 @@ function fixture() {
       refreshLimits: (...args) => { calls.push(['limits', ...args]); return limits.promise; },
       tick: (...args) => { calls.push(['usage', ...args]); return usage.promise; }
     },
-    hubModeGeneration: 1,
+    hubModeGeneration: 1, sourceLifecycle: { pending: null },
     statsPushRevision: 0,
     latestStatsMatchCurrentSource: () => true,
     settings: { hubMode: 'local', limitsEnabled: false, limitProviders: [] },
@@ -172,7 +172,7 @@ test('a pending Host read follows the new source after mode reconciliation', asy
   const read = context.fetchStats();
   context.hubModeGeneration++;
   context.settings.hubMode = 'local';
-  context.modeQueue = switching.promise.then(() => { context.mode = 'local'; });
+  context.sourceLifecycle.pending = switching.promise.then(() => { context.mode = 'local'; context.sourceLifecycle.pending = null; });
   reply.resolve({ updatedAt: 'stale host' });
   await new Promise(resolve => setImmediate(resolve));
   switching.resolve();
@@ -960,4 +960,50 @@ test('an ordinary refresh requested during a full scan uses its own Today tick',
   limits.resolve();
   assert.equal(await fullScan, 'failed');
   assert.equal(await refresh, context.localStats);
+});
+
+for (const source of ['host', 'client']) {
+  for (const failed of [false, true]) {
+    test(`a late ${source} ${failed ? 'failure' : 'snapshot'} follows the final switch without forcing another scan`, async () => {
+      const { context } = fixture();
+      const reply = deferred();
+      context.mode = 'sync';
+      context.settings.hubMode = source;
+      context.embeddedHub = { hub: { getStats: () => reply.promise } };
+      context.effectiveHubConfig = () => ({ url: 'https://hub.invalid' });
+      context.fetchFromHub = () => reply.promise;
+      context.AbortSignal = AbortSignal;
+      context.hubModeRequestIsCurrent = generation => generation === context.hubModeGeneration;
+      let scans = 0;
+      context.runManualDeviceRefresh = async () => { scans++; return true; };
+      const read = context.fetchStats({ force: true, forceUsage: true });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(scans, 1);
+      context.hubModeGeneration++;
+      const first = deferred();
+      const last = deferred();
+      context.sourceLifecycle.pending = first.promise;
+      if (failed) reply.reject(new Error('disconnected'));
+      else reply.resolve({ ok: true, json: async () => ({ old: true }) });
+      await new Promise(resolve => setImmediate(resolve));
+      context.sourceLifecycle.pending = last.promise;
+      first.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      context.settings.hubMode = 'local';
+      context.mode = 'local';
+      context.sourceLifecycle.pending = null;
+      last.resolve();
+      assert.equal(await read, context.localStats);
+      assert.equal(scans, 1);
+    });
+  }
+}
+
+test('an active Host read error reaches the caller', async () => {
+  const { context } = fixture();
+  context.mode = 'sync';
+  context.settings.hubMode = 'host';
+  context.embeddedHub = { hub: { async getStats() { throw new Error('Host unavailable'); } } };
+  context.hubModeRequestIsCurrent = () => true;
+  await assert.rejects(context.fetchStats(), /Host unavailable/);
 });

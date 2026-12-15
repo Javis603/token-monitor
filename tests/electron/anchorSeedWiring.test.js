@@ -136,7 +136,7 @@ test('a local read before anything is collected or seeded reports every window a
   const vm = require('node:vm');
   const start = main.indexOf('async function fetchStats(');
   const context = {
-    mode: 'local', localStats: null, localDevice: null, settings: {}, hubModeGeneration: 0,
+    mode: 'local', localStats: null, localDevice: null, settings: {}, hubModeGeneration: 0, sourceLifecycle: { pending: null },
     currentHubStatsIdentity: () => '', ownsUsageRuntime: () => false,
     aggregateDevices: () => ({ periods: { today: { totalTokens: 0 } } }),
     withHistoryPreview: (stats) => stats

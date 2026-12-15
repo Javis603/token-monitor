@@ -127,7 +127,7 @@ function mainActivityHarness(hubMode) {
     currentHubStatsCache: () => null, currentHubStatsIdentity: () => hubMode,
     effectiveHubConfig: () => ({ url: 'https://fixture.invalid' }),
     fetchFromHub: async () => ({ ok: true, json: async () => aggregate() }),
-    modeQueue: Promise.resolve(), setLatestHubStatsCache() {},
+    sourceLifecycle: { pending: null }, setLatestHubStatsCache() {},
     getAccountPresentationSync: () => ({ notifyStats() {}, refresh: async () => {} }),
     getSyncContentRuntime: () => ({ notifyStats() {} }), electronPresentationStats: stats => stats,
     getLimitsHistoryStore: () => ({ record() {} }), limitsHistoryController: null,
