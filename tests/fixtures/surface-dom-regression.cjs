@@ -122,6 +122,10 @@
   assert(title.isConnected && document.activeElement === model, `${surface} focused session survives insertion before it`);
   rows.reverse(); render(next); await settle();
   assert(title.isConnected && document.activeElement === model, `${surface} focused session survives reorder`);
+  title.dispatchEvent(new MouseEvent('mouseleave'));
+  const restingTitle = title.querySelector('.overflow-text-content');
+  assert(!title.classList.contains('is-hover-scrolling') && getComputedStyle(restingTitle).transform === 'none',
+    `${surface} releases the title transform after live updates and hover exit`);
   if (surface === 'bubble') {
     const dot = title.closest('.edge-dock-session').querySelector('.edge-dock-session-dot');
     const spin = dot.querySelector('.edge-dock-session-spin');
