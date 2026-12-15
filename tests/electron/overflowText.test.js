@@ -17,7 +17,7 @@ function harness(distance = 7, options = {}) {
   function node() {
     const classes = new Set();
     return {
-      children: [], dataset: {}, style: {}, isConnected: true, clientWidth: 200, scrollLeft: 0,
+      children: [], dataset: {}, style: { transform: '' }, isConnected: true, clientWidth: 200, scrollLeft: 0,
       get childNodes() { return this.children; },
       get textContent() { return this.children.map(child => child.textContent).join(''); },
       set textContent(text) { this.children = [{ textContent: text }]; },
@@ -82,9 +82,11 @@ test('batched text updates measure each label once before applying overflow styl
       operations.push(`read:${index}`);
       return { width: 300 };
     };
-    Object.defineProperty(content.style, 'transform', {
-      set() { operations.push(`write:${index}`); }
-    });
+    const toggle = element.classList.toggle;
+    element.classList.toggle = (name, value) => {
+      if (name === 'has-overflow-fade') operations.push(`write:${index}`);
+      return toggle(name, value);
+    };
   }
   h.api.batch(() => {
     h.api.setText(h.element, 'Changed title');
@@ -288,6 +290,26 @@ for (const className of ['detail-ex-title', 'detail-heading']) {
   }
 }
 
+test('idle labels stay untransformed through binding, refresh and delayed hover', () => {
+  const h = harness(120);
+  const content = h.element.children[0];
+  assert.equal(content.style.transform, '');
+  const writes = [];
+  Object.defineProperty(content.style, 'transform', { set(value) { writes.push(value); } });
+  h.api.setText(h.element, 'A different long title');
+  h.frame(0);
+  h.element.mouseenter();
+  h.element.mouseleave();
+  assert.deepEqual(writes, []);
+  h.hover();
+  h.frame(500);
+  h.api.update(h.element);
+  h.element.mouseleave();
+  h.api.refresh();
+  h.frame(600);
+  assert.deepEqual(writes, ['translate3d(-50px, 0, 0)', '']);
+});
+
 test('small overflow moves smoothly in fractional pixels and finishes promptly', () => {
   const h = harness();
   h.hover();
@@ -300,7 +322,7 @@ test('small overflow moves smoothly in fractional pixels and finishes promptly',
   assert.equal(content.style.transform, 'translate3d(-7px, 0, 0)');
   assert.equal(h.element.classList.contains('has-overflow-fade'), false);
   h.element.mouseleave();
-  assert.equal(content.style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(content.style.transform, '');
   assert.equal(h.element.classList.contains('has-overflow-fade'), true);
 });
 
@@ -325,9 +347,9 @@ test('mouseleave cancels an active long-preview animation', () => {
   assert.equal(h.element.children[0].style.transform, 'translate3d(-400px, 0, 0)');
   h.element.mouseleave();
   assert.equal(h.frames.size, 0);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(h.element.children[0].style.transform, '');
   h.frame(30_000);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)', 'cancelled motion cannot resume');
+  assert.equal(h.element.children[0].style.transform, '', 'cancelled motion cannot resume');
 });
 
 test('unchanged text preserves pending, active and completed hover motion', () => {
@@ -353,7 +375,7 @@ test('unchanged text preserves pending, active and completed hover motion', () =
   h.frame(2300);
   assert.equal(content.style.transform, 'translate3d(-100px, 0, 0)');
   h.api.setText(h.element, 'A renamed session');
-  assert.equal(content.style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(content.style.transform, '');
   assert.equal(h.element.textContent, 'A renamed session');
   assert.equal(h.element.hasAttribute('title'), false);
   assert.equal(h.element.classList.contains('is-hover-reading'), false);
@@ -366,7 +388,7 @@ test('leaving before the delay cancels motion, and reduced motion keeps static o
   h.element.mouseleave();
   assert.equal(h.timers.size, 0);
   h.frame(1000);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(h.element.children[0].style.transform, '');
   reduced = true;
   h.element.mouseenter();
   h.element.mouseleave();
@@ -414,7 +436,7 @@ test('manual reduced-motion scrolling exposes the tail and updates its fade with
   h.element.scroll();
   assert.equal(h.element.classList.contains('has-overflow-fade'), false);
   assert.equal(h.element.textContent, text);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(h.element.children[0].style.transform, '');
   assert.equal(h.timers.size, 0);
   assert.equal(h.frames.size, 0);
   assert.equal(h.element.hasAttribute('title'), false);
@@ -431,7 +453,7 @@ test('resizing clamps the offset and detaching a hovered title stops its animati
   assert.equal(h.element.children[0].style.transform, 'translate3d(-20px, 0, 0)');
   h.element.clientWidth = 320;
   h.api.update(h.element);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(h.element.children[0].style.transform, '');
   assert.equal(h.element.classList.contains('has-overflow-fade'), false);
   h.element.isConnected = false;
   h.frame(1100);

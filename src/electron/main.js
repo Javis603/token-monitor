@@ -162,6 +162,8 @@ const { applyCodexAdditionalLimitsMigration } = require('./codexAdditionalLimits
 const { applyActivityPatch, materializeActivity } = require('../shared/sessionActivityProjection');
 const { createDeviceRuntime } = require('../shared/usage/deviceRuntime');
 const { claimCollector } = require('../shared/usage/collectorLock');
+const { createLimitsUploadBatcher } = require('../shared/usage/limitsUploadBatcher');
+const { createOrderedSink } = require('../shared/orderedSink');
 const { createDiagnosticJournal } = require('../shared/diagnosticJournal');
 const { createDiagnosticReportGenerator } = require('./diagnostics');
 const { createDiagnosticSnapshotBuilder, diagnosticStreamDetailCode, selectLocalDeviceRecord } = require('./diagnosticSnapshot');
@@ -425,6 +427,7 @@ const { buildNotchData, notchSummaryMode, summaryLayout: notchSummaryLayout } = 
 const { NOTCH_PANEL_STAT_ITEMS, notchLimitItems, notchPanelItems, notchWeek } = require('./notch/panel');
 const { createNotchHistory } = require('./notch/history');
 const trayLayoutApi = require('../shared/trayLayout');
+const { isGeneratedTrayIconMode } = require('../shared/trayText');
 const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
   normalizeEdgeDockDisplayId,
@@ -1127,10 +1130,25 @@ function supportsMainWindowHibernate() {
   return process.platform === 'darwin' || process.platform === 'linux';
 }
 
+function canOutliveMainWindow(win) {
+  return edgeDockController?.owns(win) || notchController?.owns(win) || limitsHistoryController?.isIdleWindow(win);
+}
+
 function hasDependentAppWindow() {
-  return BaseWindow.getAllWindows().some(win => win !== mainWindow
-    && !edgeDockController?.owns(win) && !notchController?.owns(win)
-    && !limitsHistoryController?.isIdleWindow(win));
+  return BaseWindow.getAllWindows().some(win => win !== mainWindow && !canOutliveMainWindow(win));
+}
+
+// The widget is gone, but Chromium can retain its resources in the renderer
+// shared with several small windows. One surviving preload trims that process.
+function trimHibernatedRenderer(processId) {
+  for (const win of BaseWindow.getAllWindows()) {
+    if (!canOutliveMainWindow(win)) continue;
+    const contents = win.webContents;
+    if (!contents || contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) continue;
+    if (contents.getProcessId() !== processId) continue;
+    contents.send('window:mainHibernated');
+    break;
+  }
 }
 
 function cancelMainWindowHibernate() {
@@ -1148,20 +1166,46 @@ function hibernateMainWindow() {
   if (win && !win.isDestroyed()) win.destroy();
 }
 
+// On macOS an unbadged, single-icon layout draws the same 44px template
+// as the standalone mark. Other platforms, badges and composites differ.
+function cachedTrayLayoutIcon() {
+  if (process.platform !== 'darwin' || settings?.trayContent !== 'custom'
+    || settings.showTrayProviderBadge || floatingBubbleState.collapsed) return null;
+  const layout = settings.trayCustomLayout;
+  // Lowest-limit selection needs the renderer's active account and plugin data.
+  if (layout?.items?.length !== 1 || layout.items[0].type !== 'icon' || trayLayoutApi.usesLimits(layout)) return null;
+  // Resolve before testing availability. Filtering to cached providers here
+  // would silently substitute the app icon for a newly active tool.
+  const [resolved] = trayLayoutApi.resolveTrayLayout(layout, latestStats).items;
+  // Generated frames share the same dictionary as standalone marks.
+  if (resolved.omit || isGeneratedTrayIconMode(resolved.provider)) return null;
+  const icon = providerTrayIcons[resolved.provider];
+  return trayIconSources.get(icon)?.template ? icon : null;
+}
+
 function scheduleMainWindowHibernate(win) {
   if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
     || screenUiSuspended || !supportsMainWindowHibernate()) return;
   const attempt = () => {
     mainWindowHibernateTimer = null;
     if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
-    if (rendererHiddenStatsNeeded() || hasDependentAppWindow()) {
+    const needsRenderer = rendererHiddenStatsNeeded();
+    const cached = needsRenderer && cachedTrayLayoutIcon();
+    if ((needsRenderer && !cached) || hasDependentAppWindow()) {
       // A generated tray icon or dependent window can clear later; keep retrying
       // instead of dropping the only hibernation attempt.
       mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
       mainWindowHibernateTimer.unref();
       return;
     }
+    // The renderer may still be composing the last stats update.
+    if (cached) {
+      providerTrayIcons.custom = cached;
+      updateTrayDisplay();
+    }
+    const processId = win.webContents.getProcessId();
     hibernateMainWindow();
+    if (processId > 0) trimHibernatedRenderer(processId);
   };
   mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_MS);
   mainWindowHibernateTimer.unref();
@@ -3241,39 +3285,56 @@ function startSyncCollector() {
 // Monitor's own outbound connections can't zero out the widget's own usage (#17).
 function startHostCollector() {
   stopSyncCollector();
+  let stopped = false;
+  async function uploadHostSummary(visibleSummary) {
+    if (stopped || !embeddedHub) return;
+    const handle = embeddedHub;
+    const uploadIdentity = getSyncContentRuntime().status().identity;
+    const uploadContext = syncContentContext();
+    const options = await getSyncContentRuntime().prepareUpload();
+    if (stopped || handle !== embeddedHub || options.identity !== uploadIdentity || options.signal.aborted
+      || options.identity !== getSyncContentRuntime().status().identity
+      || !sameDestination(uploadContext, syncContentContext())
+      || visibleSummary.deviceId !== syncContentContext().deviceId) return;
+    const { nativeSessions: _sessions, nativeProjects: _projects, ...summary } = visibleSummary;
+    if (summary.allTime?.sessions) summary.allTime = { ...summary.allTime, sessions: undefined };
+    const payload = {
+      summary,
+      stale: settings.lastPostedDeviceId,
+      options: { syncSessionTitles: options.syncSessionTitles, sessionTitleSyncGeneration: options.sessionTitleSyncGeneration }
+    };
+    await embeddedHub.hub.ingest(payload);
+    if (stopped || handle !== embeddedHub || options.signal.aborted || !sameDestination(uploadContext, syncContentContext())) return;
+    if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
+      settings.lastPostedDeviceId = visibleSummary.deviceId;
+      saveSettings();
+    }
+  }
+  // As in the agent: one ingest at a time, newest queued record wins, and
+  // deferred limits probes are coalesced before they reach the queue.
+  const ordered = createOrderedSink({
+    send: (visibleSummary) => uploadHostSummary(visibleSummary).catch((error) => {
+      console.log(`[host-ingest] failed: ${error.message}`);
+    })
+  });
+  const uploads = createLimitsUploadBatcher({
+    enqueue: (visibleSummary, revision) => ordered.enqueue(visibleSummary, revision),
+    flush: () => ordered.flush(),
+    stop: () => {
+      stopped = true;
+      ordered.stop();
+    }
+  });
   const sink = {
     readOnlyPeriods: true,
-    enqueue(summary) {
+    enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
-      const visibleSummary = summary;
-      lastCollectedDevice = localDisplayRecord(visibleSummary);
+      lastCollectedDevice = localDisplayRecord(summary);
       if (!embeddedHub) return;
-      const handle = embeddedHub;
-      const uploadIdentity = getSyncContentRuntime().status().identity;
-      const uploadContext = syncContentContext();
-      void (async () => {
-        const options = await getSyncContentRuntime().prepareUpload();
-        if (handle !== embeddedHub || options.identity !== uploadIdentity || options.signal.aborted
-          || options.identity !== getSyncContentRuntime().status().identity
-          || !sameDestination(uploadContext, syncContentContext())
-          || visibleSummary.deviceId !== syncContentContext().deviceId) return;
-        const { nativeSessions: _sessions, nativeProjects: _projects, ...summary } = visibleSummary;
-        if (summary.allTime?.sessions) summary.allTime = { ...summary.allTime, sessions: undefined };
-        const payload = {
-          summary,
-          stale: settings.lastPostedDeviceId,
-          options: { syncSessionTitles: options.syncSessionTitles, sessionTitleSyncGeneration: options.sessionTitleSyncGeneration }
-        };
-        await embeddedHub.hub.ingest(payload);
-        if (handle !== embeddedHub || options.signal.aborted || !sameDestination(uploadContext, syncContentContext())) return;
-        if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
-          settings.lastPostedDeviceId = visibleSummary.deviceId;
-          saveSettings();
-        }
-      })().catch((error) => {
-        console.log(`[host-ingest] failed: ${error.message}`);
-      });
-    }
+      return uploads.enqueue(summary, revision, deferUpload);
+    },
+    flush: () => uploads.flush(),
+    stop: () => uploads.stop()
   };
   const usageOptions = electronUsageConfig('host-collector', { synced: true });
   const runtime = createDesktopDeviceRuntime(usageOptions, { sink });
@@ -3823,9 +3884,10 @@ function pluginQuotaChanged() {
 function updateTrayDisplay({ wakeRenderer = true } = {}) {
   if (!tray || tray.isDestroyed()) return;
   // A tray menu can switch to a live bitmap while the main renderer is asleep.
-  if (wakeRenderer && !screenUiSuspended && mainWindowHibernated && settings?.trayMode
-    && !quitRequested && rendererHiddenStatsNeeded()) {
-    createWindow(undefined, { popoverReveal: { requested: false } });
+  if (mainWindowHibernated && settings?.trayMode && !quitRequested && rendererHiddenStatsNeeded()) {
+    const cached = cachedTrayLayoutIcon();
+    if (cached) providerTrayIcons.custom = cached;
+    else if (wakeRenderer && !screenUiSuspended) createWindow(undefined, { popoverReveal: { requested: false } });
   }
   // Keep the exported D-Bus menu in sync (radio checks, refresh state, Codex
   // accounts) — see the Linux note in createTray().

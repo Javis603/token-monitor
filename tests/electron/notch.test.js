@@ -1720,7 +1720,7 @@ test('Notch and the side dock share refresh feedback rendering and retain indepe
   const preload = fs.readFileSync(path.join(__dirname, '../../src/electron/notch/preload.js'), 'utf8');
   vm.runInNewContext(preload, { require: () => ({
     contextBridge: { exposeInMainWorld: (name, value) => { if (name === 'tokenMonitorEdgeDock') api = value; } },
-    ipcRenderer: { invoke: channel => { channels.push(channel); return Promise.resolve(result); } }
+    ipcRenderer: Object.assign(new EventEmitter(), { invoke: channel => { channels.push(channel); return Promise.resolve(result); } })
   }) });
   assert.equal(await api.refreshLimits(), result);
   assert.deepEqual(channels, ['topNotch:refreshLimits']);

@@ -31,12 +31,24 @@ function fixture(platform = 'linux') {
       this.options = options;
       this.visible = false;
       this.bounds = { width: options.width, height: options.height };
-      this.webContents = new EventEmitter();
-      this.webContents.setWindowOpenHandler = () => {};
-      this.webContents.loadFile = (_file, loadOptions) => {
-        this.query = loadOptions.query;
-        return Promise.resolve();
-      };
+      this.rendererId = 17;
+      this.loading = false;
+      this.crashed = false;
+      const events = new EventEmitter();
+      this.webContents = Object.assign(events, {
+        getProcessId: () => this.rendererId,
+        isLoadingMainFrame: () => this.loading,
+        isDestroyed: () => this.isDestroyed(),
+        isCrashed: () => this.crashed,
+        /** @param {string} channel */
+        send: channel => events.emit(channel, {}),
+        setWindowOpenHandler() {},
+        /** @param {string} _file @param {{ query: Record<string, string> }} loadOptions */
+        loadFile: (_file, loadOptions) => {
+          this.query = loadOptions.query;
+          return Promise.resolve();
+        }
+      });
     }
     isDestroyed() { return !windows.has(this); }
     isVisible() { return this.visible; }
@@ -103,11 +115,14 @@ function fixture(platform = 'linux') {
     recentPopoverBlur: null, suppressNextBlurHide: false,
     refreshTrayContextMenu() {}, desktopQuotaStats() {}, electronPresentationStats() {}, latestStats: null,
     normalizeCurrency() {}, compactTokenDisplayOptions() {}, formatTrayText: () => '0',
+    trayLayoutApi: require('../../src/shared/trayLayout'), trayIconSources: new WeakMap(),
     isBarsTrayIconMode: () => false, providerTrayIcons: {}, trayShowsTitle: () => platform === 'darwin',
     pickUsageTrayIconId() {}, getDefaultTrayIcon() {},
     pluginWindowActions: { hide: win => win.hide() }, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
     activateWindowAction: () => 'none',
-    rendererHiddenStatsNeeded: () => false, popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
+    ...require('../../src/electron/statsPushPolicy'),
+    isGeneratedTrayIconMode: require('../../src/shared/trayText').isGeneratedTrayIconMode,
+    popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
     restoredBounds: () => ({ width: 420, height: 660 }),
     clampZoom: value => value, applyZoomFactor() {}, ensureSettingsLoaded() {}, skipTaskbarForSettings: () => true,
     createRetainedWindow: (_electron, options) => new Window(options), WebContentsView: {},
@@ -131,6 +146,7 @@ function fixture(platform = 'linux') {
   });
   vm.runInContext([
     section('const MAIN_WINDOW_HIBERNATE_MS', 'function stopPersistBoundsTimer('),
+    section('function rendererHiddenStatsNeeded(', 'function mainWindowStatsPushWanted('),
     section('function updateTrayDisplay(', 'function recordDiagnosticEvent('),
     section('function showPopover(', 'function currentWindowToggleShortcutStatus('),
     section('function canUseNotch(', '// The dock renderer'),
@@ -350,6 +366,118 @@ test('hibernate rechecks eligibility and retains the renderer for live tray artw
   assert.equal(win.timer(HIBERNATE_MS), undefined);
 });
 
+function iconTray(platform = 'darwin') {
+  const run = fixture(platform);
+  const { context } = run;
+  const item = context.trayLayoutApi.createTrayLayoutItem('providerIcon');
+  item.autoMode = 'recent';
+  item.source.provider = 'auto';
+  context.settings.trayContent = 'custom';
+  context.settings.trayCustomLayout = { version: 1, items: [item] };
+  context.latestStats = { localRecentUsageActivity: { provider: 'codex' } };
+  /** @type {string[]} */
+  const images = [];
+  context.getDefaultTrayIcon = () => ({ id: 'default' });
+  context.tray.setImage = (/** @type {{ id: string }} */ image) => images.push(image.id);
+  for (const id of ['app', 'codex', 'claude']) {
+    const image = { id };
+    context.providerTrayIcons[id] = image;
+    context.trayIconSources.set(image, { template: true });
+  }
+  return { ...run, item, images };
+}
+
+test('a single cached tray mark can change providers while the widget sleeps, then wake on a miss', () => {
+  const run = iconTray();
+  const { context, images, mainWindowsCreated } = run;
+  context.latestStats.localRecentUsageActivity.provider = 'claude';
+  context.providerTrayIcons.custom = context.providerTrayIcons.claude;
+  context.updateTrayDisplay();
+  // The new stats selected Codex, but its custom frame is still in flight.
+  context.latestStats.localRecentUsageActivity.provider = 'codex';
+  context.updateTrayDisplay();
+  assert.deepEqual(images, ['claude']);
+  run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, null);
+  assert.deepEqual(images, ['claude', 'codex']);
+  context.updateTrayDisplay();
+  context.latestStats.localRecentUsageActivity.provider = 'claude';
+  context.updateTrayDisplay();
+  context.updateTrayDisplay();
+  assert.deepEqual(images, ['claude', 'codex', 'claude']);
+  assert.equal(mainWindowsCreated(), 1);
+  context.latestStats.localRecentUsageActivity.provider = 'cursor';
+  context.updateTrayDisplay();
+  assert.equal(mainWindowsCreated(), 2);
+  assert.equal(context.mainWindow.isVisible(), false);
+  context.updateTrayDisplay();
+  assert.equal(mainWindowsCreated(), 2);
+});
+
+test('the sleeping tray resolves the configured period, metric, fixed mark and app fallback', () => {
+  const run = iconTray();
+  const { context, item, images } = run;
+  run.fire(HIBERNATE_MS);
+  context.latestStats = { periods: {
+    today: { clients: { claude: 10 } },
+    month: { clients: { codex: 20 }, clientCosts: { claude: 2 } }
+  } };
+  context.updateTrayDisplay();
+  item.autoMode = 'tokens';
+  item.period = 'month';
+  context.updateTrayDisplay();
+  item.autoMode = 'cost';
+  context.updateTrayDisplay();
+  item.autoMode = 'lowestLimit';
+  item.source.provider = 'codex';
+  context.updateTrayDisplay();
+  item.icon = 'app';
+  context.updateTrayDisplay();
+  assert.deepEqual(images, ['codex', 'app', 'codex', 'claude', 'codex', 'app']);
+  assert.equal(run.mainWindowsCreated(), 1);
+});
+
+test('an uncached provider waits for the next ordinary tray update after screen unlock', () => {
+  const run = iconTray();
+  const { context, powerMonitor } = run;
+  powerMonitor.emit('lock-screen');
+  context.latestStats.localRecentUsageActivity.provider = 'cursor';
+  context.updateTrayDisplay();
+  powerMonitor.emit('unlock-screen');
+  assert.equal(run.context.mainWindow, null);
+  context.updateTrayDisplay();
+  assert.equal(run.mainWindowsCreated(), 2);
+  assert.equal(context.mainWindow.isVisible(), false);
+});
+
+test('only a matching unbadged Mac template replaces the live tray renderer', () => {
+  /** @type {Array<(run: ReturnType<typeof iconTray>) => void>} */
+  const changes = [
+    ({ context }) => { context.settings.showTrayProviderBadge = true; },
+    ({ context }) => { context.settings.trayCustomLayout.items.push({ type: 'text' }); },
+    ({ context }) => { context.settings.trayContent = 'bars'; },
+    ({ context }) => { context.floatingBubbleState.collapsed = true; },
+    ({ context }) => { context.trayIconSources.set(context.providerTrayIcons.codex, { template: false }); },
+    ({ context }) => { delete context.providerTrayIcons.codex; },
+    ({ context }) => {
+      context.providerTrayIcons.custom = context.providerTrayIcons.codex;
+      context.latestStats.localRecentUsageActivity.provider = 'custom';
+    },
+    ({ item }) => { item.autoMode = 'lowestLimit'; },
+    ({ item }) => { item.type = 'plugin'; }
+  ];
+  for (const change of changes) {
+    const run = iconTray();
+    change(run);
+    run.fire(HIBERNATE_MS);
+    assert.equal(run.context.mainWindow, run.original);
+    assert.ok(run.timer(RETRY_MS));
+  }
+  const linux = iconTray('linux');
+  linux.fire(HIBERNATE_MS);
+  assert.equal(linux.context.mainWindow, linux.original);
+});
+
 test('a temporary dependent window re-arms hibernation and releases it when closed', () => {
   const run = fixture();
   const blocker = { kind: 'dashboard' };
@@ -434,10 +562,49 @@ test('unchanged macOS tray visuals are not repainted, including after unrelated 
   assert.deepEqual(calls.slice(-2), [['title', ''], ['image', updatedIcon]]);
 });
 
+test('quiet hibernation trims unused resources once in the surviving renderer after main is destroyed', () => {
+  for (const [kind, preload] of [['dock', 'edgeDock/preload.js'], ['notch', 'notch/preload.js'], ['parked-history', 'limits/historyPreload.js']]) {
+    const run = fixture('darwin');
+    /** @type {string[]} */
+    const calls = [];
+    /** @param {string} surface @param {string} file */
+    function attach(surface, file) {
+      const win = run.addWindow(surface);
+      const electron = {
+        ipcRenderer: win.webContents,
+        contextBridge: { exposeInMainWorld() {} },
+        webFrame: {
+          clearCache() {
+            assert.equal(run.original.isDestroyed(), true);
+            calls.push(surface);
+          }
+        }
+      };
+      vm.runInNewContext(fs.readFileSync(path.join(electronDir, file), 'utf8'), { require: () => electron, process });
+      return win;
+    }
+    // The Dock spend tooltip is a BaseWindow with a child WebContentsView.
+    run.windows.add({ kind: 'dock' });
+    attach('dock', 'edgeDock/preload.js').rendererId = 23;
+    attach('notch', 'notch/preload.js').loading = true;
+    attach('dock', 'edgeDock/preload.js').crashed = true;
+    attach(kind, preload);
+    attach('dock', 'edgeDock/preload.js');
+    const dashboard = run.addWindow('dashboard');
+    run.original.hide();
+    run.fire(HIBERNATE_MS);
+    assert.deepEqual(calls, []);
+    dashboard.destroy();
+    run.fire(RETRY_MS);
+    assert.deepEqual(calls, [kind]);
+    assert.equal(run.timer(RETRY_MS), undefined);
+  }
+});
+
 test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', () => {
-  for (const surfaces of [[], [{ kind: 'dock' }, { kind: 'notch' }, { kind: 'parked-history' }]]) {
+  for (const kinds of [[], ['dock', 'notch', 'parked-history']]) {
     const run = fixture();
-    for (const win of surfaces) run.windows.add(win);
+    const surfaces = kinds.map(kind => run.addWindow(kind));
     run.original.once('close', () => assert.fail('destroy must bypass the close-to-hide handler'));
     run.original.hide();
     run.fire(HIBERNATE_MS);
