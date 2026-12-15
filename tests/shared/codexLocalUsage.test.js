@@ -10,6 +10,7 @@ const { spawn } = require('node:child_process');
 const { executorIdsFromProcesses, localExecutorIds, localThreadEnvironment } = require('../../src/shared/providers/codex/localExecutor');
 const { createLocalUsageStore, usageCounters } = require('../../src/shared/providers/codex/localUsageStore');
 const { createLocalUsageSource } = require('../../src/shared/providers/codex/localUsageSource');
+const { threadIdsCreatedHere } = require('../../src/shared/providers/codex/cloudOwnership');
 const { collectUsageOnce, projectIdentity, localTodayKey } = require('../../src/shared/collector');
 const { createSessionUsageArchiveStore } = require('../../src/shared/usage/sessionUsageArchiveStore');
 const { captureArchivedClientUsage, normalizeArchivedClientUsage } = require('../../src/shared/usage/clientUsageArchive');
@@ -371,12 +372,13 @@ class FakeSocket extends EventTarget {
   close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
 }
 
-function subscriptionFixture(t, listedThreads) {
+function subscriptionFixture(t, listedThreads, { options = {}, deps = {} } = {}) {
   const { store } = fixture(t);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const sockets = [];
-  const source = createLocalUsageSource({ store }, {
+  const source = createLocalUsageSource({ store, ...options }, {
     localExecutorIds: () => new Set(['executor-local']),
+    ...deps,
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket() {
       const socket = new FakeSocket();
@@ -421,6 +423,71 @@ test('discovers Web and desktop Work tasks on the local executor alongside legac
     f.store.rows().map((row) => [row.threadId, row.usage.total]).sort(),
     [[desktop.id, LAST.totalTokens], [web.id, LAST.totalTokens]]
   );
+});
+
+test('desktop state identifies only threads this computer created', () => {
+  const key = (id, host = 'local') => `thread-client-id-v1:${encodeURIComponent(`${host}:${id}`)}`;
+  const ids = threadIdsCreatedHere([
+    { key: key('cloud-mine'), value: JSON.stringify('client-new-thread:abc') },
+    { key: key('remote-host', 'ssh-box'), value: JSON.stringify('client-new-thread:def') },
+    { key: key('other-binding'), value: JSON.stringify('client-other:ghi') },
+    { key: key('not-json'), value: 'client-new-thread:jkl' },
+    { key: 'thread-reference-capability:cloud-other', value: 'true' }
+  ]);
+  assert.deepEqual([...ids], ['cloud-mine']);
+});
+
+test('cloud collection counts only active cloud tasks created on this computer, including their first request', async (t) => {
+  const cloud = {
+    ...LOCAL, id: 'cloud-mine', name: 'Cloud task', originator: 'codex_cloud', threadSource: 'user',
+    environments: [{ environmentId: 'cloud-env-1', environmentConfigId: 'config', cwd: '/workspace/repo' }]
+  };
+  const f = subscriptionFixture(t, [
+    LOCAL,
+    cloud,
+    { ...cloud, id: 'cloud-from-web' },
+    { ...cloud, id: 'cloud-resumed' },
+    { ...cloud, id: 'cloud-native', path: '/rollout.jsonl' }
+  ], {
+    options: { workUsage: false, cloudUsage: true },
+    deps: {
+      localExecutorIds: () => { throw new Error('cloud-only collection must not probe local executors'); },
+      readCloudOwnership: () => new Set(['cloud-mine', 'cloud-resumed', 'cloud-native'])
+    }
+  });
+  f.source.start();
+  await f.settle();
+  assert.deepEqual(f.calls('thread/list').map((item) => item.params.originators), [['codex_cloud']]);
+  assert.deepEqual(f.calls('thread/resume').map((item) => item.params.threadId).sort(), ['cloud-mine', 'cloud-resumed']);
+  const socket = f.sockets[0];
+  const notify = (threadId, turnId, last, total) => socket.notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last, total } });
+  notify('cloud-mine', 'first', LAST, LAST);
+  notify('cloud-mine', 'second', LAST, addCounters(LAST, LAST));
+  // Attaching mid-task counts the first observed request but not the unseen prefix.
+  notify('cloud-resumed', 'midway', LAST, TOTAL);
+  notify('cloud-resumed', 'midway', LAST, TOTAL);
+  notify('cloud-from-web', 'other-device', LAST, LAST);
+  assert.deepEqual(
+    f.store.rows().map((row) => [row.threadId, row.turnId, row.cwd, row.usage.total]),
+    [
+      ['cloud-mine', 'first', '/workspace/repo', LAST.totalTokens],
+      ['cloud-mine', 'second', '/workspace/repo', LAST.totalTokens],
+      ['cloud-resumed', 'midway', '/workspace/repo', LAST.totalTokens]
+    ]
+  );
+  assert.equal(f.source.getDiagnostics().cloudThreadsCreatedHere, 3);
+});
+
+test('local Work keeps its first-notification baseline when cloud collection is also enabled', async (t) => {
+  const f = subscriptionFixture(t, [LOCAL], {
+    options: { cloudUsage: true },
+    deps: { readCloudOwnership: () => new Set() }
+  });
+  f.source.start();
+  await f.settle();
+  assert.deepEqual(f.calls('thread/list')[0].params.originators, ['codex_work_cca', 'codex_work_web', 'codex_work_desktop', 'codex_cloud']);
+  f.sockets[0].notify('thread/tokenUsage/updated', { threadId: ID, turnId: 'first', tokenUsage: { last: LAST, total: LAST } });
+  assert.deepEqual(f.store.rows(), []);
 });
 
 test('historical idle threads never resume, including after reconnect; newly active work still records usage', async (t) => {
