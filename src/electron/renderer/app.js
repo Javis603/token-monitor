@@ -7297,9 +7297,12 @@ function homeLimitRows() {
         resetCredits: limitUsageItemsApi.hiddenUsageItemSet(state.settings?.limitProviderHiddenItems, provider.provider).has('resets')
           ? null
           : provider.resetCredits,
-        windows: compact
+        windows: (compact
           ? limitProviderPresentationApi.limitProviderCompactWindows(provider, shown)
           : limitProviderPresentationApi.limitProviderHomeWindows(provider, shown)
+        ).map((window) => limitProviderPresentationApi.limitProviderHomeWindow(provider, window, {
+          formatCompact: (value) => formatCompact(value)
+        }))
       };
     }),
     providerOptions,

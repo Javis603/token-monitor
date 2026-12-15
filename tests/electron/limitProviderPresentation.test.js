@@ -37,6 +37,7 @@ const {
   limitProviderCapabilityTags,
   limitProviderCompactWindowLabel,
   limitProviderCompactWindowPeriodLabel,
+  limitProviderHomeWindow,
   limitProviderHomeWindowLabel,
   limitProviderHomeWindows,
   limitProviderCompactWindows,
@@ -4974,4 +4975,22 @@ test('Home limit readings show a dash, not 0%, for a window with no reading', ()
   assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: null, showMeter: false }, true), '—', 'used mode has no reading either');
   assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: 0 }, false), '0%', 'a real zero still reads as exhausted');
   assert.equal(context.formatHomeLimitWindowValue({ usedPercent: 25 }, false), '75%');
+});
+
+test('Home shows Muse additional allowance as its token balance, not a USD reset line', () => {
+  const formatCompact = (value) => `${value / 1e9}B`;
+  const credits = {
+    productId: 'web', kind: 'billing', metric: 'credits', label: 'Additional balance',
+    remaining: 120, currency: 'USD', showMeter: false, resetDescription: '3B tokens left'
+  };
+  assert.deepEqual(limitProviderHomeWindow('muse', credits, { formatCompact }), {
+    ...credits, label: 'Additional tokens', value: '3B', resetDescription: ''
+  });
+  const unparsed = { ...credits, resetDescription: 'many tokens left' };
+  assert.equal(limitProviderHomeWindow('muse', unparsed, { formatCompact }).value, 'many');
+  const money = { ...credits, resetDescription: '' };
+  assert.equal(limitProviderHomeWindow('muse', money, { formatCompact }), money, 'without the token text the USD balance stays');
+  const weekly = { kind: 'weekly', usedPercent: 3, resetDescription: '9B tokens left' };
+  assert.equal(limitProviderHomeWindow('muse', weekly, { formatCompact }), weekly);
+  assert.equal(limitProviderHomeWindow('claude', credits, { formatCompact }), credits);
 });

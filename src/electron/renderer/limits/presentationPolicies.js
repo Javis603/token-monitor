@@ -11,6 +11,7 @@
  * @property {(row: any, translate: (key: string) => string) => string | undefined} [failureLabel]
  * @property {(windows: any[]) => any[]} [compactWindows]
  * @property {(window: any, windows: any[]) => string} [compactWindowLabel]
+ * @property {(window: any, helpers: {formatCompact: (value: number) => string}) => any} [homeWindow]
  * @property {(window: any, windows: any[]) => string} [compactWindowPeriodLabel]
  * @property {(row: any, source: string, status: string) => {label: string, tone: string, key?: string} | null} [statusLabel]
  * @property {Record<string, string | ((source: string) => string)>} [statusLabels]

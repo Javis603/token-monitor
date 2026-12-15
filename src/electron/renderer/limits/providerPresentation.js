@@ -162,6 +162,11 @@
     return limitProviderCompactWindows(providerOrId, windows);
   }
 
+  // A provider's reshaping of one Home reading, for both Home layouts.
+  function limitProviderHomeWindow(providerOrId, window, helpers) {
+    return policies[providerId(providerOrId)]?.homeWindow?.(window, helpers) ?? window;
+  }
+
   // The label a Home row needs to stay unambiguous beside its account's other
   // rows. Antigravity's grouped quotas name their group and period ("Gemini
   // Weekly"); a legacy pool keeps its own name. '' falls back to the generic
@@ -502,6 +507,7 @@
     limitProviderCompactWindowPeriodLabel,
     limitProviderCompactWindows,
     limitProviderHomeWindowLabel,
+    limitProviderHomeWindow,
     limitProviderHomeWindows,
     limitProviderFreshness,
     limitProviderDisplayLabel,
