@@ -12957,7 +12957,8 @@ function patchRenderedNode(current, next) {
     if (current.getAttribute(name) !== value) current.setAttribute(name, value);
   }
   if (current instanceof HTMLInputElement && current.type === 'checkbox'
-    && (current.id.startsWith('codexDots') || current.id.startsWith('toolTrackEnabled-qoder') || current.id === 'qoderSeparateDisplay')) {
+    && (current.id.startsWith('codexDots') || current.id === 'codexCloudInput'
+      || current.id.startsWith('toolTrackEnabled-qoder') || current.id === 'qoderSeparateDisplay')) {
     current.checked = next.checked;
   }
   const currentChildren = Array.from(current.childNodes);
@@ -13089,7 +13090,7 @@ async function removeCustomScanPath(clientId, dir) {
 // Values are formatted here and nowhere else — the presentation helper returns
 // three semantic groups containing only raw numbers, timestamps and i18n keys.
 function codexDotsSettingState(key) {
-  let checked = key === 'codexDotsEnabled' ? state.settings?.[key] === true : state.settings?.[key] !== false;
+  let checked = key === 'codexDotsVisible' ? state.settings?.[key] !== false : state.settings?.[key] === true;
   let pending = false;
   for (const patch of pendingSettingsPatches) {
     if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
@@ -13246,9 +13247,37 @@ function clientHealthGroup(group, notes, clientId) {
         }
       });
       visibility.append(visibilityLabel, visibilityInput);
+      const cloud = document.createElement('label');
+      cloud.className = 'checkbox-label codex-dots-setting';
+      const cloudLabel = document.createElement('span');
+      cloudLabel.textContent = t('settings.tools.codexCloud');
+      const cloudInput = document.createElement('input');
+      cloudInput.id = 'codexCloudInput';
+      cloudInput.type = 'checkbox';
+      const cloudState = codexDotsSettingState('codexCloudEnabled');
+      cloudInput.checked = cloudState.checked;
+      cloudInput.disabled = cloudState.pending;
+      cloudInput.setAttribute('aria-describedby', 'codexCloudNote');
+      cloudInput.addEventListener('change', async () => {
+        if (codexDotsSettingState('codexCloudEnabled').pending) return;
+        cloudInput.disabled = true;
+        try {
+          await saveSettings({ codexCloudEnabled: cloudInput.checked });
+        } catch (_) {
+          cloudInput.checked = state.settings?.codexCloudEnabled === true;
+        } finally {
+          cloudInput.disabled = false;
+          refillOpenClientHealthPanel();
+        }
+      });
+      cloud.append(cloudLabel, cloudInput);
+      const cloudNote = document.createElement('div');
+      cloudNote.id = 'codexCloudNote';
+      cloudNote.className = 'tool-health-group-meta';
+      cloudNote.textContent = t('settings.tools.codexCloudNote');
       const dots = document.createElement('div');
       dots.className = 'codex-dots-settings';
-      dots.append(row, visibility, note);
+      dots.append(row, visibility, note, cloud, cloudNote);
       body.append(dots);
     }
     const stamps = [
@@ -13813,6 +13842,7 @@ function toolPreferenceRenderSignature(untrackedTags) {
       state.settings?.compactTokenUnits || '',
       state.settings?.codexDotsEnabled === true,
       state.settings?.codexDotsVisible !== false,
+      state.settings?.codexCloudEnabled === true,
       JSON.stringify(state.settings?.customScanPaths || {})
     ],
     query: toolPreferenceQuery(),

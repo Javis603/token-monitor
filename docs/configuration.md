@@ -65,10 +65,11 @@ The `⇧` button in the title bar cycles the window behavior.
 
 ### Why can my Codex quota drop while usage stays at zero?
 
-Token Monitor checks account limits separately from local token counts. Cloud Work can use quota without leaving a session log on this device. For local Work tasks without a session log, expand **Settings → Collection → Codex** and check both switches.
+Token Monitor checks account limits separately from local token counts. Cloud tasks can use quota without leaving a session log on this device. For local Work tasks without a session log, expand **Settings → Collection → Codex** and check both switches.
 
 - **Collect local Codex Work usage** is off by default. It records usage from eligible active tasks while Token Monitor is connected. It cannot recover earlier usage or fill gaps after a disconnect.
-- **Show local Codex Work usage** is on by default. It includes this device’s recorded Work usage in totals. It never starts collection or deletes saved usage.
+- **Show local Codex Work usage** is on by default. It includes this device’s recorded Work and cloud usage in totals. It never starts collection or deletes saved usage.
+- **Collect Codex cloud usage** is off by default. It records cloud tasks started from this computer’s ChatGPT app while they run. Tasks started on the web or another device are not counted on any device.
 
 Token Monitor still counts regular Codex session logs as usual. Even with both switches on, the first reading sets a baseline, so a short task can finish before any usage is recorded. See [local Work coverage](providers/codex.md#dots-local-execution) for details.
 
