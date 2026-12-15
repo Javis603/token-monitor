@@ -2,6 +2,7 @@
 'use strict';
 
 const childProcess = require('node:child_process');
+const os = require('node:os');
 const { StringDecoder } = require('node:string_decoder');
 const { abortReason } = require('./abortSignal');
 const { lowerSubprocessPriority } = require('./subprocessPriority');
@@ -10,6 +11,15 @@ const { parseSupportedClients } = require('./tokscaleCapabilities');
 
 const TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS = 10_000;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
+
+// Repeated Today scans spend more CPU time using every core on Apple silicon.
+// Limit only the scanner's Rayon pool and respect both names supported by Rayon.
+/** @param {NodeJS.ProcessEnv} env */
+function liveScanEnvironment(env, platform = process.platform, arch = process.arch, parallelism = os.availableParallelism()) {
+  if (platform !== 'darwin' || arch !== 'arm64' || parallelism <= 4
+    || env.RAYON_NUM_THREADS !== undefined || env.RAYON_RS_NUM_CPUS !== undefined) return env;
+  return { ...env, RAYON_NUM_THREADS: '4' };
+}
 
 /**
  * @typedef {{ bin: string, prefixArgs: string[], env: NodeJS.ProcessEnv }} Command
@@ -149,4 +159,4 @@ async function spawnTokscaleHelp(command, options = {}) {
   return parseSupportedClients(`${stdout}\n${stderr}`);
 }
 
-module.exports = { spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS };
+module.exports = { liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS };

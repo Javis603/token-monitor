@@ -16,6 +16,14 @@ The time-zone job runs every test file not listed in `tests/timezone-exempt.json
 
 `scripts/ci/plan.js` decides which CI jobs a change needs. Docs-only pull requests — documentation under `docs/` in supported Markdown/image formats, or root-level Markdown files — run only the Ubuntu/Node 24 test leg. The Widget job runs when packaged paths (`build.files` in `package.json`) or Widget/build inputs change, and on main. The `CI result` job is the single check that summarises all planned jobs.
 
+## Live scan CPU and memory
+
+On Apple silicon with more than four available cores, run `node scripts/benchmark-live-scans.js codex 1000 80` or substitute `claude`. The numbers select sessions and turns per session. The benchmark checks the installed scanner against the vendored checksum. Set `TOKSCALE_BENCH_BINARY` to use a separate copy of that binary. No download or real account is needed.
+
+The benchmark spreads synthetic sessions over 50 UTC days and fixes the scan bounds to the day the run started. Both policies read the same files. Each has its own `TOKSCALE_CONFIG_DIR` because the macOS scanner ignores `XDG_CONFIG_HOME` for its source cache. The benchmark checks that both caches contain data after warm-up.
+
+Each round appends one event. The benchmark alternates which scanner runs first and checks both reports against each other and the expected token totals. Compare the medians of the ten paired offline scans on an otherwise idle machine. macOS `/usr/bin/time -lp` reports user plus system CPU time, wall time and peak RSS for each process. These measurements exclude the watcher debounce, desktop rendering and the resident app. Larger fixtures need space for both caches and the source logs.
+
 ## Usage worker message replay
 
 Run `node scripts/benchmark-usage-worker.js` on an otherwise idle machine. It uses a real Node worker and synthetic anchored updates. It never starts Electron, scans files, opens a session archive or contacts a Hub.
