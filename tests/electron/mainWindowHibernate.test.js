@@ -378,13 +378,21 @@ function iconTray(platform = 'darwin') {
 test('a single cached tray mark can change providers while the widget sleeps, then wake on a miss', () => {
   const run = iconTray();
   const { context, images, mainWindowsCreated } = run;
+  context.latestStats.localRecentUsageActivity.provider = 'claude';
+  context.providerTrayIcons.custom = context.providerTrayIcons.claude;
+  context.updateTrayDisplay();
+  // The new stats selected Codex, but its custom frame is still in flight.
+  context.latestStats.localRecentUsageActivity.provider = 'codex';
+  context.updateTrayDisplay();
+  assert.deepEqual(images, ['claude']);
   run.fire(HIBERNATE_MS);
   assert.equal(run.context.mainWindow, null);
+  assert.deepEqual(images, ['claude', 'codex']);
   context.updateTrayDisplay();
   context.latestStats.localRecentUsageActivity.provider = 'claude';
   context.updateTrayDisplay();
   context.updateTrayDisplay();
-  assert.deepEqual(images, ['codex', 'claude']);
+  assert.deepEqual(images, ['claude', 'codex', 'claude']);
   assert.equal(mainWindowsCreated(), 1);
   context.latestStats.localRecentUsageActivity.provider = 'cursor';
   context.updateTrayDisplay();
@@ -413,7 +421,7 @@ test('the sleeping tray resolves the configured period, metric, fixed mark and a
   context.updateTrayDisplay();
   item.icon = 'app';
   context.updateTrayDisplay();
-  assert.deepEqual(images, ['app', 'codex', 'claude', 'codex', 'app']);
+  assert.deepEqual(images, ['codex', 'app', 'codex', 'claude', 'codex', 'app']);
   assert.equal(run.mainWindowsCreated(), 1);
 });
 

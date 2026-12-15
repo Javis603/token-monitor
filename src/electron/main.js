@@ -1172,12 +1172,19 @@ function scheduleMainWindowHibernate(win) {
   const attempt = () => {
     mainWindowHibernateTimer = null;
     if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
-    if ((rendererHiddenStatsNeeded() && !cachedTrayLayoutIcon()) || hasDependentAppWindow()) {
+    const needsRenderer = rendererHiddenStatsNeeded();
+    const cached = needsRenderer && cachedTrayLayoutIcon();
+    if ((needsRenderer && !cached) || hasDependentAppWindow()) {
       // A generated tray icon or dependent window can clear later; keep retrying
       // instead of dropping the only hibernation attempt.
       mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
       mainWindowHibernateTimer.unref();
       return;
+    }
+    // The renderer may still be composing the last stats update.
+    if (cached) {
+      providerTrayIcons.custom = cached;
+      updateTrayDisplay();
     }
     hibernateMainWindow();
   };
