@@ -260,6 +260,24 @@ test('activity updates refresh issued snapshots without retaining unseen records
   assert.equal(snapshots.clear(next), true, 'a lone older entry can release history');
 });
 
+test('clearing multiple presentations of the current record only reports distinct history', () => {
+  for (const replayFor of [undefined, () => () => assert.fail('clearing must not replay a snapshot')]) {
+    const snapshots = createRendererSnapshots({ source: () => 1, replayFor });
+    const current = {};
+    const first = snapshots.stamp(current, {}, {}).snapshot;
+    const second = snapshots.stamp(current, {}, {}).snapshot;
+    assert.notEqual(first.id, second.id);
+    assert.equal(snapshots.clear(current), false);
+    assert.equal(snapshots.get(first.id), null);
+    assert.equal(snapshots.get(second.id), null);
+
+    snapshots.stamp({}, {});
+    snapshots.stamp(current, {}, {});
+    snapshots.stamp(current, {}, {});
+    assert.equal(snapshots.clear(current), true);
+  }
+});
+
 test('a snapshot stays addressable after newer ones are published', () => {
   let source = 3;
   const snapshots = createRendererSnapshots({ source: () => source, limit: 2 });

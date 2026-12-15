@@ -178,10 +178,10 @@ function createRendererSnapshots(options = {}) {
 
   return {
     clear(current) {
-      // Main still holds the latest record. Only older entries can release
-      // historical data. Leave tags and the source generation intact for wake.
-      byId.delete(tags.get(current)?.id);
-      const releasedHistory = byId.size > 0;
+      // A presentation change can give the same current record several IDs.
+      // Compare records without rebuilding any collected local snapshots.
+      const releasedHistory = [...byId.values()].some(entry =>
+        (entry.replay ? entry.ref.deref() : entry.stats) !== current);
       byId.clear();
       return releasedHistory;
     },
