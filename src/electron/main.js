@@ -1170,6 +1170,12 @@ function cancelMainWindowHibernate() {
   mainWindowHibernateTimer = null;
 }
 
+function releaseRendererSnapshots() {
+  // The last idle collection counted these records as live. Without another
+  // allocation burst the heap could stay below that threshold indefinitely.
+  if (rendererSnapshots.clear(latestStats)) idleHeapCollector?.resetThreshold();
+}
+
 function hibernateMainWindow() {
   cancelMainWindowHibernate();
   pendingDockTrims.clear();
@@ -1178,6 +1184,8 @@ function hibernateMainWindow() {
   mainWindowPopoverReveal = null;
   mainWindow = null;
   lastRendererStatsFingerprint = null;
+  // Hibernation waits for dependent windows, including Dashboard, to close.
+  releaseRendererSnapshots();
   if (win && !win.isDestroyed()) win.destroy();
 }
 
@@ -7028,6 +7036,7 @@ function createDashboardWindow() {
     if (dashboardWindow === win) {
       dashboardWindow = null;
       dashboardWindowReady = false;
+      if (!mainWindow || mainWindow.isDestroyed()) releaseRendererSnapshots();
       dashboardLiveRatesSent = null;
       pendingDashboardWindowBounds = null;
       updateDesktopLiveRate();
@@ -7953,6 +7962,7 @@ app.whenReady().then(() => {
     // The stream normally carries the stamp, but it is precisely when the stream
     // is down that this read is the only thing still arriving from the hub.
     maybeAdoptSharedSubscriptionRevision(stats);
+    if (event?.sender?.isDestroyed?.()) return null;
     const visibleStats = electronPresentationStats(stats);
     const dashboard = Boolean(dashboardWindow && !dashboardWindow.isDestroyed() && event?.sender === dashboardWindow.webContents);
     const copy = stampRendererStats(rendererSnapshots, stats, visibleStats, dashboard);

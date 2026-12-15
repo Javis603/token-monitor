@@ -153,7 +153,12 @@ function createIdleHeapCollector(options = {}) {
     timer = null;
   }
 
-  return { start, stop, run };
+  // Reassess a smaller live set on the next ordinary idle tick.
+  function resetThreshold() {
+    thresholdBytes = MIN_HEAP_TOTAL_BYTES;
+  }
+
+  return { start, stop, run, resetThreshold };
 }
 
 module.exports = {

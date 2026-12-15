@@ -254,6 +254,22 @@ test('a failed send resets the widget baseline and presentation never repeats pu
   assert.deepEqual(f.effects, []);
 });
 
+test('a stats read finishing after its window closes does not pin a new snapshot', async () => {
+  const f = recoveryFixture();
+  const sender = f.mainScope.mainWindow.webContents;
+  let destroyed = false;
+  sender.isDestroyed = () => destroyed;
+  f.mainScope.fetchStats = async () => ({ periods: {} });
+  const pending = f.read(sender);
+  destroyed = true;
+  f.mainScope.mainWindow = null;
+  f.mainScope.mainWindowStatsPushWanted = () => false;
+  f.snapshots.clear();
+  f.snapshots.stamp = () => assert.fail('the closed window cannot use a new snapshot');
+  assert.equal(await pending, null);
+  assert.ok(f.effects.includes('dock'), 'the publication still feeds the Dock');
+});
+
 test('Dashboard reads retain device projects and do not change the widget delta base', async () => {
   const f = recoveryFixture();
   const dashboard = {};
