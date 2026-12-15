@@ -299,6 +299,52 @@ test('T3 ACP directory rows attribute t3 and native store rows attribute the CLI
   assert.equal(wire.sessions['antigravity:nat-conv'].sessionEntry, 'antigravity-cli');
 });
 
+test('an Orca ACP row attributes the CLI and a T3-owned row still proves t3', t => {
+  // Orca can copy an existing CLI conversation, so a validated row in its
+  // agy-sessions store does not identify the launch surface: it names the
+  // native CLI, while a row in a T3-owned store still proves t3.
+  const fixture = antigravityFixture(t);
+  const orcaRoot = path.join(fixture.home, 'orca-data');
+  const orcaSlot = path.join(orcaRoot, 'agy-sessions', 'slot');
+  fs.mkdirSync(path.join(orcaSlot, 'conversations'), { recursive: true });
+  const orcaDb = new sqlite.DatabaseSync(path.join(orcaSlot, 'conversation_summaries.db'));
+  orcaDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT,
+    parent_conversation_id TEXT, agent_name TEXT
+  )`);
+  orcaDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('orca-conv', 'Orca Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
+  // The fixture cleanup removes the directory: close before its hook runs.
+  orcaDb.close();
+  const deps = {
+    sqlite,
+    env: { ...fixture.env, ORCA_USER_DATA_PATH: orcaRoot },
+    antigravityTitleCache: new Map(),
+    metadataCache: new Map(),
+    resolvedSessionKeys: new Set(),
+    attemptedSessionKeys: new Set(),
+    sessionMetadataResolvers: new Map([
+      ['antigravity', { resolve: antigravitySessionMetadata.resolveSessionMetadata, retryAfterTimestampFallback: true }]
+    ])
+  };
+  const periods = { today: normalizePeriod({ sessions: {
+    orca: { client: 'antigravity', sessionId: 'orca-conv', totalTokens: 10 },
+    acp: { client: 'antigravity', sessionId: 'acp-conv', totalTokens: 20 }
+  } }) };
+  sessionMetadataMap(periods, fixture.home, deps);
+  applyT3SessionParents(periods, fixture.home, deps);
+  const sessions = periods.today.sessions;
+  assert.equal(deps.metadataCache.get('antigravity:orca-conv')?.sessionEntryEvidence, 'native',
+    'the Orca store stays in the candidate scan and its row names the native CLI');
+  assert.equal(deps.metadataCache.get('antigravity:acp-conv')?.sessionEntryEvidence, 'verified-t3',
+    'a T3-owned store row still carries the directory evidence');
+  assert.equal(sessions['antigravity:orca-conv'].sessionEntry, 'antigravity-cli',
+    'an Orca row names the native CLI instead of proving a T3 launch');
+  assert.equal(sessions['antigravity:acp-conv'].sessionEntry, 't3',
+    'a T3-owned store row still attributes t3');
+});
+
 test('native directory rows stay unattributed when the binding check is inconclusive', t => {
   // The T3 state catalog is corrupt, so this tick cannot prove the session is
   // unbound; a validated row from the native store is not enough on its own.

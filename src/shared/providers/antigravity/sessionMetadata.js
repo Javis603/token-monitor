@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { antigravityDataRoots } = require('./selfSync');
-const { discoverAntigravityAcpPaths } = require('./acpPaths');
+const { discoverAntigravityAcpPaths, t3AcpRoots } = require('./acpPaths');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
@@ -250,8 +250,19 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   // T3's ACP provider keeps its own conversation catalog beside its transcript
   // directories. A row selected from one of those stores is directory evidence
   // that the conversation was launched through T3 Code; a row from any other
-  // store names the native CLI instead.
-  const acpSummaryDbs = new Set(acpDirs.map((dir) => path.join(path.dirname(dir), 'conversation_summaries.db')));
+  // store names the native CLI instead. Orca's agy-sessions stores join the
+  // candidate scan for titles and usage, but a validated row there does not
+  // identify the launch surface — Orca can copy an existing CLI conversation —
+  // so only stores under the T3-owned roots count. A verified catalog binding
+  // stays valid for either layout.
+  const t3AcpRootList = t3AcpRoots({ homeDir: home, env, useEnvRoot: !context.deps?.scopedHome });
+  const underT3AcpRoot = (dir) => t3AcpRootList.some((root) => {
+    const rel = path.relative(root, dir);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
+  const acpSummaryDbs = new Set(acpDirs
+    .filter(underT3AcpRoot)
+    .map((dir) => path.join(path.dirname(dir), 'conversation_summaries.db')));
   const cache = context.deps?.antigravityTitleCache || titleCache;
   const unresolved = new Set();
   const unresolvedNativeSources = new Set();
