@@ -109,7 +109,7 @@ Failed usage reconfiguration restores the last-known-good runtime and retries th
 
 `src/shared/usage/usageHost.js` moves collection, transforms and session-archive writes off Electron's main thread. Its summaries are already transformed (`{ transformed: true }`); `DeviceRuntime` must not transform or archive them again.
 
-Archive projection can share canonical live session rows read-only while copying mutable period and session maps. Replay must replace rows rather than mutate them; `DeviceState` detaches the published record. The default archive APIs still return complete JSON copies for callers outside this internal projection path.
+Archive projection can share canonical live session rows read-only while copying mutable period and session maps. Replay must replace rows rather than mutate them. `DeviceState` owns the published accounting data. The default archive APIs still return complete JSON copies for callers outside this internal projection path.
 
 - Replacement and archive clearing wait for worker exit, preventing overlapping collectors, descriptor sets and archive writers.
 - After a transformed worker delivery, Electron releases its cold-anchor archive and SQLite connection without deleting persisted rows. In-process fallback must fully reload the archive and revision before capturing.
@@ -219,7 +219,7 @@ The seven-day chart takes its newest bar from live Today accounting and past day
 
 Manual device removal requires a known remote device marked stale in main's latest fetched stats; internal identity cleanup is separate. iCloud rechecks the current file before tombstoning. Hub deletion remains unconditional, so the main-process eligibility check and deletion are not atomic.
 
-**Publication and activity.** `statsPublisher.js` owns whole-tree publication; `deviceState.js` owns immutable accounting parts. The usage host transfers ownership of each deserialized worker summary to device state. Device state copies inputs from in-process producers and gives consumers independent snapshots.
+**Publication and activity.** `statsPublisher.js` owns whole-tree publication; `deviceState.js` owns immutable accounting parts. The usage host transfers ownership of each deserialized worker summary to device state. Device state copies inputs from in-process producers. Only the local desktop without an upload sink can share deeply frozen Today, Month and All Time periods across publications. Unchanged periods can reuse their normalization until the project setting or the clock makes it invalid. Cold previews, explicit snapshots and uploads keep detached copies.
 
 - Client mode batches local/Hub updates into one publication per second, favors Hub reasons, and flushes before connection-status delivery so a delayed event cannot undo a disconnect. Settings receives the local quota snapshot with probe state, including before the first usage snapshot and while sync publication is pending.
 - Hub stream liveness follows received bytes, including heartbeat comments and partial snapshots. After 90 seconds without bytes, the widget disconnects and retries for a complete snapshot; opening a connection has a separate 15-second deadline. Local publications must not postpone the renderer's periodic REST reconciliation; while the stream is connected, that reconciliation downloads only when stream data is older than its interval.

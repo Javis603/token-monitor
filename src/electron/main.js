@@ -4011,6 +4011,7 @@ function startLocalCollector() {
   primeLocalStatsFromAnchor(usageOptions, widgetProducerOwner);
   const runtime = createDesktopDeviceRuntime(usageOptions, {
     progressive: true,
+    readOnlyPeriods: true,
     onColdPreview: (preview, meta) => publishColdPreview(preview, meta.reason, widgetProducerOwner),
     onRecord: (summary, meta) => {
       anchorSeedDevice = null;

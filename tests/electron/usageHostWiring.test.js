@@ -373,6 +373,7 @@ for (const [mode, start, label] of [
     assert.equal(usage.dailyHistoryArchiveEnabled, false);
     assert.equal(usage.dailyHistoryArchiveWriteEnabled, undefined);
     assert.equal(Boolean(options.progressive), local);
+    assert.equal(Boolean(options.readOnlyPeriods), local);
     assert.equal(typeof options.onColdPreview === 'function', local);
     assert.equal(typeof options.onRecord === 'function', local);
     assert.equal(typeof options.sink?.enqueue === 'function', !local);

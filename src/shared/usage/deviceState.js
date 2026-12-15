@@ -94,6 +94,30 @@ function mergeUsagePart(previous, incoming, ownsSummary) {
   return next;
 }
 
+// The local desktop can retain these periods for many limits publications.
+// Mark only trees we own and have frozen, never arbitrary caller-frozen input.
+const sharedPeriods = new WeakSet();
+
+function freezeTree(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  for (const key of Object.keys(value)) freezeTree(value[key]);
+}
+
+function sharePeriods(usage) {
+  const { today, month, allTime, ...other } = usage;
+  const copy = cloneValue(other);
+  for (const [name, period] of Object.entries({ today, month, allTime })) {
+    if (!hasOwn(usage, name)) continue;
+    if (period && typeof period === 'object') {
+      freezeTree(period);
+      sharedPeriods.add(period);
+    }
+    copy[name] = period;
+  }
+  return copy;
+}
+
 function createDeviceState(options = {}) {
   const epoch = options.epoch ?? 0;
   const envelope = normalizedEnvelope(options.envelope);
@@ -119,20 +143,19 @@ function createDeviceState(options = {}) {
     return !hasOwn(meta, 'epoch') || meta.epoch === epoch;
   }
 
-  function recordFrom(parts) {
-    const record = { ...cloneValue(materializeActivity(parts.usagePart)), ...cloneValue(envelope) };
+  function recordFrom(parts, copyUsage = cloneValue) {
+    const record = { ...copyUsage(materializeActivity(parts.usagePart)), ...cloneValue(envelope) };
     if (parts.limitsPart !== undefined) record.limits = cloneValue(parts.limitsPart);
     return record;
   }
 
-  // One copy per publish. Every tick lands here, limits-only updates included,
-  // and on a long history the record runs to megabytes, so each extra
-  // defensive copy was a measurable stall on the main process. The observer and
-  // the caller share that one copy; neither can reach the parts behind it.
+  // Snapshots and cold previews always stay detached. Only a local read-only
+  // observer can share the large period trees across publications.
+  const copyPublishedUsage = options.readOnlyPeriods === true ? sharePeriods : cloneValue;
   function publish(source, reason, deferUpload = false) {
     if (!usagePart || stopped) return null;
     published = { usagePart, limitsPart };
-    const record = recordFrom(published);
+    const record = recordFrom(published, copyPublishedUsage);
     revision += 1;
     const meta = { revision, source, reason, epoch, ...(deferUpload ? { deferUpload: true } : {}) };
     if (onRecord) onRecord(record, meta);
@@ -196,5 +219,6 @@ function createDeviceState(options = {}) {
 }
 
 module.exports = {
-  createDeviceState
+  createDeviceState,
+  isSharedPeriod: (period) => sharedPeriods.has(period)
 };
