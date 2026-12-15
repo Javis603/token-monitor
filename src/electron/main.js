@@ -1145,7 +1145,7 @@ function trimHibernatedRenderer(processId) {
     if (!canOutliveMainWindow(win)) continue;
     const contents = win.webContents;
     if (!contents || contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) continue;
-    if (contents.getProcessId() !== processId) continue;
+    if (!contents.getURL() || contents.getProcessId() !== processId) continue;
     contents.send('window:mainHibernated');
     break;
   }
@@ -1352,7 +1352,9 @@ function collectIdleRendererHeaps() {
     // executeJavaScript on a loading page is queued until did-stop-loading;
     // a window revealed in that gap would collect while visible. A later idle
     // pass picks the renderer up once it has finished loading.
-    if (typeof contents.isLoading === 'function' && contents.isLoading()) continue;
+    // A deferred Dock window reports isLoading() false before navigation.
+    // Electron would queue executeJavaScript until the first hover.
+    if (contents.isLoading() || !contents.getURL()) continue;
     let key = null;
     try { key = contents.getOSProcessId(); } catch (_) {}
     if (key === null) key = `contents:${contents.id}`;

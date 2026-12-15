@@ -46,16 +46,19 @@ module.exports = async function proof({ BrowserWindow, ipcMain, win, runtime, se
   assert.equal(nativeIconDragStarts, 0, 'plugin images must not initiate native browser drags');
   await js("document.removeEventListener('dragstart',window.observePluginIconDrag,true)");
   const projected = require('../src/electron/plugins/limitsPresentation').projectPluginLimits(stats, runtime.limitsSnapshot());
-  const dockSettings = { ...settings, edgeDockEnabled: true, edgeDockMode: 'always', edgeDockSide: 'right', edgeDockItems: [{ type: 'limit', provider: 'plugin:synthetic-limits:one' }, { type: 'limit', provider: 'plugin:synthetic-limits:two' }],
+  const dockSettings = { ...settings, edgeDockEnabled: true, edgeDockMode: 'always', edgeDockBubbleSize: 'small', edgeDockSide: 'right', edgeDockItems: [{ type: 'limit', provider: 'plugin:synthetic-limits:one' }, { type: 'limit', provider: 'plugin:synthetic-limits:two' }],
     notchEnabled: true, notchRefreshEnabled: true, notchShape: 'pill', notchSummaryMode: 'tray', trayContent: 'barsAllSessions', limitProviders: 'plugin:synthetic-limits:one,plugin:synthetic-limits:two', notchBuiltinPages: ['home', 'limits', 'sessions'], notchHoverAction: 'open', notchHoverDelayMs: 0 };
   const cells = require('../src/electron/renderer/edgeDock/presentation').buildEdgeDockCells(projected, { items: dockSettings.edgeDockItems });
   assert.equal(cells.length, 2);
-  const windows = [];
+  let surfaceCount = 0;
+  const pages = new Map();
   class RecordingWindow extends BrowserWindow {
-    constructor(options) { super(options); windows.push(this); this.webContents.on('console-message', (_event, level, message) => { if (level >= 3) console.log('SURFACE', message); }); }
+    constructor(options) { super(options); surfaceCount++; this.webContents.on('console-message', (_event, level, message) => { if (level >= 3) console.log('SURFACE', message); }); }
     loadFile(file, options) {
       nativeProofSurfaces.set(this.webContents.id, options.query.surface === 'notch' ? 'notch' : 'edgeDock');
-      return super.loadFile(file, options);
+      const loaded = super.loadFile(file, options);
+      pages.set(options.query.surface, { win: this, loaded });
+      return loaded;
     }
   }
   const display = { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1200, height: 900 }, workArea: { x: 0, y: 30, width: 1200, height: 870 } };
@@ -64,8 +67,8 @@ module.exports = async function proof({ BrowserWindow, ipcMain, win, runtime, se
   screen.getDisplayMatching = () => display; screen.getDisplayNearestPoint = () => display;
   screen.point = { x: 600, y: 15 }; screen.getCursorScreenPoint = () => screen.point;
   const mainSource = fs.readFileSync(path.join(root, 'src/electron/main.js'), 'utf8');
-  const refreshContext = vm.createContext({ pluginRuntime: runtime, deviceRuntimeHandle: null, hubModeGeneration: 1, statsPushRevision: 0,
-    edgeDockManualStats: null, fetchStats: async () => stats, repaintDockSurfaces() {}, console });
+  const refreshContext = vm.createContext({ pluginRuntime: runtime, sourceLifecycle: { pending: null }, deviceRuntimeHandle: null, hubModeGeneration: 1, statsPushRevision: 0,
+    edgeDockManualStats: null, manualStatsRevision: 0, latestStats: stats, fetchStats: async () => stats, repaintDockSurfaces() {}, console });
   const refreshFunctions = ['refreshManualStats', 'refreshStatsFromEdgeDock'].map(name => {
     const match = mainSource.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n}`));
     assert.ok(match, `Missing main.js function: ${name}`);
@@ -74,7 +77,7 @@ module.exports = async function proof({ BrowserWindow, ipcMain, win, runtime, se
   vm.runInContext('let manualStatsRefreshInFlight = null;\n' + refreshFunctions, refreshContext);
   const common = { BrowserWindow: RecordingWindow, ipcMain, screen, getSettings: () => dockSettings, platform: 'darwin',
     rendererDir: path.join(root, 'src/electron/renderer'), prefersReducedMotion: () => true, primaryButtonDown: () => false, nativeGlass: () => false,
-    canRefreshLimits: () => true, onRefreshLimits: () => refreshContext.refreshStatsFromEdgeDock() };
+    getSystemColorScheme: () => 'dark', canRefreshLimits: () => true, onRefreshLimits: () => refreshContext.refreshStatsFromEdgeDock() };
   const notch = require('../src/electron/notch/controller').createNotchController({ ...common,
     preloadPath: path.join(root, 'src/electron/notch/preload.js'), readScreens: () => ({ screens: [], mainDisplayId: 1 }) });
   const dock = require('../src/electron/edgeDock/controller').createEdgeDockController({ ...common,
@@ -86,8 +89,11 @@ module.exports = async function proof({ BrowserWindow, ipcMain, win, runtime, se
     dock.setAppearance({ ...settings, language: 'zh-TW', reduceMotion: 'on' }); dock.setCells(cells); dock.sync();
     await pause(900);
     const bySurface = async name => {
-      for (const surfaceWin of windows) if (!surfaceWin.isDestroyed() && await surfaceWin.webContents.executeJavaScript(`new URLSearchParams(location.search).get('surface')===${JSON.stringify(name)}`)) return surfaceWin;
-      throw Error(`Missing native surface ${name}`);
+      // A blank native window queues executeJavaScript until its first navigation.
+      const page = pages.get(name);
+      assert.ok(page && !page.win.isDestroyed(), `Missing native surface ${name}`);
+      await page.loaded;
+      return page.win;
     };
     const notchWin = await bySurface('notch');
     ipcMain.emit('topNotch:press', { sender: notchWin.webContents }); await pause(300);
@@ -110,11 +116,23 @@ module.exports = async function proof({ BrowserWindow, ipcMain, win, runtime, se
     const railWin = await bySurface('rail');
     assert.equal(await railWin.webContents.executeJavaScript("document.querySelectorAll('.edge-dock-cell').length>=2"), true);
     fs.writeFileSync(path.join(evidence, 'dock-rail.png'), (await railWin.webContents.capturePage()).toPNG());
-    ipcMain.emit('edgeDock:click', { sender: railWin.webContents }, { cellIndex: 0 }); await pause(300);
+    const cell = await railWin.webContents.executeJavaScript("document.querySelector('.edge-dock-cell').getBoundingClientRect().toJSON()");
+    const rail = railWin.getContentBounds();
+    const zoom = railWin.webContents.getZoomFactor();
+    assert.equal(pages.has('bubble'), false);
+    // Click before the next hover poll, then stay on the cell while the card loads.
+    screen.point = {
+      x: rail.x + Math.round((cell.x + cell.width / 2) * zoom),
+      y: rail.y + Math.round((cell.y + cell.height / 2) * zoom)
+    };
+    ipcMain.emit('edgeDock:click', { sender: railWin.webContents }, { cellIndex: 0 });
     const cardWin = await bySurface('bubble');
+    for (let i = 0; i < 100 && !cardWin.getOpacity(); i++) await pause(30);
+    assert.ok(cardWin.getOpacity() > 0, 'first click reveals the card');
+    assert.ok(Math.abs(cardWin.webContents.getZoomFactor() - 0.85) < 1e-6, 'first navigation preserves small card zoom');
     assert.equal(await cardWin.webContents.executeJavaScript("document.body.textContent.includes('API credits')"), true);
-    const cardRect = await cardWin.webContents.executeJavaScript("(()=>{const r=document.querySelector('.edge-dock-card').getBoundingClientRect();return {x:Math.max(0,Math.floor(r.x)-8),y:Math.max(0,Math.floor(r.y)-8),width:Math.ceil(r.width)+16,height:Math.ceil(r.height)+16}})()");
-    fs.writeFileSync(path.join(evidence, 'dock-card.png'), (await cardWin.webContents.capturePage(cardRect)).toPNG());
+    fs.writeFileSync(path.join(evidence, 'dock-card.png'), (await cardWin.webContents.capturePage()).toPNG());
+    screen.point = { x: 600, y: 15 };
     // Remove built-in readings so their fallback artwork cannot satisfy this proof.
     await js("state.stats={...state.stats,limits:{...state.stats.limits,providers:[]}}");
     const sourceProviders = await js("TokenMonitorTrayText.pickConfiguredLimitProviders(desktopSurfaceStats(),{limitProviders:state.settings.limitProviders,limitProviderOrder:state.settings.limitProviderOrder}).map(pick=>pick.provider)");
@@ -171,6 +189,6 @@ module.exports = async function proof({ BrowserWindow, ipcMain, win, runtime, se
     runtime.manager.setEnabled('synthetic-limits', false);
     await waitFor("state.pluginCatalog.limits.modules.length===0 && !els.floatingBubbleContent.querySelector('img')", 'visible Bubble drops disabled fixed icon');
 
-    fs.writeFileSync(path.join(evidence, 'proof.json'), JSON.stringify({ modules: cells.map(cell => cell.provider), rawStatsUntouched: true, nativeManualRefresh: true, fixedIconDisableRestore: true, quotaItemsDisableRestore: true, standaloneNotchMetadata: true, composerIconGeometry, composerDisableRestore: true, composerAddRetainsHidden: true, nativeIconDragStarts, trayAndBubbleProviders: sourceProviders, inactiveCells: 0, surfaceCount: windows.length }, null, 2));
+    fs.writeFileSync(path.join(evidence, 'proof.json'), JSON.stringify({ modules: cells.map(cell => cell.provider), rawStatsUntouched: true, nativeManualRefresh: true, fixedIconDisableRestore: true, quotaItemsDisableRestore: true, standaloneNotchMetadata: true, composerIconGeometry, composerDisableRestore: true, composerAddRetainsHidden: true, nativeIconDragStarts, trayAndBubbleProviders: sourceProviders, inactiveCells: 0, surfaceCount }, null, 2));
   } finally { dock.stop(); notch.dispose(); runtime.demandLimits(false, 'fixture.native-refresh'); }
 };
