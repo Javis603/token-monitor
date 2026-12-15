@@ -411,9 +411,15 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       // and validated this pass, which is evidence in its own right even when
       // title selection later picks another store or a retained source.
       if (validated && acpSummaryDbs.has(dbPath)) acpEntrySessions.add(sessionId);
-      // Pick activity independently of the title. A richer title, backup, or
-      // last-known row from an unreadable database never vouches for a turn.
-      if (validated && canReadTurn) {
+      // Turn state splits from launch-entry evidence. The fingerprint already
+      // vouches that this cached row still describes the catalog bytes, so
+      // its finished-turn state and input timestamp stay usable even when the
+      // no-reopen contract skipped the readability probe this pass — losing
+      // them would drop turnEnded from a row already in Today, which the
+      // retained-turn projection cannot repair. Launch-entry evidence keeps
+      // the stronger check: only a store this pass actually read may claim
+      // the attribution.
+      if (stamp && cached.validatedIds.has(sessionId) && canReadTurn) {
         rememberTurn(turns, sessionId, readTurn(row));
       }
       const title = cleanTitle(row?.title) || cleanTitle(row?.preview) || cleanTitle(row?.agent_name);

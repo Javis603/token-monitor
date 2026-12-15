@@ -416,6 +416,71 @@ test('Antigravity does not reopen the database for sessions the fingerprint alre
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('Antigravity cached turn state survives a second collection the probe skips', { skip: !sqlite }, (t) => {
+  // A lone native store with an unchanged fingerprint is neither reopened nor
+  // probed on a later collection, but its cached rows still describe the
+  // catalog bytes: the finished-turn state and input timestamp ride that
+  // fingerprint, because a row already in Today has no retained-turn
+  // projection to repair it. Launch-entry evidence stays stricter — without a
+  // store read this pass, the cached row claims no attribution.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-turns-'));
+  const dbDir = path.join(home, '.gemini', 'antigravity');
+  fs.mkdirSync(dbDir, { recursive: true });
+  const dbPath = path.join(dbDir, 'conversation_summaries.db');
+  const db = new sqlite.DatabaseSync(dbPath);
+
+  t.after(() => {
+    db.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT "",
+      preview TEXT NOT NULL DEFAULT "",
+      workspace_uris TEXT,
+      last_modified_time TEXT,
+      status TEXT,
+      not_fully_idle INTEGER,
+      last_user_input_time TEXT
+    )
+  `);
+  db.prepare(`
+    INSERT INTO conversation_summaries
+    (conversation_id, title, status, not_fully_idle, last_user_input_time)
+    VALUES (?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, '2026-12-14 10:00:00.000+00:00')
+  `).run('turn-1', 'Cached turn');
+
+  let opens = 0;
+  const countingSqlite = {
+    DatabaseSync: class {
+      constructor(openPath, options) {
+        opens += 1;
+        return new sqlite.DatabaseSync(openPath, options);
+      }
+    }
+  };
+
+  // One cache across both collections, like the module-level cache ticks share.
+  const deps = { sqlite: countingSqlite, antigravityTitleCache: new Map() };
+  const ids = new Set(['turn-1']);
+
+  const first = resolveSessionMetadata(ids, { home, deps });
+  assert.equal(first.get('turn-1')?.turnEnded, true, 'the first read proves the turn state');
+  assert.equal(first.get('turn-1')?.lastUsedAt, '2026-12-14T10:00:00.000Z');
+  assert.equal(first.get('turn-1')?.sessionEntryEvidence, 'native');
+  assert.equal(opens, 1);
+
+  const second = resolveSessionMetadata(ids, { home, deps });
+  assert.equal(opens, 1, 'the unchanged lone native store is not reopened or probed');
+  assert.equal(second.get('turn-1')?.turnEnded, true,
+    'cached turn state rides the unchanged fingerprint');
+  assert.equal(second.get('turn-1')?.lastUsedAt, '2026-12-14T10:00:00.000Z');
+  assert.equal(second.get('turn-1')?.sessionEntryEvidence, undefined,
+    'launch-entry evidence still requires a store read this pass');
+});
+
 test('Antigravity handles encoded file URIs and invalid JSON', { skip: !sqlite }, (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-uris-'));
   const dbDir = path.join(home, '.gemini', 'antigravity');
