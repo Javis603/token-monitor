@@ -2817,11 +2817,23 @@ function startCollector(options) {
         // An untrustworthy capture time leaves lastFullScanAt at 0, which forces
         // a full scan on the first interval tick (see loop()).
         if (trust.capturedAtMs !== null && !needsDailyRescan) lastFullScanAt = trust.capturedAtMs;
-        // The row copy is external input too: only bounded values survive, so
-        // an invalid one cannot shadow a valid entry from another window.
+        // The row copies are external input too: only bounded values survive,
+        // so an invalid one cannot shadow a valid entry from another window.
+        // The saved native views (the past ranges and the session projection)
+        // ride the same rule — a restored value the store would not produce
+        // must not come back as a filter choice.
         for (const period of [anchor.today, anchor.month, anchor.allTime,
-          ...Object.values(anchor.dailySessionPastDays || {})]) {
+          ...Object.values(anchor.dailySessionPastDays || {}),
+          ...Object.values(anchor.nativePastRanges?.periods || {})]) {
           for (const row of Object.values(period?.sessions || {})) {
+            if (row?.sessionEntry !== undefined && !normalizeSessionEntry(row.sessionEntry)) {
+              delete row.sessionEntry;
+            }
+          }
+        }
+        // The session projection keeps its rows directly under each period.
+        for (const rows of Object.values(anchor.nativeSessions || {})) {
+          for (const row of Object.values(rows || {})) {
             if (row?.sessionEntry !== undefined && !normalizeSessionEntry(row.sessionEntry)) {
               delete row.sessionEntry;
             }
