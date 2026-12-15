@@ -60,7 +60,7 @@ function file(i) {
 /** @param {NodeJS.ProcessEnv} env */
 function scan(env) {
   const result = spawnSync('/usr/bin/time', ['-lp', bin, '--offline', '--bucket-timezone', 'UTC',
-    '--json', '--client', client, '--group-by', 'client,workspace,session,model', '--today'],
+    '--json', '--client', client, '--group-by', 'client,workspace,session,model', '--since', day, '--until', day],
   { env, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   const report = JSON.parse(result.stdout);
@@ -78,9 +78,12 @@ function scan(env) {
 
 try {
   const common = { HOME: home, PATH: '/usr/bin:/bin', LC_ALL: 'C', TOKSCALE_CURSOR_SKIP_DESKTOP_IMPORT: '1',
-    TOKSCALE_PRICING_CACHE_ONLY: '1', XDG_CACHE_HOME: path.join(home, '.cache') };
-  const baseline = { ...common, XDG_CONFIG_HOME: path.join(home, 'default') };
-  const live = liveScanEnvironment({ ...common, XDG_CONFIG_HOME: path.join(home, 'live') });
+    TOKSCALE_PRICING_CACHE_ONLY: '1' };
+  // On macOS the scanner ignores XDG_CONFIG_HOME for its source cache.
+  const baselineDir = path.join(home, 'default');
+  const liveDir = path.join(home, 'live');
+  const baseline = { ...common, TOKSCALE_CONFIG_DIR: baselineDir };
+  const live = liveScanEnvironment({ ...common, TOKSCALE_CONFIG_DIR: liveDir });
   assert.ok(live.RAYON_NUM_THREADS, 'Run on a Mac where the Live scan policy applies');
   fs.mkdirSync(dir, { recursive: true });
   for (let i = 0; i < sessions; i++) {
@@ -96,7 +99,15 @@ try {
     const expected = Math.ceil(sessions / 50) * turns + i;
     assert.equal(a.report.totalInput, expected * usage.input_tokens);
     assert.equal(a.report.totalOutput, expected * usage.output_tokens);
-    if (!i) continue; // Exclude cache priming.
+    if (!i) {
+      // Reject a shared or cold-cache run before reporting any timings.
+      for (const root of [baselineDir, liveDir]) {
+        const cache = path.join(root, 'cache');
+        const files = fs.existsSync(cache) ? fs.readdirSync(cache, { encoding: 'utf8', recursive: true }) : [];
+        assert.ok(files.some(file => file.endsWith('.bin')), 'Missing warm scanner cache in ' + root);
+      }
+      continue;
+    }
     for (const [index, { cpu, elapsed, rss }] of [a, b].entries()) {
       console.log(i, order[index] === live ? 'live' : 'default', cpu.toFixed(2), elapsed, rss.toFixed(2));
     }
