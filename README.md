@@ -386,10 +386,10 @@ Requires [Node.js](https://nodejs.org/en/download) 22.22.0 or later. [CLI guide]
 
 ```sh
 npm install -g token-monitor-cli
-tm setup
+tm setup  # Choose Hub
 ```
 
-Choose **Hub**, enable network access and set a shared secret. Run `tm` to start it. Use a trusted private network or an HTTPS proxy.
+After saving, run `tm` to start the Hub.
 
 #### Option C — Cloudflare Worker hub (across networks, including iPhone)
 
@@ -417,10 +417,10 @@ Run the Agent on a server, SSH host or WSL without the desktop widget. Requires 
 
 ```sh
 npm install -g token-monitor-cli
-tm setup
+tm setup  # Choose Agent
 ```
 
-Choose **Agent**. Enter the Hub URL, shared secret and a unique device ID. Save, then run `tm` to start reporting usage.
+After saving, run `tm` to start the Agent.
 
 [Agent guide](docs/headless-agent.md) · [WSL SQLite setup](docs/wsl-sqlite-setup.md)
 

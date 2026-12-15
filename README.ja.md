@@ -385,10 +385,10 @@ Token Monitor が実行中の間のみ hub が動作します。アプリを終�
 
 ```sh
 npm install -g token-monitor-cli
-tm setup
+tm setup  # Hub を選択
 ```
 
-**Hub** を選択し、ネットワークアクセスを許可して共有シークレットを設定します。保存後に `tm` で起動します。信頼できるプライベートネットワークか HTTPS リバースプロキシを使用してください。
+保存後に `tm` を実行して Hub を起動します。
 
 #### オプション C — Cloudflare Worker hub（ネットワーク間、iPhone 含む）
 
@@ -416,10 +416,10 @@ npx wrangler deploy
 
 ```sh
 npm install -g token-monitor-cli
-tm setup
+tm setup  # Agent を選択
 ```
 
-**Agent** を選択し、Hub の URL、共有シークレット、固有のデバイス ID を入力します。保存後に `tm` を実行すると使用量の送信が始まります。
+保存後に `tm` を実行して Agent を起動します。
 
 [Agent ガイド](docs/headless-agent.md) · [WSL SQLite の設定](docs/wsl-sqlite-setup.md)
 

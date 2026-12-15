@@ -384,10 +384,10 @@ Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior. [Guia da 
 
 ```sh
 npm install -g token-monitor-cli
-tm setup
+tm setup  # Selecione Hub
 ```
 
-Selecione **Hub**, habilite o acesso pela rede e defina um segredo compartilhado. Salve e execute `tm` para iniciar. Use uma rede privada confiável ou um proxy reverso HTTPS.
+Após salvar, execute `tm` para iniciar o Hub.
 
 #### Opção C — Hub no Cloudflare Worker (entre redes, inclusive iPhone)
 
@@ -415,10 +415,10 @@ Execute o Agent em um servidor, host SSH ou no WSL para enviar o uso ao Hub sem 
 
 ```sh
 npm install -g token-monitor-cli
-tm setup
+tm setup  # Selecione Agent
 ```
 
-Escolha **Agent** e informe a URL do Hub, o segredo compartilhado e um ID exclusivo para o dispositivo. Salve e execute `tm` para começar a enviar os dados de uso.
+Após salvar, execute `tm` para iniciar o Agent.
 
 [Guia do Agent](docs/headless-agent.md) · [Configuração do SQLite no WSL](docs/wsl-sqlite-setup.md)
 

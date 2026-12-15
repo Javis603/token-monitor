@@ -385,10 +385,10 @@ brew install --cask token-monitor
 
 ```sh
 npm install -g token-monitor-cli
-tm setup
+tm setup  # 选择 Hub
 ```
 
-选择 **Hub**，允许网络访问并设置共享密钥。保存后运行 `tm` 启动。请使用可信的专用网络或 HTTPS 反向代理。
+保存后运行 `tm` 启动 Hub。
 
 #### 方案 C——Cloudflare Worker hub（跨网络，包含 iPhone）
 
@@ -416,10 +416,10 @@ npx wrangler deploy
 
 ```sh
 npm install -g token-monitor-cli
-tm setup
+tm setup  # 选择 Agent
 ```
 
-选择 **Agent**，输入 Hub 地址、共享密钥和唯一的设备 ID。保存后运行 `tm` 开始上报用量。
+保存后运行 `tm` 启动 Agent。
 
 [Agent 指南](docs/headless-agent.zh-CN.md) · [WSL SQLite 设置](docs/wsl-sqlite-setup.zh-CN.md)
 
