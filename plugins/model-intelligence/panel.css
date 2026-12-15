@@ -63,12 +63,13 @@
 .mi-filters .select-control-trigger {width:155px;}
 .mi-versus .select-control-trigger {flex:1;}
 .mi-figure .mi-caption {gap:5px;}
-.mi-matrix {display:grid;gap:6px;}
-.mi-rates {border-top:1px solid var(--mi-line);padding-top:9px;}
-.mi-root .mi-cross {display:grid;grid-template-columns:1fr 68px 68px;align-items:center;text-align:left;font-size:12px;}
+.mi-matrix {display:grid;gap:5px;}
+.mi-rates {border-top:1px solid var(--mi-line);padding-top:8px;}
+.mi-root :is(.mi-cross,.mi-cross-head) {display:grid;grid-template-columns:1fr 64px 64px;align-items:center;text-align:left;font-size:12px;}
+.mi-cross-head {margin-bottom:1px;}
+.mi-cross-head .mi-slot {justify-self:end;}
 .mi-cross span {color:var(--mi-muted);}
 .mi-cross b {text-align:right;font-weight:550;}
-.mi-cross b::before {content:'';display:inline-block;vertical-align:middle;margin-right:6px;width:6px;height:6px;border-radius:50%;background:var(--vendor);}
 .mi-cross:disabled {cursor:default;}
 .mi-cross:not(:disabled):hover span {color:var(--plugin-accent);}
 .mi-cross:not(:disabled):hover span::after {content:' ↗';}

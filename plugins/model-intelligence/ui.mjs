@@ -293,6 +293,14 @@ function mount(container, context, backend, data) {
       }
       pair.append(delta);
       const matrix = element('div','mi-matrix');
+      const head = element('div','mi-cross-head');
+      head.append(element('span','',''));
+      for (const model of [active, reference]) {
+        const badge = element('span','mi-slot', model === active ? 'A' : 'B');
+        badge.style.setProperty('--vendor', color(model));
+        head.append(badge);
+      }
+      matrix.append(head);
       for (const key of dimensions) {
         const title = t[key];
         if (key === metric) continue;
@@ -302,7 +310,6 @@ function mount(container, context, backend, data) {
         line.append(element('span','',key === 'ui' ? title + ' · Elo' : title));
         for (const model of [active, reference]) {
           const cell = element('b','', model[key] ?? '—');
-          cell.style.setProperty('--vendor', color(model));
           cell.dataset.slot = model === active ? 'A' : 'B';
           line.append(cell);
         }
@@ -320,7 +327,6 @@ function mount(container, context, backend, data) {
         line.append(element('span','',label));
         for (const model of [active, reference]) {
           const cell = element('b','', model[key] == null ? '—' : money(model[key]));
-          cell.style.setProperty('--vendor', color(model));
           cell.dataset.slot = model === active ? 'A' : 'B';
           line.append(cell);
         }
