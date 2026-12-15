@@ -224,6 +224,25 @@ test('first TOTAL lists keep their totals and never show model rows during or af
   }
 });
 
+test('TOTAL keeps the selection and headline but hides the old detail while loading or unavailable', () => {
+  for (const kind of ['session', 'session-group']) {
+    for (const listLoading of [true, false]) {
+      const openSession = { kind, period: 'today' };
+      const { state, calls, els } = renderHeldRange({
+        breakdown: 'session', period: 'allTime', listLoading, openSession, availability: {},
+        stats: { snapshot: { id: 2, source: 0 }, periods: { allTime: { totalTokens: 123 } } }
+      });
+      assert.equal(els.totalTokens.textContent, '123');
+      assert.equal(state.openSession, openSession);
+      assert.equal(els.sessionDetail.classList.contains('hidden'), true);
+      assert.equal(els.sessionDetailHead.classList.contains('hidden'), true);
+      assert.deepEqual(calls, listLoading
+        ? [['loadingRows', 't:periodRange.sessionLoading']]
+        : [['message', 't:periodRange.sessionUnavailable']]);
+    }
+  }
+});
+
 test('a range still loading keeps the page shape instead of a lone message', () => {
   for (const [breakdown, view] of [['session', 'loadingRows'], ['tool', 'loadingRows'], ['home', 'home'], ['trends', 'trends']]) {
     const { calls, state, els } = renderHeldRange({ breakdown, messageKey: 'periodRange.loading' });
@@ -329,7 +348,7 @@ test('Limits and Status do not wait for the selected range', () => {
   }
 });
 
-test('a settled unavailable range and an open session detail keep the message', () => {
+test('an unavailable range or a fixed range loading over an open detail keeps its message', () => {
   for (const options of [
     { breakdown: 'session', messageKey: 'periodRange.sessionUnavailable' },
     { breakdown: 'trends', messageKey: 'periodRange.historyDisabled' },

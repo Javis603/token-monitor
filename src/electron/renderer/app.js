@@ -3270,12 +3270,13 @@ function renderSessionToolSubtotal(rows, incomplete) {
   setTotalCost(cost, unpriced, true, els.sessionToolSubtotalCost);
 }
 
-// A fixed range still loading shows its list as pulsing ghosts under the
-// loading reason. The cleared row signature lets the first real rows replace them.
+// Match the pending view and keep its placeholders across stats updates.
 function renderPeriodLoadingRows(reason) {
-  const signature = JSON.stringify(['period-loading', state.breakdown, reason]);
-  if (els.breakdown.dataset.ghost !== signature || !els.breakdown.querySelector(':scope > .breakdown-ghost-list')) {
-    els.breakdown.replaceChildren(...breakdownGhostNodes(true, reason));
+  const detail = state.openSession?.kind === 'session';
+  const signature = JSON.stringify(['period-loading', state.breakdown, detail, reason]);
+  if (els.breakdown.dataset.ghost !== signature || !els.breakdown.querySelector(':scope > .ghost-list.is-pending')) {
+    const nodes = detail ? sessionDetailGhostNodes(reason) : breakdownGhostNodes(true, reason);
+    els.breakdown.replaceChildren(...nodes);
     els.breakdown.dataset.ghost = signature;
   }
   state.rowSignature = '';
@@ -5627,11 +5628,11 @@ const SESSION_DETAIL_GHOST_ROWS = 4;
 
 // A transcript still being read shows ghosts of its exchanges under the
 // loading line, so the page already has its populated shape.
-function sessionDetailGhostNodes() {
+function sessionDetailGhostNodes(reasonText = '') {
   const reason = document.createElement('p');
   reason.className = 'breakdown-empty-reason';
   reason.setAttribute('role', 'status');
-  reason.textContent = t('detailLoading');
+  reason.textContent = reasonText || t('detailLoading');
   const list = document.createElement('div');
   list.className = 'ghost-list detail-ghost-list is-pending';
   list.setAttribute('aria-hidden', 'true');
@@ -8676,12 +8677,15 @@ function renderAppContent({ fromSearch = false } = {}) {
   }
   warmSyncedFixedPeriod();
   if (state.openSession && state.breakdown !== 'session') { state.openSession = null; els.sessionDetail.classList.add('hidden'); rendererDom.clear(els.sessionDetail); els.sessionDetailHead.classList.add('hidden'); rendererDom.clear(els.sessionDetailHead); }
-  if (state.openSession) { els.sessionDetail.classList.remove('hidden'); els.sessionDetailHead.classList.remove('hidden'); } else { els.sessionDetail.classList.add('hidden'); els.sessionDetailHead.classList.add('hidden'); }
   const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
   const { fixedUnavailable, detailUnavailable } = periodContentAvailability();
   // A first pull has totals but no list. Don't substitute model rows for
   // sessions or projects. A refresh can keep showing its same-source list.
   const waitingForList = allTimeSessionsNeeded() && state.stats.snapshot && !allTimeSessions.loaded();
+  // Keep the selection while TOTAL loads, without showing the previous period's detail.
+  const showSessionDetail = state.openSession && !waitingForList;
+  els.sessionDetail.classList.toggle('hidden', !showSessionDetail);
+  els.sessionDetailHead.classList.toggle('hidden', !showSessionDetail);
   const periodHeld = fixedUnavailable || detailUnavailable || waitingForList;
   let messageKey = '';
   if (waitingForList) {
@@ -8692,8 +8696,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   } else if (periodHeld && !PERIOD_INDEPENDENT_VIEWS.has(state.breakdown)) {
     messageKey = fixedPeriodMessageKey(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : '');
   }
-  // An open session detail has no ghost of its own, so it keeps the message.
-  state.periodLoadingReason = PERIOD_LOADING_KEYS.has(messageKey) && !state.openSession ? t(messageKey) : '';
+  state.periodLoadingReason = PERIOD_LOADING_KEYS.has(messageKey) && !showSessionDetail ? t(messageKey) : '';
   // A cold start's first scan may not have reached this window yet, with no
   // earlier reading to stand in for it: its zero is not known to be no usage.
   const totalUnknown = fixedUnavailable || state.stats.pendingPeriods?.includes(state.period) === true;
@@ -8807,7 +8810,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.subscriptionsPanel?.classList.add('hidden');
     els.serviceStatusPanel?.classList.remove('hidden');
     renderServiceStatus();
-  } else if (state.openSession) {
+  } else if (showSessionDetail) {
     // session-detail view replaces the breakdown list; keep both the list and
     // limits hidden so a periodic re-render doesn't surface them over the detail.
     els.limitsPanel.classList.add('hidden');
