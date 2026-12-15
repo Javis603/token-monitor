@@ -1065,6 +1065,7 @@ test('language changes refresh open session detail via resolved locale and never
     },
     openSession: {
       kind: 'session',
+      period: 'today',
       detail: { exchanges: [{ key: 'old', value: 100_000 }] }
     }
   };

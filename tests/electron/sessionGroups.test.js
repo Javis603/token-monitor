@@ -108,15 +108,14 @@ test('historical bot evidence refreshes in Today and Month without opening TOTAL
   let loader;
   const start = source.indexOf('function allTimeSessionsNeeded()');
   const end = source.indexOf('const allTimeSessions =', start);
-  const needed = Function('state', 'allTimeSessions', 'isSettingsPanelOpen',
-    `${source.slice(start, end)}; return allTimeSessionsNeeded;`)(state, { loaded: () => loader.loaded() }, () => false);
+  const needed = Function('state', `${source.slice(start, end)}; return allTimeSessionsNeeded;`)(state);
   loader = createAllTimeSessionsLoader({ currentSnapshot: () => state.stats.snapshot, needed,
     fetchSessions: id => { calls.push(id); return history; },
     onLoaded: () => { state.stats = loader.attach(state.stats); } });
   const settle = () => new Promise(resolve => setImmediate(resolve));
   loader.ensure();
   await settle();
-  assert.equal(loader.loaded(), true, 'the initial empty history is already loaded');
+  assert.equal(loader.loaded(), false, 'opening Today does not request full history');
   const id = 'uuid-bot';
   const chat = { client: 'cursor', sessionId: id, totalTokens: 10, costUsd: 1, models: { 'claude-opus-5-5-medium': 10 } };
   const current = { sessions: { [`cursor:${id}`]: chat } };
@@ -139,12 +138,12 @@ test('historical bot evidence refreshes in Today and Month without opening TOTAL
     assert.equal(rows[0].cost, 1);
     assert.equal(state.period, selected, 'no navigation was needed');
   }
-  assert.deepEqual(calls, [1], 'DAY/MONTH stats updates never pull full history again');
+  assert.deepEqual(calls, [], 'DAY/MONTH never pull full history');
   state.period = 'allTime';
   history = past;
   loader.ensure();
   await settle();
-  assert.deepEqual(calls, [1, 3], 'TOTAL still refreshes its full list on demand');
+  assert.deepEqual(calls, [3], 'TOTAL requests only the newest list on demand');
   state.breakdown = 'tool';
   assert.equal(needed(), false, 'unrelated views do not refresh history');
   state.period = 'allTime';
@@ -277,4 +276,35 @@ test('an unrelated range revision cannot keep a Today group open in Month', () =
   assert.equal(context.pagedSessionsPending(), true);
   context.followOpenSessionToPeriod();
   assert.equal(state.openSession.period, 'month');
+});
+
+test('switching an open detail to TOTAL waits for its group or exact cost without reopening a dismissed detail', async () => {
+  const group = { kind: 'session-group', period: 'today', summary: rowsForPeriod(period(20)).find(row => row.sessionGroup === 'cursor-grok-bot') };
+  const session = { kind: 'session', period: 'today', client: 'claude', sessionId: 's1', sessionCost: 1 };
+  const setup = source.slice(source.indexOf('function allTimeSessionsNeeded()'), source.indexOf('function handleWindowVisibilityChange()'));
+  const follow = source.slice(source.indexOf('function followOpenSessionToPeriod()'), source.indexOf("periodTabs.addEventListener('click'"));
+  const entry = source.slice(source.indexOf('function sessionLiveStatsEntry('), source.indexOf('function sessionDetailLiveSignature('));
+  for (const initial of [group, session, null]) {
+    const state = { breakdown: 'session', period: 'allTime', openSession: initial || session,
+      stats: { snapshot: { id: 1, source: 0 }, periods: { allTime: {} } } };
+    const opened = [];
+    const sessions = { ...period(80).sessions, 'claude:s1': { ...session, costUsd: 7 } };
+    const context = {
+      state, allTimeSessionsApi: require('../../src/electron/renderer/allTimeSessions'),
+      window: { tokenMonitor: { getAllTimeSessions: async () => sessions } },
+      replaceDerivedStats: stats => { state.stats = stats; }, sessionStatsForDisplay: stats => stats,
+      statsRenderScheduler: { request() {} }, fixedPeriodRangesApi: { supportsBreakdown: () => true },
+      displayedSessions: key => state.stats.periods[key]?.sessions, sessionRowsForPeriod: rowsForPeriod,
+      openSessionDetail: request => opened.push(request), currentNativeRangeSnapshot: () => null,
+      pagedSessionsPending: () => false
+    };
+    vm.runInNewContext(`${setup}\n${follow}\n${entry}\nfollowOpenSessionToPeriod(); allTimeSessions.ensure();`, context);
+    assert.equal(state.openSession, initial || session);
+    assert.equal(opened.length, 0, 'do not read the transcript with a placeholder cost');
+    if (!initial) state.openSession = null;
+    await new Promise(resolve => setImmediate(resolve));
+    if (initial === group) assert.equal(state.openSession.summary.value, 80);
+    else if (initial === session) assert.deepEqual(opened.map(row => row.sessionCost), [7]);
+    else assert.equal(opened.length, 0);
+  }
 });

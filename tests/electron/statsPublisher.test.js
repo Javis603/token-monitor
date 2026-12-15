@@ -222,7 +222,7 @@ test('all-time pulls remain bound to the source generation of the requested snap
     main,
     /ipcMain\.handle\('stats:allTimeSessions',[\s\S]*?const source = hubModeGeneration;[\s\S]*?rendererAllTimeSessions\(rendererSnapshots\.get\(snapshotId, source\)\)[\s\S]*?return source === hubModeGeneration \? sessions : null;/
   );
-  assert.match(main, /createRendererSnapshots\(\{ source: \(\) => hubModeGeneration \}\)/);
+  assert.match(main, /createRendererSnapshots\(\{ source: \(\) => hubModeGeneration, replayFor: localSnapshotReplay \}\)/);
 });
 
 test('the pulled list completes its snapshot with the local record that snapshot was built with', () => {

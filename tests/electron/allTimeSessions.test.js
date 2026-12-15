@@ -363,3 +363,52 @@ test('a later explicit ensure retries a failed snapshot without an immediate loo
   assert.equal(calls, 2);
   assert.equal(loader.current(), true);
 });
+
+test('a first pull shows loading, repaints once on failure and retries when the view reopens', async () => {
+  let needed = true;
+  let attempts = 0;
+  let fallbacks = 0;
+  const loader = createAllTimeSessionsLoader({
+    currentSnapshot: () => ({ id: 1, source: 0 }),
+    needed: () => needed,
+    fetchSessions: async () => ++attempts === 1 ? null : { recovered: {} },
+    onLoaded() {},
+    onUnavailable() {
+      fallbacks++;
+      assert.equal(loader.loading(), false);
+      loader.ensure();
+    }
+  });
+  loader.ensure();
+  assert.equal(loader.loading(), true);
+  await settle();
+  loader.ensure();
+  await settle();
+  assert.equal(attempts, 1);
+  assert.equal(fallbacks, 1);
+  needed = false;
+  loader.ensure();
+  needed = true;
+  loader.ensure();
+  await settle();
+  assert.equal(attempts, 2);
+  assert.equal(loader.current(), true);
+  loader.invalidate();
+  loader.ensure();
+  assert.equal(loader.loading(), false, 'refreshes keep the previous list visible');
+  await settle();
+});
+
+test('switching source releases the previous list even while the view is hidden', async () => {
+  const { loader, calls, setNeeded, adopt } = harness();
+  loader.ensure();
+  await settle();
+  calls[0].resolve({ previous: {} });
+  await settle();
+  assert.ok(loader.attach(stats()).periods.allTime.sessions);
+  setNeeded(false);
+  adopt({ id: 2, source: 1 });
+  loader.ensure();
+  assert.equal(loader.attach(stats()).periods.allTime.sessions, undefined);
+  assert.equal(calls.length, 1);
+});

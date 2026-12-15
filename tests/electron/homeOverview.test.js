@@ -565,15 +565,19 @@ for (const { breakdown, pending, expected } of [
   });
 }
 
-test('a loading range pulses its list ghosts under the loading reason and keeps them across ticks', () => {
+test('a loading range keeps its list or transcript placeholders across ticks', () => {
   let rebuilt = 0;
   const breakdown = { dataset: {}, children: [],
     replaceChildren(...children) { rebuilt++; this.children = children; },
-    querySelector() { return this.children.find((child) => child.className.includes('breakdown-ghost-list')) || null; } };
+    querySelector() { return this.children.find((child) => child.className.includes('ghost-list')) || null; } };
   const context = { state: { breakdown: 'session', rowSignature: 'old', searchRowsCache: {} }, els: { breakdown },
     document: { createElement: fakeElement }, t: (key) => key, renderSessionPager() {},
     setSessionSearchStatus: (query, count) => { context.searchStatus = [query, count]; } };
-  vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'renderPeriodLoadingRows'])}\nrenderPeriodLoadingRows('Loading session details…');\nrenderPeriodLoadingRows('Loading session details…');`, context);
+  const loading = vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS', 'SESSION_DETAIL_GHOST_ROWS'])}
+${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'sessionDetailGhostNodes', 'renderPeriodLoadingRows'])}
+renderPeriodLoadingRows`, context);
+  loading('Loading session details…');
+  loading('Loading session details…');
   const [reason, list] = breakdown.children;
   assert.equal(reason.textContent, 'Loading session details…');
   assert.equal(list.className.split(' ').includes('is-pending'), true);
@@ -581,6 +585,19 @@ test('a loading range pulses its list ghosts under the loading reason and keeps 
   assert.equal(context.state.rowSignature, '');
   assert.equal(context.state.searchRowsCache, null);
   assert.deepEqual(context.searchStatus, ['', 0]);
+
+  context.state.openSession = { kind: 'session', period: 'today' };
+  loading('Loading session details…');
+  loading('Loading session details…');
+  assert.equal(rebuilt, 2, 'the transcript skeleton replaces the list once');
+  assert.equal(breakdown.children[0].textContent, 'Loading session details…');
+  assert.ok(breakdown.children[1].children.length > 0);
+  assert.ok(breakdown.children[1].children.every(row => row.className === 'detail-exchange is-ghost'));
+  context.state.openSession = { kind: 'session-group' };
+  loading('Loading session details…');
+  assert.equal(rebuilt, 3);
+  assert.ok(breakdown.children[1].children.length > 0);
+  assert.ok(breakdown.children[1].children.every(row => row.className === 'row is-ghost'));
 });
 
 test('before the first snapshot Home ghosts its usage modules and keeps Limits live', () => {

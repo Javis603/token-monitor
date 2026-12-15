@@ -349,7 +349,8 @@ const {
   composeLocalOnlySummary,
   composeLocalSyncSummary,
   projectLocalActivity,
-  localActivityPatch
+  localActivityPatch,
+  localSnapshotReplay
 } = require('./syncDisplayStats');
 const {
   createRendererSnapshots,
@@ -2169,8 +2170,8 @@ function applyNativeMaterial(source = settings) {
   return previousBackdrop !== windowsAppliedBackdrop(mainWindow) || previousFallback !== windowsBackdropFallback(mainWindow);
 }
 
-function withHistoryPreview(stats, devices) {
-  const historyDevices = settings?.historyEnabled === false ? [] : devices;
+function withHistoryPreview(stats, devices, enabled = settings?.historyEnabled !== false) {
+  const historyDevices = enabled ? devices : [];
   const history = aggregateHistory(historyDevices);
   stats.historyPreview = historyPreview(history);
   stats.historyRevision = historyRevision(history);
@@ -2365,7 +2366,7 @@ function electronPresentationStats(stats) {
 
 const allTimeSessionsCache = createStatsPresentationCache();
 const fixedRangeReads = createFixedRangeReadCache();
-const rendererSnapshots = createRendererSnapshots({ source: () => hubModeGeneration });
+const rendererSnapshots = createRendererSnapshots({ source: () => hubModeGeneration, replayFor: localSnapshotReplay });
 // The local record each Hub snapshot was shown with, captured where the
 // snapshot was built. The collector replaces the live one between publishes.
 const snapshotLocalDevices = new WeakMap();
@@ -2389,8 +2390,7 @@ function rendererAllTimeSessions(stats) {
     const devices = hubSnapshot?.localDevice
       ? [...(complete.devices || []).filter(device => device.deviceId !== hubSnapshot.localDevice.deviceId), hubSnapshot.localDevice]
       : complete.devices;
-    const unstamped = Object.fromEntries(Object.entries(sessions).map(([id, { sourceDevice: _owner, ...session }]) => [id, session]));
-    const sourced = projectSessionDeviceSessions(unstamped, devices, ['month', 'allTime']);
+    const sourced = projectSessionDeviceSessions(sessions, devices, ['month', 'allTime'], { resetSource: true });
     const inline = projectModelAliasSessions(stats, settings?.sessionTitlesEnabled === false ? withoutSessionTitles(sourced) : sourced, aliases, { grouping });
     if (!stats.sessionDetailsOmitted?.month) return inline;
 
@@ -4017,14 +4017,15 @@ function startLocalCollector() {
       anchorSeedDevice = null;
       seedInitialLimitProviders(summary);
       const reason = meta.reason;
-      const visibleSummary = summary;
-      localDevice = { ...visibleSummary, receivedAt: new Date().toISOString() };
-      lastCollectedDevice = localDevice;
-      localStats = composeLocalOnlySummary(localDevice, (stats) => {
-        withHistoryPreview(stats, [localDevice]);
-        attachLocalNativeViews(stats, localDevice);
-        attachLocalNativeRanges(stats, localDevice);
-        return stats;
+      const record = { ...summary, receivedAt: new Date().toISOString() };
+      localDevice = record;
+      lastCollectedDevice = record;
+      // A late pull must use the device and history policy of this publication.
+      const historyEnabled = settings.historyEnabled !== false;
+      localStats = composeLocalOnlySummary(record, (stats) => {
+        withHistoryPreview(stats, [record], historyEnabled);
+        attachLocalNativeViews(stats, record);
+        return attachLocalNativeRanges(stats, record);
       });
       updateDiscordRpcDisplay(localStats);
       sendPush({ event: 'stats', data: { type: 'stats', reason, stats: localStats, at: new Date().toISOString() } }, { widgetProducerOwner });

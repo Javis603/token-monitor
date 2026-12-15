@@ -257,6 +257,12 @@ const completions = new WeakMap();
 const { applyActivityPatch, materializeActivity } = require('../shared/sessionActivityProjection');
 const localActivity = new WeakMap();
 
+// Keep this closure separate from the completion that caches the full
+// aggregate. A retained heartbeat needs only the base recipe and latest patch.
+function replayWithActivity(replay, patch, now) {
+  return () => projectLocalActivity(replay(), patch, now);
+}
+
 // Keep lazy all-time completion tied to the same accounting snapshot while
 // refreshing its small local metadata overlay. No aggregation on a heartbeat.
 function projectLocalActivity(stats, patch, now = Date.now()) {
@@ -269,7 +275,13 @@ function projectLocalActivity(stats, patch, now = Date.now()) {
   const next = applyActivityPatch(stats, patch);
   const base = prior?.base || completions.get(stats);
   localActivity.set(next, { base, patch: merged });
-  if (base) completions.set(next, { compose: () => applyActivityPatch(base.complete ||= base.compose(), merged), complete: null });
+  if (base) {
+    completions.set(next, {
+      compose: () => applyActivityPatch(base.complete ||= base.compose(), merged),
+      replay: base.replay && replayWithActivity(base.replay, merged, now),
+      complete: null
+    });
+  }
   return next;
 }
 
@@ -297,8 +309,18 @@ function composeLocalOnlySummary(localDevice, finish, options = {}) {
     return finish(aggregate);
   };
   const summary = compose(normalizedLocalSummary);
-  completions.set(summary, { compose: () => compose(normalizedLocalRecord), complete: null });
+  completions.set(summary, {
+    compose: () => compose(normalizedLocalRecord),
+    replay: () => composeLocalOnlySummary(localDevice, finish, { nowMs }),
+    complete: null
+  });
   return summary;
+}
+
+// Only standalone local publications have all inputs to reproduce a pull.
+// Hub records and cold previews keep their original snapshot and identity.
+function localSnapshotReplay(stats) {
+  return completions.get(stats)?.replay;
 }
 
 // Any other stats object is already complete and comes back as it is.
@@ -318,5 +340,6 @@ module.exports = {
   composeLocalSyncStats,
   composeLocalSyncSummary,
   projectLocalActivity,
-  localActivityPatch
+  localActivityPatch,
+  localSnapshotReplay
 };
