@@ -79,7 +79,7 @@ test('a subagent group carries one entry label across its members', () => {
   const source = [
     app.slice(app.indexOf('function entryFilterLabels()'), app.indexOf('function sessionEntryLabels()')),
     app.slice(app.indexOf('function sessionEntryLabels()'), app.indexOf('// The entry values a row and its folded group members carry')),
-    app.slice(app.indexOf('function sessionPresentationOptions()'), app.indexOf('function rawSessionRowsForPeriod('))
+    app.slice(app.indexOf('function sessionPresentationOptions()'), app.indexOf('function displayedSessions('))
   ].join(String.fromCharCode(10));
   const { CLIENT_LABELS } = require('../../src/shared/clientCatalog');
   const { clientColors } = require('../../src/electron/renderer/usageCharts');
