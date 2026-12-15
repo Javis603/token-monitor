@@ -1733,49 +1733,60 @@ async function collectUsageOnce(options) {
   const windowsPeriods = { today, month, allTime };
   let wslBundle = emptyWslBundle();
   let wslDetected = [];
+  let wslHomeAttributionOut = null;
   if (normalizedClients && options.wslScanEnabled === true) {
     // WSL rows decorate against the WSL homes' own catalog, so the revocations
-    // this tick records are WSL-local: the frozen WSL bundle restores a held
-    // entry only where the WSL pass itself did not revoke it, and a host row
-    // with the same key never witnesses for WSL.
-    const wslEntryRevokedKeys = new Set();
+    // this tick records are WSL-local and scoped to one home: a home's held
+    // entries restore only into that home's rows, before the homes merge. Two
+    // homes reporting the same session key with different verified T3
+    // identities drop the conflicting entry at that merge, a host row with
+    // the same key never witnesses for WSL, and one home's verified conflict
+    // cannot suppress another home's restore through a shared set.
+    const homeRevocations = new Map();
+    const homeAttribution = {};
     // Fill-only on purpose: a conclusive WSL read derives the row's own entry,
-    // so only a row the WSL catalog left unanswered receives the prior
-    // bundle's value back — an interval refresh that cannot read the catalog
-    // must not publish Unknown over a confirmed entry and replace the anchor
-    // that held it. The restore runs per WSL home, before the homes merge:
-    // two homes reporting the same session key with different verified T3
-    // identities drop the conflicting entry at that merge, and a restore run
-    // on the merged bundle could not tell that conflict from an inconclusive
-    // read — it would copy the anchor's stale value back over the withheld
-    // evidence. `wslEntryAttribution` carries that prior attribution on its
-    // own, separate from the frozen usage bundle a watch tick reuses, so a
-    // full scan that rescans WSL fresh still holds evidence from the last
-    // scan instead of losing every held entry to the absent anchor.
-    const restoreWslHeldEntries = (periods) => {
-      const prior = options.wslEntryAttribution;
+    // so only a row the WSL catalog left unanswered receives the home's held
+    // value back — an interval refresh that cannot read the catalog must not
+    // publish Unknown over a confirmed entry and replace the anchor that held
+    // it. `wslEntryAttribution` carries that prior attribution per home,
+    // separate from the frozen usage bundle a watch tick reuses, so a full
+    // scan or a repricing rebuild that rescans WSL fresh still holds evidence
+    // from the last scan instead of losing every held entry to the absent
+    // bundle. A home that did not run this tick keeps its prior attribution,
+    // so its held entries survive its downtime.
+    const restoreWslHeldEntries = (periods, home) => {
+      const prior = options.wslEntryAttribution?.[home];
       if (!periods || !prior) return;
+      const revoked = homeRevocations.get(home);
       for (const period of [periods.today, periods.month, periods.allTime]) {
         for (const [key, row] of Object.entries(period?.sessions || {})) {
-          if (!row || row.sessionEntry || wslEntryRevokedKeys.has(key)) continue;
-          const held = prior.today?.sessions?.[key]?.sessionEntry
-            ?? prior.month?.sessions?.[key]?.sessionEntry
-            ?? prior.allTime?.sessions?.[key]?.sessionEntry;
-          if (held) row.sessionEntry = held;
+          if (!row || row.sessionEntry || revoked?.has(key)) continue;
+          if (prior[key]) row.sessionEntry = prior[key];
         }
       }
     };
     const decorateWslPeriods = (periods, home) => {
+      const revoked = new Set();
+      homeRevocations.set(home, revoked);
       applySessionMetadata(periods, home, {
         scopedHome: true,
         resolveProjects: projectsEnabled,
         metadataCache: new Map(),
         revokedT3ThreadKeys: new Set(),
-        entryRevokedKeys: wslEntryRevokedKeys
+        entryRevokedKeys: revoked
       });
-      restoreWslHeldEntries(periods);
+      restoreWslHeldEntries(periods, home);
+      // The home's post-restore entries become its prior state for the next
+      // scan; a key this tick revoked carries no entry and so leaves the map.
+      const entries = {};
+      for (const period of [periods.today, periods.month, periods.allTime]) {
+        for (const [key, row] of Object.entries(period?.sessions || {})) {
+          if (row?.sessionEntry) entries[key] = row.sessionEntry;
+        }
+      }
+      homeAttribution[home] = entries;
     };
-    if (options.refreshWsl) {
+    const scanWsl = async () => {
       const wslResult = await collectWsl({
         clients: normalizedClients,
         trackedClients: normalizedClients,
@@ -1789,22 +1800,17 @@ async function collectUsageOnce(options) {
       });
       wslBundle = wslResult.bundle;
       wslDetected = wslResult.detected;
+      // Homes the tick scanned replace their prior state; homes that did not
+      // run keep theirs, so the merged map travels to the anchor unchanged
+      // for them.
+      wslHomeAttributionOut = { ...(options.wslEntryAttribution || {}), ...homeAttribution };
+    };
+    if (options.refreshWsl) {
+      await scanWsl();
     } else if (options.wslAnchor) {
       wslBundle = options.wslAnchor;
     } else if (!anchorUsed) {
-      const wslResult = await collectWsl({
-        clients: normalizedClients,
-        trackedClients: normalizedClients,
-        allTimeSince,
-        commandTimeoutMs,
-        allTimeTimeoutMs,
-        signal: options.signal,
-        runTokscale: runTokscaleFn,
-        logger: options.logger,
-        decoratePeriods: decorateWslPeriods
-      });
-      wslBundle = wslResult.bundle;
-      wslDetected = wslResult.detected;
+      await scanWsl();
     }
   }
   // The host periods are already normalized. Re-normalizing them here walked
@@ -2022,6 +2028,7 @@ async function collectUsageOnce(options) {
       catalogProjects,
       wslBundle,
       wslStatus,
+      ...(wslHomeAttributionOut ? { wslHomeAttribution: wslHomeAttributionOut } : {}),
       ...(nativePastRanges ? {
         // A cold seed cannot check the Dots ledger. Record whether this
         // observation included Dots, leaving it unknown if the ledger was
@@ -2451,6 +2458,19 @@ function validatedSessionEntries(saved) {
   return entries;
 }
 
+// The per-home WSL attribution map is external input like the rest of the
+// anchor: each home maps accounting keys to bounded entry values, and a
+// malformed home or entry is dropped rather than restored.
+function validatedWslHomeAttribution(saved) {
+  const homes = {};
+  for (const [home, entries] of Object.entries(saved || {})) {
+    if (typeof home !== 'string' || !home || !entries || typeof entries !== 'object'
+      || Array.isArray(entries)) continue;
+    homes[home] = validatedSessionEntries(entries);
+  }
+  return homes;
+}
+
 function collectorAnchorTrust(saved, options = {}) {
   const { clients = '', allTimeSince = '', projectsEnabled = true, customScanPaths = null, now = new Date() } = options;
   if (!saved || typeof saved.dateKey !== 'string') return null;
@@ -2599,6 +2619,11 @@ function startCollector(options) {
   let sessionEntryIndex = new Set();
   let wslAnchor = null;
   let wslStatusAnchor = null;
+  // Held WSL launch-entry attribution per home, kept apart from the frozen
+  // usage bundle so a full scan or a repricing rebuild — neither of which
+  // receives that bundle — still knows what the last scan confirmed, and a
+  // pricing invalidation cannot erase it with the anchor.
+  let wslHomeAttribution = null;
   // The last-activity days a history refresh produced, carried across the ticks
   // that skip history. Read back out of the record this collector just published
   // rather than kept as a second copy, so the two cannot drift; a restart simply
@@ -2887,6 +2912,8 @@ function startCollector(options) {
         // re-merge the old WSL totals before the first full tick clears them.
         wslAnchor = options.wslScanEnabled === true ? (saved.wslBundle || null) : null;
         wslStatusAnchor = options.wslScanEnabled === true ? (saved.wslStatus || null) : null;
+        wslHomeAttribution = options.wslScanEnabled === true && saved.wslHomeAttribution
+          ? validatedWslHomeAttribution(saved.wslHomeAttribution) : null;
         // A saved legacy range has no extra day for daily publication. Keep the
         // anchor for previews and let the first interval tick rebuild it.
         const needsDailyRescan = options.dailySessionSyncEnabled === true
@@ -2992,6 +3019,7 @@ function startCollector(options) {
         catalogProjects: anchor.catalogProjects,
         wslBundle: wslAnchor,
         wslStatus: wslStatusAnchor,
+        ...(wslHomeAttribution ? { wslHomeAttribution } : {}),
         ...(anchor.nativeSessions ? { nativeSessions: anchor.nativeSessions } : {}),
         ...(anchor.nativeProjects ? { nativeProjects: anchor.nativeProjects } : {}),
         ...(anchor.cursorSnapshotKey ? { cursorSnapshotKey: anchor.cursorSnapshotKey } : {}),
@@ -3092,6 +3120,11 @@ function startCollector(options) {
       cachedAntigravityToday = undefined;
       wslAnchor = null;
       wslStatusAnchor = null;
+      // wslHomeAttribution deliberately survives: the rebuild rescans WSL
+      // fresh, and its held entries restore from this map exactly like an
+      // ordinary full scan's do. Clearing it here would publish Unknown over
+      // a confirmed entry an ordinary full scan with the same unavailable
+      // read would keep.
       liveDailyHistoryDays = {};
       lastFullScanAt = 0;
       lastHistoryAt = 0;
@@ -3257,11 +3290,12 @@ function startCollector(options) {
         todayOnlyAnchor: anchored ? anchor : null,
         watchEvent,
         wslAnchor: anchored ? wslAnchor : null,
-        // The held WSL entries ride their own option so a full scan — which
-        // receives no frozen usage bundle — still restores attribution the
-        // last scan or refresh confirmed. wslAnchor only updates after a
-        // scan or refresh completes, so this is always the pre-tick state.
-        wslEntryAttribution: wslAnchor || null,
+        // The held WSL entries ride their own per-home option so a full scan
+        // or a repricing rebuild — neither of which receives the frozen usage
+        // bundle — still restores attribution the last scan or refresh
+        // confirmed. wslAnchor only updates after a scan or refresh
+        // completes, so this is always the pre-tick state.
+        wslEntryAttribution: wslHomeAttribution || {},
         wslStatus: anchored ? wslStatusAnchor : null,
         lastActivityDays: activityDaysAnchor,
         refreshWsl: anchored ? refreshWsl : false,
@@ -3364,6 +3398,7 @@ function startCollector(options) {
       }
       const antigravityMetadata = trackedClients.has('antigravity') ? antigravityMetadataStamp(summary) : undefined;
       let anchorChanged = false;
+      let wslEntriesChanged = false;
       if (!anchored && captured) {
         const cursorSnapshotKey = snapshotUsageKey(tickCursorSnapshot);
         // Confirmed entries for sessions the frozen windows do not cover
@@ -3411,6 +3446,7 @@ function startCollector(options) {
         }
         wslAnchor = captured.wslBundle;
         wslStatusAnchor = captured.wslStatus || null;
+        if (captured.wslHomeAttribution) wslHomeAttribution = captured.wslHomeAttribution;
         lastFullScanAt = Date.now();
         anchorChanged = true;
         detachedSessionEntries = null;
@@ -3610,13 +3646,23 @@ function startCollector(options) {
         if (refreshWsl) {
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
+          if (captured.wslHomeAttribution) {
+            // A WSL entry change — a first confirmation, a verified
+            // revocation, or a held value the refresh re-derived — must
+            // reach disk before a restart can load the older bundle and
+            // restore a revoked label. Token totals alone do not queue a
+            // write.
+            wslEntriesChanged = JSON.stringify(captured.wslHomeAttribution) !== JSON.stringify(wslHomeAttribution);
+            wslHomeAttribution = captured.wslHomeAttribution;
+          }
         }
         // An identity upgrade can hand frozen rows their first entry through
         // copySessionLinks without the fill or map paths seeing the key, so
         // the index relearns it here; unchanged ticks skip the rebuild.
         if (identitiesUpgraded) sessionEntryIndex = rebuildSessionEntryIndex(anchor);
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
-          || revokedLinks.length > 0 || changedLinks.length > 0 || entriesFilled || entriesMapped;
+          || revokedLinks.length > 0 || changedLinks.length > 0 || entriesFilled || entriesMapped
+          || wslEntriesChanged;
       }
       if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) {
         // The catalog event was handled even though there is nothing to publish.

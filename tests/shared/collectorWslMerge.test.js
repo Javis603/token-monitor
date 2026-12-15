@@ -372,24 +372,31 @@ test('a WSL refresh keeps held attribution when the WSL catalog goes unavailable
   const first = await collectUsageOnce(base);
   assert.equal(first.today.sessions['codex:wsl-s1'].sessionEntry, 't3');
   const wslAnchor = captured.wslBundle;
+  const heldAttribution = { [wslHome]: { 'codex:wsl-s1': 't3' } };
+  assert.deepEqual(captured.wslHomeAttribution, heldAttribution,
+    'the scan persists the home\'s confirmed entries as its prior state');
 
-  // The WSL catalog disappears: the fresh scan derives nothing, and the frozen
-  // bundle's confirmed entry rides back instead of publishing Unknown and
-  // replacing the anchor that held it.
+  // The WSL catalog disappears: the fresh scan derives nothing, and the home's
+  // confirmed entry rides back instead of publishing Unknown and replacing
+  // the anchor that held it.
   fs.rmSync(statePath);
-  const unavailable = await collectUsageOnce({ ...base, wslAnchor, wslEntryAttribution: wslAnchor, refreshWsl: true });
+  const unavailable = await collectUsageOnce({ ...base, wslAnchor, wslEntryAttribution: heldAttribution, refreshWsl: true });
   assert.equal(unavailable.today.sessions['codex:wsl-s1'].sessionEntry, 't3',
     'the held WSL entry survives an unavailable WSL catalog');
   assert.equal(captured.wslBundle.today.sessions['codex:wsl-s1'].sessionEntry, 't3',
     'the refreshed WSL anchor keeps the held entry');
+  assert.deepEqual(captured.wslHomeAttribution, heldAttribution,
+    'the restored entry is re-persisted for the next scan');
 
   // A verified conflict read by the WSL pass itself still clears the entry.
   seedT3Catalog(statePath, [['thread-a', 'pa', 'wsl-s1'], ['thread-b', 'pb', 'wsl-s1']]);
-  const conflict = await collectUsageOnce({ ...base, wslAnchor: captured.wslBundle, wslEntryAttribution: captured.wslBundle, refreshWsl: true });
+  const conflict = await collectUsageOnce({ ...base, wslAnchor: captured.wslBundle, wslEntryAttribution: heldAttribution, refreshWsl: true });
   assert.equal(conflict.today.sessions['codex:wsl-s1'].sessionEntry, undefined,
     'the WSL pass owns its verified conflicts');
   assert.equal(captured.wslBundle.today.sessions['codex:wsl-s1']?.sessionEntry, undefined,
     'the refreshed WSL anchor does not resurrect the revoked entry');
+  assert.deepEqual(captured.wslHomeAttribution, { [wslHome]: {} },
+    'a revoked key leaves the home\'s persisted attribution');
 });
 
 test('conflicting verified WSL homes are not restored from the anchor', async (t) => {
@@ -445,18 +452,82 @@ test('conflicting verified WSL homes are not restored from the anchor', async (t
   await collectUsageOnce(base);
   assert.equal(captured.wslBundle.today.sessions['codex:wsl-s1'].sessionEntry, 't3');
   const wslAnchor = captured.wslBundle;
+  const heldAttribution = captured.wslHomeAttribution;
+  assert.deepEqual(heldAttribution, { [homeA]: { 'codex:wsl-s1': 't3' } });
 
   // Home B joins, reporting the same session id against thread-b. Both homes
   // verify conclusively, so the merge withholds the conflicting identity and
   // entry instead of letting one home's claim win.
   homes = [homeA, homeB];
-  const conflict = await collectUsageOnce({ ...base, wslAnchor, wslEntryAttribution: wslAnchor, refreshWsl: true });
+  const conflict = await collectUsageOnce({ ...base, wslAnchor, wslEntryAttribution: heldAttribution, refreshWsl: true });
   assert.equal(conflict.today.sessions['codex:wsl-s1'].sessionEntry, undefined,
     'conflicting verified identities across homes withhold the entry');
   assert.equal(conflict.today.sessions['codex:wsl-s1'].t3ThreadId, undefined,
     'the conflicting identity itself is withheld');
   assert.equal(captured.wslBundle.today.sessions['codex:wsl-s1']?.sessionEntry, undefined,
     'the refreshed WSL anchor does not carry the stale held value back');
+});
+
+test('a WSL entry is restored only for the home that confirmed it', async (t) => {
+  // Home A verifies the session and its entry joins A's persisted attribution.
+  // When A stops running and home B reports the same session id with an
+  // unavailable catalog, B's row must not receive A's held value: the restore
+  // looks up the prior state of B's own home. A's attribution survives A's
+  // downtime so its held entries come back when A does.
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-scope-'));
+  t.after(() => fs.rmSync(host, { recursive: true, force: true }));
+  const homeA = path.join(host, 'home-a');
+  const homeB = path.join(host, 'home-b');
+  seedT3Catalog(homeCatalogStatePath(homeA), [['thread-a', 'pa', 'wsl-s1']]);
+
+  const wslRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = 9;
+    period.clients = { codex: 9 };
+    period.sessions = { 'codex:wsl-s1': { client: 'codex', sessionId: 'wsl-s1', totalTokens: 9 } };
+    return period;
+  };
+  let captured = null;
+  let homes = [];
+  const base = {
+    clients: 'codex,claude',
+    platform: 'win32',
+    allTimeSince: '2025-01-01',
+    commandTimeoutMs: 1000,
+    deviceId: 'dev1',
+    limitsEnabled: false,
+    historyEnabled: false,
+    runTokscale: windowsTokscale,
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod() };
+      for (const home of homes) {
+        const periods = { today: wslRow(), month: wslRow(), allTime: wslRow() };
+        options.decoratePeriods(periods, home);
+        bundle.today = mergePeriods(bundle.today, periods.today);
+        bundle.month = mergePeriods(bundle.month, periods.month);
+        bundle.allTime = mergePeriods(bundle.allTime, periods.allTime);
+      }
+      return { bundle, detected: ['codex'] };
+    },
+    onAnchorComputed: (x) => { captured = x; }
+  };
+
+  homes = [homeA];
+  await collectUsageOnce(base);
+  assert.equal(captured.wslBundle.today.sessions['codex:wsl-s1'].sessionEntry, 't3');
+  const heldAttribution = captured.wslHomeAttribution;
+
+  homes = [homeB];
+  const others = await collectUsageOnce({ ...base, wslEntryAttribution: heldAttribution, refreshWsl: true });
+  assert.equal(others.today.sessions['codex:wsl-s1'].sessionEntry, undefined,
+    'another home\'s unavailable read does not receive home A\'s held entry');
+  assert.equal(others.today.sessions['codex:wsl-s1'].t3ThreadId, undefined,
+    'no identity carries over either');
+  assert.deepEqual(captured.wslHomeAttribution[homeB], {},
+    'home B persists no entries of its own');
+  assert.deepEqual(captured.wslHomeAttribution[homeA], heldAttribution[homeA],
+    'home A\'s attribution survives its downtime');
 });
 
 test('a full scan restores held WSL attribution without the frozen usage bundle', async (t) => {
@@ -503,11 +574,158 @@ test('a full scan restores held WSL attribution without the frozen usage bundle'
 
   // The next full scan runs without a todayOnlyAnchor or a frozen usage
   // bundle — exactly what performTick passes — and the catalog is gone. The
-  // held entry still rides back from the prior attribution.
+  // held entry still rides back from the prior per-home attribution.
   fs.rmSync(statePath);
-  const full = await collectUsageOnce({ ...base, wslEntryAttribution: captured.wslBundle });
+  const full = await collectUsageOnce({ ...base, wslEntryAttribution: captured.wslHomeAttribution });
   assert.equal(full.today.sessions['codex:wsl-s1'].sessionEntry, 't3',
     'the full scan restores the held WSL entry from the prior attribution');
   assert.equal(captured.wslBundle.today.sessions['codex:wsl-s1'].sessionEntry, 't3',
     'the full-scan WSL anchor keeps the held entry');
+});
+
+test('a WSL entry revocation reaches the saved anchor', async (t) => {
+  // An anchored interval refresh that reads a verified WSL conflict clears the
+  // entry and updates the in-memory anchor. The change must also mark the
+  // anchor dirty: a same-day restart otherwise loads the older bundle and its
+  // attribution, and an unavailable catalog read then restores the revoked t3.
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-anchor-'));
+  const wslHome = path.join(host, 'wsl-home');
+  const statePath = homeCatalogStatePath(wslHome);
+  seedT3Catalog(statePath, [['app-thread', 'p1', 'wsl-s1']]);
+  const shared = path.join(host, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(() => handle?.stop());
+  const wslRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = 9;
+    period.clients = { codex: 9 };
+    period.sessions = { 'codex:wsl-s1': { client: 'codex', sessionId: 'wsl-s1', totalTokens: 9 } };
+    return period;
+  };
+  const updates = [];
+  handle = startCollector({
+    clients: 'codex,claude',
+    homeDir: path.join(host, 'device-home'),
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: true,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: false,
+    dailySessionSyncEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    runTokscale: windowsTokscale,
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }])),
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: wslRow(), month: wslRow(), allTime: wslRow() };
+      // The real decoration hook, scoped to the WSL home's own catalog.
+      options.decoratePeriods(bundle, wslHome);
+      return { bundle, detected: ['codex'] };
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  const saved = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(saved.wslHomeAttribution?.[wslHome]?.['codex:wsl-s1'], 't3',
+    'the confirmed WSL entry is persisted per home');
+  assert.equal(saved.wslBundle?.today?.sessions?.['codex:wsl-s1']?.sessionEntry, 't3');
+
+  // The WSL pass reads a verified conflict on the next refresh: the entry is
+  // cleared, and the anchor change reaches disk.
+  fs.rmSync(statePath, { force: true });
+  seedT3Catalog(statePath, [['thread-a', 'pa', 'wsl-s1'], ['thread-b', 'pb', 'wsl-s1']]);
+  assert.ok(await handle.tick('watch', { todayOnly: true, refreshWsl: true }), 'the refresh tick must succeed');
+  await handle.whenIdle();
+  const revoked = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(revoked.wslHomeAttribution?.[wslHome]?.['codex:wsl-s1'], undefined,
+    'the revoked entry leaves the saved per-home attribution');
+  assert.equal(revoked.wslBundle?.today?.sessions?.['codex:wsl-s1']?.sessionEntry, undefined,
+    'the saved bundle row drops the revoked entry too');
+  await handle.whenIdle();
+  handle.stop();
+  if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+  else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+  fs.rmSync(host, { recursive: true, force: true });
+});
+
+test('a repricing rebuild keeps held WSL attribution', async (t) => {
+  // A pricing change clears the usage anchor before its rebuild scan runs. The
+  // per-home WSL attribution survives that invalidation on purpose, so the
+  // rebuild — whose WSL catalog read is unavailable — restores the held entry
+  // exactly like an ordinary full scan does, instead of publishing Unknown
+  // and replacing the bundle that held it.
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-reprice-'));
+  t.after(() => fs.rmSync(host, { recursive: true, force: true }));
+  const wslHome = path.join(host, 'wsl-home');
+  const statePath = homeCatalogStatePath(wslHome);
+  seedT3Catalog(statePath, [['app-thread', 'p1', 'wsl-s1']]);
+  const pricingPath = path.join(host, 'pricing.json');
+  fs.writeFileSync(pricingPath, JSON.stringify({ models: {} }));
+  const wslRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = 9;
+    period.clients = { codex: 9 };
+    period.sessions = { 'codex:wsl-s1': { client: 'codex', sessionId: 'wsl-s1', totalTokens: 9 } };
+    return period;
+  };
+  const updates = [];
+  const handle = startCollector({
+    clients: 'codex,claude',
+    homeDir: path.join(host, 'device-home'),
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: true,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: false,
+    dailySessionSyncEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    pricingPath,
+    anchorPersistenceEnabled: false,
+    runTokscale: windowsTokscale,
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }])),
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: wslRow(), month: wslRow(), allTime: wslRow() };
+      // The real decoration hook, scoped to the WSL home's own catalog.
+      options.decoratePeriods(bundle, wslHome);
+      return { bundle, detected: ['codex'] };
+    },
+    onUpdate: value => updates.push(value)
+  });
+  t.after(async () => { handle.stop(); await handle.whenIdle(); });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  assert.equal(updates.at(-1).today.sessions['codex:wsl-s1'].sessionEntry, 't3');
+
+  // The pricing change invalidates the usage anchor and the WSL catalog goes
+  // unavailable; the rebuild must still hold the confirmed entry.
+  fs.writeFileSync(pricingPath, JSON.stringify({ models: { fixture: { input_cost_per_million_tokens: 2 } } }));
+  fs.rmSync(statePath);
+  assert.ok(await handle.tick('manual'), 'the invalidated rebuild must succeed');
+  const rebuilt = updates.at(-1);
+  assert.equal(rebuilt.today.sessions['codex:wsl-s1'].sessionEntry, 't3',
+    'the rebuild restores the held WSL entry from the surviving attribution');
+  await handle.whenIdle();
 });
