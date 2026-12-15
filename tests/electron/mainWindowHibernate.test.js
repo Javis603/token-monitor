@@ -32,11 +32,13 @@ function fixture(platform = 'linux') {
       this.visible = false;
       this.bounds = { width: options.width, height: options.height };
       this.rendererId = 17;
+      this.url = 'file:///fixture.html';
       this.loading = false;
       this.crashed = false;
       const events = new EventEmitter();
       this.webContents = Object.assign(events, {
         getProcessId: () => this.rendererId,
+        getURL: () => this.url,
         isLoadingMainFrame: () => this.loading,
         isDestroyed: () => this.isDestroyed(),
         isCrashed: () => this.crashed,
@@ -587,6 +589,7 @@ test('quiet hibernation trims unused resources once in the surviving renderer af
     run.windows.add({ kind: 'dock' });
     attach('dock', 'edgeDock/preload.js').rendererId = 23;
     attach('notch', 'notch/preload.js').loading = true;
+    attach('dock', 'edgeDock/preload.js').url = '';
     attach('dock', 'edgeDock/preload.js').crashed = true;
     attach(kind, preload);
     attach('dock', 'edgeDock/preload.js');

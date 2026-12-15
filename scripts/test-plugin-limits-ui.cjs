@@ -136,8 +136,11 @@ app.whenReady().then(async () => {
   };
   if (process.env.TM_PLUGIN_NATIVE_SURFACES_PROOF === '1') {
     await require('./plugin-native-surfaces-proof.cjs')({ BrowserWindow, ipcMain, win, runtime, settings, stats, root, evidence, js, waitFor, capture, nativeProofSurfaces });
+    // Close the last subscriber before the runtime unregisters its IPC handlers.
+    win.destroy();
+    await runtime.dispose();
     console.log('PASS native plugin quota surfaces. Evidence:', evidence);
-    await runtime.dispose(); win.destroy(); clearTimeout(deadline); app.exit(0); return;
+    clearTimeout(deadline); app.exit(0); return;
   }
   if (process.env.TM_PLUGIN_SETTINGS_AUTOSAVE_PROOF === '1') {
     if(process.env.TM_PLUGIN_SETTINGS_SOURCE){

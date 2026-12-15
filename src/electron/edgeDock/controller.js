@@ -281,6 +281,7 @@ function createDisplayDock(deps, fixedDisplay) {
 
   const windows = { peek: null, rail: null, bubble: null };
   const spendTooltip = createSpendTooltip({ platform, rendererDir, installNonActivatingInput, keepStationaryAcrossSpaces, logger });
+  const requestedPages = new WeakSet();
   const ready = { peek: false, rail: false, bubble: false };
   const visibleTargets = { peek: false, rail: false, bubble: false };
   const surfaceHidden = { peek: false, rail: true, bubble: true };
@@ -749,6 +750,7 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function showPeekWindow(visible, duration) {
+    if (visible) loadSurfacePage('peek');
     peekTargetVisible = visible;
     setVisible('peek', visible && !peekPaintPending, peekPaintPending ? 0 : duration);
   }
@@ -912,6 +914,13 @@ function createDisplayDock(deps, fixedDisplay) {
     win.webContents.setZoomMode('isolated');
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
+    // A deferred navigation can reset the blank document's zoom to 1.
+    // Restore the current fitted size before the page measures its first card.
+    win.webContents.on('did-navigate', () => {
+      if (windows[surface] !== win) return;
+      win.webContents.setZoomMode('isolated');
+      win.webContents.setZoomFactor(surface === 'bubble' ? bubbleScale() : dockScale());
+    });
     win.webContents.on('did-finish-load', () => {
       // Shared renderers can retain an opaque canvas despite transparent:true.
       if (mac) win.setBackgroundColor('#00000000');
@@ -935,9 +944,21 @@ function createDisplayDock(deps, fixedDisplay) {
         onWebSurfaceChanged();
       }
     });
-    win.loadFile(path.join(rendererDir, 'edgeDock', 'index.html'), { query: { surface, platform } })
-      .catch((error) => logger(`[edge-dock] ${surface} load failed: ${error.message}`));
     return win;
+  }
+
+  // Keep native placement and material ready, but only start each auxiliary
+  // document on first use. The existing ready handshake sends the latest
+  // state even when the pointer moves to another cell during navigation.
+  function loadSurfacePage(surface) {
+    const win = windows[surface];
+    if (!alive(win) || requestedPages.has(win)) return;
+    requestedPages.add(win);
+    win.loadFile(path.join(rendererDir, 'edgeDock', 'index.html'), { query: { surface, platform } })
+      .catch((error) => {
+        requestedPages.delete(win);
+        logger(`[edge-dock] ${surface} load failed: ${error.message}`);
+      });
   }
 
   function attachWindowsBackdrop(surface, win) {
@@ -1172,6 +1193,7 @@ function createDisplayDock(deps, fixedDisplay) {
           shapes.bubble = null;
           win.destroy();
           windows.bubble = createSurface('bubble', builtMaterial);
+          loadSurfacePage('bubble');
         }
         paintBubble(layout().bubble);
         return;
@@ -1289,6 +1311,8 @@ function createDisplayDock(deps, fixedDisplay) {
     builtMaterial = materialKey;
     builtGlass = materialKey !== 'none';
     for (const surface of SURFACES) windows[surface] = createSurface(surface, materialKey);
+    loadSurfacePage('rail');
+    setVisible('bubble', false, 0);
     intent.retract();
     // An always-visible dock stays revealed across a rebuild; the new rail
     // window picks this up when its page finishes loading. Before the first
@@ -1457,6 +1481,7 @@ function createDisplayDock(deps, fixedDisplay) {
       if (alive(windows.bubble) && windows.bubble.getOpacity() > 0) setVisible('bubble', false, 0);
     }
     bubbleCell = cellIndex;
+    loadSurfacePage('bubble');
     // Reopening the card that was last shown produces the same payload as the
     // one already sent, which the render de-duplication would swallow, and then
     // nothing would ever report a size to reveal it. Send it again, and place it
@@ -1636,6 +1661,9 @@ function createDisplayDock(deps, fixedDisplay) {
         };
         const enteredRail = input.inRail && !pointerOnRail;
         pointerOnRail = input.inRail;
+        // Use the existing hover delay to prepare the card. A direct click
+        // can also reach showBubble before the first poll.
+        if (enteredRail) loadSurfacePage('bubble');
         // The refresh action shares the readouts' enter-once hover feedback.
         const hoveredTarget = inRefresh
           ? (!peekPaintPending && settings().edgeDockRefreshEnabled === true && canRefreshLimits() === true
@@ -1791,7 +1819,14 @@ function createDisplayDock(deps, fixedDisplay) {
     });
     ipc.on('edgeDock:pointer', (event) => {
       const surface = surfaceFor(event.sender);
-      if (surface === 'rail') { syncRailPointer(); return; }
+      if (surface === 'rail') {
+        syncRailPointer();
+        // macOS forwards the move before the next poll. Warm the document
+        // without changing the hover decision or making the card visible.
+        if (railVisible && !drag && !requestedPages.has(windows.bubble)
+          && rectContains(layout()?.rail, screen.getCursorScreenPoint())) loadSurfacePage('bubble');
+        return;
+      }
       if (surface === 'bubble') { syncBubblePointer(); return; }
       if (surface !== 'peek' || peekMode !== 'handle' || drag) return;
       const current = layout();
