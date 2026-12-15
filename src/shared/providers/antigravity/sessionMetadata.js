@@ -390,7 +390,12 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     if (stamp && wanted.size === 0 && cached.validatedIds.size > 0
       && (acpSummaryDbs.has(dbPath) || stampedPeers > 1)
       && !readableStores.has(dbPath) && canOpenStore(dbPath)) {
-      readableStores.add(dbPath);
+      // The probe only proves the store opens: a writer can commit between
+      // the loop-start stamp and the probe, so the cached rows the stamp
+      // vouched for may no longer exist behind it. A store whose fingerprint
+      // moved again is revalidated on the next pass; this pass keeps no
+      // launch evidence from it.
+      if (databaseStamp(dbPath) === stamp) readableStores.add(dbPath);
     }
 
     for (const id of wanted) {
