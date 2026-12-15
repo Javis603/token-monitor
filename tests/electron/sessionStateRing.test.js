@@ -63,6 +63,28 @@ for (const { file, prefix, container, keyframes, timing } of SURFACES) {
   });
 }
 
+test('Home holds running rings while either the native window or document is hidden', () => {
+  const app = read('app.js');
+  const predicate = app.slice(app.indexOf('function isRendererWindowHidden()'), app.indexOf('function syncPluginLimitsDemand()'));
+  const handler = app.slice(app.indexOf('function handleWindowVisibilityChange()'), app.indexOf("document.addEventListener('visibilitychange'"));
+  const shell = { dataset: {} };
+  const state = { windowVisible: false };
+  const document = { hidden: false };
+  const context = vm.createContext({
+    els: { shell }, state, document, pluginViewHost: null, syncPluginLimitsDemand() {}, syncPluginTrayDemand() {},
+    statsRenderScheduler: { visibilityChanged: () => false }
+  });
+  vm.runInContext(predicate + handler, context);
+  assert.equal(shell.dataset.windowHidden, 'true', 'startup in tray mode');
+  for (const [visible, hidden, expected] of [[true, false, 'false'], [true, true, 'true'], [false, false, 'true'], [true, false, 'false']]) {
+    state.windowVisible = visible;
+    document.hidden = hidden;
+    context.handleWindowVisibilityChange();
+    assert.equal(shell.dataset.windowHidden, expected);
+  }
+  assert.ok(read('styles.css').includes('.shell[data-window-hidden="true"] .home-session-spin-arc { animation-play-state: paused; }'));
+});
+
 test('every surface builds its state mark from the shared markup', () => {
   const { sessionStateMarkup } = require('../../src/shared/sessionLive');
   const markup = sessionStateMarkup({ spin: 'home-session-spin', arc: 'home-session-spin-arc', check: 'home-session-check', idle: 'home-session-idle', waiting: 'home-session-waiting' });

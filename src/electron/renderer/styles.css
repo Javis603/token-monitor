@@ -5130,6 +5130,7 @@ input.tm-ui-input:focus,
   animation: session-ring-turn 1.4s steps(42) infinite paused;
 }
 .home-session-state[data-state="running"] .home-session-spin-arc { animation-play-state: running; }
+.shell[data-window-hidden="true"] .home-session-spin-arc { animation-play-state: paused; }
 .home-session-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
 .home-session-state[data-state="ended"] .home-session-spin { color: var(--muted); }
 .home-session-state[data-state="ended"] .home-session-spin-arc { stroke-dasharray: 100 0; }

@@ -17369,7 +17369,9 @@ function handleWindowVisibilityChange() {
   syncPluginLimitsDemand();
   syncPluginTrayDemand();
   pluginViewHost?.refreshDemand();
-  if (els.syncPanelSignal) els.syncPanelSignal.dataset.windowHidden = String(isRendererWindowHidden());
+  const hidden = String(isRendererWindowHidden());
+  if (els.shell) els.shell.dataset.windowHidden = hidden;
+  if (els.syncPanelSignal) els.syncPanelSignal.dataset.windowHidden = hidden;
   if (!statsRenderScheduler.visibilityChanged()) return;
   if (isRendererWindowHidden()) cancelTokenRateBoost();
   else applyFloatingBubbleState(state.floatingBubble, { renderContent: false });
@@ -17388,6 +17390,9 @@ function handleWindowVisibilityChange() {
   }
   ensureServiceStatusTicker();
 }
+
+// A tray launch can start hidden before the first visibility event.
+if (els.shell) els.shell.dataset.windowHidden = String(isRendererWindowHidden());
 document.addEventListener('visibilitychange', handleWindowVisibilityChange);
 document.addEventListener('visibilitychange', hideTrendTooltip);
 const windowActivationFocus = window.TokenMonitorWindowActivationFocus.create({ document, shell: els.shell, header: document.querySelector('.titlebar') });
