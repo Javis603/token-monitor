@@ -1,6 +1,7 @@
 'use strict';
 
 const { aggregateDevices, normalizeDeviceRecord, normalizePeriod } = require('../shared/usage');
+const { isSharedPeriod } = require('../shared/usage/deviceState');
 const { deviceHistoryRevision } = require('../shared/history');
 const { pickRecentUsageActivity } = require('../shared/trayText');
 const { grokBotSessionIdsForMaps } = require('./renderer/sessionRows');
@@ -95,10 +96,14 @@ function withoutRawAllTimeSessions(record) {
   return stripped;
 }
 
+function normalizeLocalPeriod(period, options) {
+  return isSharedPeriod(period) ? cachedPeriod(period, options) : normalizePeriod(period, options);
+}
+
 function normalizedLocalSummary(localDevice) {
   let normalized = normalizedLocalSummaries.get(localDevice);
   if (!normalized) {
-    normalized = normalizeDeviceRecord(withoutRawAllTimeSessions(localDevice));
+    normalized = normalizeDeviceRecord(withoutRawAllTimeSessions(localDevice), { normalizePeriod: normalizeLocalPeriod });
     normalizedLocalSummaries.set(localDevice, normalized);
   }
   return normalized;
@@ -108,7 +113,7 @@ function normalizedLocalRecord(localDevice) {
   let normalized = normalizedLocalRecords.get(localDevice);
   if (!normalized) {
     const summary = normalizedLocalSummary(localDevice);
-    const allTime = normalizePeriod(rawAllTime(localDevice), { projectsEnabled: summary.projectsEnabled !== false });
+    const allTime = normalizeLocalPeriod(rawAllTime(localDevice), { projectsEnabled: summary.projectsEnabled !== false });
     normalized = { ...summary, periods: { ...summary.periods, allTime } };
     normalizedLocalRecords.set(localDevice, normalized);
   }
@@ -119,8 +124,8 @@ function normalizedLocalRecord(localDevice) {
 // Hub device record is a new object every time. Its periods are not: a delta
 // copies only the containers it touches and a freshness event keeps the periods
 // it does not re-stamp. Normalizing the periods is most of normalizing a record,
-// so it is cached by the Hub's period object for as long as the Hub keeps it.
-const normalizedHubPeriods = new WeakMap();
+// so reuse it for unchanged Hub periods and read-only local periods alike.
+const normalizedPeriods = new WeakMap();
 
 // Normalization judges live-activity observations against a clock: one from a
 // peer clock that is ahead counts only once it is no longer in the future. A
@@ -137,13 +142,13 @@ function futureActivityAt(period, nowMs) {
   return earliest;
 }
 
-function normalizedHubPeriod(period, options) {
+function cachedPeriod(period, options) {
   if (!period || typeof period !== 'object') return normalizePeriod(period, options);
   const projects = options.projectsEnabled !== false ? 'withProjects' : 'withoutProjects';
-  let cached = normalizedHubPeriods.get(period);
+  let cached = normalizedPeriods.get(period);
   if (!cached) {
     cached = {};
-    normalizedHubPeriods.set(period, cached);
+    normalizedPeriods.set(period, cached);
   }
   const nowMs = Date.now();
   const entry = cached[projects];
@@ -158,7 +163,7 @@ function normalizedHubPeriod(period, options) {
 }
 
 function normalizedHubRecord(record) {
-  return normalizeDeviceRecord(record, { normalizePeriod: normalizedHubPeriod });
+  return normalizeDeviceRecord(record, { normalizePeriod: cachedPeriod });
 }
 
 const summaryRecords = new WeakMap();
