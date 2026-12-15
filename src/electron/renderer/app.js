@@ -5457,7 +5457,7 @@ function stopServiceStatusTicker() {
 }
 
 function applySessionDetailResult(request, options) {
-  if (state.openSession !== request) return;
+  if (!isCurrentSessionDetailRequest(request)) return;
   request.renderOptions = options;
   if (visibleStatsSurface() !== 'main') {
     if (isRendererWindowHidden()) statsRenderScheduler.request();
@@ -5466,6 +5466,12 @@ function applySessionDetailResult(request, options) {
   request.renderOptions = null;
   request.pendingDisplayRefresh = false;
   renderSessionDetail(options);
+}
+
+// TOTAL retains the previous selection while its rows load or are unavailable.
+// Only the selected period may publish transcript results, including live reads.
+function isCurrentSessionDetailRequest(request) {
+  return state.openSession === request && state.period === request.period;
 }
 
 // A native range's turns are its days; other periods keep their names.
@@ -5503,7 +5509,7 @@ async function openSessionDetail({ client, sessionId, sessionCost, title, source
       client, sessionId, period: request.detailPeriod || request.period, sessionCost,
       ...(reasonixSessionRef ? { reasonixSessionRef } : {})
     });
-    if (state.openSession === request) {
+    if (isCurrentSessionDetailRequest(request)) {
       request.detail = detail;
       request.liveSignature = liveSignature;
       applySessionDetailResult(request, { detail });
@@ -5564,7 +5570,7 @@ async function refreshOpenSessionDetail() {
     const detail = await window.tokenMonitor.getSessionDetail({
       client: request.client, sessionId: request.sessionId, period: detailPeriod || request.period, sessionCost
     });
-    if (state.openSession !== request) return;
+    if (!isCurrentSessionDetailRequest(request)) return;
     // Readers resolve filesystem failures as payloads rather than rejecting.
     // Keep the last good snapshot and signature so the next tick can retry.
     if (!detail || detail.found !== true || detail.error) return;
@@ -5580,7 +5586,7 @@ async function refreshOpenSessionDetail() {
     request.detailLiveBusy = false;
     // A successful read checks for a final push via
     // the same visibility/signature guards; failures wait for a later retry.
-    if (readSucceeded && state.openSession === request
+    if (readSucceeded && isCurrentSessionDetailRequest(request)
       && sessionDetailLiveSignature() !== request.liveSignature) void refreshOpenSessionDetail();
   }
 }
