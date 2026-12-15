@@ -137,6 +137,9 @@
   state.stats = { ...initialStats, periods: { ...initialStats.periods, today: listPeriod } };
   setBreakdown('session');
   render();
+  const labels = els.breakdown.querySelectorAll('.row-title > .overflow-text-content');
+  assert(labels.length === 100 && [...labels].every(label => !label.style.transform),
+    'resting session titles have no per-label transform');
   const list = state.searchRowsCache;
   const next = els.sessionPagerHost.querySelector('.session-page-next');
   next.click();

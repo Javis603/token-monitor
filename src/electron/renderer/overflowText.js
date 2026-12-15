@@ -4,7 +4,7 @@
 (function () {
   /**
    * @typedef {{element: HTMLElement, delayId: number, frameId: number, startedAt: number | null,
-   *   from: number, distance: number, duration: number, step: FrameRequestCallback}} Motion
+   *   offset: number, from: number, distance: number, duration: number, step: FrameRequestCallback}} Motion
    * @param {{document: Document, window: Window & typeof globalThis, prefersReducedMotion: () => boolean,
    *   enabled?: (element: HTMLElement) => boolean}} options
    */
@@ -13,8 +13,6 @@
     const motions = new WeakMap();
     /** @type {WeakMap<HTMLElement, HTMLElement>} */
     const contents = new WeakMap();
-    /** @type {WeakMap<HTMLElement, number>} */
-    const offsets = new WeakMap();
     let refreshFrame = 0;
     /** @type {{elements: Set<HTMLElement>, scrollResets: Set<HTMLElement>} | null} */
     let pendingUpdates = null;
@@ -23,15 +21,17 @@
       const content = contents.get(element);
       return Math.max(0, (content ? content.getBoundingClientRect().width : element.scrollWidth) - element.clientWidth);
     }
-    /** @param {HTMLElement} element @param {number} offset */
-    function move(element, offset) {
-      offsets.set(element, offset);
-      const content = contents.get(element);
-      if (content) content.style.transform = `translate3d(${-offset}px, 0, 0)`;
+    /** @param {Motion} motion @param {number} offset */
+    function move(motion, offset) {
+      if (motion.offset === offset) return;
+      motion.offset = offset;
+      // Even translate3d(0, 0, 0) can keep a compositor layer per resting label.
+      const content = contents.get(motion.element);
+      if (content) content.style.transform = offset ? `translate3d(${-offset}px, 0, 0)` : '';
     }
     /** @param {Motion} motion @param {number} distance */
     function animate(motion, distance) {
-      motion.from = offsets.get(motion.element) || 0;
+      motion.from = motion.offset;
       motion.distance = distance;
       motion.startedAt = window.performance.now();
       // Keep a readable 100 px/s pace even for long task briefs. Capping the
@@ -50,15 +50,15 @@
     /** @param {HTMLElement} element */
     function measure(element) {
       const distance = distanceFor(element);
-      const offset = Math.min(offsets.get(element) || 0, distance);
+      const offset = Math.min(motions.get(element)?.offset || 0, distance);
       return { element, distance, offset, scrollLeft: element.scrollLeft };
     }
     /** @param {ReturnType<typeof measure>} measurement */
     function apply({ element, distance, offset, scrollLeft }) {
-      move(element, offset);
+      const motion = motions.get(element);
+      if (motion) move(motion, offset);
       element.classList.toggle('has-overflow-fade', enabled(element)
         && distance - offset - scrollLeft > 1);
-      const motion = motions.get(element);
       if (motion && motion.startedAt !== null && motion.distance !== distance) animate(motion, distance);
     }
     /** @param {HTMLElement} element */
@@ -98,10 +98,12 @@
       const motion = motions.get(element);
       if (motion?.delayId) window.clearTimeout(motion.delayId);
       if (motion?.frameId) window.cancelAnimationFrame(motion.frameId);
-      motions.delete(element);
+      if (motion) {
+        move(motion, 0);
+        motions.delete(element);
+      }
       element.classList.remove('is-hover-scrolling');
       element.classList.remove('is-hover-reading');
-      move(element, 0);
       if (pendingUpdates) pendingUpdates.scrollResets.add(element);
       else element.scrollLeft = 0;
       update(element);
@@ -115,7 +117,7 @@
       if (distance <= 1) return;
       element.classList.add('is-hover-reading');
       /** @type {Motion} */
-      const motion = { element, delayId: 0, frameId: 0, startedAt: null, from: 0, distance, duration: 0, step };
+      const motion = { element, delayId: 0, frameId: 0, startedAt: null, offset: 0, from: 0, distance, duration: 0, step };
       /** @param {number} now */
       function step(now) {
         motion.frameId = 0;
@@ -123,7 +125,7 @@
         if (!current.isConnected || !enabled(current) || prefersReducedMotion()) { stop(current); return; }
         update(current);
         const progress = Math.max(0, Math.min(1, (now - (motion.startedAt ?? now)) / motion.duration));
-        move(current, motion.from + (motion.distance - motion.from) * progress);
+        move(motion, motion.from + (motion.distance - motion.from) * progress);
         update(current);
         if (progress < 1 && !motion.frameId) motion.frameId = window.requestAnimationFrame(motion.step);
       }
@@ -138,6 +140,12 @@
         animate(motion, distanceFor(motion.element));
       }, 240);
     }
+    /** @this {HTMLElement} */
+    function onScroll() { update(this); }
+    /** @this {HTMLElement} */
+    function onEnter() { start(this); }
+    /** @this {HTMLElement} */
+    function onLeave() { stop(this); }
     /** @param {HTMLElement} element */
     function bind(element) {
       if (contents.has(element)) return;
@@ -148,11 +156,9 @@
       contents.set(element, content);
       element.classList.add('fade-overflow');
       update(element);
-      element.addEventListener('scroll', () => update(element));
-      element.addEventListener('mouseenter', () => start(element));
-      element.addEventListener('mouseleave', () => {
-        stop(element);
-      });
+      element.addEventListener('scroll', onScroll);
+      element.addEventListener('mouseenter', onEnter);
+      element.addEventListener('mouseleave', onLeave);
       refresh();
     }
     /** @param {HTMLElement} element @param {string | null | undefined} value */
