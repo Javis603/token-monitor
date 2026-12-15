@@ -1,22 +1,35 @@
+// @ts-check
 'use strict';
 
 const { aggregateDevices, normalizeDeviceRecord, normalizePeriod } = require('../shared/usage');
 const { isSharedPeriod } = require('../shared/usage/deviceState');
-const { deviceHistoryRevision } = require('../shared/history');
+const { dayKeyAddDays, deviceHistoryRevision, localDayKey } = require('../shared/history');
 const { pickRecentUsageActivity } = require('../shared/trayText');
-const { grokBotSessionIdsForMaps } = require('./renderer/sessionRows');
+// sessionRows exposes itself through a UMD factory, so its export shape is
+// only visible to the type checker through this annotation.
+const { grokBotSessionIdsForMaps } = /** @type {{ grokBotSessionIdsForMaps: (visibleMaps: Array<Record<string, unknown> | undefined>, historyMaps?: Array<Record<string, unknown> | undefined>) => string[] }} */ (require('./renderer/sessionRows'));
 
+// Display snapshots are loose records assembled across the collector, History
+// and the aggregate; their members are read defensively everywhere.
+/** @typedef {Record<string, any>} DisplayRecord */
+// One daily detail period as the wire normalizes it: sessions keyed by
+// `client:sessionId`, each carrying a non-negative totalTokens.
+/** @typedef {{ sessions?: Record<string, { totalTokens?: number } | undefined> | undefined, [key: string]: unknown }} DailyDetailPeriod */
+
+/** @param {Record<string, unknown> | null | undefined} object @param {string} key */
 function hasOwn(object, key) {
   return Object.prototype.hasOwnProperty.call(object || {}, key);
 }
 
 // Only the upload needs the daily breakdown. Retained renderer snapshots
 // read this device's fixed ranges directly, including their session rows.
+/** @param {DisplayRecord} record @returns {DisplayRecord} */
 function localDisplayRecord({ dailySessionPeriods: _days, ...record }) {
   record.receivedAt = new Date().toISOString();
   return record;
 }
 
+/** @param {unknown} value @returns {number | null} */
 function nonNegativeNumber(value) {
   const numeric = Number(value);
   return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
@@ -32,13 +45,19 @@ function nonNegativeNumber(value) {
 // forward for the renderer's entry controls. Only well-formed day entries
 // survive; when detail is genuinely unavailable the field stays absent and
 // the renderer keeps its Unknown fallback.
+/**
+ * @param {DisplayRecord | null | undefined} stats
+ * @param {{ dailySessionPeriods?: unknown } | null | undefined} localDevice
+ * @returns {DisplayRecord | null | undefined}
+ */
 function attachLocalDailySessions(stats, localDevice) {
   if (!stats || typeof stats !== 'object') return stats;
   delete stats.dailySessionPeriods;
   const days = localDevice?.dailySessionPeriods;
   if (!days || typeof days !== 'object' || Array.isArray(days)) return stats;
+  /** @type {Record<string, DailyDetailPeriod>} */
   const carried = {};
-  for (const [key, period] of Object.entries(days)) {
+  for (const [key, period] of Object.entries(/** @type {Record<string, DailyDetailPeriod>} */ (days))) {
     if (typeof key === 'string' && period && typeof period === 'object'
       && period.sessions && typeof period.sessions === 'object' && !Array.isArray(period.sessions)) {
       carried[key] = period;
@@ -47,12 +66,18 @@ function attachLocalDailySessions(stats, localDevice) {
   if (Object.keys(carried).length) stats.dailySessionPeriods = carried;
   // The finish chain attaches the history preview before this helper in every
   // mode, so the same displayed-point contract as the synced path applies here:
-  // detail that outcounts its point stays withheld until matching history
-  // arrives instead of rendering an entry above the total curve.
-  if (!dailyDetailFitsHistory(stats)) delete stats.dailySessionPeriods;
+  // detail is checked against the points the charts actually plot, and only
+  // the days that would outcount such a point stay withheld until matching
+  // history arrives instead of rendering an entry above the total curve.
+  const compatible = compatibleDailyDetail(stats, stats.dailySessionPeriods);
+  if (compatible !== stats.dailySessionPeriods) {
+    if (Object.keys(compatible).length) stats.dailySessionPeriods = compatible;
+    else delete stats.dailySessionPeriods;
+  }
   return stats;
 }
 
+/** @param {DisplayRecord | null | undefined} stats @param {DisplayRecord | null | undefined} localDevice @returns {DisplayRecord | null | undefined} */
 function attachLocalNativeRanges(stats, localDevice) {
   if (!stats || typeof stats !== 'object') return stats;
   const ranges = localDevice?.nativeRanges;
@@ -66,6 +91,7 @@ function attachLocalNativeRanges(stats, localDevice) {
   return stats;
 }
 
+/** @param {DisplayRecord | null | undefined} stats @param {DisplayRecord | null | undefined} localDevice @returns {DisplayRecord | null | undefined} */
 function attachLocalNativeViews(stats, localDevice) {
   if (!stats || typeof stats !== 'object') return stats;
   // Hub aggregates intentionally discard these fields. Remove any accidental
@@ -80,8 +106,8 @@ function attachLocalNativeViews(stats, localDevice) {
   stats.grokBotSessionIds = grokBotSessionIdsForMaps([
     stats.periods?.today?.sessions, stats.periods?.month?.sessions
   ], [localDevice && rawAllTime(localDevice)?.sessions, stats.periods?.allTime?.sessions]);
-  if (hasOwn(localDevice, 'nativeSessions')) stats.nativeSessions = localDevice.nativeSessions;
-  if (hasOwn(localDevice, 'nativeProjects')) stats.nativeProjects = localDevice.nativeProjects;
+  if (hasOwn(localDevice, 'nativeSessions')) stats.nativeSessions = localDevice?.nativeSessions;
+  if (hasOwn(localDevice, 'nativeProjects')) stats.nativeProjects = localDevice?.nativeProjects;
   // The tray's recent provider is a local-only presentation projection. Build
   // it here, before the renderer sees cross-device aggregate sessions, and
   // never add it to the device record or Hub payload.
@@ -97,11 +123,13 @@ function attachLocalNativeViews(stats, localDevice) {
   return stats;
 }
 
+/** @param {DisplayRecord | null | undefined} stats @param {{ lastCollectedDevice?: unknown, mode?: unknown, seededLocalDevice?: unknown } | undefined} [options] @returns {DisplayRecord | null | undefined} */
 function attachLocalPresentationNativeViews(stats, options = {}) {
   // The anchor is a presentation fallback, not a completed observation. Once
   // collection succeeds, the live record always owns the overlay.
-  const localDevice = options.lastCollectedDevice
-    || (options.mode === 'local' ? options.seededLocalDevice : null);
+  const localDevice = /** @type {DisplayRecord | null | undefined} */ (
+    options.lastCollectedDevice || (options.mode === 'local' ? options.seededLocalDevice : null)
+  );
   return attachLocalNativeViews(stats, localDevice);
 }
 
@@ -117,10 +145,12 @@ const normalizedLocalRecords = new WeakMap();
 
 // A local record carries its periods at the top level, a wire record under
 // `periods`; normalizeDeviceRecord() reads either, preferring the top level.
+/** @param {DisplayRecord | null | undefined} record @returns {DisplayRecord | undefined} */
 function rawAllTime(record) {
-  return record.allTime || record.periods?.allTime;
+  return record?.allTime || record?.periods?.allTime;
 }
 
+/** @param {DisplayRecord} record @returns {DisplayRecord} */
 function withoutRawAllTimeSessions(record) {
   const stripped = { ...record };
   if (record.allTime?.sessions) stripped.allTime = { ...record.allTime, sessions: {} };
@@ -130,10 +160,12 @@ function withoutRawAllTimeSessions(record) {
   return stripped;
 }
 
+/** @param {Record<string, unknown> | null | undefined} period @param {{ projectsEnabled?: boolean } | undefined} options */
 function normalizeLocalPeriod(period, options) {
   return isSharedPeriod(period) ? cachedPeriod(period, options) : normalizePeriod(period, options);
 }
 
+/** @param {DisplayRecord} localDevice @returns {DisplayRecord} */
 function normalizedLocalSummary(localDevice) {
   let normalized = normalizedLocalSummaries.get(localDevice);
   if (!normalized) {
@@ -143,6 +175,7 @@ function normalizedLocalSummary(localDevice) {
   return normalized;
 }
 
+/** @param {DisplayRecord} localDevice @returns {DisplayRecord} */
 function normalizedLocalRecord(localDevice) {
   let normalized = normalizedLocalRecords.get(localDevice);
   if (!normalized) {
@@ -165,8 +198,10 @@ const normalizedPeriods = new WeakMap();
 // peer clock that is ahead counts only once it is no longer in the future. A
 // period normalized at one sample therefore matches any clock between that
 // sample and the earliest observation it found in the future.
+/** @param {DisplayRecord} period @param {number} nowMs */
 function futureActivityAt(period, nowMs) {
   let earliest = Infinity;
+  /** @param {{ observedAt?: unknown } | undefined} observation */
   const consider = (observation) => {
     const at = Date.parse(String(observation?.observedAt || ''));
     if (at > nowMs && at < earliest) earliest = at;
@@ -176,9 +211,10 @@ function futureActivityAt(period, nowMs) {
   return earliest;
 }
 
+/** @param {Record<string, unknown> | null | undefined} period @param {{ projectsEnabled?: boolean } | undefined} options */
 function cachedPeriod(period, options) {
   if (!period || typeof period !== 'object') return normalizePeriod(period, options);
-  const projects = options.projectsEnabled !== false ? 'withProjects' : 'withoutProjects';
+  const projects = options?.projectsEnabled !== false ? 'withProjects' : 'withoutProjects';
   let cached = normalizedPeriods.get(period);
   if (!cached) {
     cached = {};
@@ -196,15 +232,17 @@ function cachedPeriod(period, options) {
   return cached[projects].normalized;
 }
 
+/** @param {DisplayRecord} record @returns {DisplayRecord} */
 function normalizedHubRecord(record) {
   return normalizeDeviceRecord(record, { normalizePeriod: cachedPeriod });
 }
 
 const summaryRecords = new WeakMap();
 
+/** @param {DisplayRecord | undefined} record @returns {DisplayRecord | undefined} */
 function withoutAllTimeSessions(record) {
   const allTime = record?.periods?.allTime;
-  if (!allTime?.sessions) return record;
+  if (!record || !allTime?.sessions) return record;
   let summary = summaryRecords.get(record);
   if (!summary) {
     summary = { ...record, periods: { ...record.periods, allTime: { ...allTime, sessions: {} } } };
@@ -215,49 +253,120 @@ function withoutAllTimeSessions(record) {
 
 // The attached detail is this device's freshest copy, while the history
 // preview it splits still describes the Hub's earlier upload. Detail that
-// outcounts its point would render an entry above the untouched total curve —
-// a difference the unknown bucket cannot reconcile — so incompatible detail
-// stays withheld until matching history arrives. Detail the observations agree
-// on (equal or undercounting, which the unknown bucket absorbs) stays attached.
-// Only displayed points can be contradicted: the preview truncates the daily
-// curve to its most recent rows while the detail covers one day more, so the
-// oldest covered day has no point to compare against, and the renderer never
-// reads detail for a day or month it does not plot.
-function dailyDetailFitsHistory(stats) {
-  const days = stats?.dailySessionPeriods;
-  const preview = stats?.historyPreview;
-  if (!days || !preview) return true;
-  const pointTokens = (points, keyPattern, keyField) => {
-    const map = new Map();
-    for (const point of (Array.isArray(points) ? points : [])) {
-      const key = String(point?.[keyField] || '');
-      if (keyPattern.test(key)) map.set(key, Math.max(0, Number(point?.tokens) || 0));
-    }
-    return map;
-  };
-  const daily = pointTokens(preview.daily, /^\d{4}-\d{2}-\d{2}$/, 'date');
-  const monthly = pointTokens(preview.monthly, /^\d{4}-\d{2}$/, 'month');
-  const monthDetail = new Map();
+// outcounts a displayed point would render an entry above the untouched total
+// curve — a difference the unknown bucket cannot reconcile — so only the days
+// that would outcount such a point stay withheld until matching history
+// arrives; their compatible neighbours keep their attribution. The points are
+// the ones the charts actually plot: the Today chart live-overrides Today with
+// the aggregate's current total and zero-fills the window days the preview has
+// not reached yet, the month view plots the preview's own daily rows of its
+// latest month, and the long-range view plots the monthly rows. A day two
+// charts plot at different ages is checked against the freshest of them, and
+// the monthly row of the month holding Today is corrected by the same live
+// delta, so a stale archive point cannot withhold detail the live chart holds.
+// A month whose kept detail still outcounts its corrected row loses the days
+// whose own detail exceeds the preview's row for them — or that have no row to
+// check against — which are the only ones that can push the month above a row
+// its remaining days fit under. Only displayed points can be contradicted:
+// detail for a day or month no chart plots never renders, so the preview
+// truncating the daily curve below the detail's oldest covered day withholds
+// nothing by itself.
+/**
+ * @param {DisplayRecord | null | undefined} stats
+ * @param {Record<string, DailyDetailPeriod> | undefined} days
+ * @returns {Record<string, DailyDetailPeriod>}
+ */
+function compatibleDailyDetail(stats, days) {
+  const preview = /** @type {{ daily?: unknown, monthly?: unknown } | null | undefined} */ (stats?.historyPreview);
+  if (!days || !preview || typeof preview !== 'object') return days || {};
+  /** @type {Map<string, number>} */
+  const previewDaily = new Map();
+  const dailyRows = Array.isArray(preview.daily) ? preview.daily : [];
+  for (const point of dailyRows) {
+    const key = String(/** @type {{ date?: unknown }} */ (point)?.date || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(key)) previewDaily.set(key, Math.max(0, Number(/** @type {{ tokens?: unknown }} */ (point)?.tokens) || 0));
+  }
+  /** @type {Map<string, number>} */
+  const monthly = new Map();
+  for (const point of (Array.isArray(preview.monthly) ? preview.monthly : [])) {
+    const key = String(/** @type {{ month?: unknown }} */ (point)?.month || '');
+    if (/^\d{4}-\d{2}$/.test(key)) monthly.set(key, Math.max(0, Number(/** @type {{ tokens?: unknown }} */ (point)?.tokens) || 0));
+  }
+  // The Today chart's rolling window (usageCharts' patchTodayBar): Today from
+  // the aggregate's live total, every other window day from the preview or
+  // zero-filled when the preview has not reached it yet.
+  const nowMs = Date.parse(String(stats?.updatedAt || '')) || Date.now();
+  const todayKey = localDayKey(new Date(nowMs));
+  const periods = /** @type {{ today?: { totalTokens?: unknown } } | undefined} */ (stats?.periods);
+  const liveToday = Math.max(0, Number(periods?.today?.totalTokens) || 0);
+  const windowPoints = new Map();
+  for (let offset = -6; offset <= 0; offset += 1) {
+    const key = dayKeyAddDays(todayKey, offset);
+    windowPoints.set(key, key === todayKey ? liveToday : (previewDaily.get(key) ?? 0));
+  }
+  // The month view plots the preview's own daily rows of the preview's latest
+  // month, as they are.
+  const latestMonth = String(dailyRows[dailyRows.length - 1]?.date || '').slice(0, 7);
+  const liveDelta = Math.max(0, liveToday - (previewDaily.get(todayKey) ?? 0));
+
+  /** @type {Record<string, DailyDetailPeriod>} */
+  const kept = {};
+  /** @type {Map<string, number>} */
+  const daySums = new Map();
+  /** @type {Map<string, number>} */
+  const monthKept = new Map();
+  let dropped = false;
   for (const [key, period] of Object.entries(days)) {
     let sum = 0;
     for (const row of Object.values(period?.sessions || {})) {
       sum += Math.max(0, Number(row?.totalTokens) || 0);
     }
-    if (daily.has(key) && sum > daily.get(key)) return false;
+    daySums.set(key, sum);
+    const point = windowPoints.has(key) ? windowPoints.get(key)
+      : (key.slice(0, 7) === latestMonth ? previewDaily.get(key) : undefined);
+    if (point !== undefined && sum > point) {
+      dropped = true;
+      continue;
+    }
+    kept[key] = period;
     const month = key.slice(0, 7);
-    monthDetail.set(month, (monthDetail.get(month) || 0) + sum);
+    monthKept.set(month, (monthKept.get(month) || 0) + sum);
   }
-  for (const [month, sum] of monthDetail) {
-    if (monthly.has(month) && sum > monthly.get(month)) return false;
+  // The monthly rows the long-range view plots: a month's kept detail must fit
+  // its corrected row. A day whose own detail exceeds the preview's row for it
+  // — or that has no row to check against — is the only kind that can push the
+  // month above a row its remaining days fit under, so the month loses those.
+  for (const [month, sum] of monthKept) {
+    const row = monthly.get(month);
+    if (row === undefined) continue;
+    const allowance = row + (month === todayKey.slice(0, 7) ? liveDelta : 0);
+    if (sum <= allowance) continue;
+    dropped = true;
+    let remaining = sum;
+    for (const [key] of Object.entries(days)) {
+      if (key.slice(0, 7) !== month || kept[key] === undefined) continue;
+      const daySum = daySums.get(key) || 0;
+      const previewRow = previewDaily.get(key);
+      if (previewRow === undefined || daySum > previewRow) {
+        delete kept[key];
+        remaining -= daySum;
+      }
+    }
+    if (remaining > allowance) {
+      for (const key of Object.keys(kept)) {
+        if (key.slice(0, 7) === month) delete kept[key];
+      }
+    }
   }
-  return true;
+  return dropped ? kept : days;
 }
 
+/** @param {DisplayRecord | null | undefined} hubStats @param {DisplayRecord | null | undefined} localDevice @param {{ nowMs?: number, allTimeSessions?: boolean } | undefined} [options] @returns {DisplayRecord | null | undefined} */
 function composeLocalSyncStats(hubStats, localDevice, options = {}) {
   if (!localDevice?.deviceId) return hubStats;
   if (hubStats && !Array.isArray(hubStats.devices)) return hubStats;
 
-  const hubDevices = Array.isArray(hubStats?.devices) ? hubStats.devices : [];
+  const hubDevices = /** @type {DisplayRecord[]} */ (Array.isArray(hubStats?.devices) ? hubStats.devices : []);
   const localDeviceId = String(localDevice.deviceId);
   const previousDevices = new Map(hubDevices.map((device) => [String(device?.deviceId || ''), device]));
   const devices = hubDevices
@@ -265,22 +374,26 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
     .concat(localDevice);
   const hubStaleAfterMs = nonNegativeNumber(hubStats?.staleAfterMs);
   const hasHubStaleAfterMs = hubStaleAfterMs !== null;
+  /** @param {DisplayRecord} record */
   const normalize = (record) => (record === localDevice ? normalizedLocalRecord(localDevice) : normalizedHubRecord(record));
+  /** @param {DisplayRecord} record */
   const summarize = (record) => (record === localDevice
     ? normalizedLocalSummary(localDevice)
     : withoutAllTimeSessions(normalizedHubRecord(record)));
   const nowMs = options.nowMs ?? Date.now();
-  const aggregate = aggregateDevices(devices, hubStaleAfterMs ?? 0, nowMs, {
+  // aggregateDevices' inferred shape keeps its containers loose on purpose.
+  const aggregate = /** @type {DisplayRecord} */ (aggregateDevices(devices, hubStaleAfterMs ?? 0, nowMs, {
     normalizeRecord: options.allTimeSessions === false ? summarize : normalize,
     copyNormalizedMonthSessions: true
-  });
+  }));
 
-  aggregate.devices = aggregate.devices.map((device) => {
+  aggregate.devices = aggregate.devices.map(/** @param {DisplayRecord} device */ (device) => {
     const previous = previousDevices.get(device.deviceId);
     // The live record replaces this device's receivedAt with the collection
     // time; the Hub's copy is the only proof an upload landed, so it travels
     // alongside for the sync settings panel (null until the Hub has one).
     if (device.deviceId === localDeviceId) {
+      /** @type {DisplayRecord} */
       const merged = { ...previous, ...device, hubReceivedAt: previous?.receivedAt || null };
       for (const flag of ['sessionDetailsOmitted', 'allTimeProjectsOmitted', 'allTimeProjectsIncomplete']) {
         if (!hasOwn(device, flag)) delete merged[flag];
@@ -297,14 +410,14 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
     };
   });
 
-  const displayStats = {
+  const displayStats = /** @type {DisplayRecord} */ ({
     ...(hubStats || {}),
     updatedAt: new Date(nowMs).toISOString(),
     periods: aggregate.periods,
     devices: aggregate.devices,
     projectsIncomplete: aggregate.projectsIncomplete,
-    limits: hasHubStaleAfterMs || !hasOwn(hubStats, 'limits') ? aggregate.limits : hubStats.limits
-  };
+    limits: hasHubStaleAfterMs || !hasOwn(hubStats, 'limits') ? aggregate.limits : hubStats?.limits
+  });
   // The local collector can own fresher History than the Hub copy currently
   // represented by its revision. Include that overlay in the display cache key
   // so fixed ranges refetch immediately instead of waiting for the next upload.
@@ -337,18 +450,20 @@ const localActivity = new WeakMap();
 
 // Keep this closure separate from the completion that caches the full
 // aggregate. A retained heartbeat needs only the base recipe and latest patch.
+/** @param {() => DisplayRecord | null | undefined} replay @param {{ observations?: Array<{ liveActivity?: { observedAt?: unknown }, client?: unknown, sessionId?: unknown }> }} patch @param {number} now */
 function replayWithActivity(replay, patch, now) {
   return () => projectLocalActivity(replay(), patch, now);
 }
 
 // Keep lazy all-time completion tied to the same accounting snapshot while
 // refreshing its small local metadata overlay. No aggregation on a heartbeat.
+/** @param {DisplayRecord | null | undefined} stats @param {{ observations?: Array<{ liveActivity?: { observedAt?: unknown }, client?: unknown, sessionId?: unknown }> }} patch @param {number} [now] @returns {DisplayRecord | null | undefined} */
 function projectLocalActivity(stats, patch, now = Date.now()) {
   if (!stats) return stats;
-  const prior = localActivity.get(stats);
-  const observations = new Map((prior?.patch.observations || []).filter((row) =>
-    now - Date.parse(row.liveActivity.observedAt) < 30_000).map((row) => [`${row.client}:${row.sessionId}`, row]));
-  for (const row of patch.observations) observations.set(`${row.client}:${row.sessionId}`, row);
+  const prior = /** @type {{ patch?: { observations?: Array<{ liveActivity?: { observedAt?: unknown }, client?: unknown, sessionId?: unknown }> }, base?: { compose: () => DisplayRecord, replay?: () => DisplayRecord | null | undefined, complete?: DisplayRecord | null } } | undefined} */ (localActivity.get(stats));
+  const observations = new Map((prior?.patch?.observations || []).filter((row) =>
+    now - Date.parse(String(row.liveActivity?.observedAt || '')) < 30_000).map((row) => [`${row.client}:${row.sessionId}`, row]));
+  for (const row of patch.observations || []) observations.set(`${row.client}:${row.sessionId}`, row);
   const merged = { ...patch, observations: [...observations.values()] };
   const next = applyActivityPatch(stats, patch);
   const base = prior?.base || completions.get(stats);
@@ -363,8 +478,10 @@ function projectLocalActivity(stats, patch, now = Date.now()) {
   return next;
 }
 
-function localActivityPatch(stats) { return localActivity.get(stats)?.patch; }
+/** @param {DisplayRecord | null | undefined} stats @returns {{ observations?: unknown[] } | undefined} */
+function localActivityPatch(stats) { return stats ? localActivity.get(stats)?.patch : undefined; }
 
+/** @param {DisplayRecord | null | undefined} hubStats @param {DisplayRecord | null | undefined} localDevice @param {{ nowMs?: number } | undefined} [options] @returns {DisplayRecord | null | undefined} */
 function composeLocalSyncSummary(hubStats, localDevice, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const summary = composeLocalSyncStats(hubStats, localDevice, { nowMs, allTimeSessions: false });
@@ -377,8 +494,10 @@ function composeLocalSyncSummary(hubStats, localDevice, options = {}) {
 // Local mode's publish: this machine's record alone, summarised the same way.
 // `finish` adds what main layers on top of the aggregate, to the summary now and
 // to its completion when that is asked for.
+/** @param {DisplayRecord | null | undefined} localDevice @param {(stats: DisplayRecord) => DisplayRecord | null | undefined} finish @param {{ nowMs?: number } | undefined} [options] @returns {DisplayRecord | null | undefined} */
 function composeLocalOnlySummary(localDevice, finish, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
+  /** @param {(record: DisplayRecord) => DisplayRecord} normalizeRecord */
   const compose = (normalizeRecord) => {
     const aggregate = aggregateDevices([localDevice], 0, nowMs, {
       normalizeRecord, copyNormalizedMonthSessions: true
@@ -387,21 +506,25 @@ function composeLocalOnlySummary(localDevice, finish, options = {}) {
     return finish(aggregate);
   };
   const summary = compose(normalizedLocalSummary);
-  completions.set(summary, {
-    compose: () => compose(normalizedLocalRecord),
-    replay: () => composeLocalOnlySummary(localDevice, finish, { nowMs }),
-    complete: null
-  });
+  if (summary) {
+    completions.set(summary, {
+      compose: () => compose(normalizedLocalRecord),
+      replay: () => composeLocalOnlySummary(localDevice, finish, { nowMs }),
+      complete: null
+    });
+  }
   return summary;
 }
 
 // Only standalone local publications have all inputs to reproduce a pull.
 // Hub records and cold previews keep their original snapshot and identity.
+/** @param {DisplayRecord | null | undefined} stats @returns {(() => DisplayRecord | null | undefined) | undefined} */
 function localSnapshotReplay(stats) {
-  return completions.get(stats)?.replay;
+  return stats ? completions.get(stats)?.replay : undefined;
 }
 
 // Any other stats object is already complete and comes back as it is.
+/** @param {DisplayRecord | null | undefined} stats @returns {DisplayRecord | null | undefined} */
 function completeLocalSyncStats(stats) {
   const entry = stats && typeof stats === 'object' ? completions.get(stats) : null;
   if (!entry) return materializeActivity(stats);

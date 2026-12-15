@@ -50,7 +50,7 @@ test('App all-time adapter never promotes remote Month detail; scopes and mixed 
   const remote = aggregateDevices([buildSyncPayload(device('remote'))], 0);
   const local = device('local');
   for (const kind of ['remote', 'mixed', 'local']) {
-    const stats = kind === 'remote' ? remote : kind === 'mixed' ? composeLocalSyncSummary(remote, local) : composeLocalOnlySummary(local, (/** @type {typeof local} */ s) => s);
+    const stats = /** @type {object} */ (kind === 'remote' ? remote : kind === 'mixed' ? composeLocalSyncSummary(remote, local) : composeLocalOnlySummary(local, (/** @type {Record<string, any>} */ s) => s));
     const service = sessionService(stats, kind === 'local' ? null : { localDevice: kind === 'mixed' ? local : null });
     try {
       const result = await service.query(query, auth);

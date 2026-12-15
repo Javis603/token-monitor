@@ -6377,7 +6377,13 @@ function renderTrends() {
   // floors unknown at zero instead.
   const entryDays = state.stats?.dailySessionPeriods;
   const entryChoices = charts.entryTrendChoices(patchedPoints, entryDays, { labelKey, metric });
-  if (state.trendEntryFilter && !entryChoices.includes(state.trendEntryFilter)) state.trendEntryFilter = '';
+  // The history-fit guard can withhold the daily detail for a few updates
+  // while History catches up; a temporarily missing detail must not reset the
+  // selection — filtering stays inactive while only unknown is offered and
+  // resumes from the preserved choice when compatible detail returns. A
+  // detail that is present but no longer offers the entry is a real loss and
+  // still clears it.
+  if (entryDays && state.trendEntryFilter && !entryChoices.includes(state.trendEntryFilter)) state.trendEntryFilter = '';
   const entryActive = Boolean(state.trendEntryFilter) && entryChoices.length >= 2;
   const finalPoints = entryActive
     ? charts.entryTrendPoints(patchedPoints, entryDays, state.trendEntryFilter, { labelKey, metric })
