@@ -44,14 +44,19 @@ function createCloudOwnershipReader(options = {}) {
   let ids = new Set();
   /** @returns {Set<string> | null} */
   return function read() {
-    const next = [file, `${file}-wal`].map((name) => {
+    const parts = [];
+    for (const name of [file, `${file}-wal`]) {
       try {
         const stat = fs.statSync(name);
-        return `${stat.mtimeMs}:${stat.size}`;
-      } catch (_) {
-        return '-';
+        parts.push(`${stat.mtimeMs}:${stat.size}`);
+      } catch (error) {
+        // Only confirmed absence is an answer; a transient access failure keeps
+        // the previous ownership so active cloud subscriptions survive it.
+        if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') return null;
+        parts.push('-');
       }
-    }).join('|');
+    }
+    const next = parts.join('|');
     if (next === signature) return ids;
     if (next.startsWith('-|')) {
       signature = next;

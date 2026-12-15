@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const { executorIdsFromProcesses, localExecutorIds, localThreadEnvironment } = require('../../src/shared/providers/codex/localExecutor');
 const { createLocalUsageStore, usageCounters } = require('../../src/shared/providers/codex/localUsageStore');
 const { createLocalUsageSource } = require('../../src/shared/providers/codex/localUsageSource');
-const { threadIdsCreatedHere } = require('../../src/shared/providers/codex/cloudOwnership');
+const { createCloudOwnershipReader, threadIdsCreatedHere } = require('../../src/shared/providers/codex/cloudOwnership');
 const { collectUsageOnce, projectIdentity, localTodayKey } = require('../../src/shared/collector');
 const { createSessionUsageArchiveStore } = require('../../src/shared/usage/sessionUsageArchiveStore');
 const { captureArchivedClientUsage, normalizeArchivedClientUsage } = require('../../src/shared/usage/clientUsageArchive');
@@ -435,6 +435,31 @@ test('desktop state identifies only threads this computer created', () => {
     { key: 'thread-reference-capability:cloud-other', value: 'true' }
   ]);
   assert.deepEqual([...ids], ['cloud-mine']);
+});
+
+test('desktop state reader caches by file signature and keeps its answer through access failures', (t) => {
+  const { home } = fixture(t);
+  const codexHome = path.join(home, '.codex');
+  const read = createCloudOwnershipReader({ env: { CODEX_HOME: codexHome } });
+  assert.deepEqual([...read()], [], 'a missing desktop state means no cloud task was created here');
+  fs.mkdirSync(codexHome, { recursive: true });
+  const { DatabaseSync } = require('node:sqlite');
+  const database = new DatabaseSync(path.join(codexHome, '.codex-global-state.sqlite'));
+  database.exec('CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID');
+  database.prepare('INSERT INTO settings VALUES (?, ?, ?)')
+    .run('owner', `thread-client-id-v1:${encodeURIComponent('local:cloud-mine')}`, JSON.stringify('client-new-thread:abc'));
+  database.close();
+  const first = read();
+  assert.deepEqual([...first], ['cloud-mine']);
+  assert.equal(read(), first, 'an unchanged file is not reopened');
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  fs.chmodSync(codexHome, 0o000);
+  try {
+    assert.equal(read(), null, 'an access failure is inconclusive, not absence');
+  } finally {
+    fs.chmodSync(codexHome, 0o700);
+  }
+  assert.deepEqual([...read()], ['cloud-mine']);
 });
 
 test('cloud collection counts only active cloud tasks created on this computer, including their first request', async (t) => {
