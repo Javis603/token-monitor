@@ -32,7 +32,7 @@ app.whenReady().then(async () => {
   })()`);
   fs.writeFileSync(fixture, fixtureHtml);
   await win.loadFile(fixture);
-  for (const name of ['i18n.js', '../../shared/fontSettings.js', '../../shared/deviceKind.js', 'selectControl.js', 'deviceIcons.js', 'appSelects.js']) {
+  for (const name of ['i18nCore.js', 'i18n.js', '../../shared/fontSettings.js', '../../shared/deviceKind.js', 'selectControl.js', 'deviceIcons.js', 'appSelects.js']) {
     await win.webContents.executeJavaScript(fs.readFileSync(path.join(renderer, name), 'utf8'));
   }
   const run = source => win.webContents.executeJavaScript('(()=>{try{return (' + source + ')}catch(error){console.error(error.stack);throw error}})()');

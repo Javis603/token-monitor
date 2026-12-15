@@ -72,6 +72,7 @@ const markRoll = railNumberRollApi.mark;
 const state = {
   payload: null,
   locale: 'en',
+  surfaceLocale: null,
   appearanceKey: '',
   breakdownMode: 'tools'
 };
@@ -215,7 +216,7 @@ function isMacLegacy(payload) {
 function applyAppearance(payload) {
   const appearance = payload?.appearance || {};
   const key = JSON.stringify([appearance, payload?.platform, payload?.glass, payload?.liquidGlass, payload?.style]);
-  if (key === state.appearanceKey) return;
+  if (key === state.appearanceKey && (!state.surfaceLocale || state.surfaceLocale === state.locale)) return;
   state.appearanceKey = key;
 
   const docEl = document.documentElement;
@@ -246,7 +247,7 @@ function applyAppearance(payload) {
   if (reduceMotion) settleDockMotions();
   pluginHost?.refreshMotion();
 
-  state.locale = appearance.fontContext?.locale || i18n.resolveLocale(appearance.language, navigator.languages);
+  state.locale = state.surfaceLocale || appearance.fontContext?.locale || i18n.resolveLocale(appearance.language, navigator.languages);
   docEl.lang = state.locale;
   if (appearance.currencyRatesEffective) currencyApi.configureRates(appearance.currencyRatesEffective);
 }
@@ -2583,8 +2584,16 @@ const notchRenderer = surface === 'notch'
 
 // ---- Wiring ---------------------------------------------------------------
 
-function render(payload) {
+function render(payload, translations) {
   if (!payload || payload.surface !== surface) return;
+  // The browser demo includes all languages. Electron supplies only the current
+  // one, with the first paint and when the language changes.
+  if (translations) {
+    const [locale, messages] = JSON.parse(translations);
+    if (state.surfaceLocale) delete i18n.MESSAGES[state.surfaceLocale];
+    i18n.MESSAGES[locale] = messages;
+    state.surfaceLocale = locale;
+  }
   if (payload.reveal !== state.payload?.reveal || payload.cell?.id !== state.payload?.cell?.id
       || payload.appearance?.limitsHistoryOpenMode !== state.payload?.appearance?.limitsHistoryOpenMode) {
     inlineHistory = pendingHistory = null;
@@ -2609,6 +2618,9 @@ function deferBubbleRender() {
 }
 
 bridge.onRender(render);
+window.addEventListener('languagechange', () => {
+  if (state.surfaceLocale && i18n.normalizeLanguage(appearance().language) === 'auto') bridge.ready();
+});
 reducedMotionMedia?.addEventListener?.('change', () => {
   if (surface !== 'bubble' || state.payload?.cell?.metric !== 'liveRate') return;
   if (motionPreferenceApi.normalize(appearance().reduceMotion) === 'system') render(state.payload);

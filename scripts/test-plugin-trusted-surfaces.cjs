@@ -74,9 +74,13 @@ app.whenReady().then(async () => {
       title: 'An intentionally long ongoing engineering task title for reading across updates', totalTokens: 100,
       models: { 'gpt-5': 70, 'gpt-5-mini': 30 }, lastUsedAt: new Date().toISOString() }] };
   }
-  const push = kind => windows.get(kind)?.webContents.send(kind === 'notch' ? 'topNotch:render' : 'edgeDock:render', payloads.get(kind));
-  ipcMain.on('edgeDock:ready', event => push(surfaceOf(event.sender)));
-  ipcMain.on('topNotch:ready', () => push('notch'));
+  const { surfaceReady, sendSurfaceRender } = require('../src/electron/surfaceTranslations.mts');
+  const push = kind => {
+    const win = windows.get(kind);
+    if (win) sendSurfaceRender(win.webContents, kind === 'notch' ? 'topNotch:render' : 'edgeDock:render', payloads.get(kind));
+  };
+  ipcMain.on('edgeDock:ready', (event, languages) => { surfaceReady(event.sender, languages); push(surfaceOf(event.sender)); });
+  ipcMain.on('topNotch:ready', (event, languages) => { surfaceReady(event.sender, languages); push('notch'); });
   let sizeReports = 0;
   ipcMain.on('edgeDock:bubbleSize', (_event, value) => {
     sizeReports++; if (sizeReports > 100) { console.error('Unbounded size reports'); app.exit(1); return; }
@@ -97,6 +101,31 @@ app.whenReady().then(async () => {
       await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     }
     await wait(win, 'state.payload !== null', `${kind} native renderer`);
+    if (process.env.TM_DOM_REGRESSION === '1') {
+      // Switch the live document without a reload. A subsequent stats paint
+      // has no dictionary attached and must retain the last language.
+      const payload = payloads.get(kind);
+      const original = payload.appearance;
+      const { MESSAGES } = require('../src/electron/renderer/i18n');
+      for (const language of ['ja', 'zh-TW', 'en']) {
+        payload.appearance = { ...original, language };
+        push(kind);
+        await wait(win, `document.documentElement.lang === "${language}"`, kind + ' language change');
+        push(kind);
+        assert.deepEqual(await win.webContents.executeJavaScript(
+          '[Object.keys(TokenMonitorI18n.MESSAGES), t("edgeDock.sessions")]'
+        ), [[language], MESSAGES[language]['edgeDock.sessions']]);
+      }
+      // System language changes leave the saved auto preference untouched.
+      payload.appearance = { ...original, language: 'auto' };
+      for (const locale of ['ja', 'en']) {
+        surfaceReady(win.webContents, [locale]);
+        push(kind);
+        await wait(win, `document.documentElement.lang === "${locale}"`, kind + ' system language change');
+      }
+      payload.appearance = original;
+      push(kind);
+    }
     await pause(100);
     fs.writeFileSync(path.join(evidence, `${kind}-native.png`), (await win.webContents.capturePage()).toPNG());
   }

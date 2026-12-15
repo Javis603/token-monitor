@@ -1,6 +1,7 @@
 'use strict';
 
 const os = require('node:os');
+const { surfaceReady, sendSurfaceRender } = require('../surfaceTranslations.mts');
 const path = require('node:path');
 const { themePaletteKey, themePalette } = require('../renderer/themePresets');
 const { CARD_MOVE_MS, CARD_SPRING, advanceCardFrame } = require('../cardSpring');
@@ -834,8 +835,11 @@ function createDisplayDock(deps, fixedDisplay) {
     const payload = renderPayload(surface);
     const serialized = JSON.stringify(payload);
     if (serialized === lastSent[surface]) return;
+    if (!alive(windows[surface])) return;
+    try {
+      sendSurfaceRender(windows[surface].webContents, 'edgeDock:render', payload);
+    } catch (_) { return; }
     lastSent[surface] = serialized;
-    send(surface, 'edgeDock:render', payload);
     onWebSurfaceChanged();
   }
 
@@ -1751,11 +1755,13 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function registerIpc(ipc) {
-    ipc.on('edgeDock:ready', (event) => {
+    ipc.on('edgeDock:ready', (event, languages) => {
       const surface = surfaceFor(event.sender);
       if (!surface) return;
       if (platform === 'darwin') windows[surface].setBackgroundColor('#00000000');
       ready[surface] = true;
+      surfaceReady(event.sender, languages);
+      lastSent[surface] = '';
       // The page can report ready before did-finish-load; start a waiting unfurl
       // here so the paint it is about to report has an unfurl to start.
       if (surface === 'rail' && railUnfurlPending && railVisible) startRailUnfurl();

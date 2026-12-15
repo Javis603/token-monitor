@@ -31,7 +31,7 @@ const skinCallback = source.match(/onApplySkin: (.*),\n/)[1];
 const mainStart = source.indexOf('pluginMainPages = pluginViewHost ?');
 const mainSetup = source.slice(mainStart, source.indexOf('}) : null;', mainStart) + '}) : null;'.length);
 const scripts = [path.join(root, 'src/shared/plugins/placements.js'), path.join(root, 'src/shared/vendorPresentation.js'),
-  ...['i18n.js', 'selectControl.js', 'pluginViews.js', 'themePresets.js', 'pluginSettings.js', 'notch/pageSettings.js', 'pluginMainPages.js'].map(sourcePath)];
+  ...['i18nCore.js', 'i18n.js', 'selectControl.js', 'pluginViews.js', 'themePresets.js', 'actionMenu.js', 'pluginSettings.js', 'notch/pageSettings.js', 'pluginMainPages.js'].map(sourcePath)];
 fs.writeFileSync(path.join(scratch, 'index.html'), `<!doctype html><html lang="zh-TW"><meta charset="utf-8"><link rel="stylesheet" href="${pathToFileURL(sourcePath('styles.css'))}"><link rel="stylesheet" href="${pathToFileURL(path.join(renderer, 'pluginViews.css'))}"><link rel="stylesheet" href="${pathToFileURL(path.join(renderer, 'edgeDock/composer.css'))}"><body><main class="shell settings-open" style="height:100vh;box-sizing:border-box">${header}<section class="settings-panel" style="display:block;overflow:auto"><div id="skinFixture">${group}</div><div id="notchFixture" hidden>${notch}</div><div id="appearanceFixture" hidden>${appearance}</div></section>${pageMarkup}</main>${scripts.map(file => `<script src="${pathToFileURL(file)}"></script>`).join('')}<script>
 let locale='zh-TW'; const t=(key,params)=>TokenMonitorI18n.translate(locale,key,params);
 const els={status:document.getElementById('status'),themePresetChips:document.getElementById('themePresetChips')};

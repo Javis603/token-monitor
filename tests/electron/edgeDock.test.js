@@ -1344,7 +1344,7 @@ test('the self-repaint cadence matches what each surface actually needs', () => 
   // the two applies to this one wake only, and the timer re-arms from a fresh read.
   // Sliced to the end of the function body rather than to the first call of it, which
   // is the recursive one inside and cut the slice before the lines under test.
-  const scheduler = dock.slice(dock.indexOf('function scheduleSelfRepaint('), dock.indexOf('bridge.ready();'));
+  const scheduler = dock.slice(dock.indexOf('function scheduleSelfRepaint('), dock.lastIndexOf('bridge.ready();'));
   assert.match(scheduler, /if \(!delay\) return;/);
   assert.match(scheduler, /repaintSelf\(\);/);
   assert.match(scheduler, /scheduleSelfRepaint\(\);/);
@@ -1355,7 +1355,7 @@ test('the self-repaint cadence matches what each surface actually needs', () => 
 test('retained Edge Dock surfaces stop self-repaint timers while hidden', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const cadence = dock.slice(dock.indexOf('function selfRepaintDelayMs('), dock.indexOf('function repaintSelf('));
-  const scheduler = dock.slice(dock.indexOf('let selfRepaintTimer ='), dock.indexOf('bridge.ready();'));
+  const scheduler = dock.slice(dock.indexOf('let selfRepaintTimer ='), dock.lastIndexOf('bridge.ready();'));
   let hidden = false;
   let onVisibility;
   let repaintCount = 0;

@@ -55,7 +55,7 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
   // script and retain its original position among each renderer's globals.
   const bundleDir = path.join(appRoot, BUNDLE_DIR);
   const rendererDir = path.join(repoRoot, BUNDLE_DIR);
-  await writeFile(path.join(bundleDir, "i18n.js"), await concatScripts(repoRoot, rendererDir, ["i18n.js"]));
+  await writeFile(path.join(bundleDir, "i18n.js"), await concatScripts(repoRoot, rendererDir, ["i18nCore.js", "i18n.js"]));
   for (const page of PAGES) {
     const pagePath = path.join(repoRoot, page);
     const pageDir = path.dirname(pagePath);
@@ -69,7 +69,7 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
     // its main process; only that page carries those builders.
     const bridgeFile = page.includes("/edgeDock/") ? "bridge-dock.js" : "bridge.js";
     const relBridge = path.relative(path.dirname(path.join(appRoot, page)), path.join(appRoot, bridgeFile));
-    const i18nIndex = bodyScripts.findIndex(src => path.resolve(pageDir, src) === path.join(rendererDir, "i18n.js"));
+    const i18nIndex = bodyScripts.findIndex(src => path.resolve(pageDir, src) === path.join(rendererDir, "i18nCore.js"));
     if (i18nIndex < 0) throw new Error("Missing renderer translations in " + page);
     async function writePart(suffix, sources) {
       if (!sources.length) return null;
@@ -81,7 +81,7 @@ export async function buildAppDemo({ siteRoot, outputRoot, assetVersion }) {
     const scripts = [
       await writePart("before-i18n", bodyScripts.slice(0, i18nIndex)),
       "i18n.js",
-      await writePart("body", bodyScripts.slice(i18nIndex + 1))
+      await writePart("body", bodyScripts.slice(i18nIndex + 1).filter(src => path.resolve(pageDir, src) !== path.join(rendererDir, "i18n.js")))
     ].filter(Boolean);
     // Head bootstrap sets appearance classes before the stylesheets load.
     // The bridge and body bundles defer in order and share the same globals.

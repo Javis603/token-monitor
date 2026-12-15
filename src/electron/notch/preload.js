@@ -4,14 +4,14 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 ipcRenderer.on('window:mainHibernated', () => webFrame.clearCache());
 
 function subscribe(channel, callback) {
-  const listener = (_event, payload) => callback(payload);
+  const listener = (_event, payload, translations) => callback(payload, translations);
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
 // Same narrow renderer contract; independent channels, never EdgeDock handlers.
 contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
-  ready: () => ipcRenderer.send('topNotch:ready'),
+  ready: () => ipcRenderer.send('topNotch:ready', navigator.languages),
   setLimitsDemand: (active) => ipcRenderer.send('topNotch:limitsDemand', active),
   reportNotchSize: (height, slots, summaryMeasurement) => ipcRenderer.send('topNotch:size', { height, slots, summaryMeasurement }),
   reportMotionFrame: (id, elapsed) => ipcRenderer.send('topNotch:frame', { id, elapsed }),

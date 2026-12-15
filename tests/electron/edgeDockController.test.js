@@ -258,6 +258,24 @@ function createFixture(options = {}) {
   return { controller, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek, paintRail };
 }
 
+test('Dock documents receive a dictionary on ready and language changes, including same-window reloads', (t) => {
+  const { controller, ipcMain, windowFor } = createFixture({ load: false });
+  t.after(() => controller.stop());
+  const sender = windowFor('rail').webContents;
+  const send = t.mock.method(sender, 'send');
+  const languages = () => send.mock.calls.filter(call => call.arguments[0] === 'edgeDock:render')
+    .map(({ arguments: args }) => args[2] && JSON.parse(args[2])[0]);
+
+  ipcMain.emit('edgeDock:ready', { sender }, ['zh-HK']);
+  sender.emit('did-finish-load');
+  controller.setAppearance({ language: 'zh-TW', glassOpacity: 0.5 });
+  controller.setAppearance({ language: 'ja' });
+  assert.deepEqual(languages(), ['zh-TW', undefined, undefined, 'ja']);
+  ipcMain.emit('edgeDock:ready', { sender }, ['zh-HK']);
+  assert.equal(languages().at(-1), 'ja');
+  assert.equal(languages().length, 5);
+});
+
 test('macOS dock clears reused renderer backgrounds on both readiness paths after material switches', (t) => {
   let liquid = false;
   const fixture = createFixture({ platform: 'darwin', load: false,

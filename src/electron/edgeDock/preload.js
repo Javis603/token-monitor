@@ -7,7 +7,7 @@ ipcRenderer.on('window:mainHibernated', () => webFrame.clearCache());
 // The dock is a glance surface floating over other apps, so its renderer gets a
 // deliberately narrow bridge for pushed readings and dock actions and reports.
 contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
-  ready: () => ipcRenderer.send('edgeDock:ready'),
+  ready: () => ipcRenderer.send('edgeDock:ready', navigator.languages),
   click: (cellIndex) => ipcRenderer.send('edgeDock:click', { cellIndex }),
   pointer: () => ipcRenderer.send('edgeDock:pointer'),
   dragStart: (grabOffsetY, grabOffsetX, gestureId) => ipcRenderer.send('edgeDock:dragStart', { grabOffsetY, grabOffsetX, gestureId }),
@@ -63,7 +63,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   // bridge did not hand a floating surface a general "open anything" verb.
   openResetForecastSource: () => ipcRenderer.send('edgeDock:openResetForecastSource'),
   onRender: (callback) => {
-    const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
+    const listener = (_event, payload, translations) => { try { callback(payload, translations); } catch (_) {} };
     ipcRenderer.on('edgeDock:render', listener);
     return () => ipcRenderer.removeListener('edgeDock:render', listener);
   },

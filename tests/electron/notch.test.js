@@ -116,6 +116,18 @@ function stats() {
   } } }, limits: { providers: [{ provider: 'codex', status: 'ok', accountKey: 'local', planLabel: 'Plus', windows: [{ kind: 'session', remainingPercent: 67 }] }] } };
 }
 
+test('Notch reloads its dictionary even if the appearance and contents are unchanged', (t) => {
+  const f = fixture(t);
+  const sender = notchWindow(f).webContents;
+  const send = t.mock.method(sender, 'send');
+  const ready = () => f.ipcMain.emit('topNotch:ready', { sender }, ['ko']);
+  ready();
+  f.controller.setAppearance({ language: 'auto', glassOpacity: 0.5 });
+  ready();
+  const paints = send.mock.calls.filter(call => call.arguments[0] === 'topNotch:render');
+  assert.deepEqual(paints.map(({ arguments: args }) => args[2] && JSON.parse(args[2])[0]), ['ko', undefined, 'ko']);
+});
+
 test('notch clears a reused renderer background before reveal after material switches', (t) => {
   const f = fixture(t, { notchStyle: 'black' }, { liquidGlass: () => ({ dark: true }),
     createGlass: () => ({ update() {}, dispose() {} }) });

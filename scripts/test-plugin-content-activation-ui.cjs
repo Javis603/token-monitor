@@ -14,7 +14,7 @@ fs.mkdirSync(evidence, { recursive: true });
 
 async function main() {
   const assets = ['styles.css', 'pluginViews.css'].map(file => `<link rel="stylesheet" href="${pathToFileURL(path.join(root, 'src/electron/renderer', file))}">`).join('');
-  const scripts = ['i18n.js', 'pluginUi.js', 'pluginViews.js', 'selectControl.js', 'pluginSettings.js'].map(file => `<script src="${pathToFileURL(path.join(root, 'src/electron/renderer', file))}"></script>`).join('');
+  const scripts = ['i18nCore.js', 'i18n.js', 'pluginUi.js', 'pluginViews.js', 'selectControl.js', 'actionMenu.js', 'pluginSettings.js'].map(file => `<script src="${pathToFileURL(path.join(root, 'src/electron/renderer', file))}"></script>`).join('');
   const html = path.join(scratch, 'index.html');
   fs.writeFileSync(html, `<!doctype html><html><head><meta charset="utf-8">${assets}<style>body{overflow:auto;padding:16px}#settings{display:block}</style></head><body><div id="settings" class="settings-panel"></div>${scripts}</body></html>`);
   const win = new BrowserWindow({ show: false, width: 390, height: 760, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });

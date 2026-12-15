@@ -1,6 +1,7 @@
 'use strict';
 
 const os = require('node:os');
+const { surfaceReady, sendSurfaceRender } = require('../surfaceTranslations.mts');
 const path = require('node:path');
 const {
   NOTCH_HOVER_DELAYS, normalizeNotchHoverAction, normalizeNotchHoverDelay, normalizeNotchShape, normalizeNotchStyle
@@ -353,8 +354,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       refreshable: expanded && settings().notchRefreshEnabled === true && canRefreshLimits() === true };
     const key = JSON.stringify(payload);
     if (lastSent[surface] === key) return;
+    sendSurfaceRender(win.webContents, 'topNotch:render', payload);
     lastSent[surface] = key;
-    win.webContents.send('topNotch:render', payload);
   }
 
   function endpoints(current) {
@@ -973,11 +974,12 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     destroyWindows();
   }
   const handlers = {
-    'topNotch:ready': (event) => {
+    'topNotch:ready': (event, languages) => {
       const s = ownedSender(event.sender); if (!s) return;
       // A shared renderer can leave a new or reloaded view opaque. Restore the
       // transparent canvas after page initialization, before revealing it.
       windows[s].setBackgroundColor('#00000000');
+      surfaceReady(event.sender, languages);
       ready[s] = true; lastSent[s] = ''; lastHidden = null; refreshLayout(); send(s); visibility();
     },
     'topNotch:frame': (event, payload) => {

@@ -79,9 +79,13 @@ app.whenReady().then(async () => {
   payloads.set('bubble', { surface: 'bubble', side: 'right', platform: process.platform, appearance, shape, cell: stat, maxCardHeight: 400 });
   payloads.set('notch', { surface: 'notch', platform: process.platform, appearance, shape, expanded: true,
     geometry: { notched: false, gapWidth: 0, height: 32, headerX: 0, headerWidth: 680, shoulder: 0, summaryZoom: 1 }, cells: [stat], panel: { builtinPages: ['home','limits','sessions','breakdown'], pluginPages: [] }, summary: { items: [] }, motion: { shape, progress: 1, bodyHeight: 260, headerHeight: 0, summaryHeight: 32, bodyBox: { x: 0, width: 680 } } });
-  const push = kind => windows.get(kind)?.webContents.send(kind === 'notch' ? 'topNotch:render' : 'edgeDock:render', payloads.get(kind));
-  ipcMain.on('edgeDock:ready', event => push(surfaceOf(event.sender)));
-  ipcMain.on('topNotch:ready', () => push('notch'));
+  const { surfaceReady, sendSurfaceRender } = require('../src/electron/surfaceTranslations.mts');
+  const push = kind => {
+    const win = windows.get(kind);
+    if (win) sendSurfaceRender(win.webContents, kind === 'notch' ? 'topNotch:render' : 'edgeDock:render', payloads.get(kind));
+  };
+  ipcMain.on('edgeDock:ready', (event, languages) => { surfaceReady(event.sender, languages); push(surfaceOf(event.sender)); });
+  ipcMain.on('topNotch:ready', (event, languages) => { surfaceReady(event.sender, languages); push('notch'); });
   let sizeReports = 0;
   ipcMain.on('edgeDock:bubbleSize', (_event, value) => {
     sizeReports++; if (sizeReports > 100) { console.error('Unbounded size reports'); app.exit(1); return; }

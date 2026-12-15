@@ -15,7 +15,7 @@ app.whenReady().then(async () => {
   const fixture = path.join(output, 'fixture.html');
   fs.writeFileSync(fixture, `<!doctype html><html><head><link rel="stylesheet" href="${pathToFileURL(path.join(renderer, 'styles.css')).href}"></head><body class="settings-panel"><div id="fixture" style="padding:16px"></div></body></html>`);
   await win.loadFile(fixture);
-  for (const script of ['i18n.js', 'limits/connectionPresentation.js']) await win.webContents.executeJavaScript(fs.readFileSync(path.join(renderer, script), 'utf8'));
+  for (const script of ['i18nCore.js', 'i18n.js', 'limits/connectionPresentation.js']) await win.webContents.executeJavaScript(fs.readFileSync(path.join(renderer, script), 'utf8'));
   const sources = LIMIT_PROVIDER_REGISTRY.filter(p => p.sources?.length).map(p => ({ id: p.id, sources: p.sources }));
   // Every provider renders with no readings (all names) and with its first lane live.
   const results = [];
