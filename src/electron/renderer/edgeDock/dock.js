@@ -215,8 +215,8 @@ function isMacLegacy(payload) {
 
 function applyAppearance(payload) {
   const appearance = payload?.appearance || {};
-  const key = JSON.stringify([appearance, payload?.platform, payload?.glass, payload?.liquidGlass, payload?.style]);
-  if (key === state.appearanceKey && (!state.surfaceLocale || state.surfaceLocale === state.locale)) return;
+  const key = JSON.stringify([appearance, payload?.platform, payload?.glass, payload?.liquidGlass, payload?.style, state.surfaceLocale]);
+  if (key === state.appearanceKey) return;
   state.appearanceKey = key;
 
   const docEl = document.documentElement;

@@ -118,11 +118,23 @@ app.whenReady().then(async () => {
       }
       // System language changes leave the saved auto preference untouched.
       payload.appearance = { ...original, language: 'auto' };
+      if (kind === 'notch') {
+        payloads.set(kind, { ...payload, expanded: false, summary: {
+          items: [{ type: 'activity', provider: 'codex', running: 2 }]
+        } });
+      }
       for (const locale of ['ja', 'en']) {
         surfaceReady(win.webContents, [locale]);
         push(kind);
         await wait(win, `document.documentElement.lang === "${locale}"`, kind + ' system language change');
+        if (kind === 'notch') {
+          assert.deepEqual(await win.webContents.executeJavaScript(`[
+            document.querySelector('.notch-activity .notch-reading-unit').textContent,
+            document.querySelector('.notch-activity').getAttribute('aria-label')
+          ]`), [MESSAGES[locale]['notch.runningUnit'], MESSAGES[locale]['notch.runningCount'].replace('{count}', '2')]);
+        }
       }
+      payloads.set(kind, payload);
       payload.appearance = original;
       push(kind);
     }

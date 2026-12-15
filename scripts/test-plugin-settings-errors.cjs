@@ -22,7 +22,7 @@ const options = appSource.slice(optionStart, appSource.indexOf('\n  })', optionS
 const errorStart = options.indexOf('    onError: (error) => {');
 const errorCallback = errorStart < 0 ? 'undefined' : options.slice(errorStart + '    onError: '.length, options.indexOf('\n    onApplySkin:', errorStart)).replace(/,\s*$/, '');
 const css = process.env.TM_PLUGIN_SETTINGS_CSS || path.join(renderer, 'styles.css');
-const scripts = ['i18n', 'selectControl', 'pluginViews'].map(name => path.join(renderer, name + '.js'));
+const scripts = ['i18nCore', 'i18n', 'selectControl', 'pluginViews', 'actionMenu'].map(name => path.join(renderer, name + '.js'));
 scripts.push(process.env.TM_PLUGIN_SETTINGS_PANEL || path.join(renderer, 'pluginSettings.js'));
 fs.writeFileSync(path.join(scratch, 'index.html'), `<!doctype html><html lang="zh-TW"><meta charset="utf-8"><link rel="stylesheet" href="${pathToFileURL(css)}"><link rel="stylesheet" href="${pathToFileURL(path.join(renderer, 'pluginViews.css'))}"><body><main class="shell settings-open" style="height:100vh;box-sizing:border-box">${header}<section class="settings-panel" style="display:block;overflow:auto">${group}</section></main>${scripts.map(file => `<script src="${pathToFileURL(file)}"></script>`).join('')}<script>const els={status:document.getElementById('status')}; ${status}
 let locale='zh-TW'; const t=(key,params)=>TokenMonitorI18n.translate(locale,key,params); const legacyError=${errorCallback};
