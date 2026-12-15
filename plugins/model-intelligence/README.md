@@ -2,7 +2,7 @@
 
 ## Installation and compatibility
 
-Import the `.tmplugin` package or this entire directory in Token Monitor under Settings → Plugins and enable it. Open Model Intelligence in Dashboard. Requires Dashboard pages, the Plugin UI Kit with model icons and all seven usage periods. Browsing the benchmarks requires no account, personal API key or usage data.
+Import the `.tmplugin` package or this entire directory in Token Monitor under Settings → Plugins and enable it. Open Model Intelligence in Dashboard. Requires Token Monitor newer than 0.109.0 with Dashboard pages, the Plugin UI Kit with model icons and all seven usage periods. Browsing the benchmarks requires no account, personal API key or usage data.
 
 ## Using the rankings
 
@@ -14,7 +14,7 @@ The table compares Intelligence, Engineering and UI Design Elo side by side. Eac
 
 **Compare** keeps A and B alongside up to three additional models in the active ranking. **Alternatives** looks for a lower cost at or above A’s score minus three points (30 for UI Elo). It keeps choices that improve on cheaper candidates. The threshold is a browsing aid, not a statement of equivalent quality.
 
-With My models enabled, estimates and alternatives use the same volume across all matched models in the selected period and device scope, before table filters. Recorded output, cache reads and cache writes are separated from ordinary input. The slider estimates unclassified tokens or totals missing output detail. Missing cache rates use the input rate. This assumes identical tokens and cache activity across providers and excludes tiered pricing and other charges. It cannot predict actual bills, task success or future token counts.
+With My models enabled, estimates and alternatives use the same volume across all matched models in the selected period and device scope, before table filters. Recorded output, cache reads and cache writes are separated from ordinary input. The slider estimates unclassified tokens and the remaining non-cache tokens when output detail is missing. Missing cache rates use the input rate. This assumes identical tokens and cache activity across providers and excludes tiered pricing and other charges. It cannot predict actual bills, task success or future token counts.
 
 **History** shows the selected A model's score and blended base price using the current input share. The plugin keeps the last observed publication per UTC day for up to 90 publication days on this device. It does not merge different releases, backfill missed days or retain usage in this archive. A new installation needs two distinct publication days for a trend.
 

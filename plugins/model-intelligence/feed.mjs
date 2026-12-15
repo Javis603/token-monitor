@@ -3,7 +3,9 @@ export const maxBytes = 1024 * 1024;
 const text = value => typeof value === 'string' && value.trim() && value.length <= 256;
 const metrics = ['intelligence','engineering','ui'];
 
-export function validateFeed(feed, previous) {
+// Publishers compare adjacent releases. Clients may skip releases, so they
+// check coverage against the bundled models while still rejecting rollbacks.
+export function validateFeed(feed, previous, baseline = previous?.models) {
   if (feed?.schema !== 1 || !Number.isSafeInteger(feed.generatedAt) || feed.generatedAt <= 0 || !Number.isFinite(new Date(feed.generatedAt).getTime()) ||
       feed.generatedAt < (previous?.generatedAt ?? 0) || !Array.isArray(feed.models) || !feed.models.length) {
     throw Error('Invalid or obsolete model snapshot');
@@ -29,7 +31,7 @@ export function validateFeed(feed, previous) {
   }
   for (const key of metrics) {
     const count = rows => rows.filter(row => row[key] != null).length;
-    if (!count(feed.models) || (previous && count(feed.models) < count(previous.models) / 2)) throw Error('Incomplete leaderboard');
+    if (!count(feed.models) || (baseline && count(feed.models) < count(baseline) / 2)) throw Error('Incomplete leaderboard');
   }
   return feed;
 }

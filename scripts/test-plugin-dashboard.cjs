@@ -338,11 +338,11 @@ export function activate({ ui }) {
     await js("document.querySelector('.mi-notes summary').click()");
     await wait("document.querySelector('.mi-sync button').checkVisibility()");
     const { dates, models } = await import('../plugins/model-intelligence/snapshot.mjs');
-    const feed = { schema:1, generatedAt:Date.now(), ...dates, models };
+    const feed = { schema:1, generatedAt:Date.UTC(2026,11,15,12), ...dates, models };
     fs.writeFileSync(feedFile, JSON.stringify({...feed, models:[...models, {...models[0], name:'Feed test', id:'test/new', intelligence:100}]}));
     await js("document.querySelector('.mi-sync button').click()");
     await wait("document.querySelector('.mi-name').textContent === 'Feed test'");
-    fs.writeFileSync(feedFile, JSON.stringify({...feed, generatedAt:Date.now()}));
+    fs.writeFileSync(feedFile, JSON.stringify({...feed, generatedAt:feed.generatedAt + 1000}));
     await js("document.querySelector('.mi-sync button').click()");
     await wait("document.querySelector('.mi-name').textContent !== 'Feed test'");
     await js("document.querySelector('.mi-notes summary').click()");

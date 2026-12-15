@@ -131,3 +131,68 @@ test('history keeps one observation per publication day, survives restart and se
   assert.deepEqual(await backend.call('history',{...first,slug:'other'}),[]);
   backend.dispose();
 });
+
+test('a failed manual refresh retains its original retry deadline across tab switches', async t => {
+  const { createBackend } = await import('../../plugins/model-intelligence/backend.mjs');
+  const { dates } = await import('../../plugins/model-intelligence/snapshot.mjs');
+  const fs = require('node:fs');
+  const dataDirectory = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'mi-retry-'));
+  t.after(() => fs.rmSync(dataDirectory,{recursive:true,force:true}));
+  const startTime = Date.UTC(2026,11,16);
+  let clock = startTime, calls = 0;
+  const start = () => createBackend({dataDirectory}, async () => {
+    if (++calls === 2) throw Error('offline');
+    return Response.json({schema:1,generatedAt:clock,...dates,models});
+  }, () => clock);
+  let backend = await start();
+  await backend.call('check');
+  clock += 60000;
+  assert.ok((await backend.call('refresh')).failed);
+  backend.dispose();
+  clock += 60000;
+  backend = await start();
+  const waiting = await backend.call('check');
+  assert.equal(waiting.checkedAt,startTime);
+  assert.equal(waiting.failed,true);
+  assert.equal(waiting.retryAt,startTime + 16 * 60000);
+  assert.equal(calls,2);
+  clock = waiting.retryAt;
+  assert.equal((await backend.call('check')).checkedAt,clock);
+  backend.dispose();
+  backend = await start();
+  assert.equal((await backend.call('check')).failed,false);
+  assert.equal(calls,3);
+  backend.dispose();
+});
+
+test('skipping an intermediate publication does not strand the client or lose history', async t => {
+  const { createBackend } = await import('../../plugins/model-intelligence/backend.mjs');
+  const { validateFeed } = await import('../../plugins/model-intelligence/feed.mjs');
+  const { dates } = await import('../../plugins/model-intelligence/snapshot.mjs');
+  const fs = require('node:fs');
+  const dataDirectory = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'mi-gap-'));
+  t.after(() => fs.rmSync(dataDirectory,{recursive:true,force:true}));
+  function publication(count,day) {
+    return {schema:1,...dates,generatedAt:Date.UTC(2026,11,day),models:models.map((row,i) =>
+      ({...row,engineering:50,intelligence:i<count ? 60 : null}))};
+  }
+  const first = publication(90,16), middle = publication(50,17), latest = publication(44,18);
+  validateFeed(middle,first);
+  validateFeed(latest,middle);
+  assert.throws(()=>validateFeed(latest,first), /Incomplete/);
+  let feed = first;
+  const start = () => createBackend({dataDirectory},async()=>Response.json(feed));
+  let backend = await start();
+  await backend.call('check');
+  feed = latest;
+  assert.equal((await backend.call('refresh')).failed,false);
+  feed = {...latest,generatedAt:latest.generatedAt+1,priceDate:'2000-01-01'};
+  assert.ok((await backend.call('refresh')).failed);
+  feed = middle;
+  assert.ok((await backend.call('refresh')).failed);
+  backend.dispose();
+  backend = await start();
+  assert.equal((await backend.call('cached')).feed.generatedAt,latest.generatedAt);
+  assert.equal((await backend.call('history',models[0])).length,2);
+  backend.dispose();
+});

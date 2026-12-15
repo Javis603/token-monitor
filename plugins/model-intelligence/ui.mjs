@@ -490,6 +490,7 @@ function mount(container, context, backend, data) {
     if (pending || disposed || !visible) return;
     clearTimeout(timer);
     pending = true;
+    let retryAt;
     updateStatus();
     try {
       if (!checkedAt && !manual) {
@@ -498,6 +499,7 @@ function mount(container, context, backend, data) {
         apply(cached);
       }
       const result = await backend.call(manual ? 'refresh' : 'check');
+      retryAt = result.retryAt;
       if (!disposed) apply(result);
     } catch {
       failed = true;
@@ -505,7 +507,8 @@ function mount(container, context, backend, data) {
       pending = false;
       if (!disposed) {
         updateStatus();
-        if (visible) timer = setTimeout(check, failed ? 900000 : Math.max(1000, checkedAt + 3600000 - Date.now()));
+        const next = failed ? retryAt || Date.now() + 900000 : checkedAt + 3600000;
+        if (visible) timer = setTimeout(check, Math.max(1000, next - Date.now()));
       }
     }
   }

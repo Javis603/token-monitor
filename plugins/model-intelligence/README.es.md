@@ -4,9 +4,9 @@ Compara puntuaciones y precios de API en el panel. Filtra por presupuesto o por 
 
 ## Instalación y compatibilidad
 
-Usa la aplicación de escritorio con pestañas de complementos, iconos de modelos y los siete períodos de uso. Importa el archivo `.tmplugin` o la carpeta completa en Ajustes → Complementos.
+Se requiere una versión de Token Monitor posterior a la 0.109.0. Usa la aplicación de escritorio con pestañas de complementos, iconos de modelos y los siete períodos de uso. Importa el archivo `.tmplugin` o la carpeta completa en Ajustes → Complementos.
 
-Activa el complemento en Ajustes y selecciona un punto o un nombre para comparar modelos. El historial se coteja localmente y no se envía. Se omiten modelos sin puntuación o sin coincidencia clara.
+Activa el complemento en Ajustes. Selecciona un punto o un nombre para elegir el modelo A. Para elegir el modelo B, pulsa **+ B** en su fila o usa el menú desplegable del panel de comparación. El historial se coteja localmente y no se envía. Se omiten modelos sin puntuación o sin coincidencia clara.
 
 ## Cómo leer la clasificación
 

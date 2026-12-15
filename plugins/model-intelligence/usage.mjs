@@ -16,13 +16,16 @@ export function usageProfile(models, usage) {
     if (!id || !(totalTokens > 0)) continue;
     totals.set(id, (totals.get(id) ?? 0) + totalTokens);
     const read = cacheReadTokens ?? 0, write = cacheWriteTokens ?? 0, unknown = unclassifiedTokens ?? 0;
-    const input = totalTokens - read - write - unknown - outputTokens;
-    if (outputTokens == null || Math.min(read,write,unknown,outputTokens,input) < 0) {
+    const input = totalTokens - read - write - unknown - (outputTokens ?? 0);
+    if (Math.min(read,write,unknown,outputTokens ?? 0,input) < 0) {
       profile.unknown += totalTokens;
       continue;
     }
-    profile.input += input;
-    profile.output += outputTokens;
+    if (outputTokens == null) profile.unknown += input;
+    else {
+      profile.input += input;
+      profile.output += outputTokens;
+    }
     profile.read += read;
     profile.write += write;
     profile.unknown += unknown;

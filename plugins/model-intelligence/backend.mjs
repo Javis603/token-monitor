@@ -5,6 +5,7 @@ import { maxBytes, validateFeed } from './feed.mjs';
 
 const url = 'https://raw.githubusercontent.com/Javis603/token-monitor/model-data/v1.json';
 const hour = 3600000;
+const bundled = { ...dates, models, generatedAt:0 };
 
 async function download(request, signal) {
   const response = await request(url, { redirect:'error', signal, cache:'no-store', credentials:'omit' });
@@ -23,41 +24,52 @@ export async function createBackend({ dataDirectory }, request = fetch, now = Da
   const file = join(dataDirectory, 'models-v1.json');
   const controller = new AbortController();
   let history = [];
-  let current = { feed:{ ...dates, models, generatedAt:0 }, checkedAt:0 };
+  let current = { feed:bundled, checkedAt:0 };
+  let retryAt = 0;
   try {
     const saved = JSON.parse(await readFile(file, 'utf8'));
-    validateFeed(saved.feed, current.feed);
+    if (Number.isSafeInteger(saved.retryAt) && saved.retryAt > 0 && saved.retryAt <= now() + hour / 4) {
+      retryAt = saved.retryAt;
+    }
     if (Number.isSafeInteger(saved.checkedAt) && saved.checkedAt > 0 && saved.checkedAt <= now()) {
-      current = {feed:saved.feed, checkedAt:saved.checkedAt};
+      current = {feed:validateFeed(saved.feed, bundled), checkedAt:saved.checkedAt};
       if (Array.isArray(saved.history)) {
         for (const item of saved.history.slice(-89)) {
-          validateFeed(item,history.at(-1));
+          validateFeed(item,history.at(-1),models);
           if (item.generatedAt < current.feed.generatedAt) history.push(item);
         }
       }
     }
   } catch { /* Missing, corrupt or older cache. Start with the packaged scores. */ }
   let pending;
-  let retryAt = 0;
+  const status = () => ({ ...current, retryAt, failed:!!retryAt });
+  async function save(state) {
+    await writeFile(file + '.tmp', JSON.stringify(state), { mode:0o600 });
+    await rename(file + '.tmp', file);
+  }
   async function refresh() {
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
-      const feed = validateFeed(await download(request, signal), current.feed);
+      const feed = validateFeed(await download(request, signal), current.feed, models);
       const next = { feed, checkedAt:now() };
       // Keep the last observed publication per UTC day. Never retain usage data.
       const prior = current.feed;
       const day = stamp => Math.floor(stamp / 86400000);
       const archive = prior.generatedAt && day(prior.generatedAt) < day(feed.generatedAt)
         ? [...history, prior].slice(-89) : history;
-      await writeFile(file + '.tmp', JSON.stringify({...next,history:archive}), { mode:0o600 });
-      await rename(file + '.tmp', file);
+      await save({...next,history:archive});
       history = archive;
       current = next;
       retryAt = 0;
     } catch {
-      retryAt = now() + hour / 4;
+      if (!controller.signal.aborted) {
+        retryAt = now() + hour / 4;
+        try {
+          await save(current.checkedAt ? {...current,history,retryAt} : {retryAt});
+        } catch { /* A read-only cache still permits in-memory retries. */ }
+      }
     }
-    return { ...current, failed:!!retryAt };
+    return status();
   }
   return {
     async call(method, args) {
@@ -68,12 +80,12 @@ export async function createBackend({ dataDirectory }, request = fetch, now = Da
             input:row.input,output:row.output,intelligence:row.intelligence,engineering:row.engineering,ui:row.ui}] : [];
         });
       }
-      if (method === 'cached') return current;
+      if (method === 'cached') return status();
       if (method !== 'check' && method !== 'refresh') throw Error('Unknown snapshot operation');
       if (pending) return pending;
       const nextCheck = retryAt || (current.checkedAt ? current.checkedAt + hour : 0);
       if (method === 'check' && now() < nextCheck) {
-        return { ...current, failed:!!retryAt };
+        return status();
       }
       pending = refresh().finally(() => { pending = undefined; });
       return pending;

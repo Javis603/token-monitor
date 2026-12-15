@@ -4,9 +4,9 @@ Compare pontuações e preços de API no painel. Filtre pelo orçamento ou pelos
 
 ## Instalação e compatibilidade
 
-Use a versão para computador com abas de plugins, ícones de modelos e os sete períodos de uso. Importe o arquivo `.tmplugin` ou a pasta completa em Configurações → Plugins.
+É necessário usar uma versão do Token Monitor superior à 0.109.0. Use a versão para computador com abas de plugins, ícones de modelos e os sete períodos de uso. Importe o arquivo `.tmplugin` ou a pasta completa em Configurações → Plugins.
 
-Ative o plugin nas configurações e selecione um ponto ou nome para comparar modelos. O histórico é analisado localmente, sem envio. Modelos sem pontuação ou identificação clara são omitidos.
+Ative o plugin nas configurações. Selecione um ponto ou nome para definir o modelo A. Para escolher o modelo B, clique em **+ B** na linha correspondente ou use a lista suspensa do painel de comparação. O histórico é analisado localmente, sem envio. Modelos sem pontuação ou identificação clara são omitidos.
 
 ## Como ler a classificação
 

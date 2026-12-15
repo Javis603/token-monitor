@@ -51,3 +51,15 @@ test('alternatives keep only cheaper non-dominated choices inside the score band
   assert.deepEqual(alternatives(rows,rows[0],3,row=>row.price),[rows[2],rows[4]]);
   assert.deepEqual(alternatives(rows,rows[4],0,row=>row.price),[]);
 });
+
+test('missing output retains valid cache components and estimates only the remainder', () => {
+  const { projectedCost } = require('../../plugins/model-intelligence/ranking.mjs');
+  const { usageProfile } = require('../../plugins/model-intelligence/usage.mjs');
+  const profile = usageProfile([{id:'a/b',name:'B'}],[
+    {model:'b',totalTokens:1000,outputTokens:null,cacheReadTokens:1000},
+    {model:'b',totalTokens:300,cacheWriteTokens:100,unclassifiedTokens:50}]);
+  assert.equal(profile.read,1000);
+  assert.equal(profile.write,100);
+  assert.equal(profile.unknown,200);
+  assert.equal(projectedCost(profile,{price:3,input:2,output:6,cacheRead:0.3,cacheWrite:4}),.0013);
+});
