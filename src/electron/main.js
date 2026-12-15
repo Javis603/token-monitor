@@ -1142,7 +1142,7 @@ function trimHibernatedRenderer(processId) {
   for (const win of BaseWindow.getAllWindows()) {
     if (!canOutliveMainWindow(win)) continue;
     const contents = win.webContents;
-    if (contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) continue;
+    if (!contents || contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) continue;
     if (contents.getProcessId() !== processId) continue;
     contents.send('window:mainHibernated');
     break;

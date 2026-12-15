@@ -583,6 +583,8 @@ test('quiet hibernation trims unused resources once in the surviving renderer af
       vm.runInNewContext(fs.readFileSync(path.join(electronDir, file), 'utf8'), { require: () => electron, process });
       return win;
     }
+    // The Dock spend tooltip is a BaseWindow with a child WebContentsView.
+    run.windows.add({ kind: 'dock' });
     attach('dock', 'edgeDock/preload.js').rendererId = 23;
     attach('notch', 'notch/preload.js').loading = true;
     attach('dock', 'edgeDock/preload.js').crashed = true;
