@@ -922,8 +922,9 @@ function createDisplayDock(deps, fixedDisplay) {
       win.webContents.setZoomFactor(surface === 'bubble' ? bubbleScale() : dockScale());
     });
     win.webContents.on('did-finish-load', () => {
-      // Shared renderers can retain an opaque canvas despite transparent:true.
-      if (mac) win.setBackgroundColor('#00000000');
+      // A shared renderer can retain an opaque background after navigation.
+      // Windows exposes the full canvas while the card's native clip is lifted.
+      win.setBackgroundColor('#00000000');
       ready[surface] = true;
       lastSent[surface] = '';
       if (surface === 'rail' && railUnfurlPending && railVisible) startRailUnfurl();
@@ -1782,7 +1783,7 @@ function createDisplayDock(deps, fixedDisplay) {
     ipc.on('edgeDock:ready', (event) => {
       const surface = surfaceFor(event.sender);
       if (!surface) return;
-      if (platform === 'darwin') windows[surface].setBackgroundColor('#00000000');
+      windows[surface].setBackgroundColor('#00000000');
       ready[surface] = true;
       // The page can report ready before did-finish-load; start a waiting unfurl
       // here so the paint it is about to report has an unfurl to start.

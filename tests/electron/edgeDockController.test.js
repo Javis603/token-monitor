@@ -364,7 +364,9 @@ test('a click before hover loads only the card and a late ready uses the latest 
   assert.equal(bubble.loads, 1);
   assert.equal(peek.loads, undefined);
   assert.equal(sentPayload(bubble, 'bubble'), undefined);
+  bubble.backgroundColor = '#121212';
   ipcMain.emit('edgeDock:ready', { sender: bubble.webContents });
+  assert.equal(bubble.backgroundColor, '#00000000', 'early ready clears an opaque canvas before first paint');
   assert.equal(sentPayload(bubble, 'bubble').cell.id, 'codex');
   settings.edgeDockMode = 'autoHide';
   controller.sync();
@@ -3618,6 +3620,8 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
       fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex });
       fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId, height });
     };
+    // A deferred document can inherit an opaque background from Chromium.
+    card.backgroundColor = '#121212';
     open(0, 'claude', 180);
     advance(160);
     const from = paintedCardBounds(card);
@@ -3646,6 +3650,7 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
     assert.deepEqual(card.getBounds(), platform === 'win32' ? host : paintedCardBounds(card));
     if (platform === 'win32') {
       assert.deepEqual(card.shapeCalls.slice(shapeCount), [[]], 'clear the native clip just once');
+      assert.equal(card.backgroundColor, '#00000000', 'the full-height window stays transparent outside the moving card');
       assert.equal(card.ignoreMouse, true, 'the unshaped canvas passes clicks through');
     }
     assert.equal(card.opacity, opacity, 'no fade-out or hidden interval');
