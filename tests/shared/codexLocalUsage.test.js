@@ -394,12 +394,15 @@ function subscriptionFixture(t, listedThreads) {
   };
 }
 
-test('discovers Web Work tasks on the local executor alongside legacy Dots tasks', async (t) => {
+test('discovers Web and desktop Work tasks on the local executor alongside legacy Dots tasks', async (t) => {
   const web = { ...LOCAL, id: 'local-web-task', originator: 'codex_work_web', threadSource: 'user' };
+  const desktop = { ...LOCAL, id: 'local-desktop-task', originator: 'codex_work_desktop', threadSource: 'user' };
   const f = subscriptionFixture(t, [
     LOCAL,
     web,
+    desktop,
     { ...web, id: 'wrong-source', threadSource: 'aeon_child' },
+    { ...desktop, id: 'desktop-wrong-source', threadSource: 'aeon_child' },
     { ...web, id: 'native', path: '/rollout.jsonl' },
     { ...web, id: 'other-device', environments: [{ environmentId: 'executor-other', cwd: '/work/project' }] }
   ]);
@@ -407,12 +410,17 @@ test('discovers Web Work tasks on the local executor alongside legacy Dots tasks
   await f.settle();
   assert.deepEqual(
     f.calls('thread/resume').map((item) => item.params.threadId).sort(),
-    [LOCAL.id, web.id].sort()
+    [LOCAL.id, web.id, desktop.id].sort()
   );
   const socket = f.sockets[0];
-  socket.notify('thread/tokenUsage/updated', { threadId: web.id, turnId: 'baseline', tokenUsage: { last: LAST, total: TOTAL } });
-  socket.notify('thread/tokenUsage/updated', { threadId: web.id, turnId: 'work', tokenUsage: { last: LAST, total: addCounters(TOTAL, LAST) } });
-  assert.deepEqual(f.store.rows().map((row) => [row.threadId, row.usage.total]), [[web.id, LAST.totalTokens]]);
+  for (const thread of [web, desktop]) {
+    socket.notify('thread/tokenUsage/updated', { threadId: thread.id, turnId: 'baseline', tokenUsage: { last: LAST, total: TOTAL } });
+    socket.notify('thread/tokenUsage/updated', { threadId: thread.id, turnId: 'work', tokenUsage: { last: LAST, total: addCounters(TOTAL, LAST) } });
+  }
+  assert.deepEqual(
+    f.store.rows().map((row) => [row.threadId, row.usage.total]).sort(),
+    [[desktop.id, LAST.totalTokens], [web.id, LAST.totalTokens]]
+  );
 });
 
 test('historical idle threads never resume, including after reconnect; newly active work still records usage', async (t) => {
