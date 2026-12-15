@@ -43,7 +43,7 @@ function harness(live, saved, managed = [], extraSettings = {}, accountSlotLists
     });
     return { account, result };
   };
-  const recordFor = (providerId, account) => editorApi.recordForAccount(saved, providerId, account, undefined, undefined, choices().map((choice) => choice.provider));
+  const recordFor = (providerId, account) => editorApi.recordForAccount(saved, providerId, account, undefined, undefined, choices());
   return { choices, resave, recordFor };
 }
 

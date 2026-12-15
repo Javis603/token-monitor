@@ -52,7 +52,9 @@ function binaryName(platform = process.platform) {
 }
 
 function resolvePackageBinDir(packageName) {
-  const pkgJsonPath = require.resolve(`${packageName}/package.json`, { paths: [process.cwd()] });
+  // Follow the installed scanner's dependency tree, never the caller's cwd.
+  const cli = require.resolve('@tokscale/cli/package.json', { paths: [path.dirname(require.resolve('tokscale/bin.js'))] });
+  const pkgJsonPath = require.resolve(`${packageName}/package.json`, { paths: [path.dirname(cli)] });
   return path.dirname(pkgJsonPath);
 }
 

@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
     return () => ipcRenderer.removeListener('edgeDock:cardMotion', listener);
   },
   reportBubbleSize: (cellId, height, historyExpanded, historyAnimating) => ipcRenderer.send('edgeDock:bubbleSize', { cellId, height, historyExpanded, historyAnimating }),
+  bubblePainted: (reveal, cellId) => ipcRenderer.send('edgeDock:bubblePainted', { reveal, cellId }),
   // Read history on demand for an account in the currently open quota card.
   readLimitHistory: (request) => ipcRenderer.invoke('edgeDock:readLimitHistory', request),
   rememberLimitHistoryWindow: (request) => ipcRenderer.send('edgeDock:rememberLimitHistoryWindow', request),

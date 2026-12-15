@@ -23,8 +23,8 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   // await, and it can fail in ways a settings write cannot.
   saveSubscriptions: (subscriptions, base) => ipcRenderer.invoke('subscriptions:save', subscriptions, base),
   // Records this device held before it joined a hub that already had a list.
-  adoptOrphanedSubscriptions: () => ipcRenderer.invoke('subscriptions:adoptOrphans'),
-  discardOrphanedSubscriptions: () => ipcRenderer.invoke('subscriptions:discardOrphans'),
+  adoptOrphanedSubscriptions: (hub) => ipcRenderer.invoke('subscriptions:adoptOrphans', hub),
+  discardOrphanedSubscriptions: (hub) => ipcRenderer.invoke('subscriptions:discardOrphans', hub),
   clearSessionUsageArchive: () => ipcRenderer.invoke('sessionUsageArchive:clear'),
   lookupModelPricing: (modelId) => ipcRenderer.invoke('pricing:lookup', modelId),
   previewAppearance: (patch) => ipcRenderer.invoke('appearance:preview', patch),
@@ -191,6 +191,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   installAppUpdate: () => ipcRenderer.invoke('appUpdate:install'),
   dismissAppUpdate: (version) => ipcRenderer.invoke('appUpdate:dismiss', version),
   expandFloatingBubble: () => ipcRenderer.invoke('floatingBubble:expand'),
+  dragWindowsBubble: (offset) => ipcRenderer.invoke('floatingBubble:dragWindows', offset),
   moveFloatingBubble: (delta) => ipcRenderer.invoke('floatingBubble:move', delta),
   signalContentReady: () => ipcRenderer.send('window:contentReady'),
   signalAppearanceReady: () => ipcRenderer.send('window:appearanceReady'),
@@ -210,6 +211,13 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   },
   setTrayIcons: (icons) => ipcRenderer.invoke('tray:setIcons', icons),
   cursor: {
+    onAccounts: callback => {
+      const handler = () => callback();
+      ipcRenderer.on('cursor:accounts', handler);
+      return () => ipcRenderer.removeListener('cursor:accounts', handler);
+    },
+    isKeychainEnabled: () => ipcRenderer.invoke('cursor:isKeychainEnabled'),
+    setKeychainEnabled: enabled => ipcRenderer.invoke('cursor:setKeychainEnabled', enabled),
     loginManual: (token) => ipcRenderer.invoke('cursor:loginManual', token),
     setAccountEnabled: (accountId, enabled) => ipcRenderer.invoke('cursor:setAccountEnabled', accountId, enabled),
     logout: (accountId) => ipcRenderer.invoke('cursor:logout', accountId),
@@ -335,6 +343,8 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     place: (ref, surface, placed) => ipcRenderer.invoke('plugins:place', { ref, surface, placed }),
     skins: () => ipcRenderer.invoke('plugins:skins'),
     views: (surface) => ipcRenderer.invoke('plugins:views', { surface }),
+    dashboardLayout: (surface, ref, action) => ipcRenderer.invoke('plugins:dashboardLayout', surface, ref, action),
+    dashboardDemand: snapshot => ipcRenderer.send('plugins:dashboardDemand', snapshot),
     setDemand: (surface, refs) => ipcRenderer.send('plugins:demand', { surface, refs }),
     onViews: (callback) => {
       const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };

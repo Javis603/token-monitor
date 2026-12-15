@@ -13,6 +13,7 @@
 <p align="center">
     <a href="https://github.com/Javis603/token-monitor/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=eceff4&labelColor=3b4252&color=5e81ac" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" /><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" alt="GitHub Stars" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" alt="Latest release" /></picture></a>
+    <a href="https://www.npmjs.com/package/token-monitor-cli"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" alt="npm CLI" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" alt="Total downloads" /></picture></a>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-13%2B-4c566a?style=flat&logo=apple&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" alt="macOS 13 or later" /></picture>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Windows-10%2B-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" alt="Windows 10 or later" /></picture>
@@ -150,6 +151,15 @@ Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramenta
 <tr>
 <td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="Usage Dashboard Trends"><br><sub><b>Tendências</b> — tokens ou custo diários empilhados por ferramenta / modelo, linha K, filtros e razão diário</sub></td>
 <td width="435" align="center"><img src=".github/assets/showcase/dashboard-subscriptions.png" width="400" alt="Usage Dashboard Subscriptions"><br><sub><b>Assinaturas</b> — KPIs de gasto, histórico empilhado, calendário de cobrança interativo e renovações em 30 dias</sub></td>
+</tr>
+</table>
+
+### CLI
+
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · Uso local, sessões e limites</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · Uso e sincronização por dispositivo</sub></td>
 </tr>
 </table>
 
@@ -350,7 +360,7 @@ Ou baixe nas [GitHub Releases](https://github.com/Javis603/token-monitor/release
 
 - **macOS (Apple Silicon)** — `.dmg`, assinado e notarizado
 - **macOS (Intel)** — `.dmg` x64, assinado e notarizado
-- **Windows 10/11** — `.exe` de instalação e portátil, [assinado digitalmente](docs/code-signing.md)
+- **Windows 10/11** — `.exe` de instalação, [assinado digitalmente](docs/code-signing.md)
 - **Linux x64** — `.AppImage`
 
 As versões empacotadas verificam as GitHub Releases automaticamente. Quando há uma atualização disponível, o app mostra um indicador de atualização; nas plataformas suportadas também é possível instalar pelas Configurações → Geral.
@@ -371,12 +381,14 @@ O hub fica ativo enquanto o Token Monitor estiver em execução — sair do apli
 
 #### Opção B — Hub Node auto-hospedado (máquina headless sempre ligada)
 
-```bash
-# on the always-on machine
-cp .env.example .env
-# set TOKEN_MONITOR_SECRET to something private, then:
-npm run hub
+Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior. [Guia da CLI](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+tm setup  # Selecione Hub
 ```
+
+Após salvar, execute `tm` para iniciar o Hub.
 
 #### Opção C — Hub no Cloudflare Worker (entre redes, inclusive iPhone)
 
@@ -400,17 +412,16 @@ Em cada Mac com login no mesmo Apple ID, escolha **iCloud Drive** em Configuraç
 
 ### Agente headless
 
-Execute o agente headless em servidores, hosts SSH ou dentro do WSL — em qualquer lugar onde você usa ferramentas de IA sem o widget de desktop. Ele coleta o uso dessa máquina e o envia ao seu hub (Opção A, B ou C). Requer Node.js 22.22+ e git.
+Execute o Agent em um servidor, host SSH ou no WSL para enviar o uso ao Hub sem o widget. Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior.
 
-```bash
-git clone https://github.com/Javis603/token-monitor.git
-cd token-monitor
-npm ci
-cp .env.example .env              # defina TOKEN_MONITOR_HUB_URL, TOKEN_MONITOR_SECRET e um TOKEN_MONITOR_DEVICE_ID único
-npm run agent                     # execução contínua
+```sh
+npm install -g token-monitor-cli
+tm setup  # Escolha Agent ou, se o Hub também rodar aqui, Agent + Hub
 ```
 
-Veja [docs/headless-agent.md](docs/headless-agent.md) para executá-lo como serviço, atualizar, desinstalar e solucionar problemas. Para ferramentas com backend SQLite dentro do WSL, siga a [configuração do WSL com SQLite](docs/wsl-sqlite-setup.md).
+Após salvar, execute `tm` para iniciar o Agent.
+
+[Guia do Agent](docs/headless-agent.md) · [Configuração do SQLite no WSL](docs/wsl-sqlite-setup.md)
 
 ## Dados do app
 
@@ -451,7 +462,7 @@ Modo B — Sincronização (opcional, multidispositivo)
     agente do dispositivo C ──▶
 ```
 
-O widget escolhe entre o modo local e o de sincronização com base em Configurações → Sincronização multidispositivo. O hub em si pode rodar como um processo `npm run hub` separado, como um Cloudflare Worker ou diretamente dentro de um dos widgets (modo Hospedar). Nos modos Cliente do Hub e Hospedar, o hub envia estatísticas agregadas a todos os widgets conectados via Server-Sent Events, então as atualizações de um dispositivo normalmente aparecem nos outros em poucos segundos. O modo iCloud Drive sincroniza os arquivos diretamente; a propagação é eventualmente consistente e pode demorar mais.
+O widget escolhe entre o modo local e o de sincronização com base em Configurações → Sincronização multidispositivo. O hub em si pode rodar como um processo `tm hub` separado, como um Cloudflare Worker ou diretamente dentro de um dos widgets (modo Hospedar). Nos modos Cliente do Hub e Hospedar, o hub envia estatísticas agregadas a todos os widgets conectados via Server-Sent Events, então as atualizações de um dispositivo normalmente aparecem nos outros em poucos segundos. O modo iCloud Drive sincroniza os arquivos diretamente; a propagação é eventualmente consistente e pode demorar mais.
 
 ## Retenção de dados de sessão
 
@@ -481,7 +492,7 @@ Este arquivo cobre apenas os dias que o Token Monitor já observou; dados exclu�
 Há dois lugares para configurar o Token Monitor; o uso no dia a dia precisa apenas do primeiro:
 
 - **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (planos, renovações, serviços personalizados, recargas e valor de API), Sincronização multidispositivo (método de sincronização, Hubs salvos, mapa de dispositivos e Sincronização adicional) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
-- **Agente headless e hub** — sem interface; configurados por um arquivo `.env` na raiz do projeto (copie de `.env.example`), com precedência: flag de CLI → variável de ambiente → padrão interno. Veja [docs/configuration.md](docs/configuration.md#headless-agent--hub-env).
+- **Agente headless e hub** — Use `tm setup` para escolher o modo e `tm settings` para editar as configurações. Salve e reinicie o `tm` para aplicar as alterações.
 
 Consulte a [referência de configuração](docs/configuration.md) para ver todas as configurações e todas as variáveis de ambiente.
 

@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -288,8 +289,9 @@ test('main.js runs the keeper through the opt-in gate, never around it', () => {
   const main = readSource('src/electron/main.js');
   assert.match(main, /function syncTaskbarZOrder\(\) \{\n {2}if \(!taskbarZOrderEnabled\(settings\)\)/);
   assert.match(main, /function nudgeTaskbarZOrder\(\) \{\n {2}if \(!taskbarZOrderEnabled\(settings\)/);
-  assert.match(main, /keepAboveTaskbar: parseBoolean\(patch\.keepAboveTaskbar \?\? settings\.keepAboveTaskbar, false\)/);
-  assert.match(main, /keepAboveTaskbar: false/);
+  const { normalizeWindowPatch } = require('../../src/electron/settings/windowPreferences.mts');
+  assert.equal(normalizeWindowPatch(desktopSettings(), { keepAboveTaskbar: 'on' }).keepAboveTaskbar, true);
+  assert.equal(desktopSettings().keepAboveTaskbar, false);
 });
 
 // The option is meaningless anywhere the widget is not pinned over the taskbar,

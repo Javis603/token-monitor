@@ -1,7 +1,3 @@
-'use strict';
-
-const WINDOW_BEHAVIORS = new Set(['floating', 'normal', 'desktop']);
-
 const WINDOW_BEHAVIOR_PROFILES = {
   floating: {
     mode: 'floating',
@@ -36,20 +32,27 @@ const WINDOW_BEHAVIOR_PROFILES = {
     requiresTrayControl: false,
     cssClass: 'desktop-mode'
   }
-};
+} as const;
 
-function hasOwn(object, key) {
+type WindowMode = keyof typeof WINDOW_BEHAVIOR_PROFILES;
+type Selection = { windowBehavior?: unknown, alwaysOnTop?: unknown };
+
+function isWindowMode(value: string): value is WindowMode {
+  return Object.hasOwn(WINDOW_BEHAVIOR_PROFILES, value);
+}
+
+function hasOwn(object: object, key: string) {
   return Object.prototype.hasOwnProperty.call(object || {}, key);
 }
 
-function normalizeWindowBehavior(value, fallback = 'floating') {
+export function normalizeWindowBehavior(value: unknown, fallback: unknown = 'floating'): WindowMode {
   const normalized = String(value || '').trim().toLowerCase();
-  if (WINDOW_BEHAVIORS.has(normalized)) return normalized;
+  if (isWindowMode(normalized)) return normalized;
   const fallbackMode = String(fallback || '').trim().toLowerCase();
-  return WINDOW_BEHAVIORS.has(fallbackMode) ? fallbackMode : 'floating';
+  return isWindowMode(fallbackMode) ? fallbackMode : 'floating';
 }
 
-function modeFromSettings(settings = {}, fallback = 'floating') {
+function modeFromSettings(settings: Selection = {}, fallback: WindowMode = 'floating') {
   if (hasOwn(settings, 'windowBehavior')) {
     return normalizeWindowBehavior(settings.windowBehavior, fallback);
   }
@@ -59,7 +62,7 @@ function modeFromSettings(settings = {}, fallback = 'floating') {
   return normalizeWindowBehavior(fallback);
 }
 
-function describeWindowBehavior(settings = {}) {
+export function describeWindowBehavior(settings: Selection = {}) {
   return { ...WINDOW_BEHAVIOR_PROFILES[modeFromSettings(settings)] };
 }
 
@@ -67,20 +70,20 @@ function describeWindowBehavior(settings = {}) {
 // normalized its patch must narrow it through this before handing it over, since
 // normalizeWindowBehaviorSettings spreads whatever patch it is given over the
 // settings and would otherwise reinstate the raw values it just normalized away.
-function windowBehaviorSelection(patch = {}) {
-  const selection = {};
+export function windowBehaviorSelection(patch: Selection = {}) {
+  const selection: Selection = {};
   if (hasOwn(patch, 'windowBehavior')) selection.windowBehavior = patch.windowBehavior;
   if (hasOwn(patch, 'alwaysOnTop')) selection.alwaysOnTop = patch.alwaysOnTop;
   return selection;
 }
 
-function normalizeWindowBehaviorSettings(settings = {}, patch = {}) {
+export function normalizeWindowBehaviorSettings<T extends Selection, P extends Selection>(settings: T, patch?: P) {
   const merged = { ...settings, ...patch };
   const previousMode = modeFromSettings(settings);
-  let mode;
-  if (hasOwn(patch, 'windowBehavior')) {
+  let mode: WindowMode;
+  if (patch && hasOwn(patch, 'windowBehavior')) {
     mode = normalizeWindowBehavior(patch.windowBehavior, previousMode);
-  } else if (hasOwn(patch, 'alwaysOnTop')) {
+  } else if (patch && hasOwn(patch, 'alwaysOnTop')) {
     mode = patch.alwaysOnTop ? 'floating' : 'normal';
   } else {
     mode = modeFromSettings(merged, previousMode);
@@ -101,14 +104,6 @@ function normalizeWindowBehaviorSettings(settings = {}, patch = {}) {
 // equivalent, and `screen-saver` is the one the collapsed bubble already ships.
 // macOS/Linux keep `floating`, where the level maps to a real NSWindow level.
 // Do not "simplify" this back to a bare 'floating' — that is issue #533.
-function floatingAlwaysOnTopLevel(platform = process.platform) {
+export function floatingAlwaysOnTopLevel(platform = process.platform) {
   return platform === 'win32' ? 'screen-saver' : 'floating';
 }
-
-module.exports = {
-  describeWindowBehavior,
-  floatingAlwaysOnTopLevel,
-  normalizeWindowBehavior,
-  normalizeWindowBehaviorSettings,
-  windowBehaviorSelection
-};

@@ -8,7 +8,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { buildTrayMenuTemplate } = require('../../src/electron/tray');
 const { translate } = require('../../src/electron/renderer/i18n');
-const controller = require('../../src/electron/notch/controller');
+const { notchMenuPatch } = require('../../src/electron/settings/desktopSurfaces.mts');
 
 const electronDir = path.join(__dirname, '../../src/electron');
 const read = file => fs.readFileSync(path.join(electronDir, file), 'utf8');
@@ -40,8 +40,7 @@ test('Notch tray actions persist through main and update the next menu without a
   const events = [];
   const main = read('main.js');
   const context = {
-    settings, ...controller,
-    parseBoolean: (value, fallback) => typeof value === 'boolean' ? value : fallback,
+    settings, notchMenuPatch,
     saveSettings: () => events.push('save'), pushSettingsToRenderer: () => events.push('sync')
   };
   vm.runInNewContext(functionSource(main, 'setNotchFromMenu', 'setWindowPresentationFromMenu'), context);

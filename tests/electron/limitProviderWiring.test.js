@@ -1,5 +1,7 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 // Characterization tests for the per-provider limits wiring that the registry
 // refactor moves into one place. They pin what exists today — the credential
 // key set, the settings keys that scope a provider refresh, the env fallbacks,
@@ -214,8 +216,10 @@ test('the renderer receives no credential values except the two hub secrets', ()
     else if (rendererOmittedAccountKeys().includes(key)) assert.equal(Object.hasOwn(redacted, key), false, key);
     else assert.equal(redacted[key], '', key);
   }
-  // main.js is the only caller; pin that it exposes exactly those two keys.
-  assert.match(mainSource, /credentialSettingsForRenderer\(settings, \{\s*expose: \['hubHostSecret', 'secret'\]\s*\}\)/);
+  const payload = renderSettings({ secret: 'client', hubHostSecret: 'host', deepseekApiKey: 'private' });
+  assert.equal(payload.secret, 'client');
+  assert.equal(payload.hubHostSecret, 'host');
+  assert.equal(payload.deepseekApiKey, '');
 });
 
 test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refresh scopes)', () => {
@@ -487,7 +491,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
   for (const url of allowed) assert.equal(isAllowedExternalUrl(url), true, url);
 
   const cursorOwnerSource = fs.readFileSync(path.join(ROOT, 'src/electron/renderer/limits/providerOwners/cursor.js'), 'utf8');
-  const cursorLoginStart = cursorOwnerSource.indexOf("  document.getElementById('cursorLoginButton').addEventListener");
+  const cursorLoginStart = cursorOwnerSource.indexOf("  document.getElementById('cursorLoginButton')?.addEventListener");
   assert.notEqual(cursorLoginStart, -1, 'Cursor owner binds its login button');
   const cursorLoginEnd = cursorOwnerSource.indexOf('\n  });', cursorLoginStart) + '\n  });'.length;
   let cursorLogin;
@@ -540,8 +544,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
 });
 
 test('account projections redact secrets while preserving profile metadata and source labels', () => {
-  assert.match(mainSource, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
-  const projected = accountFieldProjection({
+  const projected = renderSettings({
     claudeWebCookie: 'private',
     zaiTeamOrganizationId: 'private',
     opencodeProfiles: { default: { enabled: false, cookie: 'private', apiKey: 'private' } },
@@ -596,7 +599,7 @@ test('the renderer receives serializable account forms but no credential declara
     sourceKey: 'typesafeCookieSource',
     pendingKey: 'typesafePendingCheckSince'
   });
-  assert.match(mainSource, /limitAccountForms: limitAccountFormsForRenderer\(\)/);
+  assert.deepEqual(renderSettings().limitAccountForms, forms);
   assert.match(indexHtml, /<script src="limits\/accountPanels\.js"><\/script>/);
   for (const { id } of forms) assert.doesNotMatch(indexHtml, new RegExp(`id="${id}AccountGroup"`), id);
   assert.match(appSource, /limitAccountPanelsApi\.createCredentialPanel\(form/);
@@ -631,8 +634,7 @@ test('every account form display key exists in each supported locale', () => {
 
 test('declarative account status keys are projected and refreshed from forms', () => {
   assert.doesNotMatch(appSource, /externalLimitAccountConfig/);
-  assert.match(mainSource, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  const projected = accountStatusProjection({}, {});
+  const projected = renderSettings();
   for (const form of limitAccountFormsForRenderer()) {
     for (const key of [form.status.configuredKey, form.status.sourceKey].filter(Boolean)) {
       assert.ok(Object.hasOwn(projected, key), `${form.id}.${key} projected`);

@@ -12,6 +12,8 @@ const rendererCharts = {
   }
 };
 window.TokenMonitorUsageCharts = rendererCharts;
+window.TokenMonitorHomeActivityHeatmap = load('home/activityHeatmap');
+window.TokenMonitorHomeTrendTooltip = load('home/trendTooltip');
 window.TokenMonitorSessionLive = require(root + '/src/shared/sessionLive');
 const homeOverviewApi = load('homeOverview');
 const usageAttributionRowsApi = load('usageAttributionRows');
@@ -86,7 +88,7 @@ async function check() {
   scroller.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true }));
   cell.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true }));
   els.homePanel.scrollTop = 140;
-  homeActivityProgrammaticScrollers.delete(scroller);
+  if (baseline) homeActivityProgrammaticScrollers.delete(scroller);
   scroller.scrollLeft = 100;
   for (let i = 0; state.homeActivityScrollLeft !== 100 && i < 60; i++) {
     await new Promise(resolve => requestAnimationFrame(resolve));
@@ -157,7 +159,7 @@ async function check() {
     let day = '2026-11-14';
     window.TokenMonitorUsageCharts = { ...rendererCharts, localDayKey: () => day };
     renderHome();
-    state.homeActivityFollowEnd = true; applyHomeActivityScroll(scroller);
+    state.homeActivityFollowEnd = true; updateHomeActivity();
     const oldWidth = scroller.scrollWidth;
     day = '2026-11-15'; renderHome();
     assert.ok(scroller.scrollWidth > oldWidth, 'new week grows the heatmap');
@@ -200,12 +202,51 @@ async function check() {
     delete limits[0].plan; renderHome(); assert.equal(document.querySelector('.home-limit-windows'), windows);
     state.animateChartsOnRender = true; renderHome();
     assert.equal(state.animateChartsOnRender, false, 'returning to a retained activity module still reveals its charts');
+    const oldChart = els.homePanel.querySelector('.home-area-chart');
+    const trendTip = document.querySelector('.home-trend-tooltip');
+    oldChart.dispatchEvent(new PointerEvent('pointerenter', { clientX: 40 }));
+    assert.equal(trendTip.dataset.visible, 'true');
     ids.splice(0, ids.length); renderHome();
+    assert.equal(trendTip.dataset.visible, 'false');
     const empty = document.querySelector('.home-empty'); empty.querySelector('button').focus();
     renderHome(); assert.equal(document.querySelector('.home-empty'), empty);
     assert.equal(document.activeElement, empty.querySelector('button'), 'empty Home action retains focus');
     ids.push('limits', 'tool', 'model', 'session', 'device', 'trends'); renderHome();
     assert.ok(els.homePanel.querySelector('.home-activity-canvas .dash-heatmap'), 'showing Activity again mounts its heatmap');
+    const newChart = els.homePanel.querySelector('.home-area-chart');
+    const activity = newChart.closest('.home-module');
+    activity.focus({ preventScroll: true });
+    activity.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    assert.equal(trendTip.dataset.visible, 'true');
+    const selectedDate = trendTip.querySelector('[data-home-activity-tooltip-date]').textContent;
+    renderHome();
+    assert.equal(document.activeElement, activity);
+    assert.equal(trendTip.querySelector('[data-home-activity-tooltip-date]').textContent, selectedDate);
+    if (!baseline) {
+      oldChart.dispatchEvent(new PointerEvent('pointerleave'));
+      assert.equal(trendTip.dataset.visible, 'true', 'an old chart cannot dismiss the new reading');
+      const nextScroller = activity.querySelector('.home-activity-scroll');
+      const nextCell = nextScroller.querySelector('.heat[data-d]');
+      const heatTip = document.querySelector('.home-heatmap-tooltip');
+      assert.notEqual(scroller, nextScroller);
+      const hover = () => new PointerEvent('pointermove', { clientX: 40, clientY: 40, bubbles: true });
+      nextCell.dispatchEvent(hover());
+      assert.equal(heatTip.dataset.visible, 'true');
+      assert.equal(heatTip.querySelector('[data-home-activity-tooltip-count]').textContent, formatCompact(Number(nextCell.dataset.t)));
+      assert.equal(heatTip.querySelector('[data-home-activity-tooltip-label]').textContent, 'tokens');
+      assert.equal(heatTip.querySelector('[data-home-activity-tooltip-date]').textContent, nextCell.dataset.d);
+      scroller.dispatchEvent(new PointerEvent('pointerleave'));
+      scroller.dispatchEvent(new Event('scroll'));
+      assert.equal(heatTip.dataset.visible, 'true', 'a retired heatmap cannot dismiss the new reading');
+      nextScroller.dispatchEvent(new PointerEvent('pointerleave'));
+      assert.equal(heatTip.dataset.visible, 'false');
+      cell.dispatchEvent(hover());
+      assert.equal(heatTip.dataset.visible, 'false', 'a retired heatmap cannot reopen the tooltip');
+    }
+    activity.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    assert.equal(trendTip.querySelector('[data-home-activity-tooltip-date]').textContent, charts.localDayKey());
+    activity.blur();
+    assert.equal(trendTip.dataset.visible, 'false');
     const history = state.stats.historyPreview.daily;
     state.stats.historyPreview.daily = [null, ...history];
     renderHome();

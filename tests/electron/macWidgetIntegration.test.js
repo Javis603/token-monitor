@@ -102,7 +102,7 @@ test('publishes projected stats to the macOS Widget on collection and presentati
   assert.match(sendPush, /latestStats = payload\.data\.stats;[\s\S]*?const visibleStats = electronPresentationStats\(latestStats\);/);
   assert.match(sendPush, /scheduleMacWidgetSnapshot\(visibleStats, options\.widgetProducerOwner\);/);
   assert.equal((mainSource.match(/scheduleMacWidgetSnapshot\(visibleStats, options\.widgetProducerOwner\)/g) || []).length, 1);
-  const refreshStart = mainSource.indexOf('function refreshLimitStatsPresentation()');
+  const refreshStart = mainSource.indexOf('function refreshLimitStatsPresentation(');
   const refreshEnd = mainSource.indexOf('\nfunction sendMimoAccountsPush', refreshStart);
   assert.ok(refreshStart >= 0 && refreshEnd > refreshStart, 'presentation refresh function should exist');
   assert.match(

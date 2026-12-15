@@ -415,6 +415,24 @@ test('a worker error reaches the owner with its code intact', async () => {
   assert.equal(seen[0].code, 'ENOSPC');
 });
 
+// On macOS the worker can report the initial crawl complete before the native
+// stream is live. As in watcherNativeEvents.test.js, retry only a separate
+// probe. The actual creation and retirement checks below remain single writes.
+/** @param {string} root @param {string[]} seen */
+async function awaitNativeDelivery(root, seen) {
+  if (process.platform !== 'darwin') return;
+  const probe = path.join(root, 'nested', 'stream-probe.jsonl');
+  let nextWrite = 0;
+  assert.ok(await until(() => {
+    if (seen.includes(probe)) return true;
+    if (performance.now() >= nextWrite) {
+      fs.appendFileSync(probe, '{}\n');
+      nextWrite = performance.now() + 1500;
+    }
+    return false;
+  }), 'the native watcher did not deliver the probe from the active root');
+}
+
 test('a real worker delivers events and stops watching the old roots after a reconfigure', async () => {
   const rootA = tmpTree();
   const rootB = tmpTree();
@@ -428,6 +446,7 @@ test('a real worker delivers events and stops watching the old roots after a rec
   try {
     const first = coordinator.acquire({ dirs: [rootA], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => readyCount >= 1), 'worker never reported ready');
+    await awaitNativeDelivery(rootA, seen);
     fs.writeFileSync(path.join(rootA, 'nested', 'a.jsonl'), 'x');
     assert.ok(await until(() => seen.some((p) => p.endsWith('a.jsonl'))), 'no event from the worker');
 
@@ -436,6 +455,7 @@ test('a real worker delivers events and stops watching the old roots after a rec
     readyCount = 0;
     const second = coordinator.acquire({ dirs: [rootB], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => readyCount >= 1), 'worker never reported ready after reconfigure');
+    await awaitNativeDelivery(rootB, seen);
 
     // The old roots must be genuinely released, not merely filtered.
     fs.writeFileSync(path.join(rootA, 'nested', 'stale.jsonl'), 'x');
@@ -519,6 +539,7 @@ test('a reconfigure issued before the first watcher is ready still lands', async
     first.close();
     const second = coordinator.acquire({ dirs: [rootB], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => ready >= 1), 'the latest config never became ready');
+    await awaitNativeDelivery(rootB, seen);
 
     fs.writeFileSync(path.join(rootB, 'nested', 'fresh.jsonl'), 'x');
     assert.ok(await until(() => seen.some((p) => p.endsWith('fresh.jsonl'))), 'latest roots not watched');

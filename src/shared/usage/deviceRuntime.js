@@ -32,6 +32,11 @@ function createDeviceRuntime(options = {}, deps = {}) {
   const deviceState = makeDeviceState({
     epoch,
     envelope: options.envelope,
+    // A sink and an observer receive the same record. Keep mixed consumers
+    // detached even if the sink alone accepts frozen accounting trees.
+    readOnlyPeriods: sink
+      ? sink.readOnlyPeriods === true && !options.onRecord
+      : options.readOnlyPeriods === true,
     ...(Object.prototype.hasOwnProperty.call(options, 'initialLimits')
       ? { initialLimits: options.initialLimits }
       : {}),
@@ -232,6 +237,8 @@ function createDeviceRuntime(options = {}, deps = {}) {
       ? limitsRuntime.refresh(scope, reason)
       : Promise.resolve(false),
     stop,
+    // stop() severs callbacks synchronously but can queue a final restart anchor.
+    whenIdle: () => usageRuntime?.whenIdle?.() ?? Promise.resolve(),
     tick: (reason, tickOptions) => active
       ? usageRuntime.tick(reason, tickOptions)
       : Promise.resolve(false)

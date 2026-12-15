@@ -868,7 +868,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       if (committedRow.status === 'ok') {
         markLimitsProbeSuccess(burnState, committedRow);
         if (commitAcceptedReading && rowIdentityKey(committedRow) === identityKey) {
-          commitAcceptedReading(rawRowsByReading.get(row), committedRow, providerRuntimeState);
+          commitAcceptedReading(rawRowsByReading.get(row), committedRow, providerRuntimeState, deps);
         }
       }
     }

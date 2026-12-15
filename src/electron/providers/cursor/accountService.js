@@ -1,5 +1,7 @@
+// @ts-check
 'use strict';
 
+const { createCursorKeychain } = require('./keychain');
 const cursorAuth = require('../../../shared/providers/cursor/auth');
 const { normalizeCursorDisabledAccountIds, normalizeCursorAccountIds } = require('../../runtimeConfig');
 const cursorProbe = require('../../../shared/providers/cursor/probe');
@@ -8,15 +10,21 @@ const { isCursorDetectedAccountCurrent } = require('../../../shared/providers/cu
 
 /**
  * Owns cursor account workflows and process-local state.
- * @param {object} deps Provider-scoped persistence and named host IO capabilities.
+ * @param {{getCursorDisabledAccountIds: () => string[], getCursorManualAccountIds: () => string[],
+ * setCursorDisabledAccountIds: (ids: string[]) => void, setCursorManualAccountIds: (ids: string[]) => void,
+ * saveSettings: (opts: {throwOnError: boolean}) => void, reconfigureLimits: () => void,
+ * queueLimitInvalidation: Function, refreshUsage: () => void, fetch?: typeof globalThis.fetch,
+ * keychain?: ReturnType<typeof createCursorKeychain>, auth?: typeof cursorAuth, probe?: typeof cursorProbe}} deps
  */
 function createCursorAccountService(deps) {
-  const { isExternalAgentActive, getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch, auth = cursorAuth, probe = cursorProbe } = deps;
+  const { getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch, auth = cursorAuth, probe = cursorProbe } = deps;
+  /** @type {{value: Awaited<ReturnType<typeof cursorStatusValue>> | null, at: number}} */
   let cursorStatusCache = { value: null, at: 0 };
+  const keychain = deps.keychain ?? createCursorKeychain();
   const knownAccountMetadata = new Map();
   const CURSOR_STATUS_TTL_MS = 30 * 1000;
-  const CURSOR_EXTERNAL_AGENT_ERROR = 'Stop the headless agent before managing Cursor accounts.';
-  const normalizeManualCookie = input => auth.normalizeCursorSessionToken(input);
+  const normalizeManualCookie = auth.normalizeCursorSessionToken;
+  /** @param {{id: string, userId?: string | null}} account */
   function accountKeyFor(account, verifiedUserId = '') {
     const id = String(account.id || '').trim();
     const canonical = [verifiedUserId, account.userId, id].map(cursorAuth.canonicalCursorUserId).find(Boolean);
@@ -36,10 +44,12 @@ function createCursorAccountService(deps) {
     });
   }
   async function cursorStatusValue({ discover = false } = {}) {
-    const managementBlocked = isExternalAgentActive();
     let accounts = auth.listAccounts();
-    if (discover && !managementBlocked) {
-      try { await auth.runCursorDiscover(); } catch (_) { /* signed-out or unavailable Cursor app */ }
+    if (discover) {
+      try {
+        const result = await auth.runCursorDiscover();
+        if (result?.reason === 'encrypted-storage') await refreshKeychain();
+      } catch (_) { /* signed-out or unavailable Cursor app */ }
       accounts = auth.listAccounts();
     }
     const disabled = new Set(normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds()));
@@ -76,19 +86,49 @@ function createCursorAccountService(deps) {
       knownAccountMetadata.set(account.id, { sessionToken: account.sessionToken, metadata });
       return metadata;
     }));
-    const safeAccounts = listedAccounts.filter(Boolean);
+    const safeAccounts = listedAccounts.filter(account => account !== null);
+    /** @type {'' | 'encrypted-storage'} */
+    const discoveryNotice = desktop?.reason === 'encrypted-storage' ? 'encrypted-storage' : '';
     return {
       loggedIn: safeAccounts.length > 0,
       accounts: safeAccounts,
-      linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length,
-      managementBlocked
+      discoveryNotice,
+      keychainEnabled: keychain.enabled(),
+      keychainAvailable: keychain.available,
+      linkedCount: safeAccounts.filter((account) => account.enabled && !account.expired && !account.error).length
     };
   }
 
+  async function refreshKeychain(explicit = false) {
+    try {
+      if (!await keychain.refresh(explicit)) return { ok: false };
+      void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
+      refreshUsage();
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    } finally {
+      cursorStatusCache = { value: null, at: 0 };
+    }
+  }
+
+  /** @param {boolean} enabled */
+  async function setKeychainEnabled(enabled) {
+    if (!keychain.available || typeof enabled !== 'boolean') return { ok: false };
+    if (enabled) return refreshKeychain(true);
+    try {
+      keychain.disable();
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  /**
+   * @param {string} raw
+   * @returns {Promise<{ok: false, error: string} | {ok: true, email: string, status: Awaited<ReturnType<typeof cursorStatusValue>>}>}
+   */
   async function loginManual(raw) {
-      if (isExternalAgentActive()) {
-        return { ok: false, code: 'EXTERNAL_AGENT_ACTIVE', error: CURSOR_EXTERNAL_AGENT_ERROR };
-      }
       const token = normalizeManualCookie(raw);
       if (!token) return { ok: false, error: 'Empty or malformed token' };
       try {
@@ -109,10 +149,11 @@ function createCursorAccountService(deps) {
         refreshUsage();
         return { ok: true, email: probeResult.user.email, status: await cursorStatusValue() };
       } catch (err) {
-        return { ok: false, error: err.message };
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
 
+  /** @param {string} accountId @param {boolean} enabled */
   async function setAccountEnabled(accountId, enabled) {
       try {
         const id = String(accountId || '').trim();
@@ -129,20 +170,19 @@ function createCursorAccountService(deps) {
         void queueLimitInvalidation({ provider: 'cursor' }, 'account-toggle', { clear: true });
         return { ok: true, status: await cursorStatusValue() };
       } catch (err) {
-        return { ok: false, error: err.message };
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
 
+  /** @param {string} accountId */
   async function logout(accountId) {
-      if (isExternalAgentActive()) {
-        return { ok: false, code: 'EXTERNAL_AGENT_ACTIVE', error: CURSOR_EXTERNAL_AGENT_ERROR };
-      }
       try {
         const removeId = String(accountId || '').trim();
         const manual = new Set(normalizeCursorAccountIds(getCursorManualAccountIds()));
         if (!removeId || !manual.has(removeId)) {
           return { ok: false, error: 'Only manually added Cursor accounts can be removed' };
         }
+        keychain.disable(removeId);
         await auth.runCursorLogout({ accountId: removeId });
         const disabled = normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds())
           .filter((id) => id !== removeId);
@@ -155,19 +195,24 @@ function createCursorAccountService(deps) {
         refreshUsage();
         return { ok: true, status: await cursorStatusValue() };
       } catch (err) {
-        return { ok: false, error: err.message };
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
 
+  /** @param {{force?: boolean, discover?: boolean}} [options] */
   async function status(options = {}) {
       const now = Date.now();
       if (options?.force !== true && options?.discover !== true && cursorStatusCache.value && now - cursorStatusCache.at < CURSOR_STATUS_TTL_MS) {
-        return cursorStatusCache.value;
+        return { ...cursorStatusCache.value, keychainEnabled: keychain.enabled() };
       }
       const value = await cursorStatusValue({ discover: options?.discover === true });
       cursorStatusCache = { value, at: now };
       return value;
     }
-  return { cursorStatusValue, loginManual, setAccountEnabled, logout, status, presentationAccounts };
+  async function isKeychainEnabled() {
+    return keychain.enabled();
+  }
+
+  return { cursorStatusValue, refreshKeychain, isKeychainEnabled, setKeychainEnabled, loginManual, setAccountEnabled, logout, status, presentationAccounts };
 }
 module.exports = { createCursorAccountService };

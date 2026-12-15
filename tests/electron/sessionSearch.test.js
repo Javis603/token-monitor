@@ -49,284 +49,322 @@ test('session search reaches folded subagent titles and returns no matches clean
   assert.deepEqual(filterSessionRows(null, 'review'), []);
 });
 
-test('Sessions and Models share the collapsed search affordance', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const start = app.indexOf('function sessionSearchQuery(');
-  const end = app.indexOf('function sessionSearchEmptyNode(', start);
-  const node = () => {
+function searchControls() {
+  const { create } = require('../../src/electron/renderer/breakdownSearch');
+  const view = { breakdown: 'session', openSession: null, sessionSort: 'recent' };
+  const changes = [];
+  let focused;
+  function control() {
     const classes = new Set();
-    return {
-      classes,
-      attributes: {},
-      value: '',
+    return Object.assign(new EventTarget(), {
+      classes, attributes: {}, value: '',
       classList: { toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); } },
-      setAttribute(name, value) { this.attributes[name] = value; }
-    };
-  };
-  const els = {
-    sessionSortToggle: node(),
-    sessionSearchToggle: node(),
-    sessionSearchHost: node(),
-    sessionSearchInput: node(),
-    sessionSearchClear: node(),
-    sessionSearchStatus: { textContent: '' },
-    breakdown: { scrollTop: 180 }
-  };
-  const state = { breakdown: 'session', openSession: null, sessionSearchOpen: false,
-    sessionSearchQuery: '', sessionPage: 3, rowSignature: 'rows' };
-  const api = Function('state', 'els', 't',
-    `let sessionSearchComposing = false;\n${app.slice(start, end)}\nreturn { syncSessionSearchChrome, setSessionSearchOpen };`)(
-    state, els, (key) => ({ sortNewest: '↕ Newest', sortMostTokens: '↕ Most tokens' })[key] ?? key
-  );
-
-  api.syncSessionSearchChrome();
-  assert.equal(els.sessionSortToggle.classes.has('hidden'), false);
-  assert.equal(els.sessionSortToggle.textContent, 'Newest');
-  assert.equal(els.sessionSearchToggle.classes.has('hidden'), false);
-  assert.equal(els.sessionSearchHost.classes.has('hidden'), false);
-  assert.equal(els.sessionSearchHost.classes.has('is-open'), false);
-  assert.equal(els.sessionSearchHost.inert, true);
-  assert.equal(els.sessionSearchHost.attributes['aria-hidden'], 'true');
-
-  state.sessionSearchOpen = true;
-  state.sessionSearchQuery = 'review';
-  state.sessionSort = 'tokens';
-  api.syncSessionSearchChrome();
-  assert.equal(els.sessionSortToggle.textContent, 'Most tokens');
-  assert.equal(els.sessionSearchHost.classes.has('hidden'), false);
-  assert.equal(els.sessionSearchHost.classes.has('is-open'), true);
-  assert.equal(els.sessionSearchHost.inert, false);
-  assert.equal(els.sessionSearchHost.attributes['aria-hidden'], 'false');
-  assert.equal(els.sessionSearchToggle.attributes['aria-expanded'], 'true');
-  assert.equal(els.sessionSearchInput.value, 'review');
-  assert.equal(els.sessionSearchClear.classes.has('hidden'), false);
-
-  state.openSession = { kind: 'session' };
-  api.syncSessionSearchChrome();
-  assert.equal(els.sessionSortToggle.classes.has('hidden'), true);
-  assert.equal(els.sessionSearchToggle.classes.has('hidden'), true);
-  assert.equal(els.sessionSearchHost.classes.has('hidden'), true);
-  assert.equal(els.sessionSearchHost.classes.has('is-open'), false);
-  assert.equal(els.sessionSearchHost.inert, true);
-
-  state.openSession = null;
-  state.sessionSearchOpen = true;
-  api.setSessionSearchOpen(false);
-  assert.equal(state.sessionSearchQuery, '');
-  assert.equal(els.sessionSearchInput.value, '');
-  assert.equal(state.sessionPage, 0);
-  assert.equal(state.rowSignature, '');
-  assert.equal(els.breakdown.scrollTop, 0);
-  assert.equal(els.sessionSearchHost.classes.has('hidden'), false);
-  assert.equal(els.sessionSearchHost.classes.has('is-open'), false);
-  assert.equal(els.sessionSearchHost.inert, true);
-
-  els.breakdown.scrollTop = 240;
-  state.sessionPage = 2;
-  api.setSessionSearchOpen(true);
-  assert.equal(els.breakdown.scrollTop, 0);
-  assert.equal(state.sessionPage, 0);
-
-  state.breakdown = 'model';
-  api.setSessionSearchOpen(false);
-  assert.equal(els.sessionSortToggle.classes.has('hidden'), true);
-  assert.equal(els.sessionSearchToggle.classes.has('hidden'), false);
-  assert.equal(els.sessionSearchToggle.attributes['aria-label'], 'models.filter');
-  assert.equal(els.sessionSearchInput.placeholder, 'models.filter');
-  assert.equal(els.sessionSearchHost.classes.has('is-open'), false);
-  assert.equal(els.sessionSearchHost.inert, true);
-
-  state.breakdown = 'tool';
-  api.syncSessionSearchChrome();
-  assert.equal(els.sessionSearchToggle.classes.has('hidden'), true);
-});
-
-test('background renders preserve IME composition until the completed query is committed', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const start = app.indexOf('function sessionSearchQuery(');
-  const end = app.indexOf('function sessionSearchEmptyNode(', start);
-  const handlersStart = app.indexOf('let sessionSearchComposing = false;');
-  const handlersEnd = app.indexOf("els.sessionSearchClear?.addEventListener('click'", handlersStart);
-  const handlers = {};
-  const input = {
-    value: '',
-    addEventListener: (type, handler) => { handlers[type] = handler; },
-    setAttribute() {}
-  };
-  const state = { breakdown: 'model', stats: {}, period: 'today',
-    sessionSearchOpen: true, sessionSearchQuery: '' };
-  let renders = 0;
-  const sync = Function('state', 'els', 't', 'render',
-    `${app.slice(start, end)}\n${app.slice(handlersStart, handlersEnd)}\nreturn syncSessionSearchChrome;`)(
-    state, { sessionSearchInput: input, sessionSortToggle: { classList: { toggle() {} } }, breakdown: { scrollTop: 0 } },
-    key => key, () => { renders++; }
-  );
-
-  handlers.compositionstart();
-  input.value = '中文';
-  handlers.input({ isComposing: true });
-  sync();
-  assert.equal(input.value, '中文');
-  assert.equal(state.sessionSearchQuery, '');
-  assert.equal(renders, 0);
-
-  handlers.compositionend();
-  assert.equal(state.sessionSearchQuery, '中文');
-  assert.equal(renders, 1);
-  handlers.input({ isComposing: false });
-  assert.equal(renders, 1);
-  sync();
-  assert.equal(input.value, '中文');
-});
-
-test('opening and closing search bypass the tooltip hold', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const start = app.indexOf("els.sessionSearchToggle?.addEventListener('click'");
-  const end = app.indexOf("els.sessionToolFilterItems.addEventListener('scroll'", start);
-  const handlers = {};
-  const node = prefix => ({
-    addEventListener: (type, handler) => { handlers[`${prefix}:${type}`] = handler; }
-  });
-  const renders = [];
-  const state = { sessionSearchOpen: false };
-  let focused = false;
-  Function('els', 'state', 'setSessionSearchOpen', 'render', 'sessionSearchQuery', 'updateSessionSearchQuery',
-    `${app.slice(start, end)}\nreturn null;`)(
-    {
-      sessionSearchToggle: { ...node('toggle'), focus: () => { focused = true; } },
-      sessionSearchInput: node('input'),
-      sessionSearchClear: node('clear')
-    },
-    state,
-    open => { state.sessionSearchOpen = open; },
-    options => renders.push(options),
-    () => '',
-    () => {}
-  );
-
-  handlers['toggle:click']();
-  assert.deepEqual(renders.at(-1), { fromSearch: true });
-  assert.equal(state.sessionSearchOpen, true);
-  handlers['toggle:click']();
-  assert.deepEqual(renders.at(-1), { fromSearch: true });
-  assert.equal(state.sessionSearchOpen, false);
-  handlers['toggle:click']();
-  handlers['input:keydown']({
-    key: 'Escape',
-    isComposing: false,
-    preventDefault: () => {},
-    stopPropagation: () => {}
-  });
-  assert.deepEqual(renders.at(-1), { fromSearch: true });
-  assert.equal(state.sessionSearchOpen, false);
-  assert.equal(focused, true);
-  assert.equal(renders.length, 4);
-});
-
-test('typing after a session-status repaint uses the refreshed projection cache', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const start = app.indexOf('function scheduleSessionStatusRepaint(');
-  const end = app.indexOf('\n}', start) + 2;
-  const updateStart = app.indexOf('function updateSessionSearchQuery(');
-  const updateEnd = app.indexOf('\n}', updateStart) + 2;
-  const stats = {};
-  const staleRows = [{ key: 'session:1', running: true, context: { percentLeft: 50 } }];
-  const freshRows = [{ key: 'session:1', running: false }];
-  const pagedSession = { running: true };
-  const state = { stats, period: 'today', breakdown: 'session', sessionSearchQuery: '',
-    sessionRowsCache: { stats, period: 'today', rows: staleRows } };
-  let timer;
-  const rendered = [];
-  const dependencies = {
-    rendererDom,
-    state, Date, els: { breakdown: { scrollTop: 120 } },
-    window: { TokenMonitorSessionLive: {
-      sessionWithActivity: (_period, _key, session) => session,
-      nextSessionStatusChangeAt: (sessions) => {
-        assert.deepEqual(sessions, [pagedSession], 'the timer includes paged-only rows');
-        return timer ? 0 : Date.now() + 1000;
+      setAttribute(name, value) { this.attributes[name] = value; },
+      focus() { focused = this; },
+      emit(type, values = {}) {
+        const event = Object.assign(new Event(type, { cancelable: true }), values);
+        this.dispatchEvent(event);
+        return event;
       }
-    } },
-    displayedSessions: () => ({ 'paged:1': pagedSession }),
-    stopSessionStatusRepaint: () => {},
-    visibleStatsSurface: () => 'main',
-    setTimeout: callback => { timer = callback; return 1; },
-    sessionRowsForPeriod: () => freshRows,
-    renderRows: rows => rendered.push(rows),
-    syncSessionSearchChrome: () => {},
-    sessionBreakdownIncomplete: () => false,
-    overflowText: { batch: callback => callback() },
-    render: () => { assert.fail('the fresh cache should avoid a full render'); }
+    });
+  }
+  const els = {
+    sessionSortToggle: control(), sessionSearchToggle: control(), sessionSearchInput: control(),
+    sessionSearchClear: control(), sessionSearchHost: control(), sessionSearchStatus: control()
   };
-  const api = Function(...Object.keys(dependencies),
-    `let sessionStatusRepaintTimer;\n${app.slice(start, end)}\n${app.slice(updateStart, updateEnd)}
-    return { scheduleSessionStatusRepaint, updateSessionSearchQuery };`)(...Object.values(dependencies));
+  const api = create({
+    els, getView: () => view,
+    t: key => ({ sortNewest: '↕ Newest', sortMostTokens: '↕ Most tokens' })[key] ?? key,
+    onChange(kind) { changes.push([kind, api.query()]); api.sync(); }
+  });
+  api.sync();
+  return { api, view, changes, els, focused: () => focused };
+}
 
-  api.scheduleSessionStatusRepaint({});
-  timer();
-  assert.equal(rendered[0], freshRows);
-  api.updateSessionSearchQuery('review');
-  assert.equal(rendered[1], freshRows);
-  assert.equal(rendered[1][0].running, false);
-  assert.equal(rendered[1][0].context, undefined);
-  assert.equal(dependencies.els.breakdown.scrollTop, 0);
+test('Sessions and Models share search controls and reset the query when switching views', () => {
+  const { api, els, view, focused } = searchControls();
+  const { sessionSortToggle: sort, sessionSearchToggle: toggle, sessionSearchHost: host,
+    sessionSearchInput: input, sessionSearchClear: clear } = els;
+  assert.equal(sort.textContent, 'Newest');
+  assert.equal(sort.classes.has('hidden'), false);
+  assert.equal(toggle.classes.has('hidden'), false);
+  assert.equal(toggle.attributes['aria-label'], 'sessions.search');
+  assert.equal(host.inert, true);
+  assert.equal(host.attributes['aria-hidden'], 'true');
+  toggle.emit('click');
+  assert.equal(focused(), input);
+  view.sessionSort = 'tokens';
+  input.value = '  review ';
+  input.emit('input');
+  assert.equal(sort.textContent, 'Most tokens');
+  assert.equal(api.query(), 'review');
+  assert.equal(host.inert, false);
+  assert.equal(host.classes.has('is-open'), true);
+  assert.equal(host.attributes['aria-hidden'], 'false');
+  assert.equal(toggle.attributes['aria-expanded'], 'true');
+  assert.equal(clear.classes.has('hidden'), false);
+  view.openSession = {};
+  api.sync();
+  assert.ok([host, toggle, sort].every(element => element.classes.has('hidden')));
+  assert.equal(host.inert, true);
+  view.openSession = null;
+  api.sync();
+  assert.equal(input.value, '  review ', 'returning from details keeps the search');
+  api.reset();
+  view.breakdown = 'model';
+  api.sync();
+  assert.equal(input.value, '');
+  assert.equal(host.inert, true);
+  assert.equal(sort.classes.has('hidden'), true);
+  assert.equal(toggle.classes.has('hidden'), false);
+  assert.equal(toggle.attributes['aria-label'], 'models.filter');
+  assert.equal(input.placeholder, 'models.filter');
+  view.breakdown = 'tool';
+  api.sync();
+  assert.equal(toggle.classes.has('hidden'), true);
 });
 
-test('typing filters the cached session rows instead of rebuilding the projection', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const start = app.indexOf('function updateSessionSearchQuery(');
-  const end = app.indexOf('\n}', start) + 2;
-  const stats = {};
-  const rows = [{ key: 'session:1' }];
-  const state = {
-    breakdown: 'session', stats, period: 'today', sessionSearchQuery: '',
-    sessionPage: 2, rowSignature: 'previous', sessionRowsCache: { stats, period: 'today', rows }
-  };
-  const els = { breakdown: { scrollTop: 240 } };
-  const calls = [];
-  const hintStart = app.indexOf('function sessionBreakdownIncomplete(');
-  const hintEnd = app.indexOf('\n}', hintStart) + 2;
-  let recovered = true;
-  const update = Function('state', 'els', 'sessionRowsApi', 'syncedSessionPeriod', 'syncSessionSearchChrome', 'renderRows', 'render', 'overflowText',
-    `${app.slice(start, end)}\n${app.slice(hintStart, hintEnd)}\nreturn updateSessionSearchQuery;`)(
-    state, els,
-    { sessionBreakdownIncomplete: () => true },
-    () => ({ detailsAvailable: recovered }),
-    () => calls.push('sync'),
-    (nextRows, options) => calls.push(['rows', nextRows, options]),
-    () => calls.push('render'),
-    { batch: callback => callback() }
-  );
+test('background renders preserve IME composition and only commit the completed query once', () => {
+  const { api, els, changes } = searchControls();
+  const input = els.sessionSearchInput;
+  els.sessionSearchToggle.emit('click');
+  input.emit('compositionstart');
+  input.value = '中文';
+  input.emit('input', { isComposing: true });
+  input.emit('search');
+  assert.equal(input.emit('keydown', { key: 'Escape', isComposing: true }).defaultPrevented, false);
+  api.sync();
+  assert.equal(input.value, '中文');
+  assert.equal(api.query(), '');
+  input.emit('compositionend');
+  input.emit('input');
+  assert.equal(api.query(), '中文');
+  assert.deepEqual(changes, [['toggle', ''], ['query', '中文']]);
+});
 
-  update('review');
-  assert.deepEqual(calls, ['sync', ['rows', rows, { incompleteHint: '', fromSearch: true, reuseToolFilter: true }]]);
-  assert.equal(state.sessionSearchQuery, 'review');
+test('clear and Escape retain focus until closing search returns it to the toggle', () => {
+  const { els, changes, focused, api } = searchControls();
+  const { sessionSearchToggle: toggle, sessionSearchInput: input } = els;
+  toggle.emit('click');
+  input.value = 'first';
+  input.emit('input');
+  els.sessionSearchClear.emit('click');
+  assert.equal(focused(), input);
+  assert.equal(input.value, '');
+  input.value = 'second';
+  input.emit('search');
+  assert.equal(input.emit('keydown', { key: 'Escape' }).defaultPrevented, true);
+  assert.equal(input.value, '');
+  assert.equal(api.isOpen(), true);
+  assert.equal(focused(), input);
+  input.emit('keydown', { key: 'Escape' });
+  assert.equal(focused(), toggle);
+  assert.equal(api.isOpen(), false);
+  assert.deepEqual(changes, [['toggle', ''], ['query', 'first'], ['query', ''], ['query', 'second'],
+    ['query', ''], ['toggle', '']]);
+});
+
+function sessionListFixture({ paged, nativeSessions, reasonixSessions } = {}) {
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const state = { stats: {}, period: 'today', breakdown: 'session', settings: {}, detailsAvailable: true, surface: 'main', periodLoadingReason: '', openSession: null };
+  const rendered = [], full = [], plugins = new Set();
+  const dependencies = {
+    state, els: { breakdown: { scrollTop: 120 } },
+    sessionRowsApi: { ...require('../../src/electron/renderer/sessionRows'), sessionBreakdownIncomplete: () => true },
+    sessionPresentationOptions: () => ({ nativeSessions }),
+    syncedSessionPeriod: () => paged && { period: { sessions: paged }, detailsAvailable: state.detailsAvailable },
+    reasonixSessionList: { titlesEnabled: true, periods: { today: reasonixSessions } },
+    clientRowTracked: id => id === 'reasonix',
+    visibleStatsSurface: () => state.surface,
+    renderRows: (rows, options) => rendered.push({ rows, options }),
+    syncSessionSearchChrome: () => {},
+    pluginContent: { hasTarget: target => plugins.has(target) },
+    overflowText: { batch: callback => callback() },
+    render: options => full.push(options)
+  };
+  const functions = ['localDayKey', 'displayedSessions', 'projectSessionList', 'stopSessionStatusRepaint',
+    'renderSessionList', 'renderListChange', 'sessionBreakdownIncomplete', 'cacheSearchRows'].map(name => {
+    const start = app.indexOf('function ' + name + '(');
+    return app.slice(start, app.indexOf('\n}', start) + 2);
+  });
+  const api = Function(...Object.keys(dependencies),
+    `let sessionStatusRepaintTimer;
+    const sessionRowLabelCache = {};
+    ${functions.join('\n')}
+    return { renderSessionList, renderListChange, cacheSearchRows };`)(...Object.values(dependencies));
+  return { ...api, state, rendered, full, plugins, els: dependencies.els };
+}
+
+test('local Reasonix rows expire without a stats push and search reuses the idle row', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-01T12:00:00Z') });
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const lastUsedAt = new Date(Date.now() - RUNNING_WINDOW_MS + 2000).toISOString();
+  const local = { client: 'reasonix', sessionId: 'reasonix:local', totalTokens: 5, native: true, lastUsedAt };
+  const api = sessionListFixture({ reasonixSessions: { 'reasonix:local': local } });
+  api.renderSessionList({}, { incompleteHint: 'sessions.incomplete' });
+  assert.equal(api.rendered[0].rows[0].activityState, 'running');
+  t.mock.timers.tick(2000);
+  assert.equal(api.rendered.length, 1);
+  t.mock.timers.tick(100);
+  assert.equal(api.rendered[1].rows[0].activityState, 'idle');
+  assert.equal(api.rendered[1].options.incompleteHint, 'sessions.incomplete');
+  api.renderListChange('query');
+  assert.equal(api.rendered[2].rows, api.rendered[1].rows);
+  assert.equal(api.els.breakdown.scrollTop, 0);
+  t.mock.timers.tick(60_000);
+  assert.equal(api.rendered.length, 3, 'no timer remains after the last expiry');
+});
+
+test('paged usage and native sessions expire in order and refresh the cached context', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-01T12:00:00Z') });
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const session = (id, delay) => ({ client: 'codex', sessionId: id, totalTokens: 5, contextTokens: 50,
+    contextWindow: 100, lastUsedAt: new Date(Date.now() - RUNNING_WINDOW_MS + delay).toISOString() });
+  const api = sessionListFixture({ paged: { 'codex:one': session('one', 2000) },
+    nativeSessions: { 'codex:two': { ...session('two', 4000), native: true } } });
+  api.renderSessionList({});
+  const active = () => api.state.searchRowsCache.rows.filter(row => row.running).map(row => row.key).sort();
+  assert.deepEqual(active(), ['session:codex:one', 'session:codex:two']);
+  assert.ok(api.state.searchRowsCache.rows.every(row => row.context));
+  t.mock.timers.tick(2100);
+  assert.deepEqual(active(), ['session:codex:two']);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(active(), []);
+  api.renderListChange('query');
+  assert.equal(api.rendered[3].rows, api.rendered[2].rows);
+  assert.ok(api.rendered[3].rows.every(row => !row.context));
+});
+
+test('an old expiry cannot overwrite a newer snapshot, another period or session details', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-01T12:00:00Z') });
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  for (const change of [{ stats: {} }, { period: 'month' }, { openSession: {} }]) {
+    const api = sessionListFixture();
+    const lastUsedAt = new Date(Date.now() - RUNNING_WINDOW_MS + 2000).toISOString();
+    api.renderSessionList({ sessions: { 'codex:one': { client: 'codex', totalTokens: 5, lastUsedAt } } });
+    Object.assign(api.state, change, { searchRowsCache: null });
+    t.mock.timers.tick(2100);
+    assert.equal(api.rendered.length, 1);
+    assert.equal(api.state.searchRowsCache, null);
+  }
+});
+
+test('typing reuses the current list only while its view, period, data and settings still match', () => {
+  const api = sessionListFixture();
+  const { state, rendered, els } = api;
+  const rows = [{ key: 'model-1' }];
+  state.breakdown = 'model';
+  api.cacheSearchRows(rows);
+  state.sessionPage = 3;
+  state.rowSignature = 'previous';
+  api.renderListChange('query');
+  assert.equal(rendered[0].rows, rows);
+  assert.equal(rendered[0].options.fromSearch, true);
   assert.equal(state.sessionPage, 0);
   assert.equal(state.rowSignature, 'previous');
   assert.equal(els.breakdown.scrollTop, 0);
-  recovered = false;
-  update('review again');
-  assert.equal(calls.at(-1)[2].incompleteHint, 'sessions.incomplete');
+  const invalidations = [{ stats: {} }, { period: 'month' }, { settings: {} }, { breakdown: 'session' },
+    { openSession: {} }, { surface: 'bubble' }, { periodLoadingReason: 'pending' }];
+  for (const change of invalidations) {
+    const original = { ...state };
+    Object.assign(state, change);
+    api.renderListChange('query');
+    assert.deepEqual(api.full.at(-1), { fromSearch: true });
+    Object.assign(state, original);
+  }
+  api.plugins.add('main.model.content');
+  api.renderListChange('query');
+  assert.equal(api.full.length, invalidations.length + 1);
+  api.plugins.clear();
+  api.renderListChange('toggle');
+  assert.equal(state.rowSignature, '');
+  assert.equal(api.full.length, invalidations.length + 2);
+  assert.equal(rendered.length, 1);
 });
 
-test('typing without a valid projection forwards search intent through the full render', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const updateStart = app.indexOf('function updateSessionSearchQuery(');
-  const updateEnd = app.indexOf('\n}', updateStart) + 2;
-  const renderStart = app.indexOf('\nfunction render(');
-  const renderEnd = app.indexOf('\nfunction renderAppContent(', renderStart);
-  const state = { breakdown: 'session', stats: {}, period: 'today', sessionSearchQuery: '',
-    sessionPage: 2, sessionRowsCache: { stats: {}, period: 'today', rows: [] } };
-  const els = { breakdown: { scrollTop: 180 } };
-  const calls = [];
-  const update = Function('state', 'els', 'renderAppContent', 'pluginViewHost', 'pluginContent',
-    `${app.slice(updateStart, updateEnd)}\n${app.slice(renderStart, renderEnd)}\nreturn updateSessionSearchQuery;`)(
-    state, els, options => calls.push(options), null, null
-  );
-  update('review');
-  assert.deepEqual(calls, [{ fromSearch: true }]);
-  assert.equal(state.sessionPage, 0);
-  assert.equal(els.breakdown.scrollTop, 0);
+test('paging keeps the selected page and tool changes refresh the subtotal without rebuilding sessions', () => {
+  const api = sessionListFixture();
+  const rows = [{ kind: 'session', client: 'claude' }];
+  api.cacheSearchRows(rows);
+  api.state.sessionPage = 2;
+  api.renderListChange('page');
+  assert.equal(api.state.sessionPage, 2);
+  assert.equal(api.els.breakdown.scrollTop, 0);
+  assert.equal(api.rendered[0].rows, rows);
+  assert.equal(api.rendered[0].options.reuseToolFilter, true);
+  api.els.breakdown.scrollTop = 45;
+  api.renderListChange('tool');
+  assert.equal(api.state.sessionPage, 0);
+  assert.equal(api.els.breakdown.scrollTop, 0);
+  assert.equal(api.rendered[1].rows, rows);
+  assert.equal(api.rendered[1].options.reuseToolFilter, false);
+  assert.equal(api.rendered[1].options.fromSearch, false);
+  assert.equal(api.full.length, 0);
+});
+
+test('navigation respects pending status changes, page plugins and new snapshots', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  for (const change of ['page', 'tool', 'query']) {
+    const api = sessionListFixture();
+    api.cacheSearchRows([], Date.now() + 100);
+    t.mock.timers.tick(100);
+    api.renderListChange(change);
+    api.cacheSearchRows([]);
+    api.plugins.add('main.session.content');
+    api.renderListChange(change);
+    api.plugins.clear();
+    api.state.stats = {};
+    api.renderListChange(change);
+    assert.equal(api.full.length, 3);
+    assert.equal(api.rendered.length, 0);
+  }
+});
+
+test('idle session timestamps are refreshed on the first navigation after local midnight', t => {
+  const now = new Date(2026, 11, 1, 23, 59, 59).getTime();
+  const lastUsedAt = new Date(2026, 11, 1, 12).toISOString();
+  const period = { sessions: { 'codex:one': { client: 'codex', totalTokens: 5, lastUsedAt } } };
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  for (const range of ['month', 'allTime']) {
+    for (const change of ['page', 'tool', 'query']) {
+      t.mock.timers.setTime(now);
+      const api = sessionListFixture();
+      api.state.period = range;
+      api.renderSessionList(period);
+      assert.equal(api.rendered[0].rows[0].subtitle, '12:00');
+      assert.equal(api.state.searchRowsCache.nextChangeAt, 0);
+      api.renderListChange(change);
+      assert.equal(api.rendered[1].rows, api.rendered[0].rows);
+      t.mock.timers.tick(1000);
+      api.renderListChange(change);
+      assert.deepEqual(api.full, [{ fromSearch: change === 'query' }]);
+      api.renderSessionList(period);
+      assert.equal(api.rendered.at(-1).rows[0].subtitle, '12/01 12:00');
+    }
+  }
+});
+
+test('a fixed range replaced in place needs new rows before the scheduled repaint', () => {
+  const api = sessionListFixture();
+  api.state.stats.periods = { today: {} };
+  api.cacheSearchRows([]);
+  api.state.stats.periods.today = {};
+  api.renderListChange('query');
+  assert.deepEqual(api.full, [{ fromSearch: true }]);
+  assert.equal(api.rendered.length, 0);
+});
+
+test('cached Sessions searches use current detail coverage without rebuilding the tool filter', () => {
+  const api = sessionListFixture({ paged: {} });
+  api.cacheSearchRows([]);
+  for (const recovered of [true, false]) {
+    api.state.detailsAvailable = recovered;
+    api.renderListChange('query');
+    assert.deepEqual(api.rendered.at(-1).options, {
+      incompleteHint: recovered ? '' : 'sessions.incomplete', fromSearch: true, reuseToolFilter: true
+    });
+  }
+  assert.equal(api.full.length, 0);
 });
 
 test('the search field expands and collapses with reduced-motion support', () => {
@@ -376,8 +414,8 @@ test('search renders reuse matching rows without layout motion or rebuilding too
     } },
     sessionSearchQuery: () => state.sessionSearchQuery,
     sessionRowsApi: { filterSessionRows },
-    sessionToolClients: row => [row.client, ...(row.groupRows || []).map(member => member.client)],
-    renderSessionToolFilter: data => { calls.tools++; return data; },
+    window: { TokenMonitorSessionToolFilter: require('../../src/electron/renderer/sessionToolFilter') },
+    sessionToolFilter: { render(data) { calls.tools++; return data; } },
     renderSessionToolSubtotal: noop,
     renderSessionPager: noop,
     setSessionSearchStatus: (query, count) => statuses.push({ query, count }),
@@ -413,9 +451,9 @@ test('search renders reuse matching rows without layout motion or rebuilding too
   const renderRows = Function(...Object.keys(dependencies),
     `${app.slice(start, end)}\nreturn renderRows;`)(...Object.values(dependencies));
   const data = [
-    { key: 'review', name: 'Review PR', client: 'codex', value: 100 },
-    { key: 'release', name: 'Release notes', client: 'claude', value: 50 },
-    { key: 'group', name: 'Review group', client: 'claude', value: 25, groupRows: [{ client: 'codex' }] }
+    { key: 'review', kind: 'session', name: 'Review PR', client: 'codex', value: 100 },
+    { key: 'release', kind: 'session', name: 'Release notes', client: 'claude', value: 50 },
+    { key: 'group', kind: 'summary', name: 'Review group', client: 'claude', value: 25, groupRows: [{ client: 'codex' }] }
   ];
 
   renderRows(data);

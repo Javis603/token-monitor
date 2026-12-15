@@ -1593,6 +1593,22 @@ function shouldPreservePeriod(periodName, existingRecord, incomingRecord) {
   const existingDate = recordDate(existingRecord);
   const incomingDate = recordDate(incomingRecord);
   if (!existingDate || !incomingDate) return false;
+
+  // Compare the two observations, not the time they reached the Hub. A known
+  // deadline still rules out a carry-over when one producer is a legacy agent.
+  const previous = existingRecord.periodWindows?.[periodName];
+  const next = incomingRecord.periodWindows?.[periodName];
+  // normalizePeriodWindows canonicalizes endpoints before the merge.
+  if (previous && next && previous.endsAt !== next.endsAt) return false;
+  const end = previous?.endsAt || next?.endsAt;
+  if (end && Math.max(existingDate.getTime(), incomingDate.getTime()) >= timestampMs(end)) return false;
+  if (previous && next) {
+    // Across the date line different local days can end at the same instant.
+    // Only two valid, conflicting calendar labels can veto a matching end.
+    if (previous.key === next.key) return true;
+    const validKey = key => calendarDayKey(periodName === 'month' ? `${key}-01` : key);
+    return !validKey(previous.key) || !validKey(next.key);
+  }
   if (periodName === 'today') return utcDayKey(existingDate) === utcDayKey(incomingDate);
   if (periodName === 'month') return utcMonthKey(existingDate) === utcMonthKey(incomingDate);
   return false;
@@ -1731,6 +1747,15 @@ function mergeDeviceRecord(existing, incoming) {
   if (incoming?.limitsOnly === true) {
     normalizedIncoming.periods = normalizedExisting.periods;
     normalizedIncoming.updatedAt = normalizedExisting.updatedAt;
+    // Never stamp old counters with the refresh's calendar. Legacy snapshots
+    // without windows still expire against their original UTC timestamp.
+    if (hasOwn(normalizedExisting, 'periodWindows')) normalizedIncoming.periodWindows = normalizedExisting.periodWindows;
+    else delete normalizedIncoming.periodWindows;
+    // The next usage report needs the previous list to recover paged sessions
+    // for clients that have since been untracked.
+    if (!hasIncomingTrackedClients && hasOwn(normalizedExisting, 'trackedClients')) {
+      normalizedIncoming.trackedClients = normalizedExisting.trackedClients;
+    }
     delete normalizedIncoming.allTimeTokensUnavailable;
     if (normalizedExisting.allTimeTokensUnavailable === true) normalizedIncoming.allTimeTokensUnavailable = true;
     // The three attribution fields describe the usage this branch is carrying
@@ -1741,7 +1766,6 @@ function mergeDeviceRecord(existing, incoming) {
     if (hasOwn(normalizedExisting, 'clientStatus') && !hasOwn(normalizedIncoming, 'clientStatus')) normalizedIncoming.clientStatus = normalizedExisting.clientStatus;
     if (hasOwn(normalizedExisting, 'clientHealth') && !hasOwn(normalizedIncoming, 'clientHealth')) normalizedIncoming.clientHealth = normalizedExisting.clientHealth;
     if (hasOwn(normalizedExisting, 'wslStatus') && !hasOwn(normalizedIncoming, 'wslStatus')) normalizedIncoming.wslStatus = normalizedExisting.wslStatus;
-    if (hasOwn(normalizedExisting, 'periodWindows')) normalizedIncoming.periodWindows = normalizedExisting.periodWindows;
     if (hasOwn(normalizedExisting, 'projectsEnabled')) normalizedIncoming.projectsEnabled = normalizedExisting.projectsEnabled;
     if (hasOwn(normalizedExisting, 'allTimeProjectsOmitted')) normalizedIncoming.allTimeProjectsOmitted = normalizedExisting.allTimeProjectsOmitted;
     delete normalizedIncoming.allTimeProjectsRevision;
@@ -2066,6 +2090,9 @@ function isPeriodExpired(record, periodName, nowMs) {
 // many times reuse its normalization. Whatever it returns is read, never mutated.
 function aggregateDevices(devices, staleAfterMs, nowMs = Date.now(), options = {}) {
   const normalizeRecord = options.normalizeRecord || normalizeDeviceRecord;
+  // The built-in normalizer has already merged each row into an empty session.
+  // Custom projections only promise this for Month when they opt in.
+  const canonicalSessions = normalizeRecord === normalizeDeviceRecord;
   const aggregate = { updatedAt: new Date().toISOString(), periods: {}, devices: [], projectsIncomplete: false };
   const sessionDetailsOmitted = {};
   const periodProjectsOmitted = {};
@@ -2126,7 +2153,7 @@ function aggregateDevices(devices, staleAfterMs, nowMs = Date.now(), options = {
     for (const periodName of PERIODS) {
       if (isPeriodExpired(normalized, periodName, now)) continue;
       addPeriodInto(aggregate.periods[periodName], normalized.periods[periodName],
-        periodName === 'month' && options.copyNormalizedMonthSessions === true);
+        canonicalSessions || (periodName === 'month' && options.copyNormalizedMonthSessions === true));
     }
   }
   aggregate.limits = aggregateLimits(aggregate.devices, staleAfterMs, now);
@@ -2380,7 +2407,7 @@ function mergeNormalizedPeriods(base, extra) {
 // Subtrees present only on the base are not rebuilt: unchanged sessions are
 // re-shelled once with detached mutable maps.
 function applyPeriodDelta(base, freshToday, anchorToday) {
-  const result = deltaValue(base, freshToday, anchorToday, '');
+  const result = deltaValue(base, freshToday, anchorToday, 'period');
   if (result && typeof result === 'object') deltaResults.add(result);
   if (result && (!base?.modelThroughput || !freshToday?.modelThroughput || !anchorToday?.modelThroughput)) {
     delete result.modelThroughput;
@@ -2392,6 +2419,25 @@ function applyPeriodDelta(base, freshToday, anchorToday) {
     result.sessions = filterReasonixSyntheticSessions(result.sessions);
   }
   return result;
+}
+
+// A session's model and provider keys are also membership tests (e.g. plugin
+// filters). Drop a withdrawn contribution only when no earlier usage remains.
+// Keep explicit zero readings and leave period-wide accounting maps alone.
+function removeWithdrawnSessionEntries(result, fresh, anchor) {
+  let removedComponents = false;
+  for (const field of ['models', 'modelCosts', 'providers']) {
+    for (const id of Object.keys(anchor[field] || {})) {
+      if (result[field][id] === 0 && anchor[field][id] > 0 && !hasOwn(fresh?.[field], id)) {
+        delete result[field][id];
+        if (field === 'models' && result.modelTokenComponents?.[id]?.totalTokens === 0) {
+          delete result.modelTokenComponents[id];
+          removedComponents = true;
+        }
+      }
+    }
+  }
+  if (removedComponents && !Object.keys(result.modelTokenComponents).length) delete result.modelTokenComponents;
 }
 
 function deltaValue(base, fresh, anchor, key) {
@@ -2425,7 +2471,7 @@ function deltaValue(base, fresh, anchor, key) {
     return base || fresh || '';
   }
   if (base != null && fresh == null && anchor == null && typeof base === 'object' && !Array.isArray(base)) {
-    if (base.client && base.sessionId) return reuseUnchangedSession(base);
+    if (key === 'session') return reuseUnchangedSession(base);
     return base;
   }
   const sample = base ?? fresh ?? anchor;
@@ -2436,18 +2482,23 @@ function deltaValue(base, fresh, anchor, key) {
       ? Object.keys(base || {})
       : new Set([...Object.keys(base || {}), ...Object.keys(fresh || {}), ...Object.keys(anchor || {})]);
     const result = Object.getPrototypeOf(sample) === null ? Object.create(null) : {};
+    // Only records give their fields special merge rules. A breakdown key
+    // such as models.throughput is a user-defined ID, even when it has the
+    // same spelling as a capability or session field.
+    const isSession = key === 'session';
+    const useFieldRules = key === 'period' || key === 'capabilities' || isSession;
     for (const childKey of keys) {
       result[childKey] = deltaValue(
         base ? base[childKey] : undefined,
         fresh ? fresh[childKey] : undefined,
         anchor ? anchor[childKey] : undefined,
-        childKey
+        useFieldRules ? childKey : key === 'sessions' ? 'session' : undefined
       );
     }
     // A parent ID and its client namespace are one relationship fact. Keep
     // the base pair intact; the collector's fresh-link gate decides whether
     // to replace it. Field-wise fallback can invent a cross-provider parent.
-    if (sample.client && sample.sessionId) {
+    if (isSession) {
       // Component coverage is optional. A mixed legacy/partial anchor cannot
       // establish the per-model delta; do not subtract a missing reading as zero.
       if (result.modelTokenComponents && (asNumber(fresh?.totalTokens) > 0 || asNumber(anchor?.totalTokens) > 0)) {
@@ -2466,6 +2517,7 @@ function deltaValue(base, fresh, anchor, key) {
         else delete result.modelTokenComponents;
       }
 
+      if (anchor) removeWithdrawnSessionEntries(result, fresh, anchor);
       delete result.parentSessionId;
       delete result.parentClient;
       delete result.t3ParentLink;

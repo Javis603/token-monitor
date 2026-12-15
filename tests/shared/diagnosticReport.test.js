@@ -39,6 +39,16 @@ function baseSnapshot(overrides = {}) {
   };
 }
 
+test('diagnostics omit obsolete external Agent fields even for older snapshots', () => {
+  const snapshot = sanitizeDiagnosticSnapshot(baseSnapshot({
+    topology: { externalAgentAlive: true },
+    resources: { externalAgentResourceMetricsAvailable: true }
+  }));
+  assert.equal(Object.hasOwn(snapshot.topology, 'externalAgentAlive'), false);
+  assert.equal(Object.hasOwn(snapshot.resources, 'externalAgentResourceMetricsAvailable'), false);
+  assert.equal(Object.hasOwn(processMetricsSnapshot([]), 'externalAgentResourceMetricsAvailable'), false);
+});
+
 test('process metrics aggregate current working set and CPU but keep peak as a maximum', () => {
   const resources = processMetricsSnapshot([
     { type: 'Tab', memory: { workingSetSize: 100, peakWorkingSetSize: 500 }, cpu: { percentCPUUsage: 1.25 } },
@@ -434,7 +444,7 @@ test('archive write failures become actionable findings', () => {
     workload: { sessionArchiveEnabled: false, lastSessionArchiveFailureCode: 'archive-write-failed' }
   }), now), []);
   assert.deepEqual(deriveDiagnosticFindings(baseSnapshot({
-    usage: { usageOwner: 'external-agent' },
+    usage: { usageOwner: 'none' },
     workload: { lastSessionArchiveFailureCode: 'archive-write-failed' }
   }), now), []);
   assert.deepEqual(deriveDiagnosticFindings(baseSnapshot({

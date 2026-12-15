@@ -1053,6 +1053,7 @@
         nodes.push(el('div', 'dash-glass-card dash-subs-banner is-error', t(viewState.syncError)));
       }
       const orphans = deps.getSettings()?.subscriptionsOrphaned || [];
+      const noticeHub = versionBase().hub;
       if (orphans.length > 0) {
         const notice = el('div', 'dash-glass-card dash-subs-banner');
         notice.append(el('span', '', t('settings.subscriptions.orphanNotice', { count: orphans.length })));
@@ -1060,11 +1061,11 @@
         const adopt = el('button', 'dash-subs-add', t('settings.subscriptions.orphanAdopt'));
         adopt.dataset.icon = 'plus';
         adopt.type = 'button';
-        adopt.addEventListener('click', () => orphanAction(() => window.tokenMonitor.adoptOrphanedSubscriptions()));
+        adopt.addEventListener('click', () => orphanAction(() => window.tokenMonitor.adoptOrphanedSubscriptions(noticeHub)));
         const discard = el('button', 'dash-subs-add is-quiet', t('settings.subscriptions.orphanDiscard'));
         discard.dataset.icon = 'trash';
         discard.type = 'button';
-        discard.addEventListener('click', () => orphanAction(() => window.tokenMonitor.discardOrphanedSubscriptions()));
+        discard.addEventListener('click', () => orphanAction(() => window.tokenMonitor.discardOrphanedSubscriptions(noticeHub)));
         btns.append(adopt, discard);
         notice.append(btns);
         nodes.push(notice);

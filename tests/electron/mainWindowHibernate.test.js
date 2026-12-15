@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings');
+const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings.mts');
 const { windowToggleShortcutAction } = require('../../src/electron/windowShortcut');
 
 const electronDir = path.join(__dirname, '../../src/electron');
@@ -55,6 +55,7 @@ function fixture(platform = 'linux') {
   }
   const controller = kind => ({
     owns: win => win.kind === kind,
+    isRunning: () => [...windows].some(win => win.kind === kind),
     setAppearance() {},
     stop(options = {}) {
       surfaceEvents.push(`${kind}:stop${options.preserveSummary ? ':preserveSummary' : ''}`);
@@ -91,7 +92,8 @@ function fixture(platform = 'linux') {
     suspendWindowMaximized() {}, setWindowMaximizable() {},
     ensureEdgeDockController: () => edgeDockController,
     ensureNotchController: () => notchController,
-    canUseEdgeDock: () => true, edgeDockAppearance() {}, edgeDockStats() {}, scheduleSessionExpiry() {},
+    canUseEdgeDock: () => true, edgeDockAppearance() {}, edgeDockStats() {},
+    dockSessionExpiry: { schedule() {}, cancel() { context.cancelledExpiry = true; } },
     updateDesktopLiveRate() {}, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => false,
     syncPluginQuotaSurfaceDemand() {}, dockAppearancePreview: null,
     ipcMain: new EventEmitter(),
@@ -131,7 +133,7 @@ function fixture(platform = 'linux') {
     section('const MAIN_WINDOW_HIBERNATE_MS', 'function stopPersistBoundsTimer('),
     section('function updateTrayDisplay(', 'function recordDiagnosticEvent('),
     section('function showPopover(', 'function currentWindowToggleShortcutStatus('),
-    section('function syncNotch(', '// The dock renderer'),
+    section('function canUseNotch(', '// The dock renderer'),
     section('function syncDockSurfaces(', 'function sendStatsPresentationToRenderer('),
     section('function handleWindowToggleShortcut(', 'function trayMenuLocale('),
     section('function enterTrayMode(', 'function exitTrayMode()'),
@@ -174,6 +176,7 @@ test('screen lock destroys the tray UI and unlock rebuilds the dock and notch wh
   context.rendererHiddenStatsNeeded = () => true;
   powerMonitor.emit('lock-screen');
   assert.equal(run.suspended(), true);
+  assert.equal(context.cancelledExpiry, true);
   assert.equal(run.timer(HIBERNATE_MS), undefined);
   assert.equal(original.isDestroyed(), true);
   assert.equal(context.mainWindow, null);
@@ -400,6 +403,35 @@ test('theme changes invalidate cached provider tray icons while hibernated', () 
   assert.deepEqual(Object.keys(context.providerTrayIcons), []);
   assert.equal(context.defaultTrayIcon, null);
   assert.deepEqual(updates, ['update']);
+});
+
+test('unchanged macOS tray visuals are not repainted, including after unrelated stats updates', () => {
+  const run = fixture('darwin');
+  const { context } = run;
+  const calls = [];
+  const installTray = () => {
+    context.tray = {
+      isDestroyed: () => false,
+      setTitle: title => calls.push(['title', title]),
+      setToolTip() {},
+      setImage: icon => calls.push(['image', icon])
+    };
+  };
+  context.settings.trayContent = 'custom';
+  const icon = context.providerTrayIcons.custom = { image: 1 };
+  installTray();
+  context.updateTrayDisplay();
+  context.latestStats = { updatedAt: 1 };
+  context.updateTrayDisplay();
+  assert.deepEqual(calls, [['title', ''], ['image', icon]]);
+
+  const updatedIcon = context.providerTrayIcons.custom = { image: 2 };
+  context.updateTrayDisplay();
+  assert.deepEqual(calls.at(-1), ['image', updatedIcon]);
+
+  installTray();
+  context.updateTrayDisplay();
+  assert.deepEqual(calls.slice(-2), [['title', ''], ['image', updatedIcon]]);
 });
 
 test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', () => {

@@ -1,12 +1,13 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { createNotchController, springState, springDuration, NOTCH_SPRINGS, normalizeNotchHoverAction, normalizeNotchHoverDelay, SCROLL_GESTURE_GAP_MS } = require('../../src/electron/notch/controller');
+const { createNotchController, springState, springDuration, NOTCH_SPRINGS, SCROLL_GESTURE_GAP_MS } = require('../../src/electron/notch/controller');
 const { NOTCH_METRICS, notchCanvasBounds, notchGeometry, notchMaxHeight, notchBounds, notchCommands, translateCommands, interpolateCommands } = require('../../src/electron/notch/geometry');
 const { buildNotchData: projectNotchData, notchSummaryMode, summaryLayout } = require('../../src/electron/notch/data');
 const { NOTCH_PANEL_STAT_ITEMS, notchLimitItems, notchPanelItems, notchWeek } = require('../../src/electron/notch/panel');
@@ -19,15 +20,15 @@ function buildNotchData(stats, cells, settings, options) {
 }
 const { EDGE_DOCK_TIMING, EDGE_DOCK_METRICS } = require('../../src/electron/edgeDock/geometry');
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
-const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+const { buildEdgeDockCells, createEdgeDockCellBuilder } = require('../../src/electron/renderer/edgeDock/presentation');
 const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
 const trayLayout = require('../../src/shared/trayLayout');
-const { parseBoolean } = require('../../src/shared/limits/collector');
+const { normalizeNotchPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
 
 const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const configuredDockItemsSource = mainSource.slice(mainSource.indexOf('function configuredDockItemLists('), mainSource.indexOf('function edgeDockShowsLiveRate('));
 const dockForecastSource = configuredDockItemsSource
-  + mainSource.slice(mainSource.indexOf('const EDGE_DOCK_FORECAST_REFRESH_MS'), mainSource.indexOf('function edgeDockCellsFor('));
+  + mainSource.slice(mainSource.indexOf('const EDGE_DOCK_FORECAST_REFRESH_MS'), mainSource.indexOf('function createDockProjection('));
 
 const display = { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1470, height: 956 }, workArea: { x: 0, y: 33, width: 1470, height: 923 } };
 const native = { displayId: 1, frame: { origin: { x: 0, y: 0 }, size: { width: 1470, height: 956 } }, safeTop: 32,
@@ -350,21 +351,21 @@ test('top-only real provider projection updates while the side controller is abs
   const settings = { edgeDockEnabled: false, notchEnabled: true, limitProviders: 'codex', trayContent: 'tokens' };
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = main.indexOf('function updateEdgeDockCells(');
-  const code = main.slice(start, main.indexOf('\n// Hand cells', start))
-    + main.slice(main.indexOf('function pushNotchCells('), main.indexOf('// The soonest moment any sessions cell'));
+  const code = main.slice(start, main.indexOf('\nconst dockSessionExpiry =', start))
+    + main.slice(main.indexOf('function pushNotchCells('), main.indexOf('function ensureEdgeDockController('));
   const update = vm.runInNewContext(`${code}; updateEdgeDockCells`, {
     desktopQuotaStats: s => s, edgeDockController: null, notchController: controller, pluginRuntime: null,
     updateDesktopLiveRate() {}, edgeDockStats: () => null, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
     notchPanelItems, notchWeek, notchHistory: { read: () => null }, hubModeGeneration: 0,
-    settings: {}, scheduleSessionExpiry() {}, notchLastCells: [],
-    edgeDockCellsFor: (value) => buildEdgeDockCells(value, { limitProviders: 'codex' }),
-    notchDataFor: (value, cells) => buildNotchData(value, cells, settings),
-    pushEdgeDockCells() { assert.fail('side is disabled'); }
+    settings, dockSessionExpiry: { schedule() {} },
+    createDockProjection: value => ({ stats: value, options: settings, buildCells: createEdgeDockCellBuilder(value) }),
+    notchDataFor: (value, cells) => buildNotchData(value, cells, settings)
   });
   update(input);
   const open = windows[0];
   assert.equal(last(open).cells[0].accounts[0].record.windows[0].remainingPercent, 67);
-  assert.equal(last(open).cells[0].showSessions, true, 'provider details follow the existing sessions preference');
+  assert.equal(last(open).cells[0].showSessions, false, 'the panel gives sessions their own page');
+  assert.ok(last(open).cells.some(cell => cell.metric === 'sessions'));
   input.limits.providers[0].windows[0].remainingPercent = 55;
   update(input);
   assert.equal(last(open).cells[0].accounts[0].record.windows[0].remainingPercent, 55);
@@ -766,7 +767,7 @@ test('top rate toggle accepts only its own shell and removes its listener on dis
 
 test('the desktop rate remains active for the top dock with the side dock disabled', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const code = source.slice(source.indexOf('const DESKTOP_LIVE_RATE_ACTIVE_MS'), source.indexOf('// Only ranges without a matching local snapshot'));
+  const code = source.slice(source.indexOf('const projectDesktopLiveRates ='), source.indexOf('// Only ranges without a matching local snapshot'));
   let now = 1000;
   class Clock extends Date { static now() { return now; } }
   const context = {
@@ -774,7 +775,7 @@ test('the desktop rate remains active for the top dock with the side dock disabl
     process: { platform: 'darwin' }, mode: 'local', hubModeGeneration: 0, Date: Clock,
     dashboardWindow: null, dashboardStatsPushWanted: () => false,
     notchLimitItems: () => [], NOTCH_PANEL_STAT_ITEMS: [{ type: 'stat', metric: 'liveRate' }],
-    tokenRateApi: require('../../src/electron/renderer/tokenRatePresentation'),
+    createDesktopLiveRates: require('../../src/electron/liveRate/desktopLiveRates.mts').createDesktopLiveRates,
     electronPresentationStats: stats => stats,
     setTimeout: () => 42, clearTimeout() {}
   };
@@ -814,35 +815,37 @@ test('panel height caps use current work area without stretching or double scali
 
 test('top and side reuse projection with independent ordered selections', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const fn = source.slice(source.indexOf('function edgeDockCellsFor('), source.indexOf('function updateEdgeDockCells('));
+  const fn = source.slice(source.indexOf('function createDockProjection('), source.indexOf('function updateEdgeDockCells('));
   const settings = { edgeDockItems: [{ type: 'stat', metric: 'today' }], notchItems: [{ type: 'stat', metric: 'sessions', groupBy: 'client' }] };
-  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, buildEdgeDockCells, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, desktopLiveRate: { sample: null, history: [] } };
+  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, createEdgeDockCellBuilder, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, desktopLiveRate: { sample: null, history: [] } };
   vm.createContext(context);vm.runInContext(fn, context);
-  assert.equal(context.edgeDockCellsFor(stats())[0].id, 'stat:today');
-  assert.equal(context.edgeDockCellsFor(stats(), settings.notchItems)[0].id, 'stat:sessions');
-  settings.notchItems = [];assert.equal(context.edgeDockCellsFor(stats(), settings.notchItems).length, 0);
-  assert.equal(context.edgeDockCellsFor(stats())[0].id, 'stat:today');
+  const { buildCells, options } = context.createDockProjection(stats());
+  assert.equal(buildCells(options)[0].id, 'stat:today');
+  assert.equal(buildCells({ ...options, items: settings.notchItems })[0].id, 'stat:sessions');
+  settings.notchItems = [];
+  assert.equal(buildCells({ ...options, items: settings.notchItems }).length, 0);
+  assert.equal(buildCells(options)[0].id, 'stat:today');
   const failure = { limits: { providers: [{ provider: 'codex', status: 'unauthorized', accountKey: 'failed', windows: [] }] } };
   const items = [{ type: 'limit', provider: 'codex' }];
-  assert.equal(context.edgeDockCellsFor(failure, items)[0].accounts.length, 1, 'a side card with nothing else still names the failure');
+  assert.equal(context.createDockProjection(failure).buildCells({ items })[0].accounts.length, 1, 'a side card with nothing else still names the failure');
   const mixed = { limits: { providers: [{ provider: 'codex', status: 'ok', accountKey: 'ok', windows: [{ kind: 'session', remainingPercent: 50 }] }, ...failure.limits.providers] } };
-  assert.equal(context.edgeDockCellsFor(mixed, items)[0].accounts.length, 1);
-  assert.equal(context.edgeDockCellsFor(mixed, items, { includeUnavailableAccounts: true })[0].accounts.length, 2);
+  const both = context.createDockProjection(mixed);
+  assert.equal(both.buildCells({ items })[0].accounts.length, 1);
+  assert.equal(both.buildCells({ items, includeUnavailableAccounts: true })[0].accounts.length, 2);
 });
 
 
-test('top-only independent session item schedules a main-process re-projection at expiry', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('function edgeDockNextSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
-  const input = stats();
-  const cells = buildEdgeDockCells(input, { items: [{ type: 'stat', metric: 'sessions' }] });
-  let wake, delay;
-  const context = { Date, edgeDockSessionExpiryTimer: null, EDGE_DOCK_EXPIRY_FLOOR_MS: 1000, edgeDockLastCells: [], notchLastCells: cells, edgeDockController: null, notchController: { isRunning: () => true }, setTimeout: (callback, ms) => { wake = callback;delay = ms;return 1; }, clearTimeout() {}, latestStats: input, electronPresentationStats: (s) => s, repaintDockSurfaces: () => assert.equal(input.periods.today.totalTokens, 100) };
-  vm.runInNewContext(`${source}; scheduleSessionExpiry();`, context);
-  assert.ok(delay > 590000 && delay <= 601000);
-  wake();
+test('top-only independent session item schedules a main-process re-projection at expiry', t => {
+  const { createDockSessionExpiry } = require('../../src/electron/edgeDock/sessionExpiry.mts');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const cells = buildEdgeDockCells(stats(), { items: [{ type: 'stat', metric: 'sessions' }] });
+  const repaint = t.mock.fn();
+  createDockSessionExpiry(repaint).schedule(Date.now(), { notch: cells });
+  t.mock.timers.tick(590000);
+  assert.equal(repaint.mock.callCount(), 0);
+  t.mock.timers.tick(11000);
+  assert.equal(repaint.mock.callCount(), 1);
 });
-
 
 test('summary icon reuses the provider headline and sessions independently of selected top items', () => {
   const input = stats();
@@ -1515,22 +1518,14 @@ test('quiet mode respects its switch, pointer drag guard, focused own full-scree
 });
 
 test('Notch visibility and refresh settings preserve defaults and explicit switches', () => {
-  const start = mainSource.indexOf('    notchEnabled:', mainSource.indexOf('function defaultSettings('));
-  const defaultsSource = mainSource.slice(start, mainSource.indexOf('    edgeDockEnabled:', start));
-  const defaults = vm.runInNewContext(`({${defaultsSource}})`, { createDefaultTrayLayout: trayLayout.createDefaultTrayLayout });
+  const defaults = desktopSettings();
   assert.equal(defaults.notchStyle, 'inherit');
   assert.equal(defaults.notchHideSummaryInFullScreen, true);
   assert.equal('notchAvoidMenuBar' in defaults, false);
   assert.equal(defaults.notchRefreshEnabled, false);
-  const loadedSource = mainSource.slice(mainSource.indexOf('    merged.notchHaptic ='), mainSource.indexOf('    merged.notchSummaryMode ='));
-  const patchStart = mainSource.indexOf('      notchHaptic: parseBoolean(');
-  const patchSource = mainSource.slice(patchStart, mainSource.indexOf('      notchSummaryMode:', patchStart));
   for (const [hide, refresh] of [[undefined, undefined], [false, true], [true, false]]) {
-    const merged = { notchHideSummaryInFullScreen: hide, notchRefreshEnabled: refresh };
-    const context = { merged, patch: { ...merged }, settings: defaults, parseBoolean };
-    vm.runInNewContext(loadedSource, context);
-    const patched = vm.runInNewContext(`({${patchSource}})`, context);
-    for (const result of [merged, patched]) {
+    const input = { notchHideSummaryInFullScreen: hide, notchRefreshEnabled: refresh };
+    for (const result of [normalizeNotchPreferences(input), normalizeNotchPreferences(defaults, input)]) {
       assert.equal(result.notchHideSummaryInFullScreen, hide ?? true);
       assert.equal('notchAvoidMenuBar' in result, false);
       assert.equal(result.notchRefreshEnabled, refresh ?? false);
@@ -2332,6 +2327,25 @@ test('identical data and size reports do not repeat native visibility or panel p
 });
 
 
+test('a missing summary icon shares the panel grouping without changing which accounts it shows', t => {
+  const input = stats();
+  const icon = trayLayout.createTrayLayoutItem('providerIcon');
+  icon.source.provider = 'codex';
+  const settings = { notchSummaryMode: 'custom', notchCustomLayout: { version: trayLayout.VERSION, items: [icon] } };
+  const items = [{ type: 'stat', metric: 'sessions' }];
+  const nowMs = Date.now();
+  const expected = buildNotchData(input, buildEdgeDockCells(input, { items }), settings, { nowMs });
+  const group = t.mock.method(require('../../src/electron/renderer/sessionRows'), 'groupSessionRows');
+  const buildCells = createEdgeDockCellBuilder(input);
+  buildCells({ items: [{ type: 'stat', metric: 'today' }] });
+  assert.equal(group.mock.callCount(), 0, 'usage totals need no session rows');
+  const cells = buildCells({ items, includeUnavailableAccounts: true });
+  const shared = buildNotchData(input, cells, settings, { buildCells, nowMs });
+  assert.equal(group.mock.callCount(), 1);
+  assert.equal(shared.summary.items[0].providerCell.provider, 'codex');
+  assert.deepEqual(structuredClone(shared), expected);
+});
+
 test('summary icons reuse configured provider projections and only build missing providers', (t) => {
   const presentation = require('../../src/electron/renderer/edgeDock/presentation');
   const original = presentation.buildEdgeDockCells;
@@ -3001,25 +3015,15 @@ test('notch springs settle on target, overshoot only when opening and carry velo
 });
 
 test('Notch hover, haptic and blur settings default and normalize in both settings paths', () => {
-  const start = mainSource.indexOf('    notchEnabled:', mainSource.indexOf('function defaultSettings('));
-  const defaults = vm.runInNewContext(`({${mainSource.slice(start, mainSource.indexOf('    edgeDockEnabled:', start))}})`, { createDefaultTrayLayout: trayLayout.createDefaultTrayLayout });
+  const defaults = desktopSettings();
   assert.deepEqual([defaults.notchHoverAction, defaults.notchHoverDelay, defaults.notchHaptic, defaults.notchProgressiveBlur, defaults.notchSwipeGestures], ['peek', 0, true, true, true]);
   assert.equal('notchExpandOnApproach' in defaults, false);
-  const loadedStart = mainSource.indexOf('    merged.notchHoverAction =');
-  const loadedSource = mainSource.slice(loadedStart, mainSource.indexOf('    merged.notchSummaryMode =', loadedStart));
-  const patchStart = mainSource.indexOf('      notchHoverAction: normalizeNotchHoverAction(');
-  const patchSource = mainSource.slice(patchStart, mainSource.indexOf('      notchSummaryMode:', patchStart));
-  const helpers = { parseBoolean, normalizeNotchHoverAction, normalizeNotchHoverDelay };
   for (const [input, expected] of [
     [{}, ['peek', 0, true, true, true]],
     [{ notchHoverAction: 'open', notchHoverDelay: 340, notchHaptic: false, notchProgressiveBlur: false, notchSwipeGestures: false }, ['open', 300, false, false, false]],
     [{ notchHoverAction: 'hover', notchHoverDelay: 5000, notchHaptic: 'maybe', notchProgressiveBlur: 'maybe' }, ['peek', 0, true, true, true]]
   ]) {
-    const merged = { ...input };
-    const context = { merged, patch: { ...input }, settings: defaults, ...helpers };
-    vm.runInNewContext(loadedSource, context);
-    const patched = vm.runInNewContext(`({${patchSource}})`, context);
-    for (const result of [merged, patched]) {
+    for (const result of [normalizeNotchPreferences(input), normalizeNotchPreferences(defaults, input)]) {
       assert.deepEqual([result.notchHoverAction, result.notchHoverDelay, result.notchHaptic, result.notchProgressiveBlur, result.notchSwipeGestures], expected);
     }
   }
@@ -3504,7 +3508,9 @@ test('visible collapsed Notch summary owns demand independently of the hidden pa
   const { runtimeFixture } = require('../helpers/trustedPlugin');
   const tick = () => new Promise(setImmediate);
   let runtime;
-  const n = fixture(t, {}, { onWebSurfaceChanged: () => runtime?.refreshSurfaces() });
+  // The pointer stays over the entry after dismissal. A hover-open poll
+  // would reopen the panel and legitimately reacquire its plugin demand.
+  const n = fixture(t, { notchHoverAction: 'peek' }, { onWebSurfaceChanged: () => runtime?.refreshSurfaces() });
   const win = notchWindow(n);
   const scope = () => n.controller.webSurface(win.webContents);
   const summary = { items: [{ type: 'text', id: 'summary', text: 'Visible', available: true }] };
@@ -3538,7 +3544,9 @@ test('visible collapsed Notch summary owns demand independently of the hidden pa
   assert.equal(scope().visible, true);
   assert.equal(runtime.manager.backendCount(), 1, 'expanded panel resumes');
   n.controller.setData({ cells: [], summary, panel: {} });
-  n.ipcMain.emit('topNotch:dismiss', { sender: win.webContents }); await tick();
+  n.ipcMain.emit('topNotch:dismiss', { sender: win.webContents });
+  n.controller.poll(Date.now()); await tick();
+  assert.equal(scope().visible, false);
   assert.equal(scope().summaryVisible, true);
   assert.equal(runtime.manager.backendCount(), 0, 'collapse never retains panel-only demand');
 });

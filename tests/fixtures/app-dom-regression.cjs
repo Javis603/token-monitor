@@ -1,4 +1,4 @@
-/* global state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
+/* global rowNumberAnimations, settleRowNumberAnimations, setBreakdown, KeyboardEvent, render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
 'use strict';
 (async () => {
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
@@ -89,7 +89,75 @@
   await new Promise(resolve => setTimeout(resolve, 200));
   assert(await historyCount() === opens, 'a newly inserted balance disclosure suppresses its retained row history timer');
   mimoRow.dispatchEvent(new PointerEvent('pointerleave'));
-  state.breakdown = 'session';
+
+  const initialStats = state.stats;
+  function setModels(models) {
+    const today = { ...initialStats.periods.today, models, modelCosts: {}, sessions: {}, totalTokens: 100 };
+    state.stats = { ...initialStats, periods: { ...initialStats.periods, today } };
+  }
+  setModels({ 'demo-alpha': 60, 'demo-beta': 40 });
+  setBreakdown('model');
+  render();
+  els.sessionSearchToggle.click();
+  const search = els.sessionSearchInput;
+  const searchModels = query => {
+    search.value = query;
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const modelList = state.searchRowsCache;
+  assert(modelList?.breakdown === 'model', 'opening Models search prepares the list');
+  searchModels('ALPHA');
+  assert(els.breakdown.querySelector('.row-title')?.textContent === 'demo-alpha', 'model search ignores case');
+  searchModels('nothing-matches');
+  els.breakdown.querySelector('.session-search-empty-clear').click();
+  assert(document.activeElement === search && !search.value, 'empty result action clears and refocuses search');
+  assert(state.searchRowsCache === modelList, 'filtering and clearing reuse the model list');
+  setModels({ 'new-model': 100 });
+  searchModels('new-model');
+  assert(els.breakdown.querySelector('.row-title')?.textContent === 'new-model', 'typing after a stats push uses fresh rows');
+  // Fixed-range history can replace just one period before the scheduled repaint.
+  state.stats.periods.today = { ...state.stats.periods.today, models: { 'revised-model': 100 } };
+  searchModels('revised-model');
+  assert(els.breakdown.querySelector('.row-title')?.textContent === 'revised-model', 'a replaced period invalidates the model list');
+  const escape = () => search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  escape();
+  assert(!search.value && document.activeElement === search, 'first Escape clears the query');
+  escape();
+  assert(els.sessionSearchHost.inert && document.activeElement === els.sessionSearchToggle, 'second Escape closes search');
+  assert(!state.searchRowsCache, 'closing model search releases the list');
+
+  // Session navigation reuses the projected rows until a new snapshot arrives.
+  const sessions = {};
+  for (let i = 0; i < 204; i++) {
+    const client = i % 2 ? 'claude' : 'codex';
+    sessions[client + ':' + i] = { client, sessionId: String(i), title: 'Test ' + i, totalTokens: 1,
+      models: { 'gpt-5': 1 }, lastUsedAt: new Date(1700000000000 - i * 1000).toISOString() };
+  }
+  const listPeriod = { ...initialStats.periods.today, sessions, clients: { claude: 102, codex: 102 }, totalTokens: 204 };
+  state.stats = { ...initialStats, periods: { ...initialStats.periods, today: listPeriod } };
+  setBreakdown('session');
+  render();
+  const list = state.searchRowsCache;
+  const next = els.sessionPagerHost.querySelector('.session-page-next');
+  next.click();
+  assert(state.sessionPage === 1 && els.breakdown.querySelector('.row')?.dataset.key === 'session:codex:100', 'second page starts with the next session');
+  const tool = id => els.sessionToolFilterItems.querySelector('[data-client="' + id + '"]');
+  els.breakdown.scrollTop = 50;
+  tool('codex').focus();
+  tool('codex').click();
+  assert(state.sessionPage === 0 && els.breakdown.scrollTop === 0, 'tool switch resets pagination and scroll');
+  assert(document.activeElement === tool('codex') && tool('codex').getAttribute('aria-pressed') === 'true', 'selected tool retains focus');
+  assert(els.sessionToolSubtotalTokens.textContent === '102', 'subtotal covers every matching session');
+  next.click();
+  assert(next.disabled && els.breakdown.querySelectorAll('.row').length === 2, 'last page reflects the active tool');
+  assert(list && list === state.searchRowsCache, 'tool switches and paging reuse the same session list');
+  state.stats = { ...initialStats, periods: { ...initialStats.periods, today: { ...listPeriod,
+    sessions: { 'claude:1': sessions['claude:1'] }, totalTokens: 1, clients: { claude: 1 } } } };
+  els.sessionPagerHost.querySelector('.session-page-previous').click();
+  assert(!state.sessionToolFilter && els.sessionToolSubtotal.classList.contains('hidden'), 'a fresh snapshot drops an unavailable tool');
+  assert(els.breakdown.querySelector('.row')?.dataset.key === 'session:claude:1', 'navigation cannot bring back stale sessions');
+
+  state.stats = initialStats;
   const untitled = { client: 'codex', sessionId: 'project-test', projectLabel: 'Token Monitor',
     totalTokens: 100, models: { 'gpt-5': 100 }, messageCount: 2 };
   state.stats.periods.today.sessions = { 'codex:project-test': untitled };
@@ -99,6 +167,36 @@
   const projectId = projectRow.querySelector('.row-detail');
   assert(projectRow.querySelector('.row-title').textContent === 'Token Monitor', 'untitled session uses the project name');
   assert(!projectId.classList.contains('hidden') && projectId.textContent === 'project-test', 'project-labelled row retains its visible session ID');
+
+  // A metadata repaint can land between two usage updates in the same frame.
+  const [projectData] = sessionRowsForPeriod(state.stats.periods.today);
+  const savedSettings = state.settings;
+  state.settings = { ...savedSettings, reduceMotion: 'off', tokenNumberAnimation: 'count' };
+  const reading = projectRow.querySelector('.row-value');
+  renderRows([{ ...projectData, value: 160 }]);
+  const counter = rowNumberAnimations.get(reading);
+  assert(counter && reading.textContent === '100', 'Count begins at the previous value');
+  renderRows([{ ...projectData, value: 160, detail: 'updated detail' }]);
+  assert(rowNumberAnimations.get(reading) === counter, 'a metadata repaint keeps the current Count');
+  renderRows([{ ...projectData, value: 310 }]);
+  assert(reading.textContent === '100', 'retargeting before the next frame keeps the visible value');
+  settleRowNumberAnimations();
+  assert(reading.textContent === '310', 'the replacement Count settles on the new value');
+  state.settings = savedSettings;
+  renderRows([projectData]);
+
+  // Reduced motion allows manual horizontal scrolling. A changed reading
+  // starts at the beginning while an unchanged one keeps its scroll position.
+  const longId = 'project-test-'.repeat(12);
+  renderRows([{ ...projectData, detail: longId }]);
+  projectId.scrollLeft = 40;
+  assert(projectId.scrollLeft > 0, 'a long session ID can be scrolled manually');
+  renderRows([{ ...projectData, detail: longId, value: 101 }]);
+  assert(projectId.scrollLeft > 0, 'a token update keeps the manual reading position');
+  renderRows([{ ...projectData, detail: longId + 'changed' }]);
+  assert(projectId.scrollLeft === 0 && projectId.classList.contains('has-overflow-fade'), 'changed text resets before measuring the fade');
+  renderRows([projectData]);
+  assert(!projectId.classList.contains('has-overflow-fade'), 'a short ID clears the fade');
   projectRow.click();
   assert(els.sessionDetailHead.querySelector('.detail-heading')?.textContent === 'Codex · gpt-5', 'Details retains the tool/model heading');
   state.openSession = null;
@@ -137,7 +235,7 @@
     const before = modelPopover.textContent;
     raw.models['gpt-5-mini'] += 1000; raw.totalTokens += 1000;
     state.stats = { ...state.stats, periods: { ...state.stats.periods, today: { ...state.stats.periods.today, sessions: { 'codex:test': { ...raw, models: { ...raw.models } } } } } };
-    state.sessionRowsCache = null;
+    state.searchRowsCache = null;
     renderRows(sessionRowsForPeriod(state.stats.periods.today));
     assert(els.breakdown.querySelector('[data-key]') === row, 'session list row identity');
     assert(row.querySelector('.session-models') === model, 'session metadata identity');
@@ -199,5 +297,49 @@
     assert(document.activeElement === spark && trendTooltip.dataset.visible === 'true', 'Trends focus and tooltip survive pushes');
     assert(trendTooltip.textContent !== before, 'Trends reading updates while focused');
   }
-  return 'PASS actual App Limits, Sessions list, review groups, transcript and Trends DOM retention';
+  // Use the real widget, including its editor sheet and the renderer script order.
+  state.openSession = null;
+  state.breakdown = 'subscriptions';
+  const records = Array.from({ length: 16 }, (_, i) => ({
+    id: 'fixture-' + i, provider: 'codex', bindingMode: 'none', customAccountName: 'Account ' + i,
+    planName: 'Pro', interval: 'month', amountMinor: 2000, currency: 'USD', startDate: '2025-01-05',
+    note: 'Original ' + i
+  }));
+  state.settings.subscriptions = records;
+  render();
+  await settle();
+  const panel = els.subscriptionsPanel;
+  const account = () => panel.querySelector('.subs-acc[data-key="fixture-3"]');
+  assert(account() && els.subscriptionTotalPanel.querySelector('.subs-amount-value'), 'subscription page loaded');
+  assert(renderHomeSubscriptionsModule().querySelector('.subs-row'), 'Home subscription module loaded');
+  account().focus({ preventScroll: true });
+  panel.scrollTop = 80;
+  const position = panel.scrollTop;
+  assert(position > 0, 'subscription panel scrolls');
+  renderSubscriptionsPanel();
+  assert(document.activeElement === account() && panel.scrollTop === position, 'subscription focus and scroll survive repaint');
+  account().click();
+  await settle();
+  els.subscriptionEditorHost.querySelector('.subs-editor-primary:not(.hidden)').click();
+  await settle();
+  const note = [...els.subscriptionEditorHost.querySelectorAll('input')].find(input => input.value === 'Original 3');
+  assert(note && els.subscriptionAddDetails.matches(':popover-open'), 'record opens its own editor');
+  note.value = 'Unsaved change';
+  note.focus();
+  assert(document.activeElement === note, 'note field takes focus in edit mode');
+  note.setSelectionRange(2, 7);
+  const base = state.subscriptionFormBase;
+  state.settings.subscriptions = records.map(item => ({ ...item, amountMinor: 3000 }));
+  render();
+  assert(document.activeElement === note && note.value === 'Unsaved change', 'background render preserves the draft');
+  assert(note.selectionStart === 2 && note.selectionEnd === 7 && state.subscriptionFormBase === base, 'selection and write base stay with the editor');
+  els.subscriptionCloseEditor.click();
+  await settle();
+  assert(!els.subscriptionAddDetails.matches(':popover-open'), 'sheet closed');
+  account().focus({ preventScroll: true });
+  state.settings.subscriptions = [];
+  renderSubscriptionsPanel();
+  assert(document.activeElement === panel.querySelector('.home-empty-action'), 'clearing the list returns focus to Add');
+  assert(renderHomeSubscriptionsModule() === null, 'empty subscriptions take no Home space');
+  return 'PASS actual App Limits, Sessions list, review groups, transcript, Trends and Subscriptions DOM retention';
 })()

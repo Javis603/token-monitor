@@ -12,13 +12,13 @@ const { projectModelAliasStats } = require('../../src/electron/modelAliasPresent
 
 function liveRateFixture(settings) {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('const DESKTOP_LIVE_RATE_ACTIVE_MS'), main.indexOf('// Only ranges without a matching local snapshot'));
+  const source = main.slice(main.indexOf('const projectDesktopLiveRates ='), main.indexOf('// Only ranges without a matching local snapshot'));
   let now = 1000;
   let pending;
   const pushes = [];
   class Clock extends Date { static now() { return now; } }
   const context = vm.createContext({
-    tokenRateApi: { ...tokenRateApi, createLiveTokenRateHistory: () => tokenRateApi.createLiveTokenRateHistory({ now: Clock.now }) },
+    createDesktopLiveRates: require('../../src/electron/liveRate/desktopLiveRates.mts').createDesktopLiveRates,
     settings, dashboardWindow: null, dashboardWindowReady: false,
     mode: 'local', hubModeGeneration: 0, process, Date: Clock,
     setTimeout(callback, delay) { pending = { callback, at: now + delay }; return pending; },
@@ -64,6 +64,7 @@ test('the footer and dock share a sample and history as surfaces and sources cha
   assert.equal(observe(100, 1000, 1000).sample, null);
   setNow(2000);
   assert.equal(observe(132, 2000, 2000).sample.speed, 32);
+  assert.equal(fixture.expiration(), 2000 + 8000 + 20, 'the main timer and tracker use the same clock');
   assert.equal(pushes.length, 0, 'the dock can collect its chart while the footer is off');
   context.settings.showLiveTokenRate = true;
   observe(132, 2000, 2000);
@@ -252,29 +253,34 @@ test('a one-machine synced Dashboard reuses the existing This device reading', (
   assert.equal(velocity.points.length, 1);
 });
 
-test('local live rate starts a fresh baseline when the device replaces the aggregate fallback', () => {
+test('a local restart stays idle through provisional usage and counts the first new turn', () => {
   const fixture = liveRateFixture({ showLiveTokenRate: true, hubMode: 'local', deviceId: 'a' });
-  const { snapshot, tick } = fixture;
-  function publish(output, duration, hasDevice = false) {
-    const today = { timedTokens: output * 10, timedOutputTokens: output, timedDurationMs: duration };
-    const periods = { today };
-    fixture.update({ periods, devices: hasDevice ? [{ deviceId: 'a', periods }] : [] });
+  const { snapshot, pushes, tick } = fixture;
+  function publish(totalTokens, output, timed, duration, pending = false) {
+    const periods = { today: {
+      totalTokens, timedOutputTokens: output, timedTokens: timed, timedDurationMs: duration
+    } };
+    fixture.update({
+      nativeRangesPending: pending,
+      devices: [{ deviceId: 'a', trackedClients: ['claude', 'codex'], periods }],
+      periods
+    });
   }
 
-  publish(100, 1000);
+  publish(600, 0, 0, 0, true);
   tick();
-  publish(140, 2000);
-  assert.equal(snapshot().sample.speed, 40);
-  assert.equal(snapshot().history.length, 1);
-
+  publish(600, 100, 350, 6000, true);
+  assert.equal(snapshot().sample, null, 'first-scan preview must not replay the existing timed turns');
   tick();
-  publish(340, 3000, true);
-  assert.equal(snapshot().sample, null, 'a device record with higher counters does not generate a startup spike');
+  publish(600, 100, 350, 6000);
+  assert.equal(snapshot().sample, null, 'the completed scan sets the baseline');
   assert.equal(snapshot().history.length, 0);
+  assert.ok(pushes.every(({ reading }) => reading.sample === null));
 
   tick();
-  publish(400, 4000, true);
-  assert.equal(snapshot().sample.speed, 60);
+  publish(740, 140, 490, 8000);
+  assert.equal(snapshot().sample.speed, 20);
+  assert.equal(snapshot().sample.burn, 4200);
   assert.equal(snapshot().history.length, 1);
 });
 
@@ -379,6 +385,7 @@ test('sparse rate charts form one consistent line with one endpoint', () => {
   assert.match(svg.attributes['aria-label'], /tok\/s/);
   const dots = svg.children.filter(child => child.tag === 'circle');
   assert.equal(dots.length, 1, 'isolated old readings must not become a scatter plot');
+  assert.equal(dots[0].attributes.r, '2.3', 'the resting radius matches both ends of the pulse');
   assert.equal(Number(dots[0].attributes.cx), 144, 'the latest sample ends at the right edge');
   const paths = svg.children.filter(child => child.tag === 'path');
   assert.equal(paths.length, 2, 'a baseline and a single continuous plot');
@@ -386,4 +393,191 @@ test('sparse rate charts form one consistent line with one endpoint', () => {
   const empty = render([], 'burn');
   assert.match(empty.attributes['aria-label'], /TPM/);
   assert.equal(empty.children.length, 1, 'an empty chart has only the baseline');
+});
+
+test('live rate card joins observed readings and holds the last point while waiting', async () => {
+  const { render } = require('../../src/electron/renderer/liveRateCard');
+  const node = () => ({
+    ownerDocument: document, dataset: {}, classList: { toggle() {} },
+    append() {}, replaceChildren() {}, setAttribute() {}
+  });
+  const document = { createElement: node, createElementNS: node };
+  const animations = [];
+  /** @type {Array<{ frames: Keyframe[], timing: number | KeyframeAnimationOptions, cancelled?: boolean }>} */
+  const pulses = [];
+  const svg = { querySelector: () => ({
+    setAttribute() {},
+    /** @param {Keyframe[]} frames @param {number | KeyframeAnimationOptions} timing */
+    animate(frames, timing) {
+      const animation = { frames, timing,
+        cancel() { this.cancelled = true; } };
+      if (frames[0].r) pulses.push(animation);
+      else animations.push(animation);
+      return animation;
+    }
+  }) };
+  /** @param {Array<[at: number, speed: number]>} values
+   * @param {boolean} [animate] @param {boolean} [live] @param {number} [age] */
+  const draw = async (values, animate = true, live = true, age = 0) => {
+    render(node(), {
+      t: key => key, details: { mode: 'speed', live, entries: [] },
+      history: values.map(([at, speed]) => ({ at, speed, burn: speed * 60 })),
+      now: values.at(-1)[0] + age, resolve: () => svg, animate
+    });
+    await Promise.resolve();
+  };
+  const first = [[0, 10], [4000, 20], [8000, 10]];
+  await draw(first);
+  assert.equal(animations.length, 0, 'opening shows the latest observations immediately');
+  await draw(first, true, false, 8000);
+  assert.equal(animations.length, 0, 'the idle repaint does not extend the last reading');
+  assert.equal(pulses.length, 0, 'opening and waiting stay still');
+  const next = [...first, [12000, 20]];
+  await draw(next);
+  assert.equal(pulses.length, 1);
+  assert.deepEqual(pulses[0].timing, { duration: 480, easing: 'ease-in-out' });
+  assert.deepEqual(pulses[0].frames.map(frame => frame.r), ['2.3px', '3.55px', '2.3px']);
+  const [line, dot] = animations;
+  assert.equal(line.timing.duration, 500);
+  assert.match(line.frames[0].d, /M124.80,34.00 .*144.00,34.00 C144.00,34.00 144.00,34.00 144.00,34.00/);
+  assert.match(line.frames.at(-1).d, /M115.20,34.00 .*144.00,10.00/);
+  assert.deepEqual(dot.frames, [{ cy: '34px' }, { cy: '10px' }]);
+  await draw(next);
+  assert.equal(animations.length, 2, 'a duplicate reading does not restart the transition');
+  assert.equal(pulses.length, 1, 'duplicates do not restart the pulse');
+  line.currentTime = 250;
+  await draw([...next, [12250, 5]]);
+  assert.ok(line.cancelled && dot.cancelled && pulses[0].cancelled);
+  assert.equal(pulses.length, 2);
+  assert.deepEqual(animations[3].frames, [{ cy: '22px' }, { cy: '46px' }]);
+  await draw(first, false);
+  assert.ok(animations[2].cancelled && animations[3].cancelled && pulses[1].cancelled);
+  assert.equal(pulses.length, 2);
+  assert.equal(animations.length, 4, 'reduced motion stays still');
+  await draw(first, true, false, 38_000);
+  assert.equal(animations.length, 4, 'waiting does not animate the history');
+  await draw([...first, [46_000, 20]]);
+  assert.match(animations[4].frames[0].d, /M124.80,34.00 .*144.00,34.00/);
+  assert.match(animations[4].frames[1].d, /M33.60,34.00 .*52.80,34.00 C.*144.00,10.00/);
+  assert.equal(pulses.length, 3);
+  await draw([...first, [46_000, 20]], true, false);
+  assert.ok(pulses[2].cancelled, 'idle cancels a pulse even when the plot is unchanged');
+  assert.ok(animations[4].frames.every(frame => !frame.d.includes('H')), 'no horizontal hold across long gaps');
+  await draw([[1000, 10], [151000, 15]], false);
+  await draw([[1000, 10], [151000, 15], [301000, 20]]);
+  assert.match(animations.at(-2).frames.at(-1).d, /M0.00,34.00 .* 72.00,22.00 .* 144.00,10.00/,
+    'five minutes of samples still span the full chart');
+  const series = Array.from({ length: 60 }, (_, i) => [500000 + i * 3000, 10]);
+  await draw(series, false);
+  await draw([...series, [680000, 10]]);
+  assert.equal(pulses.length, 5, 'a new timestamp pulses even at the same speed');
+  assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 C.* 2.44,10.00 C/, 'retain the old left edge');
+  assert.match(animations.at(-2).frames[1].d, /M0.00,10.00 C0.00,10.00 0.00,10.00 0.00,10.00 /,
+    'the outgoing segment contracts into the new left edge');
+});
+
+test('interrupted live charts retain cubic controls, exit deadlines and the displayed playback position', () => {
+  const { updatePlot } = require('../../src/electron/renderer/liveRateCard');
+  const svg = {};
+  const path = { setAttribute() {}, animate(frames) { return { frames, cancel() {} }; } };
+  const initial = Array.from({ length: 60 }, (_, i) => ({ at: i * 3000, y: [40, 25][i] ?? 10 }));
+  const draw = (points, age = 0, opening = false) => {
+    const plot = { mode: 'speed', points };
+    updatePlot(svg, plot, { now: points.at(-1).at + age, live: true, animate: true, opening, path, circle: path });
+    return plot;
+  };
+  const append = (points, delta) => [...points.slice(1), { at: points.at(-1).at + delta, y: 20 }];
+  const coords = frame => frame.d.match(/-?[\d.]+/g).map(Number);
+  const first = draw(initial);
+  assert.equal(first.line, undefined);
+  const roll = draw(append(initial, 1000));
+  roll.line.currentTime = 250;
+  let plot = draw(append(roll.points, 250));
+  const [a, b] = roll.line.frames.map(coords);
+  const resumed = coords(plot.line.frames[0]);
+  a.forEach((v, i) => assert.ok(Math.abs((v + b[i]) / 2 - resumed[i]) < 0.006,
+    `coordinate ${i} must resume from the interpolated path`));
+  for (let i = 0; i < 100; i++) {
+    plot.line.currentTime = 250;
+    plot = draw(append(plot.points, 250));
+    assert.equal(plot.frames[0].vertices.length, 62, 'each exit finishes after its original 500 ms');
+  }
+  plot.line.currentTime = 750;
+  const settled = draw(append(plot.points, 750));
+  assert.equal(settled.frames[0].vertices.length, 61, 'completed exits stay retired after the transition');
+  const fresh = draw(initial, 0, true);
+  assert.equal(fresh.line, undefined);
+  const delayed = draw(append(initial, 3000), 250);
+  assert.equal(delayed.line.frames[0].offset, 0);
+  assert.match(delayed.line.frames[0].d, / 2.44,25.00 C/);
+  const opened = draw(initial, 250, true);
+  assert.equal(opened.line, undefined);
+  assert.equal(opened.frames[0].vertices.at(-1).x, 144);
+});
+
+test('Dashboard keeps its gradient and halo aligned with the scrolling rate chart', () => {
+  const { buildLiveVelocityModel } = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const js = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/dashboard/dashboard.js'), 'utf8');
+  const nodes = new Map();
+  const svg = { querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, {
+      attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); },
+      /** @param {Keyframe[]} frames @param {number | KeyframeAnimationOptions} timing */
+      animate(frames, timing) {
+        this.motion = { frames, timing, cancel() { this.cancelled = true; } };
+        return this.motion;
+      }
+    });
+    return nodes.get(selector);
+  } };
+  const state = { selectedDeviceId: 'all' };
+  let reduced = false;
+  const render = vm.runInNewContext(js.slice(js.indexOf('function renderVelocity('), js.indexOf('function formatQuotaWindowLabel(')) + 'renderVelocity', {
+    window: { TokenMonitorLiveRateCard: require('../../src/electron/renderer/liveRateCard') },
+    els: { velocity: {}, velocitySpark: { querySelector: () => svg } },
+    state, t: k => k, prefersReducedMotion: () => reduced, Date: { now: () => 301000 }
+  });
+  /** @param {number[]} rates @param {boolean} [idle] */
+  const draw = (rates, idle = false) => render({ velocity: buildLiveVelocityModel({
+    now: 301000, sample: { speed: 20, burn: 1200, idle },
+    rateSamples: rates.map((speed, i) => ({ at: 301000 - (rates.length - 1 - i) * 4000, speed, burn: speed * 60 }))
+  }) });
+  draw([10, 20]);
+  const line = svg.querySelector('.dash-velocity-line');
+  const area = svg.querySelector('.dash-velocity-area');
+  const dot = svg.querySelector('.dash-velocity-endpoint');
+  const halo = svg.querySelector('.dash-velocity-endpoint-halo');
+  assert.equal(line.motion, undefined);
+  assert.equal(dot.attrs['data-rate-motion'], 'live');
+  draw([10, 20, 15]);
+  assert.equal(area.motion.timing.duration, 500);
+  line.motion.frames.forEach((frame, i) => {
+    const fill = area.motion.frames[i];
+    assert.equal(fill.offset, frame.offset);
+    assert.equal(fill.easing, frame.easing);
+    assert.ok(fill.d.startsWith(frame.d.slice(0, -2) + ' V59'));
+  });
+  assert.deepEqual(halo.motion.frames, dot.motion.frames);
+  assert.equal(halo.attrs.opacity, '0.25');
+  const original = line.motion;
+  draw([10, 20, 15], true);
+  assert.equal(dot.attrs['data-rate-motion'], 'idle');
+  assert.equal(halo.attrs.opacity, '0');
+  assert.equal(line.motion, original);
+  state.selectedDeviceId = 'other';
+  draw([20, 10]);
+  assert.ok(original.cancelled);
+  assert.equal(dot.attrs.cy, '34.00', 'device changes do not interpolate between sources');
+  reduced = true;
+  draw([10, 20]);
+  assert.ok(area.motion.cancelled && halo.motion.cancelled);
+  assert.equal(dot.attrs['data-rate-motion'], 'off');
+  assert.match(line.attrs.d, /^M134\.40,34\.00 C/);
+  draw([10]);
+  assert.equal(area.attrs.d, '');
+  assert.equal(line.attrs.d, '');
+  assert.equal(dot.attrs.opacity, '1');
+  draw([]);
+  assert.equal(dot.attrs.opacity, '0');
+  assert.equal(halo.attrs.opacity, '0');
 });

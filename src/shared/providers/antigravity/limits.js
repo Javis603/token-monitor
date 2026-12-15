@@ -116,9 +116,11 @@ const RPC_SOURCE_BINDINGS_MAX_ENTRIES = 16;
 // A process kind can expose several sources across app restarts. Remember which
 // source produced each account's reading so an authentication rejection clears
 // only that reading, capped like the existing runtime identity caches.
-function commitAcceptedReading(input, row, providerRuntimeState) {
+function commitAcceptedReading(input, row, providerRuntimeState, deps = {}) {
   const { source, sourceDetail, accountKey } = row;
-  if (source !== 'rpc' || !sourceDetail || !accountKey || !Object.hasOwn(input, 'rpcSourceKey')) return;
+  if (source !== 'rpc' || !accountKey || !Object.hasOwn(input, 'rpcSourceKey')) return;
+  if (input.accountEmail) deps.onAntigravityLocalAccountObserved?.(input.accountEmail);
+  if (!sourceDetail) return;
   const sourceKey = input.rpcSourceKey;
   let bindings = providerRuntimeState.get(RPC_SOURCE_BINDINGS_STATE_KEY);
   if (!(bindings instanceof Map)) {

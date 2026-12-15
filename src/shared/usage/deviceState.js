@@ -94,6 +94,39 @@ function mergeUsagePart(previous, incoming, ownsSummary) {
   return next;
 }
 
+// Desktop readers can retain these periods for many limits publications.
+// Mark only trees we own and have frozen, never arbitrary caller-frozen input.
+const sharedPeriods = new WeakSet();
+
+function freezeTree(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  for (const key of Object.keys(value)) freezeTree(value[key]);
+}
+
+const accountingPeriods = new Set(['today', 'month', 'allTime']);
+const sharedViews = new Set(['nativeRanges', 'nativeSessions', 'nativeProjects', 'dailySessionPeriods']);
+
+function sharePeriods(usage) {
+  // Preserve field order for serialized uploads. Only the three accounting
+  // periods participate in the period normalization cache.
+  const copy = { ...usage };
+  const seen = new Map();
+  for (const [name, value] of Object.entries(usage)) {
+    if (accountingPeriods.has(name)) {
+      if (value && typeof value === 'object') {
+        freezeTree(value);
+        sharedPeriods.add(value);
+      }
+    } else if (sharedViews.has(name)) {
+      freezeTree(value);
+    } else {
+      copy[name] = cloneValue(value, seen);
+    }
+  }
+  return copy;
+}
+
 function createDeviceState(options = {}) {
   const epoch = options.epoch ?? 0;
   const envelope = normalizedEnvelope(options.envelope);
@@ -119,20 +152,18 @@ function createDeviceState(options = {}) {
     return !hasOwn(meta, 'epoch') || meta.epoch === epoch;
   }
 
-  function recordFrom(parts) {
-    const record = { ...cloneValue(materializeActivity(parts.usagePart)), ...cloneValue(envelope) };
+  function recordFrom(parts, copyUsage = cloneValue) {
+    const record = { ...copyUsage(materializeActivity(parts.usagePart)), ...cloneValue(envelope) };
     if (parts.limitsPart !== undefined) record.limits = cloneValue(parts.limitsPart);
     return record;
   }
 
-  // One copy per publish. Every tick lands here, limits-only updates included,
-  // and on a long history the record runs to megabytes, so each extra
-  // defensive copy was a measurable stall on the main process. The observer and
-  // the caller share that one copy; neither can reach the parts behind it.
+  // Snapshots and cold previews stay detached even for read-only consumers.
+  const copyPublishedUsage = options.readOnlyPeriods === true ? sharePeriods : cloneValue;
   function publish(source, reason, deferUpload = false) {
     if (!usagePart || stopped) return null;
     published = { usagePart, limitsPart };
-    const record = recordFrom(published);
+    const record = recordFrom(published, copyPublishedUsage);
     revision += 1;
     const meta = { revision, source, reason, epoch, ...(deferUpload ? { deferUpload: true } : {}) };
     if (onRecord) onRecord(record, meta);
@@ -196,5 +227,6 @@ function createDeviceState(options = {}) {
 }
 
 module.exports = {
-  createDeviceState
+  createDeviceState,
+  isSharedPeriod: (period) => sharedPeriods.has(period)
 };

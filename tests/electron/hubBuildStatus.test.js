@@ -34,7 +34,7 @@ test('remote Hub probe recognizes the exact current Worker build', async () => {
 
 test('desktop Hub build status checks health through the Hub transport', async () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('async function getHubBuildStatus()'), main.indexOf('async function startEmbeddedHub()'));
+  const source = main.slice(main.indexOf('async function getHubBuildStatus()'), main.indexOf('function createEmbeddedHost('));
   const fetchFromHub = async (url) => {
     assert.equal(url, 'https://proxy-only.invalid/api/health');
     return response({ role: 'hub', hubBuild: currentHubBuild('node-hub') });

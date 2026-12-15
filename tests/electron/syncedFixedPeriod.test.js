@@ -93,6 +93,13 @@ test('desktop Client reads the fixed-range index and page through the Hub proxy'
   assert.equal(result.period.totalTokens, 42);
   assert.equal(Object.values(result.devices[0].period.projects)[0].tokens, 42);
   assert.equal(result.period.sessions['claude:remote'].sourceDevice.deviceId, 'remote');
+
+  const mixed = { devices:[remoteDevice,device('legacy')], fixedRangeRevisions:{remote:revision} };
+  const scoped = await resolve(mixed, 1, 'week', { accountingOnly:true,deviceId:'remote' });
+  assert.equal(scoped.period.totalTokens,42);
+  assert.deepEqual(Object.keys(scoped.period.sessions),[]);
+  assert.equal(await resolve(mixed, 1, 'week', { accountingOnly:true }),null);
+  assert.equal(requests.length,2,'accounting reuses cached pages for the selected revision');
 });
 
 test('all four synchronized windows use the same totals for device rows, sessions and projects', async () => {
@@ -329,4 +336,18 @@ test('paged Month sessions keep accepted totals and retained inline rows', async
   assert.equal(result.period.sessions['codex:retained'].title, 'Inline title');
   assert.equal(result.period.sessions['claude:paged'].totalTokens, 10);
   assert.equal(result.detailsAvailable, true);
+});
+
+test('plugin fixed accounting sums scanned models without session detail or a History fallback', async () => {
+  const settings = { ...options, accountingOnly:true, read:async id => normalizePeriod({
+    totalTokens: id === 'a' ? 40 : 2, models:{gpt:id === 'a' ? 40 : 2}, clients:{codex:id === 'a' ? 40 : 2},
+    sessions:period(id,1).sessions
+  }), history:() => assert.fail('unexpected history read') };
+  const devices = [device('a'),device('b')];
+  const result = await resolveSyncedFixedPeriod('week',devices,{a:'r',b:'s'},settings);
+  assert.equal(result.period.totalTokens,42);
+  assert.equal(result.period.models.gpt,42);
+  assert.equal(result.period.clients.codex,42);
+  assert.deepEqual(Object.keys(result.period.sessions),[]);
+  assert.equal(await resolveSyncedFixedPeriod('week',devices,{a:'r'},settings),null);
 });

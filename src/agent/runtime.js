@@ -16,8 +16,8 @@ function createAgentDeviceRuntime(options = {}, deps = {}, overrides = {}) {
   return makeDeviceRuntime({
     envelope: options.envelope,
     limitsOptions: options.limitsOptions,
-    // No local live UI: observe state on normal scans, without a perpetual
-    // activity heartbeat driving archive writes and Hub uploads.
+    // The dashboard follows ordinary scans. A separate activity heartbeat
+    // would drive unnecessary archive writes and Hub uploads.
     usageOptions: { ...(overrides.usageOptions || options.usageOptions), sessionActivityPolling: false },
     transformUsage: options.transformUsage,
     sink: overrides.batchLimitsUploads ? createLimitsUploadBatcher(sink) : sink,

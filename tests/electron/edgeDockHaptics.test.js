@@ -4,15 +4,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
+const { normalizeEdgeDockPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
 
 const root = path.join(__dirname, '..', '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
 test('Edge Dock haptics default on and survive the complete settings round trip', () => {
   const main = read('src/electron/main.js');
-  assert.match(main, /edgeDockMode: 'autoHide',\s+edgeDockHaptic: true,/);
-  assert.match(main, /merged\.edgeDockHaptic = parseBoolean\(merged\.edgeDockHaptic, true\)/);
-  assert.match(main, /edgeDockHaptic: parseBoolean\(patch\.edgeDockHaptic \?\? settings\.edgeDockHaptic, true\)/);
+  const defaults = desktopSettings();
+  assert.equal(defaults.edgeDockMode, 'autoHide');
+  assert.equal(defaults.edgeDockHaptic, true);
+  const patched = normalizeEdgeDockPreferences(desktopSettings(), { edgeDockHaptic: false });
+  assert.equal(patched.edgeDockHaptic, false);
+  assert.equal(normalizeEdgeDockPreferences(JSON.parse(JSON.stringify(patched))).edgeDockHaptic, false);
   assert.match(main, /performHaptic: \(pattern, performanceTime\) => performMacHaptic\(\{ pattern, performanceTime \}\)/);
 });
 

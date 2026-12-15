@@ -52,7 +52,7 @@ App はユーザーデータディレクトリ内の `plugin-credentials/openai-
 リポジトリのルートからビルドする場合は、まだ存在しない出力先を指定します。
 
 ```sh
-node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.0.tmplugin
+node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.1.tmplugin
 ```
 
 ## ライセンス

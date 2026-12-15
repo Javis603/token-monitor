@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { antigravityCliDataDir } = require('../../clientSources');
+const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
 const { openDb, resolveSqlite } = require('../../sqliteReadOnly');
 const { discoverAntigravityAcpPaths } = require('./acpPaths');
@@ -36,6 +36,7 @@ function resolveConversationDb(sessionId, home, env, customRoots) {
   const roots = [
     antigravityCliDataDir({ homeDir: home, env }),
     ...antigravityDataRoots(home).map(root => path.join(root, 'conversations')),
+    ...additionalAntigravityExtensionDirs({ homeDir: home, env }),
     ...discoverAntigravityAcpPaths({ homeDir: home, env })
   ];
   for (const root of roots) {

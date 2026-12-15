@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
+const { normalizeAppearancePatch, readAppearancePreferences } = require('../../src/electron/settings/appearance.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const rootDir = path.join(__dirname, '..', '..');
@@ -13,7 +16,6 @@ const rendererDir = path.join(electronDir, 'renderer');
 const appSource = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
 const htmlSource = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
 const cssSource = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
-const mainSource = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
 const dockSource = fs.readFileSync(path.join(rendererDir, 'edgeDock', 'dock.js'), 'utf8');
 const detailTokenDisplaySource = fs.readFileSync(path.join(rendererDir, 'detailTokenDisplay.js'), 'utf8');
 const i18n = require('../../src/electron/renderer/i18n');
@@ -222,10 +224,11 @@ function fakeDocument() {
 }
 
 test('detailTokensUseCompactUnits is a default-off appearance preference wired across main, HTML, CSS, and all bundled locales', () => {
-  assert.match(mainSource, /detailTokensUseCompactUnits:\s*false/);
-  assert.match(mainSource, /'showCompactTotalTokens',\s*'detailTokensUseCompactUnits',\s*'compactTokenUnits'/);
-  assert.match(mainSource, /merged\.detailTokensUseCompactUnits = parseBoolean\(merged\.detailTokensUseCompactUnits, false\);/);
-  assert.match(mainSource, /detailTokensUseCompactUnits:\s*parseBoolean\(patch\.detailTokensUseCompactUnits \?\? settings\.detailTokensUseCompactUnits, false\)/);
+  assert.equal(desktopSettings().detailTokensUseCompactUnits, false);
+  assert.equal(resettableSettingsDefaults(desktopSettings()).detailTokensUseCompactUnits, false);
+  const loaded = readAppearancePreferences({ detailTokensUseCompactUnits: 'on' }, undefined);
+  assert.equal(loaded.detailTokensUseCompactUnits, true);
+  assert.equal(normalizeAppearancePatch({ detailTokensUseCompactUnits: false }, { ...desktopSettings(), ...loaded }).detailTokensUseCompactUnits, false);
 
   assert.match(htmlSource, /id="detailTokensUseCompactUnitsInput" type="checkbox"/);
   assert.match(htmlSource, /data-reset-setting="detailTokensUseCompactUnits"/);
@@ -693,22 +696,19 @@ test('session detail, session group header, sessionRows tooltips, and row animat
   // Row number animation uses formatDetailTokens (no flash of exact count in compact mode).
   api.reset();
   const frames = [];
-  const rowStart = appSource.indexOf('function animateRowNumber(');
-  const rowEnd = appSource.indexOf('function cancelRowNumberAnimation(', rowStart);
-  const animContext = {
-    state: { settings: { tokenNumberAnimation: 'count' } },
-    tokenNumberAnimationApi: require('../../src/electron/tokenNumberAnimation'),
-    rowNumberAnimations: new Map(),
-    prefersReducedMotion: () => false,
-    performance: { now: () => 0 },
-    requestAnimationFrame: (cb) => { frames.push(cb); return frames.length; },
-    cancelAnimationFrame() {},
-    easeOutQuart: (t) => 1 - (1 - t) ** 4,
-    formatDetailTokens: (value) => api.formatDetailTokens(value)
-  };
-  vm.runInNewContext(`${appSource.slice(rowStart, rowEnd)}\nglobalThis.animateRowNumber = animateRowNumber;`, animContext);
+  const motion = require('../../src/electron/renderer/rowNumberMotion').create({
+    numbers: require('../../src/electron/tokenNumberAnimation'),
+    mode: () => 'count',
+    reducedMotion: () => false,
+    clock: {
+      performance: { now: () => 0 },
+      requestAnimationFrame: cb => frames.push(cb),
+      cancelAnimationFrame() {}
+    },
+    format: value => api.formatDetailTokens(value)
+  });
   const animEl = document.createElement('div');
-  animContext.animateRowNumber(animEl, 10_000, 50_000, 420);
+  motion.animate(animEl, 10_000, 50_000, 420);
   assert.equal(animEl.textContent, '10K');
   frames.shift()(420);
   assert.equal(animEl.textContent, '50K');
@@ -1065,6 +1065,7 @@ test('language changes refresh open session detail via resolved locale and never
     },
     openSession: {
       kind: 'session',
+      period: 'today',
       detail: { exchanges: [{ key: 'old', value: 100_000 }] }
     }
   };

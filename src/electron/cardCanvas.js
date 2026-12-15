@@ -9,7 +9,8 @@ function maskCardMaterial(win, commands, width, height, scale) {
 }
 
 // Window screenshots and window pickers use native bounds, including transparent
-// pixels. Keep the host fitted to the painted card throughout its spring motion.
+// pixels. Keep the host fitted to the painted card throughout its spring motion;
+// only the Windows Edge Dock extends it to the work-area height (see paintBubble).
 function cardCanvasBounds(frame, target = frame) {
   return { x: frame.x, y: frame.y, width: frame.width, height: frame.height,
     cardY: 0, cardHeight: frame.height,

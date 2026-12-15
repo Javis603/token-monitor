@@ -575,6 +575,7 @@
   // the user is following the end, otherwise their saved offset clamped to the
   // current overflow. Callers re-run this from a ResizeObserver so the measurement
   // is taken after layout settles, not from a too-early requestAnimationFrame.
+  /** @param {{scrollWidth?: number, clientWidth?: number, followEnd?: boolean, savedLeft?: number|null}} [layout] */
   function homeActivityScrollTarget({ scrollWidth, clientWidth, followEnd, savedLeft } = {}) {
     const max = maxScrollLeft(scrollWidth, clientWidth);
     if (followEnd || savedLeft == null) return max;
@@ -586,6 +587,7 @@
   // Turn an observed scroll position into the state we persist. Returns null when
   // the heatmap has not overflowed yet (panel hidden or layout not settled), so a
   // bogus 0 measured too early can never overwrite a real saved/follow-end value.
+  /** @param {{scrollLeft?: number, scrollWidth?: number, clientWidth?: number, endThreshold?: number}} [layout] */
   function homeActivityScrollRecord({ scrollLeft, scrollWidth, clientWidth, endThreshold = 2 } = {}) {
     const max = maxScrollLeft(scrollWidth, clientWidth);
     if (max <= 0) return null;

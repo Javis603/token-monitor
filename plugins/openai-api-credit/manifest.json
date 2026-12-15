@@ -17,7 +17,7 @@
     "ko": "직접 입력한 Platform 로그인 자격 증명으로 실제 API 크레딧 잔액을 조회합니다.",
     "pt-BR": "Consulte o saldo real de créditos da API com credenciais de sessão do Platform inseridas manualmente."
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "ui": "settings.mjs",
   "backend": "backend.cjs",
   "files": [

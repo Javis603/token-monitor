@@ -13,6 +13,7 @@
 <p align="center">
     <a href="https://github.com/Javis603/token-monitor/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=eceff4&labelColor=3b4252&color=5e81ac" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" /><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" alt="GitHub Stars" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" alt="最新發布" /></picture></a>
+    <a href="https://www.npmjs.com/package/token-monitor-cli"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" alt="npm CLI" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" alt="總下載量" /></picture></a>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-13%2B-4c566a?style=flat&logo=apple&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" alt="macOS 13 或更新" /></picture>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Windows-10%2B-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" alt="Windows 10 或更新" /></picture>
@@ -150,6 +151,15 @@
 <tr>
 <td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="使用儀表板 趨勢"><br><sub><b>趨勢</b>：依工具／模型堆疊每日 Token 或成本、K 線模式、篩選器與每日明細帳本</sub></td>
 <td width="435" align="center"><img src=".github/assets/showcase/dashboard-subscriptions.png" width="400" alt="使用儀表板 訂閱"><br><sub><b>訂閱</b>：支出指標卡、堆疊支出歷史、互動帳單行事曆與未來 30 天續費清單</sub></td>
+</tr>
+</table>
+
+### CLI
+
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · 本機用量、工作階段與額度</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · 各裝置用量與同步狀態</sub></td>
 </tr>
 </table>
 
@@ -351,7 +361,7 @@ brew install --cask token-monitor
 
 - **macOS（Apple Silicon）** — `.dmg`，已簽章並 notarize
 - **macOS（Intel）** — x64 `.dmg`，已簽章並 notarize
-- **Windows 10/11** — 安裝版與可攜版 `.exe`，均[已簽章](docs/code-signing.md)
+- **Windows 10/11** — 安裝版 `.exe`，[已簽章](docs/code-signing.md)
 - **Linux x64** — `.AppImage`
 
 打包版會自動檢查 GitHub Releases。有新版本時，介面會顯示更新提示；支援的平台也可在 設定 → 一般 中安裝更新。
@@ -372,12 +382,14 @@ brew install --cask token-monitor
 
 #### 選項 B——自架 Node hub（持續開機的無頭機器）
 
-```bash
-# 在會持續開機的機器上
-cp .env.example .env
-# 把 TOKEN_MONITOR_SECRET 設成你私有的值，然後：
-npm run hub
+需要 [Node.js](https://nodejs.org/en/download) 22.22.0 以上版本。 [CLI 指南](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+tm setup  # 選擇 Hub
 ```
+
+儲存後執行 `tm` 啟動 Hub。
 
 #### 選項 C——Cloudflare Worker hub（跨網路，包括 iPhone）
 
@@ -401,17 +413,16 @@ npx wrangler deploy
 
 ### Headless agent
 
-在伺服器、SSH 主機或 WSL 內——任何使用 AI 工具但沒有桌面小工具的地方——執行 headless agent。它會收集該機器的用量並上傳到你的 hub（選項 A、B 或 C）。需要 Node.js 22.22+ 與 git。
+在伺服器、SSH 主機或 WSL 上執行 Agent，將本機用量回報至 Hub，無需桌面小工具。需要 [Node.js](https://nodejs.org/en/download) 22.22.0 以上版本。
 
-```bash
-git clone https://github.com/Javis603/token-monitor.git
-cd token-monitor
-npm ci
-cp .env.example .env              # 設定 TOKEN_MONITOR_HUB_URL、TOKEN_MONITOR_SECRET 與不重複的 TOKEN_MONITOR_DEVICE_ID
-npm run agent                     # 持續執行
+```sh
+npm install -g token-monitor-cli
+tm setup  # 選擇 Agent，同機自架 Hub 則選 Agent + Hub
 ```
 
-以服務方式執行、更新、移除與疑難排解，請見 [docs/headless-agent.zh-TW.md](docs/headless-agent.zh-TW.md)。WSL 內的 SQLite 工具請依照 [WSL SQLite 指南](docs/wsl-sqlite-setup.zh-TW.md)。
+儲存後執行 `tm` 啟動 Agent。
+
+[Agent 指南](docs/headless-agent.zh-TW.md) · [WSL SQLite 設定](docs/wsl-sqlite-setup.zh-TW.md)
 
 ## App 資料
 
@@ -452,7 +463,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
     裝置 C agent  ──▶
 ```
 
-小工具會根據 設定 → 多裝置同步 決定走本地或同步模式。hub 本身可以是獨立的 `npm run hub` 程序、Cloudflare Worker，或直接跑在某一個小工具裡（Host 模式）。在 Hub Client 和 Host 模式下，hub 透過 Server-Sent Events 把彙總後的統計推送給每個連線中的小工具，所以一台裝置上的更新通常會在數秒內出現在其他裝置上。iCloud Drive 模式直接同步檔案，具有最終一致性，更新可能需要更長時間才會出現。
+小工具會根據 設定 → 多裝置同步 決定走本地或同步模式。hub 本身可以是獨立的 `tm hub` 程序、Cloudflare Worker，或直接跑在某一個小工具裡（Host 模式）。在 Hub Client 和 Host 模式下，hub 透過 Server-Sent Events 把彙總後的統計推送給每個連線中的小工具，所以一台裝置上的更新通常會在數秒內出現在其他裝置上。iCloud Drive 模式直接同步檔案，具有最終一致性，更新可能需要更長時間才會出現。
 
 ## 會話資料保留期
 
@@ -482,7 +493,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
 設定分兩處，日常使用只需要前者：
 
 - **小工具（GUI）**——點右下角的 `⚙` 開啟，分區依序為：一般（語言、登入啟動、更新、網路代理）、主畫面（檢視排序、首頁模組、預設用量範圍與顯示幣別）、視窗（視窗行為、選單列與懸浮小窗排版、托盤模式、側邊欄與瀏海面板、快捷鍵）、外觀（主題、玻璃、文字大小與顏色）、採集（追蹤的工具、採集頻率、保留已刪除會話用量、WSL 掃描、資料匯出、模型別名與單價）、AI 工具額度（供應商選擇、額度與憑證）、訂閱資料（方案、續費、自訂服務、儲值與 API 價值）、多裝置同步（同步方式、已儲存的 Hub、裝置地圖與額外同步）、外掛（實驗性）。標題列的 `⇧` 鈕可循環切換視窗行為。
-- **無頭代理與 hub**——沒有 UI，用專案根目錄的 `.env` 設定（從 `.env.example` 複製）；優先序為 CLI 旗標 → 環境變數 → 內建預設。詳見 [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)。
+- **無頭代理與 hub** — 用 `tm setup` 選擇角色，用 `tm settings` 修改設定。儲存後重新啟動 `tm` 即可套用。
 
 每一項設定與所有環境變數的完整說明，請見[設定參考文件](docs/configuration.md)。
 

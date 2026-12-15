@@ -147,14 +147,15 @@ test('MiMo collector preserves unreadable account rows while renderer excludes c
   assert.equal(service.mimoManagedAccountsForCollector().length, 1);
   assert.doesNotMatch(JSON.stringify(service.normalizeMimoManagedAccounts(accounts)), /private-cookie|cookieHeader/);
 });
-test('Cursor external agent is authoritative and prevents login, discovery and logout', async () => {
-  const forbidden = () => { throw Error('must not touch Tokscale'); };
-  const service = createCursorAccountService({ isExternalAgentActive: () => true,
-    auth: { listAccounts: () => [], readCursorDesktopSignIn: () => null, runCursorDiscover: forbidden, runCursorLogin: forbidden, runCursorLogout: forbidden },
+test('Cursor discovery runs when requested by the desktop collector', async () => {
+  let discoveries = 0;
+  const service = createCursorAccountService({
+    auth: { listAccounts: () => [], readCursorDesktopSignIn: () => null, runCursorDiscover: () => { discoveries++; } },
     getCursorDisabledAccountIds: () => [], getCursorManualAccountIds: () => [] });
-  assert.equal((await service.loginManual('token')).code, 'EXTERNAL_AGENT_ACTIVE');
-  assert.equal((await service.logout('fixture')).code, 'EXTERNAL_AGENT_ACTIVE');
-  assert.equal((await service.status({ discover: true })).managementBlocked, true);
+  await service.status();
+  assert.equal(discoveries, 0);
+  await service.status({ discover: true });
+  assert.equal(discoveries, 1);
 });
 test('OpenCode pairing requires explicit merge and projections omit both credentials', async () => {
   let profiles = { fixture: { cookie: 'private-cookie', enabled: true } };

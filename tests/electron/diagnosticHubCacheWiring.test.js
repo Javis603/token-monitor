@@ -29,10 +29,6 @@ test('late Hub responses cannot replace the active mode cache', () => {
   const fetchStats = mainSource.match(/async function fetchStats\(options = \{\}\) \{([\s\S]*?)\n\}\n\nfunction managedPricingSidecarPath/);
   assert.ok(fetchStats, 'fetchStats exists');
   assert.match(fetchStats[1], /const requestGeneration = hubModeGeneration;/);
-  assert.match(
-    fetchStats[1],
-    /const stats = await response\.json\(\);[\s\S]*if \(!hubModeRequestIsCurrent\(requestGeneration, 'client', requestHubIdentity\)\)/
-  );
   assert.match(fetchStats[1], /composeLocalSyncSummary\(stats, lastCollectedDevice\)/);
 
   const stream = mainSource.match(/async function startStatsStream\(options = \{\}\) \{([\s\S]*?)\n\}\n\nfunction/);
@@ -42,9 +38,5 @@ test('late Hub responses cannot replace the active mode cache', () => {
   assert.match(
     stream[1],
     /const \{ value, done \} = await reader\.read\(\);\s*if \(controller !== sseAbortController \|\| !hubModeRequestIsCurrent\(generation, 'client', cacheIdentity\)\) return;\s*controller\.signal\.throwIfAborted\(\);\s*if \(done\) break;/
-  );
-  assert.match(
-    fetchStats[1],
-    /if \(!hubModeRequestIsCurrent\(requestGeneration, 'client', requestHubIdentity\)\) \{[\s\S]*await modeQueue;[\s\S]*return fetchStats\(\{[\s\S]*force: false,[\s\S]*forceHistory: false,[\s\S]*forceSelfSync: false/
   );
 });

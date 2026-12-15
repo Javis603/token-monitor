@@ -261,6 +261,8 @@
         });
       }
     }
+    const remembered = settings?.antigravityLocalAccount;
+    if (remembered && !rows.some((row) => sameAccount(row, remembered))) rows.push(remembered);
     const configured = rows
       .filter((row) => row.accountKey || row.accountEmail)
       .map((row) => ({ ...row, status: 'notConfigured', windows: [] }));

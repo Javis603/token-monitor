@@ -1,5 +1,6 @@
 'use strict';
 
+const { isDeepStrictEqual } = require('node:util');
 const { normalizeLimitProvider } = require('../../limits/core');
 const {
   cleanSecret,
@@ -76,6 +77,18 @@ function qoderUserPlanUrl(site = 'global') {
 
 function read(obj, camel, snake) {
   return obj?.[camel] ?? obj?.[snake];
+}
+
+// A null member quota is meaningful. Preserve it and reject conflicting
+// aliases before either spelling can replace the last good team reading.
+function readSharedField(payload, camel, snake) {
+  const value = payload?.[camel];
+  const alias = payload?.[snake];
+  if (value === undefined) return alias;
+  if (alias !== undefined && !isDeepStrictEqual(value, alias)) {
+    throw new Error(`conflicting ${camel} and ${snake}`);
+  }
+  return value;
 }
 
 function planText(value) {
@@ -201,12 +214,15 @@ function parseQoderUsage(body, sharedBody, options = {}) {
   const sharedPayload = sharedBody?.data && typeof sharedBody.data === 'object' ? sharedBody.data : sharedBody;
   const personal = parseSummary(quotaSummary(read(payload, 'totalQuota', 'total_quota')));
   if (!personal) throw new Error('missing totalQuota.quotaSummary');
-  const shared = parseSummary(quotaSummary(
-    sharedBody === undefined && options.allowInlineShared !== false
-      ? read(payload, 'sharedQuota', 'shared_quota')
-      : read(sharedPayload, 'sharedQuota', 'shared_quota')
-  ));
-  if (sharedBody !== undefined && !shared) throw new Error('missing sharedQuota.quotaSummary');
+  const organizationId = readSharedField(sharedPayload, 'organizationId', 'organization_id');
+  const sharedQuota = sharedBody === undefined && options.allowInlineShared !== false
+    ? read(payload, 'sharedQuota', 'shared_quota')
+    : readSharedField(sharedPayload, 'sharedQuota', 'shared_quota');
+  const shared = parseSummary(quotaSummary(sharedQuota));
+  // Personal accounts can return HTTP 200 with both fields explicitly empty.
+  // Missing fields alone must not clear a previously reported team allowance.
+  const noOrganization = organizationId === '' && sharedQuota === null;
+  if (sharedBody !== undefined && !shared && !noOrganization) throw new Error('missing sharedQuota.quotaSummary');
   // Personal and team allowances are independent pools with their own resets,
   // so they stay separate windows the user can show or hide independently. A
   // zero-limit allowance is omitted rather than drawn as "100% remaining".

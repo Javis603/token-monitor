@@ -56,6 +56,11 @@ test('Desktop pruning keeps dynamic ancestors and transcript removal without fol
     'new-account/new-session/.claude/transcripts', 'account/session/.claude/projects/a/deleted.jsonl']) {
     assert.equal(ignored(path.join(f.root, relative)), false, relative);
   }
+  const archive = path.join(f.lane, 'archived.jsonl.zst');
+  fs.writeFileSync(archive, 'fixture');
+  assert.equal(ignored(archive), false);
+  fs.unlinkSync(archive);
+  assert.equal(ignored(archive), false);
   // A recursive source on the same root retains the source-policy union.
   const overlap = watchIgnoreMatcher('claude,codex', { ...f.options, customScanPaths: { codex: [f.root] } });
   const file = path.join(f.lane, 'log.txt'); fs.writeFileSync(file, 'fixture');

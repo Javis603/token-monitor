@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeAppearancePatch, readAppearancePreferences } = require('../../src/electron/settings/appearance.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
@@ -427,7 +429,6 @@ test('all live-rate surfaces use shared scope for iCloud', () => {
   assert.match(app, /function effectiveLiveTokenRateScope\(\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
   assert.match(app, /function effectiveDisplayLiveTokenRateScope\(scope\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
   assert.match(app, /const liveRateHasScope = state\.settings\.showLiveTokenRate === true\s*&& tokenRateApi\.isSharedSyncMode\(state\.settings\.hubMode\)/);
-  assert.match(main, /function projectDesktopLiveRates\([^)]*\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
 });
 
 test('holding the title mark accelerates from the real rate and keeps rising', () => {
@@ -608,10 +609,10 @@ test('mode changes cancel settling before the next interaction uses the new unit
 });
 
 test('the reveal mode is a persisted setting that defaults to speed', () => {
-  assert.match(main, /tokenRateMode: 'speed',/);
-  assert.match(main, /function normalizeTokenRateMode\(value\) \{\s*return value === 'burn' \? 'burn' : 'speed';/);
-  assert.match(main, /merged\.tokenRateMode = normalizeTokenRateMode\(merged\.tokenRateMode\);/);
-  assert.match(main, /tokenRateMode: normalizeTokenRateMode\(patch\.tokenRateMode \?\? settings\.tokenRateMode\)/);
+  assert.equal(desktopSettings().tokenRateMode, 'speed');
+  const loaded = readAppearancePreferences({ tokenRateMode: 'burn' }, undefined);
+  assert.equal(loaded.tokenRateMode, 'burn');
+  assert.equal(normalizeAppearancePatch({ tokenRateMode: 'unknown' }, desktopSettings()).tokenRateMode, 'speed');
   // Hover and click must cover the same surface, so both reveal triggers toggle.
   assert.match(app, /els\.appTitleMark\?\.addEventListener\('click', toggleTokenRateMode\)/);
   assert.match(app, /els\.liveDot\?\.addEventListener\('click', toggleTokenRateMode\)/);
@@ -622,12 +623,14 @@ test('the reveal mode is a persisted setting that defaults to speed', () => {
 });
 
 test('the live footer rate is opt-in, accessible, and shares the persisted mode', () => {
-  assert.match(main, /showLiveTokenRate: false,/);
-  assert.match(main, /liveTokenRateScope: 'all',/);
-  assert.match(main, /merged\.showLiveTokenRate = parseBoolean\(merged\.showLiveTokenRate, false\)/);
-  assert.match(main, /merged\.liveTokenRateScope = normalizeLiveTokenRateScope\(merged\.liveTokenRateScope\)/);
-  assert.match(main, /showLiveTokenRate: parseBoolean\(patch\.showLiveTokenRate \?\? settings\.showLiveTokenRate, false\)/);
-  assert.match(main, /liveTokenRateScope: normalizeLiveTokenRateScope\(patch\.liveTokenRateScope \?\? settings\.liveTokenRateScope\)/);
+  assert.equal(desktopSettings().showLiveTokenRate, false);
+  assert.equal(desktopSettings().liveTokenRateScope, 'all');
+  const loaded = readAppearancePreferences({ showLiveTokenRate: '1', liveTokenRateScope: 'device' }, undefined);
+  assert.equal(loaded.showLiveTokenRate, true);
+  assert.equal(loaded.liveTokenRateScope, 'device');
+  const edited = normalizeAppearancePatch({ showLiveTokenRate: 'no', liveTokenRateScope: 'unknown' }, desktopSettings());
+  assert.equal(edited.showLiveTokenRate, false);
+  assert.equal(edited.liveTokenRateScope, 'all');
   assert.match(html, /id="showLiveTokenRateInput" type="checkbox"/);
   assert.match(html, /id="liveTokenRateScopeRow" class="settings-item hidden"/);
   assert.match(html, /id="liveTokenRateScopeInput"/);
@@ -854,9 +857,10 @@ test('compact display surfaces can render live rates independently of the footer
   assert.match(trayComposer, /if \(metric === 'liveTokenRate'\) \{[\s\S]*liveTokenRateEditor\(item, rowIndex\)/);
   assert.match(trayComposer, /rateMode\.speed/);
   assert.match(trayComposer, /rateScope\.device/);
-  assert.match(main, /const TRAY_CONTENT_VALUES = new Set\([\s\S]*'liveTokenRate'/);
-  assert.doesNotMatch(main, /FLOATING_BUBBLE_CONTENT_VALUES/);
-  assert.match(main, /floatingBubbleContent: normalizeTrayContent\([^\n]+, 'icon'\)/);
+  const { normalizeWindowPatch } = require('../../src/electron/settings/windowPreferences.mts');
+  const rates = normalizeWindowPatch({}, { trayContent: 'liveTokenRate', floatingBubbleContent: 'liveTokenRate' });
+  assert.equal(rates.trayContent, 'liveTokenRate');
+  assert.equal(rates.floatingBubbleContent, 'liveTokenRate');
   assert.match(main, /const trayImageMode = \(mode === 'limitsAllSessions'[\s\S]*mode === 'liveTokenRate'/);
   assert.match(traySource, /\['liveTokenRate', 'trayMenu\.content\.liveTokenRate'\]/);
   assert.match(app, /const displayLiveTokenRateTrackers = new Map\(\)/);

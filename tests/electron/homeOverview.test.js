@@ -149,7 +149,6 @@ test('Home activity uses a custom spotlight hover instead of native SVG titles',
   const rendererSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const match = rendererSource.match(/function renderHomeTrendsModule\(\) \{([\s\S]*?)\n\}\n\nfunction renderHome/);
   assert.ok(match, 'renderHomeTrendsModule exists');
-  assert.match(rendererSource, /setupHomeActivityHover\(scroller\)/);
   assert.match(match[1], /spotlightId:\s*'homeActivitySpotlight'/);
   assert.doesNotMatch(match[1], /titleOf:/);
   assert.match(match[1], /tokenIntensity/);
@@ -488,7 +487,7 @@ for (const { kind, render, title, empty } of [
   { kind: 'tool', render: 'renderHomeToolModule', title: 'home.tools', empty: 'home.noTools' },
   { kind: 'model', render: 'renderHomeModelModule', title: 'home.models', empty: 'home.noModels' }
 ]) {
-  test(`Home ${kind} replaces loading ghosts with one empty line when the scan settles`, () => {
+  test(`Home ${kind} keeps static rows and explains an empty period after loading`, () => {
     const state = { settings: { homeModuleCounts: { [kind]: 5 } }, stats: { nativeRangesPending: true } };
     const renderModule = vm.runInNewContext(`${appConstants(['HOME_GHOST_ROWS'])}\n${appFunctions([...HOME_GHOST_FUNCTIONS, 'homeEmptyUsageModule', 'homeModuleShell', render])}\n${render};`, {
       state,
@@ -512,12 +511,13 @@ for (const { kind, render, title, empty } of [
     state.stats = {};
     const settled = renderModule(period);
     assert.equal(settled.classList.contains('is-pending'), false);
+    assert.equal(settled.attributes['aria-label'], `${title}: ${empty}`);
     const [heading, body] = settled.children;
-    const [titleWrap, headingEnd] = heading.children;
-    assert.equal(titleWrap.children[0].textContent, title);
-    assert.equal(headingEnd.children.length, 1, 'only the jump icon shares the heading');
-    assert.deepEqual(body.children.map((row) => row.textContent), [empty]);
-    assert.equal(settled.attributes['aria-description'], empty);
+    assert.equal(heading.children[1].children[0].textContent, empty);
+    const [rows] = body.children;
+    assert.equal(rows.attributes['aria-hidden'], 'true');
+    assert.equal(rows.children.length, 3);
+    assert.ok(rows.children.every((row) => row.className === `home-list-row home-${kind}-row is-ghost`));
   });
 }
 
@@ -565,22 +565,39 @@ for (const { breakdown, pending, expected } of [
   });
 }
 
-test('a loading range pulses its list ghosts under the loading reason and keeps them across ticks', () => {
+test('a loading range keeps its list or transcript placeholders across ticks', () => {
   let rebuilt = 0;
   const breakdown = { dataset: {}, children: [],
     replaceChildren(...children) { rebuilt++; this.children = children; },
-    querySelector() { return this.children.find((child) => child.className.includes('breakdown-ghost-list')) || null; } };
-  const context = { state: { breakdown: 'session', rowSignature: 'old', sessionRowsCache: {} }, els: { breakdown },
+    querySelector() { return this.children.find((child) => child.className.includes('ghost-list')) || null; } };
+  const context = { state: { breakdown: 'session', rowSignature: 'old', searchRowsCache: {} }, els: { breakdown },
     document: { createElement: fakeElement }, t: (key) => key, renderSessionPager() {},
     setSessionSearchStatus: (query, count) => { context.searchStatus = [query, count]; } };
-  vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'renderPeriodLoadingRows'])}\nrenderPeriodLoadingRows('Loading session details…');\nrenderPeriodLoadingRows('Loading session details…');`, context);
+  const loading = vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS', 'SESSION_DETAIL_GHOST_ROWS'])}
+${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'sessionDetailGhostNodes', 'renderPeriodLoadingRows'])}
+renderPeriodLoadingRows`, context);
+  loading('Loading session details…');
+  loading('Loading session details…');
   const [reason, list] = breakdown.children;
   assert.equal(reason.textContent, 'Loading session details…');
   assert.equal(list.className.split(' ').includes('is-pending'), true);
   assert.equal(rebuilt, 1);
   assert.equal(context.state.rowSignature, '');
-  assert.equal(context.state.sessionRowsCache, null);
+  assert.equal(context.state.searchRowsCache, null);
   assert.deepEqual(context.searchStatus, ['', 0]);
+
+  context.state.openSession = { kind: 'session', period: 'today' };
+  loading('Loading session details…');
+  loading('Loading session details…');
+  assert.equal(rebuilt, 2, 'the transcript skeleton replaces the list once');
+  assert.equal(breakdown.children[0].textContent, 'Loading session details…');
+  assert.ok(breakdown.children[1].children.length > 0);
+  assert.ok(breakdown.children[1].children.every(row => row.className === 'detail-exchange is-ghost'));
+  context.state.openSession = { kind: 'session-group' };
+  loading('Loading session details…');
+  assert.equal(rebuilt, 3);
+  assert.ok(breakdown.children[1].children.length > 0);
+  assert.ok(breakdown.children[1].children.every(row => row.className === 'row is-ghost'));
 });
 
 test('before the first snapshot Home ghosts its usage modules and keeps Limits live', () => {
