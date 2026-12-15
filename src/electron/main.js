@@ -1128,10 +1128,25 @@ function supportsMainWindowHibernate() {
   return process.platform === 'darwin' || process.platform === 'linux';
 }
 
+function canOutliveMainWindow(win) {
+  return edgeDockController?.owns(win) || notchController?.owns(win) || limitsHistoryController?.isIdleWindow(win);
+}
+
 function hasDependentAppWindow() {
-  return BaseWindow.getAllWindows().some(win => win !== mainWindow
-    && !edgeDockController?.owns(win) && !notchController?.owns(win)
-    && !limitsHistoryController?.isIdleWindow(win));
+  return BaseWindow.getAllWindows().some(win => win !== mainWindow && !canOutliveMainWindow(win));
+}
+
+// The widget is gone, but Chromium can retain its resources in the renderer
+// shared with several small windows. One surviving preload trims that process.
+function trimHibernatedRenderer(processId) {
+  for (const win of BaseWindow.getAllWindows()) {
+    if (!canOutliveMainWindow(win)) continue;
+    const contents = win.webContents;
+    if (contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) continue;
+    if (contents.getProcessId() !== processId) continue;
+    contents.send('window:mainHibernated');
+    break;
+  }
 }
 
 function cancelMainWindowHibernate() {
@@ -1186,7 +1201,9 @@ function scheduleMainWindowHibernate(win) {
       providerTrayIcons.custom = cached;
       updateTrayDisplay();
     }
+    const processId = win.webContents.getProcessId();
     hibernateMainWindow();
+    if (processId > 0) trimHibernatedRenderer(processId);
   };
   mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_MS);
   mainWindowHibernateTimer.unref();

@@ -31,12 +31,24 @@ function fixture(platform = 'linux') {
       this.options = options;
       this.visible = false;
       this.bounds = { width: options.width, height: options.height };
-      this.webContents = new EventEmitter();
-      this.webContents.setWindowOpenHandler = () => {};
-      this.webContents.loadFile = (_file, loadOptions) => {
-        this.query = loadOptions.query;
-        return Promise.resolve();
-      };
+      this.rendererId = 17;
+      this.loading = false;
+      this.crashed = false;
+      const events = new EventEmitter();
+      this.webContents = Object.assign(events, {
+        getProcessId: () => this.rendererId,
+        isLoadingMainFrame: () => this.loading,
+        isDestroyed: () => this.isDestroyed(),
+        isCrashed: () => this.crashed,
+        /** @param {string} channel */
+        send: channel => events.emit(channel, {}),
+        setWindowOpenHandler() {},
+        /** @param {string} _file @param {{ query: Record<string, string> }} loadOptions */
+        loadFile: (_file, loadOptions) => {
+          this.query = loadOptions.query;
+          return Promise.resolve();
+        }
+      });
     }
     isDestroyed() { return !windows.has(this); }
     isVisible() { return this.visible; }
@@ -550,10 +562,47 @@ test('unchanged macOS tray visuals are not repainted, including after unrelated 
   assert.deepEqual(calls.slice(-2), [['title', ''], ['image', updatedIcon]]);
 });
 
+test('quiet hibernation trims unused resources once in the surviving renderer after main is destroyed', () => {
+  for (const [kind, preload] of [['dock', 'edgeDock/preload.js'], ['notch', 'notch/preload.js'], ['parked-history', 'limits/historyPreload.js']]) {
+    const run = fixture('darwin');
+    /** @type {string[]} */
+    const calls = [];
+    /** @param {string} surface @param {string} file */
+    function attach(surface, file) {
+      const win = run.addWindow(surface);
+      const electron = {
+        ipcRenderer: win.webContents,
+        contextBridge: { exposeInMainWorld() {} },
+        webFrame: {
+          clearCache() {
+            assert.equal(run.original.isDestroyed(), true);
+            calls.push(surface);
+          }
+        }
+      };
+      vm.runInNewContext(fs.readFileSync(path.join(electronDir, file), 'utf8'), { require: () => electron, process });
+      return win;
+    }
+    attach('dock', 'edgeDock/preload.js').rendererId = 23;
+    attach('notch', 'notch/preload.js').loading = true;
+    attach('dock', 'edgeDock/preload.js').crashed = true;
+    attach(kind, preload);
+    attach('dock', 'edgeDock/preload.js');
+    const dashboard = run.addWindow('dashboard');
+    run.original.hide();
+    run.fire(HIBERNATE_MS);
+    assert.deepEqual(calls, []);
+    dashboard.destroy();
+    run.fire(RETRY_MS);
+    assert.deepEqual(calls, [kind]);
+    assert.equal(run.timer(RETRY_MS), undefined);
+  }
+});
+
 test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', () => {
-  for (const surfaces of [[], [{ kind: 'dock' }, { kind: 'notch' }, { kind: 'parked-history' }]]) {
+  for (const kinds of [[], ['dock', 'notch', 'parked-history']]) {
     const run = fixture();
-    for (const win of surfaces) run.windows.add(win);
+    const surfaces = kinds.map(kind => run.addWindow(kind));
     run.original.once('close', () => assert.fail('destroy must bypass the close-to-hide handler'));
     run.original.hide();
     run.fire(HIBERNATE_MS);
