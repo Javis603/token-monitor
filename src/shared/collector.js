@@ -2758,6 +2758,10 @@ function startCollector(options) {
   // Snapshot parked by a failed drain attempt; the next queued write
   // supersedes it and restarts the drain. Display attribution only.
   let pendingAnchorRetry;
+  // A failed write that parks after stop() gets exactly one further attempt:
+  // stop()'s last-chance check has already run by then, and no later tick
+  // would consume the parked copy before the process exits.
+  let stopWriteRetried = false;
   // Watch-first entries carried across a full rebuild that invalidated the
   // anchor (a pricing or source change). Display attribution only.
   let detachedSessionEntries = null;
@@ -2873,6 +2877,19 @@ function startCollector(options) {
         // not interrupt it. Display attribution only — usage accounting never
         // reads this.
         pendingAnchorRetry = contents;
+        // stop()'s last-chance check ran before this failure, so a snapshot
+        // parked with nothing queued behind it has no later tick to consume
+        // it and whenIdle() would resolve with the newest snapshot
+        // unwritten. One further full attempt stays finite; a destination
+        // that still refuses keeps the parked snapshot and its loss stands.
+        // A snapshot parked while another write is already queued skips the
+        // retry: the queued snapshot supersedes it and the drain carries on.
+        if (stopped && pendingAnchorWrite === undefined && !stopWriteRetried) {
+          stopWriteRetried = true;
+          pendingAnchorWrite = contents;
+          pendingAnchorRetry = undefined;
+          continue;
+        }
       }
     }
     anchorWrites = undefined;
