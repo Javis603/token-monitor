@@ -454,6 +454,20 @@ function applyT3SessionParents(periods, home = os.homedir(), deps = {}, targets,
       deps.revokedT3ThreadKeys?.add(`${session.client}:${session.sessionId}`);
       continue;
     }
+    // A conclusive catalog read that finds no binding after a prior verified
+    // one is a complete unbind, even when this fresh row never carried the
+    // link: a full scan rebuilds rows without the stored edge, so only the
+    // prior state can vouch for the binding. Recording the key keeps the
+    // held-entry pass from resurrecting t3, while the conclusive
+    // classification below still derives the native label. An inconclusive
+    // read stays unavailable and retains the held entry, and Antigravity
+    // keeps its independent ACP evidence.
+    if (!link && !conflict && session.client !== 'antigravity'
+      && nativeKeys.length && ownershipIsComplete(session) && status !== 'retryable'
+      && deps.priorT3Bindings?.has(`${session.client}:${session.sessionId}`)) {
+      if (session.sessionEntry === SESSION_ENTRY_T3) delete session.sessionEntry;
+      deps.revokedT3ThreadKeys?.add(`${session.client}:${session.sessionId}`);
+    }
     if (link && matches.every(fact => fact.threadId === link.threadId)) {
       const completeParentRead = parentReadIsComplete(session, link);
       if (completeParentRead) deps.completeT3ParentRows?.add(session);

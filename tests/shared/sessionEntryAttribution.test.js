@@ -483,6 +483,50 @@ test('a link refresh moves the anchor row to the confirmed entry', t => {
   assert.equal(revoked.sessionEntry, undefined);
 });
 
+test('a conclusive full-scan read revokes through the prior verified binding', t => {
+  const s = t3Store(t);
+  s.thread('app-thread');
+  s.provider('p1', 'app-thread', 'bound-native');
+  // The catalog drops the binding: a complete unbind.
+  s.db.prepare("DELETE FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id = 'p1'").run();
+  // Warm scan: the retained row still carries the link, so the conclusive
+  // no-binding read revokes the entry directly.
+  const warm = { today: normalizePeriod({ sessions: {
+    a: { client: 'codex', sessionId: 'bound-native', totalTokens: 10, t3ThreadId: 'app-thread', sessionEntry: 't3' }
+  } }) };
+  const warmKeys = new Set();
+  applyT3SessionParents(warm, s.home, { env: {}, revokedT3ThreadKeys: warmKeys });
+  assert.equal(warm.today.sessions['codex:bound-native'].sessionEntry, undefined);
+  assert.ok(warmKeys.has('codex:bound-native'));
+
+  // Full scan: the rebuilt row never carries the edge, so the same conclusive
+  // read would derive the native label without recording a revocation and the
+  // held-entry pass would resurrect the old t3 into the replacement anchor.
+  // The prior verified binding recognizes the complete unbind instead.
+  const fresh = { today: normalizePeriod({ sessions: {
+    a: { client: 'codex', sessionId: 'bound-native', totalTokens: 10 }
+  } }) };
+  const fullScanKeys = new Set();
+  applyT3SessionParents(fresh, s.home, {
+    env: {}, revokedT3ThreadKeys: fullScanKeys, priorT3Bindings: new Set(['codex:bound-native'])
+  });
+  assert.ok(fullScanKeys.has('codex:bound-native'),
+    'the complete unbind is recorded so the held pass skips the key');
+  assert.equal(fresh.today.sessions['codex:bound-native'].sessionEntry, 'codex-cli',
+    'the fresh native label stands where the held t3 used to be restored');
+
+  // An inconclusive read records no revocation: the fresh row derives nothing
+  // and the held pass can still restore the held entry.
+  const held = { today: normalizePeriod({ sessions: {
+    a: { client: 'codex', sessionId: 'bound-native', totalTokens: 10 }
+  } }) };
+  const heldKeys = new Set();
+  applyT3SessionParents(held, path.join(s.home, 'no-catalog-here'), {
+    env: {}, revokedT3ThreadKeys: heldKeys, priorT3Bindings: new Set(['codex:bound-native'])
+  });
+  assert.equal(heldKeys.size, 0, 'an unavailable read records no revocation');
+});
+
 test('a retained T3 title source is not evidence and a held entry survives an unavailable read', t => {
   const fixture = antigravityFixture(t, { corruptState: true });
   const staleSource = { native: null, t3: path.join(fixture.t3Home, 'userdata', 'statev2.sqlite') };

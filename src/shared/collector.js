@@ -1319,6 +1319,18 @@ async function collectUsageOnce(options) {
       localSessionMetadataDeps.catalogProjects[period] = { ...sessionMetadataFallback.catalogProjects?.[period] };
     }
     localSessionMetadataDeps.catalogProjects.labels = { ...sessionMetadataFallback.catalogProjects?.labels };
+    // Prior verified Codex bindings ride the same trusted state. A full scan
+    // rebuilds rows without the stored edge, so a conclusive catalog read that
+    // finds no link can only recognize the complete unbind through these keys;
+    // the held-entry pass must then keep the derived native label instead of
+    // resurrecting the held t3 into the replacement anchor.
+    const priorT3Bindings = new Set();
+    for (const period of ['today', 'month', 'allTime']) {
+      for (const [key, row] of Object.entries(sessionMetadataFallback[period]?.sessions || {})) {
+        if (row?.client === 'codex' && row.t3ThreadId) priorT3Bindings.add(key);
+      }
+    }
+    localSessionMetadataDeps.priorT3Bindings = priorT3Bindings;
     if (anchorUsed && anchor.catalogProjects?.scanProjects) {
       localSessionMetadataDeps.catalogProjects.scanProjects = { ...anchor.catalogProjects.scanProjects };
     }
