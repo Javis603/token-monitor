@@ -29,8 +29,6 @@
     <img src=".github/assets/demo.gif">
 </div>
 
-<p align="center"><a href="docs/cli-npm.md">Token Monitor CLI</a></p>
-
 ## Token Monitor란?
 
 Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 56개 이상의 AI 코딩 도구의 실시간 토큰 사용량과 AI 도구 한도를 보여 주는 데스크톱 앱입니다. 여러 기기 간 실시간 동기화, 사용 추세 기록, 도구·기기·모델·세션·프로젝트별 분류 보기를 지원합니다. 메인 창, MacBook 노치, 메뉴 막대나 시스템 트레이, 화면 가장자리, 플로팅 버블, 네이티브 macOS 위젯 등 시선이 닿는 곳 어디서나 확인할 수 있습니다.
