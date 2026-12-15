@@ -12,6 +12,7 @@ const { createSourceLifecycle, observeHostStats } = require('../../src/electron/
 function gate() {
   /** @type {() => void} */
   let release = () => assert.fail('uninitialized');
+  /** @type {Promise<void>} */
   const promise = new Promise(resolve => { release = () => resolve(undefined); });
   return { promise, release };
 }
@@ -265,4 +266,102 @@ test('a superseded worker releases its real SQLite Hub and port before a same-po
   const accepted = await read('second');
   assert.equal(accepted.status, 200);
   await accepted.json();
+});
+
+for (const stage of ['devices', 'subscriptions']) {
+  test(`a stalled iCloud ${stage} discovery releases selection and a later switch still drains writes`, async t => {
+    const { createIcloudSyncRuntime } = require('../../src/electron/icloudSyncRuntime');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const read = gate();
+    const write = gate();
+    const entered = gate();
+    const publications = /** @type {string[]} */ ([]);
+    const runtime = createIcloudSyncRuntime({
+      reconcileMs: 0, watchFactory: () => null,
+      store: {
+        async discoverDevices() {
+          if (stage === 'devices') { entered.release(); await read.promise; }
+          return { records: [], errors: [] };
+        },
+        async discoverSubscriptions() {
+          if (stage === 'subscriptions') { entered.release(); await read.promise; }
+          return { winner: null, errors: [] };
+        },
+        close: () => write.promise
+      },
+      onStats: () => publications.push('stats')
+    });
+    let active = false;
+    const f = fixture({
+      async startCloud() { active = true; await runtime.start(); },
+      async stopCloud() { if (active) await runtime.stop(); }
+    });
+    const turn = () => new Promise(resolve => setImmediate(resolve));
+    try {
+      void f.select('icloud');
+      await entered.promise;
+      t.mock.timers.tick(15_000);
+      await turn();
+      assert.equal(f.lifecycle.pending, null, 'a stats read can return while the file is still downloading');
+      assert.equal(runtime.getStatus().lastErrorCategory, 'icloud-discovery-timeout');
+      void f.select('local');
+      t.mock.timers.tick(15_000);
+      await turn();
+      assert.ok(!f.events.includes('local'), 'an accepted write still owns the store');
+      write.release();
+      await turn();
+      assert.ok(f.events.includes('local'));
+      read.release();
+      await turn();
+      assert.deepEqual(publications, []);
+    } finally {
+      write.release();
+      read.release();
+      await runtime.stop();
+    }
+  });
+}
+
+test('iCloud discovery can finish after the deadline without starting a concurrent reader', async t => {
+  const { createIcloudSyncRuntime } = require('../../src/electron/icloudSyncRuntime');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const read = gate();
+  const entered = gate();
+  let discoveries = 0;
+  let adopted = 0;
+  const runtime = createIcloudSyncRuntime({
+    reconcileMs: 0, watchFactory: () => null,
+    store: {
+      async discoverDevices() {
+        discoveries++;
+        entered.release();
+        await read.promise;
+        return { records: [], errors: [] };
+      },
+      async discoverSubscriptions() {
+        return { winner: { subscriptions: [] }, revisionToken: 'current', errors: [] };
+      }
+    },
+    onSubscriptions: () => { adopted++; }
+  });
+  try {
+    const start = runtime.start();
+    await entered.promise;
+    t.mock.timers.tick(15_000);
+    await start;
+    assert.equal(runtime.getStatus().lastErrorCategory, 'icloud-discovery-timeout');
+    const refresh = runtime.flush();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(discoveries, 1);
+    assert.equal(adopted, 0);
+    read.release();
+    await refresh;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(discoveries, 2, 'one queued reconciliation runs after the first read settles');
+    assert.equal(adopted, 1);
+    assert.equal(runtime.getStatus().lastErrorCategory, '');
+  } finally {
+    read.release();
+    await runtime.stop();
+  }
 });

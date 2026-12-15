@@ -5807,6 +5807,9 @@ function scanFullUsage() {
 }
 
 function refreshManualStats() {
+  // Capture the owner and push revision only once the destination is bound.
+  // Concurrent App and Dock callers then join the same manual refresh.
+  if (sourceLifecycle.pending) return sourceLifecycle.pending.then(refreshManualStats);
   const runtime = deviceRuntimeHandle;
   const generation = hubModeGeneration;
   if (manualStatsRefreshInFlight?.runtime === runtime && manualStatsRefreshInFlight.generation === generation) {

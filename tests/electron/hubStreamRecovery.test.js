@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -13,24 +14,37 @@ const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'),
 const renderer = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
 const streamSource = main.slice(main.indexOf('function scheduleStreamRetry('), main.indexOf('\nfunction showPopover('));
 const timerSource = renderer.slice(renderer.indexOf('function restartTimer()'), renderer.indexOf('\nfunction clamp('));
-const pushSource = renderer.match(/window\.tokenMonitor\.onStatsPush\?\.\(\(payload\) => \{[\s\S]*?\n\}\);/)[0];
+const pushMatch = renderer.match(/window\.tokenMonitor\.onStatsPush\?\.\(\(payload\) => \{[\s\S]*?\n\}\);/);
+assert.ok(pushMatch);
+const [pushSource] = pushMatch;
 
 async function settle() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 }
 
+/** @template T @param {T} stats */
+function identity(stats) { return stats; }
+
+/** @typedef {{signal: AbortSignal, send(text: string): void, end(): void}} Connection */
+/** @typedef {{periods?: object, limits?: object}} Snapshot */
+/** @typedef {(event: {event: string, data: {reason: string, stats: object}}) => void} Push */
+
 function clock() {
   let now = 0;
   let nextId = 1;
+  /** @type {Map<number,{fn: () => void, at: number}>} */
   const timers = new Map();
   return {
     timers,
+    /** @param {() => void} fn @param {number} delay */
     setTimeout(fn, delay) {
       const id = nextId++;
       timers.set(id, { fn, at: now + delay });
       return id;
     },
+    /** @param {number} id */
     clearTimeout(id) { timers.delete(id); },
+    /** @param {number} ms */
     async advance(ms) {
       const end = now + ms;
       for (;;) {
@@ -46,11 +60,16 @@ function clock() {
   };
 }
 
+/** @param {import("node:test").TestContext} t */
 function streamFixture(t, { pendingHeaders = false, ignoreAbort = false } = {}) {
   const time = clock();
+  /** @type {Connection[]} */
   const connections = [];
+  /** @type {{connected: boolean, reason?: string}[]} */
   const statuses = [];
+  /** @type {Snapshot[]} */
   const snapshots = [];
+  /** @type {Snapshot} */
   let cached;
   const context = vm.createContext({
     sseAbortController: null, sseRetryTimer: null, hubModeGeneration: 1,
@@ -60,14 +79,19 @@ function streamFixture(t, { pendingHeaders = false, ignoreAbort = false } = {}) 
     setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,
     postSyncPayload: { resetHistory() {} }, captureMacWidgetProducerOwner: () => ({}),
     currentHubStatsIdentity: () => 'hub-a', clearLatestHubStatsCache() {},
+    /** @param {number} generation */
     hubModeRequestIsCurrent: generation => generation === context.hubModeGeneration && context.settings.hubMode === 'client',
     effectiveHubConfig: () => ({ url: 'https://hub.invalid', secret: '' }),
+    /** @param {boolean} connected @param {{reason?: string}} [failure] */
     sendStatus: (connected, failure) => statuses.push({ connected, ...failure }),
     sendPush() {},
+    /** @param {Snapshot} stats */
     setLatestHubStatsCache: stats => { cached = stats; },
     requestSyncDisplayStats: () => snapshots.push(cached),
+    /** @param {string} _url @param {{signal: AbortSignal}} options */
     fetchFromHub(_url, { signal }) {
-      const connection = { signal };
+      /** @type {Connection} */
+      const connection = { signal, send: () => assert.fail('no stream'), end: () => assert.fail('no stream') };
       connections.push(connection);
       if (pendingHeaders) return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
       const body = new ReadableStream({ start(controller) {
@@ -92,16 +116,16 @@ test('a silently stalled Hub stream times out, reconnects and adopts fresh remot
   await settle();
   await f.time.advance(90_000);
   assert.equal(f.connections[0].signal.aborted, true, 'missing heartbeats must abort the stale connection');
-  assert.equal(f.statuses.at(-1).connected, false);
-  assert.equal(f.statuses.at(-1).reason, 'timeout');
+  assert.equal(f.statuses.at(-1)?.connected, false);
+  assert.equal(f.statuses.at(-1)?.reason, 'timeout');
   await f.time.advance(3000);
   assert.equal(f.connections.length, 2);
   const fresh = { ...old, periods: { today: { tokens: 200 } }, limits: { providers: [{ id: 'claude', status: 'ok', remainingPercent: 60 }] } };
   f.connections[1].send(encodeSseEvent('snapshot', { stats: fresh, revision: 100 }));
   await settle();
-  assert.deepEqual(f.snapshots.at(-1).periods, fresh.periods);
-  assert.deepEqual(f.snapshots.at(-1).limits, fresh.limits);
-  assert.equal(f.statuses.at(-1).connected, true);
+  assert.deepEqual(f.snapshots.at(-1)?.periods, fresh.periods);
+  assert.deepEqual(f.snapshots.at(-1)?.limits, fresh.limits);
+  assert.equal(f.statuses.at(-1)?.connected, true);
 });
 
 test('heartbeat comments and partial frames keep a quiet or slow Hub connection alive', async t => {
@@ -127,7 +151,7 @@ test('a Hub request that never returns headers also times out and retries', asyn
   await settle();
   await f.time.advance(15_000);
   assert.equal(f.connections[0].signal.aborted, true);
-  assert.equal(f.statuses.at(-1).reason, 'timeout');
+  assert.equal(f.statuses.at(-1)?.reason, 'timeout');
   await f.time.advance(3000);
   assert.equal(f.connections.length, 2);
 });
@@ -143,12 +167,12 @@ test('replacing a stream within the same Hub generation ignores late frames and 
   f.connections[0].end();
   await settle();
   assert.equal(f.snapshots.length, 0);
-  assert.equal(f.statuses.at(-1).connected, true);
+  assert.equal(f.statuses.at(-1)?.connected, true);
   void f.context.startStatsStream();
   await settle();
   f.connections[1].end();
   await settle();
-  assert.equal(f.statuses.at(-1).connected, true, 'an obsolete pending read reaching EOF cannot disconnect its replacement');
+  assert.equal(f.statuses.at(-1)?.connected, true, 'an obsolete pending read reaching EOF cannot disconnect its replacement');
   await f.time.advance(3000);
   assert.equal(f.connections.length, 3);
 });
@@ -159,7 +183,7 @@ test('EOF retries normally, while an explicit stop or mode change cancels recove
   await settle();
   f.connections[0].end();
   await settle();
-  assert.equal(f.statuses.at(-1).reason, 'disconnected');
+  assert.equal(f.statuses.at(-1)?.reason, 'disconnected');
   await f.time.advance(3000);
   assert.equal(f.connections.length, 2);
   f.context.settings.hubMode = 'local';
@@ -175,20 +199,23 @@ test('EOF retries normally, while an explicit stop or mode change cancels recove
 
 test('frequent local pushes cannot postpone the background Hub read', async () => {
   const time = clock();
-  let push;
+  /** @type {Push} */
+  let push = () => assert.fail('missing push listener');
   let reads = 0;
   const state = { streamConnected: true, settings: { hubMode: 'client' }, period: 'today' };
   const context = {
-    assert, state, window: { tokenMonitor: { onStatsPush: fn => { push = fn; } } },
-    allTimeSessions: { invalidate() {}, attach: stats => stats }, sessionStatsForDisplay: stats => stats,
+    assert, state, window: { tokenMonitor: { onStatsPush: (/** @type {Push} */ fn) => { push = fn; } } },
+    allTimeSessions: { invalidate() {}, attach: identity }, sessionStatsForDisplay: identity,
     observeLiveTokenRate() {}, observeDisplayLiveTokenRates() {}, applyCodexActiveAccountFromStats() {},
     fixedPeriodRangesApi: { isDerived: () => false }, statsRenderScheduler: { request() {} },
     warmFixedPeriodHistory() {}, maybeUpdateBarsIcon() {},
+    /** @param {() => void} fn @param {number} ms */
     setInterval(fn, ms) {
       const id = time.setTimeout(() => { fn(); }, ms);
       return id;
     },
     clearInterval: time.clearTimeout,
+    /** @param {{streamCache?: boolean}} options */
     refreshStats(options) { reads++; assert.equal(options?.streamCache, true); }
   };
   vm.runInNewContext(timerSource + '\n' + pushSource + '\nrestartTimer();', context);
@@ -200,11 +227,13 @@ test('frequent local pushes cannot postpone the background Hub read', async () =
 });
 
 test('background reads change frequency on disconnect, reconnect and refresh settings changes', () => {
+  /** @type {Map<number,number>} */
   const intervals = new Map();
   let nextId = 1;
-  const state = { streamConnected: true, settings: { refreshMs: 15000 } };
+  const state = { streamConnected: true, settings: { refreshMs: 15000 }, refreshTimer: 0 };
   const context = vm.createContext({
-    state, refreshStats() {}, clearInterval: id => intervals.delete(id),
+    state, refreshStats() {}, clearInterval: (/** @type {number} */ id) => intervals.delete(id),
+    /** @param {() => void} _fn @param {number} ms */
     setInterval(_fn, ms) { const id = nextId++; intervals.set(id, ms); return id; }
   });
   vm.runInContext(timerSource, context);
@@ -234,7 +263,7 @@ test('the periodic fallback reuses fresh stream data and downloads only when it 
     Date, AbortSignal, Boolean, currentHubStatsIdentity: () => 'client|hub', ownsUsageRuntime: () => false,
     effectiveHubConfig: () => ({ url: 'https://hub.invalid', secret: 's' }),
     currentHubStatsCache: () => cached, hubModeRequestIsCurrent: () => true, setLatestHubStatsCache() {},
-    composeLocalSyncSummary: stats => stats, injectLocalDeviceStatus: stats => stats,
+    composeLocalSyncSummary: identity, injectLocalDeviceStatus: identity,
     async fetchFromHub() { downloads++; return { ok: true, json: async () => ({ devices: [], marker: 'rest' }) }; }
   });
   vm.runInContext(fetchSource, context);
