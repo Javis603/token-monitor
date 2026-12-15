@@ -929,7 +929,7 @@ test('anchored Antigravity ticks preserve CLI and ACP entries while revoking ent
   assert.equal(watchConflict.dailySessionPeriods[closedDay].sessions['antigravity:acp-conv'].sessionEntry, undefined);
 });
 
-test('a Codex conflict clears the saved Today partition and the closed-day copy', async t => {
+test('a Codex conflict clears the closed-day copy and an unavailable tick cannot resurrect it', async t => {
   // The anchor persistence and the cleanup gates live in the collector's tick
   // loop, so this drives a real handle instead of a bare collectUsageOnce.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-codex-conflict-'));
@@ -997,6 +997,7 @@ test('a Codex conflict clears the saved Today partition and the closed-day copy'
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(full[period].sessions['codex:bound-native'].sessionEntry, 't3');
   }
+  assert.equal(full.today.sessions['codex:bound-native'].totalTokens, 10);
   assert.equal(full.dailySessionPeriods[closedDay].sessions['codex:bound-native'].sessionEntry, 't3');
   await handle.whenIdle();
 
@@ -1016,9 +1017,10 @@ test('a Codex conflict clears the saved Today partition and the closed-day copy'
   assert.equal(conflict.dailySessionPeriods[closedDay].sessions['codex:bound-native'].sessionEntry, undefined,
     'the closed-day copy does not keep the revoked entry');
   await handle.whenIdle();
+  // queueAnchorWrite never serializes todayPartitions — the saved file carries
+  // the frozen windows and the daily copies, so the saved daily copy is the
+  // persisted surface to pin here.
   const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  assert.equal(savedAnchor.todayPartitions?.codex?.sessions?.['codex:bound-native']?.sessionEntry, undefined,
-    'the saved partition row does not keep the revoked entry');
   assert.equal(
     savedAnchor.dailySessionPastDays?.[closedDay]?.sessions?.['codex:bound-native']?.sessionEntry, undefined,
     'the saved daily copy does not keep the revoked entry');
@@ -1026,12 +1028,22 @@ test('a Codex conflict clears the saved Today partition and the closed-day copy'
   // A later tick whose catalog read is unavailable must not resurrect t3 from
   // the partitions or the frozen windows the merge and the held pass read.
   fs.writeFileSync(statePath, 'this is not a database');
+  const updatesBeforeUnavailable = updates.length;
   assert.ok(await handle.tick('watch', { todayOnly: true, targetClients: ['claude'] }), 'the unavailable tick must succeed');
+  for (let attempt = 0; attempt < 200 && updates.length === updatesBeforeUnavailable; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.notEqual(updates.length, updatesBeforeUnavailable, 'the unavailable tick publishes its own update');
   const unavailable = updates.at(-1);
   for (const period of ['today', 'month', 'allTime']) {
     assert.equal(unavailable[period].sessions['codex:bound-native']?.sessionEntry, undefined,
       'an unavailable read cannot restore the revoked entry');
   }
+  // The targeted refresh never rescans Codex, so its Today row reaches the
+  // update merged back from the partition: the original tokens stay intact
+  // and no held entry rides along.
+  assert.equal(unavailable.today.sessions['codex:bound-native'].totalTokens, 10,
+    'the merged-back partition row keeps its original tokens');
   await handle.whenIdle();
 });
 
@@ -2305,6 +2317,7 @@ test('a corrupt entry in the saved native range is dropped at the anchor restore
     fs.rmSync(home, { recursive: true, force: true });
   });
   const updates = [];
+  let nativeRangeScans = 0;
   const report = () => ({ entries: [{ client: 'antigravity', sessionId: 'conv-a', model: 'm', input: 10 }] });
   handle = startCollector({
     clients: 'antigravity', homeDir: home, env: { T3CODE_HOME: t3Home }, osInfo: {},
@@ -2316,7 +2329,10 @@ test('a corrupt entry in the saved native range is dropped at the anchor restore
     intervalMs: 3600000, allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => report(),
-    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    runTokscaleWindows: async ({ windows }) => {
+      nativeRangeScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
     onUpdate: value => updates.push(value)
   });
   for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
@@ -2336,6 +2352,9 @@ test('a corrupt entry in the saved native range is dropped at the anchor restore
   // what the assertions see (see the past-day restore test for the reasoning).
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 25, 11, 30, 0) });
   const restartUpdates = [];
+  // The first collector's startup full scan also counts; the restart must
+  // not add another one.
+  const nativeRangeScansBaseline = nativeRangeScans;
   handle = startCollector({
     clients: 'antigravity', homeDir: home, env: { T3CODE_HOME: t3Home }, osInfo: {},
     now: new Date(2026, 10, 25, 12, 5, 0),
@@ -2346,12 +2365,22 @@ test('a corrupt entry in the saved native range is dropped at the anchor restore
     intervalMs: 3600000, allTimeSince: '2024-01-01',
     sessionMetadataDeps: { sqlite, env: { T3CODE_HOME: t3Home } },
     runTokscale: async () => report(),
-    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    // The replacement collector must count its own window scans too, or a
+    // full-window scan on restart would slip past the count assertion.
+    runTokscaleWindows: async ({ windows }) => {
+      nativeRangeScans += 1;
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
     onUpdate: value => restartUpdates.push(value)
   });
   for (let attempt = 0; attempt < 200 && !restartUpdates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
   await handle.whenIdle();
   handle.stop();
+  // An unexpected full-window scan would rebuild the same row with the same
+  // tokens and no entry, so the restore assertions below would pass without
+  // testing the restored row. The pinned clocks keep the restart anchored.
+  assert.equal(nativeRangeScans, nativeRangeScansBaseline,
+    'the pinned clocks keep the restart anchored instead of rescanning');
   const served = restartUpdates.at(-1);
   // The entry check only means something if the restored row is actually
   // served: the row must exist with the tokens the scan produced, so a
