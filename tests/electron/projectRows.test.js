@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -111,7 +112,7 @@ test('project rows default to tool share and can show alias-aware model share wi
   const aliasedStats = projectModelAliasStats({ periods: { today: period } }, { 'vendor/gpt-5': 'gpt-5' });
   const models = projectRowsForPeriod(aliasedStats.periods.today, {
     shareBy: 'model',
-    modelColor: (model) => model === 'gpt-5' ? '#111111' : '#eeeeee',
+    modelColor: (/** @type {string} */ model) => model === 'gpt-5' ? '#111111' : '#eeeeee',
     unknownModelLabel: 'Unknown model'
   });
   assert.equal(models[0].value, 200);
@@ -141,6 +142,7 @@ test('project model share caps malformed attribution at the project total', () =
 
 test('project model share does not infer missing model data from partial session details', () => {
   for (const models of [undefined, { 'gpt-5': 0 }]) {
+    /** @type {Record<string, any>} */
     const project = { label: 'App', tokens: 100, clients: { codex: 100 } };
     if (models !== undefined) project.models = models;
     const [row] = projectRowsForPeriod({
@@ -194,7 +196,7 @@ test('project model maps safely retain reserved keys without prototype pollution
     { key: 'constructor', value: 3 },
     { key: 'prototype', value: 2 }
   ]);
-  assert.equal({}.polluted, undefined);
+  assert.equal(/** @type {any} */ ({}).polluted, undefined);
 });
 
 test('projectRowsForPeriod does not create Reasonix project rows from nativeSessions', () => {
@@ -267,7 +269,7 @@ test('projectRowsForPeriod labels unknown inherited client ids that tie with a k
 });
 
 test('projectRowsForPeriod folds client aliases into one share when asked', () => {
-  const clientKey = client => (client === 'antigravity-cli' ? 'antigravity' : client);
+  const clientKey = (/** @type {string} */ client) => (client === 'antigravity-cli' ? 'antigravity' : client);
   const colors = { antigravity: '#4285f4', claude: '#d97757' };
   const fromSessions = projectRowsForPeriod({ sessions: {
     a: { client: 'claude', projectLabel: 'repo', totalTokens: 30 },
@@ -358,6 +360,7 @@ test('an unavailable device leaves verified project rows visible and the total i
   };
   let finish;
   const ready = new Promise(resolve => { finish = resolve; });
+  /** @type {string[]} */
   const reads = [];
   const attach = createPagedProjectReader(async (_, id) => {
     reads.push(id);

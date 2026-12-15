@@ -675,7 +675,7 @@ test('projects Newest sort recovers omitted session pages for today and month re
   const needsEnd = app.indexOf('function sessionBreakdownIncomplete(', needsStart);
   const displayedStart = app.indexOf('function displayedSessions(');
   const displayedEnd = app.indexOf('const sessionRowLabelCache', displayedStart);
-  const projectRowsStart = app.indexOf('function allTimeProjectRecencyUnavailable(');
+  const projectRowsStart = app.indexOf('function projectSortContext(');
   const projectRowsEnd = app.indexOf('function rowsForPeriod(', projectRowsStart);
 
   const monthPeriod = {
@@ -759,6 +759,32 @@ test('projects Newest sort recovers omitted session pages for today and month re
   state.projectSort = 'recent';
   assert.equal(context.isProjectSortAvailable(), true);
   assert.equal(context.isProjectSortPending(), true);
+  // Once requestSyncedFixedPeriod exhausts retries (retryAt: Infinity, pending: false), stop showing pending and hide Newest.
+  state.syncedFixedPeriod = { key: 'month-key', pending: false, retryAt: Infinity, snapshot: null };
+  assert.equal(context.isProjectSortAvailable(), false);
+  assert.equal(context.isProjectSortPending(), false);
+  state.syncedFixedPeriod = null;
+
+  // All Time with omitted Month sessions where main fell back to withoutConfirmedOwners (all sourceDevice.ambiguous) disables Newest.
+  state.period = 'allTime';
+  state.stats = {
+    snapshot: { id: 0, source: 'sync' },
+    sessionDetailsOmitted: { month: 2 },
+    fixedRangeRevisions: { 'remote-dev': 'rev-1' },
+    devices: [{ deviceId: 'remote-dev', periods: { month: { totalTokens: 600 }, allTime: { totalTokens: 600 } } }],
+    periods: {
+      allTime: {
+        totalTokens: 600,
+        projects: { a: { label: 'Project A', tokens: 500 }, b: { label: 'Project B', tokens: 100 } },
+        sessions: {
+          'claude:a1': { client: 'claude', projectLabel: 'Project A', totalTokens: 500, lastUsedAt: '2026-12-14T07:00:00Z', sourceDevice: { ambiguous: true } },
+          'claude:b1': { client: 'claude', projectLabel: 'Project B', totalTokens: 100, lastUsedAt: '2026-12-14T09:00:00Z', sourceDevice: { ambiguous: true } }
+        }
+      }
+    }
+  };
+  assert.equal(context.isProjectSortAvailable(), false);
+  assert.deepEqual(context.projectRowsForPeriod(state.stats.periods.allTime).map((/** @type {{ key?: string }} */ row) => row.key), ['project a', 'project b']);
 
   // Remote allTime lifetime activity without pre-month sessions keeps token sorting active and hides Newest sort.
   const allTimePeriod = {
@@ -1108,12 +1134,75 @@ test('saved Codex native pin survives T3 linkage across periods and migrates can
   assert.deepEqual(JSON.parse(JSON.stringify(displayPins)), ['session:codex:a', 'session-group:subagents:t3:T-split']);
   assert.equal(isRowPinned(displayPins, onlyB[0]), true);
   assert.deepEqual(displayPinnedRowKeys(['session:codex:a'], onlyB, undefined, unsplitGroupRows), ['session:codex:a', 'session-group:subagents:t3:T-split']);
-  // Unpinning via the display-aliased disjoint rollout removes the underlying saved rollout key cleanly.
+  // Unpinning via the display-aliased disjoint rollout removes the underlying saved rollout key cleanly,
+  // even when B's own rollout key is ALSO saved alongside A's rollout key.
+  state.settings.pinnedSessions = ['session:codex:a', 'session:codex:b'];
   await vmCtx.togglePinnedBreakdownRow(onlyB[0]);
   await Promise.resolve();
   assert.deepEqual(JSON.parse(JSON.stringify(state.settings.pinnedSessions)), []);
   saves.length = 0;
   state.settings.pinnedSessions = ['session:codex:a'];
+
+  // Standalone row appearing before the shared group row in referenceRows still resolves the shared T3 key so B stays pinned.
+  const standaloneABeforeGroup = [
+    ...todayOnlySplitA,
+    ...unsplitGroupRows
+  ];
+  assert.deepEqual(
+    displayPinnedRowKeys(['session:codex:a'], onlyB, undefined, standaloneABeforeGroup),
+    ['session:codex:a', 'session-group:subagents:t3:T-split']
+  );
+
+  // Per-row alias metadata remains O(1) even when a T3 thread has many rollouts in the period.
+  /** @type {Record<string, any>} */
+  const manyRollouts = {};
+  for (let index = 0; index < 25; index += 1) {
+    manyRollouts[`codex:r-${index}`] = {
+      client: 'codex',
+      sessionId: `r-${index}`,
+      t3ThreadId: 'T-many',
+      totalTokens: 10,
+      costUsd: 0.1,
+      lastUsedAt: '2026-12-14T09:00:00Z'
+    };
+  }
+  const manyStandaloneRows = sessionRowsForPeriod({ sessions: manyRollouts });
+  assert.ok(manyStandaloneRows.every((row) => (row.pinMatchKeys || []).length <= 4));
+
+  // Cached session search renders restore the resolved display pin state from searchRowsCache.
+  const cacheStart = app.indexOf('function cacheSearchRows(');
+  const cacheEnd = app.indexOf('const BREAKDOWN_EMPTY_KEYS =', cacheStart);
+  /** @type {any} */
+  const cacheCtx = {
+    state: {
+      breakdown: 'session',
+      period: 'today',
+      sessionPage: 0,
+      rowSignature: '',
+      openSession: null,
+      periodLoadingReason: '',
+      searchRowsCache: null,
+      stats: { periods: { today: { sessions: { 'codex:b': unsplitDisjoint['codex:b'] } } } },
+      settings: { pinnedSessions: ['session:codex:a'] }
+    },
+    els: { breakdown: { scrollTop: 0 } },
+    activeDisplayPinnedSessions: null,
+    pluginContent: null,
+    visibleStatsSurface: () => 'main',
+    localDayKey: () => '2026-12-14',
+    syncSessionSearchChrome() {},
+    sessionBreakdownIncomplete: () => false,
+    overflowText: { batch: (/** @type {() => void} */ fn) => fn() },
+    render() {},
+    /** @type {string[] | null} */
+    seenDisplayPins: null,
+    renderRows: () => { cacheCtx.seenDisplayPins = cacheCtx.activeDisplayPinnedSessions; }
+  };
+  vm.runInNewContext(`${app.slice(cacheStart, cacheEnd)}\nglobalThis.cacheSearchRows = cacheSearchRows;\nglobalThis.renderListChange = renderListChange;`, cacheCtx);
+  cacheCtx.cacheSearchRows(onlyB, 0, '2026-12-14', ['session:codex:a', 'session-group:subagents:t3:T-split']);
+  cacheCtx.renderListChange('query');
+  assert.deepEqual(JSON.parse(JSON.stringify(cacheCtx.seenDisplayPins)), ['session:codex:a', 'session-group:subagents:t3:T-split']);
+  assert.equal(cacheCtx.activeDisplayPinnedSessions, null);
   // Once Month loads with split conflicts, persisted session:codex:a restores the split row pin directly.
   const lateSplitMonth = sessionListRows(sessionRowsForPeriod({ sessions: splitSessions }), { sortBy: 'tokens', pinnedKeys: state.settings.pinnedSessions });
   assert.equal(isRowPinned(state.settings.pinnedSessions, lateSplitMonth.find((/** @type {{ key: string }} */ row) => row.key === 'session:codex:a')), true);

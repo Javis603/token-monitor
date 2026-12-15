@@ -2296,15 +2296,16 @@ const {
 const rowRenderFingerprints = new WeakMap();
 const toolDetailData = new WeakMap();
 
+/** @param {'pinnedProjects' | 'pinnedSessions' | string} field @returns {string[]} */
 function effectivePinnedKeys(field) {
-  if (field !== 'pinnedProjects' && field !== 'pinnedSessions') return [];
-  const merged = Object.assign({}, state.settings, ...pendingSettingsPatches);
-  return rowPinPreferencesApi.normalizePinnedRowKeys(merged[field]);
+  return rowPinPreferencesApi.effectivePinnedKeysFromSettings(state.settings, pendingSettingsPatches, field);
 }
 
+/** @type {string[] | null} */
 let activeDisplayPinnedSessions = null;
 let pinSaveFailedField = '';
 
+/** @param {'pinnedProjects' | 'pinnedSessions' | string} field @returns {string[]} */
 function displayPinnedKeys(field) {
   if (field === 'pinnedSessions' && Array.isArray(activeDisplayPinnedSessions)) return activeDisplayPinnedSessions;
   return effectivePinnedKeys(field);
@@ -3233,10 +3234,12 @@ const {
   onChange: renderListChange
 });
 
-function cacheSearchRows(rows, nextChangeAt = 0, sessionDay = '') {
+function cacheSearchRows(rows, nextChangeAt = 0, sessionDay = '', displayPinnedSessions = null) {
   const { stats, settings, period, breakdown } = state;
   // Fixed-range history can replace one period in place before the next repaint.
-  state.searchRowsCache = { stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows, nextChangeAt, sessionDay };
+  state.searchRowsCache = {
+    stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows, nextChangeAt, sessionDay, displayPinnedSessions
+  };
 }
 
 function renderListChange(change) {
@@ -3254,9 +3257,17 @@ function renderListChange(change) {
     && (!cache.nextChangeAt || Date.now() < cache.nextChangeAt)
     && (!cache.sessionDay || cache.sessionDay === localDayKey())
     && !pluginContent?.hasTarget(`main.${state.breakdown}.content`)) {
-    if (fromSearch) syncSessionSearchChrome();
-    const incompleteHint = state.breakdown === 'session' && sessionBreakdownIncomplete() ? 'sessions.incomplete' : '';
-    overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch, reuseToolFilter: change !== 'tool' }));
+    const prevDisplayPins = typeof activeDisplayPinnedSessions !== 'undefined' ? activeDisplayPinnedSessions : null;
+    if (typeof activeDisplayPinnedSessions !== 'undefined' && Array.isArray(cache.displayPinnedSessions)) {
+      activeDisplayPinnedSessions = cache.displayPinnedSessions;
+    }
+    try {
+      if (fromSearch) syncSessionSearchChrome();
+      const incompleteHint = state.breakdown === 'session' && sessionBreakdownIncomplete() ? 'sessions.incomplete' : '';
+      overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch, reuseToolFilter: change !== 'tool' }));
+    } finally {
+      if (typeof activeDisplayPinnedSessions !== 'undefined') activeDisplayPinnedSessions = prevDisplayPins;
+    }
     return;
   }
   render({ fromSearch });
@@ -3757,84 +3768,48 @@ const readAllTimeProjects = projectRowsApi.createPagedProjectReader(
   () => statsRenderScheduler.request()
 );
 
-function allTimeProjectRecencyUnavailable(stats = state.stats) {
-  if (!stats) return false;
-  if (projectRowsApi.projectBreakdownIncomplete(stats, 'allTime')) return true;
-  if (Number(stats.sessionDetailsOmitted?.month || 0) > 0 && !Object.keys(stats.fixedRangeRevisions || {}).length) {
-    return true;
-  }
-  const localId = state.settings?.deviceId;
-  const devices = Array.isArray(stats.devices) ? stats.devices : [];
-  return devices.some((device) => {
-    if (!device || typeof device !== 'object') return false;
-    const allTimeTokens = Number(device.periods?.allTime?.totalTokens || 0);
-    if (allTimeTokens <= 0) return false;
-    const monthTokens = Number(device.periods?.month?.totalTokens || 0);
-    const monthOmitted = Number(device.sessionDetailsOmitted?.month || 0) > 0;
-    const monthRecoverable = Boolean(stats.fixedRangeRevisions?.[device.deviceId]);
-    if (localId && device.deviceId === localId) {
-      return monthOmitted && !monthRecoverable && allTimeTokens <= monthTokens;
-    }
-    return allTimeTokens > monthTokens
-      || !device.periods?.month
-      || (monthOmitted && !monthRecoverable);
-  });
+/** @param {any} [stats] @param {string} [periodName] */
+function projectSortContext(stats = state.stats, periodName = state.period) {
+  const sessionIncomplete = typeof sessionRowsApi !== 'undefined'
+    ? sessionRowsApi.sessionBreakdownIncomplete(stats, periodName)
+    : Number(stats?.sessionDetailsOmitted?.[periodName] || 0) > 0;
+  const detailsAvailable = typeof syncedSessionPeriod === 'function'
+    ? Boolean(syncedSessionPeriod()?.detailsAvailable)
+    : false;
+  const request = state.syncedFixedPeriod;
+  const pagedReadExhausted = Boolean(
+    request && !request.pending && request.retryAt === Infinity
+    && (typeof syncedFixedPeriodKey !== 'function' || request.key === syncedFixedPeriodKey(periodName))
+  );
+  const allTimeSessionsCurrent = typeof allTimeSessions !== 'undefined'
+    ? (typeof allTimeSessions?.current === 'function'
+      ? allTimeSessions.current()
+      : (typeof allTimeSessions?.loaded === 'function' ? allTimeSessions.loaded() : true))
+    : true;
+  return {
+    localDeviceId: state.settings?.deviceId,
+    hubMode: state.settings?.hubMode,
+    hasPagedSessionReader: !(typeof window !== 'undefined' && window.tokenMonitor && !window.tokenMonitor.getSyncedFixedPeriod),
+    pagedReadExhausted,
+    sessionIncomplete,
+    detailsAvailable,
+    allTimeSessionsCurrent
+  };
 }
 
-function canRecoverPeriodSessionDetails(stats = state.stats, periodName = state.period) {
-  if (state.settings?.hubMode === 'local' || !stats?.snapshot) return false;
-  if (typeof window !== 'undefined' && window.tokenMonitor && !window.tokenMonitor.getSyncedFixedPeriod) return false;
-  const revisionMap = stats.fixedRangeRevisions || {};
-  return Boolean(stats.devices?.some((device) => device.sessionDetailsOmitted?.[periodName] > 0
-    && device.periodWindows?.today?.key
-    && Object.hasOwn(revisionMap, device.deviceId)
-    && revisionMap[device.deviceId]));
-}
-
+/** @param {any} [stats] @param {string} [periodName] */
 function isProjectSortAvailable(stats = state.stats, periodName = state.period) {
-  if (periodName === 'today' || periodName === 'month') {
-    const incomplete = typeof sessionRowsApi !== 'undefined'
-      ? sessionRowsApi.sessionBreakdownIncomplete(stats, periodName)
-      : Number(stats?.sessionDetailsOmitted?.[periodName] || 0) > 0;
-    const detailsAvailable = typeof syncedSessionPeriod === 'function'
-      ? Boolean(syncedSessionPeriod()?.detailsAvailable)
-      : false;
-    if (incomplete && !detailsAvailable) {
-      return canRecoverPeriodSessionDetails(stats, periodName);
-    }
-    return true;
-  }
-  if (periodName !== 'allTime') return true;
-  return !allTimeProjectRecencyUnavailable(stats);
+  return projectRowsApi.isProjectSortAvailable(stats, periodName, projectSortContext(stats, periodName));
 }
 
+/** @param {any} [stats] @param {string} [periodName] */
 function projectRecencyPendingOrUnavailable(stats = state.stats, periodName = state.period) {
-  if (periodName === 'today' || periodName === 'month') {
-    const incomplete = typeof sessionRowsApi !== 'undefined'
-      ? sessionRowsApi.sessionBreakdownIncomplete(stats, periodName)
-      : Number(stats?.sessionDetailsOmitted?.[periodName] || 0) > 0;
-    const detailsAvailable = typeof syncedSessionPeriod === 'function'
-      ? Boolean(syncedSessionPeriod()?.detailsAvailable)
-      : false;
-    return incomplete && !detailsAvailable;
-  }
-  if (periodName === 'allTime') {
-    if (allTimeProjectRecencyUnavailable(stats)) return true;
-    if (stats?.snapshot && typeof allTimeSessions !== 'undefined') {
-      const isCurrent = typeof allTimeSessions?.current === 'function'
-        ? allTimeSessions.current()
-        : (typeof allTimeSessions?.loaded === 'function' ? allTimeSessions.loaded() : true);
-      if (!isCurrent) return true;
-    }
-    return false;
-  }
-  return false;
+  return projectRowsApi.projectRecencyPendingOrUnavailable(stats, periodName, projectSortContext(stats, periodName));
 }
 
+/** @param {any} [stats] @param {string} [periodName] */
 function isProjectSortPending(stats = state.stats, periodName = state.period) {
-  return state.projectSort === 'recent'
-    && isProjectSortAvailable(stats, periodName)
-    && projectRecencyPendingOrUnavailable(stats, periodName);
+  return projectRowsApi.isProjectSortPending(stats, periodName, state.projectSort, projectSortContext(stats, periodName));
 }
 
 function projectRowsForPeriod(period, stats = state.stats) {
@@ -8106,7 +8081,7 @@ function renderSessionList(period, { incompleteHint = '', fromSearch = false } =
       || displayPins.some((key, index) => key !== updatedPins[index]);
     const { rows, nextChangeAt } = needsReproject ? projectSessionList(period, { now }) : initial;
     const { stats, period: periodKey } = state;
-    cacheSearchRows(rows, nextChangeAt, localDayKey(now));
+    cacheSearchRows(rows, nextChangeAt, localDayKey(now), displayPins);
     renderRows(rows, { incompleteHint, fromSearch });
     if (!nextChangeAt) return;
     sessionStatusRepaintTimer = setTimeout(() => {
@@ -16286,6 +16261,7 @@ function migratePinnedSessionAliases(rows) {
   return true;
 }
 
+/** @param {{ key?: string, pinKey?: string, pinMatchKeys?: string[] }} target */
 async function togglePinnedBreakdownRow(target) {
   if (!target) return;
   const field = state.breakdown === 'project'
@@ -16297,20 +16273,13 @@ async function togglePinnedBreakdownRow(target) {
   pinSaveFailedField = '';
   if (field === 'pinnedSessions') failedPinnedSessionMigration = '';
   const saved = effectivePinnedKeys(field);
-  let toggleTarget = target;
-  if (field === 'pinnedSessions' && typeof rowPinPreferencesApi?.displayPinnedRowKeys === 'function'
-    && !rowPinPreferencesApi.isRowPinned(saved, target)) {
+  let next;
+  if (field === 'pinnedSessions' && typeof rowPinPreferencesApi?.togglePinnedSessionWithAliases === 'function') {
     const refRows = typeof collectSessionReferenceRows === 'function' ? collectSessionReferenceRows() : [];
-    const matchedSaved = saved.filter((entry) => rowPinPreferencesApi.isRowPinned(
-      rowPinPreferencesApi.displayPinnedRowKeys([entry], [target], undefined, refRows),
-      target
-    ));
-    if (matchedSaved.length > 0) {
-      const baseMatchKeys = Array.isArray(target.pinMatchKeys) ? target.pinMatchKeys : [];
-      toggleTarget = { ...target, pinMatchKeys: Array.from(new Set([...baseMatchKeys, ...matchedSaved])) };
-    }
+    next = rowPinPreferencesApi.togglePinnedSessionWithAliases(saved, target, refRows);
+  } else {
+    next = rowPinPreferencesApi.togglePinnedRowKey(saved, target);
   }
-  const next = rowPinPreferencesApi.togglePinnedRowKey(saved, toggleTarget);
   if (state.settings) state.settings = { ...state.settings, [field]: next };
   const saving = saveSettings({ [field]: next });
   if (state.breakdown === 'session') {

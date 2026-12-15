@@ -59,7 +59,7 @@
     return Number(stats?.periodProjectsOmitted?.[period] || 0) > 0;
   }
 
-  /** @param {(snapshot: any, deviceId: string) => any} read @param {() => void} repaint */
+  /** @param {(snapshot: any, deviceId: string) => any} read @param {any} [repaint] */
   function createPagedProjectReader(read, repaint) {
     /** @type {Map<string, any>} */
     const entries = new Map();
@@ -161,7 +161,7 @@
     };
   }
 
-  /** @param {Record<string, number> | undefined} clients @param {((client: string) => string) | undefined} colorFor @param {string} [fallbackColor] */
+  /** @param {Record<string, number> | undefined} clients @param {((client: string) => string | undefined) | undefined} colorFor @param {string} [fallbackColor] */
   function clientGradient(clients, colorFor, fallbackColor = '#73bdf5') {
     const entries = Object.entries(clients || {})
       .map(([client, value]) => ({ client, value: Math.max(0, Number(value || 0)) }))
@@ -198,7 +198,26 @@
    * @property {Record<string, number>} modelTokens
    */
 
-  /** @param {any} period @param {Record<string, any>} [options] */
+  /**
+   * @typedef {object} ProjectRow
+   * @property {string} key
+   * @property {string} name
+   * @property {number} value
+   * @property {number} cost
+   * @property {number} sortTime
+   * @property {number} [unpricedTokens]
+   * @property {string[]} clients
+   * @property {Record<string, number>} [clientTokens]
+   * @property {Record<string, number>} [modelTokens]
+   * @property {string} subtitle
+   * @property {string} detail
+   * @property {string} color
+   * @property {string} barBackground
+   * @property {Array<{ key: string, name: string, value: number, percent: number, color: string }>} accordionRows
+   * @property {boolean} stale
+   */
+
+  /** @param {any} period @param {Record<string, any>} [options] @returns {ProjectRow[]} */
   function projectRowsForPeriod(period, options = {}) {
     /** @type {Map<string, ProjectAccumulator>} */
     const projects = new Map();
@@ -358,5 +377,137 @@
     return orderRowsWithPins(sorted, options.pinnedKeys);
   }
 
-  return { canonicalProjectKey, clientGradient, createPagedProjectReader, projectBreakdownIncomplete, projectRowsForPeriod };
+  /**
+   * @param {any} stats
+   * @param {{ localDeviceId?: string }} [options]
+   * @returns {boolean}
+   */
+  function allTimeProjectRecencyUnavailable(stats, options = {}) {
+    if (!stats) return false;
+    if (projectBreakdownIncomplete(stats, 'allTime')) return true;
+    const monthOmittedCount = Number(stats.sessionDetailsOmitted?.month || 0);
+    if (monthOmittedCount > 0) {
+      if (!Object.keys(stats.fixedRangeRevisions || {}).length) return true;
+      const allTimeSessions = Object.values(stats.periods?.allTime?.sessions || {});
+      if (allTimeSessions.length > 0 && allTimeSessions.every((/** @type {any} */ session) => session?.sourceDevice?.ambiguous === true)) {
+        return true;
+      }
+    }
+    const localId = options.localDeviceId;
+    const devices = Array.isArray(stats.devices) ? stats.devices : [];
+    return devices.some((/** @type {any} */ device) => {
+      if (!device || typeof device !== 'object') return false;
+      const allTimeTokens = Number(device.periods?.allTime?.totalTokens || 0);
+      if (allTimeTokens <= 0) return false;
+      const monthTokens = Number(device.periods?.month?.totalTokens || 0);
+      const monthOmitted = Number(device.sessionDetailsOmitted?.month || 0) > 0;
+      const monthRecoverable = Boolean(stats.fixedRangeRevisions?.[device.deviceId]);
+      if (localId && device.deviceId === localId) {
+        return monthOmitted && !monthRecoverable && allTimeTokens <= monthTokens;
+      }
+      return allTimeTokens > monthTokens
+        || !device.periods?.month
+        || (monthOmitted && !monthRecoverable);
+    });
+  }
+
+  /**
+   * @param {any} stats
+   * @param {string} periodName
+   * @param {{ hubMode?: string, hasPagedSessionReader?: boolean, pagedReadExhausted?: boolean }} [options]
+   * @returns {boolean}
+   */
+  function canRecoverPeriodSessionDetails(stats, periodName, options = {}) {
+    if (options.hubMode === 'local' || !stats?.snapshot || options.hasPagedSessionReader === false || options.pagedReadExhausted) {
+      return false;
+    }
+    const revisionMap = stats.fixedRangeRevisions || {};
+    return Boolean(stats.devices?.some((/** @type {any} */ device) => device.sessionDetailsOmitted?.[periodName] > 0
+      && device.periodWindows?.today?.key
+      && Object.hasOwn(revisionMap, device.deviceId)
+      && revisionMap[device.deviceId]));
+  }
+
+  /**
+   * @param {any} stats
+   * @param {string} periodName
+   * @param {{
+   *   localDeviceId?: string,
+   *   hubMode?: string,
+   *   hasPagedSessionReader?: boolean,
+   *   pagedReadExhausted?: boolean,
+   *   sessionIncomplete?: boolean,
+   *   detailsAvailable?: boolean
+   * }} [options]
+   * @returns {boolean}
+   */
+  function isProjectSortAvailable(stats, periodName, options = {}) {
+    if (periodName === 'today' || periodName === 'month') {
+      const incomplete = options.sessionIncomplete ?? Number(stats?.sessionDetailsOmitted?.[periodName] || 0) > 0;
+      if (incomplete && !options.detailsAvailable) {
+        return canRecoverPeriodSessionDetails(stats, periodName, options);
+      }
+      return true;
+    }
+    if (periodName !== 'allTime') return true;
+    return !allTimeProjectRecencyUnavailable(stats, options);
+  }
+
+  /**
+   * @param {any} stats
+   * @param {string} periodName
+   * @param {{
+   *   localDeviceId?: string,
+   *   sessionIncomplete?: boolean,
+   *   detailsAvailable?: boolean,
+   *   allTimeSessionsCurrent?: boolean
+   * }} [options]
+   * @returns {boolean}
+   */
+  function projectRecencyPendingOrUnavailable(stats, periodName, options = {}) {
+    if (periodName === 'today' || periodName === 'month') {
+      const incomplete = options.sessionIncomplete ?? Number(stats?.sessionDetailsOmitted?.[periodName] || 0) > 0;
+      return incomplete && !options.detailsAvailable;
+    }
+    if (periodName === 'allTime') {
+      if (allTimeProjectRecencyUnavailable(stats, options)) return true;
+      if (stats?.snapshot && options.allTimeSessionsCurrent === false) return true;
+      return false;
+    }
+    return false;
+  }
+
+  /**
+   * @param {any} stats
+   * @param {string} periodName
+   * @param {string} sortMode
+   * @param {{
+   *   localDeviceId?: string,
+   *   hubMode?: string,
+   *   hasPagedSessionReader?: boolean,
+   *   pagedReadExhausted?: boolean,
+   *   sessionIncomplete?: boolean,
+   *   detailsAvailable?: boolean,
+   *   allTimeSessionsCurrent?: boolean
+   * }} [options]
+   * @returns {boolean}
+   */
+  function isProjectSortPending(stats, periodName, sortMode, options = {}) {
+    return sortMode === 'recent'
+      && isProjectSortAvailable(stats, periodName, options)
+      && projectRecencyPendingOrUnavailable(stats, periodName, options);
+  }
+
+  return {
+    allTimeProjectRecencyUnavailable,
+    canRecoverPeriodSessionDetails,
+    canonicalProjectKey,
+    clientGradient,
+    createPagedProjectReader,
+    isProjectSortAvailable,
+    isProjectSortPending,
+    projectBreakdownIncomplete,
+    projectRecencyPendingOrUnavailable,
+    projectRowsForPeriod
+  };
 });

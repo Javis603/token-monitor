@@ -145,18 +145,16 @@
    * @param {string} client
    * @param {string} t3ThreadId
    * @param {string} nativeSessionId
-   * @param {Map<string, Set<string>> | null | undefined} [t3Aliases]
    * @returns {{ pinKey: string, pinMatchKeys: string[] } | null}
    */
-  function conversationPinFields(rowKey, client, t3ThreadId, nativeSessionId, t3Aliases) {
+  function conversationPinFields(rowKey, client, t3ThreadId, nativeSessionId) {
     const t3Key = t3ThreadId ? `session-group:subagents:t3:${t3ThreadId}` : '';
     const nativeKey = client === 'codex' && nativeSessionId ? `session-group:subagents:codex:${nativeSessionId}` : '';
     if (!t3Key && !nativeKey) return null;
     // A single standalone T3 rollout may split under conflicting parents in another period,
-    // so persist the clicked rollout identity while keeping shared aliases for matching.
+    // so persist the clicked rollout identity while keeping only this row's own shared aliases.
     const pinKey = t3Key ? rowKey : nativeKey;
-    const knownAliases = t3ThreadId ? t3Aliases?.get(`t3:${t3ThreadId}`) : null;
-    const pinMatchKeys = Array.from(new Set([pinKey, t3Key, nativeKey, ...(knownAliases || []), rowKey].filter(Boolean)));
+    const pinMatchKeys = Array.from(new Set([pinKey, t3Key, nativeKey, rowKey].filter(Boolean)));
     return { pinKey, pinMatchKeys };
   }
 
@@ -201,7 +199,8 @@
     const primaryMatches = list.filter((row) => row?.pinKey && isRowPinned([saved], row));
     const extraMatches = extra.filter((row) => row?.pinKey && isRowPinned([saved], row));
     const allMatches = [...primaryMatches, ...extraMatches];
-    const candidates = [primaryMatches[0]?.pinKey, extraMatches[0]?.pinKey, saved]
+    const matchKeys = allMatches.map((row) => row.pinKey);
+    const candidates = [...matchKeys.filter((key) => key && !isRolloutPinKey(key)), ...matchKeys, saved]
       .map(normalizePinKey)
       .filter((candidate) => Boolean(candidate) && (candidate === saved || !isRolloutPinKey(candidate)));
     return candidates.find((candidate) => (
@@ -259,10 +258,50 @@
     return out;
   }
 
+  /**
+   * Read effective pinned keys by overlaying pending settings patches over persisted settings.
+   * @param {Record<string, any> | null | undefined} settings
+   * @param {Iterable<Record<string, any>> | null | undefined} pendingPatches
+   * @param {'pinnedProjects' | 'pinnedSessions' | string} field
+   * @returns {string[]}
+   */
+  function effectivePinnedKeysFromSettings(settings, pendingPatches, field) {
+    if (field !== 'pinnedProjects' && field !== 'pinnedSessions') return [];
+    const merged = Object.assign({}, settings, ...(pendingPatches ? Array.from(pendingPatches) : []));
+    return normalizePinnedRowKeys(merged[field]);
+  }
+
+  /**
+   * Toggle a session row pin while also clearing any other saved keys whose resolved shared alias matches it.
+   * @param {string[]} saved
+   * @param {{ key?: string, pinKey?: string, pinMatchKeys?: string[] }} target
+   * @param {Array<{ key?: string, pinKey?: string, pinMatchKeys?: string[] }>} [referenceRows]
+   * @param {number} [max]
+   * @returns {string[]}
+   */
+  function togglePinnedSessionWithAliases(saved, target, referenceRows = [], max = MAX_PINNED_ROWS) {
+    const list = Array.isArray(saved) ? saved : [];
+    const matchedSaved = list.filter((entry) => isRowPinned(
+      displayPinnedRowKeys([entry], [target], max, referenceRows),
+      target
+    ));
+    const toggleTarget = matchedSaved.length > 0
+      ? {
+        ...target,
+        pinMatchKeys: Array.from(new Set([
+          ...(Array.isArray(target?.pinMatchKeys) ? target.pinMatchKeys : []),
+          ...matchedSaved
+        ]))
+      }
+      : target;
+    return togglePinnedRowKey(list, toggleTarget, max);
+  }
+
   return {
     MAX_PINNED_ROWS,
     conversationPinFields,
     displayPinnedRowKeys,
+    effectivePinnedKeysFromSettings,
     isRowPinned,
     migratePinnedRowKeys,
     normalizePinnedRowKeys,
@@ -270,6 +309,7 @@
     rowPinKeys,
     subagentGroupPinFields,
     t3AliasesByThread,
-    togglePinnedRowKey
+    togglePinnedRowKey,
+    togglePinnedSessionWithAliases
   };
 });
