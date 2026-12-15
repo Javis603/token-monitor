@@ -25,7 +25,7 @@ const fetchMimoLimits = (options = {}, deps = {}) => fetchMimoLimitsWithLocalSou
 });
 const { createLimitsCollector } = require('../../src/shared/limits/collector');
 
-const COOKIE = 'unrelated=drop; userId=123; api-platform_serviceToken=secret; api-platform_ph=optional';
+const COOKIE = 'unrelated=drop; userId=123; mimo-mi-st_serviceToken=secret; mimo-mi-st_ph=optional';
 
 function response(body, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => body };
@@ -50,10 +50,10 @@ function planWindows(provider) {
 test('normalizeMimoCookieHeader keeps only the required MiMo allowlist', () => {
   assert.equal(
     normalizeMimoCookieHeader(COOKIE),
-    'api-platform_ph=optional; api-platform_serviceToken=secret; userId=123'
+    'mimo-mi-st_ph=optional; mimo-mi-st_serviceToken=secret; userId=123'
   );
   assert.equal(normalizeMimoCookieHeader('userId=123'), '');
-  assert.equal(normalizeMimoCookieHeader('api-platform_serviceToken=secret'), '');
+  assert.equal(normalizeMimoCookieHeader('mimo-mi-st_serviceToken=secret'), '');
 });
 
 test('createMimoManagedAccount rejects incomplete cookies and never preserves unrelated cookies', () => {
@@ -62,9 +62,9 @@ test('createMimoManagedAccount rejects incomplete cookies and never preserves un
   assert.deepEqual(createMimoManagedAccount('userId=123'), {
     ok: false,
     errorCode: 'missingRequiredCookies',
-    missingCookies: ['api-platform_serviceToken']
+    missingCookies: ['mimo-mi-st_serviceToken']
   });
-  assert.deepEqual(createMimoManagedAccount('api-platform_serviceToken=secret'), {
+  assert.deepEqual(createMimoManagedAccount('mimo-mi-st_serviceToken=secret'), {
     ok: false,
     errorCode: 'missingRequiredCookies',
     missingCookies: ['userId']
@@ -78,12 +78,41 @@ test('createMimoManagedAccount rejects incomplete cookies and never preserves un
 test('createMimoManagedAccount preserves identity when reimported', () => {
   const first = createMimoManagedAccount(COOKIE).account;
   const second = createMimoManagedAccount(
-    'api-platform_serviceToken=other; userId=456', [first]
+    'mimo-mi-st_serviceToken=other; userId=456', [first]
   );
   assert.equal(second.ok, true);
   const reimported = createMimoManagedAccount(COOKIE, [first]);
   assert.equal(reimported.ok, true);
   assert.equal(reimported.account.id, first.id);
+});
+
+// The console moved from platform.xiaomimimo.com (`api-platform_*`) to
+// mimo.mi.com (`mimo-mi-st_*`), and the old host now redirects every request.
+const LEGACY_COOKIE = 'userId=123; api-platform_serviceToken=old; api-platform_ph=old-ph';
+
+test('a Cookie saved before the console moved keeps its account but needs a new paste', async () => {
+  assert.equal(normalizeMimoCookieHeader(LEGACY_COOKIE), 'api-platform_ph=old-ph; api-platform_serviceToken=old; userId=123');
+  // A paste from the current console drops any stale names beside it.
+  assert.equal(
+    normalizeMimoCookieHeader(`${LEGACY_COOKIE}; mimo-mi-st_serviceToken=new`),
+    'mimo-mi-st_serviceToken=new; userId=123'
+  );
+  assert.deepEqual(createMimoManagedAccount(LEGACY_COOKIE), {
+    ok: false,
+    errorCode: 'missingRequiredCookies',
+    missingCookies: ['mimo-mi-st_serviceToken']
+  });
+
+  const calls = [];
+  const [row] = await fetchMimoLimits({ mimoManagedAccounts: [managed(LEGACY_COOKIE)] }, {
+    fetch: async (url) => {
+      calls.push(String(url));
+      return response({ code: 0, data: { balance: '1' } });
+    }
+  });
+  assert.equal(row.status, 'unauthorized');
+  assert.equal(row.accountKey, 'sha256:mimo-1');
+  assert.deepEqual(calls, [], 'the old credential is never sent to the new host');
 });
 
 test('MiMo parsers match the official balance and Token Plan shapes', () => {
@@ -191,15 +220,15 @@ test('fetchMimoLimits requests fixed official endpoints concurrently with minimi
   assert.equal(planWindows(result[0])[0].usedPercent, 10);
   // `/api/v1/usage` joins the fixed set: the wallet row states what the console
   // reports as spent, and the ledger derives the two periods it cannot.
-  assert.deepEqual(calls.map(({ url }) => new URL(url).pathname).sort(), [
-    '/api/v1/balance', '/api/v1/tokenPlan/detail', '/api/v1/tokenPlan/usage', '/api/v1/usage', '/api/v1/userProfile'
-  ]);
+  assert.deepEqual(calls.map(({ url }) => `${new URL(url).origin}${new URL(url).pathname}`).sort(), [
+    'balance', 'tokenPlan/detail', 'tokenPlan/usage', 'usage', 'userProfile'
+  ].map((endpoint) => `https://mimo.mi.com/platform/api/v1/${endpoint}`));
   assert.equal(result[0].accountEmail, 'user@example.com');
   // The row is named by the account's own key, so two accounts of one provider
   // stay distinguishable without an address to name them by.
   assert.equal(result[0].accountName, 'MiMo mimo1');
   for (const call of calls) {
-    assert.equal(call.cookie, 'api-platform_ph=optional; api-platform_serviceToken=secret; userId=123');
+    assert.equal(call.cookie, 'mimo-mi-st_ph=optional; mimo-mi-st_serviceToken=secret; userId=123');
   }
 });
 
@@ -415,7 +444,7 @@ test('fetchMimoLimits maps string auth codes to unauthorized', async () => {
 });
 
 test('fetchMimoLimits returns one row per enabled account and skips disabled accounts', async () => {
-  const accounts = [managed(COOKIE), managed('userId=456; api-platform_serviceToken=second', {
+  const accounts = [managed(COOKIE), managed('userId=456; mimo-mi-st_serviceToken=second', {
     id: 'mimo-2', accountKey: 'sha256:mimo-2', enabled: false
   })];
   const result = await fetchMimoLimits({ mimoManagedAccounts: accounts }, {
@@ -430,7 +459,7 @@ test('fetchMimoLimits returns one row per enabled account and skips disabled acc
 test('fetchMimoLimits refresh scope probes only the requested account', async () => {
   const accounts = [
     managed(COOKIE),
-    managed('userId=456; api-platform_serviceToken=second', {
+    managed('userId=456; mimo-mi-st_serviceToken=second', {
       id: 'mimo-2', accountKey: 'sha256:mimo-2'
     })
   ];
@@ -456,7 +485,7 @@ test('fetchMimoLimits refresh scope probes only the requested account', async ()
 test('fetchMimoLimits fails closed for a provider-only scope with multiple accounts', async () => {
   const accounts = [
     managed(COOKIE),
-    managed('userId=456; api-platform_serviceToken=second', {
+    managed('userId=456; mimo-mi-st_serviceToken=second', {
       id: 'mimo-2', accountKey: 'sha256:mimo-2'
     })
   ];
@@ -478,7 +507,7 @@ test('fetchMimoLimits fails closed for a provider-only scope with multiple accou
 test('LimitsRuntime compatibility distinguishes provider-wide and account-scoped MiMo refreshes', async () => {
   const accounts = [
     managed(COOKIE),
-    managed('userId=456; api-platform_serviceToken=second', {
+    managed('userId=456; mimo-mi-st_serviceToken=second', {
       id: 'mimo-2', accountKey: 'sha256:mimo-2'
     })
   ];
@@ -541,7 +570,7 @@ test('LimitsRuntime compatibility distinguishes provider-wide and account-scoped
 test('fetchMimoLimits starts managed accounts in parallel', async () => {
   const accounts = [
     managed(COOKIE),
-    managed('userId=456; api-platform_serviceToken=second', {
+    managed('userId=456; mimo-mi-st_serviceToken=second', {
       id: 'mimo-2', accountKey: 'sha256:mimo-2'
     })
   ];
@@ -568,7 +597,7 @@ test('fetchMimoLimits starts managed accounts in parallel', async () => {
 test('fetchMimoLimits times out one account without blocking the others', async () => {
   const accounts = [
     managed(COOKIE),
-    managed('userId=456; api-platform_serviceToken=second', {
+    managed('userId=456; mimo-mi-st_serviceToken=second', {
       id: 'mimo-2', accountKey: 'sha256:mimo-2'
     })
   ];
