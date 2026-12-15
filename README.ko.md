@@ -385,9 +385,10 @@ Token Monitor가 실행 중일 때만 hub가 동작합니다. 앱을 종료하�
 
 ```sh
 npm install -g token-monitor-cli
+tm setup
 ```
 
-CLI 설치 후 `tm setup` 에서 **Hub** 를 선택하고 네트워크 접근을 허용한 뒤 공유 비밀 키를 설정하세요. 저장 후 `tm` 으로 시작하세요. 신뢰할 수 있는 사설 네트워크나 HTTPS 리버스 프록시를 사용하세요.
+**Hub** 를 선택하고 네트워크 접근을 허용한 뒤 공유 비밀 키를 설정하세요. 저장 후 `tm` 으로 시작하세요. 신뢰할 수 있는 사설 네트워크나 HTTPS 리버스 프록시를 사용하세요.
 
 #### 옵션 C — Cloudflare Worker hub (네트워크 간, iPhone 포함)
 
@@ -411,7 +412,14 @@ npx wrangler deploy
 
 ### Headless agent
 
-데스크톱 위젯을 사용하지 않는 서버, SSH 호스트 또는 WSL에서 [CLI를 설치](docs/cli-npm.md#quick-start)하고 `tm setup` 을 실행하세요. **Agent** 를 선택하고 Hub URL, 공유 비밀 키, 고유한 기기 ID를 입력하세요. 저장 후 `tm` 을 실행하면 사용량 전송이 시작됩니다.
+서버, SSH 호스트 또는 WSL에서 데스크톱 위젯 없이 Agent로 사용량을 Hub에 전송할 수 있습니다. [Node.js](https://nodejs.org/en/download) 22.22.0 이상이 필요합니다.
+
+```sh
+npm install -g token-monitor-cli
+tm setup
+```
+
+**Agent** 를 선택하고 Hub URL, 공유 비밀 키, 고유한 기기 ID를 입력하세요. 저장 후 `tm` 을 실행하면 사용량 전송이 시작됩니다.
 
 [Agent 가이드](docs/headless-agent.md) · [WSL SQLite 설정](docs/wsl-sqlite-setup.md)
 

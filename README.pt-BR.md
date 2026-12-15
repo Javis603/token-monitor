@@ -384,9 +384,10 @@ Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior. [Guia da 
 
 ```sh
 npm install -g token-monitor-cli
+tm setup
 ```
 
-Após instalar a CLI, execute `tm setup`, selecione **Hub**, habilite o acesso pela rede e defina um segredo compartilhado. Salve e execute `tm` para iniciar. Use uma rede privada confiável ou um proxy reverso HTTPS.
+Selecione **Hub**, habilite o acesso pela rede e defina um segredo compartilhado. Salve e execute `tm` para iniciar. Use uma rede privada confiável ou um proxy reverso HTTPS.
 
 #### Opção C — Hub no Cloudflare Worker (entre redes, inclusive iPhone)
 
@@ -410,7 +411,14 @@ Em cada Mac com login no mesmo Apple ID, escolha **iCloud Drive** em Configuraç
 
 ### Agente headless
 
-Em servidores, hosts SSH ou no WSL sem o widget, [instale a CLI](docs/cli-npm.md#quick-start) e execute `tm setup`. Escolha **Agent** e informe a URL do Hub, o segredo compartilhado e um ID exclusivo para o dispositivo. Salve e execute `tm` para começar a enviar os dados de uso.
+Execute o Agent em um servidor, host SSH ou no WSL para enviar o uso ao Hub sem o widget. Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior.
+
+```sh
+npm install -g token-monitor-cli
+tm setup
+```
+
+Escolha **Agent** e informe a URL do Hub, o segredo compartilhado e um ID exclusivo para o dispositivo. Salve e execute `tm` para começar a enviar os dados de uso.
 
 [Guia do Agent](docs/headless-agent.md) · [Configuração do SQLite no WSL](docs/wsl-sqlite-setup.md)
 
