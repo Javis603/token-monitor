@@ -301,9 +301,6 @@ limit is reached, uploads fail until the daily reset. To stay within it, set
 **Every 10 minutes** or longer on some or all devices, or move to the Workers
 Paid plan.
 
-After pulling a new release, run `wrangler deploy` again from `worker/`.
-Pulling the code doesn't update the deployed Worker.
-
 ## Tail logs
 
 ```bash
