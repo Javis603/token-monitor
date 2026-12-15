@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -37,10 +38,12 @@ test('model feed coalesces downloads, caches offline, and lets a manual check by
   let clock = Date.now(), calls = 0;
   const good = { schema:1, generatedAt:clock, ...dates, models };
   let result = good;
-  const start = () => createBackend({dataDirectory}, async () => {
+  /** @type {typeof fetch} */
+  const request = async () => {
     calls++;
     return Response.json(result);
-  }, () => clock);
+  };
+  const start = () => createBackend({dataDirectory}, request, () => clock);
   let backend = await start();
   assert.equal((await backend.call('cached')).checkedAt,0);
   await Promise.all([backend.call('check'),backend.call('refresh')]);
@@ -81,14 +84,17 @@ test('offline publisher emits changed rates only and rejects a partial upstream 
   const { dates } = require('../../plugins/model-intelligence/snapshot.mjs');
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mi-publish-'));
   t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  /** @param {string} name @param {unknown} data */
   const write = (name, data) => fs.writeFileSync(path.join(dir, name), JSON.stringify(data));
   const prices = Object.fromEntries(models.map(row => [row.id, {name:row.name, cost:{input:row.input,output:row.output}}]));
   const scores = models.map(row => ({model_permaslug:row.id, intelligence_index:row.intelligence, engineering_index:row.engineering}));
+  /** @param {typeof scores} data */
   const aa = data => write('artificial-analysis.json', {meta:{as_of:dates.aaDate},data});
   aa(scores);
   write('design-arena.json', {meta:{as_of:dates.uiDate},data:models.map(row => ({
     model_permaslug:row.id, arena:'models', category:'uicomponent', elo:row.ui, display_name:row.uiVariant
   }))});
+  /** @param {string} output @param {string} [previous] */
   const run = (output,previous = '') => {
     write('catalog.json', {openrouter:{models:prices}});
     return spawnSync(process.execPath, [path.resolve(__dirname,'../../scripts/update-model-intelligence.mjs'),dir,dates.priceDate],
@@ -101,8 +107,9 @@ test('offline publisher emits changed rates only and rejects a partial upstream 
   prices[models[0].id].cost.input += 1;
   const changed = run('changed.json','first.json');
   assert.equal(changed.status,0,changed.stderr);
+  /** @type {{models: {id:string, input:number}[]}} */
   const feed = JSON.parse(fs.readFileSync(path.join(dir,'changed.json'),'utf8'));
-  assert.equal(feed.models.find(row => row.id === models[0].id).input,models[0].input + 1);
+  assert.equal(feed.models.find(row => row.id === models[0].id)?.input,models[0].input + 1);
   aa(scores.slice(0,3));
   assert.match(run('broken.json','changed.json').stderr,/Incomplete leaderboard|Missing data/);
   assert.ok(!fs.existsSync(path.join(dir,'broken.json')));
@@ -115,7 +122,9 @@ test('history keeps one observation per publication day, survives restart and se
   const dataDirectory = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'mi-observed-'));
   t.after(() => fs.rmSync(dataDirectory, {recursive:true,force:true}));
   const first = models[0];
-  const start = () => createBackend({dataDirectory}, async () => Response.json(snapshot));
+  /** @type {typeof fetch} */
+  const request = async () => Response.json(snapshot);
+  const start = () => createBackend({dataDirectory}, request);
   let snapshot = {schema:1,generatedAt:Date.UTC(2026,11,15),...dates,models};
   let backend = await start();
   for (const hours of [0,6,24,48]) {
@@ -126,6 +135,7 @@ test('history keeps one observation per publication day, survives restart and se
   assert.equal((await backend.call('refresh')).failed,true);
   backend.dispose();
   backend = await start();
+  /** @type {{input:number}[]} */
   const history = await backend.call('history',first);
   assert.deepEqual(history.map(r=>r.input),[7,25,49]);
   assert.deepEqual(await backend.call('history',{...first,slug:'other'}),[]);
@@ -140,10 +150,12 @@ test('a failed manual refresh retains its original retry deadline across tab swi
   t.after(() => fs.rmSync(dataDirectory,{recursive:true,force:true}));
   const startTime = Date.UTC(2026,11,16);
   let clock = startTime, calls = 0;
-  const start = () => createBackend({dataDirectory}, async () => {
+  /** @type {typeof fetch} */
+  const request = async () => {
     if (++calls === 2) throw Error('offline');
     return Response.json({schema:1,generatedAt:clock,...dates,models});
-  }, () => clock);
+  };
+  const start = () => createBackend({dataDirectory}, request, () => clock);
   let backend = await start();
   await backend.call('check');
   clock += 60000;
@@ -172,6 +184,7 @@ test('skipping an intermediate publication does not strand the client or lose hi
   const fs = require('node:fs');
   const dataDirectory = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'mi-gap-'));
   t.after(() => fs.rmSync(dataDirectory,{recursive:true,force:true}));
+  /** @param {number} count @param {number} day */
   function publication(count,day) {
     return {schema:1,...dates,generatedAt:Date.UTC(2026,11,day),models:models.map((row,i) =>
       ({...row,engineering:50,intelligence:i<count ? 60 : null}))};
@@ -181,7 +194,9 @@ test('skipping an intermediate publication does not strand the client or lose hi
   validateFeed(latest,middle);
   assert.throws(()=>validateFeed(latest,first), /Incomplete/);
   let feed = first;
-  const start = () => createBackend({dataDirectory},async()=>Response.json(feed));
+  /** @type {typeof fetch} */
+  const request = async () => Response.json(feed);
+  const start = () => createBackend({dataDirectory}, request);
   let backend = await start();
   await backend.call('check');
   feed = latest;

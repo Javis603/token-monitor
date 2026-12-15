@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -7,6 +8,7 @@ const { models } = require('../../plugins/model-intelligence/snapshot.mjs');
 test('frontier uses the cheapest score tie and excludes more expensive dominated models', () => {
   const data = [[3,4,10],[2,4,10],[2,2,8],[2,3,7],[1,4,0],[1,2,null]]
     .map(([input,output,score], index) => ({id:String(index),input,output,score}));
+  /** @type {{id:string, position:number, efficient:boolean}[]} */
   const rows = rank(data,'score',75,Infinity);
   assert.deepEqual(rows.map(r => [r.id,r.position,r.efficient]), [
     ['1',1,true],['0',1,false],['2',3,true],['3',4,false],['4',5,true]
@@ -29,8 +31,10 @@ test('metric columns rank ties together and leave missing scores last in both di
   const { metricPlaces, sortRankings } = require('../../plugins/model-intelligence/ranking.mjs');
   const rows = [undefined,80,0,40,80,null].map(ui => ({ui}));
   assert.deepEqual([...metricPlaces(rows,'ui')],[[80,1],[40,3],[0,4]]);
-  assert.deepEqual(sortRankings(rows,'ui',1).map(row=>row.ui),[0,40,80,80,undefined,null]);
-  assert.deepEqual(sortRankings(rows,'ui',-1).map(row=>row.ui),[80,80,40,0,undefined,null]);
+  /** @param {typeof rows[number]} row */
+  const score = row => row.ui;
+  assert.deepEqual(sortRankings(rows,'ui',1).map(score),[0,40,80,80,undefined,null]);
+  assert.deepEqual(sortRankings(rows,'ui',-1).map(score),[80,80,40,0,undefined,null]);
 });
 
 test('cost uses classified components and falls back only for missing rates and unknown tokens', () => {
@@ -48,8 +52,10 @@ test('cost uses classified components and falls back only for missing rates and 
 test('alternatives keep only cheaper non-dominated choices inside the score band', () => {
   const { alternatives } = require('../../plugins/model-intelligence/ranking.mjs');
   const rows = [[64,16],[66,20],[63,8],[62,9],[61,4],[60,1]].map(([score,price])=>({score,price}));
-  assert.deepEqual(alternatives(rows,rows[0],3,row=>row.price),[rows[2],rows[4]]);
-  assert.deepEqual(alternatives(rows,rows[4],0,row=>row.price),[]);
+  /** @param {typeof rows[number]} row */
+  const cost = row => row.price;
+  assert.deepEqual(alternatives(rows,rows[0],3,cost),[rows[2],rows[4]]);
+  assert.deepEqual(alternatives(rows,rows[4],0,cost),[]);
 });
 
 test('missing output retains valid cache components and estimates only the remainder', () => {
