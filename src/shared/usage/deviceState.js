@@ -94,7 +94,7 @@ function mergeUsagePart(previous, incoming, ownsSummary) {
   return next;
 }
 
-// The local desktop can retain these periods for many limits publications.
+// Desktop readers can retain these periods for many limits publications.
 // Mark only trees we own and have frozen, never arbitrary caller-frozen input.
 const sharedPeriods = new WeakSet();
 
@@ -104,23 +104,25 @@ function freezeTree(value) {
   for (const key of Object.keys(value)) freezeTree(value[key]);
 }
 
+const accountingPeriods = new Set(['today', 'month', 'allTime']);
+const sharedViews = new Set(['nativeRanges', 'nativeSessions', 'nativeProjects', 'dailySessionPeriods']);
+
 function sharePeriods(usage) {
-  const { today, month, allTime, nativeRanges, nativeSessions, nativeProjects, ...other } = usage;
-  const copy = cloneValue(other);
-  for (const [name, period] of Object.entries({ today, month, allTime })) {
-    if (!hasOwn(usage, name)) continue;
-    if (period && typeof period === 'object') {
-      freezeTree(period);
-      sharedPeriods.add(period);
+  // Preserve field order for serialized uploads. Only the three accounting
+  // periods participate in the period normalization cache.
+  const copy = { ...usage };
+  const seen = new Map();
+  for (const [name, value] of Object.entries(usage)) {
+    if (accountingPeriods.has(name)) {
+      if (value && typeof value === 'object') {
+        freezeTree(value);
+        sharedPeriods.add(value);
+      }
+    } else if (sharedViews.has(name)) {
+      freezeTree(value);
+    } else {
+      copy[name] = cloneValue(value, seen);
     }
-    copy[name] = period;
-  }
-  // Local views can contain another month of session rows. They are replaced
-  // on scan or activity changes and bypass the period normalization cache.
-  for (const [name, view] of Object.entries({ nativeRanges, nativeSessions, nativeProjects })) {
-    if (!hasOwn(usage, name)) continue;
-    freezeTree(view);
-    copy[name] = view;
   }
   return copy;
 }
@@ -156,8 +158,7 @@ function createDeviceState(options = {}) {
     return record;
   }
 
-  // Snapshots and cold previews always stay detached. Only a local read-only
-  // observer can share the large period trees across publications.
+  // Snapshots and cold previews stay detached even for read-only consumers.
   const copyPublishedUsage = options.readOnlyPeriods === true ? sharePeriods : cloneValue;
   function publish(source, reason, deferUpload = false) {
     if (!usagePart || stopped) return null;

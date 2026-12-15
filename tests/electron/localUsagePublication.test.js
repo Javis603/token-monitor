@@ -4,6 +4,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createDeviceState } = require('../../src/shared/usage/deviceState');
+const { serializeSyncPayload } = require('../../src/shared/syncPayload');
+const { encodeFixedRangeSnapshot } = require('../../src/shared/fixedRangeSync');
 const { createDeviceRuntime } = require('../../src/shared/usage/deviceRuntime');
 const { composeLocalOnlySummary, completeLocalSyncStats } = require('../../src/electron/syncDisplayStats');
 
@@ -124,13 +126,57 @@ test('owned worker updates, cold previews, partial updates and activity preserve
   assert.equal(display(replaced).periods.month.totalTokens, 18);
 });
 
-test('default consumers and runtimes with an upload sink always receive detached periods', () => {
-  for (const upload of [false, true]) {
+test('a read-only sync sink can retain immutable accounting while later publications replace it', async () => {
+  const day = '2026-01-01';
+  const input = { ...usage(), dailySessionPeriods: { [day]: period() }, projectsEnabled: true };
+  const original = structuredClone(input);
+  /** @type {(typeof input)[]} */
+  const records = [];
+  const runtime = createDeviceRuntime({
+    sink: { readOnlyPeriods: true, enqueue: (/** @type {typeof input} */ row) => records.push(row) }
+  }, {
+    createUsageRuntime(/** @type {{onUpdate: (data: object, reason: string) => void}} */ options) {
+      options.onUpdate(input, 'start');
+      return {
+        tick: () => options.onUpdate({ ...usage(), month: period(18) }, 'refresh'),
+        stop() {}
+      };
+    },
+    createLimitsRuntime(/** @type {object} */ _options, /** @type {{onUpdate: (limits: object) => void}} */ deps) {
+      deps.onUpdate({ providers: [] });
+      return { stop() {} };
+    }
+  });
+
+  const [pending, refreshed] = records;
+  for (const name of /** @type {const} */ (['today', 'month', 'allTime', 'nativeRanges', 'dailySessionPeriods'])) {
+    assert.equal(refreshed[name], pending[name]);
+  }
+  assert.ok(Object.isFrozen(pending.dailySessionPeriods[day].sessions[key].models));
+  input.dailySessionPeriods[day].sessions[key].totalTokens = 88;
+  runtime.getSnapshot().dailySessionPeriods[day].sessions[key].totalTokens = 99;
+  await runtime.tick('refresh');
+  assert.equal(records[2].month.totalTokens, 18);
+  assert.equal(Object.hasOwn(records[2], 'dailySessionPeriods'), false);
+  assert.deepEqual(pending, original);
+  // A delayed upload must still encode the captured revision, including its
+  // range pages, even after a new scan has replaced the live record.
+  assert.equal(serializeSyncPayload(pending).body, serializeSyncPayload(original).body);
+  const options = { maxPageBytes: 4096 };
+  const encoded = encodeFixedRangeSnapshot(pending, options);
+  assert.ok(encoded.pages.length > 0);
+  assert.deepEqual(encoded, encodeFixedRangeSnapshot(original, options));
+  runtime.stop();
+});
+
+test('ordinary sinks and mutable observers always receive detached periods', () => {
+  for (const mode of ['observer', 'sink', 'both']) {
     /** @type {ReturnType<typeof usage>[]} */
     const records = [];
+    const receive = (/** @type {ReturnType<typeof usage>} */ row) => records.push(row);
     const runtime = createDeviceRuntime({
-      ...(upload ? { readOnlyPeriods: true, sink: { enqueue: (/** @type {ReturnType<typeof usage>} */ row) => records.push(row) } }
-        : { onRecord: (/** @type {ReturnType<typeof usage>} */ row) => records.push(row) })
+      ...(mode === 'sink' ? { readOnlyPeriods: true } : { onRecord: receive }),
+      ...(mode === 'observer' ? {} : { sink: { readOnlyPeriods: mode === 'both', enqueue: receive } })
     }, {
       createUsageRuntime(/** @type {{onUpdate: (data: object, reason: string) => void}} */ options) {
         options.onUpdate(usage(), 'start');

@@ -10,6 +10,13 @@ function hasOwn(object, key) {
   return Object.prototype.hasOwnProperty.call(object || {}, key);
 }
 
+// Only the upload needs the daily breakdown. Retained renderer snapshots
+// read this device's fixed ranges directly, including their session rows.
+function localDisplayRecord({ dailySessionPeriods: _days, ...record }) {
+  record.receivedAt = new Date().toISOString();
+  return record;
+}
+
 function nonNegativeNumber(value) {
   const numeric = Number(value);
   return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
@@ -341,5 +348,6 @@ module.exports = {
   composeLocalSyncSummary,
   projectLocalActivity,
   localActivityPatch,
-  localSnapshotReplay
+  localSnapshotReplay,
+  localDisplayRecord
 };
