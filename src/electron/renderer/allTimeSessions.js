@@ -132,13 +132,16 @@
         .finally(() => {
           pending = false;
           failed = attemptFailed;
-          if (typeof onSettled === 'function') onSettled();
           if (attemptFailed && !stale) {
-            // A first-load fallback requests a repaint. Wait for invalidation
+            // A failed pull notifies listeners once; wait for invalidation
             // before retrying so that repaint cannot start another failed pull.
-            if (!loaded() && onUnavailable) onUnavailable();
+            if (onSettled) onSettled();
+            else if (!loaded() && onUnavailable) onUnavailable();
             else stale = true;
-          } else ensure();
+          } else {
+            ensure();
+            if (typeof onSettled === 'function') onSettled();
+          }
         });
     }
 

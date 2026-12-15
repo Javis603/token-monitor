@@ -298,6 +298,52 @@ test('isPending and hasFailed track pending, rejected, null, and retried pulls',
   assert.equal(loader.loaded(), true);
 });
 
+test('a failed refresh after invalidation notifies onSettled once without restarting in a loop', async () => {
+  let snapshot = { id: 1, source: 0 };
+  let fetchCount = 0;
+  let repaints = 0;
+  /** @type {Array<{ resolve: (v: any) => void, reject: (err: Error) => void }>} */
+  const pendingFetches = [];
+  const loader = createAllTimeSessionsLoader({
+    currentSnapshot: () => snapshot,
+    needed: () => true,
+    onLoaded() {},
+    fetchSessions: () => new Promise((resolve, reject) => {
+      fetchCount += 1;
+      pendingFetches.push({ resolve, reject });
+    }),
+    onSettled: () => {
+      if (loader.hasFailed()) {
+        repaints += 1;
+        loader.ensure();
+      }
+    }
+  });
+
+  loader.ensure();
+  await settle();
+  pendingFetches[0].resolve({ 'codex:s': { totalTokens: 1 } });
+  await settle();
+  assert.equal(loader.loaded(), true);
+
+  snapshot = { id: 2, source: 0 };
+  loader.invalidate();
+  loader.ensure();
+  await settle();
+  // Invalidate again while pull #2 is in flight so stale=true during failure, then fail replacement pull #3 too.
+  loader.invalidate();
+  pendingFetches[1].reject(new Error('refresh failed'));
+  await settle();
+  assert.equal(fetchCount, 3);
+  assert.equal(repaints, 0);
+
+  pendingFetches[2].reject(new Error('replacement failed'));
+  await settle();
+  assert.equal(fetchCount, 3, 'onSettled render->ensure does not restart a failed refresh without invalidation');
+  assert.equal(repaints, 1);
+  assert.equal(loader.hasFailed(), true);
+});
+
 test('the renderer attaches the pulled list to every stats it adopts and pulls from render', () => {
   const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
