@@ -1,9 +1,10 @@
+// @ts-check
 'use strict';
 
 (function exposeI18n(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.TokenMonitorI18n = api;
+  if (root) Object.assign(root, { TokenMonitorI18n: api });
 })(typeof window !== 'undefined' ? window : null, function createI18nApi() {
   const LANGUAGE_OPTIONS = [
     { value: 'auto', labelKey: 'settings.language.auto' },
@@ -16,8 +17,10 @@
     { value: 'es', labelKey: 'settings.language.spanish' }
   ];
 
-  const MESSAGES = {
-    en: {
+  // Each desktop surface has its own JS context, even when they share a
+  // renderer process. Build only the dictionaries actually read in this one.
+  const dictionaries = {
+    en: () => ({
       "settings.slots.savedSource": "Saved credential",
       "settings.limits.sources.alibabaWebDescription": "Read Token Plan quota from the console web session.",
       "settings.limits.sources.stepfunWebDescription": "Read Coding Plan / Token Plan quota from the web session.",
@@ -2934,8 +2937,8 @@
       'roleYou': 'You',
       'sortNewest': '↕ Newest',
       'sortMostTokens': '↕ Most tokens'
-    },
-    'zh-TW': {
+    }),
+    'zh-TW': () => ({
       "settings.slots.savedSource": "已儲存的憑證",
       "settings.limits.sources.alibabaWebDescription": "使用控制台的網頁登入資料讀取 Token Plan 額度。",
       "settings.limits.sources.stepfunWebDescription": "使用網頁登入資料讀取 Coding Plan／Token Plan 額度。",
@@ -5852,8 +5855,8 @@
       'roleYou': '你',
       'sortNewest': '↕ 最新',
       'sortMostTokens': '↕ Token 最多'
-    },
-    'zh-CN': {
+    }),
+    'zh-CN': () => ({
       "settings.slots.savedSource": "已保存的凭据",
       "settings.limits.sources.alibabaWebDescription": "使用控制台的网页登录信息读取 Token Plan 额度。",
       "settings.limits.sources.stepfunWebDescription": "使用网页登录信息读取 Coding Plan／Token Plan 额度。",
@@ -8770,8 +8773,8 @@
       'roleYou': '你',
       'sortNewest': '↕ 最新',
       'sortMostTokens': '↕ Token 最多'
-    },
-    ko: {
+    }),
+    ko: () => ({
       "settings.slots.savedSource": "저장된 자격 증명",
       "settings.limits.sources.alibabaWebDescription": "콘솔 웹 세션에서 Token Plan 할당량을 읽습니다.",
       "settings.limits.sources.stepfunWebDescription": "웹 세션에서 Coding Plan / Token Plan 할당량을 읽습니다.",
@@ -11688,8 +11691,8 @@
       'views.switcher.next': '다음: {view}',
       'views.tool': '도구',
       'views.trends': '추이',
-    },
-    ja: {
+    }),
+    ja: () => ({
       "settings.slots.savedSource": "保存済みの認証情報",
       "settings.limits.sources.alibabaWebDescription": "コンソールの Web セッションから Token Plan の上限を読み取ります。",
       "settings.limits.sources.stepfunWebDescription": "Web セッションから Coding Plan / Token Plan の上限を読み取ります。",
@@ -14606,8 +14609,8 @@
       'views.switcher.next': '次: {view}',
       'views.tool': 'ツール',
       'views.trends': 'トレンド',
-    },
-    es: {
+    }),
+    es: () => ({
       "settings.slots.savedSource": "Credencial guardada",
       "settings.limits.sources.alibabaWebDescription": "Lee la cuota de Token Plan desde la sesión Web de la consola.",
       "settings.limits.sources.stepfunWebDescription": "Lee la cuota de Coding Plan / Token Plan desde la sesión Web.",
@@ -17519,8 +17522,8 @@
       "roleYou": "Tú",
       "sortNewest": "↕ Más recientes",
       "sortMostTokens": "↕ Más tokens"
-    },
-    'pt-BR': {
+    }),
+    'pt-BR': () => ({
       "settings.slots.savedSource": "Credencial salva",
       "settings.limits.sources.alibabaWebDescription": "Lê a cota do Token Plan pela sessão Web do console.",
       "settings.limits.sources.stepfunWebDescription": "Lê a cota do Coding Plan / Token Plan pela sessão Web.",
@@ -20437,9 +20440,29 @@
       'roleYou': 'Você',
       'sortNewest': '↕ Mais recentes',
       'sortMostTokens': '↕ Mais tokens'
-    }
+    })
   };
 
+  /** @type {Record<string, Record<string, string>>} */
+  const MESSAGES = {};
+  for (const [locale, create] of Object.entries(dictionaries)) {
+    // Keep locale enumeration cheap. After the first lookup the property is
+    // an ordinary writable dictionary, also used by direct MESSAGES readers.
+    Object.defineProperty(MESSAGES, locale, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const value = create();
+        MESSAGES[locale] = value;
+        return value;
+      },
+      set(value) {
+        Object.defineProperty(MESSAGES, locale, { value, writable: true });
+      }
+    });
+  }
+
+  /** @param {unknown} value */
   function localeFromTag(value) {
     const tag = String(value || '').replace(/_/g, '-').trim().toLowerCase();
     if (!tag) return null;
@@ -20456,6 +20479,7 @@
     return null;
   }
 
+  /** @param {unknown} value */
   function normalizeLanguage(value) {
     const raw = String(value || '').replace(/_/g, '-').trim();
     const lower = raw.toLowerCase();
@@ -20463,6 +20487,7 @@
     return localeFromTag(raw) || 'auto';
   }
 
+  /** @param {unknown} language @param {unknown} [preferredLanguages] */
   function resolveLocale(language, preferredLanguages) {
     const normalized = normalizeLanguage(language);
     if (normalized !== 'auto') return normalized;
@@ -20477,6 +20502,7 @@
   // Translation dictionaries intentionally collapse regional variants such as
   // en-GB to `en`. Calendar rules must keep that region, though: it determines
   // whether a locale's week starts on Sunday or Monday.
+  /** @param {unknown} [preferredLanguages] */
   function resolveRegionalLocale(preferredLanguages) {
     const languages = Array.isArray(preferredLanguages) ? preferredLanguages : [preferredLanguages];
     for (const item of languages) {
@@ -20492,9 +20518,11 @@
   // Copy that names OS-specific UI ("menu bar" vs "system tray", Cmd vs Ctrl)
   // has a base entry for the general case plus `key@<process.platform>` entries
   // for the platforms that differ. Without a platform, callers get the base.
+  /** @param {string} locale @param {string} key @param {string} [platform] */
   function platformMessage(locale, key, platform) {
     const keys = platform ? [`${key}@${platform}`, key] : [key];
-    for (const dictionary of [MESSAGES[locale], MESSAGES.en]) {
+    for (const language of locale === 'en' ? ['en'] : [locale, 'en']) {
+      const dictionary = MESSAGES[language];
       for (const candidate of keys) {
         if (dictionary?.[candidate] !== undefined) return dictionary[candidate];
       }
@@ -20505,41 +20533,47 @@
   // Placeholders every platform-aware string may use without the caller passing
   // them. `devtoolsKeys` is how to open DevTools in the user's browser, which the
   // many cookie/Network setup steps (static `data-i18n` nodes) share.
+  /** @type {Record<string, Record<string, string>>} */
   const PLATFORM_PARAMS = {
     default: { devtoolsKeys: 'F12' },
     darwin: { devtoolsKeys: 'Cmd+Opt+I' }
   };
 
+  /** @type {Record<string, string>} */
+  const SPANISH_PLURALS = { mes: 'meses', año: 'años' };
+
+  /** @param {unknown} locale @param {string} key @param {Record<string, unknown>} [params] @param {string} [platform] */
   function translate(locale, key, params = {}, platform) {
     const resolved = normalizeLanguage(locale) === 'auto' ? 'en' : normalizeLanguage(locale);
     const template = platformMessage(resolved, key, platform) ?? key;
     // The subscription formatter supplies a singular unit; Spanish cadence
     // phrases need its plural only when the interval spans multiple units.
     const pluralUnit = resolved === 'es' && key === 'settings.subscriptions.everyN' && Number(params.count) !== 1
-      ? { mes: 'meses', año: 'años' }[params.unit] : undefined;
+      ? SPANISH_PLURALS[String(params.unit)] : undefined;
     return String(template).replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, name) => {
       const value = name === 'unit' ? pluralUnit ?? params[name]
-        : params[name] ?? (PLATFORM_PARAMS[platform] ?? PLATFORM_PARAMS.default)[name];
+        : params[name] ?? (PLATFORM_PARAMS[platform || 'default'] ?? PLATFORM_PARAMS.default)[name];
       return value === undefined || value === null ? '' : String(value);
     });
   }
 
+  /** @param {Document | Element | null} root @param {unknown} locale @param {string} [platform] */
   function applyTranslations(root, locale, platform) {
     const scope = root || (typeof document !== 'undefined' ? document : null);
     if (!scope || typeof scope.querySelectorAll !== 'function') return locale;
     const resolved = normalizeLanguage(locale) === 'auto' ? 'en' : normalizeLanguage(locale);
-    const docEl = scope.documentElement || scope.ownerDocument?.documentElement;
+    const docEl = 'documentElement' in scope ? scope.documentElement : scope.ownerDocument?.documentElement;
     if (docEl?.setAttribute) docEl.setAttribute('lang', resolved);
 
-    for (const el of scope.querySelectorAll('[data-i18n]')) {
-      el.textContent = translate(resolved, el.dataset.i18n, el.dataset.i18nParams ? JSON.parse(el.dataset.i18nParams) : {}, platform);
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (scope.querySelectorAll('[data-i18n]'))) {
+      el.textContent = translate(resolved, el.dataset.i18n ?? '', el.dataset.i18nParams ? JSON.parse(el.dataset.i18nParams) : {}, platform);
     }
-    for (const el of scope.querySelectorAll('[data-i18n-aria-label]')) {
-      const text = translate(resolved, el.dataset.i18nAriaLabel, {}, platform);
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (scope.querySelectorAll('[data-i18n-aria-label]'))) {
+      const text = translate(resolved, el.dataset.i18nAriaLabel ?? '', {}, platform);
       if (el.setAttribute) el.setAttribute('aria-label', text);
     }
-    for (const el of scope.querySelectorAll('[data-i18n-placeholder]')) {
-      const text = translate(resolved, el.dataset.i18nPlaceholder, {}, platform);
+    for (const el of /** @type {NodeListOf<HTMLInputElement>} */ (scope.querySelectorAll('[data-i18n-placeholder]'))) {
+      const text = translate(resolved, el.dataset.i18nPlaceholder ?? '', {}, platform);
       el.placeholder = text;
       if (el.setAttribute) el.setAttribute('placeholder', text);
     }
