@@ -1733,22 +1733,23 @@ async function collectUsageOnce(options) {
     // entry only where the WSL pass itself did not revoke it, and a host row
     // with the same key never witnesses for WSL.
     const wslEntryRevokedKeys = new Set();
-    const decorateWslPeriods = (periods, home) => applySessionMetadata(periods, home, {
-      scopedHome: true,
-      resolveProjects: projectsEnabled,
-      metadataCache: new Map(),
-      revokedT3ThreadKeys: new Set(),
-      entryRevokedKeys: wslEntryRevokedKeys
-    });
     // Fill-only on purpose: a conclusive WSL read derives the row's own entry,
-    // so only a row the WSL catalog left unanswered receives the frozen
+    // so only a row the WSL catalog left unanswered receives the prior
     // bundle's value back — an interval refresh that cannot read the catalog
     // must not publish Unknown over a confirmed entry and replace the anchor
-    // that held it.
-    const restoreWslHeldEntries = (fresh) => {
-      const prior = options.wslAnchor;
-      if (!fresh || !prior) return;
-      for (const period of [fresh.today, fresh.month, fresh.allTime]) {
+    // that held it. The restore runs per WSL home, before the homes merge:
+    // two homes reporting the same session key with different verified T3
+    // identities drop the conflicting entry at that merge, and a restore run
+    // on the merged bundle could not tell that conflict from an inconclusive
+    // read — it would copy the anchor's stale value back over the withheld
+    // evidence. `wslEntryAttribution` carries that prior attribution on its
+    // own, separate from the frozen usage bundle a watch tick reuses, so a
+    // full scan that rescans WSL fresh still holds evidence from the last
+    // scan instead of losing every held entry to the absent anchor.
+    const restoreWslHeldEntries = (periods) => {
+      const prior = options.wslEntryAttribution;
+      if (!periods || !prior) return;
+      for (const period of [periods.today, periods.month, periods.allTime]) {
         for (const [key, row] of Object.entries(period?.sessions || {})) {
           if (!row || row.sessionEntry || wslEntryRevokedKeys.has(key)) continue;
           const held = prior.today?.sessions?.[key]?.sessionEntry
@@ -1757,6 +1758,16 @@ async function collectUsageOnce(options) {
           if (held) row.sessionEntry = held;
         }
       }
+    };
+    const decorateWslPeriods = (periods, home) => {
+      applySessionMetadata(periods, home, {
+        scopedHome: true,
+        resolveProjects: projectsEnabled,
+        metadataCache: new Map(),
+        revokedT3ThreadKeys: new Set(),
+        entryRevokedKeys: wslEntryRevokedKeys
+      });
+      restoreWslHeldEntries(periods);
     };
     if (options.refreshWsl) {
       const wslResult = await collectWsl({
@@ -1772,7 +1783,6 @@ async function collectUsageOnce(options) {
       });
       wslBundle = wslResult.bundle;
       wslDetected = wslResult.detected;
-      restoreWslHeldEntries(wslBundle);
     } else if (options.wslAnchor) {
       wslBundle = options.wslAnchor;
     } else if (!anchorUsed) {
@@ -1789,7 +1799,6 @@ async function collectUsageOnce(options) {
       });
       wslBundle = wslResult.bundle;
       wslDetected = wslResult.detected;
-      restoreWslHeldEntries(wslBundle);
     }
   }
   // The host periods are already normalized. Re-normalizing them here walked
@@ -3242,6 +3251,11 @@ function startCollector(options) {
         todayOnlyAnchor: anchored ? anchor : null,
         watchEvent,
         wslAnchor: anchored ? wslAnchor : null,
+        // The held WSL entries ride their own option so a full scan — which
+        // receives no frozen usage bundle — still restores attribution the
+        // last scan or refresh confirmed. wslAnchor only updates after a
+        // scan or refresh completes, so this is always the pre-tick state.
+        wslEntryAttribution: wslAnchor || null,
         wslStatus: anchored ? wslStatusAnchor : null,
         lastActivityDays: activityDaysAnchor,
         refreshWsl: anchored ? refreshWsl : false,
