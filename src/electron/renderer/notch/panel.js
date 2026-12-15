@@ -815,6 +815,7 @@
         view.monthDate = date || null;
         renderPage('home', { force: true });
       }
+      if (window.SystemMonitor) left.append(window.SystemMonitor.meter('notch'));
       pageNode.replaceChildren(left, right);
       function fitBig() {
         fitTokenFigure(dom.resolve(big), 40);

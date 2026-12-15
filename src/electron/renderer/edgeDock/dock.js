@@ -1066,6 +1066,7 @@ function cacheHitDetail(cell) {
 }
 
 function statLabel(metric) {
+  if (metric.startsWith('sys')) return window.SystemMonitor.label(metric);
   if (metric === 'liveRate') return t('edgeDock.stat.liveRate');
   if (metric === presentation.SESSIONS_METRIC) return t('edgeDock.sessions');
   return t(`edgeDock.period.${metric}`);
@@ -1144,8 +1145,14 @@ function runningMarksNode(cell, now = Date.now()) {
 // per period rather than separate token and cost items, since the two are read
 // together. Usage has no quota to measure against, so it gets text, not a ring.
 function statCellNode(cell) {
-  const node = el('div', 'edge-dock-cell edge-dock-cell-stat');
+  const node = el('div', 'edge-dock-cell');
   node.dataset.metric = cell.metric;
+  if (cell.metric.startsWith('sys')) {
+    if (cell.metric === 'sysFleet') node.classList.add('edge-dock-cell-stat');
+    node.append(window.SystemMonitor.meter('rail', cell.metric, ringNode));
+    return node;
+  }
+  node.classList.add('edge-dock-cell-stat');
   node.append(el('span', 'edge-dock-stat-label', statShortLabel(cell)));
   if (cell.metric === 'liveRate') {
     node.classList.toggle('is-idle', cell.idle === true);
@@ -1497,10 +1504,11 @@ function sweepRingsIn() {
     animation.pause();
     runs.push({ animation, delay });
   };
-  for (const cell of railNode.querySelectorAll('.edge-dock-cell[data-ring-motion-key]')) {
+  for (const cell of railNode.querySelectorAll('.edge-dock-cell[data-ring-motion-key], system-meter[mode=rail][data-ring-remaining]')) {
     const circle = cell.querySelector('.edge-dock-ring-fill');
     const remaining = Number(cell.dataset.ringRemaining);
-    const distance = Math.abs(cell.offsetTop + cell.offsetHeight / 2 - half);
+    const slot = cell.closest('.edge-dock-cell');
+    const distance = Math.abs(slot.offsetTop + slot.offsetHeight / 2 - half);
     const delay = RING_SWEEP_DELAY_MS + Math.min(1, distance / half) * RING_SWEEP_SPREAD_MS;
     // An empty ring has no arc to draw, but its figure still arrives with the wave.
     if (circle?.animate && remaining > 0) hold(circle.animate([
@@ -2057,6 +2065,10 @@ function appendLiveRate(card, cell) {
 
 function statCard(cell) {
   const card = el('section', 'edge-dock-card');
+  if (cell.metric.startsWith('sys')) {
+    card.append(window.SystemMonitor.meter('bubble',cell.metric));
+    return card;
+  }
   if (cell.metric === 'liveRate') {
     appendLiveRate(card, cell);
     return card;
@@ -2305,6 +2317,7 @@ function commitCard(card, cellId) {
   overflowText.refresh();
   cardResetAnimator.animate(card, resetSnapshot);
   animateCardSwitch(card, switchMotion);
+  globalThis.SystemMonitor?.commitBubble?.(card);
   reportCardPainted(card);
 }
 
@@ -2540,7 +2553,7 @@ function renderBubble(payload) {
       animateHistoryHeight(historyHost, 0, historyHost.getBoundingClientRect().height);
     }
   } else if (dockHistory) inlineHistoryView = paintedHistory = null;
-  const resizable = cell.kind === 'plugin' || card.dataset.historyExpanded === 'true' ? card : null;
+  const resizable = cell.kind === 'plugin' || cell.metric?.startsWith('sys') || card.dataset.historyExpanded === 'true' ? card : null;
   if (observedResizableCard !== resizable) {
     if (observedResizableCard) bubbleSizeObserver?.unobserve(observedResizableCard);
     observedResizableCard = resizable;
@@ -2751,6 +2764,7 @@ function scheduleSelfRepaint() {
 bridge.onVisibility?.((payload) => {
   const hidden = payload?.hidden === true;
   root.classList.toggle('is-surface-hidden', hidden);
+  globalThis.SystemMonitor?.visibility(hidden);
   if (surface === 'notch') return;
   if (!hidden) repaintSelf();
   scheduleSelfRepaint();

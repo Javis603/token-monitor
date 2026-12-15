@@ -357,6 +357,11 @@
         leftContent.append(icons);
       } else leftContent.append(...allocation.left.map(index => parts[index]));
       rightContent.append(...allocation.right.map(index => parts[index]));
+      if (globalThis.SystemMonitor) {
+        const host = el('span','sm-notch-host');
+        host.append(globalThis.SystemMonitor.meter('summary'));
+        rightContent.append(host);
+      }
       for (const [key, held] of notchNumbers) {
         if (used.has(key)) continue;
         stopNotchNumber(held);

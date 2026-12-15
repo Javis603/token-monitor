@@ -1,0 +1,189 @@
+'use strict';
+
+window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, history, paint, paintMeter, state}) {
+  // Translate only the trace, leaving the grid, labels and pointer coordinates
+  // on a fixed time axis. A one-sample visual buffer reveals the newest segment
+  // at the cursor while the numeric readout already shows the latest sample.
+  // Only the committed, fully visible card can own the native overlay.
+  // Staging cards and the outgoing crossfade clone draw their own SVG.
+  let activeMeter = null;
+  let nativeActive = false;
+  function commitBubble(card) {
+    const meter = card?.querySelector('system-meter[mode=bubble]') || null;
+    if (activeMeter === meter) return;
+    if (activeMeter) clearHover();
+    activeMeter = meter;
+    if (!meter || !api.systemHover || !moving()) return;
+    const transition = card.getAnimations().filter(a=>a.effect?.target===card);
+    Promise.allSettled(transition.map(a=>a.finished)).then(()=>{
+      if (meter===activeMeter && meter.isConnected && moving() && state.snapshot) paintMeter(meter);
+    });
+  }
+  function clearHover() {
+    nativeActive = false;
+    api.systemHover?.(null);
+  }
+  async function presentHover(stage,lines,duration,owner) {
+    if (!stage.isConnected || owner!==activeMeter || !moving()) return;
+    const {x,y,width:w,height:h} = stage.getBoundingClientRect();
+    const ok = await api.systemHover({x,y,w,h,lines,duration}).catch(()=>false);
+    if (!stage.isConnected || owner!==activeMeter || !moving()) return;
+    const previous = nativeActive;
+    nativeActive = ok;
+    if (ok) {
+      for (const animation of stage.getAnimations({subtree:true})) animation.cancel();
+      stage.replaceChildren(stage.firstChild);
+    } else if (previous) paint();
+  }
+  // The plot is replaced with each reading. Keep the cursor's horizontal
+  // position so a stationary pointer still sees a readable tooltip.
+  let cursor;
+  function chartTip(host,key,describe) {
+    const tip=el('span','sm-tip');
+    host.append(tip);
+    function update(pos) {
+      const text=describe(pos);
+      tip.hidden=!text;
+      tip.textContent=text || '';
+      tip.style.left=Math.max(25,Math.min(75,pos*100))+'%';
+    }
+    host.onpointermove=event=>{
+      const bounds=host.getBoundingClientRect();
+      cursor={key,pos:(event.clientX-bounds.left)/bounds.width};
+      update(cursor.pos);
+    };
+    host.onpointerleave=()=>{cursor=undefined;tip.hidden=true;};
+    if (cursor?.key===key) update(cursor.pos);
+  }
+  function graph(key,row,mini=false,owner=null) {
+    const [,field,color,,second] = metrics[key];
+    const {snapshot,minutes,paused} = state;
+    const wrap = el('div',mini?'sm-plot sm-mini':'sm-plot');
+    const local = row.deviceId===snapshot.local.deviceId;
+    const range = minutes*60000;
+    const gap = local?3500:18500;
+    const age = Math.max(0,Date.now()-row.at);
+    const duration = moving()?Math.max(0,gap-age):0;
+    const delay = local && duration ? 1000 : 0;
+    const end = row.at+(duration?age:0)-delay;
+    const list = history(row.deviceId);
+    // Expand the miniature timeline as real history arrives. Keep the labelled
+    // detail chart on the requested time scale, including gaps.
+    const available = end-(list[0]?.at ?? end);
+    const spanAt = ms => mini && local ? Math.min(range,Math.max(10000,available+ms)) : range;
+    const span = spanAt(0);
+    const first = list.findIndex(p=>p.at>=end-span);
+    // Keep one offscreen neighbour so the departing segment is clipped, not dropped.
+    const data = list.slice(Math.max(0,first-1));
+    const max = field==='ram' ? row.total : second ? Math.max(1,...data.flatMap(p=>[p[field]||0,p[second]||0]))*1.15 : 100;
+    const width = mini?105:560, height = mini?36:150;
+    const attrs = {viewBox:'0 0 '+width+' '+height,preserveAspectRatio:'none'};
+    const chart = svg('svg',attrs);
+    const viewport = el('div','sm-viewport');
+    const layer = el('div','sm-trace');
+    const trace = svg('svg',attrs);
+    const overlay = svg('svg',attrs);
+    layer.append(trace);
+    viewport.append(layer);
+    const x = p => width-5-(end-p.at)*(width-10)/span;
+    const y = n => height-5-n/max*(height-10);
+    const shift = -(width-10)*duration/span;
+    const committed = owner && owner===activeMeter;
+    const hover = committed && api.systemHover && duration && local &&
+      !owner.closest('.edge-dock-card')?.getAnimations().some(a=>a.playState==='running');
+    if (committed && !hover && nativeActive) clearHover();
+    const easing = ms => 'steps('+Math.max(1,Math.round(ms*30/1000))+',end)';
+    const lines = [];
+    function motion(ms) {
+      const next=spanAt(ms);
+      const distance=-(width-10)*ms/next;
+      return {offset:ms/duration,transform:'translateX('+distance/width*100+'%) scaleX('+(span/next)+')'};
+    }
+    let scroll=null;
+    if (duration>0 && !(hover && nativeActive)) {
+      layer.style.transformOrigin=(width-5)/width*100+'% 50%';
+      const times=[0,duration];
+      if (spanAt(duration)!==span) {
+        for (const boundary of [10000-available,range-available]) {
+          if (boundary>0 && boundary<duration) times.push(boundary);
+        }
+        times.sort((a,b)=>a-b);
+      }
+      scroll=layer.animate(times.map(motion),{duration,fill:'forwards',easing:easing(duration)});
+    }
+    if (!mini) {
+      for (let i=0;i<=4;i++) chart.append(svg('path',{d:'M0 '+y(max*i/4)+'H'+width,
+        stroke:'currentColor',opacity:0.13,'stroke-dasharray':'4 5'}));
+      wrap.append(el('span','sm-max',fmt(field,max)));
+    }
+    for (const k of [field,second].filter(Boolean)) {
+      const ink = k===field?color:'#ee91c9';
+      const segments = [];
+      let last;
+      for (const p of data) {
+        if (!Number.isFinite(p[k])) { last=null; continue; }
+        if (!last || p.at-last.at>gap) segments.push([]);
+        segments.at(-1).push([x(p),y(p[k])]);
+        last = p;
+      }
+      const live = Number.isFinite(row[k]);
+      if (live && delay) segments.at(-1).push([width-5-shift,y(row[k])]);
+      if (hover) {
+        for (const points of segments) lines.push({points,ink,area:!second,live:live && points===segments.at(-1)});
+        if (nativeActive) continue;
+      }
+      for (const points of segments) {
+        const d = 'M'+points.map(([a,b])=>a.toFixed(2)+' '+b.toFixed(2)).join('L');
+        if (!second) trace.append(svg('path',{d:d+'V'+height+'H'+points[0][0]+'Z',fill:ink,opacity:0.09}));
+        trace.append(svg('path',{d,stroke:ink,'stroke-linejoin':'round','stroke-linecap':'round',
+          'stroke-width':mini?1.4:2,fill:'none','vector-effect':'non-scaling-stroke'}));
+      }
+      if (!live) continue;
+      // A round cap stays circular in CSS pixels even when the plot's X and Y
+      // scales differ. Keep the endpoint in the same coordinates as the trace.
+      const dot = svg('path',{d:'M'+(delay?width-5:x(row))+' '+y(row[k])+'h0',
+        stroke:ink,'stroke-linecap':'round','stroke-width':mini?4:7,'vector-effect':'non-scaling-stroke'});
+      if (!delay) {
+        trace.append(dot);
+        continue;
+      }
+      overlay.append(dot);
+      const points = data.slice(-3);
+      const frames = [];
+      for (let i=1;i<points.length;i++) {
+        const a = points[i-1], b = points[i];
+        if (!Number.isFinite(a[k]) || !Number.isFinite(b[k]) || b.at-a.at>gap) {
+          frames.length=0;
+          continue;
+        }
+        if (b.at<=end) continue;
+        if (!frames.length) {
+          const ratio = Math.max(0,(end-a.at)/(b.at-a.at));
+          frames.push({transform:'translateY('+(y(a[k])+(y(b[k])-y(a[k]))*ratio-y(row[k]))+'px)',offset:0});
+        }
+        frames.push({transform:'translateY('+(y(b[k])-y(row[k]))+'px)',offset:(b.at-end)/(row.at-end)});
+      }
+      if (frames.length) dot.animate(frames,{duration:row.at-end,easing:easing(row.at-end)});
+    }
+    const stage = el('div','sm-stage');
+    stage.append(chart,viewport,overlay);
+    if (committed && nativeActive && !lines.length) clearHover();
+    if (hover && lines.length) queueMicrotask(()=>presentHover(stage,lines,duration,owner));
+    wrap.append(stage);
+    if (!mini) {
+      if (!owner) chartTip(wrap,key,pos=>{
+        const at = end+Number(scroll?.currentTime || 0)-(width-5-pos*width)*span/(width-10);
+        const near = data.reduce((a,b)=>Math.abs(b.at-at)<Math.abs(a.at-at)?b:a,row);
+        if (Math.abs(near.at-at)>Math.max(1300*minutes,local?0:6500)) return;
+        return new Date(near.at).toLocaleTimeString()+' · '+fmt(field,near[field])+(second?' / '+fmt(second,near[second]):'');
+      });
+      const axis = el('div','sm-axis');
+      axis.append(el('span','',new Date(end-minutes*60000).toLocaleTimeString()),el('span','',paused?new Date(end).toLocaleTimeString():t('now')));
+      wrap.append(axis);
+    }
+    return wrap;
+  }
+  return {graph, chartTip, commitBubble, clearHover,
+    disconnect(meter) { if (meter===activeMeter) commitBubble(null); }
+  };
+};

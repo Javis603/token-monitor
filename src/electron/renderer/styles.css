@@ -8203,6 +8203,7 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
 }
 /* Dashboard and plugin hints share their surface. Each host positions its
    own popover. With contentBlur, the source behind it supplies the blur. */
+.sm-tip,
 .tm-ui.tm-ui-tooltip,
 .dash-tooltip {
   padding: 8px 11px;
@@ -8219,10 +8220,10 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
   backdrop-filter: blur(28px) saturate(125%);
   transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip) {
+html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip, .sm-tip) {
   border-color: var(--line-strong);
 }
-:is(body.flat, html.native-reduced-transparency, html.native-material-opaque) :is(.dash-tooltip, .tm-ui-tooltip) {
+:is(body.flat, html.native-reduced-transparency, html.native-material-opaque) :is(.dash-tooltip, .tm-ui-tooltip, .sm-tip) {
   background: rgb(var(--glass-rgb)) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;

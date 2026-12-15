@@ -1,0 +1,94 @@
+import { sensorReader } from './sensors.mts';
+import { deviceReader } from './device.mts';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import monitor from '../../shared/system/monitor.js';
+import { registerHover } from './hover.mts';
+import { processIcons } from './processIcons.mts';
+import { processTable } from './processTable.mts';
+
+type Host = {
+  settings(): { systemWidget?: boolean; systemNotch?: boolean; systemShareTarget?: string | null };
+  save(): boolean;
+  hub(): { url: string | null; secret: string };
+  device(): string;
+  transport: typeof fetch;
+};
+
+export function registerSystemMonitor(deps: Host, electron: typeof import('electron')) {
+  const {ipcMain,webContents,app} = electron;
+  const root = path.join(import.meta.dirname,'../renderer');
+  const dashboard = path.join(root,'dashboard','dashboard.html');
+  const widget = path.join(root,'index.html');
+  const {decorate,bundleFor} = processIcons(app);
+  const sensors = sensorReader(app);
+  const readDevice = deviceReader(app);
+  const tables = new WeakMap<object,ReturnType<typeof processTable>>();
+  const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
+  function page(url: string) {
+    try { return fileURLToPath(url); } catch { return ''; }
+  }
+  const target = (url:string,id:string) => createHash('sha256').update(JSON.stringify([url,id])).digest('hex');
+  function config() {
+    const {url,secret} = deps.hub();
+    const deviceId = deps.device();
+    return {url,secret,deviceId,share:Boolean(secret && url && deps.settings().systemShareTarget === target(url,deviceId))};
+  }
+  function prefs() {
+    const {share,url,secret} = config();
+    return {share,connected:Boolean(url && secret),widget:deps.settings().systemWidget === true,notch:deps.settings().systemNotch === true};
+  }
+  registerHover(page,electron);
+  const service = monitor.createMonitor(config,deps.transport);
+  service.configure();
+  let rankTimeout: NodeJS.Timeout | undefined;
+  ipcMain.handle('system:read',(event,request) => {
+    const source = page(event.sender.getURL());
+    if (!allowed.has(source) || event.senderFrame !== event.sender.mainFrame) return null;
+    if (request?.deviceInfo) return source === dashboard ? readDevice() : null;
+    if (request?.prefs) return prefs();
+    if (request?.change) {
+      if (source !== widget || typeof request.value !== 'boolean') return null;
+      const settings = deps.settings();
+      if (request.change === 'share') {
+        const {url,secret} = deps.hub();
+        if (request.value && (!url || !secret)) return null;
+        settings.systemShareTarget = request.value && url ? target(url,deps.device()) : null;
+      } else if (request.change === 'widget') settings.systemWidget = request.value;
+      else if (request.change === 'notch') settings.systemNotch = request.value;
+      else return null;
+      if (!deps.save()) return null;
+      service.configure();
+      const saved = prefs();
+      for (const wc of webContents.getAllWebContents()) {
+        if (!wc.isDestroyed() && allowed.has(page(wc.getURL()))) wc.send('system:prefs',saved);
+      }
+      return saved;
+    }
+    const rank = request?.rank === true;
+    if (rank) {
+      clearTimeout(rankTimeout);
+      rankTimeout = setTimeout(()=>service.stopRanking(),4000);
+    }
+    const snapshot = service.snapshot(rank,request?.fleet === true,Number(request?.since)||0);
+    const field = request?.field;
+    if (rank && source===dashboard) {
+      // A sampler ranking is shared for three seconds. Only the local Dashboard
+      // needs names and group membership, and only once per new sample.
+      let table = tables.get(snapshot.top);
+      if (!table) {
+        table = processTable(service.processList(),bundleFor);
+        tables.set(snapshot.top,table);
+      }
+      const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
+      const icons = decorate(table.rows.filter(r=>ids.has(r.pid)));
+      return {...snapshot,sensors:sensors(),top:{},...prefs(),icons,revision:table.revision,
+        processes:request.revision===table.revision ? undefined : table.rows};
+    }
+    const top = rank && ['cpu','ram','read','write'].includes(field)
+      ? {[field]:decorate((snapshot.top[field] || []).slice(0,2))} : {};
+    return {...snapshot,top,...prefs()};
+  });
+  app.once('will-quit',()=>{clearTimeout(rankTimeout);service.close();});
+}

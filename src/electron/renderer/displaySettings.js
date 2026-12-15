@@ -48,7 +48,7 @@
         {
           header: 'settings.displayModes.group.notchContent',
           selectors: ['.notch-page-settings'],
-          ids: ['notchItemsComposer', 'notchRunningIndicatorRow', 'notchWarnColorsInput']
+          ids: ['notchItemsComposer', 'monitor-notch', 'notchRunningIndicatorRow', 'notchWarnColorsInput']
         },
         {
           header: 'settings.displayModes.group.notchAppearance',

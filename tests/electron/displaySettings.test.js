@@ -195,6 +195,7 @@ function createWindowSettingsFixture({ platform = 'darwin', prefs = {} } = {}) {
     itemWith(reg('span', 'notchSizeLabel')),
     reg('div', 'notchCustomScaleRow', 'settings-item'),
     reg('div', '', 'notch-page-settings'),
+    itemWith(reg('input', 'monitor-notch')),
     notchMore,
     reg('div', 'notchItemsComposer')
   );
@@ -332,6 +333,7 @@ test('surface header shows plain intro and dims cards while off, then switches t
   // Notch collapsed-summary dependent subblock hides when notchSummaryInput is off.
   f.controller.open('notch');
   const notchPage = f.root.querySelector('#display-page-notch');
+  assert.ok(notchPage.querySelector('#monitor-notch'), 'system monitor stays in the Notch content settings');
   const subblock = notchPage.querySelector('.display-settings-subblock');
   assert.equal(subblock.hidden, false);
   f.inputs.notchSummaryInput.checked = false;
