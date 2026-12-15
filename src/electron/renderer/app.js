@@ -8673,9 +8673,19 @@ function renderAppContent({ fromSearch = false } = {}) {
   if (state.openSession) { els.sessionDetail.classList.remove('hidden'); els.sessionDetailHead.classList.remove('hidden'); } else { els.sessionDetail.classList.add('hidden'); els.sessionDetailHead.classList.add('hidden'); }
   const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
   const { fixedUnavailable, detailUnavailable } = periodContentAvailability();
-  const periodHeld = fixedUnavailable || detailUnavailable;
-  const messageKey = periodHeld && !PERIOD_INDEPENDENT_VIEWS.has(state.breakdown)
-    ? fixedPeriodMessageKey(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : '') : '';
+  // A first pull has totals but no list. Don't substitute model rows for
+  // sessions or projects. A refresh can keep showing its same-source list.
+  const waitingForList = allTimeSessionsNeeded() && state.stats.snapshot && !allTimeSessions.loaded();
+  const periodHeld = fixedUnavailable || detailUnavailable || waitingForList;
+  let messageKey = '';
+  if (waitingForList) {
+    const loading = allTimeSessions.loading();
+    messageKey = state.breakdown === 'session'
+      ? (loading ? 'periodRange.sessionLoading' : 'periodRange.sessionUnavailable')
+      : (loading ? 'periodRange.projectLoading' : 'periodRange.projectUnavailable');
+  } else if (periodHeld && !PERIOD_INDEPENDENT_VIEWS.has(state.breakdown)) {
+    messageKey = fixedPeriodMessageKey(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : '');
+  }
   // An open session detail has no ghost of its own, so it keeps the message.
   state.periodLoadingReason = PERIOD_LOADING_KEYS.has(messageKey) && !state.openSession ? t(messageKey) : '';
   // A cold start's first scan may not have reached this window yet, with no
@@ -15872,6 +15882,9 @@ async function init() {
 // An open session follows a period change when the new period lists sessions,
 // re-reading its detail for the new period (and range); otherwise it closes.
 function followOpenSessionToPeriod() {
+  // The first TOTAL pull supplies the destination group and transcript cost.
+  // Keep the existing selection until that pull lands, unless the user leaves.
+  if (state.period === 'allTime' && state.stats?.snapshot && !allTimeSessions.loaded()) return;
   if (state.openSession && fixedPeriodRangesApi.supportsBreakdown(state.period, 'session', {
     native: Boolean(currentNativeRangeSnapshot())
   })) {
@@ -17345,11 +17358,10 @@ const statsRenderScheduler = statsRenderSchedulerApi.createStatsRenderScheduler(
   isHidden: isRendererWindowHidden,
   render: renderStatsUpdate
 });
-// Pulled once up front, then only while TOTAL sessions/projects show it.
+// Only TOTAL sessions and projects need the full history.
 // Settings' archived count is counted in main (requestArchivedSessionCount), and
 // bot identity arrives in a compact snapshot projection; neither needs the list.
 function allTimeSessionsNeeded() {
-  if (!allTimeSessions.loaded()) return true;
   return state.period === 'allTime' && (state.breakdown === 'session' || state.breakdown === 'project');
 }
 const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
@@ -17361,8 +17373,12 @@ const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
   projectionKey: () => state.settings?.sessionTitlesEnabled !== false,
   onLoaded: () => {
     if (state.stats) replaceDerivedStats(sessionStatsForDisplay(allTimeSessions.attach(state.stats)));
+    if (state.breakdown === 'session' && state.period === 'allTime' && state.openSession && state.openSession.period !== state.period) {
+      followOpenSessionToPeriod();
+    }
     statsRenderScheduler.request();
   },
+  onUnavailable: () => statsRenderScheduler.request(),
   onError: (error) => console.log(`[stats] all-time sessions failed: ${error?.message || error}`)
 });
 function handleWindowVisibilityChange() {

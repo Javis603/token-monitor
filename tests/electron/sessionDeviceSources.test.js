@@ -83,3 +83,17 @@ test('Home and Dock/Notch rows expose only confirmed remote device names', () =>
   }
   assert.ok(recentSessionRows(visible).every(row => !row.remoteDevice), 'an unknown local identity cannot classify a remote source');
 });
+
+test('pulled rows share immutable device labels and drop stale owners in the same pass', () => {
+  const stale = { ...session, sourceDevice: { deviceId: 'old' } };
+  const input = { a: stale, b: stale, ambiguous: stale, missing: stale };
+  const current = { ...device, allTime: { sessions: { a: session, b: session, ambiguous: session } } };
+  const other = { deviceId: 'other', month: { sessions: { ambiguous: session } } };
+  const result = projectSessionDeviceSessions(input, [current, other], ['month', 'allTime'], { resetSource: true });
+  assert.equal(result.a.sourceDevice.deviceId, device.deviceId);
+  assert.equal(result.a.sourceDevice, result.b.sourceDevice);
+  assert.ok(Object.isFrozen(result.a.sourceDevice));
+  assert.deepEqual(result.ambiguous, session);
+  assert.deepEqual(result.missing, session);
+  assert.equal(input.missing.sourceDevice.deviceId, 'old');
+});

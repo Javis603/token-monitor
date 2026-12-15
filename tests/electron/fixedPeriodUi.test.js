@@ -160,7 +160,7 @@ test('a pending local scan shows loading copy for missing range details', () => 
 
 // Runs the real renderAppContent with every other renderer name stubbed, and
 // reports which view it drew and whether it gave the page over to a message.
-function renderHeldRange({ breakdown, messageKey, openSession = null, stats = { periods: {} }, period = 'week', homeReturnVisible = false,
+function renderHeldRange({ breakdown, messageKey, listLoading, openSession = null, stats = { periods: {} }, period = 'week', homeReturnVisible = false,
   availability = { fixedUnavailable: true, detailUnavailable: breakdown === 'session' } }) {
   const source = read('app.js');
   const constants = ['PERIOD_LOADING_KEYS', 'PERIOD_INDEPENDENT_VIEWS'].map((name) => {
@@ -186,6 +186,8 @@ function renderHeldRange({ breakdown, messageKey, openSession = null, stats = { 
   const overrides = {
     state, els, t: (key) => `t:${key}`,
     visibleStatsSurface: () => 'main',
+    allTimeSessionsNeeded: () => period === 'allTime' && ['session', 'project'].includes(breakdown),
+    allTimeSessions: { ensure() {}, loaded: () => false, loading: () => listLoading },
     periodContentAvailability: () => availability,
     setTotalCost: (...args) => { costs.push(args); },
     formatNumber: String,
@@ -206,6 +208,21 @@ function renderHeldRange({ breakdown, messageKey, openSession = null, stats = { 
   Function('scope', `with (scope) { ${constants}${body}\nrenderAppContent(); }`)(scope);
   return { calls, state, els, costs };
 }
+
+test('first TOTAL lists keep their totals and never show model rows during or after a failed request', () => {
+  for (const breakdown of ['session', 'project']) {
+    for (const listLoading of [true, false]) {
+      const { calls, els } = renderHeldRange({
+        breakdown, period: 'allTime', listLoading, availability: {},
+        stats: { snapshot: { id: 1, source: 0 }, periods: { allTime: { totalTokens: 123 } } }
+      });
+      assert.equal(els.totalTokens.textContent, '123');
+      assert.equal(calls[0][0], listLoading ? 'loadingRows' : 'message');
+      assert.equal(calls[0][1], `t:periodRange.${breakdown}${listLoading ? 'Loading' : 'Unavailable'}`);
+      assert.equal(calls.some(([view]) => view === 'rows'), false);
+    }
+  }
+});
 
 test('a range still loading keeps the page shape instead of a lone message', () => {
   for (const [breakdown, view] of [['session', 'loadingRows'], ['tool', 'loadingRows'], ['home', 'home'], ['trends', 'trends']]) {

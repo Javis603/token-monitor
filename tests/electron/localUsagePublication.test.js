@@ -128,3 +128,46 @@ test('limits publications reconsider future activity and partial previews respec
   assert.equal(month.sessions[key].projectLabel, '');
   assert.equal(Object.keys(month.projects).length, 0);
 });
+
+test('retired local snapshots recover the captured accounting clock and activity after collection', (t) => {
+  const { createRendererSnapshots } = require('../../src/electron/statsPublisher');
+  const { localSnapshotReplay, projectLocalActivity } = require('../../src/electron/syncDisplayStats');
+  let restores = 0;
+  const snapshots = createRendererSnapshots({
+    source: () => 1,
+    replayFor(/** @type {object} */ stats) {
+      const replay = localSnapshotReplay(stats);
+      return replay && (() => { restores++; return replay(); });
+    }
+  });
+  const first = display(usage());
+  const { id } = snapshots.stamp(first, {}).snapshot;
+  const now = Date.now();
+  const patch = { observations: [{ client: 'claude', sessionId: 'example',
+    liveActivity: { state: 'waiting', observedAt: new Date(now - 1000).toISOString() } }] };
+  const active = projectLocalActivity(first, patch, now);
+  snapshots.updateActivity(first, active);
+  const expected = completeLocalSyncStats(active);
+  assert.equal(expected.periods.allTime.sessions[key].liveActivity.state, 'waiting');
+  const second = display({ ...usage(), allTime: period(44) });
+  snapshots.stamp(second, {});
+  assert.equal(snapshots.get(id, 1), active);
+  assert.equal(restores, 0);
+
+  // Simulate GC for one reference without depending on V8's scheduling.
+  const deref = WeakRef.prototype.deref;
+  t.mock.method(WeakRef.prototype, 'deref', /** @this {WeakRef<object>} */ function () {
+    const value = deref.call(this);
+    return value === active ? undefined : value;
+  });
+  assert.equal(snapshots.get(id, 2), null);
+  assert.equal(restores, 0, 'check the generation before rebuilding');
+  const recovered = snapshots.get(id, 1);
+  assert.notEqual(recovered, active);
+  assert.deepEqual(completeLocalSyncStats(recovered), expected);
+  assert.equal(snapshots.get(id, 1), recovered);
+  assert.equal(restores, 1);
+  snapshots.stamp({}, {});
+  snapshots.stamp({}, {});
+  assert.equal(snapshots.get(id, 1), null, 'recovery does not extend the retention window');
+});

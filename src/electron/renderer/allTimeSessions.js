@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // The all-time session list is pulled rather than pushed: main composes it only
@@ -8,16 +9,23 @@
 (function exposeAllTimeSessions(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.TokenMonitorAllTimeSessions = api;
+  if (root) Object.assign(root, { TokenMonitorAllTimeSessions: api });
 })(typeof window !== 'undefined' ? window : null, function createAllTimeSessionsApi() {
+  /**
+   * @typedef {{ id: number, source: number | string }} Snapshot
+   * @typedef {{ snapshot?: Snapshot, periods?: { allTime?: object } }} Stats
+   * @typedef {Record<string, object>} Sessions
+   */
+  /** @param {Stats | null} stats @param {Sessions | null} sessions */
   function withAllTimeSessions(stats, sessions) {
     const allTime = stats?.periods?.allTime;
     if (!sessions || !allTime || typeof allTime !== 'object') return stats;
     return { ...stats, periods: { ...stats.periods, allTime: { ...allTime, sessions } } };
   }
 
+  /** @param {Snapshot | null | undefined} a @param {Snapshot | null | undefined} b */
   function sameSource(a, b) {
-    return Boolean(a && b) && a.source === b.source;
+    return !!a && a.source === b?.source;
   }
 
   // One pull at a time, always for the snapshot the renderer holds when it
@@ -28,16 +36,30 @@
   // neither attached to stats from another Hub or mode, nor kept when it lands
   // after a switch. A failed pull can retry on a later request without
   // retrying itself in a loop.
-  function createAllTimeSessionsLoader({ fetchSessions, currentSnapshot, needed, onLoaded, onError, projectSessions = (sessions) => sessions, projectionKey = () => undefined }) {
+  /**
+   * @param {object} options
+   * @param {(id: number) => Promise<Sessions | null>} options.fetchSessions
+   * @param {() => Snapshot | null | undefined} options.currentSnapshot
+   * @param {() => boolean} options.needed
+   * @param {() => void} options.onLoaded
+   * @param {(error: unknown) => void} [options.onError]
+   * @param {() => void} [options.onUnavailable]
+   * @param {(sessions: Sessions) => Sessions} [options.projectSessions]
+   * @param {() => unknown} [options.projectionKey]
+   */
+  function createAllTimeSessionsLoader({ fetchSessions, currentSnapshot, needed, onLoaded, onError, onUnavailable, projectSessions = (sessions) => sessions, projectionKey = () => undefined }) {
     if (typeof fetchSessions !== 'function') throw new TypeError('fetchSessions must be a function');
     if (typeof currentSnapshot !== 'function') throw new TypeError('currentSnapshot must be a function');
     if (typeof needed !== 'function') throw new TypeError('needed must be a function');
     if (typeof onLoaded !== 'function') throw new TypeError('onLoaded must be a function');
+    /** @type {{ snapshot: Snapshot, sessions: Sessions } | null} */
     let pulled = null;
     let stale = true;
     let pending = false;
+    /** @type {{ input: Sessions, key: unknown, sessions: Sessions } | null} */
     let projected = null;
 
+    /** @param {Stats | null} stats */
     function attach(stats) {
       if (!pulled || !sameSource(pulled.snapshot, stats?.snapshot)) return stats;
       const key = projectionKey();
@@ -54,18 +76,28 @@
     }
 
     function loaded() {
-      return Boolean(pulled) && sameSource(pulled.snapshot, currentSnapshot());
+      return !!pulled && sameSource(pulled.snapshot, currentSnapshot());
     }
 
     function current() {
       const snapshot = currentSnapshot();
-      return sameSource(pulled?.snapshot, snapshot) && pulled.snapshot.id === snapshot.id;
+      return !!pulled && !!snapshot && sameSource(pulled.snapshot, snapshot) && pulled.snapshot.id === snapshot.id;
     }
 
     function ensure() {
-      if (pending || !stale || !needed()) return;
       const snapshot = currentSnapshot();
-      if (!snapshot) return;
+      if (pulled && snapshot && !sameSource(pulled.snapshot, snapshot)) {
+        pulled = null;
+        projected = null;
+        stale = true;
+      }
+      if (pending || !snapshot) return;
+      if (!needed()) {
+        // Leaving the view allows a failed first pull to retry on return.
+        if (!pulled) stale = true;
+        return;
+      }
+      if (!stale) return;
       stale = false;
       pending = true;
       let failed = false;
@@ -82,12 +114,16 @@
         })
         .finally(() => {
           pending = false;
-          if (failed && !stale) stale = true;
-          else ensure();
+          if (failed && !stale) {
+            // A first-load fallback requests a repaint. Wait for invalidation
+            // before retrying so that repaint cannot start another failed pull.
+            if (!loaded() && onUnavailable) onUnavailable();
+            else stale = true;
+          } else ensure();
         });
     }
 
-    return { attach, ensure, invalidate, loaded, current };
+    return { attach, ensure, invalidate, loaded, current, loading: () => pending && !loaded() };
   }
 
   return {

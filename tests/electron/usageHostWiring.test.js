@@ -555,3 +555,30 @@ test('a suspended iCloud sink restart cannot stop the replacement collector', as
   await pending;
   assert.deepEqual(events, []);
 });
+
+test('a delayed local completion keeps its own range, native rows and history policy', () => {
+  const { context } = collectorHarness('local');
+  const sync = require('../../src/electron/syncDisplayStats');
+  Object.assign(context, sync, {
+    seedInitialLimitProviders() {}, updateDiscordRpcDisplay() {}, sendPush() {},
+    withHistoryPreview(stats, [device], enabled = context.settings.historyEnabled !== false) {
+      stats.historyPreview = enabled ? device.updatedAt : null;
+    }
+  });
+  context.startLocalCollector();
+  const publish = totalTokens => context.options.onRecord({
+    deviceId: 'fixture', updatedAt: new Date(totalTokens * 1000).toISOString(),
+    allTime: { totalTokens }, nativeRanges: { week: { totalTokens } },
+    nativeRangeWindows: { week: { start: '2026-01-05', end: '2026-01-06' } },
+    nativeSessions: { today: { a: { totalTokens } } }
+  }, { reason: 'watch' });
+  publish(10);
+  const first = context.localStats;
+  context.settings.historyEnabled = false;
+  publish(20);
+  const complete = sync.completeLocalSyncStats(first);
+  assert.equal(complete.periods.week.totalTokens, 10);
+  assert.equal(complete.nativeSessions.today.a.totalTokens, 10);
+  assert.equal(complete.historyPreview, first.historyPreview);
+  assert.equal(sync.completeLocalSyncStats(context.localStats).historyPreview, null);
+});
