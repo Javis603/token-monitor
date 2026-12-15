@@ -1019,10 +1019,14 @@ test('a Codex conflict clears the closed-day copy and an unavailable tick cannot
   await handle.whenIdle();
   // queueAnchorWrite never serializes todayPartitions — the saved file carries
   // the frozen windows and the daily copies, so the saved daily copy is the
-  // persisted surface to pin here.
+  // persisted surface to pin here. The row itself must survive: an optional
+  // chain would pass vacuously if the collector dropped the session or the
+  // whole saved day.
   const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
-  assert.equal(
-    savedAnchor.dailySessionPastDays?.[closedDay]?.sessions?.['codex:bound-native']?.sessionEntry, undefined,
+  const savedDayRow = savedAnchor.dailySessionPastDays?.[closedDay]?.sessions?.['codex:bound-native'];
+  assert.ok(savedDayRow, 'the saved daily copy keeps the session row');
+  assert.equal(savedDayRow.totalTokens, 10, 'the saved daily copy keeps the original tokens');
+  assert.equal(savedDayRow.sessionEntry, undefined,
     'the saved daily copy does not keep the revoked entry');
 
   // A later tick whose catalog read is unavailable must not resurrect t3 from
@@ -1146,6 +1150,100 @@ test('a watch-first Codex binding is evidence for the full-scan unbind', async t
   const unboundAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   assert.notEqual(unboundAnchor.sessionEntries?.['codex:bound-native'], 't3',
     'the replacement anchor does not save the unbound t3 again');
+});
+
+test('a repricing rebuild recognizes the conclusive unbind without the frozen anchor', async t => {
+  // A pricing change invalidates the anchor before its rebuild scan runs, so
+  // the rebuild has no frozen state at all — only the detached confirmed-entry
+  // map rides along. The unbind check must consult that map, or a complete
+  // catalog read that finds no link derives codex-cli while the held-entry
+  // pass upgrades it back to t3 and the replacement anchor saves it again.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-reprice-unbind-'));
+  const dir = path.join(home, '.t3', 'userdata');
+  fs.mkdirSync(dir, { recursive: true });
+  const statePath = path.join(dir, 'statev2.sqlite');
+  const stateDb = new sqlite.DatabaseSync(statePath);
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)')
+    .run('app-thread', 'New thread', JSON.stringify({ lineage: { parentThreadId: null, relationshipToParent: null } }));
+  stateDb.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?)')
+    .run('p1', 'app-thread', 'codex', JSON.stringify({ nativeThreadRef: { nativeId: 'bound-native', driver: 'codex', strength: 'strong' } }));
+  stateDb.close();
+  const pricingPath = path.join(home, 'pricing.json');
+  fs.writeFileSync(pricingPath, JSON.stringify({ models: {} }));
+  let handle;
+  t.after(() => {
+    handle?.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const updates = [];
+  let failNextScan = false;
+  const report = () => ({ entries: [{ client: 'codex', sessionId: 'bound-native', model: 'm', input: 10 }] });
+  handle = startCollector({
+    clients: 'codex',
+    homeDir: home,
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: false,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: false,
+    dailySessionSyncEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    pricingPath,
+    runTokscale: async () => {
+      if (failNextScan) {
+        failNextScan = false;
+        throw new Error('fixture scan failure');
+      }
+      return report();
+    },
+    runTokscaleWindows: async ({ windows }) => {
+      if (failNextScan) {
+        failNextScan = false;
+        throw new Error('fixture scan failure');
+      }
+      return Object.fromEntries(windows.map(({ name }) => [name, report()]));
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(updates[0][period].sessions['codex:bound-native'].sessionEntry, 't3');
+  }
+
+  // The pricing change invalidates the anchor; the first rebuild fails, so the
+  // retry starts with no anchor at all — only the detached confirmed-entry map
+  // rides along. The binding disappears while the catalog itself stays
+  // readable: the retry's read is conclusive.
+  fs.writeFileSync(pricingPath, JSON.stringify({ models: { fixture: { input_cost_per_million_tokens: 2 } } }));
+  const unbindDb = new sqlite.DatabaseSync(statePath);
+  unbindDb.prepare("DELETE FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id = 'p1'").run();
+  unbindDb.close();
+  failNextScan = true;
+  try { await handle.tick('manual'); } catch (_) { /* the fixture fails the first rebuild */ }
+  assert.ok(await handle.tick('manual'), 'the retry must succeed');
+  const rebuilt = updates.at(-1);
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(rebuilt[period].sessions['codex:bound-native'].sessionEntry, 'codex-cli',
+      'the detached map proves the prior binding, so the conclusive unbind stands');
+  }
+  await handle.whenIdle();
 });
 
 test('an entry-only upgrade syncs the saved Yesterday range and survives an unavailable next tick', async t => {

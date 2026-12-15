@@ -1324,27 +1324,33 @@ async function collectUsageOnce(options) {
       localSessionMetadataDeps.catalogProjects[period] = { ...sessionMetadataFallback.catalogProjects?.[period] };
     }
     localSessionMetadataDeps.catalogProjects.labels = { ...sessionMetadataFallback.catalogProjects?.labels };
-    // Prior verified Codex bindings ride the same trusted state. A full scan
-    // rebuilds rows without the stored edge, so a conclusive catalog read that
-    // finds no link can only recognize the complete unbind through these keys;
-    // the held-entry pass must then keep the derived native label instead of
-    // resurrecting the held t3 into the replacement anchor. The check reads
-    // only the keys the tick will compare — the frozen rows by direct lookup,
-    // plus the confirmed-entry map whose watch-first keys never had a frozen
-    // row and that survives a restart — instead of walking every frozen row
-    // of the served periods on each tick.
-    localSessionMetadataDeps.priorT3Bindings = {
-      has: (key) => key.startsWith('codex:') && Boolean(
-        sessionMetadataFallback.today?.sessions?.[key]?.t3ThreadId
-        || sessionMetadataFallback.month?.sessions?.[key]?.t3ThreadId
-        || sessionMetadataFallback.allTime?.sessions?.[key]?.t3ThreadId
-        || sessionMetadataFallback.sessionEntries?.[key] === SESSION_ENTRY_T3
-      )
-    };
     if (anchorUsed && anchor.catalogProjects?.scanProjects) {
       localSessionMetadataDeps.catalogProjects.scanProjects = { ...anchor.catalogProjects.scanProjects };
     }
     localSessionMetadataDeps.catalogProjectFallbacks = sessionMetadataFallback;
+  }
+  // Prior verified Codex bindings ride the trusted state. A full scan rebuilds
+  // rows without the stored edge, so a conclusive catalog read that finds no
+  // link can only recognize the complete unbind through these keys; the
+  // held-entry pass must then keep the derived native label instead of
+  // resurrecting the held t3 into the replacement anchor. The check reads only
+  // the keys the tick will compare — the frozen rows by direct lookup, plus
+  // the confirmed-entry map whose watch-first keys never had a frozen row and
+  // that survives a restart — instead of walking every frozen row of the
+  // served periods on each tick. The detached map answers for a repricing
+  // rebuild's retry too, whose invalidated anchor leaves no frozen state at
+  // all while its held-entry pass still carries the parked entries.
+  const detachedEntryFallback = options.entryAttributionFallback;
+  if (sessionMetadataFallback || detachedEntryFallback) {
+    localSessionMetadataDeps.priorT3Bindings = {
+      has: (key) => key.startsWith('codex:') && Boolean(
+        sessionMetadataFallback?.today?.sessions?.[key]?.t3ThreadId
+        || sessionMetadataFallback?.month?.sessions?.[key]?.t3ThreadId
+        || sessionMetadataFallback?.allTime?.sessions?.[key]?.t3ThreadId
+        || sessionMetadataFallback?.sessionEntries?.[key] === SESSION_ENTRY_T3
+        || detachedEntryFallback?.[key] === SESSION_ENTRY_T3
+      )
+    };
   }
   const emitProgress = (periods) => {
     if (typeof options.onProgress !== 'function') return;
