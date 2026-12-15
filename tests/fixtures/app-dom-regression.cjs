@@ -1,7 +1,22 @@
 /* global rowNumberAnimations, settleRowNumberAnimations, setBreakdown, KeyboardEvent, render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
+/* global deliverTrayProviderIcons, trayProviderImages, trayLayoutApi, providerImageToPngDataUrl, trayDataUrlForMode */
 'use strict';
 (async () => {
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
+  if (state.appInfo.platform === 'darwin') {
+    // Main reuses standalone templates while the custom tray renderer sleeps.
+    await deliverTrayProviderIcons(false);
+    const colors = window.TokenMonitorTrayText.trayGeneratedIconColors('darwin', state.systemDarkUi);
+    for (const provider of ['app', 'codex']) {
+      const item = trayLayoutApi.createTrayLayoutItem(provider === 'app' ? 'appIcon' : 'providerIcon');
+      item.source.provider = provider;
+      const image = trayProviderImages[provider];
+      assert(image, `loaded ${provider} tray mark`);
+      const standalone = providerImageToPngDataUrl(image, 44, false, { trayInk: true, standalone: true });
+      const custom = trayDataUrlForMode('custom', 44, colors, { trayInk: true, layout: { items: [item] } });
+      assert(custom === standalone, `single ${provider} tray icon matches the cached macOS template`);
+    }
+  }
   state.breakdown = 'limits'; state.settings.limitProviders = ['codex']; state.settings.limitsEnabled = true;
   const record = { provider: 'codex', status: 'ok', accountKey: 'fixture', resetCredits: { availableCount: 2, expirations: [new Date(Date.now() + 86400000).toISOString()] }, windows: [
     { kind: 'session', label: 'Session', remainingPercent: 75, usedPercent: 25, infoRows: [{ label: 'Requests', value: '1' }] }

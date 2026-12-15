@@ -425,6 +425,7 @@ const { buildNotchData, notchSummaryMode, summaryLayout: notchSummaryLayout } = 
 const { NOTCH_PANEL_STAT_ITEMS, notchLimitItems, notchPanelItems, notchWeek } = require('./notch/panel');
 const { createNotchHistory } = require('./notch/history');
 const trayLayoutApi = require('../shared/trayLayout');
+const { isGeneratedTrayIconMode } = require('../shared/trayText');
 const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
   normalizeEdgeDockDisplayId,
@@ -1148,18 +1149,42 @@ function hibernateMainWindow() {
   if (win && !win.isDestroyed()) win.destroy();
 }
 
+// On macOS an unbadged, single-icon layout draws the same 44px template
+// as the standalone mark. Other platforms, badges and composites differ.
+function cachedTrayLayoutIcon() {
+  if (process.platform !== 'darwin' || settings?.trayContent !== 'custom'
+    || settings.showTrayProviderBadge || floatingBubbleState.collapsed) return null;
+  const layout = settings.trayCustomLayout;
+  // Lowest-limit selection needs the renderer's active account and plugin data.
+  if (layout?.items?.length !== 1 || layout.items[0].type !== 'icon' || trayLayoutApi.usesLimits(layout)) return null;
+  // Resolve before testing availability. Filtering to cached providers here
+  // would silently substitute the app icon for a newly active tool.
+  const [resolved] = trayLayoutApi.resolveTrayLayout(layout, latestStats).items;
+  // Generated frames share the same dictionary as standalone marks.
+  if (resolved.omit || isGeneratedTrayIconMode(resolved.provider)) return null;
+  const icon = providerTrayIcons[resolved.provider];
+  return trayIconSources.get(icon)?.template ? icon : null;
+}
+
 function scheduleMainWindowHibernate(win) {
   if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
     || screenUiSuspended || !supportsMainWindowHibernate()) return;
   const attempt = () => {
     mainWindowHibernateTimer = null;
     if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
-    if (rendererHiddenStatsNeeded() || hasDependentAppWindow()) {
+    const needsRenderer = rendererHiddenStatsNeeded();
+    const cached = needsRenderer && cachedTrayLayoutIcon();
+    if ((needsRenderer && !cached) || hasDependentAppWindow()) {
       // A generated tray icon or dependent window can clear later; keep retrying
       // instead of dropping the only hibernation attempt.
       mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
       mainWindowHibernateTimer.unref();
       return;
+    }
+    // The renderer may still be composing the last stats update.
+    if (cached) {
+      providerTrayIcons.custom = cached;
+      updateTrayDisplay();
     }
     hibernateMainWindow();
   };
@@ -3823,9 +3848,10 @@ function pluginQuotaChanged() {
 function updateTrayDisplay({ wakeRenderer = true } = {}) {
   if (!tray || tray.isDestroyed()) return;
   // A tray menu can switch to a live bitmap while the main renderer is asleep.
-  if (wakeRenderer && !screenUiSuspended && mainWindowHibernated && settings?.trayMode
-    && !quitRequested && rendererHiddenStatsNeeded()) {
-    createWindow(undefined, { popoverReveal: { requested: false } });
+  if (mainWindowHibernated && settings?.trayMode && !quitRequested && rendererHiddenStatsNeeded()) {
+    const cached = cachedTrayLayoutIcon();
+    if (cached) providerTrayIcons.custom = cached;
+    else if (wakeRenderer && !screenUiSuspended) createWindow(undefined, { popoverReveal: { requested: false } });
   }
   // Keep the exported D-Bus menu in sync (radio checks, refresh state, Codex
   // accounts) — see the Linux note in createTray().
