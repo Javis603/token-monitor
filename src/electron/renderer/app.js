@@ -7290,19 +7290,21 @@ function homeLimitRows() {
       // (its migration could not save) keeps the extra pools off Home too.
       const legacyHidden = (window) => provider.provider === 'codex' && window?.additional === true
         && state.settings?.showCodexAdditionalLimits === false;
-      const shown = (provider.windows || []).filter((window) => !isWindowHidden(provider.provider, window) && !legacyHidden(window));
+      const shown = (provider.windows || [])
+        .filter((window) => !isWindowHidden(provider.provider, window) && !legacyHidden(window))
+        .map((window) => limitProviderPresentationApi.limitProviderHomeWindow(provider, window, {
+          formatCompact: (value) => formatCompact(value),
+          windows: provider.windows || []
+        }));
       return {
         ...provider,
         // The reset count follows the card's "Resets" usage item.
         resetCredits: limitUsageItemsApi.hiddenUsageItemSet(state.settings?.limitProviderHiddenItems, provider.provider).has('resets')
           ? null
           : provider.resetCredits,
-        windows: (compact
+        windows: compact
           ? limitProviderPresentationApi.limitProviderCompactWindows(provider, shown)
           : limitProviderPresentationApi.limitProviderHomeWindows(provider, shown)
-        ).map((window) => limitProviderPresentationApi.limitProviderHomeWindow(provider, window, {
-          formatCompact: (value) => formatCompact(value)
-        }))
       };
     }),
     providerOptions,

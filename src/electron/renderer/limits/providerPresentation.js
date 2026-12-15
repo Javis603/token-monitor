@@ -130,6 +130,7 @@
 
 
   const antigravityQuotaWindowVisible = policies.antigravity.antigravityQuotaWindowVisible;
+  const antigravityWeeklyBlockedWindow = policies.antigravity.antigravityWeeklyBlockedWindow;
 
   function antigravityVisibleWindows(windows) {
     return windows.every(antigravityQuotaWindowVisible)
@@ -162,7 +163,8 @@
     return limitProviderCompactWindows(providerOrId, windows);
   }
 
-  // A provider's reshaping of one Home reading, for both Home layouts.
+  // A provider's reshaping of one Home reading, for both Home layouts, before
+  // their window pick. `helpers.windows` holds every window of the account.
   function limitProviderHomeWindow(providerOrId, window, helpers) {
     return policies[providerId(providerOrId)]?.homeWindow?.(window, helpers) ?? window;
   }
@@ -499,6 +501,7 @@
     connectionTag,
     antigravityQuotaWindow,
     antigravityQuotaWindowVisible,
+    antigravityWeeklyBlockedWindow,
     apiKeyAccountStatus,
     codexAdditionalQuotaDisplayName,
     isCodexLiveAccount,

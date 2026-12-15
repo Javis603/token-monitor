@@ -1848,7 +1848,9 @@ test('Home uses explicit billing labels so Copilot Premium and Chat stay distinc
   assert.match(homeLabel, /if \(window\?\.kind === 'billing'\) \{/);
   assert.match(homeLabel, /limitProviderHomeWindowLabel\(providerId, window\)/);
   // Hidden rows are filtered before either pick: every window for the row layout, the compact pick for the classic layouts.
-  assert.match(homeRows, /const shown = \(provider\.windows \|\| \[\]\)\.filter\(/);
+  assert.match(homeRows, /const shown = \(provider\.windows \|\| \[\]\)\s*\.filter\(/);
+  // Provider reshaping runs before either pick, so a pick sees the displayed reading.
+  assert.match(homeRows, /\.filter\([^\n]*\n\s*\.map\(\(window\) => limitProviderPresentationApi\.limitProviderHomeWindow\(provider, window,/);
   assert.match(homeRows, /limitProviderHomeWindows\(provider, shown\)/);
   assert.match(homeRows, /limitProviderCompactWindows\(provider, shown\)/);
   assert.match(homeLabel, /const label = String\(window\?\.label \|\| ''\)\.trim\(\);/);
@@ -4993,4 +4995,20 @@ test('Home shows Muse additional allowance as its token balance, not a USD reset
   const weekly = { kind: 'weekly', usedPercent: 3, resetDescription: '9B tokens left' };
   assert.equal(limitProviderHomeWindow('muse', weekly, { formatCompact }), weekly);
   assert.equal(limitProviderHomeWindow('claude', credits, { formatCompact }), credits);
+});
+
+test('Home shows an Antigravity 5-hour lane blocked by its spent weekly quota as exhausted', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 20 hours, 50 minutes.';
+  const blocked = { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, resetDescription: note };
+  const spent = { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, resetsAt: '2026-12-17T00:00:00.000Z' };
+  const helpers = { formatCompact: String, windows: [blocked, spent] };
+  assert.deepEqual(limitProviderHomeWindow('antigravity', blocked, helpers), {
+    ...blocked, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: ''
+  });
+  const otherGroup = { ...spent, label: 'Gemini weekly' };
+  assert.equal(limitProviderHomeWindow('antigravity', blocked, { ...helpers, windows: [blocked, otherGroup] }), blocked,
+    'another group\'s spent weekly quota does not block this lane');
+  const unavailable = { ...blocked, resetDescription: 'No five-hour reading.' };
+  assert.equal(limitProviderHomeWindow('antigravity', unavailable, { ...helpers, windows: [unavailable, spent] }), unavailable);
+  assert.equal(limitProviderHomeWindow('antigravity', spent, helpers), spent);
 });
