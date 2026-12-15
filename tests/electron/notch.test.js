@@ -3455,14 +3455,18 @@ test('plugin panel preparation is allowed only during an explicit opening, never
   const f = fixture(t, {}, { reducedMotion: false });
   const host = notchWindow(f).webContents;
   assert.equal(f.controller.webSurface(host).preparing, false);
+  assert.equal(f.controller.isInteracting(), false);
   f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
   press(f);
   assert.equal(f.controller.webSurface(host).preparing, true);
+  assert.equal(f.controller.isInteracting(), true);
   assert.equal(f.controller.webSurface(host).visible, false);
   const animation = notchWindow(f).messages.filter(message => message.channel === 'topNotch:animate').at(-1).payload;
   f.ipcMain.emit('topNotch:frame', { sender: host }, { id: animation.id, elapsed: animation.duration });
   assert.equal(f.controller.webSurface(host).visible, true);
+  assert.equal(f.controller.isInteracting(), true);
   f.ipcMain.emit('topNotch:dismiss', { sender: host });
+  assert.equal(f.controller.isInteracting(), true, 'the closing animation is still active');
   assert.equal(f.controller.webSurface(host).preparing, false);
   assert.equal(f.controller.webSurface(host).visible, false);
 });

@@ -69,6 +69,7 @@ function fixture(platform = 'linux') {
   }
   const controller = kind => ({
     owns: win => win.kind === kind,
+    isInteracting: () => false,
     isRunning: () => [...windows].some(win => win.kind === kind),
     setAppearance() {},
     stop(options = {}) {
@@ -602,6 +603,47 @@ test('quiet hibernation trims unused resources once in the surviving renderer af
     assert.deepEqual(calls, [kind]);
     assert.equal(run.timer(RETRY_MS), undefined);
   }
+});
+
+test('late card loads coalesce by renderer and wait for Dock, Notch and dependent windows to go idle', () => {
+  const run = fixture('darwin');
+  const { context, original } = run;
+  const trims = [];
+  for (const id of [17, 17, 23]) {
+    const dock = run.addWindow('dock');
+    dock.rendererId = id;
+    dock.webContents.on('window:mainHibernated', () => trims.push(id));
+  }
+  context.dockCardPageLoaded(17);
+  original.hide();
+  run.fire(HIBERNATE_MS);
+  context.trimIdleDockRenderers();
+  assert.deepEqual(trims, [17], 'a load before hibernation needs no follow-up');
+
+  context.dockCardPageLoaded(17);
+  context.dockCardPageLoaded(17);
+  context.dockCardPageLoaded(23);
+  context.edgeDockController.isInteracting = () => true;
+  context.trimIdleDockRenderers();
+  context.edgeDockController.isInteracting = () => false;
+  context.notchController.isInteracting = () => true;
+  context.trimIdleDockRenderers();
+  context.notchController.isInteracting = () => false;
+  const dashboard = run.addWindow('dashboard');
+  context.trimIdleDockRenderers();
+  assert.deepEqual(trims, [17]);
+  dashboard.destroy();
+  context.trimIdleDockRenderers();
+  context.trimIdleDockRenderers();
+  assert.deepEqual(trims, [17, 17, 23]);
+
+  context.dockCardPageLoaded(23);
+  context.createWindow();
+  context.trimIdleDockRenderers();
+  context.mainWindow.hide();
+  run.fire(HIBERNATE_MS);
+  context.trimIdleDockRenderers();
+  assert.deepEqual(trims, [17, 17, 23, 17], 'an old load cannot trigger a trim in the next hibernation');
 });
 
 test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', () => {
