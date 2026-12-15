@@ -162,6 +162,8 @@ const { applyCodexAdditionalLimitsMigration } = require('./codexAdditionalLimits
 const { applyActivityPatch, materializeActivity } = require('../shared/sessionActivityProjection');
 const { createDeviceRuntime } = require('../shared/usage/deviceRuntime');
 const { claimCollector } = require('../shared/usage/collectorLock');
+const { createLimitsUploadBatcher } = require('../shared/usage/limitsUploadBatcher');
+const { createOrderedSink } = require('../shared/orderedSink');
 const { createDiagnosticJournal } = require('../shared/diagnosticJournal');
 const { createDiagnosticReportGenerator } = require('./diagnostics');
 const { createDiagnosticSnapshotBuilder, diagnosticStreamDetailCode, selectLocalDeviceRecord } = require('./diagnosticSnapshot');
@@ -3266,39 +3268,56 @@ function startSyncCollector() {
 // Monitor's own outbound connections can't zero out the widget's own usage (#17).
 function startHostCollector() {
   stopSyncCollector();
+  let stopped = false;
+  async function uploadHostSummary(visibleSummary) {
+    if (stopped || !embeddedHub) return;
+    const handle = embeddedHub;
+    const uploadIdentity = getSyncContentRuntime().status().identity;
+    const uploadContext = syncContentContext();
+    const options = await getSyncContentRuntime().prepareUpload();
+    if (stopped || handle !== embeddedHub || options.identity !== uploadIdentity || options.signal.aborted
+      || options.identity !== getSyncContentRuntime().status().identity
+      || !sameDestination(uploadContext, syncContentContext())
+      || visibleSummary.deviceId !== syncContentContext().deviceId) return;
+    const { nativeSessions: _sessions, nativeProjects: _projects, ...summary } = visibleSummary;
+    if (summary.allTime?.sessions) summary.allTime = { ...summary.allTime, sessions: undefined };
+    const payload = {
+      summary,
+      stale: settings.lastPostedDeviceId,
+      options: { syncSessionTitles: options.syncSessionTitles, sessionTitleSyncGeneration: options.sessionTitleSyncGeneration }
+    };
+    await embeddedHub.hub.ingest(payload);
+    if (stopped || handle !== embeddedHub || options.signal.aborted || !sameDestination(uploadContext, syncContentContext())) return;
+    if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
+      settings.lastPostedDeviceId = visibleSummary.deviceId;
+      saveSettings();
+    }
+  }
+  // As in the agent: one ingest at a time, newest queued record wins, and
+  // deferred limits probes are coalesced before they reach the queue.
+  const ordered = createOrderedSink({
+    send: (visibleSummary) => uploadHostSummary(visibleSummary).catch((error) => {
+      console.log(`[host-ingest] failed: ${error.message}`);
+    })
+  });
+  const uploads = createLimitsUploadBatcher({
+    enqueue: (visibleSummary, revision) => ordered.enqueue(visibleSummary, revision),
+    flush: () => ordered.flush(),
+    stop: () => {
+      stopped = true;
+      ordered.stop();
+    }
+  });
   const sink = {
     readOnlyPeriods: true,
-    enqueue(summary) {
+    enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
-      const visibleSummary = summary;
-      lastCollectedDevice = localDisplayRecord(visibleSummary);
+      lastCollectedDevice = localDisplayRecord(summary);
       if (!embeddedHub) return;
-      const handle = embeddedHub;
-      const uploadIdentity = getSyncContentRuntime().status().identity;
-      const uploadContext = syncContentContext();
-      void (async () => {
-        const options = await getSyncContentRuntime().prepareUpload();
-        if (handle !== embeddedHub || options.identity !== uploadIdentity || options.signal.aborted
-          || options.identity !== getSyncContentRuntime().status().identity
-          || !sameDestination(uploadContext, syncContentContext())
-          || visibleSummary.deviceId !== syncContentContext().deviceId) return;
-        const { nativeSessions: _sessions, nativeProjects: _projects, ...summary } = visibleSummary;
-        if (summary.allTime?.sessions) summary.allTime = { ...summary.allTime, sessions: undefined };
-        const payload = {
-          summary,
-          stale: settings.lastPostedDeviceId,
-          options: { syncSessionTitles: options.syncSessionTitles, sessionTitleSyncGeneration: options.sessionTitleSyncGeneration }
-        };
-        await embeddedHub.hub.ingest(payload);
-        if (handle !== embeddedHub || options.signal.aborted || !sameDestination(uploadContext, syncContentContext())) return;
-        if (settings.lastPostedDeviceId !== visibleSummary.deviceId) {
-          settings.lastPostedDeviceId = visibleSummary.deviceId;
-          saveSettings();
-        }
-      })().catch((error) => {
-        console.log(`[host-ingest] failed: ${error.message}`);
-      });
-    }
+      return uploads.enqueue(summary, revision, deferUpload);
+    },
+    flush: () => uploads.flush(),
+    stop: () => uploads.stop()
   };
   const usageOptions = electronUsageConfig('host-collector', { synced: true });
   const runtime = createDesktopDeviceRuntime(usageOptions, { sink });
