@@ -140,7 +140,90 @@ test('nothing is pulled before the renderer holds a stamped snapshot', async () 
   assert.equal(loader.loaded(), false);
 });
 
-test('a hidden list is only marked stale, and pulled once it shows again', async () => {
+test('leaving the list keeps a quick return warm until another snapshot arrives', async () => {
+  for (const delta of [false, true]) {
+    const { applyStatsDelta, buildStatsDelta, fingerprintStats } = require('../../src/shared/statsDelta');
+    const { loader, calls, setNeeded, adopt } = harness();
+    const rows = { 'claude:a': { totalTokens: 9 } };
+    loader.ensure();
+    await settle();
+    calls[0].resolve(rows);
+    await settle();
+    const previous = loader.attach(stats());
+    setNeeded(false);
+    loader.ensure();
+    assert.equal(loader.attach(stats()).periods.allTime.sessions, rows);
+    setNeeded(true);
+    loader.ensure();
+    await settle();
+    assert.equal(calls.length, 1, 'same snapshot stays warm');
+
+    setNeeded(false);
+    const next = stats({ id: 2, source: 0 });
+    const incoming = delta
+      ? applyStatsDelta(previous, buildStatsDelta(fingerprintStats(stats()), next).delta)
+      : next;
+    if (delta) assert.equal(incoming.periods.allTime.sessions, rows, 'a delta inherits the last map');
+    adopt(next.snapshot);
+    const idle = loader.attach(incoming);
+    loader.ensure();
+    await settle();
+    assert.equal(loader.loaded(), false);
+    assert.equal(calls.length, 1);
+    assert.equal(Object.hasOwn(idle.periods.allTime, 'sessions'), false);
+    assert.equal(idle.periods.allTime.totalTokens, 9);
+    assert.equal(idle.periods.today, incoming.periods.today);
+    assert.equal(previous.periods.allTime.sessions, rows, 'the previous snapshot stays immutable');
+    setNeeded(true);
+    loader.ensure();
+    await settle();
+    assert.deepEqual(calls.map(c => c.id), [1, 2]);
+    calls[1].resolve({ fresh: {} });
+    await settle();
+    assert.deepEqual(loader.attach(idle).periods.allTime.sessions, { fresh: {} });
+  }
+});
+
+test('a late pull cannot repopulate an inactive view after a newer snapshot', async () => {
+  const { loader, calls, loaded, setNeeded, adopt } = harness();
+  loader.ensure();
+  await settle();
+  setNeeded(false);
+  adopt({ id: 2, source: 0 });
+  loader.ensure();
+  calls[0].resolve({ old: {} });
+  await settle();
+  assert.equal(loaded.length, 0);
+  assert.equal(loader.loaded(), false);
+  assert.equal(calls.length, 1);
+  setNeeded(true);
+  loader.ensure();
+  await settle();
+  assert.equal(calls[1].id, 2);
+  calls[1].resolve({});
+  await settle();
+});
+
+test('an active view keeps the last list through a refresh failure', async () => {
+  const { loader, calls, adopt } = harness();
+  loader.ensure();
+  await settle();
+  const rows = { previous: {} };
+  calls[0].resolve(rows);
+  await settle();
+  const next = stats({ id: 2, source: 0 });
+  adopt(next.snapshot);
+  assert.equal(loader.attach(next).periods.allTime.sessions, rows);
+  loader.ensure();
+  await settle();
+  calls[1].resolve(null);
+  await settle();
+  assert.equal(loader.loaded(), true);
+  assert.equal(loader.current(), false);
+  assert.equal(loader.attach(next).periods.allTime.sessions, rows);
+});
+
+test('an inactive list pulls again only when it is needed', async () => {
   const { loader, calls, setNeeded } = harness();
   loader.ensure();
   await settle();

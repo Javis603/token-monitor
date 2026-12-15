@@ -3,9 +3,8 @@
 
 // The all-time session list is pulled rather than pushed: main composes it only
 // when asked, for the snapshot the renderer names, and every stats push arrives
-// without it. The last list pulled stays attached to newer stats from the same
-// source until a fresh one lands, so the TOTAL session and project lists never
-// drop back to the model list between a push and its pull.
+// without it. An active view keeps its same-source list through refreshes.
+// After leaving, keep it for a quick return only until the snapshot changes.
 (function exposeAllTimeSessions(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -13,7 +12,7 @@
 })(typeof window !== 'undefined' ? window : null, function createAllTimeSessionsApi() {
   /**
    * @typedef {{ id: number, source: number | string }} Snapshot
-   * @typedef {{ snapshot?: Snapshot, periods?: { allTime?: object } }} Stats
+   * @typedef {{ snapshot?: Snapshot, periods?: { allTime?: { sessions?: Sessions } } }} Stats
    * @typedef {Record<string, object>} Sessions
    */
   /** @param {Stats | null} stats @param {Sessions | null} sessions */
@@ -31,8 +30,7 @@
   // One pull at a time, always for the snapshot the renderer holds when it
   // starts (`currentSnapshot()`, main's `{ id, source }` stamp). Stats that
   // arrive during a pull mark the list stale, and the pull that follows reads
-  // them; stats that arrive while nothing shows the list only mark it, so a
-  // hidden view costs main nothing. A list never crosses a source change: it is
+  // them if a view still needs the list. A list never crosses a source change: it is
   // neither attached to stats from another Hub or mode, nor kept when it lands
   // after a switch. A failed pull can retry on a later request without
   // retrying itself in a loop.
@@ -59,9 +57,27 @@
     /** @type {{ input: Sessions, key: unknown, sessions: Sessions } | null} */
     let projected = null;
 
+    function release() {
+      pulled = null;
+      projected = null;
+      stale = true;
+    }
+
     /** @param {Stats | null} stats */
     function attach(stats) {
-      if (!pulled || !sameSource(pulled.snapshot, stats?.snapshot)) return stats;
+      if (!pulled) return stats;
+      if (!stats?.snapshot || !sameSource(pulled.snapshot, stats.snapshot)) {
+        release();
+        return stats;
+      }
+      if (pulled.snapshot.id !== stats.snapshot.id && !needed()) {
+        release();
+        // A delta can carry the previous map forward even after the loader drops it.
+        const allTime = stats.periods?.allTime;
+        if (!allTime?.sessions) return stats;
+        const { sessions: _sessions, ...summary } = allTime;
+        return { ...stats, periods: { ...stats.periods, allTime: summary } };
+      }
       const key = projectionKey();
       // Project only the pulled map, once per map and policy. Main already
       // applies the policy to pushed stats; late pulls need their own guard.
@@ -86,11 +102,7 @@
 
     function ensure() {
       const snapshot = currentSnapshot();
-      if (pulled && snapshot && !sameSource(pulled.snapshot, snapshot)) {
-        pulled = null;
-        projected = null;
-        stale = true;
-      }
+      if (pulled && snapshot && !sameSource(pulled.snapshot, snapshot)) release();
       if (pending || !snapshot) return;
       if (!needed()) {
         // Leaving the view allows a failed first pull to retry on return.
@@ -105,7 +117,8 @@
         .then(() => fetchSessions(snapshot.id))
         .then((sessions) => {
           if (!sessions || typeof sessions !== 'object') { failed = true; return; }
-          if (!sameSource(snapshot, currentSnapshot())) return;
+          const current = currentSnapshot();
+          if (!sameSource(snapshot, current) || (snapshot.id !== current?.id && !needed())) return;
           pulled = { snapshot, sessions };
           onLoaded();
         }, (error) => {

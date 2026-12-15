@@ -8627,6 +8627,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   }
   state.searchRowsCache = null;
   ensureBreakdownVisible();
+  if (state.breakdown !== 'session') sessionRowLabelCache.entries = null;
   loadReasonixSessionList();
   syncSessionSearchChrome();
   if (state.breakdown !== 'session' || state.openSession) {
