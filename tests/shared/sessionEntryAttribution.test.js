@@ -1035,6 +1035,107 @@ test('a Codex conflict clears the saved Today partition and the closed-day copy'
   await handle.whenIdle();
 });
 
+test('a watch-first Codex binding is evidence for the full-scan unbind', async t => {
+  // A Codex session first seen on a watch tick has a verified link in its
+  // rolling Today partition and its confirmed entry in the separate map, but
+  // no frozen row. When the binding disappears before the next full scan, the
+  // rebuilt row derives codex-cli without a link — and only the map can prove
+  // the prior binding, so the conclusive read records the unbind instead of
+  // letting the held-entry pass resurrect the old t3 into the new anchor.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-codex-watchfirst-'));
+  const dir = path.join(home, '.t3', 'userdata');
+  fs.mkdirSync(dir, { recursive: true });
+  const statePath = path.join(dir, 'statev2.sqlite');
+  const stateDb = new sqlite.DatabaseSync(statePath);
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)')
+    .run('app-thread', 'New thread', JSON.stringify({ lineage: { parentThreadId: null, relationshipToParent: null } }));
+  stateDb.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?)')
+    .run('p1', 'app-thread', 'codex', JSON.stringify({ nativeThreadRef: { nativeId: 'bound-native', driver: 'codex', strength: 'strong' } }));
+  stateDb.close();
+  const shared = path.join(home, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(() => {
+    handle?.stop();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const updates = [];
+  // The first full scan runs before the Codex session exists, so the session
+  // never gets a frozen row.
+  let entries = [{ client: 'claude', sessionId: 'claude-s1', model: 'm', input: 5 }];
+  const report = () => ({ entries });
+  handle = startCollector({
+    clients: 'codex,claude',
+    homeDir: home,
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: false,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: true,
+    dailySessionSyncEnabled: true,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    runTokscale: async () => report(),
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, report()])),
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  assert.ok(!JSON.parse(fs.readFileSync(anchorPath, 'utf8')).today?.sessions?.['codex:bound-native'],
+    'the fixture must start without a frozen Codex row');
+
+  // The session appears on a watch tick and the catalog verifies its link.
+  entries = [
+    { client: 'codex', sessionId: 'bound-native', model: 'm', input: 10 },
+    { client: 'claude', sessionId: 'claude-s1', model: 'm', input: 5 }
+  ];
+  assert.ok(await handle.tick('watch', { todayOnly: true, targetClients: ['codex'] }), 'the watch tick must succeed');
+  assert.equal(updates.at(-1).today.sessions['codex:bound-native'].sessionEntry, 't3');
+  await handle.whenIdle();
+  const savedAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(savedAnchor.sessionEntries?.['codex:bound-native'], 't3',
+    'the confirmed entry of a window-less session is persisted separately');
+  assert.ok(!savedAnchor.today?.sessions?.['codex:bound-native'],
+    'the watch-first session still has no frozen row');
+
+  // The binding disappears and the next full scan rebuilds every row without
+  // the stored edge. The persisted confirmed entry proves the prior verified
+  // binding, so the conclusive read records the complete unbind and the fresh
+  // native label stands.
+  const unbindDb = new sqlite.DatabaseSync(statePath);
+  unbindDb.prepare("DELETE FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id = 'p1'").run();
+  unbindDb.close();
+  assert.ok(await handle.tick('manual'), 'the full scan must succeed');
+  const fullScan = updates.at(-1);
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(fullScan[period].sessions['codex:bound-native'].sessionEntry, 'codex-cli',
+      'the conclusive unbind keeps the derived native label');
+  }
+  await handle.whenIdle();
+  const unboundAnchor = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.notEqual(unboundAnchor.sessionEntries?.['codex:bound-native'], 't3',
+    'the replacement anchor does not save the unbound t3 again');
+});
+
 test('an entry-only upgrade syncs the saved Yesterday range and survives an unavailable next tick', async t => {
   // The saved anchor carries the pre-upgrade CLI label in yesterday's range;
   // the fresh today window proves t3. The upgrade must join the saved range,

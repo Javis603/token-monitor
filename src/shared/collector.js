@@ -1328,14 +1328,19 @@ async function collectUsageOnce(options) {
     // rebuilds rows without the stored edge, so a conclusive catalog read that
     // finds no link can only recognize the complete unbind through these keys;
     // the held-entry pass must then keep the derived native label instead of
-    // resurrecting the held t3 into the replacement anchor.
-    const priorT3Bindings = new Set();
-    for (const period of ['today', 'month', 'allTime']) {
-      for (const [key, row] of Object.entries(sessionMetadataFallback[period]?.sessions || {})) {
-        if (row?.client === 'codex' && row.t3ThreadId) priorT3Bindings.add(key);
-      }
-    }
-    localSessionMetadataDeps.priorT3Bindings = priorT3Bindings;
+    // resurrecting the held t3 into the replacement anchor. The check reads
+    // only the keys the tick will compare — the frozen rows by direct lookup,
+    // plus the confirmed-entry map whose watch-first keys never had a frozen
+    // row and that survives a restart — instead of walking every frozen row
+    // of the served periods on each tick.
+    localSessionMetadataDeps.priorT3Bindings = {
+      has: (key) => key.startsWith('codex:') && Boolean(
+        sessionMetadataFallback.today?.sessions?.[key]?.t3ThreadId
+        || sessionMetadataFallback.month?.sessions?.[key]?.t3ThreadId
+        || sessionMetadataFallback.allTime?.sessions?.[key]?.t3ThreadId
+        || sessionMetadataFallback.sessionEntries?.[key] === SESSION_ENTRY_T3
+      )
+    };
     if (anchorUsed && anchor.catalogProjects?.scanProjects) {
       localSessionMetadataDeps.catalogProjects.scanProjects = { ...anchor.catalogProjects.scanProjects };
     }
