@@ -294,7 +294,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     // unreadable store claims nothing, so an attribution already held can
     // survive as unavailable instead of being re-proven by stale rows.
     const selected = cache.get(nativeSource);
-    const validated = selected && currentStamps.get(nativeSource) && selected.validatedIds.has(sessionId);
+    const validated = selected && readableStores.has(nativeSource) && selected.validatedIds.has(sessionId);
     if (!validated) return '';
     return acpSummaryDbs.has(nativeSource) ? 'verified-t3' : 'native';
   };
@@ -316,6 +316,25 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   };
 
   const currentStamps = new Map();
+  // The fingerprint is size and mtime, not a successful read: a store whose
+  // stamp is unchanged but that cannot be opened this pass must not re-prove
+  // its cached rows. Every candidate therefore proves readability this pass —
+  // through the row read itself, or through an open probe when every session
+  // is already cached and the pass would otherwise skip the open.
+  const readableStores = new Set();
+  const canOpenStore = (dbPath) => {
+    if (typeof sqlite?.DatabaseSync !== 'function') return false;
+    let db;
+    try {
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      try { db?.close(); } catch (_) { /* A failed read must not fail collection. */ }
+    }
+  };
   for (const dbPath of candidates) {
     const canReadTurn = canReadTurns(dbPath);
     const stamp = databaseStamp(dbPath);
@@ -339,6 +358,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     if (stamp && wanted.size > 0 && typeof sqlite?.DatabaseSync === 'function') {
       const read = readSummaries(dbPath, sqlite, wanted);
       if (read) {
+        readableStores.add(dbPath);
         for (const [id, row] of read.summaries) {
           cached.summaries.set(id, row);
           cached.validatedIds.add(id);
@@ -352,6 +372,11 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       }
     }
     cache.set(dbPath, cached);
+    // Every session already cached: the read above never opened the store, so
+    // probe it once — an unreadable file must not re-prove its cached rows.
+    if (stamp && wanted.size === 0 && !readableStores.has(dbPath) && canOpenStore(dbPath)) {
+      readableStores.add(dbPath);
+    }
 
     for (const id of wanted) {
       if (stamp && !cached.validatedIds.has(id) && !cached.misses.has(id)) {
@@ -364,7 +389,9 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       const row = cached.summaries.get(sessionId);
       if (cached.misses.has(sessionId)) continue;
       if (!row) continue;
-      const validated = stamp && cached.validatedIds.has(sessionId);
+      // A validated row is one this pass could still read: the fingerprint is
+      // size and mtime, so an unchanged stamp alone re-proves nothing.
+      const validated = stamp && readableStores.has(dbPath) && cached.validatedIds.has(sessionId);
       // Record T3-owned directory evidence during the scan: the row was read
       // and validated this pass, which is evidence in its own right even when
       // title selection later picks another store or a retained source.

@@ -753,6 +753,101 @@ test('a validated ACP row proves t3 even when the retained native source went un
     'a session with no held entry is attributed from this pass, not left unknown');
 });
 
+test('an unreadable ACP store stops re-proving its cached rows while the fingerprint is unchanged', t => {
+  // The fingerprint is size and mtime, not a successful read: a store that
+  // turns unreadable without changing either must lose its evidentiary power,
+  // because this pass cannot read its rows and the cached copies carry only
+  // titles. The all-cached pass never re-opens the store for a row read, so
+  // the open probe is what detects the loss — and what restores confidence
+  // once the same fingerprint is readable again.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-acp-cache-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  fs.writeFileSync(path.join(t3Home, 'userdata', 'statev2.sqlite'), 'this is not a database');
+  const acpDbPath = path.join(acpRoot, 'conversation_summaries.db');
+  const acpDb = new sqlite.DatabaseSync(acpDbPath);
+  acpDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT,
+    parent_conversation_id TEXT, agent_name TEXT
+  )`);
+  acpDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('acp-conv', 'T3 ACP Task', '', '[]', '2026-11-25T08:00:00Z', '', '');
+  acpDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('acp-conv2', 'Second T3 Task', '', '[]', '2026-11-25T09:00:00Z', '', '');
+  acpDb.close();
+  // Pin an integral mtime: a Date round-trip cannot carry NTFS sub-millisecond
+  // precision, so the corrupt/restore below needs a stamp it can reproduce.
+  fs.utimesSync(acpDbPath, new Date(0), new Date(1732531200000));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  const titleCache = new Map();
+  const runPass = (sessions) => {
+    const deps = {
+      sqlite,
+      env: { T3CODE_HOME: t3Home },
+      antigravityTitleCache: titleCache,
+      metadataCache: new Map(),
+      resolvedSessionKeys: new Set(),
+      attemptedSessionKeys: new Set(),
+      sessionMetadataResolvers: new Map([
+        ['antigravity', { resolve: antigravitySessionMetadata.resolveSessionMetadata, retryAfterTimestampFallback: true }]
+      ])
+    };
+    const periods = { today: normalizePeriod({ sessions }) };
+    sessionMetadataMap(periods, home, deps);
+    applyT3SessionParents(periods, home, deps);
+    return { deps, periods };
+  };
+
+  // The first pass reads and validates both rows: T3-owned ACP evidence.
+  const first = runPass({
+    a: { client: 'antigravity', sessionId: 'acp-conv', totalTokens: 10 },
+    b: { client: 'antigravity', sessionId: 'acp-conv2', totalTokens: 10 }
+  });
+  assert.equal(first.deps.metadataCache.get('antigravity:acp-conv')?.sessionEntryEvidence, 'verified-t3');
+  assert.equal(first.periods.today.sessions['antigravity:acp-conv'].sessionEntry, 't3');
+
+  // Corrupt the store without changing size or mtime, so the fingerprint that
+  // gates the row cache still matches and only the open probe can tell.
+  const stampBefore = fs.statSync(acpDbPath);
+  const original = fs.readFileSync(acpDbPath);
+  fs.writeFileSync(acpDbPath, Buffer.alloc(stampBefore.size, 0x58));
+  fs.utimesSync(acpDbPath, stampBefore.atime, stampBefore.mtime);
+  assert.equal(fs.statSync(acpDbPath).mtimeMs, stampBefore.mtimeMs,
+    'the corruption leaves the fingerprint unchanged');
+
+  // Second pass: every row is cached and the unreadable store proves nothing.
+  // Titles still come from the cached rows; a held t3 stays put because the
+  // read is unavailable rather than contradicting, while a fresh row is not
+  // attributed from cached rows alone.
+  const second = runPass({
+    a: { client: 'antigravity', sessionId: 'acp-conv', totalTokens: 10 },
+    b: { client: 'antigravity', sessionId: 'acp-conv2', totalTokens: 10, sessionEntry: 't3' }
+  });
+  assert.equal(second.deps.metadataCache.get('antigravity:acp-conv')?.catalogTitle, 'T3 ACP Task',
+    'cached rows still carry titles while the store is unreadable');
+  assert.equal(second.deps.metadataCache.get('antigravity:acp-conv')?.sessionEntryEvidence, undefined,
+    'the unreadable store no longer re-proves verified-t3');
+  assert.equal(second.periods.today.sessions['antigravity:acp-conv'].sessionEntry, undefined,
+    'a fresh row is not attributed from cached rows alone');
+  assert.equal(second.periods.today.sessions['antigravity:acp-conv2'].sessionEntry, 't3',
+    'an already held attribution stays as it is');
+
+  // Restoring the same bytes and mtime restores the evidence: the probe proves
+  // the healthy store again even though every row is cached and never re-read.
+  fs.writeFileSync(acpDbPath, original);
+  fs.utimesSync(acpDbPath, stampBefore.atime, stampBefore.mtime);
+  const third = runPass({
+    a: { client: 'antigravity', sessionId: 'acp-conv', totalTokens: 10 }
+  });
+  assert.equal(third.deps.metadataCache.get('antigravity:acp-conv')?.sessionEntryEvidence, 'verified-t3',
+    'a readable all-cached store keeps its evidence through the open probe');
+  assert.equal(third.periods.today.sessions['antigravity:acp-conv'].sessionEntry, 't3');
+});
+
 test('anchored Antigravity ticks preserve CLI and ACP entries while revoking entry-only conflicts across ranges', async t => {
   const fixture = antigravityFixture(t);
   const stateDbPath = path.join(fixture.t3Home, 'userdata', 'statev2.sqlite');
