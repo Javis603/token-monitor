@@ -380,7 +380,7 @@ test('parsePersonalUsage rejects a payload with no window fields', () => {
 });
 
 test('fetchAlibabaLimits reports notConfigured without a cookie', async () => {
-  const [provider] = await fetchAlibabaLimits({}, { env: {}, existsSync: () => false });
+  const [provider] = await fetchAlibabaLimits({}, { env: {}, existsSync: () => false, readActiveAlibabaOmpBlocks: () => [] });
   assert.equal(provider.provider, 'alibaba');
   assert.equal(provider.status, 'notConfigured');
   assert.equal(provider.region, 'cn');

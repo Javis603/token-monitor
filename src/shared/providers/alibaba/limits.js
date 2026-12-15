@@ -39,6 +39,7 @@ const { BROWSER_USER_AGENT } = require('../../browserUserAgent');
 const { fetchBailianCLI, validatePersonalCLIUsage } = require('./cli');
 const { accountIdentityDescriptor, rowMatchesScope } = require('../../limits/accountScope');
 const { providerStatusFromError } = require('../../limits/providerHelpers');
+const { defaultOmpAgentDbPath, latestActiveAlibabaOmpBlock } = require('./ompBlocks');
 
 const ALIBABA_FETCH_TIMEOUT_MS = 20_000;
 const ALIBABA_SEC_TOKEN_TIMEOUT_MS = 10_000;
@@ -947,6 +948,48 @@ function statusRow(status, updatedAt, variantId, personal) {
   });
 }
 
+
+function alibabaOmpExhaustedProvider(options, deps, variantId, variant, updatedAt) {
+  if (deps.probe) return null;
+  const readBlocks = deps.readActiveAlibabaOmpBlocks || ((readOptions) => {
+    // Tests and embedded callers that inject a filesystem boundary expect it to
+    // control every local probe. Without that boundary the real default path is used.
+    if (typeof deps.existsSync === 'function'
+      && !deps.existsSync(defaultOmpAgentDbPath(readOptions.env || process.env))) return [];
+    const block = latestActiveAlibabaOmpBlock(readOptions);
+    return block ? [block] : [];
+  });
+  let block;
+  try {
+    const blocks = readBlocks({
+      env: deps.env || process.env,
+      nowMs: (deps.now || Date.now)()
+    });
+    block = Array.isArray(blocks) ? blocks[0] : blocks;
+  } catch (error) {
+    deps.logger?.(`[limits] Alibaba OMP block ledger unavailable: ${error.message}`);
+    return null;
+  }
+  if (!block) return null;
+  return normalizeLimitProvider({
+    provider: 'alibaba',
+    source: 'local',
+    status: 'ok',
+    updatedAt,
+    accountLabel: 'Token Plan',
+    planLabel: 'Token Plan',
+    windows: [{
+      kind: 'billing',
+      label: 'Token Plan',
+      usedPercent: 100,
+      resetsAt: new Date(block.blockedUntilMs).toISOString(),
+      detail: 'OMP 429 block'
+    }],
+    region: variantId,
+    ...(variant.personal ? { workspaceKind: 'personal' } : {})
+  });
+}
+
 function selectedAlibabaResult(provider, options, deps) {
   if (deps.probe) return [provider];
   // One selected login: a successful source switch retires the previous row,
@@ -998,15 +1041,23 @@ async function fetchAlibabaLimits(options = {}, deps = {}) {
     } catch (error) {
       if (deps.signal?.aborted || error?.name === 'AbortError') throw error;
       deps.noteLimitFailure?.(error, { source: 'cli' });
-      if (!cookieHeader) return [normalizeLimitProvider({
-        provider: 'alibaba', source: 'cli', status: providerStatusFromError(error), updatedAt,
-        windows: [], region: variantId,
-        ...(variant.personal ? { workspaceKind: 'personal' } : {})
-      })];
+      if (!cookieHeader) {
+        const ompProvider = alibabaOmpExhaustedProvider(options, deps, variantId, variant, updatedAt);
+        if (ompProvider) return selectedAlibabaResult(ompProvider, options, deps);
+        return [normalizeLimitProvider({
+          provider: 'alibaba', source: 'cli', status: providerStatusFromError(error), updatedAt,
+          windows: [], region: variantId,
+          ...(variant.personal ? { workspaceKind: 'personal' } : {})
+        })];
+      }
     }
   }
 
-  if (!cookieHeader) return [{ ...statusRow('notConfigured', updatedAt, variantId, variant.personal), ...(source === 'cli' ? { source: 'cli' } : {}) }];
+  if (!cookieHeader) {
+    const ompProvider = alibabaOmpExhaustedProvider(options, deps, variantId, variant, updatedAt);
+    if (ompProvider) return selectedAlibabaResult(ompProvider, options, deps);
+    return [{ ...statusRow('notConfigured', updatedAt, variantId, variant.personal), ...(source === 'cli' ? { source: 'cli' } : {}) }];
+  }
 
   try {
     throwIfAborted(deps.signal);

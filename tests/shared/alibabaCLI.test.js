@@ -325,7 +325,7 @@ test('Bailian subprocess executes JSON quota commands and stops on cancellation'
   try {
     writeFileSync(executable, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({per1MonthPercentage: 0.4}));\n`);
     chmodSync(executable, 0o755);
-    const deps = { env: { PATH: dir }, now: () => now };
+    const deps = { env: { PATH: dir, TOKEN_MONITOR_OMP_AGENT_DB: path.join(dir, 'missing-omp.db') }, now: () => now };
     const [row] = await fetchAlibabaLimits({ alibabaVariant: 'cn-personal' }, deps);
     assert.equal(row.source, 'cli');
     assert.equal(row.windows[0].usedPercent, 40);
@@ -348,7 +348,7 @@ test('Bailian oversized output fails without publishing a plausible quota', { sk
     const executable = path.join(dir, 'bl');
     writeFileSync(executable, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({per1MonthPercentage: 0.4, padding: 'x'.repeat(70000)}));\n`);
     chmodSync(executable, 0o755);
-    const [row] = await fetchAlibabaLimits({ alibabaVariant: 'cn-personal' }, { env: { PATH: dir } });
+    const [row] = await fetchAlibabaLimits({ alibabaVariant: 'cn-personal' }, { env: { PATH: dir, TOKEN_MONITOR_OMP_AGENT_DB: path.join(dir, 'missing-omp.db') } });
     assert.equal(row.status, 'unavailable');
     assert.equal(row.windows.length, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }

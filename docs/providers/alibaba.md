@@ -38,6 +38,8 @@ Background CLI quota reads force `NO_UPDATE_NOTIFIER=1` to disable CLI update ch
 
 The cookie is scoped to the console it was copied from, so switching variants clears the stored cookie rather than leaving one that can only answer `unauthorized`.
 
+When neither the CLI nor a Cookie can answer, a read-only lookup of OMP's local `auth_credential_blocks` ledger can still report an active Alibaba Token Plan 429. The row is local metadata only: credential id, provider key, scope and `blocked_until_ms`. It never reads credential material. A missing or unreadable database is ignored and the existing not-configured or CLI error remains. The default database is `~/.omp/agent/agent.db`, overridable with `TOKEN_MONITOR_OMP_AGENT_DB`. An active block is published as Token Plan usage at 100% with that expiry, source `local`.
+
 **Personal/Solo reads its quota from a different host than its dashboard.** Its cookie has to come from the `/tokenplan/personal/api/v2/usage` request, not from the dashboard page — the settings panel names the right request per variant. Team copies from the `GetSubscriptionSummary` request instead.
 
 `sec_token` is resolved before the quota call, best effort, in this order: the console shell's HTML, `/tool/user/info.json`, then a `sec_token` cookie. Some accounts are rejected without it; plenty answer fine without one, so a missing token is never an error. The HTML hop sends navigation headers because the shell only server-renders the token for what looks like a real document navigation — Chromium strips the `Sec-Fetch-*` family from a `fetch()`, so under the widget transport that hop usually falls through to the JSON endpoint.
