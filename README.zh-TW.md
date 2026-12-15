@@ -153,14 +153,14 @@
 </tr>
 </table>
 
-<details>
-<summary>預覽 Agent 與 Hub 儀表板</summary>
+### CLI
 
-![Agent](.github/assets/cli-agent.png)
-
-![Hub](.github/assets/cli-hub.png)
-
-</details>
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · 本機用量、工作階段與額度</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · 各裝置用量與同步狀態</sub></td>
+</tr>
+</table>
 
 ## 為什麼要用 Token Monitor？
 
@@ -414,7 +414,7 @@ npx wrangler deploy
 
 ```sh
 npm install -g token-monitor-cli
-tm setup  # 選擇 Agent
+tm setup  # 選擇 Agent，同機自架 Hub 則選 Agent + Hub
 ```
 
 儲存後執行 `tm` 啟動 Agent。

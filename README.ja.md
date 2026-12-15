@@ -153,14 +153,14 @@ Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 56+ 種類�
 </tr>
 </table>
 
-<details>
-<summary>Agent と Hub のダッシュボードを見る</summary>
+### CLI
 
-![Agent](.github/assets/cli-agent.png)
-
-![Hub](.github/assets/cli-hub.png)
-
-</details>
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · この端末の使用量、セッション、利用上限</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · 各端末の使用量と同期状況</sub></td>
+</tr>
+</table>
 
 ## Token Monitor を使う理由
 
@@ -414,7 +414,7 @@ npx wrangler deploy
 
 ```sh
 npm install -g token-monitor-cli
-tm setup  # Agent を選択
+tm setup  # Agent を選択。同じマシンで Hub も動かす場合は Agent + Hub
 ```
 
 保存後に `tm` を実行して Agent を起動します。

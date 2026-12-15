@@ -153,14 +153,14 @@ Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 56개 이상의 AI
 </tr>
 </table>
 
-<details>
-<summary>Agent 및 Hub 대시보드 미리 보기</summary>
+### CLI
 
-![Agent](.github/assets/cli-agent.png)
-
-![Hub](.github/assets/cli-hub.png)
-
-</details>
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · 로컬 사용량, 세션 및 한도</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · 기기별 사용량 및 동기화 상태</sub></td>
+</tr>
+</table>
 
 ## Token Monitor를 쓰는 이유
 
@@ -414,7 +414,7 @@ npx wrangler deploy
 
 ```sh
 npm install -g token-monitor-cli
-tm setup  # Agent 선택
+tm setup  # Agent 선택. 같은 기기에서 Hub도 실행하려면 Agent + Hub 선택
 ```
 
 저장 후 `tm` 명령으로 Agent를 시작하세요.

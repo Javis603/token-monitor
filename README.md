@@ -153,14 +153,14 @@ Token usage, AI Tool Limits and session details from the AI coding tools and pro
 </tr>
 </table>
 
-<details>
-<summary>Agent and Hub dashboards</summary>
+### CLI
 
-![Agent](.github/assets/cli-agent.png)
-
-![Hub](.github/assets/cli-hub.png)
-
-</details>
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · Local usage, sessions and limits</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · Usage and sync status across devices</sub></td>
+</tr>
+</table>
 
 ## Why Token Monitor?
 
@@ -415,7 +415,7 @@ Run the Agent on a server, SSH host or WSL without the desktop widget. Requires 
 
 ```sh
 npm install -g token-monitor-cli
-tm setup  # Choose Agent
+tm setup  # Choose Agent, or Agent + Hub if this machine also hosts the Hub
 ```
 
 After saving, run `tm` to start the Agent.

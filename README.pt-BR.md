@@ -153,14 +153,14 @@ Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramenta
 </tr>
 </table>
 
-<details>
-<summary>Ver os painéis do Agent e do Hub</summary>
+### CLI
 
-![Agent](.github/assets/cli-agent.png)
-
-![Hub](.github/assets/cli-hub.png)
-
-</details>
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · Uso local, sessões e limites</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · Uso e sincronização por dispositivo</sub></td>
+</tr>
+</table>
 
 ## Por que o Token Monitor?
 
@@ -413,7 +413,7 @@ Execute o Agent em um servidor, host SSH ou no WSL para enviar o uso ao Hub sem 
 
 ```sh
 npm install -g token-monitor-cli
-tm setup  # Selecione Agent
+tm setup  # Escolha Agent ou, se o Hub também rodar aqui, Agent + Hub
 ```
 
 Após salvar, execute `tm` para iniciar o Agent.

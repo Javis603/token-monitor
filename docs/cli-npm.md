@@ -45,7 +45,7 @@ The first scan may download and verify Tokscale from GitHub Releases.
 
 For multiple machines, enable network access on one Hub and set a shared secret. Use a trusted private network or HTTPS proxy. On each additional machine, choose **Agent** in `tm setup`, enter the Hub URL, secret and a unique device ID, then run `tm`.
 
-![Hub dashboard ranking six devices by token usage, with last sync times and activity](https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/cli-hub.png)
+![Hub dashboard ranking nine devices by token usage, with last sync times and activity](https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/cli-hub.png)
 
 *Both dashboards show sample data.*
 
