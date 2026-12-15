@@ -1760,8 +1760,21 @@ async function collectUsageOnce(options) {
       const revoked = homeRevocations.get(home);
       for (const period of [periods.today, periods.month, periods.allTime]) {
         for (const [key, row] of Object.entries(period?.sessions || {})) {
-          if (!row || row.sessionEntry || revoked?.has(key)) continue;
-          if (prior[key]) row.sessionEntry = prior[key];
+          if (!row || revoked?.has(key)) continue;
+          const held = prior[key];
+          if (!held) continue;
+          if (!row.sessionEntry) {
+            row.sessionEntry = held;
+            continue;
+          }
+          // A held Antigravity t3 outranks the fresh native fallback: an
+          // unreadable ACP store does not disprove the launch a prior scan
+          // proved, and a readable catalog that reports no binding is not a
+          // verified conflict. Codex keeps its conclusive unbind — a fresh
+          // codex-cli read still replaces the held t3.
+          if (held === 't3' && key.startsWith('antigravity:') && row.sessionEntry === 'antigravity-cli') {
+            row.sessionEntry = held;
+          }
         }
       }
     };
@@ -1777,11 +1790,16 @@ async function collectUsageOnce(options) {
       });
       restoreWslHeldEntries(periods, home);
       // The home's post-restore entries become its prior state for the next
-      // scan; a key this tick revoked carries no entry and so leaves the map.
-      const entries = {};
+      // scan. Seed from the held map first: a session this scan did not serve
+      // keeps its attribution, a served row overwrites it with the entry the
+      // current evidence derived, and only a verified revocation removes one
+      // — a scan that omits a session is not evidence that its launch is
+      // gone. Usage rows never ride the map.
+      const entries = { ...(options.wslEntryAttribution?.[home] || {}) };
       for (const period of [periods.today, periods.month, periods.allTime]) {
         for (const [key, row] of Object.entries(period?.sessions || {})) {
-          if (row?.sessionEntry) entries[key] = row.sessionEntry;
+          if (revoked.has(key)) delete entries[key];
+          else if (row?.sessionEntry) entries[key] = row.sessionEntry;
         }
       }
       homeAttribution[home] = entries;
@@ -1800,6 +1818,19 @@ async function collectUsageOnce(options) {
       });
       wslBundle = wslResult.bundle;
       wslDetected = wslResult.detected;
+      // A cross-home merge that discarded a conflicting entry must also drop
+      // the held value behind it: the per-home map keeps the entry but not
+      // the verified thread ids that conflicted, so carrying it would let an
+      // unavailable refresh restore both claims without the ids the merge
+      // needs to compare. The next conclusive read re-establishes one claim.
+      for (const period of [wslBundle?.today, wslBundle?.month, wslBundle?.allTime]) {
+        for (const [key, row] of Object.entries(period?.sessions || {})) {
+          if (row?.sessionEntry) continue;
+          for (const entries of Object.values(homeAttribution)) {
+            if (entries[key]) delete entries[key];
+          }
+        }
+      }
       // Homes the tick scanned replace their prior state; homes that did not
       // run keep theirs, so the merged map travels to the anchor unchanged
       // for them.

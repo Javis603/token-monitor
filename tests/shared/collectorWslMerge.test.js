@@ -597,7 +597,16 @@ test('a WSL entry revocation reaches the saved anchor', async (t) => {
   const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = shared;
   let handle;
-  t.after(() => handle?.stop());
+  // The shared-directory override and the fixture must be restored even when
+  // an assertion fails: later tests in this process would otherwise read or
+  // write this fixture's anchor.
+  t.after(async () => {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(host, { recursive: true, force: true });
+  });
   const wslRow = () => {
     const period = emptyPeriod();
     period.totalTokens = 9;
@@ -654,11 +663,6 @@ test('a WSL entry revocation reaches the saved anchor', async (t) => {
     'the revoked entry leaves the saved per-home attribution');
   assert.equal(revoked.wslBundle?.today?.sessions?.['codex:wsl-s1']?.sessionEntry, undefined,
     'the saved bundle row drops the revoked entry too');
-  await handle.whenIdle();
-  handle.stop();
-  if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
-  else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
-  fs.rmSync(host, { recursive: true, force: true });
 });
 
 test('a repricing rebuild keeps held WSL attribution', async (t) => {
@@ -728,4 +732,279 @@ test('a repricing rebuild keeps held WSL attribution', async (t) => {
   assert.equal(rebuilt.today.sessions['codex:wsl-s1'].sessionEntry, 't3',
     'the rebuild restores the held WSL entry from the surviving attribution');
   await handle.whenIdle();
+});
+
+// An unreadable ACP store does not disprove the launch a prior scan proved: a
+// readable catalog that reports no binding derives the antigravity-cli
+// fallback, and the fill-only restore would let that weaker label replace the
+// held t3 and become the home's new prior state.
+test('a held WSL Antigravity t3 outranks the native fallback', async (t) => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-ag-held-'));
+  const wslHome = path.join(host, 'wsl-home');
+  const t3Root = path.join(wslHome, '.t3');
+  fs.mkdirSync(path.join(t3Root, 'userdata'), { recursive: true });
+  const statePath = path.join(t3Root, 'userdata', 'statev2.sqlite');
+  const stateDb = new sqlite.DatabaseSync(statePath);
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.close();
+  const acpPath = path.join(t3Root, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp', 'conversation_summaries.db');
+  fs.mkdirSync(path.join(path.dirname(acpPath), 'conversations'), { recursive: true });
+  const acpDb = new sqlite.DatabaseSync(acpPath);
+  acpDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT,
+    status TEXT, not_fully_idle INTEGER, last_user_input_time TEXT
+  )`);
+  acpDb.prepare(`INSERT INTO conversation_summaries
+    (conversation_id, title, status, not_fully_idle, last_user_input_time)
+    VALUES (?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, '2026-11-25 10:00:00.000+00:00')`).run('conv-a', 'T3 Task');
+  acpDb.close();
+  const shared = path.join(host, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(async () => {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(host, { recursive: true, force: true });
+  });
+  const wslRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = 9;
+    period.clients = { antigravity: 9 };
+    period.sessions = { 'antigravity:conv-a': { client: 'antigravity', sessionId: 'conv-a', totalTokens: 9 } };
+    return period;
+  };
+  const updates = [];
+  handle = startCollector({
+    clients: 'antigravity',
+    homeDir: path.join(host, 'device-home'),
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: true,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: false,
+    dailySessionSyncEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    runTokscale: async () => ({ entries: [{ client: 'antigravity', sessionId: 'conv-a', model: 'm', input: 9 }] }),
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, { entries: [{ client: 'antigravity', sessionId: 'conv-a', model: 'm', input: 9 }] }])),
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: wslRow(), month: wslRow(), allTime: wslRow() };
+      options.decoratePeriods(bundle, wslHome);
+      return { bundle, detected: ['antigravity'] };
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  assert.equal(updates[0].today.sessions['antigravity:conv-a']?.sessionEntry, 't3',
+    'the readable T3-owned ACP row proves the launch');
+  const saved = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(saved.wslHomeAttribution?.[wslHome]?.['antigravity:conv-a'], 't3',
+    'the confirmed launch is the home prior');
+
+  // The ACP store disappears while the catalog stays readable: the fresh row
+  // derives the antigravity-cli fallback, and the held t3 must outrank it.
+  fs.rmSync(acpPath, { force: true });
+  assert.ok(await handle.tick('watch', { todayOnly: true, refreshWsl: true }), 'the refresh tick must succeed');
+  await handle.whenIdle();
+  assert.equal(updates.at(-1).today.sessions['antigravity:conv-a']?.sessionEntry, 't3',
+    'the held launch attribution outranks the native fallback');
+  const kept = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(kept.wslHomeAttribution?.[wslHome]?.['antigravity:conv-a'], 't3',
+    'the held attribution stays the home prior');
+});
+
+// The per-home map keeps the entry but not the verified thread ids that
+// conflicted, so a conflict pass must drop the held value behind the merge
+// conflict: an unavailable refresh would otherwise restore both claims and
+// the merge could not compare the identities again.
+test('a verified cross-home WSL conflict does not return as t3', async (t) => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-cross-home-'));
+  const homeA = path.join(host, 'home-a');
+  const homeB = path.join(host, 'home-b');
+  const stateA = homeCatalogStatePath(homeA);
+  const stateB = homeCatalogStatePath(homeB);
+  seedT3Catalog(stateA, [['thread-a', 'pa', 's1']]);
+  seedT3Catalog(stateB, [['thread-b', 'pb', 's1']]);
+  const shared = path.join(host, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(async () => {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(host, { recursive: true, force: true });
+  });
+  const wslRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = 9;
+    period.clients = { codex: 9 };
+    period.sessions = { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 9 } };
+    return period;
+  };
+  const updates = [];
+  handle = startCollector({
+    clients: 'codex',
+    homeDir: path.join(host, 'device-home'),
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: true,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: false,
+    dailySessionSyncEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    runTokscale: windowsTokscale,
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }])),
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod() };
+      for (const home of [homeA, homeB]) {
+        const periods = { today: wslRow(), month: wslRow(), allTime: wslRow() };
+        options.decoratePeriods(periods, home);
+        bundle.today = mergePeriods(bundle.today, periods.today);
+        bundle.month = mergePeriods(bundle.month, periods.month);
+        bundle.allTime = mergePeriods(bundle.allTime, periods.allTime);
+      }
+      return { bundle, detected: ['codex'] };
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  assert.equal(updates[0].today.sessions['codex:s1']?.sessionEntry, undefined,
+    'the verified cross-home conflict drops the entry from the merged bundle');
+  const saved = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(saved.wslHomeAttribution?.[homeA]?.['codex:s1'], undefined,
+    'the conflicting claim does not stay in home A prior');
+  assert.equal(saved.wslHomeAttribution?.[homeB]?.['codex:s1'], undefined,
+    'the conflicting claim does not stay in home B prior');
+
+  // Both catalogs become unreadable: an unavailable read resolves nothing,
+  // and no held claim may return for either home.
+  fs.rmSync(stateA, { force: true });
+  fs.rmSync(stateB, { force: true });
+  assert.ok(await handle.tick('watch', { todayOnly: true, refreshWsl: true }), 'the refresh tick must succeed');
+  await handle.whenIdle();
+  assert.equal(updates.at(-1).today.sessions['codex:s1']?.sessionEntry, undefined,
+    'an unavailable read does not resolve the verified conflict');
+});
+
+// A scan that omits a previously attributed session is not evidence that its
+// launch is gone: the home map is seeded from its prior entries and only a
+// verified revocation removes one, so the session can return under an
+// unavailable catalog without publishing Unknown over the confirmed entry.
+test('a WSL scan that omits a session keeps its held attribution', async (t) => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-omit-'));
+  const wslHome = path.join(host, 'wsl-home');
+  const statePath = homeCatalogStatePath(wslHome);
+  seedT3Catalog(statePath, [['app-thread', 'p1', 's1']]);
+  const shared = path.join(host, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(async () => {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(host, { recursive: true, force: true });
+  });
+  let serveSession = true;
+  const wslRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = serveSession ? 9 : 0;
+    period.clients = serveSession ? { codex: 9 } : {};
+    if (serveSession) {
+      period.sessions = { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 9 } };
+    }
+    return period;
+  };
+  const updates = [];
+  handle = startCollector({
+    clients: 'codex',
+    homeDir: path.join(host, 'device-home'),
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: true,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: false,
+    dailySessionSyncEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    runTokscale: windowsTokscale,
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }])),
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: wslRow(), month: wslRow(), allTime: wslRow() };
+      options.decoratePeriods(bundle, wslHome);
+      return { bundle, detected: ['codex'] };
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  assert.equal(updates[0].today.sessions['codex:s1']?.sessionEntry, 't3',
+    'the first scan confirms the launch');
+  const saved = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(saved.wslHomeAttribution?.[wslHome]?.['codex:s1'], 't3',
+    'the confirmed launch is the home prior');
+
+  // The next scan omits the session entirely; the held attribution survives
+  // the omission.
+  serveSession = false;
+  assert.ok(await handle.tick('watch', { todayOnly: true, refreshWsl: true }), 'the omitting tick must succeed');
+  await handle.whenIdle();
+  const kept = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(kept.wslHomeAttribution?.[wslHome]?.['codex:s1'], 't3',
+    'the omitting scan does not erase the held attribution');
+
+  // The session returns while the catalog is unavailable: the held
+  // attribution restores instead of publishing Unknown.
+  serveSession = true;
+  fs.rmSync(statePath, { force: true });
+  assert.ok(await handle.tick('watch', { todayOnly: true, refreshWsl: true }), 'the returning tick must succeed');
+  await handle.whenIdle();
+  assert.equal(updates.at(-1).today.sessions['codex:s1']?.sessionEntry, 't3',
+    'the held attribution restores when the session returns');
 });
