@@ -262,6 +262,42 @@ test('a failed or empty pull waits for the next stats instead of retrying', asyn
   assert.equal(loader.loaded(), false);
 });
 
+test('isPending and hasFailed track pending, rejected, null, and retried pulls', async () => {
+  const { loader, calls } = harness();
+  assert.equal(loader.isPending(), false);
+  assert.equal(loader.hasFailed(), false);
+
+  loader.ensure();
+  await settle();
+  assert.equal(loader.isPending(), true);
+  assert.equal(loader.hasFailed(), false);
+  calls[0].reject(new Error('read failed'));
+  await settle();
+  assert.equal(loader.isPending(), false);
+  assert.equal(loader.hasFailed(), true);
+
+  loader.invalidate();
+  assert.equal(loader.hasFailed(), false);
+  loader.ensure();
+  await settle();
+  assert.equal(loader.isPending(), true);
+  calls[1].resolve(null);
+  await settle();
+  assert.equal(loader.isPending(), false);
+  assert.equal(loader.hasFailed(), true);
+
+  loader.invalidate();
+  loader.ensure();
+  await settle();
+  assert.equal(loader.isPending(), true);
+  assert.equal(loader.hasFailed(), false);
+  calls[2].resolve({});
+  await settle();
+  assert.equal(loader.isPending(), false);
+  assert.equal(loader.hasFailed(), false);
+  assert.equal(loader.loaded(), true);
+});
+
 test('the renderer attaches the pulled list to every stats it adopts and pulls from render', () => {
   const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');

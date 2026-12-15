@@ -2303,7 +2303,8 @@ function effectivePinnedKeys(field) {
 
 /** @type {string[] | null} */
 let activeDisplayPinnedSessions = null;
-let pinSaveFailedField = '';
+const pinSaveTokens = { pinnedProjects: 0, pinnedSessions: 0 };
+const pinSaveErrors = { pinnedProjects: false, pinnedSessions: false };
 
 /** @param {'pinnedProjects' | 'pinnedSessions' | string} field @returns {string[]} */
 function displayPinnedKeys(field) {
@@ -3376,9 +3377,9 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
   const searchEmpty = Boolean(searchQuery && rows.length === 0);
   const reasonixReadFailed = state.breakdown === 'session' && reasonixSessionList?.failed
     && !fixedPeriodRangesApi.isDerived(state.period);
-  const pinSaveFailed = typeof pinSaveFailedField === 'string' && (
-    (state.breakdown === 'project' && pinSaveFailedField === 'pinnedProjects')
-    || (state.breakdown === 'session' && pinSaveFailedField === 'pinnedSessions')
+  const pinSaveFailed = typeof pinSaveErrors === 'object' && Boolean(
+    (state.breakdown === 'project' && pinSaveErrors.pinnedProjects)
+    || (state.breakdown === 'session' && pinSaveErrors.pinnedSessions)
   );
   const hintText = [
     incompleteHint ? t(incompleteHint) : '',
@@ -3786,6 +3787,12 @@ function projectSortContext(stats = state.stats, periodName = state.period) {
       ? allTimeSessions.current()
       : (typeof allTimeSessions?.loaded === 'function' ? allTimeSessions.loaded() : true))
     : true;
+  const allTimeSessionsPending = typeof allTimeSessions !== 'undefined' && typeof allTimeSessions?.isPending === 'function'
+    ? allTimeSessions.isPending()
+    : false;
+  const allTimeSessionsFailed = typeof allTimeSessions !== 'undefined' && typeof allTimeSessions?.hasFailed === 'function'
+    ? allTimeSessions.hasFailed()
+    : false;
   return {
     localDeviceId: state.settings?.deviceId,
     hubMode: state.settings?.hubMode,
@@ -3793,7 +3800,11 @@ function projectSortContext(stats = state.stats, periodName = state.period) {
     pagedReadExhausted,
     sessionIncomplete,
     detailsAvailable,
-    allTimeSessionsCurrent
+    allTimeSessionsCurrent,
+    allTimeSessionsPending,
+    allTimeSessionsFailed,
+    allTimeNativeProjects: stats?.nativeProjects?.allTime,
+    allTimeNativeSessions: stats?.nativeSessions?.allTime
   };
 }
 
@@ -6679,8 +6690,10 @@ function syncedFixedPeriodKey(period = state.period) {
   if (state.settings?.hubMode === 'local' || (!revisions.length && !stats?.localFixedRangeRevision) || !stats?.snapshot) return '';
   if (!fixedPeriodRangesApi.isDerived(period)) {
     if (!needsPagedSessions()) return '';
-    const canReadPages = stats.devices?.some(device => device.sessionDetailsOmitted?.[state.period] > 0
-      && device.periodWindows?.today?.key && Object.hasOwn(revisionMap, device.deviceId) && revisionMap[device.deviceId]);
+    const canReadPages = typeof projectRowsApi?.canRecoverPeriodSessionDetails === 'function'
+      ? projectRowsApi.canRecoverPeriodSessionDetails(stats, period, { hubMode: state.settings?.hubMode })
+      : Boolean(stats.devices?.some(device => device.sessionDetailsOmitted?.[state.period] > 0
+        && device.periodWindows?.today?.key && Object.hasOwn(revisionMap, device.deviceId) && revisionMap[device.deviceId]));
     if (!canReadPages) return '';
   }
   // A fallback device can update live Today without a range or History revision.
@@ -16270,7 +16283,14 @@ async function togglePinnedBreakdownRow(target) {
       ? 'pinnedSessions'
       : '';
   if (!field) return;
-  pinSaveFailedField = '';
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const focusInBreakdown = Boolean(activeEl && els?.breakdown?.contains?.(activeEl));
+  const prevRowEl = focusInBreakdown ? /** @type {any} */ (activeEl)?.closest?.('.row') : null;
+  const prevIndex = prevRowEl && typeof els?.breakdown?.querySelectorAll === 'function'
+    ? Array.from(els.breakdown.querySelectorAll('.row')).indexOf(prevRowEl)
+    : -1;
+  const token = typeof pinSaveTokens === 'object' ? ++pinSaveTokens[field] : 0;
+  if (typeof pinSaveErrors === 'object') pinSaveErrors[field] = false;
   if (field === 'pinnedSessions') failedPinnedSessionMigration = '';
   const saved = effectivePinnedKeys(field);
   let next;
@@ -16287,11 +16307,29 @@ async function togglePinnedBreakdownRow(target) {
     state.searchRowsCache = null;
   }
   render();
+  if (focusInBreakdown && typeof document !== 'undefined' && !els.breakdown.contains(document.activeElement)) {
+    const remainingRows = typeof els.breakdown.querySelectorAll === 'function'
+      ? Array.from(els.breakdown.querySelectorAll('.row'))
+      : [];
+    const fallbackRow = remainingRows[Math.min(Math.max(0, prevIndex), remainingRows.length - 1)] || remainingRows[0] || null;
+    const nextTarget = fallbackRow?.querySelector?.('.row-pin-button:not(.hidden)')
+      || fallbackRow
+      || els.sessionPagerHost?.querySelector?.('button:not(:disabled)')
+      || null;
+    nextTarget?.focus?.({ preventScroll: true });
+  }
   try {
     await saving;
+    if (typeof pinSaveTokens === 'object' && pinSaveTokens[field] === token
+      && typeof pinSaveErrors === 'object' && pinSaveErrors[field]) {
+      pinSaveErrors[field] = false;
+      render();
+    }
   } catch (_) {
-    pinSaveFailedField = field;
-    render();
+    if (typeof pinSaveTokens === 'object' && pinSaveTokens[field] === token && typeof pinSaveErrors === 'object') {
+      pinSaveErrors[field] = true;
+      render();
+    }
   }
 }
 
@@ -17694,7 +17732,10 @@ const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
     statsRenderScheduler.request();
   },
   onUnavailable: () => statsRenderScheduler.request(),
-  onError: (error) => console.log(`[stats] all-time sessions failed: ${error?.message || error}`)
+  onError: (error) => console.log(`[stats] all-time sessions failed: ${error?.message || error}`),
+  onSettled: () => {
+    if (allTimeSessions.hasFailed()) statsRenderScheduler.request();
+  }
 });
 function handleWindowVisibilityChange() {
   syncPluginLimitsDemand();

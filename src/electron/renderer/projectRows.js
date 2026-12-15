@@ -378,8 +378,92 @@
   }
 
   /**
+   * @param {any} period
+   * @param {Record<string, any>} [options]
+   * @returns {boolean}
+   */
+  function hasMissingProjectRecency(period, options = {}) {
+    /** @type {Map<string, number>} */
+    const sortTimes = new Map();
+    const rollupEntries = Object.entries(period?.projects || {});
+    if (rollupEntries.length > 0) {
+      for (const [rawKey, entry] of rollupEntries) {
+        if (!entry || typeof entry !== 'object') continue;
+        const name = String(entry.label || rawKey || '').trim().normalize('NFC');
+        const key = canonicalProjectKey(name || rawKey);
+        if (!key || !name) continue;
+        const tokens = Math.max(0, Number(entry.tokens || 0));
+        if (tokens <= 0 && !sortTimes.has(key)) continue;
+        sortTimes.set(key, Math.max(sortTimes.get(key) || 0, projectTimestampValue(entry)));
+      }
+      for (const session of Object.values(period?.sessions || {})) {
+        const label = String(session?.projectLabel || '').trim().normalize('NFC');
+        const key = canonicalProjectKey(label);
+        if (!key || !sortTimes.has(key)) continue;
+        sortTimes.set(key, Math.max(sortTimes.get(key) || 0, projectTimestampValue(session)));
+      }
+    } else {
+      for (const session of Object.values(period?.sessions || {})) {
+        const label = String(session?.projectLabel || '').trim().normalize('NFC');
+        const key = canonicalProjectKey(label);
+        if (!key || !label) continue;
+        const tokens = Math.max(0, Number(session.totalTokens || 0));
+        if (tokens <= 0 && !sortTimes.has(key)) continue;
+        sortTimes.set(key, Math.max(sortTimes.get(key) || 0, projectTimestampValue(session)));
+      }
+    }
+    for (const [rawKey, entry] of Object.entries(options.nativeProjects || {})) {
+      if (!entry || typeof entry !== 'object') continue;
+      const name = String(entry.label || rawKey || '').trim().normalize('NFC');
+      const key = canonicalProjectKey(name || rawKey);
+      if (!key || !name) continue;
+      const tokens = Math.max(0, Number(entry.tokens || 0));
+      if (tokens <= 0 && !sortTimes.has(key)) continue;
+      sortTimes.set(key, Math.max(sortTimes.get(key) || 0, projectTimestampValue(entry)));
+    }
+    for (const session of Object.values(options.nativeSessions || {})) {
+      const label = String(session?.projectLabel || '').trim().normalize('NFC');
+      const key = canonicalProjectKey(label);
+      if (!key || !sortTimes.has(key)) continue;
+      sortTimes.set(key, Math.max(sortTimes.get(key) || 0, projectTimestampValue(session)));
+    }
+    for (const sortTime of sortTimes.values()) {
+      if (!(sortTime > 0)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * @param {any} device
+   * @param {string} periodName
+   * @param {number} nowMs
+   * @returns {boolean}
+   */
+  function isDevicePeriodExpired(device, periodName, nowMs) {
+    if (periodName === 'allTime') return false;
+    const endsAt = device?.periodWindows?.[periodName]?.endsAt;
+    if (endsAt) {
+      const endMs = Date.parse(endsAt);
+      if (Number.isFinite(endMs) && endMs > 0) return nowMs >= endMs;
+    }
+    const rawDate = device?.updatedAt || device?.receivedAt;
+    const recordedAt = rawDate ? Date.parse(rawDate) : 0;
+    if (!Number.isFinite(recordedAt) || recordedAt <= 0) return false;
+    const recorded = new Date(recordedAt);
+    const now = new Date(nowMs);
+    if (periodName === 'today') return recorded.toISOString().slice(0, 10) !== now.toISOString().slice(0, 10);
+    if (periodName === 'month') return recorded.toISOString().slice(0, 7) !== now.toISOString().slice(0, 7);
+    return false;
+  }
+
+  /**
    * @param {any} stats
-   * @param {{ localDeviceId?: string }} [options]
+   * @param {{
+   *   localDeviceId?: string,
+   *   allTimeSessionsCurrent?: boolean,
+   *   allTimeNativeProjects?: Record<string, any>,
+   *   allTimeNativeSessions?: Record<string, any>
+   * }} [options]
    * @returns {boolean}
    */
   function allTimeProjectRecencyUnavailable(stats, options = {}) {
@@ -395,7 +479,7 @@
     }
     const localId = options.localDeviceId;
     const devices = Array.isArray(stats.devices) ? stats.devices : [];
-    return devices.some((/** @type {any} */ device) => {
+    const hasIncompleteDevice = devices.some((/** @type {any} */ device) => {
       if (!device || typeof device !== 'object') return false;
       const allTimeTokens = Number(device.periods?.allTime?.totalTokens || 0);
       if (allTimeTokens <= 0) return false;
@@ -409,23 +493,33 @@
         || !device.periods?.month
         || (monthOmitted && !monthRecoverable);
     });
+    if (hasIncompleteDevice) return true;
+    if (options.allTimeSessionsCurrent === true && stats.periods?.allTime
+      && hasMissingProjectRecency(stats.periods.allTime, {
+        nativeProjects: options.allTimeNativeProjects ?? stats.nativeProjects?.allTime,
+        nativeSessions: options.allTimeNativeSessions ?? stats.nativeSessions?.allTime
+      })) {
+      return true;
+    }
+    return false;
   }
 
   /**
    * @param {any} stats
    * @param {string} periodName
-   * @param {{ hubMode?: string, hasPagedSessionReader?: boolean, pagedReadExhausted?: boolean }} [options]
+   * @param {{ hubMode?: string, hasPagedSessionReader?: boolean, pagedReadExhausted?: boolean, nowMs?: number }} [options]
    * @returns {boolean}
    */
   function canRecoverPeriodSessionDetails(stats, periodName, options = {}) {
     if (options.hubMode === 'local' || !stats?.snapshot || options.hasPagedSessionReader === false || options.pagedReadExhausted) {
       return false;
     }
+    const nowMs = options.nowMs ?? Date.now();
     const revisionMap = stats.fixedRangeRevisions || {};
-    return Boolean(stats.devices?.some((/** @type {any} */ device) => device.sessionDetailsOmitted?.[periodName] > 0
-      && device.periodWindows?.today?.key
-      && Object.hasOwn(revisionMap, device.deviceId)
-      && revisionMap[device.deviceId]));
+    const omittedDevices = (stats.devices || []).filter((/** @type {any} */ device) =>
+      device && Number(device.sessionDetailsOmitted?.[periodName] || 0) > 0 && !isDevicePeriodExpired(device, periodName, nowMs));
+    return omittedDevices.length > 0 && omittedDevices.every((/** @type {any} */ device) =>
+      Boolean(device.periodWindows?.today?.key && Object.hasOwn(revisionMap, device.deviceId) && revisionMap[device.deviceId]));
   }
 
   /**
@@ -437,7 +531,13 @@
    *   hasPagedSessionReader?: boolean,
    *   pagedReadExhausted?: boolean,
    *   sessionIncomplete?: boolean,
-   *   detailsAvailable?: boolean
+   *   detailsAvailable?: boolean,
+   *   allTimeSessionsCurrent?: boolean,
+   *   allTimeSessionsPending?: boolean,
+   *   allTimeSessionsFailed?: boolean,
+   *   allTimeNativeProjects?: Record<string, any>,
+   *   allTimeNativeSessions?: Record<string, any>,
+   *   nowMs?: number
    * }} [options]
    * @returns {boolean}
    */
@@ -450,7 +550,11 @@
       return true;
     }
     if (periodName !== 'allTime') return true;
-    return !allTimeProjectRecencyUnavailable(stats, options);
+    if (allTimeProjectRecencyUnavailable(stats, options)) return false;
+    if (stats?.snapshot && options.allTimeSessionsCurrent === false && options.allTimeSessionsFailed && !options.allTimeSessionsPending) {
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -460,7 +564,11 @@
    *   localDeviceId?: string,
    *   sessionIncomplete?: boolean,
    *   detailsAvailable?: boolean,
-   *   allTimeSessionsCurrent?: boolean
+   *   allTimeSessionsCurrent?: boolean,
+   *   allTimeSessionsPending?: boolean,
+   *   allTimeSessionsFailed?: boolean,
+   *   allTimeNativeProjects?: Record<string, any>,
+   *   allTimeNativeSessions?: Record<string, any>
    * }} [options]
    * @returns {boolean}
    */
@@ -488,7 +596,12 @@
    *   pagedReadExhausted?: boolean,
    *   sessionIncomplete?: boolean,
    *   detailsAvailable?: boolean,
-   *   allTimeSessionsCurrent?: boolean
+   *   allTimeSessionsCurrent?: boolean,
+   *   allTimeSessionsPending?: boolean,
+   *   allTimeSessionsFailed?: boolean,
+   *   allTimeNativeProjects?: Record<string, any>,
+   *   allTimeNativeSessions?: Record<string, any>,
+   *   nowMs?: number
    * }} [options]
    * @returns {boolean}
    */

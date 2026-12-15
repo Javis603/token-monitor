@@ -188,6 +188,11 @@
     return typeof key === 'string' && key.startsWith('session:');
   }
 
+  /** @param {string} key @returns {boolean} */
+  function isPersistentNativePinKey(key) {
+    return typeof key === 'string' && (key.startsWith('session:') || key.startsWith('session-group:subagents:codex:'));
+  }
+
   /**
    * Resolve canonical alias candidate across primary and reference rows when every match accepts it.
    * @param {string} saved
@@ -226,7 +231,7 @@
     const migrated = [];
     let changed = false;
     for (const saved of current) {
-      const canonical = isRolloutPinKey(saved) ? saved : resolveCanonicalAlias(saved, list, extra);
+      const canonical = isPersistentNativePinKey(saved) ? saved : resolveCanonicalAlias(saved, list, extra);
       if (canonical !== saved) changed = true;
       if (canonical && !migrated.includes(canonical)) migrated.push(canonical);
     }

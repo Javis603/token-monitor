@@ -42,10 +42,11 @@
    * @param {() => void} options.onLoaded
    * @param {(error: unknown) => void} [options.onError]
    * @param {() => void} [options.onUnavailable]
+   * @param {() => void} [options.onSettled]
    * @param {(sessions: Sessions) => Sessions} [options.projectSessions]
    * @param {() => unknown} [options.projectionKey]
    */
-  function createAllTimeSessionsLoader({ fetchSessions, currentSnapshot, needed, onLoaded, onError, onUnavailable, projectSessions = (sessions) => sessions, projectionKey = () => undefined }) {
+  function createAllTimeSessionsLoader({ fetchSessions, currentSnapshot, needed, onLoaded, onError, onUnavailable, onSettled, projectSessions = (sessions) => sessions, projectionKey = () => undefined }) {
     if (typeof fetchSessions !== 'function') throw new TypeError('fetchSessions must be a function');
     if (typeof currentSnapshot !== 'function') throw new TypeError('currentSnapshot must be a function');
     if (typeof needed !== 'function') throw new TypeError('needed must be a function');
@@ -54,6 +55,7 @@
     let pulled = null;
     let stale = true;
     let pending = false;
+    let failed = false;
     /** @type {{ input: Sessions, key: unknown, sessions: Sessions } | null} */
     let projected = null;
 
@@ -89,6 +91,7 @@
 
     function invalidate() {
       stale = true;
+      failed = false;
     }
 
     function loaded() {
@@ -112,22 +115,25 @@
       if (!stale) return;
       stale = false;
       pending = true;
-      let failed = false;
+      failed = false;
+      let attemptFailed = false;
       Promise.resolve()
         .then(() => fetchSessions(snapshot.id))
         .then((sessions) => {
-          if (!sessions || typeof sessions !== 'object') { failed = true; return; }
+          if (!sessions || typeof sessions !== 'object') { attemptFailed = true; return; }
           const current = currentSnapshot();
           if (!sameSource(snapshot, current) || (snapshot.id !== current?.id && !needed())) return;
           pulled = { snapshot, sessions };
           onLoaded();
         }, (error) => {
-          failed = true;
+          attemptFailed = true;
           if (typeof onError === 'function') onError(error);
         })
         .finally(() => {
           pending = false;
-          if (failed && !stale) {
+          failed = attemptFailed;
+          if (typeof onSettled === 'function') onSettled();
+          if (attemptFailed && !stale) {
             // A first-load fallback requests a repaint. Wait for invalidation
             // before retrying so that repaint cannot start another failed pull.
             if (!loaded() && onUnavailable) onUnavailable();
@@ -136,7 +142,7 @@
         });
     }
 
-    return { attach, ensure, invalidate, loaded, current, loading: () => pending && !loaded() };
+    return { attach, ensure, invalidate, loaded, current, loading: () => pending && !loaded(), isPending: () => pending, hasFailed: () => failed };
   }
 
   return {
