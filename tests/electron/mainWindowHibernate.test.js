@@ -13,7 +13,7 @@ const electronDir = path.join(__dirname, '../../src/electron');
 const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
 const section = (first, next) => main.slice(main.indexOf(first), main.indexOf(next, main.indexOf(first)));
 
-function fixture(platform = 'linux') {
+function fixture(platform = 'linux', configure = null) {
   const timers = new Set();
   const windows = new Set();
   const summons = [];
@@ -153,6 +153,7 @@ function fixture(platform = 'linux') {
     section('const MAIN_WINDOW_HIBERNATE_MS', 'function stopPersistBoundsTimer('),
     section('function rendererHiddenStatsNeeded(', 'function mainWindowStatsPushWanted('),
     section('function updateTrayDisplay(', 'function recordDiagnosticEvent('),
+    section('function setTrayContentFromMenu(', 'function setEdgeDockFromMenu('),
     section('function showPopover(', 'function currentWindowToggleShortcutStatus('),
     section('function canUseNotch(', '// The dock renderer'),
     section('function syncDockSurfaces(', 'function sendStatsPresentationToRenderer('),
@@ -164,7 +165,9 @@ function fixture(platform = 'linux') {
     section("powerMonitor.on('lock-screen', suspendScreenUi)", 'void sessionProxy.apply()'),
     section("app.on('second-instance'", '// Every window shares')
   ].join('\n'), context);
-  context.createWindow();
+  context.shouldCreateTray = require('../../src/electron/trayModeSettings.mts').shouldCreateTray;
+  if (configure) configure(context);
+  context.startMainWindow();
   const original = context.mainWindow;
   return {
     context, original, windows, summons, app, powerMonitor, surfaceEvents, quits: () => quits,
@@ -391,6 +394,84 @@ function iconTray(platform = 'darwin') {
   }
   return { ...run, item, images };
 }
+
+test('macOS can launch directly in the tray with the native icon and wake once on first open', () => {
+  const run = fixture('darwin', context => { context.settings.trayContent = 'icon'; });
+  assert.equal(run.mainWindowsCreated(), 0);
+  run.context.enterTrayMode();
+  run.context.updateTrayDisplay();
+  assert.equal(run.mainWindowsCreated(), 0);
+  assert.equal(run.timer(HIBERNATE_MS), undefined);
+  run.context.showPopover();
+  run.context.focusExistingWindow();
+  assert.equal(run.mainWindowsCreated(), 1);
+  run.fire(800);
+  assert.equal(run.context.mainWindow.isVisible(), true);
+});
+
+function startWithMarks(marks, change = () => {}) {
+  return fixture('darwin', context => {
+    const item = context.trayLayoutApi.createTrayLayoutItem('providerIcon');
+    item.autoMode = 'recent';
+    item.source.provider = 'auto';
+    context.settings.trayContent = 'custom';
+    context.settings.trayCustomLayout = { version: 1, items: [item] };
+    context.app.getPath = () => electronDir;
+    context.DARWIN_TRAY_ICON_HEIGHT = 20;
+    context.Buffer = Buffer;
+    context.appVersion = () => 'test';
+    context.createTrayTemplates = () => ({ read: () => marks });
+    context.nativeImage = {
+      createFromBitmap: pixels => ({ id: pixels.toString(), setTemplateImage(value) { this.template = value; } })
+    };
+    change(context.settings);
+  });
+}
+
+test('switching from the sleeping app icon to a usage title requests provider artwork', () => {
+  const run = fixture('darwin', ctx => { ctx.settings.trayContent = 'icon'; });
+  Object.assign(run.context, {
+    normalizeTrayContent: value => value,
+    trayUsagePeriod: require('../helpers/trayWithElectronStub').trayUsagePeriod,
+    saveSettings() {}, pushSettingsToRenderer() {}
+  });
+  run.context.setTrayContentFromMenu('tokens');
+  assert.equal(run.mainWindowsCreated(), 1);
+  assert.equal(run.context.mainWindow.isVisible(), false);
+});
+
+test('a tray launch resolves each mark against live activity and wakes on an uncached provider', () => {
+  const run = startWithMarks({ app: Buffer.from('app').toString('base64'), codex: Buffer.from('codex').toString('base64') });
+  const { context } = run;
+  context.enterTrayMode();
+  assert.equal(context.providerTrayIcons.custom.id, 'app');
+  assert.equal(context.providerTrayIcons.custom.template, true);
+  context.latestStats = { localRecentUsageActivity: { provider: 'codex' } };
+  context.updateTrayDisplay();
+  assert.equal(context.providerTrayIcons.custom.id, 'codex');
+  assert.equal(run.mainWindowsCreated(), 0);
+  context.latestStats.localRecentUsageActivity.provider = 'claude';
+  context.updateTrayDisplay();
+  assert.equal(run.mainWindowsCreated(), 1);
+  assert.equal(context.mainWindow.isVisible(), false);
+});
+
+test('a missing template or an ineligible launch still creates the widget', () => {
+  for (const platform of ['linux', 'win32']) {
+    assert.ok(fixture(platform, ctx => { ctx.settings.trayContent = 'icon'; }).original);
+  }
+  assert.equal(startWithMarks({}).mainWindowsCreated(), 1);
+  for (const change of [
+    settings => { settings.trayMode = false; },
+    settings => { settings.showTrayIcon = false; },
+    settings => { settings.showTrayProviderBadge = true; },
+    settings => { settings.trayContent = 'tokens'; },
+    settings => { settings.trayCustomLayout.items[0].autoMode = 'lowestLimit'; },
+    settings => { settings.trayCustomLayout.items.push(settings.trayCustomLayout.items[0]); }
+  ]) {
+    assert.equal(startWithMarks({ app: 'YXBw' }, change).mainWindowsCreated(), 1);
+  }
+});
 
 test('a single cached tray mark can change providers while the widget sleeps, then wake on a miss', () => {
   const run = iconTray();

@@ -18840,7 +18840,7 @@ async function deliverTrayProviderIcons(showBadge = state.settings?.showTrayProv
   // Drop absent built-in bitmaps so main can use its fallback until a fresh
   // mark arrives, even if it changes providers while the renderer is hidden.
   const cleared = Object.fromEntries([...trayIconProviderIds].map((id) => [id, null]));
-  await window.tokenMonitor.setTrayIcons({ ...cleared, ...icons });
+  await window.tokenMonitor.setTrayIcons({ ...cleared, ...icons }, !showBadge);
   if (!trayProviderIconDeliveryGuard.isCurrent(deliveryId)) return;
   trayProviderIconsRequested.clear();
   for (const id of [...Object.keys(icons), ...failed]) trayProviderIconsRequested.add(id);

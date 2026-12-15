@@ -314,7 +314,9 @@ const { WIDGET_DEMAND_MARKER, WIDGET_DEMAND_PROVISIONAL_MARKER, createMacWidgetD
 const linuxAutostart = require('./linuxAutostart');
 const { canPositionWindow, suppressLinuxSystemContextMenu } = require('./linuxDisplayServer');
 const { codexAccountIdForProvider, localLiveCodexProvider } = require('./renderer/accountIdentity');
+const { createTrayTemplates } = require('./trayTemplates.mts');
 const {
+  DARWIN_TRAY_ICON_HEIGHT,
   buildTrayIcon,
   createTray,
   formatTrayText,
@@ -328,7 +330,8 @@ const {
   watchSystemDarkUi,
   sortCodexAccountsForDisplay,
   shouldUseTemplateTrayIcon,
-  trayShowsTitle
+  trayShowsTitle,
+  trayUsagePeriod
 } = require('./tray');
 const {
   macActivationPolicyMode,
@@ -1191,7 +1194,7 @@ function hibernateMainWindow() {
 
 // On macOS an unbadged, single-icon layout draws the same 44px template
 // as the standalone mark. Other platforms, badges and composites differ.
-function cachedTrayLayoutIcon() {
+function trayTemplateProvider() {
   if (process.platform !== 'darwin' || settings?.trayContent !== 'custom'
     || settings.showTrayProviderBadge || floatingBubbleState.collapsed) return null;
   const layout = settings.trayCustomLayout;
@@ -1202,8 +1205,39 @@ function cachedTrayLayoutIcon() {
   const [resolved] = trayLayoutApi.resolveTrayLayout(layout, latestStats).items;
   // Generated frames share the same dictionary as standalone marks.
   if (resolved.omit || isGeneratedTrayIconMode(resolved.provider)) return null;
-  const icon = providerTrayIcons[resolved.provider];
+  return resolved.provider;
+}
+
+function cachedTrayLayoutIcon() {
+  const provider = trayTemplateProvider();
+  if (!provider) return null;
+  const icon = providerTrayIcons[provider];
   return trayIconSources.get(icon)?.template ? icon : null;
+}
+
+let trayTemplates = null;
+
+function canStartInTray() {
+  if (process.platform !== 'darwin' || !settings.trayMode || !shouldCreateTray(settings)) return false;
+  if (settings.trayContent === 'icon') return true;
+  const provider = trayTemplateProvider();
+  if (!provider) return false;
+  const size = DARWIN_TRAY_ICON_HEIGHT;
+  trayTemplates = createTrayTemplates(path.join(app.getPath('userData'), 'tray-templates.json'), appVersion(), size);
+  const marks = trayTemplates.read();
+  if (!Object.hasOwn(marks, provider)) return false;
+  for (const [id, data] of Object.entries(marks)) {
+    const icon = nativeImage.createFromBitmap(Buffer.from(data, 'base64'), { width: size, height: size });
+    icon.setTemplateImage(true);
+    trayIconSources.set(icon, { template: true });
+    providerTrayIcons[id] = icon;
+  }
+  return true;
+}
+
+function startMainWindow() {
+  if (canStartInTray()) mainWindowHibernated = true;
+  else createWindow();
 }
 
 function scheduleMainWindowHibernate(win) {
@@ -3719,7 +3753,8 @@ function mainWindowStatsPushWanted() {
 
 function sendPush(payload, options = {}) {
   const previousHistoryRevision = statsHistoryRevision(latestStats);
-  const deferred = options.deferToRenderer === true;
+  // A tray-only launch can receive the anchor before it has a renderer.
+  const deferred = options.deferToRenderer === true && mainWindow != null && !mainWindow.isDestroyed();
   const widget = !deferred && mainWindowStatsPushWanted();
   const dashboard = dashboardStatsPushWanted();
   // Small status and activity messages also reach a hidden widget.
@@ -5275,6 +5310,11 @@ function setTrayContentFromMenu(value) {
   if (next === settings?.trayContent) return;
   settings.trayContent = next;
   saveSettings();
+  // Switching to a usage title also needs fresh provider marks, even though
+  // main can format the text itself.
+  if (process.platform === 'darwin' && mainWindowHibernated && !screenUiSuspended && trayUsagePeriod(next)) {
+    createWindow(undefined, { popoverReveal: { requested: false } });
+  }
   updateTrayDisplay();
   const hidden = !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized();
   // A generated tray icon is composed from the renderer's last stats. When the
@@ -7266,7 +7306,7 @@ app.whenReady().then(() => {
     });
   });
   applyMacActivationPolicy();
-  createWindow();
+  startMainWindow();
   idleHeapCollector = createIdleHeapCollector({
     isIdle: appIsIdleForHeapCollection,
     collectRenderers() {
@@ -7886,7 +7926,7 @@ app.whenReady().then(() => {
     persistBoundsSoon();
     return true;
   });
-  ipcMain.handle('tray:setIcons', (_event, icons) => {
+  ipcMain.handle('tray:setIcons', (_event, icons, unbadged) => {
     if (!icons || typeof icons !== 'object') return false;
     for (const [id, dataUrl] of Object.entries(icons)) {
       if (dataUrl === null) {
@@ -7914,6 +7954,9 @@ app.whenReady().then(() => {
       if (process.platform === 'darwin') trayIconSources.set(sized, { dataUrl, template });
       providerTrayIcons[id] = sized;
     }
+    // A badge change can overtake the async rasterization. Both the source
+    // delivery and the current settings must describe unbadged templates.
+    if (unbadged === true && icons.app && trayTemplates && trayTemplateProvider()) trayTemplates.save(providerTrayIcons);
     updateTrayDisplay();
     return true;
   });

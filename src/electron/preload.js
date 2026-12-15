@@ -209,7 +209,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('appUpdate:push', listener);
     return () => ipcRenderer.removeListener('appUpdate:push', listener);
   },
-  setTrayIcons: (icons) => ipcRenderer.invoke('tray:setIcons', icons),
+  setTrayIcons: (icons, unbadged) => ipcRenderer.invoke('tray:setIcons', icons, unbadged),
   cursor: {
     onAccounts: callback => {
       const handler = () => callback();

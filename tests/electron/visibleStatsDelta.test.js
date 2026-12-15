@@ -291,6 +291,19 @@ test('Dashboard reads retain device projects and do not change the widget delta 
   assert.equal(f.sent.length, 0);
 });
 
+test('a cold tray launch publishes its anchor without stamping a snapshot for an absent widget', () => {
+  const f = recoveryFixture();
+  f.mainScope.mainWindow = null;
+  f.mainScope.mainWindowStatsPushWanted = () => false;
+  f.mainScope.rendererSnapshots = { stamp: () => assert.fail('no renderer can read the seed') };
+  const stats = { periods: {} };
+  f.mainScope.sendPush({ event: 'stats', data: { reason: 'anchor', stats } }, { deferToRenderer: true, skipExport: true });
+  assert.equal(f.mainScope.latestStats, stats);
+  assert.ok(f.effects.includes('dock'));
+  assert.ok(f.effects.includes('tray'));
+  assert.equal(f.sent.length, 0);
+});
+
 test('a pending or failed cold-start seed is never the base of a live delta', () => {
   const f = recoveryFixture();
   const sender = f.mainScope.mainWindow.webContents;
