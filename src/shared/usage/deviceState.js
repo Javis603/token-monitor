@@ -105,7 +105,7 @@ function freezeTree(value) {
 }
 
 function sharePeriods(usage) {
-  const { today, month, allTime, ...other } = usage;
+  const { today, month, allTime, nativeRanges, nativeSessions, nativeProjects, ...other } = usage;
   const copy = cloneValue(other);
   for (const [name, period] of Object.entries({ today, month, allTime })) {
     if (!hasOwn(usage, name)) continue;
@@ -114,6 +114,13 @@ function sharePeriods(usage) {
       sharedPeriods.add(period);
     }
     copy[name] = period;
+  }
+  // Local views can contain another month of session rows. They are replaced
+  // on scan or activity changes and bypass the period normalization cache.
+  for (const [name, view] of Object.entries({ nativeRanges, nativeSessions, nativeProjects })) {
+    if (!hasOwn(usage, name)) continue;
+    freezeTree(view);
+    copy[name] = view;
   }
   return copy;
 }

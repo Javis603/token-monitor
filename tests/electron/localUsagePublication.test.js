@@ -33,7 +33,7 @@ test('local usage and limits share only read-only periods and keep mutable snaps
   input.month.sessions[key].models.opus = 4;
   assert.equal(initial.month.sessions[key].models.opus, 10);
   assert.throws(() => { initial.month.sessions[key].models.opus = 5; }, TypeError);
-  initial.nativeRanges.week.totalTokens = 1;
+  assert.throws(() => { initial.nativeRanges.week.totalTokens = 1; }, TypeError);
   const snapshot = state.getSnapshot();
   snapshot.allTime.sessions[key].models.opus = 1;
   const next = state.updateLimits({ updatedAt: at, providers: [] });
@@ -52,17 +52,62 @@ test('local usage and limits share only read-only periods and keep mutable snaps
   assert.equal(state.getSnapshot().limits.updatedAt, at);
 });
 
+test('local quota refreshes and partial scans reuse immutable native views until replaced', () => {
+  const state = createDeviceState({ readOnlyPeriods: true });
+  const input = {
+    ...usage(),
+    nativeRangeWindows: { week: { start: '2025-12-29', end: '2026-01-01' } },
+    nativeSessions: { today: period().sessions },
+    nativeProjects: { today: { example: { tokens: 10 } } }
+  };
+  const first = state.updateUsage(input);
+  first.nativeRangeWindows.week.start = 'changed';
+  input.nativeRanges.week.sessions[key].models.opus = 99;
+  input.nativeSessions.today[key].totalTokens = 99;
+  input.nativeProjects.today.example.tokens = 99;
+  const snapshot = state.getSnapshot();
+  snapshot.nativeRanges.week.sessions[key].models.opus = 1;
+  snapshot.nativeSessions.today[key].totalTokens = 1;
+  snapshot.nativeProjects.today.example.tokens = 1;
+  for (const next of [state.updateLimits({ providers: [] }), state.updateUsage({ today: period(12) })]) {
+    assert.equal(next.nativeRangeWindows.week.start, '2025-12-29');
+    assert.equal(next.nativeRanges, first.nativeRanges);
+    assert.equal(next.nativeSessions, first.nativeSessions);
+    assert.equal(next.nativeProjects, first.nativeProjects);
+    assert.equal(next.nativeRanges.week.sessions[key].models.opus, 10);
+    assert.equal(next.nativeSessions.today[key].totalTokens, 10);
+    assert.equal(next.nativeProjects.today.example.tokens, 10);
+    assert.ok(Object.isFrozen(next.nativeRanges.week.sessions[key].models));
+    assert.ok(Object.isFrozen(next.nativeSessions.today[key]));
+    assert.ok(Object.isFrozen(next.nativeProjects.today.example));
+  }
+  state.updateActivity({ nativeSessions: { today: period(15).sessions } });
+  const active = state.updateLimits({ providers: [] });
+  assert.equal(active.nativeSessions.today[key].totalTokens, 15);
+  assert.equal(first.nativeSessions.today[key].totalTokens, 10);
+  assert.equal(active.nativeRanges, first.nativeRanges);
+  const refreshed = state.updateUsage({ ...usage(), nativeRanges: { week: period(30) } });
+  assert.equal(refreshed.nativeRanges.week.totalTokens, 30);
+  assert.equal(first.nativeRanges.week.totalTokens, 10);
+  assert.equal(Object.hasOwn(refreshed, 'nativeSessions'), false);
+  assert.equal(Object.hasOwn(refreshed, 'nativeProjects'), false);
+});
+
 test('owned worker updates, cold previews, partial updates and activity preserve independent accounting', () => {
   /** @type {ReturnType<typeof usage>[]} */
   const previews = [];
   const state = createDeviceState({ readOnlyPeriods: true,
     onColdPreview: (/** @type {ReturnType<typeof usage>} */ row) => previews.push(row) });
-  state.updateUsage({ today: period(2) }, 'preview', { preview: true });
+  state.updateUsage({ today: period(2), nativeRanges: { week: period(2) } }, 'preview', { preview: true });
   previews[0].today.totalTokens = 99;
+  previews[0].nativeRanges.week.totalTokens = 99;
+  state.updateLimits({ providers: [] });
+  assert.equal(previews[1].nativeRanges.week.totalTokens, 2);
   assert.equal(state.getSnapshot(), null);
   const input = usage();
   const first = state.updateUsage(input, 'start', { ownsSummary: true });
   assert.equal(first.month, input.month);
+  assert.equal(first.nativeRanges, input.nativeRanges);
   const preview = state.updateUsage({ today: period(12) }, 'preview', { preview: true });
   assert.equal(preview.month, first.month);
   assert.equal(preview.today.totalTokens, 12);
@@ -71,6 +116,8 @@ test('owned worker updates, cold previews, partial updates and activity preserve
   state.updateActivity({ observations: [{ client: 'claude', sessionId: 'example', liveActivity }] });
   const next = state.updateLimits({ providers: [] });
   assert.deepEqual(next.month.sessions[key].liveActivity, liveActivity);
+  assert.deepEqual(next.nativeRanges.week.sessions[key].liveActivity, liveActivity);
+  assert.equal(first.nativeRanges.week.sessions[key].liveActivity, undefined);
   assert.equal(first.month.sessions[key].liveActivity, undefined);
   assert.deepEqual(next, state.getSnapshot());
   const replaced = state.updateUsage({ ...usage(), month: period(18) });
@@ -92,6 +139,8 @@ test('default consumers and runtimes with an upload sink always receive detached
       createLimitsRuntime: () => ({ stop() {} })
     });
     records[0].month.totalTokens = 99;
+    records[0].nativeRanges.week.totalTokens = 99;
+    assert.equal(runtime.getSnapshot().nativeRanges.week.totalTokens, 10);
     assert.equal(runtime.getSnapshot().month.totalTokens, 10);
     runtime.stop();
   }
