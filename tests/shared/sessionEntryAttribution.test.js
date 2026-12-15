@@ -2158,10 +2158,12 @@ test('a corrupt persisted row entry cannot erase frozen-row attribution across a
     'the Month-held attribution survives the omitting scan through the carried prior');
 });
 
-test('a corrupt entry in the saved native views is dropped at the anchor restore', async t => {
-  // nativePastRanges and nativeSessions ride the same anchor file; an invalid
-  // entry on a saved range or projection row must not come back as a filter
-  // choice in the Sessions list.
+test('a corrupt entry in the saved native range is dropped at the anchor restore', async t => {
+  // An invalid entry on a saved native range row must not come back as a
+  // filter choice in the Sessions list. The saved session projection rides
+  // the same restore sanitize, but the served projection rebuilds from each
+  // tick's own scan — the anchor copy only feeds revocation cleanup and
+  // persistence — so this fixture asserts the row the restore publishes.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-entry-nativeviews-'));
   const t3Home = path.join(home, 'custom-t3');
   const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
@@ -2224,12 +2226,8 @@ test('a corrupt entry in the saved native views is dropped at the anchor restore
     .find(([, period]) => Object.keys(period?.sessions || {}).length > 0);
   assert.ok(savedRange, 'the fixture must save at least one native range row');
   const [rangeName, rowKey] = [savedRange[0], Object.keys(savedRange[1].sessions)[0]];
+  const savedTokens = savedRange[1].sessions[rowKey].totalTokens;
   savedOnce.nativePastRanges.periods[rangeName].sessions[rowKey].sessionEntry = 'imported-entry';
-  if (savedOnce.nativeSessions && typeof savedOnce.nativeSessions === 'object') {
-    for (const rows of Object.values(savedOnce.nativeSessions)) {
-      if (rows?.[rowKey]) rows[rowKey].sessionEntry = 'imported-entry';
-    }
-  }
   savedOnce.fullScanAt = new Date(2026, 10, 25, 11, 0, 0).toISOString();
   fs.writeFileSync(anchorPath, JSON.stringify(savedOnce));
 
@@ -2254,12 +2252,14 @@ test('a corrupt entry in the saved native views is dropped at the anchor restore
   await handle.whenIdle();
   handle.stop();
   const served = restartUpdates.at(-1);
-  assert.notEqual(served.nativeRanges?.[rangeName]?.sessions?.[rowKey]?.sessionEntry, 'imported-entry',
+  // The entry check only means something if the restored row is actually
+  // served: the row must exist with the tokens the scan produced, so a
+  // dropped row cannot pass the assertion vacuously.
+  const servedRow = served.nativeRanges?.[rangeName]?.sessions?.[rowKey];
+  assert.ok(servedRow, 'the restored native range must still publish the row');
+  assert.equal(servedRow.totalTokens, savedTokens, 'the restore keeps the row accounting');
+  assert.notEqual(servedRow.sessionEntry, 'imported-entry',
     'the saved native range must not serve the invalid entry');
-  if (savedOnce.nativeSessions) {
-    assert.notEqual(served.nativeSessions?.[rangeName]?.[rowKey]?.sessionEntry, 'imported-entry',
-      'the saved session projection must not serve the invalid entry');
-  }
 });
 
 test('a failed anchor write after stop() gets one further attempt', async t => {
