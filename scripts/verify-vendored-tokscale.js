@@ -602,6 +602,68 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
         })
       ].join('\n') + '\n');
     }
+  },
+  {
+    // Magpie `out` is inclusive of `reasoning`; the fork splits reasoning out
+    // into a disjoint bucket and skips reported imports and native sessions.
+    client: 'magpie',
+    expectedRow: { model: 'deepseek-flash', input: 570, output: 100, cacheRead: 193792, cacheWrite: 80, reasoning: 381 },
+    hasExplicitTotal: false,
+    expectedPeriod: { totalTokens: 194923, clientTokens: 194923, clientOutputTokens: 481 },
+    expectedSession: { id: /^magpie:magpie:[0-9a-f]{12}:pi:2026-09-18$/, totalTokens: 194923, outputTokens: 481, reasoningTokens: 381 },
+    writeFixture(home) {
+      const dir = path.join(home, '.config', 'magpie');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'usage.jsonl'), [
+        // Stateless headless pi call routed through a group -> counted under served model.
+        JSON.stringify({
+          route_id: 1,
+          t: '2026-09-18T10:00:00Z',
+          agent: 'pi',
+          provider: 'qwenwork',
+          model: 'deepseek-flash',
+          req: 'group/free-chore-pr',
+          served: 'deepseek-flash',
+          in: 570,
+          out: 481,
+          cache_read: 193792,
+          cache_write: 80,
+          reasoning: 381,
+          ms: 5080,
+          status: 200
+        }),
+        // External imported Cursor row -> skipped.
+        JSON.stringify({
+          route_id: 2,
+          t: '2026-09-18T10:01:00Z',
+          agent: 'cursor',
+          source: 'reported',
+          provider: 'cursor',
+          model: 'claude-sonnet-4-5',
+          in: 900,
+          out: 200,
+          cache_read: 0,
+          cache_write: 0,
+          session: 'cursor-1',
+          status: 200
+        }),
+        // Native Claude session -> skipped to prevent double-counting.
+        JSON.stringify({
+          route_id: 3,
+          t: '2026-09-18T10:02:00Z',
+          agent: 'claude',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-5',
+          in: 900,
+          out: 200,
+          cache_read: 0,
+          cache_write: 0,
+          session: 'claude-1',
+          native_session: 'claude-1',
+          status: 200
+        })
+      ].join('\n') + '\n');
+    }
   }
 ]);
 
@@ -786,7 +848,7 @@ function hermeticEnv(home) {
   // MiniMax data-directory overrides for the fork's mcode supplement.
   for (const key of [
     'NO_PROXY', 'no_proxy', 'TOKSCALE_EXTRA_DIRS', 'KIMI_CODE_HOME', 'CODEX_HOME', 'DSH_HOME', 'HERMES_HOME', 'GOOSE_PATH_ROOT',
-    'QODER_CONFIG_DIR', 'TOKEN_MONITOR_QODER_CN_PROJECTS_PATH', 'QODERCN_CONFIG_DIR',
+    'QODER_CONFIG_DIR', 'TOKEN_MONITOR_QODER_CN_PROJECTS_PATH', 'QODERCN_CONFIG_DIR', 'TOKEN_MONITOR_MAGPIE_USAGE_PATH',
     'VIBE_HOME', 'MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR', 'TOKSCALE_HEADLESS_DIR',
     'JCODE_HOME', 'GEMINI_CLI_HOME', 'PRIME_AGENT_SESSION_DIR', 'PRIME_AGENT_CODING_AGENT_SESSION_DIR', 'PRIME_AGENT_CODING_AGENT_DIR',
     'SENPI_CODING_AGENT_DIR', 'SENPI_CODING_AGENT_SESSION_DIR'

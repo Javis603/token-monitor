@@ -51,7 +51,7 @@ test('derived KNOWN_CLIENTS keeps the established id order', () => {
   assert.equal(KNOWN_CLIENTS, CLIENT_IDS.join(','));
   assert.equal(
     KNOWN_CLIENTS,
-    'claude,codex,opencode,hermes,openclaw,cursor,antigravity,gemini,cline,amp,droid,kimi,qwen,grok,copilot,pi,omp,senpi,goose,zed,kilo,commandcode,mimo,muse,zcode,kiro,codebuddy,workbuddy,proma,catpaw,qoder,qodercn,reasonix,dsh,cherrystudio,lmstudio,unsloth,devin,fx,mcode,mistral,prime-agent,jcode,junie,opencodereview'
+    'claude,codex,opencode,hermes,openclaw,cursor,antigravity,gemini,cline,amp,droid,kimi,qwen,grok,copilot,pi,omp,senpi,goose,zed,kilo,commandcode,mimo,muse,zcode,kiro,codebuddy,workbuddy,proma,catpaw,qoder,qodercn,reasonix,dsh,cherrystudio,lmstudio,unsloth,devin,fx,mcode,mistral,prime-agent,jcode,junie,opencodereview,magpie'
   );
 });
 
@@ -64,7 +64,7 @@ test('derived DEFAULT_CLIENTS keeps the existing default-tracked CSV', () => {
 });
 
 test('derived FORK_ONLY_CLIENT_IDS lists exactly the clients the tokscale fork owns', () => {
-  assert.deepEqual([...FORK_ONLY_CLIENT_IDS], ['catpaw', 'qodercn']);
+  assert.deepEqual([...FORK_ONLY_CLIENT_IDS], ['catpaw', 'qodercn', 'magpie']);
 });
 
 test('default-tracked clients are a subset of the catalog, in catalog order', () => {

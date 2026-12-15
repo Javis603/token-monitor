@@ -398,7 +398,7 @@ test('an old binary that rejects both the join and a client retries once per rej
   }
 });
 
-async function collectWithFallback(clients, acceptsForkOnly, rejectedForkClients = ['catpaw', 'qodercn']) {
+async function collectWithFallback(clients, acceptsForkOnly, rejectedForkClients = ['catpaw', 'qodercn', 'magpie']) {
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
@@ -457,6 +457,16 @@ test('an older fork missing CatPaw retains its supported Qoder CN client', async
 });
 
 test('CatPaw probing preserves the existing fork-client batch acceptance rule', async () => {
-  const calls = await collectWithFallback('claude,amp,qodercn', false, ['catpaw', 'qodercn']);
+  const calls = await collectWithFallback('claude,amp,qodercn', false, ['catpaw', 'qodercn', 'magpie']);
   assert.deepEqual(calls, ['claude,amp,qodercn', 'claude', 'claude', 'claude']);
+});
+
+test('an older fork missing Magpie retains its supported CatPaw and Qoder CN clients', async () => {
+  const calls = await collectWithFallback('claude,catpaw,qodercn,magpie', false, ['magpie']);
+  assert.deepEqual(calls, [
+    'claude,catpaw,qodercn,magpie',
+    'claude,catpaw,qodercn',
+    'claude,catpaw,qodercn',
+    'claude,catpaw,qodercn'
+  ]);
 });

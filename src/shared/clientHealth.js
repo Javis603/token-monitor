@@ -219,6 +219,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'kiro-ide-globalstorage',
   'kiro-sessions',
   'lmstudio-server-logs',
+  'magpie-usage',
   'mcode-sessions',
   'mimocode-data',
   'mimocode-orca-data',

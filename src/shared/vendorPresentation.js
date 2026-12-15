@@ -78,6 +78,7 @@
     { id: 'jcode', color: '#000000', widgetInk: true },
     { id: 'junie', color: '#47E054' },
     { id: 'opencodereview', color: '#2BDE5E' },
+    { id: 'magpie', color: '#111827', widgetInk: true },
     // Not tracked clients: model vendors and limits providers. A vendor shares
     // the colour of the client it names (moonshot/kimi, zai/zaiteam, xai/grok).
     { id: 'openrouter', label: 'OpenRouter', color: '#6566F1' },
