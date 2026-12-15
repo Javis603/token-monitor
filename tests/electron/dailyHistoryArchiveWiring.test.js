@@ -18,8 +18,9 @@ function functionSource(source, signature) {
 
 // Local / sync / host must every one of them take their usage options from
 // electronUsageConfig, or a mode quietly stops honouring the settings below.
-// Each keeps that exact object in a const: local shares it with the cold-start
-// anchor check, while sync/host also register its structural fingerprint.
+// Each keeps that exact object in a const and hands it to the shared runtime
+// constructor: local shares it with the cold-start anchor check, while
+// sync/host also register its structural fingerprint.
 function assertEveryCollectorModeUsesUsageConfig() {
   for (const [name, label] of [
     ['startLocalCollector', 'collector'],
@@ -29,7 +30,10 @@ function assertEveryCollectorModeUsesUsageConfig() {
     const collector = functionSource(main, `function ${name}()`);
     // Mode options such as the standalone collector's native ranges may follow the label.
     assert.match(collector, new RegExp(`const usageOptions = electronUsageConfig\\('${label}'(?:, \\{[^}]*\\})?\\);`));
-    assert.match(collector, /^\s+usageOptions,$/m);
+    // The runtime carries the options object whole — the constructor takes it
+    // and activation registers its fingerprint.
+    assert.match(collector, /createDesktopDeviceRuntime\(usageOptions/);
+    assert.match(collector, /activateDeviceRuntime\([^,]+, usageOptions\)/);
     // The local mode opts into the daily-session detail (the renderer entry
     // controls read it from the local snapshot); the wiring must not lose it.
     if (name === 'startLocalCollector') {
@@ -68,7 +72,10 @@ test('every Electron collector mode follows the retained-session setting for dai
 });
 
 test('every Electron collector mode yields daily-history writes to an external agent', () => {
-  assert.match(main, /dailyHistoryArchiveWriteEnabled:\s*\(\) => !isExternalAgentActive\(\)/);
+  // The collector-lock takeover replaced the explicit write gate: the widget
+  // claims the collector for itself, so an external agent holding the lock
+  // keeps the widget from collecting — and writing — at all.
+  assert.match(main, /claimCollector\('widget'\)/);
   assertEveryCollectorModeUsesUsageConfig();
 });
 
