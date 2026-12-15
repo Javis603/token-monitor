@@ -6376,19 +6376,30 @@ function renderTrends() {
   // point — that case cannot be rebalanced without inventing values and
   // floors unknown at zero instead.
   const entryDays = state.stats?.dailySessionPeriods;
-  const entryChoices = charts.entryTrendChoices(patchedPoints, entryDays, { labelKey, metric });
+  // Each chart is judged by the points it actually plots: only the Today
+  // chart patches the live aggregate total, the others plot the preview rows
+  // as they are. A day the snapshot guard passed against the Today window can
+  // still outcount another chart's point, so the split works from the
+  // per-chart compatible days and its withheld usage rides the unknown
+  // bucket instead of rendering an entry above the curve.
+  const entryDetail = charts.entryDetailForChart(patchedPoints, entryDays, { labelKey, metric });
+  const entryChoices = charts.entryTrendChoices(patchedPoints, entryDetail.days, { labelKey, metric });
   // The history-fit guard can withhold the daily detail for a few updates
   // while History catches up — the whole detail, or only the selected entry's
   // days while compatible days for other entries remain. A temporarily
   // missing or partly withheld detail must not reset the selection:
   // filtering stays inactive for the missing days and resumes from the
   // preserved choice when compatible detail returns. Only a complete detail
-  // that no longer offers the entry is a real loss and clears it.
+  // that no longer offers the entry is a real loss and clears it. While the
+  // preserved choice is unavailable the split also stays off — filtering an
+  // entry the retained days do not contain would plot an all-zero curve
+  // under no pressed chip.
   if (state.trendEntryFilter && !entryChoices.includes(state.trendEntryFilter)
-    && entryDays && !state.stats.dailySessionPeriodsWithheld) state.trendEntryFilter = '';
-  const entryActive = Boolean(state.trendEntryFilter) && entryChoices.length >= 2;
+    && entryDays && !state.stats.dailySessionPeriodsWithheld && !entryDetail.withheld) state.trendEntryFilter = '';
+  const entryActive = Boolean(state.trendEntryFilter) && entryChoices.includes(state.trendEntryFilter)
+    && entryChoices.length >= 2;
   const finalPoints = entryActive
-    ? charts.entryTrendPoints(patchedPoints, entryDays, state.trendEntryFilter, { labelKey, metric })
+    ? charts.entryTrendPoints(patchedPoints, entryDetail.days, state.trendEntryFilter, { labelKey, metric })
     : patchedPoints;
 
   // A loading range would describe its active time and peak from no data.

@@ -449,6 +449,43 @@
     return [];
   }
 
+  // Per-chart detail compatibility. The snapshot-level guard judges the
+  // retained detail against the Today chart's displayed points, but only that
+  // chart plots the live aggregate total — the week, month, and long-range
+  // views plot the preview rows as they are. A day (or month) whose detail
+  // outcounts the point this chart actually plots stays withheld here, so no
+  // entry split can render above the curve on screen; its usage rides the
+  // unknown bucket until matching history arrives. Detail the chart's points
+  // do not cover is kept: it feeds the charts that do plot it unchanged.
+  function entryDetailForChart(points, daySessions, { labelKey = 'date', metric = 'tokens' } = {}) {
+    const reduced = daySessions && typeof daySessions === 'object' ? { ...daySessions } : {};
+    if (!Array.isArray(points) || !points.length) return { days: reduced, withheld: false };
+    let withheld = false;
+    for (const point of points) {
+      const key = String(point?.[labelKey] || '');
+      const covered = [];
+      if (/^\d{4}-\d{2}-\d{2}$/.test(key)) {
+        const sessions = reduced[key]?.sessions;
+        if (sessions && typeof sessions === 'object') covered.push({ day: key, sessions });
+      } else if (/^\d{4}-\d{2}$/.test(key)) {
+        for (const [day, period] of Object.entries(reduced)) {
+          if (!day.startsWith(`${key}-`)) continue;
+          const sessions = period?.sessions;
+          if (sessions && typeof sessions === 'object') covered.push({ day, sessions });
+        }
+      }
+      if (!covered.length) continue;
+      let sum = 0;
+      for (const row of covered) {
+        for (const session of Object.values(row.sessions)) sum += Math.max(0, n(session?.totalTokens));
+      }
+      if (sum <= Math.max(0, n(point?.[metric]))) continue;
+      withheld = true;
+      for (const row of covered) delete reduced[row.day];
+    }
+    return { days: reduced, withheld };
+  }
+
   // Trend points filtered by launch entry, derived from the collector's
   // per-day session detail instead of the daily rows themselves: those carry
   // no session identity. A point the session detail covers splits by the
@@ -807,7 +844,7 @@
   return {
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
-    selectPreviewSeries, patchTodayBar, entryTrendPoints, entryTrendChoices, sparklineSvg,
+    selectPreviewSeries, patchTodayBar, entryTrendPoints, entryTrendChoices, entryDetailForChart, sparklineSvg,
     applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };

@@ -382,7 +382,7 @@ test('rollingYearHeatmap keeps a full 12-month, seven-row grid at normal cell si
   assert.ok(model.cells.every((cell) => cell.row >= 0 && cell.row < 7));
 });
 
-const { selectPreviewSeries, patchTodayBar, sparklineSvg } = require('../../src/electron/renderer/usageCharts');
+const { selectPreviewSeries, patchTodayBar, sparklineSvg, entryDetailForChart } = require('../../src/electron/renderer/usageCharts');
 
 const PREVIEW = {
   daily: [
@@ -506,4 +506,44 @@ test('sparklineSvg embeds per-bar descriptions when supplied and escapes them', 
   const svg = sparklineSvg(model, { titles: ['6/7 · 1', 'a<b&c'] });
   assert.match(svg, /<desc>6\/7 · 1<\/desc>/);
   assert.match(svg, /<desc>a&lt;b&amp;c<\/desc>/);
+});
+
+// The snapshot-level compatibility guard judges detail against the Today
+// chart's live-patched window; entryDetailForChart re-checks it against the
+// points the rendered chart actually plots (preview rows elsewhere).
+test('entryDetailForChart withholds a day that outcounts the plotted point', () => {
+  const days = {
+    '2026-06-07': { sessions: { s1: { totalTokens: 40, sessionEntry: 'codex-cli' } } },
+    '2026-06-08': { sessions: { s2: { totalTokens: 101, sessionEntry: 't3' } } }
+  };
+  const out = entryDetailForChart(
+    [{ date: '2026-06-07', tokens: 40 }, { date: '2026-06-08', tokens: 100 }], days);
+  assert.deepEqual(Object.keys(out.days), ['2026-06-07']);
+  assert.equal(out.withheld, true);
+  // The same detail fits the Today chart's live-patched point.
+  const today = entryDetailForChart([{ date: '2026-06-08', tokens: 101 }], days);
+  assert.equal(today.withheld, false);
+  assert.ok(today.days['2026-06-08']);
+  // The retained detail itself is never mutated.
+  assert.equal(days['2026-06-08'].sessions.s2.totalTokens, 101);
+});
+
+test('entryDetailForChart judges a month point across its covered days', () => {
+  const days = {
+    '2026-06-07': { sessions: { a: { totalTokens: 60, sessionEntry: 't3' } } },
+    '2026-06-08': { sessions: { b: { totalTokens: 81, sessionEntry: 't3' } } }
+  };
+  const out = entryDetailForChart([{ month: '2026-06', tokens: 140 }], days, { labelKey: 'month' });
+  assert.equal(out.withheld, true);
+  assert.deepEqual(Object.keys(out.days), []);
+  const fits = entryDetailForChart([{ month: '2026-06', tokens: 141 }], days, { labelKey: 'month' });
+  assert.equal(fits.withheld, false);
+  assert.ok(fits.days['2026-06-07'] && fits.days['2026-06-08']);
+});
+
+test('entryDetailForChart keeps detail its points do not cover', () => {
+  const days = { '2026-05-30': { sessions: { a: { totalTokens: 5, sessionEntry: 't3' } } } };
+  const out = entryDetailForChart([{ date: '2026-06-08', tokens: 10 }], days);
+  assert.equal(out.withheld, false);
+  assert.ok(out.days['2026-05-30']);
 });
