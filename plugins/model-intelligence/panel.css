@@ -21,8 +21,8 @@
 .mi-front::before {content:'';width:18px;height:2px;background:var(--plugin-chart);}
 .mi-chart {position:relative;height:280px;margin:10px 0;min-width:0;}
 
-.mi-compare {display:flex;flex-direction:column;gap:10px;}
-.mi-pair {display:flex;flex-direction:column;flex:1;justify-content:flex-start;gap:10px;}
+.mi-compare {display:flex;flex-direction:column;gap:12px;}
+.mi-pair {display:flex;flex-direction:column;flex:1;justify-content:space-between;gap:10px;}
 .mi-model .mi-line:first-child {font-size:13px;letter-spacing:-.15px;gap:7px;}
 .mi-model strong {font-weight:600;}
 .mi-model b {font-size:18px;line-height:1.2;letter-spacing:-.5px;}
@@ -63,8 +63,9 @@
 .mi-filters .select-control-trigger {width:155px;}
 .mi-versus .select-control-trigger {flex:1;}
 .mi-figure .mi-caption {gap:5px;}
-.mi-matrix {display:grid;gap:5px;}
-.mi-root .mi-cross {display:grid;grid-template-columns:1fr 62px 62px;align-items:center;text-align:left;font-size:12px;}
+.mi-matrix {display:grid;gap:6px;}
+.mi-rates {border-top:1px solid var(--mi-line);padding-top:9px;}
+.mi-root .mi-cross {display:grid;grid-template-columns:1fr 68px 68px;align-items:center;text-align:left;font-size:12px;}
 .mi-cross span {color:var(--mi-muted);}
 .mi-cross b {text-align:right;font-weight:550;}
 .mi-cross b::before {content:'';display:inline-block;vertical-align:middle;margin-right:6px;width:6px;height:6px;border-radius:50%;background:var(--vendor);}

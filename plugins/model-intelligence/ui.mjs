@@ -313,7 +313,20 @@ function mount(container, context, backend, data) {
         };
         matrix.append(line);
       }
-      pair.append(matrix);
+      const rates = element('div','mi-matrix mi-rates');
+      for (const [key, label] of [['input', t.input], ['output', t.output], ['cacheRead', t.read]]) {
+        if (key === 'cacheRead' && active[key] == null && reference[key] == null) continue;
+        const line = element('div','mi-cross');
+        line.append(element('span','',label));
+        for (const model of [active, reference]) {
+          const cell = element('b','', model[key] == null ? '—' : money(model[key]));
+          cell.style.setProperty('--vendor', color(model));
+          cell.dataset.slot = model === active ? 'A' : 'B';
+          line.append(cell);
+        }
+        rates.append(line);
+      }
+      pair.append(matrix, rates);
     }
     drawChart();
     renderTable(false);
