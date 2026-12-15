@@ -37,6 +37,7 @@ const {
   limitProviderCapabilityTags,
   limitProviderCompactWindowLabel,
   limitProviderCompactWindowPeriodLabel,
+  limitProviderHomeWindow,
   limitProviderHomeWindowLabel,
   limitProviderHomeWindows,
   limitProviderCompactWindows,
@@ -1848,6 +1849,8 @@ test('Home uses explicit billing labels so Copilot Premium and Chat stay distinc
   assert.match(homeLabel, /limitProviderHomeWindowLabel\(providerId, window\)/);
   // Hidden rows are filtered before either pick: every window for the row layout, the compact pick for the classic layouts.
   assert.match(homeRows, /const shown = \(provider\.windows \|\| \[\]\)\.filter\(/);
+  // Provider reshaping runs after either pick, so a pick ranks the raw readings.
+  assert.match(homeRows, /limitProviderHomeWindows\(provider, shown\)\n\s*\)\.map\(\(window\) => limitProviderPresentationApi\.limitProviderHomeWindow\(provider, window,/);
   assert.match(homeRows, /limitProviderHomeWindows\(provider, shown\)/);
   assert.match(homeRows, /limitProviderCompactWindows\(provider, shown\)/);
   assert.match(homeLabel, /const label = String\(window\?\.label \|\| ''\)\.trim\(\);/);
@@ -4974,4 +4977,53 @@ test('Home limit readings show a dash, not 0%, for a window with no reading', ()
   assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: null, showMeter: false }, true), '—', 'used mode has no reading either');
   assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: 0 }, false), '0%', 'a real zero still reads as exhausted');
   assert.equal(context.formatHomeLimitWindowValue({ usedPercent: 25 }, false), '75%');
+});
+
+test('Home shows Muse additional allowance as its token balance, not a USD reset line', () => {
+  const formatCompact = (value) => `${value / 1e9}B`;
+  const credits = {
+    productId: 'web', kind: 'billing', metric: 'credits', label: 'Additional balance',
+    remaining: 120, currency: 'USD', showMeter: false, resetDescription: '3B tokens left'
+  };
+  assert.deepEqual(limitProviderHomeWindow('muse', credits, { formatCompact }), {
+    ...credits, label: 'Additional tokens', value: '3B', resetDescription: ''
+  });
+  const unparsed = { ...credits, resetDescription: 'many tokens left' };
+  assert.equal(limitProviderHomeWindow('muse', unparsed, { formatCompact }).value, 'many');
+  const money = { ...credits, resetDescription: '' };
+  assert.equal(limitProviderHomeWindow('muse', money, { formatCompact }), money, 'without the token text the USD balance stays');
+  const weekly = { kind: 'weekly', usedPercent: 3, resetDescription: '9B tokens left' };
+  assert.equal(limitProviderHomeWindow('muse', weekly, { formatCompact }), weekly);
+  assert.equal(limitProviderHomeWindow('claude', credits, { formatCompact }), credits);
+});
+
+test('Home shows an Antigravity 5-hour lane blocked by its spent weekly quota as exhausted', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 20 hours, 50 minutes.';
+  const blocked = { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, resetDescription: note };
+  const spent = { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, resetsAt: '2026-12-17T00:00:00.000Z' };
+  const helpers = { formatCompact: String, windows: [blocked, spent] };
+  assert.deepEqual(limitProviderHomeWindow('antigravity', blocked, helpers), {
+    ...blocked, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: ''
+  });
+  const otherGroup = { ...spent, label: 'Gemini weekly' };
+  assert.equal(limitProviderHomeWindow('antigravity', blocked, { ...helpers, windows: [blocked, otherGroup] }), blocked,
+    'another group\'s spent weekly quota does not block this lane');
+  const unavailable = { ...blocked, resetDescription: 'No five-hour reading.' };
+  assert.equal(limitProviderHomeWindow('antigravity', unavailable, { ...helpers, windows: [unavailable, spent] }), unavailable);
+  assert.equal(limitProviderHomeWindow('antigravity', spent, helpers), spent);
+});
+
+test('Antigravity compact Home keeps a spent weekly reset over its blocked 5-hour lane', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  const windows = [
+    { kind: 'session', label: 'Gemini 5-hour', usedPercent: 23 },
+    { kind: 'weekly', label: 'Gemini weekly', usedPercent: 27 },
+    { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, resetDescription: note },
+    { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, resetsAt: '2026-12-17T00:00:00.000Z' }
+  ];
+  // Home picks from the raw readings, then reshapes what it keeps.
+  const picked = limitProviderCompactWindows('antigravity', windows)
+    .map((window) => limitProviderHomeWindow('antigravity', window, { formatCompact: String, windows }));
+  assert.deepEqual(picked.map((window) => window.label), ['Gemini 5-hour', 'Claude/GPT weekly']);
+  assert.equal(picked[1].resetsAt, '2026-12-17T00:00:00.000Z');
 });
