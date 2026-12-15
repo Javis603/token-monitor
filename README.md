@@ -170,18 +170,15 @@ Most usage monitors are useful on the machine they run on. Token Monitor is buil
 
 ## Quick Install
 
-**Desktop app** · [Download for macOS, Windows or Linux](https://github.com/Javis603/token-monitor/releases), or use Homebrew on macOS.
+On macOS, install through the official [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor):
 
-```sh
+```bash
 brew install --cask token-monitor
 ```
 
-**Command line** · Requires [Node.js](https://nodejs.org/en/download) 22.22.0 or later. [CLI guide](docs/cli-npm.md)
+Or download the app for macOS, Windows, or Linux from [GitHub Releases](https://github.com/Javis603/token-monitor/releases).
 
-```sh
-npm install -g token-monitor-cli
-tm
-```
+Launch the app to start tracking this device locally, with no hub setup required. See [Installation](#installation) for full details.
 
 ## Features
 
@@ -384,6 +381,12 @@ In the widget on one always-on machine, open Settings → Multi-device Sync and 
 The hub runs while Token Monitor is running — quitting (not just closing the window) stops it for all connected devices.
 
 #### Option B — Self-hosted Node hub (always-on headless machine)
+
+Requires [Node.js](https://nodejs.org/en/download) 22.22.0 or later. [CLI guide](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+```
 
 With the CLI installed, run `tm setup`, choose **Hub**, enable network access and set a shared secret. Run `tm` to start it. Use a trusted private network or an HTTPS proxy.
 

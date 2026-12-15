@@ -170,18 +170,15 @@ Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 56+ 種類�
 
 ## クイックインストール
 
-**デスクトップ版**　[macOS・Windows・Linux 版をダウンロード](https://github.com/Javis603/token-monitor/releases)。macOS では Homebrew でもインストールできます。
+macOS では公式の [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) からインストールできます：
 
-```sh
+```bash
 brew install --cask token-monitor
 ```
 
-**コマンドライン版**　[Node.js](https://nodejs.org/en/download) 22.22.0 以降が必要です。 [CLI ガイド](docs/cli-npm.md)
+または [GitHub Releases](https://github.com/Javis603/token-monitor/releases) から macOS、Windows、Linux 向けのアプリをダウンロードできます。
 
-```sh
-npm install -g token-monitor-cli
-tm
-```
+アプリを起動すると、このデバイスのローカル使用量の追跡が始まります。hub の設定は不要です。詳しくは[インストール](#インストール)をご覧ください。
 
 ## 機能
 
@@ -383,6 +380,12 @@ brew install --cask token-monitor
 Token Monitor が実行中の間のみ hub が動作します。アプリを終了すると（ウィンドウを閉じるだけではなく）hub が停止し、接続されたデバイスが切断されます。
 
 #### オプション B — Node hub をセルフホスト（常時 headless マシン）
+
+[Node.js](https://nodejs.org/en/download) 22.22.0 以降が必要です。 [CLI ガイド](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+```
 
 CLI のインストール後に `tm setup` で **Hub** を選択し、ネットワークアクセスを許可して共有シークレットを設定します。保存後に `tm` で起動します。信頼できるプライベートネットワークか HTTPS リバースプロキシを使用してください。
 

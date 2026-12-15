@@ -170,18 +170,15 @@
 
 ## 快速安裝
 
-**桌面版**　[下載 macOS、Windows 或 Linux 版](https://github.com/Javis603/token-monitor/releases)，也可在 macOS 使用 Homebrew 安裝。
+macOS 可透過官方 [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) 安裝：
 
-```sh
+```bash
 brew install --cask token-monitor
 ```
 
-**命令列版**　需要 [Node.js](https://nodejs.org/en/download) 22.22.0 以上版本。 [CLI 指南](docs/cli-npm.md)
+也可從 [GitHub Releases](https://github.com/Javis603/token-monitor/releases) 下載 macOS、Windows 或 Linux 版 App。
 
-```sh
-npm install -g token-monitor-cli
-tm
-```
+啟動 App 即可開始追蹤這台裝置的本機用量，無需設定 hub。完整說明請見[安裝](#安裝)。
 
 ## 功能特色
 
@@ -383,6 +380,12 @@ brew install --cask token-monitor
 只要 Token Monitor 還在跑，hub 就會運作——結束 App（僅關閉視窗不算）會停掉 hub，所有連入的裝置都會中斷。
 
 #### 選項 B——自架 Node hub（持續開機的無頭機器）
+
+需要 [Node.js](https://nodejs.org/en/download) 22.22.0 以上版本。 [CLI 指南](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+```
 
 安裝 CLI 後，執行 `tm setup`，選擇 **Hub**，開放網路連線並設定共用密鑰。儲存後執行 `tm` 啟動。請使用受信任的私人網路或 HTTPS 反向代理。
 

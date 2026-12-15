@@ -170,18 +170,15 @@ A maioria dos monitores de uso só é útil na máquina em que roda. O Token Mon
 
 ## Instalação rápida
 
-**Aplicativo** · [Baixe para macOS, Windows ou Linux](https://github.com/Javis603/token-monitor/releases) ou use o Homebrew no macOS.
+No macOS, instale pelo [Homebrew Cask](https://formulae.brew.sh/cask/token-monitor) oficial:
 
-```sh
+```bash
 brew install --cask token-monitor
 ```
 
-**Linha de comando** · Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior. [Guia da CLI](docs/cli-npm.md)
+Ou baixe o app para macOS, Windows ou Linux nas [GitHub Releases](https://github.com/Javis603/token-monitor/releases).
 
-```sh
-npm install -g token-monitor-cli
-tm
-```
+Abra o app para começar a acompanhar o uso local deste dispositivo, sem configurar um hub. Veja os detalhes em [Instalação](#instalação).
 
 ## Recursos
 
@@ -382,6 +379,12 @@ No widget de uma máquina que fica sempre ligada, abra Configurações → Sincr
 O hub fica ativo enquanto o Token Monitor estiver em execução — sair do aplicativo (não apenas fechar a janela) interrompe o hub para todos os dispositivos conectados.
 
 #### Opção B — Hub Node auto-hospedado (máquina headless sempre ligada)
+
+Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior. [Guia da CLI](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+```
 
 Após instalar a CLI, execute `tm setup`, selecione **Hub**, habilite o acesso pela rede e defina um segredo compartilhado. Salve e execute `tm` para iniciar. Use uma rede privada confiável ou um proxy reverso HTTPS.
 
