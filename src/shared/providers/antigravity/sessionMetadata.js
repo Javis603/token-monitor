@@ -293,9 +293,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     // store and a validated row for the session: a confirmed miss or an
     // unreadable store claims nothing, so an attribution already held can
     // survive as unavailable instead of being re-proven by stale rows.
-    const selected = cache.get(nativeSource);
-    const validated = selected && readableStores.has(nativeSource) && selected.validatedIds.has(sessionId);
-    if (!validated) return '';
+    if (!validatedRow(sessionId, nativeSource)) return '';
     return acpSummaryDbs.has(nativeSource) ? 'verified-t3' : 'native';
   };
   const entryEvidenceFor = (sessionId, source) => {
@@ -326,6 +324,23 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   // no competition and its cached rows only fill titles, so it keeps its
   // no-reopen contract, as does a store holding misses only.
   const readableStores = new Set();
+  // Per-store read outcomes: the ids this pass's read actually fetched, and
+  // whether the loop-start fingerprint survived that read. Cached rows may
+  // claim launch evidence only through the latter — a read that proved the
+  // store readable re-proved only the rows it fetched, not the rows a writer
+  // may have removed behind that fingerprint.
+  const passReads = new Map();
+  // A row this pass may treat as validated launch evidence: the store was
+  // read (or probed with an unchanged fingerprint), the row is validated,
+  // and a cached row also needs its store's fingerprint to have survived the
+  // read that put the store in readableStores.
+  const validatedRow = (sessionId, dbPath) => {
+    const selected = cache.get(dbPath);
+    if (!selected || !readableStores.has(dbPath) || !selected.validatedIds.has(sessionId)) return false;
+    const read = passReads.get(dbPath);
+    if (!read) return true;
+    return read.freshIds.has(sessionId) || read.stampCurrent;
+  };
   // Competition is real only against stores that exist: the unconditional
   // data-root candidates are mostly paths that were never created, and a
   // missing peer cannot supply a row, so it must not force a probe.
@@ -367,6 +382,16 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       const read = readSummaries(dbPath, sqlite, wanted);
       if (read) {
         readableStores.add(dbPath);
+        // The rows this read just fetched are their own evidence. Cached rows
+        // reuse the loop-start stamp, and a writer can commit between that
+        // stamp and this read — a successful read of a new session does not
+        // re-prove them. Re-check the fingerprint before cached rows may
+        // claim launch evidence this pass; a moved fingerprint revalidates
+        // them on the next pass.
+        passReads.set(dbPath, {
+          freshIds: new Set(read.summaries.keys()),
+          stampCurrent: databaseStamp(dbPath) === stamp
+        });
         for (const [id, row] of read.summaries) {
           cached.summaries.set(id, row);
           cached.validatedIds.add(id);
@@ -410,8 +435,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       if (cached.misses.has(sessionId)) continue;
       if (!row) continue;
       // A validated row is one this pass could still read: the fingerprint is
-      // size and mtime, so an unchanged stamp alone re-proves nothing.
-      const validated = stamp && readableStores.has(dbPath) && cached.validatedIds.has(sessionId);
+      // size and mtime, so an unchanged stamp alone re-proves nothing, and a
+      // pass that read a new session re-proves only the rows it read — a
+      // cached row also needs the fingerprint to have survived that read.
+      const validated = stamp && validatedRow(sessionId, dbPath);
       // Record T3-owned directory evidence during the scan: the row was read
       // and validated this pass, which is evidence in its own right even when
       // title selection later picks another store or a retained source.
