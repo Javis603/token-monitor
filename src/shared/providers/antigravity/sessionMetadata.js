@@ -318,10 +318,18 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   const currentStamps = new Map();
   // The fingerprint is size and mtime, not a successful read: a store whose
   // stamp is unchanged but that cannot be opened this pass must not re-prove
-  // its cached rows. Every candidate therefore proves readability this pass —
-  // through the row read itself, or through an open probe when every session
-  // is already cached and the pass would otherwise skip the open.
+  // its cached rows. A row read this pass proves the store readable; when
+  // every session is already cached the pass would otherwise skip the open,
+  // so a store whose cached rows still matter is probed once instead: a
+  // T3-owned ACP store can re-establish t3, and a store facing competition
+  // needs validation to outrank the retained source. A lone native store has
+  // no competition and its cached rows only fill titles, so it keeps its
+  // no-reopen contract, as does a store holding misses only.
   const readableStores = new Set();
+  // Competition is real only against stores that exist: the unconditional
+  // data-root candidates are mostly paths that were never created, and a
+  // missing peer cannot supply a row, so it must not force a probe.
+  const stampedPeers = candidates.filter((candidate) => databaseStamp(candidate)).length;
   const canOpenStore = (dbPath) => {
     if (typeof sqlite?.DatabaseSync !== 'function') return false;
     let db;
@@ -372,9 +380,16 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       }
     }
     cache.set(dbPath, cached);
-    // Every session already cached: the read above never opened the store, so
-    // probe it once — an unreadable file must not re-prove its cached rows.
-    if (stamp && wanted.size === 0 && !readableStores.has(dbPath) && canOpenStore(dbPath)) {
+    // Every session already cached: the read above never opened the store. A
+    // store whose validated cached rows can still matter probes readability
+    // once: a T3-owned ACP store can re-establish t3 from them, and a store
+    // facing a second existing store needs validation to outrank the retained
+    // source. A lone native store has nothing to outrank and a store with
+    // misses only has nothing to re-prove — both keep their no-reopen
+    // contracts.
+    if (stamp && wanted.size === 0 && cached.validatedIds.size > 0
+      && (acpSummaryDbs.has(dbPath) || stampedPeers > 1)
+      && !readableStores.has(dbPath) && canOpenStore(dbPath)) {
       readableStores.add(dbPath);
     }
 
