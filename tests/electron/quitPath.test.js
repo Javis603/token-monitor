@@ -64,7 +64,7 @@ test('before-quit hands over without taking the quit away from the OS', () => {
 test('tray and signal quit flush Dashboard bounds, plugins and quota history before immediate exit', () => {
   const vm = require('node:vm');
   const events = [];
-  const context = { console, quitRequested: false, quitInProgress: false,
+  const context = { console, quitRequested: false, quitInProgress: false, sourceLifecycle: { close() {} }, hubModeGeneration: 1,
     dashboardWindow: {},
     persistDashboardWindowBounds(win) { assert.equal(win, context.dashboardWindow); events.push('bounds'); },
     pluginRuntime: { dispose() { events.push('flush'); } },

@@ -178,6 +178,7 @@ const {
   projectModelAliasHistory
 } = require('./modelAliasPresentation');
 const { createHub } = require('./embeddedHub');
+const { createSourceLifecycle, observeHostStats } = require('./sourceLifecycle.mts');
 const { fetchProjectPages } = require('../shared/projectPageClient');
 const { fetchFixedRange } = require('../shared/fixedRangeClient');
 const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
@@ -2439,7 +2440,6 @@ function getDefaultTrayIcon() {
 let embeddedHub = null;
 let embeddedHubError = null;
 let embeddedHubUnsub = null;
-let modeQueue = Promise.resolve();
 const pendingLimitInvalidations = new Map();
 const pendingUsageClientRefreshes = new Map();
 
@@ -2701,61 +2701,45 @@ async function getHubBuildStatus() {
   return probeHubBuild(hubUrl, { fetchImpl: fetchFromHub });
 }
 
-async function startEmbeddedHub() {
-  if (embeddedHub) return embeddedHub;
-  embeddedHubError = null;
+function createEmbeddedHost(onFailure) {
   const port = normalizeHubPort(settings.hubHostPort);
-  try {
-    if (!settings.hubHostSecret) {
-      const previous = settings;
-      try {
-        const next = { ...settings, hubHostSecret: generateHubSecret() };
-        getSyncContentRuntime().beforeDestinationChange(syncContentContext(next));
-        next.syncContentState = normalizeSyncContentState(settings.syncContentState);
-        settings = next;
-        saveSettings({ throwOnError: true });
-      } catch (error) {
-        // Restore connection settings without undoing a preflight OFF/journal.
-        settings = { ...previous, syncContentState: normalizeSyncContentState(settings.syncContentState) };
-        throw error;
-      }
-      getSyncContentRuntime().invalidate();
+  if (!settings.hubHostSecret) {
+    const previous = settings;
+    try {
+      const next = { ...settings, hubHostSecret: generateHubSecret() };
+      getSyncContentRuntime().beforeDestinationChange(syncContentContext(next));
+      next.syncContentState = normalizeSyncContentState(settings.syncContentState);
+      settings = next;
+      saveSettings({ throwOnError: true });
+    } catch (error) {
+      // Restore connection settings without undoing a preflight OFF/journal.
+      settings = { ...previous, syncContentState: normalizeSyncContentState(settings.syncContentState) };
+      throw error;
     }
-    const hub = createHub({
-      port,
-      deployment: 'app',
-      host: '0.0.0.0',
-      secret: settings.hubHostSecret,
-      syncSessionTitles: settings.hubSyncSessionTitles === true,
-      dataFile: hubDataFile(),
-      onFailure(error) {
-        if (embeddedHub?.hub !== hub) return;
-        embeddedHub = null;
-        embeddedHubError = { code: error.code || 'error', message: error.message, port };
-        stopHostStats();
-        sendHubPush({ type: 'error', info: getHubInfo() });
-        if (settings.hubMode === 'host') startLocalCollector();
-      }
-    });
-    await hub.start();
-    embeddedHub = { hub, port, secret: settings.hubHostSecret };
-    console.log(`[hub] listening on 0.0.0.0:${port}`);
-    sendHubPush({ type: 'listening', info: getHubInfo() });
-    return embeddedHub;
-  } catch (error) {
-    embeddedHubError = { code: error.code || 'error', message: error.message, port };
-    console.log(`[hub] failed to start on port ${port}: ${error.message}`);
-    sendHubPush({ type: 'error', info: getHubInfo() });
-    return null;
+    getSyncContentRuntime().invalidate();
   }
+  const secret = settings.hubHostSecret;
+  const hub = createHub({
+    port,
+    deployment: 'app',
+    host: '0.0.0.0',
+    secret,
+    syncSessionTitles: settings.hubSyncSessionTitles === true,
+    dataFile: hubDataFile(),
+    onFailure
+  });
+  return { hub, port, secret };
 }
 
 async function stopEmbeddedHub() {
   if (!embeddedHub) return;
   const handle = embeddedHub;
   embeddedHub = null;
-  try { await handle.hub.stop(); } catch (_) {}
-  sendHubPush({ type: 'stopped', info: getHubInfo() });
+  const generation = hubModeGeneration;
+  try { await handle.hub.stop(); } catch (error) {
+    console.log(`[hub] teardown failed: ${error.message}`);
+  }
+  if (generation === hubModeGeneration) sendHubPush({ type: 'stopped', info: getHubInfo() });
 }
 
 function ownsUsageRuntime() {
@@ -3080,7 +3064,11 @@ function retainIcloudDeviceIdentity(previous, next) {
 // below owns reconciliation and aggregation, so a temporarily absent iCloud
 // Drive never turns a last-good multi-device snapshot into zeroes.
 async function startIcloudCollector() {
-  await stopIcloudRuntime();
+  const stopped = stopIcloudRuntime();
+  const previousEpoch = icloudRuntimeEpoch;
+  await stopped;
+  // A newer sink restart or mode switch already owns the next collector.
+  if (previousEpoch !== icloudRuntimeEpoch) return;
   stopSyncCollector();
   if (process.platform !== 'darwin') return;
   const generation = hubModeGeneration;
@@ -3310,11 +3298,8 @@ function startHostStats() {
     updateDiscordRpcDisplay(stats);
     sendPush({ event: 'stats', data: { type: 'stats', reason, stats, at: new Date().toISOString() } }, { widgetProducerOwner });
   };
-  embeddedHubUnsub = embeddedHub.hub.onStats((stats, reason) => emit(stats, reason || 'hub'));
-  // Prime the renderer with the current snapshot so it isn't blank until the
-  // first collector tick lands.
-  embeddedHub.hub.getStats().then(stats => emit(stats, 'snapshot'))
-    .catch(error => console.log('[hub] snapshot failed:', error.message));
+  embeddedHubUnsub = observeHostStats(embeddedHub.hub, emit,
+    error => console.log('[hub] snapshot failed:', error.message));
 }
 
 // Detection status is about this machine's local files, so stamp the freshly
@@ -5505,6 +5490,48 @@ function exitTrayMode() {
   else ensureTray();
 }
 
+const sourceLifecycle = createSourceLifecycle({
+  generation: () => hubModeGeneration,
+  stopCloud: stopIcloudRuntime,
+  stopConsumers() {
+    stopLocalCollector();
+    stopStatsStream();
+    stopHostStats();
+    syncStatsPublication.cancel();
+  },
+  stopHost: stopEmbeddedHub,
+  createHost: createEmbeddedHost,
+  publishHost(handle) {
+    embeddedHub = handle;
+    console.log(`[hub] listening on 0.0.0.0:${handle.port}`);
+    sendHubPush({ type: 'listening', info: getHubInfo() });
+    startHostStats();
+    startHostCollector();
+  },
+  hostFailed(error) {
+    embeddedHub = null;
+    embeddedHubError = { code: error.code || 'error', message: error.message, port: normalizeHubPort(settings.hubHostPort) };
+    stopHostStats();
+    clearLatestHubStatsCache();
+    console.log(`[hub] failed on port ${embeddedHubError.port}: ${error.message}`);
+    sendHubPush({ type: 'error', info: getHubInfo() });
+  },
+  startLocal: startLocalCollector,
+  startClient() {
+    void startStatsStream({ resetSnapshot: true });
+    startSyncCollector();
+  },
+  startCloud: startIcloudCollector,
+  refreshShared() {
+    void getSyncContentRuntime().refresh();
+    void getAccountPresentationSync().refresh();
+  },
+  reconcileSubscriptions: reconcileSharedSubscriptions,
+  reportError(error) {
+    console.log(`[mode] reconciliation failed: ${error?.message || error}`);
+  }
+});
+
 function startMode() {
   getSyncContentRuntime().invalidate();
   hubModeGeneration += 1;
@@ -5512,64 +5539,9 @@ function startMode() {
   clearLatestHubStatsCache();
   fixedRangeReads.clear();
   edgeDockManualStats = null;
-  const icloudStop = stopIcloudRuntime();
-  // Tear down collectors synchronously so they can't double-run while the
-  // async reconciliation below is queued. iCloud's filesystem teardown is
-  // awaited by the mode lane before any replacement runtime is created.
-  stopLocalCollector();
-  stopStatsStream();
-  stopHostStats();
-  stopSyncCollector();
-  syncStatsPublication.cancel();
-  // Serialize the hub-side work so rapid UI events (mode change immediately
-  // followed by a port edit or secret regenerate) reconcile in order rather
-  // than racing — otherwise an in-flight start could finish with the old
-  // port/secret after the UI already advertises the new ones.
-  modeQueue = modeQueue.then(async () => {
-    await icloudStop;
-    // A prior queued mode may have created an iCloud runtime after this call's
-    // initial stop. Drain that runtime as well before applying the latest mode.
-    await stopIcloudRuntime();
-    if (settings.hubMode === 'host') {
-      await stopEmbeddedHub();
-      const handle = await startEmbeddedHub();
-      if (settings.hubMode !== 'host') {
-        await stopEmbeddedHub();
-        return;
-      }
-      if (!handle) {
-        // Hub startup or secret persistence failed. The error is already
-        // surfaced via hub:push; keep local collection available while the
-        // user resolves the startup failure.
-        startLocalCollector();
-        return;
-      }
-      startHostStats();
-      startHostCollector();
-      void getSyncContentRuntime().refresh();
-      void getAccountPresentationSync().refresh();
-      reconcileSharedSubscriptions();
-      return;
-    }
-    await stopEmbeddedHub();
-    if (settings.hubMode === 'icloud') {
-      await startIcloudCollector();
-      if (settings.hubMode === 'icloud') void reconcileSharedSubscriptions();
-      return;
-    }
-    if (effectiveHubConfig().url) {
-      startStatsStream({ resetSnapshot: true });
-      startSyncCollector();
-      void getSyncContentRuntime().refresh();
-      void getAccountPresentationSync().refresh();
-      reconcileSharedSubscriptions();
-    } else {
-      startLocalCollector();
-      reconcileSharedSubscriptions();
-    }
-  }).catch((err) => {
-    console.log(`[mode] reconciliation failed: ${err?.message || err}`);
-  });
+  embeddedHubError = null;
+  const source = settings.hubMode;
+  sourceLifecycle.select(source === 'client' && !effectiveHubConfig().url ? 'local' : source);
 }
 
 // Reconciled on every mode change, because switching into a hub adopts a
@@ -5594,6 +5566,8 @@ async function reconcileSharedSubscriptions() {
 }
 
 function restartDeviceRuntimeForMode() {
+  // An in-flight selection will construct its sink from the latest settings.
+  if (sourceLifecycle.pending) return;
   if (mode === 'local') {
     startLocalCollector();
     return;
@@ -5647,6 +5621,8 @@ function reconfigureUsageRuntimeForMode() {
 // really gone before a new one starts on the same paths.
 function stopAll() {
   disposePluginRuntime();
+  sourceLifecycle.close();
+  hubModeGeneration += 1;
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
@@ -5831,6 +5807,9 @@ function scanFullUsage() {
 }
 
 function refreshManualStats() {
+  // Capture the owner and push revision only once the destination is bound.
+  // Concurrent App and Dock callers then join the same manual refresh.
+  if (sourceLifecycle.pending) return sourceLifecycle.pending.then(refreshManualStats);
   const runtime = deviceRuntimeHandle;
   const generation = hubModeGeneration;
   if (manualStatsRefreshInFlight?.runtime === runtime && manualStatsRefreshInFlight.generation === generation) {
@@ -5865,8 +5844,12 @@ function refreshManualStats() {
 }
 
 async function fetchStats(options = {}) {
+  // A read can begin between committing the new destination and binding it.
+  // A second switch may supersede the first while the read is waiting.
+  while (sourceLifecycle.pending) await sourceLifecycle.pending;
   const requestGeneration = hubModeGeneration;
   const requestHubIdentity = currentHubStatsIdentity(settings?.hubMode === 'icloud' ? 'icloud' : 'client');
+  const retryRead = () => fetchStats({ ...options, force: false, forceHistory: false, forceSelfSync: false });
   const force = Boolean(options?.force);
   // Generic `{ force: true }` calls from settings and account forms only need
   // fresh limits. A full usage tick reads every tracked source and can take
@@ -5891,6 +5874,7 @@ async function fetchStats(options = {}) {
       && runtime === deviceRuntimeHandle && ownsUsageRuntime()) {
       await runManualDeviceRefresh(runtime, manualOptions);
     }
+    if (requestGeneration !== hubModeGeneration) return retryRead();
   }
   if (mode === 'local') {
     if (localStats) return localStats;
@@ -5900,11 +5884,13 @@ async function fetchStats(options = {}) {
   }
   if (settings.hubMode === 'host' && embeddedHub) {
     const handle = embeddedHub;
-    const stats = await handle.hub.getStats();
-    if (handle !== embeddedHub || !hubModeRequestIsCurrent(requestGeneration, 'host')) {
-      await modeQueue;
-      return fetchStats({ ...options, force: false, forceHistory: false, forceSelfSync: false });
+    let stats;
+    try {
+      stats = await handle.hub.getStats();
+    } catch (error) {
+      if (handle === embeddedHub && hubModeRequestIsCurrent(requestGeneration, 'host')) throw error;
     }
+    if (handle !== embeddedHub || !hubModeRequestIsCurrent(requestGeneration, 'host')) return retryRead();
     return injectLocalDeviceStatus(stats);
   }
   if (settings.hubMode === 'icloud') {
@@ -5926,25 +5912,18 @@ async function fetchStats(options = {}) {
     }
   }
   const url = `${hubUrl.replace(/\/$/, '')}/api/stats`;
-  const response = await fetchFromHub(url, {
-    headers: secret ? { authorization: `Bearer ${secret}` } : {},
-    signal: AbortSignal.timeout(15_000)
-  });
-  if (!response.ok) throw new Error(`Hub ${response.status}: ${(await response.text()).slice(0, 200)}`);
-  const stats = await response.json();
-  if (!hubModeRequestIsCurrent(requestGeneration, 'client', requestHubIdentity)) {
-    // The response belongs to a mode that is no longer active. Wait for the
-    // queued mode reconciliation before re-reading: Client -> Host may still
-    // be binding the embedded hub, and an immediate retry would hit its
-    // loopback URL before it is listening.
-    await modeQueue;
-    return fetchStats({
-      ...options,
-      force: false,
-      forceHistory: false,
-      forceSelfSync: false
+  let stats;
+  try {
+    const response = await fetchFromHub(url, {
+      headers: secret ? { authorization: `Bearer ${secret}` } : {},
+      signal: AbortSignal.timeout(15_000)
     });
+    if (!response.ok) throw new Error(`Hub ${response.status}: ${(await response.text()).slice(0, 200)}`);
+    stats = await response.json();
+  } catch (error) {
+    if (hubModeRequestIsCurrent(requestGeneration, 'client', requestHubIdentity)) throw error;
   }
+  if (!hubModeRequestIsCurrent(requestGeneration, 'client', requestHubIdentity)) return retryRead();
   // Publishing callers can defer the cache write until their read wins. Keep
   // the cache and published counters on the same side of the freshness check.
   const cacheHubStats = () => {
@@ -7675,7 +7654,7 @@ app.whenReady().then(() => {
         });
       }
     }
-    if (proxySettingChanged && !runtimeChange.modeStructural && settings.hubMode === 'client') {
+    if (proxySettingChanged && !runtimeChange.modeStructural && settings.hubMode === 'client' && !sourceLifecycle.pending) {
       void startStatsStream();
     }
     applySavedTraySettings(windowChange);

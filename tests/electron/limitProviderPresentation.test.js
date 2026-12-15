@@ -4851,21 +4851,6 @@ test('widget decisions follow the visible notice until a new Hub has actually re
   assert.deepEqual(received, ['adopted', 'discarded']);
 });
 
-test('switching hubs does not wait out the old hub request before starting', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const startMode = functionBody(main, 'startMode', 'reconcileSharedSubscriptions');
-  // The mode queue orders hub infrastructure so a port edit cannot finish behind
-  // the mode change that preceded it. Subscriptions are not part of that — they
-  // have a lane of their own, per hub — and awaiting them here makes the next
-  // hub's stream and collector wait out this one's 15s deadline with nothing on
-  // screen.
-  assert.doesNotMatch(startMode, /await reconcileSharedSubscriptions/);
-  assert.match(startMode, /reconcileSharedSubscriptions\(\);/);
-  // Nothing awaits it any more, so it has to keep its own failures rather than
-  // surface them as an unhandled rejection.
-  assert.match(functionBody(main, 'reconcileSharedSubscriptions', 'restartDeviceRuntimeForMode'), /\} catch \(error\) \{/);
-});
-
 test('GLM Home daily windows retain returned model names instead of the generic daily label', () => {
   const window = { kind: 'daily', label: 'arbitrary-model-name' };
   assert.equal(limitProviderHomeWindowLabel('zai', window), window.label);
