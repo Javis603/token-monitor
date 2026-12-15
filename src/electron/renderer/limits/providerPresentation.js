@@ -163,7 +163,7 @@
     return limitProviderCompactWindows(providerOrId, windows);
   }
 
-  // A provider's reshaping of one Home reading, for both Home layouts, before
+  // A provider's reshaping of one Home reading, for both Home layouts, after
   // their window pick. `helpers.windows` holds every window of the account.
   function limitProviderHomeWindow(providerOrId, window, helpers) {
     return policies[providerId(providerOrId)]?.homeWindow?.(window, helpers) ?? window;

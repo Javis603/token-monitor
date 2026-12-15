@@ -1848,9 +1848,9 @@ test('Home uses explicit billing labels so Copilot Premium and Chat stay distinc
   assert.match(homeLabel, /if \(window\?\.kind === 'billing'\) \{/);
   assert.match(homeLabel, /limitProviderHomeWindowLabel\(providerId, window\)/);
   // Hidden rows are filtered before either pick: every window for the row layout, the compact pick for the classic layouts.
-  assert.match(homeRows, /const shown = \(provider\.windows \|\| \[\]\)\s*\.filter\(/);
-  // Provider reshaping runs before either pick, so a pick sees the displayed reading.
-  assert.match(homeRows, /\.filter\([^\n]*\n\s*\.map\(\(window\) => limitProviderPresentationApi\.limitProviderHomeWindow\(provider, window,/);
+  assert.match(homeRows, /const shown = \(provider\.windows \|\| \[\]\)\.filter\(/);
+  // Provider reshaping runs after either pick, so a pick ranks the raw readings.
+  assert.match(homeRows, /limitProviderHomeWindows\(provider, shown\)\n\s*\)\.map\(\(window\) => limitProviderPresentationApi\.limitProviderHomeWindow\(provider, window,/);
   assert.match(homeRows, /limitProviderHomeWindows\(provider, shown\)/);
   assert.match(homeRows, /limitProviderCompactWindows\(provider, shown\)/);
   assert.match(homeLabel, /const label = String\(window\?\.label \|\| ''\)\.trim\(\);/);
@@ -5011,4 +5011,19 @@ test('Home shows an Antigravity 5-hour lane blocked by its spent weekly quota as
   const unavailable = { ...blocked, resetDescription: 'No five-hour reading.' };
   assert.equal(limitProviderHomeWindow('antigravity', unavailable, { ...helpers, windows: [unavailable, spent] }), unavailable);
   assert.equal(limitProviderHomeWindow('antigravity', spent, helpers), spent);
+});
+
+test('Antigravity compact Home keeps a spent weekly reset over its blocked 5-hour lane', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  const windows = [
+    { kind: 'session', label: 'Gemini 5-hour', usedPercent: 23 },
+    { kind: 'weekly', label: 'Gemini weekly', usedPercent: 27 },
+    { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, resetDescription: note },
+    { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, resetsAt: '2026-12-17T00:00:00.000Z' }
+  ];
+  // Home picks from the raw readings, then reshapes what it keeps.
+  const picked = limitProviderCompactWindows('antigravity', windows)
+    .map((window) => limitProviderHomeWindow('antigravity', window, { formatCompact: String, windows }));
+  assert.deepEqual(picked.map((window) => window.label), ['Gemini 5-hour', 'Claude/GPT weekly']);
+  assert.equal(picked[1].resetsAt, '2026-12-17T00:00:00.000Z');
 });
