@@ -103,11 +103,14 @@ function fixture(platform = 'linux') {
     recentPopoverBlur: null, suppressNextBlurHide: false,
     refreshTrayContextMenu() {}, desktopQuotaStats() {}, electronPresentationStats() {}, latestStats: null,
     normalizeCurrency() {}, compactTokenDisplayOptions() {}, formatTrayText: () => '0',
+    trayLayoutApi: require('../../src/shared/trayLayout'), trayIconSources: new WeakMap(),
     isBarsTrayIconMode: () => false, providerTrayIcons: {}, trayShowsTitle: () => platform === 'darwin',
     pickUsageTrayIconId() {}, getDefaultTrayIcon() {},
     pluginWindowActions: { hide: win => win.hide() }, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
     activateWindowAction: () => 'none',
-    rendererHiddenStatsNeeded: () => false, popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
+    ...require('../../src/electron/statsPushPolicy'),
+    isGeneratedTrayIconMode: require('../../src/shared/trayText').isGeneratedTrayIconMode,
+    popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
     restoredBounds: () => ({ width: 420, height: 660 }),
     clampZoom: value => value, applyZoomFactor() {}, ensureSettingsLoaded() {}, skipTaskbarForSettings: () => true,
     createRetainedWindow: (_electron, options) => new Window(options), WebContentsView: {},
@@ -131,6 +134,7 @@ function fixture(platform = 'linux') {
   });
   vm.runInContext([
     section('const MAIN_WINDOW_HIBERNATE_MS', 'function stopPersistBoundsTimer('),
+    section('function rendererHiddenStatsNeeded(', 'function mainWindowStatsPushWanted('),
     section('function updateTrayDisplay(', 'function recordDiagnosticEvent('),
     section('function showPopover(', 'function currentWindowToggleShortcutStatus('),
     section('function canUseNotch(', '// The dock renderer'),
@@ -348,6 +352,110 @@ test('hibernate rechecks eligibility and retains the renderer for live tray artw
   const win = fixture('win32');
   win.original.hide();
   assert.equal(win.timer(HIBERNATE_MS), undefined);
+});
+
+function iconTray(platform = 'darwin') {
+  const run = fixture(platform);
+  const { context } = run;
+  const item = context.trayLayoutApi.createTrayLayoutItem('providerIcon');
+  item.autoMode = 'recent';
+  item.source.provider = 'auto';
+  context.settings.trayContent = 'custom';
+  context.settings.trayCustomLayout = { version: 1, items: [item] };
+  context.latestStats = { localRecentUsageActivity: { provider: 'codex' } };
+  /** @type {string[]} */
+  const images = [];
+  context.getDefaultTrayIcon = () => ({ id: 'default' });
+  context.tray.setImage = (/** @type {{ id: string }} */ image) => images.push(image.id);
+  for (const id of ['app', 'codex', 'claude']) {
+    const image = { id };
+    context.providerTrayIcons[id] = image;
+    context.trayIconSources.set(image, { template: true });
+  }
+  return { ...run, item, images };
+}
+
+test('a single cached tray mark can change providers while the widget sleeps, then wake on a miss', () => {
+  const run = iconTray();
+  const { context, images, mainWindowsCreated } = run;
+  run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, null);
+  context.updateTrayDisplay();
+  context.latestStats.localRecentUsageActivity.provider = 'claude';
+  context.updateTrayDisplay();
+  context.updateTrayDisplay();
+  assert.deepEqual(images, ['codex', 'claude']);
+  assert.equal(mainWindowsCreated(), 1);
+  context.latestStats.localRecentUsageActivity.provider = 'cursor';
+  context.updateTrayDisplay();
+  assert.equal(mainWindowsCreated(), 2);
+  assert.equal(context.mainWindow.isVisible(), false);
+  context.updateTrayDisplay();
+  assert.equal(mainWindowsCreated(), 2);
+});
+
+test('the sleeping tray resolves the configured period, metric, fixed mark and app fallback', () => {
+  const run = iconTray();
+  const { context, item, images } = run;
+  run.fire(HIBERNATE_MS);
+  context.latestStats = { periods: {
+    today: { clients: { claude: 10 } },
+    month: { clients: { codex: 20 }, clientCosts: { claude: 2 } }
+  } };
+  context.updateTrayDisplay();
+  item.autoMode = 'tokens';
+  item.period = 'month';
+  context.updateTrayDisplay();
+  item.autoMode = 'cost';
+  context.updateTrayDisplay();
+  item.autoMode = 'lowestLimit';
+  item.source.provider = 'codex';
+  context.updateTrayDisplay();
+  item.icon = 'app';
+  context.updateTrayDisplay();
+  assert.deepEqual(images, ['app', 'codex', 'claude', 'codex', 'app']);
+  assert.equal(run.mainWindowsCreated(), 1);
+});
+
+test('an uncached provider waits for the next ordinary tray update after screen unlock', () => {
+  const run = iconTray();
+  const { context, powerMonitor } = run;
+  powerMonitor.emit('lock-screen');
+  context.latestStats.localRecentUsageActivity.provider = 'cursor';
+  context.updateTrayDisplay();
+  powerMonitor.emit('unlock-screen');
+  assert.equal(run.context.mainWindow, null);
+  context.updateTrayDisplay();
+  assert.equal(run.mainWindowsCreated(), 2);
+  assert.equal(context.mainWindow.isVisible(), false);
+});
+
+test('only a matching unbadged Mac template replaces the live tray renderer', () => {
+  /** @type {Array<(run: ReturnType<typeof iconTray>) => void>} */
+  const changes = [
+    ({ context }) => { context.settings.showTrayProviderBadge = true; },
+    ({ context }) => { context.settings.trayCustomLayout.items.push({ type: 'text' }); },
+    ({ context }) => { context.settings.trayContent = 'bars'; },
+    ({ context }) => { context.floatingBubbleState.collapsed = true; },
+    ({ context }) => { context.trayIconSources.set(context.providerTrayIcons.codex, { template: false }); },
+    ({ context }) => { delete context.providerTrayIcons.codex; },
+    ({ context }) => {
+      context.providerTrayIcons.custom = context.providerTrayIcons.codex;
+      context.latestStats.localRecentUsageActivity.provider = 'custom';
+    },
+    ({ item }) => { item.autoMode = 'lowestLimit'; },
+    ({ item }) => { item.type = 'plugin'; }
+  ];
+  for (const change of changes) {
+    const run = iconTray();
+    change(run);
+    run.fire(HIBERNATE_MS);
+    assert.equal(run.context.mainWindow, run.original);
+    assert.ok(run.timer(RETRY_MS));
+  }
+  const linux = iconTray('linux');
+  linux.fire(HIBERNATE_MS);
+  assert.equal(linux.context.mainWindow, linux.original);
 });
 
 test('a temporary dependent window re-arms hibernation and releases it when closed', () => {
