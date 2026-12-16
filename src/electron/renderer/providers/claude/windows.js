@@ -14,9 +14,9 @@
     // weekly the response actually has, and nothing when a bucket is absent — no
     // empty placeholder — so the scoped bar appears only while the promo is live.
     const session = windowForKind(provider, 'session');
-    if (session) windows.append(limitWindowNode(providerWindowLabel(provider, session), session, color, 0.95));
+    if (session) windows.append(limitWindowNode(providerWindowLabel(provider, session), session, color, 0.95, null, '', provider.provider));
     for (const weekly of windowsForKind(provider, 'weekly')) {
-      const node = limitWindowNode(providerWindowLabel(provider, weekly), weekly, color, 0.68);
+      const node = limitWindowNode(providerWindowLabel(provider, weekly), weekly, color, 0.68, null, '', provider.provider);
       // The all-models weekly pairs with Session in the two-column grid; a
       // model-scoped weekly (the "Fable only" promo cap) has no partner, so span
       // the full row instead of leaving a half-empty cell.

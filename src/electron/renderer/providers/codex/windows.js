@@ -19,23 +19,23 @@
       ? []
       : (provider.windows || []).filter(/** @param {any} window @returns {any} */ (window) => window?.additional === true);
     if (session) {
-      const sessionNode = limitWindowNode(providerWindowLabel(provider, session), session, color, 0.95);
+      const sessionNode = limitWindowNode(providerWindowLabel(provider, session), session, color, 0.95, null, '', provider.provider);
       if (!weekly && !monthly) sessionNode.classList.add('limit-window-wide');
       windows.append(sessionNode);
     }
     if (weekly) {
-      const weeklyNode = limitWindowNode(providerWindowLabel(provider, weekly), weekly, color, 0.68);
+      const weeklyNode = limitWindowNode(providerWindowLabel(provider, weekly), weekly, color, 0.68, null, '', provider.provider);
       if (!session && !monthly) weeklyNode.classList.add('limit-window-wide');
       windows.append(weeklyNode);
     }
     if (monthly) {
-      const monthlyNode = limitWindowNode(providerWindowLabel(provider, monthly), monthly, color, 0.68);
+      const monthlyNode = limitWindowNode(providerWindowLabel(provider, monthly), monthly, color, 0.68, null, '', provider.provider);
       monthlyNode.classList.add('limit-window-wide');
       windows.append(monthlyNode);
     }
     for (const additional of additionalWindows) {
       const additionalLabel = codexAdditionalWindowLabel(additional, additionalWindows);
-      const additionalNode = limitWindowNode(additionalLabel, { ...additional, label: '' }, color, 0.78);
+      const additionalNode = limitWindowNode(additionalLabel, { ...additional, label: '' }, color, 0.78, null, '', provider.provider);
       // Drawn from a relabelled copy, so the row is named by the pool itself.
       tagUsageItem(additionalNode, usageItems.limitUsageItemId(additional), additionalLabel);
       additionalNode.classList.add('limit-window-wide');
