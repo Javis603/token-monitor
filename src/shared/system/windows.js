@@ -65,8 +65,9 @@ function windows() {
       ranking ??= pdhQuery(['ID Process','% Processor Time','Working Set - Private','IO Read Bytes/sec','IO Write Bytes/sec','Creating Process ID','Elapsed Time']
         .map(name => '\\Process(*)\\'+name));
       const [ids,cpu,ram,read,write,parents,elapsed] = ranking.sample();
-      // Like Task Manager, a process's CPU is a share of every logical processor.
-      const processors = os.availableParallelism();
+      // Like Task Manager, a process's CPU is a share of every logical
+      // processor, not only those this app's affinity allows.
+      const processors = os.cpus().length || 1;
       const now = Date.now();
       /** @type {Map<number,number>} */
       const born = new Map();
