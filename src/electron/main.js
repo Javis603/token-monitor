@@ -537,7 +537,7 @@ let initialLimitProvidersPending = false;
 let seededClientSplitsPending = false;
 // Set by readSettings() when the one-time reset of the Home limits layout to
 // `default` changed a saved value; saved at the same point as a client split.
-let homeLimitDisplayModePending = false;
+let homeViewMigrationPending = false;
 let persistedSettingsSnapshot = null;
 let credentialStore = null;
 let openrouterSlotsMigrated = false;
@@ -1301,13 +1301,13 @@ function ensureSettingsLoaded() {
       settings.codexManagedAccounts = hydratedCodexAccounts;
     }
   }
-  // A seeded client identity split and the one-time Home limits layout reset are
+  // A seeded client identity split and the one-time Home layout migrations are
   // in-memory changes at this point. Persist them with the same
   // retry-on-next-save tolerance as the migration above, so a read-only or
   // failing settings file delays the write instead of losing the change.
-  if (seededClientSplitsPending || homeLimitDisplayModePending) {
+  if (seededClientSplitsPending || homeViewMigrationPending) {
     seededClientSplitsPending = false;
-    homeLimitDisplayModePending = false;
+    homeViewMigrationPending = false;
     saveSettings();
   }
   rendererViewState = normalizeInitialRendererViewState(settings.lastViewState, rendererViewState);
@@ -1859,7 +1859,7 @@ function readSettings() {
     }
     const view = readViewPreferences(saved, defaults);
     Object.assign(merged, view.preferences);
-    homeLimitDisplayModePending = view.homeLimitDisplayModePending;
+    homeViewMigrationPending = view.savePending;
     merged.claudeCliFallbackEnabled = parseBoolean(merged.claudeCliFallbackEnabled, true);
     merged.antigravityQuotaSource = normalizeAntigravityQuotaSource(saved.antigravityQuotaSource);
     delete merged.antigravityLocalLimitsEnabled;
@@ -7569,8 +7569,6 @@ app.whenReady().then(() => {
     const normalizedPatch = { ...patch, currency: normalizedCurrency };
     // Only the dedicated system monitor settings IPC can grant publication.
     delete normalizedPatch.systemShareTarget;
-    delete normalizedPatch.systemWidget;
-    delete normalizedPatch.systemNotch;
     delete normalizedPatch.antigravityLocalLimitsEnabled;
     // Only Cursor's explicit account lifecycle can assign manual ownership.
     delete normalizedPatch.cursorManualAccountIds;

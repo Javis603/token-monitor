@@ -3984,10 +3984,10 @@ p.settings-list-group-label { padding: 2px 0 0; }
 .notch-page-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .notch-page-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; max-width: 100%; padding: 0 10px 0 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 0.6875rem; cursor: pointer; transition: border-color 160ms ease, color 160ms ease, background 160ms ease; }
 .notch-page-chip > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.notch-page-chip :is(.view-switcher-icon, .pv-icon) { width: 14px; height: 14px; flex: 0 0 auto; opacity: .55; }
+.notch-page-chip :is(.view-switcher-icon, .pv-icon, .sm-mark) { width: 14px; height: 14px; flex: 0 0 auto; opacity: .55; }
 .notch-page-chip:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text); }
 .notch-page-chip[aria-pressed="true"] { border-color: rgba(var(--accent-rgb), .58); background: rgba(var(--accent-rgb), .1); color: var(--text); }
-.notch-page-chip[aria-pressed="true"] :is(.view-switcher-icon, .pv-icon) { opacity: 1; color: var(--accent); }
+.notch-page-chip[aria-pressed="true"] :is(.view-switcher-icon, .pv-icon, .sm-mark) { opacity: 1; color: var(--accent); }
 .notch-page-chip:disabled { opacity: .4; cursor: default; }
 .notch-page-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .theme-code-field { display: grid; gap: 6px; }
@@ -8457,6 +8457,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .view-icon-model { -webkit-mask-image: url("icons/views/model.svg"); mask-image: url("icons/views/model.svg"); }
 .view-icon-project { -webkit-mask-image: url("icons/views/project.svg"); mask-image: url("icons/views/project.svg"); }
 .view-icon-session { -webkit-mask-image: url("icons/views/session.svg"); mask-image: url("icons/views/session.svg"); }
+.view-icon-system { -webkit-mask-image: url("icons/views/system.svg"); mask-image: url("icons/views/system.svg"); }
 
 .row-icon-project { -webkit-mask-image: url("icons/views/project-row.svg"); mask-image: url("icons/views/project-row.svg"); }
 .view-icon-limits { -webkit-mask-image: url("icons/views/limits.svg"); mask-image: url("icons/views/limits.svg"); }

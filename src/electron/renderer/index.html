@@ -437,7 +437,6 @@
                     </div>
                   </div>
                   <div id="notchCustomScaleRow" class="settings-item settings-slider-item hidden"><span class="settings-item-text"><span class="slider-label" data-reset-setting="notchCustomScale"><span id="notchCustomScaleLabel" class="settings-item-title" data-i18n="settings.edgeDock.customScale">Custom size</span></span></span><input id="notchCustomScaleInput" type="range" min="75" max="150" step="5" aria-labelledby="notchCustomScaleLabel" /><span class="slider-value" aria-hidden="true"></span></div>
-                  <div class="checkbox-label settings-item"><span class="settings-item-text"><label for="monitor-notch" class="settings-item-title" data-i18n="system.system"></label></span><input type="checkbox" id="monitor-notch" data-monitor-pref="notch" disabled /></div>
                   <div class="notch-page-settings"><div class="edge-dock-composer-heading"><span id="notchPagesLabel" data-i18n="settings.notch.pages">Pages</span><span class="edge-dock-composer-heading-actions"><span class="edge-dock-composer-heading-hint" data-i18n="settings.notch.pagesHint">Drag to reorder · Click to show or hide</span><button id="resetNotchPageOrderButton" class="edge-dock-composer-reset" type="button" aria-label="Reset order" data-i18n="settings.edgeDock.reset" data-i18n-aria-label="settings.views.resetOrder" hidden>Reset</button></span></div><div id="notchPageChoices" class="notch-page-chips" role="group" aria-labelledby="notchPagesLabel"></div><p class="settings-note" data-i18n="settings.notch.pagesNote">Use the arrows to browse when space is limited.</p></div>
                   <div id="notchMoreOptionsGroup" class="settings-group cursor-account-group">
                     <button id="notchMoreOptionsToggle" class="settings-group-header cursor-settings-toggle" type="button" aria-expanded="false" aria-controls="notchMoreOptionsDetails">
@@ -457,6 +456,7 @@
                       <div id="notchComposerDetails" class="cursor-settings-details hidden" inert>
                         <div id="notchComposer" class="tray-composer" data-surface="notch"></div>
                       </div>
+                      <div id="notchSystemSummaryRow" class="settings-item settings-chip-item"><span class="settings-item-text" data-reset-setting="notchSystemSummary"><span id="notchSystemSummaryLabel" class="settings-item-title" data-i18n="settings.notch.systemSummary">System readings</span></span><div id="notchSystemSummaryChoices" class="notch-page-chips" role="group" aria-labelledby="notchSystemSummaryLabel"></div></div>
                     </div>
                   </div>
                   <div id="notchItemsComposer" class="edge-dock-composer notch-limits-composer"></div>
@@ -643,7 +643,6 @@
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showCompactTotalTokens"><label for="showCompactTotalTokensInput" class="settings-item-title" data-i18n="settings.appearance.compactTotalTokens">Show compact token total</label></span><input id="showCompactTotalTokensInput" type="checkbox" /></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="detailTokensUseCompactUnits"><label for="detailTokensUseCompactUnitsInput" class="settings-item-title" data-i18n="settings.appearance.detailCompactTokens">Compact detail tokens</label></span><input id="detailTokensUseCompactUnitsInput" type="checkbox" aria-describedby="detailTokensUseCompactUnitsNote" /><span id="detailTokensUseCompactUnitsNote" class="settings-note settings-item-desc" data-i18n="settings.appearance.detailCompactTokensNote">Use compact units in breakdown views and session details. Click any number to temporarily view the exact count.</span></div>
               <div id="compactTokenUnitsRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="compactTokenUnits"><label for="compactTokenUnitsInput" class="settings-item-title" data-i18n="settings.appearance.compactTokenUnits">Compact token units</label></span><select id="compactTokenUnitsInput"><option value="western" data-i18n="settings.appearance.compactTokenUnitsWestern">International (K/M/B)</option><option value="localized" data-i18n="settings.appearance.compactTokenUnitsLocalized">East Asian (萬/億)</option></select></div>
-              <div class="checkbox-label settings-item"><span class="settings-item-text"><label for="monitor-widget" class="settings-item-title" data-i18n="system.system"></label></span><input type="checkbox" id="monitor-widget" data-monitor-pref="widget" disabled /></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showLiveTokenRate"><label for="showLiveTokenRateInput" class="settings-item-title" data-i18n="settings.appearance.liveTokenRate">Show live token rate</label></span><input id="showLiveTokenRateInput" type="checkbox" aria-describedby="showLiveTokenRateNote" /><span id="showLiveTokenRateNote" class="settings-note settings-item-desc" data-i18n="settings.appearance.liveTokenRateNote">Show the latest generation speed in the footer. Click it to switch between tok/s and TPM.</span></div>
               <div id="liveTokenRateScopeRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="liveTokenRateScope"><label for="liveTokenRateScopeInput" class="settings-item-title" data-i18n="settings.appearance.liveTokenRateScope">Live rate scope</label></span><select id="liveTokenRateScopeInput"><option value="all" data-i18n="settings.appearance.liveTokenRateScopeAll">All devices</option><option value="device" data-i18n="settings.appearance.liveTokenRateScopeDevice">This device</option></select></div>
             </div>
@@ -1688,7 +1687,6 @@
         <button id="sessionToolNext" class="session-tool-scroll session-tool-scroll-next" type="button" disabled><span class="session-page-icon" aria-hidden="true"></span></button>
       </div>
       <div id="sessionPagerHost" class="session-pager-host hidden"></div>
-      <system-meter mode="widget" hidden></system-meter>
       <footer class="footer">
         <div id="viewSwitcher" class="view-switcher"></div>
         <div id="toolDetailFooter" class="tool-detail-footer hidden" role="group">

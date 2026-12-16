@@ -42,13 +42,13 @@
           ids: ['notchHoverActionLabel', 'notchHoverDelayRow', 'notchSummaryInput'],
           subblock: {
             toggleId: 'notchSummaryInput',
-            ids: ['notchSummaryModeInput', 'notchComposerDetails', 'notchHideSummaryInFullScreenInput']
+            ids: ['notchSummaryModeInput', 'notchComposerDetails', 'notchSystemSummaryRow', 'notchHideSummaryInFullScreenInput']
           }
         },
         {
           header: 'settings.displayModes.group.notchContent',
           selectors: ['.notch-page-settings'],
-          ids: ['notchItemsComposer', 'monitor-notch', 'notchRunningIndicatorRow', 'notchWarnColorsInput']
+          ids: ['notchItemsComposer', 'notchRunningIndicatorRow', 'notchWarnColorsInput']
         },
         {
           header: 'settings.displayModes.group.notchAppearance',

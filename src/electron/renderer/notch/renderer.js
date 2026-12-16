@@ -281,6 +281,17 @@
           parts.push(canvas);
           continue;
         }
+        if (item.type === 'system') {
+          // The reading paints itself each second; slot fitting measures it
+          // like any other field, and the slot observer refits it as it grows.
+          const block = el('span', 'notch-reading notch-system-reading');
+          block.style.font = trayTypographyApi.font(item, payload.geometry.gapWidth === 0 && payload.geometry.summaryRingSize > 0 ? 14 : 12, 500);
+          block.append(globalThis.SystemMonitor.meter('summary', item.metric));
+          const field = el('span', 'notch-summary-field');
+          field.append(globalThis.SystemMonitor.mark(item.metric), block);
+          parts.push(field);
+          continue;
+        }
         const iconProvider = item.type === 'icon' ? item.provider : item.iconProvider;
         const mark = iconProvider ? notchIcon({ ...item, provider: iconProvider }) : null;
         if (mark) mark.setAttribute('aria-label', iconProvider === 'app' ? 'Token Monitor' : providerLabel(iconProvider));
@@ -360,11 +371,6 @@
         leftContent.append(icons);
       } else leftContent.append(...allocation.left.map(index => parts[index]));
       rightContent.append(...allocation.right.map(index => parts[index]));
-      if (globalThis.SystemMonitor) {
-        const host = el('span','sm-notch-host');
-        host.append(globalThis.SystemMonitor.meter('summary'));
-        rightContent.append(host);
-      }
       for (const [key, held] of notchNumbers) {
         if (used.has(key)) continue;
         stopNotchNumber(held);

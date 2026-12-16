@@ -34,9 +34,9 @@ const catalog = {
 test('entries pair a short label, a de-duplicated title and the tab icon', () => {
   const list = entries({}, catalog, t);
   assert.deepEqual(list.map(entry => entry.id),
-    ['home', 'limits', 'sessions', 'breakdown', 'plugin:pulse/main', 'plugin:pulse/mini']);
-  assert.deepEqual(list.slice(0, 4).map(entry => [entry.label, entry.icon.name]),
-    [['Home', 'home'], ['Limits', 'limits'], ['Sessions', 'session'], ['Breakdown', 'model']]);
+    ['home', 'limits', 'sessions', 'breakdown', 'system', 'plugin:pulse/main', 'plugin:pulse/mini']);
+  assert.deepEqual(list.slice(0, 5).map(entry => [entry.label, entry.icon.name, entry.checked]),
+    [['Home', 'home', true], ['Limits', 'limits', true], ['Sessions', 'session', true], ['Breakdown', 'model', true], ['System', 'system', false]]);
   const same = list.find(entry => entry.id === 'plugin:pulse/main');
   assert.equal(same.title, 'Token Pulse', 'a view named like its plugin is not doubled');
   assert.equal(same.label, 'Token Pulse');
@@ -55,11 +55,11 @@ test('page choices hide inactive plugins and a paused catalog without erasing sa
   assert.equal(entries(settings, fixture, t)[0].id, 'plugin:pulse/main');
   for (const status of ['disabled', 'pluginsOff', 'safeMode', 'crashed', 'needsApproval', 'invalid']) {
     fixture.plugins[0].status = status;
-    assert.deepEqual(entries(settings, fixture, t).map(e => e.id), ['home', 'limits', 'sessions', 'breakdown']);
+    assert.deepEqual(entries(settings, fixture, t).map(e => e.id), ['home', 'limits', 'sessions', 'breakdown', 'system']);
   }
   fixture.plugins[0].status = 'active';
-  assert.equal(entries({ ...settings, pluginsEnabled: false }, fixture, t).length, 4);
-  assert.equal(entries(settings, { ...fixture, enabled: false }, t).length, 4);
+  assert.equal(entries({ ...settings, pluginsEnabled: false }, fixture, t).length, 5);
+  assert.equal(entries(settings, { ...fixture, enabled: false }, t).length, 5);
   const restored = entries(settings, fixture, t);
   assert.equal(restored[0].id, 'plugin:pulse/main'); assert.equal(restored[0].checked, true);
   assert.equal(JSON.stringify({ settings, fixture }), saved);
@@ -84,7 +84,7 @@ test('chips toggle through click, restore state on failure and keep focus', asyn
   };
   render(options);
   const chip = id => container.querySelectorAll('button').find(node => node.dataset.page === id);
-  assert.equal(container.querySelectorAll('button').length, 6);
+  assert.equal(container.querySelectorAll('button').length, 7);
   assert.equal(chip('home').children[0].className, 'view-switcher-icon view-icon-home');
   assert.equal(chip('home').children[1].textContent, 'Home');
   assert.equal(chip('home').attributes['aria-pressed'], 'true');

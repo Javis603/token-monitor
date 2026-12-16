@@ -79,10 +79,6 @@ system-meter .sm-process img,system-meter .sm-process-fallback { width:15px; hei
 .sm-strip { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:center; gap:3px; font-size:12px; }
 .sm-item { display:flex; align-items:center; flex-direction:column; justify-content:center; gap:5px; white-space:nowrap; }
 system-meter { display:block; min-width:0; }
-system-meter:is([mode=widget],[mode=notch]) { flex:none; padding:7px 0; border-top:1px solid var(--sm-line); }
-system-meter .sm-strip { font-size:10px; }
-system-meter .sm-strip svg { width:15px; height:15px; }
-system-meter[mode=notch] { color:var(--notch-ink); padding-bottom:0; }
 system-meter[mode=rail] { display:flex; flex-direction:column; align-items:center; gap:inherit; }
 .edge-dock-mark.sm-rail-mark { background:none; }
 system-meter[mode=rail][data-key=sysFleet] > svg { width:24px; height:24px; }
@@ -109,13 +105,18 @@ system-meter .sm-tip { visibility:hidden; }
   #systemPane .sm-focus { grid-template-columns:minmax(0,1fr); }
 
 }
-.sm-notch-host:has(system-meter[hidden]), .shell.settings-open system-meter[mode=widget] { display:none; }
-system-meter[mode=summary] { display:inline-flex; align-items:center; gap:4px; font-size:11px; color:var(--notch-ink); }
-system-meter[mode=summary] span { min-width:29px; }
-system-meter[mode=summary] svg { width:14px; height:14px; }
+/* A monochrome metric mark beside text, sized by its row. */
+.sm-mark { display:inline-grid; place-items:center; flex:none; width:14px; height:14px; }
+.sm-mark svg { width:100%; height:100%; }
+/* Home: the Limits module's columns and meters, with an icon mark per row. */
+.home-module-system system-meter { display:grid; grid-template-columns:10px fit-content(40%) minmax(28px,1fr) auto; column-gap:8px; row-gap:7px; }
+.home-module-system .sm-mark { width:10px; height:10px; color:var(--readable-muted); }
+.home-module-system .home-limit-track { grid-column:3; }
+.home-module-system .home-list-value { grid-column:4; text-align:right; }
+.home-module-system .sm-home-rates .sm-rate-in { grid-column:3; justify-self:end; }
+/* Fixed digits so a changing reading cannot resize the collapsed Notch each second. */
+system-meter[mode=summary] { display:inline-block; min-width:3.2ch; text-align:right; }
 .edge-dock-card:has(system-meter) { overflow-y:auto; scrollbar-width:none; }
-system-meter button.sm-item { background:none; border:none; padding:3px 0; border-radius:6px; cursor:pointer; color:inherit; font:inherit; }
-system-meter button.sm-item:is(:hover,:focus-visible) { background:var(--sm-line); }
 .sm-peer .sm-between { gap:10px; min-width:0; }
 .sm-peer .sm-between b { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 .sm-peer .sm-between b { font-size:15px; }

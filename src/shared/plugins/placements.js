@@ -14,10 +14,12 @@
   const HOME_PREFIX = 'plugin:';
   // Storage bound: 64 plugins × 16 views. Visible capacity is geometry-driven.
   const MAX_NOTCH_PAGES = 1024;
-  const NOTCH_BUILTIN_PAGES = Object.freeze(['home', 'limits', 'sessions', 'breakdown']);
+  const NOTCH_BUILTIN_PAGES = Object.freeze(['home', 'limits', 'sessions', 'breakdown', 'system']);
+  // System readings sample the machine while shown, so their page is opt-in.
+  const DEFAULT_NOTCH_BUILTIN_PAGES = Object.freeze(NOTCH_BUILTIN_PAGES.filter(page => page !== 'system'));
 
   function normalizeNotchBuiltinPages(value) {
-    return Array.isArray(value) ? NOTCH_BUILTIN_PAGES.filter(page => value.includes(page)) : [...NOTCH_BUILTIN_PAGES];
+    return Array.isArray(value) ? NOTCH_BUILTIN_PAGES.filter(page => value.includes(page)) : [...DEFAULT_NOTCH_BUILTIN_PAGES];
   }
 
   // Ordering is separate from visibility so hiding/disabling a page retains its slot.
@@ -119,6 +121,7 @@
     normalizeContentSelections,
     HOME_PREFIX,
     MAX_NOTCH_PAGES,
+    DEFAULT_NOTCH_BUILTIN_PAGES,
     NOTCH_BUILTIN_PAGES,
     normalizeNotchBuiltinPages,
     normalizeNotchPageOrder,

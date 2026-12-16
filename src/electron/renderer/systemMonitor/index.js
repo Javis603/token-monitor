@@ -264,11 +264,11 @@
     }
     return box;
   }
-  function strip(row,small,interactive=false) {
+  function strip(row,small) {
     const line = el('div','sm-strip');
     for (const k of keys) {
       const [,field,,,,a] = metrics[k];
-      const item = interactive ? button('sm-item','',()=>api.openSystemMetric(k)) : el('div','sm-item');
+      const item = el('div','sm-item');
       item.ariaLabel = label(k)+(a?' · '+t(a):'');
       item.append(icon(k),el('span','',fmt(field,row[field],small)));
       line.append(item);
@@ -417,24 +417,106 @@
       if (focusPanel) previous.querySelector('.sm-focus')?.replaceWith(focusPanel);
     }
   }
+  // Home and the Notch page reuse their surface's own rows and meters; only
+  // the readings change each second, so the markup is built once and updated.
+  const usageKeys = ['sysCpu','sysRam','sysGpu'];
+  const percentOf = (key,row) => key==='sysRam' ? row.ram/row.total*100 : row[metrics[key][1]];
+  const clampPercent = n => Number.isFinite(n) ? Math.min(100,Math.max(0,n)) : 0;
+  function gib(n) {
+    return Number.isFinite(n) ? (n/2**30).toFixed(1)+' GiB' : '—';
+  }
+  function setText(node,text) {
+    if (node.textContent!==text) node.textContent=text;
+  }
+  function homeRows(node) {
+    const rows = [];
+    for (const key of usageKeys) {
+      const line = el('div','home-limit-window sm-home-row');
+      line.dataset.key = key;
+      const track = el('div','home-limit-track');
+      track.append(el('span','home-limit-meter'),el('span','home-limit-fill'),el('span','home-limit-tip'));
+      line.append(mark(key),el('span','home-list-name',label(key)),track,el('span','home-list-value'));
+      rows.push(line);
+    }
+    for (const key of ['sysNet','sysDisk']) {
+      const line = el('div','home-limit-window sm-home-row sm-home-rates');
+      line.dataset.key = key;
+      line.append(mark(key),el('span','home-list-name',label(key)),el('span','home-list-value sm-rate-in'),el('span','home-list-value sm-rate-out'));
+      rows.push(line);
+    }
+    node.replaceChildren(...rows);
+  }
+  function paintHome(node,row) {
+    // Labels are built once per language; the page can set it after a meter connects.
+    if (node.childElementCount!==usageKeys.length+2 || node.dataset.lang!==document.documentElement.lang) {
+      homeRows(node);
+      node.dataset.lang=document.documentElement.lang;
+    }
+    for (const line of node.children) {
+      const key = line.dataset.key, [,field,,,other,a,b] = metrics[key];
+      if (usageKeys.includes(key)) {
+        line.querySelector('.home-limit-track').style.setProperty('--home-limit-fill',clampPercent(percentOf(key,row))+'%');
+        setText(line.querySelector('.home-list-value'),key==='sysRam' ? gib(row.ram) : fmt(field,row[field]));
+      } else {
+        setText(line.querySelector('.sm-rate-in'),(key==='sysNet'?'↓ ':t(a)+' ')+fmt(field,row[field]));
+        setText(line.querySelector('.sm-rate-out'),(key==='sysNet'?'↑ ':t(b)+' ')+fmt(other,row[other]));
+      }
+    }
+  }
+  function pageParts(node) {
+    const head = el('div','notch-breakdown-head notch-system-head');
+    const stats = el('div','notch-system-stats');
+    for (const key of usageKeys) {
+      const stat = el('div','notch-system-stat');
+      stat.dataset.key = key;
+      const bar = el('span','notch-system-bar');
+      bar.append(el('i'));
+      stat.append(el('span','notch-system-value total-number'),el('span','notch-breakdown-label',label(key)),bar);
+      stats.append(stat);
+    }
+    head.append(stats);
+    const columns = el('div','notch-breakdown-columns');
+    const column = (key,rows) => {
+      const section = el('section','notch-breakdown-column');
+      section.setAttribute('aria-label',label(key));
+      const heading = el('div','notch-breakdown-column-head');
+      heading.append(el('h3','notch-breakdown-label',label(key)));
+      const list = el('div','notch-rank notch-system-rates');
+      list.setAttribute('role','list');
+      for (const [field,name,arrow] of rows) {
+        const line = el('div','notch-rank-row');
+        line.setAttribute('role','listitem');
+        line.dataset.field = field;
+        line.append(el('span','notch-system-arrow',arrow),el('span','notch-rank-name',t(name)),el('span','notch-rank-tokens row-value'));
+        list.append(line);
+      }
+      section.append(heading,list);
+      return section;
+    };
+    const rule = el('div','notch-rule');
+    rule.setAttribute('aria-hidden','true');
+    columns.append(column('sysNet',[['rx','down','↓'],['tx','up','↑']]),rule,column('sysDisk',[['read','read','↓'],['write','write','↑']]));
+    node.replaceChildren(head,columns);
+  }
+  function paintPage(node,row) {
+    if (!node.querySelector('.notch-system-head') || node.dataset.lang!==document.documentElement.lang) {
+      pageParts(node);
+      node.dataset.lang=document.documentElement.lang;
+    }
+    for (const stat of node.querySelectorAll('.notch-system-stat')) {
+      const key = stat.dataset.key, field = metrics[key][1];
+      setText(stat.querySelector('.notch-system-value'),key==='sysRam' ? fmt('cpu',percentOf(key,row)) : fmt(field,row[field]));
+      stat.style.setProperty('--notch-system-fill',clampPercent(percentOf(key,row))+'%');
+    }
+    for (const line of node.querySelectorAll('.notch-rank-row')) setText(line.querySelector('.row-value'),fmt(line.dataset.field,row[line.dataset.field]));
+  }
   function paintMeter(node) {
     const key = node.dataset.key, mode = node.getAttribute('mode');
     const row = snapshot.local;
-    if (mode==='widget'||mode==='notch') {
-      node.hidden = !prefs[mode];
-      if (!node.hidden) {
-        const next = strip(row,true,mode==='widget');
-        const old = node.querySelectorAll('.sm-item span');
-        if (old.length===keys.length) next.querySelectorAll('.sm-item span').forEach((item,i)=>{
-          if (old[i].textContent!==item.textContent) old[i].textContent=item.textContent;
-        });
-        else node.replaceChildren(next);
-      }
-      return;
-    }
+    if (mode==='home') return paintHome(node,row);
+    if (mode==='page') return paintPage(node,row);
     if (mode==='summary') {
-      node.hidden = !prefs.notch;
-      if (!node.hidden) node.replaceChildren(icon('sysCpu'),el('span','',fmt('cpu',row.cpu)),icon('sysRam'),el('span','',fmt('ram',row.ram,true)));
+      setText(node,key==='sysRam' ? fmt('cpu',percentOf(key,row)) : fmt(metrics[key][1],row[metrics[key][1]]));
       return;
     }
     if (mode==='bubble') {
@@ -467,15 +549,11 @@
     if (enabled) dashboardView();
     for (const node of meters) paintMeter(node);
   }
-  function wanted(node) {
-    const mode = node.getAttribute('mode');
-    return mode==='summary'?prefs.notch:mode==='widget'||mode==='notch'?prefs[mode]:true;
-  }
   async function refresh() {
     clearTimeout(timer);
     timer = undefined;
     if (busy || document.hidden || surfaceHidden) return;
-    const visible = [...meters].filter(wanted);
+    const visible = [...meters];
     if ((!enabled || paused) && !visible.length) return;
     busy = true;
     try {
@@ -495,7 +573,7 @@
         }
         if (enabled && rank) panel.update(next);
         snapshot=next;
-        prefs={widget:next.widget,notch:next.notch,share:next.share,connected:next.connected};
+        prefs={share:next.share,connected:next.connected};
         for (const row of next.history) record(row);
         record(next.local);
         for (const row of next.remote) record(row);
@@ -526,7 +604,6 @@
   function preferences(p) {
     prefs=p||{};
     syncControls(prefs);
-    for (const node of meters) node.hidden=!wanted(node);
     refresh();
   }
   class SystemMeter extends HTMLElement {
@@ -536,7 +613,6 @@
         return;
       }
       meters.add(this);
-      this.hidden=!wanted(this);
       if (snapshot) paintMeter(this);
       if (!busy && (!timer || this.getAttribute('mode')==='bubble')) queueMicrotask(refresh);
     }
@@ -544,7 +620,15 @@
       meters.delete(this);
     }
   }
+  // A monochrome metric mark for rows and summaries that sit beside text.
+  function mark(key) {
+    const node = el('span','sm-mark');
+    node.append(icon(key,true));
+    return node;
+  }
+  const summaryKeys = {cpu:'sysCpu',ram:'sysRam',gpu:'sysGpu'};
   window.SystemMonitor = {label,icon,
+    mark(metric) { return mark(summaryKeys[metric] || metric); },
     focus(key,id) {
       scope='all';
       if (keys.includes(key)) panel.select(key);
@@ -557,6 +641,7 @@
     },
     visibility(hidden) { surfaceHidden=hidden; syncVisibility(); },
     meter(mode,key='sysCpu',ringNode) {
+      key = summaryKeys[key] || key;
       const node = document.createElement('system-meter');
       node.setAttribute('mode',mode);
       node.dataset.domIsland = mode+'-'+key;

@@ -402,6 +402,15 @@ html:not(.notch-black) .is-notch-attached .notch-panel :is(.notch-week-dates .is
 .notch-rank-name { font: 500 12px/1 var(--notch-display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .notch-rank-tokens { font-size: 12px; line-height: 1.15; font-variant-numeric: normal; text-align: right; }
 .notch-rank-share { font-size: 10px; color: var(--notch-dim); text-align: right; }
+.notch-system-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 22px; width: 100%; }
+.notch-system-stat { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 8px; row-gap: 6px; min-width: 0; }
+.notch-system-value { font-size: 22px; line-height: 1; font-variant-numeric: tabular-nums; }
+.notch-system-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--notch-fill); overflow: hidden; }
+.notch-system-bar i { display: block; width: var(--notch-system-fill, 0%); height: 100%; border-radius: inherit; background: var(--notch-ink); transition: width .4s ease; }
+.notch-system-rates .notch-rank-row { grid-template-columns: 13px minmax(0, 1fr) auto; }
+.notch-system-arrow { justify-self: center; font-size: 11px; color: var(--notch-dim); }
+.notch-system-reading { color: var(--notch-ink); }
+.notch-summary-field > .sm-mark { color: var(--notch-ink); }
 
 .notch-panel.is-reduced-motion *, .notch-panel.is-reduced-motion *::before { animation: none !important; transition: none !important; }
 

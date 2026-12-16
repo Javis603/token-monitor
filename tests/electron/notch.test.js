@@ -3039,7 +3039,7 @@ test('the swipe switch stays visible and follows its saved value in both hover m
   const context = vm.createContext({
     state, els: { edgeDockInput: {}, notchShapeInputs: [], notchHoverActionInputs: [], notchSwipeGesturesInput: input },
     NOTCH_HOVER_DELAY_DEFAULT_MS: 0, edgeDockAvailable: () => false,
-    renderNotchPageChoices() {}, syncDockSizeControls() {}, syncNotchSummaryMode() {}, notchItemsComposer: null
+    renderNotchPageChoices() {}, renderNotchSystemSummaryChoices() {}, syncDockSizeControls() {}, syncNotchSummaryMode() {}, notchItemsComposer: null
   });
   for (const mode of ['peek', 'open']) {
     for (const enabled of [true, false]) {

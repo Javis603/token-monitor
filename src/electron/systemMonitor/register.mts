@@ -8,7 +8,7 @@ import { processIcons } from './processIcons.mts';
 import { samplerClient } from './samplerClient.mts';
 
 type Host = {
-  settings(): { systemWidget?: boolean; systemNotch?: boolean; systemShareTarget?: string | null };
+  settings(): { systemShareTarget?: string | null };
   save(): boolean;
   hub(): { url: string | null; secret: string };
   device(): string;
@@ -39,7 +39,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   }
   function prefs() {
     const {share,url,secret} = config();
-    return {share,connected:Boolean(url && secret),widget:deps.settings().systemWidget === true,notch:deps.settings().systemNotch === true};
+    return {share,connected:Boolean(url && secret)};
   }
   const service = monitor.createMonitor(config,deps.transport,() => sampler);
   service.configure();
@@ -52,13 +52,10 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     if (request?.change) {
       if (source !== widget || typeof request.value !== 'boolean') return null;
       const settings = deps.settings();
-      if (request.change === 'share') {
-        const {url,secret} = deps.hub();
-        if (request.value && (!url || !secret)) return null;
-        settings.systemShareTarget = request.value && url ? target(url,deps.device()) : null;
-      } else if (request.change === 'widget') settings.systemWidget = request.value;
-      else if (request.change === 'notch') settings.systemNotch = request.value;
-      else return null;
+      if (request.change !== 'share') return null;
+      const {url,secret} = deps.hub();
+      if (request.value && (!url || !secret)) return null;
+      settings.systemShareTarget = request.value && url ? target(url,deps.device()) : null;
       if (!deps.save()) return null;
       service.configure();
       const saved = prefs();

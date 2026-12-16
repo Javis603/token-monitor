@@ -58,6 +58,7 @@ Sources:
   - views/message.svg: message-square
   - views/trends.svg: chart-no-axes-combined
   - views/model.svg: atom
+  - views/system.svg: cpu (copied from upstream commit `149eba0aea48178a5ab1efe2c701de1da94f4be8`)
   - views/tool.svg: bot
   - views/status.svg: activity
   - devices/laptop.svg: laptop
