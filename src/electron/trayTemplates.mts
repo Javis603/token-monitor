@@ -3,10 +3,11 @@ import type { NativeImage } from 'electron';
 import catalog from '../shared/clientCatalog.js';
 import limits from '../shared/limits/providers.js';
 import credentials from '../shared/credentialStore.js';
+import trayIcons from './renderer/trayProviderIcons.js';
 
 // Cache only standalone built-in marks. A generated frame can contain
 // account information, and plugin artwork can change independently of the app.
-const ids = new Set(['app', ...catalog.CLIENT_IDS, ...limits.LIMIT_PROVIDER_IDS]);
+const ids = new Set(['app', ...catalog.CLIENT_IDS, ...limits.LIMIT_PROVIDER_IDS, ...trayIcons.TRAY_ICON_VARIANT_IDS]);
 type Mark = Pick<NativeImage, 'getSize' | 'toBitmap' | 'isTemplateImage'>;
 type Bitmaps = Record<string, string>;
 

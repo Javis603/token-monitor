@@ -1217,15 +1217,19 @@ function cachedTrayLayoutIcon() {
 
 let trayTemplates = null;
 
+function loadTrayTemplates() {
+  trayTemplates = createTrayTemplates(path.join(app.getPath('userData'), 'tray-templates.json'), appVersion(), DARWIN_TRAY_ICON_HEIGHT);
+  return trayTemplates.read();
+}
+
 function canStartInTray() {
   if (process.platform !== 'darwin' || !settings.trayMode || !shouldCreateTray(settings)) return false;
   if (settings.trayContent === 'icon') return true;
   const provider = trayTemplateProvider();
   if (!provider) return false;
-  const size = DARWIN_TRAY_ICON_HEIGHT;
-  trayTemplates = createTrayTemplates(path.join(app.getPath('userData'), 'tray-templates.json'), appVersion(), size);
-  const marks = trayTemplates.read();
+  const marks = loadTrayTemplates();
   if (!Object.hasOwn(marks, provider)) return false;
+  const size = DARWIN_TRAY_ICON_HEIGHT;
   for (const [id, data] of Object.entries(marks)) {
     const icon = nativeImage.createFromBitmap(Buffer.from(data, 'base64'), { width: size, height: size });
     icon.setTemplateImage(true);
@@ -7956,7 +7960,11 @@ app.whenReady().then(() => {
     }
     // A badge change can overtake the async rasterization. Both the source
     // delivery and the current settings must describe unbadged templates.
-    if (unbadged === true && icons.app && trayTemplates && trayTemplateProvider()) trayTemplates.save(providerTrayIcons);
+    if (unbadged === true && icons.app && trayTemplateProvider()) {
+      // A layout enabled after launch can receive the app mark before stats.
+      if (!trayTemplates) loadTrayTemplates();
+      trayTemplates.save(providerTrayIcons);
+    }
     updateTrayDisplay();
     return true;
   });

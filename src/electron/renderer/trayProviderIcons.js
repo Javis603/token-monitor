@@ -139,6 +139,7 @@
   }
 
   return {
+    TRAY_ICON_VARIANT_IDS: Object.keys(VARIANT_ICON_FILES),
     createTrayProviderIconDeliveryGuard,
     isFlatInkPixels,
     trayProviderIconDemand,
