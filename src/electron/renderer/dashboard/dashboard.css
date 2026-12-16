@@ -271,11 +271,13 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 }
 
 .dash-header-center {
-  -webkit-app-region: no-drag;
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+.dash-header-center > :not(.is-off) {
+  -webkit-app-region: no-drag;
 }
 .dash-period-seg {
   min-width: 0;

@@ -75,7 +75,7 @@ select.tm-ui-select {
   min-height: 28px;
 }
 .tm-ui-button { min-height: 28px; padding: 5px 9px; }
-.tm-ui-search { min-height: 28px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: rgba(var(--overlay-rgb), .06); }
+.tm-ui-search { height: 28px; min-height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--pv-radius, 8px); background: rgba(var(--overlay-rgb), .06); }
 .tm-ui-toolbar > .tm-ui-select + .select-control-trigger {
   width: auto;
   max-width: 100%;
