@@ -172,6 +172,38 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 }
 /* The focused ring's hover glow is shared with the limit meters (styles.css). */
 
+/* Provider cells carry a state line under the figure, so the ring gives up a
+   few pixels to keep the cell inside its fixed 70px height. */
+.edge-dock-cell[data-counts="yes"] { gap: 4px; }
+.edge-dock-cell[data-counts="yes"] .edge-dock-ring { width: 36px; height: 36px; }
+.edge-dock-cell-counts {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 10px;
+  font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.edge-dock-cell-count { display: inline-flex; align-items: center; gap: 2px; }
+.edge-dock-cell-count svg {
+  width: 8px;
+  height: 8px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.edge-dock-cell-count.is-waiting { color: var(--orange); }
+.edge-dock-cell-count.is-running { color: var(--text); }
+.edge-dock-cell-count.is-running svg { animation: edge-dock-running-spin 1400ms linear infinite; }
+.edge-dock-cell-count.is-done { color: var(--success); }
+html.edge-dock-reduced-motion .edge-dock-cell-count.is-running svg { animation: none; }
+
 .edge-dock-ring {
   position: relative;
   width: 42px;

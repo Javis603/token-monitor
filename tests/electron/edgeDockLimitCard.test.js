@@ -3778,6 +3778,8 @@ test('rail quota rings preserve the selected vendor color against either glass t
         ring.style.setProperty('--ring-color', color);
         return ring;
       },
+      providerDoneCount: () => 0,
+      stateCountsNode: () => new FakeElement('span'),
       providerLabel: id => id
     });
     assert.equal(cell.children[0].style['--ring-color'], selected);

@@ -1032,7 +1032,9 @@ function providerCellNode(cell) {
   value.dataset.severity = (hasCreditsAmount || unlimited) && (severitySource === null || severitySource === undefined)
     ? 'ok'
     : displaySeverity(severitySource);
-  node.append(ringNode(cell.remainingPercent, color, markNode(cell.provider, null, false, { limit: true })), value);
+  node.dataset.counts = 'yes';
+  node.append(ringNode(cell.remainingPercent, color, markNode(cell.provider, null, false, { limit: true })), value,
+    stateCountsNode(running, waiting, providerDoneCount(cell.sessions)));
   // The spinner is decorative and carries no text, so the state it announces is
   // spoken here instead, from the same reading it is drawn from.
   const spoken = [providerLabel(cell.provider), unlimited || value.textContent];
@@ -1040,6 +1042,39 @@ function providerCellNode(cell) {
   if (waiting > 0) spoken.push(t('edgeDock.waitingCount', { count: waiting }));
   node.setAttribute('aria-label', spoken.join(' '));
   return node;
+}
+
+// Sessions that finished their turn and are still inside the "recently ended"
+// window; the same reading the card's "Terminou" group draws from.
+function providerDoneCount(sessions) {
+  return presentation.sessionMembers(sessions).filter(row => presentation.sessionActivityState(row) === 'ended').length;
+}
+
+const COUNT_GLYPHS = Object.freeze({
+  waiting: 'M4 2.5v7M8 2.5v7',
+  running: 'M6 1.5a4.5 4.5 0 1 0 4.5 4.5',
+  done: 'M2 6.5l2.8 2.8L10 3.5'
+});
+
+// One line under each provider's figure: how many sessions need the user, are
+// running, or just finished. Always present, so the cell keeps one height whether
+// or not anything is happening. Each count is drawn only when it is non-zero.
+function stateCountsNode(running, waiting, done) {
+  const row = el('span', 'edge-dock-cell-counts');
+  row.setAttribute('aria-hidden', 'true');
+  for (const [kind, count] of [['waiting', waiting], ['running', running], ['done', done]]) {
+    if (!count) continue;
+    const item = el('span', `edge-dock-cell-count is-${kind}`);
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 12 12');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', COUNT_GLYPHS[kind]);
+    svg.append(path);
+    item.append(svg, el('span', '', count));
+    row.append(item);
+  }
+  return row;
 }
 
 function formatRate(rate) {
