@@ -91,10 +91,12 @@ export function processIcons(electron: typeof import('electron')) {
   function identity(pid: number, name?: string) {
     try { return apps?.identity(pid,name); } catch { return; }
   }
+  // '' is a definitive miss, so the Dashboard moves on to other rows;
+  // undefined means the artwork is still loading.
   function lookup(row: {pid:number; name?:string}) {
     const key = identity(row.pid,row.name)?.key;
-    if (!key) return;
-    if (icons.has(key)) return icons.get(key) || undefined;
+    if (!key) return '';
+    if (icons.has(key)) return icons.get(key) || '';
     if (!pending.has(key) && pending.size<12) {
       pending.add(key);
       if (pending.size===1) setImmediate(loadNext);
@@ -103,7 +105,7 @@ export function processIcons(electron: typeof import('electron')) {
   function decorate<T extends {pid:number; name?:string}>(rows: T[]) {
     return rows.map(row=>{
       const icon = lookup(row);
-      return icon ? {...row,icon} : row;
+      return icon === undefined ? row : {...row,icon};
     });
   }
   return {

@@ -17,6 +17,10 @@ function windows() {
   // within a second, which tells a same-named process on a reused PID apart.
   /** @type {Map<number, {name:string, start:number|undefined, born:number|undefined}>} */
   let starts = new Map();
+  // When one of several same-named processes exits, PDH renumbers the
+  // instances; a renumbered instance's first rate uses another process's base.
+  /** @type {Map<string,number>} */
+  let owners = new Map();
   /** @param {Map<string,number>} map */
   const sum = map => map.size ? [...map.values()].reduce((a,b) => a+b,0) : undefined;
   return {
@@ -65,11 +69,15 @@ function windows() {
       const born = new Map();
       // Without GPU Engine counters per-process GPU is unknown, not zero.
       const gpuKnown = processGpu.size > 0;
+      const previous = owners;
+      owners = new Map(ids);
       const rows = [...ids].filter(([key,pid]) => pid > 0 && key !== '_Total').map(([key,pid]) => {
         const age = elapsed.get(key);
         if (age !== undefined) born.set(pid, now-age*1000);
+        const moved = previous.has(key) && previous.get(key) !== pid;
         return { pid, ppid:parents.get(key), name:key.replace(/#\d+$/,''), ram:ram.get(key),
-          rates:{ cpu:cpu.get(key), gpu:gpuKnown ? processGpu.get(pid) ?? 0 : undefined, read:read.get(key), write:write.get(key) } };
+          rates:{ cpu:moved ? undefined : cpu.get(key), gpu:gpuKnown ? processGpu.get(pid) ?? 0 : undefined,
+            read:moved ? undefined : read.get(key), write:moved ? undefined : write.get(key) } };
       });
       const unknown = new Set(rows.filter(row => {
         const known = starts.get(row.pid), at = born.get(row.pid);
@@ -89,7 +97,7 @@ function windows() {
       starts = next;
       return rows;
     },
-    stopRanking() { ranking?.close(); ranking = undefined; starts = new Map(); },
+    stopRanking() { ranking?.close(); ranking = undefined; starts = new Map(); owners = new Map(); },
     close() { meters.close(); ranking?.close(); }
   };
 }

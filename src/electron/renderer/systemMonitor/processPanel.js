@@ -74,7 +74,8 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       history.record(next.local.at,processes,apps);
       dirty=true;
     }
-    for (const task of next.icons || []) if (task.icon) {
+    // An empty icon is a definitive miss; record it so requests move on.
+    for (const task of next.icons || []) if (typeof task.icon==='string') {
       icons.set(identity(task),task.icon);
       dirty=true;
     }
