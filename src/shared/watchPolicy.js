@@ -763,9 +763,47 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-(?:wal|shm)$/, ''))));
   // Magpie's config directory also holds quotas, routing logs, and plugins; watch only the ledger file itself.
-  const magpieFileName = (name) => (options.platform || process.platform) === 'win32' ? name.toLowerCase() : name;
+  const magpiePlatform = options.platform || process.platform;
+  const magpieFileName = (name) => magpiePlatform === 'win32' ? name.toLowerCase() : name;
   const magpieUsageNames = new Set((rootsByClient.magpie || []).map((entry) => magpieFileName(path.basename(entry.sourcePath || 'usage.jsonl'))));
-  bound('magpie', candidates.magpie || [], directChildOnly((name) => magpieUsageNames.has(magpieFileName(name))));
+  // A configured spelling that differs only in case (USAGE.JSONL for an
+  // on-disk usage.jsonl) is the same file on a case-insensitive volume — the
+  // default on macOS — and must stay watched there. Probe the filesystem
+  // rather than assume: a case-sensitive macOS volume keeps exact matching
+  // (the configured spelling either stats to a different file or not at
+  // all), and Windows keeps the pure name fold above without any I/O.
+  // Folding is admitted only when both spellings stat to the same file, so
+  // genuinely distinct case-variant siblings never merge. The probe runs
+  // only for darwin: options.platform can simulate another platform on this
+  // host, and the host filesystem must not leak into that simulation.
+  const magpieCaseFoldedNames = new Map();
+  for (const dir of magpiePlatform === 'darwin' ? new Set(candidates.magpie || []) : []) {
+    const folded = new Set();
+    for (const entry of rootsByClient.magpie || []) {
+      if (path.dirname(entry.sourcePath || '') !== dir) continue;
+      const configured = path.basename(entry.sourcePath || 'usage.jsonl');
+      let configuredStat;
+      try { configuredStat = fs.statSync(entry.sourcePath); } catch (_) { continue; }
+      let children;
+      try { children = fs.readdirSync(dir); } catch (_) { continue; }
+      for (const child of children) {
+        if (child === configured || child.toLowerCase() !== configured.toLowerCase()) continue;
+        try {
+          const childStat = fs.statSync(path.join(dir, child));
+          if (childStat.dev === configuredStat.dev && childStat.ino === configuredStat.ino) {
+            folded.add(child.toLowerCase());
+          }
+        } catch (_) { /* vanished between readdir and stat */ }
+      }
+    }
+    if (folded.size > 0) magpieCaseFoldedNames.set(canonicalRoot(dir), folded);
+  }
+  bound('magpie', candidates.magpie || [], (parts, resolved) => {
+    if (parts.length > 1) return true;
+    if (magpieUsageNames.has(magpieFileName(parts[0]))) return false;
+    const folded = magpieCaseFoldedNames.get(canonicalRoot(path.dirname(resolved)));
+    return !(folded && folded.has(parts[0].toLowerCase()));
+  });
   bound('unsloth', candidates.unsloth || [], directChildOnly((name) => UNSLOTH_DB_WATCH_PATTERN.test(name)));
   bound('devin', sourceRoots('devin', 'devin-cli-db'), (parts) => {
     if (parts[0] === 'sessions') {

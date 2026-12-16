@@ -86,6 +86,38 @@ test('Magpie watches case-variant ledger names on Windows only', () => {
   }
 });
 
+// macOS volumes are case-insensitive by default: a configured USAGE.JSONL and
+// an on-disk usage.jsonl are one file there, so the ledger must stay watched.
+// On a case-sensitive volume the probe sees distinct (or missing) files and
+// exact matching is preserved.
+test('Magpie watches a case-variant ledger spelling when the filesystem resolves both to one file', { skip: process.platform !== 'darwin' }, () => {
+  const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-magpie-darwin-case-'));
+  try {
+    const file = path.join(home, 'usage.jsonl');
+    fs.writeFileSync(file, '');
+    const variant = path.join(home, 'USAGE.JSONL');
+    let sameFile = false;
+    try {
+      const a = fs.statSync(file);
+      const b = fs.statSync(variant);
+      sameFile = a.dev === b.dev && a.ino === b.ino;
+    } catch (_) { /* case-sensitive volume: variant does not exist */ }
+    const env = { TOKEN_MONITOR_MAGPIE_USAGE_PATH: variant };
+    const ignored = watchIgnoreMatcher('magpie', { homeDir: home, env, platform: 'darwin' });
+    assert.equal(ignored(file), !sameFile);
+    assert.equal(ignored(variant), false);
+    assert.equal(ignored(path.join(home, 'quotas.json')), true);
+    // Unrelated siblings never fold, even on a case-insensitive volume.
+    const other = path.join(home, 'USAGE.LOG');
+    fs.writeFileSync(other, '');
+    assert.equal(ignored(other), true);
+    // Nested paths stay pruned: only the direct ledger child is a source.
+    assert.equal(ignored(path.join(home, 'plugins', 'usage.jsonl')), true);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('configFingerprint tracks Magpie ledger path overrides when magpie is enabled', () => {
   const a = configFingerprint('claude,magpie', '2024-01-01', true, null, 'rev', { homeDir: '/tmp/h', env: {} });
   const b = configFingerprint('claude,magpie', '2024-01-01', true, null, 'rev', {
