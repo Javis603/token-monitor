@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { activityBaseline } = require('../../src/shared/usage/activityBaseline');
 const projection = require('../../src/shared/sessionActivityProjection');
 const { sessionWithActivity } = require('../../src/shared/sessionLive');
 const claude = require('../../src/shared/providers/claude/sessionActivity');
@@ -21,6 +22,42 @@ function fixture(count = 5000) {
   return { deviceId: 'test', updatedAt: '2026-10-08T23:59:00Z', today: { sessions: {}, totalTokens: 0 },
     month: { sessions, totalTokens: count * 100 }, allTime: { sessions, totalTokens: count * 100 } };
 }
+
+test('patch-only polling keeps activity and identity evidence without retaining the accounting report', () => {
+  const summary = fixture(3);
+  const key = 'claude:id-0';
+  const row = summary.month.sessions[key];
+  Object.assign(row, { models: { opus: 100 }, title: 'not needed', nativeSessionId: 'native-id',
+    t3ThreadId: 'parent', startedAt: '2026-10-01T11:59:00Z', lastUsedAt: observation('idle').observedAt,
+    turnEnded: false, liveActivity: observation('idle') });
+  summary.month.sessions['claude:id-1'].sourceDeleted = true;
+  summary.month.sessionActivity = { 'claude:id-2': observation('waiting') };
+  summary.nativeRanges = { last30: summary.month };
+  summary.dailySessionPeriods = { yesterday: summary.month };
+  summary.nativeSessions = { today: { 'codex:native': { client: 'codex', sessionId: 'native', title: 'native title' } } };
+  const baseline = activityBaseline(summary);
+  const kept = baseline.month.sessions[key];
+  assert.equal(kept.models, undefined);
+  assert.equal(kept.title, undefined);
+  assert.equal(baseline.dailySessionPeriods, undefined);
+  assert.equal(kept.nativeSessionId, 'native-id');
+  assert.equal(kept.startedAt, row.startedAt);
+  assert.equal(kept.t3ThreadId, 'parent');
+  assert.equal(baseline.nativeSessions, summary.nativeSessions);
+  assert.equal(projection.hasKnownSession(baseline, 'claude', 'id-1', 'last30'), true);
+  assert.equal(projection.hasKnownSession(baseline, 'claude', 'id-1', 'last30', false), false);
+  assert.equal(projection.needsActivityRenewal(baseline), true);
+  const readings = new Map([['id-0', observation('running')], ['id-1', observation('running')]]);
+  const poll = input => projection.activityPatch(input, claude.projectSessionActivity(input, readings, now));
+  const patch = poll(baseline);
+  assert.deepEqual(patch, poll(summary));
+  assert.deepEqual(patch.observations.map(o => [o.sessionId, o.liveActivity.state]),
+    [['id-0', 'running'], ['id-2', 'unknown']]);
+  const applied = projection.applyActivityPatch(summary, patch);
+  assert.equal(sessionWithActivity(applied.nativeRanges.last30, key).liveActivity.state, 'running');
+  assert.equal(applied.month.sessions[key], row);
+  assert.equal(applied.month.sessions[key].models.opus, 100);
+});
 
 test('native admission distinguishes archived accounting from current usage without changing identity lookup', () => {
   const baseline = fixture(2);
