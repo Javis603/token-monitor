@@ -1122,7 +1122,8 @@ let mainWindowReplacementTask = Promise.resolve();
 const MAIN_WINDOW_HIBERNATE_MS = 10 * 60 * 1000;
 const MAIN_WINDOW_HIBERNATE_RETRY_MS = 60 * 1000;
 const MAIN_WINDOW_WAKE_FALLBACK_MS = 800;
-let mainWindowHibernateTimer = null;
+const TRAY_IDLE_SECONDS = 120;
+let pendingMainHibernate = null;
 let mainWindowHibernated = false;
 let mainWindowPopoverReveal = null;
 let screenUiSuspended = false;
@@ -1169,8 +1170,8 @@ function trimIdleDockRenderers() {
 }
 
 function cancelMainWindowHibernate() {
-  clearTimeout(mainWindowHibernateTimer);
-  mainWindowHibernateTimer = null;
+  clearTimeout(pendingMainHibernate?.timer);
+  pendingMainHibernate = null;
 }
 
 function releaseRendererSnapshots() {
@@ -1244,19 +1245,31 @@ function startMainWindow() {
   else createWindow();
 }
 
+// Check on the existing quiet renderer pass. Keep the full warm interval
+// while the Mac is in use, including when another app has focus.
+function hibernateIdleTrayWindow() {
+  if (process.platform !== 'darwin' || !pendingMainHibernate || screenUiSuspended) return;
+  if (performance.now() < pendingMainHibernate.idleAt || powerMonitor.getSystemIdleTime() < TRAY_IDLE_SECONDS) return;
+  if (edgeDockController?.isInteracting() || notchController?.isInteracting()) return;
+  pendingMainHibernate.attempt(true);
+}
+
 function scheduleMainWindowHibernate(win) {
-  if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
+  if (win !== mainWindow || pendingMainHibernate || !settings?.trayMode || quitRequested
     || screenUiSuspended || !supportsMainWindowHibernate()) return;
-  const attempt = () => {
-    mainWindowHibernateTimer = null;
-    if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
+  const attempt = (early = false) => {
+    if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) {
+      if (!early) cancelMainWindowHibernate();
+      return;
+    }
     const needsRenderer = rendererHiddenStatsNeeded();
     const cached = needsRenderer && cachedTrayLayoutIcon();
     if ((needsRenderer && !cached) || hasDependentAppWindow()) {
-      // A generated tray icon or dependent window can clear later; keep retrying
-      // instead of dropping the only hibernation attempt.
-      mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
-      mainWindowHibernateTimer.unref();
+      // Early checks never displace the normal deadline or its retry.
+      if (early) return;
+      pendingMainHibernate.idleAt = Infinity;
+      pendingMainHibernate.timer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
+      pendingMainHibernate.timer.unref();
       return;
     }
     // The renderer may still be composing the last stats update.
@@ -1268,8 +1281,9 @@ function scheduleMainWindowHibernate(win) {
     hibernateMainWindow();
     if (processId > 0) trimHibernatedRenderer(processId);
   };
-  mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_MS);
-  mainWindowHibernateTimer.unref();
+  const timer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_MS);
+  timer.unref();
+  pendingMainHibernate = { timer, attempt, idleAt: performance.now() + TRAY_IDLE_SECONDS * 1000 };
 }
 
 function stopPersistBoundsTimer() {
@@ -7314,6 +7328,7 @@ app.whenReady().then(() => {
   idleHeapCollector = createIdleHeapCollector({
     isIdle: appIsIdleForHeapCollection,
     collectRenderers() {
+      hibernateIdleTrayWindow();
       trimIdleDockRenderers();
       return collectIdleRendererHeaps();
     }

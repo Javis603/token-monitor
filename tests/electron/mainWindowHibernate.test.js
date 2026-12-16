@@ -88,7 +88,7 @@ function fixture(platform = 'linux', configure = null) {
     setLocked: value => surfaceEvents.push(`notch:locked:${value}`)
   };
   const context = vm.createContext({
-    app, powerMonitor, path, console, __dirname: electronDir, process: { platform },
+    app, powerMonitor, performance, path, console, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
     idleHeapCollector: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
@@ -303,6 +303,73 @@ test('screen lock skips Windows and Linux tray mode and macOS non-tray mode', ()
     assert.equal(run.original.isVisible(), true, platform);
     assert.deepEqual(run.surfaceEvents, ['notch:locked:true', 'notch:locked:false'], platform);
   }
+});
+
+test('macOS tray hibernation waits for both the hidden window and the Mac to go idle', () => {
+  let now = 0;
+  let idle = 600;
+  const run = fixture('darwin', ctx => {
+    ctx.performance = { now: () => now };
+    ctx.powerMonitor.getSystemIdleTime = () => idle;
+  });
+  const { context, original } = run;
+  const dock = run.addWindow('dock');
+  let trims = 0;
+  dock.webContents.on('window:mainHibernated', () => trims++);
+  now = 119_999;
+  context.hibernateIdleTrayWindow();
+  assert.equal(context.mainWindow, original);
+  original.show();
+  original.hide();
+  now = 120_000;
+  context.hibernateIdleTrayWindow();
+  assert.equal(context.mainWindow, original, 'reopening resets the hidden interval');
+  now = 240_000;
+  idle = 119;
+  context.hibernateIdleTrayWindow();
+  assert.equal(context.mainWindow, original, 'an active Mac keeps the widget warm');
+  idle = 120;
+  context.hibernateIdleTrayWindow();
+  assert.equal(original.isDestroyed(), true);
+  assert.equal(run.timer(HIBERNATE_MS), undefined);
+  assert.equal(trims, 1);
+  context.hibernateIdleTrayWindow();
+  context.showPopover();
+  assert.equal(context.mainWindow.query.hibernateReveal, '1');
+  assert.equal(trims, 1);
+});
+
+test('a blocked idle pass preserves the original tray deadline and retry policy', () => {
+  let now = 0;
+  const run = fixture('darwin', ctx => {
+    ctx.performance = { now: () => now };
+    ctx.powerMonitor.getSystemIdleTime = () => 300;
+  });
+  const { context, original } = run;
+  const deadline = run.timer(HIBERNATE_MS);
+  now = 150_000;
+  for (const controller of [context.edgeDockController, context.notchController]) {
+    controller.isInteracting = () => true;
+    context.hibernateIdleTrayWindow();
+    controller.isInteracting = () => false;
+    assert.equal(context.mainWindow, original);
+  }
+  const dashboard = run.addWindow('dashboard');
+  context.hibernateIdleTrayWindow();
+  dashboard.destroy();
+  assert.equal(context.mainWindow, original);
+  context.rendererHiddenStatsNeeded = () => true;
+  context.hibernateIdleTrayWindow();
+  assert.equal(run.timer(HIBERNATE_MS), deadline);
+  assert.equal(run.timer(RETRY_MS), undefined);
+  run.fire(HIBERNATE_MS);
+  assert.equal(run.timer(RETRY_MS).unrefed, true);
+  context.rendererHiddenStatsNeeded = () => false;
+  now = HIBERNATE_MS + 30_000;
+  context.hibernateIdleTrayWindow();
+  assert.equal(context.mainWindow, original, 'the ordinary retry owns the next attempt');
+  run.fire(RETRY_MS);
+  assert.equal(original.isDestroyed(), true);
 });
 
 test('explicit popover hide and show manage the timer without native visibility events', () => {
@@ -750,10 +817,17 @@ test('late card loads coalesce by renderer and wait for Dock, Notch and dependen
 
 test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', () => {
   for (const kinds of [[], ['dock', 'notch', 'parked-history']]) {
-    const run = fixture();
+    let now = 0;
+    const run = fixture('linux', ctx => {
+      ctx.performance = { now: () => now };
+      ctx.powerMonitor.getSystemIdleTime = () => assert.fail('only macOS checks system idle time');
+    });
     const surfaces = kinds.map(kind => run.addWindow(kind));
     run.original.once('close', () => assert.fail('destroy must bypass the close-to-hide handler'));
     run.original.hide();
+    now = 150_000;
+    run.context.hibernateIdleTrayWindow();
+    assert.equal(run.context.mainWindow, run.original);
     run.fire(HIBERNATE_MS);
     assert.equal(run.original.isDestroyed(), true);
     assert.equal(run.context.mainWindow, null);
