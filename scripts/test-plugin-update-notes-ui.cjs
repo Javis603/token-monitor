@@ -29,7 +29,7 @@ async function main() {
   const source = process.env.TM_PLUGIN_SETTINGS_SCRIPT || path.join(root, 'src/electron/renderer/pluginSettings.js');
   const i18n = require(process.env.TM_PLUGIN_I18N_MODULE || path.join(root, 'src/electron/renderer/i18n.js'));
   const html = path.join(scratch, 'index.html');
-  const scripts = ['pluginUi.js', 'pluginViews.js', 'selectControl.js'].map(file => path.join(root, 'src/electron/renderer', file)).concat(source);
+  const scripts = ['pluginUi.js', 'pluginViews.js', 'selectControl.js', 'actionMenu.js'].map(file => path.join(root, 'src/electron/renderer', file)).concat(source);
   fs.writeFileSync(html, `<!doctype html><html lang="zh-TW"><head><meta charset="utf-8"><link rel="stylesheet" href="${pathToFileURL(path.join(root, 'src/electron/renderer/styles.css'))}"><style>body{margin:0;background:#111316}#settings{padding:20px;max-width:720px;margin:auto}</style></head><body><div id="settings" class="settings-panel"></div>${scripts.map(file => `<script src="${pathToFileURL(file)}"></script>`).join('')}</body></html>`);
   const win = new BrowserWindow({ show: false, width: 780, height: 760, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
   win.webContents.on('console-message', event => console.log('Renderer:', event.message));

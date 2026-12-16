@@ -14,7 +14,8 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false });
   const page = path.join(scratch, 'fixture.html');
   const scripts = ['src/shared/vendorPresentation.js', 'src/electron/renderer/domReconcile.js', 'src/electron/renderer/pluginViews.js'];
-  fs.writeFileSync(page, '<!doctype html><body>' + scripts.map(file => `<script src="${pathToFileURL(path.join(root, file)).href}"></script>`).join(''));
+  const styles = pathToFileURL(path.join(root, 'src/electron/renderer/styles.css')).href;
+  fs.writeFileSync(page, `<!doctype html><link rel="stylesheet" href="${styles}"><body>` + scripts.map(file => `<script src="${pathToFileURL(path.join(root, file)).href}"></script>`).join(''));
   await win.loadFile(page);
   console.log(await win.webContents.executeJavaScript(fs.readFileSync(path.join(root, 'tests/fixtures/plugin-icon-dom-regression.cjs'), 'utf8')));
   clearTimeout(deadline); win.destroy(); app.quit();

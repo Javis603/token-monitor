@@ -641,6 +641,34 @@ test('openSessionDetail ignores a stale period result that completes last', asyn
   assert.deepEqual(renders.filter((render) => render.detail).map((render) => render.detail.marker), ['month']);
 });
 
+test('a retained Today selection cannot paint late transcript results over TOTAL', async () => {
+  for (const result of ['open', 'error', 'refresh']) {
+    const pending = deferred();
+    let reads = 0;
+    const { state, renders, openSessionDetail, refreshOpenSessionDetail } = sessionDetailHarness(() => {
+      if (++reads === 1 && result === 'refresh') return { found: true };
+      return pending.promise;
+    });
+    const row = { totalTokens: 10, costUsd: 1 };
+    state.stats = { periods: { today: { sessions: { 'claude:s': row } }, allTime: {} } };
+    let reading = openSessionDetail({ client: 'claude', sessionId: 's' });
+    if (result === 'refresh') {
+      await reading;
+      row.totalTokens++;
+      reading = refreshOpenSessionDetail();
+    }
+    const selected = state.openSession;
+    const count = renders.length;
+    // The same selection survives both the first pull and an unavailable list.
+    state.period = 'allTime';
+    if (result === 'error') pending.reject(new Error('late failure'));
+    else pending.resolve({ found: true, marker: 'today' });
+    await reading;
+    assert.equal(state.openSession, selected);
+    assert.equal(renders.length, count, result);
+  }
+});
+
 test('a confirmed remote session never opens a local transcript with the same ID', async () => {
   let localReads = 0;
   const { openSessionDetail, refreshOpenSessionDetail, renders, state } = sessionDetailHarness(() => {

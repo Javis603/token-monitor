@@ -8,7 +8,7 @@ const { LIMIT_PROVIDER_IDS } = require('../../src/shared/limits/providers');
 // Cross-device account separation, including provider-specific lanes.
 // Explicit entries ensure a newly catalogued provider needs a deliberate answer.
 const expectedCounts = {
-  claude: 2, codex: 2, opencode: 2, cursor: 2, antigravity: 2,
+  claude: 2, codex: 2, opencode: 2, cursor: 2, antigravity: 2, gemini: 1,
   cline: 2, factory: 2, kimi: 1, grok: 1, copilot: 2, zed: 1,
   commandcode: 1, mimo: 2, muse: 2, zai: 1, zaiteam: 2, kiro: 1,
   workbuddy: 2, qoder: 2, deepseek: 2, devin: 1, minimax: 2,

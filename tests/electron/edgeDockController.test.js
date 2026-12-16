@@ -60,9 +60,16 @@ class FakeBrowserWindow extends EventEmitter {
     FakeBrowserWindow.instances.push(this);
   }
 
+  // A native window can exist before its document has been requested.
+  get surface() {
+    return this.requestedSurface ?? FakeBrowserWindow.controller.webSurface(this.webContents)?.kind ?? 'peek';
+  }
+
   loadFile(_file, options) {
-    this.surface = options.query.surface;
-    this.zoomModeAtLoad = this.webContents.zoomMode;
+    this.requestedSurface = options.query.surface;
+    this.loads = (this.loads || 0) + 1;
+    assert.equal(this.webContents.zoomMode, 'isolated', 'zoom is isolated before navigation');
+    if (FakeBrowserWindow.autoLoad && this.surface !== 'rail') this.webContents.emit('did-finish-load');
     return Promise.resolve();
   }
 
@@ -206,6 +213,7 @@ function createFixture(options = {}) {
     rememberLimitHistoryWindow: options.rememberLimitHistoryWindow,
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
+    onCardPageLoaded: options.onCardPageLoaded,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
     cardSpring: options.cardSpring,
     isFullScreen: options.isFullScreen,
@@ -242,8 +250,13 @@ function createFixture(options = {}) {
       { id: 'cursor', kind: 'provider', label: 'Cursor' }
     ]);
   }
+  FakeBrowserWindow.controller = controller;
+  FakeBrowserWindow.autoLoad = false;
   controller.sync();
-  if (options.load !== false) for (const win of FakeBrowserWindow.instances) win.webContents.emit('did-finish-load');
+  if (options.load !== false) {
+    for (const win of FakeBrowserWindow.instances) if (win.loads) win.webContents.emit('did-finish-load');
+    FakeBrowserWindow.autoLoad = true;
+  }
   const windowFor = (surface) => FakeBrowserWindow.instances.filter((win) => !win.destroyed && win.surface === surface).at(-1);
   const paintPeek = () => {
     const win = windowFor('peek');
@@ -257,6 +270,119 @@ function createFixture(options = {}) {
   };
   return { controller, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek, paintRail };
 }
+
+test('a fixed rail loads its auxiliary pages on demand and keeps them across visits', t => {
+  const advance = mockDockClock(t);
+  const loaded = [];
+  const fixture = createFixture({ canRefreshLimits: () => true, onCardPageLoaded: id => loaded.push(id) });
+  t.after(() => fixture.controller.stop());
+  const { controller, screen, windowFor } = fixture;
+  const rail = windowFor('rail'), bubble = windowFor('bubble'), peek = windowFor('peek');
+  bubble.webContents.getProcessId = () => 17;
+  const loads = () => [rail, peek, bubble].map(win => win.loads || 0);
+  controller.setAppearance({ language: 'ja' });
+  controller.sync();
+  advance(1000);
+  assert.deepEqual(loads(), [1, 0, 0]);
+  assert.deepEqual(loaded, []);
+  const point = { x: rail.bounds.x + 30, y: rail.bounds.y + 45 };
+  screen.point = point;
+  advance(80);
+  assert.deepEqual(loads(), [1, 1, 1], 'start loading during hover intent');
+  assert.deepEqual(loaded, [17]);
+  assert.equal(controller.isInteracting(), true, 'the hover delay is part of the interaction');
+  assert.equal(sentPayload(bubble, 'bubble').cell, null);
+  advance(300);
+  assert.equal(sentPayload(bubble, 'bubble').cell.id, 'claude');
+  assert.equal(sentPayload(bubble, 'bubble').appearance.language, 'ja');
+  screen.point = { x: 100, y: 100 };
+  advance(1000);
+  assert.equal(controller.isInteracting(), false);
+  screen.point = point;
+  advance(400);
+  assert.deepEqual(loads(), [1, 1, 1]);
+  assert.equal(controller.isInteracting(), true);
+  assert.deepEqual(loaded, [17], 'reopening a warm page does not request another trim');
+});
+
+test('a forwarded move warms the card only over the rail and cannot open it on its own', t => {
+  const fixture = createFixture({ platform: 'darwin' });
+  const { controller, windowFor, screen, ipcMain } = fixture;
+  t.after(() => controller.stop());
+  const rail = windowFor('rail'), bubble = windowFor('bubble');
+  const move = () => ipcMain.emit('edgeDock:pointer', { sender: rail.webContents });
+  move();
+  assert.equal(bubble.loads, undefined);
+  screen.point = { x: rail.bounds.x + 30, y: rail.bounds.y + 45 };
+  move();
+  move();
+  assert.equal(bubble.loads, 1);
+  assert.equal(bubble.opacity, 0);
+  assert.equal(sentPayload(bubble, 'bubble').cell, null);
+  assert.equal(controller.webSurface(bubble.webContents).visible, false);
+});
+
+test('a late card after its selection disappears stays hidden and can serve a later click', t => {
+  const fixture = createFixture({ load: false });
+  const { controller, windowFor, ipcMain } = fixture;
+  t.after(() => controller.stop());
+  const rail = windowFor('rail'), bubble = windowFor('bubble');
+  const click = () => ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  click();
+  controller.setCells([{ id: 'new', kind: 'provider', label: 'Other' }]);
+  bubble.webContents.emit('did-finish-load');
+  assert.equal(sentPayload(bubble, 'bubble').cell, null);
+  assert.equal(bubble.opacity, 0);
+  click();
+  assert.equal(sentPayload(bubble, 'bubble').cell.id, 'new');
+  assert.equal(bubble.loads, 1);
+});
+
+test('navigation restores isolated zoom before the first deferred frame, including a pending size preview', t => {
+  const fixture = createFixture({ load: false, settings: { edgeDockSize: 'small', edgeDockBubbleSize: 'large' } });
+  const { controller, ipcMain, windowFor, settings } = fixture;
+  t.after(() => controller.stop());
+  const rail = windowFor('rail'), card = windowFor('bubble'), peek = windowFor('peek');
+  ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 1 });
+  controller.previewScale(1.5, 'bubble');
+  function navigate(win, expected) {
+    // A delayed file navigation can replace the blank document's zoom.
+    win.webContents.setZoomMode('default');
+    win.webContents.setZoomFactor(1);
+    win.webContents.emit('did-navigate');
+    assert.equal(win.webContents.zoomMode, 'isolated');
+    assert.equal(win.webContents.getZoomFactor(), expected);
+  }
+  navigate(card, 1.5);
+  settings.edgeDockMode = 'autoHide';
+  controller.sync();
+  navigate(peek, 0.85);
+  assert.equal(card.webContents.getZoomFactor(), 1.25);
+  assert.equal(rail.webContents.getZoomFactor(), 0.85);
+});
+
+test('a click before hover loads only the card and a late ready uses the latest selection', t => {
+  const fixture = createFixture({ load: false, settings: { edgeDockRefreshEnabled: false } });
+  const { ipcMain, controller, windowFor, settings } = fixture;
+  t.after(() => controller.stop());
+  const rail = windowFor('rail'), bubble = windowFor('bubble'), peek = windowFor('peek');
+  const click = cellIndex => ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex });
+  assert.equal(bubble.loads, undefined);
+  click(0);
+  click(1);
+  assert.equal(bubble.loads, 1);
+  assert.equal(peek.loads, undefined);
+  assert.equal(sentPayload(bubble, 'bubble'), undefined);
+  bubble.backgroundColor = '#121212';
+  ipcMain.emit('edgeDock:ready', { sender: bubble.webContents });
+  assert.equal(bubble.backgroundColor, '#00000000', 'early ready clears an opaque canvas before first paint');
+  assert.equal(sentPayload(bubble, 'bubble').cell.id, 'codex');
+  settings.edgeDockMode = 'autoHide';
+  controller.sync();
+  assert.equal(peek.loads, 1);
+  peek.webContents.emit('did-finish-load');
+  assert.equal(sentPayload(peek, 'peek').peeking, true);
+});
 
 test('macOS dock clears reused renderer backgrounds on both readiness paths after material switches', (t) => {
   let liquid = false;
@@ -1201,6 +1327,9 @@ test('macOS Liquid Glass shapes the rail and card while the peek keeps its maske
   const peek = fixture.windowFor('peek');
   assert.equal(peek.options.vibrancy, 'hud');
   assert.ok(fixture.maskWindows.includes(peek));
+  assert.equal(sentPayload(peek, 'peek'), undefined, 'the fixed rail does not load the handle page');
+  fixture.settings.edgeDockMode = 'autoHide';
+  fixture.controller.sync();
   assert.equal(sentPayload(peek, 'peek').liquidGlass, false);
   assert.ok(['rail', 'bubble'].every((surface) => fixture.windowFor(surface).options.vibrancy === undefined));
   assert.equal(factory.glasses.length, 2);
@@ -1323,6 +1452,7 @@ for (const style of ['frosted', 'regular', 'clear']) {
     fixture.controller.setAppearance(original);
     const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
     const windowCount = FakeBrowserWindow.instances.length;
+    fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
     rail.visible = card.visible = false;
     assert.equal(fixture.controller.isRunning(), true);
     for (const glassOpacity of [17, 0, 84]) {
@@ -1907,7 +2037,7 @@ test('always-except-full-screen keeps the rail up on the desktop and auto-hides 
   assert.equal(probed[0], fixture.screen.displays[0], 'the probe is asked about the dock display');
   assert.equal(rail.opacity, 1);
   assert.equal(sentPayload(rail, 'rail').always, true);
-  assert.equal(sentPayload(peek, 'peek').peeking, false);
+  assert.equal(sentPayload(peek, 'peek'), undefined);
 
   // The pointer is away from the edge; the poll alone notices the full-screen app.
   fixture.screen.point = { x: 10, y: 10 };
@@ -2033,7 +2163,7 @@ for (const platform of ['darwin', 'win32']) {
 
     assert.equal(mainRail.opacity, 1);
     assert.equal(sideRail.opacity, 1);
-    for (const win of FakeBrowserWindow.instances) assert.equal(win.zoomModeAtLoad, 'isolated');
+    for (const win of FakeBrowserWindow.instances) assert.equal(win.webContents.zoomMode, 'isolated');
     assert.ok(mainRail.bounds.x > 1000);
     assert.ok(sideRail.bounds.x < 0);
     assert.equal(ipcMain.listenerCount('edgeDock:click'), 1);
@@ -2048,7 +2178,7 @@ for (const platform of ['darwin', 'win32']) {
     for (const rail of [mainRail, sideRail]) assert.deepEqual(sentPayload(rail, 'rail').cells, cells);
     click(sideRail);
     assert.equal(sentPayload(sideCard, 'bubble').cell.id, 'codex');
-    assert.equal(sentPayload(mainCard, 'bubble').cell, null);
+    assert.equal(sentPayload(mainCard, 'bubble'), undefined, 'the other display never loads its card');
     assert.equal(controller.owns(sideCard), true);
     assert.equal(controller.webSurface(sideCard.webContents).kind, 'bubble');
 
@@ -2060,7 +2190,7 @@ for (const platform of ['darwin', 'win32']) {
     assert.equal(controller.owns(sideCard), false);
     assert.equal(controller.webSurface(sideCard.webContents), null);
     click(sideRail);
-    assert.equal(sentPayload(mainCard, 'bubble').cell, null);
+    assert.equal(sentPayload(mainCard, 'bubble'), undefined, 'the other display never loads its card');
 
     screen.displays.push(removed);
     screen.emit('display-added', {}, removed);
@@ -3499,6 +3629,8 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
       fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex });
       fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId, height });
     };
+    // A deferred document can inherit an opaque background from Chromium.
+    card.backgroundColor = '#121212';
     open(0, 'claude', 180);
     advance(160);
     const from = paintedCardBounds(card);
@@ -3527,6 +3659,7 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
     assert.deepEqual(card.getBounds(), platform === 'win32' ? host : paintedCardBounds(card));
     if (platform === 'win32') {
       assert.deepEqual(card.shapeCalls.slice(shapeCount), [[]], 'clear the native clip just once');
+      assert.equal(card.backgroundColor, '#00000000', 'the full-height window stays transparent outside the moving card');
       assert.equal(card.ignoreMouse, true, 'the unshaped canvas passes clicks through');
     }
     assert.equal(card.opacity, opacity, 'no fade-out or hidden interval');

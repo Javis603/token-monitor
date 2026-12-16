@@ -271,7 +271,7 @@
       trigger.className = `select-control-trigger${select.className ? ` ${select.className}` : ''}`;
       trigger.classList?.toggle('hidden', select.classList?.contains('hidden') || original.hidden);
       if (select.dataset.controlKey) trigger.dataset.controlKey = select.dataset.controlKey;
-      for (const name of ['aria-invalid', 'title']) setAttributeFromSource(name);
+      for (const name of ['aria-invalid', 'title', 'interestfor']) setAttributeFromSource(name);
       if (searchInput) searchInput.hidden = !hasSearch();
       const selected = options.find(option => option.value === select.value);
       valueLabel.textContent = selected?.label || '';

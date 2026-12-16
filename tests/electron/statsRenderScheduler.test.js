@@ -448,10 +448,8 @@ test('a hidden Session detail result waits for the main surface to return', () =
   assert.equal(request.renderOptions, null);
 
   const renderBody = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-  const sessionBranch = renderBody.slice(
-    renderBody.indexOf('} else if (state.openSession) {'),
-    renderBody.indexOf('} else {', renderBody.indexOf('} else if (state.openSession) {'))
-  );
+  const start = renderBody.indexOf('if (state.openSession.renderOptions) {');
+  const sessionBranch = renderBody.slice(start, renderBody.indexOf('void refreshOpenSessionDetail();', start));
   assert.match(sessionBranch, /state\.openSession\.renderOptions[\s\S]*renderSessionDetail/);
 });
 

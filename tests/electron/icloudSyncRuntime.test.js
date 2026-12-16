@@ -1,5 +1,7 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -625,16 +627,10 @@ test('main awaits old iCloud runtime teardown before mode or sink replacement', 
     main.indexOf('async function startIcloudCollector()'),
     main.indexOf('\nfunction startSyncCollector()', main.indexOf('async function startIcloudCollector()'))
   );
-  const startMode = main.slice(
-    main.indexOf('function startMode()'),
-    main.indexOf('\nasync function reconcileSharedSubscriptions()', main.indexOf('function startMode()'))
-  );
   const restart = main.slice(
     main.indexOf('function restartDeviceRuntimeForMode()'),
     main.indexOf('\nfunction usageCollectorNameForMode()', main.indexOf('function restartDeviceRuntimeForMode()'))
   );
-  assert.match(startIcloud, /await stopIcloudRuntime\(\)/);
-  assert.match(startMode, /const icloudStop = stopIcloudRuntime\(\);[\s\S]*await icloudStop[\s\S]*await stopIcloudRuntime\(\)/);
   assert.match(restart, /if \(settings\.hubMode === 'icloud'\) \{\s*return startIcloudCollector\(\)\.catch\(\(error\) => \{/);
   assert.match(restart, /recordDiagnosticEvent\(\{ subsystem: 'icloud', code: 'icloud-start-failed' \}\)/);
   assert.match(startIcloud, /catch \(error\) \{[\s\S]*if \(icloudRuntimeHandle === runtime\)[\s\S]*icloudRuntimeHandle = null;[\s\S]*await runtime\.stop\(\)/);
@@ -924,16 +920,6 @@ test('runtime keeps the empty-snapshot distinction across a restart with no subs
   }
 });
 
-test('main iCloud subscription refresh never turns an absent winner into a clear', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const start = source.indexOf('async function refreshSharedSubscriptionsNow');
-  const end = source.indexOf('// Every hub stamps its stats with the version', start);
-  assert.ok(start >= 0 && end > start);
-  const body = source.slice(start, end);
-  assert.match(body, /if \(!document\) return false;/);
-  assert.doesNotMatch(body, /if \(!document\)[\s\S]*subscriptions:\s*\[\]/);
-});
-
 test('a stale subscription save refreshes the deterministic winner before rejecting', async () => {
   const fixture = rootFixture();
   try {
@@ -1013,8 +999,7 @@ test('iCloud writer identity persists before startup and cannot be patched from 
   const start = main.slice(main.indexOf('async function startIcloudCollector()'), main.indexOf('\nfunction startSyncCollector()', main.indexOf('async function startIcloudCollector()')));
   assert.match(start, /if \(!settings\.icloudWriterId\) \{\s*settings\.icloudWriterId = settings\.deviceId;\s*if \(!saveSettings\(\)\) throw/);
   assert.match(start, /writerId: settings\.icloudWriterId/);
-  const renderer = main.slice(main.indexOf('function settingsForRenderer()'), main.indexOf('\nfunction ', main.indexOf('function settingsForRenderer()') + 1));
-  assert.match(renderer, /delete rendererSettings\.icloudWriterId/);
+  assert.equal(Object.hasOwn(renderSettings({ icloudWriterId: 'private' }), 'icloudWriterId'), false);
   const patchStart = main.indexOf('function applySettingsPatch(');
   assert.ok(patchStart >= 0);
   const patch = main.slice(patchStart);

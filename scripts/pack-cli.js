@@ -33,7 +33,7 @@ function stageCli(dir) {
       recursive: true,
       filter: file => {
         const stat = fs.lstatSync(file);
-        return !path.basename(file).startsWith('.') && (stat.isDirectory() || (stat.isFile() && (path.basename(file) === 'LICENSE' || /\.(m?js|json)$/.test(file))));
+        return !path.basename(file).startsWith('.') && (stat.isDirectory() || (stat.isFile() && /\.(m?js|json)$/.test(file)));
       }
     });
   }

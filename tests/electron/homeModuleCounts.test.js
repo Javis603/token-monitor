@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 const preferences = require('../../src/electron/renderer/homeModulePreferences');
@@ -50,19 +51,14 @@ test('Home counts retain old defaults, normalize bounds, and merge partial updat
   }
 });
 
-test('main registers defaults, normalizes saved counts and preserves other counts on IPC updates', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const update = main.match(/^\s*homeModuleCounts: (.+),$/m);
-  assert.ok(update, 'settings:update registers counts');
-  const context = { ...preferences, settings: { homeModuleCounts: { tool: 10, model: 8, session: 7, device: 6 } }, patch: { homeModuleCounts: { tool: 15 } } };
-  assert.deepEqual(desktopSettings().homeModuleCounts, preferences.normalizeHomeModuleCounts());
-  context.merged = { homeModuleCounts: JSON.parse(JSON.stringify(vm.runInNewContext(update[1], context))) };
-  const load = main.match(/^\s*(merged\.homeModuleCounts = .+;)$/m);
-  assert.ok(load, 'loadSettings normalizes persisted counts');
-  vm.runInNewContext(load[1], context);
-  assert.deepEqual(context.merged.homeModuleCounts, { tool: 15, model: 8, session: 7, device: 6 });
-  context.patch = {};
-  assert.deepEqual(vm.runInNewContext(update[1], context), context.settings.homeModuleCounts);
+test('Home settings normalize saved counts and preserve other counts on partial edits', () => {
+  const defaults = desktopSettings();
+  assert.deepEqual(defaults.homeModuleCounts, preferences.normalizeHomeModuleCounts());
+  const counts = { tool: 10, model: 8, session: 7, device: 6 };
+  const { preferences: saved } = readViewPreferences({ homeModuleCounts: counts }, defaults);
+  const updated = normalizeViewPatch({ homeModuleCounts: { tool: 15 } }, saved);
+  assert.deepEqual(updated.homeModuleCounts, { ...counts, tool: 15 });
+  assert.deepEqual(normalizeViewPatch({}, saved).homeModuleCounts, counts);
 });
 
 test('Tools, Models and Devices render more than their old hardcoded caps with unchanged shares', () => {

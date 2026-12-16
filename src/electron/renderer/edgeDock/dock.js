@@ -323,11 +323,13 @@ function hasMask(id) {
   return supported;
 }
 
-function markNode(id, color, model = false) {
+// limit: the mark stands for a limits provider, whose mark can differ from the
+// tracked client sharing the id (Grok, Gemini); styles.css keys that off .limit-icon.
+function markNode(id, color, model = false, { limit = false } = {}) {
   const mark = el('span', 'edge-dock-mark');
   const module = pluginQuotaMetadata(id);
   if (module) { mark.classList.add('is-plugin'); mark.append(pluginViewsApi.navigationIcon(document, module, 14)); return mark; }
-  if (hasMask(id)) mark.classList.add(`row-icon-${id}`);
+  if (hasMask(id)) mark.classList.add(`row-icon-${id}`, ...(limit ? ['limit-icon'] : []));
   else mark.classList.add('is-fallback');
   if (model) mark.classList.add('model-icon');
   if (color) mark.style.setProperty('--ring-color', color);
@@ -1030,7 +1032,7 @@ function providerCellNode(cell) {
   value.dataset.severity = (hasCreditsAmount || unlimited) && (severitySource === null || severitySource === undefined)
     ? 'ok'
     : displaySeverity(severitySource);
-  node.append(ringNode(cell.remainingPercent, color, markNode(cell.provider)), value);
+  node.append(ringNode(cell.remainingPercent, color, markNode(cell.provider, null, false, { limit: true })), value);
   // The spinner is decorative and carries no text, so the state it announces is
   // spoken here instead, from the same reading it is drawn from.
   const spoken = [providerLabel(cell.provider), unlimited || value.textContent];

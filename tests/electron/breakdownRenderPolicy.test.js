@@ -156,9 +156,9 @@ test('renderer applies the policy before touching breakdown rows', () => {
   const css = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
 
   assert.ok(html.indexOf('<script src="breakdownRenderPolicy.js"></script>') < html.indexOf('<script src="app.js"></script>'));
-  assert.match(app, /shouldAnimateBreakdownRows\(rows\.length, \{ reducedMotion: prefersReducedMotion\(\) \}\)/);
+  const motion = html.indexOf('<script src="breakdownMotion.js"></script>');
+  assert.ok(motion >= 0 && motion < html.indexOf('<script src="app.js"></script>'));
   assert.match(app, /if \(rowRenderFingerprints\.get\(row\) === fingerprint\) continue;/);
-  assert.match(app, /row\.dataset\.tokenDataUnavailable === 'true'/);
   assert.match(app, /cancelRowNumberAnimation\(row\.querySelector\('\.row-value'\)\)/);
   assert.match(app, /row\.dataset\.tokenDataUnavailable = 'true'/);
   assert.match(app, /showToolIcons:\s*toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);

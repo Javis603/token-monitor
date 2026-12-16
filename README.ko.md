@@ -13,6 +13,7 @@
 <p align="center">
     <a href="https://github.com/Javis603/token-monitor/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=eceff4&labelColor=3b4252&color=5e81ac" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" /><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" alt="GitHub Stars" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" alt="최신 릴리스" /></picture></a>
+    <a href="https://www.npmjs.com/package/token-monitor-cli"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" alt="npm CLI" /></picture></a>
     <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" alt="총 다운로드" /></picture></a>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-13%2B-4c566a?style=flat&logo=apple&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" alt="macOS 13 or later" /></picture>
     <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Windows-10%2B-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" alt="Windows 10 이상" /></picture>
@@ -82,6 +83,7 @@ Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 57개 이상의 AI
     <img src=".github/assets/tools-icon/jcode.png" width="40" alt="Jcode" title="Jcode" />
     <img src=".github/assets/tools-icon/junie.png" width="40" alt="Junie" title="Junie" />
     <img src=".github/assets/tools-icon/opencodereview.png" width="40" alt="OpenCodeReview" title="OpenCodeReview" />
+    <img src=".github/assets/tools-icon/gemini.png" width="40" alt="Gemini" title="Gemini" />
     <img src=".github/assets/tools-icon/typesafe.png" width="40" alt="TypeSafe" title="TypeSafe" />
     <img src=".github/assets/tools-icon/openrouter.png" width="40" alt="OpenRouter" title="OpenRouter" />
     <img src=".github/assets/tools-icon/volcengine.png" width="40" alt="Volcengine" title="Volcengine" />
@@ -153,6 +155,15 @@ Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 57개 이상의 AI
 </tr>
 </table>
 
+### CLI
+
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · 로컬 사용량, 세션 및 한도</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · 기기별 사용량 및 동기화 상태</sub></td>
+</tr>
+</table>
+
 ## Token Monitor를 쓰는 이유
 
 대부분의 사용량 모니터는 실행 중인 그 기기에서만 유용합니다. Token Monitor는 멀티 디바이스 작업을 위해 만들어졌습니다. 각 기기가 로컬 로그를 감시하고 hub로 요약을 보내면, 연결된 모든 위젯이 토큰 변화를 거의 실시간으로 볼 수 있습니다.
@@ -185,7 +196,7 @@ brew install --cask token-monitor
 
 ### 한도·추세·내보내기
 
-- **AI 도구 한도 감지** — Claude Code, Codex, Cursor, OpenRouter, 서드파티 API, GLM, Kimi 등 34개 이상 공급자의 session/daily/weekly/billing/credits, 여러 OpenRouter/서드파티 프로필, 잔액형 계정(Claude 크레딧, DeepSeek 선불 잔액과 사용 내역, 서드파티 잔액)
+- **AI 도구 한도 감지** — Claude Code, Codex, Cursor, OpenRouter, 서드파티 API, GLM, Kimi 등 35개 이상 공급자의 session/daily/weekly/billing/credits, 여러 OpenRouter/서드파티 프로필, 잔액형 계정(Claude 크레딧, DeepSeek 선불 잔액과 사용 내역, 서드파티 잔액)
 - **여러 계정과 Codex 전환** — 한 공급자에서 여러 계정을 추적하고 각각의 한도를 표시. 추적 중인 Codex 계정은 재인증 없이 로컬 계정으로 한 번에 전환 가능
 - **한도 기록** — 한도 보기나 가장자리 도크에서 계정에 마우스를 올리거나 클릭하면 현재 주기의 추세와 최근 14일간 측정된 사용량을 표시. 기록은 로컬에만 저장되며 업로드하지 않음
 - **네트워크 프록시** — 설정 → 일반에서 지정한 프록시로 AI 도구 한도, 계정 요청, 데스크톱 Hub 동기화 요청을 보냄
@@ -277,6 +288,7 @@ Token Monitor는 **토큰 사용량**, **계정 한도**, **세션 상세**를 �
 | <img src=".github/assets/tools-icon/jcode.png" width="28" alt="Jcode" /> | Jcode | `~/.jcode/sessions/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/junie.png" width="28" alt="Junie" /> | Junie | `~/.junie/sessions/**/events.jsonl` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/opencodereview.png" width="28" alt="OpenCodeReview" /> | OpenCodeReview | `~/.opencodereview/sessions/**/*.jsonl` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/gemini.png" width="28" alt="Gemini" /> | Gemini | Gemini 앱 5시간 / 주간 한도; 수동 Cookie | — | ✅ | — |
 | <img src=".github/assets/tools-icon/typesafe.png" width="28" alt="TypeSafe" /> | TypeSafe | TypeSafe Console Cookie (청구 잔액 및 토큰 사용량 기반 예상 지출) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/openrouter.png" width="28" alt="OpenRouter" /> | OpenRouter | OpenRouter API 키 (사용량/키 한도, credits 접근 승인 시 잔액 표시; 공식 문서는 Management 키 지정) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/volcengine.png" width="28" alt="Volcengine" /> | Volcengine | Ark API key 또는 Volcengine AK/SK (Volcengine API로 Ark Coding Plan / Agent Plan 할당량 조회) | — | ✅ | — |
@@ -372,12 +384,14 @@ Token Monitor가 실행 중일 때만 hub가 동작합니다. 앱을 종료하�
 
 #### 옵션 B — Node hub 자체 호스트 (상시 headless 기기)
 
-```bash
-# 상시 켜 둔 기기에서
-cp .env.example .env
-# TOKEN_MONITOR_SECRET을 비공개 값으로 설정한 뒤:
-npm run hub
+[Node.js](https://nodejs.org/en/download) 22.22.0 이상이 필요합니다. [CLI 가이드](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+tm setup  # Hub 선택
 ```
+
+저장 후 `tm` 명령으로 Hub를 시작하세요.
 
 #### 옵션 C — Cloudflare Worker hub (네트워크 간, iPhone 포함)
 
@@ -401,17 +415,16 @@ npx wrangler deploy
 
 ### Headless agent
 
-서버, SSH 호스트, WSL 내부처럼 AI 도구는 쓰지만 데스크톱 위젯을 실행하지 않는 기기에서는 headless agent를 실행합니다. 해당 기기의 사용량을 수집해 hub(옵션 A, B, C)로 보냅니다. Node.js 22.22+와 git이 필요합니다.
+서버, SSH 호스트 또는 WSL에서 데스크톱 위젯 없이 Agent로 사용량을 Hub에 전송할 수 있습니다. [Node.js](https://nodejs.org/en/download) 22.22.0 이상이 필요합니다.
 
-```bash
-git clone https://github.com/Javis603/token-monitor.git
-cd token-monitor
-npm ci
-npm run agent -- setup            # 이 기기 설정
-npm run agent                     # 계속 실행
+```sh
+npm install -g token-monitor-cli
+tm setup  # Agent 선택. 같은 기기에서 Hub도 실행하려면 Agent + Hub 선택
 ```
 
-서비스로 실행, 업데이트, 제거, 문제 해결은 [docs/headless-agent.md](docs/headless-agent.md)를 참고하세요. WSL 내부의 SQLite 기반 도구는 [WSL SQLite 설정](docs/wsl-sqlite-setup.md)을 따르세요.
+저장 후 `tm` 명령으로 Agent를 시작하세요.
+
+[Agent 가이드](docs/headless-agent.md) · [WSL SQLite 설정](docs/wsl-sqlite-setup.md)
 
 ## 앱 데이터
 
@@ -452,7 +465,7 @@ npm run pack         # 설치 없이 앱 디렉터리만 (로컬 테스트)
     기기 C agent ──▶
 ```
 
-위젯은 **설정 → 멀티 디바이스 동기화**에 따라 로컬/동기화를 선택합니다. hub는 `npm run hub`, Cloudflare Worker, 또는 위젯 내 Host 모드로 실행할 수 있습니다. Hub Client/Host 모드에서는 hub가 SSE로 집계 통계를 푸시해 한 기기의 변경이 보통 수 초 내 다른 기기에 반영됩니다. iCloud Drive 모드는 파일을 직접 동기화하는 eventual consistency 방식이며 반영이 더 늦어질 수 있습니다.
+위젯은 **설정 → 멀티 디바이스 동기화**에 따라 로컬/동기화를 선택합니다. hub는 `tm hub`, Cloudflare Worker, 또는 위젯 내 Host 모드로 실행할 수 있습니다. Hub Client/Host 모드에서는 hub가 SSE로 집계 통계를 푸시해 한 기기의 변경이 보통 수 초 내 다른 기기에 반영됩니다. iCloud Drive 모드는 파일을 직접 동기화하는 eventual consistency 방식이며 반영이 더 늦어질 수 있습니다.
 
 ## 세션 데이터 보존 기간
 
@@ -482,7 +495,7 @@ npm run pack         # 설치 없이 앱 디렉터리만 (로컬 테스트)
 Token Monitor 설정은 두 곳에 있으며, 일상 사용에는 앞의 것만 필요합니다.
 
 - **위젯 (GUI)** — 오른쪽 아래 `⚙` 버튼으로 엽니다. 섹션 순서: 일반(언어, 로그인 시 시작, 업데이트, 네트워크 프록시), 메인 화면(보기 순서, 홈 모듈, 기본 사용량 범위와 표시 통화), 창(창 동작, 메뉴 막대·플로팅 버블 레이아웃, 트레이 모드, 가장자리 도크와 노치 패널, 단축키), 외관(테마, 글래스, 글자 크기와 색), 수집(추적 도구, 수집 주기, 삭제된 세션 사용량 유지, WSL 스캔, 데이터 내보내기, 모델 별칭과 가격), AI 도구 한도(공급자 선택, 한도, 자격 증명), 구독(요금제, 갱신, 사용자 지정 서비스, 충전, API 가치), 멀티 디바이스 동기화(동기화 방식, 저장된 Hub, 기기 맵, 추가 동기화), 플러그인(실험적). 타이틀 바의 `⇧` 버튼으로 창 동작을 전환합니다.
-- **Headless agent와 hub** — `npm run agent -- setup`으로 에이전트를 설정하세요. 둘 다 환경 변수와 프로젝트 루트의 `.env`를 지원합니다. [docs/configuration.md](docs/configuration.md#headless-agent--hub-env)를 참고하세요.
+- **Headless agent와 hub** — `tm setup` 으로 역할을 선택하고 `tm settings` 로 설정을 변경하세요. 저장 후 `tm` 을 다시 시작하면 변경 사항이 적용됩니다.
 
 모든 설정과 환경 변수의 자세한 내용은 [설정 레퍼런스](docs/configuration.md)를 참고하세요.
 

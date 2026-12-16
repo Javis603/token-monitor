@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const {
@@ -28,11 +29,6 @@ const views = [
 ];
 
 function extractViewIds(source, constantName) {
-  const mappedMatch = source.match(new RegExp(`const ${constantName} = \\[([^\\]]+)\\]\\.map`));
-  if (mappedMatch) {
-    return [...mappedMatch[1].matchAll(/'([^']+)'/g)].map((match) => match[1]);
-  }
-
   const literalMatch = source.match(new RegExp(`const ${constantName} = \\[([\\s\\S]*?)\\];`));
   if (literalMatch) {
     return [...literalMatch[1].matchAll(/id:\s*'([^']+)'/g)].map((match) => match[1]);
@@ -56,24 +52,23 @@ test('main default settings use the default view display preferences', () => {
 });
 
 test('main default settings include independent Home module preferences', () => {
-  const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const { defaultHomeModulePreferences } = require('../../src/electron/renderer/homeModulePreferences');
   const defaults = desktopSettings();
   const home = defaultHomeModulePreferences();
   assert.equal(defaults.homeModuleOrder, home.homeModuleOrder);
   assert.equal(defaults.hiddenHomeModules, home.hiddenHomeModules);
   assert.equal(defaults.homeLimitProviderOrder, '');
-  assert.match(mainSource, /function migrateHomeLimitProviderOrder/);
-  assert.match(mainSource, /homeLimitProviderOrder:\s*patch\.homeLimitProviderOrder !== undefined \? migrateHomeLimitProviderOrder\(patch\.homeLimitProviderOrder\) : \(settings\.homeLimitProviderOrder \|\| ''\)/);
+  const { preferences } = readViewPreferences({ homeLimitProviderOrder: 'claude,codex' }, defaults);
+  assert.equal(preferences.homeLimitProviderOrder, 'claude,codex');
+  assert.equal(normalizeViewPatch({ homeLimitProviderOrder: [] }, preferences).homeLimitProviderOrder, '');
   assert.equal(defaults.hiddenHomeLimitProviders, '');
 });
 
 test('main and renderer keep their view display options in sync', () => {
-  const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const rendererSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
 
   assert.deepEqual(
-    extractViewIds(mainSource, 'DEFAULT_VIEW_LIST'),
+    readViewPreferences({ viewDisplayOrder: 'home' }, desktopSettings()).preferences.viewDisplayOrder.split(','),
     extractViewIds(rendererSource, 'VIEW_DISPLAY_OPTIONS')
   );
   assert.deepEqual(

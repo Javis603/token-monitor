@@ -146,17 +146,26 @@ function rendererStats(stats, { dashboard = false } = {}) {
 function createRendererSnapshots(options = {}) {
   const source = options.source;
   if (typeof source !== 'function') throw new TypeError('source must be a function');
-  // Each addressable snapshot keeps its whole stats tree, and any all-time
-  // projection built from it, alive in main. The renderer pulls only for the
-  // snapshot it holds. Keep the current one and two predecessors so a pull can
-  // still resolve while newer pushes arrive, without retaining eight trees.
+  // Keep the current snapshot and two predecessors addressable. A local
+  // publication has captured inputs to replay after GC. Use its original tree
+  // while main or an in-flight reader still holds it. Other sources need the
+  // exact original object, including their associated Hub revisions.
   const limit = Math.max(1, Number(options.limit) || 3);
   const tags = new WeakMap();
   const projections = new WeakMap();
   const byId = new Map();
   let nextId = 1;
 
-  function register(stats, projection) {
+  function remember(tag, stats) {
+    const replay = options.replayFor?.(stats);
+    byId.delete(tag.id);
+    byId.set(tag.id, replay
+      ? { source: tag.source, ref: new WeakRef(stats), replay }
+      : { source: tag.source, stats });
+    if (byId.size > limit) byId.delete(byId.keys().next().value);
+  }
+
+  function tagFor(stats, projection) {
     let tag = tags.get(stats);
     if (!tag || (projection && projections.has(tag) && projections.get(tag) !== projection)) {
       tag = { id: nextId, source: tag?.source ?? source() };
@@ -164,27 +173,41 @@ function createRendererSnapshots(options = {}) {
       tags.set(stats, tag);
     }
     if (projection) projections.set(tag, projection);
-    byId.delete(tag.id);
-    byId.set(tag.id, stats);
-    if (byId.size > limit) byId.delete(byId.keys().next().value);
     return tag;
   }
 
   return {
+    clear(current) {
+      // A presentation change can give the same current record several IDs.
+      // Compare records without rebuilding any collected local snapshots.
+      const releasedHistory = [...byId.values()].some(entry =>
+        (entry.replay ? entry.ref.deref() : entry.stats) !== current);
+      byId.clear();
+      return releasedHistory;
+    },
     updateActivity(previous, next) {
-      const tag = register(previous);
+      const tag = tagFor(previous);
       tags.set(next, tag);
-      byId.set(tag.id, next);
+      // Activity can arrive without an accounting push to either window.
+      // Only a stamped snapshot can be the target of a renderer pull.
+      if (byId.has(tag.id)) remember(tag, next);
       return { ...tag };
     },
     stamp(stats, copy, projection) {
       if (!stats || typeof stats !== 'object' || !copy || typeof copy !== 'object') return copy;
-      return { ...copy, snapshot: { ...register(stats, projection) } };
+      const tag = tagFor(stats, projection);
+      remember(tag, stats);
+      return { ...copy, snapshot: { ...tag } };
     },
     get(id, expectedSource) {
-      const stats = byId.get(id);
-      if (!stats || (expectedSource !== undefined && tags.get(stats)?.source !== expectedSource)) return null;
-      return stats;
+      const entry = byId.get(id);
+      if (!entry || (expectedSource !== undefined && entry.source !== expectedSource)) return null;
+      if (!entry.replay) return entry.stats;
+      const original = entry.ref.deref();
+      if (original) return original;
+      const restored = entry.replay();
+      entry.ref = new WeakRef(restored);
+      return restored;
     }
   };
 }

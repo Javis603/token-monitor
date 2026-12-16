@@ -7,13 +7,20 @@ const { normalizeQuery, projectResource, sessionSources, projectSessionRow, matc
 
 const { setImmediate: immediate } = require('node:timers/promises');
 const { createSessionBacking, buildSessionIndex, isLargeSessionPlan, PAGE_SCRATCH_BYTES } = require('./lazySessions');
+const { fixedAccounting, fixedDependencies } = require('./fixedAccounting');
+const ranges = require('../renderer/fixedPeriodRanges');
 const { createLiveRateResource } = require('./liveRate');
 
 // Loaders reuse host-owned caches/resolvers. History may read the authenticated
 // host history endpoint. They never collect, probe providers, refresh credentials,
 // or bypass the host scheduler. Their result belongs to one source/
 // resource revision; a late result is discarded. No timers or loaders exist without demand.
-function createBusinessDataService({ identitySecret = randomBytes(32), loadHistory, loadAllTime, loadSubscriptions, now = Date.now, snapshotTtlMs = 60000, maxPayloadBytes = 56 * 1024 } = {}) {
+/**
+ * @param {{identitySecret?: string|Buffer, loadHistory?: Function, loadAllTime?: Function,
+ *   loadSubscriptions?: Function, loadSyncedRange?: import('./fixedAccounting').LoadSyncedRange,
+ *   now?: () => number, snapshotTtlMs?: number, maxPayloadBytes?: number}} [options]
+ */
+function createBusinessDataService({ identitySecret = randomBytes(32), loadHistory, loadAllTime, loadSubscriptions, loadSyncedRange, now = Date.now, snapshotTtlMs = 60000, maxPayloadBytes = 56 * 1024 } = {}) {
   maxPayloadBytes = Math.max(1024, Math.min(56 * 1024, maxPayloadBytes));
   let latest = { stats: null, extras: {}, revision: 0, sourceGeneration: 0, loaderVersions: {}, deviceScopes: new Map() };
   let disposed = false;
@@ -59,11 +66,14 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
   function dependency(captured, q, pluginId) {
     const { stats, extras: e } = captured;
     const base = [captured.sourceGeneration, e.sourceId || 'default', e.identityEpoch || '1', !!stats, q.resource, q.period];
-    if (q.resource === 'liveRate') return JSON.stringify([...base, liveRates.revision(liveRateScope(captured, q, pluginId))]);
+    if (q.resource === 'liveRate') return JSON.stringify([...base, liveRates.revision(deviceScope(captured, q, pluginId))]);
     if (q.resource === 'history') return JSON.stringify([...base, loaderRevision(captured, 'history'), ref(stats?.history)]);
     if (q.resource === 'subscriptions') return JSON.stringify([...base, loaderRevision(captured, 'subscriptions'), ref(stats?.subscriptions), e.subscriptionContext?.date, CURRENCY_CODES.map(code => e.subscriptionContext?.rates?.[code]), stats?.stale, ref(stats?.limits)]);
     if (q.resource === 'status') return JSON.stringify([...base, ref(stats?.devices), stats?.updatedAt, stats?.projectsIncomplete, fields(e.status, 'collection sync availability'), fields(e.preferences, 'currency timeZone locale sessionTitlesEnabled historyEnabled projectsEnabled')]);
     if (q.resource === 'devices') return JSON.stringify([...base, ref(stats?.devices)]);
+    if (ranges.isDerived(q.period)) {
+      return JSON.stringify([...base, ...fixedDependencies(captured, q.period, now(), ref)]);
+    }
     const sourceParts = source => {
       const p = source?.periods?.[q.period];
       // Accounting timestamps alone do not restart traversal. Reused pages keep
@@ -191,14 +201,18 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
   // Binds plugin ownership and generation; this is not a password hash.
   const authorityFingerprint = a => sign(a);
   const queryKey = q => sign({ ...q, page: { limit: q.page.limit } });
-  function liveRateScope(captured, q, pluginId) {
+  function opaqueFor(pluginId, extras) {
+    const scope = [pluginId, extras.sourceId || 'default', extras.identityEpoch || '1'];
+    return (kind, value) => `${kind}_${sign([...scope, kind, String(value)])}`;
+  }
+  function deviceScope(captured, q, pluginId) {
     if (!q.filter.deviceId) return null;
     let scopes = captured.deviceScopes.get(pluginId);
     if (!scopes) {
       // Resolve opaque IDs once per plugin and captured source, not once per
       // subscription/dependency check. A publication replaces this snapshot.
-      const identity = [pluginId, captured.extras.sourceId || 'default', captured.extras.identityEpoch || '1', 'device'];
-      scopes = new Map((captured.stats?.devices || []).map(d => [`device_${sign([...identity, String(d.deviceId)])}`, d.deviceId]));
+      const opaque = opaqueFor(pluginId, captured.extras);
+      scopes = new Map((captured.stats?.devices || []).map(d => [opaque('device', d.deviceId), d.deviceId]));
       captured.deviceScopes.set(pluginId, scopes);
     }
     return scopes.get(q.filter.deviceId);
@@ -206,7 +220,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
   function syncLiveRates() {
     const scopes = new Set();
     for (const s of subscriptions.values()) if (s.query.resource === 'liveRate') {
-      const scope = liveRateScope(latest, s.query, s.pluginId);
+      const scope = deviceScope(latest, s.query, s.pluginId);
       if (scope !== undefined) scopes.add(scope);
     }
     liveRates.setScopes(scopes);
@@ -424,7 +438,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
       if (q.filter.deviceId && ['history', 'subscriptions'].includes(q.resource)) return envelope('scopeUnavailable');
       let captured = latest;
       if (q.resource === 'liveRate') {
-        const deviceId = liveRateScope(captured, q, a.pluginId);
+        const deviceId = deviceScope(captured, q, a.pluginId);
         if (deviceId === undefined) return envelope('scopeUnavailable');
         captured = { ...latest, extras: { ...latest.extras, liveRate: liveRates.read(deviceId) } };
       }
@@ -439,14 +453,17 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
       if (pendingBuild) { captured = null; return await lazyQuery(null, null, q, a, key, stamp, null, request, null); }
       const budget = admit(a.pluginId, projection ? 0 : 1);
       let extras = { ...captured.extras };
+      let accounting;
+      if (!projection && ranges.isDerived(q.period)) {
+        accounting = await fixedAccounting(captured, q.period, deviceScope(captured, q, a.pluginId), capturedAt, loadSyncedRange);
+      }
       if (!projection && q.resource === 'history' && !captured.stats?.history) extras.history = await load('history', loadHistory, captured, auth, key);
       if (!projection && q.period === 'allTime' && periodResources.includes(q.resource)) extras.allTime = await load('allTime', loadAllTime, captured, auth, key, q.resource === 'sessions');
       if (!projection && q.resource === 'subscriptions' && !captured.stats?.subscriptions) extras.subscriptions = await load('subscriptions', loadSubscriptions, captured, auth, key);
       assertLive(auth, key);
       request.check();
       if (!projection && q.resource === 'sessions') {
-        const identityScope = [a.pluginId, extras.sourceId || 'default', extras.identityEpoch || '1'];
-        const opaque = (kind, value) => `${kind}_${sign([...identityScope, kind, String(value)])}`;
+        const opaque = opaqueFor(a.pluginId, extras);
         const plan = sessionSources(captured.stats, extras, q, opaque);
         if (isLargeSessionPlan(plan)) {
           // Async work only pins selected session maps/records and scalar source
@@ -459,16 +476,16 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
         }
       }
       if (!live(q, stamp, a.pluginId)) return envelope('snapshotExpired');
+      if (!projection && ranges.isDerived(q.period) && !accounting) return envelope('notCollected');
       const started = performance.now();
       // An awaited loader may have been shared by another query.
       projection = projections.get(projectionId);
       if (!projection) {
         try {
-          const identityScope = [a.pluginId, extras.sourceId || 'default', extras.identityEpoch || '1'];
-          const opaque = (kind, value) => `${kind}_${sign([...identityScope, kind, String(value)])}`;
+          const opaque = opaqueFor(a.pluginId, extras);
           try {
-            preflight(captured.stats, extras, neutral, opaque);
-            const projected = projectResource(captured.stats, extras, neutral, a, opaque);
+            preflight(accounting ?? captured.stats, extras, neutral, opaque);
+            const projected = projectResource(accounting ?? captured.stats, extras, neutral, a, opaque);
             if (projected.rows.length > MAX_COLLECTION_ROWS) throw new Error('budgetExceeded');
             let bytes = 0;
             for (const row of projected.rows) {
@@ -545,6 +562,13 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
   }
   return {
     query,
+    deviceFilter(deviceId, auth) {
+      const { pluginId } = authority(auth);
+      if (typeof deviceId !== 'string' || !latest.stats?.devices?.some(device => device.deviceId === deviceId)) {
+        throw new Error('scopeUnavailable');
+      }
+      return { deviceId: opaqueFor(pluginId, latest.extras)('device', deviceId) };
+    },
     publish(stats, extras = {}) {
       if (disposed) return;
       const previous = latest;

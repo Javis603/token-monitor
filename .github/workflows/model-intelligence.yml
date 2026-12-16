@@ -1,0 +1,53 @@
+name: Update Model Intelligence
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: model-intelligence-feed
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Javis603/token-monitor' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Read previous data if published
+        run: |
+          if git ls-remote --heads origin refs/heads/model-data > "$RUNNER_TEMP/refs"; then
+            if test -s "$RUNNER_TEMP/refs"; then
+              git fetch --depth=1 origin refs/heads/model-data
+              git show FETCH_HEAD:v1.json > "$RUNNER_TEMP/previous.json"
+              echo "MODEL_FEED_PREVIOUS=$RUNNER_TEMP/previous.json" >> "$GITHUB_ENV"
+            fi
+          else
+            exit 1
+          fi
+      - name: Check ranking logic and snapshot validation
+        run: node --test tests/plugin-model-intelligence/{ranking,feed,i18n,usage}.test.js
+      - name: Build public JSON
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MODEL_FEED_OUTPUT: ${{ runner.temp }}/v1.json
+        run: node scripts/update-model-intelligence.mjs
+      - name: Publish only the validated data
+        run: |
+          test -f "$RUNNER_TEMP/v1.json" || exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          parents=()
+          if test -n "$MODEL_FEED_PREVIOUS"; then
+            parents=(-p FETCH_HEAD)
+          fi
+          blob=$(git hash-object -w "$RUNNER_TEMP/v1.json")
+          tree=$(printf '100644 blob %s\tv1.json\n' "$blob" | git mktree)
+          commit=$(git commit-tree "$tree" "${parents[@]}" -m 'chore(plugins): refresh model scores and rates')
+          git push origin "$commit:refs/heads/model-data"

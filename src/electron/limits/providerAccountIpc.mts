@@ -22,7 +22,7 @@ export function registerProviderAccountIpc(ipcMain: Pick<IpcMain, 'handle'>, ser
     }
   }
 
-  register('cursor', services.cursor, ['loginManual', 'setAccountEnabled', 'logout', 'status']);
+  register('cursor', services.cursor, ['isKeychainEnabled', 'setKeychainEnabled', 'loginManual', 'setAccountEnabled', 'logout', 'status']);
   // The service defaults two-argument saves to cookies and requires explicit
   // confirmation to merge profiles. An ambient toggle never creates a profile.
   register('opencode', services.opencode, [

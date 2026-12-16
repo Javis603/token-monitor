@@ -438,12 +438,27 @@ test('a paused duplicate of the collected credential is resumed rather than sile
   assert.equal(migrated.deepseekApiKey, undefined);
 });
 
-test('activating a provider from an account save takes the settings path and reaches the renderer', () => {
+test('a saved account activates its provider once and keeps the slot if activation fails', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const wiring = main.slice(main.indexOf('accountSlotService = createAccountSlotService({'), main.indexOf('probeDeps: credentialProbeDeps,', main.indexOf('accountSlotService = createAccountSlotService({')));
-  assert.match(wiring, /applySettingsPatch\(\{ limitProviders, limitsEnabled \}\);\s*pushSettingsToRenderer\(\);/);
-  // A failed activation after the durable slot write must not surface as a failed save (a retry would add a duplicate).
-  assert.match(wiring, /try \{\s*applySettingsPatch\(\{ limitProviders, limitsEnabled \}\);\s*pushSettingsToRenderer\(\);\s*\} catch \(error\) \{/);
+  const start = main.indexOf('accountSlotService = createAccountSlotService({');
+  const write = main.slice(start).match(/write: (\(patch\) => \{[^]*?\n {4}\}),/);
+  assert.ok(write);
+  for (const fail of [false, true]) {
+    const calls = [];
+    const save = require('node:vm').runInNewContext(`(${write[1]})`, {
+      settings: { limitProviders: '', limitsEnabled: false },
+      saveSettings() { calls.push('slot'); },
+      pushSettingsToRenderer() { calls.push('extra'); },
+      applySettingsPatch({ limitProviders, limitsEnabled }) {
+        calls.push([limitProviders, limitsEnabled]);
+        if (fail) throw new Error('activation failed');
+      },
+      console: { error() { calls.push('reported'); } }
+    });
+    // A failed activation must not prompt a retry of the durable account write.
+    save({ limitProviders: 'codex', limitsEnabled: true });
+    assert.deepEqual(calls, ['slot', ['codex', true], ...(fail ? ['reported'] : [])]);
+  }
 });
 
 test('a stored fixed credential left by a failed migration is reported as configured, matching collection', () => {

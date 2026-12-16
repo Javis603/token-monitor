@@ -26,6 +26,7 @@ env -u ELECTRON_RUN_AS_NODE node_modules/.bin/electron scripts/test-plugin-trust
 # Keep the synthetic App open after assertions for a manual look (never the real profile):
 env -u ELECTRON_RUN_AS_NODE node_modules/.bin/electron scripts/test-plugin-trusted-app.cjs --demo
 env -u ELECTRON_RUN_AS_NODE node_modules/.bin/electron scripts/test-plugin-trusted-surfaces.cjs
+env -u ELECTRON_RUN_AS_NODE node_modules/.bin/electron scripts/test-plugin-dashboard.cjs
 env -u ELECTRON_RUN_AS_NODE node_modules/.bin/electron scripts/test-plugin-trusted-runtime.cjs --plugins-safe-mode
 # macOS: local unsigned ASAR/native-addon smoke
 node scripts/test-plugin-trusted-packaged.cjs

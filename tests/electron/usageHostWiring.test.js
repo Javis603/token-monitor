@@ -308,6 +308,7 @@ function collectorHarness(hubMode) {
   const runtime = {};
   const cloud = { getStatus() {}, async start() {}, async stop() { events.push('cloud-stop'); } };
   const context = {
+    ...require('../../src/electron/syncDisplayStats'),
     console: { log: message => events.push(message) },
     process: { platform: 'darwin' }, app: { getPath: () => '/fixture' }, path,
     settings: { collectionMode: 'live', collectionIntervalMs: 300000, hubMode, deviceId: 'fixture', icloudWriterId: 'fixture', sessionUsageArchiveEnabled: false },
@@ -318,6 +319,8 @@ function collectorHarness(hubMode) {
     sendStatus(connected, { reason }) { context.status = [connected, reason]; },
     effectiveHubConfig: () => ({ url: 'https://example.invalid' }),
     createSyncUploadScheduler: () => ({}), syncUploadIntervalMs: () => 0, postToHub() {},
+    createLimitsUploadBatcher: require('../../src/shared/usage/limitsUploadBatcher').createLimitsUploadBatcher,
+    createOrderedSink: require('../../src/shared/orderedSink').createOrderedSink,
     appVersion: () => 'fixture', defaultDeviceId: () => 'fixture', normalizeHistoryIntervalMs: () => 900000,
     collectionSchedule: require('../../src/electron/settings/collection.mts').collectionSchedule,
     collectorWeekStartsOn: () => 0, SYNC_WEEK_STARTS_ON: 1,
@@ -373,9 +376,11 @@ for (const [mode, start, label] of [
     assert.equal(usage.dailyHistoryArchiveEnabled, false);
     assert.equal(usage.dailyHistoryArchiveWriteEnabled, undefined);
     assert.equal(Boolean(options.progressive), local);
+    assert.equal(Boolean(options.readOnlyPeriods), local);
     assert.equal(typeof options.onColdPreview === 'function', local);
     assert.equal(typeof options.onRecord === 'function', local);
     assert.equal(typeof options.sink?.enqueue === 'function', !local);
+    if (!local) assert.equal(options.sink.readOnlyPeriods, true);
     if (local) {
       assert.equal(context.seed.options, usage);
       assert.equal(context.seed.owner, 'owner');
@@ -391,8 +396,8 @@ test('the desktop collector delivers its device record to the configured destina
     const { context, events, cloud } = collectorHarness(mode);
     context.seedInitialLimitProviders = () => {};
     context.requestSyncDisplayStats = () => {};
-    context.createSyncUploadScheduler = () => ({ enqueue: record => events.push(['client', record.deviceId]) });
-    context.embeddedHub = { hub: { ingest: ({ summary }) => events.push(['host', summary.deviceId]) } };
+    context.createSyncUploadScheduler = () => ({ enqueue: record => events.push(['client', record]) });
+    context.embeddedHub = { hub: { ingest: ({ summary }) => events.push(['host', summary]) } };
     context.settings.lastPostedDeviceId = 'fixture';
     context.syncContentContext = () => ({ deviceId: 'fixture' });
     context.sameDestination = () => true;
@@ -400,14 +405,64 @@ test('the desktop collector delivers its device record to the configured destina
       status: () => ({ identity: 'fixture' }),
       prepareUpload: async () => ({ identity: 'fixture', signal: { aborted: false } })
     });
-    cloud.writeDevice = async record => events.push(['icloud', record.deviceId]);
+    cloud.writeDevice = async record => events.push(['icloud', record]);
     await context[start]();
-    await context.options.sink.enqueue({ deviceId: 'fixture' });
-    // Host enqueue starts asynchronous upload preparation and returns immediately.
-    if (mode === 'host') await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(events.at(-1), [mode, 'fixture']);
+    const dailySessionPeriods = { '2026-01-01': { totalTokens: 7 } };
+    const nativeRanges = { week: { totalTokens: 7 } };
+    await context.options.sink.enqueue({ deviceId: 'fixture', dailySessionPeriods, nativeRanges });
+    const [destination, record] = events.at(-1);
+    assert.equal(destination, mode);
+    assert.equal(record.deviceId, 'fixture');
+    assert.equal(record.dailySessionPeriods, dailySessionPeriods);
+    assert.equal(context.lastCollectedDevice.nativeRanges, nativeRanges);
+    assert.equal(Object.hasOwn(context.lastCollectedDevice, 'dailySessionPeriods'), false);
     if (mode === 'icloud') assert.equal(context.lastCollectedDevice.syncUploadIntervalMs, 0);
   }
+});
+
+function hostUploadHarness(t, prepareUpload = async () => ({ identity: 'fixture', signal: { aborted: false } })) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { context } = collectorHarness('host');
+  const ingested = [];
+  context.seedInitialLimitProviders = () => {};
+  context.embeddedHub = { hub: { ingest: ({ summary }) => ingested.push(summary.marker) } };
+  context.settings.lastPostedDeviceId = 'fixture';
+  context.saveSettings = () => assert.fail('settings saved');
+  context.syncContentContext = () => ({ deviceId: 'fixture' });
+  context.sameDestination = () => true;
+  context.getSyncContentRuntime = () => ({ status: () => ({ identity: 'fixture' }), prepareUpload });
+  context.startHostCollector();
+  const enqueue = (marker, revision, deferUpload) =>
+    context.options.sink.enqueue({ deviceId: 'fixture', marker }, revision, deferUpload);
+  return { sink: context.options.sink, enqueue, ingested };
+}
+
+test('Hub Host coalesces limits probes into one ingest of the newest record', async (t) => {
+  const { enqueue, ingested } = hostUploadHarness(t);
+  const first = enqueue('limits-1', 1, true);
+  const second = enqueue('limits-2', 2, true);
+  assert.deepEqual(ingested, []);
+  t.mock.timers.tick(1000);
+  await Promise.all([first, second]);
+  assert.deepEqual(ingested, ['limits-2']);
+  await enqueue('usage-3', 3, false);
+  assert.deepEqual(ingested, ['limits-2', 'usage-3']);
+});
+
+test('Hub Host stop drops waiting records and fences an ingest already preparing', async (t) => {
+  let release;
+  let started;
+  const preparing = new Promise(resolve => { started = resolve; });
+  const prepared = new Promise(resolve => { release = resolve; });
+  const { sink, enqueue, ingested } = hostUploadHarness(t, () => { started(); return prepared; });
+  const inFlight = enqueue('usage-1', 1, false);
+  const waiting = enqueue('limits-2', 2, true);
+  await preparing;
+  sink.stop();
+  release({ identity: 'fixture', signal: { aborted: false } });
+  t.mock.timers.tick(3000);
+  await Promise.all([inFlight, waiting]);
+  assert.deepEqual(ingested, []);
 });
 
 test('iCloud cleans up its own device runtime if activation fails, leaving a replacement alone', async () => {
@@ -538,4 +593,46 @@ test('a delayed Dots visibility reply keeps the settings saved by a later write'
   assert.deepEqual(reply, later);
   assert.equal(reply.codexDotsVisible, false);
   assert.equal(reply.clients, 'codex,claude');
+});
+
+test('a suspended iCloud sink restart cannot stop the replacement collector', async () => {
+  const { context, events } = collectorHarness('icloud');
+  let finish;
+  context.stopIcloudRuntime = () => {
+    context.icloudRuntimeEpoch++;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  context.stopSyncCollector = () => assert.fail('new owner already took over');
+  const pending = context.startIcloudCollector();
+  context.icloudRuntimeEpoch++;
+  finish();
+  await pending;
+  assert.deepEqual(events, []);
+});
+
+test('a delayed local completion keeps its own range, native rows and history policy', () => {
+  const { context } = collectorHarness('local');
+  const sync = require('../../src/electron/syncDisplayStats');
+  Object.assign(context, sync, {
+    seedInitialLimitProviders() {}, updateDiscordRpcDisplay() {}, sendPush() {},
+    withHistoryPreview(stats, [device], enabled = context.settings.historyEnabled !== false) {
+      stats.historyPreview = enabled ? device.updatedAt : null;
+    }
+  });
+  context.startLocalCollector();
+  const publish = totalTokens => context.options.onRecord({
+    deviceId: 'fixture', updatedAt: new Date(totalTokens * 1000).toISOString(),
+    allTime: { totalTokens }, nativeRanges: { week: { totalTokens } },
+    nativeRangeWindows: { week: { start: '2026-01-05', end: '2026-01-06' } },
+    nativeSessions: { today: { a: { totalTokens } } }
+  }, { reason: 'watch' });
+  publish(10);
+  const first = context.localStats;
+  context.settings.historyEnabled = false;
+  publish(20);
+  const complete = sync.completeLocalSyncStats(first);
+  assert.equal(complete.periods.week.totalTokens, 10);
+  assert.equal(complete.nativeSessions.today.a.totalTokens, 10);
+  assert.equal(complete.historyPreview, first.historyPreview);
+  assert.equal(sync.completeLocalSyncStats(context.localStats).historyPreview, null);
 });

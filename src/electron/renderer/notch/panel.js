@@ -666,7 +666,7 @@
         const item = el('span', 'notch-fuel-item');
         item.dataset.key = entry.id;
         item.setAttribute('aria-label', `${providerLabel(entry.provider)} · ${label}`);
-        item.append(mark(entry.provider));
+        item.append(markNode(entry.provider, null, false, { limit: true }));
         readings.forEach((reading, index) => {
           if (index) item.append(text('notch-fuel-dot', '·'));
           const unlimitedCredits = reading.credits && entry.provider === 'codex'
@@ -870,7 +870,7 @@
       const name = text('notch-limit-name', providerLabel(entry.provider));
       name.dataset.key = JSON.stringify(['notch', 'limits', key, 'name']);
       overflowText.bind(name);
-      head.append(mark(entry.provider), name);
+      head.append(markNode(entry.provider, null, false, { limit: true }), name);
       const usable = record && (record.status === 'ok' || record.stale);
       // The Limits view's own plan text: Claude and Codex keep the plan in
       // accountLabel, which planLabel alone never sees.

@@ -42,6 +42,7 @@ const TRANSFORMED = Object.freeze({ transformed: true, ownsSummary: true });
 const CALLER_OPTION_KEYS = Object.freeze([
   'onUpdate',
   'onSessionActivity',
+  'onCursorLoginChanged',
   'onPreview',
   'onError',
   'onDiagnosticEvent',
@@ -90,6 +91,7 @@ function createUsageHostCoordinator(deps = {}) {
       transformSettings: host.transformSettings || {},
       liveSubprocesses: createLiveSubprocessTable(),
       callbacks: {
+        ...(typeof options.onCursorLoginChanged === 'function' ? { cursorLoginChanged: true } : {}),
         ...(typeof options.onSessionActivity === 'function' ? { activity: true } : {}),
         preview: typeof options.onPreview === 'function',
         error: typeof options.onError === 'function',
@@ -166,6 +168,9 @@ function createUsageHostCoordinator(deps = {}) {
     function onMessage(message) {
       if (message?.diagnostics !== undefined) diagnostics = message.diagnostics;
       switch (message?.type) {
+        case 'cursorLoginChanged':
+          if (!stopped) notify(options.onCursorLoginChanged);
+          return;
         case 'activity':
           if (stopped) return;
           notify(options.onSessionActivity, message.patch);

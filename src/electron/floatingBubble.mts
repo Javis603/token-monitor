@@ -1,39 +1,53 @@
-'use strict';
+import type { BrowserWindow, Display, Point, Rectangle } from 'electron';
+import placements from '../shared/plugins/placements.js';
 
-const { isHomeToken } = require('../shared/plugins/placements');
+type View = { period?: unknown, breakdown?: unknown };
+type Reveal = { collapsedWindow?: boolean, viewState?: View, suppressInitialNumberAnimation?: boolean };
+type BubbleSettings = { floatingBubbleEnabled?: boolean, windowBehavior?: string, trayMode?: boolean };
+type Margin = number | Point;
+type HandleOptions = {
+  handleWidth?: number, handleHeight?: number, collapsedBounds?: Rectangle | null,
+  margin?: Margin, side?: 'left' | 'right' | null
+};
+type CollapseOptions = Omit<HandleOptions, 'side' | 'margin'> & {
+  collapsedArea?: Rectangle, collapsedMargin?: Margin, collapsed?: boolean, suppressNextCollapse?: boolean
+};
+type DragOffset = Partial<Point> & { offsetX?: number, offsetY?: number, offsetRatioX?: number, offsetRatioY?: number };
+type WindowLimits = { minWidth: number, minHeight: number, maxWidth: number, maxHeight: number };
+type ResizableWindow = Partial<Pick<BrowserWindow, 'isDestroyed' | 'setMinimumSize' | 'setMaximumSize' | 'setResizable' | 'setBounds'>>;
 
-const FLOATING_BUBBLE_HANDLE_WIDTH = 18;
-const FLOATING_BUBBLE_HANDLE_HEIGHT = 34;
-const FLOATING_BUBBLE_MARGIN = 8;
+export const FLOATING_BUBBLE_HANDLE_WIDTH = 18;
+export const FLOATING_BUBBLE_HANDLE_HEIGHT = 34;
+export const FLOATING_BUBBLE_MARGIN = 8;
 const FLOATING_BUBBLE_COLLAPSED_MARGIN = { x: 0, y: FLOATING_BUBBLE_MARGIN };
 const FLOATING_BUBBLE_WINDOWS_COLLAPSED_MARGIN = { x: 0, y: 0 };
 const INITIAL_RENDERER_PERIODS = new Set(['today', 'month', 'yesterday', 'week', 'last7', 'last30', 'allTime']);
 const INITIAL_RENDERER_BREAKDOWNS = new Set(['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends', 'subscriptions']);
 
-function clamp(value, min, max) {
+function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, Number(value)));
 }
 
-function canUseFloatingBubble(settings = {}) {
+export function canUseFloatingBubble(settings: BubbleSettings = {}) {
   return settings.floatingBubbleEnabled === true &&
     settings.trayMode !== true &&
     settings.windowBehavior !== 'desktop';
 }
 
-function floatingBubbleNativeGlassEnabled(settings = {}) {
+export function floatingBubbleNativeGlassEnabled(settings: { systemGlass?: boolean } = {}) {
   return settings?.systemGlass !== false;
 }
 
-function floatingBubbleCollapsedArea(display, platform = process.platform) {
+export function floatingBubbleCollapsedArea(display: Pick<Display, 'bounds' | 'workArea'> | null, platform = process.platform) {
   if (!display) return null;
   return platform === 'win32' ? display.bounds : display.workArea;
 }
 
-function floatingBubbleCollapsedMargin(platform = process.platform) {
+export function floatingBubbleCollapsedMargin(platform = process.platform) {
   return platform === 'win32' ? FLOATING_BUBBLE_WINDOWS_COLLAPSED_MARGIN : FLOATING_BUBBLE_COLLAPSED_MARGIN;
 }
 
-function floatingBubbleWindowChrome(platform = process.platform, collapsed = false) {
+export function floatingBubbleWindowChrome(platform = process.platform, collapsed = false) {
   if (platform !== 'win32' || collapsed !== true) return {};
   return {
     hasShadow: false,
@@ -42,12 +56,12 @@ function floatingBubbleWindowChrome(platform = process.platform, collapsed = fal
   };
 }
 
-function normalizedInitialRendererValue(value, allowed, fallback) {
+function normalizedInitialRendererValue(value: unknown, allowed: Set<string>, fallback: string) {
   const raw = String(value || '').trim();
-  return allowed.has(raw) || (allowed === INITIAL_RENDERER_BREAKDOWNS && isHomeToken(raw)) ? raw : fallback;
+  return allowed.has(raw) || (allowed === INITIAL_RENDERER_BREAKDOWNS && placements.isHomeToken(raw)) ? raw : fallback;
 }
 
-function normalizeInitialRendererViewState(value = {}, fallback = {}) {
+export function normalizeInitialRendererViewState(value: View = {}, fallback: View = {}) {
   const source = value || {};
   const fallbackSource = fallback || {};
   const fallbackPeriod = normalizedInitialRendererValue(fallbackSource.period, INITIAL_RENDERER_PERIODS, 'today');
@@ -58,7 +72,7 @@ function normalizeInitialRendererViewState(value = {}, fallback = {}) {
   };
 }
 
-function initialRendererViewStateQuery(viewState = {}) {
+function initialRendererViewStateQuery(viewState: View = {}) {
   // Always carry both fields. Omitting a value just because it equals the
   // default ('today'/'home') is lossy: the renderer can't then tell "the user
   // is on home" from "no view was provided", and falls back to the first
@@ -67,13 +81,16 @@ function initialRendererViewStateQuery(viewState = {}) {
   return { period: normalized.period, breakdown: normalized.breakdown };
 }
 
-function floatingBubbleInitialRendererQuery(state = {}, options = false) {
+export function floatingBubbleInitialRendererQuery(
+  state: { collapsed?: boolean, side?: string | null } = {},
+  options: Reveal | boolean = false
+) {
   const optionObject = options && typeof options === 'object' ? options : null;
   const collapsedWindow = optionObject ? optionObject.collapsedWindow === true : options === true;
-  const side = collapsedWindow && state?.collapsed === true && ['left', 'right'].includes(state.side)
+  const side = collapsedWindow && state?.collapsed === true && (state.side === 'left' || state.side === 'right')
     ? state.side
     : null;
-  const query = initialRendererViewStateQuery(optionObject?.viewState);
+  const query: Record<string, string> = initialRendererViewStateQuery(optionObject?.viewState);
   if (side) query.floatingBubbleSide = side;
   if (optionObject?.suppressInitialNumberAnimation === true) {
     query.suppressInitialNumberAnimation = '1';
@@ -88,14 +105,14 @@ function normalizeHandleSize(width = FLOATING_BUBBLE_HANDLE_WIDTH, height = FLOA
   };
 }
 
-function floatingBubbleSide(bounds, workArea) {
+export function floatingBubbleSide(bounds: Rectangle, workArea: Rectangle) {
   if (!bounds || !workArea) return null;
   const centerX = Number(bounds.x) + (Number(bounds.width) / 2);
   const workAreaCenterX = Number(workArea.x) + (Number(workArea.width) / 2);
   return centerX <= workAreaCenterX ? 'left' : 'right';
 }
 
-function clampBounds(bounds, workArea, margin = FLOATING_BUBBLE_MARGIN) {
+function clampBounds(bounds: Rectangle, workArea: Rectangle, margin: Margin = FLOATING_BUBBLE_MARGIN) {
   if (!bounds || !workArea) return null;
   const width = Math.round(Number(bounds.width));
   const height = Math.round(Number(bounds.height));
@@ -123,7 +140,7 @@ function clampBounds(bounds, workArea, margin = FLOATING_BUBBLE_MARGIN) {
   };
 }
 
-function collapsedFloatingBubbleBounds(bounds, workArea, options = {}) {
+export function collapsedFloatingBubbleBounds(bounds: Rectangle, workArea: Rectangle, options: HandleOptions = {}) {
   if (!bounds || !workArea) return null;
   const { width, height } = normalizeHandleSize(options.handleWidth, options.handleHeight);
   const margin = options.margin || FLOATING_BUBBLE_COLLAPSED_MARGIN;
@@ -139,7 +156,10 @@ function collapsedFloatingBubbleBounds(bounds, workArea, options = {}) {
   return clampBounds({ x, y, width, height }, workArea, margin);
 }
 
-function expandedFloatingBubbleBounds(collapsedBounds, workArea, previousExpandedBounds, margin = FLOATING_BUBBLE_MARGIN) {
+export function expandedFloatingBubbleBounds(
+  collapsedBounds: Rectangle, workArea: Rectangle,
+  previousExpandedBounds: Rectangle | null, margin = FLOATING_BUBBLE_MARGIN
+) {
   if (!collapsedBounds || !workArea || !previousExpandedBounds) return null;
   const width = Math.round(Number(previousExpandedBounds.width));
   const height = Math.round(Number(previousExpandedBounds.height));
@@ -152,13 +172,13 @@ function expandedFloatingBubbleBounds(collapsedBounds, workArea, previousExpande
   return clampBounds({ x, y, width, height }, workArea, margin);
 }
 
-function liveWindow(win) {
-  if (!win) return null;
-  if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return null;
-  return win;
+function liveWindow(win: ResizableWindow | null): win is ResizableWindow {
+  if (!win) return false;
+  if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return false;
+  return true;
 }
 
-function applyWindowSizeLimits(win, limits) {
+export function applyWindowSizeLimits(win: ResizableWindow | null, limits: WindowLimits) {
   if (!liveWindow(win) || !limits) return false;
   if (typeof win.setMinimumSize === 'function') {
     win.setMinimumSize(limits.minWidth, limits.minHeight);
@@ -169,7 +189,7 @@ function applyWindowSizeLimits(win, limits) {
   return true;
 }
 
-function restoreFloatingBubbleWindow(win, bounds, limits) {
+export function restoreFloatingBubbleWindow(win: ResizableWindow | null, bounds: Rectangle, limits: WindowLimits) {
   if (!liveWindow(win) || !bounds || !limits || typeof win.setBounds !== 'function') return false;
   // The order is the fix, and it is not only a window-manager hint: collapsing
   // pins the window to the handle size and only then marks it non-resizable, so
@@ -185,7 +205,10 @@ function restoreFloatingBubbleWindow(win, bounds, limits) {
   return true;
 }
 
-function floatingBubbleCollapsePlan(bounds, workArea, settings = {}, options = {}) {
+export function floatingBubbleCollapsePlan(
+  bounds: Rectangle, workArea: Rectangle,
+  settings: BubbleSettings = {}, options: CollapseOptions = {}
+) {
   if (options.suppressNextCollapse || options.collapsed || !canUseFloatingBubble(settings)) return null;
   const expandedBounds = clampBounds(bounds, workArea);
   const collapsedArea = options.collapsedArea || workArea;
@@ -199,7 +222,10 @@ function floatingBubbleCollapsePlan(bounds, workArea, settings = {}, options = {
   return { side: floatingBubbleSide(collapsedBounds, collapsedArea), expandedBounds, collapsedBounds };
 }
 
-function moveFloatingBubbleBounds(bounds, workArea, delta = {}, margin = FLOATING_BUBBLE_COLLAPSED_MARGIN) {
+export function moveFloatingBubbleBounds(
+  bounds: Rectangle, workArea: Rectangle,
+  delta: { dx?: number, dy?: number } = {}, margin: Margin = FLOATING_BUBBLE_COLLAPSED_MARGIN
+) {
   if (!bounds || !workArea) return null;
   return clampBounds({
     ...bounds,
@@ -208,7 +234,7 @@ function moveFloatingBubbleBounds(bounds, workArea, delta = {}, margin = FLOATIN
   }, workArea, margin);
 }
 
-function normalizedDragOffset(value, ratio, fallback, max) {
+function normalizedDragOffset(value: number | undefined, ratio: number | undefined, fallback: number, max: number) {
   const ratioNumber = Number(ratio);
   if (Number.isFinite(ratioNumber)) return clamp(ratioNumber * max, 0, max);
   const number = Number(value);
@@ -216,7 +242,10 @@ function normalizedDragOffset(value, ratio, fallback, max) {
   return clamp(number, 0, max);
 }
 
-function dragFloatingBubbleBounds(bounds, workArea, cursor = {}, offset = {}, margin = FLOATING_BUBBLE_COLLAPSED_MARGIN) {
+export function dragFloatingBubbleBounds(
+  bounds: Rectangle, workArea: Rectangle,
+  cursor: Point, offset: DragOffset = {}, margin: Margin = FLOATING_BUBBLE_COLLAPSED_MARGIN
+) {
   if (!bounds || !workArea || !cursor) return null;
   const { width, height } = normalizeHandleSize(bounds.width, bounds.height);
   const cursorX = Number(cursor.x);
@@ -231,24 +260,3 @@ function dragFloatingBubbleBounds(bounds, workArea, cursor = {}, offset = {}, ma
     height
   }, workArea, margin);
 }
-
-module.exports = {
-  FLOATING_BUBBLE_HANDLE_HEIGHT,
-  FLOATING_BUBBLE_HANDLE_WIDTH,
-  FLOATING_BUBBLE_MARGIN,
-  canUseFloatingBubble,
-  collapsedFloatingBubbleBounds,
-  dragFloatingBubbleBounds,
-  expandedFloatingBubbleBounds,
-  floatingBubbleCollapsedArea,
-  floatingBubbleCollapsedMargin,
-  floatingBubbleCollapsePlan,
-  floatingBubbleInitialRendererQuery,
-  floatingBubbleNativeGlassEnabled,
-  floatingBubbleSide,
-  floatingBubbleWindowChrome,
-  normalizeInitialRendererViewState,
-  moveFloatingBubbleBounds,
-  applyWindowSizeLimits,
-  restoreFloatingBubbleWindow
-};

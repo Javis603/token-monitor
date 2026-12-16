@@ -602,7 +602,7 @@ test('Electron routes cached stats through the presentation projection', () => {
   );
   assert.match(main, /function updateTrayDisplay\([^)]*\)[\s\S]*formatTrayText\(visibleStats, mode/);
   assert.match(main, /function sendStatsPresentationToRenderer\([^)]*\)[\s\S]*reason: 'presentation'/);
-  assert.match(main, /function refreshLimitStatsPresentation\(\)[\s\S]*sendStatsPresentationToRenderer\(\);/);
+  assert.match(main, /function refreshLimitStatsPresentation\([\s\S]*sendStatsPresentationToRenderer\(\);/);
   assert.match(main, /ipcMain\.handle\('stats:get'[\s\S]*const visibleStats = electronPresentationStats\(stats\);[\s\S]*stampRendererStats\(rendererSnapshots, stats, visibleStats, dashboard\)[\s\S]*return copy;/);
   assert.doesNotMatch(renderer, /function displayLimitProvider\(/);
   assert.match(renderer, /!\['local', 'presentation', 'read'\]\.includes\(payload\.data\?\.reason\)/);

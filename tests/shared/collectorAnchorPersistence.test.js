@@ -148,7 +148,9 @@ test('anchored tick with valid anchor runs todayOnly scan and derives month/allT
   assert.equal(summary.allTime.totalTokens, 5030, 'allTime should be derived via applyPeriodDelta');
 });
 
-test('anchored tick replaces a stale anchor title with the freshly resolved rename', async () => {
+test('anchored tick replaces a stale anchor title with the freshly resolved rename', async t => {
+  // The report stub below does not intercept the independent account sync.
+  t.mock.method(require('../../src/shared/providers/cursor/auth'), 'runCursorSync', async () => ({ synced: true }));
   const dateKey = localTodayKey();
   const sessionKey = 'cursor:conv-1';
   const makeSession = (title, totalTokens) => ({

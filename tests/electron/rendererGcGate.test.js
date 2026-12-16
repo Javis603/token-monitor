@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -10,8 +11,8 @@ const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'),
 const start = main.indexOf('function windowShowsRendererContent(');
 const end = main.indexOf('\nfunction ', start + 10);
 const source = main.slice(start, end);
-const context = {};
-vm.runInNewContext(`${source}\nthis.windowShowsRendererContent = windowShowsRendererContent;`, context);
+/** @type {(win: object | null) => boolean} */
+const showsContent = vm.runInNewContext(`${source}\nwindowShowsRendererContent`);
 
 const window = (overrides = {}) => ({
   isDestroyed: () => false,
@@ -22,37 +23,39 @@ const window = (overrides = {}) => ({
 });
 
 test('a visible window showing content blocks the renderer pass', () => {
-  assert.equal(context.windowShowsRendererContent(window()), true);
-  assert.equal(context.windowShowsRendererContent(window({ getOpacity: () => 0.02 })), true);
+  assert.equal(showsContent(window()), true);
+  assert.equal(showsContent(window({ getOpacity: () => 0.02 })), true);
 });
 
 test('faded cards, hidden windows, minimized windows and destroyed windows do not block it', () => {
-  assert.equal(context.windowShowsRendererContent(window({ getOpacity: () => 0 })), false);
-  assert.equal(context.windowShowsRendererContent(window({ isVisible: () => false })), false);
-  assert.equal(context.windowShowsRendererContent(window({ isMinimized: () => true })), false);
-  assert.equal(context.windowShowsRendererContent(window({ isDestroyed: () => true })), false);
-  assert.equal(context.windowShowsRendererContent(null), false);
+  assert.equal(showsContent(window({ getOpacity: () => 0 })), false);
+  assert.equal(showsContent(window({ isVisible: () => false })), false);
+  assert.equal(showsContent(window({ isMinimized: () => true })), false);
+  assert.equal(showsContent(window({ isDestroyed: () => true })), false);
+  assert.equal(showsContent(null), false);
 });
 
 test('an unreadable opacity is treated as showing content', () => {
-  assert.equal(context.windowShowsRendererContent(window({ getOpacity: () => { throw new Error('gone'); } })), true);
-  assert.equal(context.windowShowsRendererContent(window({ getOpacity: undefined })), true);
+  assert.equal(showsContent(window({ getOpacity: () => { throw new Error('gone'); } })), true);
+  assert.equal(showsContent(window({ getOpacity: undefined })), true);
 });
 
 test('collectIdleRendererHeaps uses the content-visible gate', () => {
   assert.match(main, /for \(const win of BaseWindow\.getAllWindows\(\)\) \{[\s\S]*windowShowsRendererContent\(win\)/);
 });
 
-function runRendererPass(contents, windows = []) {
+/**
+ * @param {Array<{ isDestroyed(): boolean, isLoading(): boolean, getURL?(): string, getOSProcessId(): number, executeJavaScript(): Promise<unknown>, id?: number }>} contents
+ */
+function runRendererPass(contents) {
   const start = main.indexOf('const IDLE_RENDERER_GC_TIMEOUT_MS');
   const end = main.indexOf('\nfunction ', main.indexOf('function collectIdleRendererHeaps(') + 10);
   const context = {
-    BaseWindow: { getAllWindows: () => windows },
+    BaseWindow: { getAllWindows: () => [] },
     webContents: { getAllWebContents: () => contents },
     setTimeout, clearTimeout, Promise, Set
   };
-  vm.runInNewContext(`${main.slice(start, end)}\nthis.collect = collectIdleRendererHeaps;`, context);
-  return context.collect();
+  return vm.runInNewContext(`${main.slice(start, end)}\ncollectIdleRendererHeaps()`, context);
 }
 
 test('a renderer that is still loading is skipped instead of queueing gc for a reveal', async () => {
@@ -72,9 +75,25 @@ test('a loaded hidden renderer still collects', async () => {
   await runRendererPass([{
     isDestroyed: () => false,
     isLoading: () => false,
+    getURL: () => 'file:///fixture.html',
     executeJavaScript: () => { calls += 1; return Promise.resolve(true); },
     getOSProcessId: () => 1,
     id: 1
   }]);
   assert.equal(calls, 1);
+});
+
+test('an unrequested page cannot queue GC or claim the loaded page’s renderer pass', async () => {
+  /** @type {string[]} */
+  const calls = [];
+  /** @param {string} url */
+  const contents = url => ({
+    isDestroyed: () => false,
+    isLoading: () => false,
+    getURL: () => url,
+    executeJavaScript: async () => { calls.push(url); },
+    getOSProcessId: () => 1
+  });
+  await runRendererPass([contents(''), contents('file:///rail.html')]);
+  assert.deepEqual(calls, ['file:///rail.html']);
 });

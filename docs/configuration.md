@@ -6,7 +6,7 @@ Choose the configuration method for your runtime.
 - **Headless agent** — run `npm run agent -- setup` in a terminal. See the [agent guide](headless-agent.md#configure).
 - **Environment variables or `.env`** — for unattended agents and the standalone hub.
 
-The widget reads `.env` values as *first-run defaults*; once you change a setting in the GUI, the saved value takes over. The agent and hub use **CLI flag → environment → project `.env` → saved agent settings (agent only) → built-in default**.
+The packaged widget skips the project `.env` file. When you run the widget from source, `.env` can supply first-run defaults. Saved widget settings take precedence. The agent and hub use **CLI flag → environment → project `.env` → saved agent settings (agent only) → built-in default**.
 
 ---
 
@@ -63,6 +63,15 @@ In the **Projects** view, expand a project to reveal the **Tools / Models** togg
 
 The `⇧` button in the title bar cycles the window behavior.
 
+### Why can my Codex quota drop while usage stays at zero?
+
+Token Monitor checks account limits separately from local token counts. Cloud Work can use quota without leaving a session log on this device. For local Work tasks without a session log, expand **Settings → Collection → Codex** and check both switches.
+
+- **Collect local Codex Work usage** is off by default. It records usage from eligible active tasks while Token Monitor is connected. It cannot recover earlier usage or fill gaps after a disconnect.
+- **Show local Codex Work usage** is on by default. It includes this device’s recorded Work usage in totals. It never starts collection or deletes saved usage.
+
+Token Monitor still counts regular Codex session logs as usual. Even with both switches on, the first reading sets a baseline, so a short task can finish before any usage is recorded. See [local Work coverage](providers/codex.md#dots-local-execution) for details.
+
 ---
 
 ## Headless agent & hub (`.env`)
@@ -100,7 +109,7 @@ TOKEN_MONITOR_WORKBUDDY_LOCALE=       # headless only — en or zh
 
 Provider credentials (Grok, DeepSeek, Minimax, Copilot, GLM / GLM Team, Volcengine, Qoder, Command Code, WorkBuddy, Ollama, Kimi, Alibaba Token Plan, …) and proxy settings live in the same file. **`.env.example` is the complete, authoritative list** — start from it rather than copying keys by hand, since it stays in sync with the code. The desktop widget automatically reads the session owned by the local WorkBuddy app when that provider is enabled; the WorkBuddy token fields above remain only for headless/CLI deployments.
 
-The widget reads most settings as first-run defaults. WorkBuddy follows the same provider switch as other auto-detected integrations on macOS and Windows; Linux local-app monitoring is unsupported. Desktop users do not copy a token, and the WorkBuddy token fields above apply only to the headless agent/CLI.
+WorkBuddy follows the same provider switch as other auto-detected integrations on macOS and Windows; Linux local-app monitoring is unsupported. Desktop users do not copy a token, and the WorkBuddy token fields above apply only to the headless agent/CLI.
 
 **Hub storage.** Desktop Host stores `hub-devices.sqlite` in the app data directory. Standalone defaults to `data/devices.sqlite`. Keep the directory on a local writable filesystem, including the SQLite WAL and shared-memory files. Run one Hub per database. Stop the Hub before copying the database for backup, or use SQLite's online backup support.
 

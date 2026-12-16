@@ -26,7 +26,7 @@ module.exports = [
   },
 
   {
-    files: ['src/agent/**/*.mjs'],
+    files: ['src/agent/**/*.mjs', 'scripts/update-model-intelligence.mjs'],
     languageOptions: { sourceType: 'module' },
   },
 
@@ -42,7 +42,7 @@ module.exports = [
   },
 
   {
-    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs'],
+    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/model-intelligence/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs'],
     languageOptions: { sourceType: 'module', globals: globals.browser },
   },
 

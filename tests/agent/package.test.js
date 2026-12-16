@@ -24,7 +24,6 @@ test('Agent and Hub share an executable CLI without checkout files or desktop li
   assert.equal(manifest.dependencies.electron, undefined);
   assert.deepEqual(fs.readdirSync(stage).sort(), ['LICENSE', 'README.md', 'package.json', 'scripts', 'src']);
   assert.deepEqual(fs.readdirSync(path.join(stage, 'src')).sort(), ['agent', 'hub', 'shared']);
-  assert.ok(fs.existsSync(path.join(stage, 'src/shared/providers/muse/LICENSE')));
   assert.equal(manifest.name, 'token-monitor-cli');
   assert.equal(manifest.bin.tm, manifest.bin['token-monitor-cli']);
   const bin = path.join(stage, manifest.bin.tm);

@@ -67,7 +67,9 @@ function localExecutorIds(options = {}) {
 
 const DOTS_THREAD_SOURCES = new Map([
   ['codex_work_cca', 'aeon_child'],
-  ['codex_work_web', 'user']
+  ['codex_work_web', 'user'],
+  // ChatGPT desktop launches its local executor with this originator override.
+  ['codex_work_desktop', 'user']
 ]);
 const DOTS_ORIGINATORS = Object.freeze([...DOTS_THREAD_SOURCES.keys()]);
 

@@ -54,31 +54,17 @@
   }
 
   const MIN_SPAN_MS = 60_000;
-  const COAST_MS = 30_000;
-  const BRAKE_MS = 4_000;
-  const STOP_MS = COAST_MS + BRAKE_MS;
-  // Linear deceleration covers half the distance of constant-speed scrolling.
-  const STOP_DISTANCE_MS = COAST_MS + BRAKE_MS / 2;
+  const TRANSITION_MS = 500;
   /** @typedef {{ at: number, y: number }} PlotPoint */
   /** @typedef {{ at: number, x: number, y: number, curve: number[], exit?: number }} Vertex */
   /** @typedef {{ time: number, vertices: Vertex[] }} PlotFrame */
   /** @typedef {{ mode: RateMode, points: PlotPoint[], scope?: string, line?: Animation, area?: Animation, halo?: Animation,
-   *   dot?: Animation, frames?: PlotFrame[] }} Plot */
+   *   dot?: Animation, pulse?: Animation, frames?: PlotFrame[] }} Plot */
   /** @type {WeakMap<SVGSVGElement, Plot>} */
   const plots = new WeakMap();
 
-  // Fit the available readings without stretching the first few seconds across the chart.
-  // While observations accumulate, keep the oldest one in view. At the sample
-  // limit the next update drops that point, so let it scroll off the left.
-  /** @param {PlotPoint[]} series @param {number} elapsed */
-  function plotSpan(series, elapsed) {
-    const duration = series[series.length - 1].at - series[0].at;
-    const growth = series.length < rateApi.LIVE_RATE_MAX_POINTS ? elapsed : 0;
-    return Math.min(rateApi.LIVE_RATE_HISTORY_MS, Math.max(MIN_SPAN_MS, duration + growth));
-  }
-
-  // Each vertex carries the incoming SVG controls (including an optional horizontal
-  // hold). Interpolate them just like Chromium does, even during an interrupted exit.
+  // Keep the incoming controls with each sample so an interrupted transition
+  // can resume from the curve currently displayed.
   /** @param {Vertex[]} from @param {Vertex[]} to @param {number} progress */
   function interpolate(from, to, progress) {
     /** @param {number} a @param {number} b */
@@ -100,8 +86,7 @@
     if (i < 1) return frames[frames.length - 1].vertices.slice(-plot.points.length);
     const a = frames[i - 1], b = frames[i];
     const t = (time - a.time) / (b.time - a.time);
-    const progress = a.time >= COAST_MS ? t * (2 - t) : t;
-    const visible = interpolate(a.vertices, b.vertices, progress);
+    const visible = interpolate(a.vertices, b.vertices, t);
     // Carry only the remaining lifetime across replacements.
     const first = frames[0].vertices;
     return visible.filter((_, index) => (first[index].exit ?? Infinity) > time)
@@ -114,24 +99,26 @@
     let d = `M${start},${vertices[0].y.toFixed(2)}`;
     for (let i = 1; i < vertices.length; i++) {
       const { curve, x, y } = vertices[i];
-      const [x1, y1, x2, y2, hold] = curve;
-      if (hold !== undefined) d += ` H${hold.toFixed(2)}`;
+      const [x1, y1, x2, y2] = curve;
       d += ` C${x1.toFixed(2)},${y1.toFixed(2)} ${x2.toFixed(2)},${y2.toFixed(2)} ${x.toFixed(2)},${y.toFixed(2)}`;
     }
-    const line = `${d} H144`;
-    return { line, area: `${line} V59 H${start} Z` };
+    return { line: d, area: `${d} V59 H${start} Z` };
   }
 
   /** @param {SVGSVGElement} svg @param {Plot} next
    * @param {{ now?: number, live: boolean, animate: boolean, opening?: boolean,
    *   path: SVGPathElement | null, circle: SVGCircleElement | null,
    *   area?: SVGPathElement, halo?: SVGCircleElement }} options */
-  function updatePlot(svg, next, { now = Date.now(), live, animate, opening, path, circle, area, halo }) {
+  function updatePlot(svg, next, { live, animate, opening, path, circle, area, halo }) {
+    circle?.setAttribute('data-rate-motion', animate ? (live ? 'live' : 'idle') : 'off');
     const previous = plots.get(svg);
     const sameSource = !opening && previous?.mode === next.mode && previous.scope === next.scope;
-    if (sameSource && animate && previous.line
+    if (sameSource && animate && previous.frames
         && previous.points.length === next.points.length
-        && next.points.every((p, i) => p.at === previous.points[i].at && p.y === previous.points[i].y)) return;
+        && next.points.every((p, i) => p.at === previous.points[i].at && p.y === previous.points[i].y)) {
+      if (!live) previous.pulse?.cancel();
+      return;
+    }
     const { points } = next;
     const retained = animate && sameSource && points.some(p => p.at === previous.points.at(-1)?.at)
       ? displayedVertices(previous) : [];
@@ -139,42 +126,51 @@
     previous?.area?.cancel();
     previous?.halo?.cancel();
     previous?.dot?.cancel();
+    previous?.pulse?.cancel();
     plots.set(svg, next);
+
+    // A newer timestamp signals a reading even when the rate stays constant.
+    const lastAt = previous?.points.at(-1)?.at;
+    const latestAt = points.at(-1)?.at;
+    if (circle && live && animate && sameSource && lastAt !== undefined && latestAt !== undefined && latestAt > lastAt) {
+      next.pulse = circle.animate([
+        { r: '2.3px', opacity: 1 },
+        { r: '3.55px', opacity: 0.78, offset: 0.38 },
+        { r: '2.3px', opacity: 1 }
+      ], { duration: 480, easing: 'ease-in-out' });
+    }
     if (!path || !circle || points.length < 2) {
       path?.setAttribute('d', '');
       area?.setAttribute('d', '');
+      if (points.length === 1) next.frames = [{ time: 0, vertices: [{ ...points[0], x: 144, curve: [] }] }];
       return;
     }
 
     const latest = points[points.length - 1];
-    const age = Math.max(0, now - latest.at);
-    const playback = retained.length ? Math.min(age, STOP_MS) : 0;
-    const duration = 500;
-    const settle = Math.min(playback + duration, STOP_MS);
+    // Anchor the time axis to the last observation. Waiting supplies no new rate.
+    const span = Math.min(rateApi.LIVE_RATE_HISTORY_MS, Math.max(MIN_SPAN_MS, latest.at - points[0].at));
     const prior = new Map(retained.map(p => [p.at, p]));
     const start = retained.at(-1)?.y ?? latest.y;
     // Keep departing segments only for the transition. Collapse them onto the
     // first remaining point so the line and fill have matching SVG commands.
     const first = prior.get(points[0].at);
     const departing = first ? retained.filter(p => p.at < first.at) : [];
-    for (const p of departing) p.exit = Math.min(settle, playback + (p.exit ?? duration));
+    for (const p of departing) p.exit ??= TRANSITION_MS;
     const series = [...departing, ...points];
-    /** @param {number} elapsed @param {boolean} [initial] */
-    function trace(elapsed, initial = false) {
-      const unit = 144 / plotSpan(points, elapsed);
+    function trace(initial = false) {
       /** @type {Vertex[]} */
       const frame = series.map((sample, i) => {
         const { at } = sample;
         const old = initial && prior.get(at);
         if (old) return { ...old, curve: i ? old.curve : [] };
         const point = i < departing.length ? points[0] : sample;
-        return { at, x: Number((144 - (latest.at + elapsed - point.at) * unit).toFixed(2)),
+        return { at, x: initial ? 144 : Number((144 * (1 - (latest.at - point.at) / span)).toFixed(2)),
           y: initial && retained.length ? start : point.y, curve: [] };
       });
-      // Follow a continuous rise or fall, but flatten at peaks, valleys and idle gaps.
+      // Follow a continuous rise or fall, but flatten at peaks and valleys.
       // The shallower adjacent slope keeps both handles inside the sample range.
       const slopes = frame.map((p, i) => {
-        if (!i || p.at - frame[i - 1].at >= 8000) return 0;
+        if (!i) return 0;
         const a = frame[i - 1];
         return p.x === a.x ? 0 : (p.y - a.y) / (p.x - a.x);
       });
@@ -185,39 +181,32 @@
       for (let i = 1; i < frame.length; i++) {
         const a = frame[i - 1], b = frame[i];
         if (b.curve.length) continue;
-        const gap = b.at - a.at >= 8000;
-        const startX = gap ? Math.max(a.x, b.x - 1000 * unit) : a.x;
-        const inset = (b.x - startX) * 0.14;
-        b.curve = [startX + inset, a.y + tangents[i - 1] * inset,
+        const inset = (b.x - a.x) * 0.14;
+        b.curve = [a.x + inset, a.y + tangents[i - 1] * inset,
           b.x - inset, b.y - tangents[i] * inset];
-        if (gap) b.curve.push(startX);
         b.curve = b.curve.map(value => Number(value.toFixed(2)));
       }
       return frame;
     }
-    const end = trace(animate ? STOP_DISTANCE_MS : 0);
+    const end = trace();
     const final = shape(end);
     path.setAttribute('d', final.line);
     area?.setAttribute('d', final.area);
-    if (!animate || age >= STOP_MS) {
+    if (!retained.length) {
       next.frames = [{ time: 0, vertices: end.slice(-points.length) }];
       return;
     }
-    // A retained snapshot already represents the current display at playback.
-    // Only a newly opened chart should seek forward from the sample timestamp.
-    const initial = trace(0, true);
-    const brake = Math.max(0, settle - COAST_MS);
-    const settled = trace(settle - brake ** 2 / (2 * BRAKE_MS));
+    const initial = trace(true);
     /** @type {PlotFrame[]} */
-    const frames = [{ time: playback, vertices: initial }];
+    const frames = [{ time: 0, vertices: initial }];
     // Collapse each expired prefix onto its neighbour at its original deadline.
     // Keep the command count fixed for SVG interpolation until the next redraw.
-    const deadlines = new Set(departing.map(p => p.exit ?? settle));
+    const deadlines = new Set(departing.map(p => p.exit ?? TRANSITION_MS));
     for (const time of deadlines) {
-      if (time >= settle) continue;
-      const vertices = interpolate(initial, settled, (time - playback) / (settle - playback));
+      if (time >= TRANSITION_MS) continue;
+      const vertices = interpolate(initial, end, time / TRANSITION_MS);
       for (let i = departing.length - 1; i >= 0; i--) {
-        if ((departing[i].exit ?? settle) > time) continue;
+        if ((departing[i].exit ?? TRANSITION_MS) > time) continue;
         const b = vertices[i + 1];
         vertices[i].x = b.x;
         vertices[i].y = b.y;
@@ -225,39 +214,19 @@
       }
       frames.push({ time, vertices });
     }
-    frames.push({ time: settle, vertices: settled });
-    const boundary = MIN_SPAN_MS - (latest.at - points[0].at);
-    const times = new Set([4000, COAST_MS]);
-    if (points.length < rateApi.LIVE_RATE_MAX_POINTS && boundary < COAST_MS) times.add(boundary);
-    for (const time of [...times].sort((a, b) => a - b)) {
-      if (time > settle) frames.push({ time, vertices: trace(time) });
-    }
-    if (settle < STOP_MS) frames.push({ time: STOP_MS, vertices: end });
+    frames.push({ time: TRANSITION_MS, vertices: end });
     next.frames = frames;
-    const shapes = frames.map(({ time, vertices }) => ({
-      shape: shape(vertices), offset: time / STOP_MS,
-      easing: time >= COAST_MS && time < STOP_MS ? 'cubic-bezier(0.333333, 0.666667, 0.666667, 1)' : 'linear'
-    }));
+    const shapes = frames.map(({ time, vertices }) => ({ shape: shape(vertices), offset: time / TRANSITION_MS }));
     /** @param {SVGPathElement} element @param {'line' | 'area'} layer */
-    function scroll(element, layer) {
-      const keyframes = shapes.map(({ shape, ...timing }) => ({ ...timing, d: `path("${shape[layer]}")` }));
-      const motion = element.animate(keyframes, { duration: STOP_MS, fill: 'forwards' });
-      motion.currentTime = age;
-      return motion;
+    function transition(element, layer) {
+      const keyframes = shapes.map(({ shape, offset }) => ({ offset, d: `path("${shape[layer]}")` }));
+      return element.animate(keyframes, { duration: TRANSITION_MS });
     }
-    next.line = scroll(path, 'line');
-    if (area) next.area = scroll(area, 'area');
-    const dotAge = age - playback;
-    const dotDuration = settle - playback;
-    if (live && dotAge < duration) {
-      const positions = [{ cy: `${start}px` }, { cy: `${latest.y}px` }];
-      next.dot = circle.animate(positions, dotDuration);
-      next.dot.currentTime = dotAge;
-      if (halo) {
-        next.halo = halo.animate(positions, dotDuration);
-        next.halo.currentTime = dotAge;
-      }
-    }
+    next.line = transition(path, 'line');
+    if (area) next.area = transition(area, 'area');
+    const positions = [{ cy: `${start}px` }, { cy: `${latest.y}px` }];
+    next.dot = circle.animate(positions, TRANSITION_MS);
+    if (halo) next.halo = halo.animate(positions, TRANSITION_MS);
   }
 
   /** @param {HTMLElement} card

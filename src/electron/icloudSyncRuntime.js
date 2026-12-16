@@ -6,6 +6,7 @@ const { aggregateDevices, aggregateHistory, normalizeDeviceRecord } = require('.
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
 
 const DEFAULT_RECONCILE_MS = 60_000;
+const DISCOVERY_WAIT_MS = 15_000;
 const DEFAULT_DEBOUNCE_MS = 1_000;
 const ICLOUD_DEVICE_PUBLISH_INTERVAL_MS = 60_000;
 
@@ -66,6 +67,7 @@ function createIcloudSyncRuntime(options = {}) {
   let reconcileTimer = null;
   let debounceTimer = null;
   let reconcilePromise = null;
+  let discoveryWait = null;
   let reconcileGeneration = null;
   let reconcileAgain = false;
   let localRecord = null;
@@ -230,6 +232,21 @@ function createIcloudSyncRuntime(options = {}) {
     }, reconcileMs);
   }
 
+  // iCloud may keep a file operation pending while it downloads a document.
+  // Bound only the lifecycle wait. Keep the original discovery as the single
+  // reader so retries cannot pile up and a late result can still update us.
+  function waitForDiscovery() {
+    if (!reconcilePromise) return Promise.resolve(true);
+    if (discoveryWait) return discoveryWait;
+    let timer;
+    const deadline = new Promise(resolve => {
+      timer = setTimeoutFn(() => resolve(false), DISCOVERY_WAIT_MS);
+    });
+    discoveryWait = Promise.race([reconcilePromise.then(() => true), deadline])
+      .finally(() => clearTimeoutFn(timer));
+    return discoveryWait;
+  }
+
   async function reconcile(_reason = 'manual') {
     if (!active) return stats;
     if (reconcilePromise && reconcileGeneration === generation) {
@@ -243,6 +260,7 @@ function createIcloudSyncRuntime(options = {}) {
     let runPromise;
     runPromise = Promise.resolve().then(async () => {
       const discovered = await store.discoverDevices();
+      if (!active || expectedGeneration !== generation) return;
       const subscriptions = typeof store.discoverSubscriptions === 'function'
         ? await store.discoverSubscriptions()
         : null;
@@ -310,6 +328,7 @@ function createIcloudSyncRuntime(options = {}) {
       // or queue work against the new generation's promise.
       if (reconcilePromise !== runPromise) return;
       reconcilePromise = null;
+      discoveryWait = null;
       reconcileGeneration = null;
       if (reconcileAgain && active && expectedGeneration === generation) {
         reconcileAgain = false;
@@ -318,6 +337,7 @@ function createIcloudSyncRuntime(options = {}) {
         reconcileAgain = false;
       }
     });
+    discoveryWait = null;
     reconcilePromise = runPromise;
     reconcileGeneration = expectedGeneration;
     return runPromise;
@@ -344,7 +364,11 @@ function createIcloudSyncRuntime(options = {}) {
     startWatcher(expectedGeneration);
     startTimer(expectedGeneration);
     publishStatus();
-    await reconcile('startup');
+    void reconcile('startup');
+    if (!await waitForDiscovery() && active && expectedGeneration === generation) {
+      lastReconcileErrorCategory = 'icloud-discovery-timeout';
+      reportError(new Error('iCloud discovery timed out'), lastReconcileErrorCategory);
+    }
     return publicStatus();
   }
 
@@ -352,7 +376,7 @@ function createIcloudSyncRuntime(options = {}) {
     if (stopPromise) return stopPromise;
     if (!active && !needsTeardown) return Promise.resolve();
     needsTeardown = false;
-    const pendingReconcile = reconcilePromise;
+    const pendingReconcile = waitForDiscovery();
     const pendingPublication = deviceWriteInFlight;
     stopPromise = (async () => {
       active = false;
@@ -383,10 +407,8 @@ function createIcloudSyncRuntime(options = {}) {
       pendingHandoff = null;
       localRecordOverlayAllowed = true;
       publishStatus();
-      // Store close rejects new mutations and resolves only after all accepted
-      // device/subscription/revision work is quiescent. The current reconcile is
-      // also drained so its reads cannot overlap the next runtime's filesystem
-      // activity.
+      // Only a generation-fenced read can outlive the deadline. Store close
+      // still drains every accepted mutation, including subscription recovery.
       await Promise.allSettled([pendingReconcile, pendingPublication, watcherClose, storeIdle]);
     })();
     stopPromise = stopPromise.finally(() => { stopPromise = null; });

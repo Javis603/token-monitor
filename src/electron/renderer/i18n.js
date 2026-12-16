@@ -1,9 +1,10 @@
+// @ts-check
 'use strict';
 
 (function exposeI18n(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.TokenMonitorI18n = api;
+  if (root) Object.assign(root, { TokenMonitorI18n: api });
 })(typeof window !== 'undefined' ? window : null, function createI18nApi() {
   const LANGUAGE_OPTIONS = [
     { value: 'auto', labelKey: 'settings.language.auto' },
@@ -16,8 +17,10 @@
     { value: 'es', labelKey: 'settings.language.spanish' }
   ];
 
-  const MESSAGES = {
-    en: {
+  // Each desktop surface has its own JS context, even when they share a
+  // renderer process. Build only the dictionaries actually read in this one.
+  const dictionaries = {
+    en: () => ({
       "settings.slots.savedSource": "Saved credential",
       "settings.limits.sources.alibabaWebDescription": "Read Token Plan quota from the console web session.",
       "settings.limits.sources.stepfunWebDescription": "Read Coding Plan / Token Plan quota from the web session.",
@@ -102,6 +105,20 @@
       "settings.mistral.step1": "Open Mistral Admin in your browser and sign in.",
       "settings.mistral.step2": "Open DevTools → Network, reload the subscription page, and select a request to admin.mistral.ai.",
       "settings.mistral.step3": "Copy the full Cookie request header containing ory_session_*. Include csrftoken for Vibe fallback, then paste below and save.",
+      "settings.gemini.title": "Gemini Account",
+      "settings.gemini.openBrowser": "Open Gemini usage",
+      "settings.gemini.clearCookie": "Clear cookie",
+      "settings.gemini.cookiePlaceholder": "SID=…; __Secure-1PSID=…; …",
+      "settings.gemini.saveCookie": "Save cookie",
+      "settings.gemini.statusNotSet": "Not configured",
+      "settings.gemini.saveFailed": "Save failed: {message}",
+      "settings.gemini.note": "Read the Gemini app 5-hour and weekly limits shown at gemini.google.com/usage. These are separate from Gemini CLI quotas. Paste a web session cookie; API keys are not supported.",
+      "settings.gemini.step1": "Open gemini.google.com/usage in your browser and sign in with the Google account to track.",
+      "settings.gemini.step2": "Open DevTools → Network, reload the page, and select a request to gemini.google.com.",
+      "settings.gemini.step3": "Copy the full Cookie request header (it contains SID or __Secure-1PSID), then paste below and save.",
+      "settings.gemini.accountIndex": "Google account number (optional)",
+      "settings.gemini.accountIndexPlaceholder": "Automatic, or the N in /u/N",
+      "settings.gemini.invalidFormat": "Paste a Cookie header with SID, __Secure-1PSID or __Secure-3PSID, and leave the account number empty or enter one digit.",
       "devices.icon.label": "Device icon",
       "devices.icon.thisDevice": "This device’s icon",
       "devices.icon.detected": "Detected",
@@ -335,6 +352,7 @@
       "plugins.page.detach": "Open in window",
       "plugins.page.detachNamed": "Open {name} in a separate window",
       "plugins.page.enableFirst": "Enable this main app page in Display locations first.",
+      "settings.plugins.dashboardFull": "{surface} is full (32). Free a slot and add {ref} in plugin settings.",
       "settings.plugins.pageFull": "You can enable up to 32 main app pages.",
       "plugins.ui.diagnostics": "Diagnostics",
       "plugins.ui.toSettings": "Back to settings",
@@ -382,6 +400,9 @@
       "plugins.authorSettings.defaultsNote": "Default values are ready to save.",
       'settings.plugins.views': 'Show on',
       'settings.plugins.surface.tray': 'Tray icon',
+      'settings.plugins.surface.dashboard': 'Dashboard card',
+      'settings.plugins.surface.dashboardPage': 'Dashboard page',
+      'dashboard.plugins.fullWidth': 'Full width',
       'settings.plugins.place': 'Show {view} on {surface}',
       'settings.plugins.unplace': 'Remove {view} from {surface}',
       'settings.plugins.trayFull': 'The tray icon has no room for another item.',
@@ -654,7 +675,7 @@
       'settings.collection.interval.15m': 'Every 15 minutes',
       'settings.collection.interval.30m': 'Every 30 minutes',
       "settings.collection.mode.liveDesc": "Collect when watched usage files change.",
-      "settings.collection.mode.smartDesc": "Collect after agent activity, with hourly reconciliation.",
+      "settings.collection.mode.smartDesc": "Every 10 minutes, collect if activity was detected. Run a full scan every hour.",
       "settings.collection.mode.intervalDesc": "Collect at this interval instead of watching files.",
       "settings.collection.usageCollection": "Usage collection",
       "settings.collection.dataRetention": "Data retention",
@@ -670,7 +691,6 @@
       "settings.fullScan.start": "Start scan",
       "settings.fullScan.desc": "Rescan all usage on this device after importing or correcting older records.",
       "settings.fullScan.running": "Scanning…",
-      "settings.fullScan.done": "Scan complete.",
       "settings.fullScan.failed": "Scan could not complete. Check that the app collects usage on this device, then try again.",
       "settings.fullScan.unavailable": "The app is not collecting usage on this device.",
       "settings.fullScan.historyFailed": "Usage updated. Trends could not be refreshed. Try again.",
@@ -772,7 +792,7 @@
       'settings.subscriptions.errorHubRejected': 'The hub refused the write, so nothing was saved. Check the hub secret in Multi-device Sync.',
       'settings.subscriptions.errorHubOutdated': 'This subscription update requires a newer Hub. Update the Hub and try saving again.',
       'settings.subscriptions.errorWriteFailed': 'Could not write to disk, so nothing was saved. Your records are unchanged.',
-      'settings.subscriptions.errorHubChanged': 'The hub changed before this could be saved, so nothing was written. Your records are unchanged.',
+      'settings.subscriptions.errorHubChanged': 'The hub changed. Check the subscription list on the previous hub before trying again.',
       'settings.subscriptions.errorIcloudWrite': 'iCloud Drive is unavailable, so nothing was saved. Your records are unchanged.',
       'settings.subscriptions.errorIcloudAdoptionUnconfirmed': 'Could not confirm the shared list. Your records remain set aside; try again after iCloud syncs.',
       'settings.subscriptions.orphanNotice': '{count} record(s) on this device are missing from the shared list or differ from it. Adding the same plan on two devices would count it twice, so this is yours to decide.',
@@ -1494,6 +1514,10 @@
       'settings.claude.statusInvalid': 'Cookie invalid',
       'settings.claude.saveFailed': 'Save failed: {message}',
       'settings.cursor.accountsNote': 'Token Monitor automatically detects accounts signed in to the Cursor desktop app.',
+      'settings.cursor.encryptedStorageNote': 'Cursor desktop sign-in uses encrypted storage and cannot be detected automatically. Use Add account below with your browser cookie instead.',
+      'settings.cursor.keychain': 'Use macOS Keychain for Cursor',
+      'settings.cursor.keychainNote': 'macOS may ask for permission when your Cursor sign-in changes. You can also add a browser cookie below.',
+      'settings.cursor.keychainFailed': 'Could not update Keychain access. Try the switch again or add a browser cookie.',
       'settings.cursor.addManual': 'Add account',
       'settings.cursor.empty': 'Sign in to the Cursor desktop app and Token Monitor will detect the account automatically. Manual cookie setup remains available as a fallback.',
       'settings.cursor.unnamedAccount': 'Cursor account',
@@ -2927,8 +2951,8 @@
       'roleYou': 'You',
       'sortNewest': '↕ Newest',
       'sortMostTokens': '↕ Most tokens'
-    },
-    'zh-TW': {
+    }),
+    'zh-TW': () => ({
       "settings.slots.savedSource": "已儲存的憑證",
       "settings.limits.sources.alibabaWebDescription": "使用控制台的網頁登入資料讀取 Token Plan 額度。",
       "settings.limits.sources.stepfunWebDescription": "使用網頁登入資料讀取 Coding Plan／Token Plan 額度。",
@@ -3013,6 +3037,20 @@
       "settings.mistral.step1": "在瀏覽器開啟 Mistral Admin 並登入。",
       "settings.mistral.step2": "開啟 DevTools → Network，重新載入訂閱頁，選取傳送至 admin.mistral.ai 的請求。",
       "settings.mistral.step3": "複製含有 ory_session_* 的完整 Cookie 請求標頭；包含 csrftoken 可啟用 Vibe 備援查詢。貼到下方並儲存。",
+      "settings.gemini.title": "Gemini 帳戶",
+      "settings.gemini.openBrowser": "開啟 Gemini 用量",
+      "settings.gemini.clearCookie": "清除 Cookie",
+      "settings.gemini.cookiePlaceholder": "SID=…; __Secure-1PSID=…; …",
+      "settings.gemini.saveCookie": "儲存 Cookie",
+      "settings.gemini.statusNotSet": "尚未設定",
+      "settings.gemini.saveFailed": "儲存失敗：{message}",
+      "settings.gemini.note": "讀取 gemini.google.com/usage 顯示的 Gemini app 5 小時與每週額度，與 Gemini CLI 額度分開計算。請貼上網頁工作階段 Cookie；不支援 API 金鑰。",
+      "settings.gemini.step1": "在瀏覽器開啟 gemini.google.com/usage，並以要追蹤的 Google 帳戶登入。",
+      "settings.gemini.step2": "開啟 DevTools → Network，重新載入頁面，選取傳送至 gemini.google.com 的請求。",
+      "settings.gemini.step3": "複製完整的 Cookie 請求標頭（含 SID 或 __Secure-1PSID），貼到下方並儲存。",
+      "settings.gemini.accountIndex": "Google 帳戶編號（選填）",
+      "settings.gemini.accountIndexPlaceholder": "自動，或 /u/N 中的 N",
+      "settings.gemini.invalidFormat": "請貼上含 SID、__Secure-1PSID 或 __Secure-3PSID 的 Cookie 標頭；帳戶編號留空或填一位數字。",
       "devices.icon.label": "裝置圖示",
       "devices.icon.thisDevice": "本機裝置圖示",
       "devices.icon.detected": "已偵測",
@@ -3246,6 +3284,7 @@
       "plugins.page.detach": "另開視窗",
       "plugins.page.detachNamed": "在另一個視窗開啟 {name}",
       "plugins.page.enableFirst": "請先在「顯示位置」啟用此主 App 分頁。",
+      "settings.plugins.dashboardFull": "{surface}已達 32 個上限。請先騰出位置，再到外掛設定加入 {ref}。",
       "settings.plugins.pageFull": "最多可啟用 32 個主 App 分頁。",
       "plugins.ui.diagnostics": "診斷",
       "plugins.ui.toSettings": "返回外掛設定",
@@ -3293,6 +3332,9 @@
       "plugins.authorSettings.defaultsNote": "預設值已準備好，請儲存以套用。",
       'settings.plugins.views': '顯示位置',
       'settings.plugins.surface.tray': '托盤圖示',
+      'settings.plugins.surface.dashboard': '儀表板卡片',
+      'settings.plugins.surface.dashboardPage': '儀表板分頁',
+      'dashboard.plugins.fullWidth': '全寬',
       "settings.plugins.place": "在{surface}顯示 {view}",
       'settings.plugins.unplace': '由{surface}移除 {view}',
       "settings.plugins.trayFull": "托盤圖示已無法容納更多項目。",
@@ -3565,7 +3607,7 @@
       'settings.collection.interval.15m': '每 15 分鐘',
       'settings.collection.interval.30m': '每 30 分鐘',
       "settings.collection.mode.liveDesc": "監看用量檔案，變更時採集。",
-      "settings.collection.mode.smartDesc": "在 Agent 活動後採集，並每小時進行校準。",
+      "settings.collection.mode.smartDesc": "每 10 分鐘檢查一次，有活動才採集。每小時完整掃描一次。",
       "settings.collection.mode.intervalDesc": "依此間隔採集，不監看檔案變更。",
       "settings.collection.usageCollection": "用量採集",
       "settings.collection.dataRetention": "資料保留",
@@ -3581,7 +3623,6 @@
       "settings.fullScan.start": "開始掃描",
       "settings.fullScan.desc": "匯入或修正舊紀錄後，重新掃描此裝置的全部用量。",
       "settings.fullScan.running": "掃描中…",
-      "settings.fullScan.done": "掃描完成。",
       "settings.fullScan.failed": "無法完成掃描。請確認此裝置由應用程式採集用量後再試。",
       "settings.fullScan.unavailable": "此裝置目前不由應用程式採集用量。",
       "settings.fullScan.historyFailed": "用量已更新，但未能更新趨勢。請再試一次。",
@@ -3683,7 +3724,7 @@
       'settings.subscriptions.errorHubRejected': 'hub 拒絕了這次寫入，沒有存到。請檢查「多裝置同步」裡的 hub 密鑰。',
       'settings.subscriptions.errorHubOutdated': '這次訂閱更新需要較新版本的 Hub。請更新 Hub，再儲存一次。',
       'settings.subscriptions.errorWriteFailed': '寫入磁碟失敗，沒有存到。你的紀錄沒有變動。',
-      'settings.subscriptions.errorHubChanged': 'hub 在存進去之前換掉了，這次沒有寫入。你的紀錄沒有變動。',
+      'settings.subscriptions.errorHubChanged': '已切換 hub。請先確認原本 hub 的訂閱清單，再重試。',
       'settings.subscriptions.errorIcloudWrite': 'iCloud Drive 目前無法使用，這次沒有存到。你的紀錄沒有變動。',
       'settings.subscriptions.errorIcloudAdoptionUnconfirmed': '未能確認共用清單；你的紀錄仍保留在待處理區，請待 iCloud 同步後重試。',
       'settings.subscriptions.orphanNotice': '這台裝置有 {count} 筆紀錄不在共用清單裡，或內容和共用清單不同。同一個方案在兩台各建一次會被算成兩筆，所以這個由你決定。',
@@ -4405,6 +4446,10 @@
       'settings.claude.statusInvalid': 'Cookie 無效',
       'settings.claude.saveFailed': '儲存失敗：{message}',
       'settings.cursor.accountsNote': 'Token Monitor 會自動偵測已登入 Cursor 桌面版的帳號。',
+      'settings.cursor.encryptedStorageNote': 'Cursor 桌面版登入使用了加密儲存，無法自動偵測。請改用下方的「新增帳號」貼上瀏覽器 Cookie。',
+      'settings.cursor.keychain': '使用 macOS 鑰匙圈讀取 Cursor 登入資料',
+      'settings.cursor.keychainNote': 'Cursor 登入資料變更時，macOS 可能要求授權。你也可以在下方新增瀏覽器 Cookie。',
+      'settings.cursor.keychainFailed': '無法更新鑰匙圈權限。請再次切換開關重試，或手動新增瀏覽器 Cookie。',
       'settings.cursor.addManual': '新增帳號',
       'settings.cursor.empty': '登入 Cursor 桌面版後，Token Monitor 會自動偵測帳號；手動 Cookie 設定仍可作為備用方式。',
       'settings.cursor.unnamedAccount': 'Cursor 帳號',
@@ -5838,8 +5883,8 @@
       'roleYou': '你',
       'sortNewest': '↕ 最新',
       'sortMostTokens': '↕ Token 最多'
-    },
-    'zh-CN': {
+    }),
+    'zh-CN': () => ({
       "settings.slots.savedSource": "已保存的凭据",
       "settings.limits.sources.alibabaWebDescription": "使用控制台的网页登录信息读取 Token Plan 额度。",
       "settings.limits.sources.stepfunWebDescription": "使用网页登录信息读取 Coding Plan／Token Plan 额度。",
@@ -5924,6 +5969,20 @@
       "settings.mistral.step1": "在浏览器打开 Mistral Admin 并登录。",
       "settings.mistral.step2": "打开 DevTools → Network，重新加载订阅页，选择发送至 admin.mistral.ai 的请求。",
       "settings.mistral.step3": "复制包含 ory_session_* 的完整 Cookie 请求头；包含 csrftoken 可启用 Vibe 备用查询。粘贴到下方并保存。",
+      "settings.gemini.title": "Gemini 账户",
+      "settings.gemini.openBrowser": "打开 Gemini 用量",
+      "settings.gemini.clearCookie": "清除 Cookie",
+      "settings.gemini.cookiePlaceholder": "SID=…; __Secure-1PSID=…; …",
+      "settings.gemini.saveCookie": "保存 Cookie",
+      "settings.gemini.statusNotSet": "尚未设置",
+      "settings.gemini.saveFailed": "保存失败：{message}",
+      "settings.gemini.note": "读取 gemini.google.com/usage 显示的 Gemini app 5 小时与每周额度，与 Gemini CLI 额度分开计算。请粘贴网页会话 Cookie；不支持 API 密钥。",
+      "settings.gemini.step1": "在浏览器打开 gemini.google.com/usage，并使用要追踪的 Google 账户登录。",
+      "settings.gemini.step2": "打开 DevTools → Network，重新加载页面，选择发送到 gemini.google.com 的请求。",
+      "settings.gemini.step3": "复制完整的 Cookie 请求头（包含 SID 或 __Secure-1PSID），粘贴到下方并保存。",
+      "settings.gemini.accountIndex": "Google 账户编号（可选）",
+      "settings.gemini.accountIndexPlaceholder": "自动，或 /u/N 中的 N",
+      "settings.gemini.invalidFormat": "请粘贴包含 SID、__Secure-1PSID 或 __Secure-3PSID 的 Cookie 请求头；账户编号留空或填一位数字。",
       "devices.icon.label": "设备图标",
       "devices.icon.thisDevice": "本机设备图标",
       "devices.icon.detected": "已检测",
@@ -6157,6 +6216,7 @@
       "plugins.page.detach": "另开窗口",
       "plugins.page.detachNamed": "在另一个窗口打开 {name}",
       "plugins.page.enableFirst": "请先在「显示位置」启用此主 App 分页。",
+      "settings.plugins.dashboardFull": "{surface}已达 32 个上限。请先腾出位置，再到插件设置添加 {ref}。",
       "settings.plugins.pageFull": "最多可启用 32 个主 App 分页。",
       "plugins.ui.diagnostics": "诊断",
       "plugins.ui.toSettings": "返回插件设置",
@@ -6204,6 +6264,9 @@
       "plugins.authorSettings.defaultsNote": "默认值已准备好，请保存以应用。",
       'settings.plugins.views': '显示位置',
       'settings.plugins.surface.tray': '托盘图标',
+      'settings.plugins.surface.dashboard': '仪表板卡片',
+      'settings.plugins.surface.dashboardPage': '仪表板分页',
+      'dashboard.plugins.fullWidth': '全宽',
       'settings.plugins.place': '在{surface}显示 {view}',
       'settings.plugins.unplace': '从{surface}移除 {view}',
       'settings.plugins.trayFull': '托盘图标已放不下更多项目。',
@@ -6476,7 +6539,7 @@
       'settings.collection.interval.15m': '每 15 分钟',
       'settings.collection.interval.30m': '每 30 分钟',
       "settings.collection.mode.liveDesc": "监看用量文件，变更时采集。",
-      "settings.collection.mode.smartDesc": "在 Agent 活动后采集，并每小时进行校准。",
+      "settings.collection.mode.smartDesc": "每 10 分钟检查一次，有活动才采集。每小时完整扫描一次。",
       "settings.collection.mode.intervalDesc": "按此间隔采集，不监看文件变更。",
       "settings.collection.usageCollection": "用量采集",
       "settings.collection.dataRetention": "数据保留",
@@ -6492,7 +6555,6 @@
       "settings.fullScan.start": "开始扫描",
       "settings.fullScan.desc": "导入或修正旧记录后，重新扫描此设备的全部用量。",
       "settings.fullScan.running": "扫描中…",
-      "settings.fullScan.done": "扫描完成。",
       "settings.fullScan.failed": "无法完成扫描。请确认此设备由应用采集用量后重试。",
       "settings.fullScan.unavailable": "此设备目前不由应用采集用量。",
       "settings.fullScan.historyFailed": "用量已更新，但未能更新趋势。请重试。",
@@ -6594,7 +6656,7 @@
       'settings.subscriptions.errorHubRejected': 'hub 拒绝了这次写入，没有保存。请检查「多设备同步」里的 hub 密钥。',
       'settings.subscriptions.errorHubOutdated': '此次订阅更新需要较新版本的 Hub。请更新 Hub，然后重新保存。',
       'settings.subscriptions.errorWriteFailed': '写入磁盘失败，没有保存。你的记录没有变动。',
-      'settings.subscriptions.errorHubChanged': 'hub 在保存之前换掉了，这次没有写入。你的记录没有变动。',
+      'settings.subscriptions.errorHubChanged': '已切换 hub。请先确认原来 hub 的订阅列表，再重试。',
       'settings.subscriptions.errorIcloudWrite': 'iCloud Drive 当前不可用，这次没有保存。你的记录没有变动。',
       'settings.subscriptions.errorIcloudAdoptionUnconfirmed': '无法确认共用清单；你的记录仍保留在待处理区，请等待 iCloud 同步后重试。',
       'settings.subscriptions.orphanNotice': '这台设备有 {count} 条记录不在共用清单里，或内容和共用清单不同。同一个方案在两台各建一次会被算成两笔，所以这个由你决定。',
@@ -7316,6 +7378,10 @@
       'settings.claude.statusInvalid': 'Cookie 无效',
       'settings.claude.saveFailed': '保存失败：{message}',
       'settings.cursor.accountsNote': 'Token Monitor 会自动检测已登录 Cursor 桌面版的账号。',
+      'settings.cursor.encryptedStorageNote': 'Cursor 桌面端登录使用了加密存储，无法自动检测。请改用下方的“添加账号”粘贴浏览器 Cookie。',
+      'settings.cursor.keychain': '使用 macOS 钥匙串读取 Cursor 登录信息',
+      'settings.cursor.keychainNote': 'Cursor 登录信息变更时，macOS 可能要求授权。也可以在下方添加浏览器 Cookie。',
+      'settings.cursor.keychainFailed': '无法更新钥匙串权限。请再次切换开关重试，或手动添加浏览器 Cookie。',
       'settings.cursor.addManual': '新增账号',
       'settings.cursor.empty': '登录 Cursor 桌面版后，Token Monitor 会自动检测账号；手动 Cookie 设置仍可作为备用方式。',
       'settings.cursor.unnamedAccount': 'Cursor 账号',
@@ -8749,8 +8815,8 @@
       'roleYou': '你',
       'sortNewest': '↕ 最新',
       'sortMostTokens': '↕ Token 最多'
-    },
-    ko: {
+    }),
+    ko: () => ({
       "settings.slots.savedSource": "저장된 자격 증명",
       "settings.limits.sources.alibabaWebDescription": "콘솔 웹 세션에서 Token Plan 할당량을 읽습니다.",
       "settings.limits.sources.stepfunWebDescription": "웹 세션에서 Coding Plan / Token Plan 할당량을 읽습니다.",
@@ -8835,6 +8901,20 @@
       "settings.mistral.step1": "브라우저에서 Mistral Admin을 열고 로그인하세요.",
       "settings.mistral.step2": "DevTools → Network를 열고 구독 페이지를 새로 고침한 다음 admin.mistral.ai 요청을 선택하세요.",
       "settings.mistral.step3": "ory_session_*가 포함된 전체 Cookie 요청 헤더를 복사하세요. Vibe 대체 조회에는 csrftoken도 포함하고 아래에 붙여 넣어 저장하세요.",
+      "settings.gemini.title": "Gemini 계정",
+      "settings.gemini.openBrowser": "Gemini 사용량 열기",
+      "settings.gemini.clearCookie": "Cookie 지우기",
+      "settings.gemini.cookiePlaceholder": "SID=…; __Secure-1PSID=…; …",
+      "settings.gemini.saveCookie": "Cookie 저장",
+      "settings.gemini.statusNotSet": "설정되지 않음",
+      "settings.gemini.saveFailed": "저장 실패: {message}",
+      "settings.gemini.note": "gemini.google.com/usage에 표시되는 Gemini 앱 5시간 및 주간 한도를 읽습니다. Gemini CLI 할당량과는 별개입니다. 웹 세션 Cookie를 붙여 넣으세요. API 키는 지원하지 않습니다.",
+      "settings.gemini.step1": "브라우저에서 gemini.google.com/usage를 열고 추적할 Google 계정으로 로그인하세요.",
+      "settings.gemini.step2": "DevTools → Network를 열고 페이지를 새로 고친 뒤 gemini.google.com으로 보내는 요청을 선택하세요.",
+      "settings.gemini.step3": "전체 Cookie 요청 헤더(SID 또는 __Secure-1PSID 포함)를 복사해 아래에 붙여 넣고 저장하세요.",
+      "settings.gemini.accountIndex": "Google 계정 번호 (선택)",
+      "settings.gemini.accountIndexPlaceholder": "자동 또는 /u/N의 N",
+      "settings.gemini.invalidFormat": "SID, __Secure-1PSID 또는 __Secure-3PSID가 포함된 Cookie 헤더를 붙여 넣고, 계정 번호는 비워 두거나 숫자 한 자리로 입력하세요.",
       "devices.icon.label": "기기 아이콘",
       "devices.icon.thisDevice": "이 기기의 아이콘",
       "devices.icon.detected": "감지됨",
@@ -8980,6 +9060,7 @@
       "plugins.page.detach": "별도 창에서 열기",
       "plugins.page.detachNamed": "{name} 별도 창에서 열기",
       "plugins.page.enableFirst": "먼저 표시 위치에서 이 메인 앱 페이지를 켜세요.",
+      "settings.plugins.dashboardFull": "{surface}이(가) 32개로 가득 찼습니다. 자리를 비운 후 플러그인 설정에서 {ref}을(를) 추가하세요.",
       "settings.plugins.pageFull": "메인 앱 페이지는 최대 32개까지 켤 수 있습니다.",
       "plugins.ui.diagnostics": "진단",
       "plugins.ui.toSettings": "설정으로 돌아가기",
@@ -9115,6 +9196,9 @@
       "plugins.authorSettings.defaultsNote": "기본값을 적용하려면 저장하세요.",
       'settings.plugins.views': '표시 위치',
       'settings.plugins.surface.tray': '트레이 아이콘',
+      'settings.plugins.surface.dashboard': '대시보드 카드',
+      'settings.plugins.surface.dashboardPage': '대시보드 페이지',
+      'dashboard.plugins.fullWidth': '전체 너비',
       'settings.plugins.place': '{surface}에 {view} 표시',
       'settings.plugins.unplace': '{surface}에서 {view} 제거',
       'settings.plugins.trayFull': '트레이 아이콘에 항목을 더 넣을 수 없습니다.',
@@ -9769,7 +9853,7 @@
       'settings.collection.mode.live': '실시간 감시',
       'settings.collection.mode.smart': '스마트 수집 (10분)',
       "settings.collection.mode.liveDesc": "사용량 파일 변경을 감시해 수집합니다.",
-      "settings.collection.mode.smartDesc": "Agent 활동 후 수집하고 매시간 데이터를 조정합니다.",
+      "settings.collection.mode.smartDesc": "10분마다 확인해 활동이 감지된 경우에만 수집합니다. 매시간 전체를 스캔합니다.",
       "settings.collection.mode.intervalDesc": "파일 감시 없이 이 간격으로 수집합니다.",
       "settings.collection.usageCollection": "사용량 수집",
       "settings.collection.dataRetention": "데이터 보존",
@@ -9785,7 +9869,6 @@
       "settings.fullScan.start": "스캔 시작",
       "settings.fullScan.desc": "이전 기록을 가져오거나 수정한 후 이 기기의 전체 사용량을 다시 스캔합니다.",
       "settings.fullScan.running": "스캔 중…",
-      "settings.fullScan.done": "스캔을 완료했습니다.",
       "settings.fullScan.failed": "스캔을 완료하지 못했습니다. 앱이 이 기기의 사용량을 수집하는지 확인한 후 다시 시도하세요.",
       "settings.fullScan.unavailable": "앱이 이 기기의 사용량을 수집하고 있지 않습니다.",
       "settings.fullScan.historyFailed": "사용량을 업데이트했지만 추세를 새로 고치지 못했습니다. 다시 시도하세요.",
@@ -9871,6 +9954,10 @@
       'settings.modelRanking.tokens': '토큰',
       'settings.modelRanking.cost': '비용',
       'settings.cursor.accountsNote': 'Token Monitor는 Cursor 데스크톱 앱에 로그인된 계정을 자동으로 감지합니다.',
+      'settings.cursor.encryptedStorageNote': 'Cursor 데스크톱 로그인은 암호화 저장소를 사용하므로 자동으로 감지할 수 없습니다. 아래 계정 추가에서 브라우저 쿠키를 사용해 주세요.',
+      'settings.cursor.keychain': 'Cursor에 macOS 키체인 사용',
+      'settings.cursor.keychainNote': 'Cursor 로그인 정보가 변경되면 macOS에서 권한을 요청할 수 있습니다. 아래에서 브라우저 쿠키를 추가할 수도 있습니다.',
+      'settings.cursor.keychainFailed': '키체인 접근 권한을 변경할 수 없습니다. 스위치를 다시 눌러 보거나 브라우저 쿠키를 추가하세요.',
       'settings.cursor.addManual': '계정 추가',
       'settings.cursor.billingResets': '청구 {date}에 초기화',
       'settings.cursor.empty': 'Cursor 데스크톱 앱에 로그인하면 Token Monitor가 계정을 자동으로 감지합니다. 수동 Cookie 설정은 대체 방법으로 계속 사용할 수 있습니다.',
@@ -10992,7 +11079,7 @@
       'settings.subscriptions.errorHubRejected': '허브가 쓰기를 거부하여 저장되지 않았습니다. 다중 기기 동기화의 허브 시크릿을 확인해 주세요.',
       'settings.subscriptions.errorHubOutdated': '이 구독을 변경하려면 더 최신 버전의 허브가 필요합니다. 허브를 업데이트한 다음 다시 저장해 주세요.',
       'settings.subscriptions.errorWriteFailed': '디스크에 쓸 수 없어 저장되지 않았습니다. 기록은 그대로입니다.',
-      'settings.subscriptions.errorHubChanged': '저장되기 전에 허브가 바뀌어 기록되지 않았습니다. 기록은 그대로입니다.',
+      'settings.subscriptions.errorHubChanged': '허브가 변경되었습니다. 다시 시도하기 전에 이전 허브의 구독 목록을 확인하세요.',
       'settings.subscriptions.errorIcloudWrite': 'iCloud Drive를 사용할 수 없어 저장되지 않았습니다. 기록은 그대로입니다.',
       'settings.subscriptions.errorIcloudAdoptionUnconfirmed': '공유 목록을 확인할 수 없습니다. 기록은 보류된 상태로 유지됩니다. iCloud 동기화 후 다시 시도하세요.',
       'settings.subscriptions.orphanNotice': '이 기기의 기록 {count}건이 공유 목록에 없거나 내용이 다릅니다. 같은 요금제를 두 기기에서 각각 추가하면 두 번 계산되므로 직접 선택해 주세요.',
@@ -11660,8 +11747,8 @@
       'views.switcher.next': '다음: {view}',
       'views.tool': '도구',
       'views.trends': '추이',
-    },
-    ja: {
+    }),
+    ja: () => ({
       "settings.slots.savedSource": "保存済みの認証情報",
       "settings.limits.sources.alibabaWebDescription": "コンソールの Web セッションから Token Plan の上限を読み取ります。",
       "settings.limits.sources.stepfunWebDescription": "Web セッションから Coding Plan / Token Plan の上限を読み取ります。",
@@ -11746,6 +11833,20 @@
       "settings.mistral.step1": "ブラウザーで Mistral Admin を開き、ログインします。",
       "settings.mistral.step2": "DevTools → Network を開いてサブスクリプションページを再読み込みし、admin.mistral.ai へのリクエストを選択します。",
       "settings.mistral.step3": "ory_session_* を含む Cookie リクエストヘッダー全体をコピーします。Vibe の代替取得には csrftoken も含め、下に貼り付けて保存します。",
+      "settings.gemini.title": "Gemini アカウント",
+      "settings.gemini.openBrowser": "Gemini の使用量を開く",
+      "settings.gemini.clearCookie": "Cookie を消去",
+      "settings.gemini.cookiePlaceholder": "SID=…; __Secure-1PSID=…; …",
+      "settings.gemini.saveCookie": "Cookie を保存",
+      "settings.gemini.statusNotSet": "未設定",
+      "settings.gemini.saveFailed": "保存に失敗しました：{message}",
+      "settings.gemini.note": "gemini.google.com/usage に表示される Gemini アプリの 5 時間・週間の上限を読み取ります。Gemini CLI の割り当てとは別です。Web セッションの Cookie を貼り付けてください。API キーには対応していません。",
+      "settings.gemini.step1": "ブラウザで gemini.google.com/usage を開き、追跡する Google アカウントでサインインします。",
+      "settings.gemini.step2": "DevTools → Network を開いてページを再読み込みし、gemini.google.com へのリクエストを選択します。",
+      "settings.gemini.step3": "Cookie リクエストヘッダー全体（SID または __Secure-1PSID を含む）をコピーし、下に貼り付けて保存します。",
+      "settings.gemini.accountIndex": "Google アカウント番号（任意）",
+      "settings.gemini.accountIndexPlaceholder": "自動、または /u/N の N",
+      "settings.gemini.invalidFormat": "SID、__Secure-1PSID、__Secure-3PSID のいずれかを含む Cookie ヘッダーを貼り付け、アカウント番号は空欄か 1 桁の数字にしてください。",
       "devices.icon.label": "デバイスアイコン",
       "devices.icon.thisDevice": "このデバイスのアイコン",
       "devices.icon.detected": "検出済み",
@@ -11891,6 +11992,7 @@
       "plugins.page.detach": "別ウィンドウで開く",
       "plugins.page.detachNamed": "{name} を別ウィンドウで開く",
       "plugins.page.enableFirst": "表示場所でこのメインアプリのページを有効にしてください。",
+      "settings.plugins.dashboardFull": "{surface} は上限の 32 件に達しました。空きを作り、プラグイン設定で {ref} を追加してください。",
       "settings.plugins.pageFull": "メインアプリのページは32個まで有効にできます。",
       "plugins.ui.diagnostics": "診断",
       "plugins.ui.toSettings": "設定に戻る",
@@ -12026,6 +12128,9 @@
       "plugins.authorSettings.defaultsNote": "既定値を適用するには保存してください。",
       'settings.plugins.views': '表示場所',
       'settings.plugins.surface.tray': 'トレイアイコン',
+      'settings.plugins.surface.dashboard': 'ダッシュボードカード',
+      'settings.plugins.surface.dashboardPage': 'ダッシュボードページ',
+      'dashboard.plugins.fullWidth': '全幅',
       'settings.plugins.place': '{surface}に {view} を表示',
       'settings.plugins.unplace': '{surface}から {view} を外す',
       'settings.plugins.trayFull': 'トレイアイコンにこれ以上項目を追加できません。',
@@ -12680,7 +12785,7 @@
       'settings.collection.mode.live': 'リアルタイム監視',
       'settings.collection.mode.smart': 'スマート収集（10分）',
       "settings.collection.mode.liveDesc": "使用量ファイルの変更を監視して収集します。",
-      "settings.collection.mode.smartDesc": "Agent のアクティビティ後に収集し、1時間ごとに再同期します。",
+      "settings.collection.mode.smartDesc": "10分ごとに確認し、アクティビティがあった場合のみ収集します。1時間ごとに全件スキャンします。",
       "settings.collection.mode.intervalDesc": "ファイル監視を使わず、この間隔で収集します。",
       "settings.collection.usageCollection": "使用量の収集",
       "settings.collection.dataRetention": "データ保持",
@@ -12696,7 +12801,6 @@
       "settings.fullScan.start": "スキャン開始",
       "settings.fullScan.desc": "過去の記録を取り込んだり修正したりした後、このデバイスの使用量をすべて再スキャンします。",
       "settings.fullScan.running": "スキャン中…",
-      "settings.fullScan.done": "スキャンが完了しました。",
       "settings.fullScan.failed": "スキャンできませんでした。このデバイスでアプリが使用量を収集していることを確認し、再試行してください。",
       "settings.fullScan.unavailable": "このデバイスではアプリが使用量を収集していません。",
       "settings.fullScan.historyFailed": "使用量は更新されましたが、傾向を更新できませんでした。再試行してください。",
@@ -12782,6 +12886,10 @@
       'settings.modelRanking.tokens': 'トークン',
       'settings.modelRanking.cost': 'コスト',
       'settings.cursor.accountsNote': 'Token Monitor は Cursor デスクトップアプリでログイン済みのアカウントを自動検出します。',
+      'settings.cursor.encryptedStorageNote': 'Cursor デスクトップ版のログインは暗号化ストレージを使用しているため自動検出できません。下の「アカウントを追加」からブラウザの Cookie で追加してください。',
+      'settings.cursor.keychain': 'Cursor に macOS キーチェーンを使用',
+      'settings.cursor.keychainNote': 'Cursor のログイン情報が変わると、macOS が許可を求める場合があります。下でブラウザーの Cookie も追加できます。',
+      'settings.cursor.keychainFailed': 'キーチェーンへのアクセスを変更できませんでした。スイッチをもう一度切り替えるか、ブラウザーの Cookie を追加してください。',
       'settings.cursor.addManual': 'アカウントを追加',
       'settings.cursor.billingResets': '請求は{date}にリセット',
       'settings.cursor.empty': 'Cursor デスクトップアプリにログインすると、Token Monitor がアカウントを自動検出します。手動 Cookie 設定も代替手段として利用できます。',
@@ -13903,7 +14011,7 @@
       'settings.subscriptions.errorHubRejected': 'ハブが書き込みを拒否したため保存されませんでした。マルチデバイス同期のハブシークレットを確認してください。',
       'settings.subscriptions.errorHubOutdated': 'このサブスクリプションの更新には新しいバージョンのハブが必要です。ハブを更新して、もう一度保存してください。',
       'settings.subscriptions.errorWriteFailed': 'ディスクに書き込めなかったため保存されませんでした。記録は変更されていません。',
-      'settings.subscriptions.errorHubChanged': '保存される前にハブが切り替わったため、書き込まれませんでした。記録は変更されていません。',
+      'settings.subscriptions.errorHubChanged': 'ハブが切り替わりました。前のハブのサブスクリプション一覧を確認してから、もう一度お試しください。',
       'settings.subscriptions.errorIcloudWrite': 'iCloud Drive を利用できないため保存されませんでした。記録は変更されていません。',
       'settings.subscriptions.errorIcloudAdoptionUnconfirmed': '共有リストを確認できませんでした。記録は保留されたままです。iCloud の同期後に再試行してください。',
       'settings.subscriptions.orphanNotice': 'この端末の {count} 件の記録が共有リストにない、または内容が異なります。同じプランを 2 台でそれぞれ追加すると二重に数えられるため、判断はお任せします。',
@@ -14571,8 +14679,8 @@
       'views.switcher.next': '次: {view}',
       'views.tool': 'ツール',
       'views.trends': 'トレンド',
-    },
-    es: {
+    }),
+    es: () => ({
       "settings.slots.savedSource": "Credencial guardada",
       "settings.limits.sources.alibabaWebDescription": "Lee la cuota de Token Plan desde la sesión Web de la consola.",
       "settings.limits.sources.stepfunWebDescription": "Lee la cuota de Coding Plan / Token Plan desde la sesión Web.",
@@ -14701,7 +14809,7 @@
       "plugins.authorSettings.retry": "Reintentar guardado",
       "plugins.authorSettings.pendingChanges": "Guarda o recarga los ajustes pendientes antes de recargar los plugins o cambiar sus paquetes.",
       "settings.collection.mode.liveDesc": "Recopila datos cuando cambian los archivos de uso supervisados.",
-      "settings.collection.mode.smartDesc": "Recopila datos tras la actividad del agente y los reconcilia cada hora.",
+      "settings.collection.mode.smartDesc": "Cada 10 minutos, recopila datos si se detectó actividad. Realiza un análisis completo cada hora.",
       "settings.collection.mode.intervalDesc": "Recopila datos con este intervalo en lugar de supervisar los archivos.",
       "settings.edgeDock.bubbleSize": "Tamaño de la ventana de detalles",
       "settings.edgeDock.bubbleSize.inherit": "Seguir barra lateral",
@@ -14722,6 +14830,20 @@
       "settings.mistral.step1": "Abre Mistral Admin en tu navegador e inicia sesión.",
       "settings.mistral.step2": "Abre DevTools → Network, recarga la página de suscripción y selecciona una solicitud a admin.mistral.ai.",
       "settings.mistral.step3": "Copia la cabecera Cookie completa de la solicitud que contenga ory_session_*. Incluye csrftoken para la consulta alternativa de Vibe; después, pégala abajo y guárdala.",
+      "settings.gemini.title": "Cuenta de Gemini",
+      "settings.gemini.openBrowser": "Abrir uso de Gemini",
+      "settings.gemini.clearCookie": "Borrar cookie",
+      "settings.gemini.cookiePlaceholder": "SID=…; __Secure-1PSID=…; …",
+      "settings.gemini.saveCookie": "Guardar cookie",
+      "settings.gemini.statusNotSet": "Sin configurar",
+      "settings.gemini.saveFailed": "Error al guardar: {message}",
+      "settings.gemini.note": "Lee los límites de 5 horas y semanales de la app de Gemini que muestra gemini.google.com/usage. Son independientes de las cuotas de Gemini CLI. Pega una cookie de sesión web; no se admiten claves de API.",
+      "settings.gemini.step1": "Abre gemini.google.com/usage en tu navegador e inicia sesión con la cuenta de Google que quieres seguir.",
+      "settings.gemini.step2": "Abre DevTools → Network, recarga la página y selecciona una solicitud a gemini.google.com.",
+      "settings.gemini.step3": "Copia la cabecera Cookie completa de la solicitud (contiene SID o __Secure-1PSID); después, pégala abajo y guárdala.",
+      "settings.gemini.accountIndex": "Número de cuenta de Google (opcional)",
+      "settings.gemini.accountIndexPlaceholder": "Automático, o la N de /u/N",
+      "settings.gemini.invalidFormat": "Pega una cabecera Cookie con SID, __Secure-1PSID o __Secure-3PSID, y deja vacío el número de cuenta o escribe un solo dígito.",
       "devices.icon.label": "Icono del dispositivo",
       "devices.icon.thisDevice": "Icono de este dispositivo",
       "devices.icon.detected": "Detectado",
@@ -15005,6 +15127,7 @@
       "plugins.page.detach": "Abrir en una ventana",
       "plugins.page.detachNamed": "Abrir {name} en una ventana independiente",
       "plugins.page.enableFirst": "Activa primero esta página principal en «Ubicaciones».",
+      "settings.plugins.dashboardFull": "{surface} alcanzó el límite de 32. Libera espacio y añade {ref} en los ajustes del complemento.",
       "settings.plugins.pageFull": "Puedes activar hasta 32 páginas principales de la aplicación.",
       "plugins.ui.diagnostics": "Diagnóstico",
       "plugins.ui.toSettings": "Volver a los ajustes",
@@ -15049,6 +15172,9 @@
       "plugins.authorSettings.defaultsNote": "Los valores predeterminados están listos para guardarse.",
       "settings.plugins.views": "Mostrar en",
       "settings.plugins.surface.tray": "Icono de la bandeja",
+      'settings.plugins.surface.dashboard': 'Tarjeta del panel',
+      'settings.plugins.surface.dashboardPage': 'Página del panel',
+      'dashboard.plugins.fullWidth': 'Ancho completo',
       "settings.plugins.place": "Mostrar {view} en {surface}",
       "settings.plugins.unplace": "Quitar {view} de {surface}",
       "settings.plugins.trayFull": "El icono de la bandeja no tiene espacio para otro elemento.",
@@ -15333,7 +15459,6 @@
       "settings.fullScan.start": "Iniciar escaneo",
       "settings.fullScan.desc": "Vuelve a escanear todo el uso de este dispositivo tras importar o corregir registros antiguos.",
       "settings.fullScan.running": "Escaneando…",
-      "settings.fullScan.done": "Escaneo completado.",
       "settings.fullScan.failed": "No se pudo completar el escaneo. Comprueba que la app recopila el uso en este dispositivo y vuelve a intentarlo.",
       "settings.fullScan.unavailable": "La app no está recopilando el uso en este dispositivo.",
       "settings.fullScan.historyFailed": "Se actualizó el uso, pero no las tendencias. Vuelve a intentarlo.",
@@ -15435,7 +15560,7 @@
       "settings.subscriptions.errorHubRejected": "El hub ha rechazado la escritura, por lo que no se ha guardado nada. Comprueba el secreto del hub en «Sincronización entre dispositivos».",
       "settings.subscriptions.errorHubOutdated": "Este cambio en la suscripción requiere una versión más reciente del Hub. Actualiza el Hub y vuelve a guardar.",
       "settings.subscriptions.errorWriteFailed": "No se ha podido escribir en el disco, por lo que no se ha guardado nada. Tus registros no han cambiado.",
-      "settings.subscriptions.errorHubChanged": "El hub ha cambiado antes de poder guardar, por lo que no se ha escrito nada. Tus registros no han cambiado.",
+      "settings.subscriptions.errorHubChanged": "El hub ha cambiado. Revisa las suscripciones del hub anterior antes de volver a intentarlo.",
       "settings.subscriptions.errorIcloudWrite": "iCloud Drive no está disponible, por lo que no se ha guardado nada. Tus registros no han cambiado.",
       "settings.subscriptions.errorIcloudAdoptionUnconfirmed": "No se ha podido confirmar la lista compartida. Tus registros siguen apartados; reinténtalo cuando iCloud se sincronice.",
       "settings.subscriptions.orphanNotice": "{count} registros de este dispositivo faltan en la lista compartida o difieren de ella. Añadir el mismo plan en dos dispositivos lo contabilizaría dos veces; tú decides qué hacer.",
@@ -16157,6 +16282,10 @@
       "settings.claude.statusInvalid": "Cookie no válida",
       "settings.claude.saveFailed": "Error al guardar: {message}",
       "settings.cursor.accountsNote": 'Token Monitor detecta automáticamente las cuentas con sesión iniciada en la aplicación de escritorio de Cursor.',
+      "settings.cursor.encryptedStorageNote": "El inicio de sesión de Cursor Desktop usa almacenamiento cifrado y no se puede detectar automáticamente. Usa Añadir cuenta abajo con la cookie del navegador.",
+      'settings.cursor.keychain': 'Usar el llavero de macOS para Cursor',
+      'settings.cursor.keychainNote': 'macOS puede pedir permiso si cambia el inicio de sesión de Cursor. También puedes añadir una cookie del navegador abajo.',
+      'settings.cursor.keychainFailed': 'No se pudo cambiar el acceso al llavero. Vuelve a usar el interruptor o añade una cookie del navegador.',
       "settings.cursor.addManual": "Añadir cuenta",
       "settings.cursor.empty": "Inicia sesión en la aplicación de escritorio de Cursor y Token Monitor detectará la cuenta automáticamente. La configuración manual de cookies sigue disponible como alternativa.",
       "settings.cursor.unnamedAccount": "Cuenta de Cursor",
@@ -17477,8 +17606,8 @@
       "roleYou": "Tú",
       "sortNewest": "↕ Más recientes",
       "sortMostTokens": "↕ Más tokens"
-    },
-    'pt-BR': {
+    }),
+    'pt-BR': () => ({
       "settings.slots.savedSource": "Credencial salva",
       "settings.limits.sources.alibabaWebDescription": "Lê a cota do Token Plan pela sessão Web do console.",
       "settings.limits.sources.stepfunWebDescription": "Lê a cota do Coding Plan / Token Plan pela sessão Web.",
@@ -17563,6 +17692,20 @@
       "settings.mistral.step1": "Abra o Mistral Admin no navegador e entre na conta.",
       "settings.mistral.step2": "Abra DevTools → Network, recarregue a página de assinatura e selecione uma requisição para admin.mistral.ai.",
       "settings.mistral.step3": "Copie o cabeçalho Cookie completo com ory_session_*. Inclua csrftoken para a consulta alternativa do Vibe, cole abaixo e salve.",
+      "settings.gemini.title": "Conta do Gemini",
+      "settings.gemini.openBrowser": "Abrir uso do Gemini",
+      "settings.gemini.clearCookie": "Limpar cookie",
+      "settings.gemini.cookiePlaceholder": "SID=…; __Secure-1PSID=…; …",
+      "settings.gemini.saveCookie": "Salvar cookie",
+      "settings.gemini.statusNotSet": "Não configurado",
+      "settings.gemini.saveFailed": "Falha ao salvar: {message}",
+      "settings.gemini.note": "Lê os limites de 5 horas e semanais do app Gemini exibidos em gemini.google.com/usage. Eles são separados das cotas do Gemini CLI. Cole um cookie de sessão web; chaves de API não são suportadas.",
+      "settings.gemini.step1": "Abra gemini.google.com/usage no navegador e entre com a conta Google que deseja acompanhar.",
+      "settings.gemini.step2": "Abra DevTools → Network, recarregue a página e selecione uma requisição para gemini.google.com.",
+      "settings.gemini.step3": "Copie o cabeçalho Cookie completo (com SID ou __Secure-1PSID), cole abaixo e salve.",
+      "settings.gemini.accountIndex": "Número da conta Google (opcional)",
+      "settings.gemini.accountIndexPlaceholder": "Automático, ou o N de /u/N",
+      "settings.gemini.invalidFormat": "Cole um cabeçalho Cookie com SID, __Secure-1PSID ou __Secure-3PSID e deixe o número da conta vazio ou use um único dígito.",
       "devices.icon.label": "Ícone do dispositivo",
       "devices.icon.thisDevice": "Ícone deste dispositivo",
       "devices.icon.detected": "Detectado",
@@ -17795,6 +17938,7 @@
       "plugins.page.detach": "Abrir em janela",
       "plugins.page.detachNamed": "Abrir {name} em outra janela",
       "plugins.page.enableFirst": "Ative esta página do app em Locais de exibição primeiro.",
+      "settings.plugins.dashboardFull": "{surface} atingiu o limite de 32. Libere espaço e adicione {ref} nas configurações do plugin.",
       "settings.plugins.pageFull": "É possível ativar até 32 páginas do app.",
       "plugins.ui.diagnostics": "Diagnóstico",
       "plugins.ui.toSettings": "Voltar às configurações",
@@ -17843,6 +17987,9 @@
       "plugins.authorSettings.defaultsNote": "Valores padrão prontos para salvar.",
       'settings.plugins.views': 'Mostrar em',
       'settings.plugins.surface.tray': 'Ícone da bandeja',
+      'settings.plugins.surface.dashboard': 'Cartão do painel',
+      'settings.plugins.surface.dashboardPage': 'Página do painel',
+      'dashboard.plugins.fullWidth': 'Largura total',
       'settings.plugins.place': 'Mostrar {view} em {surface}',
       'settings.plugins.unplace': 'Remover {view} de {surface}',
       'settings.plugins.trayFull': 'O ícone da bandeja não tem espaço para outro item.',
@@ -18115,7 +18262,7 @@
       'settings.collection.interval.15m': 'A cada 15 minutos',
       'settings.collection.interval.30m': 'A cada 30 minutos',
       "settings.collection.mode.liveDesc": "Coleta quando os arquivos de uso monitorados mudam.",
-      "settings.collection.mode.smartDesc": "Coleta após a atividade do agente e reconcilia os dados a cada hora.",
+      "settings.collection.mode.smartDesc": "A cada 10 minutos, coleta dados se houver atividade. Faz uma varredura completa a cada hora.",
       "settings.collection.mode.intervalDesc": "Coleta neste intervalo, sem monitorar alterações nos arquivos.",
       "settings.collection.usageCollection": "Coleta de uso",
       "settings.collection.dataRetention": "Retenção de dados",
@@ -18131,7 +18278,6 @@
       "settings.fullScan.start": "Iniciar verificação",
       "settings.fullScan.desc": "Verifica novamente todo o uso deste dispositivo após importar ou corrigir registros antigos.",
       "settings.fullScan.running": "Verificando…",
-      "settings.fullScan.done": "Verificação concluída.",
       "settings.fullScan.failed": "Não foi possível concluir a verificação. Verifique se o app coleta o uso neste dispositivo e tente novamente.",
       "settings.fullScan.unavailable": "O app não está coletando o uso neste dispositivo.",
       "settings.fullScan.historyFailed": "O uso foi atualizado, mas não foi possível atualizar as tendências. Tente novamente.",
@@ -18233,7 +18379,7 @@
       'settings.subscriptions.errorHubRejected': 'O hub recusou a gravação, portanto nada foi salvo. Verifique o segredo do hub em Sincronização multidispositivo.',
       'settings.subscriptions.errorHubOutdated': 'Esta alteração na assinatura exige uma versão mais recente do Hub. Atualize o Hub e salve novamente.',
       'settings.subscriptions.errorWriteFailed': 'Não foi possível gravar no disco, portanto nada foi salvo. Seus registros não foram alterados.',
-      'settings.subscriptions.errorHubChanged': 'O hub mudou antes que isso pudesse ser salvo, portanto nada foi gravado. Seus registros não foram alterados.',
+      'settings.subscriptions.errorHubChanged': 'O hub mudou. Confira as assinaturas do hub anterior antes de tentar novamente.',
       'settings.subscriptions.errorIcloudWrite': 'O iCloud Drive está indisponível, portanto nada foi salvo. Seus registros não foram alterados.',
       'settings.subscriptions.errorIcloudAdoptionUnconfirmed': 'Não foi possível confirmar a lista compartilhada. Seus registros continuam reservados; tente novamente depois que o iCloud sincronizar.',
       'settings.subscriptions.orphanNotice': '{count} registro(s) neste dispositivo estão ausentes da lista compartilhada ou diferem dela. Adicionar o mesmo plano em dois dispositivos o contaria duas vezes, então a decisão é sua.',
@@ -18955,6 +19101,10 @@
       'settings.claude.statusInvalid': 'Cookie inválido',
       'settings.claude.saveFailed': 'Falha ao salvar: {message}',
       'settings.cursor.accountsNote': 'O Token Monitor detecta automaticamente as contas com login feito pelo aplicativo desktop do Cursor.',
+      'settings.cursor.encryptedStorageNote': 'O login do Cursor desktop usa armazenamento criptografado e não pode ser detectado automaticamente. Use Adicionar conta abaixo com o cookie do navegador.',
+      'settings.cursor.keychain': 'Usar as Chaves do macOS para o Cursor',
+      'settings.cursor.keychainNote': 'O macOS pode pedir permissão ao mudar o login do Cursor. Você também pode adicionar um cookie do navegador abaixo.',
+      'settings.cursor.keychainFailed': 'Não foi possível alterar o acesso às Chaves. Tente usar o interruptor novamente ou adicione um cookie do navegador.',
       'settings.cursor.addManual': 'Adicionar conta',
       'settings.cursor.empty': 'Faça login no aplicativo desktop do Cursor e o Token Monitor detectará a conta automaticamente. A configuração manual de cookie continua disponível como alternativa.',
       'settings.cursor.unnamedAccount': 'Conta do Cursor',
@@ -20388,9 +20538,29 @@
       'roleYou': 'Você',
       'sortNewest': '↕ Mais recentes',
       'sortMostTokens': '↕ Mais tokens'
-    }
+    })
   };
 
+  /** @type {Record<string, Record<string, string>>} */
+  const MESSAGES = {};
+  for (const [locale, create] of Object.entries(dictionaries)) {
+    // Keep locale enumeration cheap. After the first lookup the property is
+    // an ordinary writable dictionary, also used by direct MESSAGES readers.
+    Object.defineProperty(MESSAGES, locale, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const value = create();
+        MESSAGES[locale] = value;
+        return value;
+      },
+      set(value) {
+        Object.defineProperty(MESSAGES, locale, { value, writable: true });
+      }
+    });
+  }
+
+  /** @param {unknown} value */
   function localeFromTag(value) {
     const tag = String(value || '').replace(/_/g, '-').trim().toLowerCase();
     if (!tag) return null;
@@ -20407,6 +20577,7 @@
     return null;
   }
 
+  /** @param {unknown} value */
   function normalizeLanguage(value) {
     const raw = String(value || '').replace(/_/g, '-').trim();
     const lower = raw.toLowerCase();
@@ -20414,6 +20585,7 @@
     return localeFromTag(raw) || 'auto';
   }
 
+  /** @param {unknown} language @param {unknown} [preferredLanguages] */
   function resolveLocale(language, preferredLanguages) {
     const normalized = normalizeLanguage(language);
     if (normalized !== 'auto') return normalized;
@@ -20428,6 +20600,7 @@
   // Translation dictionaries intentionally collapse regional variants such as
   // en-GB to `en`. Calendar rules must keep that region, though: it determines
   // whether a locale's week starts on Sunday or Monday.
+  /** @param {unknown} [preferredLanguages] */
   function resolveRegionalLocale(preferredLanguages) {
     const languages = Array.isArray(preferredLanguages) ? preferredLanguages : [preferredLanguages];
     for (const item of languages) {
@@ -20443,9 +20616,11 @@
   // Copy that names OS-specific UI ("menu bar" vs "system tray", Cmd vs Ctrl)
   // has a base entry for the general case plus `key@<process.platform>` entries
   // for the platforms that differ. Without a platform, callers get the base.
+  /** @param {string} locale @param {string} key @param {string} [platform] */
   function platformMessage(locale, key, platform) {
     const keys = platform ? [`${key}@${platform}`, key] : [key];
-    for (const dictionary of [MESSAGES[locale], MESSAGES.en]) {
+    for (const language of locale === 'en' ? ['en'] : [locale, 'en']) {
+      const dictionary = MESSAGES[language];
       for (const candidate of keys) {
         if (dictionary?.[candidate] !== undefined) return dictionary[candidate];
       }
@@ -20456,41 +20631,47 @@
   // Placeholders every platform-aware string may use without the caller passing
   // them. `devtoolsKeys` is how to open DevTools in the user's browser, which the
   // many cookie/Network setup steps (static `data-i18n` nodes) share.
+  /** @type {Record<string, Record<string, string>>} */
   const PLATFORM_PARAMS = {
     default: { devtoolsKeys: 'F12' },
     darwin: { devtoolsKeys: 'Cmd+Opt+I' }
   };
 
+  /** @type {Record<string, string>} */
+  const SPANISH_PLURALS = { mes: 'meses', año: 'años' };
+
+  /** @param {unknown} locale @param {string} key @param {Record<string, unknown>} [params] @param {string} [platform] */
   function translate(locale, key, params = {}, platform) {
     const resolved = normalizeLanguage(locale) === 'auto' ? 'en' : normalizeLanguage(locale);
     const template = platformMessage(resolved, key, platform) ?? key;
     // The subscription formatter supplies a singular unit; Spanish cadence
     // phrases need its plural only when the interval spans multiple units.
     const pluralUnit = resolved === 'es' && key === 'settings.subscriptions.everyN' && Number(params.count) !== 1
-      ? { mes: 'meses', año: 'años' }[params.unit] : undefined;
+      ? SPANISH_PLURALS[String(params.unit)] : undefined;
     return String(template).replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, name) => {
       const value = name === 'unit' ? pluralUnit ?? params[name]
-        : params[name] ?? (PLATFORM_PARAMS[platform] ?? PLATFORM_PARAMS.default)[name];
+        : params[name] ?? (PLATFORM_PARAMS[platform || 'default'] ?? PLATFORM_PARAMS.default)[name];
       return value === undefined || value === null ? '' : String(value);
     });
   }
 
+  /** @param {Document | Element | null} root @param {unknown} locale @param {string} [platform] */
   function applyTranslations(root, locale, platform) {
     const scope = root || (typeof document !== 'undefined' ? document : null);
     if (!scope || typeof scope.querySelectorAll !== 'function') return locale;
     const resolved = normalizeLanguage(locale) === 'auto' ? 'en' : normalizeLanguage(locale);
-    const docEl = scope.documentElement || scope.ownerDocument?.documentElement;
+    const docEl = 'documentElement' in scope ? scope.documentElement : scope.ownerDocument?.documentElement;
     if (docEl?.setAttribute) docEl.setAttribute('lang', resolved);
 
-    for (const el of scope.querySelectorAll('[data-i18n]')) {
-      el.textContent = translate(resolved, el.dataset.i18n, el.dataset.i18nParams ? JSON.parse(el.dataset.i18nParams) : {}, platform);
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (scope.querySelectorAll('[data-i18n]'))) {
+      el.textContent = translate(resolved, el.dataset.i18n ?? '', el.dataset.i18nParams ? JSON.parse(el.dataset.i18nParams) : {}, platform);
     }
-    for (const el of scope.querySelectorAll('[data-i18n-aria-label]')) {
-      const text = translate(resolved, el.dataset.i18nAriaLabel, {}, platform);
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (scope.querySelectorAll('[data-i18n-aria-label]'))) {
+      const text = translate(resolved, el.dataset.i18nAriaLabel ?? '', {}, platform);
       if (el.setAttribute) el.setAttribute('aria-label', text);
     }
-    for (const el of scope.querySelectorAll('[data-i18n-placeholder]')) {
-      const text = translate(resolved, el.dataset.i18nPlaceholder, {}, platform);
+    for (const el of /** @type {NodeListOf<HTMLInputElement>} */ (scope.querySelectorAll('[data-i18n-placeholder]'))) {
+      const text = translate(resolved, el.dataset.i18nPlaceholder ?? '', {}, platform);
       el.placeholder = text;
       if (el.setAttribute) el.setAttribute('placeholder', text);
     }
