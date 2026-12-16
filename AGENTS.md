@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Read the guidance for your change. [Tripwires](#tripwires) cover constraints that are easy to break across subsystems.
+This file provides shared project guidance for coding agents that load it. Read linked documents as needed. [Tripwires](#tripwires) cover constraints that are easy to break across subsystems.
 
 ## Commands
 
