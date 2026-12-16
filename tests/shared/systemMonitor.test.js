@@ -48,6 +48,11 @@ test('per-process GPU comes from OS rates or cumulative GPU time', () => {
   assert.equal(sampler.processList()[0].gpu,100); // Parallel queues cannot exceed the whole GPU.
 });
 
+test('repeated PDH instance names stay distinct per process', () => {
+  const { instanceKeys } = require('../../src/shared/system/pdh');
+  assert.deepEqual(instanceKeys(['svchost','electron','svchost','electron','svchost']),
+    ['svchost','electron','svchost#1','electron#1','svchost#2']);
+});
 test('DRM fdinfo engines become per-process busy shares', () => {
   const { parseDrmFdinfo, engineBusy } = require('../../src/shared/system/linux');
   const info = parseDrmFdinfo(['pos:\t0','drm-driver:\ti915','drm-pdev:\t0000:00:02.0','drm-client-id:\t7',
