@@ -282,7 +282,7 @@ test('starts the runtime immediately and holds only Widget publication until hos
   const settingsIndex = readySource.indexOf('ensureSettingsLoaded();');
   const supportIndex = readySource.indexOf('const widgetRuntime = macWidgetRuntimeSupport({');
   const recoveryStartIndex = readySource.indexOf('const widgetRecovery = widgetRuntimeSupported');
-  const windowIndex = readySource.indexOf('createWindow();');
+  const windowIndex = readySource.indexOf('startMainWindow();');
   const modeIndex = readySource.indexOf('startMode();');
   const recoveryCompletionIndex = readySource.indexOf('void widgetRecovery.then((result) => {');
   assert.ok(settingsIndex >= 0 && supportIndex > settingsIndex && recoveryStartIndex > supportIndex);

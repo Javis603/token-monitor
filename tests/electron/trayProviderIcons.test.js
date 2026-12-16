@@ -246,6 +246,15 @@ function trayMarkDeliveryFixture(loadImage) {
   return { context, pick };
 }
 
+test('only standalone marks drawn without a badge are eligible for the launch cache', async () => {
+  const { context } = trayMarkDeliveryFixture(() => Promise.resolve({}));
+  const flags = [];
+  context.window.tokenMonitor.setTrayIcons = async (_icons, unbadged) => { flags.push(unbadged); };
+  await context.deliverTrayProviderIcons(true);
+  await context.deliverTrayProviderIcons(false);
+  assert.deepEqual(flags, [false, true]);
+});
+
 test('opening the tray composer requests the providers used by its quota preview', async () => {
   const { context } = trayMarkDeliveryFixture(() => Promise.resolve({}));
   await context.deliverTrayProviderIcons();

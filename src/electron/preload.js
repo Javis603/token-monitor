@@ -209,7 +209,12 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('appUpdate:push', listener);
     return () => ipcRenderer.removeListener('appUpdate:push', listener);
   },
-  setTrayIcons: (icons) => ipcRenderer.invoke('tray:setIcons', icons),
+  /**
+   * @param {Record<string, string | null>} icons PNG data URLs keyed by icon ID, or null to clear a mark.
+   * @param {boolean} [unbadged] True only for standalone marks drawn without a badge.
+   * @returns {Promise<boolean>} Whether main accepted the delivery.
+   */
+  setTrayIcons: (icons, unbadged) => ipcRenderer.invoke('tray:setIcons', icons, unbadged),
   cursor: {
     onAccounts: callback => {
       const handler = () => callback();
