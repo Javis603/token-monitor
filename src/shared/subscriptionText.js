@@ -237,13 +237,19 @@
     }) || '';
   }
 
-  // The settings rows are two dense lines inside a ~300px panel and the date is
-  // the longest thing on the second one, so there it is the numeric short form
-  // the locale itself defines. Everywhere with room to spell it out — the
-  // tooltip above all — uses dateText().
-  function shortDateText(locale, dateString) {
+  // For dense lines, like the two-line settings rows in a ~300px panel: month
+  // and day, plus the year only when it is not this one. The month is named
+  // because the editor's native date fields follow the OS region rather than the
+  // UI language, and beside those a numeric date can be read either way round.
+  // Everywhere with room for the full date, the tooltip above all, uses dateText().
+  function shortDateText(locale, dateString, today = subscriptionApi.todayString()) {
     if (!dateString) return '';
-    return localDate(dateString)?.toLocaleDateString(locale, { dateStyle: 'short' }) || '';
+    const sameYear = String(dateString).slice(0, 4) === String(today).slice(0, 4);
+    return localDate(dateString)?.toLocaleDateString(locale, {
+      ...(sameYear ? {} : { year: 'numeric' }),
+      month: 'short',
+      day: 'numeric'
+    }) || '';
   }
 
   // A day the user plans around — a charge, an expiry — reads with its weekday,

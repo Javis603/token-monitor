@@ -4454,13 +4454,25 @@ test('the settings rows date themselves in short form, the tooltip in full', () 
   const app = readRendererFile('app.js');
   const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
   const text = readSharedFile('subscriptionText.js');
-  const short = functionBody(text, 'shortDateText', 'elapsedText');
   const full = functionBody(text, 'dateText', 'shortDateText');
   const planRows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
 
-  // Two dense lines in a ~300px panel: the date is the longest thing on the
-  // second one, and the locale already defines a numeric short form for it.
-  assert.match(short, /dateStyle: 'short'/);
+  // Two dense lines in a ~300px panel, so the date stays short. It still names
+  // the month: the editor's native date fields follow the OS region, not the UI
+  // language, and beside those a numeric date can be read either way round.
+  const { shortDateText } = require('../../src/shared/subscriptionText');
+  const today = '2026-12-15';
+  assert.equal(shortDateText('en', '2026-12-05', today), 'Dec 5');
+  assert.equal(shortDateText('en', '2027-01-05', today), 'Jan 5, 2027');
+  assert.equal(shortDateText('zh-CN', '2026-12-05', today), '12月5日');
+  assert.equal(shortDateText('zh-CN', '2027-01-05', today), '2027年1月5日');
+  assert.equal(shortDateText('es', '2026-12-05', today), '5 dic');
+  assert.equal(shortDateText('es', '2027-01-05', today), '5 ene 2027');
+  for (const locale of ['en', 'es', 'pt-BR']) {
+    for (const date of ['2026-12-05', '2027-01-05']) {
+      assert.doesNotMatch(shortDateText(locale, date, today), /^\d+\/\d+\/\d+$/);
+    }
+  }
   assert.match(full, /month: 'short'/);
   assert.doesNotMatch(meta, /subscriptionText\.dateText\(/);
   // The tooltip has the room, so it keeps spelling the date out.
