@@ -75,7 +75,7 @@ function fixture(t, settings = {}, options = {}) {
   // Most cases exercise opening on hover; the default grow-only mode has its own cases.
   const preferences = { notchEnabled: true, edgeDockEnabled: false, notchHoverAction: 'open', ...settings };
   const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, createNativeWave: options.createNativeWave, prefersReducedMotion: options.prefersReducedMotion || (() => options.reducedMotion !== false), platform: options.platform || 'darwin' };
-  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
+  const controller = createNotchController({ ...deps, standby: options.standby, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
   t.after(() => controller.dispose());
   const setData = controller.setData;
   controller.setData = (value) => {
@@ -3862,4 +3862,43 @@ test('macOS standby keeps clock and unmeasured summaries live and cancels on loc
   assert.equal(captures, 2);
   assert.equal(inspected, 0);
   assert.equal(notchWindow(f), win);
+});
+
+test('a standby press uses the captured Notch outline even if the pointer moves before measurement', async t => {
+  for (const action of ['open', 'outside', 'lock', 'stop', 'no summary']) {
+    let panel;
+    const standby = {
+      clear() {}, reveal() {}, sleeping: () => false, wake: () => false,
+      capture(options) {
+        panel = options;
+        options.prepare({ setIgnoreMouseEvents() {} }, () => {});
+        options.sleep();
+      }
+    };
+    const f = fixture(t, { notchHoverAction: 'peek' }, {
+      standby, installNonActivatingInput: () => true, keepStationaryAcrossSpaces: () => true
+    });
+    const data = { cells: [], summary: { items: [{ type: 'text', metric: 'tokens', text: '40K' }], needsClock: false } };
+    f.controller.setData(data);
+    f.controller.standby(() => true);
+    panel.resume();
+    const win = notchWindow(f);
+    const inside = { x: 735, y: 10 }, outside = { x: 20, y: 400 };
+    if (action === 'no summary') {
+      f.controller.setData({ cells: [], summary: null });
+      f.ipcMain.emit('topNotch:ready', { sender: win.webContents });
+      assert.equal(win.isVisible(), true);
+      panel.input('down', inside);
+      assert.equal(last(win).expanded, true, 'a visible window needs no later measurement');
+      continue;
+    }
+    panel.input('down', action === 'outside' ? outside : inside);
+    f.screen.point = action === 'outside' ? inside : outside;
+    f.ipcMain.emit('topNotch:ready', { sender: win.webContents });
+    f.controller.setData(data);
+    if (action === 'lock') f.controller.setLocked(true);
+    if (action === 'stop') f.controller.stop();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(last(win).expanded, action === 'open', action);
+  }
 });

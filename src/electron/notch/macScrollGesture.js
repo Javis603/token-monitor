@@ -59,7 +59,7 @@ function createMacScrollGestureMonitor(koffi) {
           if (cgEvent) {
             const point = location(cgEvent);
             const action = kind === 1 ? 'down' : kind === 2 ? 'up' : 'drag';
-            setImmediate(() => { if (!disposed) onEvent(action, point); });
+            onEvent(action, point);
           }
         } catch { return event; }
         return event;

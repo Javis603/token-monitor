@@ -2161,8 +2161,7 @@ function createDisplayDock(deps, fixedDisplay) {
           && !runningSessionSummary(cell.sessions).count && !waitingSessionSummary(cell.sessions).count);
       return standby.capture({ source, valid, logger, level: 'floating', vibrancy: nativeMaterial.rail && !glasses.rail, sleep: destroyWindows,
         resume: resumeRail, input: nativePress, prepare(win, cleanup) {
-          installNonActivatingInput(win);
-          keepStationaryAcrossSpaces(win);
+          if (!installNonActivatingInput(win) || !keepStationaryAcrossSpaces(win)) throw new Error('Standby panel setup failed');
           cleanup(() => { press = null; });
           if (!nativeMaterial.rail) return;
           const { width, height } = source.getBounds();

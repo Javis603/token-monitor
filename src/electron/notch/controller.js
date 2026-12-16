@@ -91,9 +91,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   rendererDir, preloadPath, platform = process.platform, getSystemColorScheme, readScreens = readMacNotchScreens,
   nativeGlass = () => false, liquidGlass = () => null, createGlass, createNativeWave, applyShapeMask,
   onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, keepStationaryAcrossSpaces = () => false, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
-  logger = () => {} }) {
+  standby = createSurfaceStandby(), logger = () => {} }) {
   const surfaces = ['notch'];
-  const standby = createSurfaceStandby();
   let standbyEntry = null, pendingPress = false;
   const windows = {}, ready = {}, shapes = {}, glass = {}, nativeMaterial = {}, lastSent = {};
   let nativeWave = null, nativeWaveBars = [], nativeWaveEpoch = 0;
@@ -570,10 +569,11 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       if (entranceHold !== null && win.getOpacity() !== 0) win.setOpacity(0);
       win.showInactive();
       standby.reveal(win);
-      if (pendingPress) {
+      if (pendingPress) setImmediate(() => {
+        if (!pendingPress || win !== windows.notch) return;
         pendingPress = false;
-        setImmediate(pressed);
-      }
+        openFromPress();
+      });
     }
     // Keep the transparent canvas alive for polling and frame acknowledgements.
     const hidden = shellHidden();
@@ -796,12 +796,17 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     else if (data.summary && !summaryDismissed && !fullScreen) setSummaryDismissed(true);
   }
 
-  function pressed() {
+  function openFromPress() {
     if (!running || locked || expanded || !ready.notch || !alive(windows.notch)) return;
+    setExpanded(true);
+    schedulePoll();
+  }
+
+  function pressed() {
     const current = layout();
     // The press reached the page, so the window was taking input; confirm it
     // landed on the entry rather than a transparent part of the canvas.
-    if (current && shellContains(current, screen.getCursorScreenPoint())) { setExpanded(true); schedulePoll(); }
+    if (current && shellContains(current, screen.getCursorScreenPoint())) openFromPress();
   }
 
   function poll(now = Date.now()) {
@@ -890,6 +895,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   }
 
   function destroyWindows() {
+    pendingPress = false;
     panelLimitsDemand = false;
     stopScrollMonitor();
     destroyBlur();
@@ -988,7 +994,6 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   function stop({ preserveSummary = false } = {}) {
     standby.clear();
     standbyEntry = null;
-    pendingPress = false;
     // Screen lock tears the surface down and rebuilds it on unlock. Keep the
     // user's dismissed-summary choice across that cycle; an ordinary stop (for
     // example disabling the notch) still resets it.
@@ -1097,8 +1102,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         || (item.type === 'activity' && !item.waiting && (item.running !== 1 || (nativeWave && nativeWaveBars.length > 0 && !prefersReducedMotion()))));
     return standby.capture({ source, valid, level: 'status', vibrancy: nativeMaterial.notch && !glass.notch, logger,
       prepare(win, cleanup) {
-        installNonActivatingInput(win);
-        keepStationaryAcrossSpaces(win);
+        if (!installNonActivatingInput(win) || !keepStationaryAcrossSpaces(win)) throw new Error('Standby panel setup failed');
         win.setIgnoreMouseEvents(true);
         standbyEntry = { win, current, outline: commands, canvas: viewport || current.canvas, inside: false };
         cleanup(() => { standbyEntry = null; });
@@ -1120,9 +1124,12 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       },
       sleep: destroyWindows,
       resume: sync,
-      input(type) {
-        if (type !== 'down') return;
-        if (summaryMeasured) pressed();
+      input(type, point) {
+        if (type !== 'down' || !standbyEntry) return;
+        // Hit-test the panel the user pressed, before the new page measures its own shell.
+        const { current, outline, canvas } = standbyEntry;
+        if (!shellContains(current, point, outline, canvas)) return;
+        if (alive(windows.notch) && windows.notch.isVisible()) openFromPress();
         else pendingPress = true;
       }
     });

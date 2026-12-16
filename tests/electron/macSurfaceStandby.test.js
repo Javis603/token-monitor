@@ -88,12 +88,15 @@ test('a native press spans wake and first paint without dropping release or crea
   await standby.capture(options);
   await standby.capture(options);
   assert.equal(standby.sleeping(), true);
-  press('down');
   standby.wake();
   standby.reveal(options.source);
+  press('down');
+  await Promise.resolve();
+  assert.equal(events.at(-1), 'opacity 0', 'first paint may complete before the queued press');
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(events, ['scale 2', 'show', 'sleep', 'resume', 'input down', 'opacity 0']);
+  assert.deepEqual(events, ['scale 2', 'show', 'sleep', 'resume', 'opacity 0', 'input down']);
   press('up');
+  await new Promise(resolve => setImmediate(resolve));
   standby.clear();
   press('down');
   assert.deepEqual(events.slice(6), ['input up', 'unregister', 'dispose', 'destroy']);
@@ -124,12 +127,15 @@ test('the paint deadline releases idle covers but lets a held drag finish', asyn
   for (const held of [false, true]) {
     const { standby, options, events, press } = fixture();
     await standby.capture(options);
-    if (held) press('down');
-    else standby.wake();
+    if (held) {
+      press('down');
+      await new Promise(resolve => setImmediate(resolve));
+    } else standby.wake();
     t.mock.timers.tick(2100);
     if (held) {
       press('drag');
       press('up');
+      await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(events.slice(4, 8), ['input down', 'opacity 0', 'input drag', 'input up']);
     }
     assert.deepEqual(events.slice(-3), ['unregister', 'dispose', 'destroy']);

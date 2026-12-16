@@ -108,12 +108,19 @@ export function createSurfaceStandby(
       view.setBounds({ ...bounds, x: 0, y: 0 });
       win.contentView.addChildView(view);
       prepare(win, dispose => cleanup.push(dispose));
+      let queued = 0;
       const monitor = monitorPress(win, (type: Parameters<Press>[0], point: Point) => {
         if (frame !== win) return;
-        down = type !== 'up';
-        wake();
-        input(type, point);
-        if (!down && canRelease) clear();
+        // Pin the panel synchronously, but leave AppKit dispatch before rebuilding windows.
+        queued++;
+        down = true;
+        setImmediate(() => {
+          if (frame !== win) return;
+          down = --queued > 0 || type !== 'up';
+          wake();
+          input(type, point);
+          if (!down && canRelease) clear();
+        });
       });
       if (!monitor) { clear(); return; }
       cleanup.push(monitor);
