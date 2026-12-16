@@ -147,6 +147,12 @@
     const box=el('div','sm-rank sm-rank-compact');
     if (row.deviceId!==snapshot.local.deviceId || !['cpu','ram','read','write'].includes(field)) return box;
     const entries=snapshot.top[field] || [];
+    // Windows ranks processes by all I/O, including cached reads.
+    if (/^Win/.test(navigator.platform) && (field==='read' || field==='write')) {
+      const note=el('small','sm-dim',t(field==='read'?'ioRead':'ioWrite'));
+      note.setAttribute('aria-description',t('ioNote'));
+      box.append(note);
+    }
     if (!entries.length) box.append(el('span','sm-dim',t('waiting')));
     for (const task of entries.slice(0,2)) {
       const line=el('div','sm-task');

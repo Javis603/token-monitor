@@ -6,7 +6,13 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
   const {identity,fields,create}=window.SystemProcessHistory;
   const history=create();
   const colors={cpu:'#71dfbd',gpu:'#7fbaff',ram:'#b69afa',read:'#ffb072',write:'#ee91c9'};
-  const caption=f=>f==='cpu'?'CPU':f==='gpu'?'GPU':f==='ram'?'RAM':t(f);
+  // Windows reports per-process I/O, not disk activity, and Task Manager
+  // shows process CPU as a share of the whole machine. Name both as it does.
+  const windowsHost=/^Win/.test(navigator.platform);
+  // A process's share stays readable below 10%, as in Task Manager.
+  const share=(f,n)=>(f==='cpu'||f==='gpu') && n>0 && n<10 ? n.toFixed(1)+'%' : fmt(f,n);
+  const caption=f=>f==='cpu'?'CPU':f==='gpu'?'GPU':f==='ram'?'RAM':
+    windowsHost?t(f==='read'?'ioRead':'ioWrite'):t(f);
   // GPU appears only where the OS reports it per process.
   let columns=fields.filter(f=>f!=='gpu');
   let processes=[],apps=[],revision,requestedIcons=[],icons=new Map();
@@ -117,7 +123,8 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     table.classList.toggle('sm-gpu',columns.includes('gpu'));
     for (const f of columns) {
       const tab=keyed(button(f===sort?'sm-sorted':'',caption(f)+(f===sort?' ↓':''),()=>setSort(f)),'sort:'+f);
-      if (f==='cpu') tab.setAttribute('aria-description','1 CPU = 100%');
+      if (f==='cpu') tab.setAttribute('aria-description',windowsHost?t('cpuShare'):'1 CPU = 100%');
+      if (windowsHost && (f==='read' || f==='write')) tab.setAttribute('aria-description',t('ioNote'));
       header.append(tab);
     }
     table.style.setProperty('--rank',colors[sort]);
@@ -136,7 +143,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       if (!grouped) name.append(el('small','sm-dim',task.pid));
       line.append(name);
       for (const f of columns) {
-        const cell=el('span',f===sort?'sm-sorted':'',fmt(f,task[f]));
+        const cell=el('span',f===sort?'sm-sorted':'',share(f,task[f]));
         if (f===sort) cell.style.setProperty('--load',(rows[0][f]>0?100*task[f]/rows[0][f]:0)+'%');
         line.append(cell);
       }
@@ -295,13 +302,13 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     if (!columns.includes(metric)) metric='cpu';
     for (const f of columns) tabs.append(keyed(button('sm-option '+(f===metric?'on':''),caption(f),()=>{metric=f;render();}),'metric:'+f));
     panel.style.setProperty('--ink',colors[metric]);
-    line.append(el('strong','',fmt(metric,task[metric])),tabs);
+    line.append(el('strong','',share(metric,task[metric])),tabs);
     const data=history.points(task,Boolean(task.members),metric,row.at-minutes*60000);
     panel.append(head,line,chart(data));
     const values=data.map(p=>p.value).filter(Number.isFinite);
     const stats=el('div','sm-between sm-dim');
-    stats.append(el('span','',t('avg')),el('b','',fmt(metric,values.length?values.reduce((a,b)=>a+b,0)/values.length:null)),
-      el('span','',t('peak')),el('b','',fmt(metric,values.length?Math.max(...values):null)));
+    stats.append(el('span','',t('avg')),el('b','',share(metric,values.length?values.reduce((a,b)=>a+b,0)/values.length:null)),
+      el('span','',t('peak')),el('b','',share(metric,values.length?Math.max(...values):null)));
     panel.append(stats);
     if (task.members) {
       const title=el('div','sm-between sm-dim');
@@ -309,7 +316,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       const members=el('div','sm-members');
       for (const r of [...task.members].sort(by(metric))) {
         const item=keyed(button('sm-member','',()=>{child=identity(r);render();}),'member:'+identity(r));
-        item.append(el('span','sm-process-text',r.name),el('small','sm-dim','PID '+r.pid),el('b','',fmt(metric,r[metric])));
+        item.append(el('span','sm-process-text',r.name),el('small','sm-dim','PID '+r.pid),el('b','',share(metric,r[metric])));
         members.append(item);
       }
       panel.append(title,members);
@@ -319,7 +326,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       const summary=el('div','sm-inspect-data');
       for (const f of columns) {
         const cell=el('div','sm-dim',caption(f));
-        cell.append(el('b','',fmt(f,task[f])));
+        cell.append(el('b','',share(f,task[f])));
         summary.append(cell);
       }
       panel.append(summary);
@@ -350,9 +357,9 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     chartTip(box,'process-'+metric,x=>{
       const at=end-span*(356-width*x)/352;
       const p=points.reduce((near,point)=>!near || Math.abs(point.at-at)<Math.abs(near.at-at)?point:near,null);
-      if (p && Math.abs(p.at-at)<1700 && Number.isFinite(p.value)) return new Date(p.at).toLocaleTimeString()+' · '+fmt(metric,p.value);
+      if (p && Math.abs(p.at-at)<1700 && Number.isFinite(p.value)) return new Date(p.at).toLocaleTimeString()+' · '+share(metric,p.value);
     });
-    if (min) box.append(el('small','sm-chart-scale',fmt(metric,min)+' – '+fmt(metric,max)));
+    if (min) box.append(el('small','sm-chart-scale',share(metric,min)+' – '+share(metric,max)));
     box.append(graph,axis);
     return box;
   }

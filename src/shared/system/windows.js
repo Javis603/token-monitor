@@ -1,6 +1,7 @@
 // @ts-check
 'use strict';
 
+const os = require('node:os');
 const { readWindowsProcessStarts } = require('../windowsProcessStarts');
 const { pdhQuery } = require('./pdh');
 
@@ -64,6 +65,8 @@ function windows() {
       ranking ??= pdhQuery(['ID Process','% Processor Time','Working Set - Private','IO Read Bytes/sec','IO Write Bytes/sec','Creating Process ID','Elapsed Time']
         .map(name => '\\Process(*)\\'+name));
       const [ids,cpu,ram,read,write,parents,elapsed] = ranking.sample();
+      // Like Task Manager, a process's CPU is a share of every logical processor.
+      const processors = os.availableParallelism();
       const now = Date.now();
       /** @type {Map<number,number>} */
       const born = new Map();
@@ -74,9 +77,9 @@ function windows() {
       const rows = [...ids].filter(([key,pid]) => pid > 0 && key !== '_Total').map(([key,pid]) => {
         const age = elapsed.get(key);
         if (age !== undefined) born.set(pid, now-age*1000);
-        const moved = previous.has(key) && previous.get(key) !== pid;
+        const moved = previous.has(key) && previous.get(key) !== pid, used = cpu.get(key);
         return { pid, ppid:parents.get(key), name:key.replace(/#\d+$/,''), ram:ram.get(key),
-          rates:{ cpu:moved ? undefined : cpu.get(key), gpu:gpuKnown ? processGpu.get(pid) ?? 0 : undefined,
+          rates:{ cpu:moved || used === undefined ? undefined : used/processors, gpu:gpuKnown ? processGpu.get(pid) ?? 0 : undefined,
             read:moved ? undefined : read.get(key), write:moved ? undefined : write.get(key) } };
       });
       const unknown = new Set(rows.filter(row => {
