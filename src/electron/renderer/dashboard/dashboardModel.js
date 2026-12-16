@@ -1060,7 +1060,7 @@
     return accounts.map(/** @param {any} account */ (account) => {
       const providerId = String(account.providerId || '').toLowerCase();
       const iconId = String(account.iconId || providerId || '').toLowerCase();
-      const iconClass = hasBrandMask(iconId) ? `home-list-mark row-icon row-icon-${iconId}` : '';
+      const iconClass = hasBrandMask(iconId) ? `home-list-mark row-icon row-icon-${iconId} limit-icon` : '';
       const rawWindows = Array.isArray(account.windows) ? account.windows : [];
       const windows = rawWindows.map(/** @param {any} win */ (win) => {
         const isCredits = balanceDisplay ? balanceDisplay.isCreditsWindow(win) : win.metric === 'credits';

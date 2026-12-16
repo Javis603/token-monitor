@@ -63,6 +63,7 @@
     { id: 'devin', label: 'Devin' },
     { id: 'minimax', label: 'Minimax' },
     { id: 'mistral', label: 'Mistral' },
+    { id: 'gemini', label: 'Gemini' },
     { id: 'typesafe', label: 'TypeSafe' },
     { id: 'openrouter', portableAccountKey: true, label: 'OpenRouter' },
     // Keys come from AK/SK and region; distinct keys preserve the Coding/Agent plan split.
