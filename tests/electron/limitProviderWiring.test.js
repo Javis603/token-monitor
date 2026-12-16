@@ -114,6 +114,8 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
     factoryApiKey: ['providers', 'factory', 'apiKey'],
     kimiAccountSlots: ['providers', 'kimi', 'accountSlots'],
     kimiDefaultAccountIdentity: ['providers', 'kimi', 'defaultAccountIdentity'],
+    geminiAccountSlots: ['providers', 'gemini', 'accountSlots'],
+    geminiDefaultAccountIdentity: ['providers', 'gemini', 'defaultAccountIdentity'],
     mistralAccountSlots: ['providers', 'mistral', 'accountSlots'],
     mistralDefaultAccountIdentity: ['providers', 'mistral', 'defaultAccountIdentity'],
     stepfunAccountSlots: ['providers', 'stepfun', 'accountSlots'],
@@ -133,6 +135,7 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
     zedCookie: ['providers', 'zed', 'cookie'],
     zedAccountSlots: ['providers', 'zed', 'accountSlots'],
     zedDefaultAccountIdentity: ['providers', 'zed', 'defaultAccountIdentity'],
+    geminiCookie: ['providers', 'gemini', 'cookie'],
     mistralCookie: ['providers', 'mistral', 'cookie'],
     typesafeCookie: ['providers', 'typesafe', 'cookie'],
     typesafeAccountSlots: ['providers', 'typesafe', 'accountSlots'],
@@ -242,6 +245,7 @@ test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refre
     qoder: ['qoderCookie', 'qoderSite', 'qoderAccountSlots'],
     deepseek: ['deepseekApiKey', 'deepseekWebToken', 'deepseekAccountSlots'],
     devin: ['devinBearerToken', 'devinOrganization', 'devinAccountSlots'],
+    gemini: ['geminiCookie', 'geminiAccountIndex', 'geminiAccountSlots'],
     mistral: ['mistralCookie', 'mistralAccountSlots'],
     typesafe: ['typesafeCookie', 'typesafeAccountSlots'],
     stepfun: ['stepfunToken', 'stepfunAccountSlots'],
@@ -365,11 +369,12 @@ test('settings:update normalizes provider fields and strips separately managed a
     'volcengineAgentSecretAccessKey', 'volcengineAgentRegion', 'qoderCookie', 'qoderSite',
     'devinBearerToken', 'devinOrganization', 'alibabaCookie', 'alibabaVariant',
     'traeCookie', 'traeAccessToken', 'traeDeviceId', 'zedCookie', 'typesafeCookie', 'stepfunToken',
-    'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie'
+    'geminiCookie', 'geminiAccountIndex', 'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie'
   ].sort());
   for (const key of normalizedKeys) {
     const value = key === 'claudeWebCookie' ? 'sessionKey=sk-ant-test'
-      : key === 'notionWorkspaceId' ? ' 11111111222233334444555555555555 ' : ' example ';
+      : key === 'notionWorkspaceId' ? ' 11111111222233334444555555555555 '
+        : key === 'geminiAccountIndex' ? ' /u/2 ' : ' example ';
     const patch = { [key]: value };
     const normalized = { ...patch };
     normalizeAccountPatch(patch, normalized);
@@ -582,7 +587,7 @@ test('the renderer receives serializable account forms but no credential declara
     }
     assert.equal(candidate.kind, 'credential');
   }
-  for (const id of ['kimi', 'volcengine', 'muse', 'mistral', 'stepfun', 'alibaba']) {
+  for (const id of ['kimi', 'volcengine', 'muse', 'gemini', 'mistral', 'stepfun', 'alibaba']) {
     const form = forms.find(form => form.id === id);
     assert.equal(form?.accountSlots, true, id);
     assert.equal(form.kind, 'credential', id);

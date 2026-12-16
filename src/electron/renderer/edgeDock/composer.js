@@ -154,7 +154,9 @@
       }
       const moduleIcon = moduleMark?.(item.provider, size);
       if (moduleIcon) { mark.classList.add('is-plugin'); mark.append(moduleIcon); return mark; }
-      if (hasProviderMark(item.provider)) mark.classList.add(`row-icon-${item.provider}`);
+      // .limit-icon: these are limits providers, whose mark can differ from the
+      // tracked client sharing the id (Grok, Gemini). composer.css keeps the size.
+      if (hasProviderMark(item.provider)) mark.classList.add(`row-icon-${item.provider}`, 'limit-icon');
       else mark.classList.add('is-fallback');
       mark.style.setProperty('--composer-color', providerColor(item.provider));
       return mark;

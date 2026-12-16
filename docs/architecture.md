@@ -111,6 +111,8 @@ Failed usage reconfiguration restores the last-known-good runtime and retries th
 
 Archive projection can share canonical live session rows read-only while copying mutable period and session maps. Replay must replace rows rather than mutate them. `DeviceState` owns the published accounting data. The default archive APIs still return complete JSON copies for callers outside this internal projection path.
 
+While a renderer can still request an earlier snapshot, the desktop can reuse identical frozen session rows from the preceding publication in a newly transferred worker summary. The new scan determines membership and order. Clearing the last snapshot stops these comparisons. Mutable snapshots and cold previews stay detached.
+
 - Replacement and archive clearing wait for worker exit, preventing overlapping collectors, descriptor sets and archive writers.
 - After a transformed worker delivery, Electron releases its cold-anchor archive and SQLite connection without deleting persisted rows. In-process fallback must fully reload the archive and revision before capturing.
 - Widget previews read snapshots from their own store without capture, migration or pruning. Archive read/write failures reject normal widget and headless publication; genuinely empty archives remain valid. Failed cold-anchor reads skip publication. Headless `--dry-run` uses best-effort reads, which may fall back to an empty archive, and writes neither the archive nor Hub data. Remove the private scan-completion hint before publication.

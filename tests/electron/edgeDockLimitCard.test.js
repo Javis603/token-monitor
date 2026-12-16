@@ -3412,7 +3412,7 @@ test('Muse additional tokens follow the existing compact-unit setting without ch
 
 test('Muse additional balance keeps the money fallback only when the website omits token text', () => {
   const { parseMuseWebSubscription } = require('../../src/shared/providers/muse/webLimits');
-  const { paid, free } = require('../fixtures/museWeb');
+  const { paid, freeNoTopup } = require('../fixtures/museWeb');
   const withSummary = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(paid) });
   const before = JSON.stringify(withSummary);
   const fallback = normalizeLimitProvider({ ...withSummary, windows: withSummary.windows.map(window => ({ ...window, resetDescription: '' })) });
@@ -3422,7 +3422,7 @@ test('Muse additional balance keeps the money fallback only when the website omi
   assert.doesNotMatch(row.text, /Additional tokens/);
   dockView().renderProviderWindows(withSummary, '#0866FF');
   assert.equal(JSON.stringify(withSummary), before, 'presentation does not change the synced reading');
-  const noTopup = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(free) });
+  const noTopup = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(freeNoTopup) });
   assert.equal(dockView().renderProviderWindows(noTopup, '#0866FF').children.length, 1);
 });
 

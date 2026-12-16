@@ -142,10 +142,13 @@
         const node = providerCellNode(item.providerCell);
         node.classList.add('notch-provider-icon');
         node.querySelector('.edge-dock-value').remove();
-        node.querySelector('.edge-dock-mark').replaceWith(markNode(item.provider));
+        node.querySelector('.edge-dock-mark').replaceWith(markNode(item.provider, null, false, { limit: true }));
         return node;
       }
-      return ['app', '?'].includes(item.provider) ? el('span', 'notch-app-mark', item.provider === 'app' ? 'Σ' : '?') : markNode(item.provider);
+      // A quota icon (a cell behind it, or the low-quota alert) takes the limits
+      // mark; live session activity icons stand for clients and keep theirs.
+      const limit = Boolean(item.providerCell) || state.payload.summary?.automatic === 'alert';
+      return ['app', '?'].includes(item.provider) ? el('span', 'notch-app-mark', item.provider === 'app' ? 'Σ' : '?') : markNode(item.provider, null, false, { limit });
     }
 
     function positionNotchSummary(head, payload) {

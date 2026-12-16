@@ -91,6 +91,7 @@ const {
   sessionMetadataMap
 } = require('./sessionMetadata');
 const { kimiWorkSessionsRoots } = require('./providers/kimi/sessionMetadata');
+const { activityBaseline } = require('./usage/activityBaseline');
 const { sessionActivityProvidersFor, refreshSessionActivity } = require('./sessionActivityRegistry');
 const { isSessionActivityClient } = require('./sessionActivityProviders');
 const { normalizeReasoningEffort, isSessionReasoningEffortClient } = require('./sessionLive');
@@ -3196,7 +3197,11 @@ function startCollector(options) {
       // Use the actual visible baseline whether archive projection mutated the
       // input or returned a copy. Retained identities suppress temporary rows.
       require('./sessionActivityProjection').invalidateActivityIndex(visibleSummary);
-      latestActivitySummary = visibleSummary;
+      if (activityScheduler) {
+        latestActivitySummary = typeof options.onSessionActivity === 'function'
+          ? activityBaseline(visibleSummary)
+          : visibleSummary;
+      }
       if (historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
         try {
           // The scanner window owns the date, even if the OS timezone changes
