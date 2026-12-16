@@ -46,6 +46,15 @@ const fixtures = {
     key: n => hashKey('zaiteam', `org-${n}`, `project-${n}`),
     body: () => ({ code: 200, data: { level: 'max', limits: [{ type: 'TOKENS_LIMIT', unit: 3, number: 5, usage: 100, currentValue: 10, remaining: 90 }] } })
   },
+  gemini: {
+    values: n => ({ geminiCookie: `SID=${n}`, geminiAccountIndex: n === 'a' ? '1' : '2' }),
+    key: n => hashKey('gemini', `SID=${n}`, n === 'a' ? '1' : '2'),
+    body: (n, url) => {
+      // Each slot asks for its own Google account, never the other slot's /u/N.
+      require('node:assert/strict').ok(url.startsWith(`https://gemini.google.com/u/${n === 'a' ? '1' : '2'}/`), url);
+      return `)]}'\n${JSON.stringify([{ data: { viewer: { rpcs: { getUsageInfo: { pools: [{ poolType: 'GXU_WEEKLY', percentageUsed: 0.1 }] } } } } }])}`;
+    }
+  },
   notion: {
     values: n => ({ notionCookie: `token_v2=${n}`, notionWorkspaceId: workspace }),
     key: n => hashKey('notion', (n === 'a' ? user : userB) + workspace),

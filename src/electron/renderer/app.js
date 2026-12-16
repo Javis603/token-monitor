@@ -89,8 +89,14 @@ function iconKindFor(rowData, breakdown) {
       : { kind: 'dot' };
   }
   if (breakdown === 'project') return { kind: 'icon', iconClass: 'row-icon-project' };
-  const iconSet = breakdown === 'limits' ? limitMarksWithIcon : clientsWithIcon;
-  return iconSet.has(rowData.key)
+  if (breakdown === 'limits') {
+    // .limit-icon picks the limits provider's mark where it differs from the
+    // tracked client sharing its id (Grok, Gemini); Home keeps its own sizing.
+    return limitMarksWithIcon.has(rowData.key)
+      ? { kind: 'icon', iconClass: `row-icon-${rowData.key} limit-icon` }
+      : { kind: 'dot' };
+  }
+  return clientsWithIcon.has(rowData.key)
     ? { kind: 'icon', iconClass: `row-icon-${rowData.key}` }
     : { kind: 'dot' };
 }

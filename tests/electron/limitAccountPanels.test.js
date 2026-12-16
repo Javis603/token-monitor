@@ -710,6 +710,16 @@ test('Mistral setup renders both the allowance note and cookie-copy steps', () =
   assert.ok(group.byId('mistralCookieInput'));
 });
 
+test('Gemini setup separates app quotas from Gemini CLI and offers the optional account slot', () => {
+  const form = limitAccountFormsForRenderer().find(({ id }) => id === 'gemini');
+  const { group } = renderPanel(form);
+  assert.match(group.text, /separate from Gemini CLI/);
+  assert.match(group.text, /DevTools/);
+  assert.match(group.text, /__Secure-1PSID/);
+  assert.ok(group.byId('geminiCookieInput'));
+  assert.ok(group.byId('geminiAccountIndexInput'));
+});
+
 for (const id of ['ollama', 'typesafe']) test(`${id}: fixed clear cannot bypass account-slot management`, async () => {
   const { createCredentialCommands } = require('../../src/electron/limits/credentialCommands');
   let writes = 0;

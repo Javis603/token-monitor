@@ -1,6 +1,6 @@
 'use strict';
 
-// Subscription action discovery adapted from CodexBar (MIT); see LICENSE here.
+// Subscription action discovery adapted from CodexBar.
 
 const { normalizeLimitProvider } = require('../../limits/core');
 const { errorWithStatus, statusForHttp } = require('../../limits/providerHelpers');
