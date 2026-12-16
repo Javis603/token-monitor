@@ -544,7 +544,8 @@
     const text = fmt(field,n,true);
     if (node.lastChild.textContent!==text) node.lastChild.textContent=text;
   }
-  const shown = node => node.checkVisibility() && !node.closest('.shell.settings-open');
+  // Unselected Notch pages stay laid out at zero opacity.
+  const shown = node => node.checkVisibility() && !node.closest('.shell.settings-open, .notch-page:not(.is-selected)');
   function paint() {
     if (!snapshot) return;
     if (enabled) dashboardView();
@@ -555,8 +556,8 @@
     timer = undefined;
     if (busy || document.hidden || surfaceHidden) return;
     // A meter stays connected while its view is only CSS-hidden (Home behind
-    // another view) or covered by Settings. It creates no demand then, but is
-    // re-checked each second.
+    // another view, an unselected Notch page) or covered by Settings. It
+    // creates no demand then, but is re-checked each second.
     const visible = [...meters].filter(shown);
     if ((!enabled || paused) && !visible.length) {
       if (meters.size) timer=setTimeout(refresh,1000);

@@ -16879,7 +16879,7 @@ function renderNotchSystemSummaryChoices() {
       return chip;
     }));
   }
-  const picked = String(state.settings?.notchSystemSummary || '').split(',');
+  const picked = notchSystemSummaryPicked();
   const keys = { cpu: 'sysCpu', ram: 'sysRam', gpu: 'sysGpu' };
   for (const chip of container.children) {
     chip.setAttribute('aria-pressed', String(picked.includes(chip.dataset.metric)));
@@ -16887,14 +16887,21 @@ function renderNotchSystemSummaryChoices() {
   }
 }
 
+// Rapid edits compose against submitted patches, so a settings push for an
+// earlier edit cannot undo a later one.
+function notchSystemSummaryPicked() {
+  return String(Object.assign({}, state.settings, ...pendingSettingsPatches).notchSystemSummary || '').split(',').filter(Boolean);
+}
+
 els.notchSystemSummaryChoices?.addEventListener('click', (event) => {
-  const chip = event.target.closest('button[data-metric]');
-  if (!chip) return;
-  const pressed = chip.getAttribute('aria-pressed') !== 'true';
-  chip.setAttribute('aria-pressed', String(pressed));
-  const metrics = [...els.notchSystemSummaryChoices.children]
-    .filter((node) => node.getAttribute('aria-pressed') === 'true').map((node) => node.dataset.metric);
-  void saveSettings({ notchSystemSummary: metrics.join(',') });
+  const metric = event.target.closest('button[data-metric]')?.dataset.metric;
+  if (!metric) return;
+  const picked = notchSystemSummaryPicked();
+  const next = picked.includes(metric) ? picked.filter((item) => item !== metric) : [...picked, metric];
+  const saved = saveSettings({ notchSystemSummary: next.join(',') });
+  renderNotchSystemSummaryChoices();
+  // saveSettings reports a failed write itself and restores the saved settings.
+  void saved.then(renderNotchSystemSummaryChoices, renderNotchSystemSummaryChoices);
 });
 
 function createDockItemsComposer(root, itemsKey) {
