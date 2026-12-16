@@ -101,6 +101,7 @@ const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
+const { codexHomeDir, discoverCodexProfileHomes } = require('./providers/codex/paths');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
 const { hostDeviceKind } = require('./deviceHardware');
 const {
@@ -238,18 +239,58 @@ function tokscaleEnvWithBlanksDropped(env, platform = process.platform) {
   return dropped || env;
 }
 
+// Codex profiles are ordinary Codex homes in sibling directories. Tokscale only
+// auto-detects CODEX_HOME, so feed the discovered profiles through the same
+// TOKSCALE_EXTRA_DIRS transport as user-selected roots, skipping directories an
+// existing Codex root already covers.
+function appendCodexProfileExtraDirs(extraDirs, options = {}) {
+  const homeDir = options.homeDir || os.homedir();
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const profiles = discoverCodexProfileHomes({ ...options, homeDir, env, platform });
+  if (!profiles.length) return extraDirs;
+  const compareKey = (dir) => {
+    let value = path.resolve(dir);
+    try { value = fs.realpathSync(value); } catch (_) { /* Keep the resolved spelling. */ }
+    return platform === 'win32' ? value.toLowerCase() : value;
+  };
+  const contains = (root, leaf) => {
+    const rel = path.relative(root, leaf);
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  };
+  const existing = String(extraDirs || '').split(',').map((entry) => entry.trim()).filter(Boolean);
+  const roots = existing.map((entry) => {
+    const separator = entry.indexOf(':');
+    return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
+      ? compareKey(entry.slice(separator + 1).trim())
+      : '';
+  }).filter(Boolean);
+  const additions = [];
+  for (const profile of profiles) {
+    if (/[,\r\n]/.test(profile)) continue;
+    const canonical = compareKey(profile);
+    if (roots.some((root) => contains(root, canonical))) continue;
+    roots.push(canonical);
+    additions.push(`codex:${profile}`);
+  }
+  if (!additions.length) return extraDirs;
+  return [String(extraDirs || '').trim(), ...additions].filter(Boolean).join(',');
+}
+
 function tokscaleCommand(options = {}) {
   const resolved = resolvePlatformBinary();
   const useDirect = Boolean(resolved && resolved.source !== 'shim');
-  const customExtraDirs = tokscaleExtraDirsEnv(
+  const platform = options.platform || process.platform;
+  const baseEnv = options.env || process.env;
+  const customExtraDirs = appendCodexProfileExtraDirs(tokscaleExtraDirsEnv(
     options.customScanPaths,
-    process.env.TOKSCALE_EXTRA_DIRS,
-    { platform: options.platform || process.platform, home: options.homeDir, antigravityAcpPaths: options.antigravityAcpPaths }
-  );
+    baseEnv.TOKSCALE_EXTRA_DIRS,
+    { platform, home: options.homeDir, antigravityAcpPaths: options.antigravityAcpPaths }
+  ), { ...options, env: baseEnv, platform });
   const extraDirsEnv = customExtraDirs
-    ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }
-    : process.env;
-  const env = tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform);
+    ? { ...baseEnv, TOKSCALE_EXTRA_DIRS: customExtraDirs }
+    : baseEnv;
+  const env = tokscaleEnvWithBlanksDropped(extraDirsEnv, platform);
   const command = useDirect
     ? { bin: resolved.path, prefixArgs: [], env }
     : { bin: process.execPath, prefixArgs: [TOKSCALE_BIN_JS], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
@@ -593,6 +634,7 @@ function runTokscale({
   customScanPaths,
   antigravityAcpPaths,
   homeDir,
+  env,
   offlinePricing = false,
   workspaces = true,
   offline = false,
@@ -605,7 +647,7 @@ function runTokscale({
   leadingFlags = []
 }) {
   throwIfAborted(signal);
-  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir, env });
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve(emptyResult);
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
@@ -766,7 +808,12 @@ function isUnknownTokscaleWindowError(error) {
 // Resolves to the reports keyed by window name, or null when this binary has no
 // windowed mode. Malformed output is an error, not a silent fallback.
 async function runTokscaleWindows({ windows, ...input }) {
-  const { identity } = tokscaleCommand();
+  const { identity } = tokscaleCommand({
+    customScanPaths: input.customScanPaths,
+    antigravityAcpPaths: input.antigravityAcpPaths,
+    homeDir: input.homeDir,
+    env: input.env
+  });
   if (tokscaleWindowSupport.get(identity) === false) return null;
   const leadingFlags = windows.flatMap(({ name, since = '', until = '' }) => ['--window', `${name}:${since}:${until}`]);
   const emptyResult = {
@@ -787,9 +834,9 @@ async function runTokscaleWindows({ windows, ...input }) {
   return json.windows;
 }
 
-function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, env, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
   throwIfAborted(signal);
-  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir, env });
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve({ contributions: [] });
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
@@ -1325,6 +1372,7 @@ async function collectUsageOnce(options) {
     offlinePricing: options.offlinePricing,
     customScanPaths: options.customScanPaths,
     homeDir: options.homeDir,
+    env: options.env || options.sessionMetadataDeps?.env,
     terminationOptions: options.subprocessTerminationOptions,
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
@@ -1364,6 +1412,7 @@ async function collectUsageOnce(options) {
     offlinePricing: options.offlinePricing,
     customScanPaths: options.customScanPaths,
     homeDir: options.homeDir,
+    env: options.env || options.sessionMetadataDeps?.env,
     terminationOptions: options.subprocessTerminationOptions,
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
@@ -1409,6 +1458,7 @@ async function collectUsageOnce(options) {
     offlinePricing: options.offlinePricing,
     customScanPaths: options.customScanPaths,
     homeDir: options.homeDir,
+    env: options.env || options.sessionMetadataDeps?.env,
     terminationOptions: options.subprocessTerminationOptions,
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-graph')
   }));
@@ -2380,9 +2430,25 @@ function antigravityAcpScanPaths(normalizedClients, options) {
     : [];
 }
 
+function codexProfileScanFingerprint(normalizedClients, options = {}) {
+  if (!normalizedClients.split(',').includes('codex')) return '';
+  const homeDir = options.homeDir || os.homedir();
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const primary = codexHomeDir({ homeDir, env, platform });
+  const defaultHome = path.join(homeDir, '.codex');
+  const roots = [];
+  if (path.resolve(primary) !== path.resolve(defaultHome)) roots.push(path.resolve(primary));
+  roots.push(...discoverCodexProfileHomes({ ...options, homeDir, env, platform, codexHome: primary }));
+  const unique = [...new Set(roots.map((dir) => path.resolve(dir)))].sort();
+  return unique.length ? JSON.stringify(unique) : '';
+}
+
 function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options)) {
   const catpawRevision = catpawSourcesFingerprint(normalizedClients, options);
+  const codexProfiles = codexProfileScanFingerprint(normalizedClients, options);
   return (catpawRevision ? `|catpaw:${catpawRevision}` : '')
+    + (codexProfiles ? `|codexProfiles:${codexProfiles}` : '')
     + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '');
 }
 
@@ -2646,6 +2712,7 @@ function startCollector(options) {
       const input = {
         clients: 'cursor', commandTimeoutMs, signal,
         customScanPaths: options.customScanPaths, homeDir: options.homeDir,
+        env: options.env || options.sessionMetadataDeps?.env,
         workspaces: options.projectsEnabled !== false,
         terminationOptions: options.subprocessTerminationOptions,
         offline: true, cursorLifecycleHeld: true,

@@ -24,6 +24,7 @@ const {
 } = require('./providers/devin/paths');
 const { cursorCacheDir } = require('./providers/cursor/usageEvents');
 const { senpiWatchSources } = require('./providers/senpi/paths');
+const { codexHomeDir, discoverCodexProfileHomes } = require('./providers/codex/paths');
 
 // Windows only: libuv asserts that the filename ReadDirectoryChangesW hands
 // back starts with the directory string it was given, and calls abort() when it
@@ -246,11 +247,17 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add('claude', ['claude-projects', claudeRoots.projects], ['claude-transcripts', claudeRoots.transcripts],
     ...simpleHostSourceRoots('claude', tokscaleHomeDir({ env, platform, homeDir: home }))
       .map(([id, dir]) => [id, dir, null, true]));
-  const codexHome = nonBlankEnvPath('CODEX_HOME', path.join(home, '.codex'));
+  const codexHome = codexHomeDir({ homeDir: home, env, platform });
+  const codexProfileRoots = discoverCodexProfileHomes({ homeDir: home, env, platform, codexHome })
+    .flatMap((profileHome) => [
+      ['codex-sessions', path.join(profileHome, 'sessions'), null, true],
+      ['codex-sessions', path.join(profileHome, 'archived_sessions'), null, true]
+    ]);
   add(
     'codex',
     ['codex-sessions', path.join(codexHome, 'sessions')],
     ['codex-sessions', path.join(codexHome, 'archived_sessions')],
+    ...codexProfileRoots,
     ...tokscaleHeadlessRoots(home).map(({ dir, optional }) => ['codex-sessions', path.join(dir, 'codex'), null, optional])
   );
   const hermesHome = resolveHermesHome({ env: process.env, homeDir: home });

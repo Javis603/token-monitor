@@ -7,7 +7,7 @@ const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 const { nativeIdForFile } = require('./sessionIdentity');
 const { readT3Activity } = require('../../t3/sessionActivity');
 const { clientSourceRoots } = require('../../clientSources');
-const { codexSessionFile, preferredCodexSessionFile } = require('../../sessionFiles');
+const { codexSessionFile, codexSessionHomes, preferredCodexSessionFile } = require('../../sessionFiles');
 const { RUNNING_WINDOW_MS, isArchivedSession, sessionActivityState } = require('../../sessionLive');
 const { readCodexSessionState } = require('./sessionContext');
 const { codexHomeDir, discoverDbPaths, readSessionMeta, readT3SessionMeta } = require('./sessionMetadata');
@@ -34,7 +34,8 @@ function isPathInside(root, file) {
 
 function sessionRoots(options) {
   const custom = (clientSourceRoots('codex', options).codex || []).filter((root) => root.custom).map((root) => root.dir);
-  return [...new Set([path.join(codexHomeDir(options), 'sessions'), ...custom].map((root) => path.resolve(root)))];
+  const homes = codexSessionHomes(options).map((home) => path.join(home, 'sessions'));
+  return [...new Set([path.join(codexHomeDir(options), 'sessions'), ...homes, ...custom].map((root) => path.resolve(root)))];
 }
 
 function localDayParts(clock, offset = 0) {

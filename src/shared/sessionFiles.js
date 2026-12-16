@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
 const { claudeSessionRoots } = require('./providers/claude/paths');
@@ -11,6 +10,7 @@ const { resolveOmpSessionsDir } = require('./providers/omp/paths');
 const { findOmpSubagentSessionFile } = require('./providers/omp/subagents');
 const { resolveSenpiSessionsDirs } = require('./providers/senpi/paths');
 const { findSubagentSessionFile } = require('./providers/codebuddy/subagents');
+const { codexHomeDir, discoverCodexProfileHomes } = require('./providers/codex/paths');
 
 // 5.5 moved the WorkBuddy home to ~/.workbuddy-ai and tokscale still scans
 // both, so a session reported from either root resolves from either.
@@ -96,16 +96,11 @@ function findTimestampedSessionFiles(root, sessionIds) {
   return found;
 }
 
-function codexHomeDir({ homeDir, env, useEnvRoot } = {}) {
-  const configured = useEnvRoot !== false ? String((env || process.env).CODEX_HOME || '').trim() : '';
-  return configured ? path.resolve(configured) : path.join(homeDir || os.homedir(), '.codex');
-}
-
 // Metadata and detail lookups use the same home order. An explicitly scoped
 // lookup (WSL or a remote mirror) never inherits the host's additional homes.
 function codexSessionHomes(options = {}) {
   const primary = options.codexHome || codexHomeDir(options);
-  if (options.useEnvRoot === false) return [primary];
+  if (options.useEnvRoot === false || options.useEnvRoots === false) return [primary];
   const env = options.env || process.env;
   const configured = normalizeCustomScanPaths(options.customScanPaths).codex || [];
   const inherited = String(env.TOKSCALE_EXTRA_DIRS || '').split(',').map((entry) => {
@@ -114,7 +109,8 @@ function codexSessionHomes(options = {}) {
       ? entry.slice(separator + 1).trim() : '';
   });
   const extra = [...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir));
-  return [...new Set([primary, ...extra])];
+  const profiles = discoverCodexProfileHomes({ ...options, env, codexHome: primary });
+  return [...new Set([primary, ...extra, ...profiles].map((dir) => path.resolve(dir)))];
 }
 
 function preferredCodexSessionFile(file) {
