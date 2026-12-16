@@ -1,10 +1,12 @@
+// @ts-check
 'use strict';
 
+/** @param {any} root @param {(root: any) => any} factory */
 (function exposeSessionRows(root, factory) {
   const api = factory(root);
   if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.TokenMonitorSessionRows = api;
-})(typeof window !== 'undefined' ? window : null, function createSessionRowsApi(root) {
+  if (root) /** @type {any} */ (root).TokenMonitorSessionRows = api;
+})(typeof window !== 'undefined' ? window : null, /** @param {any} root */ function createSessionRowsApi(root) {
   const reasonixSessionGuard = typeof module === 'object' && module.exports
     ? require('../../shared/providers/reasonix/sessionGuard')
     : root?.TokenMonitorReasonixSessionGuard;
@@ -12,6 +14,7 @@
   // Running/archived and the context pair are shared with the Edge Dock's
   // session rows: both render the same session record, so the predicate cannot
   // live in only one of the two renderers.
+  /** @type {any} */
   const sessionLive = typeof module === 'object' && module.exports
     ? require('../../shared/sessionLive')
     : root?.TokenMonitorSessionLive;
@@ -19,15 +22,16 @@
     formatNumber, validDate, compactSessionTime, sessionModelLabel, messageLabel,
     sessionTokenRate, tokenRateLabel, sessionCacheHitPercent, cacheHitLabel
   } = sessionLive;
+  /** @type {any} */
   const rowPinPreferences = typeof module === 'object' && module.exports
     ? require('./rowPinPreferences')
     : root?.TokenMonitorRowPinPreferences;
-  const orderRowsWithPins = rowPinPreferences?.orderRowsWithPins || ((rows) => rows);
+  const orderRowsWithPins = rowPinPreferences?.orderRowsWithPins || ((/** @type {any[]} */ rows) => rows);
   const t3AliasesByThread = rowPinPreferences?.t3AliasesByThread || (() => new Map());
   const conversationPinFields = rowPinPreferences?.conversationPinFields || (() => null);
-  const subagentGroupPinFields = rowPinPreferences?.subagentGroupPinFields || (({ groupKey, main }) => ({
+  const subagentGroupPinFields = rowPinPreferences?.subagentGroupPinFields || ((/** @type {{ groupKey: string, main: any[] }} */ { groupKey, main }) => ({
     pinKey: main?.[0]?.key || groupKey,
-    pinMatchKeys: [groupKey, ...(main || []).map((row) => row?.key).filter(Boolean)]
+    pinMatchKeys: [groupKey, ...(main || []).map((/** @type {any} */ row) => row?.key).filter(Boolean)]
   }));
   const sessionActivityState = sessionLive.sessionActivityState;
   const sessionContextForRow = sessionLive.sessionContextForRow;
@@ -35,30 +39,41 @@
   const fallbackColors = ['#6ab4f0', '#cc7c5e', '#a57df0', '#49a3b0', '#f0d66a', '#f06a7b'];
   const sessionSearchHaystackCache = new WeakMap();
 
+  /**
+   * @param {any} node
+   * @param {any} context
+   * @param {any} promptCache
+   * @param {(key: string, params?: Record<string, any>) => string} translate
+   * @param {any} view
+   */
   function setSessionTooltip(node, context, promptCache, translate, view) {
     const entries = [];
     if (context?.contextTokens > 0 && context?.contextWindow > 0) {
-      const compact = (value) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+      const compact = (/** @type {number} */ value) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
       entries.push({ full: `${compact(context.contextTokens)} / ${compact(context.contextWindow)}` });
     }
     if (promptCache) entries.push({ full: translate('session.cacheEstimateTooltip', { minutes: promptCache.minutes }) });
     view.setDetailTooltip(node, entries);
   }
 
+  /** @param {any} row @returns {string | null} */
   function sessionReasoningEffortForRow(row) {
     const main = row?.groupRows?.[0] || row;
     return sessionLive.isSessionReasoningEffortClient(main?.client) ? sessionLive.normalizeReasoningEffort(main.reasoningEffort) : null;
   }
 
+  /** @param {any} row @returns {string} */
   function sessionModelMetadataLabel(row) {
     return [row?.modelLabel ?? sessionModelLabel(row), sessionReasoningEffortForRow(row)].filter(Boolean).join(' · ');
   }
 
+  /** @param {any} sourceDevice @param {string} [localDeviceId] @returns {any} */
   function remoteSessionDevice(sourceDevice, localDeviceId) {
     return localDeviceId && sourceDevice?.deviceId && sourceDevice.deviceId !== localDeviceId && sourceDevice.name
       ? sourceDevice : null;
   }
 
+  /** @param {any} row @param {string} subtitle @param {{ keepClient?: boolean }} [options] @returns {string} */
   function sessionSubtitleForDisplay(row, subtitle, { keepClient = false } = {}) {
     const text = subtitle || '';
     const client = row.clientLabel || row.client;
@@ -69,6 +84,7 @@
 
   // Search covers the labels a row prints, including every folded subagent's
   // title and identity, so a child session stays findable under its parent.
+  /** @param {any} row @returns {string} */
   function sessionSearchHaystack(row) {
     const cacheable = row !== null && typeof row === 'object';
     if (cacheable) {
@@ -95,6 +111,7 @@
     return haystack;
   }
 
+  /** @param {any[]} rows @param {string} query @returns {any[]} */
   function filterSessionRows(rows, query) {
     const list = Array.isArray(rows) ? rows : [];
     const terms = textValue(query).toLocaleLowerCase().split(/\s+/).filter(Boolean);
@@ -107,6 +124,11 @@
 
   // Shared by full session rows and compact Home/Dock/Notch rows. Settings
   // remain visible after live metrics expire, including archived sessions.
+  /**
+   * @param {any} document
+   * @param {any} row
+   * @param {{ translate: (key: string, params?: Record<string, any>) => string, view: any, [key: string]: any }} options
+   */
   function sessionModelMetadataNode(document, row, { translate, view, ...options }) {
     const node = document.createElement('span');
     node.className = 'session-model-metadata';
@@ -138,6 +160,11 @@
   // card, Notch Panel): a context gauge while the session is live, otherwise the
   // prompt-cache estimate. The cache badge's tooltip still names the context
   // size when the transcript reported one. Surfaces differ only in class names.
+  /**
+   * @param {any} document
+   * @param {any} row
+   * @param {{ prefix: string, translate: (key: string, params?: Record<string, any>) => string, view: any, showUsed?: boolean, now?: number }} options
+   */
   function sessionStatusNode(document, row, { prefix, translate, view, showUsed = true, now = Date.now() }) {
     const statusRow = row?.groupRows?.[0] || row;
     if (!statusRow) return null;
@@ -145,6 +172,7 @@
       ? statusRow.context || sessionContextForRow(statusRow, now) || null : null;
     const promptCache = sessionLive.sessionPromptCacheForRow(statusRow, now);
     if (!context && !promptCache) return null;
+    /** @param {string} className @param {string} [text] */
     const span = (className, text) => {
       const node = document.createElement('span');
       node.className = className;
@@ -174,17 +202,20 @@
     return node;
   }
 
+  /** @param {any} value @returns {number} */
   function finiteNumber(value) {
     const n = Number(value);
     return Number.isFinite(n) ? n : 0;
   }
 
+  /** @param {any} value @param {string[]} [colors] @returns {string} */
   function stableColor(value, colors = fallbackColors) {
     let hash = 0;
     for (const char of String(value || '')) hash = ((hash << 5) - hash + char.charCodeAt(0)) | 0;
     return colors[Math.abs(hash) % colors.length] || fallbackColors[0];
   }
 
+  /** @param {any} id @returns {string[]} */
   function sessionIds(id) {
     const raw = String(id || '').trim().replace(/^reasonix:/i, '');
     if (!raw) return [];
@@ -200,10 +231,12 @@
     return [raw];
   }
 
+  /** @param {any} id @returns {string} */
   function sessionIdLabel(id) {
     return sessionIds(id).join(' · ');
   }
 
+  /** @param {string} client @param {any} id @param {any} detail @returns {string} */
   function sessionDetailIdLabel(client, id, detail) {
     if (client !== 'codex') return sessionIdLabel(id);
     const canonical = detail?.found === true ? detail.canonicalSessionId : '';
@@ -217,6 +250,11 @@
   // hold tokens no model claimed (a log written before the model field
   // existed, say), so the remainder is reported as one last row rather than
   // letting the shares sum under the label's promise.
+  /**
+   * @param {any} session
+   * @param {{ formatTokens?: (n: number) => string, latestModelLabel?: string, unattributedLabel?: string }} [options]
+   * @returns {any[]}
+   */
   function sessionModelTooltipEntries(session, options = {}) {
     const entries = Object.entries(session?.models || {})
       .map(([model, tokens]) => ({ model: String(model || ''), tokens: finiteNumber(tokens) }))
@@ -230,10 +268,12 @@
     const formatTokens = typeof options.formatTokens === 'function' ? options.formatTokens : formatNumber;
     // The same share label the tool-detail accordion prints for model rows: a
     // real sliver reads "<1%" rather than rounding to a misleading 0.
+    /** @param {number} percent */
     const percentLabel = (percent) => (
       percent > 0 && percent < 1 ? '<1%' : `${Math.round(Math.min(100, percent))}%`
     );
     const named = entries.filter((entry) => entry.model);
+    /** @type {any[]} */
     const rows = named.map((entry) => [
       entry.model,
       formatTokens(entry.tokens),
@@ -254,11 +294,13 @@
     return rows;
   }
 
+  /** @param {any} session @returns {number} */
   function sessionTimestampValue(session) {
     const date = validDate(session?.lastUsedAt || session?.startedAt);
     return date ? date.getTime() : 0;
   }
 
+  /** @param {any} session @param {number} [now] @returns {string} */
   function sessionActivityLabel(session, now) {
     return compactSessionTime(session?.lastUsedAt || session?.startedAt, now);
   }
@@ -266,6 +308,7 @@
   // The one-line age a row carries ("<1m", "28m", "3h", "2d"), in the same units
   // as the limit countdowns. Shared so Home, the edge dock and the notch read
   // alike; each row keeps the full localized phrase as its accessible name.
+  /** @param {any} value @param {number} [now] @returns {string} */
   function sessionAgeShort(value, now = Date.now()) {
     const ms = typeof value === 'number' ? value : Date.parse(value || '');
     if (!Number.isFinite(ms) || ms <= 0) return '';
@@ -277,10 +320,12 @@
     return `${Math.round(hours / 24)}d`;
   }
 
+  /** @param {any} value @returns {string} */
   function textValue(value) {
     return typeof value === 'string' ? value.trim() : '';
   }
 
+  /** @param {any} session @returns {string} */
   function sessionTitleForDisplay(session) {
     const title = textValue(session?.title);
     // OMP persists its title card as <icon> <CODE>: <title>, including /rename
@@ -291,12 +336,14 @@
       : title;
   }
 
+  /** @param {any} element */
   function clearButtonSemantics(element) {
     for (const attribute of ['tabindex', 'role', 'aria-expanded', 'aria-label']) {
       element.removeAttribute(attribute);
     }
   }
 
+  /** @param {any} row @param {any} rowHead @param {{ hasAccordion?: boolean, expanded?: boolean, interactive?: boolean, ariaLabel?: string }} [options] */
   function applyBreakdownRowSemantics(row, rowHead, options = {}) {
     clearButtonSemantics(row);
     clearButtonSemantics(rowHead);
@@ -313,16 +360,25 @@
     row.setAttribute('aria-label', textValue(options.ariaLabel));
   }
 
+  /**
+   * @param {{
+   *   key?: string,
+   *   target?: { dataset?: { detailTokenToggle?: string, rowPin?: string }, closest?: (selector: string) => ({ click: () => void } | null) } | null,
+   *   preventDefault?: () => void
+   * } | null | undefined} event
+   * @returns {boolean}
+   */
   function handleBreakdownRowKeydown(event) {
     if (event?.key !== 'Enter' && event?.key !== ' ') return false;
     if (event.target?.dataset?.detailTokenToggle === 'true' || event.target?.dataset?.rowPin === 'true') return false;
     const row = event.target?.closest?.('.row[role="button"]');
     if (!row) return false;
-    event.preventDefault();
+    event.preventDefault?.();
     row.click();
     return true;
   }
 
+  /** @param {any} session @param {Record<string, string>} labels @param {string} [fallbackLabel] @param {string} [explicitModel] */
   function sessionTitleParts(session, labels, fallbackLabel = 'Session', explicitModel = '') {
     const client = textValue(session?.client);
     const clientLabel = labels[client] || client || fallbackLabel;
@@ -338,8 +394,9 @@
   // Preserve raw counters on presentation rows so a family divides only after
   // summing its disjoint accounting members. Clamp timed output per member:
   // untimed or malformed output must not borrow another member's duration.
+  /** @param {any} session */
   function sessionUsageMetrics(session) {
-    const positive = field => Math.max(0, finiteNumber(session?.[field]));
+    const positive = (/** @type {string} */ field) => Math.max(0, finiteNumber(session?.[field]));
     const timedDurationMs = positive('timedDurationMs');
     return {
       messageCount: positive('messageCount'),
@@ -354,6 +411,7 @@
     };
   }
 
+  /** @param {any} session @returns {boolean} */
   function isBackgroundReviewSession(session) {
     return textValue(session?.sessionKind) === 'background-review';
   }
@@ -364,12 +422,13 @@
   // Accounting maps use client:sessionId keys. Only inspect the visible
   // candidates' historical rows: enumerating history would make a DAY repaint
   // scale with the lifetime session count. Snapshot maps are immutable.
+  /** @param {any[]} visibleMaps @param {any[]} [historyMaps] @returns {string[]} */
   function grokBotSessionIdsForMaps(visibleMaps, historyMaps = []) {
     const maps = visibleMaps.filter(map => map && typeof map === 'object');
     const history = historyMaps.filter(map => map && typeof map === 'object');
     if (maps.length === 0) return [];
     const cached = botIdentityCache.get(maps[0]);
-    const sameMaps = (a, b) => a.length === b.length && a.every((map, index) => map === b[index]);
+    const sameMaps = (/** @type {any[]} */ a, /** @type {any[]} */ b) => a.length === b.length && a.every((map, index) => map === b[index]);
     if (cached && sameMaps(cached.maps, maps) && sameMaps(cached.history, history)) return cached.ids;
     const candidates = new Set();
     const bots = new Set();
@@ -391,12 +450,13 @@
     return ids;
   }
 
+  /** @param {any} period @param {any} options @returns {Set<string>} */
   function grokBotIdsForPeriod(period, options) {
     // A pushed compact list is authoritative, including an empty one. Never
     // revive identity from a stale TOTAL list attached by the renderer loader.
     const ids = Array.isArray(options.grokBotSessionIds) ? options.grokBotSessionIds
       : grokBotSessionIdsForMaps([period?.sessions],
-        Object.values(options.sourcePeriods || {}).map(value => value?.sessions));
+        Object.values(options.sourcePeriods || {}).map((/** @type {any} */ value) => value?.sessions));
     let result = botIdSets.get(ids);
     if (!result) {
       result = new Set(ids);
@@ -405,11 +465,13 @@
     return result;
   }
 
+  /** @param {any} row @returns {boolean} */
   function sessionRowDetailAvailable(row) {
     return ['antigravity', 'claude', 'codebuddy', 'codex', 'opencode', 'dsh', 'workbuddy', 'pi', 'omp', 'senpi'].includes(row?.client)
       || (row?.client === 'reasonix' && row.sessionDetailAvailable === true);
   }
 
+  /** @param {any} session @param {string} key @param {any} options @param {any} now */
   function nativeSessionRow(session, key, options, now) {
     const tokenDataUnavailable = session?.tokenDataUnavailable === true;
     const value = tokenDataUnavailable ? 0 : finiteNumber(session?.totalTokens);
@@ -500,6 +562,7 @@
 
   // Reuse the static display fields across IPC snapshots with fresh object
   // identities. Activity, context, and prompt-cache expiry are derived below.
+  /** @param {any} session @param {string} key @param {any} options @param {Map<string, any> | undefined} previous @param {Map<string, any> | undefined} next */
   function sessionRowLabels(session, key, options, previous, next) {
     const clientLabel = options.clientLabels?.[textValue(session.client)];
     const id = session.sessionId || key;
@@ -512,7 +575,7 @@
     ]);
     const cached = previous?.get(key);
     if (cached && cached.signature === signature) {
-      next.set(key, cached);
+      next?.set(key, cached);
       return cached.data;
     }
     const data = {
@@ -536,6 +599,7 @@
   // Collect deadlines from the same inputs that made it into the list, before
   // grouping. A child can expire before its parent. Keep raw records out of the
   // row cache and use one clock reading for both the labels and the deadline.
+  /** @param {any} period @param {any} [options] */
   function sessionListSnapshot(period, options = {}) {
     const presentation = { ...options, now: options.now || new Date() };
     const statusSessions = options.trackStatus === false ? null : [];
@@ -546,6 +610,7 @@
     };
   }
 
+  /** @param {any} period @param {any} [options] @param {any[] | null} [statusSessions] @returns {any[]} */
   function sessionRowsForPeriod(period, options = {}, statusSessions) {
     const previousLabels = options.rowLabelCache?.entries;
     const nextLabels = options.rowLabelCache && new Map();
@@ -560,7 +625,7 @@
     // grok-bot model earlier. Join evidence by conversation id, never by model.
     const botIds = grokBotIdsForPeriod(period, options);
     const t3Aliases = t3AliasesByThread(period, options);
-    const rows = Object.entries(period?.sessions || {})
+    const rows = /** @type {any[]} */ (Object.entries(period?.sessions || {})
       .map(([key, session]) => {
         session = sessionLive.sessionWithActivity(period, key, session, now);
         const grokBot = isGrokBotSession(session, key) || (session?.client === 'cursor'
@@ -654,9 +719,9 @@
           title: `${clientLabel} session${detail ? ` ${detail}` : ''}`
         };
       })
-      .filter(Boolean);
+      .filter(Boolean));
     if (nextLabels) options.rowLabelCache.entries = nextLabels;
-    const usageKeys = new Set(rows.map((row) => row.key));
+    const usageKeys = new Set(rows.map((/** @type {any} */ row) => row.key));
     const nativeOptions = { ...options, _t3Aliases: t3Aliases };
     for (const [key, session] of Object.entries(options.nativeSessions || {})) {
       if (isReasonixSyntheticSession(session, key)) continue;
@@ -672,11 +737,14 @@
       rows.push(row);
       statusSessions?.push(session);
     }
-    return rows.sort((a, b) => b.sortTime - a.sortTime || b.value - a.value || b.cost - a.cost || a.name.localeCompare(b.name));
+    return rows.sort((/** @type {any} */ a, /** @type {any} */ b) => b.sortTime - a.sortTime || b.value - a.value || b.cost - a.cost || a.name.localeCompare(b.name));
   }
 
+  /** @param {any[]} rows @param {any} [options] @returns {any[]} */
   function groupBackgroundReviewRows(rows, options = {}) {
+    /** @type {any[]} */
     const primary = [];
+    /** @type {any[]} */
     const reviews = [];
     for (const row of Array.isArray(rows) ? rows : []) {
       (row?.backgroundReview === true ? reviews : primary).push(row);
@@ -692,9 +760,10 @@
   // parent is visible in the same list. Background reviews keep their own
   // global group and Grok Bot runs theirs, so neither side of a link may be one.
   // A child whose parent is outside the period stays a row of its own.
+  /** @param {any[]} rows @param {any} [options] @returns {any[]} */
   function groupSubagentRows(rows, options = {}) {
     const list = Array.isArray(rows) ? rows : [];
-    const eligible = row => row?.kind === 'session' && row.backgroundReview !== true && row.grokBot !== true;
+    const eligible = (/** @type {any} */ row) => row?.kind === 'session' && row.backgroundReview !== true && row.grokBot !== true;
     // Independent conversations need neither alias resolution nor parent walks.
     // Keep the full algorithm for repeated native/app identities and any link,
     // including missing or cross-client parents.
@@ -730,8 +799,9 @@
       else parentLinks.set(id, { link, parentKey: row.parentKey, subagentLabel: row.subagentLabel });
     }
     // Contradictory relationship facts never justify collapsing identities.
-    const canonical = row => conflicts.has(identity(row)) ? row : aliases.get(identity(row));
-    const rootOf = (row) => {
+    /** @type {any} */
+    const canonical = (/** @type {any} */ row) => conflicts.has(identity(row)) ? row : aliases.get(identity(row));
+    const rootOf = (/** @type {any} */ row) => {
       const seen = new Set();
       let current = canonical(row);
       while (!seen.has(current.key)) {
@@ -747,13 +817,14 @@
       }
       return current;
     };
+    /** @type {Map<string, any[]>} */
     const children = new Map();
     const grouped = new Set();
     for (const row of byKey.values()) {
       const root = rootOf(row);
       if (root.key === row.key) continue;
       if (!children.has(root.key)) children.set(root.key, []);
-      children.get(root.key).push(row);
+      children.get(root.key)?.push(row);
       grouped.add(row.key);
     }
     if (grouped.size === 0 && conflicts.size === 0) return list;
@@ -761,7 +832,7 @@
       .filter(row => !grouped.has(row?.key))
       .map(row => {
         if (children.has(row?.key)) {
-          return subagentGroupRow(row, children.get(row.key), options,
+          return subagentGroupRow(row, children.get(row.key) || [], options,
             conflicts.has(identity(row)), conflicts.has(identity(row)) ? undefined : parentLinks.get(identity(row))?.subagentLabel);
         }
         return conflicts.has(identity(row))
@@ -773,13 +844,15 @@
   // The group row is the parent's own row with the group's totals: members are
   // disjoint sessions, so their sum is the whole group and nothing is counted
   // twice. Its id moves to the group page, where the parent is listed first.
+  /** @param {any} row @returns {string} */
   function sessionConversationIdentity(row) {
     if (row.t3ThreadId) return `t3:${row.t3ThreadId}`;
     return row.client === 'codex' && row.nativeSessionId ? `codex:${row.nativeSessionId}` : row.key;
   }
 
+  /** @param {any} parent @param {any[]} members @param {any} options @param {boolean} [splitIdentity] @param {string} [rootSubagentLabel] */
   function subagentGroupRow(parent, members, options, splitIdentity = false, rootSubagentLabel) {
-    const sameConversation = row => sessionConversationIdentity(row) === sessionConversationIdentity(parent);
+    const sameConversation = (/** @type {any} */ row) => sessionConversationIdentity(row) === sessionConversationIdentity(parent);
     const all = [parent, ...members];
     const main = all.filter(sameConversation).sort((a, b) => finiteNumber(b.sortTime) - finiteNumber(a.sortTime));
     const ordered = all.filter(row => !sameConversation(row)).sort((a, b) => finiteNumber(b.sortTime) - finiteNumber(a.sortTime));
@@ -795,6 +868,7 @@
     const id = `subagents:${sessionConversationIdentity(parent).replace(/^session:/, '')}${splitIdentity ? `:root:${encodeURIComponent(parent.key)}` : ''}`;
     // The model label and its tooltip describe the tokens the row shows, which
     // are the whole group's, so they are rebuilt from every member's models.
+    /** @type {Record<string, number>} */
     const models = {};
     for (const row of groupRows) {
       for (const [model, tokens] of Object.entries(row.modelTokens || {})) {
@@ -805,7 +879,8 @@
     const modelLabel = sessionModelLabel(group);
     const display = main[0];
     const titleParts = [display.clientLabel || display.client, modelLabel, sessionReasoningEffortForRow(display)].filter(Boolean).join(' · ');
-    const usageMetrics = sessionUsageMetrics();
+    /** @type {Record<string, any>} */
+    const usageMetrics = sessionUsageMetrics(null);
     for (const row of groupRows) {
       const metrics = row.usageMetrics;
       if (!metrics) continue;
@@ -878,6 +953,7 @@
     };
   }
 
+  /** @param {any[]} rows @param {any} options */
   function sessionSummaryRow(rows, options) {
     const value = rows.reduce((sum, row) => sum + finiteNumber(row.value), 0);
     const cost = rows.reduce((sum, row) => sum + finiteNumber(row.cost), 0);
@@ -911,8 +987,11 @@
     };
   }
 
+  /** @param {any[]} rows @param {any} [options] @returns {any[]} */
   function groupSessionRows(rows, options = {}) {
+    /** @type {any[]} */
     const primary = [];
+    /** @type {any[]} */
     const bots = [];
     for (const row of Array.isArray(rows) ? rows : []) {
       (row?.grokBot === true ? bots : primary).push(row);
@@ -920,7 +999,7 @@
     const grouped = groupBackgroundReviewRows(groupSubagentRows(primary, options.subagents), options.backgroundReviews);
     if (bots.length > 0) grouped.push(sessionSummaryRow(bots, {
       // These source ids include internal subagents, not just user chat rooms.
-      countLabel: (count) => `${count} activity records`,
+      countLabel: (/** @type {number} */ count) => `${count} activity records`,
       ...options.grokBot, id: 'cursor-grok-bot', client: 'cursor',
       label: options.grokBot?.label || 'Grok Bot'
     }));
@@ -933,6 +1012,7 @@
     return orderRowsWithPins(sorted, options.pinnedKeys);
   }
 
+  /** @param {any[]} rows @param {any} [options] @returns {any[]} */
   function sessionListRows(rows, options) {
     const grouped = groupSessionRows(rows, options);
     // Keep the tool/model presentation when the user hides session titles.
@@ -946,6 +1026,7 @@
     });
   }
 
+  /** @param {any} period @param {any[]} rows @param {string} client @param {boolean} [incomplete] */
   function sessionToolSubtotal(period, rows, client, incomplete) {
     const tokens = Object.hasOwn(period.clients || {}, client) ? period.clients[client] : null;
     const cost = Object.hasOwn(period.clientCosts || {}, client) ? period.clientCosts[client] : null;
@@ -975,6 +1056,7 @@
     return { tokens: tokens ?? rowTokens, cost: cost ?? rowCost, unpriced: unpriced ?? rowUnpriced };
   }
 
+  /** @param {any} stats @param {string} periodName @returns {boolean} */
   function sessionBreakdownIncomplete(stats, periodName) {
     const omitted = stats?.sessionDetailsOmitted || {};
     if (periodName === 'today') return finiteNumber(omitted.today) > 0;
@@ -982,6 +1064,7 @@
     return false;
   }
 
+  /** @param {any} stats @returns {number} */
   function archivedSessionCount(stats) {
     const periods = stats?.periods && typeof stats.periods === 'object' ? stats.periods : stats;
     const archivedKeys = new Set();

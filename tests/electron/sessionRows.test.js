@@ -1,6 +1,14 @@
+// @ts-check
 'use strict';
 // Presentation doubles delegate child commits; native fixtures exercise reconciliation.
-const rendererDom = { clear: node => node.replaceChildren(), reconcileChildren: (node, nodes) => node.replaceChildren(...nodes), placeChildren: (node, nodes) => node.replaceChildren(...nodes) };
+const rendererDom = {
+  /** @param {any} node */
+  clear: node => node.replaceChildren(),
+  /** @param {any} node @param {any[]} nodes */
+  reconcileChildren: (node, nodes) => node.replaceChildren(...nodes),
+  /** @param {any} node @param {any[]} nodes */
+  placeChildren: (node, nodes) => node.replaceChildren(...nodes)
+};
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -68,10 +76,12 @@ test('session groups can rank by tokens with recent activity breaking ties', () 
 });
 
 test('reuses unchanged row labels across snapshots while the activity state and labels stay current', () => {
+  /** @type {{ entries?: Map<string, any> }} */
   const rowLabelCache = {};
   const lastUsedAt = '2026-10-10T00:00:00Z';
   const session = { client: 'codex', sessionId: 'model-mix', totalTokens: 100,
     latestModel: 'gpt-5', models: { 'gpt-5': 60, 'gpt-5-mini': 40 }, lastUsedAt };
+  /** @param {any} source @param {string} now @param {string} [latestModelLabel] */
   const rows = (source, now, latestModelLabel = 'Latest') => sessionRowsForPeriod({
     sessions: { 'codex:model-mix': structuredClone(source) }
   }, { rowLabelCache, now: new Date(now), latestModelLabel });
@@ -92,12 +102,13 @@ test('reuses unchanged row labels across snapshots while the activity state and 
     ['gpt-5-mini', '40', '29%']
   ]);
   sessionRowsForPeriod({}, { rowLabelCache });
-  assert.equal(rowLabelCache.entries.size, 0);
+  assert.equal(rowLabelCache.entries?.size, 0);
 });
 
 test('archived usage joins only matching active native state while retaining its token and cost values', () => {
   const now = new Date('2026-10-10T00:00:00Z');
   const key = 'claude:resumed';
+  /** @type {Record<string, any>} */
   const accounting = { client: 'claude', sessionId: 'resumed', totalTokens: 100, costUsd: 1,
     archived: true, turnEnded: true, lastUsedAt: '2026-10-09T00:00:00Z' };
   const native = { client: 'claude', sessionId: 'resumed', native: true, totalTokens: 0, costUsd: 0,
@@ -121,6 +132,7 @@ test('session rows prefer the title, then the project name, and refresh cached p
   const rowLabelCache = {};
   const session = { client: 'antigravity', sessionId: 'conversation', totalTokens: 100, messageCount: 2,
     models: { 'gemini-pro': 60, 'gemini-flash': 40 } };
+  /** @param {Record<string, any>} metadata */
   const row = (metadata) => sessionListRows(sessionRowsForPeriod({
     sessions: { 'antigravity:conversation': { ...session, ...metadata } }
   }, { rowLabelCache, clientLabels: { antigravity: 'Antigravity' } }))[0];
@@ -143,9 +155,10 @@ test('project names leave the subagent summary and member headings alone', () =>
     sessions: { 'codex:parent': parent, 'codex:child': child }
   }, { clientLabels }));
   assert.equal(summary.name, 'Codex · gpt-5');
-  assert.deepEqual(summary.groupRows.map(row => row.name), ['Codex · gpt-5', 'Codex · gpt-5']);
+  assert.deepEqual(summary.groupRows.map((/** @type {any} */ row) => row.name), ['Codex · gpt-5', 'Codex · gpt-5']);
 });
 
+/** @param {number} year @param {number} month @param {number} day @param {number} hour @param {number} minute @returns {string} */
 function localIso(year, month, day, hour, minute) {
   return new Date(year, month - 1, day, hour, minute).toISOString();
 }
@@ -246,6 +259,7 @@ test('session rows group client and model apart from activity metadata', () => {
 
 test('session activity ends with the share of input served from cache', () => {
   const now = new Date(2026, 4, 30, 12, 30);
+  /** @param {string} id @param {Record<string, any>} fields */
   const session = (id, fields) => ({
     client: 'codex',
     sessionId: id,
@@ -400,7 +414,8 @@ test('Codex merged rollout labels contain UUIDs only', () => {
 test('detail identities use Codex metadata without guessing a UUID position', () => {
   const first = '01a084ff-20ff-7563-beb4-045b31e5a47a';
   const second = '01a0876b-d178-7be2-a485-529a745ea1b0';
-  for (const [raw, expected] of [
+  /** @type {Array<[string | undefined, string[]]>} */
+  const cases = [
     [`rollout-2026-09-10T02-33-00-${first}_rollout-2026-09-10T02-40-00-${second}`, [first, second]],
     [`rollout-2026-09-10T02-33-00-${first}`, [first]],
     [first, [first]],
@@ -411,10 +426,11 @@ test('detail identities use Codex metadata without guessing a UUID position', ()
     ['2026-09-10T02-33-00', []],
     ['', []],
     [undefined, []]
-  ]) {
+  ];
+  for (const [raw, expected] of cases) {
     assert.equal(sessionIdLabel(raw), expected.join(' · '));
-    assert.equal(sessionDetailIdLabel('claude', raw), expected.join(' · '));
-    assert.equal(sessionDetailIdLabel('codex', raw), expected.length === 1 ? expected[0] : '');
+    assert.equal(sessionDetailIdLabel('claude', raw, undefined), expected.join(' · '));
+    assert.equal(sessionDetailIdLabel('codex', raw, undefined), expected.length === 1 ? expected[0] : '');
   }
   const raw = `rollout-2026-09-10T02-33-00-${first}_${second}`;
   for (const canonicalSessionId of [first, second]) {
@@ -446,11 +462,11 @@ test('background review sessions collapse into one interactive aggregate row wit
 
   const collapsed = groupBackgroundReviewRows(rows, {
     label: 'Background reviews',
-    countLabel: (count) => `Sessions: ${count}`,
-    summaryLabel: ({ latestTime, latestValue }) => `${latestTime} · ${latestValue}`,
+    countLabel: (/** @type {number} */ count) => `Sessions: ${count}`,
+    summaryLabel: (/** @type {{ latestTime: string, latestValue: number }} */ { latestTime, latestValue }) => `${latestTime} · ${latestValue}`,
     now: new Date(2026, 4, 30, 12, 30)
   });
-  assert.deepEqual(collapsed.map((row) => row.key), [
+  assert.deepEqual(collapsed.map((/** @type {any} */ row) => row.key), [
     'session:codex:ordinary',
     'session-group:codex-auto-review'
   ]);
@@ -461,11 +477,11 @@ test('background review sessions collapse into one interactive aggregate row wit
   assert.equal(collapsed[1].subtitle, '12:20 · 20');
   assert.equal(collapsed[1].detail, 'Sessions: 2');
   assert.equal(collapsed[1].sessionGroup, 'codex-auto-review');
-  assert.deepEqual(collapsed[1].groupRows.map((row) => row.key), [
+  assert.deepEqual(collapsed[1].groupRows.map((/** @type {any} */ row) => row.key), [
     'session:codex:review-a',
     'session:codex:review-b'
   ]);
-  assert.deepEqual(collapsed[1].groupRows.map((row) => row.modelLabel), [
+  assert.deepEqual(collapsed[1].groupRows.map((/** @type {any} */ row) => row.modelLabel), [
     'codex-auto-review',
     'gpt-5.6-sol'
   ]);
@@ -475,6 +491,7 @@ test('background review sessions collapse into one interactive aggregate row wit
 
 test('subagents fold under their visible parent while reviews keep the global group', () => {
   const now = new Date(2026, 9, 11, 12, 30);
+  /** @param {string} id @param {number} tokens @param {number} minute @param {Record<string, any>} [extra] */
   const session = (id, tokens, minute, extra = {}) => ({ client: 'codex', sessionId: id, totalTokens: tokens,
     costUsd: tokens / 100, models: { 'gpt-5.6-sol': tokens }, lastUsedAt: localIso(2026, 10, 11, 12, minute), ...extra });
   const rows = sessionRowsForPeriod({ sessions: {
@@ -486,7 +503,7 @@ test('subagents fold under their visible parent while reviews keep the global gr
     'codex:other': session('other', 50, 10)
   } }, { clientLabels, clientColors, now, subagentLabel: 'Subagent' });
   const grouped = groupSessionRows(rows, {
-    subagents: { countLabel: count => `${count} subagents` },
+    subagents: { countLabel: (/** @type {number} */ count) => `${count} subagents` },
     backgroundReviews: { now }
   });
 
@@ -508,12 +525,12 @@ test('subagents fold under their visible parent while reviews keep the global gr
   assert.equal(group.groupDetail, '2 subagents');
   assert.match(group.subtitle, /^Codex .* · 2 subagents$/);
   assert.equal(group.detail, '');
-  assert.deepEqual(group.groupRows.map(row => row.key),
+  assert.deepEqual(group.groupRows.map((/** @type {any} */ row) => row.key),
     ['session:codex:main', 'session:codex:nested', 'session:codex:worker']);
   assert.match(group.groupRows[2].activity, /^Subagent/);
   assert.equal(group.groupRows[2].activitySummary, '12:20');
   assert.equal(group.groupRows[1].activitySummary, '12:25');
-  assert.deepEqual(grouped[0].groupRows.map(row => row.key), ['session:codex:review']);
+  assert.deepEqual(grouped[0].groupRows.map((/** @type {any} */ row) => row.key), ['session:codex:review']);
   const orphan = grouped[3];
   assert.equal(orphan.kind, 'session');
   assert.match(orphan.subtitle, /^Subagent/);
@@ -531,7 +548,7 @@ test('a subagent group labels and breaks down every member model, not only the p
     'codex:bare-child': { client: 'codex', sessionId: 'bare-child', totalTokens: 5, parentSessionId: 'bare',
       models: { 'gpt-5.6-mini': 5 } }
   } }, { clientLabels, clientColors });
-  const grouped = groupSessionRows(rows, { subagents: { countLabel: count => `${count} subagents`, unattributedLabel: 'Other' } });
+  const grouped = groupSessionRows(rows, { subagents: { countLabel: (/** @type {number} */ count) => `${count} subagents`, unattributedLabel: 'Other' } });
   const titled = grouped.find(row => row.key === 'session-group:subagents:codex:main');
   assert.equal(titled.value, 150);
   assert.equal(titled.modelLabel, '3 models');
@@ -541,13 +558,14 @@ test('a subagent group labels and breaks down every member model, not only the p
   ]);
   const untitled = grouped.find(row => row.key === 'session-group:subagents:codex:bare');
   assert.equal(untitled.name, 'Codex · 2 models', 'an untitled group is named by the group models');
-  assert.deepEqual(untitled.modelTooltipEntries.map(entry => entry[0]), ['gpt-5.6-sol', 'gpt-5.6-mini']);
+  assert.deepEqual(untitled.modelTooltipEntries.map((/** @type {any} */ entry) => entry[0]), ['gpt-5.6-sol', 'gpt-5.6-mini']);
   assert.equal(untitled.groupRows[0].modelLabel, 'gpt-5.6-sol', 'members keep their own labels');
 });
 
 test('family activity sums calls and weights cache and speed across continuations and nested cross-client children', () => {
   const now = new Date(2026, 9, 11, 12, 30);
   for (const title of ['Ship it', '']) {
+    /** @param {string} client @param {string} id @param {number} minute @param {Record<string, any>} [extra] */
     const session = (client, id, minute, extra) => ({ client, sessionId: id, totalTokens: 2_000,
       models: { model: 2_000 }, lastUsedAt: localIso(2026, 10, 11, 12, minute), ...extra });
     const period = { sessions: {
@@ -576,7 +594,7 @@ test('family activity sums calls and weights cache and speed across continuation
     assert.equal(group.activitySummary, '12:25 · 19 calls · 50% · 40 tok/s');
     if (title) assert.equal(group.activity, group.activitySummary);
     else assert.equal(group.subtitle, `${group.activitySummary} · 2 subagents`);
-    assert.equal(group.groupRows.find(row => row.key === 'session:codex:main').activitySummary,
+    assert.equal(group.groupRows.find((/** @type {any} */ row) => row.key === 'session:codex:main').activitySummary,
       '12:05 · 10 calls · 90% · 100 tok/s');
     assert.equal(JSON.stringify(period), before);
   }
@@ -631,7 +649,7 @@ for (const titled of [true, false]) {
         'cursor:bot': { client: 'cursor', sessionId: 'sand-subagent-bot', totalTokens: 20 }
       } }, { clientLabels, now, subagentLabel: '子代理' });
       const root = rows.find(row => row.key === 'session:codex:b');
-      const grouped = groupSessionRows(rows, { subagents: { countLabel: count => `${count} 個子代理` } });
+      const grouped = groupSessionRows(rows, { subagents: { countLabel: (/** @type {number} */ count) => `${count} 個子代理` } });
       const group = grouped.find(row => row.subagentGroup);
       const activity = `${missingParent ? '子代理 · ' : ''}12:20 · 5 calls`;
       assert.equal(titled ? group.activity : group.subtitleIdentity, activity);
@@ -647,10 +665,12 @@ for (const titled of [true, false]) {
   }
 }
 
+/** @param {{ titled: boolean, native: boolean, canonicalWithoutParent: boolean, relation?: string, label?: string }} options */
 function delegatedRootFixture({ titled, native, canonicalWithoutParent, relation = 'external', label = '子代理' }) {
   const now = new Date(2026, 9, 11, 12, 30);
   const rootId = canonicalWithoutParent ? 'zzz' : 'b';
   const continuationId = canonicalWithoutParent ? 'aaa' : 'b2';
+  /** @param {string} id @param {number} minute @param {number} tokens @param {number} calls @param {Record<string, any>} [extra] */
   const session = (id, minute, tokens, calls, extra = {}) => ({ client: 'codex', sessionId: id,
     title: titled ? 'Root conversation' : '', totalTokens: tokens, costUsd: tokens / 100,
     messageCount: calls, models: { 'gpt-6.1-sol': tokens },
@@ -731,7 +751,7 @@ test('pre-token native Codex reviews join the existing background group without 
   const collapsed = groupBackgroundReviewRows(rows, { now });
   assert.deepEqual(collapsed.map((row) => row.key), ['session:codex:ordinary', 'session-group:codex-auto-review']);
   const group = collapsed[1];
-  assert.deepEqual(group.groupRows.map((row) => row.key).sort(),
+  assert.deepEqual(group.groupRows.map((/** @type {any} */ row) => row.key).sort(),
     ['session:codex:accounted-review', 'session:codex:native-review']);
   assert.equal(group.value, 15);
   assert.equal(group.cost, 0.1);
@@ -739,25 +759,29 @@ test('pre-token native Codex reviews join the existing background group without 
 
 // Exercise the adapter with the same row contract consumed by the shared
 // template/update renderer (covered by overflowText and the rendered UI proof).
+/** @param {(request: any) => void} [onOpen] */
 function groupMemberRenderer(onOpen = () => {}) {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const body = source.slice(source.indexOf('function sessionGroupRunNode('), source.indexOf('function renderSessionGroupDetail('));
   const api = require('../../src/electron/renderer/sessionRows');
   return Function('rowTemplate', 'updateRow', 'sessionRowsApi', 't', 'formatDetailTokens', 'openSessionDetail', 'window',
     `${body}\nreturn sessionGroupRunNode;`)(
-    data => ({ data, dataset: {}, events: {}, classes: new Set(['row']),
+    (/** @type {any} */ data) => /** @type {any} */ ({ data, dataset: {}, events: /** @type {Record<string, any>} */ ({}), classes: new Set(['row']),
+      interactive: false,
       classList: { add() {} },
+      /** @param {string} type @param {any} handler */
       addEventListener(type, handler) { this.events[type] = handler; },
       click() { this.events.click?.({ currentTarget: this }); },
       closest() { return this.interactive ? this : null; }
     }),
-    (node, data) => { node.data = data; node.interactive = api.sessionRowDetailAvailable(data); },
-    api, key => ({ 'sessions.mainSession': '主會話', 'sessions.subagent': '子代理',
+    (/** @type {any} */ node, /** @type {any} */ data) => { node.data = data; node.interactive = api.sessionRowDetailAvailable(data); },
+    api, (/** @type {string} */ key) => /** @type {Record<string, string>} */ ({ 'sessions.mainSession': '主會話', 'sessions.subagent': '子代理',
       'sessions.backgroundReviews': 'Codex Auto Review' })[key] || key, String, onOpen, { TokenMonitorDomReconcile: require('../../src/electron/renderer/domReconcile') }
   );
 }
 
 test('background review rows retain model/time headings and their return target', () => {
+  /** @type {any} */
   let opened;
   const render = groupMemberRenderer(request => { opened = request; });
   for (const models of [{ 'gpt-5.6-sol': 30 }, { 'gpt-5.6-sol': 20, 'gpt-5.6': 10 }, {}]) {
@@ -777,6 +801,7 @@ test('background review rows retain model/time headings and their return target'
 });
 
 test('subagent members share Sessions metrics without repeating section roles', () => {
+  /** @type {any} */
   let opened;
   const render = groupMemberRenderer(request => { opened = request; });
   const now = new Date(2026, 9, 11, 12, 30);
@@ -846,10 +871,14 @@ test('model name alone does not hide an ordinary Codex session in background rev
 
 test('breakdown row semantics keep sessions keyboard-accessible without changing accordion ownership', () => {
   class FakeElement {
-    constructor() { this.attributes = new Map(); }
+    constructor() { /** @type {Map<string, string>} */ this.attributes = new Map(); }
+    /** @param {string} name */
     getAttribute(name) { return this.attributes.get(name) ?? null; }
+    /** @param {string} name */
     hasAttribute(name) { return this.attributes.has(name); }
+    /** @param {string} name */
     removeAttribute(name) { this.attributes.delete(name); }
+    /** @param {string} name @param {any} value */
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
   }
 
@@ -882,6 +911,8 @@ test('breakdown row keyboard activation handles Enter and Space', () => {
   let clicks = 0;
   let prevented = 0;
   const row = { click: () => { clicks += 1; } };
+  /** @typedef {{ key: string, target: { dataset?: { detailTokenToggle?: string, rowPin?: string }, closest: (selector: string) => ({ click: () => void } | null) }, preventDefault: () => void }} BreakdownRowKeydownEvent */
+  /** @type {BreakdownRowKeydownEvent['target']} */
   const target = {
     closest: (selector) => selector === '.row[role="button"]' ? row : null
   };
@@ -998,6 +1029,7 @@ test('session layout keeps page chrome consistent and scrolls long labels on one
 
 test('a session still being written to is marked running and shows its context headroom', () => {
   const now = new Date(2026, 8, 18, 12, 30);
+  /** @param {number} minutes */
   const minutesAgo = (minutes) => new Date(now.getTime() - minutes * 60_000).toISOString();
   const rows = sessionRowsForPeriod({
     sessions: {
@@ -1045,6 +1077,7 @@ test('a session still being written to is marked running and shows its context h
 
 test('context headroom only takes on a colour as it runs out', () => {
   const now = new Date(2026, 8, 18, 12, 30);
+  /** @param {number} contextTokens */
   const toneAt = (contextTokens) => {
     const rows = sessionRowsForPeriod({
       sessions: {
@@ -1148,13 +1181,32 @@ test('the shared metrics slot restores its meter and tone after cache or empty s
   const source = fs.readFileSync(require.resolve('../../src/electron/renderer/app.js'), 'utf8');
   const body = source.slice(source.indexOf('function updateRowContext('), source.indexOf('// Flare the row', source.indexOf('function updateRowContext(')));
   const element = () => {
+    /** @type {Set<string>} */
     const classes = new Set();
-    return { dataset: {}, textContent: '', classList: { add: x => classes.add(x), remove: x => classes.delete(x), toggle: (x, on) => on ? classes.add(x) : classes.delete(x), contains: x => classes.has(x) }, removeAttribute(name) { delete this[name]; } };
+    /** @type {any} */
+    const el = {
+      dataset: /** @type {Record<string, string>} */ ({}),
+      textContent: '',
+      classList: {
+        add: (/** @type {string} */ x) => classes.add(x),
+        remove: (/** @type {string} */ x) => classes.delete(x),
+        toggle: (/** @type {string} */ x, /** @type {boolean} */ on) => on ? classes.add(x) : classes.delete(x),
+        contains: (/** @type {string} */ x) => classes.has(x)
+      },
+      /** @param {string} name */
+      removeAttribute(name) { delete el[name]; }
+    };
+    return el;
   };
   const gauge = element(), meter = element(), value = element(), fill = { style: { setProperty() {} } };
-  gauge.querySelector = selector => ({ '.row-context-meter': meter, '.row-context-value': value, '.row-context-fill': fill })[selector];
+  gauge.querySelector = (/** @type {string} */ selector) => /** @type {Record<string, any>} */ ({ '.row-context-meter': meter, '.row-context-value': value, '.row-context-fill': fill })[selector];
   const row = { querySelector: () => gauge };
-  const update = Function('state', 't', 'sessionRowsApi', 'limitWindowsView', body + '\nreturn updateRowContext;')({ settings: {} }, (key, params) => `${key}:${JSON.stringify(params)}`, require('../../src/electron/renderer/sessionRows'), { setDetailTooltip(node, entries) { node.entries = entries; } });
+  const update = Function('state', 't', 'sessionRowsApi', 'limitWindowsView', body + '\nreturn updateRowContext;')(
+    { settings: {} },
+    (/** @type {string} */ key, /** @type {any} */ params) => `${key}:${JSON.stringify(params)}`,
+    require('../../src/electron/renderer/sessionRows'),
+    { setDetailTooltip(/** @type {any} */ node, /** @type {any[]} */ entries) { node.entries = entries; } }
+  );
   update(row, { percentLeft: 5, percentUsed: 95, tone: 'low' });
   assert.equal(gauge.dataset.tone, 'low');
   update(row, null, { minutes: 20, ttlSeconds: 1800 }, { contextTokens: 123000, contextWindow: 200000 });
@@ -1182,6 +1234,7 @@ test('the shared metrics slot restores its meter and tone after cache or empty s
 test('Grok Bot groups all bot conversations by latest activity and conserves totals', () => {
   const now = new Date(2026, 4, 30, 12, 30);
   const at = localIso(2026, 5, 30, 12, 20);
+  /** @param {string} id @param {Record<string, any>} [patch] */
   const bot = (id, patch = {}) => ({ client: 'cursor', sessionId: id, totalTokens: 20,
     costUsd: 0.1, models: { 'grok-bot-automation': 20 }, lastUsedAt: at, ...patch });
   const sessions = {
@@ -1205,7 +1258,7 @@ test('Grok Bot groups all bot conversations by latest activity and conserves tot
   for (const name of ['today', 'month', 'allTime']) {
     const rows = sessionRowsForPeriod({ sessions }, { now });
     const grouped = groupSessionRows(rows, { grokBot: { now, label: 'Grok Bot',
-      countLabel: count => `${count} 筆活動記錄`, summaryLabel: ({ latestTime }) => `最近 ${latestTime}` } });
+      countLabel: (/** @type {number} */ count) => `${count} 筆活動記錄`, summaryLabel: (/** @type {{ latestTime: string }} */ { latestTime }) => `最近 ${latestTime}` } });
     const group = grouped.find(row => row.sessionGroup === 'cursor-grok-bot');
     assert.equal(group.name, 'Grok Bot');
     assert.equal(group.detail, '7 筆活動記錄');
@@ -1221,6 +1274,7 @@ test('Grok Bot groups all bot conversations by latest activity and conserves tot
     assert.deepEqual(grouped.filter(row => !row.sessionGroup), rows.filter(row => !row.backgroundReview && !row.grokBot));
     assert.ok(grouped.every((row, i) => i === 0 || grouped[i - 1].sortTime >= row.sortTime), name);
     for (const metric of ['value', 'cost', 'unpricedTokens']) {
+      /** @param {any[]} list */
       const sum = list => list.reduce((n, row) => n + (Number(row[metric]) || 0), 0);
       assert.ok(Math.abs(sum(grouped) - sum(rows)) < 1e-9, `${name}: ${metric} counted once`);
     }
@@ -1231,7 +1285,7 @@ test('Grok Bot groups all bot conversations by latest activity and conserves tot
   assert.equal(groupSessionRows(newer)[0].sessionGroup, 'cursor-grok-bot');
   assert.equal(JSON.stringify(sessions), before, 'source sessions and identities remain untouched');
   assert.deepEqual(groupSessionRows([]), []);
-  assert.deepEqual(groupSessionRows(undefined), []);
+  assert.deepEqual(groupSessionRows(/** @type {any} */ (undefined)), []);
 });
 
 test('a Claude-only day joins a known bot conversation across period snapshots', () => {
@@ -1262,12 +1316,19 @@ test('Grok group rows expose usage without an unsupported transcript action', ()
 test('group sections keep main continuations above children without changing usage or counting runs as agents', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const body = source.slice(source.indexOf('function sessionDetailBackArrow('), source.indexOf('function sessionDetailBack(')) + source.slice(source.indexOf('function renderSessionGroupDetail('), source.indexOf('function detailNote('));
-  const node = () => ({ children: [], dataset: {}, _text: '', get childNodes() { return this.children; },
-    get textContent() { return this.children.length ? this.children.map(child => child.textContent).join('') : this._text; },
+  /** @returns {any} */
+  const node = () => ({ children: /** @type {any[]} */ ([]), dataset: {}, _text: '', get childNodes() { return this.children; },
+    get textContent() { return this.children.length ? this.children.map((/** @type {any} */ child) => child.textContent).join('') : this._text; },
+    /** @param {any} value */
     set textContent(value) { this._text = String(value ?? ''); this.children = []; },
     selectors: new Map(), classList: { add() {}, remove() {} },
-    replaceChildren(...items) { this.children = items; this._text = ''; }, append(...items) { this.children.push(...items); },
-    setAttribute() {}, addEventListener() {}, querySelector(selector) {
+    /** @param {any[]} items */
+    replaceChildren(...items) { this.children = items; this._text = ''; },
+    /** @param {any[]} items */
+    append(...items) { this.children.push(...items); },
+    setAttribute() {}, addEventListener() {},
+    /** @param {string} selector */
+    querySelector(selector) {
       if (!this.selectors.has(selector)) this.selectors.set(selector, node());
       return this.selectors.get(selector);
     }
@@ -1275,8 +1336,8 @@ test('group sections keep main continuations above children without changing usa
   const els = { sessionToolFilter: node(), breakdown: node(), sessionDetail: node(), sessionDetailHead: node() };
   const render = Function('els', 'document', 't', 'closeSessionDetail', 'bindHoverMarquee',
     'detailNote', 'formatNumber', 'formatDetailTokens', 'decorateDetailTokenElement', 'formatCost', 'sessionGroupRunNode', 'rendererDom', `${body}\nreturn renderSessionGroupDetail;`)(
-    els, { createElement: node }, key => ({ 'sessions.mainSession': '主會話', 'sessions.subagent': '子代理' })[key] || key,
-    () => {}, () => {}, node, String, String, () => {}, String, (row, max) => ({ row, max }), rendererDom);
+    els, { createElement: node }, (/** @type {string} */ key) => /** @type {Record<string, string>} */ ({ 'sessions.mainSession': '主會話', 'sessions.subagent': '子代理' })[key] || key,
+    () => {}, () => {}, node, String, String, () => {}, String, (/** @type {any} */ row, /** @type {number} */ max) => ({ row, max }), rendererDom);
   const main = { key: 'main-1', groupRole: 'main', value: 40 };
   const continuation = { key: 'main-2', groupRole: 'main', value: 30 };
   const child = { key: 'child-1', groupRole: 'subagent', value: 20 };
@@ -1284,6 +1345,7 @@ test('group sections keep main continuations above children without changing usa
   const rows = [main, child, continuation, childContinuation];
   const summary = { subagentGroup: true, name: 'Thread', groupRows: rows, subagentCount: 1, value: 100, cost: 2 };
   render({ summary });
+  /** @type {any[]} */
   let content = els.sessionDetail.children;
   assert.equal(content[0].querySelector('.session-group-count').textContent, 'dashboard.stat.totalTokens');
   assert.equal(content[1].textContent, '主會話');
@@ -1295,7 +1357,7 @@ test('group sections keep main continuations above children without changing usa
   assert.equal(content.filter(item => item.row).reduce((sum, item) => sum + item.row.value, 0), 100);
   assert.deepEqual(summary.groupRows, rows, 'rendering never mutates grouping/order');
   render({ summary: { ...summary, groupRows: [main, continuation], subagentCount: 0 } });
-  assert.equal(els.sessionDetail.children.filter(item => item.className === 'session-group-section-heading').length, 0);
+  assert.equal(els.sessionDetail.children.filter((/** @type {any} */ item) => item.className === 'session-group-section-heading').length, 0);
   render({ summary: { ...summary, subagentGroup: false, groupDetail: '4 records' } });
   content = els.sessionDetail.children;
   assert.equal(content[0].querySelector('.session-group-count').textContent, '4 records');
@@ -1332,6 +1394,7 @@ test('only admitted rows drive expiry, including a readable local Reasonix trans
     'reasonix:legacy': recent
   };
   const local = { ...recent, totalTokens: 0 };
+  /** @param {Record<string, any>} extra */
   const project = extra => sessionListSnapshot(period, {
     now, nativeSessions, reasonixSessions: { 'reasonix:local': { ...local, ...extra } }
   });
@@ -1345,6 +1408,7 @@ test('only admitted rows drive expiry, including a readable local Reasonix trans
 
 test('on-demand Reasonix rows show a session title or the client/model fallback', () => {
   const session = { client: 'reasonix', sessionId: 'reasonix:fixture', model: 'reasonix-test-model', totalTokens: 5 };
+  /** @param {Record<string, any>} extra */
   const rows = (extra) => sessionRowsForPeriod({}, {
     clientLabels: { reasonix: 'Reasonix' },
     reasonixSessions: { 'reasonix:fixture': { ...session, ...extra } }
