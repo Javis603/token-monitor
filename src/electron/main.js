@@ -496,7 +496,8 @@ const { createDefaultSettings, resettableSettingsDefaults, defaultLimitProviderO
 
 if (!app.isPackaged) loadDotEnv();
 
-const APP_NAME = 'Token Monitor Personal';
+const personalDistribution = require('../../package.json').personalDistribution === true;
+const APP_NAME = personalDistribution ? 'Token Monitor Personal' : 'Token Monitor';
 const APP_ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon.png');
 const WINDOWS_APP_ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon-win.png');
 
@@ -558,7 +559,7 @@ const diagnosticJournal = createDiagnosticJournal();
 const recoverMacWidgetLaunchServicesRegistration = createMacWidgetLaunchServicesRecovery();
 
 app.setName(APP_NAME);
-if (process.platform === 'win32') app.setAppUserModelId('com.viniciussilvanos.tokenmonitor.personal');
+if (process.platform === 'win32') app.setAppUserModelId(personalDistribution ? 'com.viniciussilvanos.tokenmonitor.personal' : 'com.javis.tokenmonitor');
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.exit(0);
 
