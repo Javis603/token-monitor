@@ -121,15 +121,15 @@ system-meter button.sm-item:is(:hover,:focus-visible) { background:var(--sm-line
 .sm-peer .sm-between b { font-size:15px; }
 .sm-fleet .sm-peer { align-content:start; }
 @media (prefers-color-scheme:light) {
-  #systemPane .sm-title svg, #systemPane .sm-plot svg, #systemPane .sm-value small { filter:brightness(.72); }
+  #systemPane .sm-title svg, #systemPane .sm-plot svg, #systemPane .sm-dot, #systemPane .sm-value small { filter:brightness(.72); }
 }
 .sm-stage { position:relative; }
-.sm-viewport,.sm-trace,.sm-stage > svg:last-child:not(:only-child) { position:absolute; inset:0; pointer-events:none; }
+.sm-viewport,.sm-trace,.sm-dot-lane { position:absolute; inset:0; pointer-events:none; }
 .sm-viewport { overflow:hidden; inset-inline:calc(100% * 5 / 560); }
 .sm-trace { inset-inline:calc(-100% * 5 / 550); }
 .sm-mini .sm-viewport { inset-inline:calc(100% * 5 / 105); }
 .sm-mini .sm-trace { inset-inline:calc(-100% * 5 / 95); }
-.sm-stage > svg:last-child:not(:only-child) { width:100%; height:100%; }
+.sm-dot { position:absolute; border-radius:50%; translate:-50% -50%; }
 #systemPane .sm-detail .sm-title small { color:var(--ink); margin-left:auto; font-weight:500; }
 #systemPane .sm-detail .sm-title small+small { color:#ee91c9; margin-left:8px; }
 #systemPane .sm-detail .sm-plot { display:flex; flex-direction:column; flex:1; min-height:165px; }

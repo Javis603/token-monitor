@@ -8,6 +8,42 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
   // Staging cards and the outgoing crossfade clone draw their own SVG.
   let activeMeter = null;
   let nativeActive = false;
+  // A running compositor animation produces a frame on every display refresh,
+  // even with a steps() easing, yet a plot only moves a few pixels a second.
+  // Hold the animations paused and advance them from one timer, about one
+  // device pixel per step (2–30 Hz), so the compositor idles between steps.
+  const driven = new Set();
+  let ticking = 0;
+  function drive(animation,travel,axis) {
+    animation.pause();
+    driven.add({animation,travel,axis,start:performance.now(),hz:0});
+    if (!ticking) ticking = setTimeout(advance);
+    return animation;
+  }
+  function advance() {
+    ticking = 0;
+    const now = performance.now();
+    let hz = 0;
+    for (const item of driven) {
+      const {animation} = item, target = animation.effect?.target;
+      const duration = Number(animation.effect?.getTiming().duration);
+      // A hidden or paused surface keeps its frame; the next reading redraws it.
+      if (animation.playState==='idle' || !target?.isConnected || !moving()) { driven.delete(item); continue; }
+      if (!item.hz) {
+        const pixels = item.travel*(item.axis==='x'?target.clientWidth:target.clientHeight)*devicePixelRatio;
+        item.hz = Math.min(30,Math.max(2,Math.ceil(pixels*1000/duration)));
+      }
+      if (now-item.start>=duration) {
+        // Settle on the last frame; a paused animation would stay live.
+        animation.finish();
+        driven.delete(item);
+        continue;
+      }
+      animation.currentTime = now-item.start;
+      hz = Math.max(hz,item.hz);
+    }
+    if (driven.size) ticking = setTimeout(advance,1000/hz);
+  }
   function commitBubble(card) {
     const meter = card?.querySelector('system-meter[mode=bubble]') || null;
     if (activeMeter === meter) return;
@@ -82,7 +118,7 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
     const viewport = el('div','sm-viewport');
     const layer = el('div','sm-trace');
     const trace = svg('svg',attrs);
-    const overlay = svg('svg',attrs);
+    const lanes = [];
     layer.append(trace);
     viewport.append(layer);
     const x = p => width-5-(end-p.at)*(width-10)/span;
@@ -92,7 +128,6 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
     const hover = committed && api.systemHover && duration && local &&
       !owner.closest('.edge-dock-card')?.getAnimations().some(a=>a.playState==='running');
     if (committed && !hover && nativeActive) clearHover();
-    const easing = ms => 'steps('+Math.max(1,Math.round(ms*30/1000))+',end)';
     const lines = [];
     function motion(ms) {
       const next=spanAt(ms);
@@ -109,7 +144,7 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
         }
         times.sort((a,b)=>a-b);
       }
-      scroll=layer.animate(times.map(motion),{duration,fill:'forwards',easing:easing(duration)});
+      scroll=drive(layer.animate(times.map(motion),{duration,fill:'forwards'}),(width-10)/width*duration/span,'x');
     }
     if (!mini) {
       for (let i=0;i<=4;i++) chart.append(svg('path',{d:'M0 '+y(max*i/4)+'H'+width,
@@ -139,17 +174,25 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
           'stroke-width':mini?1.4:2,fill:'none','vector-effect':'non-scaling-stroke'}));
       }
       if (!live) continue;
-      // A round cap stays circular in CSS pixels even when the plot's X and Y
-      // scales differ. Keep the endpoint in the same coordinates as the trace.
-      const dot = svg('path',{d:'M'+(delay?width-5:x(row))+' '+y(row[k])+'h0',
-        stroke:ink,'stroke-linecap':'round','stroke-width':mini?4:7,'vector-effect':'non-scaling-stroke'});
       if (!delay) {
-        trace.append(dot);
+        // A round cap stays circular in CSS pixels even when the plot's X and Y
+        // scales differ. Keep the endpoint in the same coordinates as the trace.
+        trace.append(svg('path',{d:'M'+x(row)+' '+y(row[k])+'h0',
+          stroke:ink,'stroke-linecap':'round','stroke-width':mini?4:7,'vector-effect':'non-scaling-stroke'}));
         continue;
       }
-      overlay.append(dot);
+      // Animating an SVG child repaints its whole <svg> on the main thread
+      // every step. A full-height HTML lane moved by a transform stays on the
+      // compositor; translateY(%) resolves against the lane, i.e. the plot.
+      const lane = el('div','sm-dot-lane');
+      const marker = el('span','sm-dot');
+      marker.style.cssText = 'left:'+((width-5)/width*100)+'%;top:'+(y(row[k])/height*100)+'%;background:'+ink+
+        ';width:'+(mini?4:7)+'px;height:'+(mini?4:7)+'px';
+      lane.append(marker);
+      lanes.push(lane);
+      const shiftY = units => 'translateY('+(units/height*100)+'%)';
       const points = data.slice(-3);
-      const frames = [];
+      const frames = [], shifts = [];
       for (let i=1;i<points.length;i++) {
         const a = points[i-1], b = points[i];
         if (!Number.isFinite(a[k]) || !Number.isFinite(b[k]) || b.at-a.at>gap) {
@@ -159,14 +202,19 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
         if (b.at<=end) continue;
         if (!frames.length) {
           const ratio = Math.max(0,(end-a.at)/(b.at-a.at));
-          frames.push({transform:'translateY('+(y(a[k])+(y(b[k])-y(a[k]))*ratio-y(row[k]))+'px)',offset:0});
+          shifts.push(y(a[k])+(y(b[k])-y(a[k]))*ratio-y(row[k]));
+          frames.push({transform:shiftY(shifts.at(-1)),offset:0});
         }
-        frames.push({transform:'translateY('+(y(b[k])-y(row[k]))+'px)',offset:(b.at-end)/(row.at-end)});
+        shifts.push(y(b[k])-y(row[k]));
+        frames.push({transform:shiftY(shifts.at(-1)),offset:(b.at-end)/(row.at-end)});
       }
-      if (frames.length) dot.animate(frames,{duration:row.at-end,easing:easing(row.at-end)});
+      if (frames.length) {
+        const travel = (Math.max(...shifts)-Math.min(...shifts))/height;
+        drive(lane.animate(frames,{duration:row.at-end,fill:'forwards'}),travel,'y');
+      }
     }
     const stage = el('div','sm-stage');
-    stage.append(chart,viewport,overlay);
+    stage.append(chart,viewport,...lanes);
     if (committed && nativeActive && !lines.length) clearHover();
     if (hover && lines.length) queueMicrotask(()=>presentHover(stage,lines,duration,owner));
     wrap.append(stage);
