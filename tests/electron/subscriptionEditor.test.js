@@ -518,3 +518,83 @@ test('saving through the editor keeps a renewal already paid on its moved date',
   assert.match(source, /if \(!earlierOpen && renewing\) \{\s*carriedOverride = '';\s*const current = draft\.periods\[periodIndex\(\)\];\s*if \(current\) current\.nextRenewalOverride = null;/);
   assert.match(source, /date: autoRenew \? \(effectiveRenewalOverride\(String\(startDateInput\.value \|\| ''\)\.trim\(\)\) \|\| ''\) : dateInput\.value/);
 });
+
+test('a date row reads as app text, and its button opens the picker', (t) => {
+  const document = require('./accountOwnerDom.fixture.cjs').createDocument();
+  const createElement = document.createElement;
+  // The editor places two nodes with after(), which the shared model lacks.
+  document.createElement = (tag) => {
+    const node = createElement(tag);
+    node.after = (next) => node.parentElement.insertBefore(next, node.parentElement.children[node.parentElement.children.indexOf(node) + 1] || null);
+    return node;
+  };
+  const previous = global.document;
+  global.document = document;
+  t.after(() => { global.document = previous; });
+
+  const record = subscriptionDisplay.normalizeSubscription({
+    id: 'fixture', provider: 'claude', bindingMode: 'none', planName: 'Pro', amountMinor: 2000, currency: 'USD', startDate: '2025-01-05'
+  });
+  editor.mount(document.root, {
+    t: (key) => key,
+    currencyApi,
+    locale: 'en',
+    start: { id: record.id },
+    providers: ['claude'],
+    getList: () => [record],
+    getChoices: () => [],
+    tile: () => document.createElement('span'),
+    colorPicker: { setSwatch() {}, close() {} },
+    serviceColor: () => '#000000',
+    prefersReducedMotion: () => true
+  });
+
+  const nodes = [...document.root.walk()];
+  const inputs = nodes.filter((node) => node.type === 'date');
+  assert.equal(inputs.length, 3, 'first charge, next charge and top-up date');
+  const [start, renewal, topUp] = inputs.map((input) => {
+    const button = input.parentElement.children.find((node) => node.tagName === 'button');
+    assert.ok(button, 'each date shows in a button beside its input');
+    assert.equal(input.tabIndex, -1);
+    assert.equal(input.getAttribute('aria-hidden'), 'true');
+    let opened = 0;
+    input.showPicker = () => { opened += 1; };
+    return { input, button, opened: () => opened };
+  });
+
+  // A row's controls wrap as one group, so a date and Auto never split.
+  for (const { input } of [start, renewal, topUp]) {
+    const group = input.parentElement.parentElement;
+    assert.ok(group.classList.contains('subs-editor-date-group'));
+    assert.ok(group.parentElement.classList.contains('is-date'));
+  }
+  const renewalGroup = renewal.input.parentElement.parentElement;
+  assert.deepEqual(renewalGroup.children.map((node) => node.classList.contains('subs-sheet-value') || node.classList.contains('subs-editor-date') || node.textContent), [true, true, 'subscriptions.editor.autoReset']);
+
+  const shown = subscriptionText.dateText('en', '2025-01-05');
+  assert.equal(start.button.textContent, shown);
+  assert.equal(start.button.getAttribute('aria-label'), `settings.subscriptions.startDate · ${shown}`);
+  assert.equal(topUp.button.textContent, subscriptionText.dateText('en', subscriptionDisplay.todayString()));
+  // The form has room for the whole date, this year's included.
+  assert.ok(topUp.button.textContent.includes(subscriptionDisplay.todayString().slice(0, 4)));
+  start.button.click();
+  assert.equal(start.opened(), 1);
+
+  // An automatic renewal offers Set, which opens the picker at once instead of
+  // revealing an empty field.
+  const reset = () => [...document.root.walk()].find((node) => node.textContent === 'subscriptions.editor.autoReset');
+  assert.equal(renewal.button.textContent, 'subscriptions.editor.setDate');
+  assert.ok(reset().classList.contains('hidden'));
+  renewal.button.click();
+  assert.equal(renewal.opened(), 1);
+  assert.equal(renewal.button.textContent, 'subscriptions.editor.setDate');
+
+  // A picked date shows the same way, and Auto puts the row back.
+  renewal.input.value = '2099-01-09';
+  renewal.input.listeners.change({ target: renewal.input });
+  assert.equal(renewal.button.textContent, subscriptionText.dateText('en', '2099-01-09'));
+  assert.ok(!reset().classList.contains('hidden'));
+  reset().click();
+  assert.equal(renewal.button.textContent, 'subscriptions.editor.setDate');
+  assert.ok(reset().classList.contains('hidden'));
+});

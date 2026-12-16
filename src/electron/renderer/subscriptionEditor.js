@@ -529,6 +529,36 @@
       if (onClick) button.addEventListener('click', onClick);
       return button;
     };
+    // A native date input writes its value in the OS region's order whatever the
+    // UI language, so it only holds the value and anchors the system picker;
+    // what shows is a button in the app's own wording.
+    /** @param {HTMLInputElement} input @param {string} label */
+    const dateControl = (input, label) => {
+      input.tabIndex = -1;
+      input.setAttribute('aria-hidden', 'true');
+      const button = sheetLink('', () => input.showPicker(), 'calendar');
+      const node = el('span', 'subs-editor-date');
+      node.append(button, input);
+      // Writing input.value fires no change event: call this after doing so.
+      const sync = (nextLabel = label) => {
+        label = nextLabel;
+        const text = input.value ? subscriptionText.dateText(locale, input.value) : t('subscriptions.editor.setDate');
+        button.textContent = text;
+        button.setAttribute('aria-label', `${label} · ${text}`);
+      };
+      input.addEventListener('change', () => sync());
+      return { node, sync };
+    };
+    // A date row's controls stay on one line as a group, which drops under the
+    // label where a long date leaves no room beside it.
+    /** @param {string} labelText @param {...Node} controls */
+    const dateSheetRow = (labelText, ...controls) => {
+      const group = el('span', 'subs-editor-date-group');
+      group.append(...controls);
+      const row = sheetRow(labelText, group);
+      row.classList.add('is-date');
+      return row;
+    };
     /** @param {...Node} rows */
     const sheet = (...rows) => {
       const node = el('div', 'subs-sheet');
@@ -588,11 +618,11 @@
       const facts = [];
       if (editing && subscriptionApi.isTopUp(editing)) {
         const first = subscriptionApi.firstTopUpDate(editing);
-        if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.shortDateText(locale, first) }));
+        if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.dateText(locale, first) }));
         facts.push(t('subscriptions.editor.toppedUp', { total: subscriptionText.priceMinorText(currencyApi, editing.currency, subscriptionApi.topUpTotalMinor(editing)) }));
       } else if (editing) {
         const first = subscriptionApi.firstStartDate(editing);
-        if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.shortDateText(locale, first) }));
+        if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.dateText(locale, first) }));
         facts.push(t('subscriptions.editor.paid', { total: subscriptionText.paidToDateText(currencyApi, editing, today, '', { reading: true }) }));
       } else {
         facts.push(t('subscriptions.editor.new'));
@@ -723,8 +753,9 @@
       }));
     };
 
-    const startDateInput = field('date');
+    const startDateInput = field('date', 'subs-editor-date-input');
     startDateInput.value = editing?.startDate || (editing ? '' : today);
+    const startControl = dateControl(startDateInput, t('settings.subscriptions.startDate'));
 
     // Only the latest plan renews or is cancelled; an earlier one just has an
     // end. `renewing` is the stored auto-renew flag; the status control drives it.
@@ -736,7 +767,8 @@
     // where coverage ends once it is cancelled, where an earlier plan stopped.
     // Where it can be worked out it reads as the worked-out value, with Set
     // beside it, until the user sets one.
-    const dateInput = field('date');
+    const dateInput = field('date', 'subs-editor-date-input');
+    const endControl = dateControl(dateInput, '');
     // A renewal override in the past has become this plan's ongoing billing
     // anchor: keep it behind the scenes so the "Next renewal" field shows the
     // next upcoming charge instead of a past date, unless the user resets it.
@@ -748,12 +780,6 @@
     };
     dateInput.value = (editing ? (editing.autoRenew !== false ? (editing.nextRenewalOverride && editing.nextRenewalOverride > today ? editing.nextRenewalOverride : '') : editing.endDate) : '') || '';
     const dateAutoText = el('span', 'subs-sheet-value is-auto');
-    let dateEditing = false;
-    const dateAutoRow = sheetRow('', dateAutoText, sheetLink(t('subscriptions.editor.setDate'), () => {
-      dateEditing = true;
-      renderDateFields();
-      dateInput.focus({ preventScroll: true });
-    }, 'calendar'));
     const dateReset = sheetLink(t('subscriptions.editor.autoReset'), () => {
       dateInput.value = '';
       if (!earlierOpen && renewing) {
@@ -761,11 +787,10 @@
         const current = draft.periods[periodIndex()];
         if (current) current.nextRenewalOverride = null;
       }
-      dateEditing = false;
       renderDateFields();
       refreshPlans();
     }, 'undo-2');
-    const dateRow = sheetRow('', dateInput, dateReset);
+    const dateRow = dateSheetRow('', dateAutoText, endControl.node, dateReset);
     // Whether the open plan is an earlier one (see the plans below).
     let earlierOpen = false;
     const scheduledCharge = () => {
@@ -792,7 +817,6 @@
         carriedOverride = passed ? stored : '';
         dateInput.value = passed ? '' : stored;
       }
-      dateEditing = false;
       renewing = next;
       renderDateFields();
       refreshPlans();
@@ -815,29 +839,24 @@
         }));
       }
       const label = t(earlierOpen ? 'subscriptions.plans.endDate' : renews ? 'settings.subscriptions.nextRenewal' : 'settings.subscriptions.coverageEnd');
-      for (const row of [dateAutoRow, dateRow]) {
-        const rowLabel = row.querySelector('.subs-sheet-label');
-        if (rowLabel) rowLabel.textContent = label;
-      }
-      dateInput.setAttribute('aria-label', label);
-      const automatic = (earlierOpen || renews) && !dateInput.value && !dateEditing;
-      show(dateAutoRow, automatic);
-      show(dateRow, !automatic);
-      dateReset.classList.toggle('hidden', !(earlierOpen || renews));
+      const rowLabel = dateRow.querySelector('.subs-sheet-label');
+      if (rowLabel) rowLabel.textContent = label;
+      startControl.sync();
+      endControl.sync(label);
+      const automatic = (earlierOpen || renews) && !dateInput.value;
+      dateAutoText.classList.toggle('hidden', !automatic);
+      dateReset.classList.toggle('hidden', automatic || !(earlierOpen || renews));
       syncDateBounds();
       if (!automatic) return;
       const next = earlierOpen ? '' : scheduledCharge();
       dateAutoText.textContent = earlierOpen
         ? t('subscriptions.plans.runsToNext')
-        : next ? t('subscriptions.editor.autoDate', { date: subscriptionText.shortDateText(locale, next) }) : '—';
+        : next ? t('subscriptions.editor.autoDate', { date: subscriptionText.dateText(locale, next) }) : '—';
     };
 
-    // Writing min/max on a date input rebuilds its editor, which throws away
-    // the segment being typed; its change event fires the moment the year
-    // reaches one digit, so only a bound that actually changed is written. A
-    // first charge cannot be in the future, and a later date only means
+    // A first charge cannot be in the future, and a later date only means
     // anything after it — bounding the picker makes its Today button land on a
-    // date the form accepts.
+    // date the form accepts. Only a bound that actually changed is written.
     /** @param {HTMLInputElement} input @param {string} attribute @param {string} value */
     const setBound = (input, attribute, value) => {
       if (input.getAttribute(attribute) !== value) input.setAttribute(attribute, value);
@@ -861,9 +880,8 @@
       amountRow,
       sheetRow(t('settings.subscriptions.interval'), cycleHost),
       customCycleRow,
-      sheetRow(t('settings.subscriptions.startDate'), startDateInput),
+      dateSheetRow(t('settings.subscriptions.startDate'), startControl.node),
       statusRow,
-      dateAutoRow,
       dateRow
     );
     const removePlan = sheetLink(t('subscriptions.plans.remove'), null, 'trash');
@@ -923,7 +941,6 @@
       const passedOverride = Boolean(storedOverride && storedOverride <= today);
       carriedOverride = passedOverride ? storedOverride : '';
       dateInput.value = (earlierOpen || period.autoRenew === false ? period.endDate : (passedOverride ? '' : storedOverride)) || '';
-      dateEditing = false;
       renderCycle();
       renderDateFields();
       syncPrecision();
@@ -1027,7 +1044,7 @@
     };
     for (const input of [planInput, amountInput, intervalCountInput]) input.addEventListener('input', refreshPlans);
     for (const input of [intervalInput, startDateInput, dateInput]) input.addEventListener('change', refreshPlans);
-    for (const input of [startDateInput, intervalCountInput, intervalInput]) input.addEventListener('change', renderDateFields);
+    for (const input of [startDateInput, dateInput, intervalCountInput, intervalInput]) input.addEventListener('change', renderDateFields);
     // A start date moved past another plan's changes which plan is the latest,
     // and with it which fields the open plan shows. The plan that becomes the
     // latest renews unless it was ended on a date of its own; an end it had
@@ -1095,9 +1112,11 @@
       }));
     };
 
-    const topUpDateInput = field('date');
+    const topUpDateInput = field('date', 'subs-editor-date-input');
     topUpDateInput.max = today;
     topUpDateInput.value = today;
+    const topUpControl = dateControl(topUpDateInput, t('settings.subscriptions.topUpDate'));
+    topUpControl.sync();
     const topUpPaidInput = field('number');
     topUpPaidInput.min = '0';
     const topUpCreditInput = field('number');
@@ -1131,7 +1150,7 @@
       el('span', 'subs-editor-label', t('settings.subscriptions.topUpEntries')),
       topUpList,
       sheet(
-        sheetRow(t('settings.subscriptions.topUpDate'), topUpDateInput),
+        dateSheetRow(t('settings.subscriptions.topUpDate'), topUpControl.node),
         sheetRow(t('subscriptions.editor.paidLabel'), topUpPaidInput),
         sheetRow(t('subscriptions.editor.credited'), topUpCreditInput, topUpCreditCurrency)
       ),
