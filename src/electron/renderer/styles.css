@@ -13094,7 +13094,7 @@ body.floating-bubble-collapsed-right .subscription-sheet-host.is-open .subscript
 
 
 /* Linear time reference, shared by the Limits page and Edge Dock. */
-.limit-meter.has-pace { position: relative; overflow: visible; }
+.limit-meter.has-pace { position: relative; display: block; width: 100%; overflow: visible; }
 .limit-meter-pace {
   position: absolute;
   left: clamp(1px, var(--limit-pace), calc(100% - 1px));

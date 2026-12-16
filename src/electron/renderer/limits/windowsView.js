@@ -660,12 +660,12 @@
       const delta = actual - elapsed;
       const duration = 60000 * (window.windowMinutes || (window.kind === 'session' ? 300 : 10080));
       const number = new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 1 });
-      const title = t('home.limitPace.used') + `\n${t('quotaPace.actual')}: ${number.format(actual)}%\n`
-        + `${t('quotaPace.expected')}: ${number.format(elapsed)}%\n`
-        + `${t('quotaPace.difference')}: ${delta >= 0 ? '+' : ''}${number.format(delta)} pp\n`
-        + `${t('quotaPace.elapsed')}: ${formatDuration(duration * elapsed / 100)} / ${formatDuration(duration)}`;
-      item.title = title;
-      item.setAttribute('aria-label', title);
+      setDetailTooltip(meter, [
+        [t('quotaPace.actual'), `${number.format(actual)}%`],
+        [t('quotaPace.expected'), `${number.format(elapsed)}%`],
+        [t('quotaPace.difference'), `${delta >= 0 ? '+' : ''}${number.format(delta)} pp`],
+        [t('quotaPace.elapsed'), `${formatDuration(duration * elapsed / 100)} / ${formatDuration(duration)}`]
+      ]);
     }
     const reset = document.createElement('div');
     reset.className = 'limit-reset';
