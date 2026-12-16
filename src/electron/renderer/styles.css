@@ -13092,3 +13092,18 @@ body.floating-bubble-collapsed-right .subscription-sheet-host.is-open .subscript
 #subscriptionAddDetails.subscription-sheet > .subscription-add-body:has(.subs-editor[data-step="picker"]) { padding-bottom: 14px; }
 #subscriptionAddDetails.subscription-sheet .subs-editor-footer { margin: 0 -14px; padding: 10px 14px 14px; }
 
+
+/* Linear time reference, shared by the Limits page and Edge Dock. */
+.limit-meter.has-pace { position: relative; overflow: visible; }
+.limit-meter-pace {
+  position: absolute;
+  left: clamp(1px, var(--limit-pace), calc(100% - 1px));
+  top: -2px;
+  width: 2px;
+  height: 10px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: var(--text);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .35);
+  pointer-events: none;
+}

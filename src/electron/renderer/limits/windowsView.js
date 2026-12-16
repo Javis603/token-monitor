@@ -609,7 +609,7 @@
     return meter;
   }
 
-  function limitWindowNode(label, window, color, tone = 1, valueOverride = null, detailText = '') {
+  function limitWindowNode(label, window, color, tone = 1, valueOverride = null, detailText = '', provider = '') {
     const remaining = Number(window?.remainingPercent);
     const used = Number(window?.usedPercent);
     const motionRemaining = motion.remainingPercent(window);
@@ -642,6 +642,31 @@
     }
     text.append(name, value);
     const meter = limitMeterNode(color, fillPercent, tone);
+    // The same linear reference powers the Home and Dashboard meters.
+    const overview = typeof module === 'object' && module.exports
+      ? require('../homeOverview') : globalThis.TokenMonitorHomeOverview;
+    const pace = hasPercent && valueOverride == null && (Number.isFinite(window?.usedPercent)
+      || Number.isFinite(window?.remainingPercent))
+      ? overview?.limitWindowPaceRemainingPercent(window, Date.now(), provider) : null;
+    if (pace != null) {
+      meter.classList.add('has-pace');
+      meter.style.setProperty('--limit-pace', `${showUsed ? 100 - pace : pace}%`);
+      const tick = document.createElement('span');
+      tick.className = 'limit-meter-pace';
+      tick.setAttribute('aria-hidden', 'true');
+      meter.append(tick);
+      const elapsed = 100 - pace;
+      const actual = Number.isFinite(window.usedPercent) ? window.usedPercent : 100 - window.remainingPercent;
+      const delta = actual - elapsed;
+      const duration = 60000 * (window.windowMinutes || (window.kind === 'session' ? 300 : 10080));
+      const number = new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 1 });
+      const title = t('home.limitPace.used') + `\n${t('quotaPace.actual')}: ${number.format(actual)}%\n`
+        + `${t('quotaPace.expected')}: ${number.format(elapsed)}%\n`
+        + `${t('quotaPace.difference')}: ${delta >= 0 ? '+' : ''}${number.format(delta)} pp\n`
+        + `${t('quotaPace.elapsed')}: ${formatDuration(duration * elapsed / 100)} / ${formatDuration(duration)}`;
+      item.title = title;
+      item.setAttribute('aria-label', title);
+    }
     const reset = document.createElement('div');
     reset.className = 'limit-reset';
     const resetText = window?.resetsAt
@@ -712,7 +737,7 @@
 
   function pluginQuotaWindowNode(provider, window, color) {
     const node = isCreditsWindow(window) ? genericCreditWindowNode(provider, window, color)
-      : limitWindowNode(providerWindowLabel(provider, window), window, color, window.kind === 'session' ? 0.95 : 0.68, null, window.detail);
+      : limitWindowNode(providerWindowLabel(provider, window), window, color, window.kind === 'session' ? 0.95 : 0.68, null, window.detail, provider.provider);
     if (!node) return null;
     if (window.span !== undefined) {
       node.dataset.limitSpan = String(window.span);
@@ -762,14 +787,14 @@
       // their display meter is derived without changing the provider reading.
       const session = windowForKind(provider, 'session');
       if (session) {
-        const node = limitWindowNode(providerWindowLabel(provider, session), session, color, 0.95);
+        const node = limitWindowNode(providerWindowLabel(provider, session), session, color, 0.95, null, '', provider.provider);
         if (policy.omitEmptyReset && !session.resetsAt && !session.resetDescription) node.classList.add('limit-window-no-reset');
         windows.append(node);
       }
       if (policy.appendWeekly) policy.appendWeekly(provider, color, windows);
       else {
         const weekly = windowForKind(provider, 'weekly');
-        if (weekly) windows.append(limitWindowNode(providerWindowLabel(provider, weekly), weekly, color, 0.68));
+        if (weekly) windows.append(limitWindowNode(providerWindowLabel(provider, weekly), weekly, color, 0.68, null, '', provider.provider));
       }
       for (const creditsWindow of (provider.windows || []).filter(isCreditsWindow)) {
         if (policy.appendCredits?.(provider, creditsWindow, windows)) continue;

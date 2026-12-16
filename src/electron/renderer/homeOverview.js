@@ -140,10 +140,14 @@
   // Where an even burn through the window would leave the remaining share now:
   // the time left until the reset over the window's length. Only a rolling
   // window with a known length and a reset (not an expiry) has such a pace.
-  function limitWindowPaceRemainingPercent(window, nowMs = Date.now()) {
+  function limitWindowPaceRemainingPercent(window, nowMs = Date.now(), provider = "") {
     if (!window || window.showMeter === false || window.metric === 'credits') return null;
     if (window.boundaryKind && window.boundaryKind !== 'reset') return null;
-    const minutes = finiteNumber(window.windowMinutes);
+    const explicitMinutes = finiteNumber(window.windowMinutes);
+    // Claude's OAuth five_hour and seven_day fields omit the duration.
+    const minutes = explicitMinutes ?? (provider === 'claude'
+      ? (window.kind === 'session' ? 300 : window.kind === 'weekly' ? 10080 : null)
+      : null);
     const resetMs = window.resetsAt ? new Date(window.resetsAt).getTime() : NaN;
     const now = Number(nowMs);
     if (minutes == null || minutes <= 0 || !Number.isFinite(resetMs) || !Number.isFinite(now)) return null;
