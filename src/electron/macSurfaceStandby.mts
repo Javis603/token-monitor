@@ -86,7 +86,7 @@ export function createSurfaceStandby(
       const { BaseWindow, ImageView, nativeImage } = electron;
       const win = new BaseWindow({ ...bounds, transparent: true, frame: false, focusable: false,
         visualEffectState: 'active', ...(options.vibrancy ? { vibrancy: 'hud' as const } : {}),
-        type: 'panel', show: false, hasShadow: false, roundedCorners: false, movable: false,
+        type: 'panel', show: false, closable: false, hasShadow: false, roundedCorners: false, movable: false,
         resizable: false, skipTaskbar: true, backgroundColor: '#00000000' });
       frame = win;
       win.setAlwaysOnTop(true, level);
@@ -110,12 +110,9 @@ export function createSurfaceStandby(
       });
       if (!monitor) { clear(); return; }
       cleanup.push(monitor);
-      win.once('closed', () => {
-        if (frame !== win) return;
-        const restore = resume;
-        clear();
-        restore?.();
-      });
+      // app.exit() destroys panels without a before-quit notification.
+      // Recreating a page from 'closed' would keep the app alive.
+      win.once('closed', () => { if (frame === win) clear(); });
       win.showInactive();
       resume = options.resume;
       sleep();

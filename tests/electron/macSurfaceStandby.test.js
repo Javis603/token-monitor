@@ -21,13 +21,15 @@ function fixture() {
     getBounds: () => ({ ...bounds }), isDestroyed: () => false,
     webContents: { capturePage: async () => image, executeJavaScript: async () => true }
   }));
+  /** @type {() => void} */
+  let closePanel = () => assert.fail('missing panel');
   class Panel extends EventEmitter {
     destroyed = false;
     contentView = { addChildView() {} };
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
     setHiddenInMissionControl() {}
-    showInactive() { events.push('show'); }
+    showInactive() { events.push('show'); closePanel = () => this.destroy(); }
     isDestroyed() { return this.destroyed; }
     destroy() { this.destroyed = true; events.push('destroy'); this.emit('closed'); }
   }
@@ -47,7 +49,7 @@ function fixture() {
     prepare: (_win, cleanup) => cleanup(() => events.push('dispose')),
     valid: () => true, sleep: () => events.push('sleep'), resume: () => events.push('resume'),
     input: type => events.push('input ' + type), logger: () => events.push('error') };
-  return { events, standby, options, bounds, press: (/** @type {Parameters<Options['input']>[0]} */ type) => press(type, bounds) };
+  return { events, standby, options, bounds, close: () => closePanel(), press: (/** @type {Parameters<Options['input']>[0]} */ type) => press(type, bounds) };
 }
 
 test('standby cancels a pending capture on stop, data change, newly active surface or display move', async () => {
@@ -102,4 +104,12 @@ test('an approach wakes before entry and a late paint cannot touch a stopped pan
   standby.clear();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(events, ['scale 2', 'show', 'sleep', 'resume', 'unregister', 'dispose', 'destroy']);
+});
+
+test('Electron destroying a native panel on immediate exit never creates a replacement page', async () => {
+  const { standby, options, events, close } = fixture();
+  await standby.capture(options);
+  close();
+  standby.wake();
+  assert.deepEqual(events, ['scale 2', 'show', 'sleep', 'destroy', 'unregister', 'dispose']);
 });
