@@ -11,7 +11,7 @@ const personal = process.env.TOKEN_MONITOR_PERSONAL_BUILD === '1';
 module.exports = {
   ...build,
   ...(personal ? {
-    directories: { ...build.directories, output: 'dist-personal' },
+    directories: { ...build.directories, output: 'dist/personal' },
     appId: 'com.viniciussilvanos.tokenmonitor.personal',
     productName: 'Token Monitor Personal',
     nsis: { ...build.nsis, artifactName: 'Token-Monitor-Personal-Setup-${version}.${ext}' },
