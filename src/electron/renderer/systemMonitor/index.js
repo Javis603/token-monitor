@@ -547,14 +547,19 @@
   function paint() {
     if (!snapshot) return;
     if (enabled) dashboardView();
-    for (const node of meters) paintMeter(node);
+    for (const node of meters) if (node.checkVisibility()) paintMeter(node);
   }
   async function refresh() {
     clearTimeout(timer);
     timer = undefined;
     if (busy || document.hidden || surfaceHidden) return;
-    const visible = [...meters];
-    if ((!enabled || paused) && !visible.length) return;
+    // A meter stays connected while its view is only CSS-hidden (Home behind
+    // another view). It creates no demand then, but is re-checked each second.
+    const visible = [...meters].filter(n=>n.checkVisibility());
+    if ((!enabled || paused) && !visible.length) {
+      if (meters.size) timer=setTimeout(refresh,1000);
+      return;
+    }
     busy = true;
     try {
       const bubble = visible.find(n=>n.getAttribute('mode')==='bubble');
