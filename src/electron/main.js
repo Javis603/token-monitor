@@ -1135,7 +1135,8 @@ function supportsMainWindowHibernate() {
 }
 
 function canOutliveMainWindow(win) {
-  return edgeDockController?.owns(win) || notchController?.owns(win) || limitsHistoryController?.isIdleWindow(win);
+  return edgeDockController?.owns(win) || notchController?.owns(win)
+    || notchController?.isBlurWindow(win) || limitsHistoryController?.isIdleWindow(win);
 }
 
 function hasDependentAppWindow() {
