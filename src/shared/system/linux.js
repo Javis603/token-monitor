@@ -5,7 +5,7 @@ const fs = require('node:fs');
 function read(path) {
   try { return fs.readFileSync(path,'utf8').trim(); } catch { return ''; }
 }
-/** @typedef {{ns?:number,cycles?:number,total?:number,capacity:number}} Engine */
+/** @typedef {{ns?:number,cycles?:number,total?:number,capacity:number,at?:number}} Engine */
 // DRM per-client usage (Documentation/gpu/drm-usage-stats.rst): busy time in
 // nanoseconds, or busy and total cycles, for each engine class.
 /** @param {string} text */
@@ -39,12 +39,11 @@ function engineBusy(now, before, ms) {
 function linux() {
   /** @type {Map<string,Engine>} */
   let clients = new Map();
-  let clientsAt = 0;
   // Only the user's own processes expose their file descriptors. A process is
   // as busy as its busiest engine class; a shared client counts once.
   /** @param {string[]} ids */
   function gpuUsage(ids) {
-    const now = performance.now(), ms = now-clientsAt;
+    const now = performance.now();
     /** @type {Map<string,Engine>} */
     const next = new Map();
     /** @type {Map<number,number>} */
@@ -64,9 +63,11 @@ function linux() {
         if (!info || seen.has(info.client)) continue;
         seen.add(info.client);
         for (const [name, engine] of info.engines) {
-          const key = info.client+'/'+name;
-          next.set(key, engine);
-          const busy = engineBusy(engine, clients.get(key), ms);
+          const key = info.client+'/'+name, before = clients.get(key);
+          const busy = engineBusy(engine, before, now-(before?.at ?? now));
+          // A counter may dip briefly (drm-usage-stats); keep the larger
+          // baseline until it catches up rather than count work twice.
+          next.set(key, before && busy === undefined ? before : {...engine, at:now});
           if (busy !== undefined) engines.set(name, (engines.get(name) || 0)+busy);
           else pending = true;
         }
@@ -74,7 +75,7 @@ function linux() {
       // A client first seen this round has no baseline yet.
       if (!pending || engines.size) usage.set(+id, Math.min(100, Math.max(0, ...engines.values())));
     }
-    clients = next; clientsAt = now;
+    clients = next;
     // Without any DRM client exposing usage, per-process GPU is unknown.
     return seen.size ? usage : new Map();
   }

@@ -80,13 +80,13 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
       if (safe) void exchange(c,'PUT',safe);
     } catch { failures.add('PUT'); }
   }
+  // The timer runs whenever the app does: a saved consent becomes active again
+  // when its Hub is reconnected, which no monitor preference change reports.
   function configure() {
     clearInterval(timer);
-    if (context().share) {
-      publish();
-      timer = setInterval(publish,10000);
-      timer.unref();
-    }
+    publish();
+    timer = setInterval(publish,10000);
+    timer.unref();
   }
   function stopRanking() {
     if (!ranking) return;

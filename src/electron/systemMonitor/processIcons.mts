@@ -60,8 +60,8 @@ function platformApps(electron: typeof import('electron')) {
         const file = icon && iconFile(icon);
         if (!file) return '';
         if (file.endsWith('.svg')) {
-          const svg = await fs.promises.readFile(file);
-          return svg.length <= 262144 ? 'data:image/svg+xml;base64,'+svg.toString('base64') : '';
+          if ((await fs.promises.stat(file)).size > 262144) return '';
+          return 'data:image/svg+xml;base64,'+(await fs.promises.readFile(file)).toString('base64');
         }
         const image = nativeImage.createFromPath(file);
         return (image.getSize().width>64 ? image.resize({width:64,height:64,quality:'best'}) : image).toDataURL();

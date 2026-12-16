@@ -37,8 +37,11 @@ export function windowsApps() {
     const value = [null], size = [0];
     const languages = ['040904b0', '040904e4', '04090000'];
     if (query(data, '\\VarFileInfo\\Translation', value, size) && size[0] >= 4) {
-      const [language, page] = koffi.decode(value[0], koffi.array('uint16_t', 2)) as number[];
-      languages.unshift(language.toString(16).padStart(4, '0') + page.toString(16).padStart(4, '0'));
+      // Each declared translation is a language and code page pair.
+      const pairs = koffi.decode(value[0], koffi.array('uint16_t', 2 * Math.min(64, Math.floor(size[0] / 4)))) as number[];
+      const declared = [];
+      for (let i = 0; i < pairs.length; i += 2) declared.push(pairs[i].toString(16).padStart(4, '0') + pairs[i + 1].toString(16).padStart(4, '0'));
+      languages.unshift(...declared);
     }
     for (const language of languages) {
       if (query(data, '\\StringFileInfo\\' + language + '\\FileDescription', value, size) && size[0] > 1) {

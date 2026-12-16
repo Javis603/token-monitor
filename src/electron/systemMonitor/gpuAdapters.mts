@@ -106,6 +106,7 @@ export function pciName(vendor: string, device: string, database: string) {
       if (line.startsWith(vendor + '  ')) vendorName = short(line.slice(6).trim());
       continue;
     }
+    if (!line || line.startsWith('#')) continue; // Comments may sit between devices.
     if (!line.startsWith('\t')) break;
     if (line.startsWith('\t' + device + '  ')) {
       const model = line.slice(7).trim().match(/\[([^\]]+)\]/)?.[1] ?? line.slice(7).trim();

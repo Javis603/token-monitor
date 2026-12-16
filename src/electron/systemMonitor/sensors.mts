@@ -26,7 +26,12 @@ export function sensorReader() {
   let worker: Worker | null | undefined;
   let idle: NodeJS.Timeout | undefined;
   function stop() {
-    void worker?.terminate();
+    // Let the worker release its CoreFoundation objects; terminate if it hangs.
+    const owned = worker;
+    if (owned) {
+      owned.postMessage('dispose');
+      setTimeout(() => void owned.terminate(), 2000).unref();
+    }
     worker = undefined;
     busy = false;
   }
@@ -65,13 +70,17 @@ function hostSensorReader() {
   const windows = process.platform === 'win32' ? windowsSensors() : null;
   let sample: HostSensors | null = null;
   let started = -Infinity;
-  let failed = false;
   let idle: NodeJS.Timeout | undefined;
   return () => {
     const now = performance.now();
-    if (!failed && now - started >= 2850) {
+    if (now - started >= 2850) {
       started = now;
-      try { sample = windows ? windows.read() : linuxSensors(); } catch { failed = true; sample = null; }
+      try { sample = windows ? windows.read() : linuxSensors(); } catch {
+        // Retry a failed PDH query after a minute.
+        windows?.close();
+        sample = null;
+        started = now + 60000;
+      }
     }
     clearTimeout(idle);
     if (windows) idle = setTimeout(() => { windows.close(); started = -Infinity; }, 15000).unref();

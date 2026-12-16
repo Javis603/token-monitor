@@ -13,8 +13,9 @@ function windows() {
   /** @type {Map<number,number>} */
   let processGpu = new Map();
   // PDH has no creation time. Read it once per process so a reused PID is a
-  // new process, as on the other platforms.
-  /** @type {Map<number, {name:string, start:number|undefined}>} */
+  // new process, as on the other platforms. Elapsed Time dates a process to
+  // within a second, which tells a same-named process on a reused PID apart.
+  /** @type {Map<number, {name:string, start:number|undefined, born:number|undefined}>} */
   let starts = new Map();
   /** @param {Map<string,number>} map */
   const sum = map => map.size ? [...map.values()].reduce((a,b) => a+b,0) : undefined;
@@ -34,39 +35,55 @@ function windows() {
         if (pid) byPid.set(pid, Math.min(100, Math.max(byPid.get(pid) || 0, n)));
       }
       processGpu = byPid;
-      /** @type {Map<string,{id:string,busy:number,dedicated?:number,shared?:number}>} */
+      /** @type {Map<string,{id:string,busy?:number,dedicated?:number,shared?:number}>} */
       const adapters = new Map();
       const adapter = (/** @type {string} */ key) => {
         const id = key.match(/^luid_(0x[0-9a-f]+_0x[0-9a-f]+)/i)?.[1].toLowerCase();
         if (!id) return;
         let found = adapters.get(id);
-        if (!found) adapters.set(id, found = { id, busy:0 });
+        if (!found) adapters.set(id, found = { id });
         return found;
       };
       for (const [engine,n] of engines) {
         const found = adapter(engine);
-        if (found) found.busy = Math.min(100, Math.max(found.busy, n));
+        if (found) found.busy = Math.min(100, Math.max(found.busy ?? 0, n));
       }
       for (const [key,n] of dedicated) { const found = adapter(key); if (found) found.dedicated = n; }
       for (const [key,n] of shared) { const found = adapter(key); if (found) found.shared = n; }
       const gpus = [...adapters.values()];
+      // Memory counters alone leave utilization unknown, not idle.
+      const busy = gpus.flatMap(gpu => gpu.busy === undefined ? [] : [gpu.busy]);
       return { rates: { rx:sum(rx), tx:sum(tx), read:sum(r), write:sum(w) },
-        gpu:gpus.length ? Math.max(...gpus.map(gpu => gpu.busy)) : undefined, gpus };
+        gpu:busy.length ? Math.max(...busy) : undefined, gpus };
     },
     processes() {
-      ranking ??= pdhQuery(['ID Process','% Processor Time','Working Set - Private','IO Read Bytes/sec','IO Write Bytes/sec','Creating Process ID']
+      ranking ??= pdhQuery(['ID Process','% Processor Time','Working Set - Private','IO Read Bytes/sec','IO Write Bytes/sec','Creating Process ID','Elapsed Time']
         .map(name => '\\Process(*)\\'+name));
-      const [ids,cpu,ram,read,write,parents] = ranking.sample();
-      const rows = [...ids].filter(([key,pid]) => pid > 0 && key !== '_Total').map(([key,pid]) =>
-        ({ pid, ppid:parents.get(key), name:key.replace(/#\d+$/,''), ram:ram.get(key), rates:{ cpu:cpu.get(key), gpu:processGpu.get(pid) ?? 0, read:read.get(key), write:write.get(key) } }));
-      const unknown = rows.filter(row => starts.get(row.pid)?.name !== row.name).map(row => row.pid);
-      const created = unknown.length ? readWindowsProcessStarts(unknown) : new Map();
+      const [ids,cpu,ram,read,write,parents,elapsed] = ranking.sample();
+      const now = Date.now();
+      /** @type {Map<number,number>} */
+      const born = new Map();
+      // Without GPU Engine counters per-process GPU is unknown, not zero.
+      const gpuKnown = processGpu.size > 0;
+      const rows = [...ids].filter(([key,pid]) => pid > 0 && key !== '_Total').map(([key,pid]) => {
+        const age = elapsed.get(key);
+        if (age !== undefined) born.set(pid, now-age*1000);
+        return { pid, ppid:parents.get(key), name:key.replace(/#\d+$/,''), ram:ram.get(key),
+          rates:{ cpu:cpu.get(key), gpu:gpuKnown ? processGpu.get(pid) ?? 0 : undefined, read:read.get(key), write:write.get(key) } };
+      });
+      const unknown = new Set(rows.filter(row => {
+        const known = starts.get(row.pid), at = born.get(row.pid);
+        return known?.name !== row.name || known.start === undefined ||
+          (at !== undefined && known.born !== undefined && Math.abs(at-known.born) > 5000);
+      }).map(row => row.pid));
+      const created = unknown.size ? readWindowsProcessStarts([...unknown]) : new Map();
       /** @type {typeof starts} */
       const next = new Map();
       for (const row of rows) {
         const known = starts.get(row.pid);
-        const start = known?.name === row.name ? known.start : created.get(row.pid);
-        next.set(row.pid, { name:row.name, start });
+        const fresh = unknown.has(row.pid) || !known;
+        const start = fresh ? created.get(row.pid) : known.start;
+        next.set(row.pid, { name:row.name, start, born:fresh ? born.get(row.pid) : known.born });
         if (start !== undefined) Object.assign(row, { start });
       }
       starts = next;

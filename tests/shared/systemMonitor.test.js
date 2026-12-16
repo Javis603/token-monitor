@@ -95,6 +95,21 @@ test('several surfaces share a sample, rankings are on demand and publication re
   assert.equal(requests[0].redirect,'error');
   monitor.close();
 });
+test('publication starts when a saved consent becomes active without a preference change',t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const requests=[];
+  const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
+  const monitor=createMonitor(()=>({...config}),async(url,options)=>{
+    requests.push({url,...options}); return Response.json({ok:true});
+  },()=>({sample(){return {...data};},rank(){return {};},stopRanking(){},close(){}}));
+  monitor.configure();
+  t.mock.timers.tick(10000);
+  assert.equal(requests.length,0);
+  config.share=true; // The Hub it consented to is reconnected.
+  t.mock.timers.tick(10000);
+  assert.equal(requests.length,1);
+  monitor.close();
+});
 test('Node Hub isolates authenticated live readings from stats',async(t)=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tm-test-system-'));
   const hub=require('../../src/hub/server').createHub({secret:'test',host:'127.0.0.1',port:0,dataFile:path.join(dir,'hub.json')});

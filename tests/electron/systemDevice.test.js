@@ -48,7 +48,7 @@ test('Linux GPUs are named from the PCI ID database', () => {
   assert.equal(pciName('1002', '744c', database).name, 'AMD Radeon RX 7900 XT/7900 XTX');
   assert.equal(pciName('10de', '2882', database).name, 'NVIDIA GeForce RTX 4060');
   assert.deepEqual(pciName('10de', 'ffff', database), { vendor: 'NVIDIA' });
-  assert.equal(pciName('1af4', '1050', '1af4  Red Hat, Inc.\n\t1050  Virtio 1.0 GPU').name, 'Red Hat Virtio 1.0 GPU');
+  assert.equal(pciName('1af4', '1050', '1af4  Red Hat, Inc.\n# Virtio devices\n\t1050  Virtio 1.0 GPU').name, 'Red Hat Virtio 1.0 GPU');
   assert.deepEqual(pciName('8086', '0001', database), { vendor: undefined });
 });
 

@@ -88,8 +88,18 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     list.scrollTop=0;
     render();
   }
+  // Rendering replaces the controls; keyboard focus moves to the control
+  // with the same role, process or field.
+  const keyed=(node,key)=>{ node.dataset.focus=key; return node; };
   function render() {
     if (!row) return;
+    const focused=root.contains(document.activeElement) ? document.activeElement?.dataset?.focus : undefined;
+    paint();
+    if (focused && !root.contains(document.activeElement)) {
+      root.querySelector('[data-focus="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
+    }
+  }
+  function paint() {
     dirty=false;
     title.textContent=t('processes');
     group.textContent=t('groupApps');
@@ -105,7 +115,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     header.replaceChildren(el('span','',grouped?t('applications'):t('processes')));
     table.classList.toggle('sm-gpu',columns.includes('gpu'));
     for (const f of columns) {
-      const tab=button(f===sort?'sm-sorted':'',caption(f)+(f===sort?' ↓':''),()=>setSort(f));
+      const tab=keyed(button(f===sort?'sm-sorted':'',caption(f)+(f===sort?' ↓':''),()=>setSort(f)),'sort:'+f);
       if (f==='cpu') tab.setAttribute('aria-description','1 CPU = 100%');
       header.append(tab);
     }
@@ -115,9 +125,9 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     const items=[];
     for (const task of visible) {
       const id=identity(task);
-      const line=button('sm-task sm-columns','',()=>{
+      const line=keyed(button('sm-task sm-columns','',()=>{
         selected=on?'':id; child='';whole=false;metric=sort;render();
-      });
+      }),'row:'+id);
       const on=active===task && !whole;
       line.setAttribute('aria-pressed',String(on));
       const name=processName({...task,icon:icons.get(task.root ?? id)});
@@ -132,14 +142,14 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       items.push(line);
     }
     if (!items.length) items.push(el('span','sm-dim',t(query?'noMatch':'waiting')));
-    if (limit<rows.length) items.push(button('sm-option','+ '+t('more'),()=>{limit+=12;render();}));
+    if (limit<rows.length) items.push(keyed(button('sm-option','+ '+t('more'),()=>{limit+=12;render();}),'more'));
     const offset=list.scrollTop;
     list.replaceChildren(...items);
     list.scrollTop=offset;
     updateMeters=null;
     const next=whole?focus(row):active?inspect(active):devicePanel();
     if (whole) {
-      const back=button('sm-option','‹ '+t('deviceInfo'),()=>{whole=false;render();});
+      const back=keyed(button('sm-option','‹ '+t('deviceInfo'),()=>{whole=false;render();}),'back');
       next.querySelector('.sm-title').prepend(back);
     }
     if (container) container.replaceWith(next); else root.append(next);
@@ -217,10 +227,11 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     // Windows and Linux list every adapter; Electron names only the one it renders with.
     const gpus=info.gpus?.map(adapter=>{
       const set=meter('sysGpu',adapter.name);
-      // Integrated adapters reserve little or no VRAM and draw on shared memory.
-      const dedicated=!(adapter.integrated ?? !(adapter.memory>=512*2**20));
       return ()=>{
         const reading=row.gpus?.find(g=>g.id===adapter.id);
+        // Integrated adapters reserve little or no VRAM and draw on shared
+        // memory. Linux reports VRAM alone, so only guess where both exist.
+        const dedicated=!(adapter.integrated ?? (reading?.shared!==undefined && !(adapter.memory>=512*2**20)));
         const used=dedicated?reading?.dedicated:reading?.shared;
         const total=dedicated?adapter.memory:adapter.shared ?? reading?.total;
         const memory=Number.isFinite(used) && total>0
@@ -271,17 +282,17 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     const task=app?.members?.find(r=>identity(r)===child) || app;
     const head=el('div','sm-between');
     head.append(processName({...task,icon:icons.get(task.root ?? identity(task))}));
-    if (task!==app) head.append(button('sm-option','‹ '+app.name,()=>{child='';render();}));
+    if (task!==app) head.append(keyed(button('sm-option','‹ '+app.name,()=>{child='';render();}),'parent'));
     else {
       head.append(el('small','sm-dim',task.members?t('processes')+' · '+task.members.length:'PID '+task.pid));
-      const close=button('sm-option','×',()=>{selected=child='';render();});
+      const close=keyed(button('sm-option','×',()=>{selected=child='';render();}),'close');
       close.ariaLabel=t('deviceInfo');
       head.append(close);
     }
     const line=el('div','sm-between');
     const tabs=el('div','sm-range');
     if (!columns.includes(metric)) metric='cpu';
-    for (const f of columns) tabs.append(button('sm-option '+(f===metric?'on':''),caption(f),()=>{metric=f;render();}));
+    for (const f of columns) tabs.append(keyed(button('sm-option '+(f===metric?'on':''),caption(f),()=>{metric=f;render();}),'metric:'+f));
     panel.style.setProperty('--ink',colors[metric]);
     line.append(el('strong','',fmt(metric,task[metric])),tabs);
     const data=history.points(task,Boolean(task.members),metric,row.at-minutes*60000);
@@ -296,7 +307,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       title.append(el('b','',t('process')),el('span','',caption(metric)));
       const members=el('div','sm-members');
       for (const r of [...task.members].sort(by(metric))) {
-        const item=button('sm-member','',()=>{child=identity(r);render();});
+        const item=keyed(button('sm-member','',()=>{child=identity(r);render();}),'member:'+identity(r));
         item.append(el('span','sm-process-text',r.name),el('small','sm-dim','PID '+r.pid),el('b','',fmt(metric,r[metric])));
         members.append(item);
       }

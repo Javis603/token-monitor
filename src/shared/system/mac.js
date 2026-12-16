@@ -134,6 +134,7 @@ function mac() {
     return times;
   }
   function processes() {
+    // No Metal client at all means the registry is unreadable: GPU is unknown.
     const gpu = gpuTimes();
     const ids = new Int32Array(Math.max(256, list(null, 0)+256));
     const n = Math.min(list(ids, ids.byteLength), ids.length);
@@ -142,7 +143,7 @@ function mac() {
     for (let i=0; i<n; i++) {
       const pid = ids[i];
       if (pid > 0 && !usage(pid, 2, r)) rows.push({ pid, start: Number(r[10]),
-        cpu: Number(r[2]+r[3])*factor, gpuTime: gpu.get(pid) ?? 0, ram: Number(r[9]), read: Number(r[18]), write: Number(r[19]) });
+        cpu: Number(r[2]+r[3])*factor, gpuTime: gpu.size ? gpu.get(pid) ?? 0 : undefined, ram: Number(r[9]), read: Number(r[18]), write: Number(r[19]) });
     }
     return rows;
   }

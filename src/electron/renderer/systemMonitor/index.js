@@ -207,6 +207,7 @@
   }
   function peerCard(id,row,machine,status) {
     const card=button('sm-card sm-peer','',()=>{selected=id;paint();refresh();});
+    card.dataset.key=id;
     card.disabled=!row;
     const head=el('div','sm-peer-head');
     const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
@@ -277,6 +278,7 @@
       panel.select(key);
       paint();refresh();
     });
+    card.dataset.key=key;
     card.setAttribute('aria-pressed',String(active));
     card.style.setProperty('--ink',metrics[key][2]);
     const [,field,,,other,a,b] = metrics[key];
@@ -330,7 +332,7 @@
     if (!id) name.append(el('small','sm-dim',devices().length+' / '+new Set([...machines,...devices()].map(m=>m.deviceId)).size+' '+t('reporting')));
     if (row) name.append(el('small','sm-dim',id===snapshot.local.deviceId?t('local'):new Date(row.at).toLocaleTimeString()));
     const machine=machines.find(m=>m.deviceId===id) || (id===snapshot.local.deviceId && machines.find(m=>m.isLocal));
-    if (row && machine && !machine.stale) {
+    if (machine && !machine.stale) {
       const ai=el('div','sm-activity');
       const active=machine.liveSessions || [];
       if (active[0]?.project) ai.append(el('span','sm-process-text',active[0].project));
@@ -388,7 +390,15 @@
       // keyboard activation must survive a new reading during a press.
       const oldCards = previous.querySelectorAll('button.sm-card');
       const nextCards = body.querySelectorAll('button.sm-card');
-      if (oldCards.length!==nextCards.length) { previous.replaceWith(body); return; }
+      // Fleet cards follow the live CPU ranking. A reorder rebuilds them and
+      // keeps keyboard focus on the same device.
+      const order = cards=>[...cards].map(card=>card.dataset.key).join('\n');
+      if (order(oldCards)!==order(nextCards)) {
+        const focused = previous.contains(document.activeElement) ? document.activeElement?.dataset?.key : undefined;
+        previous.replaceWith(body);
+        if (focused) [...nextCards].find(card=>card.dataset.key===focused)?.focus();
+        return;
+      }
       nextCards.forEach((card,i)=>{
         const old = oldCards[i];
         old.onclick = card.onclick;

@@ -19,7 +19,7 @@ export function parseDesktopEntry(id: string, text: string): DesktopEntry | unde
   }
   const name = keys.get('Name');
   if (!name || keys.get('Type') !== 'Application' || keys.get('Hidden') === 'true') return;
-  return { id, name, icon: keys.get('Icon') || undefined, command: entryCommand(keys.get('TryExec') || keys.get('Exec')),
+  return { id, name, icon: keys.get('Icon') || undefined, command: entryCommand(keys.get('Exec')),
     wmClass: keys.get('StartupWMClass')?.toLowerCase() || undefined };
 }
 
@@ -27,7 +27,7 @@ export function parseDesktopEntry(id: string, text: string): DesktopEntry | unde
 // `flatpak run --command=` launchers to the sandboxed command.
 export function entryCommand(exec: string | undefined) {
   if (!exec) return;
-  const words = exec.match(/"(?:\\.|[^"])*"|\S+/g)?.map(word => word.replace(/^"|"$/g, '')) || [];
+  const words = exec.match(/"(?:\\.|[^"\\])*"|\S+/g)?.map(word => word.replace(/^"|"$/g, '')) || [];
   let index = 0;
   if (path.basename(words[0] || '') === 'env') {
     index++;
@@ -43,7 +43,7 @@ export function entryCommand(exec: string | undefined) {
 
 function dataDirs(env: NodeJS.ProcessEnv, home: string) {
   const user = env.XDG_DATA_HOME || path.join(home, '.local/share');
-  const system = (env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':').filter(Boolean);
+  const system = (env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(path.delimiter).filter(Boolean);
   return [...new Set([user, ...system, path.join(home, '.local/share/flatpak/exports/share'),
     '/var/lib/flatpak/exports/share', '/var/lib/snapd/desktop'])];
 }
@@ -60,7 +60,7 @@ export function desktopIndex({ env = process.env, home = os.homedir() } = {}) {
     let files: string[];
     try { files = fs.readdirSync(root, { recursive: true }).map(String).filter(file => file.endsWith('.desktop')); } catch { continue; }
     for (const file of files) {
-      const id = file.replaceAll('/', '-').slice(0, -'.desktop'.length);
+      const id = file.replaceAll(path.sep, '-').slice(0, -'.desktop'.length);
       if (seen.has(id)) continue;
       seen.add(id);
       let entry;
@@ -86,7 +86,7 @@ export function iconFile(icon: string, { env = process.env, home = os.homedir() 
   const themes = [path.join(home, '.local/share/icons'), path.join(home, '.icons'),
     ...dataDirs(env, home).map(dir => path.join(dir, 'icons'))];
   for (const base of themes) {
-    for (const size of ['256x256', '128x128', '96x96', '64x64', '48x48', 'scalable']) {
+    for (const size of ['256x256', '128x128', '96x96', '64x64', '48x48', 'scalable', '32x32']) {
       for (const extension of size === 'scalable' ? ['svg'] : ['png']) {
         const file = path.join(base, 'hicolor', size, 'apps', icon + '.' + extension);
         if (fs.existsSync(file)) return file;

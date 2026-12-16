@@ -100,19 +100,20 @@ export function appleSensors() {
     if (failed) return;
     try {
       if (!temperatureKeys) {
-        temperatureKeys = [];
-        if (smc(port[0], {key:fourcc('#KEY'), command:5, size:4})) {
-          const total = Math.min(reply.readUInt32BE(48), 16384);
-          for (let index = 0; index < total && temperatureKeys.length < 256; index++) {
-            if (!smc(port[0], {index, command:8})) continue;
-            const found = reply.readUInt32LE(0);
-            const prefix = String.fromCharCode(found >>> 24, (found >>> 16) & 255, (found >>> 8) & 255);
-            if (prefix !== 'Tp0' && prefix !== 'Te0' && !prefix.startsWith('Tg')) continue;
-            if (smc(port[0], {key:found, command:9}) && reply.readUInt32LE(32) === fourcc('flt ') && reply.readUInt32LE(28) === 4) {
-              temperatureKeys.push(found);
-            }
+        // A failed key count is retried on the next reading.
+        if (!smc(port[0], {key:fourcc('#KEY'), command:5, size:4})) return;
+        const keys: number[] = [];
+        const total = Math.min(reply.readUInt32BE(48), 16384);
+        for (let index = 0; index < total && keys.length < 256; index++) {
+          if (!smc(port[0], {index, command:8})) continue;
+          const found = reply.readUInt32LE(0);
+          const prefix = String.fromCharCode(found >>> 24, (found >>> 16) & 255, (found >>> 8) & 255);
+          if (prefix !== 'Tp0' && prefix !== 'Te0' && !prefix.startsWith('Tg')) continue;
+          if (smc(port[0], {key:found, command:9}) && reply.readUInt32LE(32) === fourcc('flt ') && reply.readUInt32LE(28) === 4) {
+            keys.push(found);
           }
         }
+        temperatureKeys = keys;
       }
       const sum = [0, 0], samplesTaken = [0, 0];
       for (const found of temperatureKeys) {
@@ -223,11 +224,21 @@ export function appleSensors() {
   let cores: number[] | undefined;
   // Fills [performance cores, efficiency cores, GPU cores, CPU °C, GPU °C,
   // CPU W, GPU W, performance GHz, efficiency GHz]; NaN marks an unavailable value.
-  return (out: Float64Array) => {
+  const reading = (out: Float64Array) => {
     cores ??= [sysctlInt('hw.perflevel0.physicalcpu'), sysctlInt('hw.perflevel1.physicalcpu'), gpuCores()];
     out.set(cores, 0);
     temperatures(out);
     power(out);
     frequencies(out);
   };
+  // The worker ends with the Dashboard, but the process lives on.
+  function dispose() {
+    for (const source of [energy, states?.source]) {
+      if (!source) continue;
+      for (const owned of [source.previous, source.channels, source.subscription]) if (owned) release(owned);
+    }
+    for (const owned of keys.values()) if (owned) release(owned);
+    keys.clear();
+  }
+  return Object.assign(reading, {dispose});
 }
