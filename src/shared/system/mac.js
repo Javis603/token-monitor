@@ -30,6 +30,12 @@ function mac() {
   const dict = cf.func('ulong CFDictionaryGetTypeID()')();
   const numeric = cf.func('ulong CFNumberGetTypeID()')();
   const number = cf.func('bool CFNumberGetValue(void*, int, void*)');
+  const childIterator = io.func('int IORegistryEntryGetChildIterator(uint, const char*, uint*)');
+  const text = cf.func('bool CFStringGetCString(void*, void*, long, uint)');
+  const length = cf.func('long CFArrayGetCount(void*)');
+  const at = cf.func('void* CFArrayGetValueAtIndex(void*, long)');
+  const stringType = cf.func('ulong CFStringGetTypeID()')();
+  const arrayType = cf.func('ulong CFArrayGetTypeID()')();
   /** @param {string} kind @param {string} group @param {string[]} names */
   function values(kind, group, names) {
     const it = new Uint32Array(1);
@@ -84,7 +90,51 @@ function mac() {
     }
     return { ram, rx, tx };
   }
+  // GPU time per process, as Activity Monitor and Stats read it: each Metal
+  // client of an accelerator names its creating PID and accumulates GPU time.
+  function gpuTimes() {
+    /** @type {Map<number,number>} */
+    const times = new Map();
+    const it = new Uint32Array(1), clients = new Uint32Array(1);
+    const match = matching('IOAccelerator');
+    if (!match || services(0, match, it)) return times;
+    const keys = ['IOUserClientCreator', 'AppUsage', 'accumulatedGPUTime'].map(s => key(null, s, 0x08000100));
+    const label = Buffer.alloc(64), value = new Float64Array(1);
+    try {
+      for (let accelerator; (accelerator = next(it[0]));) {
+        try {
+          if (childIterator(accelerator, 'IOService', clients)) continue;
+          try {
+            for (let client; (client = next(clients[0]));) {
+              try {
+                const creator = property(client, keys[0], null, 0);
+                if (!creator) continue;
+                let pid = 0;
+                try {
+                  if (type(creator) === stringType && text(creator, label, label.length, 0x08000100)) {
+                    pid = Number(label.toString('utf8', 0, label.indexOf(0)).match(/^pid (\d+),/)?.[1]);
+                  }
+                } finally { free(creator); }
+                const usage = pid ? property(client, keys[1], null, 0) : null;
+                if (!usage) continue;
+                try {
+                  if (type(usage) !== arrayType) continue;
+                  for (let i = 0, n = length(usage); i < n; i++) {
+                    const queue = at(usage, i);
+                    const time = queue && type(queue) === dict ? get(queue, keys[2]) : null;
+                    if (time && type(time) === numeric && number(time, 13, value)) times.set(pid, (times.get(pid) || 0) + value[0]);
+                  }
+                } finally { free(usage); }
+              } finally { release(client); }
+            }
+          } finally { release(clients[0]); }
+        } finally { release(accelerator); }
+      }
+    } finally { keys.forEach(k => free(k)); release(it[0]); }
+    return times;
+  }
   function processes() {
+    const gpu = gpuTimes();
     const ids = new Int32Array(Math.max(256, list(null, 0)+256));
     const n = Math.min(list(ids, ids.byteLength), ids.length);
     const r = new BigUint64Array(20); // rusage_info_v2
@@ -92,7 +142,7 @@ function mac() {
     for (let i=0; i<n; i++) {
       const pid = ids[i];
       if (pid > 0 && !usage(pid, 2, r)) rows.push({ pid, start: Number(r[10]),
-        cpu: Number(r[2]+r[3])*factor, ram: Number(r[9]), read: Number(r[18]), write: Number(r[19]) });
+        cpu: Number(r[2]+r[3])*factor, gpuTime: gpu.get(pid) ?? 0, ram: Number(r[9]), read: Number(r[18]), write: Number(r[19]) });
     }
     return rows;
   }

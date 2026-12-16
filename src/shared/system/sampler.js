@@ -1,10 +1,10 @@
 // @ts-check
 'use strict';
 const os = require('node:os');
-/** @typedef {{rx?:number,tx?:number,read?:number,write?:number,cpu?:number}} Counts */
+/** @typedef {{rx?:number,tx?:number,read?:number,write?:number,cpu?:number,gpu?:number}} Counts */
 /** @typedef {{id:string,busy?:number,dedicated?:number,shared?:number,total?:number}} Gpu */
 /** @typedef {Counts & {ram?:number,gpu?:number,gpus?:Gpu[],rates?:Counts}} Raw */
-/** @typedef {Raw & {pid:number,start?:number,ppid?:number,name?:string}} Task */
+/** @typedef {Raw & {pid:number,start?:number,ppid?:number,name?:string,gpuTime?:number}} Task */
 /** @typedef {{counters:()=>Raw, io?:()=>Raw, processes?:()=>Task[],label?:(pid:number)=>string,close?:()=>void,stopRanking?:()=>void}} Source */
 /** @param {number|undefined} n @param {number|undefined} before @param {number} ms */
 function rate(n,before,ms) {
@@ -64,7 +64,10 @@ function createSampler(source = platform()) {
       const prev = old?.start === task.start ? old : undefined;
       next.set(task.pid,task);
       const cpu = rate(task.cpu,prev?.cpu,now-lastRank);
+      // GPU time is cumulative nanoseconds where the OS has no rate.
+      const gpu = rate(task.gpuTime,prev?.gpuTime,now-lastRank);
       return { pid:task.pid,ppid:task.ppid,start:task.start,name:task.name,ram:task.ram,cpu:task.rates?.cpu ?? (cpu == null ? null : cpu/10),
+        gpu:task.rates?.gpu ?? (gpu == null ? null : Math.min(100,gpu/1e7)),
         read:task.rates?.read ?? rate(task.read,prev?.read,now-lastRank),
         write:task.rates?.write ?? rate(task.write,prev?.write,now-lastRank) };
     });

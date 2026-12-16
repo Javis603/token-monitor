@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { linuxSensors, windowsSensors, type HostSensors } from './hostSensors.mts';
 
 export function sensorValues(values: Float64Array) {
   const [fast, efficient, gpu, cpuTemp, gpuTemp, cpuPower, gpuPower, fastGHz, efficientGHz] = values;
@@ -17,6 +18,7 @@ export function sensorValues(values: Float64Array) {
 // switching tabs or pausing needs no timer or separate subscription loop. The
 // worker exits when the Dashboard stops reading.
 export function sensorReader() {
+  if (process.platform === 'win32' || process.platform === 'linux') return hostSensorReader();
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return () => null;
   let sample: ReturnType<typeof sensorValues> | null = null;
   let started = -Infinity;
@@ -52,6 +54,27 @@ export function sensorReader() {
     }
     clearTimeout(idle);
     if (worker) idle = setTimeout(stop, 15000).unref();
+    return sample;
+  };
+}
+
+// Windows and Linux sensors are a few counter and sysfs reads, cheap enough for
+// the main process at the same cadence. Windows releases its PDH query when the
+// Dashboard stops reading.
+function hostSensorReader() {
+  const windows = process.platform === 'win32' ? windowsSensors() : null;
+  let sample: HostSensors | null = null;
+  let started = -Infinity;
+  let failed = false;
+  let idle: NodeJS.Timeout | undefined;
+  return () => {
+    const now = performance.now();
+    if (!failed && now - started >= 2850) {
+      started = now;
+      try { sample = windows ? windows.read() : linuxSensors(); } catch { failed = true; sample = null; }
+    }
+    clearTimeout(idle);
+    if (windows) idle = setTimeout(() => { windows.close(); started = -Infinity; }, 15000).unref();
     return sample;
   };
 }

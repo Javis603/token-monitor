@@ -15,6 +15,7 @@
 .sm-table .sm-between {justify-content:flex-start}
 .sm-table .sm-list-frame {--row:40px}
 .sm-columns {display:grid;grid-template-columns:minmax(0,1fr) 12% 17% 16% 16%;gap:2px;align-items:center;width:100%;text-align:right;padding:0 6px;font-size:12px;min-height:28px}
+.sm-gpu .sm-columns {grid-template-columns:minmax(0,1fr) 10% 10% 15% 14% 14%}
 .sm-columns > :first-child {text-align:left}
 #systemPane .sm-columns button {text-align:right;background:transparent;padding:4px;border:0;color:var(--muted)}
 #systemPane .sm-columns button.sm-sorted {color:var(--rank)}

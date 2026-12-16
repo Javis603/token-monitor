@@ -5,8 +5,10 @@
 window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,selectMetric,chartTip,icon,label,metrics,readDevice}) {
   const {identity,fields,create}=window.SystemProcessHistory;
   const history=create();
-  const colors={cpu:'#71dfbd',ram:'#b69afa',read:'#ffb072',write:'#ee91c9'};
-  const caption=f=>f==='cpu'?'CPU':f==='ram'?'RAM':t(f);
+  const colors={cpu:'#71dfbd',gpu:'#7fbaff',ram:'#b69afa',read:'#ffb072',write:'#ee91c9'};
+  const caption=f=>f==='cpu'?'CPU':f==='gpu'?'GPU':f==='ram'?'RAM':t(f);
+  // GPU appears only where the OS reports it per process.
+  let columns=fields.filter(f=>f!=='gpu');
   let processes=[],apps=[],revision,requestedIcons=[],icons=new Map();
   let grouped=true,sort='cpu',metric='cpu',selected='',child='',whole=false,query='',limit=12;
   let row,minutes,container,dirty=true;
@@ -66,6 +68,9 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
         }
         apps.push(app);
       }
+      for (const app of apps) if (app.gpu>100) app.gpu=100;
+      columns=fields.filter(f=>f!=='gpu' || processes.some(task=>task.gpu!=null));
+      if (!columns.includes(sort)) sort=metric='cpu';
       history.record(next.local.at,processes,apps);
       dirty=true;
     }
@@ -98,7 +103,8 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     group.setAttribute('aria-pressed',String(grouped));
     group.classList.toggle('on',grouped);
     header.replaceChildren(el('span','',grouped?t('applications'):t('processes')));
-    for (const f of fields) {
+    table.classList.toggle('sm-gpu',columns.includes('gpu'));
+    for (const f of columns) {
       const tab=button(f===sort?'sm-sorted':'',caption(f)+(f===sort?' ↓':''),()=>setSort(f));
       if (f==='cpu') tab.setAttribute('aria-description','1 CPU = 100%');
       header.append(tab);
@@ -118,7 +124,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       if (task.members?.length>1) name.append(el('small','sm-dim','×'+task.members.length));
       if (!grouped) name.append(el('small','sm-dim',task.pid));
       line.append(name);
-      for (const f of fields) {
+      for (const f of columns) {
         const cell=el('span',f===sort?'sm-sorted':'',fmt(f,task[f]));
         if (f===sort) cell.style.setProperty('--load',(rows[0][f]>0?100*task[f]/rows[0][f]:0)+'%');
         line.append(cell);
@@ -199,7 +205,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
         const idle=Number.isFinite(row[field])?t('idle')+' '+(100-Math.round(row[field]))+'%':'';
         const clocks=field==='cpu' && sensors?.fastGHz && sensors.efficientGHz
           ? sensors.fast+' × '+sensors.fastGHz.toFixed(2)+' GHz · '+sensors.efficient+' × '+sensors.efficientGHz.toFixed(2)+' GHz'
-          : cores;
+          : field==='cpu' && sensors?.cpuGHz ? cores+' · '+sensors.cpuGHz.toFixed(2)+' GHz' : cores;
         set(row[field],[clocks,power].filter(Boolean).join(' · '),idle);
       };
     }
@@ -220,7 +226,14 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
         const memory=Number.isFinite(used) && total>0
           ? t(dedicated?'gpuMemory':'sharedGpuMemory')+' '+fmt('ram',used)+' / '+fmt('ram',total) : '';
         const idle=Number.isFinite(reading?.busy)?t('idle')+' '+(100-Math.round(reading.busy))+'%':'';
-        set(reading?.busy,memory,idle);
+        // A sleeping discrete GPU keeps a stale temperature, so say it sleeps.
+        const sensor=sensors?.gpus?.find(g=>g.id===adapter.id);
+        const readings=sensor?.asleep ? [t('asleep')] : [
+          Number.isFinite(sensor?.temp) && Math.round(sensor.temp)+' °C',
+          sensor?.mhz && Math.round(sensor.mhz)+' MHz',
+          sensor?.fan && sensor.fan+' RPM',
+          Number.isFinite(sensor?.power) && sensor.power.toFixed(1)+' W'];
+        set(reading?.busy,[memory,...readings].filter(Boolean).join(' · '),idle);
       };
     });
     const gpu=gpus ? ()=>gpus.forEach(update=>update()) : info.gpu || Number.isFinite(row.gpu)
@@ -267,7 +280,8 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     }
     const line=el('div','sm-between');
     const tabs=el('div','sm-range');
-    for (const f of fields) tabs.append(button('sm-option '+(f===metric?'on':''),caption(f),()=>{metric=f;render();}));
+    if (!columns.includes(metric)) metric='cpu';
+    for (const f of columns) tabs.append(button('sm-option '+(f===metric?'on':''),caption(f),()=>{metric=f;render();}));
     panel.style.setProperty('--ink',colors[metric]);
     line.append(el('strong','',fmt(metric,task[metric])),tabs);
     const data=history.points(task,Boolean(task.members),metric,row.at-minutes*60000);
@@ -291,7 +305,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       if (offset) queueMicrotask(()=>{members.scrollTop=offset;});
     } else {
       const summary=el('div','sm-inspect-data');
-      for (const f of fields) {
+      for (const f of columns) {
         const cell=el('div','sm-dim',caption(f));
         cell.append(el('b','',fmt(f,task[f])));
         summary.append(cell);

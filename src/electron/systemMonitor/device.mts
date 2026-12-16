@@ -78,9 +78,10 @@ async function adapters(platform = process.platform): Promise<Adapter[] | undefi
 export function deviceReader(app: Electron.App) {
   async function hardware() {
     const cpus = os.cpus();
-    const [graphics, release, gpus] = await Promise.all([
-      app.getGPUInfo('complete').catch(() => ({})), systemRelease(), adapters()
-    ]);
+    const [release, gpus] = await Promise.all([systemRelease(), adapters()]);
+    // Complete GPU info briefly wakes a sleeping discrete GPU on hybrid
+    // laptops. It is only needed where the adapter list is unavailable.
+    const graphics = gpus?.length ? {} : await app.getGPUInfo('complete').catch(() => ({}));
     return {
       ...graphicsDetails(graphics as Graphics), ...release,
       ...(gpus?.length ? {gpus} : {}),

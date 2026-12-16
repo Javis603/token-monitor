@@ -29,6 +29,40 @@ test('monitor deltas, unavailable hardware and reused PIDs', () => {
   assert.equal(rate(3,8,1000),null);
   assert.equal(rate(20,10,0),null);
 });
+test('per-process GPU comes from OS rates or cumulative GPU time', () => {
+  let n=0;
+  const sampler = createSampler({
+    counters:()=>({}),
+    processes:()=>[{pid:3,start:1,gpuTime:n*4e8,name:'metal'},{pid:4,start:1,rates:{gpu:37},name:'pdh'},{pid:5,start:1,name:'none'}]
+  });
+  sampler.rank(1000);
+  assert.equal(sampler.processList()[0].gpu,null); // No baseline yet.
+  n=1;
+  sampler.rank(3000);
+  const [metal,pdh,none] = sampler.processList();
+  assert.equal(metal.gpu,20); // 0.4 s of GPU time over 2 s.
+  assert.equal(pdh.gpu,37);
+  assert.equal(none.gpu,null);
+  n=20;
+  sampler.rank(4000);
+  assert.equal(sampler.processList()[0].gpu,100); // Parallel queues cannot exceed the whole GPU.
+});
+
+test('DRM fdinfo engines become per-process busy shares', () => {
+  const { parseDrmFdinfo, engineBusy } = require('../../src/shared/system/linux');
+  const info = parseDrmFdinfo(['pos:\t0','drm-driver:\ti915','drm-pdev:\t0000:00:02.0','drm-client-id:\t7',
+    'drm-engine-render:\t1000000000 ns','drm-engine-video:\t0 ns','drm-engine-capacity-video:\t2'].join('\n'));
+  assert.equal(info?.client,'0000:00:02.0/7');
+  assert.deepEqual(Object.fromEntries(info?.engines ?? []),{render:{capacity:1,ns:1e9},video:{capacity:2,ns:0}});
+  assert.equal(engineBusy({ns:1.5e9,capacity:1},{ns:1e9,capacity:1},1000),50);
+  assert.equal(engineBusy({ns:1e9,capacity:2},{ns:0,capacity:2},1000),50);
+  // Xe reports busy and total cycles instead of time.
+  const xe = parseDrmFdinfo('drm-client-id: 3\ndrm-cycles-rcs: 300\ndrm-total-cycles-rcs: 1000\n');
+  assert.equal(engineBusy({cycles:600,total:2000,capacity:1},xe?.engines.get('rcs'),2000),30);
+  assert.equal(engineBusy({ns:5,capacity:1},undefined,1000),undefined);
+  assert.equal(parseDrmFdinfo('pos: 0\nflags: 02\n'),undefined);
+});
+
 test('Hub bounds live data, clears stale samples and never retains process fields',()=>{
   const store = createReadings();
   assert.equal(store.put({...data,top:[{name:'private'}],at:-1},0),true);

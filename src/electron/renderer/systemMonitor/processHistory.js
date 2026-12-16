@@ -1,14 +1,15 @@
 // @ts-check
 'use strict';
 
-// Dashboard only. Keep four numbers per sample, sharing the time axis between
+// Dashboard only. Keep one number per field and sample, sharing the time axis between
 // all rows. A missing revision is a gap, never a continuation of the last rate.
 (function () {
-  /** @typedef {'cpu'|'ram'|'read'|'write'} Field */
-  /** @typedef {Record<Field,number|null|undefined> & {name:string,pid:number,start?:number}} Process */
+  /** @typedef {'cpu'|'gpu'|'ram'|'read'|'write'} Field */
+  /** @typedef {Partial<Record<Field,number|null>> & {name:string,pid:number,start?:number}} Process */
   const capacity = 320; // 15 minutes at the sampler's minimum 2850 ms interval.
   /** @type {Field[]} */
-  const fields = ['cpu','ram','read','write'];
+  const fields = ['cpu','gpu','ram','read','write'];
+  const width = fields.length;
   /** @param {Process} task */
   const identity = task => task.pid+'-'+(task.start ?? task.name);
 
@@ -25,15 +26,15 @@
         for (const task of list) {
           const key=prefix+identity(task);
           let track=tracks.get(key);
-          if (!track) track={values:new Float32Array(16*4),since:index};
+          if (!track) track={values:new Float32Array(16*width),since:index};
           const n=index-track.since;
-          if (n*4===track.values.length && n<capacity) {
-            const larger=new Float32Array(Math.min(capacity,n*2)*4);
+          if (n*width===track.values.length && n<capacity) {
+            const larger=new Float32Array(Math.min(capacity,n*2)*width);
             larger.set(track.values);
             track.values=larger;
           }
-          const offset=n%capacity*4;
-          for (let j=0;j<4;j++) track.values[offset+j]=task[fields[j]] ?? NaN;
+          const offset=n%capacity*width;
+          for (let j=0;j<width;j++) track.values[offset+j]=task[fields[j]] ?? NaN;
           next.set(key,track);
         }
       }
@@ -47,7 +48,7 @@
       const result=[];
       if (track) for (let i=Math.max(track.since,index-capacity);i<index;i++) {
         const at=times[i%capacity];
-        if (at>=since) result.push({at,value:track.values[(i-track.since)%capacity*4+column]});
+        if (at>=since) result.push({at,value:track.values[(i-track.since)%capacity*width+column]});
       }
       return result;
     }

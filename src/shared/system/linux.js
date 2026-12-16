@@ -5,7 +5,80 @@ const fs = require('node:fs');
 function read(path) {
   try { return fs.readFileSync(path,'utf8').trim(); } catch { return ''; }
 }
+/** @typedef {{ns?:number,cycles?:number,total?:number,capacity:number}} Engine */
+// DRM per-client usage (Documentation/gpu/drm-usage-stats.rst): busy time in
+// nanoseconds, or busy and total cycles, for each engine class.
+/** @param {string} text */
+function parseDrmFdinfo(text) {
+  /** @type {Map<string,Engine>} */
+  const engines = new Map();
+  let client = '', device = '';
+  /** @param {string} name */
+  const engine = name => { let e = engines.get(name); if (!e) engines.set(name, e = {capacity:1}); return e; };
+  for (const line of text.split('\n')) {
+    const match = line.match(/^(drm-[\w-]+):\s*(\S+)/);
+    if (!match) continue;
+    const [, key, value] = match;
+    if (key === 'drm-client-id') client = value;
+    else if (key === 'drm-pdev') device = value;
+    else if (key.startsWith('drm-engine-capacity-')) engine(key.slice(20)).capacity = Number(value) || 1;
+    else if (key.startsWith('drm-engine-')) engine(key.slice(11)).ns = Number(value);
+    else if (key.startsWith('drm-total-cycles-')) engine(key.slice(17)).total = Number(value);
+    else if (key.startsWith('drm-cycles-')) engine(key.slice(11)).cycles = Number(value);
+  }
+  return client && engines.size ? {client:device+'/'+client, engines} : undefined;
+}
+/** @param {Engine} now @param {Engine|undefined} before @param {number} ms */
+function engineBusy(now, before, ms) {
+  if (!before) return undefined;
+  const share = now.cycles !== undefined && now.total !== undefined && before.cycles !== undefined && before.total !== undefined
+    ? (now.total > before.total ? (now.cycles-before.cycles)/(now.total-before.total) : undefined)
+    : now.ns !== undefined && before.ns !== undefined && ms > 0 ? (now.ns-before.ns)/(ms*1e6) : undefined;
+  return share === undefined || share < 0 ? undefined : Math.min(100, 100*share/now.capacity);
+}
 function linux() {
+  /** @type {Map<string,Engine>} */
+  let clients = new Map();
+  let clientsAt = 0;
+  // Only the user's own processes expose their file descriptors. A process is
+  // as busy as its busiest engine class; a shared client counts once.
+  /** @param {string[]} ids */
+  function gpuUsage(ids) {
+    const now = performance.now(), ms = now-clientsAt;
+    /** @type {Map<string,Engine>} */
+    const next = new Map();
+    /** @type {Map<number,number>} */
+    const usage = new Map();
+    const seen = new Set();
+    for (const id of ids) {
+      let fds;
+      try { fds = fs.readdirSync('/proc/'+id+'/fd'); } catch { continue; }
+      /** @type {Map<string,number>} */
+      const engines = new Map();
+      let pending = false;
+      for (const fd of fds) {
+        let target;
+        try { target = fs.readlinkSync('/proc/'+id+'/fd/'+fd); } catch { continue; }
+        if (!target.startsWith('/dev/dri/')) continue;
+        const info = parseDrmFdinfo(read('/proc/'+id+'/fdinfo/'+fd));
+        if (!info || seen.has(info.client)) continue;
+        seen.add(info.client);
+        for (const [name, engine] of info.engines) {
+          const key = info.client+'/'+name;
+          next.set(key, engine);
+          const busy = engineBusy(engine, clients.get(key), ms);
+          if (busy !== undefined) engines.set(name, (engines.get(name) || 0)+busy);
+          else pending = true;
+        }
+      }
+      // A client first seen this round has no baseline yet.
+      if (!pending || engines.size) usage.set(+id, Math.min(100, Math.max(0, ...engines.values())));
+    }
+    clients = next; clientsAt = now;
+    // Without any DRM client exposing usage, per-process GPU is unknown.
+    return seen.size ? usage : new Map();
+  }
+
   const ticks = Number(require('koffi').load(null).func('long sysconf(int)')(2)); // _SC_CLK_TCK
   function counters() {
     const available = read('/proc/meminfo').match(/MemAvailable:\s+(\d+)/);
@@ -36,6 +109,8 @@ function linux() {
       const value = (/** @type {string} */ file) => { const text = read(device+file); return text ? Number(text) : undefined; };
       let id = card;
       try { id = require('node:path').basename(fs.realpathSync(device)); } catch { /* Virtual devices keep the card name. */ }
+      // Some drivers resume a runtime-suspended GPU to answer these reads.
+      if (read(device+'power/runtime_status') === 'suspended') { gpus.push({ id, busy:0 }); continue; }
       const busy = value('gpu_busy_percent'), dedicated = value('mem_info_vram_used'), total = value('mem_info_vram_total');
       if (busy !== undefined || dedicated !== undefined) gpus.push({ id, busy, dedicated, total });
     }
@@ -45,8 +120,9 @@ function linux() {
   }
   function processes() {
     const rows = [];
-    for (const id of fs.readdirSync('/proc')) {
-      if (!/^\d+$/.test(id)) continue;
+    const ids = fs.readdirSync('/proc').filter(id => /^\d+$/.test(id));
+    const gpu = gpuUsage(ids);
+    for (const id of ids) {
       const base = '/proc/'+id;
       const stat = read(base+'/stat');
       const end = stat.lastIndexOf(')');
@@ -55,11 +131,11 @@ function linux() {
       const bytes = read(base+'/io');
       const rss = read(base+'/status').match(/VmRSS:\s+(\d+)/);
       rows.push({ pid:+id, ppid:+v[1], name:stat.slice(stat.indexOf('(')+1,end), start:+v[19],
-        cpu:(+v[11]+ +v[12])*1000/ticks, ram:rss ? +rss[1]*1024 : undefined,
+        cpu:(+v[11]+ +v[12])*1000/ticks, ram:rss ? +rss[1]*1024 : undefined, rates:{gpu:gpu.get(+id)},
         read:Number(bytes.match(/^read_bytes: (\d+)/m)?.[1]), write:Number(bytes.match(/^write_bytes: (\d+)/m)?.[1]) });
     }
     return rows;
   }
   return { counters, processes, io };
 }
-module.exports = { linux };
+module.exports = { linux, parseDrmFdinfo, engineBusy };

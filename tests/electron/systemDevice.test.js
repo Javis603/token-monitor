@@ -51,3 +51,39 @@ test('Linux GPUs are named from the PCI ID database', () => {
   assert.equal(pciName('1af4', '1050', '1af4  Red Hat, Inc.\n\t1050  Virtio 1.0 GPU').name, 'Red Hat Virtio 1.0 GPU');
   assert.deepEqual(pciName('8086', '0001', database), { vendor: undefined });
 });
+
+test('Linux sensors read package temperature, clocks and awake GPUs only', (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { linuxSensors } = require('../../src/electron/systemMonitor/hostSensors.mts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sysfs-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  /** @param {string} file @param {string} value */
+  const write = (file, value) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), value + '\n');
+  };
+  write('class/hwmon/hwmon0/name', 'coretemp');
+  write('class/hwmon/hwmon0/temp1_label', 'Package id 0');
+  write('class/hwmon/hwmon0/temp1_input', '61000');
+  write('class/hwmon/hwmon0/temp2_label', 'Core 0');
+  write('class/hwmon/hwmon0/temp2_input', '90000');
+  write('class/hwmon/hwmon1/name', 'nvme');
+  write('class/hwmon/hwmon1/temp1_input', '40000');
+  write('devices/system/cpu/cpu0/cpufreq/scaling_cur_freq', '2000000');
+  write('devices/system/cpu/cpu1/cpufreq/scaling_cur_freq', '3000000');
+  write('class/drm/card0/device/power/runtime_status', 'active');
+  write('class/drm/card0/device/hwmon/hwmon5/temp1_input', '55000');
+  write('class/drm/card0/device/hwmon/hwmon5/power1_average', '23500000');
+  write('class/drm/card0/device/hwmon/hwmon5/fan1_input', '0');
+  write('class/drm/card1/device/power/runtime_status', 'suspended');
+  write('class/drm/card1/device/hwmon/hwmon6/temp1_input', '33000');
+  const sensors = linuxSensors(root);
+  assert.equal(sensors.cpuTemp, 61);
+  assert.equal(sensors.cpuGHz, 2.5);
+  assert.equal(sensors.cpuPower, null);
+  assert.deepEqual(sensors.gpus, [
+    { id: 'device', temp: 55, power: 23.5, fan: undefined, mhz: undefined },
+    { id: 'device', asleep: true }
+  ]);
+  assert.equal(sensors.gpuTemp, 55);
+});
