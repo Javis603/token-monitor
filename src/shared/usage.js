@@ -788,7 +788,9 @@ const sessionsWithLiveSource = new WeakSet();
 
 // `now` judges live-activity observations, which a future peer clock must not
 // set; it defaults to the wall clock.
-function mergeSession(target, source, now) {
+function mergeSession(target, source, now, conflictKeys, key) {
+  const wasConflicted = Boolean(conflictKeys)
+    && (conflictingT3Identities.has(target) || conflictingSessionEntries.has(target));
   mergeSessionModelComponents(target, source);
   const sourceTokens = Math.max(0, Math.round(asNumber(source.totalTokens)));
   target.totalTokens += sourceTokens;
@@ -889,6 +891,16 @@ function mergeSession(target, source, now) {
   applyNativeSessionId(target, source);
   applyT3ThreadId(target, source);
   applySessionEntry(target, source);
+  // A conflicting verified identity or entry is reportable state, not just an
+  // object-local marker: sequential merges rebuild rows and lose the marker,
+  // so a caller collecting conflict keys still sees the disagreement that
+  // survived into this row. Only a conflict this merge created is recorded —
+  // a marker left on a shared row by an earlier merge says nothing about the
+  // sources joined here.
+  if (conflictKeys && key && !wasConflicted
+    && (conflictingT3Identities.has(target) || conflictingSessionEntries.has(target))) {
+    conflictKeys.add(key);
+  }
   if (!target.parentSessionId && source.parentSessionId) {
     applyParentLink(target, source);
   }
@@ -918,12 +930,23 @@ function mergeSession(target, source, now) {
   return target;
 }
 
-function addSession(period, session, now) {
+function addSession(period, session, now, conflictKeys) {
   if (!session?.client || !session?.sessionId || isReasonixSyntheticSession(session)) return;
   const key = sessionKey(session.client, session.sessionId);
   if (isReasonixSyntheticSession(session, key)) return;
   if (!period.sessions[key]) period.sessions[key] = emptySession(session.client, session.sessionId);
-  mergeSession(period.sessions[key], session, now);
+  const target = period.sessions[key];
+  const wasConflicted = Boolean(conflictKeys)
+    && (conflictingT3Identities.has(target) || conflictingSessionEntries.has(target));
+  mergeSession(target, session, now, conflictKeys, key);
+  // A conflict this merge created leaves an object-local marker on the row.
+  // The marker must not ride a shared row into later merges — it would keep
+  // deleting entries there regardless of their sources — so the slot takes a
+  // clean clone of the merged (entry-less) state instead.
+  if (conflictKeys && !wasConflicted
+    && (conflictingT3Identities.has(target) || conflictingSessionEntries.has(target))) {
+    period.sessions[key] = cloneSessionForMerge(target);
+  }
 }
 
 function sessionFromRow(row) {
@@ -2037,7 +2060,7 @@ function aggregateHistory(devices, options = {}) {
 // Adds every numeric field and nested map of `source` into `target` (an
 // emptyPeriod()-shaped object). Shared by device aggregation and the WSL merge so
 // the two never diverge on which period fields exist.
-function addPeriodInto(target, source, copyNormalizedSessions = false) {
+function addPeriodInto(target, source, copyNormalizedSessions = false, conflictKeys = null) {
   target.capabilities.tokenComponents = target.capabilities.tokenComponents === true
     && source.capabilities?.tokenComponents === true;
   target.capabilities.throughput = target.capabilities.throughput === true
@@ -2097,9 +2120,15 @@ function addPeriodInto(target, source, copyNormalizedSessions = false) {
     for (const [key, session] of Object.entries(source.sessions)) {
       const existing = target.sessions[key];
       if (existing) {
-        mergeSession(existing, session);
+        const wasConflicted = Boolean(conflictKeys)
+          && (conflictingT3Identities.has(existing) || conflictingSessionEntries.has(existing));
+        mergeSession(existing, session, undefined, conflictKeys, key);
+        if (conflictKeys && !wasConflicted
+          && (conflictingT3Identities.has(existing) || conflictingSessionEntries.has(existing))) {
+          target.sessions[key] = cloneSessionForMerge(existing);
+        }
       } else if (session.liveActivity) {
-        addSession(target, session);
+        addSession(target, session, undefined, conflictKeys);
       } else {
         const copy = cloneSessionForMerge(session);
         if (session.promptCache) copy.promptCache = { ...session.promptCache };
@@ -2107,7 +2136,7 @@ function addPeriodInto(target, source, copyNormalizedSessions = false) {
       }
     }
   } else {
-    for (const session of Object.values(source.sessions)) addSession(target, session);
+    for (const session of Object.values(source.sessions)) addSession(target, session, undefined, conflictKeys);
   }
   return target;
 }
@@ -2115,9 +2144,21 @@ function addPeriodInto(target, source, copyNormalizedSessions = false) {
 // Returns a fresh period that is the sum of all non-null arguments. Inputs are
 // normalized first so partial shapes (e.g. a WSL bundle period) are safe.
 function mergePeriods(...periods) {
+  return mergePeriodsInto(null, periods);
+}
+
+// Same merge, recording every session key whose merged row ended up with a
+// conflicting verified identity or entry. Sequential per-source merges rebuild
+// rows and lose the object-local conflict marker, so callers that must remember
+// a disagreement — the WSL fold and the host overlay — collect the keys here.
+function mergePeriodsRecordingConflicts(conflictKeys, ...periods) {
+  return mergePeriodsInto(conflictKeys, periods);
+}
+
+function mergePeriodsInto(conflictKeys, periods) {
   const target = emptyPeriod();
   for (const period of periods) {
-    if (period) addPeriodInto(target, normalizePeriod(period));
+    if (period) addPeriodInto(target, normalizePeriod(period), false, conflictKeys);
   }
   return target;
 }
@@ -2412,7 +2453,7 @@ function normalizedOverlayChangesMerge(period) {
 // (WSL, Codex local ledger). The anchor's own session records are never reused
 // as the published summary: a delta has already re-shelled them, and a full
 // scan detaches here. The extra side is the only one passed through normalizePeriod.
-function mergeNormalizedPeriods(base, extra) {
+function mergeNormalizedPeriods(base, extra, conflictKeys = null) {
   if (!base || typeof base !== 'object') return mergePeriods(extra);
   const target = adoptNormalizedPeriod(base);
   // A delta result already re-shelled untouched sessions away from the anchor.
@@ -2446,7 +2487,7 @@ function mergeNormalizedPeriods(base, extra) {
         const key = sessionKey(session.client, session.sessionId);
         if (key && target.sessions[key]) target.sessions[key] = cloneSessionForMerge(target.sessions[key]);
       }
-      addPeriodInto(target, normalizedExtra);
+      addPeriodInto(target, normalizedExtra, false, conflictKeys);
     }
   }
   shelledPeriods.add(target);
@@ -2630,6 +2671,7 @@ module.exports = {
   mergeNormalizedPeriods,
   mergeSyncDeviceRecord,
   mergePeriods,
+  mergePeriodsRecordingConflicts,
   normalizeClientName,
   normalizeModelName,
   normalizeModelNameForClient,

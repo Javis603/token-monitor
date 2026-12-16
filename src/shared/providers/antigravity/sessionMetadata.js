@@ -256,13 +256,27 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   // so only stores under the T3-owned roots count. A verified catalog binding
   // stays valid for either layout.
   const t3AcpRootList = t3AcpRoots({ homeDir: home, env, useEnvRoot: !context.deps?.scopedHome });
-  const underT3AcpRoot = (dir) => t3AcpRootList.some((root) => {
-    const rel = path.relative(root, dir);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  // Ownership follows the resolved store, not the lexical path: discovery can
+  // reach a linked profile whose T3-owned path resolves to an Orca store, and
+  // a row read through that link identifies no launch surface. Title reads
+  // keep the link; only directory evidence requires the resolved db to sit
+  // under a resolved T3-owned root. A db that cannot be resolved yet keeps the
+  // lexical verdict — it supplies no row until it exists, and the fingerprint
+  // gate re-checks it on every read.
+  const realT3AcpRoots = t3AcpRootList.map((root) => {
+    try { return fs.realpathSync(root); } catch (_) { return root; }
   });
+  const underT3AcpRoot = (dbPath) => {
+    let probe = dbPath;
+    try { probe = fs.realpathSync(dbPath); } catch (_) { /* keep the lexical path */ }
+    return realT3AcpRoots.some((root) => {
+      const rel = path.relative(root, probe);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    });
+  };
   const acpSummaryDbs = new Set(acpDirs
-    .filter(underT3AcpRoot)
-    .map((dir) => path.join(path.dirname(dir), 'conversation_summaries.db')));
+    .map((dir) => path.join(path.dirname(dir), 'conversation_summaries.db'))
+    .filter(underT3AcpRoot));
   const cache = context.deps?.antigravityTitleCache || titleCache;
   const unresolved = new Set();
   const unresolvedNativeSources = new Set();
@@ -339,7 +353,9 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     if (!selected || !readableStores.has(dbPath) || !selected.validatedIds.has(sessionId)) return false;
     const read = passReads.get(dbPath);
     if (!read) return true;
-    return read.freshIds.has(sessionId) || read.stampCurrent;
+    // A row the pass actually read is its own evidence; a cached row needs the
+    // fingerprint to have survived a read that completed at least one lookup.
+    return read.freshIds.has(sessionId) || (read.stampCurrent && read.completed);
   };
   // Competition is real only against stores that exist: the unconditional
   // data-root candidates are mostly paths that were never created, and a
@@ -387,10 +403,14 @@ function resolveSessionMetadata(sessionIds, context = {}) {
         // stamp and this read — a successful read of a new session does not
         // re-prove them. Re-check the fingerprint before cached rows may
         // claim launch evidence this pass; a moved fingerprint revalidates
-        // them on the next pass.
+        // them on the next pass. A read whose every lookup failed — a locked
+        // store can fail a query and still leave the fingerprint unchanged —
+        // re-proves nothing at all, so cached rows need at least one completed
+        // lookup (a hit or a definitive miss) behind the unchanged stamp.
         passReads.set(dbPath, {
           freshIds: new Set(read.summaries.keys()),
-          stampCurrent: databaseStamp(dbPath) === stamp
+          stampCurrent: databaseStamp(dbPath) === stamp,
+          completed: read.summaries.size + read.misses.size > 0
         });
         for (const [id, row] of read.summaries) {
           cached.summaries.set(id, row);

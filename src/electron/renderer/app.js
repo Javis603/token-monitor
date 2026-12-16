@@ -6393,9 +6393,11 @@ function renderTrends() {
   // that no longer offers the entry is a real loss and clears it. While the
   // preserved choice is unavailable the split also stays off — filtering an
   // entry the retained days do not contain would plot an all-zero curve
-  // under no pressed chip.
+  // under no pressed chip. A loading period renders temporary points that
+  // say nothing about the finished view, so loading never clears either.
   if (state.trendEntryFilter && !entryChoices.includes(state.trendEntryFilter)
-    && entryDays && !state.stats.dailySessionPeriodsWithheld && !entryDetail.withheld) state.trendEntryFilter = '';
+    && entryDays && !state.stats.dailySessionPeriodsWithheld && !entryDetail.withheld
+    && !state.periodLoadingReason) state.trendEntryFilter = '';
   const entryActive = Boolean(state.trendEntryFilter) && entryChoices.includes(state.trendEntryFilter)
     && entryChoices.length >= 2;
   const finalPoints = entryActive

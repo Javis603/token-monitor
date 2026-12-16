@@ -1385,6 +1385,12 @@ async function collectUsageOnce(options) {
       if (!row || row.sessionEntry === SESSION_ENTRY_T3) return;
       if (localSessionMetadataDeps.revokedT3ThreadKeys.has(key)
         || localSessionMetadataDeps.metadataCache.get(key)?.t3ThreadConflict) return;
+      // A recorded WSL merge conflict withholds the key entirely: restoring
+      // the host claim would republish a label the verified disagreement has
+      // not resolved, even when the WSL side could not read its catalog.
+      if (options.wslEntryConflicts instanceof Set
+        ? options.wslEntryConflicts.has(key)
+        : (options.wslEntryConflicts || []).includes(key)) return;
       // Fill-or-upgrade, mirroring the anchor fill loop: a held `t3`
       // outranks a fresh native label the binding check derived on its own,
       // because only a verified revocation removes a held entry.
@@ -1734,6 +1740,18 @@ async function collectUsageOnce(options) {
   let wslBundle = emptyWslBundle();
   let wslDetected = [];
   let wslHomeAttributionOut = null;
+  // Verified entry conflicts seen at a merge — two WSL homes claiming
+  // different T3 thread ids for one session, or a WSL row disagreeing with
+  // the host row. The merges drop the entry themselves, but their markers are
+  // object-local and a later merge onto a rebuilt row can resurrect a claim;
+  // these keys carry the disagreement to the scrub below, the held maps, and
+  // the persistent set that blocks restoration until a conclusive read
+  // re-establishes one identity.
+  const priorConflictKeys = options.wslEntryConflicts instanceof Set
+    ? options.wslEntryConflicts
+    : new Set(Array.isArray(options.wslEntryConflicts)
+      ? options.wslEntryConflicts.filter((key) => typeof key === 'string' && key) : []);
+  const newConflictKeys = new Set();
   if (normalizedClients && options.wslScanEnabled === true) {
     // WSL rows decorate against the WSL homes' own catalog, so the revocations
     // this tick records are WSL-local and scoped to one home: a home's held
@@ -1753,14 +1771,16 @@ async function collectUsageOnce(options) {
     // scan or a repricing rebuild that rescans WSL fresh still holds evidence
     // from the last scan instead of losing every held entry to the absent
     // bundle. A home that did not run this tick keeps its prior attribution,
-    // so its held entries survive its downtime.
+    // so its held entries survive its downtime. A key with a recorded conflict
+    // is withheld instead: restoring either claim would publish a label the
+    // verified disagreement has not resolved.
     const restoreWslHeldEntries = (periods, home) => {
       const prior = options.wslEntryAttribution?.[home];
       if (!periods || !prior) return;
       const revoked = homeRevocations.get(home);
       for (const period of [periods.today, periods.month, periods.allTime]) {
         for (const [key, row] of Object.entries(period?.sessions || {})) {
-          if (!row || revoked?.has(key)) continue;
+          if (!row || revoked?.has(key) || priorConflictKeys.has(key)) continue;
           const held = prior[key];
           if (!held) continue;
           if (!row.sessionEntry) {
@@ -1814,21 +1834,23 @@ async function collectUsageOnce(options) {
         signal: options.signal,
         runTokscale: runTokscaleFn,
         logger: options.logger,
-        decoratePeriods: decorateWslPeriods
+        decoratePeriods: decorateWslPeriods,
+        conflictKeys: newConflictKeys
       });
       wslBundle = wslResult.bundle;
       wslDetected = wslResult.detected;
-      // A cross-home merge that discarded a conflicting entry must also drop
-      // the held value behind it: the per-home map keeps the entry but not
-      // the verified thread ids that conflicted, so carrying it would let an
-      // unavailable refresh restore both claims without the ids the merge
-      // needs to compare. The next conclusive read re-establishes one claim.
-      for (const period of [wslBundle?.today, wslBundle?.month, wslBundle?.allTime]) {
-        for (const [key, row] of Object.entries(period?.sessions || {})) {
-          if (row?.sessionEntry) continue;
-          for (const entries of Object.values(homeAttribution)) {
-            if (entries[key]) delete entries[key];
-          }
+      // A merge conflict outlives the row it dropped: a third home merging
+      // onto the rebuilt intermediate row would otherwise resurrect a label
+      // the verified disagreement has not resolved, so the bundle rows lose
+      // the entry and every home's held claim for a conflicted key goes too —
+      // the next conclusive read re-establishes one claim from fresh evidence.
+      for (const key of newConflictKeys) {
+        for (const period of [wslBundle?.today, wslBundle?.month, wslBundle?.allTime]) {
+          const row = period?.sessions?.[key];
+          if (row) delete row.sessionEntry;
+        }
+        for (const entries of Object.values(homeAttribution)) {
+          if (entries[key]) delete entries[key];
         }
       }
       // Homes the tick scanned replace their prior state; homes that did not
@@ -1846,9 +1868,20 @@ async function collectUsageOnce(options) {
   }
   // The host periods are already normalized. Re-normalizing them here walked
   // every retained session on each watch tick; only the WSL overlay is new.
-  today = mergeNormalizedPeriods(windowsPeriods.today, wslBundle.today);
-  month = mergeNormalizedPeriods(windowsPeriods.month, wslBundle.month);
-  allTime = mergeNormalizedPeriods(windowsPeriods.allTime, wslBundle.allTime);
+  // The overlay reports its own disagreements — a host row can contradict the
+  // WSL fold's surviving identity even when the homes agreed.
+  today = mergeNormalizedPeriods(windowsPeriods.today, wslBundle.today, newConflictKeys);
+  month = mergeNormalizedPeriods(windowsPeriods.month, wslBundle.month, newConflictKeys);
+  allTime = mergeNormalizedPeriods(windowsPeriods.allTime, wslBundle.allTime, newConflictKeys);
+  // Overlay conflicts drop the merged entry, but a label copied before the
+  // disagreement — or a bundle row that already carried one — must not stand:
+  // every key this tick's merges reported stays withheld here too.
+  for (const key of newConflictKeys) {
+    for (const period of [today, month, allTime]) {
+      const row = period?.sessions?.[key];
+      if (row) delete row.sessionEntry;
+    }
+  }
   throwIfAborted(options.signal);
 
   // The renderer intentionally uses the live today period while a day is in
@@ -2047,6 +2080,20 @@ async function collectUsageOnce(options) {
         if (label) catalogProjects.labels[id] = label;
       }
     }
+    // A conflict resolves when this tick's merges reported no disagreement
+    // for the key and a conclusive read re-established evidence on the served
+    // row: a verified thread id, or a fresh entry derivation — restores for a
+    // conflicted key are blocked, so any label on the row came from current
+    // evidence. A row the tick did not serve leaves the conflict standing.
+    const resolvedConflictKeys = [];
+    for (const key of priorConflictKeys) {
+      if (newConflictKeys.has(key)) continue;
+      const row = today?.sessions?.[key] || month?.sessions?.[key] || allTime?.sessions?.[key];
+      if (row && (row.t3ThreadId || row.sessionEntry)) resolvedConflictKeys.push(key);
+    }
+    const wslEntryConflictsOut = [
+      ...new Set([...priorConflictKeys, ...newConflictKeys].filter((key) => !resolvedConflictKeys.includes(key)))
+    ].sort();
     options.onAnchorComputed({
       sessionIdentityVersion: sessionIdentitiesComplete ? SESSION_IDENTITY_VERSION : (anchor?.sessionIdentityVersion || 1),
       windowsPeriods,
@@ -2060,6 +2107,7 @@ async function collectUsageOnce(options) {
       wslBundle,
       wslStatus,
       ...(wslHomeAttributionOut ? { wslHomeAttribution: wslHomeAttributionOut } : {}),
+      wslEntryConflicts: wslEntryConflictsOut,
       ...(nativePastRanges ? {
         // A cold seed cannot check the Dots ledger. Record whether this
         // observation included Dots, leaving it unknown if the ledger was
@@ -2655,6 +2703,12 @@ function startCollector(options) {
   // receives that bundle — still knows what the last scan confirmed, and a
   // pricing invalidation cannot erase it with the anchor.
   let wslHomeAttribution = null;
+  // Session keys whose verified entry claims conflicted at a merge. While a
+  // key sits here, held restores stay blocked — neither claim may republish a
+  // label the disagreement has not resolved — until a conclusive read
+  // re-establishes one identity on the served row. Persisted with the anchor:
+  // a restart must not let the older bundle's claims republish either.
+  let wslEntryConflicts = new Set();
   // The last-activity days a history refresh produced, carried across the ticks
   // that skip history. Read back out of the record this collector just published
   // rather than kept as a second copy, so the two cannot drift; a restart simply
@@ -2945,6 +2999,9 @@ function startCollector(options) {
         wslStatusAnchor = options.wslScanEnabled === true ? (saved.wslStatus || null) : null;
         wslHomeAttribution = options.wslScanEnabled === true && saved.wslHomeAttribution
           ? validatedWslHomeAttribution(saved.wslHomeAttribution) : null;
+        wslEntryConflicts = options.wslScanEnabled === true && Array.isArray(saved.wslEntryConflicts)
+          ? new Set(saved.wslEntryConflicts.filter((key) => typeof key === 'string' && key && key.length <= 200).slice(0, 500))
+          : new Set();
         // A saved legacy range has no extra day for daily publication. Keep the
         // anchor for previews and let the first interval tick rebuild it.
         const needsDailyRescan = options.dailySessionSyncEnabled === true
@@ -3051,6 +3108,7 @@ function startCollector(options) {
         wslBundle: wslAnchor,
         wslStatus: wslStatusAnchor,
         ...(wslHomeAttribution ? { wslHomeAttribution } : {}),
+        ...(wslEntryConflicts.size ? { wslEntryConflicts: [...wslEntryConflicts].sort() } : {}),
         ...(anchor.nativeSessions ? { nativeSessions: anchor.nativeSessions } : {}),
         ...(anchor.nativeProjects ? { nativeProjects: anchor.nativeProjects } : {}),
         ...(anchor.cursorSnapshotKey ? { cursorSnapshotKey: anchor.cursorSnapshotKey } : {}),
@@ -3327,6 +3385,7 @@ function startCollector(options) {
         // confirmed. wslAnchor only updates after a scan or refresh
         // completes, so this is always the pre-tick state.
         wslEntryAttribution: wslHomeAttribution || {},
+        wslEntryConflicts: [...wslEntryConflicts],
         wslStatus: anchored ? wslStatusAnchor : null,
         lastActivityDays: activityDaysAnchor,
         refreshWsl: anchored ? refreshWsl : false,
@@ -3466,11 +3525,13 @@ function startCollector(options) {
           ...(cursorSnapshotKey ? { cursorSnapshotKey } : {})
         };
         // Entries the fresh windows now carry on their own rows leave the map,
-        // and a verified revocation clears it like any other saved copy.
+        // and a verified revocation or merge conflict clears it like any
+        // other saved copy.
         if (anchor.sessionEntries) {
           for (const key of Object.keys(anchor.sessionEntries)) {
             if (['today', 'month', 'allTime'].some(name => anchor[name]?.sessions?.[key]?.sessionEntry)
-              || captured.revokedT3ThreadKeys.includes(key)) {
+              || captured.revokedT3ThreadKeys.includes(key)
+              || captured.wslEntryConflicts?.includes(key)) {
               delete anchor.sessionEntries[key];
             }
           }
@@ -3478,6 +3539,7 @@ function startCollector(options) {
         wslAnchor = captured.wslBundle;
         wslStatusAnchor = captured.wslStatus || null;
         if (captured.wslHomeAttribution) wslHomeAttribution = captured.wslHomeAttribution;
+        if (captured.wslEntryConflicts) wslEntryConflicts = new Set(captured.wslEntryConflicts);
         lastFullScanAt = Date.now();
         anchorChanged = true;
         detachedSessionEntries = null;
@@ -3686,6 +3748,15 @@ function startCollector(options) {
             wslEntriesChanged = JSON.stringify(captured.wslHomeAttribution) !== JSON.stringify(wslHomeAttribution);
             wslHomeAttribution = captured.wslHomeAttribution;
           }
+        }
+        if (captured.wslEntryConflicts) {
+          // The overlay runs on anchored ticks too, so a host-versus-WSL
+          // disagreement recorded on a watch tick joins the persistent set
+          // here; a change feeds anchorChanged so it reaches disk like a
+          // revocation would.
+          const conflictsChanged = captured.wslEntryConflicts.join('\n') !== [...wslEntryConflicts].sort().join('\n');
+          wslEntryConflicts = new Set(captured.wslEntryConflicts);
+          wslEntriesChanged = wslEntriesChanged || conflictsChanged;
         }
         // An identity upgrade can hand frozen rows their first entry through
         // copySessionLinks without the fill or map paths seeing the key, so

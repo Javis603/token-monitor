@@ -8,7 +8,7 @@ const test = require('node:test');
 const sqlite = require('node:sqlite');
 
 const { collectUsageOnce: collectUsage, localTodayKey, startCollector } = require('../../src/shared/collector');
-const { emptyPeriod, mergePeriods } = require('../../src/shared/usage');
+const { emptyPeriod, mergePeriodsRecordingConflicts } = require('../../src/shared/usage');
 
 // These cases exercise the optional WSL path; callers must opt in explicitly.
 const collectUsageOnce = (options) => collectUsage({ wslScanEnabled: true, ...options });
@@ -437,9 +437,9 @@ test('conflicting verified WSL homes are not restored from the anchor', async (t
       for (const home of homes) {
         const periods = { today: wslRow(), month: wslRow(), allTime: wslRow() };
         options.decoratePeriods(periods, home);
-        bundle.today = mergePeriods(bundle.today, periods.today);
-        bundle.month = mergePeriods(bundle.month, periods.month);
-        bundle.allTime = mergePeriods(bundle.allTime, periods.allTime);
+        bundle.today = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.today, periods.today);
+        bundle.month = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.month, periods.month);
+        bundle.allTime = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.allTime, periods.allTime);
       }
       return { bundle, detected: ['codex'] };
     },
@@ -504,9 +504,9 @@ test('a WSL entry is restored only for the home that confirmed it', async (t) =>
       for (const home of homes) {
         const periods = { today: wslRow(), month: wslRow(), allTime: wslRow() };
         options.decoratePeriods(periods, home);
-        bundle.today = mergePeriods(bundle.today, periods.today);
-        bundle.month = mergePeriods(bundle.month, periods.month);
-        bundle.allTime = mergePeriods(bundle.allTime, periods.allTime);
+        bundle.today = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.today, periods.today);
+        bundle.month = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.month, periods.month);
+        bundle.allTime = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.allTime, periods.allTime);
       }
       return { bundle, detected: ['codex'] };
     },
@@ -893,9 +893,9 @@ test('a verified cross-home WSL conflict does not return as t3', async (t) => {
       for (const home of [homeA, homeB]) {
         const periods = { today: wslRow(), month: wslRow(), allTime: wslRow() };
         options.decoratePeriods(periods, home);
-        bundle.today = mergePeriods(bundle.today, periods.today);
-        bundle.month = mergePeriods(bundle.month, periods.month);
-        bundle.allTime = mergePeriods(bundle.allTime, periods.allTime);
+        bundle.today = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.today, periods.today);
+        bundle.month = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.month, periods.month);
+        bundle.allTime = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.allTime, periods.allTime);
       }
       return { bundle, detected: ['codex'] };
     },
@@ -991,10 +991,15 @@ test('a WSL scan that omits a session keeps its held attribution', async (t) => 
     'the confirmed launch is the home prior');
 
   // The next scan omits the session entirely; the held attribution survives
-  // the omission.
+  // the omission. The omission itself must take effect in the publication: a
+  // stale bundle reused here would keep both the row and the saved map.
+  const updatesBeforeOmission = updates.length;
   serveSession = false;
   assert.ok(await handle.tick('watch', { todayOnly: true, refreshWsl: true }), 'the omitting tick must succeed');
   await handle.whenIdle();
+  assert.equal(updates.length, updatesBeforeOmission + 1, 'the omission tick publishes a fresh update');
+  assert.equal(updates.at(-1).today.sessions['codex:s1'], undefined,
+    'the omission took effect: the published update has no WSL row for the session');
   const kept = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
   assert.equal(kept.wslHomeAttribution?.[wslHome]?.['codex:s1'], 't3',
     'the omitting scan does not erase the held attribution');
@@ -1007,4 +1012,176 @@ test('a WSL scan that omits a session keeps its held attribution', async (t) => 
   await handle.whenIdle();
   assert.equal(updates.at(-1).today.sessions['codex:s1']?.sessionEntry, 't3',
     'the held attribution restores when the session returns');
+});
+
+
+// A third home merging onto the rebuilt intermediate row must not resurrect
+// the label a two-home conflict dropped: the fold's sequential merges lose
+// the object-local conflict marker, so the recorded keys scrub the merged
+// rows and every home's held claim for the key.
+test('a third WSL home cannot resurrect a conflicted entry', async (t) => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-third-home-'));
+  const homeA = path.join(host, 'home-a');
+  const homeB = path.join(host, 'home-b');
+  const homeC = path.join(host, 'home-c');
+  seedT3Catalog(homeCatalogStatePath(homeA), [['thread-a', 'pa', 's1']]);
+  seedT3Catalog(homeCatalogStatePath(homeB), [['thread-b', 'pb', 's1']]);
+  seedT3Catalog(homeCatalogStatePath(homeC), [['thread-c', 'pc', 's1']]);
+  const shared = path.join(host, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(async () => {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(host, { recursive: true, force: true });
+  });
+  const wslRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = 9;
+    period.clients = { codex: 9 };
+    period.sessions = { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 9 } };
+    return period;
+  };
+  const updates = [];
+  handle = startCollector({
+    clients: 'codex',
+    homeDir: path.join(host, 'device-home'),
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: true,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: false,
+    dailySessionSyncEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    runTokscale: windowsTokscale,
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }])),
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod() };
+      for (const home of [homeA, homeB, homeC]) {
+        const periods = { today: wslRow(), month: wslRow(), allTime: wslRow() };
+        options.decoratePeriods(periods, home);
+        bundle.today = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.today, periods.today);
+        bundle.month = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.month, periods.month);
+        bundle.allTime = mergePeriodsRecordingConflicts(options.conflictKeys, bundle.allTime, periods.allTime);
+      }
+      return { bundle, detected: ['codex'] };
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  assert.equal(updates[0].today.sessions['codex:s1']?.sessionEntry, undefined,
+    'the third claim does not resurrect the label the conflict dropped');
+  const saved = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.ok(saved.wslEntryConflicts?.includes('codex:s1'),
+    'the verified conflict is persisted');
+  for (const home of [homeA, homeB, homeC]) {
+    assert.equal(saved.wslHomeAttribution?.[home]?.['codex:s1'], undefined,
+      'no home keeps a held claim for the conflicted key');
+  }
+});
+
+// A host row can contradict the WSL fold's surviving identity even when the
+// homes agree. The conflict must outlive unavailable reads: neither source
+// may republish its claim until a conclusive read re-establishes one
+// identity, and a later verified read resolves the conflict for good.
+test('a host-versus-WSL conflict stays withheld until a conclusive read resolves it', async (t) => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-wsl-host-conflict-'));
+  const wslHome = path.join(host, 'wsl-home');
+  const deviceHome = path.join(host, 'device-home');
+  const hostCatalog = path.join(deviceHome, '.t3', 'userdata', 'statev2.sqlite');
+  const wslCatalog = homeCatalogStatePath(wslHome);
+  seedT3Catalog(hostCatalog, [['host-thread', 'hp', 's1']]);
+  seedT3Catalog(wslCatalog, [['wsl-thread', 'wp', 's1']]);
+  const shared = path.join(host, 'shared');
+  const anchorPath = path.join(shared, 'collector-anchor.json');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(async () => {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    fs.rmSync(host, { recursive: true, force: true });
+  });
+  const usageRow = () => {
+    const period = emptyPeriod();
+    period.totalTokens = 9;
+    period.clients = { codex: 9 };
+    period.sessions = { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 9 } };
+    return period;
+  };
+  const updates = [];
+  handle = startCollector({
+    clients: 'codex',
+    homeDir: deviceHome,
+    env: {},
+    osInfo: {},
+    now: new Date(2026, 10, 25, 12, 0, 0),
+    projectsEnabled: false,
+    historyEnabled: false,
+    dailyHistoryArchiveEnabled: false,
+    codexLocalUsageEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: true,
+    sessionActivityPolling: false,
+    watchEnabled: false,
+    nativeRangesEnabled: false,
+    dailySessionSyncEnabled: false,
+    intervalMs: 3600000,
+    allTimeSince: '2024-01-01',
+    sessionMetadataDeps: { sqlite, env: {} },
+    runTokscale: async () => ({ entries: [{ client: 'codex', sessionId: 's1', model: 'm', input: 9 }] }),
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, { entries: [{ client: 'codex', sessionId: 's1', model: 'm', input: 9 }] }])),
+    probeWslState: () => 'ok',
+    collectWslUsage: async (options) => {
+      const bundle = { today: usageRow(), month: usageRow(), allTime: usageRow() };
+      options.decoratePeriods(bundle, wslHome);
+      return { bundle, detected: ['codex'] };
+    },
+    onUpdate: value => updates.push(value)
+  });
+  for (let attempt = 0; attempt < 200 && !updates.length; attempt += 1) await new Promise(resolve => setTimeout(resolve, 10));
+  await handle.whenIdle();
+  assert.equal(updates[0].today.sessions['codex:s1']?.sessionEntry, undefined,
+    'the host and WSL identities conflict, so the entry stays withheld');
+  const saved = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.ok(saved.wslEntryConflicts?.includes('codex:s1'),
+    'the host-versus-WSL conflict is persisted');
+
+  // Both catalogs become unavailable: restores stay blocked, so neither
+  // claim republishes its label without new evidence.
+  fs.rmSync(hostCatalog, { force: true });
+  fs.rmSync(wslCatalog, { force: true });
+  assert.ok(await handle.tick('watch', { todayOnly: true, refreshWsl: true }), 'the unavailable tick must succeed');
+  await handle.whenIdle();
+  assert.equal(updates.at(-1).today.sessions['codex:s1']?.sessionEntry, undefined,
+    'an unavailable read resolves nothing and restores no claim');
+
+  // The host catalog becomes readable again: its conclusive read
+  // re-establishes one verified identity, and the conflict resolves.
+  fs.rmSync(path.dirname(hostCatalog), { recursive: true, force: true });
+  seedT3Catalog(hostCatalog, [['host-thread', 'hp', 's1']]);
+  assert.ok(await handle.tick('watch', { todayOnly: true, refreshWsl: true }), 'the resolving tick must succeed');
+  await handle.whenIdle();
+  assert.equal(updates.at(-1).today.sessions['codex:s1']?.sessionEntry, 't3',
+    'the conclusive host read resolves the conflict');
+  const resolved = JSON.parse(fs.readFileSync(anchorPath, 'utf8'));
+  assert.equal(resolved.wslEntryConflicts?.includes('codex:s1') ?? false, false,
+    'the resolved conflict leaves the persistent set');
 });
