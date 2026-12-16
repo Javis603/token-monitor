@@ -47,7 +47,7 @@ function windows() {
   }
   const meters = query(['\\Network Interface(*)\\Bytes Received/sec','\\Network Interface(*)\\Bytes Sent/sec',
     '\\PhysicalDisk(_Total)\\Disk Read Bytes/sec','\\PhysicalDisk(_Total)\\Disk Write Bytes/sec',
-    '\\GPU Engine(*)\\Utilization Percentage']);
+    '\\GPU Engine(*)\\Utilization Percentage','\\GPU Adapter Memory(*)\\Dedicated Usage','\\GPU Adapter Memory(*)\\Shared Usage']);
   /** @type {ReturnType<typeof query> | undefined} */
   let ranking;
   // PDH has no creation time. Read it once per process so a reused PID is a
@@ -58,14 +58,32 @@ function windows() {
   const sum = map => map.size ? [...map.values()].reduce((a,b) => a+b,0) : undefined;
   return {
     counters() {
-      const [rx,tx,r,w,g] = meters.sample();
+      const [rx,tx,r,w,g,dedicated,shared] = meters.sample();
+      // Like Task Manager: sum each engine across processes; an adapter is as
+      // busy as its busiest engine. Instances are keyed by the adapter's LUID.
       const engines = new Map();
       for (const [key,n] of g) {
         const engine = key.replace(/^pid_\d+_/, '');
         engines.set(engine, (engines.get(engine) || 0)+n);
       }
+      /** @type {Map<string,{id:string,busy:number,dedicated?:number,shared?:number}>} */
+      const adapters = new Map();
+      const adapter = (/** @type {string} */ key) => {
+        const id = key.match(/^luid_(0x[0-9a-f]+_0x[0-9a-f]+)/i)?.[1].toLowerCase();
+        if (!id) return;
+        let found = adapters.get(id);
+        if (!found) adapters.set(id, found = { id, busy:0 });
+        return found;
+      };
+      for (const [engine,n] of engines) {
+        const found = adapter(engine);
+        if (found) found.busy = Math.min(100, Math.max(found.busy, n));
+      }
+      for (const [key,n] of dedicated) { const found = adapter(key); if (found) found.dedicated = n; }
+      for (const [key,n] of shared) { const found = adapter(key); if (found) found.shared = n; }
+      const gpus = [...adapters.values()];
       return { rates: { rx:sum(rx), tx:sum(tx), read:sum(r), write:sum(w) },
-        gpu:engines.size ? Math.min(100, Math.max(...engines.values())) : undefined };
+        gpu:gpus.length ? Math.max(...gpus.map(gpu => gpu.busy)) : undefined, gpus };
     },
     processes() {
       ranking ??= query(['ID Process','% Processor Time','Working Set - Private','IO Read Bytes/sec','IO Write Bytes/sec','Creating Process ID']

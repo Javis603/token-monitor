@@ -163,7 +163,8 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     }
     if (info.model) heading.append(el('small','sm-dim',info.model));
     const system=el('div','sm-between sm-system');
-    system.append(el('b','',info.system),el('span','sm-dim',info.arch));
+    const release=[info.build && t('build')+' '+info.build,info.kernel,info.arch].filter(Boolean).join(' · ');
+    system.append(el('b','',info.system),el('span','sm-dim',release));
     panel.append(system);
     function meter(key,model='') {
       const item=el('div','sm-spec');
@@ -207,7 +208,22 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       ? coreCount(sensors.fast+sensors.efficient)+' ('+sensors.fast+' + '+sensors.efficient+')'
       : t('threads')+' · '+info.threads;
     const cpu=processor('sysCpu',info.cpu,cores);
-    const gpu=info.gpu || Number.isFinite(row.gpu)
+    // Windows and Linux list every adapter; Electron names only the one it renders with.
+    const gpus=info.gpus?.map(adapter=>{
+      const set=meter('sysGpu',adapter.name);
+      // Integrated adapters reserve little or no VRAM and draw on shared memory.
+      const dedicated=!(adapter.integrated ?? !(adapter.memory>=512*2**20));
+      return ()=>{
+        const reading=row.gpus?.find(g=>g.id===adapter.id);
+        const used=dedicated?reading?.dedicated:reading?.shared;
+        const total=dedicated?adapter.memory:adapter.shared ?? reading?.total;
+        const memory=Number.isFinite(used) && total>0
+          ? t(dedicated?'gpuMemory':'sharedGpuMemory')+' '+fmt('ram',used)+' / '+fmt('ram',total) : '';
+        const idle=Number.isFinite(reading?.busy)?t('idle')+' '+(100-Math.round(reading.busy))+'%':'';
+        set(reading?.busy,memory,idle);
+      };
+    });
+    const gpu=gpus ? ()=>gpus.forEach(update=>update()) : info.gpu || Number.isFinite(row.gpu)
       ? processor('sysGpu',info.gpu,sensors?.gpuCores?coreCount(sensors.gpuCores):'') : null;
     function capacity(key,format) {
       const set=meter(key);

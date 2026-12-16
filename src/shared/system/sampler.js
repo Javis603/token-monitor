@@ -2,7 +2,8 @@
 'use strict';
 const os = require('node:os');
 /** @typedef {{rx?:number,tx?:number,read?:number,write?:number,cpu?:number}} Counts */
-/** @typedef {Counts & {ram?:number,gpu?:number,rates?:Counts}} Raw */
+/** @typedef {{id:string,busy?:number,dedicated?:number,shared?:number,total?:number}} Gpu */
+/** @typedef {Counts & {ram?:number,gpu?:number,gpus?:Gpu[],rates?:Counts}} Raw */
 /** @typedef {Raw & {pid:number,start?:number,ppid?:number,name?:string}} Task */
 /** @typedef {{counters:()=>Raw, io?:()=>Raw, processes?:()=>Task[],label?:(pid:number)=>string,close?:()=>void,stopRanking?:()=>void}} Source */
 /** @param {number|undefined} n @param {number|undefined} before @param {number} ms */
@@ -29,7 +30,7 @@ function createSampler(source = platform()) {
   /** @type {Map<number,Task>} */
   let tasks = new Map();
   let busy = NaN, idle = NaN;
-  /** @type {{gpu?:number,read?:number|null,write?:number|null}} */
+  /** @type {{gpu?:number,gpus?:Gpu[],read?:number|null,write?:number|null}} */
   let io = {};
   function sample(now = performance.now()) {
     const times = os.cpus().reduce((a,{times:t}) => {
@@ -44,13 +45,13 @@ function createSampler(source = platform()) {
     const ms = now-last;
     if (source.io && now-lastIO >= 1900) {
       const d = source.io();
-      io = { gpu:d.gpu,read:rate(d.read,disk.read,now-lastIO),write:rate(d.write,disk.write,now-lastIO) };
+      io = { gpu:d.gpu,gpus:d.gpus,read:rate(d.read,disk.read,now-lastIO),write:rate(d.write,disk.write,now-lastIO) };
       disk = d; lastIO = now;
     }
     const ram = c.ram ?? total-os.freemem();
     const row = { cpu, total, ram:Math.min(total,Math.max(0,ram)),
       rx:c.rates?.rx ?? rate(c.rx,previous.rx,ms), tx:c.rates?.tx ?? rate(c.tx,previous.tx,ms),
-      gpu:c.gpu ?? io.gpu ?? null, read:c.rates?.read ?? io.read ?? null, write:c.rates?.write ?? io.write ?? null };
+      gpu:c.gpu ?? io.gpu ?? null, ...(c.gpus || io.gpus ? {gpus:c.gpus || io.gpus} : {}), read:c.rates?.read ?? io.read ?? null, write:c.rates?.write ?? io.write ?? null };
     previous = c; last = now;
     return row;
   }

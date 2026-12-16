@@ -28,9 +28,20 @@ function linux() {
       disks++;
       readBytes+=+v[5]*512; write+=+v[9]*512;
     }
-    const gpu = (fs.existsSync('/sys/class/drm') ? fs.readdirSync('/sys/class/drm') : []).filter(s=>/^card\d+$/.test(s))
-      .map(s=>read('/sys/class/drm/'+s+'/device/gpu_busy_percent')).filter(Boolean).map(Number);
-    return { gpu:gpu.length ? Math.max(...gpu) : undefined, read:disks ? readBytes : undefined, write:disks ? write : undefined };
+    // Cards are keyed by PCI address. Busy and VRAM files exist only where the
+    // driver exposes them (amdgpu, for example).
+    const gpus = [];
+    for (const card of (fs.existsSync('/sys/class/drm') ? fs.readdirSync('/sys/class/drm') : []).filter(s=>/^card\d+$/.test(s))) {
+      const device = '/sys/class/drm/'+card+'/device/';
+      const value = (/** @type {string} */ file) => { const text = read(device+file); return text ? Number(text) : undefined; };
+      let id = card;
+      try { id = require('node:path').basename(fs.realpathSync(device)); } catch { /* Virtual devices keep the card name. */ }
+      const busy = value('gpu_busy_percent'), dedicated = value('mem_info_vram_used'), total = value('mem_info_vram_total');
+      if (busy !== undefined || dedicated !== undefined) gpus.push({ id, busy, dedicated, total });
+    }
+    const busy = gpus.map(gpu => gpu.busy).filter(n => Number.isFinite(n)).map(Number);
+    return { gpu:busy.length ? Math.max(...busy) : undefined, gpus:gpus.length ? gpus : undefined,
+      read:disks ? readBytes : undefined, write:disks ? write : undefined };
   }
   function processes() {
     const rows = [];
