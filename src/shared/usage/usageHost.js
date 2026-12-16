@@ -175,6 +175,9 @@ function createUsageHostCoordinator(deps = {}) {
           if (stopped) return;
           notify(options.onSessionActivity, message.patch);
           return;
+        case 'archiveReleased':
+          archiveState = message.archive;
+          return;
         case 'update':
           if (message.archive) archiveState = message.archive;
           notify(options.onUpdate, message.summary, message.reason, TRANSFORMED);

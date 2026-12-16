@@ -640,3 +640,53 @@ test('a real worker sends a bounded activity patch without transforming or captu
     assert.ok(JSON.stringify(patches[0]).length < 250);
   } finally { host.stop(); await host.whenIdle(); }
 });
+
+test('a quiet desktop worker drops a large archive and reloads it on the next update', async t => {
+  const dir = fs.mkdtempSync(path.join(sharedDir, 'quiet-'));
+  process.env.TOKEN_MONITOR_SHARED_DIR = dir;
+  const { createSessionUsageArchiveStore } = require('../../src/shared/usage/sessionUsageArchiveStore');
+  const store = createSessionUsageArchiveStore();
+  const coordinator = createUsageHostCoordinator({ workerPath: SCRIPTED_WORKER });
+  const { events, options } = recorder();
+  const runtime = coordinator.create({
+    ...options, scriptedClock: true,
+    onSessionActivity: patch => events.push(['activity', patch])
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    store.close();
+    process.env.TOKEN_MONITOR_SHARED_DIR = sharedDir;
+  });
+  await runtime.tick('small');
+  await runtime.tick(120_000);
+  assert.equal(runtime.getArchiveState().loaded, true);
+
+  const sessions = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [
+    `codex:kept-${i}`, { client: 'codex', sessionId: `kept-${i}`, totalTokens: 10 }
+  ]));
+  const captured = store.capture({ allTime: { sessions } }, new Date('2026-07-09T08:00:00Z'));
+  assert.ifError(captured.error);
+  await runtime.tick('full');
+  assert.equal(runtime.getArchiveState().sessionCount, 5001);
+  await runtime.tick(90_000);
+  await runtime.tick('watch');
+  const lastUpdate = runtime.getArchiveState().lastUpdate;
+  await runtime.tick(90_000);
+  assert.equal(runtime.getArchiveState().loaded, true, 'a newer publication restarts the quiet period');
+  await runtime.tick('activity');
+  await runtime.tick(30_000);
+  await runtime.tick('activity');
+  assert.deepEqual(runtime.getArchiveState(), { loaded: false, sessionCount: null, lastUpdate });
+  assert.equal(events.filter(([kind]) => kind === 'activity').length, 2);
+  assert.equal(events.filter(([kind]) => kind === 'update').length, 3);
+
+  const other = { client: 'codex', sessionId: 'new', totalTokens: 23 };
+  assert.ifError(store.capture({ allTime: { sessions: { 'codex:new': other } } }, new Date('2026-07-09T08:10:00Z')).error);
+  await runtime.tick('wake');
+  const latest = events.filter(([kind]) => kind === 'update').at(-1)[1];
+  assert.equal(latest.allTime.sessions['codex:kept-42'].totalTokens, 10);
+  assert.equal(latest.allTime.sessions['codex:new'].totalTokens, 23);
+  assert.equal(latest.allTime.sessions['codex:c1'].totalTokens, 140);
+  assert.equal(runtime.getArchiveState().sessionCount, 5002);
+});

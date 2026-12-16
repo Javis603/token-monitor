@@ -34,9 +34,9 @@ function fixture() {
     setImmediate: fn => jobs.push(fn)
   });
   return {
-    async tick(before, live, advance = 10_000, fail = false) {
+    async tick(before, live, advance = 10_000, { fail = false, releasedArchive = false } = {}) {
       now += advance; heap = before; after = live; failure = fail;
-      collect();
+      collect({ releasedArchive });
       for (const job of jobs.splice(0)) await job();
     },
     get calls() { return calls; }, get disconnected() { return disconnected; }
@@ -62,9 +62,19 @@ test('worker GC bounds frequency and lowers its threshold after a live-set spike
   assert.equal(f.disconnected, 3);
 });
 
+test('releasing an idle archive can reclaim a small heap without bypassing the cooldown', async () => {
+  const f = fixture();
+  await f.tick(33, 19, 120_000, { releasedArchive: true });
+  assert.equal(f.calls, 1);
+  await f.tick(80, 40, 1);
+  assert.equal(f.calls, 1);
+  await f.tick(33, 19);
+  assert.equal(f.calls, 1, 'regular publications still respect the heap threshold');
+});
+
 test('an inspector error releases the session and allows a later publish to retry', async () => {
   const f = fixture();
-  await f.tick(120, 40, 10_000, true);
+  await f.tick(120, 40, 10_000, { fail: true });
   assert.equal(f.calls, 1);
   assert.equal(f.disconnected, 1);
   await f.tick(120, 40);

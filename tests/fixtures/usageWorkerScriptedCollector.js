@@ -13,6 +13,8 @@ const { createSubprocessTermination } = require('../../src/shared/subprocessTerm
 const { normalizePeriod } = require('../../src/shared/usage');
 
 collector.startCollector = (options) => {
+  const clock = options.scriptedClock && require('node:test').mock.timers;
+  if (clock) clock.enable({ apis: ['setTimeout'] });
   let stopped = false;
   let ticks = 0;
   let tokens = 100;
@@ -34,6 +36,10 @@ collector.startCollector = (options) => {
   };
   return {
     async tick(reason) {
+      if (clock && typeof reason === 'number') {
+        clock.tick(reason);
+        return true;
+      }
       ticks += 1;
       if (reason === 'activity') {
         await options.onSessionActivity?.({ observations: [{ client: 'codex', sessionId,

@@ -58,10 +58,10 @@ const GC_MIN_INTERVAL_MS = 10_000;
 let gcThresholdBytes = GC_THRESHOLD_BYTES;
 let lastGcAt = 0;
 
-function collectDeadHeap() {
+function collectDeadHeap({ releasedArchive = false } = {}) {
   const startedAt = Date.now();
   if (startedAt - lastGcAt < GC_MIN_INTERVAL_MS) return;
-  if (process.memoryUsage().heapUsed < gcThresholdBytes) return;
+  if (!releasedArchive && process.memoryUsage().heapUsed < gcThresholdBytes) return;
   lastGcAt = startedAt;
   // Let the tick and postMessage serialization finish. A local inspector session
   // collects this worker's isolate without changing V8 flags or opening a port.
@@ -81,9 +81,35 @@ function collectDeadHeap() {
   });
 }
 
+// Keep short gaps between edits cheap. A large archive can hold tens of MiB
+// even after GC. SQLite is authoritative and the next capture reloads it on
+// this worker. Main and activity polling keep their own current data.
+const ARCHIVE_IDLE_MS = 2 * 60 * 1000;
+const LARGE_ARCHIVE_SESSIONS = 5000;
+let archiveTimer;
+let stopping = false;
+
+function scheduleArchiveRelease(archive) {
+  clearTimeout(archiveTimer);
+  if (stopping || archive.sessionCount < LARGE_ARCHIVE_SESSIONS) return;
+  archiveTimer = setTimeout(() => {
+    try {
+      transform.release();
+    } catch (error) {
+      // The store drops its in-memory state even if closing SQLite failed.
+      post({ type: 'log', message: `[session-archive] release failed: ${error.message}` });
+    }
+    post({ type: 'archiveReleased', archive: transform.getState() });
+    collectDeadHeap({ releasedArchive: true });
+  }, ARCHIVE_IDLE_MS);
+  archiveTimer.unref();
+}
+
 function transformed(type, summary, reason) {
   const visible = transform.transform(summary, reason, { preview: type === 'preview' });
-  post({ type, summary: visible, reason, archive: transform.getState(), diagnostics: diagnostics() });
+  const archive = transform.getState();
+  post({ type, summary: visible, reason, archive, diagnostics: diagnostics() });
+  if (type === 'update') scheduleArchiveRelease(archive);
   collectDeadHeap();
   return visible;
 }
@@ -127,6 +153,8 @@ function call(message) {
 }
 
 async function stop(options) {
+  stopping = true;
+  clearTimeout(archiveTimer);
   // A throwing stop must still close the store and report back; the owner
   // would otherwise only learn of the exit from its grace timer.
   try { collector.stop(options); } catch (_) {}
