@@ -154,7 +154,7 @@ test('a failed sampler is replaced and a sample from the previous Hub is discard
     return {sample:()=>++calls===1 ? new Promise(resolve=>{release=()=>resolve({...data,cpu:1});}) : {...data,cpu:2},
       rank(){return {};},stopRanking(){},close(){}};
   });
-  assert.equal((await monitor.snapshot()).local,undefined);
+  await assert.rejects(monitor.snapshot(),/unavailable/);
   await new Promise(resolve=>setTimeout(resolve,900)); // Failures retry at the sampling interval.
   const pending=monitor.snapshot();
   await new Promise(resolve=>setImmediate(resolve));
@@ -164,6 +164,24 @@ test('a failed sampler is replaced and a sample from the previous Hub is discard
   assert.equal(created,2);
   const {history}=await monitor.snapshot();
   assert.deepEqual(history.map(row=>row.cpu),[2]);
+  monitor.close();
+});
+test('a failed reading is not reported as current and a ranking finished after stopRanking is dropped',async()=>{
+  let fail=false, finish=()=>{};
+  const monitor=createMonitor(()=>({deviceId:'local',url:null,share:false}),fetch,
+    ()=>({sample(){if (fail) throw Error('gone'); return {...data};},
+      rank:()=>new Promise(resolve=>{finish=resolve;}),stopRanking(){},close(){}}));
+  assert.ok((await monitor.snapshot()).local);
+  fail=true;
+  await new Promise(resolve=>setTimeout(resolve,900));
+  await assert.rejects(monitor.snapshot(),/unavailable/);
+  fail=false;
+  await new Promise(resolve=>setTimeout(resolve,900));
+  const ranked=monitor.snapshot(true);
+  await new Promise(resolve=>setImmediate(resolve));
+  monitor.stopRanking();
+  finish({cpu:[{name:'late',pid:1,value:1}]});
+  assert.deepEqual((await ranked).top,{});
   monitor.close();
 });
 test('Node Hub isolates authenticated live readings from stats',async(t)=>{

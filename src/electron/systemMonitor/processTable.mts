@@ -2,7 +2,6 @@ import path from 'node:path';
 import type { createSampler } from '../../shared/system/sampler.js';
 
 type Row = ReturnType<ReturnType<typeof createSampler>['processList']>[number];
-let revision = 0;
 
 export function processTable(rows: Row[], bundleFor: (pid: number) => string | undefined,
   nameFor: (pid: number, name: string) => string | undefined = () => undefined) {
@@ -39,5 +38,5 @@ export function processTable(rows: Row[], bundleFor: (pid: number) => string | u
     const app = bundle ? path.basename(bundle).slice(0,-4) : nameFor(root.pid,root.name) || root.name;
     return {...row,group,app};
   });
-  return {revision:++revision,rows:result};
+  return {rows:result};
 }

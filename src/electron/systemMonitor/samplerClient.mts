@@ -13,6 +13,9 @@ type Call = { resolve(value: never): void; reject(error: Error): void };
 export function samplerClient() {
   let worker: Worker | undefined;
   let next = 0;
+  // Table revisions span worker replacements, so a new worker's first table
+  // cannot match the revision the Dashboard already holds.
+  let revision = 0;
   const waiting = new Map<number, Call>();
   function fail(error: Error) {
     for (const call of waiting.values()) call.reject(error);
@@ -46,7 +49,7 @@ export function samplerClient() {
   return {
     sample: () => call<ReturnType<Sampler['sample']>>('sample'),
     rank: () => call<ReturnType<Sampler['rank']>>('rank'),
-    table: () => call<ReturnType<typeof processTable>>('table'),
+    table: () => call<ReturnType<typeof processTable>>('table').then(table => ({...table, revision: ++revision})),
     sensors: () => call<HostSensors | null>('sensors'),
     stopRanking() { worker?.postMessage({method: 'stopRanking'}); },
     close() {

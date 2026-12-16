@@ -6,7 +6,6 @@ import { createHash } from 'node:crypto';
 import monitor from '../../shared/system/monitor.js';
 import { processIcons } from './processIcons.mts';
 import { samplerClient } from './samplerClient.mts';
-import type { processTable } from './processTable.mts';
 
 type Host = {
   settings(): { systemWidget?: boolean; systemNotch?: boolean; systemShareTarget?: string | null };
@@ -27,7 +26,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const appleSensors = sensorReader();
   const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);
   const readDevice = deviceReader(app);
-  const tables = new WeakMap<object,ReturnType<typeof processTable>>();
+  const tables = new WeakMap<object,Awaited<ReturnType<typeof sampler.table>>>();
   const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
   function page(url: string) {
     try { return fileURLToPath(url); } catch { return ''; }
@@ -78,15 +77,18 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     if (rank && source===dashboard) {
       // A sampler ranking is shared for three seconds. Only the local Dashboard
       // needs names and group membership, and only once per new sample.
-      let table = tables.get(snapshot.top);
-      if (!table) {
-        table = await sampler.table().catch(() => ({revision:0,rows:[]}));
-        tables.set(snapshot.top,table);
+      // Without a current ranking, or when the table read fails, the Dashboard
+      // keeps its rows and history rather than recording an empty sample.
+      const ranked = Object.keys(snapshot.top).length > 0;
+      let table = ranked ? tables.get(snapshot.top) : undefined;
+      if (ranked && !table) {
+        table = await sampler.table().catch(() => undefined);
+        if (table) tables.set(snapshot.top,table);
       }
       const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
-      const icons = decorate(table.rows.filter(r=>ids.has(r.pid)));
-      return {...snapshot,sensors:await sensors(),top:{},...prefs(),icons,revision:table.revision,
-        processes:request.revision===table.revision ? undefined : table.rows};
+      const icons = table ? decorate(table.rows.filter(r=>ids.has(r.pid))) : [];
+      return {...snapshot,sensors:await sensors(),top:{},...prefs(),icons,revision:table?.revision,
+        processes:!table || request.revision===table.revision ? undefined : table.rows};
     }
     const top = rank && ['cpu','ram','read','write'].includes(field)
       ? {[field]:decorate((snapshot.top[field] || []).slice(0,2))} : {};
