@@ -11737,15 +11737,17 @@ function applyPreferenceOrder(kind, order) {
   if (!list) return;
   const attr = preferenceItemAttribute(kind);
   const rowsById = new Map(preferenceRows(kind).map((row) => [row.dataset[attr], row]));
-  // Grouped lists keep their ordered rows above the collapsed group.
-  const tail = list.querySelector(':scope > .settings-list-group-toggle, :scope > .settings-list-group');
+  // The first paint after drop must keep fixed controls below the sortable rows.
+  const tail = kind === 'homeModule'
+    ? document.getElementById('homeSettingsFooter')
+    : list.querySelector(':scope > .settings-list-group-toggle, :scope > .settings-list-group');
   for (const id of order || []) {
     const row = rowsById.get(id);
     if (!row) continue;
     list.insertBefore(row, tail);
     const companionId = kind === 'homeModule' ? HOME_MODULE_SUBGROUPS[id]?.[1] : '';
     const companion = companionId ? document.getElementById(companionId) : null;
-    if (companion) list.appendChild(companion);
+    if (companion) list.insertBefore(companion, tail);
   }
 }
 
@@ -12448,6 +12450,7 @@ function renderHomeSettingsList() {
   // Home is monochrome by default; this brings back each provider's colour.
   // The row is not a <label>, so a click on its reset button does not toggle it.
   const vendorColors = document.createElement('div');
+  vendorColors.id = 'homeSettingsFooter';
   vendorColors.className = 'checkbox-label settings-item';
   const vendorColorsText = document.createElement('span');
   vendorColorsText.className = 'settings-item-text';
