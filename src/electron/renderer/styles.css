@@ -13107,3 +13107,13 @@ body.floating-bubble-collapsed-right .subscription-sheet-host.is-open .subscript
   box-shadow: 0 0 0 1px rgba(0, 0, 0, .35);
   pointer-events: none;
 }
+
+/* Keep the linear quota reference visible in the Dashboard limits panel. */
+#dashQuotas .home-limit-pace {
+  opacity: 1;
+  top: -2px;
+  width: 2px;
+  height: 10px;
+  background: var(--text);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .35);
+}

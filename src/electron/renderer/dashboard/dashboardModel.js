@@ -1073,8 +1073,8 @@
           : showUsed && !isCredits && !win.value
             ? usedPct
             : remainingPct;
-        const paceRaw = homeOverviewApi?.limitWindowPaceRemainingPercent?.(win, nowMs) ?? null;
-        const pacePct = paceRaw == null ? null : (showUsed ? 100 - paceRaw : paceRaw);
+        const paceRaw = homeOverviewApi?.limitWindowPaceRemainingPercent?.(win, nowMs, providerId) ?? null;
+        const pacePct = paceRaw == null || isCredits || win.value ? null : (showUsed ? 100 - paceRaw : paceRaw);
         const creditsText = isCredits && win.remaining != null && balanceDisplay?.formatMoney
           ? balanceDisplay.formatMoney(win.remaining, win.currency)
           : '';
