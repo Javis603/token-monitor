@@ -3119,6 +3119,7 @@ function createDesktopDeviceRuntime(usageOptions, delivery) {
     transformUsage: usageTransform.transform,
     usageOptions,
     onSessionActivity: publishLocalSessionActivity,
+    hasRetainedSnapshots: () => rendererSnapshots.hasSnapshots(),
     onDiagnosticEvent: recordDiagnosticEvent,
     onError: usageOptions.onError,
     ...delivery
