@@ -15,13 +15,21 @@ const sampler = createSampler();
 let names;
 /** @type {ReturnType<typeof hostSensorReader> | undefined} */
 let sensors;
+// A table describes this worker's own ranking. A replacement worker, or one
+// told to stop ranking, has no process list yet, which is not an empty table.
+let ranked = false;
 
 /** @param {string} method */
 function run(method) {
   if (method === 'sample') return sampler.sample();
-  if (method === 'rank') return sampler.rank();
+  if (method === 'rank') {
+    const top = sampler.rank();
+    ranked = true;
+    return top;
+  }
   if (method === 'sensors') return (sensors ??= hostSensorReader())();
   if (method === 'table') {
+    if (!ranked) throw Error('no ranking');
     const apps = names ??= appNames();
     // Naming is best effort; a process that exits mid-read keeps its own name.
     const attempt = (/** @type {() => string | undefined} */ read) => { try { return read(); } catch { return undefined; } };
@@ -31,7 +39,10 @@ function run(method) {
 }
 
 parentPort?.on('message', (/** @type {{id?: number, method: string}} */ { id, method }) => {
-  if (method === 'stopRanking') return void sampler.stopRanking();
+  if (method === 'stopRanking') {
+    ranked = false;
+    return void sampler.stopRanking();
+  }
   try {
     parentPort?.postMessage({ id, result: run(method) });
   } catch (error) {

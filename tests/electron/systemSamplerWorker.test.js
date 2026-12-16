@@ -18,6 +18,10 @@ test('the sampler worker reads, ranks and groups processes off the calling threa
   } finally {
     client.close();
   }
-  // A closed client starts a new worker for the next call rather than hanging.
-  try { assert.ok((await client.sample()).total > 0); } finally { client.close(); }
+  // A closed client starts a new worker for the next call rather than hanging,
+  // and that worker has no process table until it ranks.
+  try {
+    assert.ok((await client.sample()).total > 0);
+    await assert.rejects(client.table(), /no ranking/);
+  } finally { client.close(); }
 });

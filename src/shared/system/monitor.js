@@ -107,7 +107,8 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     if (!c.share || !c.secret || !c.url || performance.now()-lastPut < 9500) return;
     lastPut = performance.now();
     const safe = reading(await sample(c));
-    if (safe && active === c) void exchange(c,'PUT',safe);
+    // Settings saved while sampling may have changed the Hub or device.
+    if (safe && context() === c) void exchange(c,'PUT',safe);
   }
   // The timer runs whenever the app does: a saved consent becomes active again
   // when its Hub is reconnected, which no monitor preference change reports.
