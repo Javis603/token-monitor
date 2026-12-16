@@ -1064,6 +1064,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       summary: running && ready.notch && alive(windows.notch) && !locked && !shellHidden() && summaryVisible() }), getCapabilities: () => capabilities,
     webSurface: (host) => host === windows.notch?.webContents ? { kind: 'notch', visible: running && expanded && !locked && !motion && progress === 1, preparing: running && expanded && !locked && Boolean(motion),
       summaryVisible: running && ready.notch && !locked && summaryMeasured && summaryVisible() && !shellHidden() } : null,
+    // The blur survives with the shell, but owns() also authorizes plugin IPC.
+    isBlurWindow: (win) => win === blurWindow && alive(win),
     owns: (win) => surfaces.some((s) => win === windows[s] && alive(win)),
     previewScale(value) { previewScale = normalizeEdgeDockCustomScale(value); refreshLayout(); },
     setAppearance(value, { preview = false } = {}) {

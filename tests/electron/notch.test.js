@@ -2962,8 +2962,12 @@ test('progressive blur fades in under the open panel once its mask lands and tea
   f.screen.point = { x: 20, y: 500 }; f.controller.poll(Date.now()); t.mock.timers.tick(100); f.controller.poll(Date.now());
   assert.equal(last(f.windows[0]).expanded, false);
   assert.equal(win.opacity, 0); assert.equal(win.shown, false);
+  assert.equal(f.controller.isBlurWindow(win), true);
+  assert.equal(f.controller.isBlurWindow(f.windows[0]), false);
+  assert.equal(f.controller.owns(win), false, 'the blur is not a plugin IPC sender');
   f.preferences.notchProgressiveBlur = false; f.controller.sync();
   assert.equal(win.destroyed, true, 'turning the setting off releases the window');
+  assert.equal(f.controller.isBlurWindow(win), false);
   f.preferences.notchProgressiveBlur = true; f.controller.sync();
   f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
   assert.ok(blur());
