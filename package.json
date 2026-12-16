@@ -1,6 +1,6 @@
 {
   "name": "token-monitor",
-  "productName": "Token Monitor",
+  "productName": "Token Monitor Personal",
   "version": "0.109.0",
   "description": "Live token & cost widget for Claude Code, Codex & Hermes — local-first, optional multi-device sync.",
   "main": "src/electron/launch.js",
@@ -43,8 +43,8 @@
   },
   "build": {
     "beforePack": "scripts/build-windows-dock.js",
-    "appId": "com.javis.tokenmonitor",
-    "productName": "Token Monitor",
+    "appId": "com.viniciussilvanos.tokenmonitor.personal",
+    "productName": "Token Monitor Personal",
     "directories": {
       "output": "dist"
     },
@@ -131,7 +131,7 @@
       }
     },
     "linux": {
-      "artifactName": "Token-Monitor-${version}.${ext}",
+      "artifactName": "Token-Monitor-Personal-${version}.${ext}",
       "target": [
         {
           "target": "AppImage",
@@ -146,14 +146,14 @@
       "description": "Real-time token, cost, and AI limits widget with multi-device sync for Claude Code, Codex, OpenCode and more."
     },
     "nsis": {
-      "artifactName": "Token-Monitor-Setup-${version}.${ext}",
+      "artifactName": "Token-Monitor-Personal-Setup-${version}.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "include": "scripts/nsis-installer.nsh"
     },
     "portable": {
-      "artifactName": "Token-Monitor-${version}.${ext}"
+      "artifactName": "Token-Monitor-Personal-${version}.${ext}"
     },
     "publish": [
       {
