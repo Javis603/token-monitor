@@ -26,7 +26,7 @@ export function nearSurface(p: Point, r: Rectangle) {
 // A native image covers one quiet interval and the first paint on return.
 // No timer or bitmap survives the handoff. Invalidation also cancels captures.
 export function createSurfaceStandby(
-  electron = createRequire(import.meta.url)('electron') as typeof import('electron'),
+  electron?: typeof import('electron'),
   monitorPress = gestures.monitorSurfacePress
 ) {
   let generation = 0;
@@ -35,7 +35,7 @@ export function createSurfaceStandby(
   let resume: (() => void) | undefined;
   let timeout: NodeJS.Timeout | undefined;
   let down = false;
-  let painted = false;
+  let canRelease = false;
   let cleanup: Array<() => void> = [];
 
   function clear() {
@@ -44,22 +44,30 @@ export function createSurfaceStandby(
     resume = undefined;
     const win = frame;
     frame = undefined;
-    painted = down = false;
-    for (const dispose of cleanup.reverse()) {
+    canRelease = down = false;
+    for (const dispose of cleanup.splice(0).reverse()) {
       try { dispose(); } catch { /* Finish releasing the other native resources. */ }
     }
-    cleanup = [];
     if (win && !win.isDestroyed()) win.destroy();
+  }
+
+  function finishHandoff() {
+    if (canRelease) return;
+    canRelease = true;
+    // Keep AppKit's drag target ordered in until mouse-up, without a second visible rail.
+    if (down) frame?.setOpacity(0);
+    else clear();
   }
 
   function wake() {
     changedAt = Date.now();
     ++generation;
-    if (!resume) return;
+    if (!resume) return false;
     const restore = resume;
     resume = undefined;
-    timeout = setTimeout(clear, 2000);
+    timeout = setTimeout(finishHandoff, 2000);
     restore();
+    return true;
   }
 
   function reveal(source: BrowserWindow) {
@@ -67,8 +75,7 @@ export function createSurfaceStandby(
     if (!cover || resume) return;
     void source.webContents.executeJavaScript(`(${windowState.afterVisiblePaint.toString()})()`).then(() => {
       if (cover !== frame || source.isDestroyed()) return;
-      painted = true;
-      if (!down) clear();
+      finishHandoff();
     }, () => { /* Rebuilding the window may interrupt this paint. */ });
   }
 
@@ -83,13 +90,13 @@ export function createSurfaceStandby(
       const image = await source.webContents.capturePage();
       if (ticket !== generation || !valid() || image.isEmpty()
         || JSON.stringify(bounds) !== JSON.stringify(source.getBounds())) return;
-      const { BaseWindow, ImageView, nativeImage } = electron;
+      const { BaseWindow, ImageView, nativeImage } = electron ?? createRequire(import.meta.url)('electron') as typeof import('electron');
       const win = new BaseWindow({ ...bounds, transparent: true, frame: false, focusable: false,
         visualEffectState: 'active', ...(options.vibrancy ? { vibrancy: 'hud' as const } : {}),
-        type: 'panel', show: false, closable: false, hasShadow: false, roundedCorners: false, movable: false,
+        type: 'panel', show: false, closable: false, hasShadow: source.hasShadow(), roundedCorners: false, movable: false,
         resizable: false, skipTaskbar: true, backgroundColor: '#00000000' });
       frame = win;
-      win.setAlwaysOnTop(true, level);
+      win.setAlwaysOnTop(true, level, 1);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
       win.setHiddenInMissionControl(true);
       const view = new ImageView();
@@ -106,7 +113,7 @@ export function createSurfaceStandby(
         down = type !== 'up';
         wake();
         input(type, point);
-        if (!down && painted) clear();
+        if (!down && canRelease) clear();
       });
       if (!monitor) { clear(); return; }
       cleanup.push(monitor);

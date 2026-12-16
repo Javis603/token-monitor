@@ -911,7 +911,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     fullScreenCheckedAt = -Infinity; refreshGeometry(); refreshLayout();
   }
   function sync() {
-    if (standby.sleeping()) { standby.wake(); return; }
+    if (standby.wake()) return;
     previewScale = null;
     if (settings().notchRefreshEnabled !== true) refreshEpoch++;
     if (platform !== 'darwin' || settings().notchEnabled !== true) { stop(); return; }
@@ -1094,7 +1094,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       && !pointerInside && !nearSurface(screen.getCursorScreenPoint(), current.closed)
       && !data.summary.needsClock && data.summary.items.every(item =>
         (item.type === 'icon' && !item.providerCell && !item.pluginQuota) || (item.type === 'text' && item.metric === 'tokens')
-        || (item.type === 'activity' && !item.waiting && (item.running !== 1 || nativeWaveBars.length > 0)));
+        || (item.type === 'activity' && !item.waiting && (item.running !== 1 || (nativeWave && nativeWaveBars.length > 0 && !prefersReducedMotion()))));
     return standby.capture({ source, valid, level: 'status', vibrancy: nativeMaterial.notch && !glass.notch, logger,
       prepare(win, cleanup) {
         installNonActivatingInput(win);
@@ -1112,7 +1112,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
         } else if (nativeMaterial.notch) {
           if (!applyShapeMask(win, commands, width, height, current.display)) throw new Error('Notch mask unavailable');
         }
-        if (nativeWaveBars.length) {
+        if (nativeWaveBars.length && !prefersReducedMotion()) {
           const wave = createNativeWave(win);
           cleanup(() => wave.dispose());
           wave.update(nativeWaveBars);

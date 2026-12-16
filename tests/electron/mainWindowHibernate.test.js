@@ -82,7 +82,7 @@ function fixture(platform = 'linux', configure = null) {
       win.kind = kind;
     }
   });
-  const edgeDockController = controller('dock');
+  const edgeDockController = { ...controller('dock'), discardStandby() {} };
   const notchController = {
     ...controller('notch'),
     isBlurWindow: win => win.kind === 'notch-blur',
@@ -262,6 +262,18 @@ test('a dependent window preserves the UI and keeps the existing Notch lock beha
     assert.deepEqual(run.surfaceEvents, ['notch:locked:true', 'notch:locked:false'], kind);
     assert.equal(run.trayPaints(), 0, kind);
   }
+});
+
+test('locking with Dashboard open discards a parked rail without suspending Dashboard', () => {
+  const run = fixture('darwin');
+  run.fire(HIBERNATE_MS);
+  const dashboard = run.addWindow('dashboard');
+  let discarded = 0;
+  run.context.edgeDockController.discardStandby = () => discarded++;
+  run.powerMonitor.emit('lock-screen');
+  assert.equal(discarded, 1);
+  run.powerMonitor.emit('unlock-screen');
+  assert.equal(dashboard.isDestroyed(), false);
 });
 
 test('tray updates, settings sync and show entry points do not recreate pages while suspended', () => {

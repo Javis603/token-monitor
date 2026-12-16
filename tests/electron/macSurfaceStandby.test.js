@@ -18,7 +18,7 @@ function fixture() {
     isEmpty: () => false, getSize: () => ({ width: 108, height: 352 }), toBitmap: () => Buffer.alloc(0)
   };
   const source = /** @type {import('electron').BrowserWindow} */ (/** @type {unknown} */ ({
-    getBounds: () => ({ ...bounds }), isDestroyed: () => false,
+    hasShadow: () => true, getBounds: () => ({ ...bounds }), isDestroyed: () => false,
     webContents: { capturePage: async () => image, executeJavaScript: async () => true }
   }));
   /** @type {() => void} */
@@ -26,7 +26,12 @@ function fixture() {
   class Panel extends EventEmitter {
     destroyed = false;
     contentView = { addChildView() {} };
-    setAlwaysOnTop() {}
+    /** @param {{hasShadow: boolean}} options */
+    constructor(options) { super(); assert.equal(options.hasShadow, true); }
+    /** @param {boolean} enabled @param {string} level @param {number} relative */
+    setAlwaysOnTop(enabled, level, relative) { assert.deepEqual([enabled, level, relative], [true, 'floating', 1]); }
+    /** @param {number} opacity */
+    setOpacity(opacity) { events.push('opacity ' + opacity); }
     setVisibleOnAllWorkspaces() {}
     setHiddenInMissionControl() {}
     showInactive() { events.push('show'); closePanel = () => this.destroy(); }
@@ -87,11 +92,11 @@ test('a native press spans wake and first paint without dropping release or crea
   standby.wake();
   standby.reveal(options.source);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(events, ['scale 2', 'show', 'sleep', 'resume', 'input down']);
+  assert.deepEqual(events, ['scale 2', 'show', 'sleep', 'resume', 'input down', 'opacity 0']);
   press('up');
   standby.clear();
   press('down');
-  assert.deepEqual(events.slice(5), ['input up', 'unregister', 'dispose', 'destroy']);
+  assert.deepEqual(events.slice(6), ['input up', 'unregister', 'dispose', 'destroy']);
 });
 
 test('an approach wakes before entry and a late paint cannot touch a stopped panel', async () => {
@@ -112,4 +117,21 @@ test('Electron destroying a native panel on immediate exit never creates a repla
   close();
   standby.wake();
   assert.deepEqual(events, ['scale 2', 'show', 'sleep', 'destroy', 'unregister', 'dispose']);
+});
+
+test('the paint deadline releases idle covers but lets a held drag finish', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const held of [false, true]) {
+    const { standby, options, events, press } = fixture();
+    await standby.capture(options);
+    if (held) press('down');
+    else standby.wake();
+    t.mock.timers.tick(2100);
+    if (held) {
+      press('drag');
+      press('up');
+      assert.deepEqual(events.slice(4, 8), ['input down', 'opacity 0', 'input drag', 'input up']);
+    }
+    assert.deepEqual(events.slice(-3), ['unregister', 'dispose', 'destroy']);
+  }
 });

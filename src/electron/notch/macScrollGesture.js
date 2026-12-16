@@ -52,7 +52,8 @@ function createMacScrollGestureMonitor(koffi) {
       let disposed = false;
       // Only the application's own panel. Leave AppKit dispatch before creating windows.
       const entry = block((_block, event) => {
-        if (!disposed && idOf(event, names.window) === win) {
+        try {
+          if (disposed || idOf(event, names.window) !== win) return event;
           const kind = Number(bitsOf(event, type));
           const cgEvent = idOf(event, names.CGEvent);
           if (cgEvent) {
@@ -60,13 +61,14 @@ function createMacScrollGestureMonitor(koffi) {
             const action = kind === 1 ? 'down' : kind === 2 ? 'up' : 'drag';
             setImmediate(() => { if (!disposed) onEvent(action, point); });
           }
-        }
+        } catch { return event; }
         return event;
       }, 'uintptr_t', ['uintptr_t']);
       const monitor = add(eventClass, names['addLocalMonitorForEventsMatchingMask:handler:'],
         (1n << 1n) | (1n << 2n) | (1n << 6n), entry.bytes);
       if (!monitor) { release(entry); return null; }
       return () => {
+        if (disposed) return;
         disposed = true;
         remove(eventClass, names['removeMonitor:'], monitor);
         release(entry);

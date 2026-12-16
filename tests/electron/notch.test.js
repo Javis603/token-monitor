@@ -3851,10 +3851,15 @@ test('macOS standby keeps clock and unmeasured summaries live and cancels on loc
   assert.equal(captures, 0);
   f.controller.setData({ cells: [], summary: { items, needsClock: false } });
   t.mock.timers.tick(16000);
+  const stale = f.controller.standby(() => true);
+  f.controller.sync();
+  await stale;
+  assert.equal(inspected, 0, 'accessibility sync invalidates the pending capture');
+  t.mock.timers.tick(16000);
   const pending = f.controller.standby(() => true);
   f.controller.setLocked(true);
   await pending;
-  assert.equal(captures, 1);
+  assert.equal(captures, 2);
   assert.equal(inspected, 0);
   assert.equal(notchWindow(f), win);
 });

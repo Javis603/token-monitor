@@ -215,6 +215,7 @@ function createEdgeDockController(deps) {
     notifyHistoryChanged() {
       for (const { dock } of docks.values()) dock.notifyHistoryChanged();
     },
+    discardStandby: () => docks.get(null)?.dock.discardStandby(),
     standby: eligible => docks.get(null)?.dock.standby(eligible),
     isRunning: () => docks.size > 0,
     isInteracting: () => [...docks.values()].some(({ dock }) => dock.isInteracting()),
@@ -2127,7 +2128,9 @@ function createDisplayDock(deps, fixedDisplay) {
     if (!rail) return;
     const index = edgeDockCellAt(point, rail, cells.length, metrics());
     if (type === 'down') {
-      press = { point, id: cells[index]?.id, x: point.x - rail.x, y: point.y - rail.y };
+      // followDrag applies the destination scale to page-space offsets.
+      const scale = dockScale();
+      press = { point, id: cells[index]?.id, x: (point.x - rail.x) / scale, y: (point.y - rail.y) / scale };
       loadSurfacePage('bubble');
     } else if (type === 'drag' && press && !drag && Math.hypot(point.x - press.point.x, point.y - press.point.y) >= 4) {
       handleDragStart(press.y, press.x, 'standby');
@@ -2142,6 +2145,12 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   return {
+    discardStandby() {
+      const parked = standby.sleeping();
+      if (drag?.gestureId === 'standby') handleDragEnd({ cancelled: true });
+      standby.clear();
+      if (parked) resumeRail();
+    },
     standby(eligible) {
       const source = windows.rail;
       const valid = () => platform === 'darwin' && running && eligible() && source === windows.rail && ready.rail && alive(source)

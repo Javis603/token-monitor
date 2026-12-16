@@ -1126,6 +1126,7 @@ let mainWindowHibernateTimer = null;
 let mainWindowHibernated = false;
 let mainWindowPopoverReveal = null;
 let screenUiSuspended = false;
+let screenLocked = false;
 const pendingDockTrims = new Set();
 
 function supportsMainWindowHibernate() {
@@ -7217,7 +7218,7 @@ function focusedAppWindow() {
 
 function parkIdleSurfaces() {
   function eligible() {
-    return mainWindowHibernated && !screenUiSuspended && !app.accessibilitySupportEnabled
+    return mainWindowHibernated && !screenLocked && !app.accessibilitySupportEnabled
       && appIsIdleForHeapCollection() && !hasDependentAppWindow();
   }
   if (process.platform !== 'darwin' || !eligible()) return;
@@ -7233,12 +7234,16 @@ function appIsIdleForHeapCollection() {
 }
 
 function suspendScreenUi() {
+  screenLocked = true;
   notchController?.setLocked(true);
   // Electron emits powerMonitor lock-screen/unlock-screen only on macOS and
   // Windows. Windows keeps its retained BaseWindow path, so suspension is
   // macOS-only; Linux keeps the quiet-period hibernate timer.
-  if (screenUiSuspended || quitRequested || !settings?.trayMode
-    || process.platform !== 'darwin' || hasDependentAppWindow()) return;
+  if (screenUiSuspended || quitRequested || process.platform !== 'darwin') return;
+  if (!settings?.trayMode || hasDependentAppWindow()) {
+    edgeDockController?.discardStandby();
+    return;
+  }
   screenUiSuspended = true;
   dockSessionExpiry.cancel();
   edgeDockController?.stop();
@@ -7250,6 +7255,7 @@ function suspendScreenUi() {
 }
 
 function resumeScreenUi() {
+  screenLocked = false;
   const wasSuspended = screenUiSuspended;
   screenUiSuspended = false;
   notchController?.setLocked(false);
