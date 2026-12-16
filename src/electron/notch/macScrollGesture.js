@@ -1,6 +1,6 @@
 'use strict';
 
-// Native tracking is limited to precise horizontal gestures in the Notch window.
+// Only local AppKit events for the subscribing window are observed.
 // Vertical scrolling, zoom and other windows retain their events.
 let api = null;
 const SCROLL_MASK = 1n << 22n;
@@ -45,6 +45,33 @@ function createMacScrollGestureMonitor(koffi) {
   }
 
   return {
+    press(view, onEvent) {
+      const win = idOf(view, names.window);
+      if (!win) return null;
+      const type = sel('type');
+      let disposed = false;
+      // Only the application's own panel. Leave AppKit dispatch before creating windows.
+      const entry = block((_block, event) => {
+        if (!disposed && idOf(event, names.window) === win) {
+          const kind = Number(bitsOf(event, type));
+          const cgEvent = idOf(event, names.CGEvent);
+          if (cgEvent) {
+            const point = location(cgEvent);
+            const action = kind === 1 ? 'down' : kind === 2 ? 'up' : 'drag';
+            setImmediate(() => { if (!disposed) onEvent(action, point); });
+          }
+        }
+        return event;
+      }, 'uintptr_t', ['uintptr_t']);
+      const monitor = add(eventClass, names['addLocalMonitorForEventsMatchingMask:handler:'],
+        (1n << 1n) | (1n << 2n) | (1n << 6n), entry.bytes);
+      if (!monitor) { release(entry); return null; }
+      return () => {
+        disposed = true;
+        remove(eventClass, names['removeMonitor:'], monitor);
+        release(entry);
+      };
+    },
     subscribe(onEvent, { view, shouldTrack = () => true } = {}) {
       if (!eventClass || !responds(eventClass, sel('instancesRespondToSelector:'), trackSelector)) return null;
       const nativeWindow = view ? idOf(view, names.window) : 0n;
@@ -120,4 +147,9 @@ function monitorMacScrollGesture(onEvent, { platform = process.platform, api: pr
     return null;
   }
 }
-module.exports = { SCROLL_MASK, createMacScrollGestureMonitor, monitorMacScrollGesture };
+function monitorSurfacePress(win, onEvent) {
+  api ??= createMacScrollGestureMonitor(require('koffi'));
+  return api.press(win.getNativeWindowHandle().readBigUInt64LE(), onEvent);
+}
+
+module.exports = { monitorSurfacePress, SCROLL_MASK, createMacScrollGestureMonitor, monitorMacScrollGesture };

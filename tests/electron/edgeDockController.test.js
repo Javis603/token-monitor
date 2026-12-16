@@ -4205,3 +4205,30 @@ test('always-visible refresh peek hides Liquid Glass after fade-out and restores
   assert.equal(glassVisibleAtFirstOpacity, true);
   assert.equal(peek.opacity, 1);
 });
+
+test('macOS standby captures only a settled provider rail and invalidates an in-flight capture on new data', async t => {
+  const advance = mockDockClock(t);
+  const f = createFixture({ platform: 'darwin' });
+  t.after(() => f.controller.stop());
+  const rail = f.windowFor('rail');
+  let captures = 0;
+  let inspected = 0;
+  rail.webContents.capturePage = async () => {
+    captures++;
+    return { isEmpty() { inspected++; return true; } };
+  };
+  await f.controller.standby(() => true);
+  assert.equal(captures, 0, 'no capture immediately after launch');
+  advance(16000);
+  await f.controller.standby(() => false);
+  assert.equal(captures, 0, 'widget still open');
+  const pending = f.controller.standby(() => true);
+  f.controller.setCells([{ id: 'rate', kind: 'stat', metric: 'liveRate' }]);
+  await pending;
+  assert.equal(captures, 1);
+  assert.equal(inspected, 0, 'discard the old capture before inspecting pixels');
+  advance(16000);
+  await f.controller.standby(() => true);
+  assert.equal(captures, 1, 'never freeze a live rate');
+  assert.equal(f.windowFor('rail'), rail);
+});

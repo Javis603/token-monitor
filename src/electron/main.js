@@ -7215,6 +7215,16 @@ function focusedAppWindow() {
   return BrowserWindow.getFocusedWindow();
 }
 
+function parkIdleSurfaces() {
+  function eligible() {
+    return mainWindowHibernated && !screenUiSuspended && !app.accessibilitySupportEnabled
+      && appIsIdleForHeapCollection() && !hasDependentAppWindow();
+  }
+  if (process.platform !== 'darwin' || !eligible()) return;
+  edgeDockController?.standby(eligible);
+  notchController?.standby(eligible);
+}
+
 function appIsIdleForHeapCollection() {
   // A full collection pauses main for tens of milliseconds. Defer while an app
   // window has focus. Activity elsewhere can otherwise keep GC from ever running
@@ -7282,6 +7292,12 @@ app.whenReady().then(() => {
     void pushSystemUiThemeAfterChange();
   });
   if (process.platform === 'darwin') {
+    app.on('accessibility-support-changed', (_event, enabled) => {
+      if (enabled && !screenUiSuspended) {
+        if (edgeDockController?.isRunning()) edgeDockController.sync();
+        if (notchController?.isRunning()) notchController.sync();
+      }
+    });
     systemPreferences.subscribeWorkspaceNotification?.('NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification', () => notchController?.isRunning() && notchController.sync());
   }
   const widgetRuntime = macWidgetRuntimeSupport({
@@ -7317,6 +7333,7 @@ app.whenReady().then(() => {
     isIdle: appIsIdleForHeapCollection,
     collectRenderers() {
       trimIdleDockRenderers();
+      parkIdleSurfaces();
       return collectIdleRendererHeaps();
     }
   });

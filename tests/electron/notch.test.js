@@ -3831,3 +3831,30 @@ test('Notch renderer syncs native wave only while resting and deduplicates per e
   pageListeners.get('pagehide')();
   assert.equal(mediaListeners.size, 0);
 });
+
+test('macOS standby keeps clock and unmeasured summaries live and cancels on lock', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = fixture(t);
+  const win = notchWindow(f);
+  let captures = 0;
+  let inspected = 0;
+  win.webContents.capturePage = async () => {
+    captures++;
+    return { isEmpty() { inspected++; return true; } };
+  };
+  const items = [{ type: 'text', metric: 'tokens', text: '40K' }];
+  t.mock.timers.tick(16000);
+  await f.controller.standby(() => true);
+  f.controller.setData({ cells: [], summary: { items, needsClock: true } });
+  t.mock.timers.tick(16000);
+  await f.controller.standby(() => true);
+  assert.equal(captures, 0);
+  f.controller.setData({ cells: [], summary: { items, needsClock: false } });
+  t.mock.timers.tick(16000);
+  const pending = f.controller.standby(() => true);
+  f.controller.setLocked(true);
+  await pending;
+  assert.equal(captures, 1);
+  assert.equal(inspected, 0);
+  assert.equal(notchWindow(f), win);
+});

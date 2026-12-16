@@ -40,6 +40,8 @@ const { createSpendTooltip } = require('./spendTooltip');
 const { historyRowKey } = require('../limits/historyIdentity');
 const { normalizeWindowsDockBackdropMode } = require('../windowsBackdropMode');
 const { normalizeEdgeDockBackdropMode } = require('../macBackdropMode');
+const { createSurfaceStandby, nearSurface } = require('../macSurfaceStandby.mts');
+const { runningSessionSummary, waitingSessionSummary } = require('../renderer/edgeDock/presentation');
 const { bubbleCommands, peekCommands, railCommands, refreshCommands, toPolygons, toSvgPath } = require('../renderer/edgeDock/shapes');
 
 const SURFACES = Object.freeze(['peek', 'rail', 'bubble']);
@@ -213,6 +215,7 @@ function createEdgeDockController(deps) {
     notifyHistoryChanged() {
       for (const { dock } of docks.values()) dock.notifyHistoryChanged();
     },
+    standby: eligible => docks.get(null)?.dock.standby(eligible),
     isRunning: () => docks.size > 0,
     isInteracting: () => [...docks.values()].some(({ dock }) => dock.isInteracting()),
     limitsVisible: () => [...docks.values()].some(({ dock }) => dock.limitsVisible()),
@@ -296,6 +299,8 @@ function createDisplayDock(deps, fixedDisplay) {
   const backdrops = new Map();
   const backdropShapes = new WeakMap();
   const intent = createEdgeDockIntent();
+  const standby = createSurfaceStandby();
+  let press = null;
   let running = false;
   let pollTimer = null;
   let cells = [];
@@ -936,6 +941,7 @@ function createDisplayDock(deps, fixedDisplay) {
       lastSent[surface] = '';
       if (surface === 'rail' && railUnfurlPending && railVisible) startRailUnfurl();
       render(surface);
+      if (surface === 'rail') standby.reveal(win);
       if (surface !== 'peek') setVisible(surface, surface === 'rail' ? railVisible : bubbleVisible, 0);
     });
     win.on('closed', () => {
@@ -1291,7 +1297,7 @@ function createDisplayDock(deps, fixedDisplay) {
     }, FADE_STEP_MS);
   }
 
-  function buildWindows() {
+  function buildWindows(cardFirst = false) {
     const ownStyle = platform === 'win32' ? normalizeWindowsDockBackdropMode(settings().edgeDockWindowsBackdrop)
       : platform === 'darwin' ? normalizeEdgeDockBackdropMode(settings().edgeDockMacBackdrop) : 'inherit';
     // An explicit dock style overrides System Glass either way; inherit follows it.
@@ -1318,7 +1324,12 @@ function createDisplayDock(deps, fixedDisplay) {
     destroyWindows();
     builtMaterial = materialKey;
     builtGlass = materialKey !== 'none';
-    for (const surface of SURFACES) windows[surface] = createSurface(surface, materialKey);
+    // On a cold approach let the card start navigating while the native rail
+    // still covers the page. A data-only wake needs no card.
+    for (const surface of cardFirst ? ['bubble', 'peek', 'rail'] : SURFACES) {
+      windows[surface] = createSurface(surface, materialKey);
+      if (cardFirst && surface === 'bubble') loadSurfacePage(surface);
+    }
     loadSurfacePage('rail');
     setVisible('bubble', false, 0);
     intent.retract();
@@ -1623,6 +1634,10 @@ function createDisplayDock(deps, fixedDisplay) {
     try {
       const point = screen.getCursorScreenPoint();
       const current = layout();
+      if (standby.sleeping()) {
+        if (current && !nearSurface(point, current.rail) && !refreshFullScreen(Date.now())) return schedulePoll();
+        standby.wake();
+      }
       syncRailPointer();
       syncBubblePointer();
       if (drag) {
@@ -2024,6 +2039,7 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function onDisplayChange(nextDisplay) {
+    standby.wake();
     if (!running) return;
     const geometryChanged = !fixedDisplay || fixedDisplay.scaleFactor !== nextDisplay.scaleFactor
       || !sameRect(fixedDisplay.bounds, nextDisplay.bounds) || !sameRect(fixedDisplay.workArea, nextDisplay.workArea);
@@ -2077,6 +2093,8 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function stop() {
+    standby.clear();
+    press = null;
     running = false;
     refreshFeedbackUntil = 0;
     refreshFeedbackWindow = null;
@@ -2095,7 +2113,60 @@ function createDisplayDock(deps, fixedDisplay) {
     destroyWindows();
   }
 
+  function resumeRail() {
+    const current = layout();
+    buildWindows(current && nearSurface(screen.getCursorScreenPoint(), current.rail));
+    refreshFullScreen(Date.now(), true);
+    syncAlwaysVisible();
+    positionRail();
+    showPeek();
+  }
+
+  function nativePress(type, point) {
+    const rail = layout()?.rail;
+    if (!rail) return;
+    const index = edgeDockCellAt(point, rail, cells.length, metrics());
+    if (type === 'down') {
+      press = { point, id: cells[index]?.id, x: point.x - rail.x, y: point.y - rail.y };
+      loadSurfacePage('bubble');
+    } else if (type === 'drag' && press && !drag && Math.hypot(point.x - press.point.x, point.y - press.point.y) >= 4) {
+      handleDragStart(press.y, press.x, 'standby');
+    } else if (type === 'up' && press) {
+      if (drag) handleDragEnd({ point });
+      else if (press.id && cells[index]?.id === press.id && bubbleCell !== index) {
+        intent.focusCell(index);
+        showBubble(index);
+      }
+      press = null;
+    }
+  }
+
   return {
+    standby(eligible) {
+      const source = windows.rail;
+      const valid = () => platform === 'darwin' && running && eligible() && source === windows.rail && ready.rail && alive(source)
+        && alwaysVisible() && railVisible && !railMotion && !railUnfurl && !drag && !pointerOnRail
+        && !refreshVisible && !bubbleVisible && surfaceHidden.bubble && !bubbleMotion && placement().floatingX === null
+        && !nearSurface(screen.getCursorScreenPoint(), source.getBounds())
+        && cells.length > 0 && cells.every(cell => cell.kind === 'provider'
+          && !runningSessionSummary(cell.sessions).count && !waitingSessionSummary(cell.sessions).count);
+      return standby.capture({ source, valid, logger, level: 'floating', vibrancy: nativeMaterial.rail && !glasses.rail, sleep: destroyWindows,
+        resume: resumeRail, input: nativePress, prepare(win, cleanup) {
+          installNonActivatingInput(win);
+          keepStationaryAcrossSpaces(win);
+          cleanup(() => { press = null; });
+          if (!nativeMaterial.rail) return;
+          const { width, height } = source.getBounds();
+          const commands = backdropShapes.get(source).commands;
+          if (glasses.rail) {
+            const glass = createGlass(win);
+            cleanup(() => glass.dispose());
+            glass.update({ ...liquidGlass(), visible: true, shape: { commands, width, height } });
+          } else {
+            if (!applyShapeMask(win, commands, width, height, display())) throw new Error('Rail mask unavailable');
+          }
+        } });
+    },
     registerIpc,
     onDisplayChange,
     restoreWindowsTopmost,
@@ -2106,6 +2177,7 @@ function createDisplayDock(deps, fixedDisplay) {
     // Shows a custom size while its slider is dragged; the save that follows
     // the release goes through sync(), which drops the preview.
     previewScale(scale, surface = 'rail') {
+      standby.wake();
       const value = scale === null || scale === undefined ? null : normalizeEdgeDockCustomScale(scale);
       if (surface === 'bubble') previewBubbleScale = value;
       else previewScale = value;
@@ -2116,6 +2188,7 @@ function createDisplayDock(deps, fixedDisplay) {
     },
     // Settings changed: start, stop, rebuild for a material change, or move.
     sync() {
+      standby.wake();
       previewScale = null;
       previewBubbleScale = null;
       start();
@@ -2143,6 +2216,7 @@ function createDisplayDock(deps, fixedDisplay) {
       const placedId = bubblePlaced?.cellId || null;
       const previous = cells.map((cell) => cell.id).join(',');
       cells = next;
+      standby.wake();
       if (!running) return;
       if (heldReveal) {
         // Laid out on these cells as it shows, so it never opens at a guess.
@@ -2183,6 +2257,7 @@ function createDisplayDock(deps, fixedDisplay) {
       if (bubbleCell !== null) render('bubble');
     },
     setAppearance(nextAppearance, { preview = false } = {}) {
+      standby.wake();
       if (preview) {
         // Keep the canonical currency/subscription projection; slider previews
         // replace only the CSS glass values. Native tints come from liquidGlass().
@@ -2207,7 +2282,7 @@ function createDisplayDock(deps, fixedDisplay) {
       const kind = ['rail', 'bubble'].find(key => windows[key]?.webContents === host);
       return kind ? { kind, visible: running && !drag && visibleTargets[kind] === true && (kind === 'rail' ? railVisible : bubbleVisible) } : null;
     },
-    owns: (win) => Boolean(win) && (spendTooltip.owns(win) || SURFACES.some((surface) => windows[surface] === win)),
+    owns: (win) => Boolean(win) && (standby.owns(win) || spendTooltip.owns(win) || SURFACES.some((surface) => windows[surface] === win)),
     stop
   };
 }

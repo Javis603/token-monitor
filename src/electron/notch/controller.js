@@ -1,5 +1,6 @@
 'use strict';
 
+const { createSurfaceStandby, nearSurface } = require('../macSurfaceStandby.mts');
 const os = require('node:os');
 const path = require('node:path');
 const {
@@ -92,6 +93,8 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, keepStationaryAcrossSpaces = () => false, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
   logger = () => {} }) {
   const surfaces = ['notch'];
+  const standby = createSurfaceStandby();
+  let standbyEntry = null, pendingPress = false;
   const windows = {}, ready = {}, shapes = {}, glass = {}, nativeMaterial = {}, lastSent = {};
   let nativeWave = null, nativeWaveBars = [], nativeWaveEpoch = 0;
   let materialKey = '', running = false, expanded = false, peeked = false, hoverTicked = false, locked = false;
@@ -566,6 +569,11 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       // A held entrance appears transparent, not at the opacity it was hidden with.
       if (entranceHold !== null && win.getOpacity() !== 0) win.setOpacity(0);
       win.showInactive();
+      standby.reveal(win);
+      if (pendingPress) {
+        pendingPress = false;
+        setImmediate(pressed);
+      }
     }
     // Keep the transparent canvas alive for polling and frame acknowledgements.
     const hidden = shellHidden();
@@ -698,15 +706,14 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     return peeked ? notchPeekBounds(closed) : closed;
   }
 
-  function shellContains(current, point) {
+  function shellContains(current, point, outline = commands, canvas = viewport || current.canvas) {
     // An empty camera-free summary retains its existing invisible wake target.
     if (!expanded && current.closed.width === 0) return rectContains(entryBounds(current), point);
-    if (!commands) return false;
-    if (hitCommands !== commands) {
-      hitCommands = commands;
-      hitPolygons = toPolygons(commands);
+    if (!outline) return false;
+    if (hitCommands !== outline) {
+      hitCommands = outline;
+      hitPolygons = toPolygons(outline);
     }
-    const canvas = viewport || current.canvas;
     const x = point.x - canvas.x, y = point.y - canvas.y;
     // Use the same flattened curves as the native mask. Cache per painted
     // frame so cursor polls neither grow the target ahead of the spring nor
@@ -798,6 +805,21 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   }
 
   function poll(now = Date.now()) {
+    if (running && !locked && standbyEntry) {
+      const { win, current, outline, canvas } = standbyEntry;
+      const point = screen.getCursorScreenPoint();
+      const inside = shellContains(current, point, outline, canvas);
+      if (inside !== standbyEntry.inside && (!inside || primaryButtonDown() !== true)) {
+        win.setIgnoreMouseEvents(!inside);
+        standbyEntry.inside = inside;
+      }
+    }
+    if (running && !locked && standby.sleeping()) {
+      const point = screen.getCursorScreenPoint();
+      if (!nearSurface(point, standbyEntry.current.closed) && !refreshFullScreen(now, standbyEntry.current.display)) return;
+      standby.wake();
+      return;
+    }
     if (!running || locked || !alive(windows.notch)) return;
     if (now - geometryReadAt >= 2000) {
       readGeometry(now);
@@ -849,7 +871,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   }
 
   function schedulePoll() {
-    if (!running || locked || !alive(windows.notch)) return;
+    if (!running || locked || (!standby.sleeping() && !alive(windows.notch))) return;
     clearTimeout(pollTimer);
     const delay = nearTop || motion ? NEAR_TOP_POLL_MS : edgeDockPollDelay({ revealed: expanded, near: enterAt !== null });
     // Manual geometry refreshes do not enqueue another cursor timer.
@@ -884,10 +906,12 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   }
   function refreshGeometry() { geometryReadAt = -Infinity; poll(); }
   function invalidateGeometry(_event, _display, metrics) {
+    standby.wake();
     if (!Array.isArray(metrics) || metrics.some(metric => metric !== 'workArea')) geometryDirty = true;
     fullScreenCheckedAt = -Infinity; refreshGeometry(); refreshLayout();
   }
   function sync() {
+    if (standby.sleeping()) { standby.wake(); return; }
     previewScale = null;
     if (settings().notchRefreshEnabled !== true) refreshEpoch++;
     if (platform !== 'darwin' || settings().notchEnabled !== true) { stop(); return; }
@@ -962,6 +986,9 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     if (!pollTimer) schedulePoll();
   }
   function stop({ preserveSummary = false } = {}) {
+    standby.clear();
+    standbyEntry = null;
+    pendingPress = false;
     // Screen lock tears the surface down and rebuilds it on unlock. Keep the
     // user's dismissed-summary choice across that cycle; an ordinary stop (for
     // example disabling the notch) still resets it.
@@ -1058,17 +1085,61 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     if (!ownedSender(event.sender)) return { ok: false, error: 'Unknown surface' };
     return onSwitchCodexAccount?.(String(payload?.accountId || '')) || { ok: false, error: 'Unavailable' };
   });
-  return { sync, stop, poll, isRunning: () => running,
+  function park(eligible) {
+    const source = windows.notch;
+    if (!running || locked || !alive(source)) return;
+    const current = layout();
+    const valid = () => running && !locked && eligible() && current && source === windows.notch && alive(source)
+      && ready.notch && summaryMeasured && summaryVisible() && !shellHidden() && !motion && !peeked && !expanded
+      && !pointerInside && !nearSurface(screen.getCursorScreenPoint(), current.closed)
+      && !data.summary.needsClock && data.summary.items.every(item =>
+        (item.type === 'icon' && !item.providerCell && !item.pluginQuota) || (item.type === 'text' && item.metric === 'tokens')
+        || (item.type === 'activity' && !item.waiting && (item.running !== 1 || nativeWaveBars.length > 0)));
+    return standby.capture({ source, valid, level: 'status', vibrancy: nativeMaterial.notch && !glass.notch, logger,
+      prepare(win, cleanup) {
+        installNonActivatingInput(win);
+        keepStationaryAcrossSpaces(win);
+        win.setIgnoreMouseEvents(true);
+        standbyEntry = { win, current, outline: commands, canvas: viewport || current.canvas, inside: false };
+        cleanup(() => { standbyEntry = null; });
+        const { width, height } = source.getBounds();
+        if (glass.notch) {
+          const material = createGlass(win);
+          cleanup(() => material.dispose());
+          const hardwareShade = current.geometry.notched && material.hardwareShade
+            ? { ...notchGlassGeometry(current.geometry.height, frame.bodyHeight), progress: 0 } : undefined;
+          material.update({ ...glassOptions('notch', current), shape: { commands, width, height }, hardwareShade });
+        } else if (nativeMaterial.notch) {
+          if (!applyShapeMask(win, commands, width, height, current.display)) throw new Error('Notch mask unavailable');
+        }
+        if (nativeWaveBars.length) {
+          const wave = createNativeWave(win);
+          cleanup(() => wave.dispose());
+          wave.update(nativeWaveBars);
+        }
+      },
+      sleep: destroyWindows,
+      resume: sync,
+      input(type) {
+        if (type !== 'down') return;
+        if (summaryMeasured) pressed();
+        else pendingPress = true;
+      }
+    });
+  }
+
+  return { sync, stop, poll, standby: park, isRunning: () => running,
     isInteracting: () => Boolean(running && (expanded || peeked || motion || pointerInside)),
     quotaVisibility: () => ({ panel: running && ready.notch && alive(windows.notch) && !locked && !shellHidden() && expanded && panelLimitsDemand,
-      summary: running && ready.notch && alive(windows.notch) && !locked && !shellHidden() && summaryVisible() }), getCapabilities: () => capabilities,
+      summary: standby.sleeping() || (running && ready.notch && alive(windows.notch) && !locked && !shellHidden() && summaryVisible()) }), getCapabilities: () => capabilities,
     webSurface: (host) => host === windows.notch?.webContents ? { kind: 'notch', visible: running && expanded && !locked && !motion && progress === 1, preparing: running && expanded && !locked && Boolean(motion),
       summaryVisible: running && ready.notch && !locked && summaryMeasured && summaryVisible() && !shellHidden() } : null,
     // The blur survives with the shell, but owns() also authorizes plugin IPC.
     isBlurWindow: (win) => win === blurWindow && alive(win),
-    owns: (win) => surfaces.some((s) => win === windows[s] && alive(win)),
-    previewScale(value) { previewScale = normalizeEdgeDockCustomScale(value); refreshLayout(); },
+    owns: (win) => standby.owns(win) || surfaces.some((s) => win === windows[s] && alive(win)),
+    previewScale(value) { standby.wake(); previewScale = normalizeEdgeDockCustomScale(value); refreshLayout(); },
     setAppearance(value, { preview = false } = {}) {
+      standby.wake();
       if (preview) {
         // Keep the canonical appearance; the native tint reads settings(),
         // while only these two preview values need to cross to the renderer.
@@ -1080,16 +1151,24 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       updateGlassAppearance();
       refreshLayout();
     },
-    setData(value) { data = value; refreshLayout(); },
+    setData(value) {
+      const changed = value?.summary !== data?.summary && JSON.stringify(value?.summary) !== JSON.stringify(data?.summary);
+      data = value;
+      if (changed) standby.wake();
+      refreshLayout();
+    },
     setLocked(value) {
       locked = value === true;
       if (locked) {
+        standby.clear();
+        pendingPress = false;
         refreshEpoch++; expanded = peeked = hoverTicked = false; enterAt = leaveAt = null;
         pointerInside = capturing = false;
         lastCursor = null; lastCursorMoveAt = -Infinity;
         resetShellMotion(); destroyBlur(); stopScrollMonitor();
         clearTimeout(pollTimer); pollTimer = null;
       } else if (running) {
+        if (!alive(windows.notch)) { sync(); return; }
         startScrollMonitor();
         // The shell kept its page while locked, so the measured summary can
         // spring straight back out.
