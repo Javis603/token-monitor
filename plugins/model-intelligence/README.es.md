@@ -2,6 +2,10 @@
 
 Compara puntuaciones y precios de API en el panel, o filtra por los modelos usados en el dispositivo y el periodo seleccionados. Incluye consulta sin conexión y actualización manual.
 
+![Página de Evaluación de modelos en el panel](assets/dashboard.png)
+
+Ejemplo de interfaz. Las puntuaciones y los precios se actualizan con el feed publicado.
+
 ## Instalación y compatibilidad
 
 Se requiere una versión de Token Monitor posterior a la 0.109.0. Usa la aplicación de escritorio con pestañas de complementos, iconos de modelos y los siete períodos de uso. Importa el archivo `.tmplugin` o la carpeta completa en Ajustes → Complementos.

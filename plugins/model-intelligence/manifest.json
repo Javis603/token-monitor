@@ -52,7 +52,8 @@
     "CHANGELOG.pt-BR.md",
     "README.pt-BR.md",
     "assets/icon.svg",
-    "assets/icon.png"
+    "assets/icon.png",
+    "assets/dashboard.png"
   ],
   "views": [
     {

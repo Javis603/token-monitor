@@ -2,6 +2,10 @@
 
 Compare pontuações e preços de API no painel ou filtre pelos modelos usados no dispositivo e no período selecionados. Consulte dados offline ou atualize manualmente.
 
+![Página Avaliação de modelos no painel](assets/dashboard.png)
+
+Exemplo de interface. As pontuações e os preços são atualizados com o feed publicado.
+
 ## Instalação e compatibilidade
 
 É necessário usar uma versão do Token Monitor superior à 0.109.0. Use a versão para computador com abas de plugins, ícones de modelos e os sete períodos de uso. Importe o arquivo `.tmplugin` ou a pasta completa em Configurações → Plugins.

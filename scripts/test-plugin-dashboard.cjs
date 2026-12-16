@@ -44,7 +44,7 @@ app.whenReady().then(async () => {
   let settings = { pluginsEnabled: true, pluginStates: {}, language: 'en', dashboardStageView: '2d' };
   for (const [channel, value] of Object.entries({
     'settings:get': settings, 'stats:get': null, 'dashboard:getHistory': { daily: [], monthly: [] },
-    'app:getInfo': { platform: process.platform }, 'stream:status': {}, 'appearance:getNativeMaterial': null
+    'app:getInfo': { platform: process.platform }, 'stream:status': {}, 'appearance:getNativeMaterial': { colorScheme: 'dark' }
   })) ipcMain.handle(channel, () => value);
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => callback({
     responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [CSP_HEADER] }

@@ -1,5 +1,9 @@
 # Model Intelligence
 
+![Model Intelligence page in Dashboard](assets/dashboard.png)
+
+Interface example. Scores and prices update with the published feed.
+
 ## Installation and compatibility
 
 Import the `.tmplugin` package or this entire directory in Token Monitor under Settings → Plugins and enable it. Open Model Intelligence in Dashboard. Requires Token Monitor newer than 0.109.0 with Dashboard pages, the Plugin UI Kit with model icons and all seven usage periods. Browsing the benchmarks requires no account, personal API key or usage data.
