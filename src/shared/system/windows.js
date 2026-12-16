@@ -2,26 +2,66 @@
 'use strict';
 
 const os = require('node:os');
-const { readWindowsProcessStarts } = require('../windowsProcessStarts');
 const { pdhQuery } = require('./pdh');
+
+const UNIX_EPOCH = 116444736000000000n; // FILETIME ticks (100 ns since 1601)
+
+// SYSTEM_PROCESS_INFORMATION (x64 and arm64), as Task Manager, System
+// Informer and psutil read every process in one call: unique PIDs, creation
+// time, cumulative CPU time, private working set and I/O transfer counts.
+/** @param {Buffer} buffer @param {(offset:number, length:number) => string} imageName */
+function parseProcessInformation(buffer, imageName) {
+  const rows = [];
+  for (let offset = 0; offset + 256 <= buffer.length;) {
+    const pid = Number(buffer.readBigUInt64LE(offset+80));
+    if (pid) {
+      const created = buffer.readBigInt64LE(offset+32);
+      rows.push({
+        pid, ppid:Number(buffer.readBigUInt64LE(offset+88)),
+        name:imageName(offset, buffer.readUInt16LE(offset+56)).replace(/\.exe$/i, ''),
+        start:created > UNIX_EPOCH ? Number((created-UNIX_EPOCH)/10000n) : undefined,
+        cpu:Number(buffer.readBigInt64LE(offset+40)+buffer.readBigInt64LE(offset+48))/1e4, // ms
+        ram:Number(buffer.readBigUInt64LE(offset+8)), // WorkingSetPrivateSize
+        read:Number(buffer.readBigUInt64LE(offset+232)), write:Number(buffer.readBigUInt64LE(offset+240))
+      });
+    }
+    const next = buffer.readUInt32LE(offset);
+    if (!next) break;
+    offset += next;
+  }
+  return rows;
+}
+
+function processInformation() {
+  const ffi = require('koffi');
+  const query = ffi.load('ntdll.dll').func('int32_t __stdcall NtQuerySystemInformation(int, void*, uint32_t, _Out_ uint32_t*)');
+  let buffer = Buffer.alloc(1 << 20);
+  /** @param {number} offset @param {number} length */
+  const imageName = (offset, length) => {
+    const text = length ? ffi.decode(buffer, offset+64, 'void *') : null;
+    return text ? String(ffi.decode(text, 'char16_t', length/2)) : '';
+  };
+  return () => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const needed = [0];
+      const status = query(5, buffer, buffer.length, needed) >>> 0; // SystemProcessInformation
+      if (status === 0) return parseProcessInformation(buffer, imageName);
+      if (status !== 0xC0000004) throw Error('NtQuerySystemInformation failed: 0x'+status.toString(16));
+      // STATUS_INFO_LENGTH_MISMATCH: processes started since the size was read.
+      buffer = Buffer.alloc(Math.max(needed[0], buffer.length) + 65536);
+    }
+    throw Error('NtQuerySystemInformation kept growing');
+  };
+}
 
 function windows() {
   const meters = pdhQuery(['\\Network Interface(*)\\Bytes Received/sec','\\Network Interface(*)\\Bytes Sent/sec',
     '\\PhysicalDisk(_Total)\\Disk Read Bytes/sec','\\PhysicalDisk(_Total)\\Disk Write Bytes/sec',
     '\\GPU Engine(*)\\Utilization Percentage','\\GPU Adapter Memory(*)\\Dedicated Usage','\\GPU Adapter Memory(*)\\Shared Usage']);
-  /** @type {ReturnType<typeof pdhQuery> | undefined} */
+  /** @type {ReturnType<typeof processInformation> | undefined} */
   let ranking;
   /** @type {Map<number,number>} */
   let processGpu = new Map();
-  // PDH has no creation time. Read it once per process so a reused PID is a
-  // new process, as on the other platforms. Elapsed Time dates a process to
-  // within a second, which tells a same-named process on a reused PID apart.
-  /** @type {Map<number, {name:string, start:number|undefined, born:number|undefined}>} */
-  let starts = new Map();
-  // When one of several same-named processes exits, PDH renumbers the
-  // instances; a renumbered instance's first rate uses another process's base.
-  /** @type {Map<string,number>} */
-  let owners = new Map();
   /** @param {Map<string,number>} map */
   const sum = map => map.size ? [...map.values()].reduce((a,b) => a+b,0) : undefined;
   return {
@@ -62,47 +102,17 @@ function windows() {
         gpu:busy.length ? Math.max(...busy) : undefined, gpus };
     },
     processes() {
-      ranking ??= pdhQuery(['ID Process','% Processor Time','Working Set - Private','IO Read Bytes/sec','IO Write Bytes/sec','Creating Process ID','Elapsed Time']
-        .map(name => '\\Process(*)\\'+name));
-      const [ids,cpu,ram,read,write,parents,elapsed] = ranking.sample();
+      ranking ??= processInformation();
       // Like Task Manager, a process's CPU is a share of every logical
       // processor, not only those this app's affinity allows.
       const processors = os.cpus().length || 1;
-      const now = Date.now();
-      /** @type {Map<number,number>} */
-      const born = new Map();
       // Without GPU Engine counters per-process GPU is unknown, not zero.
       const gpuKnown = processGpu.size > 0;
-      const previous = owners;
-      owners = new Map(ids);
-      const rows = [...ids].filter(([key,pid]) => pid > 0 && key !== '_Total').map(([key,pid]) => {
-        const age = elapsed.get(key);
-        if (age !== undefined) born.set(pid, now-age*1000);
-        const moved = previous.has(key) && previous.get(key) !== pid, used = cpu.get(key);
-        return { pid, ppid:parents.get(key), name:key.replace(/#\d+$/,''), ram:ram.get(key),
-          rates:{ cpu:moved || used === undefined ? undefined : used/processors, gpu:gpuKnown ? processGpu.get(pid) ?? 0 : undefined,
-            read:moved ? undefined : read.get(key), write:moved ? undefined : write.get(key) } };
-      });
-      const unknown = new Set(rows.filter(row => {
-        const known = starts.get(row.pid), at = born.get(row.pid);
-        return known?.name !== row.name || known.start === undefined ||
-          (at !== undefined && known.born !== undefined && Math.abs(at-known.born) > 5000);
-      }).map(row => row.pid));
-      const created = unknown.size ? readWindowsProcessStarts([...unknown]) : new Map();
-      /** @type {typeof starts} */
-      const next = new Map();
-      for (const row of rows) {
-        const known = starts.get(row.pid);
-        const fresh = unknown.has(row.pid) || !known;
-        const start = fresh ? created.get(row.pid) : known.start;
-        next.set(row.pid, { name:row.name, start, born:fresh ? born.get(row.pid) : known.born });
-        if (start !== undefined) Object.assign(row, { start });
-      }
-      starts = next;
-      return rows;
+      return ranking().map(row => ({ ...row, cpu:row.cpu/processors,
+        rates:{ gpu:gpuKnown ? processGpu.get(row.pid) ?? 0 : undefined } }));
     },
-    stopRanking() { ranking?.close(); ranking = undefined; starts = new Map(); owners = new Map(); },
-    close() { meters.close(); ranking?.close(); }
+    stopRanking() { ranking = undefined; },
+    close() { meters.close(); }
   };
 }
-module.exports = { windows };
+module.exports = { windows, parseProcessInformation };

@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import monitor from '../../shared/system/monitor.js';
 import { processIcons } from './processIcons.mts';
-import { processTable } from './processTable.mts';
+import { samplerClient } from './samplerClient.mts';
+import type { processTable } from './processTable.mts';
 
 type Host = {
   settings(): { systemWidget?: boolean; systemNotch?: boolean; systemShareTarget?: string | null };
@@ -20,8 +21,11 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const root = path.join(import.meta.dirname,'../renderer');
   const dashboard = path.join(root,'dashboard','dashboard.html');
   const widget = path.join(root,'index.html');
-  const {decorate,bundleFor,nameFor} = processIcons(electron);
-  const sensors = sensorReader();
+  const {decorate} = processIcons(electron);
+  const sampler = samplerClient();
+  // Apple sensors have their own worker; Windows and Linux read in the sampler's.
+  const appleSensors = sensorReader();
+  const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);
   const readDevice = deviceReader(app);
   const tables = new WeakMap<object,ReturnType<typeof processTable>>();
   const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
@@ -38,10 +42,10 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const {share,url,secret} = config();
     return {share,connected:Boolean(url && secret),widget:deps.settings().systemWidget === true,notch:deps.settings().systemNotch === true};
   }
-  const service = monitor.createMonitor(config,deps.transport);
+  const service = monitor.createMonitor(config,deps.transport,() => sampler);
   service.configure();
   let rankTimeout: NodeJS.Timeout | undefined;
-  ipcMain.handle('system:read',(event,request) => {
+  ipcMain.handle('system:read',async (event,request) => {
     const source = page(event.sender.getURL());
     if (!allowed.has(source) || event.senderFrame !== event.sender.mainFrame) return null;
     if (request?.deviceInfo) return source === dashboard ? readDevice() : null;
@@ -69,19 +73,19 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       clearTimeout(rankTimeout);
       rankTimeout = setTimeout(()=>service.stopRanking(),4000);
     }
-    const snapshot = service.snapshot(rank,request?.fleet === true,Number(request?.since)||0);
+    const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0);
     const field = request?.field;
     if (rank && source===dashboard) {
       // A sampler ranking is shared for three seconds. Only the local Dashboard
       // needs names and group membership, and only once per new sample.
       let table = tables.get(snapshot.top);
       if (!table) {
-        table = processTable(service.processList(),bundleFor,nameFor);
+        table = await sampler.table().catch(() => ({revision:0,rows:[]}));
         tables.set(snapshot.top,table);
       }
       const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
       const icons = decorate(table.rows.filter(r=>ids.has(r.pid)));
-      return {...snapshot,sensors:sensors(),top:{},...prefs(),icons,revision:table.revision,
+      return {...snapshot,sensors:await sensors(),top:{},...prefs(),icons,revision:table.revision,
         processes:request.revision===table.revision ? undefined : table.rows};
     }
     const top = rank && ['cpu','ram','read','write'].includes(field)

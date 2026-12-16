@@ -18,7 +18,6 @@ export function sensorValues(values: Float64Array) {
 // switching tabs or pausing needs no timer or separate subscription loop. The
 // worker exits when the Dashboard stops reading.
 export function sensorReader() {
-  if (process.platform === 'win32' || process.platform === 'linux') return hostSensorReader();
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return () => null;
   let sample: ReturnType<typeof sensorValues> | null = null;
   let started = -Infinity;
@@ -63,10 +62,10 @@ export function sensorReader() {
   };
 }
 
-// Windows and Linux sensors are a few counter and sysfs reads, cheap enough for
-// the main process at the same cadence. Windows releases its PDH query when the
-// Dashboard stops reading.
-function hostSensorReader() {
+// Windows and Linux sensors are counter, D3DKMT and sysfs reads made by the
+// sampler worker. Windows releases its PDH query when the Dashboard stops
+// reading.
+export function hostSensorReader() {
   const windows = process.platform === 'win32' ? windowsSensors() : null;
   let sample: HostSensors | null = null;
   let started = -Infinity;

@@ -48,6 +48,35 @@ test('per-process GPU comes from OS rates or cumulative GPU time', () => {
   assert.equal(sampler.processList()[0].gpu,100); // Parallel queues cannot exceed the whole GPU.
 });
 
+test('Windows process information keeps every PID with its own creation time and counters', () => {
+  const { parseProcessInformation } = require('../../src/shared/system/windows');
+  const entry = (/** @type {Record<string,number|bigint>} */ f, next = 0) => {
+    const b = Buffer.alloc(256);
+    b.writeUInt32LE(next, 0);
+    b.writeBigUInt64LE(BigInt(f.ram), 8);
+    b.writeBigInt64LE(BigInt(f.created), 32);
+    b.writeBigInt64LE(BigInt(f.user), 40);
+    b.writeBigInt64LE(BigInt(f.kernel), 48);
+    b.writeUInt16LE(Number(f.nameLength), 56);
+    b.writeBigUInt64LE(BigInt(f.pid), 80);
+    b.writeBigUInt64LE(BigInt(f.ppid), 88);
+    b.writeBigUInt64LE(BigInt(f.read), 232);
+    b.writeBigUInt64LE(BigInt(f.write), 240);
+    return b;
+  };
+  const created = 116444736000000000n + 17000000000000n * 10000n; // 17000000000000 ms after 1970
+  const buffer = Buffer.concat([
+    entry({ pid:0, ppid:0, ram:0, created:0, user:0, kernel:0, nameLength:0, read:0, write:0 }, 256),
+    entry({ pid:4100, ppid:900, ram:5 << 20, created, user:20000, kernel:10000, nameLength:24, read:7, write:9 }, 256),
+    entry({ pid:4104, ppid:4100, ram:1 << 20, created:created+10000n, user:0, kernel:0, nameLength:24, read:0, write:0 })
+  ]);
+  const names = new Map([[256, 'electron.exe'], [512, 'Electron.EXE']]);
+  const rows = parseProcessInformation(buffer, offset => names.get(offset) || '');
+  assert.deepEqual(rows, [
+    { pid:4100, ppid:900, name:'electron', start:17000000000000, cpu:3, ram:5 << 20, read:7, write:9 },
+    { pid:4104, ppid:4100, name:'Electron', start:17000000000001, cpu:0, ram:1 << 20, read:0, write:0 }
+  ]);
+});
 test('repeated PDH instance names stay distinct per process', () => {
   const { instanceKeys } = require('../../src/shared/system/pdh');
   assert.deepEqual(instanceKeys(['svchost','electron','svchost','electron','svchost']),
@@ -87,20 +116,21 @@ test('several surfaces share a sample, rankings are on demand and publication re
     requests.push({url,...options}); return Response.json({ok:true});
   },()=>({sample(){reads++;return {...data,pid:42};},rank(){ranks++;return {};},stopRanking(){},close(){}}));
   monitor.configure();
-  monitor.snapshot();monitor.snapshot();
+  await Promise.all([monitor.snapshot(),monitor.snapshot()]);
   assert.equal(reads,1);
   assert.equal(ranks,0);
-  monitor.snapshot(true);monitor.snapshot(true);
+  await Promise.all([monitor.snapshot(true),monitor.snapshot(true)]);
   assert.equal(ranks,1);
   assert.equal(requests.length,0);
   config.share=true;
   monitor.configure();
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,1);
   assert.deepEqual(JSON.parse(requests[0].body),data);
   assert.equal(requests[0].redirect,'error');
   monitor.close();
 });
-test('publication starts when a saved consent becomes active without a preference change',t=>{
+test('publication starts when a saved consent becomes active without a preference change',async t=>{
   t.mock.timers.enable({apis:['setInterval']});
   const requests=[];
   const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
@@ -109,10 +139,31 @@ test('publication starts when a saved consent becomes active without a preferenc
   },()=>({sample(){return {...data};},rank(){return {};},stopRanking(){},close(){}}));
   monitor.configure();
   t.mock.timers.tick(10000);
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,0);
   config.share=true; // The Hub it consented to is reconnected.
   t.mock.timers.tick(10000);
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,1);
+  monitor.close();
+});
+test('a failed sampler is replaced and a sample from the previous Hub is discarded',async()=>{
+  let created=0, calls=0, url='https://first.invalid', release=()=>{};
+  const monitor=createMonitor(()=>({deviceId:'local',url,secret:'test',share:false}),fetch,()=>{
+    if (++created===1) return {sample(){throw Error('gone');},rank(){return {};},stopRanking(){},close(){}};
+    return {sample:()=>++calls===1 ? new Promise(resolve=>{release=()=>resolve({...data,cpu:1});}) : {...data,cpu:2},
+      rank(){return {};},stopRanking(){},close(){}};
+  });
+  assert.equal((await monitor.snapshot()).local,undefined);
+  await new Promise(resolve=>setTimeout(resolve,900)); // Failures retry at the sampling interval.
+  const pending=monitor.snapshot();
+  await new Promise(resolve=>setImmediate(resolve));
+  url='https://second.invalid';
+  release();
+  await pending;
+  assert.equal(created,2);
+  const {history}=await monitor.snapshot();
+  assert.deepEqual(history.map(row=>row.cpu),[2]);
   monitor.close();
 });
 test('Node Hub isolates authenticated live readings from stats',async(t)=>{
@@ -139,12 +190,12 @@ test('a response from the previous Hub cannot populate the new device scope',asy
   const request=new Promise(resolve=>{finish=resolve;});
   const monitor=createMonitor(()=>({deviceId:'local',url,secret:'test',share:false}),
     async()=>request,()=>({sample:()=>data,close(){}}));
-  const first=monitor.snapshot(false,true);
+  const first=await monitor.snapshot(false,true);
   url='https://second.invalid';
-  const second=monitor.snapshot(false,true);
+  const second=await monitor.snapshot(false,true);
   assert.notEqual(first.generation,second.generation);
   finish(Response.json({devices:[{...data,ageMs:0}]}));
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(monitor.snapshot(false,true).remote,[]);
+  assert.deepEqual((await monitor.snapshot(false,true)).remote,[]);
   monitor.close();
 });

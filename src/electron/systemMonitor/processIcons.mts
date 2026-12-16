@@ -1,9 +1,7 @@
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import { windowsApps } from './windowsApps.mts';
 import { linuxApps, iconFile } from './linuxApps.mts';
-
-const require = createRequire(import.meta.url);
+import { appNames } from './appNames.mts';
 
 type Identity = { key: string; name?: string };
 
@@ -12,16 +10,11 @@ type Identity = { key: string; name?: string };
 function platformApps(electron: typeof import('electron')) {
   const {app, nativeImage} = electron;
   if (process.platform === 'darwin') {
-    const pidPath = require('koffi').load('/usr/lib/libSystem.B.dylib').func('int proc_pidpath(int,void*,uint)');
+    const {bundle} = appNames();
     return {
-      bundle(pid: number) {
-        const buffer = Buffer.alloc(4096);
-        if (pidPath(pid,buffer,buffer.length)<=0) return;
-        // Helpers and renderers inherit the outer application's artwork.
-        return buffer.toString().match(/^\/.+?\.app(?=\/)/i)?.[0];
-      },
       identity(pid: number): Identity | undefined {
-        const key = this.bundle(pid);
+        // Helpers and renderers inherit the outer application's artwork.
+        const key = bundle(pid);
         return key ? {key} : undefined;
       },
       // Quick Look renders the bundle's own icon off the main thread;
@@ -34,7 +27,6 @@ function platformApps(electron: typeof import('electron')) {
   if (process.platform === 'win32') {
     const windows = windowsApps();
     return {
-      bundle: () => undefined,
       identity(pid: number): Identity | undefined {
         const key = windows.executable(pid);
         return key ? {key,name:windows.name(key)} : undefined;
@@ -48,7 +40,6 @@ function platformApps(electron: typeof import('electron')) {
     const linux = linuxApps();
     const icons = new Map<string, string | undefined>();
     return {
-      bundle: () => undefined,
       identity(pid: number, name?: string): Identity | undefined {
         const entry = linux.entry(pid,name);
         if (!entry) return;
@@ -108,9 +99,5 @@ export function processIcons(electron: typeof import('electron')) {
       return icon === undefined ? row : {...row,icon};
     });
   }
-  return {
-    decorate,
-    bundleFor: (pid: number) => { try { return apps?.bundle(pid); } catch { return; } },
-    nameFor: (pid: number, name?: string) => identity(pid,name)?.name
-  };
+  return { decorate };
 }

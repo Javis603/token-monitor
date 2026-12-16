@@ -4,12 +4,21 @@ const { reading } = require('./readings');
 const { createSampler } = require('./sampler');
 
 /** @typedef {{deviceId:string,url?:string|null,secret?:string,share:boolean}} Config */
-/** @param {()=>Config} config @param {typeof fetch} transport */
+/** @typedef {ReturnType<typeof createSampler>} SyncSampler */
+/** @typedef {ReturnType<SyncSampler['rank']>} Ranking */
+// The desktop runs its sampler in a worker, so each call may return a promise.
+/** @typedef {{sample():ReturnType<SyncSampler['sample']>|Promise<ReturnType<SyncSampler['sample']>>,
+ *   rank():Ranking|Promise<Ranking>, stopRanking():void, close():void}} Sampler */
+/** @param {()=>Config} config @param {typeof fetch} transport @param {()=>Sampler} factory */
 function createMonitor(config, transport = fetch, factory = createSampler) {
-  /** @type {ReturnType<typeof createSampler>|undefined} */
+  /** @type {Sampler|undefined} */
   let sampler;
-  /** @type {ReturnType<ReturnType<typeof createSampler>['rank']>} */
+  /** @type {Ranking} */
   let top = {};
+  /** @type {Promise<void>|undefined} */
+  let sampling;
+  /** @type {Promise<void>|undefined} */
+  let ranked;
   /** @type {Array<Record<string,any>>} */
   let history = [];
   /** @type {Array<Record<string,any>>} */
@@ -60,32 +69,44 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     } catch { if (active === c) failures.add(method); }
     finally { pending.delete(method); }
   }
-  function sample(c = context()) {
-    const now = performance.now();
-    if (now-lastSample >= 850) {
+  /** @param {Config} c */
+  async function take(c) {
+    lastSample = performance.now();
+    try {
       sampler ??= factory();
-      const row = sampler.sample(now);
-      lastSample = now;
+      const row = await sampler.sample();
+      // A Hub or device change while sampling starts a new history.
+      if (active !== c) return;
       history.push({...row,deviceId:c.deviceId,at:Date.now()});
       if (history.length > 900) history.shift();
+    } catch {
+      // A failed sampler is replaced on the next reading.
+      sampler?.close();
+      sampler = undefined;
     }
+  }
+  // Concurrent surfaces share one reading in flight.
+  async function sample(c = context()) {
+    if (!sampling && performance.now()-lastSample >= 850) sampling = take(c).finally(() => { sampling = undefined; });
+    await sampling;
     return history.at(-1);
   }
-  function publish() {
+  async function rankNow() {
+    try { top = await /** @type {Sampler} */ (sampler).rank(); } catch { top = {}; }
+  }
+  async function publish() {
     const c = context();
     if (!c.share || !c.secret || !c.url || performance.now()-lastPut < 9500) return;
     lastPut = performance.now();
-    try {
-      const safe = reading(sample(c));
-      if (safe) void exchange(c,'PUT',safe);
-    } catch { failures.add('PUT'); }
+    const safe = reading(await sample(c));
+    if (safe && active === c) void exchange(c,'PUT',safe);
   }
   // The timer runs whenever the app does: a saved consent becomes active again
   // when its Hub is reconnected, which no monitor preference change reports.
   function configure() {
     clearInterval(timer);
-    publish();
-    timer = setInterval(publish,10000);
+    void publish();
+    timer = setInterval(() => void publish(),10000);
     timer.unref();
   }
   function stopRanking() {
@@ -94,15 +115,16 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     sampler?.stopRanking();
   }
   return {configure,stopRanking,
-    processList:()=>sampler?.processList() || [],
-    snapshot(rank = false, fleet = false, since = 0) {
+    async snapshot(rank = false, fleet = false, since = 0) {
       const c = context();
-      const local = sample(c);
+      const local = await sample(c);
       const now = performance.now();
-      if (rank && sampler && now-lastRank >= 2850) {
-        ranking = true;
-        top = sampler.rank(now); lastRank = now;
+      if (rank && sampler && !ranked && now-lastRank >= 2850) {
+        ranking = true; lastRank = now;
+        ranked = rankNow().finally(() => { ranked = undefined; });
       }
+      // A process table read after this matches the ranking it returns.
+      if (rank) await ranked;
       if (fleet && now-lastGet >= 4900 && c.secret && c.url) {
         lastGet = now;
         void exchange(c,'GET');
