@@ -1,13 +1,9 @@
 'use strict';
 
-window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, history, paint, paintMeter, state}) {
+window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history, state}) {
   // Translate only the trace, leaving the grid, labels and pointer coordinates
   // on a fixed time axis. A one-sample visual buffer reveals the newest segment
   // at the cursor while the numeric readout already shows the latest sample.
-  // Only the committed, fully visible card can own the native overlay.
-  // Staging cards and the outgoing crossfade clone draw their own SVG.
-  let activeMeter = null;
-  let nativeActive = false;
   // A running compositor animation produces a frame on every display refresh,
   // even with a steps() easing, yet a plot only moves a few pixels a second.
   // Hold the animations paused and advance them from one timer, about one
@@ -43,33 +39,6 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
       hz = Math.max(hz,item.hz);
     }
     if (driven.size) ticking = setTimeout(advance,1000/hz);
-  }
-  function commitBubble(card) {
-    const meter = card?.querySelector('system-meter[mode=bubble]') || null;
-    if (activeMeter === meter) return;
-    if (activeMeter) clearHover();
-    activeMeter = meter;
-    if (!meter || !api.systemHover || !moving()) return;
-    const transition = card.getAnimations().filter(a=>a.effect?.target===card);
-    Promise.allSettled(transition.map(a=>a.finished)).then(()=>{
-      if (meter===activeMeter && meter.isConnected && moving() && state.snapshot) paintMeter(meter);
-    });
-  }
-  function clearHover() {
-    nativeActive = false;
-    api.systemHover?.(null);
-  }
-  async function presentHover(stage,lines,duration,owner) {
-    if (!stage.isConnected || owner!==activeMeter || !moving()) return;
-    const {x,y,width:w,height:h} = stage.getBoundingClientRect();
-    const ok = await api.systemHover({x,y,w,h,lines,duration}).catch(()=>false);
-    if (!stage.isConnected || owner!==activeMeter || !moving()) return;
-    const previous = nativeActive;
-    nativeActive = ok;
-    if (ok) {
-      for (const animation of stage.getAnimations({subtree:true})) animation.cancel();
-      stage.replaceChildren(stage.firstChild);
-    } else if (previous) paint();
   }
   // The plot is replaced with each reading. Keep the cursor's horizontal
   // position so a stationary pointer still sees a readable tooltip.
@@ -124,18 +93,13 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
     const x = p => width-5-(end-p.at)*(width-10)/span;
     const y = n => height-5-n/max*(height-10);
     const shift = -(width-10)*duration/span;
-    const committed = owner && owner===activeMeter;
-    const hover = committed && api.systemHover && duration && local &&
-      !owner.closest('.edge-dock-card')?.getAnimations().some(a=>a.playState==='running');
-    if (committed && !hover && nativeActive) clearHover();
-    const lines = [];
     function motion(ms) {
       const next=spanAt(ms);
       const distance=-(width-10)*ms/next;
       return {offset:ms/duration,transform:'translateX('+distance/width*100+'%) scaleX('+(span/next)+')'};
     }
     let scroll=null;
-    if (duration>0 && !(hover && nativeActive)) {
+    if (duration>0) {
       layer.style.transformOrigin=(width-5)/width*100+'% 50%';
       const times=[0,duration];
       if (spanAt(duration)!==span) {
@@ -163,10 +127,6 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
       }
       const live = Number.isFinite(row[k]);
       if (live && delay) segments.at(-1).push([width-5-shift,y(row[k])]);
-      if (hover) {
-        for (const points of segments) lines.push({points,ink,area:!second,live:live && points===segments.at(-1)});
-        if (nativeActive) continue;
-      }
       for (const points of segments) {
         const d = 'M'+points.map(([a,b])=>a.toFixed(2)+' '+b.toFixed(2)).join('L');
         if (!second) trace.append(svg('path',{d:d+'V'+height+'H'+points[0][0]+'Z',fill:ink,opacity:0.09}));
@@ -215,8 +175,6 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
     }
     const stage = el('div','sm-stage');
     stage.append(chart,viewport,...lanes);
-    if (committed && nativeActive && !lines.length) clearHover();
-    if (hover && lines.length) queueMicrotask(()=>presentHover(stage,lines,duration,owner));
     wrap.append(stage);
     if (!mini) {
       if (!owner) chartTip(wrap,key,pos=>{
@@ -231,7 +189,5 @@ window.createSystemCharts = function({api, el, svg, t, fmt, metrics, moving, his
     }
     return wrap;
   }
-  return {graph, chartTip, commitBubble, clearHover,
-    disconnect(meter) { if (meter===activeMeter) commitBubble(null); }
-  };
+  return {graph, chartTip};
 };

@@ -4,7 +4,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import monitor from '../../shared/system/monitor.js';
-import { registerHover } from './hover.mts';
 import { processIcons } from './processIcons.mts';
 import { processTable } from './processTable.mts';
 
@@ -21,8 +20,8 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const root = path.join(import.meta.dirname,'../renderer');
   const dashboard = path.join(root,'dashboard','dashboard.html');
   const widget = path.join(root,'index.html');
-  const {decorate,bundleFor} = processIcons(app);
-  const sensors = sensorReader(app);
+  const {decorate,bundleFor,nameFor} = processIcons(electron);
+  const sensors = sensorReader();
   const readDevice = deviceReader(app);
   const tables = new WeakMap<object,ReturnType<typeof processTable>>();
   const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
@@ -39,7 +38,6 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const {share,url,secret} = config();
     return {share,connected:Boolean(url && secret),widget:deps.settings().systemWidget === true,notch:deps.settings().systemNotch === true};
   }
-  registerHover(page,electron);
   const service = monitor.createMonitor(config,deps.transport);
   service.configure();
   let rankTimeout: NodeJS.Timeout | undefined;
@@ -78,7 +76,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       // needs names and group membership, and only once per new sample.
       let table = tables.get(snapshot.top);
       if (!table) {
-        table = processTable(service.processList(),bundleFor);
+        table = processTable(service.processList(),bundleFor,nameFor);
         tables.set(snapshot.top,table);
       }
       const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);

@@ -1,5 +1,6 @@
 import os from 'node:os';
 import { statfs } from 'node:fs/promises';
+import osVersion from '../../shared/osVersion.js';
 
 type Graphics = {
   machineModelName?: string;
@@ -23,9 +24,9 @@ export function deviceReader(app: Electron.App) {
   async function hardware() {
     const cpus = os.cpus();
     const graphics = await app.getGPUInfo('complete').catch(() => ({}));
-    const version = process.getSystemVersion();
-    const system = process.platform === 'darwin' ? 'macOS ' + version
-      : process.platform === 'win32' ? 'Windows ' + version : os.version();
+    // The product name, not os.version(), which is a kernel build string on Linux.
+    const {name, version} = osVersion.hostOsInfo();
+    const system = [name, version].filter(Boolean).join(' ');
     return {
       ...graphicsDetails(graphics as Graphics),
       cpu: cpus[0]?.model.trim(), threads: cpus.length,

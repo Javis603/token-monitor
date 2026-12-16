@@ -4,7 +4,8 @@ import type { createSampler } from '../../shared/system/sampler.js';
 type Row = ReturnType<ReturnType<typeof createSampler>['processList']>[number];
 let revision = 0;
 
-export function processTable(rows: Row[], bundleFor: (pid: number) => string | undefined) {
+export function processTable(rows: Row[], bundleFor: (pid: number) => string | undefined,
+  nameFor: (pid: number, name: string) => string | undefined = () => undefined) {
   const byPid = new Map(rows.map(row=>[row.pid,row]));
   // Keep paths in main. Choose the oldest member so newly spawned helpers
   // cannot change which row anchors an open group.
@@ -35,7 +36,7 @@ export function processTable(rows: Row[], bundleFor: (pid: number) => string | u
       }
     }
     const group = root.pid;
-    const app = bundle ? path.basename(bundle).slice(0,-4) : root.name;
+    const app = bundle ? path.basename(bundle).slice(0,-4) : nameFor(root.pid,root.name) || root.name;
     return {...row,group,app};
   });
   return {revision:++revision,rows:result};

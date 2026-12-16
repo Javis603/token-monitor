@@ -1,0 +1,121 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export type DesktopEntry = { id: string; name: string; icon?: string; command?: string; wmClass?: string };
+
+// Desktop Entry Specification: the first group holds the keys; unlocalized
+// Name is the fallback every launcher understands.
+export function parseDesktopEntry(id: string, text: string): DesktopEntry | undefined {
+  const keys = new Map<string, string>();
+  let inEntry = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line.startsWith('[')) { inEntry = line === '[Desktop Entry]'; continue; }
+    const at = line.indexOf('=');
+    if (!inEntry || at < 1 || line.startsWith('#')) continue;
+    const key = line.slice(0, at).trim();
+    if (!keys.has(key)) keys.set(key, line.slice(at + 1).trim());
+  }
+  const name = keys.get('Name');
+  if (!name || keys.get('Type') !== 'Application' || keys.get('Hidden') === 'true') return;
+  return { id, name, icon: keys.get('Icon') || undefined, command: entryCommand(keys.get('TryExec') || keys.get('Exec')),
+    wmClass: keys.get('StartupWMClass')?.toLowerCase() || undefined };
+}
+
+// The program an Exec line starts, skipping `env` assignments and resolving
+// `flatpak run --command=` launchers to the sandboxed command.
+export function entryCommand(exec: string | undefined) {
+  if (!exec) return;
+  const words = exec.match(/"(?:\\.|[^"])*"|\S+/g)?.map(word => word.replace(/^"|"$/g, '')) || [];
+  let index = 0;
+  if (path.basename(words[0] || '') === 'env') {
+    index++;
+    while (index < words.length && (/^\w+=/.test(words[index]) || words[index].startsWith('-'))) index++;
+  }
+  const command = words[index];
+  if (path.basename(command || '') === 'flatpak') {
+    const named = words.find(word => word.startsWith('--command='));
+    return named ? named.slice('--command='.length) : undefined;
+  }
+  return command;
+}
+
+function dataDirs(env: NodeJS.ProcessEnv, home: string) {
+  const user = env.XDG_DATA_HOME || path.join(home, '.local/share');
+  const system = (env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':').filter(Boolean);
+  return [...new Set([user, ...system, path.join(home, '.local/share/flatpak/exports/share'),
+    '/var/lib/flatpak/exports/share', '/var/lib/snapd/desktop'])];
+}
+
+export function desktopIndex({ env = process.env, home = os.homedir() } = {}) {
+  const byKey = new Map<string, DesktopEntry>();
+  const add = (key: string | undefined, entry: DesktopEntry) => {
+    if (key && !byKey.has(key)) byKey.set(key, entry);
+  };
+  // Earlier data directories take precedence for the same desktop file ID.
+  const seen = new Set<string>();
+  for (const base of dataDirs(env, home)) {
+    const root = path.join(base, 'applications');
+    let files: string[];
+    try { files = fs.readdirSync(root, { recursive: true }).map(String).filter(file => file.endsWith('.desktop')); } catch { continue; }
+    for (const file of files) {
+      const id = file.replaceAll('/', '-').slice(0, -'.desktop'.length);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      let entry;
+      try { entry = parseDesktopEntry(id, fs.readFileSync(path.join(root, file), 'utf8')); } catch { continue; }
+      if (!entry) continue;
+      const command = entry.command;
+      if (command?.startsWith('/')) {
+        try { add(fs.realpathSync(command), entry); } catch { /* A missing program can still match by name. */ }
+      }
+      add(command && path.basename(command).toLowerCase(), entry);
+      add(entry.wmClass, entry);
+      add(id.toLowerCase(), entry);
+      add(id.split('.').at(-1)?.toLowerCase(), entry);
+    }
+  }
+  return byKey;
+}
+
+// Prefer the largest raster and then scalable artwork in the hicolor theme,
+// which the Icon Theme Specification requires applications to install into.
+export function iconFile(icon: string, { env = process.env, home = os.homedir() } = {}) {
+  if (path.isAbsolute(icon)) return fs.existsSync(icon) ? icon : undefined;
+  const themes = [path.join(home, '.local/share/icons'), path.join(home, '.icons'),
+    ...dataDirs(env, home).map(dir => path.join(dir, 'icons'))];
+  for (const base of themes) {
+    for (const size of ['256x256', '128x128', '96x96', '64x64', '48x48', 'scalable']) {
+      for (const extension of size === 'scalable' ? ['svg'] : ['png']) {
+        const file = path.join(base, 'hicolor', size, 'apps', icon + '.' + extension);
+        if (fs.existsSync(file)) return file;
+      }
+    }
+  }
+  for (const extension of ['png', 'svg']) {
+    const file = path.join('/usr/share/pixmaps', icon + '.' + extension);
+    if (fs.existsSync(file)) return file;
+  }
+}
+
+export function linuxApps() {
+  let index: Map<string, DesktopEntry> | undefined;
+  let built = 0;
+  function entries() {
+    // Installs and removals are rare; a five-minute refresh keeps lookups cheap.
+    if (!index || Date.now() - built > 300000) { index = desktopIndex(); built = Date.now(); }
+    return index;
+  }
+  function entry(pid: number, name?: string) {
+    const known = entries();
+    let program: string | undefined;
+    try { program = fs.readlinkSync('/proc/' + pid + '/exe').replace(/ \(deleted\)$/, ''); } catch {
+      // Other users' executables are unreadable; their argv[0] is public.
+      try { program = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0')[0]; } catch { /* Exited. */ }
+    }
+    return (program && (known.get(program) || known.get(path.basename(program).toLowerCase()))) ||
+      (name ? known.get(name.toLowerCase()) : undefined);
+  }
+  return { entry };
+}

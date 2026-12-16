@@ -29,3 +29,13 @@ test('process groups respect launchers and reject a reused parent PID',()=>{
   sampler.rank();
   assert.deepEqual(processTable(sampler.processList(),()=>undefined).rows.map(r=>r.group),[20,21,21,23]);
 });
+
+test('groups without a macOS bundle take the platform application name for their root',()=>{
+  const sampler=createSampler({counters:()=>({}),processes:()=>[
+    {pid:30,name:'chrome',start:1},{pid:31,name:'chrome',ppid:30,start:2},{pid:40,name:'tool',start:3}
+  ]});
+  sampler.rank();
+  const names=new Map([[30,'Google Chrome']]);
+  const rows=processTable(sampler.processList(),()=>undefined,pid=>names.get(pid)).rows;
+  assert.deepEqual(rows.map(r=>[r.pid,r.group,r.app]),[[30,30,'Google Chrome'],[31,30,'Google Chrome'],[40,40,'tool']]);
+});

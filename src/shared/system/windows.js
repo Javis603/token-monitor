@@ -1,6 +1,8 @@
 // @ts-check
 'use strict';
 
+const { readWindowsProcessStarts } = require('../windowsProcessStarts');
+
 // English paths let PDH resolve localized counter names. The OS computes rates
 // between collections. Wildcard instances are read together, never via a shell.
 function windows() {
@@ -48,6 +50,10 @@ function windows() {
     '\\GPU Engine(*)\\Utilization Percentage']);
   /** @type {ReturnType<typeof query> | undefined} */
   let ranking;
+  // PDH has no creation time. Read it once per process so a reused PID is a
+  // new process, as on the other platforms.
+  /** @type {Map<number, {name:string, start:number|undefined}>} */
+  let starts = new Map();
   /** @param {Map<string,number>} map */
   const sum = map => map.size ? [...map.values()].reduce((a,b) => a+b,0) : undefined;
   return {
@@ -65,10 +71,22 @@ function windows() {
       ranking ??= query(['ID Process','% Processor Time','Working Set - Private','IO Read Bytes/sec','IO Write Bytes/sec','Creating Process ID']
         .map(name => '\\Process(*)\\'+name));
       const [ids,cpu,ram,read,write,parents] = ranking.sample();
-      return [...ids].filter(([key,pid]) => pid > 0 && key !== '_Total').map(([name,pid]) =>
-        ({ pid, ppid:parents.get(name), name:name.replace(/#\d+$/,''), ram:ram.get(name), rates:{ cpu:cpu.get(name), read:read.get(name), write:write.get(name) } }));
+      const rows = [...ids].filter(([key,pid]) => pid > 0 && key !== '_Total').map(([key,pid]) =>
+        ({ pid, ppid:parents.get(key), name:key.replace(/#\d+$/,''), ram:ram.get(key), rates:{ cpu:cpu.get(key), read:read.get(key), write:write.get(key) } }));
+      const unknown = rows.filter(row => starts.get(row.pid)?.name !== row.name).map(row => row.pid);
+      const created = unknown.length ? readWindowsProcessStarts(unknown) : new Map();
+      /** @type {typeof starts} */
+      const next = new Map();
+      for (const row of rows) {
+        const known = starts.get(row.pid);
+        const start = known?.name === row.name ? known.start : created.get(row.pid);
+        next.set(row.pid, { name:row.name, start });
+        if (start !== undefined) Object.assign(row, { start });
+      }
+      starts = next;
+      return rows;
     },
-    stopRanking() { ranking?.close(); ranking = undefined; },
+    stopRanking() { ranking?.close(); ranking = undefined; starts = new Map(); },
     close() { meters.close(); ranking?.close(); }
   };
 }

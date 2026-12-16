@@ -4,14 +4,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { create } = require('../../src/electron/renderer/systemMonitor/processHistory.js');
 const { registerSystemMonitor } = require('../../src/electron/systemMonitor/register.mts');
-const { geometry } = require('../../src/electron/systemMonitor/hover.mts');
 
-test('desktop system monitor registration and hover geometry load synchronously', () => {
+test('desktop system monitor registration loads synchronously', () => {
   assert.equal(typeof registerSystemMonitor, 'function');
-  const plot = { x: 0, y: 0, w: 280, h: 75, duration: 1000,
-    lines: [{ ink: '#71dfbd', points: [[20, 10]], live: true, area: false }] };
-  assert.deepEqual(Array.from(geometry(plot)?.points ?? []), [10, 5]);
-  assert.equal(geometry({ ...plot, duration: -1 }), undefined);
 });
 
 const row = {pid:42, name:'Example', start:1, ram:100, cpu:0, read:null, write:23};

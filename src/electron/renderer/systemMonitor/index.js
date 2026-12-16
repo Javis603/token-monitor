@@ -73,8 +73,8 @@
     return !paused && !document.hidden && !surfaceHidden &&
       !window.TokenMonitorMotionPreference.shouldReduceMotion(document.documentElement.dataset.reduceMotion,reducedMotion.matches);
   }
-  const {graph,chartTip,commitBubble,clearHover,disconnect} = window.createSystemCharts({
-    api,el,svg,t,fmt,metrics,moving,history,paint,paintMeter,
+  const {graph,chartTip} = window.createSystemCharts({
+    el,svg,t,fmt,metrics,moving,history,
     state: { get snapshot(){return snapshot;},get minutes(){return minutes;},get paused(){return paused;} }
   });
   function value(key,row) {
@@ -526,10 +526,9 @@
     }
     disconnectedCallback() {
       meters.delete(this);
-      disconnect(this);
     }
   }
-  window.SystemMonitor = {label,icon,commitBubble,
+  window.SystemMonitor = {label,icon,
     focus(key,id) {
       scope='all';
       if (keys.includes(key)) panel.select(key);
@@ -569,7 +568,6 @@
   reducedMotion.addEventListener('change',()=>{ if (enabled || meters.size) paint(); });
   function syncVisibility() {
     if (surfaceHidden || document.hidden) {
-      if (api.systemHover && document.querySelector('system-meter[mode=bubble]')) clearHover();
       for (const arc of document.querySelectorAll('system-meter[mode=rail] .edge-dock-ring-fill')) arc.style.transition='none';
       for (const stage of document.querySelectorAll('.sm-stage')) {
         for (const animation of stage.getAnimations({subtree:true})) animation.pause();

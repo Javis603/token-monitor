@@ -2317,7 +2317,6 @@ function commitCard(card, cellId) {
   overflowText.refresh();
   cardResetAnimator.animate(card, resetSnapshot);
   animateCardSwitch(card, switchMotion);
-  globalThis.SystemMonitor?.commitBubble?.(card);
   reportCardPainted(card);
 }
 

@@ -57,7 +57,8 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       apps=[];
       for (const [pid,members] of groups) {
         const parent=members.find(r=>r.pid===pid) || members[0];
-        const app={pid:parent.pid,start:parent.start,name:parent.app,members};
+        // Icons arrive per process, so an application row uses its root's.
+        const app={pid:parent.pid,start:parent.start,name:parent.app,members,root:identity(parent)};
         for (const f of fields) {
           let sum=null;
           for (const task of members) if (Number.isFinite(task[f])) sum=(sum??0)+task[f];
@@ -104,7 +105,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     }
     table.style.setProperty('--rank',colors[sort]);
     const visible=rows.slice(0,limit);
-    requestedIcons=visible.filter(r=>!icons.has(identity(r))).slice(0,12).map(r=>r.pid);
+    requestedIcons=visible.filter(r=>!icons.has(r.root ?? identity(r))).slice(0,12).map(r=>r.pid);
     const items=[];
     for (const task of visible) {
       const id=identity(task);
@@ -113,7 +114,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       });
       const on=active===task && !whole;
       line.setAttribute('aria-pressed',String(on));
-      const name=processName({...task,icon:icons.get(id)});
+      const name=processName({...task,icon:icons.get(task.root ?? id)});
       if (task.members?.length>1) name.append(el('small','sm-dim','×'+task.members.length));
       if (!grouped) name.append(el('small','sm-dim',task.pid));
       line.append(name);
@@ -240,7 +241,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     const panel=el('div','sm-card sm-inspector');
     const task=app?.members?.find(r=>identity(r)===child) || app;
     const head=el('div','sm-between');
-    head.append(processName({...task,icon:icons.get(identity(task))}));
+    head.append(processName({...task,icon:icons.get(task.root ?? identity(task))}));
     if (task!==app) head.append(button('sm-option','‹ '+app.name,()=>{child='';render();}));
     else {
       head.append(el('small','sm-dim',task.members?t('processes')+' · '+task.members.length:'PID '+task.pid));

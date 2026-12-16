@@ -1,7 +1,5 @@
-import { createRequire } from 'node:module';
 import path from 'node:path';
-
-const require = createRequire(import.meta.url);
+import { Worker } from 'node:worker_threads';
 
 export function sensorValues(values: Float64Array) {
   const [fast, efficient, gpu, cpuTemp, gpuTemp, cpuPower, gpuPower, fastGHz, efficientGHz] = values;
@@ -16,34 +14,44 @@ export function sensorValues(values: Float64Array) {
 }
 
 // Only the local Dashboard requests sensors. Poll from existing reads so
-// switching tabs or pausing needs no timer or separate subscription loop.
-export function sensorReader(app: Electron.App) {
-  if (app.isPackaged || process.platform !== 'darwin' || process.arch !== 'arm64') return () => null;
+// switching tabs or pausing needs no timer or separate subscription loop. The
+// worker exits when the Dashboard stops reading.
+export function sensorReader() {
+  if (process.platform !== 'darwin' || process.arch !== 'arm64') return () => null;
   let sample: ReturnType<typeof sensorValues> | null = null;
   let started = -Infinity;
   let busy = false;
-  let read: ((values: Float64Array, done: (error: unknown) => void) => void) | undefined;
+  let worker: Worker | null | undefined;
+  let idle: NodeJS.Timeout | undefined;
+  function stop() {
+    void worker?.terminate();
+    worker = undefined;
+    busy = false;
+  }
   return () => {
     const now = performance.now();
     if (now - started > 10000) sample = null;
-    if (!busy && now - started >= 2850) {
+    if (worker !== null && !busy && now - started >= 2850) {
       busy = true;
       started = now;
-      try {
-        if (!read) {
-          const lib = path.join(import.meta.dirname, '../../../native/macos/SystemMonitor/sensors.dylib');
-          read = require('koffi').load(lib).func('void monitorSensorsV2(void*)').async;
-        }
-        const values = new Float64Array(9).fill(NaN);
-        read!(values, error => {
-          sample = error ? null : sensorValues(values);
+      if (!worker) {
+        const owned: Worker = worker = new Worker(path.join(import.meta.dirname, 'appleSensorsWorker.js'));
+        owned.unref();
+        owned.on('message', (values: Float64Array) => {
+          if (worker !== owned) return;
+          sample = sensorValues(values);
           busy = false;
         });
-      } catch {
-        started = Infinity; // Optional native library is unavailable in this build.
-        busy = false;
+        owned.once('error', () => {
+          if (worker !== owned) return;
+          worker = null; // The undocumented interfaces are unavailable on this system.
+          sample = null;
+        });
       }
+      worker.postMessage(null);
     }
+    clearTimeout(idle);
+    if (worker) idle = setTimeout(stop, 15000).unref();
     return sample;
   };
 }

@@ -7,7 +7,6 @@ ipcRenderer.on('window:mainHibernated', () => webFrame.clearCache());
 // The dock is a glance surface floating over other apps, so its renderer gets a
 // deliberately narrow bridge for pushed readings and dock actions and reports.
 contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
-  systemHover: process.platform === "darwin" ? data => ipcRenderer.invoke("system:hover", data) : null,
   systemRead: (options) => ipcRenderer.invoke('system:read', options),
   onSystemPrefs: (callback) => {
     const listener = (_event, prefs) => callback(prefs);
