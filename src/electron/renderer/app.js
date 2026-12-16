@@ -4847,6 +4847,7 @@ const limitWindowsView = window.TokenMonitorLimitWindowsView.createLimitWindowsV
   // matcher refuses to heal their tooltips onto another observed account.
   subscriptionAccounts: () => limitProvidersForSubscriptions(),
   monthClientCosts: () => state.stats?.periods?.month?.clientCosts,
+  monthClientModelCosts: () => state.stats?.periods?.month?.clientModelCosts,
   resetForecast: () => ({ busy: state.codexResetForecastBusy, forecast: state.codexResetForecast }),
   accountRefresh: {
     available: (provider) => LIMIT_PROVIDER_IDS.includes(provider?.provider)
@@ -8414,6 +8415,7 @@ function renderSubscriptionsPanel() {
     list: subscriptionList(), today: subscriptionApi.todayString(), scope,
     usage: {
       monthClientCosts: state.stats?.periods?.month?.clientCosts || {},
+      monthClientModelCosts: state.stats?.periods?.month?.clientModelCosts,
       monthly: state.homeHistory?.monthly, daily: state.homeHistory?.daily
     }
   });

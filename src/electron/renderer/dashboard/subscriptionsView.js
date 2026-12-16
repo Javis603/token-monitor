@@ -112,6 +112,7 @@
         from: from || `${today.slice(0, 7)}-01`,
         today,
         monthClientCosts: deps.getStats()?.periods?.month?.clientCosts || {},
+        monthClientModelCosts: deps.getStats()?.periods?.month?.clientModelCosts,
         monthly: deps.getHistory?.()?.monthly,
         daily: deps.getHistory?.()?.daily,
         providerOf: (client) => limitProviders?.limitProviderForClient?.(client)

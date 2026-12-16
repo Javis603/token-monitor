@@ -185,10 +185,10 @@
   }
 
   function periodUsageFor(period, provider) {
-    let tokens = 0;
-    let costUsd = 0;
-    let unpricedTokens = 0;
-    let seen = false;
+    let tokens = limitProviders.limitProviderUsageTotal(provider, null, period?.clientModels);
+    let costUsd = limitProviders.limitProviderUsageTotal(provider, null, period?.clientModelCosts);
+    let unpricedTokens = limitProviders.limitProviderUsageTotal(provider, null, period?.clientModelUnpricedTokens);
+    let seen = tokens > 0 || costUsd > 0 || unpricedTokens > 0;
     for (const [client, value] of Object.entries(period?.clients || {})) {
       if (providerForClient(normalizedId(client)) !== provider) continue;
       seen = true;
@@ -541,7 +541,16 @@
     // The canonical `client:sessionId` key identifies a record, not the bare
     // sessionId: two clients can carry the same id, and collapsing them onto one
     // key made their states overwrite each other while the rows stayed distinct.
-    const rows = grouped.rows.filter(row => providerForClient(normalizedId(row.client)) === provider);
+    const rows = grouped.rows.filter(row => {
+      const fixed = providerForClient(row.client);
+      if (fixed) return fixed === provider;
+      return (row.groupRows || [row]).every(member => {
+        const models = Object.entries(member.modelTokens || {});
+        const modeledTokens = models.reduce((sum, [, count]) => sum + (finite(count) || 0), 0);
+        return modeledTokens > 0 && modeledTokens >= member.value && models.every(([model]) =>
+          limitProviders.limitProviderForUsage(member.client, model) === provider);
+      });
+    });
     const states = new Map(rows.map(row => [row.key, grouped.stateFor(row)]));
     const running = rows.filter(row => states.get(row.key) === 'running');
     const waiting = rows.filter(row => states.get(row.key) === 'waiting');
@@ -687,12 +696,9 @@
       // record on whichever row is left.
       subscriptionAccounts: options.subscriptionAccounts || records,
       usage: options.showUsage === false ? null : providerUsage(options.stats, id),
-      // The month's cost per client, for the subscription card on this card's
-      // plan cell. It is the same map the Limits page reads — the card cannot
-      // compute it from `usage` above, which sums every client that maps to the
-      // provider while the page charges one client id — and it rides the cell
-      // because it moves with every stats push.
+      // Subscription tooltips need costs even when the dock usage readout is hidden.
       monthClientCosts: options.stats?.periods?.month?.clientCosts || {},
+      monthClientModelCosts: options.stats?.periods?.month?.clientModelCosts,
       // What a row needs to name the device its reading came from: which device
       // this is, and whether syncing is on at all. Both are the main process's
       // to know and neither is in a collector record, so they ride the cell the

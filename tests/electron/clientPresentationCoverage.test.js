@@ -122,7 +122,7 @@ test('the subscription usage comparison reads the scan, never a display-label ta
   // forever.
   assert.match(
     body[0],
-    /limitProviderForClient\(client\)/,
+    /limitProviderUsageTotal\(provider, monthClientCosts\(\), monthClientModelCosts\?\.\(\)\)/,
     'the client key decides which provider a cost belongs to, not the id spelling'
   );
 

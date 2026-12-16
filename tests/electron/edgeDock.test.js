@@ -2348,6 +2348,31 @@ test('explicit items keep their order, their empty providers, and add usage read
   assert.equal(claude.usage, null);
 });
 
+test('provider cells attribute Hermes DeepSeek models and preserve fixed client totals', () => {
+  const lastUsedAt = new Date().toISOString();
+  const today = {
+    sessions: {
+      'hermes:deepseek': { client: 'hermes', sessionId: 'deepseek', lastUsedAt, totalTokens: 20, models: { 'deepseek-v4-flash': 20 } },
+      'hermes:mixed': { client: 'hermes', sessionId: 'mixed', lastUsedAt, totalTokens: 80, models: { 'deepseek-v4-flash': 10, 'gpt-6.2-sol': 70 } }
+    },
+    clients: { hermes: 120, dsh: 5, codex: 10 },
+    clientCosts: { hermes: 16, dsh: 1, codex: 2 },
+    clientModels: { hermes: { 'deepseek-v4-flash': 30, 'deepseek/deepseek-v4-flash': 20, 'gpt-6.2-sol': 70 }, codex: { 'deepseek-v4-flash': 10 } },
+    clientModelCosts: { hermes: { 'deepseek-v4-flash': 3, 'deepseek/deepseek-v4-flash': 4, 'gpt-6.2-sol': 9 } },
+    clientModelUnpricedTokens: { hermes: { 'deepseek-v4-flash': 7, 'gpt-6.2-sol': 11 } }
+  };
+  const items = normalizeEdgeDockItems([
+    { type: 'limit', provider: 'deepseek', showUsage: true },
+    { type: 'limit', provider: 'codex', showUsage: true }
+  ]);
+  const [deepseek, codex] = buildEdgeDockCells({ periods: { today, month: today } }, { items });
+  assert.deepEqual(deepseek.usage.today, { tokens: 35, costUsd: 4, unpricedTokens: 7 });
+  assert.deepEqual(deepseek.usage.month, deepseek.usage.today);
+  assert.deepEqual(deepseek.sessions.map(row => row.sessionId), ['deepseek']);
+  assert.deepEqual(codex.sessions, []);
+  assert.deepEqual(codex.usage.today, { tokens: 10, costUsd: 2 });
+});
+
 test('period cells carry model rows without dropping unattributed usage', () => {
   const stats = {
     periods: {

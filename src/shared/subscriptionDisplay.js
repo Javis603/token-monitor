@@ -8,10 +8,11 @@
 // the wire shape — the same rule that keeps `creditsMeterPercent()` in
 // limits/balanceDisplay.js rather than in a collector.
 (function exposeSubscriptionDisplay(root, factory) {
-  const api = factory();
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('./limits/providers') : root?.TokenMonitorLimitProviders);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorSubscriptionDisplay = api;
-})(typeof window !== 'undefined' ? window : globalThis, function createSubscriptionDisplayApi() {
+})(typeof window !== 'undefined' ? window : globalThis, function createSubscriptionDisplayApi(limitProviders) {
   const INTERVALS = Object.freeze(['month', 'year']);
   // What the user is recording. A subscription is one recurring charge, fully
   // described by a price and a cadence (and optionally a history of periods for
@@ -1478,7 +1479,7 @@
   // rollup. `providerOf(client)` maps a tool to the provider that bills it.
   // Returns null when nothing was used, so a service without tracked usage
   // stays out of a value ratio rather than dragging it to zero.
-  function providerUsageUsd({ providerId, from, today = todayString(), monthClientCosts, monthly, daily, providerOf }) {
+  function providerUsageUsd({ providerId, from, today = todayString(), monthClientCosts, monthClientModelCosts = {}, monthly, daily, providerOf }) {
     const id = cleanText(providerId).toLowerCase();
     if (!id || isCustomProvider(id) || typeof providerOf !== 'function') return null;
     const current = String(today).slice(0, 7);
@@ -1492,6 +1493,10 @@
       return sum;
     };
     let total = clientsCost(monthClientCosts, (value) => value);
+    // History lacks client/model pairs to subtract the part before a mid-month start.
+    if (start < current || day === current + '-01') {
+      total += limitProviders?.limitProviderUsageTotal(id, null, monthClientModelCosts) || 0;
+    }
     for (const bucket of Array.isArray(monthly) ? monthly : []) {
       const month = String(bucket?.month || '');
       if (month < start || month >= current) continue;

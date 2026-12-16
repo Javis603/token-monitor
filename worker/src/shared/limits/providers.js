@@ -119,6 +119,32 @@
     return LIMIT_PROVIDER_ID_SET.has(provider) ? provider : null;
   }
 
+  // Period totals carry no billing route, so only bare model ids that one provider serves are attributed here.
+  const LIMIT_PROVIDER_BY_MODEL = [
+    [/^deepseek-[^/]+$/i, 'deepseek']
+  ];
+
+  function limitProviderForUsage(client, model) {
+    const fixed = limitProviderForClient(client);
+    if (fixed) return fixed;
+    const modelId = String(model || '').trim();
+    return LIMIT_PROVIDER_BY_MODEL.find(([pattern]) => pattern.test(modelId))?.[1] ?? null;
+  }
+
+  function limitProviderUsageTotal(provider, clientTotals, clientModelTotals) {
+    let total = 0;
+    for (const [client, value] of Object.entries(clientTotals || {})) {
+      if (limitProviderForClient(client) === provider) total += Number(value) || 0;
+    }
+    for (const [client, models] of Object.entries(clientModelTotals || {})) {
+      if (limitProviderForClient(client)) continue;
+      for (const [model, value] of Object.entries(models)) {
+        if (limitProviderForUsage(client, model) === provider) total += Number(value) || 0;
+      }
+    }
+    return total;
+  }
+
   // These are the only window metrics that cross the shared limits schema.
   const LIMIT_WINDOW_METRICS = Object.freeze(['credits', 'spend']);
   const VALID_LIMIT_WINDOW_METRICS = new Set(LIMIT_WINDOW_METRICS);
@@ -154,6 +180,8 @@
     LIMIT_WINDOW_METRICS,
     VALID_LIMIT_WINDOW_METRICS,
     limitProviderForClient,
+    limitProviderForUsage,
+    limitProviderUsageTotal,
     limitProvidersForDetectedClients,
     supportsManualPlanLabel
   };

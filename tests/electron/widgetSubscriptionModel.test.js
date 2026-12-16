@@ -50,9 +50,9 @@ test('the same widget rereads exchange rates and omits comparisons for zero or u
     const current = model.overview(list, today, 'month', { monthClientCosts: {} });
     assert.equal(current.totalUsd, 13);
     assert.equal(current.roi, null);
-    assert.equal(model.monthUsage('codex', { codex: 0 }), null);
-    assert.equal(model.monthUsage('custom', usage.monthClientCosts), null);
-    assert.equal(model.monthUsage('codex', usage.monthClientCosts), 25);
+    assert.equal(model.monthUsage('codex', { monthClientCosts: { codex: 0 } }, today), null);
+    assert.equal(model.monthUsage('custom', usage, today), null);
+    assert.equal(model.monthUsage('codex', usage, today), 25);
     const empty = model.overview([], today, 'year', usage);
     assert.equal(empty.totalUsd, 0);
     assert.deepEqual(empty.paying, []);
@@ -60,6 +60,23 @@ test('the same widget rereads exchange rates and omits comparisons for zero or u
   } finally {
     currency.configureRates({});
   }
+});
+
+test('subscription comparisons use live Hermes DeepSeek model costs when the range includes the full month', () => {
+  const model = createWidgetModel(subscriptions, currency, limitProviderForClient);
+  const costs = {
+    monthClientCosts: { hermes: 12, codex: 2 },
+    monthClientModelCosts: { hermes: { 'deepseek-v4-flash': 3, 'gpt-6.2-sol': 9 } },
+    monthly: [{ month: '2026-01', perClient: { hermes: { cost: 30 } }, perModel: { 'deepseek-v4-flash': { cost: 30 } } }]
+  };
+  assert.equal(model.monthUsage('deepseek', costs, today), 3);
+  assert.equal(model.monthUsage('codex', costs, today), 2);
+  const compare = startDate => model.overview(
+    subscriptions.normalizeSubscriptions([{ ...plan, provider: 'deepseek', startDate }], { currencyApi: currency }),
+    today, 'all', costs
+  ).roi;
+  assert.equal(compare('2026-01-01').usageUsd, 3);
+  assert.equal(compare('2026-02-05'), null);
 });
 
 test('upcoming charges and service cards share one account resolution per group per render', () => {

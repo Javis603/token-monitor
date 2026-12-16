@@ -393,8 +393,8 @@
       return row;
     }
 
-    /** @param {Service} group @param {Account[]} accounts @param {string} today @param {Record<string,number>} monthClientCosts */
-    function subscriptionServiceCard(group, accounts, today, monthClientCosts, paidUsd = 0) {
+    /** @param {Service} group @param {Account[]} accounts @param {string} today @param {PanelInput['usage']} usageData */
+    function subscriptionServiceCard(group, accounts, today, usageData, paidUsd = 0) {
       const lead = group.records[0].subscription;
       const card = document.createElement('section');
       card.className = `subs-card subs-service${group.ended ? ' is-ended' : ''}`;
@@ -404,7 +404,7 @@
       const facts = [];
       const { accountCount, peers } = group;
       if (accountCount > 1) facts.push(t('subscriptions.group.accounts', { count: accountCount }));
-      const usage = group.ended ? null : model.monthUsage(group.provider, monthClientCosts);
+      const usage = group.ended ? null : model.monthUsage(group.provider, usageData, today);
       const multiple = usage === null ? null : subscriptionApi.valueMultiple(group.monthlyUsd, usage);
       if (multiple !== null) facts.push(t('subscriptions.group.value', { multiple: multiple.toFixed(1) }));
       // What this service has cost so far, beside what it costs a month; for a
@@ -686,7 +686,7 @@
       add.setAttribute('aria-label', t('settings.subscriptions.add'));
       add.addEventListener('click', () => openSubscriptionSheet('add'));
       frag.append(subscriptionSectionHead(t('subscriptions.view.services'), t('subscriptions.view.servicesMeta', { services: live.length, records: list.length }), add));
-      for (const group of live) frag.append(subscriptionServiceCard(group, accounts, today, usage.monthClientCosts, all.byGroup[group.key]));
+      for (const group of live) frag.append(subscriptionServiceCard(group, accounts, today, usage, all.byGroup[group.key]));
       if (ended.length) {
         const { toggle, body } = subscriptionUi.foldSection({
           label: t('subscriptions.view.endedServices', { count: ended.length }),
@@ -696,7 +696,7 @@
           reducedMotion: prefersReducedMotion,
           onToggle: (open) => { showEnded = open; }
         });
-        for (const group of ended) body.append(subscriptionServiceCard(group, accounts, today, usage.monthClientCosts, all.byGroup[group.key]));
+        for (const group of ended) body.append(subscriptionServiceCard(group, accounts, today, usage, all.byGroup[group.key]));
         frag.append(toggle, body);
       }
 

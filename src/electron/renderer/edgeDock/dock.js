@@ -704,6 +704,7 @@ function createCardWindowsView(cell = () => state.payload?.cell, forecast = () =
     // compares the plan's price against. It rides the cell because it changes with
     // every stats push, while the appearance is only re-pushed on a settings edit.
     monthClientCosts: () => cell()?.monthClientCosts,
+    monthClientModelCosts: () => cell()?.monthClientModelCosts,
     resetForecast: () => ({ busy: false, forecast: forecast() }),
     // The same row button as the Limits page. Only the card's bridge carries it
     // (a surface without it draws none), and only built-in providers reach the

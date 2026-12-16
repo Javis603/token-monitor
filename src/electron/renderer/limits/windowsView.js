@@ -138,6 +138,7 @@
       subscriptions,
       subscriptionAccounts,
       monthClientCosts,
+      monthClientModelCosts,
       // `{ enabled, busy, forecast }` — the Codex reset forecast as this host
       // currently holds it, read at paint time because the widget refreshes it
       // on its own timer.
@@ -1495,11 +1496,7 @@
   function subscriptionUsageCostUsd(providerId) {
     const provider = String(providerId || '').trim().toLowerCase();
     if (!provider) return null;
-    let cost = 0;
-    for (const [client, value] of Object.entries(monthClientCosts() || {})) {
-      if (limitProviders.limitProviderForClient(client) !== provider) continue;
-      cost += Number(value) || 0;
-    }
+    const cost = limitProviders.limitProviderUsageTotal(provider, monthClientCosts(), monthClientModelCosts?.());
     return cost > 0 ? cost : null;
   }
 

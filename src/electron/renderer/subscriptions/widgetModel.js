@@ -11,7 +11,8 @@
   /** @typedef {{peers: object[], bySubId: Map<string, object>}} Peers */
   /** @typedef {{windows?: {currency?: string}[], balance?: {currency?: string}}} Account */
   /** @typedef {{totalUsd: number, count: number, byGroup: Record<string, number>}} Paid */
-  /** @typedef {{monthClientCosts: Record<string, number>, monthly?: object[], daily?: object[]}} Usage */
+  /** @typedef {{monthClientCosts: Record<string, number>, monthClientModelCosts?: ModelCosts, monthly?: object[], daily?: object[]}} Usage */
+  /** @typedef {Record<string, Record<string, number>>} ModelCosts */
   /** @typedef {'month' | 'year' | 'all'} Scope */
 
   /**
@@ -43,25 +44,22 @@
     }
 
     /** @param {Subscription[]} list @param {string} today @param {Scope} scope @param {Usage} usage */
-    function value(list, today, scope, { monthClientCosts, monthly, daily }) {
+    function value(list, today, scope, { monthClientCosts, monthClientModelCosts, monthly, daily }) {
       // A year's or lifetime's payments must never be compared to just one month of usage.
       if (scope !== 'month' && !(Array.isArray(monthly) && monthly.length)) return null;
       return subscriptions.subscriptionValue(list, {
         scope, today, currencyApi: currency,
         usageUsd: (/** @type {string} */ providerId, /** @type {string} */ from) =>
-          subscriptions.providerUsageUsd({ providerId, from, today, monthClientCosts, monthly, daily, providerOf })
+          subscriptions.providerUsageUsd({ providerId, from, today, monthClientCosts, monthClientModelCosts, monthly, daily, providerOf })
       });
     }
 
-    /** @param {string} providerId @param {Record<string, number>} costs */
-    function monthUsage(providerId, costs) {
-      const id = String(providerId || '').trim().toLowerCase();
-      if (!id || subscriptions.isCustomProvider(id)) return null;
-      let total = 0;
-      for (const [client, cost] of Object.entries(costs)) {
-        if (providerOf(client) === id) total += Number(cost) || 0;
-      }
-      return total > 0 ? total : null;
+    /** @param {string} providerId @param {Usage} usage @param {string} today */
+    function monthUsage(providerId, { monthClientCosts, monthClientModelCosts }, today) {
+      return subscriptions.providerUsageUsd({
+        providerId, from: today.slice(0, 7) + '-01', today,
+        monthClientCosts, monthClientModelCosts, providerOf, monthly: undefined, daily: undefined
+      });
     }
 
     /** @param {Subscription[]} list @param {string} today @param {Scope} scope @param {Usage} usage */
