@@ -519,7 +519,8 @@ test('saving through the editor keeps a renewal already paid on its moved date',
   assert.match(source, /date: autoRenew \? \(effectiveRenewalOverride\(String\(startDateInput\.value \|\| ''\)\.trim\(\)\) \|\| ''\) : dateInput\.value/);
 });
 
-test('a date row reads as app text, and its button opens the picker', (t) => {
+// The real editor on the shared DOM model, opened on one saved record.
+function mountEditor(t, record, options = {}) {
   const document = require('./accountOwnerDom.fixture.cjs').createDocument();
   const createElement = document.createElement;
   // The editor places two nodes with after(), which the shared model lacks.
@@ -532,9 +533,6 @@ test('a date row reads as app text, and its button opens the picker', (t) => {
   global.document = document;
   t.after(() => { global.document = previous; });
 
-  const record = subscriptionDisplay.normalizeSubscription({
-    id: 'fixture', provider: 'claude', bindingMode: 'none', planName: 'Pro', amountMinor: 2000, currency: 'USD', startDate: '2025-01-05'
-  });
   editor.mount(document.root, {
     t: (key) => key,
     currencyApi,
@@ -546,8 +544,17 @@ test('a date row reads as app text, and its button opens the picker', (t) => {
     tile: () => document.createElement('span'),
     colorPicker: { setSwatch() {}, close() {} },
     serviceColor: () => '#000000',
-    prefersReducedMotion: () => true
+    prefersReducedMotion: () => true,
+    ...options
   });
+  return { document };
+}
+
+test('a date row reads as app text, and its button opens the picker', (t) => {
+  const record = subscriptionDisplay.normalizeSubscription({
+    id: 'fixture', provider: 'claude', bindingMode: 'none', planName: 'Pro', amountMinor: 2000, currency: 'USD', startDate: '2025-01-05'
+  });
+  const { document } = mountEditor(t, record);
 
   const nodes = [...document.root.walk()];
   const inputs = nodes.filter((node) => node.type === 'date');
@@ -597,4 +604,40 @@ test('a date row reads as app text, and its button opens the picker', (t) => {
   reset().click();
   assert.equal(renewal.button.textContent, 'subscriptions.editor.setDate');
   assert.ok(reset().classList.contains('hidden'));
+});
+
+test('Auto stays offered while a passed renewal date still drives the schedule', async (t) => {
+  const open = (fields, options) => {
+    const record = subscriptionDisplay.normalizeSubscription({
+      id: 'fixture', provider: 'claude', bindingMode: 'none', planName: 'Pro', amountMinor: 2000, currency: 'USD', startDate: '2025-01-05', ...fields
+    });
+    const { document } = mountEditor(t, record, options);
+    const find = (match) => [...document.root.walk()].find(match);
+    const input = [...document.root.walk()].filter((node) => node.type === 'date')[1];
+    const group = input.parentElement.parentElement;
+    const [auto, , reset] = group.children;
+    return { find, input, auto, reset, hidden: (node) => node.classList.contains('hidden') };
+  };
+
+  // A renewal date that has passed leaves the field empty, but the schedule runs from it.
+  let saved;
+  const carried = open({ nextRenewalOverride: '2025-02-10' }, { save: async (list) => { saved = list; return true; }, close() {} });
+  assert.equal(carried.input.value, '');
+  assert.equal(carried.auto.textContent, 'subscriptions.editor.autoDate');
+  assert.ok(!carried.hidden(carried.auto));
+  assert.ok(!carried.hidden(carried.reset), 'Auto can clear the carried date');
+  carried.reset.click();
+  assert.ok(carried.hidden(carried.reset));
+  carried.find((node) => node.tagName === 'button' && node.textContent === 'subscriptions.summary.edit').click();
+  await carried.find((node) => node.tagName === 'form').listeners.submit({ preventDefault() {} });
+  assert.equal(saved[0].nextRenewalOverride, null);
+  assert.equal(saved[0].periods[0].nextRenewalOverride, null);
+
+  const automatic = open({});
+  assert.ok(automatic.hidden(automatic.reset));
+
+  const picked = open({ nextRenewalOverride: '2099-01-09' });
+  assert.equal(picked.input.value, '2099-01-09');
+  assert.ok(picked.hidden(picked.auto));
+  assert.ok(!picked.hidden(picked.reset));
 });

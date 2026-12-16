@@ -845,7 +845,10 @@
       endControl.sync(label);
       const automatic = (earlierOpen || renews) && !dateInput.value;
       dateAutoText.classList.toggle('hidden', !automatic);
-      dateReset.classList.toggle('hidden', automatic || !(earlierOpen || renews));
+      // A passed renewal date leaves the field empty while the schedule still
+      // runs from it, so Auto stays to clear it.
+      const carried = renews && Boolean(effectiveRenewalOverride(String(startDateInput.value || '').trim()));
+      dateReset.classList.toggle('hidden', !((earlierOpen || renews) && (dateInput.value || carried)));
       syncDateBounds();
       if (!automatic) return;
       const next = earlierOpen ? '' : scheduledCharge();
