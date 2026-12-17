@@ -69,14 +69,14 @@ test('an advertised weekly cycle keeps missing early observations empty instead 
 });
 
 for (const source of ['oauth', 'web']) {
-  test(`Claude ${source} mapped quota windows retain their true cycle bounds without explicit minutes`, () => {
+  test(`Claude ${source} mapped quota windows carry minutes matching their semantic cycle bounds`, () => {
     const row = mapClaudeUsageToProvider({
       five_hour: { utilization: 3, resets_at: new Date(at(3, 15)).toISOString() },
       seven_day: { utilization: 0, resets_at: new Date(at(6, 18)).toISOString() },
       limits: [{ kind: 'weekly_scoped', scope: { model: { display_name: 'Fable' } }, utilization: 4, resets_at: new Date(at(5, 18)).toISOString() }]
     }, { source, updatedAt: new Date(at(3, 11)).toISOString() });
     assert.equal(row.windows.length, 3);
-    assert.ok(row.windows.every(window => window.windowMinutes === null));
+    assert.deepEqual(row.windows.map(window => window.windowMinutes), [300, 10080, 10080]);
     assert.deepEqual(row.windows.map(window => trendBounds(window, at(3, 11), row.provider)), [
       { start: at(3, 10), end: at(3, 15), cycle: true },
       { start: at(6, 18) - 7 * 86400_000, end: at(6, 18), cycle: true },
