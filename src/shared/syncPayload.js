@@ -320,7 +320,7 @@ function serializeSyncPayload(summary, options = {}) {
     omitAllTimeProjects: options.omitAllTimeProjects === true,
     omitHistoryTokenComponents: options.omitHistoryTokenComponents === true
   };
-  let payload = buildSyncPayload(summary, buildOptions);
+  const payload = buildSyncPayload(summary, buildOptions);
   if (!payload || typeof payload !== 'object') {
     const body = JSON.stringify(payload);
     return { payload, body, bytes: body ? Buffer.byteLength(body, 'utf8') : 0 };
@@ -344,10 +344,10 @@ function serializeSyncPayload(summary, options = {}) {
   }
   if (Buffer.byteLength(body, 'utf8') > maxBytes && projectEntries(payload?.allTime) > 0) {
     // Paged records append session omissions after the project revision.
-    if (options.pagedSessions) {
-      payload = buildSyncPayload(summary, { ...buildOptions, omitAllTimeProjects: true,
-        omitDailyTotals: true, omitHistoricalModelThroughput: true, omitHistoryTokenComponents: true });
-    } else omitProjectRollup(payload, options.getAllTimeProjectsRevision);
+    const omissions = payload.sessionDetailsOmitted;
+    if (omissions) delete payload.sessionDetailsOmitted;
+    omitProjectRollup(payload, options.getAllTimeProjectsRevision);
+    if (omissions) payload.sessionDetailsOmitted = omissions;
     body = JSON.stringify(payload);
   }
   if (Buffer.byteLength(body, 'utf8') > maxBytes) {
