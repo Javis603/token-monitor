@@ -9,6 +9,7 @@ const { clientSourceRoots } = require('../../src/shared/clientSources');
 const { codexSessionHomes, resolveSessionFile } = require('../../src/shared/sessionFiles');
 const { discoverCodexProfileHomes } = require('../../src/shared/providers/codex/paths');
 const { configFingerprint, tokscaleCommand } = require('../../src/shared/collector');
+const { symlinkOrSkip } = require('../helpers/symlink');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-codex-profiles-'));
@@ -68,4 +69,39 @@ test('Codex profile discovery honors an explicit CODEX_HOME without re-adding it
   const options = { homeDir: home, env: { CODEX_HOME: customHome } };
   assert.deepEqual(codexSessionHomes(options), [customHome, otherProfile]);
   assert.equal(clientSourceRoots('codex', options).codex[0].dir, path.join(customHome, 'sessions'));
+});
+
+test('Codex profile fingerprints follow symlink target changes', (t) => {
+  const { root, home } = fixture(t);
+  const targetA = path.join(root, 'codex-a');
+  const targetB = path.join(root, 'codex-b');
+  fs.mkdirSync(targetA, { recursive: true });
+  fs.mkdirSync(targetB, { recursive: true });
+  const profile = path.join(home, '.codex-work');
+  if (!symlinkOrSkip(t, targetA, profile, 'dir')) return;
+  const options = { homeDir: home, env: {} };
+  const before = configFingerprint('codex', '2024-01-01', true, null, 'pricing', options);
+  assert.match(before, /codexProfiles/);
+  assert.equal(configFingerprint('codex', '2024-01-01', true, null, 'pricing', options), before);
+  fs.unlinkSync(profile);
+  if (!symlinkOrSkip(t, targetB, profile, 'dir')) return;
+  const after = configFingerprint('codex', '2024-01-01', true, null, 'pricing', options);
+  assert.notEqual(after, before);
+});
+
+test('Codex fingerprints follow a symlinked primary home', (t) => {
+  const { root, home } = fixture(t);
+  const targetA = path.join(root, 'default-a');
+  const targetB = path.join(root, 'default-b');
+  fs.mkdirSync(targetA, { recursive: true });
+  fs.mkdirSync(targetB, { recursive: true });
+  const primary = path.join(home, '.codex');
+  if (!symlinkOrSkip(t, targetA, primary, 'dir')) return;
+  const options = { homeDir: home, env: {} };
+  const before = configFingerprint('codex', '2024-01-01', true, null, 'pricing', options);
+  assert.match(before, /codexProfiles/);
+  fs.unlinkSync(primary);
+  if (!symlinkOrSkip(t, targetB, primary, 'dir')) return;
+  const after = configFingerprint('codex', '2024-01-01', true, null, 'pricing', options);
+  assert.notEqual(after, before);
 });

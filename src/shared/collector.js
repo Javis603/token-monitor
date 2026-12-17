@@ -101,7 +101,7 @@ const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
-const { codexHomeDir, discoverCodexProfileHomes } = require('./providers/codex/paths');
+const { codexHomeDir, canonicalHomeKey, discoverCodexProfileHomes } = require('./providers/codex/paths');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
 const { hostDeviceKind } = require('./deviceHardware');
 const {
@@ -2436,12 +2436,23 @@ function codexProfileScanFingerprint(normalizedClients, options = {}) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
   const primary = codexHomeDir({ homeDir, env, platform });
-  const defaultHome = path.join(homeDir, '.codex');
+  const defaultHome = path.resolve(path.join(homeDir, '.codex'));
+  const primaryAlias = path.resolve(primary);
+  const primaryCanonical = canonicalHomeKey(primaryAlias);
   const roots = [];
-  if (path.resolve(primary) !== path.resolve(defaultHome)) roots.push(path.resolve(primary));
+  // Keep the common non-symlink default home out of the fingerprint so existing
+  // anchors stay valid across upgrade. Custom CODEX_HOME and symlinked homes do
+  // change which files a scan reads, so include their alias and canonical target.
+  if (primaryAlias !== defaultHome || primaryCanonical !== primaryAlias) roots.push(primaryAlias);
   roots.push(...discoverCodexProfileHomes({ ...options, homeDir, env, platform, codexHome: primary }));
-  const unique = [...new Set(roots.map((dir) => path.resolve(dir)))].sort();
-  return unique.length ? JSON.stringify(unique) : '';
+  const unique = new Map();
+  for (const root of roots) {
+    const alias = path.resolve(root);
+    const canonical = canonicalHomeKey(alias);
+    unique.set(`${alias}\0${canonical}`, [alias, canonical]);
+  }
+  const entries = [...unique.keys()].sort().map((key) => unique.get(key));
+  return entries.length ? JSON.stringify(entries) : '';
 }
 
 function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options)) {
