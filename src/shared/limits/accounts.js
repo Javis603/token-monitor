@@ -166,6 +166,7 @@ const LIMIT_PROVIDER_ACCOUNTS = Object.freeze([
   registerProvider(require('../providers/claude/account'), () => require('../providers/claude/limits')),
   registerProvider(require('../providers/codex/account'), () => require('../providers/codex/limits')),
   registerProvider(require('../providers/opencode/account'), () => require('../providers/opencode/limits')),
+  registerProvider(require('../providers/hermes/account'), () => require('../providers/hermes/limits')),
   registerProvider(require('../providers/cursor/account'), () => require('../providers/cursor/limits')),
   registerProvider(require('../providers/antigravity/account'), () => require('../providers/antigravity/limits')),
   registerProvider(require('../providers/cline/account'), () => require('../providers/cline/limits')),
