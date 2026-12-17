@@ -40,7 +40,7 @@
     const slot = before.querySelector('.rail-digit');
     const after = ratePush(154);
     assert(slot && slot === after.querySelector('.rail-digit'), 'macOS reuses the rate digits');
-    assert(after.textContent === '154' && after.parentElement.getAttribute('aria-label').includes('154'), 'the accessible rate updates immediately');
+    assert(after.innerText === '154' && after.parentElement.getAttribute('aria-label').includes('154'), 'the accessible rate updates immediately');
     assert(after.getAnimations({ subtree: true }).length > 0, 'the rate still rolls');
     for (const n of [98, 9, 1201, 333, 666]) {
       ratePush(n);

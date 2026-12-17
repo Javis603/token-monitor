@@ -1164,9 +1164,7 @@ function statCellNode(cell, rollSnapshot) {
       && /^\d{1,4}$/.test(rate.dataset.rollText)
       && (!previous || (/^\d+$/.test(previous) && previous.length === rate.dataset.rollText.length))) {
       rate.dataset.domKind = 'rate-digits';
-      const label = el('span', '', rate.dataset.rollText);
-      label.hidden = true;
-      rate.replaceChildren(label);
+      rate.replaceChildren(el('span', 'sr-only', rate.dataset.rollText));
       for (const digit of rate.dataset.rollText) {
         const place = el('span', 'rail-digit');
         place.setAttribute('aria-hidden', 'true');
