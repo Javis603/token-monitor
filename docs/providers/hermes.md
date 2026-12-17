@@ -12,14 +12,14 @@ Hermes Agent's paid plan is a [Nous Portal](https://portal.nousresearch.com) sub
 
 ## Credential
 
-Token Monitor stores no Hermes credential and runs no login. It reads `auth.json` under the Hermes home that `resolveHermesHome()` resolves (`HERMES_HOME`, else `~/.hermes`, else the Windows native root). It looks for a credential in this order:
+Token Monitor stores no Hermes credential and runs no login. It reads `auth.json` under the Hermes home that `resolveHermesHome()` resolves (`HERMES_HOME`, else `~/.hermes`, else the Windows native root). Like Hermes, it then falls back to the root `auth.json` when that home is a `profiles/<name>` profile, and on Windows without `HERMES_HOME` to `%LOCALAPPDATA%\hermes`, where Hermes writes a login before any `state.db` exists. The first file holding a Nous login wins, so a profile's own login stays authoritative. Within a file it looks for a credential in this order:
 
 1. `providers.nous`, or the legacy `systems.nous_portal`
 2. The best OAuth entry in `credential_pool.nous`, chosen the way Hermes chooses one (newest agent-key expiry, then access-token expiry, then lowest priority)
 
 A guest login (`auth_method: "anonymous"`) has no account and reads as not configured.
 
-The provider sends only the access token Hermes already minted. Nous Portal refresh tokens are single-use, and reusing one revokes the whole Hermes session, so this reader must never refresh or write the auth file. A token within 60 seconds of `expires_at` (or of its JWT `exp` when no stored expiry exists) reports `unauthorized` without a request. Any Hermes command or a running Hermes gateway renews it.
+The provider sends only the access token Hermes already minted. Nous Portal refresh tokens are single-use, and reusing one revokes the whole Hermes session, so this reader must never refresh or write the auth file. A token within 60 seconds of `expires_at` (or of its JWT `exp` when no stored expiry exists) reports `unauthorized` without a request. An inference call renews it, as does a running Hermes gateway or dashboard whose keepalive is enabled; `hermes --version` does not.
 
 The bearer goes only to `https://portal.nousresearch.com`. A stored `portal_base_url` naming any other origin is ignored, because an auth file is not trusted to redirect the token.
 

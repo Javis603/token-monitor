@@ -8,6 +8,7 @@
 // access token Hermes already minted; an expired token waits for Hermes to renew it.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const { readRegularFileNoFollow } = require('../../credentialStore');
@@ -114,33 +115,53 @@ function nousStateFromStore(store) {
   return selectPoolEntry(isRecord(store.credential_pool) ? store.credential_pool.nous : null);
 }
 
+// Where Hermes keeps the auth.json files it reads, most specific first. A profile home falls back
+// to its root, and Windows falls back to the native `%LOCALAPPDATA%\hermes` root, which Hermes
+// writes at sign-in before any `state.db` exists for `resolveHermesHome()` to find.
+/** @param {{ env: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform, existsSync: (file: string) => boolean }} options */
+function hermesAuthHomes({ env, homeDir, platform = process.platform, existsSync }) {
+  const home = resolveHermesHome({ env, homeDir, platform, existsSync });
+  const homes = [home];
+  if (String(env.HERMES_HOME || '').trim()) {
+    if (path.basename(path.dirname(home)) === 'profiles') homes.push(path.dirname(path.dirname(home)));
+  } else if (platform === 'win32') {
+    homes.push(path.join(env.LOCALAPPDATA || path.join(homeDir || os.homedir(), 'AppData', 'Local'), 'hermes'));
+  }
+  return [...new Set(homes)];
+}
+
 /**
- * The Nous Portal login Hermes stored, or why there is none to use.
- * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, fs?: typeof fs, now?: () => number }} [deps]
+ * The Nous Portal login Hermes stored, or why there is none to use. Like Hermes, the first home
+ * holding a Nous login wins, so a profile's own login is authoritative over its root's.
+ * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform, fs?: typeof fs, now?: () => number }} [deps]
  * @returns {{ token: string, portalUrl: string } | { status: 'notConfigured' | 'unauthorized' }}
  */
 function readHermesCredential(deps = {}) {
   const env = deps.env || process.env;
-  const home = resolveHermesHome({ env, homeDir: deps.homeDir, existsSync: (deps.fs || fs).existsSync });
-  let source;
-  try {
-    source = readRegularFileNoFollow(path.join(home, 'auth.json'), {
-      fs: deps.fs || fs,
-      description: 'Hermes auth file',
-      encoding: 'utf8',
-      maxBytes: HERMES_AUTH_FILE_MAX_BYTES
-    });
-  } catch (error) {
-    if (/** @type {any} */ (error)?.code === 'ENOENT') return { status: 'notConfigured' };
-    throw error;
+  const fileSystem = deps.fs || fs;
+  let state = null;
+  for (const home of hermesAuthHomes({ env, homeDir: deps.homeDir, platform: deps.platform, existsSync: fileSystem.existsSync })) {
+    let source;
+    try {
+      source = readRegularFileNoFollow(path.join(home, 'auth.json'), {
+        fs: fileSystem,
+        description: 'Hermes auth file',
+        encoding: 'utf8',
+        maxBytes: HERMES_AUTH_FILE_MAX_BYTES
+      });
+    } catch (error) {
+      if (/** @type {any} */ (error)?.code === 'ENOENT') continue;
+      throw error;
+    }
+    let store;
+    try {
+      store = JSON.parse(String(source));
+    } catch (_) {
+      throw errorWithStatus('unavailable', 'Hermes auth file is not valid JSON');
+    }
+    state = nousStateFromStore(store);
+    if (state) break;
   }
-  let store;
-  try {
-    store = JSON.parse(String(source));
-  } catch (_) {
-    throw errorWithStatus('unavailable', 'Hermes auth file is not valid JSON');
-  }
-  const state = nousStateFromStore(store);
   // A guest login carries no Nous account, so it has no plan to read.
   if (!state || state.auth_method === 'anonymous') return { status: 'notConfigured' };
   const token = nonblank(state.access_token);
@@ -256,7 +277,7 @@ function hermesAccountKey(token, body) {
 /**
  * @param {Record<string, unknown>} [_options]
  * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, fs?: typeof fs, now?: () => number,
- *   fetch?: typeof fetch, signal?: AbortSignal, hermesFetchTimeoutMs?: number }} [deps]
+ *   platform?: NodeJS.Platform, fetch?: typeof fetch, signal?: AbortSignal, hermesFetchTimeoutMs?: number }} [deps]
  */
 async function fetchHermesLimits(_options = {}, deps = {}) {
   const nowMs = (deps.now || Date.now)();

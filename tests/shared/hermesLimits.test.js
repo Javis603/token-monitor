@@ -205,6 +205,36 @@ test('an OAuth credential-pool entry stands in when the profile has no Nous logi
   assert.equal(row.accountKey, hashKey('hermes', 'user-2', 'org-2'));
 });
 
+test('a profile without its own Nous login reads the root login, and its own login wins', async () => {
+  const root = hermesHome(nousStore());
+  const profile = path.join(root, 'profiles', 'work');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, 'auth.json'), JSON.stringify({ version: 1, providers: {} }));
+  const inherited = portal(windowAccount);
+  const row = await fetchHermesLimits({}, { env: { HERMES_HOME: profile }, now: () => NOW, fetch: inherited.fetch });
+  assert.equal(row.status, 'ok');
+  assert.equal(inherited.calls[0].init.headers.Authorization, `Bearer ${TOKEN}`);
+
+  const own = jwt({ sub: 'user-4', org_id: 'org-4', exp: (NOW + HOUR) / 1000 });
+  fs.writeFileSync(path.join(profile, 'auth.json'), JSON.stringify(nousStore({ access_token: own })));
+  const explicit = portal(windowAccount);
+  await fetchHermesLimits({}, { env: { HERMES_HOME: profile }, now: () => NOW, fetch: explicit.fetch });
+  assert.equal(explicit.calls[0].init.headers.Authorization, `Bearer ${own}`);
+});
+
+test('on Windows a login in the native root is read before Hermes creates state.db', async () => {
+  const userHome = hermesHome();
+  const localAppData = path.join(userHome, 'AppData', 'Local');
+  fs.mkdirSync(path.join(localAppData, 'hermes'), { recursive: true });
+  fs.writeFileSync(path.join(localAppData, 'hermes', 'auth.json'), JSON.stringify(nousStore()));
+  const server = portal(windowAccount);
+  const row = await fetchHermesLimits({}, {
+    env: { LOCALAPPDATA: localAppData }, homeDir: userHome, platform: 'win32', now: () => NOW, fetch: server.fetch
+  });
+  assert.equal(row.status, 'ok');
+  assert.equal(server.calls.length, 1);
+});
+
 test('a malformed auth file is unavailable rather than signed out', async () => {
   const home = hermesHome();
   fs.writeFileSync(path.join(home, 'auth.json'), '{not json');
