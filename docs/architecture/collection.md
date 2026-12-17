@@ -40,13 +40,17 @@ Generic settings and account refreshes wait for limits without starting usage co
 
 ## Self-sync
 
-The collector owns one `selfSyncThrottle.js` instance shared by provider self-syncs and supplies their binary resolver. It resets with the collector; cancellation during replacement is not a provider failure. `forceSelfSync`, `sourceSelfSync` and `todayOnly` are independent: forcing a sync must not downgrade a full scan. Keep the floor and catch-up deadline centralized. Source details belong in [Cursor](../providers/cursor.md#self-sync-and-sessions) and [Antigravity](../providers/antigravity.md#source-roots-and-self-sync).
+`collector.js` supplies the binary resolver and shares one module-level throttle across provider self-syncs. Replacing a collector in the same process preserves the throttle's rate limits and backoff. Each collector owns its pending event queue and timer. Cancellation during replacement does not count as a provider failure.
+
+Keep the floor and catch-up deadline centralized in `selfSyncThrottle.js`. `forceSelfSync`, `sourceSelfSync` and `todayOnly` are independent. Forcing a sync must not downgrade a full scan. Source details belong in [Cursor](../providers/cursor.md#self-sync-and-sessions) and [Antigravity](../providers/antigravity.md#source-roots-and-self-sync).
 
 Continuous Cursor and Amp imports run independently of local collection. Cursor merges completed snapshots. Amp replaces thread exports individually and schedules a full usage and History scan when an import writes any threads, including partial imports. Its cadence does not depend on local file activity. One-shot collection awaits self-sync.
 
 ## WSL
 
-Windows and WSL have separate user homes and should track disjoint sources. WSL scanning is opt-in; the widget preserves saved choices and the agent accepts `TOKEN_MONITOR_WSL_SCAN=1` or `--wslScan=true`. `src/shared/wslUsage.js` scans only running distros, serially, after checking the Windows WSL registry key; never start a stopped distro or invoke the install-prompt stub on a machine without WSL. Merge before deriving client status. WSL refreshes only on full ticks and remains frozen in `wslAnchor` between them, preserving exact native deltas; host watching does not extend into WSL.
+Windows and WSL have separate user homes and should track disjoint sources. WSL scanning is opt-in. The widget preserves saved choices and the agent accepts `TOKEN_MONITOR_WSL_SCAN=1` or `--wslScan=true`. `src/shared/wslUsage.js` scans only running distros, serially, after checking the Windows WSL registry key. Never start a stopped distro or invoke the install-prompt stub on a machine without WSL.
+
+Full scans and scheduled or manual Today refreshes rescan enabled WSL sources. Anchored watch ticks reuse `wslAnchor` so native deltas stay exact. Host watches do not extend into WSL. Merge WSL usage before deriving client status.
 
 ## Subprocess lifecycle
 

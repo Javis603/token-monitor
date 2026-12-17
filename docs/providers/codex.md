@@ -37,7 +37,7 @@ The executor command can include assignment-valued global `-c` / `--config` over
 
 Use the renewable 30-second ledger lease during replacement. Release it on stop and fence late events. A standby process retries the lease every five seconds without probing or connecting. Only the owner discovers executors, every five seconds or every 30 seconds when none are running. Without a local executor make no remote connection. The worker WebSocket uses undici and proxy environment variables including `NO_PROXY`, independently of Electron routing. Never start turns, change configuration, answer approvals or request quotas.
 
-Resume only explicitly active threads. Even with `excludeTurns: true`, resume can initialize resources. Unsubscribe on inactivity, disappearance, lost eligibility or disconnect. Close the connection if unsubscribe fails. Preserve bounded per-thread backoff across reconnects, resetting on recorded usage or normal idle completion. Disconnects require at least 30 seconds before recovery. Use ordinary watch debounce and respect interval mode.
+Resume only explicitly active threads. Even with `excludeTurns: true`, resume can initialize resources. Unsubscribe on inactivity, disappearance, lost eligibility or disconnect. Close the connection if unsubscribe fails. Preserve bounded per-thread backoff across reconnects, resetting on recorded usage or normal idle completion. A matching `thread/environment/disconnected` event delays that thread's next resume by at least 30 seconds. A socket close alone does not impose this delay. Use ordinary watch debounce and respect interval mode.
 
 ### Ledger and overlap
 
@@ -53,7 +53,7 @@ Keep request models and buckets through the detail worker. Only known model ids 
 
 ### Manual acceptance
 
-1. Enable Codex tracking, Dots collection and visibility in the widget. Connect the desktop local executor and start or continue a local Dots project task.
+1. Enable Codex tracking and project tracking in the widget. Turn on Dots collection and visibility. Connect the desktop local executor and start or continue a local Dots project task.
 2. Use a task that makes multiple requests. The first valid usage notification sets the baseline. Keep the same subscription active for at least one more request, then check the title and tokens in Sessions and the directory label in Projects.
 3. Restart Token Monitor and confirm the totals persist. Continue the task and repeat step 2 after each new subscription. Only usage observed after the new baseline should increase the totals.
 
