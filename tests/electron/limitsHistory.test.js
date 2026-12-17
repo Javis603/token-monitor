@@ -2096,6 +2096,108 @@ for (const change of ['activity', 'quota', 'removed', 'backend', 'dock-manual', 
   } else assert.equal(result, change === 'quota' || change === 'dock-replaced' ? undefined : null);
 });
 
+test('open Edge Dock history refreshes when quota display settings change without a new snapshot', async t => {
+  const vm = require('node:vm');
+  const usageItems = require('../../src/shared/limits/usageItems');
+  const electronDir = path.join(__dirname, '../../src/electron');
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  const dock = fs.readFileSync(path.join(electronDir, 'renderer/edgeDock/dock.js'), 'utf8');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dock-history-settings-'));
+  const row = provider(at(2, 10));
+  const weekly = row.windows[0];
+  const session = { ...weekly, kind: 'session', label: 'Session' };
+  const additional = { ...weekly, additional: true, limitId: 'codex-other' };
+  row.windows.push(session, additional);
+  const key = historyRowKey(row);
+  const limits = { providers: [row] };
+  const settings = { showCodexAdditionalLimits: true };
+  let onHistoryChanged;
+  const notifyHistoryChanged = () => onHistoryChanged?.();
+  const store = createLimitsHistoryStore(path.join(directory, 'history.sqlite'), {
+    now: () => at(2, 12), onChange: notifyHistoryChanged
+  });
+  t.after(async () => { await store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const mainContext = vm.createContext({
+    latestStats: { limits }, statsPushSource: null, hubModeGeneration: 0, settings,
+    currentHubStatsIdentity: () => 'local', electronPresentationStats: stats => stats,
+    edgeDockHasCurrentManualStats: () => false, getLimitsHistoryStore: () => store,
+    accountSlotService: undefined, applyAccountOrder: records => records,
+    historyRowKey, historyWindowHidden: usageItems.isLimitWindowHidden,
+    historyMaskEmail: () => 'masked', limitsHistoryWindow: usageItems.limitsHistoryWindow,
+    historyProviderCatalog: [], historyVendorColors: () => ({}), trayMenuLocale: () => 'en',
+    fontSettingsApi: require('../../src/shared/fontSettings'), windowsFontContext: () => undefined,
+    crypto: require('node:crypto'), systemPreferences: {},
+    settingsForRenderer: () => settings, limitsHistoryController: null, syncDockSurfaces() {},
+    edgeDockController: { notifyHistoryChanged }, mainWindow: null, dashboardWindow: null
+  });
+  vm.runInContext(
+    main.slice(main.indexOf('async function limitsHistoryPayload('), main.indexOf('\nfunction getLimitsHistoryController('))
+    + main.slice(main.indexOf('function pushSettingsToRenderer('), main.indexOf('\nlet edgeDockController =')),
+    mainContext
+  );
+  const reads = [];
+  let holdRead;
+  const dockContext = vm.createContext({
+    bridge: {
+      readLimitHistory(request) {
+        const hold = holdRead;
+        holdRead = undefined;
+        const read = mainContext.limitsHistoryPayload(request.key, { dock: true }).then(data => {
+          if (!hold) return data;
+          const reply = Promise.withResolvers();
+          hold.resolve(() => reply.resolve(data));
+          return reply.promise;
+        });
+        reads.push(read);
+        return read;
+      },
+      onLimitHistoryChanged: callback => { onHistoryChanged = callback; }
+    },
+    document: { addEventListener() {} }
+  });
+  vm.runInContext(`
+    const surface = 'bubble', state = { payload: { cell: { id: 'codex' }, reveal: 1 } };
+    let inlineHistory = null, pendingHistory = null;
+    function openDockHistory() {}
+    function renderBubble() {}
+    ${dock.slice(dock.indexOf('const dockHistory ='), dock.indexOf('async function openDockHistory('))}
+    ${dock.slice(dock.indexOf('if (dockHistory) {\n  bridge.onLimitHistoryChanged'), dock.indexOf('if (detachedSpendTooltip) root.addEventListener'))}
+    const expanded = () => inlineHistory;
+  `, dockContext);
+  const expanded = vm.runInContext('expanded', dockContext);
+  const windows = () => expanded().data.windows.map(entry => usageItems.limitWindowKey(entry.window));
+  const keys = entries => entries.map(usageItems.limitWindowKey);
+  async function settleReads() {
+    while (reads.length) await reads.shift();
+  }
+
+  await store.record('local', limits);
+  await dockContext.readDockHistory(key, true);
+  const expansion = expanded();
+  assert.deepEqual(windows(), keys([weekly, session, additional]));
+
+  settings.showCodexAdditionalLimits = false;
+  mainContext.pushSettingsToRenderer();
+  await settleReads();
+  assert.equal(expanded(), expansion, 'the same panel stays open');
+  assert.deepEqual(windows(), keys([weekly, session]), 'the selector updates before another quota push');
+  await store.record('local', structuredClone(limits));
+  assert.equal(reads.length, 0, 'an identical quota push still skips the history refresh');
+
+  // Hold a reply already built with the old preferences to exercise the IPC
+  // race between a history read and a settings change.
+  const held = holdRead = Promise.withResolvers();
+  mainContext.pushSettingsToRenderer();
+  assert.equal(reads.length, 1);
+  const releaseRead = await held.promise;
+  settings.limitProviderHiddenItems = usageItems.setUsageItemHidden({}, 'codex', usageItems.limitUsageItemId(session, 'codex'), true);
+  mainContext.pushSettingsToRenderer();
+  releaseRead();
+  await settleReads();
+  assert.equal(expanded(), expansion);
+  assert.deepEqual(windows(), keys([weekly]), 'a pending read cannot leave a hidden usage item in the selector');
+});
+
 for (const interruption of ['allowance', 'reset', 'refill', 'failure']) {
   test(`a missing allowance does not hide a later ${interruption} boundary`, async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-allowance-boundary-'));
@@ -3149,7 +3251,14 @@ test('unchanged quota snapshots skip duplicate pushes without losing metadata, c
   assert.equal(changes, 5);
 
   clock = at(4, 0, 2);
-  await Promise.all([store.record('local', { providers: [provider(at(4, 0, 2), 30)] }), store.record('local', { providers: [failed] })]);
+  await store.record('local', { providers: [failed] });
+  const beforeOverlap = changes;
+  const newer = store.record('local', { providers: [provider(clock, 30)] });
+  // This matches the committed key, but it is queued behind the newer record.
+  const replay = store.record('local', { providers: [failed] });
+  await replay;
+  assert.equal(changes, beforeOverlap + 2);
+  await newer;
   const skewed = provider(at(4, 0, 4), 35);
   await store.record('local', { providers: [skewed] });
   clock = at(4, 0, 4);

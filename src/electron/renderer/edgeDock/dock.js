@@ -587,11 +587,13 @@ async function readDockHistory(key, interactive, expansion = null) {
   const pending = { ...request, expansion };
   pendingHistory = pending;
   try {
-    // A quota publication can supersede a read without invalidating the account.
+    // A quota publication or settings change can supersede a read without
+    // invalidating the account.
     while (pendingHistory === pending && (!expansion || inlineHistory === expansion)) {
+      pending.invalidated = false;
       const data = await bridge.readLimitHistory(request);
       if (pendingHistory !== pending || (expansion && inlineHistory !== expansion)) return;
-      if (data === undefined) continue;
+      if (pending.invalidated || data === undefined) continue;
       if (data && expansion) expansion.data = data;
       else if (data) inlineHistory = { data, interactive };
       else if (inlineHistory?.data.key === key) inlineHistory = null;
@@ -2615,7 +2617,11 @@ reducedMotionMedia?.addEventListener?.('change', () => {
 });
 if (dockHistory) {
   bridge.onLimitHistoryChanged(() => {
-    if (!inlineHistory || pendingHistory) return;
+    if (pendingHistory) {
+      pendingHistory.invalidated = true;
+      return;
+    }
+    if (!inlineHistory) return;
     const { data, interactive } = inlineHistory;
     void readDockHistory(data.key, interactive, inlineHistory).catch(() => {});
   });
