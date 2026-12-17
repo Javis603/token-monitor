@@ -51,7 +51,11 @@ Native rollouts replace the whole overlapping thread in periods, History and det
 
 Keep request models and buckets through the detail worker. Only known model ids go to offline catalog lookup. Rotate up to four aggregate misses per tick. Main resolves up to 16 models per detail refresh with the current pricing/binary revision. Native detail skips this lookup. Caches are separate. Retain same-revision rates after command failures, clear them on confirmed missing prices and never reuse across revisions. Count `unpricedTokens` separately from the known API-rate subtotal through filtering and grouping. Never distribute a session subtotal over requests.
 
-Manual acceptance: run the updated widget with the experimental environment opt-in and Codex tracking enabled and the desktop local executor connected, ask Dots to create or continue a local project task, then verify its title/tokens in Sessions and its directory label in Projects. Restart Token Monitor and verify the same totals remain; continue the task and verify only the new consumption is added. Usage before observation began is deliberately outside this acceptance scope.
+### Manual acceptance
+
+1. Enable Codex tracking, Dots collection and visibility in the widget. Connect the desktop local executor and start or continue a local Dots project task.
+2. Use a task that makes multiple requests. The first valid usage notification sets the baseline. Keep the same subscription active for at least one more request, then check the title and tokens in Sessions and the directory label in Projects.
+3. Restart Token Monitor and confirm the totals persist. Continue the task and repeat step 2 after each new subscription. Only usage observed after the new baseline should increase the totals.
 
 ## Session metadata and context
 

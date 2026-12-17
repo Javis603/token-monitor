@@ -25,8 +25,9 @@ Main stores saved accounts in `providers.<id>.accountSlots` in the credential st
 
 ### Migration
 
-Migrate once per provider (`migrations.accountSlots`). Require a ready primary credential, credential choice or independent lane. Leave stored companions of environment credentials in place. Insert the former fixed account first. Preserve matching identities, aliases and server proof, otherwise retain the provisional key. Verify writes from disk before stripping the old fields and fingerprint-bound identity. Reuse matching values after a crash. Older versions cannot read migrated accounts.
+Migrate stored fixed credentials once per provider (`migrations.accountSlots`). Require a ready primary credential, credential choice or independent lane. Leave stored companions of environment credentials in place. Insert the former fixed account first. Preserve matching identities, aliases and server proof, otherwise retain the provisional key. Verify writes from disk before stripping the old fields and fingerprint-bound identity. Reuse matching values after a crash. Older versions cannot read migrated accounts.
 
+- [Provider-owned accounts](../desktop-account-owners.md#saved-owner-slots) can retry migration at startup even after the completion marker is set if legacy account records remain. For example, when Claude Web slots are full, keep remaining accounts available and retry after space is freed.
 - Qoder retains the site for its environment lane.
 - OpenRouter imports profiles in order with labels, pause state and API-key hashes.
 - Copilot keeps enterprise hosts and exact account keys for profiles and unmatched legacy tokens. Server login names are separate from user labels.
