@@ -1135,7 +1135,8 @@ function supportsMainWindowHibernate() {
 }
 
 function canOutliveMainWindow(win) {
-  return edgeDockController?.owns(win) || notchController?.owns(win) || limitsHistoryController?.isIdleWindow(win);
+  return edgeDockController?.owns(win) || notchController?.owns(win)
+    || notchController?.isBlurWindow(win) || limitsHistoryController?.isIdleWindow(win);
 }
 
 function hasDependentAppWindow() {
@@ -4487,6 +4488,9 @@ function pushSettingsToRenderer() {
   const payload = settingsForRenderer();
   limitsHistoryController?.refresh();
   syncDockSurfaces(payload);
+  // History has its own payload, so repainting the Dock does not update the
+  // cached history windows when their display settings change.
+  edgeDockController?.notifyHistoryChanged();
   if (mainWindow && !mainWindow.isDestroyed()) {
     try { mainWindow.webContents.send('settings:push', payload); } catch (_) {}
   }

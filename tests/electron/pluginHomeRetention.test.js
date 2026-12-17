@@ -16,6 +16,13 @@ function extract(name) {
   const node = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
   assert.ok(node, name); return source.slice(node.start, node.end);
 }
+const settingsClick = ast.body.find(node => {
+  const call = node.expression;
+  return call?.callee?.object?.property?.name === 'settingsButton'
+    && call.callee.property?.name === 'addEventListener' && call.arguments[0]?.value === 'click';
+});
+assert.ok(settingsClick, 'settings button handler');
+
 function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-module-body', standaloneRefs = []) {
   const instances = new Map(), trace = [], mutations = [];
   const standalone = new Map();
@@ -95,13 +102,18 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
     month: { totalTokens: 200, clients: { codex: 200 } } } }, period: 'today', settings: {},
     breakdown: 'home', floatingBubble: { collapsed: false } };
   let context, modules = ['tool', 'model', 'trends'];
+  let nativeRenders = 0;
+  const shell = document.createElement('div');
+  const settingsPanel = document.createElement('section');
+  const settingsButton = document.createElement('button');
+  settingsPanel.classList.add('hidden');
   const navigations = [];
-  context = vm.createContext({ document, state, els: { homePanel: home }, pluginContent: composition,
+  context = vm.createContext({ document, state, els: { homePanel: home, shell, settingsPanel, settingsButton }, pluginContent: composition, homePluginContentNeedsRestore: false,
     pluginViewHost: { refreshContext() {}, mount(node, ref) {
       const control = document.createElement('input'); control.value = ref + ' draft'; node.append(control);
       standalone.set(ref, { node, control });
     } }, homeSessionRenderPending: false,
-    sessionTooltipShouldHoldRender: () => false, hideHomeActivityTooltip() {}, updateHomeActivity() {}, homeLimitMotion: { capture() {}, animate() {} },
+    sessionTooltipShouldHoldRender: () => false, hideHomeActivityTooltip() {}, hideHomeTrendTooltip() {}, updateHomeActivity() {}, homeLimitMotion: { capture() {}, animate() {} },
     rendererDom: require('../../src/electron/renderer/domReconcile').create({ nodesFor: node => composition.nodesFor(node) }),
     homeModuleIds: () => modules, loadHomeHistory() {}, HOME_PERIOD_MODULE_TITLES: {}, HOME_USAGE_MODULE_TITLES: {},
     homeModulePreferencesApi: { homeModuleCount: () => 5, isPluginModuleId: placements.isHomeToken },
@@ -121,14 +133,19 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
       });
       body.append(scroller); return module;
     },
-    renderAppContent() { context.renderHome(); },
-    visibleStatsSurface: () => 'main', openViewFromTray() {}, isSettingsPanelOpen: () => false,
-    isRendererWindowHidden: () => false
+    renderAppContent() { nativeRenders++; context.renderHome(); },
+    visibleStatsSurface: () => 'main', openViewFromTray() {},
+    isSettingsPanelOpen: () => !settingsPanel.classList.contains('hidden'),
+    isRendererWindowHidden: () => false, requestAnimationFrame() {},
+    syncPluginLimitsDemand() {}, resetMainViewSettings() {}, syncSettingsForm() {},
+    resetSettingsListSearch() {}, stopWindowShortcutRecording() {}, ensureServiceStatusTicker() {},
+    syncContentForm: null, syncModeSelect: null, displaySettings: null, appearanceColorPicker: { close() {} }
   });
-  vm.runInContext(['homeModuleShell', 'homeNearBlackColor', 'homeVendorColorsEnabled', 'homeVendorRevealColor', 'homeListMarkColor', 'homeSplitRow', 'renderHomeToolModule', 'renderHomePluginModule', 'renderHome', 'render'].map(extract).join('\n'), context);
-  return { render: () => context.render(), home, state, document, trace, mutations, navigations, standalone,
+  vm.runInContext(['homeModuleShell', 'homeNearBlackColor', 'homeVendorColorsEnabled', 'homeVendorRevealColor', 'homeListMarkColor', 'homeSplitRow', 'renderHomeToolModule', 'renderHomePluginModule', 'renderHome', 'render', 'renderMainPluginContent'].map(extract).join('\n'), context);
+  vm.runInContext(source.slice(settingsClick.start, settingsClick.end), context);
+  return { render: () => context.render(), toggleSettings: () => settingsButton.fire('click', { detail: 0 }), home, state, document, trace, mutations, navigations, standalone,
     get input() { return input; }, get container() { return container; }, get mounts() { return mounts; },
-    get disposals() { return disposals; }, get latest() { return latest; },
+    get disposals() { return disposals; }, get nativeRenders() { return nativeRenders; }, get latest() { return latest; },
     set ready(value) { ready = value; }, set views(value) { views = value; },
     set modules(value) { modules = value; }
   };
@@ -268,3 +285,60 @@ test('native Home rows and their focused names survive consecutive usage pushes'
     assert.match(row.textContent, new RegExp(String(tokens)));
   }
 });
+
+test('closing Settings restores Home content against the latest native render', t => {
+  const f = fixture(t, 'decorate');
+  f.render();
+  const native = f.home.querySelector('.home-module-tool');
+  f.toggleSettings();
+  f.state.stats = { periods: { today: { totalTokens: 175, clients: { codex: 175 } } } };
+  f.render();
+  assert.equal(f.disposals, 1);
+  assert.equal(f.container.isConnected, false);
+  native.focus();
+  f.home.scrollTop = 80;
+  const renders = f.nativeRenders;
+
+  f.toggleSettings();
+  assert.equal(f.container.isConnected, true);
+  assert.equal(f.mounts, 2);
+  assert.equal(f.latest.stats, f.state.stats);
+  assert.equal(f.latest.native, native.querySelector('.home-module-body'));
+  assert.equal(f.nativeRenders, renders);
+  assert.equal(f.home.scrollTop, 80);
+  assert.equal(f.document.activeElement, native);
+  native.fire('click');
+  assert.deepEqual(f.navigations, ['tool']);
+
+  f.render();
+  assert.equal(f.mounts, 2);
+});
+
+test('closing Settings without a Home redraw retains the existing extension', t => {
+  const f = fixture(t, 'decorate');
+  f.render();
+  const container = f.container;
+  f.toggleSettings();
+  f.toggleSettings();
+  assert.equal(f.container, container);
+  assert.equal(f.mounts, 1);
+  assert.equal(f.disposals, 0);
+  assert.equal(f.nativeRenders, 1);
+});
+
+for (const reason of ['no extensions', 'extension disabled', 'another view']) {
+  test(`closing Settings does not restore Home content with ${reason}`, t => {
+    const f = fixture(t, reason === 'no extensions' ? 'native' : 'decorate');
+    f.render();
+    f.toggleSettings();
+    f.render();
+    if (reason === 'extension disabled') f.views = [];
+    if (reason === 'another view') f.state.breakdown = 'model';
+    const renders = f.nativeRenders;
+    const latest = f.latest;
+    f.toggleSettings();
+    assert.equal(f.mounts, reason === 'no extensions' ? 0 : 1);
+    assert.equal(f.latest, latest);
+    assert.equal(f.nativeRenders, renders);
+  });
+}
