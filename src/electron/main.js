@@ -1140,7 +1140,8 @@ function supportsMainWindowHibernate() {
 }
 
 function canOutliveMainWindow(win) {
-  return edgeDockController?.owns(win) || notchController?.owns(win) || limitsHistoryController?.isIdleWindow(win);
+  return edgeDockController?.owns(win) || notchController?.owns(win)
+    || notchController?.isBlurWindow(win) || limitsHistoryController?.isIdleWindow(win);
 }
 
 function hasDependentAppWindow() {
@@ -3124,6 +3125,7 @@ function createDesktopDeviceRuntime(usageOptions, delivery) {
     transformUsage: usageTransform.transform,
     usageOptions,
     onSessionActivity: publishLocalSessionActivity,
+    hasRetainedSnapshots: () => rendererSnapshots.hasSnapshots(),
     onDiagnosticEvent: recordDiagnosticEvent,
     onError: usageOptions.onError,
     ...delivery

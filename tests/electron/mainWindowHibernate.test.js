@@ -85,6 +85,7 @@ function fixture(platform = 'linux', configure = null) {
   const edgeDockController = controller('dock');
   const notchController = {
     ...controller('notch'),
+    isBlurWindow: win => win.kind === 'notch-blur',
     setLocked: value => surfaceEvents.push(`notch:locked:${value}`)
   };
   const context = vm.createContext({
@@ -562,6 +563,19 @@ test('only a matching unbadged Mac template replaces the live tray renderer', ()
   const linux = iconTray('linux');
   linux.fire(HIBERNATE_MS);
   assert.equal(linux.context.mainWindow, linux.original);
+});
+
+test('the retained Notch blur allows the hidden widget to hibernate on the first attempt', () => {
+  const run = fixture('darwin');
+  const blur = run.addWindow('notch-blur');
+  blur.url = '';
+  const shell = run.addWindow('notch');
+  run.original.hide();
+  run.fire(HIBERNATE_MS);
+  assert.equal(run.original.isDestroyed(), true);
+  assert.equal(run.timer(RETRY_MS), undefined);
+  assert.equal(blur.isDestroyed(), false);
+  assert.equal(shell.isDestroyed(), false);
 });
 
 test('a temporary dependent window re-arms hibernation and releases it when closed', () => {

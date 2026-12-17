@@ -510,6 +510,9 @@ test('pre-token activity rows receive T3 links without mutating accounting snaps
   const next = await refreshSessionActivity(summary, [], { sessionMetadataDeps: { scopedHome: true } }, { homeDir: s.home, env: {} });
   assert.equal(next.nativeSessions.today['claude:child-native'].parentSessionId, 'parent-native');
   assert.equal(next.nativeSessions.today['claude:child-native'].parentClient, 'codex');
+  const baseline = require('../../src/shared/usage/activityBaseline').activityBaseline(summary);
+  const polled = await refreshSessionActivity(baseline, [], { sessionMetadataDeps: { scopedHome: true } }, { homeDir: s.home, env: {} });
+  assert.deepEqual(polled.nativeSessions, next.nativeSessions);
   assert.equal(JSON.stringify(summary), before);
   assert.equal(next.today, summary.today);
   const wire = normalizeDeviceRecord(next);

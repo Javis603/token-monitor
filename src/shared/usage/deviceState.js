@@ -107,6 +107,36 @@ function freezeTree(value) {
 const accountingPeriods = new Set(['today', 'month', 'allTime']);
 const sharedViews = new Set(['nativeRanges', 'nativeSessions', 'nativeProjects', 'dailySessionPeriods']);
 
+// Worker messages are structured clones of plain accounting data. Preserve
+// field order too: both row fingerprints and serialized uploads observe it.
+function sameRowValue(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+  } else if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false;
+  const keys = Object.keys(a);
+  const previous = Object.keys(b);
+  if (keys.length !== previous.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key !== previous[i] || !sameRowValue(a[key], b[key])) return false;
+  }
+  return true;
+}
+
+// Older renderer snapshots can still be pulled after the next scan. Reuse
+// identical rows only from the previous immutable publication. Incoming
+// membership, ordering and metadata always come from the new scan.
+function reuseSessionRows(period, previous) {
+  const rows = period?.sessions;
+  const before = previous?.sessions;
+  if (!rows || !before || rows === before || !Object.isFrozen(before)) return;
+  for (const key of Object.keys(rows)) {
+    if (Object.hasOwn(before, key) && sameRowValue(rows[key], before[key])) rows[key] = before[key];
+  }
+}
+
 function sharePeriods(usage) {
   // Preserve field order for serialized uploads. Only the three accounting
   // periods participate in the period normalization cache.
@@ -183,6 +213,12 @@ function createDeviceState(options = {}) {
       // for the missing windows can still show the fresh ones, unexported.
       if (onColdPreview) onColdPreview(recordFrom({ usagePart: next, limitsPart }), { source: 'usage', reason, epoch });
       return null;
+    }
+    if (usagePart && options.readOnlyPeriods === true && meta.ownsSummary === true && options.hasRetainedSnapshots?.()) {
+      for (const name of accountingPeriods) reuseSessionRows(next[name], usagePart[name]);
+      for (const name of Object.keys(next.nativeRanges || {})) {
+        reuseSessionRows(next.nativeRanges[name], usagePart.nativeRanges?.[name]);
+      }
     }
     coldUsagePart = null;
     usagePart = next;

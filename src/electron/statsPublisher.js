@@ -177,6 +177,7 @@ function createRendererSnapshots(options = {}) {
   }
 
   return {
+    hasSnapshots: () => byId.size > 0,
     clear(current) {
       // A presentation change can give the same current record several IDs.
       // Compare records without rebuilding any collected local snapshots.
