@@ -293,6 +293,17 @@ test('a HERMES_HOME inside ~/.hermes reads the shared login from ~/.hermes', asy
     });
     assert.equal(viaHome.status, 'ok', home);
   }
+
+  // A link inside ~/.hermes that points elsewhere keeps its own root, as Hermes resolves it.
+  const elsewhere = hermesHome();
+  fs.mkdirSync(path.join(elsewhere, 'shared'));
+  const own = jwt({ sub: 'user-7', org_id: 'org-7', exp: (NOW + HOUR) / 1000 });
+  fs.writeFileSync(path.join(elsewhere, 'shared', 'nous_auth.json'), JSON.stringify(nousStore({ access_token: own }).providers.nous));
+  const inner = path.join(userHome, '.hermes', 'elsewhere');
+  fs.symlinkSync(elsewhere, inner, 'junction');
+  const linked = portal(windowAccount);
+  await fetchHermesLimits({}, { env: { HERMES_HOME: inner }, homeDir: userHome, platform: 'darwin', now: () => NOW, fetch: linked.fetch });
+  assert.equal(linked.calls[0].init.headers.Authorization, `Bearer ${own}`);
 });
 
 test('a malformed auth file is unavailable rather than signed out', async () => {
