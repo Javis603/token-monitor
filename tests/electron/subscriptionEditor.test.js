@@ -569,14 +569,21 @@ test('a date row reads as app text, and its button opens the picker', (t) => {
     return { input, button, opened: () => opened };
   });
 
-  // A row's controls wrap as one group, so a date and Auto never split.
-  for (const { input } of [start, renewal, topUp]) {
+  for (const { input } of [start, topUp]) {
     const group = input.parentElement.parentElement;
     assert.ok(group.classList.contains('subs-editor-date-group'));
     assert.ok(group.parentElement.classList.contains('is-date'));
   }
-  const renewalGroup = renewal.input.parentElement.parentElement;
-  assert.deepEqual(renewalGroup.children.map((node) => node.classList.contains('subs-sheet-value') || node.classList.contains('subs-editor-date') || node.textContent), [true, true, 'subscriptions.editor.autoReset']);
+  // The automatic date can wrap separately while the picker and Auto stay together.
+  const actions = renewal.input.parentElement.parentElement;
+  assert.ok(actions.classList.contains('subs-editor-date-actions'));
+  const renewalGroup = actions.parentElement;
+  assert.ok(renewalGroup.classList.contains('subs-editor-date-group'));
+  assert.ok(renewalGroup.parentElement.classList.contains('is-date'));
+  const [automaticDate, groupedActions] = renewalGroup.children;
+  assert.ok(automaticDate.classList.contains('subs-sheet-value'));
+  assert.equal(groupedActions, actions);
+  assert.equal(actions.children[1].textContent, 'subscriptions.editor.autoReset');
 
   const shown = subscriptionText.dateText('en', '2025-01-05');
   assert.equal(start.button.textContent, shown);
@@ -614,8 +621,9 @@ test('Auto stays offered while a passed renewal date still drives the schedule',
     const { document } = mountEditor(t, record, options);
     const find = (match) => [...document.root.walk()].find(match);
     const input = [...document.root.walk()].filter((node) => node.type === 'date')[1];
-    const group = input.parentElement.parentElement;
-    const [auto, , reset] = group.children;
+    const actions = input.parentElement.parentElement;
+    const [auto] = actions.parentElement.children;
+    const [, reset] = actions.children;
     return { find, input, auto, reset, hidden: (node) => node.classList.contains('hidden') };
   };
 

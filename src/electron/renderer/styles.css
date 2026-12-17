@@ -12686,14 +12686,17 @@ button[data-icon=""]::before { content: none; }
 .subs-editor .subs-sheet > .subs-sheet-row.is-date { flex-wrap: wrap; row-gap: 2px; padding-block: 5px; }
 .subs-editor-date-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 2px 8px;
   min-width: 0;
   max-width: 100%;
   margin-left: auto;
   white-space: nowrap;
 }
+.subs-editor-date-group > .subs-sheet-value { overflow: visible; white-space: normal; }
+.subs-editor-date-actions { display: inline-flex; flex: none; align-items: center; gap: 8px; }
 .subs-editor-date { position: relative; display: inline-flex; flex: 0 0 auto; }
 .subs-editor-date-input {
   position: absolute;

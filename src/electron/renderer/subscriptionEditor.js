@@ -549,8 +549,7 @@
       input.addEventListener('change', () => sync());
       return { node, sync };
     };
-    // A date row's controls stay on one line as a group, which drops under the
-    // label where a long date leaves no room beside it.
+    // Date controls can move below the row label when space is tight.
     /** @param {string} labelText @param {...Node} controls */
     const dateSheetRow = (labelText, ...controls) => {
       const group = el('span', 'subs-editor-date-group');
@@ -790,7 +789,9 @@
       renderDateFields();
       refreshPlans();
     }, 'undo-2');
-    const dateRow = dateSheetRow('', dateAutoText, endControl.node, dateReset);
+    const dateActions = el('span', 'subs-editor-date-actions');
+    dateActions.append(endControl.node, dateReset);
+    const dateRow = dateSheetRow('', dateAutoText, dateActions);
     // Whether the open plan is an earlier one (see the plans below).
     let earlierOpen = false;
     const scheduledCharge = () => {
