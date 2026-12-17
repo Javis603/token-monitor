@@ -208,6 +208,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
   const file = path.join(shared, 'collector-anchor.json');
   const publication = Promise.withResolvers();
   const slowWrite = Promise.withResolvers();
+  let writeUsesBytes = false;
   const updates = [];
   const writes = [];
   const renameAttempts = [];
@@ -216,6 +217,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
   const rename = fs.promises.rename;
   t.mock.method(fs.promises, 'writeFile', async (target, contents, options) => {
     if (typeof target !== 'string' || !target.startsWith(`${file}.`)) return writeFile(target, contents, options);
+    writeUsesBytes = Buffer.isBuffer(contents);
     const total = JSON.parse(contents).today.totalTokens;
     writes.push(total);
     if (total === 20) await slowWrite.promise;
@@ -255,6 +257,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
     await handle.whenIdle();
     const original = fs.readFileSync(file, 'utf8');
     assert.equal(JSON.parse(original).today.totalTokens, 10);
+    assert.ok(writeUsesBytes, 'the pending write must not pin the JSON string across worker GC');
 
     let ticksFinished = false;
     const nextTicks = (async () => {
