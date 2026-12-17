@@ -66,9 +66,9 @@ function fixture(t, { pendingMount = false, onUpdate = () => {}, variant } = {})
   // Use the production App wrapper, including its refreshContext/composition order.
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const appFunctions = espree.parse(source, { ecmaVersion: 'latest' }).body
-    .filter(node => node.type === 'FunctionDeclaration' && ['render', 'renderMainPluginContent'].includes(node.id.name));
+    .filter(node => node.type === 'FunctionDeclaration' && ['render', 'isMainPluginContentVisible', 'renderMainPluginContent'].includes(node.id.name));
   const context = vm.createContext({ state, els: { homePanel: native }, pluginViewHost: host, pluginContent: content,
-    homePluginContentNeedsRestore: false,
+    mainPluginContentRestoreBreakdown: null,
     renderAppContent() {}, visibleStatsSurface: () => 'main', isSettingsPanelOpen: () => false,
     isRendererWindowHidden: () => false, openViewFromTray() {} });
   vm.runInContext(appFunctions.map(node => source.slice(node.start, node.end)).join('\n'), context);
