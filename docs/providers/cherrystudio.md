@@ -20,7 +20,7 @@ Source health probes the database file itself. An attachments-only `Data` direct
 
 ## Invariants and known gaps
 
-- Bound the `Data` watch to `cherrystudio.sqlite`, `cherrystudio.sqlite-wal` and `cherrystudio.sqlite-shm` directly under that directory. Keep Agent transcripts recursive through their separate roots so pruning unrelated application data does not hide transcript updates.
+- Bound the `Data` watch to `cherrystudio.sqlite` and `cherrystudio.sqlite-wal` directly under that directory. Keep Agent transcripts recursive through their separate roots so pruning unrelated application data does not hide transcript updates.
 - Cherry Studio's read-only SQLite scans rewrite the SHM wal-index. Its events are filtered before scheduling collection, while database and WAL changes still trigger usage refreshes.
 - The ledger emits disjoint reasoning tokens. Usage and history fold those tokens into the public output bucket and include them once in token totals.
 - Tokscale excludes `agent-session` and legacy aggregate rows from the ledger to avoid counting transcript calls twice. Legacy-aggregate-only migration history is not included.
