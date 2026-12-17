@@ -238,6 +238,29 @@
   // keeps its place until the wave reaches it. Only the unchanged prefix keeps
   // its identity and follows the layout (alignment, font fit). Retargets keep
   // every visible layer in place with its own clock.
+  // A fixed-width live readout can move existing digit strips entirely
+  // on the compositor. Even animating blur would allocate raster surfaces.
+  /** @param {HTMLElement} el @param {string} fromText @param {string} toText @param {boolean} increasing */
+  function beginDigitRoll(el, fromText, toText, increasing) {
+    const ink = inkRatio(el.ownerDocument, el);
+    const direction = increasing ? 1 : -1;
+    let first = 0;
+    while (first < toText.length && toText[first] === fromText[first]) first++;
+    /** @type {Animation[]} */
+    const animations = [];
+    for (let i = first; i < toText.length; i++) {
+      const slot = /** @type {HTMLElement} */ (el.children[i + 1]);
+      slot.style.setProperty('--prior', fromText[i]);
+      const delay = wave * (i - first) / Math.max(1, toText.length - first - 1);
+      for (const glyph of Array.from(slot.children)) {
+        const outgoing = glyph === slot.children[0];
+        const frames = glyphFrames({ numeric: true, direction, ink, outgoing }).map(({ offset, transform, opacity }) => ({ offset, transform, opacity }));
+        animations.push(glyph.animate(frames, { duration: glyphDuration, delay, fill: 'both' }));
+      }
+    }
+    return () => animations.forEach(animation => animation.cancel());
+  }
+
   /** @param {HTMLElement} el @param {string} fromText @param {string} toText @param {boolean} increasing
    * @param {Reading["prepare"]} prepare @param {Reading["snapshot"]} snapshot
    * @param {{period?: boolean, whole?: boolean}} options */
@@ -465,5 +488,5 @@
     return settle;
   }
 
-  return { normalize, beginRoll, beginRolls, beginCount, currentCountValue, capture, duration, layoutDuration };
+  return { normalize, beginDigitRoll, beginRoll, beginRolls, beginCount, currentCountValue, capture, duration, layoutDuration };
 });
