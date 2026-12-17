@@ -270,6 +270,20 @@ test('the shared Nous copy fills in a missing login and renews the same account 
   assert.equal(await bearer(undefined, { auth_method: 'anonymous', anon_token: 'anon_1' }), 'notConfigured');
 });
 
+test('a HERMES_HOME inside ~/.hermes reads the shared login from ~/.hermes', async () => {
+  const userHome = hermesHome();
+  const work = path.join(userHome, '.hermes', 'work');
+  fs.mkdirSync(path.join(userHome, '.hermes', 'shared'), { recursive: true });
+  fs.mkdirSync(work);
+  fs.writeFileSync(path.join(userHome, '.hermes', 'shared', 'nous_auth.json'), JSON.stringify(nousStore().providers.nous));
+  const server = portal(windowAccount);
+  const row = await fetchHermesLimits({}, {
+    env: { HERMES_HOME: work }, homeDir: userHome, platform: 'darwin', now: () => NOW, fetch: server.fetch
+  });
+  assert.equal(row.status, 'ok');
+  assert.equal(server.calls[0].init.headers.Authorization, `Bearer ${TOKEN}`);
+});
+
 test('a malformed auth file is unavailable rather than signed out', async () => {
   const home = hermesHome();
   fs.writeFileSync(path.join(home, 'auth.json'), '{not json');

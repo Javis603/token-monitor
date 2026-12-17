@@ -12,7 +12,7 @@ Hermes Agent's paid plan is a [Nous Portal](https://portal.nousresearch.com) sub
 
 ## Credential
 
-Token Monitor stores no Hermes credential and runs no login. It reads `auth.json` under the Hermes home that `resolveHermesHome()` resolves (`HERMES_HOME`, else `~/.hermes`, else the Windows native root). Like Hermes, it then falls back to the root `auth.json` when that home is a `profiles/<name>` profile. On Windows without `HERMES_HOME`, it reads `%LOCALAPPDATA%\hermes` first, because Hermes signs in there even before any `state.db` exists. The first file holding a Nous login wins, so a profile's own login, guest included, stays authoritative. Within a file it looks for a credential in this order:
+Token Monitor stores no Hermes credential and runs no login. It reads `auth.json` under the Hermes home that `resolveHermesHome()` resolves (`HERMES_HOME`, else `~/.hermes`, else the Windows native root). Like Hermes, it then falls back to the root `auth.json`. The root is `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows) for any `HERMES_HOME` inside it, `<root>` for a custom `<root>/profiles/<name>`, and otherwise `HERMES_HOME` itself. On Windows without `HERMES_HOME`, it reads `%LOCALAPPDATA%\hermes` first, because Hermes signs in there even before any `state.db` exists. The first file holding a Nous login wins, so a profile's own login, guest included, stays authoritative. Within a file it looks for a credential in this order:
 
 1. `providers.nous`, or the legacy `systems.nous_portal`
 2. The best OAuth entry in `credential_pool.nous`, chosen the way Hermes chooses one (newest agent-key expiry, then access-token expiry, then lowest priority)

@@ -122,19 +122,33 @@ function nousStateFromStore(store) {
   return selectPoolEntry(isRecord(store.credential_pool) ? store.credential_pool.nous : null);
 }
 
-// Where Hermes keeps the auth.json files it reads, most specific first. A profile home falls back
-// to its root. Without HERMES_HOME, Hermes on Windows signs in to the native `%LOCALAPPDATA%\hermes`
-// root even before any `state.db` exists, so that root comes before the usage home.
+// Hermes's get_default_hermes_root(): its native home (`~/.hermes`, or `%LOCALAPPDATA%\hermes`
+// on Windows), which also holds any HERMES_HOME nested inside it; otherwise a custom
+// `<root>/profiles/<name>` maps to `<root>`, and any other HERMES_HOME is its own root.
+/** @param {string} home @param {string} nativeHome */
+function hermesRootOf(home, nativeHome) {
+  const relative = path.relative(path.resolve(nativeHome), path.resolve(home));
+  if (!relative.startsWith('..') && !path.isAbsolute(relative)) return nativeHome;
+  return path.basename(path.dirname(home)) === 'profiles' ? path.dirname(path.dirname(home)) : home;
+}
+
+// Where Hermes keeps the auth.json files it reads, most specific first, and the roots holding its
+// shared Nous copy. A HERMES_HOME falls back to its root. Without HERMES_HOME, Hermes on Windows
+// signs in to the native root even before any `state.db` exists, so that root comes before the
+// usage home.
 /** @param {{ env: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform, existsSync: (file: string) => boolean }} options */
 function hermesAuthHomes({ env, homeDir, platform = process.platform, existsSync }) {
+  const userHome = homeDir || os.homedir();
+  const nativeHome = platform === 'win32'
+    ? path.join(env.LOCALAPPDATA || path.join(userHome, 'AppData', 'Local'), 'hermes')
+    : path.join(userHome, '.hermes');
   const home = resolveHermesHome({ env, homeDir, platform, existsSync });
-  const homes = [home];
   if (String(env.HERMES_HOME || '').trim()) {
-    if (path.basename(path.dirname(home)) === 'profiles') homes.push(path.dirname(path.dirname(home)));
-  } else if (platform === 'win32') {
-    homes.unshift(path.join(env.LOCALAPPDATA || path.join(homeDir || os.homedir(), 'AppData', 'Local'), 'hermes'));
+    const root = hermesRootOf(home, nativeHome);
+    return { homes: [...new Set([home, root])], roots: [root] };
   }
-  return [...new Set(homes)];
+  const homes = [...new Set(platform === 'win32' ? [nativeHome, home] : [home])];
+  return { homes, roots: homes };
 }
 
 /**
@@ -184,11 +198,10 @@ function issueOrder(a, b) {
 // Hermes copies each sign-in and token renewal to `<root>/shared/nous_auth.json` (or
 // HERMES_SHARED_AUTH_DIR) so its profiles can share one Nous login. The copy is best-effort:
 // a missing, unreadable or malformed one is simply absent, as in Hermes.
-/** @param {string[]} homes @param {NodeJS.ProcessEnv} env @param {typeof fs} fileSystem */
-function readSharedNousState(homes, env, fileSystem) {
+/** @param {string[]} roots @param {NodeJS.ProcessEnv} env @param {typeof fs} fileSystem */
+function readSharedNousState(roots, env, fileSystem) {
   const override = String(env.HERMES_SHARED_AUTH_DIR || '').trim();
-  const dirs = override ? [override.replace(/^~(?=$|[\\/])/, os.homedir())]
-    : homes.filter(home => path.basename(path.dirname(home)) !== 'profiles').map(home => path.join(home, 'shared'));
+  const dirs = override ? [override.replace(/^~(?=$|[\\/])/, os.homedir())] : roots.map(root => path.join(root, 'shared'));
   for (const dir of dirs) {
     try {
       const shared = readAuthJson(path.join(dir, 'nous_auth.json'), fileSystem);
@@ -224,13 +237,13 @@ function preferredNousState(own, shared) {
 function readHermesCredential(deps = {}) {
   const env = deps.env || process.env;
   const fileSystem = deps.fs || fs;
-  const homes = hermesAuthHomes({ env, homeDir: deps.homeDir, platform: deps.platform, existsSync: fileSystem.existsSync });
+  const { homes, roots } = hermesAuthHomes({ env, homeDir: deps.homeDir, platform: deps.platform, existsSync: fileSystem.existsSync });
   let own = null;
   for (const home of homes) {
     own = nousStateFromStore(readAuthJson(path.join(home, 'auth.json'), fileSystem));
     if (own) break;
   }
-  const state = preferredNousState(own, readSharedNousState(homes, env, fileSystem));
+  const state = preferredNousState(own, readSharedNousState(roots, env, fileSystem));
   // A guest login carries no Nous account, so it has no plan to read.
   if (!state || state.auth_method === 'anonymous') return { status: 'notConfigured' };
   const token = nonblank(state.access_token);
