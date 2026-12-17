@@ -422,93 +422,117 @@
   const usageKeys = ['sysCpu','sysRam','sysGpu'];
   const percentOf = (key,row) => key==='sysRam' ? row.ram/row.total*100 : row[metrics[key][1]];
   const clampPercent = n => Number.isFinite(n) ? Math.min(100,Math.max(0,n)) : 0;
-  function gib(n) {
-    return Number.isFinite(n) ? (n/2**30).toFixed(1)+' GiB' : '—';
-  }
   function setText(node,text) {
     if (node.textContent!==text) node.textContent=text;
   }
-  function homeRows(node) {
-    const rows = [];
+  // A last-minute trace on a fixed 0–100% scale; a sampling pause leaves a gap.
+  function spark(cls) {
+    const node = svg('svg',{class:cls,viewBox:'0 0 60 100',preserveAspectRatio:'none','aria-hidden':true});
+    node.append(svg('path',{class:'sm-spark-area'}),svg('path',{class:'sm-spark-line'}));
+    return node;
+  }
+  function paintSpark(node,key,row) {
+    let line = '', area = '', run = [];
+    const flush = () => {
+      if (run.length>1) {
+        line += run.map(([x,y],i)=>(i?'L':'M')+x+' '+y).join('');
+        area += 'M'+run[0][0]+' 100'+run.map(([x,y])=>'L'+x+' '+y).join('')+'L'+run.at(-1)[0]+' 100Z';
+      }
+      run = [];
+    };
+    let last;
+    for (const point of history(row.deviceId)) {
+      const age = (row.at-point.at)/1000;
+      const percent = percentOf(key,point);
+      if (age>61) continue;
+      if (!Number.isFinite(percent)) { flush(); continue; }
+      if (last && point.at-last.at>3000) flush();
+      const x = +(60-Math.max(0,age)).toFixed(2), y = +(100-clampPercent(percent)).toFixed(1);
+      run.push([x,y]);
+      last = point;
+    }
+    flush();
+    const [areaNode,lineNode] = node.children;
+    if (lineNode.getAttribute('d')!==line) { lineNode.setAttribute('d',line); areaNode.setAttribute('d',area); }
+  }
+  const usageValue = (key,row) => fmt(key==='sysRam' ? 'cpu' : metrics[key][1],percentOf(key,row));
+  const memoryDetail = row => Number.isFinite(row.ram) && row.total ? (row.ram/2**30).toFixed(1)+' / '+Math.round(row.total/2**30)+' GiB' : '';
+  // Each rate row names both directions with the same words on every surface.
+  const rateRows = [['sysNet',[['rx','down'],['tx','up']]],['sysDisk',[['read','read'],['write','write']]]];
+  function rates(cls,labelCls,valueCls) {
+    return rateRows.map(([key,pairs])=>{
+      const line = el('div',cls);
+      line.dataset.key = key;
+      line.append(el('span',labelCls,label(key)));
+      for (const [field,name] of pairs) {
+        const pair = el('span','sm-rate');
+        const value = el('span',valueCls);
+        value.dataset.field = field;
+        pair.append(el('span','sm-rate-name',t(name)),value);
+        line.append(pair);
+      }
+      return line;
+    });
+  }
+  function paintRates(node,row) {
+    for (const value of node.querySelectorAll('[data-field]')) setText(value,fmt(value.dataset.field,row[value.dataset.field]));
+  }
+  function homeParts(node) {
+    const stats = el('div','sm-home-stats');
     for (const key of usageKeys) {
-      const line = el('div','home-limit-window sm-home-row');
-      line.dataset.key = key;
-      const track = el('div','home-limit-track');
-      track.append(el('span','home-limit-meter'),el('span','home-limit-fill'),el('span','home-limit-tip'));
-      line.append(mark(key),el('span','home-list-name',label(key)),track,el('span','home-list-value'));
-      rows.push(line);
+      const stat = el('div','sm-home-stat');
+      stat.dataset.key = key;
+      stat.append(el('span','home-list-sub',label(key)),el('span','sm-home-value'),spark('sm-spark'));
+      stats.append(stat);
     }
-    for (const key of ['sysNet','sysDisk']) {
-      const line = el('div','home-limit-window sm-home-row sm-home-rates');
-      line.dataset.key = key;
-      line.append(mark(key),el('span','home-list-name',label(key)),el('span','home-list-value sm-rate-in'),el('span','home-list-value sm-rate-out'));
-      rows.push(line);
-    }
-    node.replaceChildren(...rows);
+    node.replaceChildren(stats,...rates('sm-home-rate','home-list-sub','home-list-value'));
   }
   function paintHome(node,row) {
     // Labels are built once per language; the page can set it after a meter connects.
-    if (node.childElementCount!==usageKeys.length+2 || node.dataset.lang!==document.documentElement.lang) {
-      homeRows(node);
+    if (!node.querySelector('.sm-home-stats') || node.dataset.lang!==document.documentElement.lang) {
+      homeParts(node);
       node.dataset.lang=document.documentElement.lang;
     }
-    for (const line of node.children) {
-      const key = line.dataset.key, [,field,,,other,a,b] = metrics[key];
-      if (usageKeys.includes(key)) {
-        line.querySelector('.home-limit-track').style.setProperty('--home-limit-fill',clampPercent(percentOf(key,row))+'%');
-        setText(line.querySelector('.home-list-value'),key==='sysRam' ? gib(row.ram) : fmt(field,row[field]));
-      } else {
-        setText(line.querySelector('.sm-rate-in'),(key==='sysNet'?'↓ ':t(a)+' ')+fmt(field,row[field]));
-        setText(line.querySelector('.sm-rate-out'),(key==='sysNet'?'↑ ':t(b)+' ')+fmt(other,row[other]));
-      }
+    for (const stat of node.querySelectorAll('.sm-home-stat')) {
+      const key = stat.dataset.key;
+      setText(stat.querySelector('.sm-home-value'),usageValue(key,row));
+      paintSpark(stat.querySelector('.sm-spark'),key,row);
     }
+    paintRates(node,row);
   }
+  // The Notch page follows the Limits page: three ruled columns, then a footer line.
   function pageParts(node) {
-    const head = el('div','notch-breakdown-head notch-system-head');
-    const stats = el('div','notch-system-stats');
+    const columns = el('div','notch-system-columns');
     for (const key of usageKeys) {
-      const stat = el('div','notch-system-stat');
-      stat.dataset.key = key;
-      const bar = el('span','notch-system-bar');
-      bar.append(el('i'));
-      stat.append(el('span','notch-system-value total-number'),el('span','notch-breakdown-label',label(key)),bar);
-      stats.append(stat);
+      const column = el('section','notch-system-column');
+      column.dataset.key = key;
+      column.setAttribute('aria-label',label(key));
+      const head = el('div','notch-limit-head');
+      head.append(mark(key),el('span','notch-limit-name',label(key)));
+      const figure = el('div','notch-system-figure');
+      const value = el('span','notch-limit-value notch-system-value');
+      value.append(el('span','notch-system-number'),el('span','notch-limit-percent','%'));
+      figure.append(value,el('span','notch-limit-reset notch-system-detail'));
+      column.append(head,figure,spark('sm-spark notch-system-spark'));
+      columns.append(column);
     }
-    head.append(stats);
-    const columns = el('div','notch-breakdown-columns');
-    const column = (key,rows) => {
-      const section = el('section','notch-breakdown-column');
-      section.setAttribute('aria-label',label(key));
-      const heading = el('div','notch-breakdown-column-head');
-      heading.append(el('h3','notch-breakdown-label',label(key)));
-      const list = el('div','notch-rank notch-system-rates');
-      list.setAttribute('role','list');
-      for (const [field,name,arrow] of rows) {
-        const line = el('div','notch-rank-row');
-        line.setAttribute('role','listitem');
-        line.dataset.field = field;
-        line.append(el('span','notch-system-arrow',arrow),el('span','notch-rank-name',t(name)),el('span','notch-rank-tokens row-value'));
-        list.append(line);
-      }
-      section.append(heading,list);
-      return section;
-    };
-    const rule = el('div','notch-rule');
-    rule.setAttribute('aria-hidden','true');
-    columns.append(column('sysNet',[['rx','down','↓'],['tx','up','↑']]),rule,column('sysDisk',[['read','read','↓'],['write','write','↑']]));
-    node.replaceChildren(head,columns);
+    const foot = el('div','notch-fuel notch-system-foot');
+    foot.append(...rates('notch-system-rate','notch-system-rate-label','notch-fuel-value'));
+    node.replaceChildren(columns,foot);
   }
   function paintPage(node,row) {
-    if (!node.querySelector('.notch-system-head') || node.dataset.lang!==document.documentElement.lang) {
+    if (!node.querySelector('.notch-system-columns') || node.dataset.lang!==document.documentElement.lang) {
       pageParts(node);
       node.dataset.lang=document.documentElement.lang;
     }
-    for (const stat of node.querySelectorAll('.notch-system-stat')) {
-      const key = stat.dataset.key, field = metrics[key][1];
-      setText(stat.querySelector('.notch-system-value'),key==='sysRam' ? fmt('cpu',percentOf(key,row)) : fmt(field,row[field]));
-      stat.style.setProperty('--notch-system-fill',clampPercent(percentOf(key,row))+'%');
+    for (const column of node.querySelectorAll('.notch-system-column')) {
+      const key = column.dataset.key, percent = percentOf(key,row);
+      setText(column.querySelector('.notch-system-number'),Number.isFinite(percent) ? String(Math.round(percent)) : '—');
+      const detail = column.querySelector('.notch-system-detail');
+      setText(detail,key==='sysRam' ? memoryDetail(row) : '');
+      paintSpark(column.querySelector('.notch-system-spark'),key,row);
     }
-    for (const line of node.querySelectorAll('.notch-rank-row')) setText(line.querySelector('.row-value'),fmt(line.dataset.field,row[line.dataset.field]));
+    paintRates(node,row);
   }
   function paintMeter(node) {
     const key = node.dataset.key, mode = node.getAttribute('mode');
@@ -516,7 +540,7 @@
     if (mode==='home') return paintHome(node,row);
     if (mode==='page') return paintPage(node,row);
     if (mode==='summary') {
-      setText(node,key==='sysRam' ? fmt('cpu',percentOf(key,row)) : fmt(metrics[key][1],row[metrics[key][1]]));
+      setText(node,usageValue(key,row));
       return;
     }
     if (mode==='bubble') {
