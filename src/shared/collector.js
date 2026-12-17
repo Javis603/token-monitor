@@ -3149,6 +3149,11 @@ function startCollector(options) {
       if (scansAntigravity && selfSyncSelected(consumedSourceSync, 'antigravity')) {
         antigravitySourceScanDue = true;
       }
+      const archiveWriteEnabledForTick = () => {
+        const configured = options.dailyHistoryArchiveWriteEnabled;
+        if (configured === false || (typeof configured === 'function' && configured() === false)) return false;
+        return scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths) === tickSourceRevision;
+      };
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
@@ -3167,6 +3172,7 @@ function startCollector(options) {
         now: collectedAt,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
+        dailyHistoryArchiveWriteEnabled: archiveWriteEnabledForTick,
         qoderHistoryChanged,
         historyBaseline: refreshTodayHistory ? baseline : null,
         onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,

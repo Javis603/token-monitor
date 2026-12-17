@@ -839,6 +839,59 @@ test('collectUsageOnce uses the live history snapshot while archive ownership is
   assert.equal(fs.existsSync(archivePath), false);
 });
 
+test('startCollector keeps rejected graph data out of the daily history archive', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-history-source-race-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const homeDir = path.join(dir, 'home');
+  fs.mkdirSync(path.join(homeDir, '.codex'), { recursive: true });
+  const archivePath = path.join(dir, 'daily-history.json');
+  const todayKey = localTodayKey();
+  const updates = [];
+  let graphCalls = 0;
+  let profileCreated = false;
+  const runtime = startCollector({
+    clients: 'codex',
+    allTimeSince: '2024-01-01',
+    deviceId: 'profile-history-race',
+    homeDir,
+    env: { TOKEN_MONITOR_SHARED_DIR: dir },
+    intervalMs: 60 * 60 * 1000,
+    watchEnabled: false,
+    watchTriggersCollection: false,
+    historyEnabled: true,
+    dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveWriteEnabled: true,
+    dailyHistoryArchiveOptions: { path: archivePath },
+    projectsEnabled: false,
+    limitsEnabled: false,
+    wslScanEnabled: false,
+    anchorPersistenceEnabled: false,
+    runTokscale: async () => ({ entries: [] }),
+    runGraph: async () => {
+      graphCalls += 1;
+      if (!profileCreated) {
+        profileCreated = true;
+        fs.mkdirSync(path.join(homeDir, '.codex-work', 'sessions'), { recursive: true });
+        return { contributions: [{ date: todayKey, clients: [
+          { client: 'codex', modelId: 'gpt', tokens: { input: 90, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }, cost: 0, messages: 1 }
+        ] }] };
+      }
+      return { contributions: [] };
+    },
+    onUpdate: (summary, reason) => updates.push({ summary, reason })
+  });
+
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+  });
+  await waitForCondition(() => updates.length >= 1);
+  await runtime.whenIdle();
+  assert.ok(graphCalls >= 2, 'source change replays the tick');
+  const stored = fs.existsSync(archivePath) ? JSON.parse(fs.readFileSync(archivePath, 'utf8')) : null;
+  assert.equal(JSON.stringify(stored || {}).includes('"tokens":90'), false);
+});
+
 test('startCollector retains a transformed watch total until the next history tick', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-live-history-ticks-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

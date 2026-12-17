@@ -10,6 +10,7 @@ const activity = require('../../src/shared/providers/codex/sessionActivity');
 const live = require('../../src/shared/sessionLive');
 const usage = require('../../src/shared/usage');
 const { collectUsageOnce, startCollector } = require('../../src/shared/collector');
+const { resolveSessionFile } = require('../../src/shared/sessionFiles');
 const presentation = require('../../src/electron/renderer/edgeDock/presentation');
 const rows = require('../../src/electron/renderer/sessionRows');
 const archive = require('../../src/shared/usage/sessionUsageArchive');
@@ -68,6 +69,23 @@ function fixture(t) {
   const summary = () => Object.fromEntries(['today', 'month', 'allTime'].map(name => [name, { sessions: { [key]: { ...session } } }]));
   return { home, db, catalog, file, id, key, write, options, summary, runtimeFile };
 }
+
+test('duplicate rollout copies keep the primary home selection consistent with Session Details', async t => {
+  const f = fixture(t);
+  f.write([started, entry('turn_context', { effort: 'low' })]);
+  const profileDir = path.join(f.home, '.codex-work', 'sessions', '2026', '10', '08');
+  fs.mkdirSync(profileDir, { recursive: true });
+  const profileFile = path.join(profileDir, path.basename(f.file));
+  fs.writeFileSync(profileFile, [
+    entry('session_meta', { id: nativeId }),
+    started,
+    entry('turn_context', { effort: 'high' })
+  ].join('\n') + '\n');
+  fs.utimesSync(profileFile, new Date(now), new Date(now));
+  const result = await activity.readSessionActivity({}, f.options);
+  assert.equal(result.sessions[f.key].reasoningEffort, 'low');
+  assert.equal(resolveSessionFile('codex', f.id, f.home, { env: {} }), f.file);
+});
 
 test('pre-token sessions carry effort from the existing activity transcript read', async t => {
   const f = fixture(t);

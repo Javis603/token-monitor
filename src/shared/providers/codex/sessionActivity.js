@@ -57,6 +57,10 @@ function discoverFilesUncached(options, activity, summary) {
     file = preferredCodexSessionFile(file);
     if (!file) return;
     const id = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, '');
+    // Session Details resolves the first Codex home that owns an id. Keep the
+    // same first-wins rule here so duplicate copies across discovered profile
+    // homes cannot make live activity and detail open different transcripts.
+    if (files.has(id)) return;
     // Today's usage rows get native metadata through the normal collector.
     // A historical session resumed without new tokens still needs a Today row.
     if (!activity.size && hasKnownSession(summary, 'codex', id, 'today', false)) return;
