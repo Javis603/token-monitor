@@ -302,10 +302,11 @@ function legacyPiForkParents(archive, deviceRecord, options) {
 function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = new Date(), options = {}) {
   const archive = canonicalSessionUsageArchive(existingArchive);
   const changedKeys = new Set();
+  const confirmedZeroKeys = new Set();
   const captureDate = toDate(capturedAt);
   const captureTime = captureDate.getTime();
   pruneExpiredSessionUsagePeriods(archive, captureDate, changedKeys);
-  if (!deviceRecord || typeof deviceRecord !== 'object') return { archive, changedKeys };
+  if (!deviceRecord || typeof deviceRecord !== 'object') return { archive, changedKeys, confirmedZeroKeys };
 
   const capturedAtIso = captureDate.toISOString();
   const day = localDay(captureDate);
@@ -335,7 +336,8 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
         const identity = sessionKey(entry.client, entry.sessionId);
         if (!entry.periods?.[periodName] || !liveKeys.has(identity)
           || period.sessions?.[identity] || sourceArchivedKeys.has(key)) continue;
-        observations.push({ client: entry.client, sessionId: entry.sessionId, totalTokens: 0, costUsd: 0 });
+        const cleared = normalizedSessionFrom({ client: entry.client, sessionId: entry.sessionId, totalTokens: 0, costUsd: 0 }, identity);
+        if (cleared) observations.push(cleared);
       }
     }
     for (const observation of observations) {
@@ -379,11 +381,23 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       // them are unchanged, so compare before copying. A session equal to the
       // stored copy would also be equal after the round-trip; one that differs
       // only in what the round-trip drops is caught by the second comparison.
-      if (sameWindow && sameJson(entry.periods[periodName], session)) continue;
-      const nextSession = cloneJson(session);
-      delete nextSession.liveActivity;
-      delete nextSession.waitingForInput;
-      if (sameWindow && sameJson(entry.periods[periodName], nextSession)) continue;
+      const previous = entry.periods[periodName];
+      let nextSession;
+      if (!sameWindow || !sameJson(previous, session)) {
+        const copy = cloneJson(session);
+        delete copy.liveActivity;
+        delete copy.waitingForInput;
+        if (!sameWindow || !sameJson(previous, copy)) nextSession = copy;
+      }
+      if (!nextSession) {
+        // A later confirmation is ordering evidence even when the saved zero
+        // is unchanged. Persist its clock without rewriting the session payload.
+        if (periodName !== 'allTime' && !hasUsage && window.capturedAt !== capturedAtIso) {
+          window.capturedAt = capturedAtIso;
+          confirmedZeroKeys.add(archiveKey);
+        }
+        continue;
+      }
       entry.client = session.client;
       entry.sessionId = session.sessionId;
       entry.capturedAt = capturedAtIso;
@@ -406,7 +420,7 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
     archive.sessions[key].supersededBy = parent;
     changedKeys.add(key);
   }
-  return { archive, changedKeys };
+  return { archive, changedKeys, confirmedZeroKeys };
 }
 
 // A full tick of a collector that shows native ranges carries each past day's
