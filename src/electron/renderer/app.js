@@ -413,6 +413,8 @@ state.syncedFixedPeriodCache = new Map();
 state.syncedFixedPeriodWarmup = null;
 state.periodMenuOpen = false;
 state.sessionToolFilter = '';
+state.sessionEntryFilter = '';
+state.trendEntryFilter = '';
 state.sessionPage = 0;
 state.sessionPagerSignature = '';
 state.sessionSort = 'recent';
@@ -443,7 +445,7 @@ const els = {
   sessionToolSubtotalShare: document.getElementById('sessionToolSubtotalShare'),
   sessionToolSubtotalTokens: document.getElementById('sessionToolSubtotalTokens'),
   sessionToolSubtotalCost: document.getElementById('sessionToolSubtotalCost'),
-  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
+  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), sessionEntryFilter: document.getElementById('sessionEntryFilter'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
   subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
 };
 Object.assign(els, {
@@ -3293,6 +3295,101 @@ function renderPeriodLoadingRows(reason) {
   setSessionSearchStatus('', 0);
 }
 
+// One label map for every entry consumer (rows, background-review summaries
+// and subagent groups): the mixed entry names a group spanning several, and
+// unknown covers the unattributed remainder. Two copies would drift.
+function entryFilterLabels() {
+  return {
+    ...sessionEntryLabels(),
+    mixed: t('sessions.entryMixed'),
+    unknown: t('sessions.entryUnknown')
+  };
+}
+
+function sessionEntryLabels() {
+  return {
+    t3: t('sessions.entryT3'),
+    'codex-cli': t('sessions.entryCodexCli'),
+    'antigravity-cli': t('sessions.entryAntigravityCli')
+  };
+}
+
+// The entry values a row and its folded group members carry, mirroring the
+// tool filter's group semantics: a group survives a filter when any member
+// matches. Unattributed rows and rows with no entry at all read as unknown.
+// Summary rows (background reviews, bot groups) aggregate members and carry no
+// attribution of their own, so only members speak; a session row is itself a
+// participant beside its folded members, so its own value counts too.
+function sessionEntryValues(row) {
+  if (row.kind !== 'session' && row.kind !== 'summary') return [];
+  const members = row.kind === 'summary'
+    ? (Array.isArray(row.groupRows) ? row.groupRows : [])
+    : [row, ...(Array.isArray(row.groupRows) ? row.groupRows : [])];
+  return members.map(member => (typeof member.sessionEntry === 'string' ? member.sessionEntry : ''));
+}
+
+// A cleared selection must reach the row labels too, but those are baked when
+// the rows are built — before this pass could know the selection was stale.
+// One deferred rebuild fixes the display without re-entering a live render.
+let sessionEntryRepaintTimer = null;
+function scheduleSessionEntryRepaint() {
+  if (sessionEntryRepaintTimer) return;
+  sessionEntryRepaintTimer = setTimeout(() => {
+    sessionEntryRepaintTimer = null;
+    if (state.breakdown === 'session' && !state.openSession) render();
+  }, 0);
+}
+
+// Orthogonal to the tool filter: an entry narrows the list to sessions
+// attributed to that launch surface, with unattributed sessions reachable
+// through the unknown option. Options come from the rows themselves, so the
+// strip only appears when the records actually distinguish entries.
+function renderSessionEntryFilter(rows) {
+  const host = els.sessionEntryFilter;
+  const values = new Set();
+  for (const row of rows) for (const value of sessionEntryValues(row)) values.add(value);
+  const choices = [...values].filter(Boolean).sort();
+  if (values.has('')) choices.push('unknown');
+  if (state.sessionEntryFilter && (choices.length < 2 || !choices.includes(state.sessionEntryFilter))) {
+    state.sessionEntryFilter = '';
+    state.sessionPage = 0;
+    scheduleSessionEntryRepaint();
+  }
+  host.classList.toggle('hidden', choices.length < 2);
+  host.setAttribute('aria-label', t('sessions.filterEntry'));
+  const signature = JSON.stringify([currentLocale(), choices, state.sessionEntryFilter]);
+  if (host.dataset.signature !== signature) {
+    host.dataset.signature = signature;
+    const focused = host.contains(document.activeElement) ? document.activeElement.dataset.entry : null;
+    const labels = sessionEntryLabels();
+    labels.unknown = t('sessions.entryUnknown');
+    const buttons = ['', ...choices].map(choice => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'session-tool-filter-button';
+      button.dataset.entry = choice;
+      const label = choice ? labels[choice] || choice : t('sessions.allEntries');
+      button.textContent = label;
+      button.setAttribute('aria-label', label);
+      button.setAttribute('aria-pressed', String(state.sessionEntryFilter === choice));
+      button.addEventListener('click', () => {
+        state.sessionEntryFilter = state.sessionEntryFilter === choice ? '' : choice;
+        state.sessionPage = 0;
+        state.rowSignature = '';
+        els.breakdown.scrollTop = 0;
+        render();
+      });
+      return button;
+    });
+    host.replaceChildren(...buttons);
+    if (focused !== null) buttons.find(button => button.dataset.entry === focused)?.focus({ preventScroll: true });
+  }
+  // `unknown` targets the empty attribution explicitly; only no selection at
+  // all takes the All path.
+  const wanted = state.sessionEntryFilter === 'unknown' ? '' : state.sessionEntryFilter;
+  return state.sessionEntryFilter ? rows.filter(row => sessionEntryValues(row).includes(wanted)) : rows;
+}
+
 function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFilter = false } = {}) {
   const searchQuery = state.breakdown === 'session' || state.breakdown === 'model' ? sessionSearchQuery() : '';
   if (state.breakdown === 'model' && searchQuery) {
@@ -3304,6 +3401,12 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
       ? window.TokenMonitorSessionToolFilter.filterRows(rows, state.sessionToolFilter)
       : sessionToolFilter.render(rows);
     if (!reuseToolFilter) renderSessionToolSubtotal(rows, Boolean(incompleteHint));
+    rows = reuseToolFilter
+      ? (state.sessionEntryFilter
+        ? rows.filter(row => sessionEntryValues(row)
+          .includes(state.sessionEntryFilter === 'unknown' ? '' : state.sessionEntryFilter))
+        : rows)
+      : renderSessionEntryFilter(rows);
     rows = sessionRowsApi.filterSessionRows(rows, searchQuery);
   }
   const searchEmpty = Boolean(searchQuery && rows.length === 0);
@@ -3597,6 +3700,11 @@ function sessionPresentationOptions() {
     fallbackColors: fallbackModelColors,
     archivedLabel: t('session.archived'),
     subagentLabel: t('sessions.subagent'),
+    // Entry labels explain why a row survived the active entry filter; an
+    // unfiltered list renders exactly as before.
+    ...(state.breakdown === 'session' && state.sessionEntryFilter
+      ? { entryLabels: entryFilterLabels() }
+      : {}),
     latestModelLabel: t('session.latestModel'),
     unattributedLabel: t('dashboard.tooltip.unclassified'),
     formatTokens: formatDetailTokens,
@@ -3610,7 +3718,13 @@ function sessionPresentationOptions() {
       countLabel: (count) => t('sessions.subagentCount', { count }),
       latestModelLabel: t('session.latestModel'),
       unattributedLabel: t('dashboard.tooltip.unclassified'),
-      formatTokens: formatDetailTokens
+      formatTokens: formatDetailTokens,
+      // The group row must explain itself like its member rows when an entry
+      // filter keeps the whole group; members spanning several entries get
+      // the neutral mixed label.
+      ...(state.breakdown === 'session' && state.sessionEntryFilter
+        ? { entryLabels: entryFilterLabels() }
+        : {})
     },
     backgroundReviews: {
       label: t('sessions.backgroundReviews'),
@@ -3618,13 +3732,23 @@ function sessionPresentationOptions() {
       summaryLabel: ({ latestTime, latestValue }) => [
         latestTime ? t('sessions.backgroundReviewLatest', { time: latestTime }) : '',
         latestValue > 0 ? formatReviewTokens(latestValue) : ''
-      ].filter(Boolean).join(' · ')
+      ].filter(Boolean).join(' · '),
+      // The summary row must explain itself like its member rows when an
+      // entry filter keeps the group.
+      ...(state.breakdown === 'session' && state.sessionEntryFilter
+        ? { entryLabels: entryFilterLabels() }
+        : {})
     },
     grokBot: {
       label: t('sessions.grokBot'),
       countLabel: (count) => t('sessions.grokBotCount', { count }),
       summaryLabel: ({ latestTime }) => latestTime
-        ? t('sessions.backgroundReviewLatest', { time: latestTime }) : ''
+        ? t('sessions.backgroundReviewLatest', { time: latestTime }) : '',
+      // The summary row must explain itself like its member rows when an
+      // entry filter keeps the group.
+      ...(state.breakdown === 'session' && state.sessionEntryFilter
+        ? { entryLabels: entryFilterLabels() }
+        : {})
     }
   };
 }
@@ -5666,6 +5790,7 @@ function sessionDetailGhostNodes(reasonText = '') {
 function renderSessionDetail({ detail, loading, error, preserveScroll = false } = {}) {
   els.sessionToolFilter.classList.add('hidden');
   els.sessionToolSubtotal?.classList.add('hidden');
+  els.sessionEntryFilter.classList.add('hidden');
   els.sessionSearchHost?.classList.add('hidden');
   els.sessionSortToggle?.classList.add('hidden');
   els.sessionSearchToggle?.classList.add('hidden');
@@ -5923,6 +6048,7 @@ function sessionGroupRunNode(row, max, parent) {
 function renderSessionGroupDetail(request) {
   els.sessionToolFilter.classList.add('hidden');
   els.sessionToolSubtotal?.classList.add('hidden');
+  els.sessionEntryFilter.classList.add('hidden');
   els.sessionSearchHost?.classList.add('hidden');
   els.sessionSortToggle?.classList.add('hidden');
   els.sessionSearchToggle?.classList.add('hidden');
@@ -6250,7 +6376,40 @@ function renderTrends() {
   // active-time and peak cards below still describe the selected fixed period.
   const selected = charts.selectPreviewSeries(preview, fixed?.status === 'ready' ? 'allTime' : state.period);
   const { points, metric, labelKey } = selected;
-  const finalPoints = state.period === 'today' ? charts.patchTodayBar(points, todayTotal) : points;
+  const patchedPoints = state.period === 'today' ? charts.patchTodayBar(points, todayTotal) : points;
+  // An entry filter re-derives the curve from the retained session detail;
+  // uncovered days and undercounts land in the unknown bucket, so the split
+  // adds back up to the untouched total curve unless the detail overcounts a
+  // point — that case cannot be rebalanced without inventing values and
+  // floors unknown at zero instead.
+  const entryDays = state.stats?.dailySessionPeriods;
+  // Each chart is judged by the points it actually plots: only the Today
+  // chart patches the live aggregate total, the others plot the preview rows
+  // as they are. A day the snapshot guard passed against the Today window can
+  // still outcount another chart's point, so the split works from the
+  // per-chart compatible days and its withheld usage rides the unknown
+  // bucket instead of rendering an entry above the curve.
+  const entryDetail = charts.entryDetailForChart(patchedPoints, entryDays, { labelKey, metric });
+  const entryChoices = charts.entryTrendChoices(patchedPoints, entryDetail.days, { labelKey, metric });
+  // The history-fit guard can withhold the daily detail for a few updates
+  // while History catches up — the whole detail, or only the selected entry's
+  // days while compatible days for other entries remain. A temporarily
+  // missing or partly withheld detail must not reset the selection:
+  // filtering stays inactive for the missing days and resumes from the
+  // preserved choice when compatible detail returns. Only a complete detail
+  // that no longer offers the entry is a real loss and clears it. While the
+  // preserved choice is unavailable the split also stays off — filtering an
+  // entry the retained days do not contain would plot an all-zero curve
+  // under no pressed chip. A loading period renders temporary points that
+  // say nothing about the finished view, so loading never clears either.
+  if (state.trendEntryFilter && !entryChoices.includes(state.trendEntryFilter)
+    && entryDays && !state.stats.dailySessionPeriodsWithheld && !entryDetail.withheld
+    && !state.periodLoadingReason) state.trendEntryFilter = '';
+  const entryActive = Boolean(state.trendEntryFilter) && entryChoices.includes(state.trendEntryFilter)
+    && entryChoices.length >= 2;
+  const finalPoints = entryActive
+    ? charts.entryTrendPoints(patchedPoints, entryDetail.days, state.trendEntryFilter, { labelKey, metric })
+    : patchedPoints;
 
   // A loading range would describe its active time and peak from no data.
   if (finalPoints.length === 0 || state.periodLoadingReason) {
@@ -6285,10 +6444,24 @@ function renderTrends() {
   const statsHtml = stats
     .map(([k, v]) => `<div class="trends-stat"><span class="trends-stat-v">${v}</span><span class="trends-stat-k">${k}</span></div>`)
     .join('');
+  // The strip only appears when the retained session detail can split the
+  // curve at least two ways; otherwise every choice would render the same bars.
+  const entryLabels = { ...sessionEntryLabels(), unknown: t('sessions.entryUnknown') };
+  const entryChips = entryChoices.length >= 2
+    ? `<div class="trend-entry-filter" role="group" aria-label="${t('trends.filterEntry')}">`
+      + ['', ...entryChoices].map((choice) => {
+        const label = choice ? entryLabels[choice] || choice : t('sessions.allEntries');
+        // The reconciliation key keeps focus on the same entry when a new
+        // choice changes the sorted order.
+        return `<button type="button" class="session-tool-filter-button trend-entry-chip" data-key="entry:${choice}" data-entry="${choice}" aria-pressed="${String((state.trendEntryFilter || '') === choice)}">${label}</button>`;
+      }).join('')
+    + '</div>'
+    : '';
 
   const next = document.createElement('div');
   next.innerHTML =
     `<div class="trends-cap"><span>${rangeLabel}</span><span class="trends-open-hint" aria-label="${t('trends.open')}">↗</span></div>`
+    + entryChips
     + `<div class="trends-spark" role="button" tabindex="0" aria-label="${t('trends.open')}">${svg}</div>`
     + `<div class="trends-axis"><span>${first}</span><span>${last}</span></div>`
     + `<div class="trends-stats">${statsHtml}</div>`;
@@ -8658,6 +8831,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   if (state.breakdown !== 'session' || state.openSession) {
     els.sessionToolFilter.classList.add('hidden');
     els.sessionToolSubtotal?.classList.add('hidden');
+    els.sessionEntryFilter.classList.add('hidden');
   }
   const pluginPage = pluginMainPages?.render(pluginPageOptions(), state.breakdown) || false;
   els.shell.classList.toggle('plugin-page-mode', pluginPage);
@@ -8730,6 +8904,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   if (periodHeld) {
     els.sessionToolFilter.classList.add('hidden');
     els.sessionToolSubtotal?.classList.add('hidden');
+    els.sessionEntryFilter.classList.add('hidden');
   }
   if (headlineHeld) {
     cancelNumberAnimation();
@@ -17131,6 +17306,13 @@ els.closeButton.addEventListener('click', (event) => {
   window.tokenMonitor.close();
 });
 els.trendsPanel.addEventListener('click', (event) => {
+  const chip = event.target.closest('.trend-entry-chip');
+  if (chip) {
+    const choice = chip.dataset.entry || '';
+    state.trendEntryFilter = (state.trendEntryFilter || '') === choice ? '' : choice;
+    render();
+    return;
+  }
   if (event.target.closest('.trends-spark, .trends-open-hint')) window.tokenMonitor.openDashboard();
 });
 els.trendsPanel.addEventListener('keydown', (event) => {

@@ -6,13 +6,16 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { aggregateDevices } = require('../../src/shared/usage');
+const { dayKeyAddDays, localDayKey } = require('../../src/shared/history');
 const { pickRecentUsageProviderId } = require('../../src/shared/trayText');
 const {
+  attachLocalDailySessions,
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
   composeLocalOnlySummary,
   composeLocalSyncStats,
-  composeLocalSyncSummary
+  composeLocalSyncSummary,
+  localDisplayRecord
 } = require('../../src/electron/syncDisplayStats');
 const { createStatsStreamReceiver, prepareSseFanout } = require('../../src/shared/hubProtocol');
 const { parseSseBlock } = require('../../src/electron/sseEventReader');
@@ -182,6 +185,293 @@ test('remote activity cannot invent a recent provider when the local device has 
 
   assert.equal(pickRecentUsageProviderId(result), null);
   assert.equal(Object.hasOwn(result, 'localRecentUsageActivity'), false);
+});
+
+test('composeLocalOnlySummary carries the device daily session detail into the snapshot', () => {
+  // The aggregate drops dailySessionPeriods, so the local finish helpers must
+  // restore it — the renderer's entry controls read it from state.stats and a
+  // retained T3 day would otherwise present only unknown.
+  const local = device('local', 100, {
+    dailySessionPeriods: {
+      '2026-12-07': {
+        totalTokens: 100,
+        clients: { codex: 100 },
+        sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+      },
+      broken: { totalTokens: 5 },
+    }
+  });
+  // Mirror the main-process finish chain, which is where the local display
+  // snapshot gets decorated before the renderer sees it.
+  const stats = composeLocalOnlySummary(local, (value) => {
+    attachLocalDailySessions(value, local);
+    return value;
+  });
+  assert.equal(stats.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'the retained day detail reaches the renderer snapshot');
+  assert.equal(stats.dailySessionPeriods.broken, undefined,
+    'a day without sessions is dropped instead of leaking a malformed row');
+  // Without daily detail on the device the field stays absent (Unknown fallback).
+  const plain = composeLocalOnlySummary(device('local', 100), (value) => value);
+  assert.equal(plain.dailySessionPeriods, undefined);
+
+  // The local finish chain attaches the history preview before the detail, and
+  // the same contract as the synced path applies: a failed History read keeps
+  // the older preview, so fresh detail that outcounts its displayed point is
+  // withheld until matching History arrives.
+  const detail = {
+    '2026-12-07': {
+      totalTokens: 100,
+      clients: { codex: 100 },
+      sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+    }
+  };
+  const preview = (tokens) => ({
+    daily: [{ date: '2026-12-07', tokens, cost: 0, activeTimeMs: 0 }],
+    monthly: [{ month: '2026-12', tokens, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  });
+  const detailed = device('local', 100, { dailySessionPeriods: detail });
+  const withheld = composeLocalOnlySummary(detailed, (value) => {
+    value.historyPreview = preview(30);
+    attachLocalDailySessions(value, detailed);
+    return value;
+  });
+  assert.equal(withheld.dailySessionPeriods, undefined,
+    'local detail above its displayed point is withheld like the synced path');
+  const fitting = composeLocalOnlySummary(detailed, (value) => {
+    value.historyPreview = preview(100);
+    attachLocalDailySessions(value, detailed);
+    return value;
+  });
+  assert.equal(fitting.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'local detail that fits its displayed point stays attached');
+});
+
+test('composeLocalSyncStats carries the local device daily session detail into the synced snapshot', () => {
+  // The hub-connected modes still collect daily session detail on the local
+  // device, but the aggregate drops it — the synced display snapshot must
+  // carry this device's copy or the Trends entry split has nothing to derive
+  // from and every day presents as unknown.
+  const hubStats = aggregateDevices([
+    device('local', 100),
+    device('remote', 50)
+  ], 0, Date.parse('2026-07-16T00:01:00.000Z'));
+  const days = {
+    '2026-12-07': {
+      totalTokens: 100,
+      clients: { codex: 100 },
+      sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+    },
+    broken: { totalTokens: 5 }
+  };
+  const result = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: days
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(result.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'the local device detail reaches the synced snapshot for the entry split');
+  assert.equal(result.dailySessionPeriods.broken, undefined,
+    'a day without sessions is dropped instead of leaking a malformed row');
+
+  // Detail is only ever this device's copy: a stale copy riding the hub
+  // payload is dropped, and without local detail the field stays absent.
+  hubStats.dailySessionPeriods = { '2026-12-06': { totalTokens: 5, sessions: {} } };
+  const guarded = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z'
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(guarded.dailySessionPeriods, undefined,
+    'a hub-side copy never poses as the local detail');
+});
+
+test('a sink-retained record carries the local detail into connected composition', () => {
+  // The client, host and iCloud sinks store localDisplayRecord(summary) as the
+  // retained record that later compositions read as the local device. The
+  // record must keep the bounded daily detail — the connected-mode Trends
+  // entry split re-attaches it — while the upload serializes the raw summary
+  // and never passes through the retained record.
+  const days = {
+    '2026-12-07': {
+      totalTokens: 100,
+      clients: { codex: 100 },
+      sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: 100, sessionEntry: 't3' } }
+    }
+  };
+  const retained = localDisplayRecord(device('local', 100, { dailySessionPeriods: days }));
+  const hubStats = aggregateDevices([device('remote', 50)], 0, Date.parse('2026-07-16T00:01:00.000Z'));
+  hubStats.historyPreview = {
+    daily: [{ date: '2026-12-07', tokens: 100, cost: 0, activeTimeMs: 0 }],
+    monthly: [{ month: '2026-12', tokens: 100, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const display = composeLocalSyncSummary(hubStats, retained, { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(display.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'the retained record still carries the daily detail the connected split needs');
+});
+
+test('composeLocalSyncStats withholds daily detail that outcounts its history points', () => {
+  // Client mode publishes before the upload lands, so the preview still
+  // describes the Hub's earlier totals. Detail above its point would render
+  // an entry above the untouched total curve — the unknown bucket cannot
+  // reconcile that — so the incompatible detail is withheld until matching
+  // history arrives, while equal or undercounting detail stays attached.
+  const hubStats = aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z'));
+  hubStats.historyPreview = {
+    daily: [
+      { date: '2026-12-07', tokens: 30, cost: 0, activeTimeMs: 0 },
+      { date: '2026-12-06', tokens: 200, cost: 0, activeTimeMs: 0 }
+    ],
+    monthly: [{ month: '2026-12', tokens: 230, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const detail = (tokens, entry) => ({
+    dailySessionPeriods: {
+      '2026-12-07': { totalTokens: tokens, clients: { codex: tokens },
+        sessions: { 'codex:s1': { client: 'codex', sessionId: 's1', totalTokens: tokens, sessionEntry: entry } } },
+      '2026-12-06': { totalTokens: 40, clients: { codex: 40 },
+        sessions: { 'codex:s0': { client: 'codex', sessionId: 's0', totalTokens: 40, sessionEntry: entry } } }
+    }
+  });
+  const overcounting = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    ...detail(100, 't3')
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(overcounting.dailySessionPeriods['2026-12-07'], undefined,
+    'detail above its displayed point is withheld instead of outcounting the curve');
+  assert.equal(overcounting.dailySessionPeriods['2026-12-06'].sessions['codex:s0'].sessionEntry, 't3',
+    'a compatible day keeps its attribution instead of losing all detail');
+
+  // Undercounting detail rides the unknown bucket, so it stays attached.
+  const agreeHub = aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z'));
+  agreeHub.historyPreview = {
+    daily: [
+      { date: '2026-12-07', tokens: 150, cost: 0, activeTimeMs: 0 },
+      { date: '2026-12-06', tokens: 40, cost: 0, activeTimeMs: 0 }
+    ],
+    monthly: [{ month: '2026-12', tokens: 190, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const undercounting = composeLocalSyncStats(agreeHub, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    ...detail(100, 't3')
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(undercounting.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'detail the point covers or undercounts stays attached for the entry split');
+
+  // A missing daily point means the Hub history has not reached that day yet.
+  // That day has no displayed point of its own, so it is held through the
+  // monthly check while the day the preview does cover keeps its detail.
+  const staleHub = aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z'));
+  staleHub.historyPreview = {
+    daily: [{ date: '2026-12-06', tokens: 40, cost: 0, activeTimeMs: 0 }],
+    monthly: [{ month: '2026-12', tokens: 40, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const uncovered = composeLocalSyncStats(staleHub, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    ...detail(100, 't3')
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(uncovered.dailySessionPeriods['2026-12-07'], undefined,
+    'detail for a day the history has not reached stays withheld');
+  assert.equal(uncovered.dailySessionPeriods['2026-12-06'].sessions['codex:s0'].sessionEntry, 't3',
+    'the covered day keeps its attribution');
+
+  // Without a history preview at all there is nothing to contradict — the
+  // detail rides along and the entry split stays available.
+  const noPreview = composeLocalSyncStats(aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z')), device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    ...detail(100, 't3')
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(noPreview.dailySessionPeriods['2026-12-07'].sessions['codex:s1'].sessionEntry, 't3',
+    'absent history cannot contradict the detail');
+});
+
+test('a complete collector payload survives the truncated daily preview', () => {
+  // The producer covers 30 past days plus Today — 31 date keys — while the
+  // preview retains at most 30 daily rows, so every complete upload leaves its
+  // oldest day without a displayed point. That truncation is not a mismatch:
+  // the detail stays attached, and only a displayed point can still withhold it.
+  const keys = Array.from({ length: 31 }, (_, i) => {
+    const day = new Date(Date.UTC(2026, 11, 8));
+    day.setUTCDate(day.getUTCDate() - i);
+    return day.toISOString().slice(0, 10);
+  });
+  const dayTokens = new Map(keys.map((key, index) => [key, 10 + index]));
+  const detail = Object.fromEntries(keys.map((key) => [key, {
+    totalTokens: dayTokens.get(key),
+    clients: { codex: dayTokens.get(key) },
+    sessions: { [`codex:${key}`]: { client: 'codex', sessionId: key, totalTokens: dayTokens.get(key), sessionEntry: 't3' } }
+  }]));
+  const monthSum = (month) => [...dayTokens]
+    .filter(([key]) => key.startsWith(`${month}-`))
+    .reduce((sum, [, tokens]) => sum + tokens, 0);
+  const hubStats = aggregateDevices([device('local', 100), device('remote', 50)],
+    0, Date.parse('2026-07-16T00:01:00.000Z'));
+  hubStats.historyPreview = {
+    daily: keys.slice(0, 30).map((key) => ({ date: key, tokens: dayTokens.get(key), cost: 0, activeTimeMs: 0 })),
+    monthly: [
+      { month: '2026-12', tokens: monthSum('2026-12'), cost: 0, activeTimeMs: 0 },
+      { month: '2026-11', tokens: monthSum('2026-11'), cost: 0, activeTimeMs: 0 }
+    ],
+    summary: {}
+  };
+  const local = device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: detail
+  });
+  const kept = composeLocalSyncStats(hubStats, local, { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(kept.dailySessionPeriods['2026-11-08'].sessions['codex:2026-11-08'].sessionEntry, 't3',
+    'the truncated oldest day does not invalidate a complete payload');
+
+  // An overcounted displayed day withholds that day alone; the compatible
+  // days keep their attribution.
+  const overcounting = {
+    ...detail,
+    '2026-12-05': {
+      ...detail['2026-12-05'],
+      totalTokens: 9999,
+      sessions: { 'codex:2026-12-05': { client: 'codex', sessionId: '2026-12-05', totalTokens: 9999, sessionEntry: 't3' } }
+    }
+  };
+  const rejected = composeLocalSyncStats(hubStats, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: overcounting
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(rejected.dailySessionPeriods['2026-12-05'], undefined,
+    'a displayed point the detail outcounts withholds that day');
+  assert.equal(rejected.dailySessionPeriods['2026-12-07'].sessions['codex:2026-12-07'].sessionEntry, 't3',
+    'the compatible days keep their attribution');
+
+  // So does an overcounted displayed month.
+  const shrunk = {
+    ...hubStats,
+    historyPreview: {
+      ...hubStats.historyPreview,
+      monthly: hubStats.historyPreview.monthly.map((point) => (
+        point.month === '2026-11' ? { ...point, tokens: point.tokens - 1 } : point))
+    }
+  };
+  const monthRejected = composeLocalSyncStats(shrunk, device('local', 120, {
+    updatedAt: '2026-07-16T00:02:00.000Z',
+    receivedAt: '2026-07-16T00:02:00.000Z',
+    dailySessionPeriods: detail
+  }), { nowMs: Date.parse('2026-07-16T00:02:00.000Z') });
+  assert.equal(monthRejected.dailySessionPeriods['2026-11-08'], undefined,
+    'a displayed month the detail outcounts loses the day no daily chart displays');
+  assert.equal(monthRejected.dailySessionPeriods['2026-12-08'].sessions['codex:2026-12-08'].sessionEntry, 't3',
+    'the pointed days of the month keep their attribution');
 });
 
 test('the local cold-start presentation restores native views from the anchor seed', () => {
@@ -648,4 +938,82 @@ test('a cached Hub period follows the clock that judges a peer activity observat
   } finally {
     Date.now = realNow;
   }
+});
+
+test('a stale History point cannot withhold detail the live Today chart holds', () => {
+  // History still holds 100 tokens for Today while the aggregate reports 101.
+  // The Today chart plots the live value for Today, so today's matching detail
+  // fits, and the closed day's matching detail keeps its attribution — the
+  // previous all-or-nothing check discarded both until History caught up.
+  const nowMs = Date.parse('2026-12-08T12:00:00.000Z');
+  const todayKey = localDayKey(new Date(nowMs));
+  const yesterdayKey = dayKeyAddDays(todayKey, -1);
+  const day = (tokens, sessionId) => ({
+    totalTokens: tokens,
+    clients: { codex: tokens },
+    sessions: { [sessionId]: { client: 'codex', sessionId, totalTokens: tokens, sessionEntry: 't3' } }
+  });
+  const detail = { [todayKey]: day(101, 'codex:today'), [yesterdayKey]: day(40, 'codex:yesterday') };
+  const local = device('local', 101, {
+    updatedAt: '2026-12-08T12:00:00.000Z',
+    receivedAt: '2026-12-08T12:00:00.000Z',
+    dailySessionPeriods: detail
+  });
+  const hubStats = aggregateDevices([device('local', 101)], 0, nowMs);
+  hubStats.historyPreview = {
+    daily: [
+      { date: todayKey, tokens: 100, cost: 0, activeTimeMs: 0 },
+      { date: yesterdayKey, tokens: 40, cost: 0, activeTimeMs: 0 }
+    ],
+    monthly: [{ month: '2026-12', tokens: 140, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const kept = composeLocalSyncStats(hubStats, local, { nowMs });
+  assert.equal(kept.dailySessionPeriods[todayKey].sessions['codex:today'].sessionEntry, 't3',
+    'today detail fits the live point the Today chart plots');
+  assert.equal(kept.dailySessionPeriods[yesterdayKey].sessions['codex:yesterday'].sessionEntry, 't3',
+    'the closed day keeps its attribution');
+  assert.equal(kept.periods.today.totalTokens, 101, 'the total curve stays untouched');
+
+  // Detail above the live point is still withheld — that day alone.
+  const inflated = composeLocalSyncStats(hubStats, device('local', 101, {
+    updatedAt: '2026-12-08T12:00:00.000Z',
+    receivedAt: '2026-12-08T12:00:00.000Z',
+    dailySessionPeriods: { ...detail, [todayKey]: day(150, 'codex:today') }
+  }), { nowMs });
+  assert.equal(inflated.dailySessionPeriods[todayKey], undefined,
+    'detail above the live Today point stays withheld');
+  assert.equal(inflated.dailySessionPeriods[yesterdayKey].sessions['codex:yesterday'].sessionEntry, 't3',
+    'the closed day still keeps its attribution');
+});
+
+test('the zero-filled window days the Today chart plots are displayed points', () => {
+  // The Hub preview has no row for yesterday yet (local publication precedes
+  // the delayed upload), so the Today chart inserts yesterday at zero. Local
+  // detail of 80 would render 80 above that zero point: the day's detail stays
+  // withheld while today and the covered days keep theirs.
+  const nowMs = Date.parse('2026-12-08T12:00:00.000Z');
+  const todayKey = localDayKey(new Date(nowMs));
+  const yesterdayKey = dayKeyAddDays(todayKey, -1);
+  const day = (tokens, sessionId) => ({
+    totalTokens: tokens,
+    clients: { codex: tokens },
+    sessions: { [sessionId]: { client: 'codex', sessionId, totalTokens: tokens, sessionEntry: 't3' } }
+  });
+  const local = device('local', 101, {
+    updatedAt: '2026-12-08T12:00:00.000Z',
+    receivedAt: '2026-12-08T12:00:00.000Z',
+    dailySessionPeriods: { [todayKey]: day(101, 'codex:today'), [yesterdayKey]: day(80, 'codex:yesterday') }
+  });
+  const hubStats = aggregateDevices([device('local', 101)], 0, nowMs);
+  hubStats.historyPreview = {
+    daily: [{ date: todayKey, tokens: 101, cost: 0, activeTimeMs: 0 }],
+    monthly: [{ month: '2026-12', tokens: 101, cost: 0, activeTimeMs: 0 }],
+    summary: {}
+  };
+  const kept = composeLocalSyncStats(hubStats, local, { nowMs });
+  assert.equal(kept.dailySessionPeriods[yesterdayKey], undefined,
+    'detail above a zero-filled window point stays withheld');
+  assert.equal(kept.dailySessionPeriods[todayKey].sessions['codex:today'].sessionEntry, 't3',
+    'today keeps its attribution');
 });

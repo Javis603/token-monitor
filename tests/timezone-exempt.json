@@ -284,7 +284,6 @@
   "tests/electron/syncContentRuntime.test.js",
   "tests/electron/syncDevicePanel.test.js",
   "tests/electron/syncDevicePanelLayout.test.js",
-  "tests/electron/syncDisplayStats.test.js",
   "tests/electron/syncUploadDestination.test.js",
   "tests/electron/syncUploadScheduler.test.js",
   "tests/electron/themePresets.test.js",

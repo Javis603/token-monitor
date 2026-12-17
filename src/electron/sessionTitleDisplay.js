@@ -49,6 +49,13 @@
       replace(key, withoutSessionTitleStats(stats[key]));
     }
     replace('periods', projectMap(stats.periods, withoutSessionTitleStats));
+    // Retained daily detail rides the local snapshot for the entry controls;
+    // its rows carry titles like any other period, while sessionEntry and
+    // token totals survive so trend filtering keeps working.
+    if (stats.dailySessionPeriods && typeof stats.dailySessionPeriods === 'object') {
+      const days = projectMap(stats.dailySessionPeriods, withoutSessionTitleStats);
+      replace('dailySessionPeriods', days);
+    }
     replace('nativeSessions', projectMap(stats.nativeSessions, withoutSessionTitles));
     if (Array.isArray(stats.devices)) {
       const devices = stats.devices.map(withoutSessionTitleStats);

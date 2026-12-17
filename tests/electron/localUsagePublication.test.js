@@ -23,9 +23,12 @@ function usage() {
     nativeRanges: { week: period() } };
 }
 
-/** @param {object} record */
+/** @param {object} record @returns {NonNullable<ReturnType<typeof composeLocalOnlySummary>>} */
 function display(record) {
-  return composeLocalOnlySummary(record, (/** @type {object} */ stats) => stats, { nowMs: Date.parse(at) });
+  // The finish passes the aggregate through unchanged, so the summary is set.
+  return /** @type {NonNullable<ReturnType<typeof composeLocalOnlySummary>>} */ (
+    composeLocalOnlySummary(record, (/** @type {object} */ stats) => stats, { nowMs: Date.parse(at) })
+  );
 }
 
 test('successive worker publications reuse only identical frozen rows and keep the old snapshot readable', () => {
@@ -84,8 +87,8 @@ test('local usage and limits share only read-only periods and keep mutable snaps
   assert.equal(after.devices[0].periods.month, before.devices[0].periods.month);
   assert.notEqual(after.periods.month.sessions[key], before.periods.month.sessions[key]);
   assert.deepEqual(after.periods.allTime.sessions, {});
-  assert.equal(completeLocalSyncStats(before).devices[0].periods.allTime,
-    completeLocalSyncStats(after).devices[0].periods.allTime);
+  assert.equal(/** @type {NonNullable<ReturnType<typeof completeLocalSyncStats>>} */ (completeLocalSyncStats(before)).devices[0].periods.allTime,
+    /** @type {NonNullable<ReturnType<typeof completeLocalSyncStats>>} */ (completeLocalSyncStats(after)).devices[0].periods.allTime);
   next.limits.updatedAt = 'edited';
   assert.equal(state.getSnapshot().limits.updatedAt, at);
 });
@@ -278,7 +281,7 @@ test('retired local snapshots recover the captured accounting clock and activity
     liveActivity: { state: 'waiting', observedAt: new Date(now - 1000).toISOString() } }] };
   const active = projectLocalActivity(first, patch, now);
   snapshots.updateActivity(first, active);
-  const expected = completeLocalSyncStats(active);
+  const expected = /** @type {NonNullable<ReturnType<typeof completeLocalSyncStats>>} */ (completeLocalSyncStats(active));
   assert.equal(expected.periods.allTime.sessions[key].liveActivity.state, 'waiting');
   const second = display({ ...usage(), allTime: period(44) });
   snapshots.stamp(second, {});

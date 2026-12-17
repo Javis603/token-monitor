@@ -404,7 +404,10 @@ test('a restart upgrades a legacy anchor and then reuses its daily session publi
     }
   });
   async function collect(dailySessionSyncEnabled = true) {
-    const runtime = freshCollector().startCollector({ ...options, dailySessionSyncEnabled });
+    // A fresh clock per run: an anchor written by run #1 carries its fullScanAt,
+    // and run #2's injected now must not predate it or the collector conservatively
+    // forces the full scan the scan-count assertion forbids.
+    const runtime = freshCollector().startCollector({ ...options, dailySessionSyncEnabled, now: new Date() });
     try { await runtime.whenIdle(); }
     finally { runtime.stop(); await runtime.whenIdle(); }
     return capture.at(-1)?.dailySessionPeriods;

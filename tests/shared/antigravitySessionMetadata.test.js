@@ -416,6 +416,219 @@ test('Antigravity does not reopen the database for sessions the fingerprint alre
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('Antigravity cached turn state survives a second collection the probe skips', { skip: !sqlite }, (t) => {
+  // A lone native store with an unchanged fingerprint is neither reopened nor
+  // probed on a later collection, but its cached rows still describe the
+  // catalog bytes: the finished-turn state and input timestamp ride that
+  // fingerprint, because a row already in Today has no retained-turn
+  // projection to repair it. Launch-entry evidence stays stricter — without a
+  // store read this pass, the cached row claims no attribution.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-turns-'));
+  const dbDir = path.join(home, '.gemini', 'antigravity');
+  fs.mkdirSync(dbDir, { recursive: true });
+  const dbPath = path.join(dbDir, 'conversation_summaries.db');
+  const db = new sqlite.DatabaseSync(dbPath);
+
+  t.after(() => {
+    db.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT "",
+      preview TEXT NOT NULL DEFAULT "",
+      workspace_uris TEXT,
+      last_modified_time TEXT,
+      status TEXT,
+      not_fully_idle INTEGER,
+      last_user_input_time TEXT
+    )
+  `);
+  db.prepare(`
+    INSERT INTO conversation_summaries
+    (conversation_id, title, status, not_fully_idle, last_user_input_time)
+    VALUES (?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, '2026-12-14 10:00:00.000+00:00')
+  `).run('turn-1', 'Cached turn');
+
+  let opens = 0;
+  const countingSqlite = {
+    DatabaseSync: class {
+      constructor(openPath, options) {
+        opens += 1;
+        return new sqlite.DatabaseSync(openPath, options);
+      }
+    }
+  };
+
+  // One cache across both collections, like the module-level cache ticks share.
+  // env:{} keeps a developer's own T3CODE_HOME catalog out of the counting
+  // driver, the way summaryStore isolates its fixtures.
+  const deps = { sqlite: countingSqlite, antigravityTitleCache: new Map(), env: {} };
+  const ids = new Set(['turn-1']);
+
+  const first = resolveSessionMetadata(ids, { home, deps });
+  assert.equal(first.get('turn-1')?.turnEnded, true, 'the first read proves the turn state');
+  assert.equal(first.get('turn-1')?.lastUsedAt, '2026-12-14T10:00:00.000Z');
+  assert.equal(first.get('turn-1')?.sessionEntryEvidence, 'native');
+  assert.equal(opens, 1);
+
+  const second = resolveSessionMetadata(ids, { home, deps });
+  assert.equal(opens, 1, 'the unchanged lone native store is not reopened or probed');
+  assert.equal(second.get('turn-1')?.turnEnded, true,
+    'cached turn state rides the unchanged fingerprint');
+  assert.equal(second.get('turn-1')?.lastUsedAt, '2026-12-14T10:00:00.000Z');
+  assert.equal(second.get('turn-1')?.sessionEntryEvidence, undefined,
+    'launch-entry evidence still requires a store read this pass');
+});
+
+test('Antigravity withholds cached launch evidence when the store changes behind the probe', { skip: !sqlite }, (t) => {
+  // The readability probe only proves the store opens. If the ACP writer
+  // commits a deletion between the loop-start fingerprint read and the probe,
+  // the cached rows the fingerprint vouched for no longer exist behind it —
+  // the probe must not combine the earlier stamp with its own later read into
+  // launch evidence for rows it never revalidated.
+  const temp = fs.realpathSync.native(os.tmpdir());
+  const home = fs.mkdtempSync(path.join(temp, 'antigravity-probe-race-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  const stateDb = new sqlite.DatabaseSync(path.join(t3Home, 'userdata', 'statev2.sqlite'));
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.close();
+  const acpPath = path.join(acpRoot, 'conversation_summaries.db');
+  const acpDb = new sqlite.DatabaseSync(acpPath);
+  acpDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT,
+    status TEXT, not_fully_idle INTEGER, last_user_input_time TEXT
+  )`);
+  acpDb.prepare(`INSERT INTO conversation_summaries
+    (conversation_id, title, status, not_fully_idle, last_user_input_time)
+    VALUES (?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, '2026-12-14 10:00:00.000+00:00')`).run('acp-conv', 'T3 Task');
+  acpDb.close();
+  // Pin the fingerprint inputs: the resolver stamps size and mtime, so the
+  // writer's commit must move the mtime by a distinct, fixed step rather than
+  // hoping the filesystem clock advanced between two same-tick writes.
+  const baseStamp = new Date( Date.UTC(2026, 11, 14, 9, 0, 0));
+  const afterWriteStamp = new Date(Date.UTC(2026, 11, 14, 11, 0, 0));
+  fs.utimesSync(acpPath, baseStamp, baseStamp);
+
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  // From the second pass on, opening the ACP store first commits the writer's
+  // deletion — the store changes between the collector's stamp read and the
+  // probe open, which is exactly the race the re-stamp check covers.
+  let pass = 0;
+  const mutatingSqlite = {
+    DatabaseSync: class {
+      constructor(openPath, options) {
+        if (pass > 0 && openPath === acpPath) {
+          const writer = new sqlite.DatabaseSync(acpPath);
+          writer.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run('acp-conv');
+          writer.close();
+          fs.utimesSync(acpPath, afterWriteStamp, afterWriteStamp);
+        }
+        return new sqlite.DatabaseSync(openPath, options);
+      }
+    }
+  };
+  const deps = { sqlite: mutatingSqlite, env: { T3CODE_HOME: t3Home }, antigravityTitleCache: new Map() };
+  const ids = new Set(['acp-conv']);
+
+  const first = resolveSessionMetadata(ids, { home, deps });
+  assert.equal(first.get('acp-conv')?.sessionEntryEvidence, 'verified-t3',
+    'the first read validates the T3-owned ACP row');
+
+  pass = 1;
+  const second = resolveSessionMetadata(ids, { home, deps });
+  assert.equal(second.get('acp-conv')?.sessionEntryEvidence, undefined,
+    'a store that changed behind the probe yields no launch evidence');
+  assert.equal(second.get('acp-conv')?.turnEnded, true,
+    'the cached turn state still rides the fingerprint the pass started with');
+});
+
+test('Antigravity re-proves only the rows a mixed pass reads', { skip: !sqlite }, (t) => {
+  // A pass that reads one new session marks the store readable, but the read
+  // only re-proves the rows it fetched. If the ACP writer deletes a cached
+  // row between the loop-start fingerprint and that read, the cached row
+  // must not ride the fresh read into launch evidence — the fingerprint
+  // recheck after the read keeps it out until the next pass revalidates it.
+  const temp = fs.realpathSync.native(os.tmpdir());
+  const home = fs.mkdtempSync(path.join(temp, 'antigravity-mixed-race-'));
+  const t3Home = path.join(home, 'custom-t3');
+  const acpRoot = path.join(t3Home, 'userdata', 'providers', 'antigravity', 'profile-a', 'antigravity-acp');
+  fs.mkdirSync(path.join(acpRoot, 'conversations'), { recursive: true });
+  const stateDb = new sqlite.DatabaseSync(path.join(t3Home, 'userdata', 'statev2.sqlite'));
+  stateDb.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+    CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, origin TEXT);
+  `);
+  stateDb.close();
+  const acpPath = path.join(acpRoot, 'conversation_summaries.db');
+  const acpDb = new sqlite.DatabaseSync(acpPath);
+  acpDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT,
+    status TEXT, not_fully_idle INTEGER, last_user_input_time TEXT
+  )`);
+  const insertRow = acpDb.prepare(`INSERT INTO conversation_summaries
+    (conversation_id, title, status, not_fully_idle, last_user_input_time)
+    VALUES (?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, '2026-12-14 10:00:00.000+00:00')`);
+  insertRow.run('acp-a', 'T3 Task A');
+  insertRow.run('acp-b', 'T3 Task B');
+  acpDb.close();
+  // Distinct, fixed mtimes: the writer's commit must move the stamped
+  // mtime deterministically, not rely on filesystem clock resolution.
+  const baseStamp = new Date(Date.UTC(2026, 11, 14, 9, 0, 0));
+  const afterWriteStamp = new Date(Date.UTC(2026, 11, 14, 11, 0, 0));
+  fs.utimesSync(acpPath, baseStamp, baseStamp);
+
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  // From the second pass on, the store open behind the read commits the
+  // writer's deletion of the cached row — the fingerprint the pass started
+  // with no longer describes what the read saw.
+  let pass = 0;
+  const mutatingSqlite = {
+    DatabaseSync: class {
+      constructor(openPath, options) {
+        if (pass > 0 && openPath === acpPath) {
+          const writer = new sqlite.DatabaseSync(acpPath);
+          writer.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run('acp-a');
+          writer.close();
+          fs.utimesSync(acpPath, afterWriteStamp, afterWriteStamp);
+        }
+        return new sqlite.DatabaseSync(openPath, options);
+      }
+    }
+  };
+  const deps = { sqlite: mutatingSqlite, env: { T3CODE_HOME: t3Home }, antigravityTitleCache: new Map() };
+
+  const first = resolveSessionMetadata(new Set(['acp-a']), { home, deps });
+  assert.equal(first.get('acp-a')?.sessionEntryEvidence, 'verified-t3',
+    'the first read validates the cached row');
+
+  pass = 1;
+  const second = resolveSessionMetadata(new Set(['acp-a', 'acp-b']), { home, deps });
+  assert.equal(second.get('acp-b')?.sessionEntryEvidence, 'verified-t3',
+    'the row the mixed pass actually read still provides fresh evidence');
+  assert.equal(second.get('acp-a')?.sessionEntryEvidence, undefined,
+    'a cached row behind a moved fingerprint does not ride the fresh read into evidence');
+  assert.equal(second.get('acp-a')?.turnEnded, true,
+    'the cached turn state still rides the fingerprint the pass started with');
+});
+
 test('Antigravity handles encoded file URIs and invalid JSON', { skip: !sqlite }, (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-uris-'));
   const dbDir = path.join(home, '.gemini', 'antigravity');

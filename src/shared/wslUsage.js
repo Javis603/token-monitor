@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const childProcess = require('node:child_process');
 const { throwIfAborted } = require('./abortSignal');
-const { emptyPeriod, extractUsageFromTokscale, mergePeriods } = require('./usage');
+const { emptyPeriod, extractUsageFromTokscale, mergePeriodsRecordingConflicts } = require('./usage');
 const { REASONIX_CLIENT } = require('./providers/reasonix/paths');
 const { WSL_DATA_MARKERS, MARKER_CLIENTS } = require('./clientSourceRegistration');
 const { isMcodeProfileDir } = require('./providers/mcode/paths');
@@ -135,7 +135,7 @@ function probeWslState(deps = {}) {
 }
 
 async function collectWslUsage(options = {}, deps = {}) {
-  const { clients, trackedClients = clients, allTimeSince, commandTimeoutMs, allTimeTimeoutMs = commandTimeoutMs, runTokscale, logger, decoratePeriods } = options;
+  const { clients, trackedClients = clients, allTimeSince, commandTimeoutMs, allTimeTimeoutMs = commandTimeoutMs, runTokscale, logger, decoratePeriods, conflictKeys } = options;
   const existsSync = deps.existsSync || fs.existsSync;
   const readdirSync = deps.readdirSync || fs.readdirSync;
   const bundle = emptyWslBundle();
@@ -176,9 +176,12 @@ async function collectWslUsage(options = {}, deps = {}) {
         allTime: extractUsageFromTokscale(allTimeJson)
       };
       if (typeof decoratePeriods === 'function') decoratePeriods(periods, home);
-      bundle.today = mergePeriods(bundle.today, periods.today);
-      bundle.month = mergePeriods(bundle.month, periods.month);
-      bundle.allTime = mergePeriods(bundle.allTime, periods.allTime);
+      // Sequential per-home merges rebuild the intermediate rows, so a
+      // two-home disagreement would otherwise be forgotten before the final
+      // merge; collect the conflicted keys alongside.
+      bundle.today = mergePeriodsRecordingConflicts(conflictKeys, bundle.today, periods.today);
+      bundle.month = mergePeriodsRecordingConflicts(conflictKeys, bundle.month, periods.month);
+      bundle.allTime = mergePeriodsRecordingConflicts(conflictKeys, bundle.allTime, periods.allTime);
     } catch (error) {
       throwIfAborted(options.signal, 'WSL usage scan aborted');
       if (typeof logger === 'function') logger(`wsl usage scan failed for ${home}: ${error.message}`);

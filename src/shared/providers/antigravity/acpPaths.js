@@ -39,13 +39,20 @@ function orcaUserDataDirs(options = {}) {
   return [...roots];
 }
 
+// T3-owned ACP layout roots. Only a store under one of these roots proves a
+// T3 launch: Orca's agy-sessions stores stay in discovery for titles and
+// usage reads, but Orca can copy an existing CLI conversation, so a row there
+// identifies no launch surface.
+/** @param {AcpOptions} [options] */
+function t3AcpRoots(options = {}) {
+  const t3Homes = new Set(acpHomes(options).map(homeDir => t3HomeDir({ ...options, homeDir })));
+  return [...t3Homes].map(dir => path.join(dir, 'userdata', 'providers', 'antigravity'));
+}
+
 /** @param {AcpOptions} options */
 function acpLayouts(options) {
-  const t3Homes = new Set(acpHomes(options).map(homeDir => t3HomeDir({ ...options, homeDir })));
   return [
-    ...[...t3Homes].map(dir => ({
-      root: path.join(dir, 'userdata', 'providers', 'antigravity'), suffix: ['antigravity-acp', 'conversations']
-    })),
+    ...t3AcpRoots(options).map(root => ({ root, suffix: ['antigravity-acp', 'conversations'] })),
     ...orcaUserDataDirs(options).map(dir => ({
       root: path.join(dir, 'agy-sessions'), suffix: ['conversations']
     }))
@@ -93,4 +100,4 @@ function discoverAntigravityAcpPaths(options = {}) {
   return paths;
 }
 
-module.exports = { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs, profileOnlyAcpPaths };
+module.exports = { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs, profileOnlyAcpPaths, t3AcpRoots };

@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { antigravityDataRoots } = require('./selfSync');
-const { discoverAntigravityAcpPaths } = require('./acpPaths');
+const { discoverAntigravityAcpPaths, t3AcpRoots } = require('./acpPaths');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
@@ -238,12 +238,45 @@ function resolveSessionMetadata(sessionIds, context = {}) {
 
   const home = context.home || os.homedir();
   const env = context.deps?.scopedHome ? {} : (context.deps?.env || process.env);
+  const acpDirs = Array.isArray(context.deps?.antigravityAcpPaths)
+    ? context.deps.antigravityAcpPaths
+    : discoverAntigravityAcpPaths({ homeDir: home, env, useEnvRoot: !context.deps?.scopedHome });
   const candidates = antigravityConversationSummaryCandidates({
     home,
     env,
     useEnvRoot: !context.deps?.scopedHome,
-    antigravityAcpPaths: context.deps?.antigravityAcpPaths
+    antigravityAcpPaths: acpDirs
   });
+  // T3's ACP provider keeps its own conversation catalog beside its transcript
+  // directories. A row selected from one of those stores is directory evidence
+  // that the conversation was launched through T3 Code; a row from any other
+  // store names the native CLI instead. Orca's agy-sessions stores join the
+  // candidate scan for titles and usage, but a validated row there does not
+  // identify the launch surface — Orca can copy an existing CLI conversation —
+  // so only stores under the T3-owned roots count. A verified catalog binding
+  // stays valid for either layout.
+  const t3AcpRootList = t3AcpRoots({ homeDir: home, env, useEnvRoot: !context.deps?.scopedHome });
+  // Ownership follows the resolved store, not the lexical path: discovery can
+  // reach a linked profile whose T3-owned path resolves to an Orca store, and
+  // a row read through that link identifies no launch surface. Title reads
+  // keep the link; only directory evidence requires the resolved db to sit
+  // under a resolved T3-owned root. A db that cannot be resolved yet keeps the
+  // lexical verdict — it supplies no row until it exists, and the fingerprint
+  // gate re-checks it on every read.
+  const realT3AcpRoots = t3AcpRootList.map((root) => {
+    try { return fs.realpathSync(root); } catch (_) { return root; }
+  });
+  const underT3AcpRoot = (dbPath) => {
+    let probe = dbPath;
+    try { probe = fs.realpathSync(dbPath); } catch (_) { /* keep the lexical path */ }
+    return realT3AcpRoots.some((root) => {
+      const rel = path.relative(root, probe);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    });
+  };
+  const acpSummaryDbs = new Set(acpDirs
+    .map((dir) => path.join(path.dirname(dir), 'conversation_summaries.db'))
+    .filter(underT3AcpRoot));
   const cache = context.deps?.antigravityTitleCache || titleCache;
   const unresolved = new Set();
   const unresolvedNativeSources = new Set();
@@ -254,10 +287,97 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     const source = sourceFor(key);
     return typeof source === 'string' ? source : source?.native;
   };
+  // Directory evidence for the launch entry, from the store this pass selected
+  // the session's catalog row from. A T3 ACP store row — or a title the T3
+  // thread catalog joined this pass — is positive T3 evidence; a validated row
+  // from any other store names the native CLI. A session with no row anywhere,
+  // a stale read or an unresolved store claims nothing — only something this
+  // pass actually read is evidence. The values spell the evidence contract
+  // shared with `usage.js` (SESSION_ENTRY_EVIDENCE); this module stays out of
+  // the wire graph, so the watch policy can keep loading it.
+  // Sessions whose T3-owned ACP store row was read and validated this pass,
+  // recorded during the candidate scan. Title selection may pick another
+  // store's row — or reapply a retained source whose store went unreadable —
+  // but the ACP read itself is the evidence, so it must not depend on which
+  // source the title came from.
+  const acpEntrySessions = new Set();
+  const nativeEvidence = (sessionId, nativeSource) => {
+    if (typeof nativeSource !== 'string' || !nativeSource) return '';
+    // The persisted source is only evidence while this pass still sees the
+    // store and a validated row for the session: a confirmed miss or an
+    // unreadable store claims nothing, so an attribution already held can
+    // survive as unavailable instead of being re-proven by stale rows.
+    if (!validatedRow(sessionId, nativeSource)) return '';
+    return acpSummaryDbs.has(nativeSource) ? 'verified-t3' : 'native';
+  };
+  const entryEvidenceFor = (sessionId, source) => {
+    // A validated row in a T3-owned ACP store read this pass is the strongest
+    // directory evidence and stands regardless of the title source.
+    if (acpEntrySessions.has(sessionId)) return 'verified-t3';
+    if (source && typeof source === 'object') {
+      // A retained title source is not this tick's evidence: only a title the
+      // catalog read joined this pass proves t3, or a current validated ACP
+      // row in the object's native source when the T3 catalog is unavailable.
+      if (source.t3) {
+        const match = t3Relations.get(`antigravity:${sessionId}`);
+        if (match?.title && match.titleStore === source.t3) return 'verified-t3';
+      }
+      return nativeEvidence(sessionId, source.native);
+    }
+    return nativeEvidence(sessionId, source);
+  };
 
+  const currentStamps = new Map();
+  // The fingerprint is size and mtime, not a successful read: a store whose
+  // stamp is unchanged but that cannot be opened this pass must not re-prove
+  // its cached rows. A row read this pass proves the store readable; when
+  // every session is already cached the pass would otherwise skip the open,
+  // so a store whose cached rows still matter is probed once instead: a
+  // T3-owned ACP store can re-establish t3, and a store facing competition
+  // needs validation to outrank the retained source. A lone native store has
+  // no competition and its cached rows only fill titles, so it keeps its
+  // no-reopen contract, as does a store holding misses only.
+  const readableStores = new Set();
+  // Per-store read outcomes: the ids this pass's read actually fetched, and
+  // whether the loop-start fingerprint survived that read. Cached rows may
+  // claim launch evidence only through the latter — a read that proved the
+  // store readable re-proved only the rows it fetched, not the rows a writer
+  // may have removed behind that fingerprint.
+  const passReads = new Map();
+  // A row this pass may treat as validated launch evidence: the store was
+  // read (or probed with an unchanged fingerprint), the row is validated,
+  // and a cached row also needs its store's fingerprint to have survived the
+  // read that put the store in readableStores.
+  const validatedRow = (sessionId, dbPath) => {
+    const selected = cache.get(dbPath);
+    if (!selected || !readableStores.has(dbPath) || !selected.validatedIds.has(sessionId)) return false;
+    const read = passReads.get(dbPath);
+    if (!read) return true;
+    // A row the pass actually read is its own evidence; a cached row needs the
+    // fingerprint to have survived a read that completed at least one lookup.
+    return read.freshIds.has(sessionId) || (read.stampCurrent && read.completed);
+  };
+  // Competition is real only against stores that exist: the unconditional
+  // data-root candidates are mostly paths that were never created, and a
+  // missing peer cannot supply a row, so it must not force a probe.
+  const stampedPeers = candidates.filter((candidate) => databaseStamp(candidate)).length;
+  const canOpenStore = (dbPath) => {
+    if (typeof sqlite?.DatabaseSync !== 'function') return false;
+    let db;
+    try {
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      try { db?.close(); } catch (_) { /* A failed read must not fail collection. */ }
+    }
+  };
   for (const dbPath of candidates) {
     const canReadTurn = canReadTurns(dbPath);
     const stamp = databaseStamp(dbPath);
+    currentStamps.set(dbPath, stamp);
     let cached = cache.get(dbPath);
     if (!stamp) {
       for (const id of sessionIds) {
@@ -277,6 +397,21 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     if (stamp && wanted.size > 0 && typeof sqlite?.DatabaseSync === 'function') {
       const read = readSummaries(dbPath, sqlite, wanted);
       if (read) {
+        readableStores.add(dbPath);
+        // The rows this read just fetched are their own evidence. Cached rows
+        // reuse the loop-start stamp, and a writer can commit between that
+        // stamp and this read — a successful read of a new session does not
+        // re-prove them. Re-check the fingerprint before cached rows may
+        // claim launch evidence this pass; a moved fingerprint revalidates
+        // them on the next pass. A read whose every lookup failed — a locked
+        // store can fail a query and still leave the fingerprint unchanged —
+        // re-proves nothing at all, so cached rows need at least one completed
+        // lookup (a hit or a definitive miss) behind the unchanged stamp.
+        passReads.set(dbPath, {
+          freshIds: new Set(read.summaries.keys()),
+          stampCurrent: databaseStamp(dbPath) === stamp,
+          completed: read.summaries.size + read.misses.size > 0
+        });
         for (const [id, row] of read.summaries) {
           cached.summaries.set(id, row);
           cached.validatedIds.add(id);
@@ -290,6 +425,23 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       }
     }
     cache.set(dbPath, cached);
+    // Every session already cached: the read above never opened the store. A
+    // store whose validated cached rows can still matter probes readability
+    // once: a T3-owned ACP store can re-establish t3 from them, and a store
+    // facing a second existing store needs validation to outrank the retained
+    // source. A lone native store has nothing to outrank and a store with
+    // misses only has nothing to re-prove — both keep their no-reopen
+    // contracts.
+    if (stamp && wanted.size === 0 && cached.validatedIds.size > 0
+      && (acpSummaryDbs.has(dbPath) || stampedPeers > 1)
+      && !readableStores.has(dbPath) && canOpenStore(dbPath)) {
+      // The probe only proves the store opens: a writer can commit between
+      // the loop-start stamp and the probe, so the cached rows the stamp
+      // vouched for may no longer exist behind it. A store whose fingerprint
+      // moved again is revalidated on the next pass; this pass keeps no
+      // launch evidence from it.
+      if (databaseStamp(dbPath) === stamp) readableStores.add(dbPath);
+    }
 
     for (const id of wanted) {
       if (stamp && !cached.validatedIds.has(id) && !cached.misses.has(id)) {
@@ -302,10 +454,24 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       const row = cached.summaries.get(sessionId);
       if (cached.misses.has(sessionId)) continue;
       if (!row) continue;
-      const validated = stamp && cached.validatedIds.has(sessionId);
-      // Pick activity independently of the title. A richer title, backup, or
-      // last-known row from an unreadable database never vouches for a turn.
-      if (validated && canReadTurn) {
+      // A validated row is one this pass could still read: the fingerprint is
+      // size and mtime, so an unchanged stamp alone re-proves nothing, and a
+      // pass that read a new session re-proves only the rows it read — a
+      // cached row also needs the fingerprint to have survived that read.
+      const validated = stamp && validatedRow(sessionId, dbPath);
+      // Record T3-owned directory evidence during the scan: the row was read
+      // and validated this pass, which is evidence in its own right even when
+      // title selection later picks another store or a retained source.
+      if (validated && acpSummaryDbs.has(dbPath)) acpEntrySessions.add(sessionId);
+      // Turn state splits from launch-entry evidence. The fingerprint already
+      // vouches that this cached row still describes the catalog bytes, so
+      // its finished-turn state and input timestamp stay usable even when the
+      // no-reopen contract skipped the readability probe this pass — losing
+      // them would drop turnEnded from a row already in Today, which the
+      // retained-turn projection cannot repair. Launch-entry evidence keeps
+      // the stronger check: only a store this pass actually read may claim
+      // the attribution.
+      if (stamp && cached.validatedIds.has(sessionId) && canReadTurn) {
         rememberTurn(turns, sessionId, readTurn(row));
       }
       const title = cleanTitle(row?.title) || cleanTitle(row?.preview) || cleanTitle(row?.agent_name);
@@ -360,10 +526,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       delete meta.projectId;
       delete meta.projectLabel;
     }
+    // A successful missing-row query can revoke a persisted override even
+    // on a cold cache. Check all candidate stores before deciding absence.
+    const confirmedMissing = !unresolved.has(sessionId) && candidates.some((dbPath) => cache.get(dbPath)?.misses.has(sessionId));
     if (!result.has(sessionId)) {
-      // A successful missing-row query can revoke a persisted override even
-      // on a cold cache. Check all candidate stores before deciding absence.
-      const confirmedMissing = !unresolved.has(sessionId) && candidates.some((dbPath) => cache.get(dbPath)?.misses.has(sessionId));
       const knownSummary = candidates.some((dbPath) => cache.get(dbPath)?.summaries.has(sessionId));
       if (confirmedMissing && (retained !== undefined || hasAnchoredProject || knownSummary)) {
         for (const dbPath of candidates) {
@@ -399,8 +565,14 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     } else if (previousT3Title && !nativeMeta?.title) {
       result.set(sessionId, { ...nativeMeta, catalogOnly: true, catalogTitle: null });
     }
-    if (ambiguous?.has(key) || (ownershipComplete && !match && (!previousT3Store || completedStores?.has(previousT3Store)))) {
-      result.set(sessionId, { catalogOnly: true, ...result.get(sessionId), t3ThreadRevoked: true });
+    const conflict = ambiguous?.has(key);
+    if (conflict || (ownershipComplete && !match && (!previousT3Store || completedStores?.has(previousT3Store)))) {
+      result.set(sessionId, {
+        catalogOnly: true,
+        ...result.get(sessionId),
+        t3ThreadRevoked: true,
+        ...(conflict ? { t3ThreadConflict: true } : {})
+      });
     }
     let contextReading = !match && !ambiguous?.has(key) ? cliReadings.get(sessionId) : undefined;
     if (match && Object.hasOwn(match, 'contextUsage')) {
@@ -421,6 +593,12 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       if (turn.inputAt) meta.lastUsedAt = new Date(turn.inputAt).toISOString();
     }
     if (meta && previous && Object.prototype.hasOwnProperty.call(previous, 'titleFallback')) meta.titleFallback = previous.titleFallback;
+    if (meta) {
+      const entrySource = Object.prototype.hasOwnProperty.call(meta, 'catalogTitleSource')
+        ? meta.catalogTitleSource : sourceFor(key);
+      const entryEvidence = entryEvidenceFor(sessionId, entrySource);
+      if (entryEvidence) meta.sessionEntryEvidence = entryEvidence;
+    }
     if (meta?.catalogTitle !== null) continue;
     context.deps?.invalidatedTitleKeys?.add(key);
     const oldTitle = previous?.catalogTitle || anchored;

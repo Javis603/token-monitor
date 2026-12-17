@@ -376,7 +376,9 @@ for (const [mode, start, label] of [
     assert.equal(usage.watchTriggersCollection, true);
     assert.equal(usage.intervalRequiresActivity, false);
     assert.equal(usage.weekStartsOn, local ? 0 : 1);
-    assert.equal(usage.dailySessionSyncEnabled, mode === 'client' || mode === 'host');
+    // Local opts into the daily-session detail without the sync week start;
+    // only iCloud keeps it off.
+    assert.equal(usage.dailySessionSyncEnabled, mode !== 'icloud');
     assert.equal(usage.dailyHistoryArchiveEnabled, false);
     assert.equal(usage.dailyHistoryArchiveWriteEnabled, undefined);
     assert.equal(Boolean(options.progressive), local);
@@ -419,7 +421,12 @@ test('the desktop collector delivers its device record to the configured destina
     assert.equal(record.deviceId, 'fixture');
     assert.equal(record.dailySessionPeriods, dailySessionPeriods);
     assert.equal(context.lastCollectedDevice.nativeRanges, nativeRanges);
-    assert.equal(Object.hasOwn(context.lastCollectedDevice, 'dailySessionPeriods'), false);
+    // The retained display record keeps the local daily session detail for
+    // the Trends entry split — local mode's record always did — while the
+    // destination record stays a separate, unstamped object.
+    assert.equal(Object.hasOwn(context.lastCollectedDevice, 'dailySessionPeriods'), true);
+    assert.notEqual(context.lastCollectedDevice, record);
+    assert.equal(record.receivedAt, undefined);
     if (mode === 'icloud') assert.equal(context.lastCollectedDevice.syncUploadIntervalMs, 0);
   }
 });

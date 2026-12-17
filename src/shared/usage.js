@@ -181,6 +181,64 @@ function applyT3ThreadId(target, source) {
   } else target.t3ThreadId = id;
 }
 
+// Launch-entry attribution: which surface started the session. The bounded set
+// grows with new entries; absence is "unknown" and never a literal value.
+const SESSION_ENTRY_T3 = 't3';
+const SESSION_ENTRY_CODEX_CLI = 'codex-cli';
+const SESSION_ENTRY_ANTIGRAVITY_CLI = 'antigravity-cli';
+const SESSION_ENTRY_VALUES = new Set([SESSION_ENTRY_T3, SESSION_ENTRY_CODEX_CLI, SESSION_ENTRY_ANTIGRAVITY_CLI]);
+// The native entry a client falls back to when the same evidence pass that
+// resolves T3 bindings read the T3 catalog and proved the session unbound.
+// Clients without a listed entry stay unattributed rather than guessing one.
+const NATIVE_SESSION_ENTRY_BY_CLIENT = Object.freeze({
+  codex: SESSION_ENTRY_CODEX_CLI,
+  antigravity: SESSION_ENTRY_ANTIGRAVITY_CLI
+});
+// Evidence states the metadata pass derives per session. Only a catalog that
+// was actually read this tick may claim `native`; failed or skipped reads are
+// `unavailable`, which never contradicts an attribution already held.
+const SESSION_ENTRY_EVIDENCE = Object.freeze({
+  verifiedT3: 'verified-t3',
+  native: 'native',
+  unavailable: 'unavailable'
+});
+
+function normalizeSessionEntry(value) {
+  return typeof value === 'string' && SESSION_ENTRY_VALUES.has(value) ? value : '';
+}
+
+// Pure evidence → entry mapping. `verified-t3` wins regardless of client;
+// `native` names the client's own entry only where one is defined. The lookup
+// must be an own-property check: a frozen object still inherits from
+// `Object.prototype`, so an inherited name like `constructor` would otherwise
+// return that constructor instead of "no entry defined".
+function sessionEntryForEvidence(evidence, client) {
+  if (evidence === SESSION_ENTRY_EVIDENCE.verifiedT3) return SESSION_ENTRY_T3;
+  if (evidence === SESSION_ENTRY_EVIDENCE.native) {
+    return Object.hasOwn(NATIVE_SESSION_ENTRY_BY_CLIENT, client) ? NATIVE_SESSION_ENTRY_BY_CLIENT[client] : '';
+  }
+  return '';
+}
+
+const conflictingSessionEntries = new WeakSet();
+function applySessionEntry(target, source) {
+  // A T3 attribution stands on the identity that proved it. When that identity
+  // conflicted across device sources, the entry goes with it — even when the
+  // sources agree on the entry value, since two agreeing claims cannot
+  // re-establish an identity that lost its own resolution.
+  if (conflictingT3Identities.has(target)) {
+    delete target.sessionEntry;
+    conflictingSessionEntries.add(target);
+    return;
+  }
+  const entry = normalizeSessionEntry(source.sessionEntry);
+  if (!entry || conflictingSessionEntries.has(target)) return;
+  if (target.sessionEntry && target.sessionEntry !== entry) {
+    delete target.sessionEntry;
+    conflictingSessionEntries.add(target);
+  } else target.sessionEntry = entry;
+}
+
 function applyParentLink(target, source) {
   const parentClient = normalizeClientName(source.parentClient ?? source.parent_client) || target.client;
   const parentSessionId = normalizeParentSessionId(source.parentSessionId ?? source.parent_session_id, target.sessionId, parentClient, target.client);
@@ -730,7 +788,9 @@ const sessionsWithLiveSource = new WeakSet();
 
 // `now` judges live-activity observations, which a future peer clock must not
 // set; it defaults to the wall clock.
-function mergeSession(target, source, now) {
+function mergeSession(target, source, now, conflictKeys, key) {
+  const wasConflicted = Boolean(conflictKeys)
+    && (conflictingT3Identities.has(target) || conflictingSessionEntries.has(target));
   mergeSessionModelComponents(target, source);
   const sourceTokens = Math.max(0, Math.round(asNumber(source.totalTokens)));
   target.totalTokens += sourceTokens;
@@ -830,6 +890,17 @@ function mergeSession(target, source, now) {
   if (!target.sessionKind && source.sessionKind) target.sessionKind = normalizeSessionKind(source.sessionKind);
   applyNativeSessionId(target, source);
   applyT3ThreadId(target, source);
+  applySessionEntry(target, source);
+  // A conflicting verified identity or entry is reportable state, not just an
+  // object-local marker: sequential merges rebuild rows and lose the marker,
+  // so a caller collecting conflict keys still sees the disagreement that
+  // survived into this row. Only a conflict this merge created is recorded —
+  // a marker left on a shared row by an earlier merge says nothing about the
+  // sources joined here.
+  if (conflictKeys && key && !wasConflicted
+    && (conflictingT3Identities.has(target) || conflictingSessionEntries.has(target))) {
+    conflictKeys.add(key);
+  }
   if (!target.parentSessionId && source.parentSessionId) {
     applyParentLink(target, source);
   }
@@ -859,12 +930,23 @@ function mergeSession(target, source, now) {
   return target;
 }
 
-function addSession(period, session, now) {
+function addSession(period, session, now, conflictKeys) {
   if (!session?.client || !session?.sessionId || isReasonixSyntheticSession(session)) return;
   const key = sessionKey(session.client, session.sessionId);
   if (isReasonixSyntheticSession(session, key)) return;
   if (!period.sessions[key]) period.sessions[key] = emptySession(session.client, session.sessionId);
-  mergeSession(period.sessions[key], session, now);
+  const target = period.sessions[key];
+  const wasConflicted = Boolean(conflictKeys)
+    && (conflictingT3Identities.has(target) || conflictingSessionEntries.has(target));
+  mergeSession(target, session, now, conflictKeys, key);
+  // A conflict this merge created leaves an object-local marker on the row.
+  // The marker must not ride a shared row into later merges — it would keep
+  // deleting entries there regardless of their sources — so the slot takes a
+  // clean clone of the merged (entry-less) state instead.
+  if (conflictKeys && !wasConflicted
+    && (conflictingT3Identities.has(target) || conflictingSessionEntries.has(target))) {
+    period.sessions[key] = cloneSessionForMerge(target);
+  }
 }
 
 function sessionFromRow(row) {
@@ -952,6 +1034,7 @@ function normalizeSession(input, fallbackKey) {
   session.sessionKind = normalizeSessionKind(input.sessionKind || input.session_kind);
   applyNativeSessionId(session, input);
   applyT3ThreadId(session, input);
+  applySessionEntry(session, input);
   applyParentLink(session, input);
   if (client === 'codex' && input.usageSource === 'codex-dots-local') {
     session.usageSource = 'codex-dots-local';
@@ -1977,7 +2060,7 @@ function aggregateHistory(devices, options = {}) {
 // Adds every numeric field and nested map of `source` into `target` (an
 // emptyPeriod()-shaped object). Shared by device aggregation and the WSL merge so
 // the two never diverge on which period fields exist.
-function addPeriodInto(target, source, copyNormalizedSessions = false) {
+function addPeriodInto(target, source, copyNormalizedSessions = false, conflictKeys = null) {
   target.capabilities.tokenComponents = target.capabilities.tokenComponents === true
     && source.capabilities?.tokenComponents === true;
   target.capabilities.throughput = target.capabilities.throughput === true
@@ -2037,9 +2120,15 @@ function addPeriodInto(target, source, copyNormalizedSessions = false) {
     for (const [key, session] of Object.entries(source.sessions)) {
       const existing = target.sessions[key];
       if (existing) {
-        mergeSession(existing, session);
+        const wasConflicted = Boolean(conflictKeys)
+          && (conflictingT3Identities.has(existing) || conflictingSessionEntries.has(existing));
+        mergeSession(existing, session, undefined, conflictKeys, key);
+        if (conflictKeys && !wasConflicted
+          && (conflictingT3Identities.has(existing) || conflictingSessionEntries.has(existing))) {
+          target.sessions[key] = cloneSessionForMerge(existing);
+        }
       } else if (session.liveActivity) {
-        addSession(target, session);
+        addSession(target, session, undefined, conflictKeys);
       } else {
         const copy = cloneSessionForMerge(session);
         if (session.promptCache) copy.promptCache = { ...session.promptCache };
@@ -2047,7 +2136,7 @@ function addPeriodInto(target, source, copyNormalizedSessions = false) {
       }
     }
   } else {
-    for (const session of Object.values(source.sessions)) addSession(target, session);
+    for (const session of Object.values(source.sessions)) addSession(target, session, undefined, conflictKeys);
   }
   return target;
 }
@@ -2055,9 +2144,21 @@ function addPeriodInto(target, source, copyNormalizedSessions = false) {
 // Returns a fresh period that is the sum of all non-null arguments. Inputs are
 // normalized first so partial shapes (e.g. a WSL bundle period) are safe.
 function mergePeriods(...periods) {
+  return mergePeriodsInto(null, periods);
+}
+
+// Same merge, recording every session key whose merged row ended up with a
+// conflicting verified identity or entry. Sequential per-source merges rebuild
+// rows and lose the object-local conflict marker, so callers that must remember
+// a disagreement — the WSL fold and the host overlay — collect the keys here.
+function mergePeriodsRecordingConflicts(conflictKeys, ...periods) {
+  return mergePeriodsInto(conflictKeys, periods);
+}
+
+function mergePeriodsInto(conflictKeys, periods) {
   const target = emptyPeriod();
   for (const period of periods) {
-    if (period) addPeriodInto(target, normalizePeriod(period));
+    if (period) addPeriodInto(target, normalizePeriod(period), false, conflictKeys);
   }
   return target;
 }
@@ -2352,7 +2453,7 @@ function normalizedOverlayChangesMerge(period) {
 // (WSL, Codex local ledger). The anchor's own session records are never reused
 // as the published summary: a delta has already re-shelled them, and a full
 // scan detaches here. The extra side is the only one passed through normalizePeriod.
-function mergeNormalizedPeriods(base, extra) {
+function mergeNormalizedPeriods(base, extra, conflictKeys = null) {
   if (!base || typeof base !== 'object') return mergePeriods(extra);
   const target = adoptNormalizedPeriod(base);
   // A delta result already re-shelled untouched sessions away from the anchor.
@@ -2386,7 +2487,7 @@ function mergeNormalizedPeriods(base, extra) {
         const key = sessionKey(session.client, session.sessionId);
         if (key && target.sessions[key]) target.sessions[key] = cloneSessionForMerge(target.sessions[key]);
       }
-      addPeriodInto(target, normalizedExtra);
+      addPeriodInto(target, normalizedExtra, false, conflictKeys);
     }
   }
   shelledPeriods.add(target);
@@ -2442,6 +2543,7 @@ function deltaValue(base, fresh, anchor, key) {
   if (key === 'promptCache') return fresh === undefined ? base : normalizePromptCache(fresh);
   if (key === 'latestModel') return fresh === undefined ? base : fresh;
   if (key === 'reasoningEffort') return fresh === undefined ? base : normalizeReasoningEffort(fresh);
+  if (key === 'sessionEntry') return fresh === SESSION_ENTRY_T3 ? fresh : (base ?? fresh);
   if (key === 'tokenComponents') {
     // A warm tick may introduce aggregate-only fallback data. Boolean
     // provenance is not arithmetically subtractable, so retain exactness only
@@ -2517,6 +2619,7 @@ function deltaValue(base, fresh, anchor, key) {
       delete result.parentSessionId;
       delete result.parentClient;
       delete result.t3ParentLink;
+      if (result.sessionEntry === undefined) delete result.sessionEntry;
       applyParentLink(result, base?.parentSessionId ? base : fresh || {});
       const freshModelAt = timestampMs(fresh?.lastUsedAt);
       const retainedModelAt = timestampMs(base?.lastUsedAt);
@@ -2546,6 +2649,12 @@ function deltaValue(base, fresh, anchor, key) {
 module.exports = {
   PERIODS,
   UNATTRIBUTED_USAGE_CLIENT,
+  SESSION_ENTRY_T3,
+  SESSION_ENTRY_CODEX_CLI,
+  SESSION_ENTRY_ANTIGRAVITY_CLI,
+  SESSION_ENTRY_VALUES,
+  SESSION_ENTRY_EVIDENCE,
+  NATIVE_SESSION_ENTRY_BY_CLIENT,
   addPeriodInto,
   isPeriodExpired,
   aggregateDevices,
@@ -2562,13 +2671,16 @@ module.exports = {
   mergeNormalizedPeriods,
   mergeSyncDeviceRecord,
   mergePeriods,
+  mergePeriodsRecordingConflicts,
   normalizeClientName,
   normalizeModelName,
   normalizeModelNameForClient,
   normalizeLatestModel,
   normalizeDeviceRecord,
   normalizePeriod,
+  normalizeSessionEntry,
   projectRollupFromSessions,
+  sessionEntryForEvidence,
   stripSessionTextFromDeviceRecord,
   stripSessionTextFromPeriod
 };
