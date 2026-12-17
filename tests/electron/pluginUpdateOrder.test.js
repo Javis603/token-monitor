@@ -65,11 +65,13 @@ function fixture(t, { pendingMount = false, onUpdate = () => {}, variant } = {})
       unmount: node => host.unmount(node) } });
   // Use the production App wrapper, including its refreshContext/composition order.
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const node = espree.parse(source, { ecmaVersion: 'latest' }).body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'render');
+  const appFunctions = espree.parse(source, { ecmaVersion: 'latest' }).body
+    .filter(node => node.type === 'FunctionDeclaration' && ['render', 'renderMainPluginContent'].includes(node.id.name));
   const context = vm.createContext({ state, els: { homePanel: native }, pluginViewHost: host, pluginContent: content,
+    homePluginContentNeedsRestore: false,
     renderAppContent() {}, visibleStatsSurface: () => 'main', isSettingsPanelOpen: () => false,
     isRendererWindowHidden: () => false, openViewFromTray() {} });
-  vm.runInContext(source.slice(node.start, node.end), context);
+  vm.runInContext(appFunctions.map(node => source.slice(node.start, node.end)).join('\n'), context);
   t.after(async () => {
     autoFinish = true; mountGate.resolve();
     for (const call of calls) call.gate.resolve();
