@@ -282,6 +282,17 @@ test('a HERMES_HOME inside ~/.hermes reads the shared login from ~/.hermes', asy
   });
   assert.equal(row.status, 'ok');
   assert.equal(server.calls[0].init.headers.Authorization, `Bearer ${TOKEN}`);
+
+  // A symlink into ~/.hermes is inside it; a sibling folder named `..work` is too.
+  const link = path.join(userHome, 'work-link');
+  fs.symlinkSync(work, link, 'junction');
+  fs.mkdirSync(path.join(userHome, '.hermes', '..work'));
+  for (const home of [link, path.join(userHome, '.hermes', '..work')]) {
+    const viaHome = await fetchHermesLimits({}, {
+      env: { HERMES_HOME: home }, homeDir: userHome, platform: 'darwin', now: () => NOW, fetch: portal(windowAccount).fetch
+    });
+    assert.equal(viaHome.status, 'ok', home);
+  }
 });
 
 test('a malformed auth file is unavailable rather than signed out', async () => {

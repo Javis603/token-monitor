@@ -125,10 +125,15 @@ function nousStateFromStore(store) {
 // Hermes's get_default_hermes_root(): its native home (`~/.hermes`, or `%LOCALAPPDATA%\hermes`
 // on Windows), which also holds any HERMES_HOME nested inside it; otherwise a custom
 // `<root>/profiles/<name>` maps to `<root>`, and any other HERMES_HOME is its own root.
-/** @param {string} home @param {string} nativeHome */
-function hermesRootOf(home, nativeHome) {
-  const relative = path.relative(path.resolve(nativeHome), path.resolve(home));
-  if (!relative.startsWith('..') && !path.isAbsolute(relative)) return nativeHome;
+/** @param {string} home @param {string} nativeHome @param {(file: string) => string} realpath */
+function hermesRootOf(home, nativeHome, realpath) {
+  // Like Hermes's Path.resolve(), follow symlinks where the path exists.
+  const resolved = (/** @type {string} */ file) => {
+    try { return realpath(file); } catch (_) { return path.resolve(file); }
+  };
+  const relative = path.relative(resolved(nativeHome), resolved(home));
+  const outside = relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+  if (!outside) return nativeHome;
   return path.basename(path.dirname(home)) === 'profiles' ? path.dirname(path.dirname(home)) : home;
 }
 
@@ -136,15 +141,15 @@ function hermesRootOf(home, nativeHome) {
 // shared Nous copy. A HERMES_HOME falls back to its root. Without HERMES_HOME, Hermes on Windows
 // signs in to the native root even before any `state.db` exists, so that root comes before the
 // usage home.
-/** @param {{ env: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform, existsSync: (file: string) => boolean }} options */
-function hermesAuthHomes({ env, homeDir, platform = process.platform, existsSync }) {
+/** @param {{ env: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform, existsSync: (file: string) => boolean, realpath: (file: string) => string }} options */
+function hermesAuthHomes({ env, homeDir, platform = process.platform, existsSync, realpath }) {
   const userHome = homeDir || os.homedir();
   const nativeHome = platform === 'win32'
     ? path.join(env.LOCALAPPDATA || path.join(userHome, 'AppData', 'Local'), 'hermes')
     : path.join(userHome, '.hermes');
   const home = resolveHermesHome({ env, homeDir, platform, existsSync });
   if (String(env.HERMES_HOME || '').trim()) {
-    const root = hermesRootOf(home, nativeHome);
+    const root = hermesRootOf(home, nativeHome, realpath);
     return { homes: [...new Set([home, root])], roots: [root] };
   }
   const homes = [...new Set(platform === 'win32' ? [nativeHome, home] : [home])];
@@ -237,7 +242,9 @@ function preferredNousState(own, shared) {
 function readHermesCredential(deps = {}) {
   const env = deps.env || process.env;
   const fileSystem = deps.fs || fs;
-  const { homes, roots } = hermesAuthHomes({ env, homeDir: deps.homeDir, platform: deps.platform, existsSync: fileSystem.existsSync });
+  const { homes, roots } = hermesAuthHomes({
+    env, homeDir: deps.homeDir, platform: deps.platform, existsSync: fileSystem.existsSync, realpath: fileSystem.realpathSync
+  });
   let own = null;
   for (const home of homes) {
     own = nousStateFromStore(readAuthJson(path.join(home, 'auth.json'), fileSystem));
