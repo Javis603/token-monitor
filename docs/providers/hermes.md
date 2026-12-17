@@ -19,6 +19,8 @@ Token Monitor stores no Hermes credential and runs no login. It reads `auth.json
 
 A guest login (`auth_method: "anonymous"`) has no account and reads as not configured.
 
+Hermes also copies every sign-in and token renewal to `shared/nous_auth.json` under the Hermes root (or `HERMES_SHARED_AUTH_DIR`), so its profiles can share one login. The reader applies Hermes's own adoption rule to that copy. It replaces the stored login only for the same account (JWT `sub`) and only when the copy was issued later (JWT `iat`, then `obtained_at`), using a same-account `renewal` entry first. A different account never replaces the stored login. When no home has a Nous login, the shared account is used, because plan limits belong to the account, not the profile. A guest copy is ignored, and an unreadable copy counts as absent.
+
 The provider sends only the access token Hermes already minted. Nous Portal refresh tokens are single-use, and reusing one revokes the whole Hermes session, so this reader must never refresh or write the auth file. A token within 60 seconds of `expires_at` (or of its JWT `exp` when no stored expiry exists) reports `unauthorized` without a request. An inference call renews it, as does a running Hermes gateway or dashboard whose keepalive is enabled; `hermes --version` does not.
 
 The bearer goes only to `https://portal.nousresearch.com`. A stored `portal_base_url` naming any other origin is ignored, because an auth file is not trusted to redirect the token.

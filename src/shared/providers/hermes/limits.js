@@ -138,6 +138,84 @@ function hermesAuthHomes({ env, homeDir, platform = process.platform, existsSync
 }
 
 /**
+ * @param {string} file @param {typeof fs} fileSystem
+ * @returns {unknown} the parsed file, or undefined when it does not exist
+ */
+function readAuthJson(file, fileSystem) {
+  let source;
+  try {
+    source = readRegularFileNoFollow(file, {
+      fs: fileSystem,
+      description: 'Hermes auth file',
+      encoding: 'utf8',
+      maxBytes: HERMES_AUTH_FILE_MAX_BYTES
+    });
+  } catch (error) {
+    if (/** @type {any} */ (error)?.code === 'ENOENT') return undefined;
+    throw error;
+  }
+  try {
+    return JSON.parse(String(source));
+  } catch (_) {
+    throw errorWithStatus('unavailable', 'Hermes auth file is not valid JSON');
+  }
+}
+
+/** @param {Record<string, any>} state */
+function accountSubject(state) {
+  return state.auth_method === 'anonymous' ? '' : nonblank(jwtClaims(nonblank(state.access_token)).sub);
+}
+
+// Hermes's oauth_pair_order: 1 when `a` holds the later-issued token (JWT `iat`, then
+// `obtained_at`), -1 or 0 otherwise, null when neither stamp orders them.
+/** @param {Record<string, any>} a @param {Record<string, any>} b */
+function issueOrder(a, b) {
+  for (const stamp of [
+    (/** @type {Record<string, any>} */ state) => jwtClaims(nonblank(state.access_token)).iat,
+    (/** @type {Record<string, any>} */ state) => Date.parse(nonblank(state.obtained_at)) / 1000
+  ]) {
+    const left = stamp(a);
+    const right = stamp(b);
+    if (finiteNumber(left) && finiteNumber(right) && left !== right) return Math.sign(left - right);
+  }
+  return null;
+}
+
+// Hermes copies each sign-in and token renewal to `<root>/shared/nous_auth.json` (or
+// HERMES_SHARED_AUTH_DIR) so its profiles can share one Nous login. The copy is best-effort:
+// a missing, unreadable or malformed one is simply absent, as in Hermes.
+/** @param {string[]} homes @param {NodeJS.ProcessEnv} env @param {typeof fs} fileSystem */
+function readSharedNousState(homes, env, fileSystem) {
+  const override = String(env.HERMES_SHARED_AUTH_DIR || '').trim();
+  const dirs = override ? [override.replace(/^~(?=$|[\\/])/, os.homedir())]
+    : homes.filter(home => path.basename(path.dirname(home)) !== 'profiles').map(home => path.join(home, 'shared'));
+  for (const dir of dirs) {
+    try {
+      const shared = readAuthJson(path.join(dir, 'nous_auth.json'), fileSystem);
+      if (isRecord(shared) && (nonblank(shared.access_token) || shared.auth_method === 'anonymous')) return shared;
+    } catch (_) {}
+  }
+  return null;
+}
+
+// Hermes's _merge_shared_nous_oauth_state: a profile adopts the shared copy only for its own
+// account and only when that copy was issued later; profiles signed in as different accounts stay
+// apart. A home with no Nous login reads the shared account, since plan limits belong to the
+// account rather than the profile. Only the access token is used, so no single-use refresh token
+// is ever spent.
+/** @param {Record<string, any> | null} own @param {Record<string, any> | null} shared */
+function preferredNousState(own, shared) {
+  if (!shared) return own;
+  if (!own) return shared;
+  if (own.auth_method === 'anonymous') return own;
+  const subject = accountSubject(own);
+  if (!subject) return own;
+  const renewal = isRecord(shared.renewal) ? shared.renewal : null;
+  const candidate = renewal && accountSubject(renewal) === subject ? renewal : shared;
+  return accountSubject(candidate) === subject && issueOrder(candidate, own) === 1 ? candidate : own;
+}
+
+/**
  * The Nous Portal login Hermes stored, or why there is none to use. Like Hermes, the first home
  * holding a Nous login wins, so a profile's own login is authoritative over its root's.
  * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform, fs?: typeof fs, now?: () => number }} [deps]
@@ -146,29 +224,13 @@ function hermesAuthHomes({ env, homeDir, platform = process.platform, existsSync
 function readHermesCredential(deps = {}) {
   const env = deps.env || process.env;
   const fileSystem = deps.fs || fs;
-  let state = null;
-  for (const home of hermesAuthHomes({ env, homeDir: deps.homeDir, platform: deps.platform, existsSync: fileSystem.existsSync })) {
-    let source;
-    try {
-      source = readRegularFileNoFollow(path.join(home, 'auth.json'), {
-        fs: fileSystem,
-        description: 'Hermes auth file',
-        encoding: 'utf8',
-        maxBytes: HERMES_AUTH_FILE_MAX_BYTES
-      });
-    } catch (error) {
-      if (/** @type {any} */ (error)?.code === 'ENOENT') continue;
-      throw error;
-    }
-    let store;
-    try {
-      store = JSON.parse(String(source));
-    } catch (_) {
-      throw errorWithStatus('unavailable', 'Hermes auth file is not valid JSON');
-    }
-    state = nousStateFromStore(store);
-    if (state) break;
+  const homes = hermesAuthHomes({ env, homeDir: deps.homeDir, platform: deps.platform, existsSync: fileSystem.existsSync });
+  let own = null;
+  for (const home of homes) {
+    own = nousStateFromStore(readAuthJson(path.join(home, 'auth.json'), fileSystem));
+    if (own) break;
   }
+  const state = preferredNousState(own, readSharedNousState(homes, env, fileSystem));
   // A guest login carries no Nous account, so it has no plan to read.
   if (!state || state.auth_method === 'anonymous') return { status: 'notConfigured' };
   const token = nonblank(state.access_token);

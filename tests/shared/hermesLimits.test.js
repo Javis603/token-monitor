@@ -246,6 +246,30 @@ test('on Windows the native root login is read first, even before Hermes creates
   assert.equal(server.calls.length, 1);
 });
 
+test('the shared Nous copy fills in a missing login and renews the same account only', async () => {
+  const issued = (sub, hours) => jwt({ sub, org_id: 'org-1', iat: (NOW + hours * HOUR) / 1000, exp: (NOW + (hours + 1) * HOUR) / 1000 });
+  const login = (token, expiresInHours) => ({ access_token: token, refresh_token: 'r', expires_at: new Date(NOW + expiresInHours * HOUR).toISOString() });
+  const stale = issued('user-1', -2);
+  const fresh = issued('user-1', 0);
+  const other = issued('user-9', 0);
+  const bearer = async (own, shared) => {
+    const root = hermesHome(own);
+    fs.mkdirSync(path.join(root, 'shared'));
+    fs.writeFileSync(path.join(root, 'shared', 'nous_auth.json'), JSON.stringify(shared));
+    const server = portal(windowAccount);
+    const row = await fetchHermesLimits({}, { env: { HERMES_HOME: root }, now: () => NOW, fetch: server.fetch });
+    return server.calls[0]?.init.headers.Authorization.slice('Bearer '.length) ?? row.status;
+  };
+  // A login made in another profile only.
+  assert.equal(await bearer({ version: 1, providers: {} }, login(fresh, 1)), fresh);
+  // A sibling profile renewed this account; Hermes adopts the later-issued token.
+  assert.equal(await bearer({ providers: { nous: login(stale, -1) } }, login(fresh, 1)), fresh);
+  assert.equal(await bearer({ providers: { nous: login(stale, -1) } }, { ...login(other, 1), renewal: login(fresh, 1) }), fresh);
+  // Another account, or a guest, never stands in for this home's own login.
+  assert.equal(await bearer({ providers: { nous: login(stale, -1) } }, login(other, 1)), 'unauthorized');
+  assert.equal(await bearer(undefined, { auth_method: 'anonymous', anon_token: 'anon_1' }), 'notConfigured');
+});
+
 test('a malformed auth file is unavailable rather than signed out', async () => {
   const home = hermesHome();
   fs.writeFileSync(path.join(home, 'auth.json'), '{not json');
