@@ -244,6 +244,18 @@ test('on Windows the native root login is read first, even before Hermes creates
   });
   assert.equal(row.status, 'ok');
   assert.equal(server.calls.length, 1);
+
+  // A guest shared copy in the native root does not hide the shared login under ~/.hermes.
+  const guestHome = hermesHome();
+  const guestLocal = path.join(guestHome, 'AppData', 'Local');
+  fs.mkdirSync(path.join(guestLocal, 'hermes', 'shared'), { recursive: true });
+  fs.writeFileSync(path.join(guestLocal, 'hermes', 'shared', 'nous_auth.json'), JSON.stringify({ auth_method: 'anonymous', anon_token: 'anon_1' }));
+  fs.mkdirSync(path.join(guestHome, '.hermes', 'shared'), { recursive: true });
+  fs.writeFileSync(path.join(guestHome, '.hermes', 'shared', 'nous_auth.json'), JSON.stringify(nousStore().providers.nous));
+  const viaShared = await fetchHermesLimits({}, {
+    env: { LOCALAPPDATA: guestLocal }, homeDir: guestHome, platform: 'win32', now: () => NOW, fetch: portal(windowAccount).fetch
+  });
+  assert.equal(viaShared.status, 'ok');
 });
 
 test('the shared Nous copy fills in a missing login and renews the same account only', async () => {

@@ -217,7 +217,8 @@ function readSharedNousState({ roots, userHome }, env, fileSystem) {
   for (const dir of dirs) {
     try {
       const shared = readAuthJson(path.join(dir, 'nous_auth.json'), fileSystem);
-      if (isRecord(shared) && (nonblank(shared.access_token) || shared.auth_method === 'anonymous')) return shared;
+      // A guest copy has no account to read, so it never hides a later root's login.
+      if (isRecord(shared) && nonblank(shared.access_token) && shared.auth_method !== 'anonymous') return shared;
     } catch (_) {}
   }
   return null;
