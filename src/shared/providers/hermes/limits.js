@@ -104,20 +104,27 @@ function selectPoolEntry(entries) {
   return best;
 }
 
+// A guest login holds an `anon_token` rather than an access token, but it is still this home's
+// Nous login: it must not let a profile fall through to its root's account.
+/** @param {unknown} state @returns {state is Record<string, any>} */
+function isNousLogin(state) {
+  return isRecord(state) && (Boolean(nonblank(state.access_token)) || state.auth_method === 'anonymous');
+}
+
 /** @param {unknown} store @returns {Record<string, any> | null} */
 function nousStateFromStore(store) {
   if (!isRecord(store)) return null;
   const providerState = isRecord(store.providers) ? store.providers.nous : null;
-  if (isRecord(providerState) && nonblank(providerState.access_token)) return providerState;
+  if (isNousLogin(providerState)) return providerState;
   // Hermes's pre-`providers` layout.
   const legacy = isRecord(store.systems) ? store.systems.nous_portal : null;
-  if (isRecord(legacy) && nonblank(legacy.access_token)) return legacy;
+  if (isNousLogin(legacy)) return legacy;
   return selectPoolEntry(isRecord(store.credential_pool) ? store.credential_pool.nous : null);
 }
 
 // Where Hermes keeps the auth.json files it reads, most specific first. A profile home falls back
-// to its root, and Windows falls back to the native `%LOCALAPPDATA%\hermes` root, which Hermes
-// writes at sign-in before any `state.db` exists for `resolveHermesHome()` to find.
+// to its root. Without HERMES_HOME, Hermes on Windows signs in to the native `%LOCALAPPDATA%\hermes`
+// root even before any `state.db` exists, so that root comes before the usage home.
 /** @param {{ env: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform, existsSync: (file: string) => boolean }} options */
 function hermesAuthHomes({ env, homeDir, platform = process.platform, existsSync }) {
   const home = resolveHermesHome({ env, homeDir, platform, existsSync });
@@ -125,7 +132,7 @@ function hermesAuthHomes({ env, homeDir, platform = process.platform, existsSync
   if (String(env.HERMES_HOME || '').trim()) {
     if (path.basename(path.dirname(home)) === 'profiles') homes.push(path.dirname(path.dirname(home)));
   } else if (platform === 'win32') {
-    homes.push(path.join(env.LOCALAPPDATA || path.join(homeDir || os.homedir(), 'AppData', 'Local'), 'hermes'));
+    homes.unshift(path.join(env.LOCALAPPDATA || path.join(homeDir || os.homedir(), 'AppData', 'Local'), 'hermes'));
   }
   return [...new Set(homes)];
 }

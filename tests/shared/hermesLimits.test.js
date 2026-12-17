@@ -220,10 +220,21 @@ test('a profile without its own Nous login reads the root login, and its own log
   const explicit = portal(windowAccount);
   await fetchHermesLimits({}, { env: { HERMES_HOME: profile }, now: () => NOW, fetch: explicit.fetch });
   assert.equal(explicit.calls[0].init.headers.Authorization, `Bearer ${own}`);
+
+  fs.writeFileSync(path.join(profile, 'auth.json'), JSON.stringify({
+    version: 1, providers: { nous: { auth_method: 'anonymous', anon_token: 'guest-token' } }
+  }));
+  const guest = portal(windowAccount);
+  const guestRow = await fetchHermesLimits({}, { env: { HERMES_HOME: profile }, now: () => NOW, fetch: guest.fetch });
+  assert.equal(guestRow.status, 'notConfigured');
+  assert.equal(guest.calls.length, 0);
 });
 
-test('on Windows a login in the native root is read before Hermes creates state.db', async () => {
+test('on Windows the native root login is read first, even before Hermes creates state.db', async () => {
   const userHome = hermesHome();
+  // A stale login left in ~/.hermes must not shadow the native one.
+  fs.mkdirSync(path.join(userHome, '.hermes'));
+  fs.writeFileSync(path.join(userHome, '.hermes', 'auth.json'), JSON.stringify(nousStore({ expires_at: new Date(NOW - HOUR).toISOString() })));
   const localAppData = path.join(userHome, 'AppData', 'Local');
   fs.mkdirSync(path.join(localAppData, 'hermes'), { recursive: true });
   fs.writeFileSync(path.join(localAppData, 'hermes', 'auth.json'), JSON.stringify(nousStore()));
