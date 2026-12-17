@@ -9,9 +9,15 @@ const path = require('node:path');
 const { hashKey } = require('../../src/shared/hashKey');
 const {
   HERMES_PORTAL_URL,
-  fetchHermesLimits,
+  fetchHermesLimits: fetchHermesRows,
   parseHermesGauges
 } = require('../../src/shared/providers/hermes/limits');
+
+// A healthy reading also carries removal markers; most tests only need the reading itself.
+const fetchHermesLimits = async (...args) => {
+  const result = await fetchHermesRows(...args);
+  return Array.isArray(result) ? result[0] : result;
+};
 
 // Account bodies follow the `/api/oauth/account` fields Hermes Agent reads
 // (hermes_cli/nous_account.py, agent/account_usage_nous.py); values are invented.
@@ -322,6 +328,28 @@ test('a HERMES_HOME inside ~/.hermes reads the shared login from ~/.hermes', asy
   const linked = portal(windowAccount);
   await fetchHermesLimits({}, { env: { HERMES_HOME: inner }, homeDir: userHome, platform: 'darwin', now: () => NOW, fetch: linked.fetch });
   assert.equal(linked.calls[0].init.headers.Authorization, `Bearer ${own}`);
+});
+
+test('a healthy reading retires the signed-out placeholder and accounts this device read before', async () => {
+  const home = hermesHome(nousStore());
+  const current = hashKey('hermes', 'user-1', 'org-1');
+  const previousLimits = { providers: [
+    { provider: 'hermes', status: 'notConfigured' },
+    { provider: 'hermes', accountKey: current, status: 'ok' },
+    { provider: 'hermes', accountKey: 'sha256:old-account', status: 'ok' },
+    { provider: 'kiro', accountKey: 'sha256:other-provider', status: 'ok' }
+  ] };
+  const rows = await fetchHermesRows({ previousLimits }, { env: { HERMES_HOME: home }, now: () => NOW, fetch: portal(windowAccount).fetch });
+  assert.equal(rows[0].accountKey, current);
+  assert.deepEqual(rows.slice(1), [
+    { provider: 'hermes', removed: true },
+    { provider: 'hermes', accountKey: 'sha256:old-account', removed: true }
+  ]);
+  // A credential probe or a failed reading retires nothing.
+  const probe = await fetchHermesRows({ previousLimits }, { env: { HERMES_HOME: home }, now: () => NOW, probe: true, fetch: portal(windowAccount).fetch });
+  assert.equal(Array.isArray(probe), false);
+  const failed = await fetchHermesRows({ previousLimits }, { env: { HERMES_HOME: home }, now: () => NOW, fetch: portal({}, 503).fetch });
+  assert.equal(Array.isArray(failed), false);
 });
 
 test('a malformed auth file is unavailable rather than signed out', async () => {

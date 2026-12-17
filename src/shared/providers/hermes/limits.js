@@ -372,11 +372,11 @@ function hermesAccountKey(token, body) {
 }
 
 /**
- * @param {Record<string, unknown>} [_options]
- * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, fs?: typeof fs, now?: () => number,
+ * @param {Record<string, unknown>} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, fs?: typeof fs, now?: () => number, probe?: boolean,
  *   platform?: NodeJS.Platform, fetch?: typeof fetch, signal?: AbortSignal, hermesFetchTimeoutMs?: number }} [deps]
  */
-async function fetchHermesLimits(_options = {}, deps = {}) {
+async function fetchHermesLimits(options = {}, deps = {}) {
   const nowMs = (deps.now || Date.now)();
   const base = { provider: 'hermes', source: 'oauth', updatedAt: new Date(nowMs).toISOString(), windows: [] };
   try {
@@ -393,12 +393,20 @@ async function fetchHermesLimits(_options = {}, deps = {}) {
       return response.json();
     }, { signal: deps.signal, deadlineMs: deps.hermesFetchTimeoutMs || HERMES_FETCH_TIMEOUT_MS });
     const account = parseHermesAccount(body, nowMs);
-    return normalizeLimitProvider({
+    const row = normalizeLimitProvider({
       ...base,
       ...account,
       accountKey: hermesAccountKey(credential.token, body),
       status: account.windows.length ? 'ok' : 'unavailable'
     });
+    if (deps.probe === true || row?.status !== 'ok') return row;
+    // This device reads one Hermes login at a time, so a healthy reading replaces the signed-out
+    // placeholder and any account this device read before (as Hark does); the runtime would
+    // otherwise keep them beside the current account.
+    const previous = (/** @type {{ previousLimits?: { providers?: any[] } }} */ (options).previousLimits?.providers || [])
+      .filter(entry => entry?.provider === 'hermes' && entry.accountKey && entry.accountKey !== row.accountKey);
+    return [row, { provider: 'hermes', removed: true },
+      ...previous.map(entry => ({ provider: 'hermes', accountKey: entry.accountKey, removed: true }))];
   } catch (error) {
     if (deps.signal?.aborted) throw error;
     return normalizeLimitProvider({ ...base, status: providerStatusFromError(error) });

@@ -25,7 +25,7 @@ The provider sends only the access token Hermes already minted. Nous Portal refr
 
 The bearer goes only to `https://portal.nousresearch.com`. A stored `portal_base_url` naming any other origin is ignored, because an auth file is not trusted to redirect the token.
 
-The account key hashes the token's `sub` and `org_id` claims. Those claims stay the same when Hermes rotates the token each hour, so the key is portable across devices.
+The account key hashes the token's `sub` and `org_id` claims. Those claims stay the same when Hermes rotates the token each hour, so the key is portable across devices. A device reads one Hermes login at a time, so a healthy reading retires the signed-out placeholder and any other account this device read before. A failed reading or a credential probe retires nothing.
 
 ## Parsing
 
