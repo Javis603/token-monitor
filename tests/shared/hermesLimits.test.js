@@ -301,6 +301,12 @@ test('a HERMES_HOME inside ~/.hermes reads the shared login from ~/.hermes', asy
   fs.writeFileSync(path.join(elsewhere, 'shared', 'nous_auth.json'), JSON.stringify(nousStore({ access_token: own }).providers.nous));
   const inner = path.join(userHome, '.hermes', 'elsewhere');
   fs.symlinkSync(elsewhere, inner, 'junction');
+  // A literal `~` in HERMES_HOME means the user's home, as Hermes expands it.
+  const tilde = await fetchHermesLimits({}, {
+    env: { HERMES_HOME: '~/.hermes/work' }, homeDir: userHome, platform: 'darwin', now: () => NOW, fetch: portal(windowAccount).fetch
+  });
+  assert.equal(tilde.status, 'ok');
+
   const linked = portal(windowAccount);
   await fetchHermesLimits({}, { env: { HERMES_HOME: inner }, homeDir: userHome, platform: 'darwin', now: () => NOW, fetch: linked.fetch });
   assert.equal(linked.calls[0].init.headers.Authorization, `Bearer ${own}`);
