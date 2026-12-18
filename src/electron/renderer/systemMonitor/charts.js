@@ -1,6 +1,30 @@
+// @ts-check
 'use strict';
 
-window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history, state}) {
+// Shared by the System monitor scripts, which load as classic scripts.
+/**
+ * A reading arrives over IPC or from the Hub; any measured field may be missing.
+ * @typedef {{deviceId:string, at:number, total:number, ram:number, [field:string]:any}} SystemReading
+ * @typedef {{pid:number, name:string, icon?:string, value:number}} SystemTask
+ * @typedef {{local:SystemReading, remote:SystemReading[], history:SystemReading[],
+ *   top:Record<string,SystemTask[]>, sensors?:Record<string,any>|null, generation:number,
+ *   failed:boolean, share:boolean, connected:boolean, processes?:any[], revision?:number,
+ *   icons?:{pid:number, name:string, start?:number, icon?:string}[]}} SystemSnapshot
+ * Label, reading field, colour and icon path, then a rate's second field and
+ * the captions of both directions.
+ * @typedef {[label:string, field:string, color:string, path:string, second?:string, primary?:string, secondary?:string]} SystemMetric
+ * @typedef {<K extends keyof HTMLElementTagNameMap>(tag:K, cls:string, text?:string|number|null) => HTMLElementTagNameMap[K]} SystemEl
+ * @typedef {(tag:string, attrs?:Record<string,string|number|boolean>) => SVGElement} SystemSvg
+ * @typedef {(key:string, n:number|null|undefined, short?:boolean) => string} SystemFormat
+ * @typedef {(host:HTMLElement, key:string, describe:(pos:number) => string|undefined) => void} SystemChartTip
+ */
+
+/**
+ * @param {{el:SystemEl, svg:SystemSvg, t:(key:string) => string, fmt:SystemFormat,
+ *   metrics:Record<string,SystemMetric>, moving:() => boolean, history:(id:string) => SystemReading[],
+ *   state:{readonly snapshot:SystemSnapshot, readonly minutes:number, readonly paused:boolean}}} host
+ */
+function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) {
   // Translate only the trace, leaving the grid, labels and pointer coordinates
   // on a fixed time axis. A one-sample visual buffer reveals the newest segment
   // at the cursor while the numeric readout already shows the latest sample.
@@ -8,8 +32,11 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
   // even with a steps() easing, yet a plot only moves a few pixels a second.
   // Hold the animations paused and advance them from one timer, about one
   // device pixel per step (2–30 Hz), so the compositor idles between steps.
+  /** @type {Set<{animation:Animation, travel:number, axis:'x'|'y', start:number, hz:number}>} */
   const driven = new Set();
-  let ticking = 0;
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  let ticking;
+  /** @param {Animation} animation @param {number} travel @param {'x'|'y'} axis */
   function drive(animation,travel,axis) {
     animation.pause();
     driven.add({animation,travel,axis,start:performance.now(),hz:0});
@@ -17,11 +44,11 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
     return animation;
   }
   function advance() {
-    ticking = 0;
+    ticking = undefined;
     const now = performance.now();
     let hz = 0;
     for (const item of driven) {
-      const {animation} = item, target = animation.effect?.target;
+      const {animation} = item, target = /** @type {KeyframeEffect|null} */ (animation.effect)?.target;
       const duration = Number(animation.effect?.getTiming().duration);
       // A hidden or paused surface keeps its frame; the next reading redraws it.
       if (animation.playState==='idle' || !target?.isConnected || !moving()) { driven.delete(item); continue; }
@@ -42,10 +69,13 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
   }
   // The plot is replaced with each reading. Keep the cursor's horizontal
   // position so a stationary pointer still sees a readable tooltip.
+  /** @type {{key:string, pos:number}|undefined} */
   let cursor;
+  /** @type {SystemChartTip} */
   function chartTip(host,key,describe) {
     const tip=el('span','sm-tip');
     host.append(tip);
+    /** @param {number} pos */
     function update(pos) {
       const text=describe(pos);
       tip.hidden=!text;
@@ -60,6 +90,7 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
     host.onpointerleave=()=>{cursor=undefined;tip.hidden=true;};
     if (cursor?.key===key) update(cursor.pos);
   }
+  /** @param {string} key @param {SystemReading} row @param {boolean} [mini] @param {Element|null} [owner] */
   function graph(key,row,mini=false,owner=null) {
     const [,field,color,,second] = metrics[key];
     const {snapshot,minutes,paused} = state;
@@ -75,7 +106,7 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
     // Expand the miniature timeline as real history arrives. Keep the labelled
     // detail chart on the requested time scale, including gaps.
     const available = end-(list[0]?.at ?? end);
-    const spanAt = ms => mini && local ? Math.min(range,Math.max(10000,available+ms)) : range;
+    const spanAt = (/** @type {number} */ ms) => mini && local ? Math.min(range,Math.max(10000,available+ms)) : range;
     const span = spanAt(0);
     const first = list.findIndex(p=>p.at>=end-span);
     // Keep one offscreen neighbour so the departing segment is clipped, not dropped.
@@ -87,17 +118,20 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
     const viewport = el('div','sm-viewport');
     const layer = el('div','sm-trace');
     const trace = svg('svg',attrs);
+    /** @type {HTMLElement[]} */
     const lanes = [];
     layer.append(trace);
     viewport.append(layer);
-    const x = p => width-5-(end-p.at)*(width-10)/span;
-    const y = n => height-5-n/max*(height-10);
+    const x = (/** @type {SystemReading} */ p) => width-5-(end-p.at)*(width-10)/span;
+    const y = (/** @type {number} */ n) => height-5-n/max*(height-10);
     const shift = -(width-10)*duration/span;
+    /** @param {number} ms */
     function motion(ms) {
       const next=spanAt(ms);
       const distance=-(width-10)*ms/next;
       return {offset:ms/duration,transform:'translateX('+distance/width*100+'%) scaleX('+(span/next)+')'};
     }
+    /** @type {Animation|null} */
     let scroll=null;
     if (duration>0) {
       layer.style.transformOrigin=(width-5)/width*100+'% 50%';
@@ -115,18 +149,20 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
         stroke:'currentColor',opacity:0.13,'stroke-dasharray':'4 5'}));
       wrap.append(el('span','sm-max',fmt(field,max)));
     }
-    for (const k of [field,second].filter(Boolean)) {
+    for (const k of /** @type {string[]} */ ([field,second].filter(Boolean))) {
       const ink = k===field?color:'#ee91c9';
+      /** @type {[number,number][][]} */
       const segments = [];
+      /** @type {SystemReading|null|undefined} */
       let last;
       for (const p of data) {
         if (!Number.isFinite(p[k])) { last=null; continue; }
         if (!last || p.at-last.at>gap) segments.push([]);
-        segments.at(-1).push([x(p),y(p[k])]);
+        segments[segments.length-1].push([x(p),y(p[k])]);
         last = p;
       }
       const live = Number.isFinite(row[k]);
-      if (live && delay) segments.at(-1).push([width-5-shift,y(row[k])]);
+      if (live && delay) segments.at(-1)?.push([width-5-shift,y(row[k])]);
       for (const points of segments) {
         const d = 'M'+points.map(([a,b])=>a.toFixed(2)+' '+b.toFixed(2)).join('L');
         if (!second) trace.append(svg('path',{d:d+'V'+height+'H'+points[0][0]+'Z',fill:ink,opacity:0.09}));
@@ -150,9 +186,12 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
         ';width:'+(mini?4:7)+'px;height:'+(mini?4:7)+'px';
       lane.append(marker);
       lanes.push(lane);
-      const shiftY = units => 'translateY('+(units/height*100)+'%)';
+      const shiftY = (/** @type {number} */ units) => 'translateY('+(units/height*100)+'%)';
       const points = data.slice(-3);
-      const frames = [], shifts = [];
+      /** @type {Keyframe[]} */
+      const frames = [];
+      /** @type {number[]} */
+      const shifts = [];
       for (let i=1;i<points.length;i++) {
         const a = points[i-1], b = points[i];
         if (!Number.isFinite(a[k]) || !Number.isFinite(b[k]) || b.at-a.at>gap) {
@@ -163,10 +202,10 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
         if (!frames.length) {
           const ratio = Math.max(0,(end-a.at)/(b.at-a.at));
           shifts.push(y(a[k])+(y(b[k])-y(a[k]))*ratio-y(row[k]));
-          frames.push({transform:shiftY(shifts.at(-1)),offset:0});
+          frames.push({transform:shiftY(shifts[shifts.length-1]),offset:0});
         }
         shifts.push(y(b[k])-y(row[k]));
-        frames.push({transform:shiftY(shifts.at(-1)),offset:(b.at-end)/(row.at-end)});
+        frames.push({transform:shiftY(shifts[shifts.length-1]),offset:(b.at-end)/(row.at-end)});
       }
       if (frames.length) {
         const travel = (Math.max(...shifts)-Math.min(...shifts))/height;
@@ -190,4 +229,5 @@ window.createSystemCharts = function({el, svg, t, fmt, metrics, moving, history,
     return wrap;
   }
   return {graph, chartTip};
-};
+}
+/** @type {any} */ (window).createSystemCharts = createSystemCharts;

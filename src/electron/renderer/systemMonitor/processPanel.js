@@ -1,23 +1,71 @@
+// @ts-check
 'use strict';
+
+/**
+ * @typedef {import('./charts').SystemEl} SystemEl
+ * @typedef {import('./charts').SystemSvg} SystemSvg
+ * @typedef {import('./charts').SystemFormat} SystemFormat
+ * @typedef {import('./charts').SystemReading} SystemReading
+ * @typedef {import('./charts').SystemSnapshot} SystemSnapshot
+ * @typedef {import('./charts').SystemChartTip} SystemChartTip
+ * @typedef {import('./charts').SystemMetric} SystemMetric
+ */
 
 // Only the Dashboard loads this panel. The compact surfaces keep their
 // two-row ranking and never retain a process list or its history.
-window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,selectMetric,chartTip,icon,label,metrics,readDevice}) {
-  const {identity,fields,create}=window.SystemProcessHistory;
+/**
+ * @param {{el:SystemEl, button:(cls:string, text:string, click:() => void) => HTMLButtonElement, svg:SystemSvg,
+ *   t:(key:string) => string, fmt:SystemFormat, processName:(task:{pid:number, name:string, icon?:string}) => HTMLElement,
+ *   focus:(row:SystemReading) => HTMLElement, selectMetric:(key:string) => void, chartTip:SystemChartTip,
+ *   icon:(key:string) => SVGElement, label:(key:string) => string, metrics:Record<string,SystemMetric>,
+ *   readDevice:() => Promise<any>}} host
+ */
+function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,chartTip,icon,label,metrics,readDevice}) {
+  /** @typedef {'cpu'|'gpu'|'ram'|'read'|'write'} Field */
+  /**
+   * A process, or an application grouping its processes under its root's identity.
+   * @typedef {Partial<Record<Field,number|null>> & {pid:number, name:string, start?:number, group?:number,
+   *   app?:string, members?:Row[], root?:string}} Row
+   */
+  /** @typedef {{at:number, value:number}} Point */
+  /** @typedef {Awaited<ReturnType<ReturnType<typeof import('../../systemMonitor/device.mts').deviceReader>>>} DeviceInfo */
+  /** @typedef {import('../../systemMonitor/gpuAdapters.mts').Adapter} Adapter */
+  /** @typedef {import('../../systemMonitor/hostSensors.mts').HostSensors['gpus'][number]} AdapterSensors */
+  const {identity,fields,create}=/** @type {typeof import('./processHistory')} */ (/** @type {any} */ (window).SystemProcessHistory);
   const history=create();
+  /** @type {Record<Field,string>} */
   const colors={cpu:'#71dfbd',gpu:'#7fbaff',ram:'#b69afa',read:'#ffb072',write:'#ee91c9'};
   // Windows reports per-process I/O, not disk activity, and Task Manager
   // shows process CPU as a share of the whole machine. Name both as it does.
   const windowsHost=/^Win/.test(navigator.platform);
   // A process's share stays readable below 10%, as in Task Manager.
-  const share=(f,n)=>(f==='cpu'||f==='gpu') && n>0 && n<10 ? n.toFixed(1)+'%' : fmt(f,n);
-  const caption=f=>f==='cpu'?'CPU':f==='gpu'?'GPU':f==='ram'?'RAM':
+  /** @param {string} f @param {number|null|undefined} n */
+  const share=(f,n)=>(f==='cpu'||f==='gpu') && n!=null && n>0 && n<10 ? n.toFixed(1)+'%' : fmt(f,n);
+  const caption=(/** @type {string} */ f)=>f==='cpu'?'CPU':f==='gpu'?'GPU':f==='ram'?'RAM':
     windowsHost?t(f==='read'?'ioRead':'ioWrite'):t(f);
   // GPU appears only where the OS reports it per process.
+  /** @type {Field[]} */
   let columns=fields.filter(f=>f!=='gpu');
-  let processes=[],apps=[],revision,requestedIcons=[],icons=new Map();
-  let grouped=true,sort='cpu',metric='cpu',selected='',child='',whole=false,query='',limit=12;
-  let row,minutes,container,dirty=true;
+  /** @type {Row[]} */
+  let processes=[];
+  /** @type {Row[]} */
+  let apps=[];
+  /** @type {number|undefined} */
+  let revision;
+  /** @type {number[]} */
+  let requestedIcons=[];
+  /** @type {Map<string,string>} */
+  let icons=new Map();
+  /** @type {Field} */
+  let sort='cpu';
+  /** @type {Field} */
+  let metric='cpu';
+  let grouped=true,selected='',child='',whole=false,query='',limit=12;
+  /** @type {SystemReading|null} */
+  let row=null;
+  let minutes=1,dirty=true;
+  /** @type {HTMLElement|null} */
+  let container=null;
   const root=el('div','sm-workbench');
   const table=el('div','sm-card sm-table');
   const toolbar=el('div','sm-between');
@@ -47,16 +95,20 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     selected=child=query=search.value='';revision=undefined;limit=12;dirty=true;
     list.replaceChildren();container?.remove();container=null;row=null;
   }
+  /** @param {SystemSnapshot} next */
   function update(next) {
     if (!selected && !whole && next.sensors?.gpuPower!==sensors?.gpuPower) dirty=true;
     sensors=next.sensors;
     if (next.processes) {
       revision=next.revision;
       processes=next.processes;
-      const groups=new Map(),retained=new Map();
+      /** @type {Map<number|undefined,Row[]>} */
+      const groups=new Map();
+      /** @type {Map<string,string>} */
+      const retained=new Map();
       for (const task of processes) {
         const id=identity(task);
-        if (icons.has(id)) retained.set(id,icons.get(id));
+        if (icons.has(id)) retained.set(id,/** @type {string} */ (icons.get(id)));
         let members=groups.get(task.group);
         if (!members) groups.set(task.group,members=[]);
         members.push(task);
@@ -66,15 +118,19 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       for (const [pid,members] of groups) {
         const parent=members.find(r=>r.pid===pid) || members[0];
         // Icons arrive per process, so an application row uses its root's.
-        const app={pid:parent.pid,start:parent.start,name:parent.app,members,root:identity(parent)};
+        /** @type {Row} */
+        const app={pid:parent.pid,start:parent.start,name:/** @type {string} */ (parent.app),members,root:identity(parent)};
         for (const f of fields) {
           let sum=null;
-          for (const task of members) if (Number.isFinite(task[f])) sum=(sum??0)+task[f];
+          for (const task of members) {
+            const value=task[f];
+            if (value!=null && Number.isFinite(value)) sum=(sum??0)+value;
+          }
           app[f]=sum;
         }
         apps.push(app);
       }
-      for (const app of apps) if (app.gpu>100) app.gpu=100;
+      for (const app of apps) if (app.gpu!=null && app.gpu>100) app.gpu=100;
       columns=fields.filter(f=>f!=='gpu' || processes.some(task=>task.gpu!=null));
       if (!columns.includes(sort)) sort=metric='cpu';
       history.record(next.local.at,processes,apps);
@@ -86,9 +142,11 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       dirty=true;
     }
   }
+  /** @param {Field} field @returns {(a:Row, b:Row) => number} */
   function by(field) {
     return (a,b)=>(b[field]??-1)-(a[field]??-1) || a.pid-b.pid;
   }
+  /** @param {Field} f */
   function setSort(f) {
     sort=metric=f;
     whole=false;
@@ -97,22 +155,24 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
   }
   // Rendering replaces the controls; keyboard focus moves to the control
   // with the same role, process or field.
+  /** @template {HTMLElement} T @param {T} node @param {string} key */
   const keyed=(node,key)=>{ node.dataset.focus=key; return node; };
   function render() {
     if (!row) return;
-    const focused=root.contains(document.activeElement) ? document.activeElement?.dataset?.focus : undefined;
-    paint();
+    const focused=root.contains(document.activeElement) ? /** @type {HTMLElement|null} */ (document.activeElement)?.dataset?.focus : undefined;
+    paint(row);
     if (focused && !root.contains(document.activeElement)) {
-      root.querySelector('[data-focus="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
+      /** @type {HTMLElement|null} */ (root.querySelector('[data-focus="'+CSS.escape(focused)+'"]'))?.focus({preventScroll:true});
     }
   }
-  function paint() {
+  /** @param {SystemReading} reading */
+  function paint(reading) {
     dirty=false;
     title.textContent=t('processes');
     group.textContent=t('groupApps');
     search.placeholder=t('findProcess');
     search.ariaLabel=search.placeholder;
-    const matches=r=>r.name.toLowerCase().includes(query) || String(r.pid).includes(query);
+    const matches=(/** @type {Row} */ r)=>r.name.toLowerCase().includes(query) || String(r.pid).includes(query);
     const rows=(grouped?apps:processes).filter(r=>!query || matches(r) || r.members?.some(matches)).sort(by(sort));
     const active=rows.find(r=>identity(r)===selected);
     if (!active) selected=child='';
@@ -130,6 +190,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     table.style.setProperty('--rank',colors[sort]);
     const visible=rows.slice(0,limit);
     requestedIcons=visible.filter(r=>!icons.has(r.root ?? identity(r))).slice(0,12).map(r=>r.pid);
+    /** @type {HTMLElement[]} */
     const items=[];
     for (const task of visible) {
       const id=identity(task);
@@ -139,12 +200,12 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       const on=active===task && !whole;
       line.setAttribute('aria-pressed',String(on));
       const name=processName({...task,icon:icons.get(task.root ?? id)});
-      if (task.members?.length>1) name.append(el('small','sm-dim','×'+task.members.length));
+      if (task.members && task.members.length>1) name.append(el('small','sm-dim','×'+task.members.length));
       if (!grouped) name.append(el('small','sm-dim',task.pid));
       line.append(name);
       for (const f of columns) {
         const cell=el('span',f===sort?'sm-sorted':'',share(f,task[f]));
-        if (f===sort) cell.style.setProperty('--load',(rows[0][f]>0?100*task[f]/rows[0][f]:0)+'%');
+        if (f===sort) cell.style.setProperty('--load',(Number(rows[0][f])>0?100*Number(task[f])/Number(rows[0][f]):0)+'%');
         line.append(cell);
       }
       items.push(line);
@@ -155,16 +216,24 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     list.replaceChildren(...items);
     list.scrollTop=offset;
     updateMeters=null;
-    const next=whole?focus(row):active?inspect(active):devicePanel();
+    const next=whole?focus(reading):active?inspect(active,reading):devicePanel(reading);
     if (whole) {
       const back=keyed(button('sm-option','‹ '+t('deviceInfo'),()=>{whole=false;render();}),'back');
-      next.querySelector('.sm-title').prepend(back);
+      next.querySelector('.sm-title')?.prepend(back);
     }
     if (container) container.replaceWith(next); else root.append(next);
     container=next;
   }
-  let device, pending, sensors, updateMeters;
-  function devicePanel() {
+  /** @type {{info:DeviceInfo|null, at:number}|undefined} */
+  let device;
+  /** @type {Promise<void>|null|undefined} */
+  let pending;
+  /** @type {Record<string,any>|null|undefined} */
+  let sensors;
+  /** @type {(() => void)|null|undefined} */
+  let updateMeters;
+  /** @param {SystemReading} reading */
+  function devicePanel(reading) {
     const panel=el('div','sm-card sm-device');
     const heading=el('div','sm-between');
     const name=el('div','sm-title');
@@ -180,16 +249,17 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
         });
       }
     }
-    const info=device?.info;
-    if (!info) {
+    if (!device?.info) {
       panel.append(el('span','sm-dim',t(device?'unavailable':'waiting')));
       return panel;
     }
+    const {info,at}=device;
     if (info.model) heading.append(el('small','sm-dim',info.model));
     const system=el('div','sm-between sm-system');
     const release=[info.build && t('build')+' '+info.build,info.kernel,info.arch].filter(Boolean).join(' · ');
     system.append(el('b','',info.system),el('span','sm-dim',release));
     panel.append(system);
+    /** @param {string} key @param {string} [model] */
     function meter(key,model='') {
       const item=el('div','sm-spec');
       item.style.setProperty('--ink',metrics[key][2]);
@@ -205,8 +275,8 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       caption.append(left,right);
       item.append(head,track,caption);
       panel.append(item);
-      return (ratio,detail,remaining)=>{
-        const valid=Number.isFinite(ratio);
+      return (/** @type {number|null|undefined} */ ratio,/** @type {string} */ detail,/** @type {string} */ remaining)=>{
+        const valid=ratio!=null && Number.isFinite(ratio);
         const value=valid?Math.min(100,Math.max(0,ratio)):0;
         percent.textContent=valid?Math.round(value)+'%':'—';
         fill.style.width=value+'%';
@@ -214,10 +284,12 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
         right.textContent=remaining;
       };
     }
+    /** @param {string} key @param {string|undefined} model @param {string} cores */
     function processor(key,model,cores) {
       const set=meter(key,model);
       const field=metrics[key][1];
       return ()=>{
+        if (!row) return;
         const watts=sensors?.[field+'Power'];
         const power=Number.isFinite(watts)?watts.toFixed(1)+' W':'';
         const idle=Number.isFinite(row[field])?t('idle')+' '+(100-Math.round(row[field]))+'%':'';
@@ -227,39 +299,42 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
         set(row[field],[clocks,power].filter(Boolean).join(' · '),idle);
       };
     }
-    const coreCount=n=>n+' '+t('cores');
+    const coreCount=(/** @type {number} */ n)=>n+' '+t('cores');
     const cores=sensors?.fast && sensors.efficient
       ? coreCount(sensors.fast+sensors.efficient)+' ('+sensors.fast+' + '+sensors.efficient+')'
       : t('threads')+' · '+info.threads;
     const cpu=processor('sysCpu',info.cpu,cores);
     // Windows and Linux list every adapter; Electron names only the one it renders with.
-    const gpus=info.gpus?.map(adapter=>{
+    const gpus=info.gpus?.map((/** @type {Adapter} */ adapter)=>{
       const set=meter('sysGpu',adapter.name);
       return ()=>{
-        const reading=row.gpus?.find(g=>g.id===adapter.id);
+        if (!row) return;
+        const reading=row.gpus?.find((/** @type {{id:string}} */ g)=>g.id===adapter.id);
         // Integrated adapters reserve little or no VRAM and draw on shared
         // memory. Linux reports VRAM alone, so only guess where both exist.
-        const dedicated=!(adapter.integrated ?? (reading?.shared!==undefined && !(adapter.memory>=512*2**20)));
+        const dedicated=!(adapter.integrated ?? (reading?.shared!==undefined && !((adapter.memory ?? 0)>=512*2**20)));
         const used=dedicated?reading?.dedicated:reading?.shared;
         const total=dedicated?adapter.memory:adapter.shared ?? reading?.total;
         const memory=Number.isFinite(used) && total>0
           ? t(dedicated?'gpuMemory':'sharedGpuMemory')+' '+fmt('ram',used)+' / '+fmt('ram',total) : '';
         const idle=Number.isFinite(reading?.busy)?t('idle')+' '+(100-Math.round(reading.busy))+'%':'';
         // A sleeping discrete GPU keeps a stale temperature, so say it sleeps.
-        const sensor=sensors?.gpus?.find(g=>g.id===adapter.id);
+        /** @type {AdapterSensors|undefined} */
+        const sensor=sensors?.gpus?.find((/** @type {AdapterSensors} */ g)=>g.id===adapter.id);
         const readings=sensor?.asleep ? [t('asleep')] : [
-          Number.isFinite(sensor?.temp) && Math.round(sensor.temp)+' °C',
+          Number.isFinite(sensor?.temp) && Math.round(Number(sensor?.temp))+' °C',
           sensor?.mhz && Math.round(sensor.mhz)+' MHz',
           sensor?.fan && sensor.fan+' RPM',
-          Number.isFinite(sensor?.power) && sensor.power.toFixed(1)+' W'];
+          Number.isFinite(sensor?.power) && Number(sensor?.power).toFixed(1)+' W'];
         set(reading?.busy,[memory,...readings].filter(Boolean).join(' · '),idle);
       };
     });
-    const gpu=gpus ? ()=>gpus.forEach(update=>update()) : info.gpu || Number.isFinite(row.gpu)
+    const gpu=gpus ? ()=>gpus.forEach(/** @param {() => void} update */ update=>update()) : info.gpu || Number.isFinite(reading.gpu)
       ? processor('sysGpu',info.gpu,sensors?.gpuCores?coreCount(sensors.gpuCores):'') : null;
+    /** @param {string} key @param {(n:number) => string} format */
     function capacity(key,format) {
       const set=meter(key);
-      return (used,total)=>{
+      return (/** @type {number} */ used,/** @type {number} */ total)=>{
         if (!Number.isFinite(used) || !(total>0)) return set(null,t('unavailable'),'');
         set(100*used/total,t('used')+' '+format(used)+' / '+format(total),
           t('free')+' '+format(Math.max(0,total-used)));
@@ -271,21 +346,23 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       disk(info.storage.total-info.storage.free,info.storage.total);
     }
     updateMeters=()=>{
+      if (!row) return;
       cpu();
       gpu?.();
       memory(row.ram,row.total || info.memory);
     };
     updateMeters();
-    const minutesUp=Math.floor((info.uptime+(Date.now()-device.at)/1000)/60);
+    const minutesUp=Math.floor((info.uptime+(Date.now()-at)/1000)/60);
     const footer=el('div','sm-between sm-dim');
-    const unit=(value,unit)=>new Intl.NumberFormat(document.documentElement.lang || undefined,{style:'unit',unit}).format(value);
+    const unit=(/** @type {number} */ value,/** @type {string} */ unit)=>new Intl.NumberFormat(document.documentElement.lang || undefined,{style:'unit',unit}).format(value);
     const hours=Math.floor(minutesUp/60);
     const elapsed=[hours>=24 && unit(Math.floor(hours/24),'day'),hours%24 && unit(hours%24,'hour'),unit(minutesUp%60,'minute')];
     footer.append(el('span','',t('uptime')),el('b','',elapsed.filter(Boolean).join(' ')));
     panel.append(footer);
     return panel;
   }
-  function inspect(app) {
+  /** @param {Row} app @param {SystemReading} reading */
+  function inspect(app,reading) {
     const panel=el('div','sm-card sm-inspector');
     const task=app?.members?.find(r=>identity(r)===child) || app;
     const head=el('div','sm-between');
@@ -303,8 +380,8 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     for (const f of columns) tabs.append(keyed(button('sm-option '+(f===metric?'on':''),caption(f),()=>{metric=f;render();}),'metric:'+f));
     panel.style.setProperty('--ink',colors[metric]);
     line.append(el('strong','',share(metric,task[metric])),tabs);
-    const data=history.points(task,Boolean(task.members),metric,row.at-minutes*60000);
-    panel.append(head,line,chart(data));
+    const data=history.points(task,Boolean(task.members),metric,reading.at-minutes*60000);
+    panel.append(head,line,chart(data,reading));
     const values=data.map(p=>p.value).filter(Number.isFinite);
     const stats=el('div','sm-between sm-dim');
     stats.append(el('span','',t('avg')),el('b','',share(metric,values.length?values.reduce((a,b)=>a+b,0)/values.length:null)),
@@ -320,7 +397,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
         members.append(item);
       }
       panel.append(title,members);
-      const offset=container?.querySelector('.sm-members')?.scrollTop;
+  const offset=container?.querySelector('.sm-members')?.scrollTop;
       if (offset) queueMicrotask(()=>{members.scrollTop=offset;});
     } else {
       const summary=el('div','sm-inspect-data');
@@ -333,18 +410,21 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     }
     return panel;
   }
-  function chart(points) {
+  /** @param {Point[]} points @param {SystemReading} reading */
+  function chart(points,reading) {
     const box=el('div','sm-app-chart');
     box.dataset.count=String(points.length);
     const values=points.map(p=>p.value).filter(Number.isFinite);
     const low=Math.max(0,Math.min(...values)*0.95) || 0;
     const min=metric==='ram' && values.length ? low : 0;
     const max=Math.max(1,...values)*1.05;
-    const end=points.at(-1)?.at ?? row.at;
+    const end=points.at(-1)?.at ?? reading.at;
     const width=360,span=minutes*60000;
     const graph=svg('svg',{viewBox:'0 0 360 112',preserveAspectRatio:'none'});
     for (let y=6;y<=106;y+=25) graph.append(svg('path',{d:'M0 '+y+'H360',stroke:'currentColor',opacity:.12,'stroke-dasharray':'4 5'}));
-    let d='',last;
+    let d='';
+    /** @type {Point|null|undefined} */
+    let last;
     for (const p of points) {
       if (!Number.isFinite(p.value)) {last=null;continue;}
       const x=356-(end-p.at)/span*352,y=106-(p.value-min)/(max-min)*100;
@@ -356,7 +436,7 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
     axis.append(el('span','',new Date(end-span).toLocaleTimeString()),el('span','',new Date(end).toLocaleTimeString()));
     chartTip(box,'process-'+metric,x=>{
       const at=end-span*(356-width*x)/352;
-      const p=points.reduce((near,point)=>!near || Math.abs(point.at-at)<Math.abs(near.at-at)?point:near,null);
+      const p=points.reduce((near,point)=>!near || Math.abs(point.at-at)<Math.abs(near.at-at)?point:near,/** @type {Point|null} */ (null));
       if (p && Math.abs(p.at-at)<1700 && Number.isFinite(p.value)) return new Date(p.at).toLocaleTimeString()+' · '+share(metric,p.value);
     });
     if (min) box.append(el('small','sm-chart-scale',share(metric,min)+' – '+share(metric,max)));
@@ -366,8 +446,10 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
   return {
     reset,update,
     request(){return {revision,icons:requestedIcons};},
+    /** @param {string} key */
     select(key){selected=child='';whole=true;selectMetric(key);dirty=true;},
     whole:()=>whole,
+    /** @param {SystemReading} reading @param {number} range */
     view(reading,range){
       if (minutes!==range || row?.deviceId!==reading.deviceId) dirty=true;
       row=reading;minutes=range;
@@ -376,4 +458,5 @@ window.createProcessPanel = function({el,button,svg,t,fmt,processName,focus,sele
       return root;
     }
   };
-};
+}
+/** @type {any} */ (window).createProcessPanel = createProcessPanel;

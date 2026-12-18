@@ -25,3 +25,20 @@ test('the sampler worker reads, ranks and groups processes off the calling threa
     await assert.rejects(client.table(), /no ranking/);
   } finally { client.close(); }
 });
+
+test('the sampler worker exits once nothing has read for the idle period', async () => {
+  let idled = 0;
+  const client = samplerClient({ idleMs: 150, onIdle: () => idled++ });
+  try {
+    assert.ok((await client.sample()).total > 0);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await client.sample();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(idled, 0, 'each read restarts the idle period');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(idled, 1);
+    // The next read starts a fresh worker, which has no ranking yet.
+    assert.ok((await client.sample()).total > 0);
+    await assert.rejects(client.table(), /no ranking/);
+  } finally { client.close(); }
+});

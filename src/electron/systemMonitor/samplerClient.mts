@@ -8,10 +8,12 @@ type Sampler = ReturnType<typeof createSampler>;
 type Call = { resolve(value: never): void; reject(error: Error): void };
 
 // The sampler, process table and host sensors run in samplerWorker.js. The
-// worker starts on first use, ends on close, and a crashed one is replaced by
-// the next call.
-export function samplerClient() {
+// worker starts on first use and ends on close or once no surface has read for
+// idleMs, so a monitor that was shown and then hidden releases its memory. A
+// crashed or stopped worker is replaced by the next call.
+export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: number; onIdle?: () => void} = {}) {
   let worker: Worker | undefined;
+  let idle: NodeJS.Timeout | undefined;
   let next = 0;
   // Table revisions span worker replacements, so a new worker's first table
   // cannot match the revision the Dashboard already holds.
@@ -39,7 +41,20 @@ export function samplerClient() {
     owned.on('exit', () => lost(Error('sampler worker exited')));
     return owned;
   }
+  function stop() {
+    clearTimeout(idle);
+    const owned = worker;
+    worker = undefined;
+    fail(Error('sampler closed'));
+    void owned?.terminate();
+  }
+  function rest() {
+    if (waiting.size) idle = setTimeout(rest, idleMs).unref();
+    else if (worker) { stop(); onIdle(); }
+  }
   function call<T>(method: string) {
+    clearTimeout(idle);
+    idle = setTimeout(rest, idleMs).unref();
     return new Promise<T>((resolve, reject) => {
       const id = ++next;
       waiting.set(id, {resolve, reject});
@@ -52,11 +67,6 @@ export function samplerClient() {
     table: () => call<ReturnType<typeof processTable>>('table').then(table => ({...table, revision: ++revision})),
     sensors: () => call<HostSensors | null>('sensors'),
     stopRanking() { worker?.postMessage({method: 'stopRanking'}); },
-    close() {
-      const owned = worker;
-      worker = undefined;
-      fail(Error('sampler closed'));
-      void owned?.terminate();
-    }
+    close: stop
   };
 }

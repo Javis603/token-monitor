@@ -99,5 +99,6 @@ export function processIcons(electron: typeof import('electron')) {
       return icon === undefined ? row : {...row,icon};
     });
   }
-  return { decorate };
+  // Artwork is only for the Dashboard's ranked rows; drop it with the sampler.
+  return { decorate, clear: () => icons.clear() };
 }

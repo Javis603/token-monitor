@@ -20,8 +20,9 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const root = path.join(import.meta.dirname,'../renderer');
   const dashboard = path.join(root,'dashboard','dashboard.html');
   const widget = path.join(root,'index.html');
-  const {decorate} = processIcons(electron);
-  const sampler = samplerClient();
+  const icons = processIcons(electron);
+  const {decorate} = icons;
+  const sampler = samplerClient({onIdle: icons.clear});
   // Apple sensors have their own worker; Windows and Linux read in the sampler's.
   const appleSensors = sensorReader();
   const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);
