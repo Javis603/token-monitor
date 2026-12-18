@@ -309,6 +309,7 @@ function collectorHarness(hubMode) {
   const cloud = { getStatus() {}, async start() {}, async stop() { events.push('cloud-stop'); } };
   const context = {
     ...require('../../src/electron/syncDisplayStats'),
+    rendererSnapshots: { hasSnapshots: () => false },
     console: { log: message => events.push(message) },
     process: { platform: 'darwin' }, app: { getPath: () => '/fixture' }, path,
     settings: { collectionMode: 'live', collectionIntervalMs: 300000, hubMode, deviceId: 'fixture', icloudWriterId: 'fixture', sessionUsageArchiveEnabled: false },
@@ -365,6 +366,9 @@ for (const [mode, start, label] of [
     assert.equal(options.initialLimits, context.lastCollectedDevice.limits);
     assert.equal(options.transformUsage, context.usageTransform.transform);
     assert.equal(options.onSessionActivity, context.publishLocalSessionActivity);
+    assert.equal(options.hasRetainedSnapshots(), false);
+    context.rendererSnapshots.hasSnapshots = () => true;
+    assert.equal(options.hasRetainedSnapshots(), true);
     assert.equal(options.onDiagnosticEvent, context.recordDiagnosticEvent);
     const usage = options.usageOptions;
     assert.equal(usage.intervalMs, 300000);

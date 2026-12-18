@@ -58,11 +58,13 @@ function fixedRangeDeltaPages(previous, next) {
     if (!old || offset >= old.pageCount) return page;
     const basePage = old.firstPage + offset;
     const baseRows = /** @type {import('./fixedRangeSync').DetailRow[]} */ (previous[basePage].rows);
-    const oldRows = new Map(baseRows.map(row => [fixedRangeRowKey(row), JSON.stringify(row)]));
+    // Keep references to the acknowledged rows. Holding a second serialized
+    // page just to compare one row at a time doubles the temporary storage.
+    const oldRows = new Map(baseRows.map(row => [fixedRangeRowKey(row), row]));
     const upsert = [];
     for (const row of page.rows) {
       const key = fixedRangeRowKey(row);
-      if (oldRows.get(key) !== JSON.stringify(row)) upsert.push(row);
+      if (JSON.stringify(oldRows.get(key)) !== JSON.stringify(row)) upsert.push(row);
       oldRows.delete(key);
     }
     const { rows: _rows, ...fields } = page;

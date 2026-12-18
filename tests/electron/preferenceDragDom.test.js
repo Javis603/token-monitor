@@ -312,7 +312,7 @@ test('Main Screen drag keeps expandable rows and their panels together', () => {
   const apply = functionBody(app, 'applyPreferenceOrder', 'createPreferenceOrderHandle');
   assert.doesNotMatch(apply, /homeSettingsContainer/, 'views no longer carry panels in the nav');
   assert.match(apply, /HOME_MODULE_SUBGROUPS\[id\]\?\.\[1\]/);
-  assert.match(apply, /if \(companion\) list\.appendChild\(companion\)/);
+  assert.match(apply, /if \(companion\) list\.insertBefore\(companion, tail\)/);
 
   const expand = functionBody(app, 'setPreferenceSubgroupsExpanded', 'togglePreferenceSubgroup');
   assert.match(expand, /state\[stateKey\] = open/);

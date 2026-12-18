@@ -8,7 +8,7 @@ const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { installSourceEnvGuard } = require('../helpers/sourceEnv');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
-const { startCollector, isSelfWatchSqliteSidecarEvent } = require('../../src/shared/collector');
+const { startCollector, isSelfWatchSqliteSidecarEvent, watchIgnoreMatcher } = require('../../src/shared/collector');
 
 installSourceEnvGuard(test);
 installInProcessWatchHost(test);
@@ -136,6 +136,7 @@ for (const [client, relative] of sources) {
     });
     t.after(async () => { runtime.stop(); await runtime.whenIdle(); });
     await runtime.whenIdle();
+    assert.equal(ignored?.(`${database}-shm`), true);
     if (qoder) {
       assert.equal(ignored?.(path.join(path.dirname(database), 'settings.json')) ?? false, true,
         'the watcher prunes unrelated files using the same discovery snapshot');
@@ -287,4 +288,27 @@ test('Antigravity conversation WAL removals require a prior empty observation', 
   assert.equal(ignore('add', catalogWal), true);
   fs.unlinkSync(catalogWal);
   assert.equal(ignore('unlink', catalogWal), false, 'catalog removal still refreshes metadata');
+});
+
+test('watchIgnoreMatcher prunes SQLite SHM sidecars across Antigravity, standalone mcode, and custom roots', (t) => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-shm-ignore-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const cliDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations');
+  const mcodeDir = path.join(home, '.minimax', 'v2', 'sessions');
+  const customDir = path.join(home, 'custom-antigravity');
+  const dirs = [path.join(home, '.gemini', 'antigravity', 'conversations'), cliDir, customDir];
+  for (const dir of [...dirs, mcodeDir]) fs.mkdirSync(dir, { recursive: true });
+  const options = { homeDir: home, env: {}, customScanPaths: { antigravity: [customDir] } };
+  const ignored = watchIgnoreMatcher('antigravity', options);
+  for (const dir of dirs) {
+    for (const suffix of ['', '-wal', '-shm']) assert.equal(ignored(path.join(dir, `s.db${suffix}`)), suffix === '-shm');
+  }
+  assert.equal(watchIgnoreMatcher('mcode', { homeDir: home, env: {} })(path.join(mcodeDir, 'runtime-state.sqlite-shm')), true);
+  const shmDir = path.join(customDir, 'nested.db-shm');
+  fs.mkdirSync(shmDir, { recursive: true });
+  assert.equal(ignored(shmDir), false);
+  assert.equal(ignored(path.join(shmDir, 's.db-shm')), true);
+  const overlap = watchIgnoreMatcher('antigravity,claude', { ...options, customScanPaths: { antigravity: [customDir], claude: [customDir, cliDir] } });
+  assert.equal(overlap(path.join(customDir, 's.db-shm')), false);
+  assert.equal(overlap(path.join(cliDir, 's.db-shm')), false);
 });

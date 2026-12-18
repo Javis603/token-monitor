@@ -164,11 +164,12 @@ test('Devin watches CLI usage and metadata writes and Desktop event or database 
   const ignored = watchIgnoreMatcher('devin', options);
   const roots = watchAttributionRootsForClients('devin', null, options);
   assert.equal(ignored(cliDir), false);
-  for (const name of ['sessions.db', 'sessions.db-wal', 'sessions.db-shm']) {
+  for (const name of ['sessions.db', 'sessions.db-wal']) {
     const file = path.join(cliDir, name);
     assert.equal(ignored(file), false, name);
     assert.deepEqual(clientsForWatchPath(file, roots), ['devin']);
   }
+  assert.equal(ignored(path.join(cliDir, 'sessions.db-shm')), true, 'sessions.db-shm');
   for (const name of ['logs', 'logs/app.log', 'other.db', 'sessions.db.bak', 'nested/sessions.db']) {
     assert.equal(ignored(path.join(cliDir, name)), true, name);
   }

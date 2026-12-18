@@ -1152,3 +1152,26 @@ html.edge-dock-reduced-motion .edge-dock-root * {
 
 /* Like built-in readouts, rolling glyphs need room for their outgoing ink. */
 .edge-dock-plugin-cell .pv-compact-value[data-token-number-animation="roll"] { overflow: visible; }
+
+.rail-digit {
+  display: inline-block;
+  position: relative;
+  vertical-align: top;
+  height: 1lh;
+  width: calc(1ch - 0.01em);
+}
+.rail-digit > span {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  will-change: transform, opacity;
+}
+.rail-out { opacity: 0; }
+.rail-digit > span::before {
+  display: block;
+  white-space: pre;
+  content: "0\A 1\A 2\A 3\A 4\A 5\A 6\A 7\A 8\A 9";
+  will-change: transform;
+  transform: translateY(calc(var(--reading) * -10%));
+}
+.rail-digit > .rail-out::before { transform: translateY(calc(var(--prior, 0) * -10%)); }

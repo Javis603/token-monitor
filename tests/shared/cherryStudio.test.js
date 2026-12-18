@@ -173,7 +173,8 @@ test('Cherry Studio chat database and WAL refresh usage without watching unrelat
     assert.equal(deriveClientHealth('cherrystudio', { clients: {} }, { sourceChecks: checks }).clients.cherrystudio.source.state, 'detected');
     assert.deepEqual(watchPathsForClients('cherrystudio', options), [dataDir]);
     const ignored = watchIgnoreMatcher('cherrystudio', options);
-    for (const file of [db, db + '-wal', db + '-shm']) assert.equal(ignored(file), false);
+    for (const file of [db, db + '-wal']) assert.equal(ignored(file), false);
+    assert.equal(ignored(db + '-shm'), true);
     for (const file of ['attachments', 'unrelated.sqlite', 'other/nested.jsonl']) {
       assert.equal(ignored(path.join(dataDir, file)), true);
     }

@@ -1022,3 +1022,17 @@ test('updateSessionUsageArchive ignores null-vs-Object prototype differences on 
   assert.equal(updateSessionUsageArchive(grown.archive, withTransient, t(20000), opts).changedKeys.size, 0);
   assert.equal(updateSessionUsageArchive(grown.archive, { allTime: makePeriod(250, 650, 300) }, t(25000), opts).changedKeys.has(key), true);
 });
+
+test('updateSessionUsageArchive does not rewrite unchanged zeroed today/month periods after archive reload', () => {
+  const key = 'codex:zero-period-check', opts = { canonicalSummary: true };
+  const t = ms => new Date(NOW.getTime() + ms);
+  const allTime = normalizePeriod({ sessions: { [key]: { client: 'codex', sessionId: 'zero-period-check', totalTokens: 500, costUsd: 0.05, lastUsedAt: NOW.toISOString() } } });
+  const empty = normalizePeriod({ sessions: {} });
+  const full = { sessionUsageArchiveFullScan: true, periods: { today: empty, month: empty, allTime } };
+  const initial = normalizeSessionUsageArchive(captureSessionUsageArchive({}, { periods: { today: allTime, month: allTime, allTime } }, NOW));
+  const cleared = updateSessionUsageArchive(initial, full, t(5000), opts);
+  assert.equal(cleared.changedKeys.has(key), true);
+  assert.equal(cleared.archive.sessions[key].periods.today.totalTokens, 0);
+  const reloaded = normalizeSessionUsageArchive(JSON.parse(JSON.stringify(cleared.archive)));
+  assert.equal(updateSessionUsageArchive(reloaded, full, t(10000), opts).changedKeys.size, 0);
+});
