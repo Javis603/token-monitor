@@ -92,6 +92,7 @@
     systemDark: true,
     reduceMotion: 'system',
     appearanceTouched: false,
+    materialTouched: false,
     materials: ['frosted', 'pure'],
     accentSwatches: [],
     locale: 'en',
@@ -624,6 +625,7 @@
         if (state.selection.material === material) return;
         state.selection.material = material;
         state.appearanceTouched = true;
+        state.materialTouched = true;
         syncWindowRadiusClasses();
         syncLookControls();
         void previewCurrentAppearance();
@@ -675,7 +677,8 @@
     const resolved = await api.previewAppearance({
       material: state.selection.material,
       appearance: state.selection.appearance,
-      accentId: state.selection.accentId
+      accentId: state.selection.accentId,
+      materialTouched: state.materialTouched
     });
     if (resolved) applyThemeCss(resolved);
   }
@@ -744,6 +747,7 @@
       await api.complete({
         ...state.selection,
         appearanceTouched: state.appearanceTouched,
+        materialTouched: state.materialTouched,
         presence: { ...state.selection.presence }
       });
     } catch (error) {
@@ -956,6 +960,7 @@
     state.systemDark = initial.systemDark !== false;
     state.reduceMotion = initial.reduceMotion || 'system';
     state.appearanceTouched = false;
+    state.materialTouched = false;
     state.materials = Array.isArray(initial.materials) && initial.materials.length > 0
       ? initial.materials
       : ['frosted', 'solid'];

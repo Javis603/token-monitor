@@ -297,9 +297,11 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
     ipcMain.handle('onboarding:preview-appearance', (event, selection: OnboardingSelection | undefined) => {
       if (!isFromOnboarding(event)) return null;
       const resolved = resolveOnboardingAppearancePatch(selection || {}, {
+        mode,
         platform,
         liquidGlassSupported: liquidGlassSupported(),
-        systemDark: currentSystemDark()
+        systemDark: currentSystemDark(),
+        previousSettings: getSettings() || {}
       });
       currentAppearancePatch = resolved.patch;
       syncWindowMaterial();

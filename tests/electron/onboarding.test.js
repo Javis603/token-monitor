@@ -804,6 +804,29 @@ test('onboarding aligns glass opacity with the main app and exposes Accent Blur 
   const macState = handlers.get('onboarding:get-state')({ sender: macWin.webContents });
   assert.equal(macState.resolvedAppearance.glassOpacity, 5);
 
+  // Color-only edit during macOS replay preserves saved opacity (5% backing) and omits material/opacity writes.
+  const macColorPreview = handlers.get('onboarding:preview-appearance')(
+    { sender: macWin.webContents },
+    { material: 'solid', appearance: 'system', accentId: 'blue', materialTouched: false }
+  );
+  assert.equal(macColorPreview.glassOpacity, 5);
+  assert.equal('glassOpacity' in macColorPreview.patch, false);
+  assert.equal('systemGlass' in macColorPreview.patch, false);
+
+  const macColorCompletion = buildOnboardingCompletionPatch(
+    {
+      material: 'solid',
+      appearance: 'system',
+      accentId: 'blue',
+      appearanceTouched: true,
+      materialTouched: false
+    },
+    { systemGlass: false, glassOpacity: 0 },
+    { mode: 'replay', platform: 'darwin', liquidGlassSupported: true, systemDark: true }
+  );
+  assert.equal('glassOpacity' in macColorCompletion.patch, false);
+  assert.equal('systemGlass' in macColorCompletion.patch, false);
+
   const winHandlers = new Map();
   const winController = createOnboardingController({
     BrowserWindow: MockWindow,
