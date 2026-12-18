@@ -564,9 +564,10 @@ function createDisplayDock(deps, fixedDisplay) {
     for (const backdrop of backdrops.values()) backdrop.reorder();
   }
 
-  // Surfaces are shown once and then only faded and made click-through, never
-  // hidden. A hidden window keeps its last frame and presents it for a moment
-  // when shown again, which read as a flash of stale content on every reveal.
+  // Surfaces are shown once and then only faded and made click-through. The
+  // Windows detail card is hidden once its fade reaches zero: its transparent
+  // host spans the work area and would otherwise remain selectable as a window.
+  // Reveals still start transparent and wait for the painted reading.
   function setVisible(surface, visible, duration) {
     const win = windows[surface];
     if (!alive(win)) return;
@@ -580,12 +581,12 @@ function createDisplayDock(deps, fixedDisplay) {
     else win.setIgnoreMouseEvents(ignore);
     cardVisibility.setVisible(win, visible, duration, { beforeFade(firstShow) {
       if (platform === 'win32' && firstShow) {
-        // Reassert stacking after the first non-activating native show.
+        // Reassert stacking after the first non-activating native show. A hidden
+        // card's reveal also restores the visible group below.
         win.setSkipTaskbar?.(true);
-        win.setAlwaysOnTop(true, 'pop-up-menu');
-      } else if (platform === 'win32' && revealing) {
-        restoreWindowsTopmost(true);
+        if (!revealing) win.setAlwaysOnTop(true, 'pop-up-menu');
       }
+      if (platform === 'win32' && revealing) restoreWindowsTopmost(true);
       // Keep the nested refresh action above the rail's transparent shoulder.
       if (visible && peekMode === 'refresh' && !peekPaintPending
         && (surface === 'peek' || (surface === 'rail' && refreshVisible))) {
@@ -598,6 +599,8 @@ function createDisplayDock(deps, fixedDisplay) {
     }, afterFade: visible ? undefined : () => {
       park(surface);
       if (!visibleTargets[surface]) setSurfaceHidden(surface, true);
+      if (platform === 'win32' && surface === 'bubble' && !visibleTargets[surface]
+        && win === windows.bubble && alive(win) && win.isVisible()) win.hide();
     } });
     if (platform === 'win32') reorderBackdrops();
   }

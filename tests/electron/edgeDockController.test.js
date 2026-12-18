@@ -81,6 +81,7 @@ class FakeBrowserWindow extends EventEmitter {
   setBackgroundColor(value) { this.backgroundColor = value; }
   setIgnoreMouseEvents(value, options) { this.ignoreMouse = value; this.forwardMouse = value === true && options?.forward === true; }
   showInactive() { this.visible = true; this.zOrderCalls.push('showInactive'); this.orderFront(); }
+  hide() { this.visible = false; this.zOrderCalls.push('hide'); }
   moveTop() { this.zOrderCalls.push('moveTop'); this.orderFront(); }
   orderFront() {
     FakeBrowserWindow.zOrder = FakeBrowserWindow.zOrder.filter((win) => win !== this);
@@ -473,7 +474,10 @@ test('Windows Edge Dock creates toolbar windows and reasserts taskbar exclusion 
   const fixture = createFixture();
   t.after(() => fixture.controller.stop());
   const surfaces = ['peek', 'rail', 'bubble'];
-  const expected = ['showInactive', ['setSkipTaskbar', true], ['setAlwaysOnTop', true, 'pop-up-menu']];
+  const expectedFor = (surface) => [
+    'showInactive', ['setSkipTaskbar', true], ['setAlwaysOnTop', true, 'pop-up-menu'],
+    ...(surface === 'bubble' ? ['hide'] : [])
+  ];
 
   for (const surface of surfaces) {
     const win = fixture.windowFor(surface);
@@ -481,12 +485,12 @@ test('Windows Edge Dock creates toolbar windows and reasserts taskbar exclusion 
     assert.equal(win.options.skipTaskbar, true);
     assert.equal(win.options.thickFrame, false);
     assert.equal(win.options.alwaysOnTop, true);
-    assert.deepEqual(win.zOrderCalls, expected, `${surface} reasserts taskbar exclusion and topmost after showing`);
+    assert.deepEqual(win.zOrderCalls, expectedFor(surface), `${surface} reasserts taskbar exclusion and topmost after showing`);
   }
 
   fixture.controller.sync();
   for (const surface of surfaces) {
-    assert.deepEqual(fixture.windowFor(surface).zOrderCalls, expected, `${surface} is not repeatedly raised`);
+    assert.deepEqual(fixture.windowFor(surface).zOrderCalls, expectedFor(surface), `${surface} is not repeatedly raised`);
   }
 
   fixture.controller.stop();
@@ -496,6 +500,7 @@ test('Windows Edge Dock creates toolbar windows and reasserts taskbar exclusion 
   }
   for (const surface of surfaces) {
     const win = fixture.windowFor(surface);
+    const expected = surface === 'bubble' ? [...expectedFor(surface), ...expectedFor(surface)] : expectedFor(surface);
     assert.equal(win.options.type, 'toolbar');
     assert.deepEqual(win.zOrderCalls, expected, `${surface} reasserts taskbar exclusion and topmost after rebuild`);
   }
@@ -629,21 +634,22 @@ for (const platform of ['win32', 'darwin']) {
     fixture.ipcMain.emit('edgeDock:dismiss', { sender: bubble.webContents });
     const ordinary = new FakeBrowserWindow({ width: 1200, height: 900 });
     ordinary.showInactive();
-    const count = bubble.zOrderCalls.length;
+    const topmostRestores = () => bubble.zOrderCalls.filter((call) => Array.isArray(call) && call[0] === 'setAlwaysOnTop').length;
+    const count = topmostRestores();
     assert.equal(bubble.alwaysOnTop, true, 'the flag can stay set while native ordering is wrong');
     open();
-    assert.equal(bubble.zOrderCalls.length, count + (platform === 'win32' ? 1 : 0));
+    assert.equal(topmostRestores(), count + (platform === 'win32' ? 1 : 0));
     if (platform === 'win32') assert.equal(FakeBrowserWindow.zOrder.at(-1), bubble);
     assert.equal(bubble.opacity, 1);
     assert.equal(bubble.ignoreMouse, false);
-    const revealedCount = bubble.zOrderCalls.length;
+    const revealedCount = topmostRestores();
     fixture.controller.sync();
     t.mock.timers.tick(5000);
-    assert.equal(bubble.zOrderCalls.length, revealedCount, 'steady visibility does not keep raising the card');
+    assert.equal(topmostRestores(), revealedCount, 'steady visibility does not keep raising the card');
     fixture.ipcMain.emit('edgeDock:dismiss', { sender: bubble.webContents });
     ordinary.moveTop();
     open();
-    assert.equal(bubble.zOrderCalls.length, revealedCount + (platform === 'win32' ? 1 : 0));
+    assert.equal(topmostRestores(), revealedCount + (platform === 'win32' ? 1 : 0));
     if (platform === 'win32') assert.equal(FakeBrowserWindow.zOrder.at(-1), bubble);
   });
 }
@@ -3754,8 +3760,11 @@ test('reopening a dismissed card starts a new reveal without moving from the old
   fixture.ipcMain.emit('edgeDock:dismiss', { sender: card.webContents });
   advance(200);
   assert.equal(card.opacity, 0);
+  assert.equal(card.visible, false, 'the closed Windows card is hidden natively');
   const oldBounds = paintedCardBounds(card);
-  assert.notEqual(open(2, 'cursor', 300), first, 'a transparent native window is still a new opening');
+  const reopenedReveal = open(2, 'cursor', 300);
+  assert.notEqual(reopenedReveal, first, 'a hidden native window is still a new opening');
+  assert.equal(card.visible, true, 'the painted reopen shows the hidden window again');
   const reopened = paintedCardBounds(card);
   assert.notEqual(reopened.y, oldBounds.y);
   assert.equal(reopened.height, 300, 'new geometry is placed directly before fading in');
@@ -3805,6 +3814,7 @@ test('a reveal during the dismissal fade starts from a transparent window', (t) 
   fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 260 });
   advance(400);
   assert.equal(card.opacity, 1);
+  assert.equal(card.visible, true, 'rapid re-entry still reaches the painted reveal');
 });
 
 test('detail card motion stops on dismissal and reduced motion switches directly', (t) => {
