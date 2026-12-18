@@ -81,6 +81,7 @@
     step: 0,
     mode: 'first-launch',
     platform: 'darwin',
+    osRelease: '',
     liquidGlassSupported: false,
     hasHardwareNotch: false,
     edgeDockSupported: true,
@@ -275,10 +276,27 @@
     void api.setLanguage(lang);
   }
 
+  function syncWindowRadiusClasses() {
+    const isWin = state.platform === 'win32';
+    const isMacLegacy = state.platform === 'darwin' && !state.liquidGlassSupported;
+    const isLinux = state.platform !== 'darwin' && !isWin;
+    const winBuild = isWin ? Number(String(state.osRelease || '').split('.')[2]) : 0;
+    const winSquare = isWin && winBuild > 0 && winBuild < 22000 && state.selection.material !== 'solid';
+    for (const node of [document.documentElement, document.body]) {
+      if (!node) continue;
+      node.classList.toggle('is-windows', isWin);
+      node.classList.toggle('windows-glass-square', winSquare);
+      node.classList.toggle('is-mac-legacy', isMacLegacy);
+      node.classList.toggle('is-linux', isLinux);
+    }
+  }
+
   function syncPlatformUi() {
     const isMac = state.platform === 'darwin';
     const isWin = state.platform === 'win32';
     const hasEdgeDock = state.edgeDockSupported === true;
+
+    syncWindowRadiusClasses();
 
     if (els.presenceNotchCard) {
       els.presenceNotchCard.classList.toggle('hidden', !isMac);
@@ -600,6 +618,7 @@
         if (state.selection.material === material) return;
         state.selection.material = material;
         state.appearanceTouched = true;
+        syncWindowRadiusClasses();
         syncLookControls();
         void previewCurrentAppearance();
       });
@@ -919,6 +938,7 @@
 
     state.mode = initial.mode || 'first-launch';
     state.platform = initial.platform || 'darwin';
+    state.osRelease = typeof initial.osRelease === 'string' ? initial.osRelease : '';
     state.liquidGlassSupported = initial.liquidGlassSupported === true;
     state.hasHardwareNotch = initial.hasHardwareNotch === true;
     state.edgeDockSupported = initial.edgeDockSupported !== undefined

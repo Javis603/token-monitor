@@ -113,7 +113,7 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
     nativeTheme,
     shell,
     platform = process.platform,
-    osRelease = platform === 'darwin' ? os.release() : '',
+    osRelease = os.release(),
     appWindowIcon = () => ({}),
     applyWindowsChrome = () => {},
     suppressLinuxSystemContextMenu = () => {},

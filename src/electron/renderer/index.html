@@ -80,12 +80,6 @@
                 <input id="startAtLoginInput" type="checkbox" aria-describedby="startupNote" />
                 <span id="startupNote" class="settings-note settings-item-desc" data-i18n="settings.startup.available">Available in packaged builds.</span>
               </div>
-              <div class="settings-item">
-                <span class="settings-item-text">
-                  <span class="settings-item-title" data-i18n="settings.general.onboardingTitle">First-launch walkthrough</span>
-                </span>
-                <button id="replayOnboardingButton" type="button" data-i18n="settings.general.replayOnboarding">Replay setup</button>
-              </div>
             </div>
             <div class="settings-subgroup settings-page-card maintenance-section app-update-settings">
               <div class="settings-group-header maintenance-header"><span data-i18n="settings.appUpdate.title">App Updates</span><span data-i18n="settings.appUpdate.source">GitHub releases</span></div>
@@ -161,6 +155,12 @@
                     <p class="settings-note"><span data-i18n="settings.advanced.note">Additional options are available in</span> <code>settings.json</code>.</p>
                     <div class="settings-actions">
                       <button id="openConfigButton" type="button" data-i18n="settings.advanced.openConfig">Open Config</button>
+                    </div>
+                  </div>
+                  <div class="settings-group advanced-settings-block advanced-config-row">
+                    <p class="settings-note" data-i18n="settings.general.onboardingTitle">First-launch walkthrough</p>
+                    <div class="settings-actions">
+                      <button id="replayOnboardingButton" type="button" data-i18n="settings.general.replayOnboarding">Replay setup</button>
                     </div>
                   </div>
                 </div>
