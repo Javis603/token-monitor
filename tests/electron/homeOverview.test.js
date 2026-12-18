@@ -59,6 +59,19 @@ test('Home carries Ollama wallet and spending amounts without inferred quota per
   }
 });
 
+test('Home lists Hermes allowances in Portal order with the top-up balance last', () => {
+  const { parseHermesAccount } = require('../../src/shared/providers/hermes/limits');
+  const now = Date.parse('2026-06-01T00:00:00Z');
+  const gauge = (id, scope, hours) => ({ id, scope, label: id, used_bp: 5000, resets_at_ms: now + hours * 3_600_000 });
+  const parsed = parseHermesAccount({
+    subscription: { plan: 'Ultra' },
+    paid_service_access: { purchased_credits_remaining: 12.5 },
+    usage_window: { gauges: [gauge('day', 'all', 4), gauge('week', 'all', 72), gauge('month', 'all', 300), gauge('top_tier', 'top_tier', 300)] }
+  }, now);
+  const [row] = homeLimitAccounts([{ providerId: 'hermes', windows: parsed.windows }]);
+  assert.deepEqual(row.windows.map((w) => w.label), ['Daily', 'Weekly', 'Monthly', 'Large models', 'Top-up credits']);
+});
+
 test('Home keeps Ollama included quota before balance and folds monthly spend into the balance tooltip', () => {
   const { parseOllamaBalance } = require('../../src/shared/providers/ollama/limits');
   const parsed = parseOllamaBalance({ included: { balance_usd: 52.5, allowance_usd: 60 }, purchased: { balance_usd: 18.25 } });
