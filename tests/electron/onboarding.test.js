@@ -849,6 +849,7 @@ test('onboarding reuses shared selectControl and overlayScrollbar for language a
   assert.match(html, /<script src="\.\.\/selectControl\.js"><\/script>/);
   assert.match(html, /<script src="\.\.\/overlayScrollbar\.js" data-surfaces="onboarding"><\/script>/);
   assert.match(html, /<select id="langSelect"/);
+  assert.match(html, /<option value="auto" data-i18n="settings\.language\.auto">/);
   assert.match(html, /<select id="currencySelect"/);
   assert.doesNotMatch(html, /id="langMoreMenu"|id="currencyMenu"/);
 

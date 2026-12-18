@@ -184,7 +184,7 @@
         searchable: false,
         align: 'end',
         minPopupWidth: 164,
-        getOptionMeta: (option) => ({ annotation: option.value })
+        getOptionMeta: (option) => ({ annotation: option.value !== 'auto' ? option.value : '' })
       });
     }
     if (els.currencySelect && !currencySelectControl) {
@@ -203,7 +203,9 @@
     i18n.applyTranslations(document, effectiveLocale, state.platform);
 
     if (els.langSelect) {
-      els.langSelect.value = effectiveLocale;
+      const selected = state.selection.language || 'auto';
+      const hasOption = Array.from(els.langSelect.options).some((opt) => opt.value === selected);
+      els.langSelect.value = hasOption ? selected : effectiveLocale;
     }
 
     syncNotchLabel();
