@@ -8447,7 +8447,7 @@ app.whenReady().then(() => {
       }, {
         openExternal: (url) => shell.openExternal(url),
         copyToClipboard: (text) => clipboard.writeText(String(text || '')),
-        fetch
+        fetch: electronLimitsFetch()
       });
       if (copilotLoginController !== controller) {
         return { ok: false, error: copilotLoginErrorMessage({ status: 'cancelled' }), flowId };
