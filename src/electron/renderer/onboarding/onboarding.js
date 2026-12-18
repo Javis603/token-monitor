@@ -26,6 +26,7 @@
     'liquid-glass': 'onboarding.look.materialLiquidGlass',
     'liquid-glass-clear': 'onboarding.look.materialLiquidGlassClear',
     frosted: 'onboarding.look.materialFrosted',
+    accent: 'onboarding.look.materialAccent',
     acrylic: 'onboarding.look.materialAcrylic',
     mica: 'onboarding.look.materialMica',
     solid: 'onboarding.look.materialSolid'
@@ -91,6 +92,7 @@
     systemDark: true,
     reduceMotion: 'system',
     appearanceTouched: false,
+    materialTouched: false,
     materials: ['frosted', 'pure'],
     accentSwatches: [],
     locale: 'en',
@@ -161,6 +163,11 @@
       if (value == null) rootStyle.removeProperty(name);
       else rootStyle.setProperty(name, value);
     }
+    const rawOpacity = resolvedAppearance?.glassOpacity ?? resolvedAppearance?.patch?.glassOpacity;
+    const parsedOpacity = rawOpacity == null ? NaN : Number(rawOpacity);
+    const defaultOpacity = state.platform === 'linux' ? 68 : 35;
+    const stageAlpha = Math.max(0, Math.min(100, Number.isFinite(parsedOpacity) ? parsedOpacity : defaultOpacity)) / 100;
+    rootStyle.setProperty('--stage-alpha', stageAlpha.toFixed(2));
     const isLight = resolvedAppearance?.resolvedDark === false;
     const accentHex = resolvedAppearance?.accentHex || (isLight ? '#1f1e1c' : '#ecebe8');
     rootStyle.setProperty('--accent', accentHex);
@@ -618,6 +625,7 @@
         if (state.selection.material === material) return;
         state.selection.material = material;
         state.appearanceTouched = true;
+        state.materialTouched = true;
         syncWindowRadiusClasses();
         syncLookControls();
         void previewCurrentAppearance();
@@ -669,7 +677,8 @@
     const resolved = await api.previewAppearance({
       material: state.selection.material,
       appearance: state.selection.appearance,
-      accentId: state.selection.accentId
+      accentId: state.selection.accentId,
+      materialTouched: state.materialTouched
     });
     if (resolved) applyThemeCss(resolved);
   }
@@ -738,6 +747,7 @@
       await api.complete({
         ...state.selection,
         appearanceTouched: state.appearanceTouched,
+        materialTouched: state.materialTouched,
         presence: { ...state.selection.presence }
       });
     } catch (error) {
@@ -950,6 +960,7 @@
     state.systemDark = initial.systemDark !== false;
     state.reduceMotion = initial.reduceMotion || 'system';
     state.appearanceTouched = false;
+    state.materialTouched = false;
     state.materials = Array.isArray(initial.materials) && initial.materials.length > 0
       ? initial.materials
       : ['frosted', 'solid'];
