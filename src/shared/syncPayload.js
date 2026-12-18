@@ -132,17 +132,24 @@ function setPeriodProjectOmission(payload, periodName, omitted) {
 
 function fitRecentSessionEntries(payload, periodName, entries, maxBytes) {
   const period = payload[periodName];
-  let low = 0;
-  let high = entries.length;
-  while (low < high) {
-    const count = Math.ceil((low + high) / 2);
-    period.sessions = Object.fromEntries(entries.slice(0, count));
-    setSessionOmission(payload, periodName, entries.length - count);
-    if (jsonBytes(payload) <= maxBytes) low = count;
-    else high = count - 1;
+  // Count the exact UTF-8 bytes of each entry once. Re-encoding the full
+  // payload for each probe can allocate many times the upload budget.
+  period.sessions = {};
+  setSessionOmission(payload, periodName, 1);
+  const envelope = jsonBytes(payload) - 1; // exclude the single-digit placeholder
+  let bytes = 0;
+  let count = 0;
+  for (const [key, value] of entries) {
+    const entry = jsonBytes({ [key]: value }) - 2; // omit the outer braces
+    if (entry) bytes += entry + (bytes ? 1 : 0);
+    const omitted = entries.length - count - 1;
+    if (!omitted) setSessionOmission(payload, periodName, 0);
+    const overhead = omitted ? envelope + String(omitted).length : jsonBytes(payload);
+    if (bytes + overhead > maxBytes) break;
+    count++;
   }
-  period.sessions = Object.fromEntries(entries.slice(0, low));
-  setSessionOmission(payload, periodName, entries.length - low);
+  period.sessions = Object.fromEntries(entries.slice(0, count));
+  setSessionOmission(payload, periodName, entries.length - count);
 }
 
 function fitPeriodSessions(payload, summary, periodName, maxBytes) {
@@ -266,12 +273,7 @@ function buildSyncPayload(summary, {
 
   if (payload.allTime && typeof payload.allTime === 'object') {
     if (!projectsEnabled) delete payload.allTime.projects;
-    if (omitAllTimeProjects && hasOwn(payload.allTime, 'projects')) {
-      delete payload.allTime.projects;
-      payload.allTimeProjectsOmitted = true;
-      const revision = getAllTimeProjectsRevision?.();
-      if (revision) payload.allTimeProjectsRevision = revision;
-    }
+    if (omitAllTimeProjects) omitProjectRollup(payload, getAllTimeProjectsRevision);
   }
   if (omitHistoricalModelThroughput || omitModelThroughput) {
     if (payload.month) delete payload.month.modelThroughput;
@@ -289,6 +291,14 @@ function buildSyncPayload(summary, {
   }
   if (omitDailyTotals) omitHistoryDailyTotals(payload);
   return payload;
+}
+
+function omitProjectRollup(payload, getRevision) {
+  if (!hasOwn(payload.allTime, 'projects')) return;
+  delete payload.allTime.projects;
+  payload.allTimeProjectsOmitted = true;
+  const revision = getRevision?.();
+  if (revision) payload.allTimeProjectsRevision = revision;
 }
 
 function omitHistoryDailyTotals(payload) {
@@ -310,41 +320,34 @@ function serializeSyncPayload(summary, options = {}) {
     omitAllTimeProjects: options.omitAllTimeProjects === true,
     omitHistoryTokenComponents: options.omitHistoryTokenComponents === true
   };
-  let payload = buildSyncPayload(summary, buildOptions);
+  const payload = buildSyncPayload(summary, buildOptions);
   if (!payload || typeof payload !== 'object') {
     const body = JSON.stringify(payload);
     return { payload, body, bytes: body ? Buffer.byteLength(body, 'utf8') : 0 };
   }
   let body = JSON.stringify(payload);
-  if (Buffer.byteLength(body, 'utf8') > maxBytes && Array.isArray(payload.history?.dailyTotals)) {
-    // The additive calendar must not evict detail that fit before it existed.
-    // Keep this option across later rebuilds if legacy reductions are also needed.
-    buildOptions.omitDailyTotals = true;
-    payload = buildSyncPayload(summary, buildOptions);
+  // The sanitized period shells are ours. Reduce those in priority order
+  // without sanitizing and copying thousands of unchanged sessions again.
+  if (Buffer.byteLength(body, 'utf8') > maxBytes && omitHistoryDailyTotals(payload)) {
     body = JSON.stringify(payload);
   }
   if (Buffer.byteLength(body, 'utf8') > maxBytes
     && (payload.month?.modelThroughput || payload.allTime?.modelThroughput)) {
-    // Live rates compare consecutive Today observations, so keep that map
-    // ahead of older timing detail and recoverable session rows.
-    buildOptions.omitHistoricalModelThroughput = true;
-    payload = buildSyncPayload(summary, buildOptions);
+    if (payload.month) delete payload.month.modelThroughput;
+    if (payload.allTime) delete payload.allTime.modelThroughput;
     body = JSON.stringify(payload);
   }
-  if (Buffer.byteLength(body, 'utf8') > maxBytes && payload.history && typeof payload.history === 'object') {
-    // Component detail is additive. Never let it evict an existing project/session
-    // payload or turn a previously uploadable History V1 record into a 413.
-    buildOptions.omitHistoryTokenComponents = true;
-    payload = buildSyncPayload(summary, buildOptions);
+  if (!buildOptions.omitHistoryTokenComponents && Buffer.byteLength(body, 'utf8') > maxBytes
+    && Array.isArray(payload.history?.daily)) {
+    payload.history = historyWithoutTokenComponents(payload.history);
     body = JSON.stringify(payload);
   }
-  if (
-    !buildOptions.omitAllTimeProjects
-    && Buffer.byteLength(body, 'utf8') > maxBytes
-    && projectEntries(payload?.allTime) > 0
-  ) {
-    buildOptions.omitAllTimeProjects = true;
-    payload = buildSyncPayload(summary, buildOptions);
+  if (Buffer.byteLength(body, 'utf8') > maxBytes && projectEntries(payload?.allTime) > 0) {
+    // Paged records append session omissions after the project revision.
+    const omissions = payload.sessionDetailsOmitted;
+    if (omissions) delete payload.sessionDetailsOmitted;
+    omitProjectRollup(payload, options.getAllTimeProjectsRevision);
+    if (omissions) payload.sessionDetailsOmitted = omissions;
     body = JSON.stringify(payload);
   }
   if (Buffer.byteLength(body, 'utf8') > maxBytes) {
@@ -447,13 +450,20 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
       && startedAt - acknowledged.at < HISTORY_RECONCILE_MS
       ? acknowledged.key : undefined;
     try {
+      // Keep the exact wire snapshot for the ACK, including any 413 retry.
+      // The caller can mutate the source record while the request is in flight.
+      let sentBody;
+      let sentPayload;
       const send = async (target, request) => {
+        sentBody = request.body;
+        sentPayload = undefined;
         const fullHeaders = new Headers(request.headers);
         fullHeaders.set(UPLOAD_HEADER, UPLOAD_VERSION);
         if (options.summary?.nativeRanges) fullHeaders.set(FIXED_RANGE_HEADER, FIXED_RANGE_VERSION);
         if (deltaBaseline) {
+          sentPayload = JSON.parse(sentBody);
           const body = JSON.stringify({ deviceId: options.summary.deviceId || options.summary.id,
-            baseRevision: deltaBaseline.revision, patch: statsPatch(deltaBaseline.payload, JSON.parse(request.body)) });
+            baseRevision: deltaBaseline.revision, patch: statsPatch(deltaBaseline.payload, sentPayload) });
           if (Buffer.byteLength(body) < Buffer.byteLength(request.body)) {
             const response = await fetchFn(`${target}/delta`, { ...request, headers: Object.fromEntries(fullHeaders), body });
             if (![400, 404, 405, 409, 413].includes(response.status)) return response;
@@ -475,7 +485,7 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
         }
         deltaBaseline = ack.upload?.version === 1 && typeof ack.upload.revision === 'string'
           && ack.upload.revision.length > 0 && ack.upload.revision.length <= 128
-          ? { revision: ack.upload.revision, payload: JSON.parse(JSON.stringify(upload.payload)) } : null;
+          ? { revision: ack.upload.revision, payload: sentPayload ?? JSON.parse(sentBody) } : null;
         if (hasOwn(upload.payload, 'history')) acknowledged = { key: historyKey(upload.payload.history), at: startedAt };
       };
       let projects;
@@ -484,6 +494,7 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
         acknowledgedHistoryKey: deltaBaseline ? undefined : baseline });
       const ack = await readAck(result);
       remember(result, ack);
+      sentBody = sentPayload = undefined;
       const summary = options.summary;
       if (projects && ack?.ok && ack.deviceId === (summary?.deviceId || summary?.id)
         && ack.allTimeProjectPages === 1 && ack.allTimeProjectsRevision !== projects.revision

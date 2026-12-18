@@ -146,6 +146,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   repairClientSyncLock: (clientId) => ipcRenderer.invoke('usage:repairClientSyncLock', clientId),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   openUserData: () => ipcRenderer.invoke('app:openUserData'),
+  replayOnboarding: () => ipcRenderer.invoke('onboarding:replay'),
   antigravity: {
     accounts: () => ipcRenderer.invoke('antigravity:accounts'),
     addAccount: () => ipcRenderer.invoke('antigravity:addAccount'),

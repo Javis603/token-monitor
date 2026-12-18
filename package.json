@@ -214,7 +214,7 @@
     "globals": "^17.13.0",
     "ink": "8.0.0",
     "react": "19.3.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=22.22.0"

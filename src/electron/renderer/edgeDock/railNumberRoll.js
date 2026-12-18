@@ -59,7 +59,9 @@
         if (counting && (!Number.isFinite(previous.value) || !Number.isFinite(value) || !format)) continue;
         const done = counting
           ? animation.beginCount(node, previous.value, value, format, { toText: text })
-          : animation.beginRoll(node, previous.text, text, increasing, null, previous.glyphs);
+          : node.dataset.domKind === 'rate-digits'
+            ? animation.beginDigitRoll(node, previous.text, text, increasing)
+            : animation.beginRoll(node, previous.text, text, increasing, null, previous.glyphs);
         settles.set(node, done);
         schedule(() => {
           done();

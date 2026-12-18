@@ -32,3 +32,16 @@ for (const provider of ['grok', 'kiro']) test(`${provider} local rename and orde
   const restarted = normalizeAccountPresentation(JSON.parse(JSON.stringify(settings.limitAccountPresentation)));
   assert.deepEqual(restarted[provider], { labels: { first: 'Work' }, order: ['second', 'first'] });
 });
+
+// Settings gives these providers the automatic account list (app.js), whose rename and order
+// controls must survive the startup boundary.
+test('every provider with automatic account rows keeps its presentation across restart', () => {
+  const { LIMIT_PROVIDER_REGISTRY } = require('../../src/shared/limits/registry');
+  const automatic = LIMIT_PROVIDER_REGISTRY.filter(entry => !entry.form && !entry.accountSlots
+    && (entry.sources || []).some(source => ['cli', 'desktop', 'oauth', 'file'].includes(source.kind)));
+  assert.ok(automatic.some(entry => entry.id === 'hermes'));
+  for (const { id } of automatic) {
+    assert.deepEqual(normalizeAccountPresentation({ [id]: { labels: { a: 'Work' }, order: ['a'] } })[id],
+      { labels: { a: 'Work' }, order: ['a'] }, id);
+  }
+});

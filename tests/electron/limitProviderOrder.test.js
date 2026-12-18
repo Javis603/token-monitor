@@ -32,6 +32,7 @@ test('default provider order follows tracked tools, named services, then third-p
     'claude',
     'codex',
     'opencode',
+    'hermes',
     'cursor',
     'antigravity',
     'cline',
