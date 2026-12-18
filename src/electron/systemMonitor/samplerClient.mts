@@ -46,7 +46,11 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     const owned = worker;
     worker = undefined;
     fail(Error('sampler closed'));
-    void owned?.terminate();
+    if (!owned) return;
+    // Terminating a thread skips its cleanup, so let the worker close its
+    // Windows PDH queries first; terminate it if it does not exit.
+    owned.postMessage({method: 'close'});
+    setTimeout(() => void owned.terminate(), 2000).unref();
   }
   function rest() {
     if (waiting.size) idle = setTimeout(rest, idleMs).unref();

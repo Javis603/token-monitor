@@ -39,6 +39,11 @@ function run(method) {
 }
 
 parentPort?.on('message', (/** @type {{id?: number, method: string}} */ { id, method }) => {
+  if (method === 'close') {
+    sampler.close();
+    sensors?.close();
+    return void process.exit();
+  }
   if (method === 'stopRanking') {
     ranked = false;
     return void sampler.stopRanking();

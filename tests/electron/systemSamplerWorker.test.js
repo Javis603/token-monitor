@@ -27,15 +27,25 @@ test('the sampler worker reads, ranks and groups processes off the calling threa
 });
 
 test('the sampler worker exits once nothing has read for the idle period', async () => {
+  // Each read restarts the idle period when it is requested, so the checks
+  // count from request starts, and the exit itself is awaited, not timed.
+  const idleMs = 400;
   let idled = 0;
-  const client = samplerClient({ idleMs: 150, onIdle: () => idled++ });
+  /** @type {() => void} */
+  let exited = () => {};
+  const exit = new Promise(resolve => { exited = () => resolve(undefined); });
+  const client = samplerClient({ idleMs, onIdle: () => { idled++; exited(); } });
+  const until = (/** @type {number} */ at) => new Promise(resolve => setTimeout(resolve, Math.max(0, at - performance.now())));
   try {
-    assert.ok((await client.sample()).total > 0);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok((await client.sample()).total > 0); // includes worker startup
+    let asked = performance.now();
     await client.sample();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await until(asked + idleMs * 0.6);
+    asked = performance.now();
+    await client.sample();
+    await until(asked + idleMs * 0.6);
     assert.equal(idled, 0, 'each read restarts the idle period');
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await exit;
     assert.equal(idled, 1);
     // The next read starts a fresh worker, which has no ranking yet.
     assert.ok((await client.sample()).total > 0);

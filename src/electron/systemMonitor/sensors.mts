@@ -70,7 +70,7 @@ export function hostSensorReader() {
   let sample: HostSensors | null = null;
   let started = -Infinity;
   let idle: NodeJS.Timeout | undefined;
-  return () => {
+  const read = () => {
     const now = performance.now();
     if (now - started >= 2850) {
       started = now;
@@ -85,4 +85,5 @@ export function hostSensorReader() {
     if (windows) idle = setTimeout(() => { windows.close(); started = -Infinity; }, 15000).unref();
     return sample;
   };
+  return Object.assign(read, { close() { clearTimeout(idle); windows?.close(); } });
 }
