@@ -8541,7 +8541,7 @@ app.whenReady().then(() => {
       nativeTheme,
       shell,
       platform: process.platform,
-      osRelease: process.platform === 'darwin' ? os.release() : '',
+      osRelease: os.release(),
       appWindowIcon,
       applyWindowsChrome,
       suppressLinuxSystemContextMenu,

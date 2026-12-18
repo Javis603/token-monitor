@@ -17,6 +17,22 @@
   --ease-spring: cubic-bezier(0.28, 1.25, 0.52, 1);
 }
 
+html.is-windows {
+  --stage-radius: 8px;
+}
+
+html.is-windows.windows-glass-square {
+  --stage-radius: 0px;
+}
+
+html.is-mac-legacy {
+  --stage-radius: 10px;
+}
+
+html.is-linux {
+  --stage-radius: 14px;
+}
+
 * {
   box-sizing: border-box;
 }

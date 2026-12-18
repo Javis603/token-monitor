@@ -703,3 +703,17 @@ test('createOnboardingController keeps window open on Finish failure and allows 
   assert.equal(cancelAttempts, 2);
   assert.equal(win.closed, true);
 });
+
+test('onboarding matches OS corner radii and places Replay setup inside Advanced settings actions', () => {
+  const onboardingCss = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.css'), 'utf8');
+  assert.match(onboardingCss, /html\.is-windows\s*\{\s*--stage-radius:\s*8px;/);
+  assert.match(onboardingCss, /html\.is-windows\.windows-glass-square\s*\{\s*--stage-radius:\s*0px;/);
+  assert.match(onboardingCss, /html\.is-mac-legacy\s*\{\s*--stage-radius:\s*10px;/);
+
+  const mainHtml = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/index.html'), 'utf8');
+  const advancedStart = mainHtml.indexOf('<div id="advancedSettingsDetails"');
+  const aboutStart = mainHtml.indexOf('<div class="settings-subgroup settings-page-card about-settings"', advancedStart);
+  assert.ok(advancedStart >= 0 && aboutStart > advancedStart);
+  const advancedSection = mainHtml.slice(advancedStart, aboutStart);
+  assert.match(advancedSection, /<div class="settings-actions">\s*<button id="replayOnboardingButton" type="button" data-i18n="settings\.general\.replayOnboarding">/);
+});
