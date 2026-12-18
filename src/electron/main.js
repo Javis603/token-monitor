@@ -159,6 +159,16 @@ const { sendWhenRendererReady } = require('./deferredWindowSend');
 const { actionWindowForEvent, activateWindowAction, handoffWindow, showWindow } = require('./windowLifecycle');
 const { applyInitialLimitProviderSeed } = require('./initialLimitProviderSeed');
 const { applyCodexAdditionalLimitsMigration } = require('./codexAdditionalLimitsMigration');
+const {
+  ONBOARDING_VERSION,
+  buildOnboardingCompletionPatch,
+  extractDiscoveredTools,
+  shouldShowFirstLaunchOnboarding
+} = require('./onboardingState');
+const { createOnboardingController } = require('./onboardingWindow');
+const { readMacNotchScreens } = require('./notch/screen');
+const { notchGeometry } = require('./notch/geometry');
+const { isWslInstalled } = require('../shared/wslUsage');
 const { applyActivityPatch, materializeActivity } = require('../shared/sessionActivityProjection');
 const { createDeviceRuntime } = require('../shared/usage/deviceRuntime');
 const { claimCollector } = require('../shared/usage/collectorLock');
@@ -1790,17 +1800,26 @@ function loadCredentialSettings(saved) {
   }
 }
 
+let onboardingReadContext = { settingsFileExisted: false, savedSettings: null };
+
 function readSettings() {
   settingsPath = path.join(app.getPath('userData'), 'settings.json');
   const settingsFileExisted = fs.existsSync(settingsPath);
   try {
     const defaults = defaultSettings();
     let saved = {};
+    let parsedSaved = null;
     try {
-      saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {};
+      const rawSaved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      if (rawSaved && typeof rawSaved === 'object' && !Array.isArray(rawSaved)) {
+        saved = rawSaved;
+        parsedSaved = { ...rawSaved };
+      }
     } catch (error) {
       if (error.code !== 'ENOENT') console.warn(`[settings] Could not load settings.json: ${error.message}`);
+    }
+    if (typeof onboardingReadContext !== 'undefined') {
+      onboardingReadContext = { settingsFileExisted, savedSettings: parsedSaved };
     }
     if (process.platform !== 'win32') {
       try {
@@ -1935,6 +1954,8 @@ function readSettings() {
     }
     migrateLegacyMimoCredentialFiles(merged.mimoManagedAccounts);
     Object.assign(merged, readWindowPreferences(merged, saved));
+    merged.onboardingCompleted = parseBoolean(merged.onboardingCompleted, false);
+    merged.onboardingVersion = Math.max(0, Math.round(Number(merged.onboardingVersion) || 0));
     delete merged.edgeDrawerEnabled;
     return merged;
   }
@@ -2329,7 +2350,22 @@ let hubModeGeneration = 0;
 let tray = null;
 let latestStats = null;
 let latestStatsSource = null;
+let onboardingController = null;
+let onboardingPreviewSnapshot = null;
+let onboardingLiveDiscovery = null;
+let suppressInitialMainWindowReveal = false;
 let limitsHistoryStore = null;
+
+function pushOnboardingDiscovery(stats, reason) {
+  const reasonText = String(reason || '');
+  const scanPhase = (reasonText === 'anchor' || reasonText.startsWith('cold')) ? 'partial' : 'complete';
+  onboardingLiveDiscovery = extractDiscoveredTools(stats, {
+    scanPhase,
+    wslActive: process.platform === 'win32' && settings?.wslScanEnabled === true,
+    wslInstalled: process.platform === 'win32' && isWslInstalled()
+  });
+  onboardingController?.pushScanProgress(onboardingLiveDiscovery);
+}
 let limitsHistoryController = null;
 
 function getLimitsHistoryStore() {
@@ -3817,6 +3853,9 @@ function sendPush(payload, options = {}) {
       try { dashboardWindow.webContents.send('dashboard:historyChanged'); } catch (_) {}
     }
     maybeAdoptSharedSubscriptionRevision(payload.data.stats);
+    if (typeof pushOnboardingDiscovery === 'function') {
+      pushOnboardingDiscovery(payload.data.stats, payload.data.reason);
+    }
   }
 }
 
@@ -4328,6 +4367,10 @@ function togglePopover(clickPoint = null, wasVisibleAtMouseDown = null, blurMatc
 
 function focusExistingWindow() {
   if (quitRequested || screenUiSuspended) return;
+  if (typeof onboardingController !== 'undefined' && onboardingController?.isOpen()) {
+    onboardingController.open();
+    return;
+  }
   applyMacActivationPolicy({ mainWindowVisible: true });
   if (settings?.trayMode && (!mainWindow || mainWindow.isDestroyed() || mainWindowPopoverReveal)) {
     showPopover();
@@ -6601,7 +6644,7 @@ function loadWindowFile(target, options = {}) {
       options.onAppearanceReady();
       return;
     }
-    if (settings?.trayMode) return; // stay hidden until tray click
+    if (settings?.trayMode || options.suppressReveal) return; // stay hidden until tray click or onboarding completes
     if (restoreWindowMaximizedForReveal(target, settings, {
       restoreMaximized: options.restoreMaximized === true,
       inactive: options.inactive === true,
@@ -6803,6 +6846,7 @@ function createWindow(boundsOverride, options = {}) {
   loadWindowFile(win, {
     waitForContent: options.waitForContent === true,
     inactive: options.inactive === true,
+    suppressReveal: options.suppressReveal === true || (typeof suppressInitialMainWindowReveal !== 'undefined' && suppressInitialMainWindowReveal && !options.previousWindow),
     collapsedFloatingBubble,
     restoreMaximized: !collapsedFloatingBubble,
     onAppearanceReady: popoverReveal ? () => {
@@ -7268,6 +7312,20 @@ app.whenReady().then(() => {
     return;
   }
   ensureSettingsLoaded();
+  const onboardingDecision = shouldShowFirstLaunchOnboarding({
+    settings,
+    savedSettings: onboardingReadContext.savedSettings,
+    settingsFileExisted: onboardingReadContext.settingsFileExisted,
+    userDataDir: app.getPath('userData'),
+    sharedDataDir: sharedDataDir(),
+    env: process.env,
+    argv: process.argv
+  });
+  if (onboardingDecision.shouldPersistMigration) {
+    settings.onboardingCompleted = true;
+    settings.onboardingVersion = ONBOARDING_VERSION;
+    saveSettings();
+  }
   powerMonitor.on('lock-screen', suspendScreenUi);
   powerMonitor.on('unlock-screen', resumeScreenUi);
   void sessionProxy.apply();
@@ -7276,6 +7334,7 @@ app.whenReady().then(() => {
   // it — nothing else in the app would notice the change.
   nativeTheme.on('updated', () => {
     if (applyNativeMaterial()) pushSettingsToRenderer();
+    onboardingController?.notifySystemThemeChanged();
     // Rebuilds the dock only when Reduce Transparency moved its material.
     if (edgeDockController?.isRunning()) edgeDockController.sync();
     if (notchController?.isRunning()) notchController.sync();
@@ -7312,7 +7371,9 @@ app.whenReady().then(() => {
     });
   });
   applyMacActivationPolicy();
+  suppressInitialMainWindowReveal = onboardingDecision.show;
   startMainWindow();
+  suppressInitialMainWindowReveal = false;
   idleHeapCollector = createIdleHeapCollector({
     isIdle: appIsIdleForHeapCollection,
     collectRenderers() {
@@ -7683,6 +7744,8 @@ app.whenReady().then(() => {
       currencyRates: patch.currencyRates !== undefined ? normalizeCurrencyOverrides(patch.currencyRates) : normalizeCurrencyOverrides(settings.currencyRates),
       language: patch.language !== undefined ? normalizeLanguageSetting(patch.language, settings.language) : normalizeLanguageSetting(settings.language),
       startAtLogin: loginItemEnabledHere() ? parseBoolean(patch.startAtLogin ?? settings.startAtLogin, false) : false,
+      onboardingCompleted: parseBoolean(patch.onboardingCompleted ?? settings.onboardingCompleted, false),
+      onboardingVersion: Math.max(0, Math.round(Number(patch.onboardingVersion ?? settings.onboardingVersion) || 0)),
       automaticAppUpdates: parseBoolean(patch.automaticAppUpdates ?? settings.automaticAppUpdates, false),
       // A hand-edited settings.json value the form would refuse is kept as-is
       // so the transport fails closed on it rather than silently going direct.
@@ -8364,6 +8427,197 @@ app.whenReady().then(() => {
     createDashboardWindow();
     return true;
   });
+
+  function hasMacHardwareNotch() {
+    if (process.platform !== 'darwin') return false;
+    const caps = notchController?.getCapabilities?.();
+    if (typeof caps?.hasHardwareNotch === 'boolean') return caps.hasHardwareNotch;
+    try {
+      const probe = readMacNotchScreens();
+      const displays = screen.getAllDisplays();
+      const byId = new Map((probe.screens || []).map((entry) => [entry.displayId, entry]));
+      return displays.some((display) => notchGeometry(display, byId.get(display.id)).notched);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function captureOnboardingPreviewSnapshot() {
+    if (onboardingPreviewSnapshot) return;
+    onboardingPreviewSnapshot = {
+      notchEnabled: settings.notchEnabled,
+      edgeDockEnabled: settings.edgeDockEnabled,
+      showTrayIcon: settings.showTrayIcon,
+      trayMode: settings.trayMode,
+      systemGlass: settings.systemGlass,
+      macBackdrop: settings.macBackdrop,
+      windowsBackdrop: settings.windowsBackdrop,
+      glassOpacity: settings.glassOpacity,
+      glassBlur: settings.glassBlur,
+      macGlassFollowSystem: settings.macGlassFollowSystem,
+      themeBase: settings.themeBase,
+      themeColors: cloneSettingsSnapshot(settings.themeColors || {}),
+      macGlassLightColors: cloneSettingsSnapshot(settings.macGlassLightColors || {}),
+      macGlassDarkColors: cloneSettingsSnapshot(settings.macGlassDarkColors || {}),
+      language: settings.language
+    };
+  }
+
+  function restoreOnboardingPreviewSnapshot({ silent = false } = {}) {
+    if (!onboardingPreviewSnapshot) return;
+    const snapshot = onboardingPreviewSnapshot;
+    onboardingPreviewSnapshot = null;
+    settings.notchEnabled = snapshot.notchEnabled;
+    settings.edgeDockEnabled = snapshot.edgeDockEnabled;
+    settings.showTrayIcon = snapshot.showTrayIcon;
+    settings.trayMode = snapshot.trayMode;
+    settings.systemGlass = snapshot.systemGlass;
+    settings.macBackdrop = snapshot.macBackdrop;
+    settings.windowsBackdrop = snapshot.windowsBackdrop;
+    settings.glassOpacity = snapshot.glassOpacity;
+    settings.glassBlur = snapshot.glassBlur;
+    settings.macGlassFollowSystem = snapshot.macGlassFollowSystem;
+    settings.themeBase = snapshot.themeBase;
+    settings.themeColors = snapshot.themeColors;
+    settings.macGlassLightColors = snapshot.macGlassLightColors;
+    settings.macGlassDarkColors = snapshot.macGlassDarkColors;
+    settings.language = snapshot.language;
+    if (silent) return;
+    syncDockSurfaces();
+    if (settings.showTrayIcon) ensureTray();
+    else destroyTray();
+    applyNativeMaterial();
+    pushSettingsToRenderer();
+  }
+
+  function ensureOnboardingController() {
+    if (onboardingController) return onboardingController;
+    onboardingController = createOnboardingController({
+      BrowserWindow,
+      ipcMain,
+      nativeTheme,
+      shell,
+      platform: process.platform,
+      osRelease: process.platform === 'darwin' ? os.release() : '',
+      appWindowIcon,
+      applyWindowsChrome,
+      suppressLinuxSystemContextMenu,
+      attachNativeMaterialVisibility,
+      syncNativeMaterialVisibility,
+      getNativeMaterialState,
+      syncWindowsBackdrop,
+      isAllowedExternalUrl,
+      getSettings: () => settings,
+      getEnvironmentInfo: () => ({
+        hasHardwareNotch: hasMacHardwareNotch(),
+        loginItemSupported: loginItemEnabledHere(),
+        loginItemOpenAtLogin: currentLoginItemState(),
+        wslInstalled: process.platform === 'win32' && isWslInstalled()
+      }),
+      getLatestDiscovery: () => {
+        if (onboardingLiveDiscovery) return onboardingLiveDiscovery;
+        if (!latestStats) {
+          return {
+            tools: [],
+            totalToolsCount: 0,
+            totalTokens30d: 0,
+            scanPhase: 'scanning',
+            wslActive: process.platform === 'win32' && settings?.wslScanEnabled === true,
+            wslInstalled: process.platform === 'win32' && isWslInstalled()
+          };
+        }
+        return extractDiscoveredTools(latestStats, {
+          scanPhase: lastCollectedDevice ? 'complete' : 'partial',
+          wslActive: process.platform === 'win32' && settings?.wslScanEnabled === true,
+          wslInstalled: process.platform === 'win32' && isWslInstalled()
+        });
+      },
+      onEnsureScanStarted: () => {
+        if (!deviceRuntimeHandle && mode === 'idle') startMode();
+      },
+      onPreviewPresence: (presence) => {
+        captureOnboardingPreviewSnapshot();
+        if (process.platform === 'darwin' && typeof presence.notch === 'boolean') {
+          settings.notchEnabled = presence.notch;
+        }
+        if (typeof presence.edgeDock === 'boolean') {
+          settings.edgeDockEnabled = presence.edgeDock;
+        }
+        if (typeof presence.tray === 'boolean') {
+          settings.showTrayIcon = presence.tray;
+          if (settings.showTrayIcon) ensureTray();
+          else destroyTray();
+        }
+        syncDockSurfaces();
+      },
+      onPreviewAppearance: (patch) => {
+        captureOnboardingPreviewSnapshot();
+        if (patch.systemGlass !== undefined) settings.systemGlass = patch.systemGlass;
+        if (patch.macBackdrop !== undefined) settings.macBackdrop = patch.macBackdrop;
+        if (patch.windowsBackdrop !== undefined) settings.windowsBackdrop = patch.windowsBackdrop;
+        if (patch.glassOpacity !== undefined) settings.glassOpacity = patch.glassOpacity;
+        if (patch.glassBlur !== undefined) settings.glassBlur = patch.glassBlur;
+        if (patch.macGlassFollowSystem !== undefined) settings.macGlassFollowSystem = patch.macGlassFollowSystem;
+        if (patch.themeBase !== undefined) settings.themeBase = patch.themeBase;
+        if (patch.themeColors !== undefined) settings.themeColors = cloneSettingsSnapshot(patch.themeColors);
+        if (patch.macGlassLightColors !== undefined) settings.macGlassLightColors = cloneSettingsSnapshot(patch.macGlassLightColors);
+        if (patch.macGlassDarkColors !== undefined) settings.macGlassDarkColors = cloneSettingsSnapshot(patch.macGlassDarkColors);
+        applyNativeMaterial();
+        syncDockSurfaces();
+        pushSettingsToRenderer();
+      },
+      onComplete: (selection, context) => {
+        restoreOnboardingPreviewSnapshot({ silent: true });
+        const { patch, showMainWindowAfterExit } = buildOnboardingCompletionPatch(selection, settings, {
+          platform: process.platform,
+          liquidGlassSupported: context.liquidGlassSupported,
+          systemDark: context.systemDark,
+          loginItemSupported: loginItemEnabledHere()
+        });
+        applySettingsPatch(patch);
+        if (showMainWindowAfterExit && !settings.trayMode) {
+          applyMacActivationPolicy({ mainWindowVisible: true });
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            revealWindow(mainWindow);
+            mainWindow.focus();
+          } else {
+            createWindow();
+          }
+        }
+      },
+      onCancel: ({ mode: cancelMode, language }) => {
+        restoreOnboardingPreviewSnapshot();
+        if (cancelMode === 'first-launch') {
+          applySettingsPatch({
+            onboardingCompleted: true,
+            onboardingVersion: ONBOARDING_VERSION,
+            ...(language ? { language } : {})
+          });
+          if (!settings.trayMode) {
+            applyMacActivationPolicy({ mainWindowVisible: true });
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              revealWindow(mainWindow);
+              mainWindow.focus();
+            } else {
+              createWindow();
+            }
+          }
+        } else if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+          mainWindow.focus();
+        }
+      }
+    });
+    return onboardingController;
+  }
+
+  ipcMain.handle('onboarding:replay', () => {
+    ensureOnboardingController().open({ mode: 'replay' });
+    return true;
+  });
+
+  if (onboardingDecision.show) {
+    ensureOnboardingController().open({ mode: onboardingDecision.mode });
+  }
   ipcMain.handle('dashboard:getHistory', (_event, options) => getDashboardHistory(options));
   ipcMain.handle('stats:fixedPeriod', (_event, ...args) => getSyncedFixedPeriod(...args));
   ipcMain.on('dashboard:ready', (event) => {
@@ -8550,6 +8804,7 @@ app.on('before-quit', () => {
   dockSessionExpiry.cancel();
   edgeDockController?.stop();
   notchController?.dispose();
+  if (typeof onboardingController !== 'undefined') onboardingController?.close();
   releaseStationarySpace();
   clearTimeout(notchRateTimer);
   electronWorkbuddyLocalAuth.dispose();

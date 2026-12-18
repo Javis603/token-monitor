@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Token Monitor</title>
+    <link rel="stylesheet" href="onboarding.css" />
+  </head>
+  <body>
+    <main id="onboardingStage" class="stage" data-step="0" data-material="frosted" data-polarity="dark">
+      <header class="stage-topbar">
+        <div class="lang-more-wrap">
+          <button id="langMoreButton" class="lang-trigger" type="button" aria-expanded="false" aria-haspopup="menu" aria-label="Language" data-i18n-aria-label="settings.language.label">
+            <svg class="lang-globe-icon" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.2" />
+              <ellipse cx="8" cy="8" rx="2.6" ry="5.75" fill="none" stroke="currentColor" stroke-width="1.15" />
+              <path d="M2.6 6.2h10.8M2.6 9.8h10.8" fill="none" stroke="currentColor" stroke-width="1.1" />
+            </svg>
+            <span id="langMoreLabel">English</span>
+            <svg class="lang-chevron-icon" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M2.5 3.8 5 6.3l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div id="langMoreMenu" class="lang-more-menu hidden" role="menu">
+            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="zh-TW"><span>繁體中文</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
+            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="zh-CN"><span>简体中文</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
+            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="en"><span>English</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
+            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="ja"><span>日本語</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
+            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="ko"><span>한국어</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
+            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="pt-BR"><span>Português</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
+            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="es"><span>Español</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
+          </div>
+        </div>
+      </header>
+
+      <div class="stage-body">
+        <!-- STEP 0: Arrival -->
+        <section id="step0" class="step-view active" data-step-panel="0" aria-labelledby="welcomeTitle">
+          <div class="arrival-hero">
+            <div class="hero-icon-wrap" aria-hidden="true">
+              <img class="hero-app-icon" src="../icons/app-icon.png" alt="" width="88" height="88" decoding="async" />
+            </div>
+
+            <h1 id="welcomeTitle" class="arrival-title">Token Monitor</h1>
+            <p class="arrival-tagline" data-i18n="onboarding.welcome.tagline">One live dashboard for every AI coding tool, synced across every machine.</p>
+
+            <div class="arrival-detected">
+              <div id="arrivalToolStrip" class="arrival-tool-row" aria-hidden="true"></div>
+              <div id="arrivalScanChip" class="arrival-status-line is-scanning" role="status" aria-live="polite">
+                <span class="scan-status-dot" aria-hidden="true"></span>
+                <span id="arrivalScanText" class="arrival-scan-text" data-i18n="onboarding.welcome.scanning">Scanning local AI tools…</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="privacy-line">
+            <svg class="privacy-lock-icon" viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="3.5" y="7.4" width="9" height="6.1" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.35" />
+              <path d="M5.6 7.4V5.5a2.4 2.4 0 0 1 4.8 0v1.9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+            </svg>
+            <span data-i18n="onboarding.welcome.privacy">100% Local-First · Conversations &amp; credentials never leave your device</span>
+          </div>
+        </section>
+
+        <!-- STEP 1: Live Discovery -->
+        <section id="step1" class="step-view hidden" data-step-panel="1" aria-labelledby="discoveryTitle">
+          <div class="step-header step-header-split">
+            <div class="step-heading-block">
+              <div class="step-title-row">
+                <h2 id="discoveryTitle" class="step-title" data-i18n="onboarding.discovery.title">Discover your AI tools</h2>
+                <span id="discoveryLiveBadge" class="live-pulse-badge" aria-hidden="true"></span>
+              </div>
+              <p id="discoverySubtitle" class="step-subtitle" data-i18n="onboarding.discovery.scanningSubtitle">Scanning local usage in the background…</p>
+            </div>
+
+            <div class="discovery-metrics">
+              <div class="metric-chip">
+                <span id="discoveryCountValue" class="metric-value tabular-nums">0</span>
+                <span class="metric-label" data-i18n="onboarding.discovery.toolsUnit">tools</span>
+              </div>
+              <div id="discoveryLimitsChip" class="metric-chip hidden">
+                <span id="discoveryLimitsValue" class="metric-value tabular-nums">0</span>
+                <span class="metric-label" data-i18n="onboarding.discovery.limitsUnit">limits</span>
+              </div>
+              <div class="metric-chip">
+                <span id="discoveryTokensValue" class="metric-value tabular-nums">0</span>
+                <span class="metric-label" data-i18n="onboarding.discovery.tokensUnit">tokens</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="discoveryStage" class="discovery-stage">
+            <div id="discoveryScanningView" class="discovery-radar-wrap">
+              <div class="radar-core" aria-hidden="true">
+                <span class="radar-ring radar-ring-1"></span>
+                <span class="radar-ring radar-ring-2"></span>
+                <span class="radar-ring radar-ring-3"></span>
+                <span class="radar-sweep"></span>
+                <span class="radar-center-sigma">Σ</span>
+              </div>
+              <div class="bento-skeleton-grid" aria-hidden="true">
+                <div class="bento-skeleton"></div>
+                <div class="bento-skeleton"></div>
+                <div class="bento-skeleton"></div>
+                <div class="bento-skeleton"></div>
+                <div class="bento-skeleton"></div>
+                <div class="bento-skeleton"></div>
+              </div>
+            </div>
+
+            <div id="discoveryGrid" class="bento-grid hidden" role="list"></div>
+
+            <div id="discoveryEmptyView" class="discovery-empty hidden">
+              <div class="radar-core radar-core-calm" aria-hidden="true">
+                <span class="radar-ring radar-ring-1"></span>
+                <span class="radar-ring radar-ring-2"></span>
+                <span class="radar-ring radar-ring-3"></span>
+                <span class="radar-center-sigma">Σ</span>
+              </div>
+              <p class="empty-title" data-i18n="onboarding.discovery.emptyTitle">Local watcher is ready</p>
+              <p class="empty-note" data-i18n="onboarding.discovery.emptyNote">Start a session in any AI tool and usage will light up here live.</p>
+            </div>
+          </div>
+
+          <div id="discoveryWslBadge" class="wsl-banner hidden">
+            <span class="wsl-dot" aria-hidden="true"></span>
+            <span id="discoveryWslText" data-i18n="onboarding.discovery.wslEnabled">WSL tool scanning enabled</span>
+          </div>
+        </section>
+
+        <!-- STEP 2: Desktop Presence (Pure Apple / Linear Vector Miniature Illustrations) -->
+        <section id="step2" class="step-view hidden" data-step-panel="2" aria-labelledby="presenceTitle">
+          <div class="step-header">
+            <h2 id="presenceTitle" class="step-title" data-i18n="onboarding.presence.title">Choose your desktop presence</h2>
+          </div>
+
+          <div id="presenceGrid" class="presence-grid">
+            <!-- Card 1: Main Window (restrained monochrome skeleton matching v0.109+ Home) -->
+            <button type="button" class="visual-card presence-card" data-presence="mainWidget" aria-pressed="true">
+              <div class="scene-frame" aria-hidden="true">
+                <svg class="scene-svg" viewBox="0 0 296 138" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <linearGradient id="bgGrad1" x1="0" y1="0" x2="296" y2="138" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" class="svg-wall-a" />
+                      <stop offset="100%" class="svg-wall-b" />
+                    </linearGradient>
+                    <radialGradient id="ambient1" cx="0.22" cy="0.16" r="0.72">
+                      <stop offset="0%" class="svg-glow-soft" />
+                      <stop offset="100%" stop-color="transparent" />
+                    </radialGradient>
+                    <filter id="elev1" x="-16%" y="-14%" width="132%" height="136%">
+                      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.34" />
+                    </filter>
+                  </defs>
+                  <rect width="296" height="138" fill="url(#bgGrad1)" />
+                  <rect width="296" height="138" fill="url(#ambient1)" />
+                  <rect width="296" height="12" class="svg-topbar-fill" />
+                  <line x1="0" y1="12" x2="296" y2="12" class="svg-hairline" />
+                  <circle cx="10" cy="6" r="2" class="svg-muted-dot" />
+                  <rect x="17" y="4.8" width="16" height="2.4" rx="1.2" class="svg-muted-dot" />
+                  <rect x="266" y="4.8" width="20" height="2.4" rx="1.2" class="svg-muted-dot" />
+                  <g class="svg-hover-lift" filter="url(#elev1)">
+                    <rect x="96" y="16" width="104" height="110" rx="10" class="svg-glass-fill" />
+                    <rect x="96.5" y="16.5" width="103" height="109" rx="9.5" class="svg-glass-stroke" />
+                    <line x1="106" y1="17" x2="190" y2="17" class="svg-specular-rim" />
+                    <text x="106" y="29" class="svg-sigma-glyph">Σ.</text>
+                    <rect x="148" y="22" width="42" height="8.5" rx="4.25" class="svg-chip-bg" />
+                    <rect x="149.5" y="23.5" width="11" height="5.5" rx="2.75" class="svg-chip-active" />
+                    <rect x="106" y="37" width="22" height="2.2" rx="1.1" class="svg-line-dim" />
+                    <rect x="106" y="42.5" width="58" height="7.5" rx="3.2" class="svg-line-strong" />
+                    <rect x="106" y="53" width="24" height="2.6" rx="1.3" class="svg-line-mid" />
+                    <circle cx="108.5" cy="64.5" r="2" class="svg-line-strong" />
+                    <rect x="113" y="63.2" width="18" height="2.5" rx="1.25" class="svg-line-mid" />
+                    <rect x="146" y="63.3" width="32" height="2.4" rx="1.2" class="svg-track-bg" />
+                    <rect x="146" y="63.3" width="24" height="2.4" rx="1.2" class="svg-bar-fill" />
+                    <rect x="182" y="63.2" width="8" height="2.5" rx="1.25" class="svg-line-mid" />
+                    <circle cx="108.5" cy="73.5" r="2" class="svg-line-strong" />
+                    <rect x="113" y="72.2" width="15" height="2.5" rx="1.25" class="svg-line-mid" />
+                    <rect x="146" y="72.3" width="32" height="2.4" rx="1.2" class="svg-track-bg" />
+                    <rect x="146" y="72.3" width="30" height="2.4" rx="1.2" class="svg-bar-fill" />
+                    <rect x="182" y="72.2" width="8" height="2.5" rx="1.25" class="svg-line-mid" />
+                    <line x1="106" y1="81.5" x2="190" y2="81.5" class="svg-hairline" />
+                    <circle cx="108.5" cy="89" r="1.8" class="svg-line-mid" />
+                    <rect x="113" y="87.8" width="22" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="172" y="87.8" width="18" height="2.4" rx="1.2" class="svg-line-dim" />
+                    <circle cx="108.5" cy="96.5" r="1.8" class="svg-line-mid" />
+                    <rect x="113" y="95.3" width="18" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="175" y="95.3" width="15" height="2.4" rx="1.2" class="svg-line-dim" />
+                    <circle cx="108.5" cy="104" r="1.8" class="svg-line-mid" />
+                    <rect x="113" y="102.8" width="26" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="178" y="102.8" width="12" height="2.4" rx="1.2" class="svg-line-dim" />
+                    <rect x="106" y="113" width="22" height="6.5" rx="3.25" class="svg-chip-bg" />
+                    <rect x="140" y="115" width="16" height="2.5" rx="1.25" class="svg-line-dim" />
+                    <circle cx="186.5" cy="116.2" r="3.3" class="svg-chip-bg" />
+                  </g>
+                </svg>
+              </div>
+              <div class="visual-card-footer">
+                <span class="visual-card-title" data-i18n="onboarding.presence.widget">Main Window</span>
+                <span class="check-badge" aria-hidden="true">
+                  <svg viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </span>
+              </div>
+            </button>
+
+            <!-- Card 2: MacBook Notch / Top Pill (macOS only) -->
+            <button id="presenceNotchCard" type="button" class="visual-card presence-card" data-presence="notch" aria-pressed="false">
+              <div class="scene-frame" aria-hidden="true">
+                <!-- Hardware Notch Vector Illustration -->
+                <svg id="svgNotchHardware" class="scene-svg" viewBox="0 0 296 138" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <linearGradient id="bgGrad2" x1="0" y1="0" x2="296" y2="138" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" class="svg-wall-a" />
+                      <stop offset="100%" class="svg-wall-b" />
+                    </linearGradient>
+                    <radialGradient id="ambient2" cx="0.5" cy="0.05" r="0.68">
+                      <stop offset="0%" class="svg-glow-soft" />
+                      <stop offset="100%" stop-color="transparent" />
+                    </radialGradient>
+                    <filter id="elev2" x="-16%" y="-12%" width="132%" height="145%">
+                      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.38" />
+                    </filter>
+                  </defs>
+                  <rect width="296" height="138" fill="url(#bgGrad2)" />
+                  <rect width="296" height="138" fill="url(#ambient2)" />
+                  <!-- Subtle screen top menu hints flanking notch -->
+                  <circle cx="14" cy="9" r="2.2" class="svg-muted-dot" />
+                  <rect x="22" y="7.5" width="18" height="2.8" rx="1.4" class="svg-muted-dot" />
+                  <rect x="260" y="7.5" width="22" height="2.8" rx="1.4" class="svg-muted-dot" />
+                  <!-- Expanded translucent glass shelf emerging beneath notch -->
+                  <g class="svg-hover-drop" filter="url(#elev2)">
+                    <path d="M68 0H228C221 0 218 3.6 218 10.5V72C218 81.4 210.4 89 201 89H95C85.6 89 78 81.4 78 72V10.5C78 3.6 75 0 68 0Z" class="svg-notch-shell" />
+                    <path d="M78.5 11V72C78.5 81.1 85.9 88.5 95 88.5H201C210.1 88.5 217.5 81.1 217.5 72V11" class="svg-glass-stroke" />
+                    <!-- Top pure black camera band -->
+                    <path d="M68 0H228C221 0 218 3.6 218 10.5V22H78V10.5C78 3.6 75 0 68 0Z" fill="#050608" />
+                    <!-- Left wing mark -->
+                    <circle cx="93" cy="11.5" r="4" stroke="#ffffff" stroke-width="1.2" opacity="0.88" />
+                    <circle cx="93" cy="11.5" r="1.4" fill="#ffffff" opacity="0.88" />
+                    <!-- Right wing 5-bar live equalizer waveform -->
+                    <rect x="193" y="9.5" width="1.8" height="4.2" rx="0.9" fill="#ecebe8" opacity="0.45" />
+                    <rect x="196.2" y="7.5" width="1.8" height="8" rx="0.9" fill="#ecebe8" opacity="0.78" />
+                    <rect x="199.4" y="6" width="1.8" height="11" rx="0.9" fill="#ecebe8" opacity="0.92" />
+                    <rect x="202.6" y="8" width="1.8" height="7" rx="0.9" fill="#ecebe8" opacity="0.72" />
+                    <rect x="205.8" y="9.5" width="1.8" height="4.2" rx="0.9" fill="#ecebe8" opacity="0.45" />
+                    <!-- Left column: hero bar + 2 monochrome quota tracks -->
+                    <rect x="90" y="34" width="44" height="7" rx="3.2" fill="#ecebe8" opacity="0.92" />
+                    <rect x="90" y="45" width="22" height="3" rx="1.5" fill="#ecebe8" opacity="0.34" />
+                    <rect x="90" y="57" width="60" height="2.8" rx="1.4" fill="rgba(255,255,255,0.14)" />
+                    <rect x="90" y="57" width="46" height="2.8" rx="1.4" fill="#ecebe8" opacity="0.78" />
+                    <rect x="90" y="66" width="60" height="2.8" rx="1.4" fill="rgba(255,255,255,0.14)" />
+                    <rect x="90" y="66" width="36" height="2.8" rx="1.4" fill="#ecebe8" opacity="0.54" />
+                    <!-- Right column: 5-bar 7-day trend silhouette -->
+                    <rect x="164" y="54" width="6.5" height="16" rx="2.5" fill="rgba(255,255,255,0.16)" />
+                    <rect x="173" y="46" width="6.5" height="24" rx="2.5" fill="rgba(255,255,255,0.16)" />
+                    <rect x="182" y="40" width="6.5" height="30" rx="2.5" fill="rgba(255,255,255,0.22)" />
+                    <rect x="191" y="49" width="6.5" height="21" rx="2.5" fill="rgba(255,255,255,0.16)" />
+                    <rect x="200" y="62" width="6.5" height="8" rx="2.5" fill="#ecebe8" opacity="0.86" />
+                  </g>
+                  <!-- Subtle macOS dock at bottom -->
+                  <rect x="112" y="123" width="72" height="8" rx="4" class="svg-dock-pill" />
+                </svg>
+
+                <!-- Camera-Free Display Top Pill Vector Illustration -->
+                <svg id="svgNotchPill" class="scene-svg hidden" viewBox="0 0 296 138" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <linearGradient id="bgGrad2b" x1="0" y1="0" x2="296" y2="138" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" class="svg-wall-a" />
+                      <stop offset="100%" class="svg-wall-b" />
+                    </linearGradient>
+                    <filter id="elev2b" x="-16%" y="-12%" width="132%" height="145%">
+                      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.34" />
+                    </filter>
+                  </defs>
+                  <rect width="296" height="138" fill="url(#bgGrad2b)" />
+                  <rect width="296" height="12" class="svg-topbar-fill" />
+                  <line x1="0" y1="12" x2="296" y2="12" class="svg-hairline" />
+                  <g filter="url(#elev2b)">
+                    <!-- Detached capsule bar (clean left mark + right equalizer, no middle line) -->
+                    <rect x="104" y="20" width="88" height="20" rx="10" fill="#090b0f" />
+                    <rect x="104.5" y="20.5" width="87" height="19" rx="9.5" stroke="rgba(255,255,255,0.16)" />
+                    <circle cx="117" cy="30" r="3.6" stroke="#ffffff" stroke-width="1.2" opacity="0.88" />
+                    <rect x="167" y="28" width="1.6" height="4" rx="0.8" fill="#ecebe8" opacity="0.45" />
+                    <rect x="170" y="26.2" width="1.6" height="7.6" rx="0.8" fill="#ecebe8" opacity="0.78" />
+                    <rect x="173" y="25" width="1.6" height="10" rx="0.8" fill="#ecebe8" opacity="0.92" />
+                    <rect x="176" y="26.8" width="1.6" height="6.4" rx="0.8" fill="#ecebe8" opacity="0.72" />
+                    <rect x="179" y="28" width="1.6" height="4" rx="0.8" fill="#ecebe8" opacity="0.45" />
+                    <!-- Detached glass card -->
+                    <rect x="78" y="46" width="140" height="58" rx="11" class="svg-glass-fill" />
+                    <rect x="78.5" y="46.5" width="139" height="57" rx="10.5" class="svg-glass-stroke" />
+                    <rect x="90" y="57" width="44" height="6.5" rx="3" class="svg-line-strong" />
+                    <rect x="90" y="67" width="22" height="3" rx="1.5" class="svg-line-dim" />
+                    <rect x="90" y="78" width="58" height="2.8" rx="1.4" class="svg-track-bg" />
+                    <rect x="90" y="78" width="44" height="2.8" rx="1.4" class="svg-bar-fill" />
+                    <rect x="90" y="87" width="58" height="2.8" rx="1.4" class="svg-track-bg" />
+                    <rect x="90" y="87" width="34" height="2.8" rx="1.4" class="svg-line-mid" />
+                    <rect x="164" y="74" width="6.5" height="16" rx="2.5" class="svg-track-bg" />
+                    <rect x="173" y="66" width="6.5" height="24" rx="2.5" class="svg-track-bg" />
+                    <rect x="182" y="60" width="6.5" height="30" rx="2.5" class="svg-chip-active" />
+                    <rect x="191" y="69" width="6.5" height="21" rx="2.5" class="svg-track-bg" />
+                    <rect x="200" y="82" width="6.5" height="8" rx="2.5" class="svg-bar-fill" />
+                  </g>
+                  <rect x="112" y="123" width="72" height="8" rx="4" class="svg-dock-pill" />
+                </svg>
+              </div>
+              <div class="visual-card-footer">
+                <span id="presenceNotchTitle" class="visual-card-title" data-i18n="onboarding.presence.notch">Notch Panel</span>
+                <span class="check-badge" aria-hidden="true">
+                  <svg viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </span>
+              </div>
+            </button>
+
+            <!-- Card 3: Edge Dock -->
+            <button type="button" class="visual-card presence-card" data-presence="edgeDock" aria-pressed="false">
+              <div class="scene-frame" aria-hidden="true">
+                <svg class="scene-svg" viewBox="0 0 296 138" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <linearGradient id="bgGrad3" x1="0" y1="0" x2="296" y2="138" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" class="svg-wall-a" />
+                      <stop offset="100%" class="svg-wall-b" />
+                    </linearGradient>
+                    <radialGradient id="ambient3" cx="0.92" cy="0.5" r="0.62">
+                      <stop offset="0%" class="svg-glow-soft" />
+                      <stop offset="100%" stop-color="transparent" />
+                    </radialGradient>
+                    <filter id="elev3" x="-26%" y="-10%" width="144%" height="124%">
+                      <feDropShadow dx="-4" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.34" />
+                    </filter>
+                  </defs>
+                  <rect width="296" height="138" fill="url(#bgGrad3)" />
+                  <rect width="296" height="138" fill="url(#ambient3)" />
+                  <!-- Top bar -->
+                  <rect width="296" height="12" class="svg-topbar-fill" />
+                  <line x1="0" y1="12" x2="296" y2="12" class="svg-hairline" />
+                  <!-- Real attached vertical glass detail popover card (matches Edge Dock) -->
+                  <g class="svg-hover-lift" filter="url(#elev3)">
+                    <rect x="116" y="18" width="122" height="106" rx="10" class="svg-glass-fill" />
+                    <rect x="116.5" y="18.5" width="121" height="105" rx="9.5" class="svg-glass-stroke" />
+                    <line x1="126" y1="19" x2="228" y2="19" class="svg-specular-rim" />
+                    <circle cx="129" cy="30" r="2.8" class="svg-line-strong" />
+                    <rect x="136" y="28.3" width="28" height="3.2" rx="1.6" class="svg-line-strong" />
+                    <rect x="208" y="28.5" width="18" height="2.6" rx="1.3" class="svg-line-dim" />
+                    <rect x="126" y="40" width="32" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="206" y="40" width="20" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="126" y="46.5" width="100" height="2.8" rx="1.4" class="svg-track-bg" />
+                    <rect x="126" y="46.5" width="66" height="2.8" rx="1.4" class="svg-bar-fill" />
+                    <rect x="126" y="55" width="26" height="2.2" rx="1.1" class="svg-line-dim" />
+                    <line x1="126" y1="64" x2="226" y2="64" class="svg-hairline" />
+                    <rect x="126" y="71" width="36" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="126" y="77.5" width="100" height="2.8" rx="1.4" class="svg-track-bg" />
+                    <rect x="126" y="77.5" width="82" height="2.8" rx="1.4" class="svg-bar-fill" />
+                    <rect x="126" y="90" width="47" height="24" rx="6" class="svg-chip-bg" />
+                    <rect x="132" y="96" width="16" height="2.2" rx="1.1" class="svg-line-dim" />
+                    <rect x="132" y="102" width="28" height="4.5" rx="2" class="svg-line-strong" />
+                    <rect x="179" y="90" width="47" height="24" rx="6" class="svg-chip-bg" />
+                    <rect x="185" y="96" width="18" height="2.2" rx="1.1" class="svg-line-dim" />
+                    <rect x="185" y="102" width="24" height="4.5" rx="2" class="svg-line-strong" />
+                  </g>
+                  <!-- Concave right-edge glass rail hugging x=296 -->
+                  <g class="svg-hover-slide" filter="url(#elev3)">
+                    <path d="M296 10C296 18 290 21 283 21H272C263.2 21 256 28.2 256 37V109C256 117.8 263.2 125 272 125H283C290 125 296 128 296 136V10Z" class="svg-glass-fill" />
+                    <path d="M295.5 11C295.5 18.3 289.8 21.5 283 21.5H272C263.5 21.5 256.5 28.5 256.5 37V109C256.5 117.5 263.5 124.5 272 124.5H283C289.8 124.5 295.5 127.7 295.5 135" class="svg-glass-stroke" />
+                    <rect x="267" y="30" width="18" height="2.2" rx="1.1" class="svg-line-dim" />
+                    <rect x="265" y="35" width="22" height="3.2" rx="1.6" class="svg-line-strong" />
+                    <g transform="translate(276, 53)">
+                      <circle r="7.5" class="svg-ring-track" stroke-width="1.8" />
+                      <circle r="7.5" class="svg-ring-arc" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="38 9" transform="rotate(-90)" />
+                      <circle r="2" class="svg-line-strong" />
+                    </g>
+                    <rect x="270" y="64" width="12" height="2" rx="1" class="svg-line-dim" />
+                    <g transform="translate(276, 79)">
+                      <circle r="7.5" class="svg-ring-track" stroke-width="1.8" />
+                      <circle r="7.5" class="svg-ring-arc-soft" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="28 19" transform="rotate(-90)" />
+                      <circle r="2" class="svg-line-strong" />
+                    </g>
+                    <rect x="270" y="90" width="12" height="2" rx="1" class="svg-line-dim" />
+                    <g transform="translate(276, 105)">
+                      <circle r="7.5" class="svg-ring-track" stroke-width="1.8" />
+                      <circle r="7.5" class="svg-ring-arc" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="44 3" transform="rotate(-90)" />
+                      <circle r="2" class="svg-line-strong" />
+                    </g>
+                    <rect x="270" y="116" width="12" height="2" rx="1" class="svg-line-dim" />
+                  </g>
+                </svg>
+              </div>
+              <div class="visual-card-footer">
+                <span class="visual-card-title" data-i18n="onboarding.presence.edgeDock">Edge Dock</span>
+                <span class="check-badge" aria-hidden="true">
+                  <svg viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </span>
+              </div>
+            </button>
+
+            <!-- Card 4: Menu Bar / System Tray -->
+            <button type="button" class="visual-card presence-card" data-presence="tray" aria-pressed="true">
+              <div class="scene-frame" aria-hidden="true">
+                <!-- macOS / Linux Top Menu Bar + Anchored Popover Illustration -->
+                <svg id="svgTrayMac" class="scene-svg" viewBox="0 0 296 138" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <linearGradient id="bgGrad4" x1="0" y1="0" x2="296" y2="138" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" class="svg-wall-a" />
+                      <stop offset="100%" class="svg-wall-b" />
+                    </linearGradient>
+                    <radialGradient id="ambient4" cx="0.68" cy="0.14" r="0.62">
+                      <stop offset="0%" class="svg-glow-soft" />
+                      <stop offset="100%" stop-color="transparent" />
+                    </radialGradient>
+                    <filter id="elev4" x="-16%" y="-14%" width="132%" height="140%">
+                      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.34" />
+                    </filter>
+                  </defs>
+                  <rect width="296" height="138" fill="url(#bgGrad4)" />
+                  <rect width="296" height="138" fill="url(#ambient4)" />
+                  <!-- Flush zoomed macOS Menu Bar -->
+                  <rect width="296" height="23" class="svg-menubar-fill" />
+                  <line x1="0" y1="23" x2="296" y2="23" class="svg-hairline" />
+                  <!-- Restrained monochrome Menu Bar readout pill -->
+                  <rect x="134" y="4" width="66" height="15" rx="4.5" class="svg-tray-pill-fill" />
+                  <rect x="134.5" y="4.5" width="65" height="14" rx="4" class="svg-tray-pill-stroke" />
+                  <text x="141" y="14.5" class="svg-sigma-glyph-sm">Σ</text>
+                  <rect x="153" y="8" width="18" height="2.2" rx="1.1" class="svg-line-strong" />
+                  <rect x="153" y="12.6" width="14" height="2.2" rx="1.1" class="svg-line-mid" />
+                  <rect x="176" y="8" width="17" height="2.2" rx="1.1" class="svg-line-strong" />
+                  <rect x="176" y="12.6" width="13" height="2.2" rx="1.1" class="svg-line-mid" />
+                  <!-- System status glyphs on right -->
+                  <rect x="212" y="8.2" width="14" height="6.8" rx="1.8" class="svg-sys-stroke" stroke-width="1" />
+                  <rect x="214" y="10" width="9" height="3.2" rx="0.8" class="svg-muted-dot" />
+                  <path d="M235 10.6a6 6 0 0 1 8.4 0M236.7 12.6a3.6 3.6 0 0 1 5 0M238.5 14.4a1.1 1.1 0 0 1 1.4 0" class="svg-sys-stroke" stroke-width="1.15" stroke-linecap="round" />
+                  <rect x="252" y="8.2" width="10" height="6.8" rx="2" class="svg-sys-stroke" stroke-width="1" />
+                  <rect x="268" y="9.8" width="16" height="3.6" rx="1.8" class="svg-muted-dot" />
+                  <!-- Anchored monochrome popover matching real v0.109+ Menu Bar popover -->
+                  <g class="svg-hover-lift" filter="url(#elev4)">
+                    <rect x="108" y="29" width="124" height="114" rx="10" class="svg-glass-fill" />
+                    <rect x="108.5" y="29.5" width="123" height="113" rx="9.5" class="svg-glass-stroke" />
+                    <line x1="118" y1="30" x2="222" y2="30" class="svg-specular-rim" />
+                    <text x="118" y="42.5" class="svg-sigma-glyph">Σ.</text>
+                    <rect x="170" y="35.5" width="52" height="8.5" rx="4.25" class="svg-chip-bg" />
+                    <rect x="171.5" y="37" width="13" height="5.5" rx="2.75" class="svg-chip-active" />
+                    <rect x="118" y="51" width="24" height="2.2" rx="1.1" class="svg-line-dim" />
+                    <rect x="118" y="56.5" width="66" height="8" rx="3.4" class="svg-line-strong" />
+                    <rect x="118" y="67.5" width="26" height="2.6" rx="1.3" class="svg-line-mid" />
+                    <circle cx="120.5" cy="79.5" r="2" class="svg-line-strong" />
+                    <rect x="125" y="78.2" width="20" height="2.5" rx="1.25" class="svg-line-mid" />
+                    <rect x="164" y="78.3" width="42" height="2.4" rx="1.2" class="svg-track-bg" />
+                    <rect x="164" y="78.3" width="32" height="2.4" rx="1.2" class="svg-bar-fill" />
+                    <rect x="211" y="78.2" width="10" height="2.5" rx="1.25" class="svg-line-mid" />
+                    <circle cx="120.5" cy="89.5" r="2" class="svg-line-strong" />
+                    <rect x="125" y="88.2" width="16" height="2.5" rx="1.25" class="svg-line-mid" />
+                    <rect x="164" y="88.3" width="42" height="2.4" rx="1.2" class="svg-track-bg" />
+                    <rect x="164" y="88.3" width="40" height="2.4" rx="1.2" class="svg-bar-fill" />
+                    <rect x="211" y="88.2" width="10" height="2.5" rx="1.25" class="svg-line-mid" />
+                    <line x1="118" y1="98.5" x2="222" y2="98.5" class="svg-hairline" />
+                    <circle cx="120.5" cy="107" r="1.8" class="svg-line-mid" />
+                    <rect x="125" y="105.8" width="24" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="200" y="105.8" width="22" height="2.4" rx="1.2" class="svg-line-dim" />
+                    <circle cx="120.5" cy="115.5" r="1.8" class="svg-line-mid" />
+                    <rect x="125" y="114.3" width="20" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="204" y="114.3" width="18" height="2.4" rx="1.2" class="svg-line-dim" />
+                    <circle cx="120.5" cy="124" r="1.8" class="svg-line-mid" />
+                    <rect x="125" y="122.8" width="28" height="2.4" rx="1.2" class="svg-line-mid" />
+                    <rect x="208" y="122.8" width="14" height="2.4" rx="1.2" class="svg-line-dim" />
+                  </g>
+                </svg>
+
+                <!-- Windows Bottom-Right System Tray + Popover Illustration -->
+                <svg id="svgTrayWin" class="scene-svg hidden" viewBox="0 0 296 138" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <linearGradient id="bgGrad4w" x1="0" y1="0" x2="296" y2="138" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" class="svg-wall-a" />
+                      <stop offset="100%" class="svg-wall-b" />
+                    </linearGradient>
+                    <filter id="elev4w" x="-16%" y="-14%" width="132%" height="140%">
+                      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.34" />
+                    </filter>
+                  </defs>
+                  <rect width="296" height="138" fill="url(#bgGrad4w)" />
+                  <g class="svg-hover-lift" filter="url(#elev4w)">
+                    <rect x="116" y="14" width="134" height="90" rx="10" class="svg-glass-fill" />
+                    <rect x="116.5" y="14.5" width="133" height="89" rx="9.5" class="svg-glass-stroke" />
+                    <text x="128" y="30" class="svg-sigma-glyph">Σ.</text>
+                    <rect x="128" y="40" width="70" height="8" rx="3.5" class="svg-line-strong" />
+                    <rect x="128" y="52" width="32" height="3" rx="1.5" class="svg-line-mid" />
+                    <rect x="128" y="66" width="108" height="2.8" rx="1.4" class="svg-track-bg" />
+                    <rect x="128" y="66" width="82" height="2.8" rx="1.4" class="svg-bar-fill" />
+                    <rect x="128" y="78" width="108" height="2.8" rx="1.4" class="svg-track-bg" />
+                    <rect x="128" y="78" width="58" height="2.8" rx="1.4" class="svg-bar-fill" />
+                  </g>
+                  <rect y="113" width="296" height="25" class="svg-menubar-fill" />
+                  <line x1="0" y1="113" x2="296" y2="113" class="svg-hairline" />
+                  <rect x="186" y="117.5" width="56" height="16" rx="5" class="svg-tray-pill-fill" />
+                  <rect x="186.5" y="118" width="55" height="15" rx="4.5" class="svg-tray-pill-stroke" />
+                  <text x="194" y="128.5" class="svg-sigma-glyph-sm">Σ</text>
+                  <rect x="206" y="123.5" width="26" height="3.6" rx="1.8" class="svg-line-strong" />
+                  <rect x="252" y="123.5" width="28" height="3.6" rx="1.8" class="svg-muted-dot" />
+                </svg>
+              </div>
+              <div class="visual-card-footer">
+                <span class="visual-card-title" data-i18n="onboarding.presence.tray">System Tray</span>
+                <span class="check-badge" aria-hidden="true">
+                  <svg viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </span>
+              </div>
+            </button>
+          </div>
+        </section>
+
+        <!-- STEP 3: Look & Ready (Pure macOS System Settings Pickers, No iCloud Sync) -->
+        <section id="step3" class="step-view hidden" data-step-panel="3" aria-labelledby="lookTitle">
+          <div class="step-header">
+            <h2 id="lookTitle" class="step-title" data-i18n="onboarding.look.title">Style &amp; launch</h2>
+          </div>
+
+          <div class="look-pickers-row">
+            <div class="picker-section">
+              <div class="picker-section-label" data-i18n="onboarding.look.material">Material</div>
+              <div id="materialPickerGrid" class="mini-picker-grid" role="radiogroup" aria-label="Material" data-i18n-aria-label="onboarding.look.material"></div>
+            </div>
+
+            <div class="picker-section">
+              <div class="picker-section-label" data-i18n="onboarding.look.appearance">Appearance</div>
+              <div id="appearancePickerGrid" class="mini-picker-grid" role="radiogroup" aria-label="Appearance" data-i18n-aria-label="onboarding.look.appearance">
+                <button type="button" class="mini-thumb-option" data-appearance="system" role="radio" aria-checked="true">
+                  <span class="mini-thumb-art mini-appearance-auto" aria-hidden="true">
+                    <span class="split-light">
+                      <span class="mini-win mini-win-light"><span class="mini-win-dots"><i></i><i></i><i></i></span></span>
+                    </span>
+                    <span class="split-dark">
+                      <span class="mini-win mini-win-dark"></span>
+                    </span>
+                  </span>
+                  <span class="mini-thumb-label" data-i18n="onboarding.look.appearanceAuto">Auto</span>
+                </button>
+                <button type="button" class="mini-thumb-option" data-appearance="dark" role="radio" aria-checked="false">
+                  <span class="mini-thumb-art mini-appearance-dark" aria-hidden="true">
+                    <span class="mini-win mini-win-dark mini-win-full"><span class="mini-win-dots"><i></i><i></i><i></i></span></span>
+                  </span>
+                  <span class="mini-thumb-label" data-i18n="onboarding.look.appearanceDark">Dark</span>
+                </button>
+                <button type="button" class="mini-thumb-option" data-appearance="light" role="radio" aria-checked="false">
+                  <span class="mini-thumb-art mini-appearance-light" aria-hidden="true">
+                    <span class="mini-win mini-win-light mini-win-full"><span class="mini-win-dots"><i></i><i></i><i></i></span></span>
+                  </span>
+                  <span class="mini-thumb-label" data-i18n="onboarding.look.appearanceLight">Light</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="accent-bar">
+            <span class="picker-section-label" data-i18n="onboarding.look.accent">Accent</span>
+            <div id="accentSwatches" class="accent-swatches" role="radiogroup" aria-label="Accent" data-i18n-aria-label="onboarding.look.accent"></div>
+          </div>
+
+          <div class="launch-toggles-row">
+            <div class="collection-pill-card">
+              <span class="toggle-pill-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16"><path d="M2.5 8.5h2.2l1.6-4.2 2.4 7.4 1.6-3.2h3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              </span>
+              <span class="toggle-pill-label" data-i18n="onboarding.look.collection">Collection</span>
+              <div id="collectionModeGroup" class="segmented-mini" role="radiogroup" aria-label="Collection" data-i18n-aria-label="onboarding.look.collection">
+                <button type="button" class="segmented-mini-btn" data-collection-mode="live" role="radio" aria-checked="true" data-i18n="onboarding.look.collectionLive">Live</button>
+                <button type="button" class="segmented-mini-btn" data-collection-mode="smart" role="radio" aria-checked="false" data-i18n="onboarding.look.collectionSmart">Smart 10m</button>
+              </div>
+            </div>
+
+            <button id="toggleStartAtLogin" type="button" class="toggle-pill-card" role="switch" aria-checked="false">
+              <span class="toggle-pill-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16"><path d="M8 2.5v5.5M5.2 4.3a5 5 0 1 0 5.6 0" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" /></svg>
+              </span>
+              <span class="toggle-pill-label" data-i18n="onboarding.look.startAtLogin">Launch at login</span>
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <footer class="stage-footer">
+        <div class="footer-left">
+          <button id="backButton" type="button" class="ghost-btn hidden" data-i18n="onboarding.action.back">Back</button>
+        </div>
+
+        <nav class="step-dots" aria-label="Setup steps" data-i18n-aria-label="onboarding.stepsAria">
+          <button type="button" class="step-dot active" data-goto-step="0" aria-label="Step 1" aria-current="step"></button>
+          <button type="button" class="step-dot" data-goto-step="1" aria-label="Step 2"></button>
+          <button type="button" class="step-dot" data-goto-step="2" aria-label="Step 3"></button>
+          <button type="button" class="step-dot" data-goto-step="3" aria-label="Step 4"></button>
+        </nav>
+
+        <div class="footer-right">
+          <button id="skipButton" type="button" class="ghost-btn" data-i18n="onboarding.action.skip">Skip</button>
+          <button id="primaryButton" type="button" class="primary-btn">
+            <span id="primaryButtonLabel" data-i18n="onboarding.action.start">Get Started</span>
+            <svg class="primary-arrow" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M3.2 7h7.6M7.6 3.8 10.8 7l-3.2 3.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </footer>
+    </main>
+
+    <script src="../../../shared/clientCatalog.js"></script>
+    <script src="../../../shared/vendorPresentation.js"></script>
+    <script src="../../../shared/compactTokens.js"></script>
+    <script src="../themePresets.js"></script>
+    <script src="../glassRendering.js"></script>
+    <script src="../rowIconMasks.js"></script>
+    <script src="../i18n.js"></script>
+    <script src="onboarding.js"></script>
+  </body>
+</html>
