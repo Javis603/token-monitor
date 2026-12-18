@@ -1,21 +1,111 @@
-'use strict';
-
-const os = require('node:os');
-const path = require('node:path');
-const { isLiquidGlassBackdrop, liquidGlassStyle, liquidGlassTint } = require('./macBackdropMode');
-const { DEFAULT_THEME, isLightHex, themePalette, themePaletteKey } = require('./renderer/themePresets');
-const {
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import macBackdropMode from './macBackdropMode.js';
+import themePresets from './renderer/themePresets.js';
+import {
   ONBOARDING_ACCENT_SWATCHES,
   availableMaterialChoices,
   deriveInitialOnboardingSelection,
   resolveOnboardingAppearancePatch
-} = require('./onboardingState');
+} from './onboardingState.mts';
+import type {
+  DiscoverySnapshot,
+  OnboardingMode,
+  OnboardingPresenceSelection,
+  OnboardingSelection
+} from './onboardingState.mts';
 
-const ONBOARDING_WIDTH = 680;
-const ONBOARDING_HEIGHT = 520;
-const ONBOARDING_CORNER_RADIUS = 20;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const { isLiquidGlassBackdrop, liquidGlassStyle, liquidGlassTint } = macBackdropMode;
+const { DEFAULT_THEME, isLightHex, themePalette, themePaletteKey } = themePresets;
 
-function createOnboardingController(deps = {}) {
+export const ONBOARDING_WIDTH = 680;
+export const ONBOARDING_HEIGHT = 520;
+export const ONBOARDING_CORNER_RADIUS = 20;
+
+interface WebContentsLike {
+  send(channel: string, payload: unknown): void;
+  isDestroyed(): boolean;
+  on(event: string, listener: (...args: any[]) => void): void;
+  setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
+}
+
+interface BrowserWindowLike {
+  webContents: WebContentsLike;
+  isDestroyed(): boolean;
+  isMinimized?(): boolean;
+  restore?(): void;
+  show(): void;
+  focus(): void;
+  close(): void;
+  setBackgroundColor?(color: string): void;
+  on(event: string, listener: (...args: any[]) => void): void;
+  once(event: string, listener: (...args: any[]) => void): void;
+  loadFile(filePath: string): Promise<unknown>;
+}
+
+interface BrowserWindowConstructorLike {
+  new (options: Record<string, unknown>): BrowserWindowLike;
+}
+
+interface IpcMainEventLike {
+  sender: unknown;
+}
+
+interface IpcMainLike {
+  handle(channel: string, listener: (event: IpcMainEventLike, ...args: any[]) => unknown): void;
+  on(channel: string, listener: (event: IpcMainEventLike, ...args: any[]) => void): void;
+  removeListener(channel: string, listener: (event: IpcMainEventLike, ...args: any[]) => void): void;
+}
+
+interface NativeThemeLike {
+  shouldUseDarkColors?: boolean;
+  prefersReducedTransparency?: boolean;
+  shouldUseHighContrastColors?: boolean;
+}
+
+interface ShellLike {
+  openExternal?(url: string): unknown;
+}
+
+interface OnboardingEnvironmentSnapshot {
+  hasHardwareNotch?: boolean;
+  loginItemSupported?: boolean;
+  loginItemOpenAtLogin?: boolean;
+  wslInstalled?: boolean;
+}
+
+export interface OnboardingControllerDeps {
+  BrowserWindow: BrowserWindowConstructorLike;
+  ipcMain?: IpcMainLike;
+  nativeTheme?: NativeThemeLike;
+  shell?: ShellLike;
+  platform?: string;
+  osRelease?: string;
+  appWindowIcon?: () => Record<string, unknown>;
+  applyWindowsChrome?: (win: BrowserWindowLike, options: { round: boolean }) => void;
+  suppressLinuxSystemContextMenu?: (win: BrowserWindowLike) => void;
+  attachNativeMaterialVisibility?: (win: BrowserWindowLike, getOptions: () => Record<string, unknown>, platform: string) => void;
+  syncNativeMaterialVisibility?: (win: BrowserWindowLike, options: Record<string, unknown>, platform: string) => void;
+  getNativeMaterialState?: (win: BrowserWindowLike) => Record<string, unknown>;
+  syncWindowsBackdrop?: (win: BrowserWindowLike, options: { enabled: boolean; mode: unknown }) => void;
+  isAllowedExternalUrl?: (url: string) => boolean;
+  getSettings?: () => Record<string, unknown>;
+  getEnvironmentInfo?: () => OnboardingEnvironmentSnapshot;
+  getLatestDiscovery?: () => DiscoverySnapshot | null;
+  onEnsureScanStarted?: () => void;
+  onPreviewLanguage?: (language: string) => void;
+  onPreviewPresence?: (presence: OnboardingPresenceSelection) => void;
+  onPreviewAppearance?: (patch: Record<string, unknown>) => void;
+  onComplete?: (
+    selection: OnboardingSelection,
+    context: { mode: OnboardingMode; platform: string; liquidGlassSupported: boolean; systemDark: boolean }
+  ) => unknown;
+  onCancel?: (context: { mode: OnboardingMode; language: string | null }) => unknown;
+}
+
+export function createOnboardingController(deps: OnboardingControllerDeps) {
   const {
     BrowserWindow,
     ipcMain,
@@ -31,8 +121,8 @@ function createOnboardingController(deps = {}) {
     getNativeMaterialState = () => ({ type: 'transparent', liquidGlassSupported: false }),
     syncWindowsBackdrop = () => {},
     isAllowedExternalUrl = () => false,
-    getSettings = () => ({}),
-    getEnvironmentInfo = () => ({}),
+    getSettings = (): Record<string, unknown> => ({}),
+    getEnvironmentInfo = (): OnboardingEnvironmentSnapshot => ({}),
     getLatestDiscovery = () => null,
     onEnsureScanStarted = () => {},
     onPreviewLanguage = () => {},
@@ -42,31 +132,31 @@ function createOnboardingController(deps = {}) {
     onCancel = () => {}
   } = deps;
 
-  let win = null;
-  let mode = 'first-launch';
+  let win: BrowserWindowLike | null = null;
+  let mode: OnboardingMode = 'first-launch';
   let completed = false;
   let canceledOrClosed = false;
-  let currentAppearancePatch = null;
-  let latestLanguage = null;
-  let lastDiscovery = null;
+  let currentAppearancePatch: Record<string, unknown> | null = null;
+  let latestLanguage: string | null = null;
+  let lastDiscovery: DiscoverySnapshot | null = null;
   let handlersRegistered = false;
 
-  function liquidGlassSupported() {
+  function liquidGlassSupported(): boolean {
     return platform === 'darwin' && Number.parseInt(String(osRelease || ''), 10) >= 25;
   }
 
-  function currentSystemDark() {
+  function currentSystemDark(): boolean {
     try {
       return nativeTheme?.shouldUseDarkColors !== false;
-    } catch (_) {
+    } catch {
       return true;
     }
   }
 
-  function materialOptionsFor(patch = currentAppearancePatch) {
-    const base = { ...getSettings(), ...(patch || {}) };
+  function materialOptionsFor(patch: Record<string, unknown> | null = currentAppearancePatch): Record<string, unknown> {
+    const base: Record<string, unknown> = { ...getSettings(), ...(patch || {}) };
     const colorScheme = currentSystemDark() ? 'dark' : 'light';
-    const palette = themePalette(base, themePaletteKey(base, colorScheme));
+    const palette = themePalette(base, themePaletteKey(base, colorScheme)) as Record<string, string> | undefined;
     const enabled = base.systemGlass !== false;
     return {
       colorScheme,
@@ -83,13 +173,13 @@ function createOnboardingController(deps = {}) {
     };
   }
 
-  function syncWindowMaterial() {
+  function syncWindowMaterial(): void {
     if (!win || win.isDestroyed()) return;
     const options = materialOptionsFor();
     syncNativeMaterialVisibility(win, options, platform);
     if (platform === 'win32') {
-      const base = { ...getSettings(), ...(currentAppearancePatch || {}) };
-      syncWindowsBackdrop(win, { enabled: options.enabled, mode: base.windowsBackdrop });
+      const base: Record<string, unknown> = { ...getSettings(), ...(currentAppearancePatch || {}) };
+      syncWindowsBackdrop(win, { enabled: options.enabled === true, mode: base.windowsBackdrop });
     }
   }
 
@@ -139,11 +229,12 @@ function createOnboardingController(deps = {}) {
     };
   }
 
-  function registerIpcHandlers() {
+  function registerIpcHandlers(): void {
     if (handlersRegistered || !ipcMain) return;
     handlersRegistered = true;
 
-    const isFromOnboarding = (event) => Boolean(win && !win.isDestroyed() && event.sender === win.webContents);
+    const isFromOnboarding = (event: IpcMainEventLike): boolean =>
+      Boolean(win && !win.isDestroyed() && event.sender === win.webContents);
 
     ipcMain.handle('onboarding:get-state', (event) => {
       if (!isFromOnboarding(event)) return null;
@@ -153,7 +244,7 @@ function createOnboardingController(deps = {}) {
     });
 
     ipcMain.handle('onboarding:get-native-material', (event) => {
-      if (!isFromOnboarding(event)) return null;
+      if (!isFromOnboarding(event) || !win) return null;
       return getNativeMaterialState(win);
     });
 
@@ -163,20 +254,20 @@ function createOnboardingController(deps = {}) {
       return lastDiscovery || getLatestDiscovery();
     });
 
-    ipcMain.handle('onboarding:set-language', (event, language) => {
+    ipcMain.handle('onboarding:set-language', (event, language: unknown) => {
       if (!isFromOnboarding(event)) return false;
       latestLanguage = typeof language === 'string' ? language : 'auto';
       onPreviewLanguage(latestLanguage);
       return true;
     });
 
-    ipcMain.handle('onboarding:preview-presence', (event, presence) => {
+    ipcMain.handle('onboarding:preview-presence', (event, presence: OnboardingPresenceSelection | undefined) => {
       if (!isFromOnboarding(event)) return false;
       onPreviewPresence(presence || {});
       return true;
     });
 
-    ipcMain.handle('onboarding:preview-appearance', (event, selection) => {
+    ipcMain.handle('onboarding:preview-appearance', (event, selection: OnboardingSelection | undefined) => {
       if (!isFromOnboarding(event)) return null;
       const resolved = resolveOnboardingAppearancePatch(selection || {}, {
         platform,
@@ -189,7 +280,7 @@ function createOnboardingController(deps = {}) {
       return resolved;
     });
 
-    ipcMain.handle('onboarding:complete', async (event, selection) => {
+    ipcMain.handle('onboarding:complete', async (event, selection: OnboardingSelection | undefined) => {
       if (!isFromOnboarding(event)) return false;
       completed = true;
       const target = win;
@@ -206,7 +297,7 @@ function createOnboardingController(deps = {}) {
       return true;
     });
 
-    ipcMain.handle('onboarding:skip', async (event, options) => {
+    ipcMain.handle('onboarding:skip', async (event, options: { language?: string } | undefined) => {
       if (!isFromOnboarding(event)) return false;
       if (options?.language) latestLanguage = options.language;
       const target = win;
@@ -219,10 +310,10 @@ function createOnboardingController(deps = {}) {
     });
   }
 
-  function open(options = {}) {
+  function open(options: { mode?: OnboardingMode } = {}): BrowserWindowLike {
     registerIpcHandlers();
     if (win && !win.isDestroyed()) {
-      if (win.isMinimized()) win.restore();
+      if (win.isMinimized?.()) win.restore?.();
       win.show();
       win.focus();
       return win;
@@ -245,7 +336,7 @@ function createOnboardingController(deps = {}) {
       systemDark: currentSystemDark()
     }).patch;
 
-    const windowOptions = {
+    const windowOptions: Record<string, unknown> = {
       width: ONBOARDING_WIDTH,
       height: ONBOARDING_HEIGHT,
       frame: false,
@@ -277,7 +368,7 @@ function createOnboardingController(deps = {}) {
       if (isAllowedExternalUrl(url)) shell?.openExternal?.(url);
       return { action: 'deny' };
     });
-    currentWin.webContents.on('will-navigate', (event, url) => {
+    currentWin.webContents.on('will-navigate', (event: { preventDefault(): void }, url: string) => {
       event.preventDefault();
       if (isAllowedExternalUrl(url)) shell?.openExternal?.(url);
     });
@@ -293,7 +384,7 @@ function createOnboardingController(deps = {}) {
       currentWin.focus();
       syncWindowMaterial();
     };
-    const onReady = (event) => {
+    const onReady = (event: IpcMainEventLike) => {
       if (event.sender === currentWin.webContents) reveal();
     };
     const fallbackTimer = setTimeout(reveal, 1500);
@@ -309,8 +400,9 @@ function createOnboardingController(deps = {}) {
       if (win === currentWin) win = null;
       if (!completed && !canceledOrClosed) {
         canceledOrClosed = true;
-        Promise.resolve(onCancel({ mode, language: latestLanguage })).catch((error) => {
-          console.warn(`[onboarding] cancel rollback failed: ${error?.message || error}`);
+        Promise.resolve(onCancel({ mode, language: latestLanguage })).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          console.warn(`[onboarding] cancel rollback failed: ${message}`);
         });
       }
     });
@@ -319,39 +411,44 @@ function createOnboardingController(deps = {}) {
     onEnsureScanStarted();
 
     currentWin.loadFile(path.join(__dirname, 'renderer', 'onboarding', 'index.html'))
-      .catch((error) => {
-        console.warn(`[onboarding] failed to load onboarding UI: ${error?.message || error}`);
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(`[onboarding] failed to load onboarding UI: ${message}`);
         reveal();
       });
 
     return currentWin;
   }
 
-  function pushScanProgress(discovery) {
+  function pushScanProgress(discovery: DiscoverySnapshot | null): void {
     lastDiscovery = discovery || null;
     if (!win || win.isDestroyed() || !discovery) return;
     try {
       win.webContents.send('onboarding:scan-progress', discovery);
-    } catch (_) {}
+    } catch {
+      // Ignore closed webContents race.
+    }
   }
 
-  function notifySystemThemeChanged() {
+  function notifySystemThemeChanged(): void {
     if (!win || win.isDestroyed()) return;
     syncWindowMaterial();
     try {
       win.webContents.send('onboarding:system-theme', { dark: currentSystemDark() });
-    } catch (_) {}
+    } catch {
+      // Ignore closed webContents race.
+    }
   }
 
-  function isOpen() {
+  function isOpen(): boolean {
     return Boolean(win && !win.isDestroyed());
   }
 
-  function owns(candidate) {
+  function owns(candidate: unknown): boolean {
     return Boolean(win && candidate && win === candidate);
   }
 
-  function close() {
+  function close(): void {
     if (win && !win.isDestroyed()) {
       completed = true;
       win.close();
@@ -368,10 +465,3 @@ function createOnboardingController(deps = {}) {
     syncWindowMaterial
   };
 }
-
-module.exports = {
-  ONBOARDING_CORNER_RADIUS,
-  ONBOARDING_HEIGHT,
-  ONBOARDING_WIDTH,
-  createOnboardingController
-};

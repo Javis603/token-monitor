@@ -1,21 +1,134 @@
-// @ts-check
-'use strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import clientCatalog from '../shared/clientCatalog.js';
+import currencyApi from '../shared/currency.js';
+import vendorPresentation from '../shared/vendorPresentation.js';
+import macBackdropMode from './macBackdropMode.js';
+import windowsBackdropMode from './windowsBackdropMode.js';
+import themePresets from './renderer/themePresets.js';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { CLIENT_LABELS } = require('../shared/clientCatalog');
-const { VENDOR_LABELS, VENDOR_PRESENTATION, vendorColors } = require('../shared/vendorPresentation');
+export type OnboardingMode = 'first-launch' | 'replay';
+export type OnboardingScanPhase = 'scanning' | 'partial' | 'complete';
+export type OnboardingMaterial = 'liquid-glass' | 'liquid-glass-clear' | 'frosted' | 'acrylic' | 'mica' | 'solid';
+export type OnboardingAppearance = 'system' | 'dark' | 'light';
+export type OnboardingCollectionMode = 'live' | 'smart' | 'interval';
+
+export interface OnboardingAccentSwatch {
+  readonly id: string;
+  readonly hex: string;
+  readonly lightHex: string;
+  readonly isDefault: boolean;
+}
+
+export interface OnboardingPresenceSelection {
+  mainWidget?: boolean;
+  notch?: boolean;
+  edgeDock?: boolean;
+  tray?: boolean;
+}
+
+export interface OnboardingSelection {
+  language?: string;
+  currency?: string;
+  presence?: OnboardingPresenceSelection;
+  material?: string;
+  appearance?: OnboardingAppearance;
+  accentId?: string;
+  customAccentHex?: string;
+  collectionMode?: OnboardingCollectionMode;
+  startAtLogin?: boolean;
+}
+
+export interface NormalizedOnboardingSelection {
+  language: string;
+  currency: string;
+  presence: {
+    mainWidget: boolean;
+    notch: boolean;
+    edgeDock: boolean;
+    tray: boolean;
+  };
+  material: OnboardingMaterial;
+  appearance: OnboardingAppearance;
+  accentId: string;
+  collectionMode: OnboardingCollectionMode;
+  startAtLogin: boolean;
+}
+
+export interface DiscoveredToolSummary {
+  clientId: string;
+  displayName: string;
+  color: string;
+  widgetInk: boolean;
+  todayTokens: number;
+  monthTokens: number;
+  allTimeTokens: number;
+  tokens: number;
+  costUsd: number;
+  accountsCount: number;
+  hasBalance: boolean;
+  hasLimits: boolean;
+  remainingPercent: number | null;
+  kind: 'usage' | 'limit' | 'both';
+}
+
+export interface DiscoverySnapshot {
+  tools: DiscoveredToolSummary[];
+  totalToolsCount: number;
+  limitsCount: number;
+  totalTokens30d: number;
+  scanPhase: OnboardingScanPhase;
+  wslActive: boolean;
+  wslInstalled: boolean;
+}
+
+export interface OnboardingGateDecision {
+  show: boolean;
+  mode: OnboardingMode | 'none';
+  reason: 'forced' | 'already-completed' | 'existing-user-migrated' | 'fresh-install';
+  shouldPersistMigration: boolean;
+  existingInstall: boolean;
+}
+
+export interface OnboardingEnvInfo {
+  mode?: OnboardingMode;
+  platform?: string;
+  liquidGlassSupported?: boolean;
+  systemDark?: boolean;
+  loginItemSupported?: boolean;
+  loginItemOpenAtLogin?: boolean;
+}
+
+export interface ResolvedAppearancePatch {
+  patch: Record<string, unknown>;
+  effectiveColors: Record<string, string>;
+  resolvedDark: boolean;
+  material: string;
+  appearance: OnboardingAppearance;
+  accentHex: string;
+}
+
+interface VendorEntry {
+  id: string;
+  color?: string;
+  widgetColor?: string;
+  widgetInk?: boolean;
+}
+
+const { CLIENT_LABELS } = clientCatalog;
+const { normalizeCurrency } = currencyApi;
+const { VENDOR_LABELS, VENDOR_PRESENTATION, vendorColors } = vendorPresentation;
 const {
   MAC_BACKDROP_LIQUID_GLASS,
   MAC_BACKDROP_LIQUID_GLASS_CLEAR,
   MAC_BACKDROP_VIBRANCY,
   normalizeMacBackdropMode
-} = require('./macBackdropMode');
+} = macBackdropMode;
 const {
   WINDOWS_BACKDROP_ACRYLIC,
   WINDOWS_BACKDROP_MICA,
   normalizeWindowsBackdropMode
-} = require('./windowsBackdropMode');
+} = windowsBackdropMode;
 const {
   DEFAULT_THEME,
   THEME_PRESETS,
@@ -23,11 +136,11 @@ const {
   normalizeHex,
   themePalette,
   themePaletteKey
-} = require('./renderer/themePresets');
+} = themePresets;
 
-const ONBOARDING_VERSION = 1;
+export const ONBOARDING_VERSION = 1;
 
-const USER_DATA_ARTIFACT_FILES = Object.freeze([
+export const USER_DATA_ARTIFACT_FILES = Object.freeze([
   'credentials.json',
   'last-stats.json',
   'limits-history.sqlite',
@@ -38,7 +151,7 @@ const USER_DATA_ARTIFACT_FILES = Object.freeze([
   'window-state.json'
 ]);
 
-const SHARED_DATA_ARTIFACT_FILES = Object.freeze([
+export const SHARED_DATA_ARTIFACT_FILES = Object.freeze([
   'last-stats.json',
   'collector-anchor.json',
   'session-usage-archive.sqlite',
@@ -50,7 +163,7 @@ const SHARED_DATA_ARTIFACT_FILES = Object.freeze([
  * Curated accent swatches aligned with Token Monitor v0.109+'s hue-free
  * monochrome default (`#ecebe8` dark / `#1f1e1c` light), plus optional accents.
  */
-const ONBOARDING_ACCENT_SWATCHES = Object.freeze([
+export const ONBOARDING_ACCENT_SWATCHES: readonly OnboardingAccentSwatch[] = Object.freeze([
   Object.freeze({ id: 'monochrome', hex: '#ecebe8', lightHex: '#1f1e1c', isDefault: true }),
   Object.freeze({ id: 'blue', hex: '#3b8eff', lightHex: '#2563eb', isDefault: false }),
   Object.freeze({ id: 'mint', hex: '#b7ead4', lightHex: '#18794e', isDefault: false }),
@@ -59,54 +172,41 @@ const ONBOARDING_ACCENT_SWATCHES = Object.freeze([
   Object.freeze({ id: 'rose', hex: '#f47788', lightHex: '#e11d48', isDefault: false })
 ]);
 
-/** @type {Record<string, string>} */
-const DEFAULT_VENDOR_COLOR_MAP = Object.freeze(vendorColors());
-/** @type {Record<string, string>} */
-const VENDOR_LABEL_MAP = VENDOR_LABELS;
-/** @type {Record<string, string>} */
-const CLIENT_LABEL_MAP = CLIENT_LABELS;
-/** @type {Map<string, { id: string, color?: string, widgetColor?: string, widgetInk?: boolean }>} */
-const VENDOR_ENTRY_BY_ID = new Map(VENDOR_PRESENTATION.map((entry) => [entry.id, entry]));
+const DEFAULT_VENDOR_COLOR_MAP: Readonly<Record<string, string>> = Object.freeze(vendorColors());
+const VENDOR_LABEL_MAP: Record<string, string> = VENDOR_LABELS;
+const CLIENT_LABEL_MAP: Record<string, string> = CLIENT_LABELS;
+const VENDOR_ENTRY_BY_ID = new Map<string, VendorEntry>(
+  (VENDOR_PRESENTATION as VendorEntry[]).map((entry) => [entry.id, entry])
+);
 
-/**
- * @param {string | undefined | null} value
- * @returns {boolean}
- */
-function isTruthyFlag(value) {
+function isTruthyFlag(value: string | undefined | null): boolean {
   if (value === undefined || value === null) return false;
   const normalized = String(value).trim().toLowerCase();
   return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
 }
 
-/**
- * @param {{ env?: Record<string, string | undefined>, argv?: string[] }} [options]
- * @returns {boolean}
- */
-function isOnboardingForced(options = {}) {
+export function isOnboardingForced(options: { env?: Record<string, string | undefined>; argv?: string[] } = {}): boolean {
   const env = options.env || {};
   const argv = Array.isArray(options.argv) ? options.argv : [];
   if (isTruthyFlag(env.TOKEN_MONITOR_SHOW_ONBOARDING)) return true;
   return argv.some((arg) => arg === '--onboarding' || arg === '--show-onboarding' || arg === '--onboarding=1' || arg === '--onboarding=true');
 }
 
-/**
- * @param {{
- *   userDataDir?: string,
- *   sharedDataDir?: string,
- *   existsSync?: (filePath: string) => boolean
- * }} [options]
- * @returns {string[]}
- */
-function detectExistingUserArtifacts(options = {}) {
+export function detectExistingUserArtifacts(options: {
+  userDataDir?: string;
+  sharedDataDir?: string;
+  existsSync?: (filePath: string) => boolean;
+} = {}): string[] {
   const exists = typeof options.existsSync === 'function' ? options.existsSync : fs.existsSync;
-  /** @type {string[]} */
-  const found = [];
+  const found: string[] = [];
   if (options.userDataDir) {
     for (const file of USER_DATA_ARTIFACT_FILES) {
       const target = path.join(options.userDataDir, file);
       try {
         if (exists(target)) found.push(target);
-      } catch (_) {}
+      } catch {
+        // Ignore unreadable probe paths.
+      }
     }
   }
   if (options.sharedDataDir) {
@@ -114,7 +214,9 @@ function detectExistingUserArtifacts(options = {}) {
       const target = path.join(options.sharedDataDir, file);
       try {
         if (exists(target)) found.push(target);
-      } catch (_) {}
+      } catch {
+        // Ignore unreadable probe paths.
+      }
     }
   }
   return found;
@@ -126,19 +228,17 @@ function detectExistingUserArtifacts(options = {}) {
  * Existing users upgrading to a build with onboarding are never interrupted:
  * if `settings.json` has user keys or any usage/archive/credential artifact
  * exists on disk, return `show: false` with `shouldPersistMigration: true`.
- *
- * @param {{
- *   settings?: Record<string, any> | null,
- *   savedSettings?: Record<string, any> | null,
- *   settingsFileExisted?: boolean,
- *   userDataDir?: string,
- *   sharedDataDir?: string,
- *   existsSync?: (filePath: string) => boolean,
- *   env?: Record<string, string | undefined>,
- *   argv?: string[]
- * }} [options]
  */
-function shouldShowFirstLaunchOnboarding(options = {}) {
+export function shouldShowFirstLaunchOnboarding(options: {
+  settings?: Record<string, unknown> | null;
+  savedSettings?: Record<string, unknown> | null;
+  settingsFileExisted?: boolean;
+  userDataDir?: string;
+  sharedDataDir?: string;
+  existsSync?: (filePath: string) => boolean;
+  env?: Record<string, string | undefined>;
+  argv?: string[];
+} = {}): OnboardingGateDecision {
   const settings = options.settings || {};
   const savedSettings = options.savedSettings;
   const settingsFileExisted = options.settingsFileExisted === true;
@@ -194,11 +294,7 @@ function shouldShowFirstLaunchOnboarding(options = {}) {
   };
 }
 
-/**
- * @param {string} providerId
- * @returns {string}
- */
-function canonicalToolIdForLimitProvider(providerId) {
+function canonicalToolIdForLimitProvider(providerId: unknown): string {
   const raw = String(providerId || '').trim().toLowerCase();
   if (raw === 'factory') return 'droid';
   if (raw === 'moonshot') return 'kimi';
@@ -207,17 +303,46 @@ function canonicalToolIdForLimitProvider(providerId) {
   return raw;
 }
 
+interface PeriodBucket {
+  clients?: Record<string, unknown>;
+  clientCosts?: Record<string, unknown>;
+  totalTokens?: unknown;
+}
+
+interface LimitWindowLike {
+  metric?: unknown;
+  remainingPercent?: unknown;
+  usedPercent?: unknown;
+}
+
+interface LimitProviderRowLike {
+  provider?: unknown;
+  status?: unknown;
+  windows?: LimitWindowLike[];
+  accountId?: unknown;
+  accountEmail?: unknown;
+  accountName?: unknown;
+  accountLabel?: unknown;
+}
+
+interface StatsLike {
+  periods?: {
+    today?: PeriodBucket;
+    month?: PeriodBucket;
+    allTime?: PeriodBucket;
+  };
+  limits?: {
+    providers?: LimitProviderRowLike[];
+  };
+}
+
 /**
  * Extracts a live-discovery summary for Step 1 from a Token Monitor stats snapshot.
- *
- * @param {Record<string, any> | null | undefined} stats
- * @param {{
- *   scanPhase?: 'scanning' | 'partial' | 'complete',
- *   wslActive?: boolean,
- *   wslInstalled?: boolean
- * }} [meta]
  */
-function extractDiscoveredTools(stats, meta = {}) {
+export function extractDiscoveredTools(
+  stats: StatsLike | null | undefined,
+  meta: { scanPhase?: OnboardingScanPhase; wslActive?: boolean; wslInstalled?: boolean } = {}
+): DiscoverySnapshot {
   const periods = stats?.periods || {};
   const todayClients = periods.today?.clients || {};
   const monthClients = periods.month?.clients || {};
@@ -226,26 +351,9 @@ function extractDiscoveredTools(stats, meta = {}) {
   const todayCosts = periods.today?.clientCosts || {};
   const allTimeCosts = periods.allTime?.clientCosts || {};
 
-  /** @type {Map<string, {
-   *   clientId: string,
-   *   displayName: string,
-   *   color: string,
-   *   widgetInk: boolean,
-   *   todayTokens: number,
-   *   monthTokens: number,
-   *   allTimeTokens: number,
-   *   tokens: number,
-   *   costUsd: number,
-   *   accountsCount: number,
-   *   hasBalance: boolean,
-   *   hasLimits: boolean,
-   *   remainingPercent: number | null,
-   *   kind: 'usage' | 'limit' | 'both'
-   * }>} */
-  const discovered = new Map();
+  const discovered = new Map<string, DiscoveredToolSummary>();
 
-  /** @param {string} id */
-  const ensureEntry = (id) => {
+  const ensureEntry = (id: string): DiscoveredToolSummary | null => {
     const cleanId = String(id || '').trim().toLowerCase();
     if (!cleanId || cleanId === 'unknown' || cleanId === 'unattributed' || cleanId === 'synthetic') return null;
     let entry = discovered.get(cleanId);
@@ -297,8 +405,7 @@ function extractDiscoveredTools(stats, meta = {}) {
   }
 
   const limitProviders = Array.isArray(stats?.limits?.providers) ? stats.limits.providers : [];
-  /** @type {Map<string, Set<string>>} */
-  const accountsByTool = new Map();
+  const accountsByTool = new Map<string, Set<string>>();
   for (const row of limitProviders) {
     if (!row || typeof row !== 'object') continue;
     const isConnected = row.status === 'ok'
@@ -314,7 +421,7 @@ function extractDiscoveredTools(stats, meta = {}) {
     const accountKey = String(row.accountId || row.accountEmail || row.accountName || row.accountLabel || 'default');
     let seen = accountsByTool.get(toolId);
     if (!seen) {
-      seen = new Set();
+      seen = new Set<string>();
       accountsByTool.set(toolId, seen);
     }
     seen.add(accountKey);
@@ -331,7 +438,7 @@ function extractDiscoveredTools(stats, meta = {}) {
           ? Number(win.remainingPercent)
           : (win.usedPercent !== null && win.usedPercent !== undefined && win.usedPercent !== ''
             ? 100 - Number(win.usedPercent)
-            : NaN);
+            : Number.NaN);
         if (Number.isFinite(rawRemaining)) {
           const clamped = Math.max(0, Math.min(100, Math.round(rawRemaining)));
           if (entry.remainingPercent === null || clamped < entry.remainingPercent) {
@@ -370,11 +477,8 @@ function extractDiscoveredTools(stats, meta = {}) {
 /**
  * Available glass material cards for the current OS, matching Token Monitor's
  * real backdrop settings (`macBackdrop` on macOS 26+, `windowsBackdrop` on Windows).
- *
- * @param {{ platform?: string, liquidGlassSupported?: boolean }} [envInfo]
- * @returns {Array<'liquid-glass' | 'liquid-glass-clear' | 'frosted' | 'acrylic' | 'mica' | 'solid'>}
  */
-function availableMaterialChoices(envInfo = {}) {
+export function availableMaterialChoices(envInfo: { platform?: string; liquidGlassSupported?: boolean } = {}): OnboardingMaterial[] {
   const platform = envInfo.platform || 'darwin';
   if (platform === 'darwin') {
     return envInfo.liquidGlassSupported === true
@@ -391,20 +495,11 @@ function availableMaterialChoices(envInfo = {}) {
  * Maps Step 3 visual selections into Token Monitor v0.109+'s real appearance
  * settings (`macGlassFollowSystem`, `themeBase`, `themeColors`,
  * `macGlassDarkColors`, `macGlassLightColors`, `macBackdrop`/`windowsBackdrop`).
- *
- * @param {{
- *   material?: string,
- *   appearance?: 'system' | 'dark' | 'light',
- *   accentId?: string,
- *   customAccentHex?: string
- * }} selection
- * @param {{
- *   platform?: string,
- *   liquidGlassSupported?: boolean,
- *   systemDark?: boolean
- * }} [envInfo]
  */
-function resolveOnboardingAppearancePatch(selection = {}, envInfo = {}) {
+export function resolveOnboardingAppearancePatch(
+  selection: OnboardingSelection = {},
+  envInfo: { platform?: string; liquidGlassSupported?: boolean; systemDark?: boolean } = {}
+): ResolvedAppearancePatch {
   const platform = envInfo.platform || 'darwin';
   const liquidGlassSupported = envInfo.liquidGlassSupported === true;
   const systemDark = envInfo.systemDark !== false;
@@ -413,8 +508,7 @@ function resolveOnboardingAppearancePatch(selection = {}, envInfo = {}) {
     ? (liquidGlassSupported ? 'liquid-glass' : 'frosted')
     : platform === 'win32' ? 'acrylic' : 'frosted');
 
-  /** @type {Record<string, any>} */
-  const patch = {};
+  const patch: Record<string, unknown> = {};
 
   if (material === 'solid' || material === 'pure') {
     patch.systemGlass = false;
@@ -440,13 +534,14 @@ function resolveOnboardingAppearancePatch(selection = {}, envInfo = {}) {
     patch.glassBlur = 0;
   }
 
-  const appearance = selection.appearance === 'light' || selection.appearance === 'dark'
+  const appearance: OnboardingAppearance = selection.appearance === 'light' || selection.appearance === 'dark'
     ? selection.appearance
     : 'system';
   const resolvedDark = appearance === 'dark' ? true : appearance === 'light' ? false : systemDark;
 
-  const darkPreset = THEME_PRESETS.find((preset) => preset.id === 'dark')?.colors || DEFAULT_THEME;
-  const lightPreset = THEME_PRESETS.find((preset) => preset.id === 'light')?.colors || DEFAULT_THEME;
+  const presets = THEME_PRESETS as Array<{ id: string; colors: Record<string, string> }>;
+  const darkPreset = presets.find((preset) => preset.id === 'dark')?.colors || DEFAULT_THEME;
+  const lightPreset = presets.find((preset) => preset.id === 'light')?.colors || DEFAULT_THEME;
 
   const swatch = ONBOARDING_ACCENT_SWATCHES.find((item) => item.id === selection.accentId) || ONBOARDING_ACCENT_SWATCHES[0];
   const explicitHex = normalizeHex(selection.customAccentHex);
@@ -469,7 +564,7 @@ function resolveOnboardingAppearancePatch(selection = {}, envInfo = {}) {
     };
   }
 
-  const effectiveColors = {
+  const effectiveColors: Record<string, string> = {
     ...(resolvedDark ? darkPreset : lightPreset),
     accent: accentHex
   };
@@ -487,26 +582,21 @@ function resolveOnboardingAppearancePatch(selection = {}, envInfo = {}) {
 /**
  * Derives initial selections for the onboarding wizard from saved settings
  * (replay mode) or curated v0.109+ first-launch defaults.
- *
- * @param {Record<string, any>} settings
- * @param {{
- *   mode?: 'first-launch' | 'replay',
- *   platform?: string,
- *   liquidGlassSupported?: boolean,
- *   systemDark?: boolean,
- *   loginItemSupported?: boolean,
- *   loginItemOpenAtLogin?: boolean
- * }} [envInfo]
  */
-function deriveInitialOnboardingSelection(settings = {}, envInfo = {}) {
-  const mode = envInfo.mode === 'replay' ? 'replay' : 'first-launch';
+export function deriveInitialOnboardingSelection(
+  settings: Record<string, unknown> = {},
+  envInfo: OnboardingEnvInfo = {}
+): NormalizedOnboardingSelection {
+  const mode: OnboardingMode = envInfo.mode === 'replay' ? 'replay' : 'first-launch';
   const platform = envInfo.platform || 'darwin';
   const liquidGlassSupported = envInfo.liquidGlassSupported === true;
   const systemDark = envInfo.systemDark !== false;
+  const resolvedCurrency = normalizeCurrency(typeof settings.currency === 'string' ? settings.currency : 'USD');
 
   if (mode === 'first-launch') {
     return {
-      language: settings.language || 'auto',
+      language: typeof settings.language === 'string' && settings.language ? settings.language : 'auto',
+      currency: resolvedCurrency,
       presence: {
         mainWidget: true,
         notch: false,
@@ -523,7 +613,7 @@ function deriveInitialOnboardingSelection(settings = {}, envInfo = {}) {
     };
   }
 
-  let material = 'frosted';
+  let material: OnboardingMaterial = 'frosted';
   if (settings.systemGlass === false) {
     material = platform === 'darwin' && liquidGlassSupported ? 'frosted' : 'solid';
   } else if (platform === 'darwin') {
@@ -542,8 +632,8 @@ function deriveInitialOnboardingSelection(settings = {}, envInfo = {}) {
 
   const scheme = systemDark ? 'dark' : 'light';
   const followSystem = settings.macGlassFollowSystem !== false;
-  const activePalette = themePalette(settings, themePaletteKey(settings, scheme)) || {};
-  const appearance = followSystem
+  const activePalette = (themePalette(settings, themePaletteKey(settings, scheme)) || {}) as Record<string, string>;
+  const appearance: OnboardingAppearance = followSystem
     ? 'system'
     : (isLightHex(activePalette.bg) ? 'light' : 'dark');
 
@@ -555,14 +645,15 @@ function deriveInitialOnboardingSelection(settings = {}, envInfo = {}) {
   const showTrayIcon = settings.showTrayIcon !== false;
   const trayMode = showTrayIcon && settings.trayMode === true;
 
-  const savedCollectionMode = settings.collectionMode === 'smart'
+  const savedCollectionMode: OnboardingCollectionMode = settings.collectionMode === 'smart'
     ? 'smart'
     : settings.collectionMode === 'interval'
       ? 'interval'
       : 'live';
 
   return {
-    language: settings.language || 'auto',
+    language: typeof settings.language === 'string' && settings.language ? settings.language : 'auto',
+    currency: resolvedCurrency,
     presence: {
       mainWidget: !trayMode,
       notch: platform === 'darwin' && settings.notchEnabled === true,
@@ -580,25 +671,12 @@ function deriveInitialOnboardingSelection(settings = {}, envInfo = {}) {
 /**
  * Converts final onboarding presence + look + launch choices into a Token
  * Monitor settings patch without touching multi-device sync settings.
- *
- * @param {{
- *   language?: string,
- *   presence?: { mainWidget?: boolean, notch?: boolean, edgeDock?: boolean, tray?: boolean },
- *   material?: string,
- *   appearance?: 'system' | 'dark' | 'light',
- *   accentId?: string,
- *   collectionMode?: 'live' | 'smart' | 'interval',
- *   startAtLogin?: boolean
- * }} selection
- * @param {Record<string, any>} _previousSettings
- * @param {{
- *   platform?: string,
- *   liquidGlassSupported?: boolean,
- *   systemDark?: boolean,
- *   loginItemSupported?: boolean
- * }} [envInfo]
  */
-function buildOnboardingCompletionPatch(selection = {}, _previousSettings = {}, envInfo = {}) {
+export function buildOnboardingCompletionPatch(
+  selection: OnboardingSelection = {},
+  _previousSettings: Record<string, unknown> = {},
+  envInfo: OnboardingEnvInfo = {}
+): { patch: Record<string, unknown>; showMainWindowAfterExit: boolean } {
   const platform = envInfo.platform || 'darwin';
   const presence = selection.presence || {};
   const tray = presence.tray !== false;
@@ -613,11 +691,11 @@ function buildOnboardingCompletionPatch(selection = {}, _previousSettings = {}, 
 
   const appearanceResolved = resolveOnboardingAppearancePatch(selection, envInfo);
 
-  /** @type {Record<string, any>} */
-  const patch = {
+  const patch: Record<string, unknown> = {
     onboardingCompleted: true,
     onboardingVersion: ONBOARDING_VERSION,
     ...(selection.language ? { language: selection.language } : {}),
+    ...(selection.currency ? { currency: normalizeCurrency(selection.currency) } : {}),
     showTrayIcon: tray,
     trayMode: !mainWidget && tray,
     notchEnabled: notch,
@@ -638,18 +716,3 @@ function buildOnboardingCompletionPatch(selection = {}, _previousSettings = {}, 
     showMainWindowAfterExit: mainWidget
   };
 }
-
-module.exports = {
-  ONBOARDING_ACCENT_SWATCHES,
-  ONBOARDING_VERSION,
-  SHARED_DATA_ARTIFACT_FILES,
-  USER_DATA_ARTIFACT_FILES,
-  availableMaterialChoices,
-  buildOnboardingCompletionPatch,
-  deriveInitialOnboardingSelection,
-  detectExistingUserArtifacts,
-  extractDiscoveredTools,
-  isOnboardingForced,
-  resolveOnboardingAppearancePatch,
-  shouldShowFirstLaunchOnboarding
-};

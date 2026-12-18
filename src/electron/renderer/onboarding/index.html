@@ -563,14 +563,30 @@
               </div>
             </div>
 
-            <button id="toggleStartAtLogin" type="button" class="toggle-pill-card" role="switch" aria-checked="false">
+            <div class="currency-pill-card">
               <span class="toggle-pill-icon" aria-hidden="true">
-                <svg viewBox="0 0 16 16"><path d="M8 2.5v5.5M5.2 4.3a5 5 0 1 0 5.6 0" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" /></svg>
+                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.3" /><path d="M8 4.4v7.2M9.8 6.2c0-.75-.8-1.25-1.8-1.25s-1.7.45-1.7 1.15c0 .8.85 1.1 1.75 1.35.9.25 1.8.55 1.8 1.4 0 .75-.8 1.25-1.85 1.25s-1.85-.45-1.85-1.25" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg>
               </span>
-              <span class="toggle-pill-label" data-i18n="onboarding.look.startAtLogin">Launch at login</span>
-              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-            </button>
+              <span class="toggle-pill-label" data-i18n="settings.currency.label">Currency</span>
+              <div class="currency-menu-wrap">
+                <button id="currencyButton" type="button" class="currency-trigger" aria-expanded="false" aria-haspopup="menu" aria-label="Currency" data-i18n-aria-label="settings.currency.label">
+                  <span id="currencyButtonLabel" class="tabular-nums">USD</span>
+                  <svg class="lang-chevron-icon" viewBox="0 0 10 10" aria-hidden="true">
+                    <path d="M2.5 3.8 5 6.3l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <div id="currencyMenu" class="currency-menu hidden" role="menu"></div>
+              </div>
+            </div>
           </div>
+
+          <button id="toggleStartAtLogin" type="button" class="toggle-pill-card toggle-pill-card-wide" role="switch" aria-checked="false">
+            <span class="toggle-pill-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16"><path d="M8 2.5v5.5M5.2 4.3a5 5 0 1 0 5.6 0" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" /></svg>
+            </span>
+            <span class="toggle-pill-label" data-i18n="onboarding.look.startAtLogin">Launch at login</span>
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </button>
         </section>
       </div>
 
@@ -599,6 +615,7 @@
     </main>
 
     <script src="../../../shared/clientCatalog.js"></script>
+    <script src="../../../shared/currency.js"></script>
     <script src="../../../shared/vendorPresentation.js"></script>
     <script src="../../../shared/compactTokens.js"></script>
     <script src="../themePresets.js"></script>

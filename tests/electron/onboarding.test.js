@@ -17,8 +17,8 @@ const {
   resolveOnboardingAppearancePatch,
   deriveInitialOnboardingSelection,
   buildOnboardingCompletionPatch
-} = require('../../src/electron/onboardingState');
-const { createOnboardingController } = require('../../src/electron/onboardingWindow');
+} = require('../../src/electron/onboardingState.mts');
+const { createOnboardingController } = require('../../src/electron/onboardingWindow.mts');
 const { MESSAGES } = require('../../src/electron/renderer/i18n');
 
 function withTempDir(fn) {
@@ -293,7 +293,7 @@ test('deriveInitialOnboardingSelection preserves system-follow appearance and ac
   assert.equal(selection.presence.notch, true);
   assert.equal(selection.startAtLogin, true);
 
-  const firstLaunch = deriveInitialOnboardingSelection({}, {
+  const firstLaunch = deriveInitialOnboardingSelection({ currency: 'hkd' }, {
     mode: 'first-launch',
     platform: 'darwin',
     liquidGlassSupported: true,
@@ -301,12 +301,14 @@ test('deriveInitialOnboardingSelection preserves system-follow appearance and ac
   });
   assert.equal(firstLaunch.material, 'liquid-glass');
   assert.equal(firstLaunch.collectionMode, 'live');
+  assert.equal(firstLaunch.currency, 'HKD');
 });
 
 test('buildOnboardingCompletionPatch keeps live default, supports smart opt-in, and preserves custom interval on replay', () => {
   const liveResult = buildOnboardingCompletionPatch(
     {
       language: 'en',
+      currency: 'hkd',
       presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
       material: 'frosted',
       appearance: 'dark',
@@ -318,6 +320,7 @@ test('buildOnboardingCompletionPatch keeps live default, supports smart opt-in, 
     { platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
   );
   assert.equal(liveResult.patch.collectionMode, 'live');
+  assert.equal(liveResult.patch.currency, 'HKD');
 
   const smartResult = buildOnboardingCompletionPatch(
     {

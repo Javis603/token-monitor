@@ -3,6 +3,7 @@
 (function initOnboardingRenderer() {
   const api = window.tokenMonitorOnboarding;
   const i18n = window.TokenMonitorI18n;
+  const currencyApi = window.TokenMonitorCurrency;
   const themePresets = window.TokenMonitorThemePresets;
   const glassRendering = window.TokenMonitorGlassRendering;
   const compactTokens = window.TokenMonitorCompactTokens;
@@ -64,6 +65,9 @@
     appearanceOptions: Array.from(document.querySelectorAll('[data-appearance]')),
     accentSwatches: document.getElementById('accentSwatches'),
     collectionModeOptions: Array.from(document.querySelectorAll('[data-collection-mode]')),
+    currencyButton: document.getElementById('currencyButton'),
+    currencyButtonLabel: document.getElementById('currencyButtonLabel'),
+    currencyMenu: document.getElementById('currencyMenu'),
     toggleStartAtLogin: document.getElementById('toggleStartAtLogin'),
     backButton: document.getElementById('backButton'),
     skipButton: document.getElementById('skipButton'),
@@ -86,6 +90,7 @@
     locale: 'en',
     selection: {
       language: 'auto',
+      currency: 'USD',
       presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
       material: 'frosted',
       appearance: 'system',
@@ -165,6 +170,7 @@
 
     syncNotchLabel();
     renderMaterialPickers();
+    renderCurrencyMenu();
     renderDiscovery(false);
     updateFooterButtons();
   }
@@ -172,6 +178,57 @@
   function closeLangMenu() {
     els.langMoreMenu?.classList.add('hidden');
     els.langMoreButton?.setAttribute('aria-expanded', 'false');
+  }
+
+  function closeCurrencyMenu() {
+    els.currencyMenu?.classList.add('hidden');
+    els.currencyButton?.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderCurrencyMenu() {
+    const codes = Array.isArray(currencyApi?.CURRENCY_CODES) && currencyApi.CURRENCY_CODES.length > 0
+      ? currencyApi.CURRENCY_CODES
+      : ['USD'];
+    const current = currencyApi?.normalizeCurrency
+      ? currencyApi.normalizeCurrency(state.selection.currency)
+      : (state.selection.currency || 'USD');
+    state.selection.currency = current;
+
+    if (els.currencyButtonLabel) {
+      const symbol = currencyApi?.CURRENCY_RATES?.[current]?.symbol?.trim() || '';
+      els.currencyButtonLabel.textContent = symbol && symbol !== current ? `${current} · ${symbol}` : current;
+    }
+    if (!els.currencyMenu) return;
+
+    els.currencyMenu.textContent = '';
+    for (const code of codes) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'currency-menu-item';
+      item.setAttribute('role', 'menuitemradio');
+      const active = code === current;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-checked', active ? 'true' : 'false');
+      item.dataset.currency = code;
+
+      const label = document.createElement('span');
+      label.className = 'currency-menu-item-label';
+      label.textContent = t(`settings.currency.${code.toLowerCase()}`);
+
+      const check = document.createElement('span');
+      check.className = 'lang-menu-check';
+      check.setAttribute('aria-hidden', 'true');
+      check.textContent = '✓';
+
+      item.append(label, check);
+      item.addEventListener('click', (event) => {
+        event.stopPropagation();
+        state.selection.currency = code;
+        closeCurrencyMenu();
+        renderCurrencyMenu();
+      });
+      els.currencyMenu.appendChild(item);
+    }
   }
 
   function selectLanguage(lang) {
@@ -576,6 +633,8 @@
   function goToStep(nextStep) {
     const clamped = Math.max(0, Math.min(3, Number(nextStep) || 0));
     if (clamped === state.step) return;
+    closeLangMenu();
+    closeCurrencyMenu();
     state.step = clamped;
     els.stage?.setAttribute('data-step', String(clamped));
 
@@ -629,9 +688,18 @@
 
   els.langMoreButton?.addEventListener('click', (event) => {
     event.stopPropagation();
+    closeCurrencyMenu();
     const isHidden = els.langMoreMenu?.classList.contains('hidden');
     els.langMoreMenu?.classList.toggle('hidden', !isHidden);
     els.langMoreButton?.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
+  });
+
+  els.currencyButton?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    closeLangMenu();
+    const isHidden = els.currencyMenu?.classList.contains('hidden');
+    els.currencyMenu?.classList.toggle('hidden', !isHidden);
+    els.currencyButton?.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
   });
 
   for (const item of els.langMenuItems) {
@@ -646,6 +714,11 @@
       && !els.langMoreMenu.contains(event.target)
       && !els.langMoreButton?.contains(event.target)) {
       closeLangMenu();
+    }
+    if (!els.currencyMenu?.classList.contains('hidden')
+      && !els.currencyMenu.contains(event.target)
+      && !els.currencyButton?.contains(event.target)) {
+      closeCurrencyMenu();
     }
   });
 
@@ -690,6 +763,10 @@
     }
     if (state.exiting) return;
     if (event.key === 'Escape') {
+      if (!els.currencyMenu?.classList.contains('hidden')) {
+        closeCurrencyMenu();
+        return;
+      }
       if (!els.langMoreMenu?.classList.contains('hidden')) {
         closeLangMenu();
         return;

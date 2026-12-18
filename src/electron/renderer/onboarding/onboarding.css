@@ -803,9 +803,20 @@ html.native-reduced-transparency .stage {
 }
 
 .presence-grid.is-three-col {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  grid-template-rows: minmax(0, 1fr);
-  padding: 20px 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.presence-grid.is-three-col .visual-card[data-presence="mainWidget"] {
+  grid-column: 1 / 3;
+}
+
+.presence-grid.is-three-col .visual-card[data-presence="edgeDock"] {
+  grid-column: 3 / 5;
+}
+
+.presence-grid.is-three-col .visual-card[data-presence="tray"] {
+  grid-column: 2 / 4;
 }
 
 .visual-card {
@@ -1042,7 +1053,7 @@ html.native-reduced-transparency .stage {
 .mini-thumb-art {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 11;
+  height: 54px;
   border-radius: 8px;
   overflow: hidden;
   border: 2px solid rgba(var(--line-rgb), 0.14);
@@ -1253,14 +1264,16 @@ html.native-reduced-transparency .stage {
     0 0 0 3.8px var(--swatch-color, #ecebe8);
 }
 
-/* Collection cadence + Launch at login compact bottom row */
+/* Collection cadence + Currency + Launch at login compact bottom controls */
 .launch-toggles-row {
   display: grid;
   grid-template-columns: 1.25fr 1fr;
   gap: 10px;
+  margin-bottom: 10px;
 }
 
-.collection-pill-card {
+.collection-pill-card,
+.currency-pill-card {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -1268,6 +1281,91 @@ html.native-reduced-transparency .stage {
   border-radius: 13px;
   background: rgba(var(--overlay-rgb), 0.045);
   border: 1px solid rgba(var(--line-rgb), 0.1);
+}
+
+.currency-menu-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.currency-trigger {
+  height: 26px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text);
+  background: rgba(var(--overlay-rgb), 0.07);
+  border: 0.5px solid rgba(var(--line-rgb), 0.12);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.currency-trigger:hover,
+.currency-trigger[aria-expanded="true"] {
+  background: rgba(var(--overlay-rgb), 0.12);
+  border-color: rgba(var(--line-rgb), 0.22);
+}
+
+.currency-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  width: 204px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 11px;
+  background: rgba(28, 29, 34, 0.96);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.44);
+  backdrop-filter: blur(22px);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.stage[data-polarity="light"] .currency-menu {
+  background: rgba(252, 253, 255, 0.98);
+  border-color: rgba(31, 30, 28, 0.14);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
+}
+
+.currency-menu-item {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.currency-menu-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.currency-menu-item:hover {
+  background: rgba(var(--overlay-rgb), 0.09);
+  color: var(--text);
+}
+
+.currency-menu-item.active {
+  color: var(--text);
+  font-weight: 550;
+}
+
+.toggle-pill-card-wide {
+  width: 100%;
 }
 
 .segmented-mini {

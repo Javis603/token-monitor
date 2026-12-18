@@ -164,8 +164,8 @@ const {
   buildOnboardingCompletionPatch,
   extractDiscoveredTools,
   shouldShowFirstLaunchOnboarding
-} = require('./onboardingState');
-const { createOnboardingController } = require('./onboardingWindow');
+} = require('./onboardingState.mts');
+const { createOnboardingController } = require('./onboardingWindow.mts');
 const { readMacNotchScreens } = require('./notch/screen');
 const { notchGeometry } = require('./notch/geometry');
 const { isWslInstalled } = require('../shared/wslUsage');
