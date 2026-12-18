@@ -7,6 +7,7 @@ import macBackdropMode from './macBackdropMode.js';
 import windowsBackdropMode from './windowsBackdropMode.js';
 import glassRendering from './renderer/glassRendering.js';
 import themePresets from './renderer/themePresets.js';
+import { defaultCollectionPreferences, normalizeCollectionPreferences } from './settings/collection.mts';
 
 export type OnboardingMode = 'first-launch' | 'replay';
 export type OnboardingScanPhase = 'scanning' | 'partial' | 'complete';
@@ -38,7 +39,9 @@ export interface OnboardingSelection {
   customAccentHex?: string;
   appearanceTouched?: boolean;
   materialTouched?: boolean;
+  collectionTouched?: boolean;
   collectionMode?: OnboardingCollectionMode;
+  collectionIntervalMs?: number;
   startAtLogin?: boolean;
 }
 
@@ -55,6 +58,7 @@ export interface NormalizedOnboardingSelection {
   appearance: OnboardingAppearance;
   accentId: string;
   collectionMode: OnboardingCollectionMode;
+  collectionIntervalMs: number;
   startAtLogin: boolean;
 }
 
@@ -653,6 +657,7 @@ export function deriveInitialOnboardingSelection(
       appearance: 'system',
       accentId: 'monochrome',
       collectionMode: 'live',
+      collectionIntervalMs: defaultCollectionPreferences.collectionIntervalMs,
       startAtLogin: false
     };
   }
@@ -691,11 +696,7 @@ export function deriveInitialOnboardingSelection(
   const showTrayIcon = settings.showTrayIcon !== false;
   const trayMode = showTrayIcon && settings.trayMode === true;
 
-  const savedCollectionMode: OnboardingCollectionMode = settings.collectionMode === 'smart'
-    ? 'smart'
-    : settings.collectionMode === 'interval'
-      ? 'interval'
-      : 'live';
+  const savedCollection = normalizeCollectionPreferences(settings);
 
   const edgeDockSupported = envInfo.edgeDockSupported !== undefined
     ? envInfo.edgeDockSupported === true
@@ -713,7 +714,8 @@ export function deriveInitialOnboardingSelection(
     material,
     appearance,
     accentId: matchedSwatch ? matchedSwatch.id : 'monochrome',
-    collectionMode: savedCollectionMode,
+    collectionMode: savedCollection.collectionMode,
+    collectionIntervalMs: savedCollection.collectionIntervalMs,
     startAtLogin: Boolean(envInfo.loginItemSupported && (envInfo.loginItemOpenAtLogin || settings.startAtLogin))
   };
 }
@@ -761,8 +763,20 @@ export function buildOnboardingCompletionPatch(
     ...appearancePatch
   };
 
-  if (selection.collectionMode === 'live' || selection.collectionMode === 'smart') {
+  // Replay windows are non-modal, so an untouched cadence must not overwrite a newer Settings choice.
+  const shouldApplyCollection = mode !== 'replay' || selection.collectionTouched === true;
+  if (shouldApplyCollection && (selection.collectionMode === 'live' || selection.collectionMode === 'smart')) {
     patch.collectionMode = selection.collectionMode;
+  } else if (shouldApplyCollection && selection.collectionMode === 'interval' && selection.collectionIntervalMs !== undefined) {
+    // Only the fixed Settings intervals are accepted; anything else keeps the saved cadence.
+    const chosen = normalizeCollectionPreferences(
+      { collectionMode: 'interval', collectionIntervalMs: selection.collectionIntervalMs },
+      { collectionMode: 'interval', collectionIntervalMs: -1 }
+    );
+    if (chosen.collectionIntervalMs > 0) {
+      patch.collectionMode = 'interval';
+      patch.collectionIntervalMs = chosen.collectionIntervalMs;
+    }
   }
 
   if (envInfo.loginItemSupported && typeof selection.startAtLogin === 'boolean') {

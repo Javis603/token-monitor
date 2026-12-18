@@ -351,6 +351,67 @@ test('buildOnboardingCompletionPatch keeps live default, supports smart opt-in, 
     { platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
   );
   assert.equal('collectionMode' in intervalReplay.patch, false);
+
+  const intervalChoice = buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      collectionMode: 'interval',
+      collectionIntervalMs: 1800000
+    },
+    {},
+    { platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  );
+  assert.equal(intervalChoice.patch.collectionMode, 'interval');
+  assert.equal(intervalChoice.patch.collectionIntervalMs, 1800000);
+
+  const unsupportedInterval = buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      collectionMode: 'interval',
+      collectionIntervalMs: 600000
+    },
+    { collectionMode: 'smart' },
+    { platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  );
+  assert.equal('collectionMode' in unsupportedInterval.patch, false);
+  assert.equal('collectionIntervalMs' in unsupportedInterval.patch, false);
+
+  const replaySelection = deriveInitialOnboardingSelection(
+    { collectionMode: 'interval', collectionIntervalMs: 900000 },
+    { mode: 'replay', platform: 'darwin' }
+  );
+  assert.equal(replaySelection.collectionMode, 'interval');
+  assert.equal(replaySelection.collectionIntervalMs, 900000);
+
+  const replayChoice = (collectionTouched) => buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      collectionMode: 'interval',
+      collectionIntervalMs: 300000,
+      collectionTouched
+    },
+    { collectionMode: 'interval', collectionIntervalMs: 1800000 },
+    { mode: 'replay', platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  ).patch;
+  assert.equal('collectionMode' in replayChoice(false), false);
+  assert.equal('collectionIntervalMs' in replayChoice(false), false);
+  assert.equal(replayChoice(true).collectionIntervalMs, 300000);
+});
+
+test('onboarding offers the Settings collection cadence choices in a shared select', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/index.html'), 'utf8');
+  const settingsHtml = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/index.html'), 'utf8');
+  const values = (source, id) => {
+    const block = source.match(new RegExp(`<select id="${id}"[^>]*>([\\s\\S]*?)</select>`))[1];
+    return Array.from(block.matchAll(/value="([^"]+)"/g), (match) => match[1]);
+  };
+  assert.deepEqual(values(html, 'collectionSelect'), values(settingsHtml, 'collectionCadenceInput'));
+  assert.doesNotMatch(html, /data-collection-mode=/);
+  const onboardingJs = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.js'), 'utf8');
+  assert.match(onboardingJs, /selectControlApi\.enhance\(els\.collectionSelect/);
 });
 
 test('buildOnboardingCompletionPatch enforces desktop surface lockout guard and never mutates hubMode', () => {

@@ -55,7 +55,7 @@
     materialPickerGrid: document.getElementById('materialPickerGrid'),
     appearanceOptions: Array.from(document.querySelectorAll('[data-appearance]')),
     accentSwatches: document.getElementById('accentSwatches'),
-    collectionModeOptions: Array.from(document.querySelectorAll('[data-collection-mode]')),
+    collectionSelect: document.getElementById('collectionSelect'),
     currencySelect: document.getElementById('currencySelect'),
     toggleStartAtLogin: document.getElementById('toggleStartAtLogin'),
     backButton: document.getElementById('backButton'),
@@ -80,6 +80,7 @@
     reduceMotion: 'system',
     appearanceTouched: false,
     materialTouched: false,
+    collectionTouched: false,
     materials: ['frosted', 'pure'],
     accentSwatches: [],
     locale: 'en',
@@ -91,6 +92,7 @@
       appearance: 'system',
       accentId: 'monochrome',
       collectionMode: 'live',
+      collectionIntervalMs: 300000,
       startAtLogin: false
     },
     discovery: {
@@ -176,6 +178,7 @@
 
   let langSelectControl = null;
   let currencySelectControl = null;
+  let collectionSelectControl = null;
 
   function ensureSelectControls() {
     if (!selectControlApi?.enhance) return;
@@ -195,6 +198,17 @@
         align: 'end',
         minPopupWidth: 204,
         maxPopupHeight: 224
+      });
+    }
+    if (els.collectionSelect && !collectionSelectControl) {
+      collectionSelectControl = selectControlApi.enhance(els.collectionSelect, {
+        searchable: false,
+        align: 'start',
+        minPopupWidth: 260,
+        maxPopupHeight: 260,
+        getOptionMeta: (option) => ({
+          description: option.dataset.selectDescription ? t(option.dataset.selectDescription) : ''
+        })
       });
     }
   }
@@ -221,6 +235,7 @@
     ensureSelectControls();
     langSelectControl?.sync();
     currencySelectControl?.sync();
+    collectionSelectControl?.sync();
     renderDiscovery(false);
     updateFooterButtons();
   }
@@ -637,10 +652,17 @@
     for (const btn of els.accentSwatches?.querySelectorAll('[data-accent-id]') || []) {
       btn.setAttribute('aria-checked', btn.dataset.accentId === state.selection.accentId ? 'true' : 'false');
     }
-    for (const btn of els.collectionModeOptions) {
-      btn.setAttribute('aria-checked', btn.dataset.collectionMode === state.selection.collectionMode ? 'true' : 'false');
+    if (els.collectionSelect) {
+      els.collectionSelect.value = collectionSelectValue(state.selection);
+      collectionSelectControl?.sync();
     }
     els.toggleStartAtLogin?.setAttribute('aria-checked', state.selection.startAtLogin ? 'true' : 'false');
+  }
+
+  // Mirrors Settings: Live and Smart are modes; fixed intervals carry their period.
+  function collectionSelectValue(selection) {
+    if (selection.collectionMode === 'interval') return String(selection.collectionIntervalMs || 300000);
+    return selection.collectionMode === 'smart' ? 'smart' : 'live';
   }
 
   async function previewCurrentAppearance() {
@@ -683,6 +705,7 @@
     if (clamped === state.step) return;
     langSelectControl?.close();
     currencySelectControl?.close();
+    collectionSelectControl?.close();
     state.step = clamped;
     els.stage?.setAttribute('data-step', String(clamped));
 
@@ -718,6 +741,7 @@
         ...state.selection,
         appearanceTouched: state.appearanceTouched,
         materialTouched: state.materialTouched,
+        collectionTouched: state.collectionTouched,
         presence: { ...state.selection.presence }
       });
     } catch (error) {
@@ -770,6 +794,7 @@
   window.addEventListener('unload', () => {
     langSelectControl?.destroy();
     currencySelectControl?.destroy();
+    collectionSelectControl?.destroy();
   }, { once: true });
 
   for (const card of els.presenceCards) {
@@ -789,14 +814,17 @@
     });
   }
 
-  for (const btn of els.collectionModeOptions) {
-    btn.addEventListener('click', () => {
-      const next = btn.dataset.collectionMode;
-      if (next !== 'live' && next !== 'smart') return;
-      state.selection.collectionMode = next;
-      syncLookControls();
-    });
-  }
+  els.collectionSelect?.addEventListener('change', () => {
+    const value = els.collectionSelect.value;
+    if (value === 'live' || value === 'smart') {
+      state.selection.collectionMode = value;
+    } else {
+      state.selection.collectionMode = 'interval';
+      state.selection.collectionIntervalMs = Number(value);
+    }
+    state.collectionTouched = true;
+    syncLookControls();
+  });
 
   els.toggleStartAtLogin?.addEventListener('click', () => {
     if (els.toggleStartAtLogin.disabled) return;
@@ -868,6 +896,7 @@
     state.reduceMotion = initial.reduceMotion || 'system';
     state.appearanceTouched = false;
     state.materialTouched = false;
+    state.collectionTouched = false;
     state.materials = Array.isArray(initial.materials) && initial.materials.length > 0
       ? initial.materials
       : ['frosted', 'solid'];
