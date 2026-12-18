@@ -672,6 +672,31 @@ function readSessionTurnEnded(filePath, deps = {}) {
   return stopReason !== 'tool_use' && cached?.userSinceStop !== true;
 }
 
+/**
+ * A background subagent keeps writing `<session>/subagents/agent-*.jsonl` after
+ * the main transcript records an ended turn. While one is newer than the main
+ * transcript and its `.meta.json` does not say `finished: true`, the session is
+ * still working. Without a readable meta, a newer transcript is the evidence.
+ */
+function subagentWorkingAfter(filePath, sessionId) {
+  const dir = path.join(path.dirname(filePath), sessionId, 'subagents');
+  let mainWrittenAt, names;
+  try {
+    mainWrittenAt = fs.statSync(filePath).mtimeMs;
+    names = fs.readdirSync(dir);
+  } catch (_) { return false; }
+  return names.some((name) => {
+    if (!name.endsWith('.jsonl')) return false;
+    const file = path.join(dir, name);
+    try {
+      if (fs.statSync(file).mtimeMs <= mainWrittenAt) return false;
+    } catch (_) { return false; }
+    try {
+      return JSON.parse(fs.readFileSync(`${file.slice(0, -'.jsonl'.length)}.meta.json`, 'utf8')).finished !== true;
+    } catch (_) { return true; }
+  });
+}
+
 function readSessionContext(filePath, deps = {}) {
   const file = String(filePath || '');
   if (!file) return undefined;
@@ -824,7 +849,8 @@ function resolveSessionMetadata(sessionIds, context) {
     // model was generating. `undefined` is reserved for "no evidence".
     const index = (deps.claudeMetadataDeps?.cache || titleCache).get(filePath);
     const turnEnded = index?.stopReason
-      ? index.stopReason !== 'tool_use' && index.userSinceStop !== true : undefined;
+      ? index.stopReason !== 'tool_use' && index.userSinceStop !== true
+        && !subagentWorkingAfter(filePath, sessionId) : undefined;
     const sessionContext = shouldReadSessionContext(meta.lastUsedAt, context.now) && index?.contextObserved
       ? normalizeSessionContext(index) || { contextTokens: 0, contextWindow: 0 } : undefined;
     result.set(sessionId, {

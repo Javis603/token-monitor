@@ -985,6 +985,38 @@ test('Claude session metadata indexes title records appended before a large writ
   assert.equal(readSessionTitle(file, { cache }), 'Renamed title');
 });
 
+test('Claude resolver keeps a turn open while a background subagent is still working', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-subagent-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const project = path.join(home, '.claude', 'projects', 'p');
+  const subagents = path.join(project, 's', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  const main = path.join(project, 's.jsonl');
+  fs.writeFileSync(main, `${JSON.stringify({ type: 'assistant', message: { id: 'm1', stop_reason: 'end_turn' } })}\n`);
+  const agent = path.join(subagents, 'agent-a.jsonl');
+  const meta = path.join(subagents, 'agent-a.meta.json');
+  const at = (file, seconds) => fs.utimesSync(file, seconds, seconds);
+  const turnEnded = () => resolveSessionMetadata(new Set(['s']), {
+    home,
+    deps: { scopedHome: true, claudeMetadataDeps: { cache: new Map() } },
+    metadata: new Map(),
+    fileSessionMetadata: (_id, _file, cached) => ({ ...cached })
+  }).get('s').turnEnded;
+
+  assert.equal(turnEnded(), true, 'no subagents: the main turn end stands');
+  fs.writeFileSync(agent, '{}\n');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'worker', finished: false }));
+  at(main, 1000); at(agent, 2000);
+  assert.equal(turnEnded(), false, 'an unfinished subagent wrote after the turn ended');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'worker', finished: true }));
+  assert.equal(turnEnded(), true, 'a finished subagent does not hold the turn open');
+  fs.rmSync(meta);
+  assert.equal(turnEnded(), false, 'without meta, the newer subagent transcript is the evidence');
+  at(agent, 500);
+  assert.equal(turnEnded(), true, 'a subagent older than the main transcript is not current work');
+});
+
 test('Claude resolver falls back to the Desktop sidebar title when the transcript has none', (t) => {
   const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-desktop-title-'));
