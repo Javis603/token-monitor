@@ -8,7 +8,11 @@ read_when:
 
 # Third-party balances
 
-`src/shared/providers/thirdparty/limits.js` owns account, token, Sub2API and custom balance adapters. All requests use the injected outbound transport. Credentials remain in the main-process credential store; standalone collection uses its configured environment/profile inputs.
+`src/shared/providers/thirdparty/limits.js` owns the third-party balance adapters. All requests use the injected outbound transport. Credentials remain in the main-process credential store; standalone collection uses its configured environment/profile inputs.
+
+## NanoGPT prepaid balance
+
+In **Settings → AI Tool Limits → Third-party APIs**, add an account with the **NanoGPT** preset and its API key. It reads the account's USD wallet balance from NanoGPT's [balance API](https://docs.nano-gpt.com/api-reference/endpoint/check-balance), not the weekly subscription quota or Nano cryptocurrency balance. The preset sends a bodyless POST to the fixed HTTPS endpoint and does not follow redirects. Custom profiles continue to use GET.
 
 ## New API access tokens
 

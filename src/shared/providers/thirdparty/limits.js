@@ -14,11 +14,14 @@ const NEWAPI_ACCOUNT_ADAPTER = 'newapi-account';
 const NEWAPI_TOKEN_ADAPTER = 'newapi-token';
 const SUB2API_ADAPTER = 'sub2api';
 const CUSTOM_BALANCE_ADAPTER = 'custom';
+const NANOGPT_BALANCE_ADAPTER = 'nanogpt';
+const NANOGPT_BASE_URL = 'https://api.nano-gpt.com';
 const THIRD_PARTY_ADAPTER_IDS = Object.freeze([
   NEWAPI_ACCOUNT_ADAPTER,
   NEWAPI_TOKEN_ADAPTER,
   SUB2API_ADAPTER,
-  CUSTOM_BALANCE_ADAPTER
+  CUSTOM_BALANCE_ADAPTER,
+  NANOGPT_BALANCE_ADAPTER
 ]);
 const NEWAPI_STATUS_PATH = '/api/status';
 const NEWAPI_ACCOUNT_PATH = '/api/user/self';
@@ -63,6 +66,11 @@ function normalizeThirdPartyBaseUrl(value, options = {}) {
   } catch (_) {
     return '';
   }
+}
+
+function normalizeThirdPartyProfileBaseUrl(value, adapter) {
+  if (adapter === NANOGPT_BALANCE_ADAPTER) return NANOGPT_BASE_URL;
+  return normalizeThirdPartyBaseUrl(value, { stripTerminalV1: adapter !== CUSTOM_BALANCE_ADAPTER });
 }
 
 function normalizeCustomEndpointPath(value) {
@@ -671,6 +679,27 @@ const THIRD_PARTY_ADAPTERS = Object.freeze({
     planLabel() {
       return 'Custom';
     }
+  }),
+  [NANOGPT_BALANCE_ADAPTER]: Object.freeze({
+    normalizeCredentials(profile) {
+      const apiKey = cleanValue(profile.apiKey);
+      return apiKey ? { apiKey } : null;
+    },
+    identity(account) {
+      return [account.apiKey];
+    },
+    request(account) {
+      return { url: `${NANOGPT_BASE_URL}/api/check-balance`, method: 'POST', headers: { 'x-api-key': account.apiKey } };
+    },
+    unit() {
+      return 1;
+    },
+    quota(payload) {
+      return quotaResult({ label: 'Balance', remaining: payload?.usd_balance });
+    },
+    planLabel() {
+      return 'NanoGPT';
+    }
   })
 });
 
@@ -687,7 +716,10 @@ async function fetchQuotaWithRenewal(account, adapter, deps) {
   const attempt = async (credentials) => {
     const effective = credentials ? { ...account, ...credentials } : account;
     const request = adapter.request(effective);
-    return requestJson(endpoint(effective.baseUrl, request.path), { headers: request.headers }, deps);
+    return requestJson(request.url ?? endpoint(effective.baseUrl, request.path), {
+      headers: request.headers,
+      method: request.method
+    }, deps);
   };
   try {
     return { payload: await attempt(null) };
@@ -835,9 +867,7 @@ function isAccessTokenError(error) {
 function normalizeThirdPartyProfile(profile = {}) {
   if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return null;
   const adapter = normalizeAdapterId(profile.adapter);
-  const baseUrl = normalizeThirdPartyBaseUrl(profile.baseUrl, {
-    stripTerminalV1: adapter !== CUSTOM_BALANCE_ADAPTER
-  });
+  const baseUrl = normalizeThirdPartyProfileBaseUrl(profile.baseUrl, adapter);
   const enabled = profile.enabled !== false;
   const credentials = THIRD_PARTY_ADAPTERS[adapter]?.normalizeCredentials(profile);
   return adapter && baseUrl && credentials
@@ -1072,6 +1102,7 @@ module.exports = {
   DEFAULT_CUSTOM_CURRENCY,
   DEFAULT_CUSTOM_DIVISOR,
   DEFAULT_CUSTOM_ENDPOINT_PATH,
+  NANOGPT_BALANCE_ADAPTER,
   NEWAPI_ACCOUNT_ADAPTER,
   NEWAPI_ACCOUNT_PATH,
   NEWAPI_DATA_PATH,
@@ -1105,6 +1136,7 @@ module.exports = {
   normalizeCustomJsonPath,
   normalizeCanonicalAccountKey,
   normalizeThirdPartyBaseUrl,
+  normalizeThirdPartyProfileBaseUrl,
   normalizeThirdPartyProfile,
   quotaPerUnit,
   readCustomJsonPath,

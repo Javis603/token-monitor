@@ -92,9 +92,7 @@ function redactThirdPartyProfilesForRenderer(profiles) {
       accountKey: thirdPartyLimits.thirdPartyAccountKey(name, profile),
       enabled: profile?.enabled !== false,
       adapter,
-      baseUrl: thirdPartyLimits.normalizeThirdPartyBaseUrl(profile?.baseUrl, {
-        stripTerminalV1: adapter !== thirdPartyLimits.CUSTOM_BALANCE_ADAPTER
-      }),
+      baseUrl: thirdPartyLimits.normalizeThirdPartyProfileBaseUrl(profile?.baseUrl, adapter),
       userId: String(profile?.userId || '').trim(),
       ...(adapter === thirdPartyLimits.CUSTOM_BALANCE_ADAPTER
         ? {
