@@ -42,7 +42,7 @@ Start with the section for the behavior you are changing. Follow other links onl
 
 Before changing runtime behavior, identify the relevant entry point, authoritative implementation, and affected callers. Scale investigation to the task; resolve any mismatch with documented contracts before editing.
 
-Update the narrowest relevant section when a change invalidates guidance or introduces a constraint a future change could silently break. Correct stale text in place. Restoring documented behavior or refactoring usually needs no documentation edit.
+Reading guidance does not require editing it. Update the narrowest relevant section in the same change when that change invalidates guidance or introduces a constraint a future change could silently break. Correct or remove stale text in place rather than appending history. Restoring documented behavior or refactoring usually needs no documentation edit.
 
 ## Tripwires
 
