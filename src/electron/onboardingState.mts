@@ -39,6 +39,7 @@ export interface OnboardingSelection {
   customAccentHex?: string;
   appearanceTouched?: boolean;
   materialTouched?: boolean;
+  collectionTouched?: boolean;
   collectionMode?: OnboardingCollectionMode;
   collectionIntervalMs?: number;
   startAtLogin?: boolean;
@@ -762,9 +763,11 @@ export function buildOnboardingCompletionPatch(
     ...appearancePatch
   };
 
-  if (selection.collectionMode === 'live' || selection.collectionMode === 'smart') {
+  // Replay windows are non-modal, so an untouched cadence must not overwrite a newer Settings choice.
+  const shouldApplyCollection = mode !== 'replay' || selection.collectionTouched === true;
+  if (shouldApplyCollection && (selection.collectionMode === 'live' || selection.collectionMode === 'smart')) {
     patch.collectionMode = selection.collectionMode;
-  } else if (selection.collectionMode === 'interval' && selection.collectionIntervalMs !== undefined) {
+  } else if (shouldApplyCollection && selection.collectionMode === 'interval' && selection.collectionIntervalMs !== undefined) {
     // Only the fixed Settings intervals are accepted; anything else keeps the saved cadence.
     const chosen = normalizeCollectionPreferences(
       { collectionMode: 'interval', collectionIntervalMs: selection.collectionIntervalMs },

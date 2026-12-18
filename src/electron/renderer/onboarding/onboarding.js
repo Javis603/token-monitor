@@ -80,6 +80,7 @@
     reduceMotion: 'system',
     appearanceTouched: false,
     materialTouched: false,
+    collectionTouched: false,
     materials: ['frosted', 'pure'],
     accentSwatches: [],
     locale: 'en',
@@ -740,6 +741,7 @@
         ...state.selection,
         appearanceTouched: state.appearanceTouched,
         materialTouched: state.materialTouched,
+        collectionTouched: state.collectionTouched,
         presence: { ...state.selection.presence }
       });
     } catch (error) {
@@ -820,6 +822,7 @@
       state.selection.collectionMode = 'interval';
       state.selection.collectionIntervalMs = Number(value);
     }
+    state.collectionTouched = true;
     syncLookControls();
   });
 
@@ -893,6 +896,7 @@
     state.reduceMotion = initial.reduceMotion || 'system';
     state.appearanceTouched = false;
     state.materialTouched = false;
+    state.collectionTouched = false;
     state.materials = Array.isArray(initial.materials) && initial.materials.length > 0
       ? initial.materials
       : ['frosted', 'solid'];

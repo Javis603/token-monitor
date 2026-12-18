@@ -384,6 +384,21 @@ test('buildOnboardingCompletionPatch keeps live default, supports smart opt-in, 
   );
   assert.equal(replaySelection.collectionMode, 'interval');
   assert.equal(replaySelection.collectionIntervalMs, 900000);
+
+  const replayChoice = (collectionTouched) => buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      collectionMode: 'interval',
+      collectionIntervalMs: 300000,
+      collectionTouched
+    },
+    { collectionMode: 'interval', collectionIntervalMs: 1800000 },
+    { mode: 'replay', platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  ).patch;
+  assert.equal('collectionMode' in replayChoice(false), false);
+  assert.equal('collectionIntervalMs' in replayChoice(false), false);
+  assert.equal(replayChoice(true).collectionIntervalMs, 300000);
 });
 
 test('onboarding offers the Settings collection cadence choices in a shared select', () => {
