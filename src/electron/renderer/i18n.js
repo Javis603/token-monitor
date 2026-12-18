@@ -17988,7 +17988,7 @@
       "onboarding.look.materialLiquidGlass": "Liquid padrão",
       "onboarding.look.materialLiquidGlassClear": "Liquid claro",
       "onboarding.look.materialFrosted": "Fosco",
-      "onboarding.look.materialAccent": "Accent Blur",
+      "onboarding.look.materialAccent": "Desfoque de destaque",
       "onboarding.look.materialAcrylic": "Acrílico",
       "onboarding.look.materialMica": "Mica",
       "onboarding.look.materialSolid": "Opaco",

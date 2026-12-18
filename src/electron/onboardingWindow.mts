@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import macBackdropMode from './macBackdropMode.js';
+import glassRendering from './renderer/glassRendering.js';
 import themePresets from './renderer/themePresets.js';
 import {
   ONBOARDING_ACCENT_SWATCHES,
@@ -18,6 +19,7 @@ import type {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const { isLiquidGlassBackdrop, liquidGlassStyle, liquidGlassTint } = macBackdropMode;
+const { renderedGlassOpacity } = glassRendering;
 const { DEFAULT_THEME, isLightHex, themePalette, themePaletteKey } = themePresets;
 
 export const ONBOARDING_WIDTH = 680;
@@ -198,9 +200,15 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
       loginItemOpenAtLogin: env.loginItemOpenAtLogin === true
     });
     const savedOpacityRaw = settings.glassOpacity == null ? NaN : Number(settings.glassOpacity);
-    const replayGlassOpacity = Number.isFinite(savedOpacityRaw)
-      ? Math.max(0, Math.min(100, savedOpacityRaw))
-      : (platform === 'linux' ? 68 : 35);
+    const replayGlassOpacity = Math.round(
+      renderedGlassOpacity(
+        {
+          ...settings,
+          glassOpacity: Number.isFinite(savedOpacityRaw) ? savedOpacityRaw : (platform === 'linux' ? 68 : 35)
+        },
+        { platform }
+      ) * 100
+    );
     const resolved = mode === 'replay'
       ? {
         patch: {},

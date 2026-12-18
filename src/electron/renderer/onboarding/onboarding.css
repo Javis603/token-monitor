@@ -105,7 +105,6 @@ html.using-keyboard button:focus-visible {
     filter 240ms var(--ease-cinema);
 }
 
-.stage[data-material="solid"],
 .stage[data-material="pure"] {
   --stage-alpha: 1;
   background: rgb(var(--glass-rgb));

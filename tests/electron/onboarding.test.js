@@ -751,4 +751,72 @@ test('onboarding aligns glass opacity with the main app and exposes Accent Blur 
   const onboardingJs = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.js'), 'utf8');
   assert.match(onboardingJs, /rootStyle\.setProperty\('--stage-alpha'/);
   assert.match(onboardingJs, /accent:\s*'onboarding\.look\.materialAccent'/);
+
+  // Replay with systemGlass: false keeps material === 'solid' across platforms so
+  // clicking Acrylic/Frosted is not a no-op and editing only colors keeps glass off.
+  const winReplayDisabled = deriveInitialOnboardingSelection(
+    { systemGlass: false, windowsBackdrop: 'acrylic' },
+    { mode: 'replay', platform: 'win32', systemDark: true }
+  );
+  assert.equal(winReplayDisabled.material, 'solid');
+  const macReplayDisabled = deriveInitialOnboardingSelection(
+    { systemGlass: false, macBackdrop: 'liquid-glass' },
+    { mode: 'replay', platform: 'darwin', liquidGlassSupported: true, systemDark: true }
+  );
+  assert.equal(macReplayDisabled.material, 'solid');
+  const colorOnlyPatch = resolveOnboardingAppearancePatch(
+    { material: winReplayDisabled.material, appearance: 'light', accentId: 'blue' },
+    { platform: 'win32', liquidGlassSupported: false, systemDark: true }
+  );
+  assert.equal(colorOnlyPatch.patch.systemGlass, false);
+
+  // macOS replay preserves the main app's 5% minimum backing opacity when systemGlass is false.
+  const handlers = new Map();
+  class MockWindow {
+    constructor() {
+      this.webContents = {
+        send() {},
+        isDestroyed() { return false; },
+        on() {},
+        setWindowOpenHandler() {}
+      };
+    }
+    isDestroyed() { return false; }
+    show() {}
+    focus() {}
+    close() {}
+    on() {}
+    once() {}
+    loadFile() { return Promise.resolve(); }
+  }
+  const macController = createOnboardingController({
+    BrowserWindow: MockWindow,
+    ipcMain: {
+      handle(channel, fn) { handlers.set(channel, fn); },
+      on() {},
+      removeListener() {}
+    },
+    platform: 'darwin',
+    osRelease: '25.0.0',
+    getSettings: () => ({ systemGlass: false, glassOpacity: 0 })
+  });
+  const macWin = macController.open({ mode: 'replay' });
+  const macState = handlers.get('onboarding:get-state')({ sender: macWin.webContents });
+  assert.equal(macState.resolvedAppearance.glassOpacity, 5);
+
+  const winHandlers = new Map();
+  const winController = createOnboardingController({
+    BrowserWindow: MockWindow,
+    ipcMain: {
+      handle(channel, fn) { winHandlers.set(channel, fn); },
+      on() {},
+      removeListener() {}
+    },
+    platform: 'win32',
+    osRelease: '10.0.22631',
+    getSettings: () => ({ systemGlass: false, glassOpacity: 0 })
+  });
+  const winWin = winController.open({ mode: 'replay' });
+  const winState = winHandlers.get('onboarding:get-state')({ sender: winWin.webContents });
+  assert.equal(winState.resolvedAppearance.glassOpacity, 0);
 });

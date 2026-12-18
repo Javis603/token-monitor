@@ -632,11 +632,7 @@ export function deriveInitialOnboardingSelection(
 
   let material: OnboardingMaterial = 'frosted';
   if (settings.systemGlass === false) {
-    material = platform === 'darwin' && liquidGlassSupported
-      ? 'frosted'
-      : platform === 'win32'
-        ? 'acrylic'
-        : 'solid';
+    material = 'solid';
   } else if (platform === 'darwin') {
     const macMode = normalizeMacBackdropMode(settings.macBackdrop);
     if (liquidGlassSupported && macMode === MAC_BACKDROP_LIQUID_GLASS_CLEAR) {
