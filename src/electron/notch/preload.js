@@ -11,6 +11,12 @@ function subscribe(channel, callback) {
 
 // Same narrow renderer contract; independent channels, never EdgeDock handlers.
 contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
+  systemRead: (options) => ipcRenderer.invoke('system:read', options),
+  onSystemPrefs: (callback) => {
+    const listener = (_event, prefs) => callback(prefs);
+    ipcRenderer.on('system:prefs', listener);
+    return () => ipcRenderer.removeListener('system:prefs', listener);
+  },
   ready: () => ipcRenderer.send('topNotch:ready'),
   setLimitsDemand: (active) => ipcRenderer.send('topNotch:limitsDemand', active),
   reportNotchSize: (height, slots, summaryMeasurement) => ipcRenderer.send('topNotch:size', { height, slots, summaryMeasurement }),

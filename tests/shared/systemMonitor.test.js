@@ -1,0 +1,219 @@
+'use strict';
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createSampler,rate } = require('../../src/shared/system/sampler');
+const { createReadings,reading } = require('../../src/shared/system/readings');
+const { createMonitor } = require('../../src/shared/system/monitor');
+
+const data = {deviceId:'test',total:100,ram:33,cpu:0,gpu:null,rx:123,tx:23,read:0,write:1};
+test('monitor deltas, unavailable hardware and reused PIDs', () => {
+  let n=0;
+  const sampler = createSampler({
+    counters:()=>({rx:n*400,tx:0,ram:30}),
+    io:()=>({read:n*80,write:0}),
+    processes:()=>[{pid:3,start:n===2?999:1,cpu:200*n,ram:4,name:'app'}]
+  });
+  assert.equal(sampler.sample(1000).rx,null);
+  assert.deepEqual(sampler.rank(1000).cpu,[]);
+  n=1;
+  const second = sampler.sample(3000);
+  assert.equal(second.rx,200);
+  assert.equal(second.gpu,null);
+  assert.equal(second.read,40);
+  assert.equal(sampler.rank(3000).cpu[0].value,10);
+  n=2;
+  assert.deepEqual(sampler.rank(6000).cpu,[]);
+  assert.equal(rate(3,8,1000),null);
+  assert.equal(rate(20,10,0),null);
+});
+test('per-process GPU comes from OS rates or cumulative GPU time', () => {
+  let n=0;
+  const sampler = createSampler({
+    counters:()=>({}),
+    processes:()=>[{pid:3,start:1,gpuTime:n*4e8,name:'metal'},{pid:4,start:1,rates:{gpu:37},name:'pdh'},{pid:5,start:1,name:'none'}]
+  });
+  sampler.rank(1000);
+  assert.equal(sampler.processList()[0].gpu,null); // No baseline yet.
+  n=1;
+  sampler.rank(3000);
+  const [metal,pdh,none] = sampler.processList();
+  assert.equal(metal.gpu,20); // 0.4 s of GPU time over 2 s.
+  assert.equal(pdh.gpu,37);
+  assert.equal(none.gpu,null);
+  n=20;
+  sampler.rank(4000);
+  assert.equal(sampler.processList()[0].gpu,100); // Parallel queues cannot exceed the whole GPU.
+});
+
+test('Windows process information keeps every PID with its own creation time and counters', () => {
+  const { parseProcessInformation } = require('../../src/shared/system/windows');
+  const entry = (/** @type {Record<string,number|bigint>} */ f, next = 0) => {
+    const b = Buffer.alloc(256);
+    b.writeUInt32LE(next, 0);
+    b.writeBigUInt64LE(BigInt(f.ram), 8);
+    b.writeBigInt64LE(BigInt(f.created), 32);
+    b.writeBigInt64LE(BigInt(f.user), 40);
+    b.writeBigInt64LE(BigInt(f.kernel), 48);
+    b.writeUInt16LE(Number(f.nameLength), 56);
+    b.writeBigUInt64LE(BigInt(f.pid), 80);
+    b.writeBigUInt64LE(BigInt(f.ppid), 88);
+    b.writeBigUInt64LE(BigInt(f.read), 232);
+    b.writeBigUInt64LE(BigInt(f.write), 240);
+    return b;
+  };
+  const created = 116444736000000000n + 17000000000000n * 10000n; // 17000000000000 ms after 1970
+  const buffer = Buffer.concat([
+    entry({ pid:0, ppid:0, ram:0, created:0, user:0, kernel:0, nameLength:0, read:0, write:0 }, 256),
+    entry({ pid:4100, ppid:900, ram:5 << 20, created, user:20000, kernel:10000, nameLength:24, read:7, write:9 }, 256),
+    entry({ pid:4104, ppid:4100, ram:1 << 20, created:created+10000n, user:0, kernel:0, nameLength:24, read:0, write:0 })
+  ]);
+  const names = new Map([[256, 'electron.exe'], [512, 'Electron.EXE']]);
+  const rows = parseProcessInformation(buffer, offset => names.get(offset) || '');
+  assert.deepEqual(rows, [
+    { pid:4100, ppid:900, name:'electron', start:17000000000000, cpu:3, ram:5 << 20, read:7, write:9 },
+    { pid:4104, ppid:4100, name:'Electron', start:17000000000001, cpu:0, ram:1 << 20, read:0, write:0 }
+  ]);
+});
+test('repeated PDH instance names stay distinct per process', () => {
+  const { instanceKeys } = require('../../src/shared/system/pdh');
+  assert.deepEqual(instanceKeys(['svchost','electron','svchost','electron','svchost']),
+    ['svchost','electron','svchost#1','electron#1','svchost#2']);
+});
+test('DRM fdinfo engines become per-process busy shares', () => {
+  const { parseDrmFdinfo, engineBusy } = require('../../src/shared/system/linux');
+  const info = parseDrmFdinfo(['pos:\t0','drm-driver:\ti915','drm-pdev:\t0000:00:02.0','drm-client-id:\t7',
+    'drm-engine-render:\t1000000000 ns','drm-engine-video:\t0 ns','drm-engine-capacity-video:\t2'].join('\n'));
+  assert.equal(info?.client,'0000:00:02.0/7');
+  assert.deepEqual(Object.fromEntries(info?.engines ?? []),{render:{capacity:1,ns:1e9},video:{capacity:2,ns:0}});
+  assert.equal(engineBusy({ns:1.5e9,capacity:1},{ns:1e9,capacity:1},1000),50);
+  assert.equal(engineBusy({ns:1e9,capacity:2},{ns:0,capacity:2},1000),50);
+  // Xe reports busy and total cycles instead of time.
+  const xe = parseDrmFdinfo('drm-client-id: 3\ndrm-cycles-rcs: 300\ndrm-total-cycles-rcs: 1000\n');
+  assert.equal(engineBusy({cycles:600,total:2000,capacity:1},xe?.engines.get('rcs'),2000),30);
+  assert.equal(engineBusy({ns:5,capacity:1},undefined,1000),undefined);
+  assert.equal(parseDrmFdinfo('pos: 0\nflags: 02\n'),undefined);
+});
+
+test('Hub bounds live data, clears stale samples and never retains process fields',()=>{
+  const store = createReadings();
+  assert.equal(store.put({...data,top:[{name:'private'}],at:-1},0),true);
+  assert.deepEqual(store.list(40000),[{...data,ageMs:40000}]);
+  assert.deepEqual(store.list(45000),[]);
+  for (let i=0;i<150;i++) store.put({...data,deviceId:String(i)},0);
+  assert.equal(store.list(100).length,128);
+  for (const bad of [{cpu:101},{gpu:NaN},{ram:101},{total:0},{rx:-1},{deviceId:''},{deviceId:[]}]) {
+    assert.equal(reading({...data,...bad}),null);
+  }
+});
+test('several surfaces share a sample, rankings are on demand and publication requires consent',async()=>{
+  let ranks=0, reads=0;
+  const requests=[];
+  const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
+  const monitor=createMonitor(()=>({...config}),async(url,options)=>{
+    requests.push({url,...options}); return Response.json({ok:true});
+  },()=>({sample(){reads++;return {...data,pid:42};},rank(){ranks++;return {};},stopRanking(){},close(){}}));
+  monitor.configure();
+  await Promise.all([monitor.snapshot(),monitor.snapshot()]);
+  assert.equal(reads,1);
+  assert.equal(ranks,0);
+  await Promise.all([monitor.snapshot(true),monitor.snapshot(true)]);
+  assert.equal(ranks,1);
+  assert.equal(requests.length,0);
+  config.share=true;
+  monitor.configure();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests.length,1);
+  assert.deepEqual(JSON.parse(requests[0].body),data);
+  assert.equal(requests[0].redirect,'error');
+  monitor.close();
+});
+test('publication starts when a saved consent becomes active without a preference change',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const requests=[];
+  const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
+  const monitor=createMonitor(()=>({...config}),async(url,options)=>{
+    requests.push({url,...options}); return Response.json({ok:true});
+  },()=>({sample(){return {...data};},rank(){return {};},stopRanking(){},close(){}}));
+  monitor.configure();
+  t.mock.timers.tick(10000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests.length,0);
+  config.share=true; // The Hub it consented to is reconnected.
+  t.mock.timers.tick(10000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests.length,1);
+  monitor.close();
+});
+test('a failed sampler is replaced and a sample from the previous Hub is discarded',async()=>{
+  let created=0, calls=0, url='https://first.invalid', release=()=>{};
+  const monitor=createMonitor(()=>({deviceId:'local',url,secret:'test',share:false}),fetch,()=>{
+    if (++created===1) return {sample(){throw Error('gone');},rank(){return {};},stopRanking(){},close(){}};
+    return {sample:()=>++calls===1 ? new Promise(resolve=>{release=()=>resolve({...data,cpu:1});}) : {...data,cpu:2},
+      rank(){return {};},stopRanking(){},close(){}};
+  });
+  await assert.rejects(monitor.snapshot(),/unavailable/);
+  await new Promise(resolve=>setTimeout(resolve,900)); // Failures retry at the sampling interval.
+  const pending=monitor.snapshot();
+  await new Promise(resolve=>setImmediate(resolve));
+  url='https://second.invalid';
+  release();
+  await pending;
+  assert.equal(created,2);
+  const {history}=await monitor.snapshot();
+  assert.deepEqual(history.map(row=>row.cpu),[2]);
+  monitor.close();
+});
+test('a failed reading is not reported as current and a ranking finished after stopRanking is dropped',async()=>{
+  let fail=false, finish=()=>{};
+  const monitor=createMonitor(()=>({deviceId:'local',url:null,share:false}),fetch,
+    ()=>({sample(){if (fail) throw Error('gone'); return {...data};},
+      rank:()=>new Promise(resolve=>{finish=resolve;}),stopRanking(){},close(){}}));
+  assert.ok((await monitor.snapshot()).local);
+  fail=true;
+  await new Promise(resolve=>setTimeout(resolve,900));
+  await assert.rejects(monitor.snapshot(),/unavailable/);
+  fail=false;
+  await new Promise(resolve=>setTimeout(resolve,900));
+  const ranked=monitor.snapshot(true);
+  await new Promise(resolve=>setImmediate(resolve));
+  monitor.stopRanking();
+  finish({cpu:[{name:'late',pid:1,value:1}]});
+  assert.deepEqual((await ranked).top,{});
+  monitor.close();
+});
+test('Node Hub isolates authenticated live readings from stats',async(t)=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tm-test-system-'));
+  const hub=require('../../src/hub/server').createHub({secret:'test',host:'127.0.0.1',port:0,dataFile:path.join(dir,'hub.json')});
+  t.after(async()=>{await hub.stop();fs.rmSync(dir,{recursive:true,force:true});});
+  await hub.start();
+  const base='http://127.0.0.1:'+hub.server.address().port+'/api/';
+  const headers={authorization:'Bearer test'};
+  assert.equal((await fetch(base+'system')).status,401);
+  const put=body=>fetch(base+'system',{headers,method:'PUT',body:JSON.stringify(body)});
+  assert.equal((await put({})).status,400);
+  assert.equal((await put({...data,extra:'x'.repeat(5000)})).status,413);
+  assert.equal((await put({...data,name:'private'})).status,200);
+  const result=await (await fetch(base+'system',{headers})).json();
+  assert.deepEqual(reading(result.devices[0]),data);
+  assert.ok(!JSON.stringify(result).includes('private'));
+  assert.deepEqual(hub.getDevices(),[]);
+});
+
+test('a response from the previous Hub cannot populate the new device scope',async()=>{
+  let url='https://first.invalid';
+  let finish;
+  const request=new Promise(resolve=>{finish=resolve;});
+  const monitor=createMonitor(()=>({deviceId:'local',url,secret:'test',share:false}),
+    async()=>request,()=>({sample:()=>data,close(){}}));
+  const first=await monitor.snapshot(false,true);
+  url='https://second.invalid';
+  const second=await monitor.snapshot(false,true);
+  assert.notEqual(first.generation,second.generation);
+  finish(Response.json({devices:[{...data,ageMs:0}]}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual((await monitor.snapshot(false,true)).remote,[]);
+  monitor.close();
+});

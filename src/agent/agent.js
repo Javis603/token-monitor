@@ -253,10 +253,13 @@ async function main() {
   /** @typedef {{ stop(): void, whenIdle(): Promise<void> }} Runtime */
   /** @type {Runtime | null} */
   let runtimeHandle = null;
+  /** @type {ReturnType<typeof import('../shared/system/monitor').createMonitor>|undefined} */
+  let monitor;
   let quitting = false;
   async function quit() {
     if (quitting) return;
     quitting = true;
+    monitor?.close();
     dashboard?.close();
     let exitCode = 0;
     try {
@@ -317,6 +320,10 @@ async function main() {
     return;
   }
   runtimeHandle = runAgent(runtimeOptions);
+  if (!dryRun && secret && process.env.TOKEN_MONITOR_SYSTEM === '1') {
+    monitor = require('../shared/system/monitor').createMonitor(() => ({deviceId, url:hubUrl, secret, share:true}));
+    monitor.configure();
+  }
 }
 
 main().catch(async (error) => {

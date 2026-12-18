@@ -1,0 +1,96 @@
+import { sensorReader } from './sensors.mts';
+import { deviceReader } from './device.mts';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import monitor from '../../shared/system/monitor.js';
+import { processIcons } from './processIcons.mts';
+import { samplerClient } from './samplerClient.mts';
+
+type Host = {
+  settings(): { systemShareTarget?: string | null };
+  save(): boolean;
+  hub(): { url: string | null; secret: string };
+  device(): string;
+  transport: typeof fetch;
+};
+
+export function registerSystemMonitor(deps: Host, electron: typeof import('electron')) {
+  const {ipcMain,webContents,app} = electron;
+  const root = path.join(import.meta.dirname,'../renderer');
+  const dashboard = path.join(root,'dashboard','dashboard.html');
+  const widget = path.join(root,'index.html');
+  const icons = processIcons(electron);
+  const {decorate} = icons;
+  const sampler = samplerClient({onIdle: icons.clear});
+  // Apple sensors have their own worker; Windows and Linux read in the sampler's.
+  const appleSensors = sensorReader();
+  const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);
+  const readDevice = deviceReader(app);
+  const tables = new WeakMap<object,Awaited<ReturnType<typeof sampler.table>>>();
+  const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
+  function page(url: string) {
+    try { return fileURLToPath(url); } catch { return ''; }
+  }
+  const target = (url:string,id:string) => createHash('sha256').update(JSON.stringify([url,id])).digest('hex');
+  function config() {
+    const {url,secret} = deps.hub();
+    const deviceId = deps.device();
+    return {url,secret,deviceId,share:Boolean(secret && url && deps.settings().systemShareTarget === target(url,deviceId))};
+  }
+  function prefs() {
+    const {share,url,secret} = config();
+    return {share,connected:Boolean(url && secret)};
+  }
+  const service = monitor.createMonitor(config,deps.transport,() => sampler);
+  service.configure();
+  let rankTimeout: NodeJS.Timeout | undefined;
+  ipcMain.handle('system:read',async (event,request) => {
+    const source = page(event.sender.getURL());
+    if (!allowed.has(source) || event.senderFrame !== event.sender.mainFrame) return null;
+    if (request?.deviceInfo) return source === dashboard ? readDevice() : null;
+    if (request?.prefs) return prefs();
+    if (request?.change) {
+      if (source !== widget || typeof request.value !== 'boolean') return null;
+      const settings = deps.settings();
+      if (request.change !== 'share') return null;
+      const {url,secret} = deps.hub();
+      if (request.value && (!url || !secret)) return null;
+      settings.systemShareTarget = request.value && url ? target(url,deps.device()) : null;
+      if (!deps.save()) return null;
+      service.configure();
+      const saved = prefs();
+      for (const wc of webContents.getAllWebContents()) {
+        if (!wc.isDestroyed() && allowed.has(page(wc.getURL()))) wc.send('system:prefs',saved);
+      }
+      return saved;
+    }
+    const rank = request?.rank === true;
+    if (rank) {
+      clearTimeout(rankTimeout);
+      rankTimeout = setTimeout(()=>service.stopRanking(),4000);
+    }
+    const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0);
+    const field = request?.field;
+    if (rank && source===dashboard) {
+      // A sampler ranking is shared for three seconds. Only the local Dashboard
+      // needs names and group membership, and only once per new sample.
+      // Without a current ranking, or when the table read fails, the Dashboard
+      // keeps its rows and history rather than recording an empty sample.
+      const ranked = Object.keys(snapshot.top).length > 0;
+      let table = ranked ? tables.get(snapshot.top) : undefined;
+      if (ranked && !table) {
+        table = await sampler.table().catch(() => undefined);
+        if (table) tables.set(snapshot.top,table);
+      }
+      const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
+      const icons = table ? decorate(table.rows.filter(r=>ids.has(r.pid))) : [];
+      return {...snapshot,sensors:await sensors(),top:{},...prefs(),icons,revision:table?.revision,
+        processes:!table || request.revision===table.revision ? undefined : table.rows};
+    }
+    const top = rank && ['cpu','ram','read','write'].includes(field)
+      ? {[field]:decorate((snapshot.top[field] || []).slice(0,2))} : {};
+    return {...snapshot,top,...prefs()};
+  });
+  app.once('will-quit',()=>{clearTimeout(rankTimeout);service.close();});
+}

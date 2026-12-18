@@ -383,6 +383,34 @@ test('a row hidden from the provider card is not offered as a new pin, but an ex
   }
 });
 
+test('the add menu groups unpinned system monitors separately from usage', () => {
+  const previous = global.document;
+  global.document = { createElement: tag => new Element(tag), activeElement: null };
+  try {
+    const metrics = ['sysCpu', 'sysRam', 'sysGpu', 'sysNet', 'sysDisk', 'sysFleet'];
+    const all = node => [node, ...node.children.flatMap(all)];
+    for (const pinned of [0, 1, metrics.length]) {
+      const root = new Element('div');
+      const edgeDockItems = metrics.slice(0, pinned).map(metric => ({ type: 'stat', metric }));
+      const composer = createEdgeDockComposer({
+        root, itemsApi, t: key => key,
+        presentationApi: { connectedLimitProviders: () => [] },
+        getSettings: () => ({ edgeDockItems }), getStats: () => ({}),
+        createRowDrag: () => ({ deferRender: () => false })
+      });
+      composer.render();
+      all(root).find(n => n.className === 'edge-dock-composer-add').listeners.click();
+      const groups = all(root).filter(n => n.className === 'edge-dock-composer-menu-group');
+      const entries = key => groups.find(g => g.firstChild.textContent === key)
+        ?.children.slice(1).map(option => option.firstChild.textContent);
+      assert.deepEqual(entries('system.system'), pinned === metrics.length ? undefined : metrics.slice(pinned));
+      const usage = entries('settings.edgeDock.addUsage');
+      assert.ok(usage.includes('edgeDock.period.cacheHit'));
+      assert.ok(!usage.some(label => metrics.includes(label)));
+    }
+  } finally { global.document = previous; }
+});
+
 test('Refresh can be added and removed without freezing automatic providers or changing readout order', () => {
   const previousDocument = global.document;
   global.document = { createElement: (tag) => new Element(tag), activeElement: null };
@@ -488,6 +516,7 @@ test('Notch refresh action uses the shared composer without changing side settin
     const find = cls => all(root).find(n => n.className === cls);
     composer.render(); assert.equal(all(root).some(n => n.dataset.itemId === 'action:refresh'), false);
     find('edge-dock-composer-add').listeners.click();
+    assert.ok(!all(root).some(n => n.textContent === 'system.system'));
     all(root).find(n => n.className === 'edge-dock-composer-menu-option'
       && n.children.some(c => c.textContent === 'settings.common.refresh')).listeners.click();
     assert.deepEqual(saves.at(-1), { notchRefreshEnabled: true });

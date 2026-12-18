@@ -46,6 +46,7 @@ const WORKER_SHARED_MODULES = Object.freeze([
   'currency.js',
   'clientHealth.js',
   'deviceKind.js',
+  'system/readings.js',
   'hubProtocol.js',
   'hubDelta.js',
   'uploadDelta.js',

@@ -548,7 +548,7 @@ let initialLimitProvidersPending = false;
 let seededClientSplitsPending = false;
 // Set by readSettings() when the one-time reset of the Home limits layout to
 // `default` changed a saved value; saved at the same point as a client split.
-let homeLimitDisplayModePending = false;
+let homeViewMigrationPending = false;
 let persistedSettingsSnapshot = null;
 let credentialStore = null;
 let openrouterSlotsMigrated = false;
@@ -1313,13 +1313,13 @@ function ensureSettingsLoaded() {
       settings.codexManagedAccounts = hydratedCodexAccounts;
     }
   }
-  // A seeded client identity split and the one-time Home limits layout reset are
+  // A seeded client identity split and the one-time Home layout migrations are
   // in-memory changes at this point. Persist them with the same
   // retry-on-next-save tolerance as the migration above, so a read-only or
   // failing settings file delays the write instead of losing the change.
-  if (seededClientSplitsPending || homeLimitDisplayModePending) {
+  if (seededClientSplitsPending || homeViewMigrationPending) {
     seededClientSplitsPending = false;
-    homeLimitDisplayModePending = false;
+    homeViewMigrationPending = false;
     saveSettings();
   }
   rendererViewState = normalizeInitialRendererViewState(settings.lastViewState, rendererViewState);
@@ -1886,7 +1886,7 @@ function readSettings() {
     }
     const view = readViewPreferences(saved, defaults);
     Object.assign(merged, view.preferences);
-    homeLimitDisplayModePending = view.homeLimitDisplayModePending;
+    homeViewMigrationPending = view.savePending;
     merged.claudeCliFallbackEnabled = parseBoolean(merged.claudeCliFallbackEnabled, true);
     merged.antigravityQuotaSource = normalizeAntigravityQuotaSource(saved.antigravityQuotaSource);
     delete merged.antigravityLocalLimitsEnabled;
@@ -5251,6 +5251,7 @@ function ensureEdgeDockController() {
     },
     // The same setting the widget's rate readout toggles, so both stay in step.
     onToggleRateMode: toggleDockRateMode,
+    onSystemMetric: showSystemMetric,
     onPlacementChange: ({ side, offset, displayId, floatingX }, { allDisplays }) => {
       if (allDisplays) {
         settings.edgeDockDisplayPlacements[displayId] = { side, offset, floatingX };
@@ -7103,6 +7104,13 @@ function restoredDashboardBounds() {
   };
 }
 
+function showSystemMetric(metric) {
+  if (screenUiSuspended || !['sysCpu','sysRam','sysGpu','sysDisk','sysNet','sysFleet'].includes(metric)) return;
+  const win = createDashboardWindow();
+  if (dashboardWindowReady) win.webContents.send('system:focus',metric);
+  else win.pendingSystemMetric = metric;
+}
+
 function createDashboardWindow() {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
     // Focus/visibility already refresh history in place. Preserve the selected
@@ -7488,6 +7496,10 @@ app.whenReady().then(() => {
   refreshExchangeRates();                // non-blocking: only fetches when stale
   rateRefreshTimer = setInterval(() => { refreshExchangeRates(); }, 6 * 60 * 60 * 1000);
   syncDockSurfaces();
+  require('./systemMonitor/register.mts').registerSystemMonitor({
+    settings: () => settings, save: () => saveSettings(), hub: () => effectiveHubConfig(),
+    device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub
+  }, require('electron'));
   ipcMain.handle('settings:get', () => settingsForRenderer());
   ipcMain.handle('appearance:getBackgroundImage', () => getBackgroundImage(app.getPath('userData')));
   ipcMain.handle('appearance:chooseBackgroundImage', async (event) => {
@@ -7686,6 +7698,8 @@ app.whenReady().then(() => {
     const previousProxyKey = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']);
     const normalizedCurrency = patch.currency !== undefined ? normalizeCurrency(patch.currency, settings.currency) : normalizeCurrency(settings.currency);
     const normalizedPatch = { ...patch, currency: normalizedCurrency };
+    // Only the dedicated system monitor settings IPC can grant publication.
+    delete normalizedPatch.systemShareTarget;
     delete normalizedPatch.antigravityLocalLimitsEnabled;
     // Only Cursor's explicit account lifecycle can assign manual ownership.
     delete normalizedPatch.cursorManualAccountIds;
@@ -8491,6 +8505,9 @@ app.whenReady().then(() => {
     }
     actionWindowForEvent(BrowserWindow, event, mainWindow)?.close();
   });
+  ipcMain.on('system:open', (event,metric) => {
+    if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame) showSystemMetric(metric);
+  });
   ipcMain.handle('dashboard:open', () => {
     if (screenUiSuspended) return false;
     createDashboardWindow();
@@ -8686,6 +8703,10 @@ app.whenReady().then(() => {
     dashboardWindowReady = true;
     dashboardLiveRatesSent = null;
     showDashboardWindow(win, bounds);
+    if (win.pendingSystemMetric) {
+      win.webContents.send('system:focus',win.pendingSystemMetric);
+      win.pendingSystemMetric = null;
+    }
   });
   ipcMain.on('dashboard:openAppSettings', (event) => {
     if (event.sender === dashboardWindow?.webContents && event.senderFrame === event.sender.mainFrame) openSettingsFromTray();

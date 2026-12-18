@@ -82,6 +82,18 @@ test('sessions-only summary stays quiet without live work and never falls back t
   assert.equal(buildNotchData(stats, [live], { ...settings, notchSummaryEnabled: false }, { nowMs }).summary, null);
 });
 
+test('system readings join the collapsed summary in a fixed order and respect the summary switch', () => {
+  const nowMs = Date.now(), stats = { periods: { today: { totalTokens: 1 } } };
+  const quiet = { notchSummaryMode: 'sessions', notchSystemSummary: 'gpu,bogus,cpu' };
+  const items = buildNotchData(stats, [], quiet, { nowMs }).summary.items;
+  assert.deepEqual(items.map(item => [item.type, item.metric]), [['system', 'cpu'], ['system', 'gpu']],
+    'readings alone still give the camera gap a summary to lay out');
+  const live = { id: 'stat:sessions', metric: 'sessions', sessions: [{ client: 'codex', lastUsedAt: new Date(nowMs).toISOString(), totalTokens: 5 }] };
+  assert.deepEqual(buildNotchData(stats, [live], { ...quiet, notchSystemSummary: ['ram'] }, { nowMs }).summary.items.map(item => item.type), ['icon', 'activity', 'system']);
+  assert.equal(buildNotchData(stats, [], { ...quiet, notchSummaryEnabled: false }, { nowMs }).summary, null);
+  assert.equal(buildNotchData(stats, [], { ...quiet, notchSystemSummary: '' }, { nowMs }).summary, null);
+});
+
 test('automatic summary prioritizes running and waiting sessions over exhausted quotas', () => {
   const nowMs = Date.now(), stats = { periods: { today: { totalTokens: 100 } } };
   const live = { id: 'stat:sessions', metric: 'sessions', sessions: [{ client: 'codex', lastUsedAt: new Date(nowMs).toISOString(), totalTokens: 5 }] };
@@ -382,7 +394,8 @@ test('a trailing lane too thin for a pager moves the pager into the leading trac
 test('tabs reuse the app menu icons and breakdown uses the model icon', t => {
   const f = panelFixture(t); f.panel.render(payload());
   assert.deepEqual(f.all('notch-tab').map(button => button.children[0].className),
-    ['home', 'limits', 'session', 'model'].map(icon => `view-switcher-icon view-icon-${icon}`));
+    ['home', 'limits', 'session', 'model', 'system'].map(icon => `view-switcher-icon view-icon-${icon}`));
+  assert.equal(f.all('notch-tab').at(-1).hidden, true, 'System is opt-in');
 });
 
 test('session context retains shared eligibility, tooltips and small meters without row fills or prices', t => {

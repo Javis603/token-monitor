@@ -402,6 +402,24 @@ html:not(.notch-black) .is-notch-attached .notch-panel :is(.notch-week-dates .is
 .notch-rank-name { font: 500 12px/1 var(--notch-display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .notch-rank-tokens { font-size: 12px; line-height: 1.15; font-variant-numeric: normal; text-align: right; }
 .notch-rank-share { font-size: 10px; color: var(--notch-dim); text-align: right; }
+/* System: the Limits page's ruled columns, each a reading over its last minute. */
+system-meter[mode=page] { display: flex; flex-direction: column; height: 100%; }
+.notch-system-columns { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--notch-page-gap); }
+.notch-system-column { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.notch-system-column + .notch-system-column::before { content: ''; position: absolute; top: 0; bottom: 0; left: calc(var(--notch-page-gap) / -2); border-left: 1px solid var(--notch-rule); }
+.notch-system-column .sm-mark { color: var(--notch-ink); }
+.notch-system-figure { margin-top: 14px; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.notch-system-value { text-align: left; font-variant-numeric: tabular-nums; }
+.notch-system-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A zero basis keeps the trace's viewBox from sizing the column. */
+.notch-system-spark { flex: 1 1 0; height: 0; min-height: 24px; margin-top: 12px; color: var(--notch-ink); }
+.notch-system-foot { margin-top: 10px; justify-content: space-between; }
+.notch-system-rate { display: flex; align-items: baseline; gap: 14px; min-width: 0; }
+.notch-system-rate-label { color: var(--notch-ink); }
+.notch-system-rate .sm-rate { gap: 6px; }
+.notch-system-rate .sm-rate-name { font-size: inherit; color: var(--notch-dim); }
+.notch-system-reading { color: var(--notch-ink); }
+.notch-summary-field > .sm-mark { color: var(--notch-ink); }
 
 .notch-panel.is-reduced-motion *, .notch-panel.is-reduced-motion *::before { animation: none !important; transition: none !important; }
 

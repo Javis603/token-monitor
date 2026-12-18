@@ -12,6 +12,7 @@
     <script src="../../shared/vendorPresentation.js"></script>
     <script src="themePresets.js"></script>
     <script src="appearanceBoot.js"></script>
+    <link rel="stylesheet" href="systemMonitor/index.css" />
   </head>
   <body>
     <main class="shell title-icon-only" tabindex="-1">
@@ -461,6 +462,7 @@
                       <div id="notchComposerDetails" class="cursor-settings-details hidden" inert>
                         <div id="notchComposer" class="tray-composer" data-surface="notch"></div>
                       </div>
+                      <div id="notchSystemSummaryRow" class="settings-item settings-chip-item"><span class="settings-item-text" data-reset-setting="notchSystemSummary"><span id="notchSystemSummaryLabel" class="settings-item-title" data-i18n="settings.notch.systemSummary">System readings</span></span><div id="notchSystemSummaryChoices" class="notch-page-chips" role="group" aria-labelledby="notchSystemSummaryLabel"></div></div>
                     </div>
                   </div>
                   <div id="notchItemsComposer" class="edge-dock-composer notch-limits-composer"></div>
@@ -1579,6 +1581,7 @@
                   <option value="1800000" data-i18n="settings.sync.uploadInterval.30m">Every 30 minutes</option>
                 </select>
               </div>
+              <div class="checkbox-label settings-item"><span class="settings-item-text"><label for="monitor-share" class="settings-item-title" data-i18n="system.share"></label></span><input type="checkbox" id="monitor-share" data-monitor-pref="share" disabled /><span class="settings-item-desc" data-i18n="system.syncHint"></span></div>
               <div id="syncContentGroup" class="settings-group cursor-account-group theme-color-accordion">
                 <button id="syncContentToggle" class="settings-group-header cursor-settings-toggle" type="button" aria-expanded="false" aria-controls="syncContentDetails">
                   <span data-i18n="settings.sync.content.title">Additional sync</span>
@@ -1972,6 +1975,8 @@
   <script src="limits/providerOwners/thirdparty.js"></script>
   <script src="limits/providerOwners/workbuddy.js"></script>
   <script src="overlayScrollbar.js" data-surfaces="widget"></script>
+  <script src="systemMonitor/charts.js"></script>
+  <script src="systemMonitor/index.js"></script>
   <script src="app.js"></script>
   </body>
 </html>

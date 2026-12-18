@@ -4714,9 +4714,10 @@ function renderNow() {
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
+  globalThis.SystemMonitor?.dashboard(state.tab === 'system', state.selectedDeviceId, overview?.fleet?.machines || []);
   dashboardPlugins?.sync();
   if (els.periodSelect) {
-    const periodOff = state.tab === 'subscriptions';
+    const periodOff = state.tab === 'subscriptions' || state.tab === 'system';
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
   }
@@ -5664,6 +5665,14 @@ document.addEventListener('pointerdown', (ev) => {
 });
 
 els.stage?.addEventListener('scroll', hideTooltip, { passive: true });
+
+window.tokenMonitor.onSystemMetric?.(metric => {
+  state.selectedDeviceId = 'all';
+  state.tab = 'system';
+  syncSegmentSelection(els.tabsContainer.querySelectorAll('[data-tab]'), 'tab', state.tab);
+  globalThis.SystemMonitor.focus(metric, state.settings?.deviceId);
+  render();
+});
 
 els.tabsContainer.addEventListener('click', event => {
   const tab = event.target.closest('.dash-tab[data-tab]');

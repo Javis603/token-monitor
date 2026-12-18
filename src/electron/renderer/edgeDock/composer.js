@@ -118,6 +118,7 @@
     function itemLabel(item) {
       if (item.type === 'action') return t('settings.common.refresh');
       if (item.type === 'stat') {
+        if (item.metric.startsWith('sys')) return globalThis.SystemMonitor?.label(item.metric) || item.metric;
         if (item.metric === 'liveRate') return t('edgeDock.stat.liveRate');
         if (item.metric === itemsApi.SESSIONS_METRIC) return t('edgeDock.sessions');
         return t(`edgeDock.period.${item.metric}`);
@@ -135,6 +136,10 @@
       }
       if (item.type === 'stat') {
         mark.classList.add('is-stat');
+        if (item.metric.startsWith('sys')) {
+          if (globalThis.SystemMonitor) mark.append(globalThis.SystemMonitor.icon(item.metric));
+          return mark;
+        }
         mark.textContent = item.metric === 'liveRate'
           ? t('edgeDock.statGlyph.liveRate')
           : item.metric === itemsApi.SESSIONS_METRIC
@@ -207,10 +212,14 @@
         enabledLimitProviders?.() || connectedProviders(),
         items.filter((item) => item.type === 'limit').map((item) => item.provider)
       ).map((provider) => ({ type: 'limit', provider, hiddenAccounts: [], showUsage: true, windowKey: '' })));
-      if (!limitsOnly) section('settings.edgeDock.addUsage', itemsApi.STAT_METRICS
-        .filter((metric) => metric !== itemsApi.SESSIONS_METRIC)
-        .map((metric) => ({ type: 'stat', metric }))
-        .filter((item) => !present.has(itemsApi.itemId(item))));
+      if (!limitsOnly) {
+        const available = itemsApi.STAT_METRICS
+          .filter(metric => metric !== itemsApi.SESSIONS_METRIC)
+          .map(metric => ({ type: 'stat', metric }))
+          .filter(item => !present.has(itemsApi.itemId(item)));
+        section('settings.edgeDock.addUsage', available.filter(item => !item.metric.startsWith('sys')));
+        section('system.system', available.filter(item => item.metric.startsWith('sys')));
+      }
       // Sessions is its own section rather than another usage figure: it lists
       // the tracked clients' work, not a period's spend, and it is the only
       // item that can show a client with no limits provider.
@@ -424,6 +433,10 @@
           ], (cellDetail) => {
             void updateItem(id, { cellDetail });
           }));
+          return pane;
+        }
+        if (item.metric.startsWith('sys')) {
+          pane.append(el('p', 'edge-dock-composer-hint', t('system.system')));
           return pane;
         }
         const noteKey = item.metric === 'liveRate'
