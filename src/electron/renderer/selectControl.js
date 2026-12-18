@@ -56,6 +56,7 @@
     document = select?.ownerDocument,
     window = document?.defaultView,
     getOptionMeta = () => ({}),
+    getValueLabel = null,
     minPopupWidth = 0,
     maxPopupHeight = 320,
     align = 'start',
@@ -275,7 +276,8 @@
       for (const name of ['aria-invalid', 'title', 'interestfor']) setAttributeFromSource(name);
       if (searchInput) searchInput.hidden = !hasSearch();
       const selected = options.find(option => option.value === select.value);
-      valueLabel.textContent = selected?.label || '';
+      const customLabel = selected && typeof getValueLabel === 'function' ? getValueLabel(selected) : '';
+      valueLabel.textContent = customLabel || selected?.label || '';
       const nextIcon = selected?.icon || null;
       if (selectedIcon !== nextIcon) {
         selectedIcon = nextIcon;

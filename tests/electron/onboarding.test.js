@@ -857,6 +857,7 @@ test('onboarding reuses shared selectControl and overlayScrollbar for language a
   assert.match(onboardingJs, /selectControlApi\.enhance\(els\.langSelect/);
   assert.match(onboardingJs, /selectControlApi\.enhance\(els\.currencySelect/);
   assert.match(onboardingJs, /maxPopupHeight:\s*224/);
+  assert.match(onboardingJs, /getValueLabel:\s*\(option\)\s*=>\s*\(option\.value === 'auto' \? languageOptionLabel\(state\.locale\)/);
 
   const onboardingCss = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.css'), 'utf8');
   assert.match(onboardingCss, /\.select-control-popup\s*\{/);

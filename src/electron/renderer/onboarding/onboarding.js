@@ -184,7 +184,9 @@
         searchable: false,
         align: 'end',
         minPopupWidth: 164,
-        getOptionMeta: (option) => ({ annotation: option.value !== 'auto' ? option.value : '' })
+        getOptionMeta: (option) => ({ annotation: option.value !== 'auto' ? option.value : '' }),
+        // The compact top-bar trigger names the language in use; the saved value stays 'auto'.
+        getValueLabel: (option) => (option.value === 'auto' ? languageOptionLabel(state.locale) : '')
       });
     }
     if (els.currencySelect && !currencySelectControl) {
@@ -195,6 +197,11 @@
         maxPopupHeight: 224
       });
     }
+  }
+
+  function languageOptionLabel(locale) {
+    const match = Array.from(els.langSelect?.options || []).find((opt) => opt.value === locale);
+    return match ? match.textContent.trim() : '';
   }
 
   function updateLanguageUi() {
