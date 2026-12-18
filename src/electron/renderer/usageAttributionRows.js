@@ -12,10 +12,17 @@
     return Number.isFinite(number) ? number : 0;
   }
 
+  function groupCostDigits(label) {
+    // Group the already-rounded integer, matching the widget's exact token counts.
+    return label.replace(/^(\D*)(\d+)(?=\.|$)/, (_match, prefix, digits) =>
+      prefix + digits.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+  }
+
   function usageCostLabel(cost, unpricedTokens, formatCost, formatTokens, unpricedLabel) {
-    if (!(finiteNumber(unpricedTokens) > 0)) return formatCost(finiteNumber(cost));
+    const amount = finiteNumber(cost);
+    if (!(finiteNumber(unpricedTokens) > 0)) return groupCostDigits(formatCost(amount));
     const missing = `${formatTokens(unpricedTokens)} ${unpricedLabel}`;
-    return finiteNumber(cost) > 0 ? `${formatCost(cost)} + ${missing}` : `— (${missing})`;
+    return amount > 0 ? `${groupCostDigits(formatCost(amount))} + ${missing}` : `— (${missing})`;
   }
 
   function compactUsageCostLabel(cost, unpricedTokens, formatCost) {
