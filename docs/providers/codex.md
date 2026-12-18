@@ -97,6 +97,8 @@ Plan labels come from the quota response's plan type. Display `prolite`, `pro` a
 
 Only allowlisted `auth.openai.com` authorization/device URLs may be opened from CLI output. Command discovery and Windows quoting are part of the provider contract because Store/npm installations resolve differently.
 
+On Windows, login and quota RPC try the standalone `codex.exe` on `PATH` before npm shims. Discovery checks that a `codex.cmd` shim exists before invoking the Windows command interpreter, whose missing-command errors depend on the system language and code page.
+
 Switching the system account rewrites the live auth material for the selected workspace. The write is atomic and identity-checked; UI controls serialize the operation and refresh only after it settles. Managed credentials remain in the main-process store.
 
 ## Reset forecast
