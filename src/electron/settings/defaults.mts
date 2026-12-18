@@ -259,6 +259,8 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     windowBounds: null,
     windowMaximized: false,
     zoomFactor: 1,
+    onboardingCompleted: false,
+    onboardingVersion: 0,
     showTrayIcon: true,
     trayMode: false,
     hideAppIcon: false,

@@ -767,6 +767,34 @@ test('Hark daily, period, feature, and top-up rows render and hide independently
   }
 });
 
+test('Hermes daily, weekly, monthly and large-model allowances all render beside the top-up balance', () => {
+  // The generic layout draws only session and weekly windows, which would drop
+  // three of the four Nous Portal allowances.
+  const { parseHermesAccount } = require('../../src/shared/providers/hermes/limits');
+  const now = Date.parse('2026-12-17T08:00:00.000Z');
+  const provider = normalizeLimitProvider({ provider: 'hermes', status: 'ok', ...parseHermesAccount({
+    paid_service_access: { purchased_credits_remaining: 12.5 },
+    usage_window: { gauges: [
+      { id: 'day', scope: 'all', used_bp: 3100 },
+      { id: 'week', scope: 'all', used_bp: 5800 },
+      { id: 'month', scope: 'all', used_bp: 2200 },
+      { id: 'top_tier', scope: 'top_tier', used_bp: 7400 }
+    ] }
+  }, now) });
+  const card = dockView().renderProviderWindows(provider, '#D4AF37');
+  assert.deepEqual(
+    [...card.children].map((row) => row.children[0].children[0].textContent),
+    ['Daily', 'Weekly', 'Monthly', 'Large models', 'Top-up credits']
+  );
+  assert.match(card.children[4].text, /\$12\.50/);
+  const items = dockView().limitProviderUsageItems([provider]);
+  assert.equal(items.length, 5);
+  for (const item of items) {
+    const hidden = dockView({ limitProviderHiddenItems: { hermes: [item.id] } });
+    assert.equal(hidden.renderProviderWindows(provider, '#D4AF37').children.length, 4);
+  }
+});
+
 test('MiniMax API balances reach the shared Limits and dock renderer in both currencies', async () => {
   for (const [region, currency, symbol] of [['cn', 'CNY', '¥'], ['intl', 'USD', '$']]) {
     for (const amount of [98.25, 0, -1.5]) {

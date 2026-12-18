@@ -42,11 +42,12 @@ test('initial limit providers follow detected clients in stable provider order',
         cursor: { source: { state: 'detected' } },
         claude: { source: { state: 'detected' } },
         hermes: { source: { state: 'detected' } },
+        qwen: { source: { state: 'detected' } },
         codex: { source: { state: 'missing' } },
         unknown: { source: { state: 'detected' } }
       }
     }),
-    ['claude', 'cursor']
+    ['claude', 'hermes', 'cursor']
   );
 });
 
@@ -54,7 +55,7 @@ test('initial limit providers map only corresponding Collection client aliases',
   assert.deepEqual(
     limitProvidersForDetectedClients({
       clients: {
-        hermes: { source: { state: 'detected' } },
+        qwen: { source: { state: 'detected' } },
         qodercn: { source: { state: 'detected' } },
         zcode: { source: { state: 'detected' } },
         mimo: { source: { state: 'detected' } },

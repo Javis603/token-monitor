@@ -18,12 +18,29 @@ test('Copilot IPC preserves an explicit public host and uses defaults only when 
       copilotLoginController: null, copilotLoginFlowId: '', settings: { copilotEnterpriseHost: 'saved.ghe.com' }, process: { env: {} },
       runCopilotDeviceFlowLogin: async options => { hosts.push(options.enterpriseHost); return { accessToken: 'fixture' }; },
       copilotAccounts: { addAccount: async (_token, current, _signal, host) => { assert.ok(current()); hosts.push(host); return { ok: true }; } },
-      copilotLoginErrorMessage: () => 'Sign-in failed', shell: { openExternal() {} }, clipboard: { writeText() {} }, fetch() {} };
+      copilotLoginErrorMessage: () => 'Sign-in failed', shell: { openExternal() {} }, clipboard: { writeText() {} }, electronLimitsFetch: () => async () => ({}) };
     vm.runInNewContext(source.slice(source.indexOf("  ipcMain.handle('copilot:signIn'"), source.indexOf("  ipcMain.on('window:minimize'")), context);
     const result = await handlers.get('copilot:signIn')({ sender: { isDestroyed: () => false, send() {} } }, request);
     assert.equal(result.ok, true);
     assert.deepEqual(hosts, [expected, expected]);
   }
+});
+
+test('Copilot device-flow sign-in uses the proxy-aware limits transport', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const handlers = new Map();
+  const limitsFetch = async () => ({});
+  let flowFetch;
+  const context = { ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, AbortController,
+    copilotLoginController: null, copilotLoginFlowId: '', settings: {}, process: { env: {} },
+    runCopilotDeviceFlowLogin: async (_options, deps) => { flowFetch = deps.fetch; return { accessToken: 'fixture' }; },
+    copilotAccounts: { addAccount: async () => ({ ok: true }) },
+    copilotLoginErrorMessage: () => 'Sign-in failed', shell: { openExternal() {} }, clipboard: { writeText() {} },
+    fetch: async () => ({}), electronLimitsFetch: () => limitsFetch };
+  vm.runInNewContext(source.slice(source.indexOf("  ipcMain.handle('copilot:signIn'"), source.indexOf("  ipcMain.on('window:minimize'")), context);
+  const result = await handlers.get('copilot:signIn')({ sender: { isDestroyed: () => false, send() {} } }, {});
+  assert.equal(result.ok, true);
+  assert.equal(flowFetch, limitsFetch);
 });
 
 test('Copilot authorized per-account host may differ from the global default', async () => {

@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+/**
+ * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, platform?: NodeJS.Platform, existsSync?: (file: string) => boolean }} [options]
+ */
 function resolveHermesHome({ env = process.env, homeDir, platform = process.platform, existsSync = fs.existsSync } = {}) {
   const home = homeDir || os.homedir();
   const fromEnv = String(env.HERMES_HOME || '').trim();
