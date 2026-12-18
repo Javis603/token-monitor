@@ -17,7 +17,7 @@ The widget (`src/electron/launch.js` → `src/electron/main.js`), headless colle
 
 Device collection, transforms and archives live in `src/shared/usage/`. The neighboring `src/shared/usage.js` is the Hub-core usage model, not that directory's index: `require('./usage')` resolves the file. Do not add `usage/index.js`.
 
-The [installed CLI](cli-npm.md) and checkout share role dispatch. `npm run hub` uses the same preferences as `npm run tm -- hub`. Flags override environment variables, which override saved preferences. Only the checkout loads the project's `.env`.
+The [installed CLI](cli-npm.md) ([release process](cli-release.md), `npm run pack:cli`) and checkout share role dispatch. `npm run hub` uses the same preferences as `npm run tm -- hub`. Flags override environment variables, which override saved preferences. Only the checkout loads the project's `.env`.
 
 `tm hub` selects the standalone Hub before agent setup, scanner preparation or collector locking. The installed CLI defaults to `hub/devices.sqlite` under the per-user Token Monitor directory, separate from the embedded Hub and checkout's `data/devices.sqlite`. Stop the previous owner before reusing its database via `TOKEN_MONITOR_DATA_FILE`. See [headless deployment](headless-agent.md).
 

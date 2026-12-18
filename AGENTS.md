@@ -63,7 +63,7 @@ Update the narrowest relevant section when a change invalidates guidance or intr
 
 - **Consider ecosystem conventions first.** Justify a custom solution after weighing the standard library, framework or established pattern.
 - **Work from evidence.** Fix demonstrated bugs and expected failures within scope without routine confirmation. Avoid speculative safeguards. Rarity alone cannot dismiss a correctness or security issue. Report material unresolved risks with evidence.
-- **Validate at boundaries.** Normalize external and persisted data where it enters. Trust internal guarantees unless a new boundary or stronger invariant requires validation. Preserve compatibility checks.
+- **Validate at boundaries.** Normalize external and persisted data where it enters. Trust internal guarantees instead of repeating checks or masking invalid internal values with empty defaults, unless a new boundary or stronger invariant requires validation. Preserve compatibility checks.
 - **Keep abstractions useful.** Extract helpers for meaningful duplication, clarity or ownership, including single-use helpers when appropriate. Avoid speculative reuse.
 - **Don't add dependencies or new tooling without discussing it first** (in the issue or PR description).
 - **Document a rule once.** Keep cross-runtime ownership and the reasons for shared constraints in [architecture](docs/architecture.md). Link to subsystem or provider guidance for exceptions. Keep local mechanics beside the code, regression scenarios in tests and change history in the PR. For public docs describe supported behavior, limits and examples. Verify claims against the implementation and prefer a lookup over a list that will drift.
