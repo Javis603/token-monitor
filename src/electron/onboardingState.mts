@@ -35,6 +35,7 @@ export interface OnboardingSelection {
   appearance?: OnboardingAppearance;
   accentId?: string;
   customAccentHex?: string;
+  appearanceTouched?: boolean;
   collectionMode?: OnboardingCollectionMode;
   startAtLogin?: boolean;
 }
@@ -94,6 +95,7 @@ export interface OnboardingEnvInfo {
   mode?: OnboardingMode;
   platform?: string;
   liquidGlassSupported?: boolean;
+  edgeDockSupported?: boolean;
   systemDark?: boolean;
   loginItemSupported?: boolean;
   loginItemOpenAtLogin?: boolean;
@@ -233,6 +235,7 @@ export function shouldShowFirstLaunchOnboarding(options: {
   settings?: Record<string, unknown> | null;
   savedSettings?: Record<string, unknown> | null;
   settingsFileExisted?: boolean;
+  preExistingArtifacts?: string[];
   userDataDir?: string;
   sharedDataDir?: string;
   existsSync?: (filePath: string) => boolean;
@@ -246,11 +249,13 @@ export function shouldShowFirstLaunchOnboarding(options: {
     ? Object.keys(savedSettings)
     : [];
   const hasSavedSettingsTrace = settingsFileExisted && (savedSettings == null || savedKeys.length > 0);
-  const diskArtifacts = detectExistingUserArtifacts({
-    userDataDir: options.userDataDir,
-    sharedDataDir: options.sharedDataDir,
-    existsSync: options.existsSync
-  });
+  const diskArtifacts = Array.isArray(options.preExistingArtifacts)
+    ? options.preExistingArtifacts
+    : detectExistingUserArtifacts({
+      userDataDir: options.userDataDir,
+      sharedDataDir: options.sharedDataDir,
+      existsSync: options.existsSync
+    });
   const existingInstall = hasSavedSettingsTrace || diskArtifacts.length > 0;
   const alreadyCompleted = settings.onboardingCompleted === true
     || Number(settings.onboardingVersion || 0) >= ONBOARDING_VERSION;
@@ -348,8 +353,6 @@ export function extractDiscoveredTools(
   const monthClients = periods.month?.clients || {};
   const allTimeClients = periods.allTime?.clients || {};
   const monthCosts = periods.month?.clientCosts || {};
-  const todayCosts = periods.today?.clientCosts || {};
-  const allTimeCosts = periods.allTime?.clientCosts || {};
 
   const discovered = new Map<string, DiscoveredToolSummary>();
 
@@ -393,15 +396,16 @@ export function extractDiscoveredTools(
     const todayTokens = Math.max(0, Math.round(Number(todayClients[id]) || 0));
     const monthTokens = Math.max(0, Math.round(Number(monthClients[id]) || 0));
     const allTimeTokens = Math.max(0, Math.round(Number(allTimeClients[id]) || 0));
-    const tokens = monthTokens || todayTokens || allTimeTokens;
-    if (tokens <= 0) continue;
+    if (monthTokens <= 0 && todayTokens <= 0 && allTimeTokens <= 0) continue;
     const entry = ensureEntry(id);
     if (!entry) continue;
     entry.todayTokens = todayTokens;
     entry.monthTokens = monthTokens;
     entry.allTimeTokens = allTimeTokens;
-    entry.tokens = tokens;
-    entry.costUsd = Number(monthCosts[id] ?? todayCosts[id] ?? allTimeCosts[id] ?? 0) || 0;
+    // Keep per-tool token totals strictly aligned with the calendar-month total
+    // so shares stay within 0-100% and never mix lifetime history into monthly totals.
+    entry.tokens = monthTokens;
+    entry.costUsd = Number(monthCosts[id] ?? 0) || 0;
   }
 
   const limitProviders = Array.isArray(stats?.limits?.providers) ? stats.limits.providers : [];
@@ -451,16 +455,17 @@ export function extractDiscoveredTools(
 
   const tools = [...discovered.values()].sort((left, right) => {
     if (right.tokens !== left.tokens) return right.tokens - left.tokens;
+    if (right.allTimeTokens !== left.allTimeTokens) return right.allTimeTokens - left.allTimeTokens;
     if (right.accountsCount !== left.accountsCount) return right.accountsCount - left.accountsCount;
     return left.displayName.localeCompare(right.displayName);
   });
 
-  const periodTotal = Math.max(
-    0,
-    Math.round(Number(periods.month?.totalTokens) || Number(periods.today?.totalTokens) || Number(periods.allTime?.totalTokens) || 0)
-  );
+  const rawMonthTotal = periods.month?.totalTokens;
+  const hasExplicitMonthTotal = rawMonthTotal !== undefined && rawMonthTotal !== null && rawMonthTotal !== '';
   const summedTokens = tools.reduce((sum, tool) => sum + tool.tokens, 0);
-  const totalTokens30d = periodTotal || summedTokens;
+  const totalTokens30d = hasExplicitMonthTotal
+    ? Math.max(0, Math.round(Number(rawMonthTotal) || 0))
+    : summedTokens;
   const limitsCount = tools.filter((tool) => tool.hasLimits).length;
 
   return {
@@ -651,13 +656,17 @@ export function deriveInitialOnboardingSelection(
       ? 'interval'
       : 'live';
 
+  const edgeDockSupported = envInfo.edgeDockSupported !== undefined
+    ? envInfo.edgeDockSupported === true
+    : (platform === 'darwin' || platform === 'win32');
+
   return {
     language: typeof settings.language === 'string' && settings.language ? settings.language : 'auto',
     currency: resolvedCurrency,
     presence: {
       mainWidget: !trayMode,
       notch: platform === 'darwin' && settings.notchEnabled === true,
-      edgeDock: settings.edgeDockEnabled === true,
+      edgeDock: edgeDockSupported && settings.edgeDockEnabled === true,
       tray: showTrayIcon
     },
     material,
@@ -678,10 +687,14 @@ export function buildOnboardingCompletionPatch(
   envInfo: OnboardingEnvInfo = {}
 ): { patch: Record<string, unknown>; showMainWindowAfterExit: boolean } {
   const platform = envInfo.platform || 'darwin';
+  const mode: OnboardingMode = envInfo.mode === 'replay' ? 'replay' : 'first-launch';
+  const edgeDockSupported = envInfo.edgeDockSupported !== undefined
+    ? envInfo.edgeDockSupported === true
+    : (platform === 'darwin' || platform === 'win32');
   const presence = selection.presence || {};
   const tray = presence.tray !== false;
   const notch = platform === 'darwin' && presence.notch === true;
-  const edgeDock = presence.edgeDock === true;
+  const edgeDock = edgeDockSupported && presence.edgeDock === true;
   let mainWidget = presence.mainWidget !== false;
 
   // Never leave the user with zero visible entry points.
@@ -689,7 +702,10 @@ export function buildOnboardingCompletionPatch(
     mainWidget = true;
   }
 
-  const appearanceResolved = resolveOnboardingAppearancePatch(selection, envInfo);
+  const shouldApplyAppearance = mode !== 'replay' || selection.appearanceTouched === true;
+  const appearancePatch = shouldApplyAppearance
+    ? resolveOnboardingAppearancePatch(selection, envInfo).patch
+    : {};
 
   const patch: Record<string, unknown> = {
     onboardingCompleted: true,
@@ -699,8 +715,8 @@ export function buildOnboardingCompletionPatch(
     showTrayIcon: tray,
     trayMode: !mainWidget && tray,
     notchEnabled: notch,
-    edgeDockEnabled: edgeDock,
-    ...appearanceResolved.patch
+    ...(edgeDockSupported ? { edgeDockEnabled: edgeDock } : {}),
+    ...appearancePatch
   };
 
   if (selection.collectionMode === 'live' || selection.collectionMode === 'smart') {

@@ -71,6 +71,7 @@ interface ShellLike {
 
 interface OnboardingEnvironmentSnapshot {
   hasHardwareNotch?: boolean;
+  edgeDockSupported?: boolean;
   loginItemSupported?: boolean;
   loginItemOpenAtLogin?: boolean;
   wslInstalled?: boolean;
@@ -196,21 +197,34 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
       loginItemSupported: env.loginItemSupported === true,
       loginItemOpenAtLogin: env.loginItemOpenAtLogin === true
     });
-    const resolved = resolveOnboardingAppearancePatch(selection, {
-      platform,
-      liquidGlassSupported: glassSupported,
-      systemDark
-    });
-    currentAppearancePatch = resolved.patch;
+    const resolved = mode === 'replay'
+      ? {
+        patch: {},
+        effectiveColors: (themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>,
+        resolvedDark: !isLightHex(((themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>).bg),
+        material: selection.material,
+        appearance: selection.appearance,
+        accentHex: ((themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>).accent || DEFAULT_THEME.accent
+      }
+      : resolveOnboardingAppearancePatch(selection, {
+        platform,
+        liquidGlassSupported: glassSupported,
+        systemDark
+      });
+    currentAppearancePatch = mode === 'replay' ? null : resolved.patch;
     latestLanguage = selection.language;
 
     const discovery = lastDiscovery || getLatestDiscovery();
+    const edgeDockAvailable = env.edgeDockSupported !== undefined
+      ? env.edgeDockSupported === true
+      : (platform === 'darwin' || platform === 'win32');
     return {
       mode,
       platform,
       osRelease,
       liquidGlassSupported: glassSupported,
       hasHardwareNotch: env.hasHardwareNotch === true,
+      edgeDockSupported: edgeDockAvailable,
       loginItemSupported: env.loginItemSupported === true,
       wslInstalled: env.wslInstalled === true,
       wslScanEnabled: settings.wslScanEnabled === true,
@@ -282,18 +296,15 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
 
     ipcMain.handle('onboarding:complete', async (event, selection: OnboardingSelection | undefined) => {
       if (!isFromOnboarding(event)) return false;
-      completed = true;
       const target = win;
-      try {
-        await onComplete(selection || {}, {
-          mode,
-          platform,
-          liquidGlassSupported: liquidGlassSupported(),
-          systemDark: currentSystemDark()
-        });
-      } finally {
-        if (target && !target.isDestroyed()) target.close();
-      }
+      await onComplete(selection || {}, {
+        mode,
+        platform,
+        liquidGlassSupported: liquidGlassSupported(),
+        systemDark: currentSystemDark()
+      });
+      completed = true;
+      if (target && !target.isDestroyed()) target.close();
       return true;
     });
 
@@ -303,7 +314,12 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
       const target = win;
       if (!canceledOrClosed) {
         canceledOrClosed = true;
-        await onCancel({ mode, language: latestLanguage });
+        try {
+          await onCancel({ mode, language: latestLanguage });
+        } catch (error) {
+          canceledOrClosed = false;
+          throw error;
+        }
       }
       if (target && !target.isDestroyed()) target.close();
       return true;
@@ -330,11 +346,13 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
       liquidGlassSupported: liquidGlassSupported(),
       systemDark: currentSystemDark()
     });
-    currentAppearancePatch = resolveOnboardingAppearancePatch(initialSelection, {
-      platform,
-      liquidGlassSupported: liquidGlassSupported(),
-      systemDark: currentSystemDark()
-    }).patch;
+    currentAppearancePatch = mode === 'replay'
+      ? null
+      : resolveOnboardingAppearancePatch(initialSelection, {
+        platform,
+        liquidGlassSupported: liquidGlassSupported(),
+        systemDark: currentSystemDark()
+      }).patch;
 
     const windowOptions: Record<string, unknown> = {
       width: ONBOARDING_WIDTH,

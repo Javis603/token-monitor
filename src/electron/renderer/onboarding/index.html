@@ -58,7 +58,7 @@
               <rect x="3.5" y="7.4" width="9" height="6.1" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.35" />
               <path d="M5.6 7.4V5.5a2.4 2.4 0 0 1 4.8 0v1.9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
             </svg>
-            <span data-i18n="onboarding.welcome.privacy">100% Local-First · Conversations &amp; credentials never leave your device</span>
+            <span data-i18n="onboarding.welcome.privacy">Local-first · Conversations stay on your device; credentials only authenticate provider requests</span>
           </div>
         </section>
 
@@ -84,7 +84,7 @@
               </div>
               <div class="metric-chip">
                 <span id="discoveryTokensValue" class="metric-value tabular-nums">0</span>
-                <span class="metric-label" data-i18n="onboarding.discovery.tokensUnit">tokens</span>
+                <span class="metric-label" data-i18n="onboarding.discovery.tokensUnit">this month</span>
               </div>
             </div>
           </div>
@@ -311,7 +311,7 @@
             </button>
 
             <!-- Card 3: Edge Dock -->
-            <button type="button" class="visual-card presence-card" data-presence="edgeDock" aria-pressed="false">
+            <button id="presenceEdgeDockCard" type="button" class="visual-card presence-card" data-presence="edgeDock" aria-pressed="false">
               <div class="scene-frame" aria-hidden="true">
                 <svg class="scene-svg" viewBox="0 0 296 138" fill="none" xmlns="http://www.w3.org/2000/svg">
                   <defs>
@@ -589,6 +589,8 @@
           </button>
         </section>
       </div>
+
+      <div id="onboardingErrorBanner" class="onboarding-error-banner hidden" role="alert" aria-live="assertive"></div>
 
       <footer class="stage-footer">
         <div class="footer-left">

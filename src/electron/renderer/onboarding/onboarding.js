@@ -55,6 +55,7 @@
     discoveryWslText: document.getElementById('discoveryWslText'),
     presenceGrid: document.getElementById('presenceGrid'),
     presenceNotchCard: document.getElementById('presenceNotchCard'),
+    presenceEdgeDockCard: document.getElementById('presenceEdgeDockCard'),
     presenceNotchTitle: document.getElementById('presenceNotchTitle'),
     presenceCards: Array.from(document.querySelectorAll('.presence-card[data-presence]')),
     svgNotchHardware: document.getElementById('svgNotchHardware'),
@@ -72,7 +73,8 @@
     backButton: document.getElementById('backButton'),
     skipButton: document.getElementById('skipButton'),
     primaryButton: document.getElementById('primaryButton'),
-    primaryButtonLabel: document.getElementById('primaryButtonLabel')
+    primaryButtonLabel: document.getElementById('primaryButtonLabel'),
+    errorBanner: document.getElementById('onboardingErrorBanner')
   };
 
   const state = {
@@ -81,10 +83,13 @@
     platform: 'darwin',
     liquidGlassSupported: false,
     hasHardwareNotch: false,
+    edgeDockSupported: true,
     loginItemSupported: false,
     wslInstalled: false,
     wslScanEnabled: false,
     systemDark: true,
+    reduceMotion: 'system',
+    appearanceTouched: false,
     materials: ['frosted', 'pure'],
     accentSwatches: [],
     locale: 'en',
@@ -116,10 +121,30 @@
     return i18n.translate(state.locale, key, params, state.platform);
   }
 
+  function isReducedMotion() {
+    if (state.reduceMotion === 'on') return true;
+    if (state.reduceMotion === 'off') return false;
+    return typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function showOnboardingError(error) {
+    if (!els.errorBanner) return;
+    const message = error instanceof Error ? error.message : String(error || 'Failed to save settings');
+    els.errorBanner.textContent = message;
+    els.errorBanner.classList.remove('hidden');
+  }
+
+  function clearOnboardingError() {
+    if (!els.errorBanner) return;
+    els.errorBanner.textContent = '';
+    els.errorBanner.classList.add('hidden');
+  }
+
   function formatTokens(value) {
     const num = Math.max(0, Math.round(Number(value) || 0));
-    if (compactTokens?.formatCompactTokenCount) {
-      return compactTokens.formatCompactTokenCount(num, { locale: state.locale, units: 'western' });
+    if (typeof compactTokens?.formatCompactTokens === 'function') {
+      return compactTokens.formatCompactTokens(num, 'western', state.locale);
     }
     if (num >= 1e9) return `${(num / 1e9).toFixed(1)}B`;
     if (num >= 1e6) return `${(num / 1e6).toFixed(1)}M`;
@@ -175,14 +200,26 @@
     updateFooterButtons();
   }
 
-  function closeLangMenu() {
+  function closeLangMenu({ restoreFocus = false } = {}) {
+    const wasOpen = !els.langMoreMenu?.classList.contains('hidden');
     els.langMoreMenu?.classList.add('hidden');
     els.langMoreButton?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && wasOpen) els.langMoreButton?.focus();
   }
 
-  function closeCurrencyMenu() {
+  function closeCurrencyMenu({ restoreFocus = false } = {}) {
+    const wasOpen = !els.currencyMenu?.classList.contains('hidden');
     els.currencyMenu?.classList.add('hidden');
     els.currencyButton?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && wasOpen) els.currencyButton?.focus();
+  }
+
+  function focusActiveMenuItem(menuEl) {
+    if (!menuEl) return;
+    const activeItem = menuEl.querySelector('[aria-checked="true"]') || menuEl.querySelector('[role="menuitemradio"]');
+    if (activeItem && typeof activeItem.focus === 'function') {
+      activeItem.focus();
+    }
   }
 
   function renderCurrencyMenu() {
@@ -224,16 +261,16 @@
       item.addEventListener('click', (event) => {
         event.stopPropagation();
         state.selection.currency = code;
-        closeCurrencyMenu();
+        closeCurrencyMenu({ restoreFocus: true });
         renderCurrencyMenu();
       });
       els.currencyMenu.appendChild(item);
     }
   }
 
-  function selectLanguage(lang) {
+  function selectLanguage(lang, { restoreFocus = false } = {}) {
     state.selection.language = lang;
-    closeLangMenu();
+    closeLangMenu({ restoreFocus });
     updateLanguageUi();
     void api.setLanguage(lang);
   }
@@ -241,12 +278,18 @@
   function syncPlatformUi() {
     const isMac = state.platform === 'darwin';
     const isWin = state.platform === 'win32';
+    const hasEdgeDock = state.edgeDockSupported === true;
 
     if (els.presenceNotchCard) {
       els.presenceNotchCard.classList.toggle('hidden', !isMac);
     }
+    if (els.presenceEdgeDockCard) {
+      els.presenceEdgeDockCard.classList.toggle('hidden', !hasEdgeDock);
+    }
     if (els.presenceGrid) {
-      els.presenceGrid.classList.toggle('is-three-col', !isMac);
+      const visibleCount = 2 + (isMac ? 1 : 0) + (hasEdgeDock ? 1 : 0);
+      els.presenceGrid.classList.toggle('is-three-col', visibleCount === 3);
+      els.presenceGrid.classList.toggle('is-two-col', visibleCount === 2);
     }
     if (els.svgNotchHardware && els.svgNotchPill) {
       const hardware = state.hasHardwareNotch === true;
@@ -273,7 +316,9 @@
     const goal = Math.max(0, Math.round(Number(target) || 0));
     if (state.tokenAnimFrame) cancelAnimationFrame(state.tokenAnimFrame);
     const start = state.displayedTokens;
-    if (start === goal) {
+    if (start === goal || isReducedMotion()) {
+      state.displayedTokens = goal;
+      state.tokenAnimFrame = 0;
       if (els.discoveryTokensValue) els.discoveryTokensValue.textContent = formatTokens(goal);
       return;
     }
@@ -467,8 +512,8 @@
         }
         sub.appendChild(label);
 
-        if (tool.tokens > 0) {
-          const share = (tool.tokens / totalTokens) * 100;
+        if (tool.tokens > 0 && totalTokens > 0) {
+          const share = Math.max(0, Math.min(100, (tool.tokens / totalTokens) * 100));
           const shareEl = document.createElement('span');
           shareEl.className = 'tool-quota-pct tabular-nums';
           shareEl.textContent = share >= 1 ? `${Math.round(share)}%` : (share >= 0.1 ? `${share.toFixed(1)}%` : '<0.1%');
@@ -514,10 +559,12 @@
   }
 
   function togglePresence(key) {
+    if (key === 'edgeDock' && !state.edgeDockSupported) return;
+    if (key === 'notch' && state.platform !== 'darwin') return;
     const next = { ...state.selection.presence, [key]: !state.selection.presence[key] };
-    const availableKeys = state.platform === 'darwin'
-      ? ['mainWidget', 'notch', 'edgeDock', 'tray']
-      : ['mainWidget', 'edgeDock', 'tray'];
+    const availableKeys = ['mainWidget', 'tray'];
+    if (state.platform === 'darwin') availableKeys.push('notch');
+    if (state.edgeDockSupported) availableKeys.push('edgeDock');
     const anyActive = availableKeys.some((item) => next[item] === true);
     if (!anyActive) return;
     state.selection.presence = next;
@@ -551,6 +598,7 @@
       btn.addEventListener('click', () => {
         if (state.selection.material === material) return;
         state.selection.material = material;
+        state.appearanceTouched = true;
         syncLookControls();
         void previewCurrentAppearance();
       });
@@ -573,6 +621,7 @@
       btn.style.setProperty('--swatch-color', isLight ? swatch.lightHex : swatch.hex);
       btn.addEventListener('click', () => {
         state.selection.accentId = swatch.id;
+        state.appearanceTouched = true;
         syncLookControls();
         void previewCurrentAppearance();
       });
@@ -658,21 +707,42 @@
 
   async function finishWithMagicExit() {
     if (state.exiting) return;
+    clearOnboardingError();
     state.exiting = true;
-    els.stage?.classList.add('is-magic-exiting');
-    await new Promise((resolve) => setTimeout(resolve, 240));
-    await api.complete({
-      ...state.selection,
-      presence: { ...state.selection.presence }
-    });
+    const reduced = isReducedMotion();
+    if (!reduced) {
+      els.stage?.classList.add('is-magic-exiting');
+      await new Promise((resolve) => setTimeout(resolve, 240));
+    }
+    try {
+      await api.complete({
+        ...state.selection,
+        appearanceTouched: state.appearanceTouched,
+        presence: { ...state.selection.presence }
+      });
+    } catch (error) {
+      state.exiting = false;
+      els.stage?.classList.remove('is-magic-exiting');
+      showOnboardingError(error);
+    }
   }
 
   async function skipOnboarding() {
     if (state.exiting) return;
+    clearOnboardingError();
     state.exiting = true;
-    els.stage?.classList.add('is-magic-exiting');
-    await new Promise((resolve) => setTimeout(resolve, 180));
-    await api.skip({ language: state.selection.language });
+    const reduced = isReducedMotion();
+    if (!reduced) {
+      els.stage?.classList.add('is-magic-exiting');
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+    try {
+      await api.skip({ language: state.selection.language });
+    } catch (error) {
+      state.exiting = false;
+      els.stage?.classList.remove('is-magic-exiting');
+      showOnboardingError(error);
+    }
   }
 
   els.skipButton?.addEventListener('click', () => { void skipOnboarding(); });
@@ -689,23 +759,25 @@
   els.langMoreButton?.addEventListener('click', (event) => {
     event.stopPropagation();
     closeCurrencyMenu();
-    const isHidden = els.langMoreMenu?.classList.contains('hidden');
-    els.langMoreMenu?.classList.toggle('hidden', !isHidden);
-    els.langMoreButton?.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
+    const willOpen = els.langMoreMenu?.classList.contains('hidden');
+    els.langMoreMenu?.classList.toggle('hidden', !willOpen);
+    els.langMoreButton?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    if (willOpen) focusActiveMenuItem(els.langMoreMenu);
   });
 
   els.currencyButton?.addEventListener('click', (event) => {
     event.stopPropagation();
     closeLangMenu();
-    const isHidden = els.currencyMenu?.classList.contains('hidden');
-    els.currencyMenu?.classList.toggle('hidden', !isHidden);
-    els.currencyButton?.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
+    const willOpen = els.currencyMenu?.classList.contains('hidden');
+    els.currencyMenu?.classList.toggle('hidden', !willOpen);
+    els.currencyButton?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    if (willOpen) focusActiveMenuItem(els.currencyMenu);
   });
 
   for (const item of els.langMenuItems) {
     item.addEventListener('click', (event) => {
       event.stopPropagation();
-      if (item.dataset.lang) selectLanguage(item.dataset.lang);
+      if (item.dataset.lang) selectLanguage(item.dataset.lang, { restoreFocus: true });
     });
   }
 
@@ -733,6 +805,7 @@
       const next = btn.dataset.appearance;
       if (!next || state.selection.appearance === next) return;
       state.selection.appearance = next;
+      state.appearanceTouched = true;
       syncLookControls();
       void previewCurrentAppearance();
     });
@@ -757,20 +830,56 @@
     document.documentElement.classList.remove('using-keyboard');
   }, true);
 
+  function activeOpenMenu() {
+    if (!els.currencyMenu?.classList.contains('hidden')) {
+      return { menu: els.currencyMenu, close: () => closeCurrencyMenu({ restoreFocus: true }) };
+    }
+    if (!els.langMoreMenu?.classList.contains('hidden')) {
+      return { menu: els.langMoreMenu, close: () => closeLangMenu({ restoreFocus: true }) };
+    }
+    return null;
+  }
+
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Tab' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    if (event.key === 'Tab' || event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       document.documentElement.classList.add('using-keyboard');
     }
     if (state.exiting) return;
+
+    const openMenu = activeOpenMenu();
+    if (openMenu) {
+      const items = Array.from(openMenu.menu.querySelectorAll('[role="menuitemradio"]'));
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        openMenu.close();
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+        event.preventDefault();
+        if (items.length === 0) return;
+        const currentIndex = items.indexOf(document.activeElement);
+        let nextIndex = 0;
+        if (event.key === 'ArrowDown') nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0;
+        else if (event.key === 'ArrowUp') nextIndex = currentIndex >= 0 ? (currentIndex - 1 + items.length) % items.length : items.length - 1;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = items.length - 1;
+        items[nextIndex]?.focus();
+        return;
+      }
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        return;
+      }
+      if (event.key === 'Enter' || event.key === ' ') {
+        if (items.includes(document.activeElement)) {
+          event.preventDefault();
+          document.activeElement.click();
+        }
+        return;
+      }
+    }
+
     if (event.key === 'Escape') {
-      if (!els.currencyMenu?.classList.contains('hidden')) {
-        closeCurrencyMenu();
-        return;
-      }
-      if (!els.langMoreMenu?.classList.contains('hidden')) {
-        closeLangMenu();
-        return;
-      }
       event.preventDefault();
       void skipOnboarding();
       return;
@@ -811,10 +920,15 @@
     state.platform = initial.platform || 'darwin';
     state.liquidGlassSupported = initial.liquidGlassSupported === true;
     state.hasHardwareNotch = initial.hasHardwareNotch === true;
+    state.edgeDockSupported = initial.edgeDockSupported !== undefined
+      ? initial.edgeDockSupported === true
+      : (state.platform === 'darwin' || state.platform === 'win32');
     state.loginItemSupported = initial.loginItemSupported === true;
     state.wslInstalled = initial.wslInstalled === true;
     state.wslScanEnabled = initial.wslScanEnabled === true;
     state.systemDark = initial.systemDark !== false;
+    state.reduceMotion = initial.reduceMotion || 'system';
+    state.appearanceTouched = false;
     state.materials = Array.isArray(initial.materials) && initial.materials.length > 0
       ? initial.materials
       : ['frosted', 'solid'];

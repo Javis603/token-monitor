@@ -522,3 +522,157 @@ test('onboarding/index.html satisfies strict CSP, zero native title tooltips, an
     }
   }
 });
+
+test('shouldShowFirstLaunchOnboarding respects preExistingArtifacts captured before startup migrations', () => {
+  withTempDir((dir) => {
+    // Simulate startup credential migration writing credentials.json after pre-scan.
+    fs.writeFileSync(path.join(dir, 'credentials.json'), '{"meta":{"v":1}}');
+    const freshDecision = shouldShowFirstLaunchOnboarding({
+      settings: { onboardingCompleted: false, onboardingVersion: 0 },
+      savedSettings: null,
+      settingsFileExisted: false,
+      preExistingArtifacts: [],
+      userDataDir: dir,
+      sharedDataDir: dir,
+      env: {},
+      argv: []
+    });
+    assert.equal(freshDecision.show, true);
+    assert.equal(freshDecision.mode, 'first-launch');
+    assert.equal(freshDecision.reason, 'fresh-install');
+  });
+});
+
+test('extractDiscoveredTools aligns per-tool totals with calendar month without lifetime share overflow', () => {
+  const result = extractDiscoveredTools({
+    periods: {
+      today: { clients: { claude: 100 }, totalTokens: 100 },
+      month: { clients: { claude: 1000 }, totalTokens: 1000 },
+      allTime: { clients: { claude: 5000, legacytool: 9000 }, totalTokens: 14000 }
+    }
+  }, { scanPhase: 'complete' });
+  assert.equal(result.totalTokens30d, 1000);
+  const legacy = result.tools.find((tool) => tool.clientId === 'legacytool');
+  assert.ok(legacy);
+  assert.equal(legacy.tokens, 0);
+  assert.equal(legacy.allTimeTokens, 9000);
+
+  const zeroMonth = extractDiscoveredTools({
+    periods: {
+      month: { clients: {}, totalTokens: 0 },
+      allTime: { clients: { claude: 50000 }, totalTokens: 50000 }
+    }
+  }, { scanPhase: 'complete' });
+  assert.equal(zeroMonth.totalTokens30d, 0);
+});
+
+test('buildOnboardingCompletionPatch excludes unsupported Edge Dock on Linux and preserves untouched replay appearance', () => {
+  const linuxResult = buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: false, notch: false, edgeDock: true, tray: false },
+      material: 'frosted',
+      appearance: 'dark',
+      accentId: 'monochrome',
+      startAtLogin: false
+    },
+    {},
+    { platform: 'linux', edgeDockSupported: false, liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  );
+  assert.equal(linuxResult.showMainWindowAfterExit, true);
+  assert.equal('edgeDockEnabled' in linuxResult.patch, false);
+
+  const untouchedReplay = buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      currency: 'JPY',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      material: 'frosted',
+      appearance: 'dark',
+      accentId: 'monochrome',
+      appearanceTouched: false,
+      startAtLogin: false
+    },
+    { systemGlass: false, windowsBackdrop: 'mica-alt' },
+    { mode: 'replay', platform: 'win32', edgeDockSupported: true, liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  );
+  assert.equal(untouchedReplay.patch.currency, 'JPY');
+  assert.equal('systemGlass' in untouchedReplay.patch, false);
+  assert.equal('windowsBackdrop' in untouchedReplay.patch, false);
+  assert.equal('themeColors' in untouchedReplay.patch, false);
+});
+
+test('createOnboardingController keeps window open on Finish failure and allows Skip retry on save error', async () => {
+  const handlers = new Map();
+  let failComplete = true;
+  let failCancel = true;
+  let cancelAttempts = 0;
+
+  class StubWindow {
+    constructor() {
+      this.destroyed = false;
+      this.closed = false;
+      this.events = new Map();
+      this.webContents = {
+        send: () => {},
+        isDestroyed: () => this.destroyed,
+        on: () => {},
+        setWindowOpenHandler: () => {}
+      };
+    }
+
+    on(event, fn) {
+      const list = this.events.get(event) || [];
+      list.push(fn);
+      this.events.set(event, list);
+    }
+
+    once(event, fn) { this.on(event, fn); }
+
+    isDestroyed() { return this.destroyed; }
+
+    show() {}
+
+    focus() {}
+
+    close() {
+      this.closed = true;
+      this.destroyed = true;
+      for (const fn of this.events.get('closed') || []) fn();
+    }
+
+    loadFile() { return Promise.resolve(); }
+  }
+
+  const controller = createOnboardingController({
+    BrowserWindow: StubWindow,
+    ipcMain: {
+      handle: (ch, fn) => handlers.set(ch, fn),
+      on: () => {},
+      removeListener: () => {}
+    },
+    platform: 'darwin',
+    onComplete: () => {
+      if (failComplete) throw new Error('disk full');
+    },
+    onCancel: () => {
+      cancelAttempts += 1;
+      if (failCancel) throw new Error('settings locked');
+    }
+  });
+
+  const win = controller.open({ mode: 'first-launch' });
+  const fromWin = { sender: win.webContents };
+
+  await assert.rejects(() => handlers.get('onboarding:complete')(fromWin, {}), /disk full/);
+  assert.equal(win.closed, false);
+
+  await assert.rejects(() => handlers.get('onboarding:skip')(fromWin, {}), /settings locked/);
+  assert.equal(win.closed, false);
+  assert.equal(cancelAttempts, 1);
+
+  failCancel = false;
+  await handlers.get('onboarding:skip')(fromWin, {});
+  assert.equal(cancelAttempts, 2);
+  assert.equal(win.closed, true);
+});
