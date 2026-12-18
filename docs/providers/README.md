@@ -38,7 +38,7 @@ Keep `summary`, `ids` (inline catalog list) and task-oriented `read_when` entrie
 ## Adding a tracked client
 
 1. Add `id`, `label`, `defaultTracked` and `forkOnly` to `CLIENT_CATALOG` in `src/shared/clientCatalog.js` in display order. Renderer and Discord labels derive from it. Update the persisted CSV expectations in `clientCatalog.test.js` and the client lists in `clientTracking.test.js`.
-2. Register [source roots](#source-roots) and check [partition invariants](#partition-invariants) in both directions. Add a `normalizeClientName()` branch in `src/shared/usage.js` when tokscale spellings differ from the id. Add [metadata](#session-metadata) only for fields absent from the scan.
+2. Register [source roots](#source-roots) and check [partition invariants](#partition-invariants) in both directions. Add a `normalizeClientName()` branch in `src/shared/usage.js` when tokscale spellings differ from the id. When the tokscale id itself differs, add a `TOKSCALE_CLIENT_GROUPS` entry in `src/shared/tokscaleClientMapping.js` whose `aliases` and `scanIds` list the tokscale ids. Add [metadata](#session-metadata) only for fields absent from the scan.
 3. Prove the [token contract](#token-contract) using the selected binary, including for fork-only clients.
 4. Add [presentation and documentation](#presentation-and-documentation), including the client CSV in `.env.example`. Follow the limits checklist only if the change also registers a quota provider.
 5. After final shared changes, run `npm run sync:worker` for the Worker mirror and `npm run update:hub-build` for the Hub marker.
@@ -117,7 +117,7 @@ Declare `form` and `status` for paste-based credentials. `limitAccountFormsForRe
 
 ### Custom panels
 
-For `kind: 'custom'`, register HTML nodes in `LIMIT_PROVIDER_ACCOUNT_NODES` and `externalLimitAccountConfig` in `app.js`. Keep the fixed-credential save path. Login and profile editors share `renderer/limits/accountShell.js` for status, errors, progress and expansion.
+For `kind: 'custom'`, register HTML nodes in `LIMIT_PROVIDER_ACCOUNT_NODES` in `app.js`. Keep the fixed-credential save path. Login and profile editors share `renderer/limits/accountShell.js` for status, errors, progress and expansion.
 
 A custom **plain** `#<id>ManualPanel` in `index.html` needs `initSettingsAnimationWrappers()` (`app.js`) and matching selectors in `styles.css`; generic panels use `.credential-manual-panel` in both places. An **add-form** panel (`class="opencode-add-form"`) instead declares `accordion-animated-container` on its own `#<id>ManualDetails` / `#<id>AddDetails` child and must stay out of the JS list.
 
