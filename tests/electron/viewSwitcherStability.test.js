@@ -39,6 +39,7 @@ function fixture() {
   };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('function updateViewSwitcherOpenState('), source.indexOf('function homeModuleShell(')), context);
+  vm.runInContext(source.slice(source.indexOf('function isMainPluginContentVisible('), source.indexOf('function renderMainPluginContent(')), context);
   const render = () => { context.renderViewSwitcher(); while (frames.length) frames.shift()(); };
   return { context, render, switcher, state, options, counts: () => ({ popoverShows, pluginUpdates }) };
 }

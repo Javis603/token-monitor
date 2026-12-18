@@ -1148,7 +1148,7 @@ function runningMarksNode(cell, now = Date.now()) {
 // Caption, tokens, and the period's cost in a smaller line beneath: one item
 // per period rather than separate token and cost items, since the two are read
 // together. Usage has no quota to measure against, so it gets text, not a ring.
-function statCellNode(cell) {
+function statCellNode(cell, rollSnapshot) {
   const node = el('div', 'edge-dock-cell');
   node.dataset.metric = cell.metric;
   if (cell.metric.startsWith('sys')) {
@@ -1161,8 +1161,26 @@ function statCellNode(cell) {
   if (cell.metric === 'liveRate') {
     node.classList.toggle('is-idle', cell.idle === true);
     node.setAttribute('aria-description', t('edgeDock.rate.switch'));
-    node.append(markRoll(el('span', 'edge-dock-stat-value', cell.rate === null || cell.rate === undefined ? '—' : formatRate(cell.rate)),
-      `${cell.id}:value`, cell.rate, formatRate));
+    const rate = markRoll(el('span', 'edge-dock-stat-value', cell.rate === null || cell.rate === undefined ? '—' : formatRate(cell.rate)),
+      `${cell.id}:value`, cell.rate, formatRate);
+    // Keep the integer reels across comparable updates. The normal roll owns
+    // its text nodes, so give that path a separate reconciliation identity.
+    const previous = rollSnapshot.get(rate.dataset.rollKey)?.text;
+    if (state.payload?.platform === 'darwin' && !cell.idle && !prefersReducedMotion()
+      && tokenNumberAnimationApi.normalize(appearance().tokenNumberAnimation) === 'roll'
+      && /^\d{1,4}$/.test(rate.dataset.rollText)
+      && (!previous || (/^\d+$/.test(previous) && previous.length === rate.dataset.rollText.length))) {
+      rate.dataset.domKind = 'rate-digits';
+      rate.replaceChildren(el('span', 'sr-only', rate.dataset.rollText));
+      for (const digit of rate.dataset.rollText) {
+        const place = el('span', 'rail-digit');
+        place.setAttribute('aria-hidden', 'true');
+        place.style.setProperty('--reading', digit);
+        place.append(el('span', 'rail-out'), el('span', 'rail-in'));
+        rate.append(place);
+      }
+    }
+    node.append(rate);
   } else if (cell.metric === presentation.SESSIONS_METRIC) {
     // Nothing running is a real reading, not a missing one, so the zero is
     // shown - muted, exactly as the live-rate cell mutes its own idle state.
@@ -1572,7 +1590,7 @@ function renderRail(payload) {
   const rollSnapshot = railNumberRoll.capture(railNode);
   const nodes = [];
   (payload.cells || []).forEach((cell, index) => {
-    const node = cell.kind === 'stat' ? statCellNode(cell) : cell.kind === 'plugin' ? pluginCellNode(cell, retainedPlugins.get(cell.id)?.dataset.pluginRef === cell.ref ? retainedPlugins.get(cell.id) : null) : providerCellNode(cell);
+    const node = cell.kind === 'stat' ? statCellNode(cell, rollSnapshot) : cell.kind === 'plugin' ? pluginCellNode(cell, retainedPlugins.get(cell.id)?.dataset.pluginRef === cell.ref ? retainedPlugins.get(cell.id) : null) : providerCellNode(cell);
     node.dataset.cellId = cell.id;
     node.dataset.key = cell.id;
     node.dataset.index = String(index);

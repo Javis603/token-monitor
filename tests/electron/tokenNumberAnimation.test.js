@@ -1094,3 +1094,25 @@ test('shared Count keeps semantic values, retargets and cancels stale frames', (
   second(); assert.equal(el.textContent, '50%'); assert.equal(pendingFrames(), 0);
   tick(2000); assert.equal(el.textContent, '50%'); assert.equal(animationApi.currentCountValue(el), undefined);
 });
+
+test('live digits reuse both strips, leave the prefix still and cancel both sides of a roll', () => {
+  const rate = element();
+  rate.append(element());
+  const places = [element(), element(), element()];
+  for (const place of places) {
+    place.append(element());
+    place.append(element());
+    rate.append(place);
+  }
+  const settle = animationApi.beginDigitRoll(rate, '125', '154', true);
+  assert.equal(places[0].children[0].animations.length, 0);
+  assert.equal(places[1].style['--prior'], '2');
+  assert.equal(places[2].style['--prior'], '5');
+  const [leaving, entering, last] = places.slice(1).flatMap(place => place.children.map(child => child.animations[0]));
+  assert.ok(last.options.delay > entering.options.delay);
+  assert.equal(leaving.frames[0].opacity, 1);
+  assert.equal(entering.frames[0].opacity, 0);
+  assert.ok(entering.frames.every(frame => !('filter' in frame)));
+  settle();
+  assert.ok(places.slice(1).every(place => place.children.every(child => child.animations[0].cancelled)));
+});

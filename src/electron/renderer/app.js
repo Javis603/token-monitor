@@ -301,6 +301,7 @@ const pluginPlacementsApi = window.TokenMonitorPluginPlacements;
 // Assigned in the Plugins block below; read lazily by Home, tray and settings.
 let pluginViewHost = null;
 let pluginContent = null;
+let mainPluginContentRestoreBreakdown = null;
 let pluginMainPages = null;
 function pluginPageOptions() { return window.TokenMonitorPluginMainPages?.entries(state.pluginCatalog) || []; }
 let pluginApi = null;
@@ -7059,9 +7060,7 @@ function updateViewSwitcherOpenState({ focusMenu = false, focusDisclosure = fals
   if (state.viewSwitcherOpen && (!wasOpen || focusMenu)) requestAnimationFrame(() => menu.querySelector('.is-current')?.scrollIntoView({ block: 'nearest' }));
   if (focusMenu) requestAnimationFrame(() => menu.querySelector('.is-current')?.focus());
   if (focusDisclosure) requestAnimationFrame(() => disclosure.focus());
-  if (visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !isRendererWindowHidden() && !state.floatingBubble.collapsed) {
-    pluginContent?.render('main.navigation.content', els.viewSwitcher, { surface: 'page', navigate: openViewFromTray });
-  }
+  renderNavigationPluginContent();
   return true;
 }
 
@@ -7226,9 +7225,7 @@ function renderViewSwitcher({ focusMenu = false, focusDisclosure = false } = {})
   if (state.viewSwitcherOpen) requestAnimationFrame(() => menu.querySelector('.is-current')?.scrollIntoView({ block: 'nearest' }));
   if (focusMenu) requestAnimationFrame(() => menu.querySelector('.is-current')?.focus());
   if (focusDisclosure) requestAnimationFrame(() => disclosure.focus());
-  if (visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !isRendererWindowHidden() && !state.floatingBubble.collapsed) {
-    pluginContent?.render('main.navigation.content', els.viewSwitcher, { surface: 'page', navigate: openViewFromTray });
-  }
+  renderNavigationPluginContent();
 }
 
 function homeModuleShell(kind, title, viewId, meta = '') {
@@ -8612,19 +8609,35 @@ function render({ fromSearch = false } = {}) {
   // Composition supplies current native anchors/context below. Do not dispatch
   // an extra update with the previous composition options first.
   pluginViewHost?.refreshContext({ includeContent: false });
-  if (pluginContent) {
-    const target = `main.${state.breakdown}.content`;
-    const roots = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, status: els.serviceStatusPanel };
-    const native = state.breakdown === 'session' && state.openSession ? els.sessionDetail : roots[state.breakdown] || els.breakdown;
-    const visible = visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !isRendererWindowHidden() && !state.floatingBubble.collapsed;
-    pluginContent.retain(visible ? [target, 'main.navigation.content'] : []);
-    if (visible && !state.breakdown.startsWith('plugin:')) pluginContent.render(target, native, {
-      surface: 'page', period: state.period, source: state.settings?.hubMode, stats: state.stats,
-      navigate: openViewFromTray, session: state.openSession
-    });
-  }
-
+  renderMainPluginContent();
 }
+
+function isMainPluginContentVisible(settingsOpen = isSettingsPanelOpen()) {
+  return !settingsOpen && visibleStatsSurface() === 'main';
+}
+
+function renderNavigationPluginContent() {
+  if (isMainPluginContentVisible()) {
+    pluginContent?.render('main.navigation.content', els.viewSwitcher, { surface: 'page', navigate: openViewFromTray });
+  }
+}
+
+function renderMainPluginContent() {
+  if (!pluginContent) return;
+  const settingsOpen = isSettingsPanelOpen();
+  const visible = isMainPluginContentVisible(settingsOpen);
+  mainPluginContentRestoreBreakdown = settingsOpen ? state.breakdown : null;
+  const target = `main.${state.breakdown}.content`;
+  pluginContent.retain(visible ? [target, 'main.navigation.content'] : []);
+  if (!visible || state.breakdown.startsWith('plugin:')) return;
+  const roots = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, status: els.serviceStatusPanel };
+  const native = state.breakdown === 'session' && state.openSession ? els.sessionDetail : roots[state.breakdown] || els.breakdown;
+  pluginContent.render(target, native, {
+    surface: 'page', period: state.period, source: state.settings?.hubMode, stats: state.stats,
+    navigate: openViewFromTray, session: state.openSession
+  });
+}
+
 // Startup shows the window before the first snapshot lands. Until it does, each
 // view keeps its shape with pending ghosts instead of the page's static zeros.
 function renderStatsPending() {
@@ -16095,13 +16108,10 @@ els.pinButton.addEventListener('click', (event) => {
 });
 initFooterActionDisclosure();
 els.settingsButton.addEventListener('click', (event) => {
-  if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
   els.settingsPanel.classList.toggle('hidden');
   const settingsOpen = isSettingsPanelOpen();
-  // Settings is an overlay over a surface that keeps rendering behind it, so
-  // closing it needs no catch-up repaint. Only the panel's own DOM has to be
-  // caught up when it opens, because its renderers idle while it is closed.
   if (settingsOpen) {
+    if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
     hideHomeTrendTooltip();
     resetMainViewSettings();
     syncSettingsForm();
@@ -16117,6 +16127,15 @@ els.settingsButton.addEventListener('click', (event) => {
   els.shell.classList.toggle('settings-open', settingsOpen);
   syncPluginLimitsDemand();
   if (!settingsOpen && event.detail > 0) els.settingsButton.blur();
+  if (!settingsOpen && mainPluginContentRestoreBreakdown !== null) {
+    // Recompose against the latest native DOM without rebuilding the page or
+    // changing the navigation popover. A close with no redraw keeps its mounts.
+    const renderedBreakdown = mainPluginContentRestoreBreakdown;
+    mainPluginContentRestoreBreakdown = null;
+    // A Settings change can pick a new breakdown before its first native render.
+    if (renderedBreakdown === state.breakdown) renderMainPluginContent();
+    renderNavigationPluginContent();
+  }
   els.shell.style.transform = 'translateZ(0)';
   requestAnimationFrame(() => { els.shell.style.transform = ''; });
   ensureServiceStatusTicker();

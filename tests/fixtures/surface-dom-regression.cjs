@@ -29,6 +29,27 @@
       }
     }
     host.remove();
+
+    const original = state.payload;
+    const ratePush = (rate, reduceMotion = 'off', platform = 'darwin') => {
+      render({ ...original, platform, appearance: { ...original.appearance, reduceMotion, tokenNumberAnimation: 'roll', compactTokenUnits: 'western' },
+        cells: [{ kind: 'stat', id: 'speed', metric: 'liveRate', rate }] });
+      return document.querySelector('[data-metric="liveRate"] .edge-dock-stat-value');
+    };
+    const before = ratePush(125);
+    const slot = before.querySelector('.rail-digit');
+    const after = ratePush(154);
+    assert(slot && slot === after.querySelector('.rail-digit'), 'macOS reuses the rate digits');
+    assert(after.innerText === '154' && after.parentElement.getAttribute('aria-label').includes('154'), 'the accessible rate updates immediately');
+    assert(after.getAnimations({ subtree: true }).length > 0, 'the rate still rolls');
+    for (const n of [98, 9, 1201, 333, 666]) {
+      ratePush(n);
+      const settled = ratePush(n);
+      assert(settled.textContent === settled.dataset.rollText, 'unit and width changes never leave a stale digit');
+    }
+    assert(!ratePush(123, 'on').querySelector('.rail-digit'), 'reduced motion keeps plain text');
+    assert(!ratePush(123, 'off', 'win32').querySelector('.rail-digit'), 'Windows keeps its existing renderer');
+    render(original);
     const record = { provider: 'codex', accountKey: 'ring-loop', status: 'ok', windows: [{ kind: 'session', remainingPercent: 5, resetsAt: '2026-01-01T00:00:00Z' }] };
     const indicatorSessions = [];
     const payload = { ...state.payload, appearance: { ...state.payload.appearance, reduceMotion: 'off' } };
