@@ -11,7 +11,7 @@
   --accent: #ecebe8;
   --accent-rgb: 236, 235, 232;
   --accent-ink: #121212;
-  --stage-alpha: 0.78;
+  --stage-alpha: 0.35;
   --stage-radius: 20px;
   --ease-cinema: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.28, 1.25, 0.52, 1);
@@ -119,12 +119,13 @@ html.using-keyboard button:focus-visible {
 html.native-liquid-glass .stage {
   background: transparent;
   border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
+  box-shadow: none;
 }
 
 html.native-liquid-glass .stage[data-polarity="light"] {
-  background: rgba(255, 255, 255, 0.16);
+  background: transparent;
   border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: none;
 }
 
 html.native-reduced-transparency .stage {
@@ -1133,6 +1134,22 @@ html.native-reduced-transparency .stage {
   border-radius: 6px;
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.06) 55%, rgba(255, 255, 255, 0.18));
   border: 1px solid rgba(255, 255, 255, 0.62);
+}
+
+.mini-mat-accent {
+  background:
+    radial-gradient(ellipse 90% 90% at 22% 84%, rgba(96, 165, 250, 0.72), transparent 64%),
+    linear-gradient(145deg, #1b2a44 0%, #315b96 52%, #141c2c 100%);
+}
+
+.mini-mat-accent::after {
+  content: "";
+  position: absolute;
+  inset: 7px 9px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(20, 26, 38, 0.38));
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
 }
 
 .mini-mat-frosted,

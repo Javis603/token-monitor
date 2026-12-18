@@ -9,7 +9,7 @@ import themePresets from './renderer/themePresets.js';
 
 export type OnboardingMode = 'first-launch' | 'replay';
 export type OnboardingScanPhase = 'scanning' | 'partial' | 'complete';
-export type OnboardingMaterial = 'liquid-glass' | 'liquid-glass-clear' | 'frosted' | 'acrylic' | 'mica' | 'solid';
+export type OnboardingMaterial = 'liquid-glass' | 'liquid-glass-clear' | 'frosted' | 'accent' | 'acrylic' | 'mica' | 'solid';
 export type OnboardingAppearance = 'system' | 'dark' | 'light';
 export type OnboardingCollectionMode = 'live' | 'smart' | 'interval';
 
@@ -108,6 +108,7 @@ export interface ResolvedAppearancePatch {
   material: string;
   appearance: OnboardingAppearance;
   accentHex: string;
+  glassOpacity: number;
 }
 
 interface VendorEntry {
@@ -127,6 +128,7 @@ const {
   normalizeMacBackdropMode
 } = macBackdropMode;
 const {
+  WINDOWS_BACKDROP_ACCENT,
   WINDOWS_BACKDROP_ACRYLIC,
   WINDOWS_BACKDROP_MICA,
   normalizeWindowsBackdropMode
@@ -496,7 +498,7 @@ export function availableMaterialChoices(envInfo: { platform?: string; liquidGla
       : ['frosted', 'solid'];
   }
   if (platform === 'win32') {
-    return ['acrylic', 'mica', 'solid'];
+    return ['accent', 'acrylic', 'mica'];
   }
   return ['frosted', 'solid'];
 }
@@ -516,7 +518,7 @@ export function resolveOnboardingAppearancePatch(
 
   const material = selection.material || (platform === 'darwin'
     ? (liquidGlassSupported ? 'liquid-glass' : 'frosted')
-    : platform === 'win32' ? 'acrylic' : 'frosted');
+    : platform === 'win32' ? 'accent' : 'frosted');
 
   const patch: Record<string, unknown> = {};
 
@@ -535,7 +537,11 @@ export function resolveOnboardingAppearancePatch(
     patch.glassBlur = 0;
   } else if (platform === 'win32') {
     patch.systemGlass = true;
-    patch.windowsBackdrop = material === 'mica' ? WINDOWS_BACKDROP_MICA : WINDOWS_BACKDROP_ACRYLIC;
+    patch.windowsBackdrop = material === 'mica'
+      ? WINDOWS_BACKDROP_MICA
+      : material === 'accent'
+        ? WINDOWS_BACKDROP_ACCENT
+        : WINDOWS_BACKDROP_ACRYLIC;
     patch.glassOpacity = 35;
     patch.glassBlur = 0;
   } else {
@@ -585,7 +591,8 @@ export function resolveOnboardingAppearancePatch(
     resolvedDark,
     material,
     appearance,
-    accentHex
+    accentHex,
+    glassOpacity: Number(patch.glassOpacity)
   };
 }
 
@@ -615,7 +622,7 @@ export function deriveInitialOnboardingSelection(
       },
       material: platform === 'darwin'
         ? (liquidGlassSupported ? 'liquid-glass' : 'frosted')
-        : platform === 'win32' ? 'acrylic' : 'frosted',
+        : platform === 'win32' ? 'accent' : 'frosted',
       appearance: 'system',
       accentId: 'monochrome',
       collectionMode: 'live',
@@ -625,7 +632,11 @@ export function deriveInitialOnboardingSelection(
 
   let material: OnboardingMaterial = 'frosted';
   if (settings.systemGlass === false) {
-    material = platform === 'darwin' && liquidGlassSupported ? 'frosted' : 'solid';
+    material = platform === 'darwin' && liquidGlassSupported
+      ? 'frosted'
+      : platform === 'win32'
+        ? 'acrylic'
+        : 'solid';
   } else if (platform === 'darwin') {
     const macMode = normalizeMacBackdropMode(settings.macBackdrop);
     if (liquidGlassSupported && macMode === MAC_BACKDROP_LIQUID_GLASS_CLEAR) {
@@ -637,7 +648,9 @@ export function deriveInitialOnboardingSelection(
     }
   } else if (platform === 'win32') {
     const winBackdrop = normalizeWindowsBackdropMode(settings.windowsBackdrop);
-    material = winBackdrop === WINDOWS_BACKDROP_MICA || winBackdrop === 'mica-alt' ? 'mica' : 'acrylic';
+    material = winBackdrop === WINDOWS_BACKDROP_ACCENT
+      ? 'accent'
+      : (winBackdrop === WINDOWS_BACKDROP_MICA || winBackdrop === 'mica-alt' ? 'mica' : 'acrylic');
   }
 
   const scheme = systemDark ? 'dark' : 'light';

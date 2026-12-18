@@ -26,6 +26,7 @@
     'liquid-glass': 'onboarding.look.materialLiquidGlass',
     'liquid-glass-clear': 'onboarding.look.materialLiquidGlassClear',
     frosted: 'onboarding.look.materialFrosted',
+    accent: 'onboarding.look.materialAccent',
     acrylic: 'onboarding.look.materialAcrylic',
     mica: 'onboarding.look.materialMica',
     solid: 'onboarding.look.materialSolid'
@@ -161,6 +162,11 @@
       if (value == null) rootStyle.removeProperty(name);
       else rootStyle.setProperty(name, value);
     }
+    const rawOpacity = resolvedAppearance?.glassOpacity ?? resolvedAppearance?.patch?.glassOpacity;
+    const parsedOpacity = rawOpacity == null ? NaN : Number(rawOpacity);
+    const defaultOpacity = state.platform === 'linux' ? 68 : 35;
+    const stageAlpha = Math.max(0, Math.min(100, Number.isFinite(parsedOpacity) ? parsedOpacity : defaultOpacity)) / 100;
+    rootStyle.setProperty('--stage-alpha', stageAlpha.toFixed(2));
     const isLight = resolvedAppearance?.resolvedDark === false;
     const accentHex = resolvedAppearance?.accentHex || (isLight ? '#1f1e1c' : '#ecebe8');
     rootStyle.setProperty('--accent', accentHex);

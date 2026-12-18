@@ -197,6 +197,10 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
       loginItemSupported: env.loginItemSupported === true,
       loginItemOpenAtLogin: env.loginItemOpenAtLogin === true
     });
+    const savedOpacityRaw = settings.glassOpacity == null ? NaN : Number(settings.glassOpacity);
+    const replayGlassOpacity = Number.isFinite(savedOpacityRaw)
+      ? Math.max(0, Math.min(100, savedOpacityRaw))
+      : (platform === 'linux' ? 68 : 35);
     const resolved = mode === 'replay'
       ? {
         patch: {},
@@ -204,7 +208,8 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
         resolvedDark: !isLightHex(((themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>).bg),
         material: selection.material,
         appearance: selection.appearance,
-        accentHex: ((themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>).accent || DEFAULT_THEME.accent
+        accentHex: ((themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>).accent || DEFAULT_THEME.accent,
+        glassOpacity: replayGlassOpacity
       }
       : resolveOnboardingAppearancePatch(selection, {
         platform,
