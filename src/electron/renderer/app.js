@@ -295,7 +295,9 @@ const HOME_MODULE_OPTIONS = [
   { id: 'session', labelKey: 'home.sessions', viewId: 'session' },
   { id: 'device', labelKey: 'home.devices', viewId: 'device' },
   { id: 'trends', labelKey: 'home.activity', viewId: 'trends' },
-  { id: 'subscriptions', labelKey: 'home.subscriptions', viewId: 'subscriptions' }
+  { id: 'subscriptions', labelKey: 'home.subscriptions', viewId: 'subscriptions' },
+  // Home-only: no breakdown view to jump to.
+  { id: 'subagents', labelKey: 'home.subagents' }
 ];
 const pluginViewsApi = window.TokenMonitorPluginViews;
 const pluginPlacementsApi = window.TokenMonitorPluginPlacements;
@@ -8123,6 +8125,57 @@ function renderHomeDeviceModule() {
   return module;
 }
 
+// Claude Code subagent runs on this device, by agent type, for the selected
+// range. Main scans the transcripts; Home asks again once its answer is stale
+// and leaves the module out until a run lands in range.
+const HOME_SUBAGENT_ROWS = 5;
+const HOME_SUBAGENT_REFRESH_MS = 30000;
+const homeSubagents = { key: '', at: 0, pending: null, summary: null };
+
+function homeSubagentRange() {
+  const todayKey = fixedPeriodTodayKey();
+  const startOf = (key) => new Date(`${key}T00:00:00`).getTime();
+  if (state.period === 'today') return { since: startOf(todayKey) };
+  if (state.period === 'month') return { since: startOf(`${todayKey.slice(0, 8)}01`) };
+  const range = fixedPeriodRangesApi.rangeForSelection(state.period, { todayKey, locale: currentCalendarLocale() });
+  if (!range) return { since: 0 };
+  return state.period === 'yesterday'
+    ? { since: startOf(range.start), until: startOf(todayKey) }
+    : { since: startOf(range.start) };
+}
+
+function loadHomeSubagents() {
+  const range = homeSubagentRange();
+  const key = `${range.since}:${range.until || ''}`;
+  if (homeSubagents.pending || (key === homeSubagents.key && Date.now() - homeSubagents.at < HOME_SUBAGENT_REFRESH_MS)) return key;
+  homeSubagents.pending = window.tokenMonitor.getClaudeSubagentSummary(range)
+    .catch(() => null)
+    .then((summary) => {
+      Object.assign(homeSubagents, { key, at: Date.now(), pending: null, summary });
+      if (state.breakdown === 'home') renderHome();
+    });
+  return key;
+}
+
+function renderHomeSubagentModule() {
+  const key = loadHomeSubagents();
+  const summary = homeSubagents.key === key ? homeSubagents.summary : null;
+  if (!summary?.types?.length) return null;
+  const meta = summary.running > 0 ? t('home.runningSessions', { count: summary.running }) : '';
+  const { module, body } = homeModuleShell('subagents', t('home.subagents'), null, meta);
+  const total = summary.types.reduce((sum, type) => sum + type.tokens, 0);
+  summary.types.slice(0, HOME_SUBAGENT_ROWS).forEach((type, index) => {
+    body.append(homeSplitRow('home-subagent-row', {
+      key: type.agentType,
+      name: type.agentType,
+      value: type.tokens,
+      share: total > 0 ? type.tokens / total : 0,
+      color: fallbackModelColors[index % fallbackModelColors.length]
+    }, { kind: 'dot' }));
+  });
+  return module;
+}
+
 function dailyWithHeatIntensity(daily) {
   return window.TokenMonitorUsageCharts.computeHeatmapIntensities(daily);
 }
@@ -8453,6 +8506,7 @@ function renderHome() {
     let node;
     if (id === 'limits') node = renderHomeLimitModule();
     else if (id === 'subscriptions') node = renderHomeSubscriptionsModule();
+    else if (id === 'subagents') node = renderHomeSubagentModule();
     else if (state.periodLoadingReason && heldTitles[id]) {
       node = homeGhostModule(id, t(heldTitles[id]), id, {
         reason: state.periodLoadingReason,
