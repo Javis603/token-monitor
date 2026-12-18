@@ -208,7 +208,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
   const file = path.join(shared, 'collector-anchor.json');
   const publication = Promise.withResolvers();
   const slowWrite = Promise.withResolvers();
-  let writeUsesBytes = false;
+  const stringWrites = [];
   const updates = [];
   const writes = [];
   const renameAttempts = [];
@@ -217,9 +217,9 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
   const rename = fs.promises.rename;
   t.mock.method(fs.promises, 'writeFile', async (target, contents, options) => {
     if (typeof target !== 'string' || !target.startsWith(`${file}.`)) return writeFile(target, contents, options);
-    writeUsesBytes = Buffer.isBuffer(contents);
     const total = JSON.parse(contents).today.totalTokens;
     writes.push(total);
+    if (!Buffer.isBuffer(contents)) stringWrites.push(total);
     if (total === 20) await slowWrite.promise;
     return writeFile(target, contents, options);
   });
@@ -257,7 +257,6 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
     await handle.whenIdle();
     const original = fs.readFileSync(file, 'utf8');
     assert.equal(JSON.parse(original).today.totalTokens, 10);
-    assert.ok(writeUsesBytes, 'the pending write must not pin the JSON string across worker GC');
 
     let ticksFinished = false;
     const nextTicks = (async () => {
@@ -295,6 +294,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
     assert.deepEqual(restartScans, [['--today']]);
     assert.deepEqual(restartUpdates, [405], 'replacement uses the newly persisted history');
     assert.deepEqual(writes, [10, 20, 40]);
+    assert.deepEqual(stringWrites, [], 'initial and coalesced writes must queue bytes, not JSON strings');
     assert.deepEqual(renameAttempts, [10, 20, 40, 40]);
     assert.deepEqual(anchorsBeforeRename, [10, 10, 10], 'failed rename attempts leave the previous anchor intact');
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).today.totalTokens, 40);
