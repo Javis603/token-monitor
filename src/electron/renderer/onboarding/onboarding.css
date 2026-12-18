@@ -1591,8 +1591,14 @@ html.native-liquid-glass .select-control-option {
 
 .collection-menu-wrap {
   position: relative;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+}
+
+/* Size to the chosen cadence like the Settings row instead of filling the card. */
+.collection-menu-wrap .select-control-trigger {
+  width: auto;
+  max-width: 100%;
 }
 
 .collection-menu-wrap .select-control-trigger,
