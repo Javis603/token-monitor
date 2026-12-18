@@ -57,6 +57,7 @@
     window = document?.defaultView,
     getOptionMeta = () => ({}),
     minPopupWidth = 0,
+    maxPopupHeight = 320,
     align = 'start',
     searchable = false,
     searchLabel = () => '',
@@ -371,7 +372,7 @@
       popup.style.maxWidth = `${availableWidth}px`;
       popup.style.width = `${width}px`;
       const result = popupPosition(rect, { width: window.innerWidth, height: window.innerHeight }, {
-        width, height: popup.scrollHeight + popup.offsetHeight - popup.clientHeight, align
+        width, height: popup.scrollHeight + popup.offsetHeight - popup.clientHeight, align, heightLimit: maxPopupHeight
       });
       popup.style.left = `${result.left}px`;
       popup.style.top = `${result.top}px`;
