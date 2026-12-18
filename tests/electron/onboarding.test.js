@@ -843,3 +843,25 @@ test('onboarding aligns glass opacity with the main app and exposes Accent Blur 
   const winState = winHandlers.get('onboarding:get-state')({ sender: winWin.webContents });
   assert.equal(winState.resolvedAppearance.glassOpacity, 0);
 });
+
+test('onboarding reuses shared selectControl and overlayScrollbar for language and currency menus', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/index.html'), 'utf8');
+  assert.match(html, /<script src="\.\.\/selectControl\.js"><\/script>/);
+  assert.match(html, /<script src="\.\.\/overlayScrollbar\.js" data-surfaces="onboarding"><\/script>/);
+  assert.match(html, /<select id="langSelect"/);
+  assert.match(html, /<select id="currencySelect"/);
+  assert.doesNotMatch(html, /id="langMoreMenu"|id="currencyMenu"/);
+
+  const onboardingJs = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.js'), 'utf8');
+  assert.match(onboardingJs, /selectControlApi\.enhance\(els\.langSelect/);
+  assert.match(onboardingJs, /selectControlApi\.enhance\(els\.currencySelect/);
+  assert.match(onboardingJs, /maxPopupHeight:\s*224/);
+
+  const onboardingCss = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.css'), 'utf8');
+  assert.match(onboardingCss, /\.select-control-popup\s*\{/);
+  assert.match(onboardingCss, /html\.native-liquid-glass \.select-control-popup\s*\{/);
+  assert.match(onboardingCss, /\.tm-overlay-scrollbar-layer\s*\{/);
+
+  const overlayScrollbar = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/overlayScrollbar.js'), 'utf8');
+  assert.match(overlayScrollbar, /onboarding:\s*SELECTS/);
+});

@@ -7,20 +7,12 @@
   const themePresets = window.TokenMonitorThemePresets;
   const glassRendering = window.TokenMonitorGlassRendering;
   const compactTokens = window.TokenMonitorCompactTokens;
+  const selectControlApi = window.TokenMonitorSelectControl;
 
   if (!api || !i18n || !themePresets) return;
 
   const MAX_VISIBLE_BENTO_CARDS = 12;
   const MAX_ARRIVAL_ICONS = 7;
-  const LOCALE_DISPLAY_LABELS = {
-    'zh-TW': '繁體中文',
-    'zh-CN': '简体中文',
-    en: 'English',
-    ja: '日本語',
-    ko: '한국어',
-    'pt-BR': 'Português',
-    es: 'Español'
-  };
 
   const MATERIAL_LABEL_KEYS = {
     'liquid-glass': 'onboarding.look.materialLiquidGlass',
@@ -34,10 +26,7 @@
 
   const els = {
     stage: document.getElementById('onboardingStage'),
-    langMoreButton: document.getElementById('langMoreButton'),
-    langMoreLabel: document.getElementById('langMoreLabel'),
-    langMoreMenu: document.getElementById('langMoreMenu'),
-    langMenuItems: Array.from(document.querySelectorAll('.lang-menu-item[data-lang]')),
+    langSelect: document.getElementById('langSelect'),
     stepPanels: Array.from(document.querySelectorAll('[data-step-panel]')),
     stepDots: Array.from(document.querySelectorAll('.step-dot[data-goto-step]')),
     arrivalToolStrip: document.getElementById('arrivalToolStrip'),
@@ -67,9 +56,7 @@
     appearanceOptions: Array.from(document.querySelectorAll('[data-appearance]')),
     accentSwatches: document.getElementById('accentSwatches'),
     collectionModeOptions: Array.from(document.querySelectorAll('[data-collection-mode]')),
-    currencyButton: document.getElementById('currencyButton'),
-    currencyButtonLabel: document.getElementById('currencyButtonLabel'),
-    currencyMenu: document.getElementById('currencyMenu'),
+    currencySelect: document.getElementById('currencySelect'),
     toggleStartAtLogin: document.getElementById('toggleStartAtLogin'),
     backButton: document.getElementById('backButton'),
     skipButton: document.getElementById('skipButton'),
@@ -187,47 +174,46 @@
     }
   }
 
+  let langSelectControl = null;
+  let currencySelectControl = null;
+
+  function ensureSelectControls() {
+    if (!selectControlApi?.enhance) return;
+    if (els.langSelect && !langSelectControl) {
+      langSelectControl = selectControlApi.enhance(els.langSelect, {
+        searchable: false,
+        align: 'end',
+        minPopupWidth: 164,
+        getOptionMeta: (option) => ({ annotation: option.value })
+      });
+    }
+    if (els.currencySelect && !currencySelectControl) {
+      currencySelectControl = selectControlApi.enhance(els.currencySelect, {
+        searchable: false,
+        align: 'end',
+        minPopupWidth: 204,
+        maxPopupHeight: 224
+      });
+    }
+  }
+
   function updateLanguageUi() {
     const effectiveLocale = i18n.resolveLocale(state.selection.language, navigator.languages || [navigator.language]);
     state.locale = effectiveLocale;
     i18n.applyTranslations(document, effectiveLocale, state.platform);
 
-    if (els.langMoreLabel) {
-      els.langMoreLabel.textContent = LOCALE_DISPLAY_LABELS[effectiveLocale] || 'English';
-    }
-    for (const item of els.langMenuItems) {
-      const active = item.dataset.lang === effectiveLocale;
-      item.classList.toggle('active', active);
-      item.setAttribute('aria-checked', active ? 'true' : 'false');
+    if (els.langSelect) {
+      els.langSelect.value = effectiveLocale;
     }
 
     syncNotchLabel();
     renderMaterialPickers();
     renderCurrencyMenu();
+    ensureSelectControls();
+    langSelectControl?.sync();
+    currencySelectControl?.sync();
     renderDiscovery(false);
     updateFooterButtons();
-  }
-
-  function closeLangMenu({ restoreFocus = false } = {}) {
-    const wasOpen = !els.langMoreMenu?.classList.contains('hidden');
-    els.langMoreMenu?.classList.add('hidden');
-    els.langMoreButton?.setAttribute('aria-expanded', 'false');
-    if (restoreFocus && wasOpen) els.langMoreButton?.focus();
-  }
-
-  function closeCurrencyMenu({ restoreFocus = false } = {}) {
-    const wasOpen = !els.currencyMenu?.classList.contains('hidden');
-    els.currencyMenu?.classList.add('hidden');
-    els.currencyButton?.setAttribute('aria-expanded', 'false');
-    if (restoreFocus && wasOpen) els.currencyButton?.focus();
-  }
-
-  function focusActiveMenuItem(menuEl) {
-    if (!menuEl) return;
-    const activeItem = menuEl.querySelector('[aria-checked="true"]') || menuEl.querySelector('[role="menuitemradio"]');
-    if (activeItem && typeof activeItem.focus === 'function') {
-      activeItem.focus();
-    }
   }
 
   function renderCurrencyMenu() {
@@ -238,47 +224,22 @@
       ? currencyApi.normalizeCurrency(state.selection.currency)
       : (state.selection.currency || 'USD');
     state.selection.currency = current;
+    if (!els.currencySelect) return;
 
-    if (els.currencyButtonLabel) {
-      const symbol = currencyApi?.CURRENCY_RATES?.[current]?.symbol?.trim() || '';
-      els.currencyButtonLabel.textContent = symbol && symbol !== current ? `${current} · ${symbol}` : current;
-    }
-    if (!els.currencyMenu) return;
-
-    els.currencyMenu.textContent = '';
+    els.currencySelect.textContent = '';
     for (const code of codes) {
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'currency-menu-item';
-      item.setAttribute('role', 'menuitemradio');
-      const active = code === current;
-      item.classList.toggle('active', active);
-      item.setAttribute('aria-checked', active ? 'true' : 'false');
-      item.dataset.currency = code;
-
-      const label = document.createElement('span');
-      label.className = 'currency-menu-item-label';
-      label.textContent = t(`settings.currency.${code.toLowerCase()}`);
-
-      const check = document.createElement('span');
-      check.className = 'lang-menu-check';
-      check.setAttribute('aria-hidden', 'true');
-      check.textContent = '✓';
-
-      item.append(label, check);
-      item.addEventListener('click', (event) => {
-        event.stopPropagation();
-        state.selection.currency = code;
-        closeCurrencyMenu({ restoreFocus: true });
-        renderCurrencyMenu();
-      });
-      els.currencyMenu.appendChild(item);
+      const option = document.createElement('option');
+      option.value = code;
+      option.textContent = t(`settings.currency.${code.toLowerCase()}`);
+      option.selected = code === current;
+      els.currencySelect.appendChild(option);
     }
+    els.currencySelect.value = current;
+    currencySelectControl?.sync();
   }
 
-  function selectLanguage(lang, { restoreFocus = false } = {}) {
+  function selectLanguage(lang) {
     state.selection.language = lang;
-    closeLangMenu({ restoreFocus });
     updateLanguageUi();
     void api.setLanguage(lang);
   }
@@ -711,8 +672,8 @@
   function goToStep(nextStep) {
     const clamped = Math.max(0, Math.min(3, Number(nextStep) || 0));
     if (clamped === state.step) return;
-    closeLangMenu();
-    closeCurrencyMenu();
+    langSelectControl?.close();
+    currencySelectControl?.close();
     state.step = clamped;
     els.stage?.setAttribute('data-step', String(clamped));
 
@@ -786,43 +747,21 @@
     dot.addEventListener('click', () => goToStep(Number(dot.dataset.gotoStep)));
   }
 
-  els.langMoreButton?.addEventListener('click', (event) => {
-    event.stopPropagation();
-    closeCurrencyMenu();
-    const willOpen = els.langMoreMenu?.classList.contains('hidden');
-    els.langMoreMenu?.classList.toggle('hidden', !willOpen);
-    els.langMoreButton?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-    if (willOpen) focusActiveMenuItem(els.langMoreMenu);
+  els.langSelect?.addEventListener('change', () => {
+    if (els.langSelect.value) selectLanguage(els.langSelect.value);
   });
 
-  els.currencyButton?.addEventListener('click', (event) => {
-    event.stopPropagation();
-    closeLangMenu();
-    const willOpen = els.currencyMenu?.classList.contains('hidden');
-    els.currencyMenu?.classList.toggle('hidden', !willOpen);
-    els.currencyButton?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-    if (willOpen) focusActiveMenuItem(els.currencyMenu);
+  els.currencySelect?.addEventListener('change', () => {
+    const next = currencyApi?.normalizeCurrency
+      ? currencyApi.normalizeCurrency(els.currencySelect.value)
+      : els.currencySelect.value;
+    if (next) state.selection.currency = next;
   });
 
-  for (const item of els.langMenuItems) {
-    item.addEventListener('click', (event) => {
-      event.stopPropagation();
-      if (item.dataset.lang) selectLanguage(item.dataset.lang, { restoreFocus: true });
-    });
-  }
-
-  document.addEventListener('click', (event) => {
-    if (!els.langMoreMenu?.classList.contains('hidden')
-      && !els.langMoreMenu.contains(event.target)
-      && !els.langMoreButton?.contains(event.target)) {
-      closeLangMenu();
-    }
-    if (!els.currencyMenu?.classList.contains('hidden')
-      && !els.currencyMenu.contains(event.target)
-      && !els.currencyButton?.contains(event.target)) {
-      closeCurrencyMenu();
-    }
-  });
+  window.addEventListener('unload', () => {
+    langSelectControl?.destroy();
+    currencySelectControl?.destroy();
+  }, { once: true });
 
   for (const card of els.presenceCards) {
     card.addEventListener('click', () => {
@@ -860,54 +799,13 @@
     document.documentElement.classList.remove('using-keyboard');
   }, true);
 
-  function activeOpenMenu() {
-    if (!els.currencyMenu?.classList.contains('hidden')) {
-      return { menu: els.currencyMenu, close: () => closeCurrencyMenu({ restoreFocus: true }) };
-    }
-    if (!els.langMoreMenu?.classList.contains('hidden')) {
-      return { menu: els.langMoreMenu, close: () => closeLangMenu({ restoreFocus: true }) };
-    }
-    return null;
-  }
-
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Tab' || event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       document.documentElement.classList.add('using-keyboard');
     }
-    if (state.exiting) return;
-
-    const openMenu = activeOpenMenu();
-    if (openMenu) {
-      const items = Array.from(openMenu.menu.querySelectorAll('[role="menuitemradio"]'));
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        openMenu.close();
-        return;
-      }
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
-        event.preventDefault();
-        if (items.length === 0) return;
-        const currentIndex = items.indexOf(document.activeElement);
-        let nextIndex = 0;
-        if (event.key === 'ArrowDown') nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0;
-        else if (event.key === 'ArrowUp') nextIndex = currentIndex >= 0 ? (currentIndex - 1 + items.length) % items.length : items.length - 1;
-        else if (event.key === 'Home') nextIndex = 0;
-        else if (event.key === 'End') nextIndex = items.length - 1;
-        items[nextIndex]?.focus();
-        return;
-      }
-      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        event.preventDefault();
-        return;
-      }
-      if (event.key === 'Enter' || event.key === ' ') {
-        if (items.includes(document.activeElement)) {
-          event.preventDefault();
-          document.activeElement.click();
-        }
-        return;
-      }
-    }
+    if (state.exiting || event.defaultPrevented) return;
+    if (document.querySelector('.select-control-popup:popover-open')) return;
+    if (document.activeElement?.matches?.('input, textarea, select')) return;
 
     if (event.key === 'Escape') {
       event.preventDefault();
