@@ -2276,7 +2276,7 @@ function syncDashboardWindowsBackdrop(win, source = settings) {
   syncWindowsBackdrop(win, { enabled: nativeBlurEnabled(effective), mode: effective.windowsBackdrop });
 }
 
-function nativeMaterialOptions(source = settings, dashboard = false) {
+function nativeMaterialOptions(source = (typeof settingsWithOnboardingPreview === 'function' ? settingsWithOnboardingPreview() : settings), dashboard = false) {
   if (dashboard) source = dashboardMaterialSettings(source);
   const colorScheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
   const palette = themePalette(source, themePaletteKey(source, colorScheme));
@@ -2377,16 +2377,33 @@ function getOnboardingWslInstalled() {
   return cachedOnboardingWslInstalled;
 }
 
+function normalizeOnboardingStatsRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  if (record.periods && typeof record.periods === 'object') return record;
+  if (record.today || record.month || record.allTime || record.limits) {
+    return {
+      periods: {
+        today: record.today,
+        month: record.month,
+        allTime: record.allTime
+      },
+      limits: record.limits,
+      nativeRangesPending: record.nativeRangesPending
+    };
+  }
+  return record;
+}
+
 function selectLocalOnboardingStats(stats) {
-  if (lastCollectedDevice) return lastCollectedDevice;
-  if (localStats) return localStats;
+  if (lastCollectedDevice) return normalizeOnboardingStatsRecord(lastCollectedDevice);
+  if (localStats) return normalizeOnboardingStatsRecord(localStats);
   if (!stats || typeof stats !== 'object') return null;
   if (Array.isArray(stats.devices) && stats.devices.length > 1) {
     const localId = settings?.deviceId;
     const matched = localId ? stats.devices.find((entry) => entry?.deviceId === localId) : null;
-    return matched || null;
+    return normalizeOnboardingStatsRecord(matched);
   }
-  return stats;
+  return normalizeOnboardingStatsRecord(stats);
 }
 
 function classifyOnboardingScanPhase(stats, reason) {
@@ -4591,7 +4608,8 @@ let notchController = null;
 let dockAppearancePreview = null;
 
 function dockAppearanceSettings() {
-  return dockAppearancePreview ? { ...settings, ...dockAppearancePreview } : settings;
+  const base = typeof settingsWithOnboardingPreview === 'function' ? settingsWithOnboardingPreview() : settings;
+  return dockAppearancePreview ? { ...base, ...dockAppearancePreview } : base;
 }
 
 function previewDockAppearance(patch) {
@@ -4668,7 +4686,7 @@ function ensureNotchController() {
     preloadPath: path.join(__dirname, 'notch', 'preload.js'),
     getSettings: () => dockAppearanceSettings(),
     onCapabilitiesChanged: (value) => sendMainWindowEvent('topNotch:capabilities', value, () => notchController?.getCapabilities() === value),
-    nativeGlass: () => nativeBlurEnabled(),
+    nativeGlass: () => nativeBlurEnabled(dockAppearanceSettings()),
     getSystemColorScheme: () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
     liquidGlass: () => {
       const options = nativeMaterialOptions();
@@ -5181,8 +5199,8 @@ function ensureEdgeDockController() {
     platform: process.platform,
     rendererDir: path.join(__dirname, 'renderer'),
     preloadPath: path.join(__dirname, 'edgeDock', 'preload.js'),
-    getSettings: () => settings,
-    nativeGlass: () => nativeBlurEnabled(),
+    getSettings: () => (typeof settingsWithOnboardingPreview === 'function' ? settingsWithOnboardingPreview() : settings),
+    nativeGlass: () => nativeBlurEnabled(typeof settingsWithOnboardingPreview === 'function' ? settingsWithOnboardingPreview() : settings),
     getSystemColorScheme: () => nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
     // The dock follows the widget's glass style unless it has its own; the
     // controller decides whether there is material at all. Reduce Transparency
@@ -8619,14 +8637,21 @@ app.whenReady().then(() => {
           onboardingDeferredInitialReveal = false;
         }
       },
-      onCancel: ({ mode: cancelMode, language }) => {
+      onCancel: ({ mode: cancelMode, language, nativeClose }) => {
         clearOnboardingPreviewOverrides({ resync: true });
         if (cancelMode === 'first-launch') {
-          applySettingsPatch({
-            onboardingCompleted: true,
-            onboardingVersion: ONBOARDING_VERSION,
-            ...(language ? { language } : {})
-          });
+          try {
+            applySettingsPatch({
+              onboardingCompleted: true,
+              onboardingVersion: ONBOARDING_VERSION,
+              ...(language ? { language } : {})
+            });
+          } catch (error) {
+            if (nativeClose) {
+              revealMainWindowAfterOnboarding();
+            }
+            throw error;
+          }
           revealMainWindowAfterOnboarding();
         } else if (onboardingDeferredInitialReveal) {
           revealMainWindowAfterOnboarding();

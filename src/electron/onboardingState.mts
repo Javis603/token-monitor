@@ -336,19 +336,24 @@ interface StatsLike {
     month?: PeriodBucket;
     allTime?: PeriodBucket;
   };
+  today?: PeriodBucket;
+  month?: PeriodBucket;
+  allTime?: PeriodBucket;
   limits?: {
     providers?: LimitProviderRowLike[];
   };
 }
 
 /**
- * Extracts a live-discovery summary for Step 1 from a Token Monitor stats snapshot.
+ * Extracts a live-discovery summary for Step 1 from either an aggregated stats
+ * snapshot (`{ periods: { today, month, allTime }, limits }`) or a raw local
+ * device record (`{ today, month, allTime, limits }`).
  */
 export function extractDiscoveredTools(
   stats: StatsLike | null | undefined,
   meta: { scanPhase?: OnboardingScanPhase; wslActive?: boolean; wslInstalled?: boolean } = {}
 ): DiscoverySnapshot {
-  const periods = stats?.periods || {};
+  const periods = stats?.periods || stats || {};
   const todayClients = periods.today?.clients || {};
   const monthClients = periods.month?.clients || {};
   const allTimeClients = periods.allTime?.clients || {};
@@ -697,8 +702,9 @@ export function buildOnboardingCompletionPatch(
   const edgeDock = edgeDockSupported && presence.edgeDock === true;
   let mainWidget = presence.mainWidget !== false;
 
-  // Never leave the user with zero visible entry points.
-  if (!mainWidget && !tray && !notch && !edgeDock) {
+  // Hiding the main window is persisted via `trayMode`, which requires the
+  // menu bar / tray icon to stay enabled so the user can always reopen settings.
+  if (!mainWidget && !tray) {
     mainWidget = true;
   }
 

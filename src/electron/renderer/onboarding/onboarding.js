@@ -562,11 +562,12 @@
     if (key === 'edgeDock' && !state.edgeDockSupported) return;
     if (key === 'notch' && state.platform !== 'darwin') return;
     const next = { ...state.selection.presence, [key]: !state.selection.presence[key] };
-    const availableKeys = ['mainWidget', 'tray'];
-    if (state.platform === 'darwin') availableKeys.push('notch');
-    if (state.edgeDockSupported) availableKeys.push('edgeDock');
-    const anyActive = availableKeys.some((item) => next[item] === true);
-    if (!anyActive) return;
+    // Hiding the main window maps to tray-only mode, which requires the menu bar / tray icon.
+    if (!next.mainWidget && !next.tray) {
+      if (key === 'mainWidget') next.tray = true;
+      else if (key === 'tray') next.mainWidget = true;
+      else next.mainWidget = true;
+    }
     state.selection.presence = next;
     syncPresenceCards();
     void api.previewPresence(next);

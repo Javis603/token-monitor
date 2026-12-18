@@ -564,6 +564,17 @@ test('extractDiscoveredTools aligns per-tool totals with calendar month without 
     }
   }, { scanPhase: 'complete' });
   assert.equal(zeroMonth.totalTokens30d, 0);
+
+  // Raw device records from startLocalCollector store today/month/allTime at the top level.
+  const rawDevice = extractDiscoveredTools({
+    today: { clients: { codex: 500 }, totalTokens: 500 },
+    month: { clients: { codex: 12000, cursor: 3000 }, totalTokens: 15000 },
+    allTime: { clients: { codex: 80000, cursor: 9000 }, totalTokens: 89000 }
+  }, { scanPhase: 'complete' });
+  assert.equal(rawDevice.totalTokens30d, 15000);
+  assert.equal(rawDevice.tools.length, 2);
+  assert.equal(rawDevice.tools[0].clientId, 'codex');
+  assert.equal(rawDevice.tools[0].tokens, 12000);
 });
 
 test('buildOnboardingCompletionPatch excludes unsupported Edge Dock on Linux and preserves untouched replay appearance', () => {
@@ -581,6 +592,22 @@ test('buildOnboardingCompletionPatch excludes unsupported Edge Dock on Linux and
   );
   assert.equal(linuxResult.showMainWindowAfterExit, true);
   assert.equal('edgeDockEnabled' in linuxResult.patch, false);
+
+  const notchOnlyResult = buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: false, notch: true, edgeDock: false, tray: false },
+      material: 'liquid-glass',
+      appearance: 'dark',
+      accentId: 'monochrome',
+      startAtLogin: false
+    },
+    {},
+    { platform: 'darwin', edgeDockSupported: true, liquidGlassSupported: true, loginItemSupported: false, systemDark: true }
+  );
+  assert.equal(notchOnlyResult.showMainWindowAfterExit, true);
+  assert.equal(notchOnlyResult.patch.trayMode, false);
+  assert.equal(notchOnlyResult.patch.notchEnabled, true);
 
   const untouchedReplay = buildOnboardingCompletionPatch(
     {

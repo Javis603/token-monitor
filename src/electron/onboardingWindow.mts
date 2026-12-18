@@ -103,7 +103,7 @@ export interface OnboardingControllerDeps {
     selection: OnboardingSelection,
     context: { mode: OnboardingMode; platform: string; liquidGlassSupported: boolean; systemDark: boolean }
   ) => unknown;
-  onCancel?: (context: { mode: OnboardingMode; language: string | null }) => unknown;
+  onCancel?: (context: { mode: OnboardingMode; language: string | null; nativeClose?: boolean }) => unknown;
 }
 
 export function createOnboardingController(deps: OnboardingControllerDeps) {
@@ -339,6 +339,7 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
     completed = false;
     canceledOrClosed = false;
     latestLanguage = null;
+    lastDiscovery = null;
 
     const initialSelection = deriveInitialOnboardingSelection(getSettings() || {}, {
       mode,
@@ -418,7 +419,7 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
       if (win === currentWin) win = null;
       if (!completed && !canceledOrClosed) {
         canceledOrClosed = true;
-        Promise.resolve(onCancel({ mode, language: latestLanguage })).catch((error: unknown) => {
+        Promise.resolve().then(() => onCancel({ mode, language: latestLanguage, nativeClose: true })).catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
           console.warn(`[onboarding] cancel rollback failed: ${message}`);
         });
@@ -432,7 +433,7 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         console.warn(`[onboarding] failed to load onboarding UI: ${message}`);
-        reveal();
+        if (!currentWin.isDestroyed()) currentWin.close();
       });
 
     return currentWin;
