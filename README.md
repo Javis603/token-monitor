@@ -378,6 +378,8 @@ Pick ONE multi-device sync backend for your devices (and any headless agents). O
 
 In the widget on one always-on machine, open Settings → Multi-device Sync and pick **Host hub on this device**. The widget generates a random secret and lists the LAN URLs other devices can connect to (Tailscale or ZeroTier addresses appear here too). On every other device, pick **Connect to a hub** and paste the URL + secret.
 
+For HTTPS pairing, run a reverse proxy on the same computer with a certificate trusted by the connecting devices. Forward requests and the stats stream to `http://127.0.0.1:<Hub port>`. Enter the proxy’s HTTPS address in Host settings and save. The built-in Hub binds to loopback and lists the HTTPS address for pairing. If the shared secret was previously used over LAN HTTP, regenerate it and reconnect your devices with the new secret.
+
 The hub runs while Token Monitor is running — quitting (not just closing the window) stops it for all connected devices.
 
 #### Option B — Self-hosted Node hub (always-on headless machine)

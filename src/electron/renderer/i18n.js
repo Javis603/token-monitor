@@ -21,6 +21,9 @@
   // renderer process. Build only the dictionaries actually read in this one.
   const dictionaries = {
     en: () => ({
+      "settings.sync.httpsHubUrl": "HTTPS address (optional)",
+      "settings.sync.httpsHubNote": "Enter the HTTPS address of a reverse proxy on this computer. Forward it to the Hub’s local port. Leave this blank for direct LAN access.",
+      "settings.sync.listeningLoopback": "Hub listening locally on port {port}",
       "settings.general.onboardingTitle": "First-launch walkthrough",
       "settings.general.replayOnboarding": "Replay setup",
       "onboarding.stepsAria": "Setup steps",
@@ -3009,6 +3012,9 @@
       'sortMostTokens': '↕ Most tokens'
     }),
     'zh-TW': () => ({
+      "settings.sync.httpsHubUrl": "HTTPS 位址（選填）",
+      "settings.sync.httpsHubNote": "輸入這部電腦上反向代理的 HTTPS 位址，並將代理轉送至 Hub 的本機連接埠。留空可直接透過區域網路連線。",
+      "settings.sync.listeningLoopback": "Hub 在本機連接埠 {port} 監聽",
       "settings.general.onboardingTitle": "首次啟動引導",
       "settings.general.replayOnboarding": "重新啟動引導",
       "onboarding.stepsAria": "設定步驟",
@@ -5997,6 +6003,9 @@
       'sortMostTokens': '↕ Token 最多'
     }),
     'zh-CN': () => ({
+      "settings.sync.httpsHubUrl": "HTTPS 地址（选填）",
+      "settings.sync.httpsHubNote": "输入此电脑上反向代理的 HTTPS 地址，并将代理转发到 Hub 的本机端口。留空可通过局域网直接连接。",
+      "settings.sync.listeningLoopback": "Hub 正在本机端口 {port} 监听",
       "settings.general.onboardingTitle": "首次启动引导",
       "settings.general.replayOnboarding": "重新启动引导",
       "onboarding.stepsAria": "设置步骤",
@@ -8985,6 +8994,9 @@
       'sortMostTokens': '↕ Token 最多'
     }),
     ko: () => ({
+      "settings.sync.httpsHubUrl": "HTTPS 주소(선택 사항)",
+      "settings.sync.httpsHubNote": "이 컴퓨터에서 실행하는 역방향 프록시의 HTTPS 주소를 입력하고 Hub의 로컬 포트로 전달하세요. LAN으로 직접 연결하려면 비워 두세요.",
+      "settings.sync.listeningLoopback": "Hub가 로컬 포트 {port}에서 수신 중",
       "settings.general.onboardingTitle": "처음 실행 가이드",
       "settings.general.replayOnboarding": "설정 다시 보기",
       "onboarding.stepsAria": "설정 단계",
@@ -11973,6 +11985,9 @@
       'views.trends': '추이',
     }),
     ja: () => ({
+      "settings.sync.httpsHubUrl": "HTTPS アドレス（任意）",
+      "settings.sync.httpsHubNote": "このコンピューター上のリバースプロキシの HTTPS アドレスを入力し、Hub のローカルポートへ転送してください。LAN から直接接続する場合は空欄にします。",
+      "settings.sync.listeningLoopback": "Hub はローカルポート {port} で待ち受けています",
       "settings.general.onboardingTitle": "初回セットアップガイド",
       "settings.general.replayOnboarding": "ガイドを再表示",
       "onboarding.stepsAria": "セットアップ手順",
@@ -14961,6 +14976,9 @@
       'views.trends': 'トレンド',
     }),
     es: () => ({
+      "settings.sync.httpsHubUrl": "Dirección HTTPS (opcional)",
+      "settings.sync.httpsHubNote": "Introduce la dirección HTTPS de un proxy inverso en este equipo y reenvía el tráfico al puerto local del Hub. Déjala en blanco para el acceso directo por LAN.",
+      "settings.sync.listeningLoopback": "Hub a la escucha en el puerto local {port}",
       "settings.general.onboardingTitle": "Guía de primer inicio",
       "settings.general.replayOnboarding": "Repetir configuración",
       "onboarding.stepsAria": "Pasos de configuración",
@@ -17944,6 +17962,9 @@
       "sortMostTokens": "↕ Más tokens"
     }),
     'pt-BR': () => ({
+      "settings.sync.httpsHubUrl": "Endereço HTTPS (opcional)",
+      "settings.sync.httpsHubNote": "Informe o endereço HTTPS de um proxy reverso neste computador e encaminhe o tráfego para a porta local do Hub. Deixe em branco para acesso direto pela rede local.",
+      "settings.sync.listeningLoopback": "Hub ouvindo na porta local {port}",
       "settings.general.onboardingTitle": "Guia de primeiro acesso",
       "settings.general.replayOnboarding": "Rever configuração",
       "onboarding.stepsAria": "Etapas de configuração",
