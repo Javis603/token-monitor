@@ -20,11 +20,6 @@ function reading(input) {
     values[key] = n ?? null;
   }
   if (!values.total || values.ram == null || values.ram > values.total) return null;
-  // Pressure levels are optional; a level this version does not know is dropped.
-  for (const key of ['cpuPressure','ramPressure']) {
-    const level = obj[key];
-    if (level === 0 || level === 1 || level === 2) values[key] = level;
-  }
   return { deviceId, ...values };
 }
 

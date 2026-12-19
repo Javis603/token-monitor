@@ -1,10 +1,9 @@
 // @ts-check
 'use strict';
 const os = require('node:os');
-const { createPressure } = require('./pressure');
 /** @typedef {{rx?:number,tx?:number,read?:number,write?:number,cpu?:number,gpu?:number}} Counts */
 /** @typedef {{id:string,busy?:number,dedicated?:number,shared?:number,total?:number}} Gpu */
-/** @typedef {Counts & {ram?:number,gpu?:number,gpus?:Gpu[],rates?:Counts,pressure?:import('./pressure').Signals}} Raw */
+/** @typedef {Counts & {ram?:number,gpu?:number,gpus?:Gpu[],rates?:Counts}} Raw */
 /** @typedef {Raw & {pid:number,start?:number,ppid?:number,name?:string,gpuTime?:number}} Task */
 /** @typedef {{counters:()=>Raw, io?:()=>Raw, processes?:()=>Task[],label?:(pid:number)=>string,close?:()=>void,stopRanking?:()=>void}} Source */
 /** @param {number|undefined} n @param {number|undefined} before @param {number} ms */
@@ -31,7 +30,6 @@ function createSampler(source = platform()) {
   /** @type {Map<number,Task>} */
   let tasks = new Map();
   let busy = NaN, idle = NaN;
-  const pressure = createPressure();
   /** @type {{gpu?:number,gpus?:Gpu[],read?:number|null,write?:number|null}} */
   let io = {};
   function sample(now = performance.now()) {
@@ -53,8 +51,7 @@ function createSampler(source = platform()) {
     const ram = c.ram ?? total-os.freemem();
     const row = { cpu, total, ram:Math.min(total,Math.max(0,ram)),
       rx:c.rates?.rx ?? rate(c.rx,previous.rx,ms), tx:c.rates?.tx ?? rate(c.tx,previous.tx,ms),
-      gpu:c.gpu ?? io.gpu ?? null, ...(c.gpus || io.gpus ? {gpus:c.gpus || io.gpus} : {}), read:c.rates?.read ?? io.read ?? null, write:c.rates?.write ?? io.write ?? null,
-      ...pressure(c.pressure || {}, cpu, now) };
+      gpu:c.gpu ?? io.gpu ?? null, ...(c.gpus || io.gpus ? {gpus:c.gpus || io.gpus} : {}), read:c.rates?.read ?? io.read ?? null, write:c.rates?.write ?? io.write ?? null };
     previous = c; last = now;
     return row;
   }

@@ -10,7 +10,6 @@ function mac() {
   const cf = ffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
   const sysctl = lib.func('int sysctl(int*, uint, void*, size_t*, void*, size_t)');
   const vm = lib.func('int host_statistics64(uint, int, void*, uint*)');
-  const byName = lib.func('int sysctlbyname(const char*, _Out_ int*, _Inout_ size_t*, void*, size_t)');
   const host = lib.func('uint mach_host_self()')();
   const page = lib.func('int getpagesize()')();
   const list = lib.func('int proc_listallpids(void*, int)');
@@ -68,14 +67,7 @@ function mac() {
   }
   const mib = new Int32Array([4, 17, 0, 0, 6, 0]); // NET_RT_IFLIST2
   let buf = Buffer.alloc(65536);
-  // 1 normal, 2 warning, 4 critical, as Activity Monitor's Memory Pressure graph.
-  function memoryLevel() {
-    const level = [0], size = [4];
-    if (byName('kern.memorystatus_vm_pressure_level', level, size, null, 0)) return undefined;
-    return level[0] >= 4 ? 2 : level[0] >= 2 ? 1 : 0;
-  }
   function counters() {
-    const pressure = { memoryLevel: memoryLevel() };
     const info = new Uint32Array(104);
     const count = new Uint32Array([info.length]);
     const ram = vm(host, 4, info, count) || count[0] < 36 ? undefined
@@ -83,7 +75,7 @@ function mac() {
     const size = new BigUint64Array([BigInt(buf.length)]);
     if (sysctl(mib, 6, buf, size, null, 0)) {
       if (buf.length < 1048576) buf = Buffer.alloc(buf.length * 2);
-      return { ram, pressure };
+      return { ram };
     }
     let rx = 0, tx = 0;
     for (let i = 0; i + 4 <= Number(size[0]);) {
@@ -96,7 +88,7 @@ function mac() {
       }
       i += len;
     }
-    return { ram, rx, tx, pressure };
+    return { ram, rx, tx };
   }
   // GPU time per process, as Activity Monitor and Stats read it: each Metal
   // client of an accelerator names its creating PID and accumulates GPU time.

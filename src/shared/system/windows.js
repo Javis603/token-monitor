@@ -58,24 +58,6 @@ function windows() {
   const meters = pdhQuery(['\\Network Interface(*)\\Bytes Received/sec','\\Network Interface(*)\\Bytes Sent/sec',
     '\\PhysicalDisk(_Total)\\Disk Read Bytes/sec','\\PhysicalDisk(_Total)\\Disk Write Bytes/sec',
     '\\GPU Engine(*)\\Utilization Percentage','\\GPU Adapter Memory(*)\\Dedicated Usage','\\GPU Adapter Memory(*)\\Shared Usage']);
-  // The System object counts every process and thread to answer any of its
-  // counters, 7–20 ms a read. Pressure asks for the ready queue only while the
-  // CPUs are busy, and it is read at most every 5 s, as often as the kernel
-  // updates a Unix load average; pressure averages it over a minute.
-  const queueQuery = pdhQuery(['\\System\\Processor Queue Length']);
-  let queueAt = -Infinity;
-  function queue() {
-    const now = performance.now();
-    if (now-queueAt < 5000) return undefined;
-    queueAt = now;
-    return sum(queueQuery.sample()[0]);
-  }
-  // Signalled when the memory manager reports low available memory, the
-  // condition behind Windows' own low-memory warning.
-  const kernel = require('koffi').load('kernel32.dll');
-  const lowMemory = kernel.func('void* CreateMemoryResourceNotification(int)')(0);
-  const queryLow = kernel.func('bool QueryMemoryResourceNotification(void*, _Out_ int*)');
-  const closeHandle = kernel.func('bool CloseHandle(void*)');
   /** @type {ReturnType<typeof processInformation> | undefined} */
   let ranking;
   /** @type {Map<number,number>} */
@@ -85,7 +67,6 @@ function windows() {
   return {
     counters() {
       const [rx,tx,r,w,g,dedicated,shared] = meters.sample();
-      const low = [0];
       // Like Task Manager: sum each engine across processes; an adapter is as
       // busy as its busiest engine. Instances are keyed by the adapter's LUID.
       const engines = new Map();
@@ -118,8 +99,7 @@ function windows() {
       // Memory counters alone leave utilization unknown, not idle.
       const busy = gpus.flatMap(gpu => gpu.busy === undefined ? [] : [gpu.busy]);
       return { rates: { rx:sum(rx), tx:sum(tx), read:sum(r), write:sum(w) },
-        gpu:busy.length ? Math.max(...busy) : undefined, gpus,
-        pressure: { queue, memoryLevel:lowMemory && queryLow(lowMemory, low) ? low[0] ? 2 : 0 : undefined } };
+        gpu:busy.length ? Math.max(...busy) : undefined, gpus };
     },
     processes() {
       ranking ??= processInformation();
@@ -132,7 +112,7 @@ function windows() {
         rates:{ gpu:gpuKnown ? processGpu.get(row.pid) ?? 0 : undefined } }));
     },
     stopRanking() { ranking = undefined; },
-    close() { meters.close(); queueQuery.close(); if (lowMemory) closeHandle(lowMemory); }
+    close() { meters.close(); }
   };
 }
 module.exports = { windows, parseProcessInformation };
