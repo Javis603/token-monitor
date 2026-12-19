@@ -32,11 +32,12 @@ test('presentation normalization refuses malformed, secret and oversized replace
   assert.deepEqual(normalize(value()), value());
   for (const input of [null, [], { unknown: { labels: {}, order: [] } },
     { deepseek: { labels: {}, order: [], token: 'secret' } },
-    { deepseek: { labels: { a: 'user@example.com' }, order: [] } },
+    { deepseek: { labels: { a: 'https://example.com' }, order: [] } },
     { deepseek: { labels: { a: 'a'.repeat(33) }, order: [] } },
     { deepseek: { labels: {}, order: Array.from({ length: 201 }, (_, i) => String(i)) } },
     { deepseek: { labels: Object.fromEntries(Array.from({ length: 201 }, (_, i) => [String(i), 'A'])), order: [] } }]) assert.throws(() => normalize(input));
   assert.deepEqual(normalize({ deepseek: { labels: { a: '' }, order: [] } }).deepseek.labels, { a: '' });
+  assert.deepEqual(normalize({ deepseek: { labels: { a: 'user@example.com' }, order: [] } }).deepseek.labels, { a: 'user@example.com' });
 });
 test('409 refetches and replays rename and move while preserving remote names', async () => {
   const f = fixture({ conflict: true });
@@ -76,6 +77,10 @@ test('stats marker refreshes incoming names and order using the local owner prec
   assert.equal(rows[1].accountDisplayName, 'Remote choice');
   assert.equal(accountName(slots[0], null, undefined, f.local().deepseek), 'Remote choice');
   assert.notEqual(accountName(slots[0], null, undefined, { labels: { a: '' } }), 'Old slot');
+  const emailNamed = { deepseek: { labels: { a: 'someone@example.com' }, order: [] } };
+  const row = { provider: 'deepseek', accountKey: 'a' };
+  assert.equal(applyAccountOrder([row], { deepseek: slots }, '', emailNamed)[0].accountDisplayName, 'someone@example.com');
+  assert.equal(applyAccountOrder([row], { deepseek: slots }, '', emailNamed, true)[0].accountDisplayName, 's***e@example.com');
 });
 
 test('stats without a presentation revision do not reread an already synchronized Hub', async () => {
