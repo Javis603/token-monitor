@@ -2,6 +2,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -26,7 +27,14 @@ async function loginWithAgy(signal, { env = process.env, spawnCli = spawn, timeo
     signal.throwIfAborted();
     await new Promise((resolve, reject) => {
       const child = spawnCli(command, ['login'], { cwd: home, env: isolated, stdio: 'ignore', windowsHide: true });
-      const stop = () => { child.kill('SIGKILL'); };
+      const stop = () => {
+        child.kill('SIGKILL');
+        // app.exit() does not wait for the promise finally block. Remove the
+        // isolated home synchronously so an immediate quit cannot leave a
+        // credential file behind. The async finally below remains for normal
+        // completion and retries any platform-specific cleanup.
+        try { fsSync.rmSync(home, { recursive: true, force: true }); } catch (_) {}
+      };
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
       signal.addEventListener('abort', stop, { once: true });

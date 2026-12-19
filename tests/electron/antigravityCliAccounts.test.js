@@ -304,3 +304,32 @@ test('agy cancellation, timeout and unsuccessful exit clean the temporary login 
     assert.equal(fs.existsSync(home), false);
   }
 });
+
+test('agy cancellation removes the temporary home before the child closes', async t => {
+  const { EventEmitter } = require('node:events');
+  const { loginWithAgy } = require('../../src/electron/providers/antigravity/cliLogin');
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-immediate-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  const controller = new AbortController();
+  let home;
+  let close;
+  let started;
+  const startedPromise = new Promise(resolve => { started = resolve; });
+  const pending = loginWithAgy(controller.signal, {
+    env: { PATH: bin },
+    spawnCli(_command, _args, { cwd }) {
+      home = cwd;
+      const child = new EventEmitter();
+      child.kill = () => {};
+      close = () => child.emit('close', null);
+      started();
+      return child;
+    }
+  });
+  await startedPromise;
+  controller.abort();
+  assert.equal(fs.existsSync(home), false);
+  close();
+  await assert.rejects(pending, { code: 'cancelled' });
+});
