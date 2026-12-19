@@ -1,7 +1,7 @@
 // @ts-check
 'use strict';
 const { LIMIT_PROVIDER_REGISTRY } = require('../../shared/limits/registry');
-const { normalizeLimitProvider } = require('../../shared/limits/core');
+const { normalizeAccountDisplayName } = require('../../shared/limits/core');
 const PROVIDERS = new Set(LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots || ['codex', 'cursor', 'opencode', 'mimo', 'thirdparty', 'grok', 'kiro', 'hermes'].includes(entry.id)).map(entry => entry.id));
 const MAX_ENTRIES = 200;
 /** @param {any} value */
@@ -13,7 +13,7 @@ function normalizeLabels(id, input) {
   // Normalize before bounding so invalid entries never take a place.
   return Object.fromEntries((object(input) ? Object.entries(input) : [])
     .filter(([key, label]) => validKey(key) && typeof label === 'string')
-    .map(([key, label]) => [key, normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || ''])
+    .map(([key, label]) => [key, normalizeAccountDisplayName(label)])
     .filter(([key, label]) => label || input[key] === '').slice(-MAX_ENTRIES));
 }
 /** @param {any} input @returns {Record<string, {labels: Record<string, string>, order: string[], planLabels?: Record<string, string>}>} */

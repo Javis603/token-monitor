@@ -109,7 +109,7 @@ test('account presentation whitespace labels normalize to explicit clears throug
     const written = nextSharedSyncDocument('limitAccountPresentation', emptySharedSyncDocument(), { baseRevision: 0, value });
     assert.deepEqual(written.value.deepseek.labels, { a: '' });
   }
-  for (const label of ['!!!', ' user@example.com ', ' https://example.com ']) {
+  for (const label of ['!!!', ' https://example.com ']) {
     assert.throws(() => normalizeSharedSyncValue('limitAccountPresentation', { deepseek: { labels: { a: label }, order: [] } }), { code: 'bad_request' });
   }
 });

@@ -310,6 +310,12 @@ test('withAccountDisplayNames applies limitAccountPresentation renames, alias ke
   assert.equal(decorated[2].accountDisplayName, 'Slot Label');
   assert.equal(decorated[3].accountDisplayName, 'Alibaba Global');
 
+  // A chosen name that is an email follows the email mask; other names do not.
+  const emailNamed = { ...settings, limitAccountPresentation: { antigravity: { labels: { 'ag:renamed': 'someone@gmail.com' } } } };
+  assert.equal(withAccountDisplayNames(rows.slice(0, 1), emailNamed, slotLists)[0].accountDisplayName, 'someone@gmail.com');
+  assert.equal(withAccountDisplayNames(rows.slice(0, 1), { ...emailNamed, maskLimitAccountEmails: true }, slotLists)[0].accountDisplayName, 's***e@gmail.com');
+  assert.equal(withAccountDisplayNames(rows.slice(0, 1), { ...settings, maskLimitAccountEmails: true }, slotLists)[0].accountDisplayName, 'Primary AG');
+
   // S1: exact current-key ownership beats another slot's reused alias, and an
   // account never borrows a shared rename through an alias currently owned by another slot.
   const aliasConflictSlots = {

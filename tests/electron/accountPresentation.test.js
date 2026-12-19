@@ -5,8 +5,8 @@ const { normalizeAccountPresentation } = require('../../src/electron/limits/acco
 const { createAccountSlotService } = require('../../src/electron/limits/accountSlotService');
 test('presentation settings boundary drops junk, bounds entries and uses slot label rules', () => {
   for (const junk of [null, [], true, 'secret']) assert.deepEqual(normalizeAccountPresentation(junk), {});
-  const result = normalizeAccountPresentation({ unknown: {}, qoder: { labels: { k: ' Work ', secret: {}, email: 'x@y.com', long: 'x'.repeat(33) }, order: ['k', 'k', null, {}, '', 'x'.repeat(257)], cookie: 'SECRET', values: { token: 'SECRET' } } });
-  assert.deepEqual(result, { qoder: { labels: { k: 'Work' }, order: ['k'] } });
+  const result = normalizeAccountPresentation({ unknown: {}, qoder: { labels: { k: ' Work ', secret: {}, email: 'x@y.com', link: 'https://example.com', long: 'x'.repeat(33) }, order: ['k', 'k', null, {}, '', 'x'.repeat(257)], cookie: 'SECRET', values: { token: 'SECRET' } } });
+  assert.deepEqual(result, { qoder: { labels: { k: 'Work', email: 'x@y.com' }, order: ['k'] } });
   const many = Array.from({ length: 250 }, (_, i) => `k${i}`);
   const bounded = normalizeAccountPresentation({ qoder: { labels: Object.fromEntries(many.map(k => [k, k])), order: many } }).qoder;
   assert.equal(Object.keys(bounded.labels).length, 200); assert.equal(bounded.order.length, 200);

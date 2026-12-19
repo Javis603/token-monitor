@@ -20,9 +20,13 @@
     return String(account?.email || account?.accountEmail || '').trim();
   }
 
-  function manualSubscriptionAccountLabel(subscription, maskEmail) {
-    const name = subscription.customAccountName || '';
+  // A name the user typed is masked like an account email when it is one.
+  function maskEmailName(name, maskEmail) {
     return maskEmail && /^[^\s@]+@[^\s@]+$/.test(name) ? maskEmailAddress(name) : name;
+  }
+
+  function manualSubscriptionAccountLabel(subscription, maskEmail) {
+    return maskEmailName(subscription.customAccountName || '', maskEmail);
   }
 
   // The account email as a limits surface may show it: masked when the display
@@ -518,7 +522,7 @@
         const chosen = String(labels[labelKey] || '').trim();
         if (chosen) {
           const { displayNameCleared: _cleared, ...rest } = row;
-          return { ...rest, accountDisplayName: chosen };
+          return { ...rest, accountDisplayName: maskEmailName(chosen, settings?.maskLimitAccountEmails === true) };
         }
         const { accountDisplayName: _previous, ...cleared } = row;
         return { ...cleared, displayNameCleared: true };
@@ -745,6 +749,7 @@
     localDeviceLimitsProviders,
     localLiveCodexProvider,
     maskEmailAddress,
+    maskEmailName,
     sameAccount,
     subscriptionAccountIdentity,
     withAccountDisplayNames,

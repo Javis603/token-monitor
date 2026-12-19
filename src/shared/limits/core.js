@@ -85,6 +85,20 @@ function normalizeAccountLabel(value) {
   return clean && [...clean].length <= 32 ? clean : '';
 }
 
+// A name the user chose for an account. Unlike provider-supplied labels it may
+// be an email address, which surfaces mask like any account email; links are
+// still refused.
+function normalizeAccountDisplayName(value) {
+  const raw = String(value || '').trim();
+  if (!raw || raw.length > MAX_ACCOUNT_LABEL_INPUT_LENGTH || /https?:\/\//i.test(raw.normalize('NFKC'))) return '';
+  const clean = raw
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N} +._@-]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  return clean && [...clean].length <= 32 ? clean : '';
+}
+
 function normalizeAccountName(value) {
   const raw = String(value || '').trim();
   if (
@@ -854,6 +868,7 @@ module.exports = {
   aggregateLimits,
   isProviderStale,
   mergeCodexTransientWindows,
+  normalizeAccountDisplayName,
   normalizeLimitProvider,
   normalizeLimitsSummary,
   normalizeLimitWindow,

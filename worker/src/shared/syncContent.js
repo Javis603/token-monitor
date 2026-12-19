@@ -40,7 +40,7 @@ function aliasKey(value) {
 function normalizeSharedSyncValue(kind, value) {
   if (kind === 'limitAccountPresentation') {
     const { LIMIT_PROVIDER_IDS } = require('./limits/providers');
-    const { normalizeLimitProvider } = require('./limits/core');
+    const { normalizeAccountDisplayName } = require('./limits/core');
     if (!object(value) || Object.keys(value).length > LIMIT_PROVIDER_IDS.length) throw badRequest('invalid account presentation');
     const validKey = key => typeof key === 'string' && key.length > 0 && key.length <= 256 && key.trim() === key;
     return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, group]) => {
@@ -52,7 +52,7 @@ function normalizeSharedSyncValue(kind, value) {
         if (!object(labels) || Object.keys(labels).length > 200) throw badRequest('invalid account presentation labels');
         return Object.fromEntries(Object.entries(labels).map(([key, label]) => {
           if (!validKey(key) || typeof label !== 'string' || label.length > 256) throw badRequest('invalid account label');
-          const clean = normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || '';
+          const clean = normalizeAccountDisplayName(label);
           if (label.trim() && !clean) throw badRequest('invalid account label');
           return [key, clean];
         }));

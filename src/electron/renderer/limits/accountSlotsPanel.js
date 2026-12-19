@@ -85,7 +85,7 @@
     const owner = slotOwner(candidates, row.accountKey, row.accountKeyAliases);
     return owner?.credentialFor ? candidates.find(slot => slot.id === owner.credentialFor) : owner;
   }
-  function applyAccountOrder(records, slotsByProvider, localDeviceId = '', presentation = {}) {
+  function applyAccountOrder(records, slotsByProvider, localDeviceId = '', presentation = {}, maskEmails = false) {
     const result = records.map(row => {
       const slots = slotsByProvider[row.provider] || [];
       const owner = readingOwner(slots, row);
@@ -94,7 +94,7 @@
       const key = selectionKey(row.provider, owner || row, owner?.accountKey || row.accountKey);
       const group = presentation[row.provider];
       const label = presentationLabel(owner, key, group);
-      if (label) return { ...row, accountDisplayName: label };
+      if (label) return { ...row, accountDisplayName: accountIdentity.maskEmailName(label, maskEmails) };
       if (Object.hasOwn(group?.labels || {}, key)) {
         const { accountDisplayName: _previous, ...cleared } = row;
         return cleared;
@@ -953,9 +953,11 @@
       for (const [id, item] of rows) if (!active.some(slot => slot.id === id)) { item.el.remove(); rows.delete(id); }
       const displayed = active.map(slot => {
         const reading = accountReading(slot);
-        const accountDisplayName = accountName({ ...slot, accountEmail: maskEmail(slot.accountEmail || '') },
+        const named = accountName({ ...slot, accountEmail: maskEmail(slot.accountEmail || '') },
           reading ? { ...reading, accountEmail: maskEmail(reading.accountEmail || ''), email: maskEmail(reading.email || '') } : reading,
           t, presentation);
+        // A chosen name may itself be an email address.
+        const accountDisplayName = /^[^\s@]+@[^\s@]+$/.test(named) ? maskEmail(named) : named;
         return { id: slot.id, accountKey: selectionKey(form.id, slot), accountDisplayName, reading, slot, status: rowStatus(slot, reading) };
       });
       const statuses = new Map(displayed.map(({ id, status }) => [id, status]));
