@@ -46,7 +46,8 @@ function resolveHomeRows(providers, settings = {}) {
     limitWindowsView: view,
     limitAccountTitle: view.limitAccountTitle,
     ...windowLabels,
-    clientColors: {}
+    clientColors: {},
+    modelColors: {}
   });
 }
 

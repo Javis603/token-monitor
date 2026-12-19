@@ -3381,7 +3381,7 @@ test('Kimi credential statuses are localized in settings', () => {
   assert.match(i18n, /'settings\.limits\.status\.updateCredential': '更新憑證'/);
 });
 
-test('Kimi, Droid and MiMo limits reuse their tracked-client colors', () => {
+test('Kimi, Droid and MiMo limits reuse their tracked-client colors; Gemini keeps its vendor colour', () => {
   const app = readRendererFile('app.js');
   const dock = readRendererFile('edgeDock/dock.js');
   assert.equal(LIMIT_PROVIDER_LABELS.kimi, 'Kimi');
@@ -3391,12 +3391,19 @@ test('Kimi, Droid and MiMo limits reuse their tracked-client colors', () => {
   assert.match(app, /if \(providerId === 'factory'\) return clientColors\.droid;/);
   assert.doesNotMatch(app, /providerId === 'mimo'/);
   assert.match(app, /const color = limitProviderColor\(id\);/);
+  const usageCharts = require('../../src/electron/renderer/usageCharts');
+  const clientColors = { mimo: '#111111', xiaomi: '#222222', droid: '#333333', default: '#444444' };
   const dockColor = runViewFixture(
     `(${functionBody(dock, 'limitProviderColor', 'providerColor')})`,
-    { pluginQuotaMetadata: () => null, clientColors: { mimo: '#111111', xiaomi: '#222222', droid: '#333333', default: '#444444' } }
+    { pluginQuotaMetadata: () => null, clientColors, limitProviderBrandColor: (id) => clientColors[id] || clientColors.default }
   );
   assert.equal(dockColor('mimo'), '#111111');
   assert.equal(dockColor('factory'), '#333333');
+  // Gemini CLI paints its usage rows near-black; the Gemini app limits row is
+  // the vendor's product and keeps the Gemini blue.
+  assert.equal(usageCharts.clientColors.gemini, '#1E1E2E');
+  assert.equal(usageCharts.limitProviderBrandColor('gemini'), usageCharts.modelColors.gemini);
+  assert.equal(usageCharts.limitProviderBrandColor('mimo'), usageCharts.clientColors.mimo);
 });
 
 // A value produced inside a vm realm carries that realm's prototypes, which
@@ -3845,6 +3852,7 @@ test('a successful subscription save defers the full render until close complete
     appearanceColorPicker: {},
     subscriptionText: { serviceColor() {} },
     clientColors: {},
+    modelColors: {},
     subscriptionSuggestedPlanName() {},
     beginSubscriptionEdit() {},
     beginSubscriptionAddFor() {},

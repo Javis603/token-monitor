@@ -371,7 +371,7 @@ test('Home sends the complete source readings through the shared WorkBuddy colla
     homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
     enabledLimitProviderSet: () => new Set(['workbuddy']), hiddenHomeLimitProviderSet: () => new Set(),
     desktopLimitProviders: () => [{ id: 'workbuddy', label: 'WorkBuddy' }], desktopLimitRecords: () => members,
-  LIMIT_PROVIDERS: [], clientColors: {},
+  LIMIT_PROVIDERS: [], clientColors: {}, modelColors: {},
     limitProviderOrderApi: { orderedLimitProviders: () => [] },
     limitUsageItemsApi: { isLimitWindowHidden: () => false, hiddenUsageItemSet: () => new Set() },
     limitProviderPresentationApi: presentation,
