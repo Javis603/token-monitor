@@ -710,12 +710,12 @@ test('Mistral setup renders both the allowance note and cookie-copy steps', () =
   assert.ok(group.byId('mistralCookieInput'));
 });
 
-test('Gemini setup separates app quotas from Gemini CLI and offers the optional account slot', () => {
+test('Gemini setup explains the cookie steps and offers the optional account slot', () => {
   const form = limitAccountFormsForRenderer().find(({ id }) => id === 'gemini');
   const { group } = renderPanel(form);
-  assert.match(group.text, /separate from Gemini CLI/);
   assert.match(group.text, /DevTools/);
-  assert.match(group.text, /__Secure-1PSID/);
+  assert.match(group.text, /select the\s*usage\s*request/);
+  assert.doesNotMatch(group.text, /\{devtoolsKeys\}/);
   assert.ok(group.byId('geminiCookieInput'));
   assert.ok(group.byId('geminiAccountIndexInput'));
 });

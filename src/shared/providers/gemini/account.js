@@ -54,8 +54,7 @@ module.exports = /** @satisfies {import('../../limits/accounts').AccountDeclarat
       }
     ],
     manual: [
-      { note: 'settings.gemini.note' },
-      { steps: ['settings.gemini.step1', 'settings.gemini.step2', 'settings.gemini.step3'] },
+      { steps: ['settings.gemini.step1', ['settings.gemini.step2Before', { code: 'usage' }, 'settings.gemini.step2After'], 'settings.gemini.step3'] },
       { field: 'geminiCookie' },
       { field: 'geminiAccountIndex' }
     ],
