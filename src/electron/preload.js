@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   discardOrphanedSubscriptions: (hub) => ipcRenderer.invoke('subscriptions:discardOrphans', hub),
   clearSessionUsageArchive: () => ipcRenderer.invoke('sessionUsageArchive:clear'),
   lookupModelPricing: (modelId) => ipcRenderer.invoke('pricing:lookup', modelId),
+  getClaudeSubagentSummary: (range) => ipcRenderer.invoke('claudeSubagents:summary', range),
   previewAppearance: (patch) => ipcRenderer.invoke('appearance:preview', patch),
   getBackgroundImage: () => ipcRenderer.invoke('appearance:getBackgroundImage'),
   chooseBackgroundImage: () => ipcRenderer.invoke('appearance:chooseBackgroundImage'),

@@ -27,10 +27,10 @@ const modules = [
   { id: 'trends', label: 'Activity' }
 ];
 
-test('defaultHomeModulePreferences includes Sessions and Subscriptions by default', () => {
-  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends,subscriptions');
+test('defaultHomeModulePreferences includes Sessions, Subscriptions and Subagents by default', () => {
+  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends,subscriptions,subagents');
   assert.deepEqual(defaultHomeModulePreferences(), {
-    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions',
+    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions,subagents',
     hiddenHomeModules: 'tool,device'
   });
 });

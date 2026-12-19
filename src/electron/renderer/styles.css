@@ -4989,6 +4989,8 @@ input.tm-ui-input:focus,
 .home-model-row .home-list-aux,
 .home-tool-row .home-list-value,
 .home-tool-row .home-list-aux,
+.home-subagent-row .home-list-value,
+.home-subagent-row .home-list-aux,
 .home-device-row .home-list-value {
   text-align: right;
 }
@@ -4997,6 +4999,10 @@ input.tm-ui-input:focus,
   column-gap: 8px;
 }
 .home-tool-row {
+  grid-template-columns: 10px minmax(0, 1fr) minmax(42px, auto) minmax(31px, auto);
+  column-gap: 8px;
+}
+.home-subagent-row {
   grid-template-columns: 10px minmax(0, 1fr) minmax(42px, auto) minmax(31px, auto);
   column-gap: 8px;
 }

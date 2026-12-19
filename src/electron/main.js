@@ -773,6 +773,7 @@ function opencodeAccountService() {
 }
 
 const { createThirdpartyAccountService } = require('./providers/thirdparty/accountService');
+const claudeSubagentRuns = require('./providers/claude/subagentRuns').createClaudeSubagentRuns();
 let thirdpartyAccountsOwner;
 function thirdpartyAccountService() {
   return thirdpartyAccountsOwner ||= createThirdpartyAccountService({
@@ -7539,6 +7540,7 @@ app.whenReady().then(() => {
   ipcMain.handle('syncContent:preview', (_event, kind) => getSyncContentRuntime().preview(kind));
   ipcMain.handle('syncContent:configure', (_event, options) => getSyncContentRuntime().configure(options));
   ipcMain.handle('syncContent:retryCleanup', () => getSyncContentRuntime().retryCleanup());
+  ipcMain.handle('claudeSubagents:summary', (_event, range) => claudeSubagentRuns.summary(range));
   const credentialCommands = createCredentialCommands({
     allowRetainedFixedCredentials: true,
     getSettings: () => settings,
