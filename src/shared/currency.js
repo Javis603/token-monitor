@@ -77,10 +77,7 @@
     return CURRENCY_RATES[normalizeCurrency(currency)].fractionDigits;
   }
 
-  const twoDecimalAmount = new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  });
+  const amountFormatters = new Map();
 
   function formatCurrencyFromUsd(value, currency = 'USD') {
     return formatCurrencyAmount(convertUsd(value, currency), currency);
@@ -89,14 +86,18 @@
   function formatCurrencyAmount(amount, currency = 'USD', fractionDigits) {
     const code = normalizeCurrency(currency);
     const { symbol, fractionDigits: defaultDigits } = CURRENCY_RATES[code];
-    if (fractionDigits == null && defaultDigits === 2 && Number.isFinite(amount)) {
-      return `${symbol}${twoDecimalAmount.format(amount)}`;
-    }
+    if (!Number.isFinite(amount)) return `${symbol}${amount}`;
+
     const digits = fractionDigits ?? defaultDigits;
-    const rounded = amount.toFixed(digits);
-    const grouped = rounded.replace(/^-?\d+(?=\.|$)/, integer =>
-      integer.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
-    return `${symbol}${grouped}`;
+    let formatter = amountFormatters.get(digits);
+    if (!formatter) {
+      formatter = new Intl.NumberFormat('en-US', {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits
+      });
+      amountFormatters.set(digits, formatter);
+    }
+    return `${symbol}${formatter.format(amount === 0 ? 0 : amount)}`;
   }
 
   return {

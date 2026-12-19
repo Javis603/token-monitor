@@ -83,6 +83,23 @@ test('converted costs round display cents without changing conversion precision'
   }
 });
 
+test('automatic and fixed precision use the same decimal rounding and grouping', () => {
+  for (const [value, expected] of [
+    [0.015, '$0.02'], [1.005, '$1.01'], [-0.015, '$-0.02'], [-1.005, '$-1.01'],
+    [1234.005, '$1,234.01'], [-1234.005, '$-1,234.01'],
+    [0, '$0.00'], [-0.0000001, '$0.00'], [-0.0049, '$-0.00'],
+    [Infinity, '$Infinity'], [-Infinity, '$-Infinity']
+  ]) {
+    const amount = convertUsd(value);
+    assert.equal(formatCurrencyAmount(amount), expected);
+    assert.equal(formatCurrencyAmount(amount, 'USD', 2), expected);
+  }
+  assert.equal(formatCurrencyAmount(NaN, 'USD', 2), '$NaN');
+  assert.equal(formatCurrencyAmount(1234.5, 'USD', 4), '$1,234.5000');
+  assert.equal(formatCurrencyAmount(1234.5, 'JPY'), 'JP¥1,235');
+  assert.equal(formatCurrencyAmount(1234.5, 'JPY', 0), 'JP¥1,235');
+});
+
 test('recorded amounts use whole yen and won and two decimals for other currencies', () => {
   assert.equal(currencyFractionDigits('krw'), 0);
   assert.equal(currencyFractionDigits('jpy'), 0);

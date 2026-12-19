@@ -640,6 +640,21 @@ test('cost items preserve legacy output and support compact per-item decimal cho
   assert.equal(localized.items[0].text, 'HK$1,517.10');
 });
 
+test('automatic and fixed Cost items agree when they use the same precision', () => {
+  const automatic = createTrayLayoutItem('cost', { idFactory: () => 'auto-cost' });
+  const layout = { version: 3, items: [
+    automatic,
+    { ...automatic, id: 'two-decimal-cost', costDecimals: 2 },
+    { ...automatic, id: 'four-decimal-cost', costDecimals: 4 }
+  ] };
+  for (const [costUsd, rounded, exact] of [
+    [0.015, '$0.02', '$0.0150'], [1.005, '$1.01', '$1.0050']
+  ]) {
+    const result = resolveTrayLayout(layout, { periods: { today: { costUsd } } }, { currency: 'USD' });
+    assert.deepEqual(result.items.map(item => item.text), [rounded, rounded, exact]);
+  }
+});
+
 test('stacked quota values resolve two percentages or reset times independently', () => {
   const percent = createTrayLayoutItem('doublePercent', { idFactory: () => 'percent-stack' });
   percent.rows = [
