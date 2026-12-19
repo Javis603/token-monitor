@@ -619,7 +619,7 @@ test('cost items preserve legacy output and support compact per-item decimal cho
   });
 
   assert.equal(resolved.items[0].text, 'HK$1.52K');
-  assert.equal(resolved.items[1].text, 'HK$1517');
+  assert.equal(resolved.items[1].text, 'HK$1,517');
   assert.equal(resolved.items[2].rows[1].text, 'HK$1.5K');
 
   const localized = resolveTrayLayout({ version: 3, items: [compact] }, stats, {
@@ -628,7 +628,7 @@ test('cost items preserve legacy output and support compact per-item decimal cho
     locale: 'zh-TW',
     nowMs: now
   });
-  assert.equal(localized.items[0].text, 'HK$1517.10');
+  assert.equal(localized.items[0].text, 'HK$1,517.10');
 });
 
 test('stacked quota values resolve two percentages or reset times independently', () => {
