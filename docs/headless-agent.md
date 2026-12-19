@@ -49,7 +49,9 @@ Run **one collector at a time** per user environment. Quit the desktop app befor
 
 ### Connect a desktop widget over SSH
 
-If you run T3 Code or another AI tool on a remote server, run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only with a shared secret**, keep port `17321` and set a secret.
+If you run T3 Code or another AI tool on a remote server, stop any standalone Agent and run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only with a shared secret**, keep port `17321` and set a secret.
+
+The first combined setup starts with the standalone Agent's saved tools and collection settings. Choose title sharing separately for the new Hub. Later runs of setup use the saved combined settings.
 
 To use these saved settings, leave `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` unset in the server process's environment. An empty `TOKEN_MONITOR_SECRET` disables authentication. Start `tm` and check that the Hub dashboard shows `127.0.0.1:17321`.
 
@@ -59,7 +61,9 @@ On the desktop, replace `dev-host` with your SSH destination and keep this comma
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17322:127.0.0.1:17321 dev-host
 ```
 
-In the widget, open **Settings → Multi-device Sync → Connect to a hub**. Enter `http://127.0.0.1:17322` and the same secret. The widget also sends the desktop's usage to the Hub. If SSH disconnects, restart the tunnel to resume sync.
+In the widget, open **Settings → Multi-device Sync → Connect to a hub**. Enter `http://127.0.0.1:17322` and the same secret. The widget also sends the desktop's usage to the Hub.
+
+Quit the widget before stopping the tunnel. If SSH disconnects, quit the widget and reopen it only after SSH has successfully bound the local port again. Another process listening on that port could receive the secret and usage data.
 
 ## Requirements
 

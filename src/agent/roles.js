@@ -6,7 +6,7 @@ const path = require('node:path');
 const { sharedDataDir, defaultDeviceId } = require('../shared/config');
 const { saveSettings } = require('./settings');
 
-const { validPreferences, validDatabase, preferencesPrompt, defaultDatabase } = require('./preferences');
+const { switches, validPreferences, validDatabase, preferencesPrompt, defaultDatabase } = require('./preferences');
 const roles = ['agent', 'hub', 'both'];
 const rolePath = env => path.join(sharedDataDir({ env }), 'cli-config.json');
 
@@ -101,7 +101,13 @@ async function configureRole(previous, agent, env = process.env, ui = require('@
       if (ui.isCancel(id)) return cancel();
       config.deviceId = (id || device).trim();
 
-      config.local = { ...(previous?.local || { clients: agent?.clients }) };
+      if (previous?.local) {
+        config.local = { ...previous.local };
+      } else {
+        // Keep collection choices. The remote connection and title consent belong to the old Hub.
+        config.local = { clients: agent?.clients };
+        for (const [key] of switches) if (agent?.[key] !== undefined) config.local[key] = agent[key];
+      }
       if (previous?.deviceId !== config.deviceId) config.local.syncSessionTitles = false;
       if (!await require('./setup').chooseTools(ui, config.local)) return cancel();
     }
