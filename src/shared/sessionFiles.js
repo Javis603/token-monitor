@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
-const { claudeSessionRoots } = require('./providers/claude/paths');
+const { claudeExtraSessionRoots, claudeSessionRoots } = require('./providers/claude/paths');
 const { codebuddyProjectsRoot } = require('./providers/codebuddy/paths');
 const { resolvePiSessionsDir } = require('./providers/pi/paths');
 const { resolveOmpSessionsDir } = require('./providers/omp/paths');
@@ -190,9 +190,16 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
       env: options.env,
       useEnvRoots: options.useEnvRoots
     });
-    const projectFile = findSessionFiles(projects, [id]).get(id);
-    if (projectFile) return projectFile;
-    return findSessionFiles(transcripts, [id]).get(id) || '';
+    const extraRoots = claudeExtraSessionRoots({
+      env: options.env,
+      useEnvRoots: options.useEnvRoots,
+      customScanPaths: options.customScanPaths
+    });
+    for (const root of [projects, transcripts, ...extraRoots]) {
+      const file = findSessionFiles(root, [id]).get(id);
+      if (file) return file;
+    }
+    return '';
   }
   if (client === 'codebuddy') {
     const projectsRoot = codebuddyProjectsRoot({ homeDir: home });

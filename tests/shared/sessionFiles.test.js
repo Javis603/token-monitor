@@ -67,6 +67,27 @@ test('an explicit scoped home ignores the host CLAUDE_CONFIG_DIR', () => {
   } finally { cleanup(home); }
 });
 
+test('resolves Claude sessions from custom scan paths and inherited extra dirs', () => {
+  const home = tmpHome();
+  try {
+    const teamProjects = path.join(home, '.claude-team', 'projects', '-team-project');
+    const inheritedProjects = path.join(home, '.claude-other', 'projects', '-other-project');
+    fs.mkdirSync(teamProjects, { recursive: true });
+    fs.mkdirSync(inheritedProjects, { recursive: true });
+    const teamFile = path.join(teamProjects, 'team-123.jsonl');
+    const inheritedFile = path.join(inheritedProjects, 'other-123.jsonl');
+    fs.writeFileSync(teamFile, '{}\n');
+    fs.writeFileSync(inheritedFile, '{}\n');
+    const options = {
+      env: { TOKSCALE_EXTRA_DIRS: `claude:${path.join(home, '.claude-other', 'projects')}` },
+      customScanPaths: { claude: [path.join(home, '.claude-team')] }
+    };
+    assert.equal(resolveSessionFile('claude', 'team-123', home, options), teamFile);
+    assert.equal(resolveSessionFile('claude', 'other-123', home, options), inheritedFile);
+    assert.equal(resolveSessionFile('claude', 'team-123', home, { ...options, useEnvRoots: false }), '');
+  } finally { cleanup(home); }
+});
+
 test('resolves a codex rollout via the dated path', () => {
   const home = tmpHome();
   try {
