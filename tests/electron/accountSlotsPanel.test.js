@@ -8,6 +8,7 @@ const { createAccountSlotService } = require('../../src/electron/limits/accountS
 const { LIMIT_PROVIDER_REGISTRY } = require('../../src/shared/limits/registry');
 const { isProviderStale } = require('../../src/shared/limits/core');
 const { translate } = require('../../src/electron/renderer/i18n');
+const { maskEmailAddress } = require('../../src/electron/renderer/accountIdentity');
 const t = (key, params) => translate('en', key, params);
 class Node {
   constructor(tag, document) {
@@ -218,6 +219,29 @@ test('rename Enter saves, Escape cancels; pushes retain input, caret and open me
   h.click(h.row('a'), 'Rename');
   await h.row('a').querySelector('.slot-rename').key('Escape');
   assert.equal(h.calls.length, 1);
+});
+test('a refused rename says why, and a corrected rename clears the message', async () => {
+  const h = harness();
+  const message = h.panel.element.querySelector('.slot-message');
+  h.ipc.rename = async () => ({ ok: false, errorCode: 'invalidOperation' });
+  h.click(h.row('a'), 'Rename');
+  const input = h.row('a').querySelector('.slot-rename'); input.value = 'https://example.com';
+  await input.key('Enter');
+  assert.equal(input.attributes['aria-invalid'], 'true');
+  assert.equal(input.attributes['aria-describedby'], message.id);
+  assert.equal(message.textContent, t('settings.slots.invalidName'));
+  h.ipc.rename = async () => ({ ok: true, accounts: h.slots });
+  input.value = 'Work';
+  await input.key('Enter');
+  assert.equal(message.textContent, '');
+});
+test('a provider email shown as the account name is masked once', () => {
+  const h = harness(t, 'qoder', undefined, value => maskEmailAddress(value));
+  h.slots[1].label = '';
+  h.slots[1].accountEmail = 'a@example.com';
+  h.update();
+  assert.match(h.row('a').textContent, /a\*\*\*@example\.com/);
+  assert.doesNotMatch(h.row('a').textContent, /a\*{4}@/);
 });
 test('different-account replacement offers add, preserves drafts across pushes and clears after save', async () => {
   const h = harness(); h.verdict = { saved: false, verdict: 'differentAccount' };

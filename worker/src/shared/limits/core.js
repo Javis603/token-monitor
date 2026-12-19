@@ -89,8 +89,8 @@ function normalizeAccountLabel(value) {
 }
 
 // A name the user chose for an account. Unlike provider-supplied labels it may
-// be an email address, which surfaces mask like any account email; links are
-// still refused.
+// be an email address, which surfaces mask like any account email, and an
+// address gets room for a full mailbox; links are still refused.
 function normalizeAccountDisplayName(value) {
   const raw = String(value || '').trim();
   if (!raw || raw.length > MAX_ACCOUNT_LABEL_INPUT_LENGTH || /https?:\/\//i.test(raw.normalize('NFKC'))) return '';
@@ -99,7 +99,8 @@ function normalizeAccountDisplayName(value) {
     .replace(/[^\p{L}\p{M}\p{N} +._@-]/gu, '')
     .replace(/\s+/gu, ' ')
     .trim();
-  return clean && [...clean].length <= 32 ? clean : '';
+  const limit = /^[^\s@]+@[^\s@]+$/u.test(clean) ? 64 : 32;
+  return clean && [...clean].length <= limit ? clean : '';
 }
 
 function normalizeAccountName(value) {

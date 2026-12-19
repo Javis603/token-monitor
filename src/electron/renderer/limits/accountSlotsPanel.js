@@ -202,6 +202,7 @@
     const editor = make('div', 'slot-editor');
     editorInner.append(editor); editorReveal.append(editorInner);
     const message = make('div', 'settings-note slot-message');
+    message.id = `${form.id}SlotMessage`;
     message.setAttribute('role', 'status');
     list.append(editorReveal);
     root.append(list, message);
@@ -618,6 +619,7 @@
         if (plan) input.maxLength = 256;
         input.placeholder = plan ? tr('planLabel') : name.textContent;
         input.setAttribute('aria-label', tr(plan ? 'planLabel' : 'rename'));
+        input.setAttribute('aria-describedby', message.id);
         if (plan) copy.insertBefore(input, item.fix);
         else {
           name.replaceChildren(input);
@@ -626,6 +628,7 @@
         item.renameButton.classList.add('hidden');
         let saving = false;
         let composing = false;
+        let failed = false;
         const current = () => item.editing && revision === item.renameRevision;
         const finish = () => {
           if (!current()) return;
@@ -648,8 +651,12 @@
           input.readOnly = false;
           if (!result?.ok) {
             input.setAttribute('aria-invalid', 'true');
+            // Say what the rules refused, not only that something failed.
+            if (!plan && result?.errorCode === 'invalidOperation') message.textContent = tr('invalidName');
+            failed = true;
             return;
           }
+          if (failed) message.textContent = '';
           finish();
         };
         input.addEventListener('compositionstart', () => { composing = true; });
@@ -953,10 +960,9 @@
       for (const [id, item] of rows) if (!active.some(slot => slot.id === id)) { item.el.remove(); rows.delete(id); }
       const displayed = active.map(slot => {
         const reading = accountReading(slot);
-        const named = accountName({ ...slot, accountEmail: maskEmail(slot.accountEmail || '') },
-          reading ? { ...reading, accountEmail: maskEmail(reading.accountEmail || ''), email: maskEmail(reading.email || '') } : reading,
-          t, presentation);
-        // A chosen name may itself be an email address.
+        // Pick the name from raw fields and mask it once: a chosen name may
+        // itself be an email address, and masking is not idempotent.
+        const named = accountName(slot, reading, t, presentation);
         const accountDisplayName = accountIdentity.isEmailName(named) ? maskEmail(named) : named;
         return { id: slot.id, accountKey: selectionKey(form.id, slot), accountDisplayName, reading, slot, status: rowStatus(slot, reading) };
       });

@@ -693,7 +693,12 @@ test('a slot rename may be an email, and one the label rules would empty is refu
   assert.equal((await h.service.rename('deepseek', id, 'someone@example.com')).ok, true);
   assert.equal(h.service.list('deepseek').accounts[0].label, 'someone@example.com');
   assert.equal((await h.service.rename('deepseek', id, 'https://example.com')).ok, false);
-  assert.equal(h.service.list('deepseek').accounts[0].label, 'someone@example.com');
+  // An address gets 64 codepoints; any other name keeps 32.
+  const long = `${'a'.repeat(50)}@example.com`;
+  assert.equal((await h.service.rename('deepseek', id, long)).ok, true);
+  assert.equal((await h.service.rename('deepseek', id, `${'a'.repeat(53)}@example.com`)).ok, false);
+  assert.equal((await h.service.rename('deepseek', id, 'x'.repeat(33))).ok, false);
+  assert.equal(h.service.list('deepseek').accounts[0].label, long);
   assert.equal((await h.service.rename('deepseek', id, '')).ok, true);
   assert.equal(h.service.list('deepseek').accounts[0].label, '');
 });
