@@ -91,7 +91,10 @@
     const code = normalizeCurrency(currency);
     const amount = convertUsd(value, code);
     const digits = fractionDigitsFor(amount, code);
-    return `${CURRENCY_RATES[code].symbol}${amount.toFixed(digits)}`;
+    const rounded = amount.toFixed(digits);
+    const grouped = rounded.replace(/^-?\d+(?=\.|$)/, integer =>
+      integer.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+    return `${CURRENCY_RATES[code].symbol}${grouped}`;
   }
 
   return {

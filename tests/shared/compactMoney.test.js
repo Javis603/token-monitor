@@ -32,7 +32,7 @@ test('compact currency preserves exact currency precision below the unit thresho
   assert.equal(formatCompactCurrencyFromUsd(0.125, 'USD', 'localized', 'zh-TW'), '$0.1250');
   assert.equal(formatCompactCurrencyFromUsd(999, 'USD', 'localized', 'zh-TW'), '$999.00');
   assert.equal(formatCompactCurrencyFromUsd(999.5, 'USD', 'western', 'en'), '$999.50');
-  assert.equal(formatCompactCurrencyFromUsd(9_999.5, 'USD', 'localized', 'zh-TW'), '$9999.50');
+  assert.equal(formatCompactCurrencyFromUsd(9_999.5, 'USD', 'localized', 'zh-TW'), '$9,999.50');
 });
 
 test('compact currency preserves fractional precision after crossing a unit threshold', () => {
