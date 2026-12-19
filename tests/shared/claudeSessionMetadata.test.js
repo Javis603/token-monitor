@@ -2054,3 +2054,24 @@ test('Claude session titles resolve from custom scan paths but not for scoped ho
   assert.equal(run({}), 'Team title');
   assert.ok(!run({ scopedHome: true }));
 });
+
+test('Claude metadata and detail select the same extra-root transcript in a batch with a miss', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { resolveSessionFile } = require('../../src/shared/sessionFiles');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-claude-duplicate-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const extra = path.join(home, '.claude-team', 'projects');
+  const id = 'team-id';
+  for (const title of ['First project', 'Second project']) {
+    const dir = path.join(extra, title);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'custom-title', customTitle: title }) + '\n');
+  }
+  const deps = { env: {}, customScanPaths: { claude: [extra] }, claudeMetadataDeps: { cache: new Map() } };
+  const detailFile = resolveSessionFile('claude', id, home, deps);
+  const titles = resolveSessionMetadata(new Set([id, 'missing-id']), {
+    home, deps, metadata: new Map(), fileSessionMetadata: () => ({})
+  });
+  assert.equal(titles.get(id).title, path.basename(path.dirname(detailFile)));
+  assert.equal(titles.has('missing-id'), false);
+});

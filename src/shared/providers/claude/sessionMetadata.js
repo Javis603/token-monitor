@@ -6,7 +6,7 @@ const { createPromptCacheState, applyPromptCacheEntry } = require('../../session
 const { claudeExtraSessionRoots, claudeSessionRoots } = require('./paths');
 const { readDesktopSessionMetadata } = require('./desktopSessionTitles');
 const { envValue } = require('../../limits/providerHelpers');
-const { findSessionFiles } = require('../../sessionFiles');
+const { findClaudeExtraSessionFiles, findSessionFiles } = require('../../sessionFiles');
 const { readT3SessionMeta } = require('../../t3/sessionMetadata');
 const { normalizeSessionContext, shouldReadSessionContext } = require('../../sessionContext');
 const { normalizeReasoningEffort, RUNNING_WINDOW_MS } = require('../../sessionLive');
@@ -895,7 +895,7 @@ function resolveSessionMetadata(sessionIds, context) {
   });
   for (const root of extraRoots) {
     if (missingIds.size === 0) break;
-    for (const [id, file] of findSessionFiles(root, missingIds)) {
+    for (const [id, file] of findClaudeExtraSessionFiles(root, missingIds)) {
       applyFile(id, file);
       missingIds.delete(id);
     }
