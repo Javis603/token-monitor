@@ -4,6 +4,7 @@ const { ambientAccounts } = require('../../shared/limits/ambientAccounts');
 const { accountSelectionKey } = require('../../shared/limits/accountScope');
 const { normalizeAccountPresentation, validKey } = require('./accountPresentation');
 const { hashKey } = require('../../shared/hashKey');
+const { normalizeLimitProvider } = require('../../shared/limits/core');
 const { runLimitInvalidation } = require('../deviceRuntimeCoordinator');
 const { randomUUID } = require('node:crypto');
 const { createCredentialCommands, providerSelectionIncluding } = require('./credentialCommands');
@@ -261,6 +262,10 @@ function createAccountSlotService({ getSettings, write, onChanged, onPresentatio
     return serialize(async () => {
       const entry = entryFor(providerId);
       if (!entry) return failure('unsupportedProvider');
+      // A name the label rules reduce to nothing (an email, a link) is refused,
+      // as presentation() refuses it, instead of being saved as a cleared name.
+      if (operation === 'rename' && typeof value === 'string' && value.trim()
+        && !normalizeLimitProvider({ provider: providerId, accountLabel: value })?.accountLabel) return failure('invalidOperation');
       if (operation === 'move' && ['up', 'down'].includes(value)) {
         const rows = accountRows(entry).primary;
         const index = rows.findIndex(item => item.id === id);

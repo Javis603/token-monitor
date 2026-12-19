@@ -12885,6 +12885,7 @@ button[data-icon=""]::before { content: none; }
 .slot-add { display: block; width: calc(100% - 16px); min-height: 30px; margin: 6px 8px; padding: 6px; border: 1px dashed var(--line); border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: .6875rem; text-align: center; cursor: pointer; }
 .slot-add:hover { color: var(--text); background: rgba(var(--overlay-rgb), .04); }
 .slot-rename { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; }
+.slot-rename[aria-invalid="true"] { border-color: var(--red); }
 .slot-editor { padding: 14px 12px; border-bottom: 1px solid var(--settings-row-divider); }
 .slot-editor > strong { display: block; font-size: .75rem; font-weight: 600; margin-bottom: 12px; }
 .slot-editor > .credential-input { margin-bottom: 12px; }

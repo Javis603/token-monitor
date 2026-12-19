@@ -687,6 +687,14 @@ test('a local presentation rename supersedes the saved name before another Hub s
   await h.service.presentation('deepseek', key, 'rename', '');
   assert.deepEqual(h.service.localLabels('deepseek'), []);
 });
+test('a slot rename the label rules would empty is refused, not saved as a cleared name', async () => {
+  const h = harness();
+  const { id } = (await add(h)).accounts[0];
+  assert.equal((await h.service.rename('deepseek', id, 'someone@example.com')).ok, false);
+  assert.equal(h.service.list('deepseek').accounts[0].label, 'First');
+  assert.equal((await h.service.rename('deepseek', id, '')).ok, true);
+  assert.equal(h.service.list('deepseek').accounts[0].label, '');
+});
 
 test('a resolved account key takes over its provisional key in the shared order', async () => {
   const operations = [];
