@@ -995,7 +995,8 @@ test('Home rows, text and bars use the plan text rendered by Limits account rows
           limitWindowsView: view,
           limitAccountTitle: view.limitAccountTitle,
           ...limitWindowLabels,
-          clientColors: {}
+          clientColors: {},
+          modelColors: {}
         });
         assert.deepEqual(Array.from(home, (row) => row.plan), limitsPlans, `${id}: ${homeLimitDisplayMode}, mask=${maskLimitAccountEmails}`);
         const body = new FakeElement('div');
@@ -3794,6 +3795,7 @@ test('rail quota rings preserve the selected vendor color against either glass t
       getComputedStyle: () => ({ getPropertyValue: () => glass }),
       state: {},
       clientColors: { opencode: selected },
+      limitProviderBrandColor: (id) => ({ opencode: selected })[id],
       presentation: { displayPercent: value => value, waitingSessionSummary: () => ({ count: 0 }) },
       runningSessionSummary: () => ({ count: 0 }),
       el: tag => new FakeElement(tag),

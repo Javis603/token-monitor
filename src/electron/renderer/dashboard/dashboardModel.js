@@ -1018,7 +1018,7 @@
     if (providerOptions.length === 0) return [];
     const showUsed = Boolean(settings?.showLimitUsed);
 
-    const colors = { ...(usageCharts?.clientColors || {}), factory: usageCharts?.clientColors?.droid || '#888888' };
+    const colors = { ...(usageCharts?.clientColors || {}), ...(usageCharts?.modelColors || {}), factory: usageCharts?.clientColors?.droid || '#888888' };
     const maskEmail = settings?.maskLimitAccountEmails === true;
     const showProviderTitle = settings?.showHomeLimitProviderNames === true || settings?.showToolIcons === false;
     /** @param {unknown} value */

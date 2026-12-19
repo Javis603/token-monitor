@@ -985,6 +985,89 @@ test('Claude session metadata indexes title records appended before a large writ
   assert.equal(readSessionTitle(file, { cache }), 'Renamed title');
 });
 
+test('Claude resolver keeps a turn open while a background subagent is still working', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-subagent-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const project = path.join(home, '.claude', 'projects', 'p');
+  const subagents = path.join(project, 's', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  const main = path.join(project, 's.jsonl');
+  fs.writeFileSync(main, `${JSON.stringify({ type: 'assistant', message: { id: 'm1', stop_reason: 'end_turn' } })}\n`);
+  const agent = path.join(subagents, 'agent-a.jsonl');
+  const meta = path.join(subagents, 'agent-a.meta.json');
+  const at = (file, seconds) => fs.utimesSync(file, seconds, seconds);
+  const turnEnded = () => resolveSessionMetadata(new Set(['s']), {
+    home,
+    deps: { scopedHome: true, claudeMetadataDeps: { cache: new Map() } },
+    metadata: new Map(),
+    fileSessionMetadata: (_id, _file, cached) => ({ ...cached })
+  }).get('s').turnEnded;
+
+  assert.equal(turnEnded(), true, 'no subagents: the main turn end stands');
+  fs.writeFileSync(agent, '{}\n');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'worker', finished: false }));
+  at(main, 1000); at(agent, 2000);
+  assert.equal(turnEnded(), false, 'an unfinished subagent wrote after the turn ended');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'worker', finished: true }));
+  assert.equal(turnEnded(), true, 'a finished subagent does not hold the turn open');
+  fs.rmSync(meta);
+  assert.equal(turnEnded(), false, 'without meta, the newer subagent transcript is the evidence');
+  at(agent, 500);
+  assert.equal(turnEnded(), true, 'a subagent older than the main transcript is not current work');
+});
+
+test('Claude resolver checks background subagents only inside the running window', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-subagent-window-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const project = path.join(home, '.claude', 'projects', 'p');
+  const subagents = path.join(project, 's', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  const main = path.join(project, 's.jsonl');
+  fs.writeFileSync(main, `${JSON.stringify({ type: 'assistant', message: { id: 'm1', stop_reason: 'end_turn' } })}\n`);
+  const agent = path.join(subagents, 'agent-a.jsonl');
+  fs.writeFileSync(agent, '{}\n');
+  fs.writeFileSync(path.join(subagents, 'agent-a.meta.json'), JSON.stringify({ agentType: 'worker' }));
+  fs.utimesSync(main, 1000, 1000);
+  fs.utimesSync(agent, 2000, 2000);
+  const now = Date.parse('2026-12-01T12:00:00.000Z');
+  const iso = (ms) => new Date(ms).toISOString();
+  const calls = [];
+  const spyFs = {
+    ...fs,
+    statSync: (file, ...rest) => { calls.push(['stat', file]); return fs.statSync(file, ...rest); },
+    readdirSync: (dir, ...rest) => { calls.push(['readdir', dir]); return fs.readdirSync(dir, ...rest); }
+  };
+  const resolve = ({ transcriptAt, rowAt }) => {
+    calls.length = 0;
+    return resolveSessionMetadata(new Set(['s']), {
+      home,
+      now,
+      deps: { scopedHome: true, claudeMetadataDeps: { cache: new Map(), fs: spyFs } },
+      metadata: new Map([['claude:s', { lastUsedAt: iso(transcriptAt) }]]),
+      periods: { today: { sessions: { 'claude:s': { client: 'claude', sessionId: 's', lastUsedAt: iso(rowAt) } } } },
+      fileSessionMetadata: (_id, _file, cached) => ({ ...cached })
+    }).get('s').turnEnded;
+  };
+  const count = (kind, file) => calls.filter(([k, f]) => k === kind && f === file).length;
+
+  const old = now - RUNNING_WINDOW_MS - 1;
+  assert.equal(resolve({ transcriptAt: old, rowAt: old }), true,
+    'a session already idle keeps the transcript turn end');
+  assert.equal(count('readdir', subagents), 0, 'an idle session does not list subagents/');
+  assert.equal(count('stat', main), 1, 'only the title index stats the main transcript');
+
+  assert.equal(resolve({ transcriptAt: old, rowAt: now - 1000 }), false,
+    'subagent usage in the scanned row keeps the window open after the main transcript went quiet');
+  assert.equal(count('readdir', subagents), 1);
+  assert.equal(count('stat', main), 1, 'the subagent check reuses the indexed mtime');
+
+  assert.equal(resolve({ transcriptAt: now + 60_000, rowAt: now + 60_000 }), false,
+    'a timestamp ahead of the clock still counts as recent');
+});
+
 test('Claude resolver falls back to the Desktop sidebar title when the transcript has none', (t) => {
   const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-desktop-title-'));
@@ -1946,4 +2029,49 @@ test('cleared retained Cowork rows stay empty on repeated Today-only ticks', asy
     await collect();
     assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectLabel || ''), ['real', '', '']);
   }
+});
+
+test('Claude session titles resolve from custom scan paths but not for scoped homes', (t) => {
+  const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-extra-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const id = 'team-session-1';
+  const dir = path.join(home, '.claude-team', 'projects', '-team-project');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.jsonl`), `${JSON.stringify({ type: 'ai-title', aiTitle: 'Team title' })}\n`);
+  const run = (deps) => {
+    const periods = { allTime: { sessions: { [`claude:${id}`]: { client: 'claude', sessionId: id, totalTokens: 1 } } } };
+    applySessionMetadata(periods, home, {
+      env: {},
+      readT3Meta: () => new Map(),
+      resolveProjects: false,
+      customScanPaths: { claude: [path.join(home, '.claude-team')] },
+      ...deps
+    });
+    return periods.allTime.sessions[`claude:${id}`].title;
+  };
+
+  assert.equal(run({}), 'Team title');
+  assert.ok(!run({ scopedHome: true }));
+});
+
+test('Claude metadata and detail select the same extra-root transcript in a batch with a miss', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { resolveSessionFile } = require('../../src/shared/sessionFiles');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-claude-duplicate-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const extra = path.join(home, '.claude-team', 'projects');
+  const id = 'team-id';
+  for (const title of ['First project', 'Second project']) {
+    const dir = path.join(extra, title);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'custom-title', customTitle: title }) + '\n');
+  }
+  const deps = { env: {}, customScanPaths: { claude: [extra] }, claudeMetadataDeps: { cache: new Map() } };
+  const detailFile = resolveSessionFile('claude', id, home, deps);
+  const titles = resolveSessionMetadata(new Set([id, 'missing-id']), {
+    home, deps, metadata: new Map(), fileSessionMetadata: () => ({})
+  });
+  assert.equal(titles.get(id).title, path.basename(path.dirname(detailFile)));
+  assert.equal(titles.has('missing-id'), false);
 });

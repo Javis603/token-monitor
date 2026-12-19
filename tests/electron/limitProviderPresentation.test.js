@@ -3381,7 +3381,7 @@ test('Kimi credential statuses are localized in settings', () => {
   assert.match(i18n, /'settings\.limits\.status\.updateCredential': '更新憑證'/);
 });
 
-test('Kimi, Droid and MiMo limits reuse their tracked-client colors', () => {
+test('Kimi, Droid and MiMo limits reuse their tracked-client colors; Gemini keeps its vendor colour', () => {
   const app = readRendererFile('app.js');
   const dock = readRendererFile('edgeDock/dock.js');
   assert.equal(LIMIT_PROVIDER_LABELS.kimi, 'Kimi');
@@ -3391,12 +3391,19 @@ test('Kimi, Droid and MiMo limits reuse their tracked-client colors', () => {
   assert.match(app, /if \(providerId === 'factory'\) return clientColors\.droid;/);
   assert.doesNotMatch(app, /providerId === 'mimo'/);
   assert.match(app, /const color = limitProviderColor\(id\);/);
+  const usageCharts = require('../../src/electron/renderer/usageCharts');
+  const clientColors = { mimo: '#111111', xiaomi: '#222222', droid: '#333333', default: '#444444' };
   const dockColor = runViewFixture(
     `(${functionBody(dock, 'limitProviderColor', 'providerColor')})`,
-    { pluginQuotaMetadata: () => null, clientColors: { mimo: '#111111', xiaomi: '#222222', droid: '#333333', default: '#444444' } }
+    { pluginQuotaMetadata: () => null, clientColors, limitProviderBrandColor: (id) => clientColors[id] || clientColors.default }
   );
   assert.equal(dockColor('mimo'), '#111111');
   assert.equal(dockColor('factory'), '#333333');
+  // Gemini CLI paints its usage rows near-black; the Gemini app limits row is
+  // the vendor's product and keeps the Gemini blue.
+  assert.equal(usageCharts.clientColors.gemini, '#1E1E2E');
+  assert.equal(usageCharts.limitProviderBrandColor('gemini'), usageCharts.modelColors.gemini);
+  assert.equal(usageCharts.limitProviderBrandColor('mimo'), usageCharts.clientColors.mimo);
 });
 
 // A value produced inside a vm realm carries that realm's prototypes, which
@@ -3845,6 +3852,7 @@ test('a successful subscription save defers the full render until close complete
     appearanceColorPicker: {},
     subscriptionText: { serviceColor() {} },
     clientColors: {},
+    modelColors: {},
     subscriptionSuggestedPlanName() {},
     beginSubscriptionEdit() {},
     beginSubscriptionAddFor() {},
@@ -4454,13 +4462,25 @@ test('the settings rows date themselves in short form, the tooltip in full', () 
   const app = readRendererFile('app.js');
   const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
   const text = readSharedFile('subscriptionText.js');
-  const short = functionBody(text, 'shortDateText', 'elapsedText');
   const full = functionBody(text, 'dateText', 'shortDateText');
   const planRows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
 
-  // Two dense lines in a ~300px panel: the date is the longest thing on the
-  // second one, and the locale already defines a numeric short form for it.
-  assert.match(short, /dateStyle: 'short'/);
+  // Two dense lines in a ~300px panel, so the date stays short. It still names
+  // the month: the editor's native date fields follow the OS region, not the UI
+  // language, and beside those a numeric date can be read either way round.
+  const { shortDateText } = require('../../src/shared/subscriptionText');
+  const today = '2026-12-15';
+  assert.equal(shortDateText('en', '2026-12-05', today), 'Dec 5');
+  assert.equal(shortDateText('en', '2027-01-05', today), 'Jan 5, 2027');
+  assert.equal(shortDateText('zh-CN', '2026-12-05', today), '12月5日');
+  assert.equal(shortDateText('zh-CN', '2027-01-05', today), '2027年1月5日');
+  assert.equal(shortDateText('es', '2026-12-05', today), '5 dic');
+  assert.equal(shortDateText('es', '2027-01-05', today), '5 ene 2027');
+  for (const locale of ['en', 'es', 'pt-BR']) {
+    for (const date of ['2026-12-05', '2027-01-05']) {
+      assert.doesNotMatch(shortDateText(locale, date, today), /^\d+\/\d+\/\d+$/);
+    }
+  }
   assert.match(full, /month: 'short'/);
   assert.doesNotMatch(meta, /subscriptionText\.dateText\(/);
   // The tooltip has the room, so it keeps spelling the date out.

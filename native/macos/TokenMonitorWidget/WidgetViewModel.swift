@@ -481,6 +481,14 @@ enum WidgetFormat {
         let converted = usd * presentation.currencyRate
         // Yen and won costs use whole currency units, matching the app.
         let decimals = currencyFractionDigits(presentation.currencyCode)
+        // Match convertUsd's six-decimal normalization before rounding cents.
+        if decimals == 2, converted.isFinite, let normalized = Double(String(format: "%.6f", converted)) {
+            let format = FloatingPointFormatStyle<Double>(locale: Locale(identifier: "en_US_POSIX"))
+                .grouping(.never)
+                .precision(.fractionLength(2))
+                .rounded(rule: .toNearestOrAwayFromZero)
+            return "\(presentation.currencySymbol)\(normalized.formatted(format))"
+        }
         return "\(presentation.currencySymbol)\(String(format: "%.\(decimals)f", converted))"
     }
 

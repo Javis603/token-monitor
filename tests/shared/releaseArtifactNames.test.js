@@ -13,7 +13,7 @@ const {
   referencedArtifactNames,
   verifyUpdaterArtifactNames
 } = require('../../scripts/verify-updater-artifact-names');
-const { mergeMacUpdaterMetadata } = require('../../scripts/merge-mac-updater-metadata');
+const { mergeMacUpdaterMetadata, mergeMacUpdaterMetadataFiles } = require('../../scripts/merge-mac-updater-metadata');
 const { resolveElectronVersionOverride } = require('../../scripts/electron-builder-version');
 const { fullChangelogRange } = require('../../scripts/prepare-github-release-notes');
 const { extractReleaseNotes } = require('../../src/shared/appUpdater');
@@ -26,9 +26,6 @@ function macUpdaterMetadata(version, arch) {
     `  - url: Token-Monitor-${version}-${arch}.zip`,
     `    sha512: ${arch}-zip-hash`,
     '    size: 100',
-    `  - url: Token-Monitor-${version}-${arch}.dmg`,
-    `    sha512: ${arch}-dmg-hash`,
-    '    size: 200',
     `path: Token-Monitor-${version}-${arch}.zip`,
     `sha512: ${arch}-zip-hash`,
     "releaseDate: '2026-07-21T00:00:00.000Z'",
@@ -72,6 +69,7 @@ test('release body template carries every localized release-note section', () =>
 
 test('mac release scripts build native Apple Silicon and Intel artifacts with the Widget', () => {
   assert.deepEqual(rootPackage.build.mac.target, ['dmg', 'zip']);
+  assert.equal(rootPackage.build.dmg.writeUpdateInfo, false);
   assert.match(rootPackage.scripts['dist:mac'], /--arm64/);
   assert.match(rootPackage.scripts['dist:mac:x64'], /--x64/);
 
@@ -96,6 +94,8 @@ test('mac release scripts build native Apple Silicon and Intel artifacts with th
   assert.match(workflow, /TOKEN_MONITOR_WIDGET_DISTRIBUTION: '1'[\s\S]*TOKEN_MONITOR_WIDGET_ARCH: \$\{\{ matrix\.arch \}\}/);
   assert.match(workflow, /npm run verify:mac:widget-app -- "\$app_path"/);
   assert.match(workflow, /artifacts\/token-monitor-mac-arm64\/latest-mac\.yml \\\s+artifacts\/token-monitor-mac-x64\/latest-mac\.yml/);
+  assert.equal([...workflow.matchAll(/dist\/\*\.dmg\s+dist\/\*\.zip\s+dist\/latest-mac\.yml\s+dist\/\*\.zip\.blockmap/g)].length, 2);
+  assert.match(workflow, /files: \|\s+release-artifacts\/\*\.dmg\s+release-artifacts\/\*\.zip/);
   assert.doesNotMatch(workflow, /latest-mac-(?:arm64|x64)\.yml/);
 
   const releaseTemplate = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'RELEASE_TEMPLATE.md'), 'utf8');
@@ -113,9 +113,12 @@ test('mac release scripts build native Apple Silicon and Intel artifacts with th
   assert.equal(fullChangelogSummaries.length, 1);
   assert.match(fullChangelogSummaries[0], />v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+<\/a>/);
   assert.match(fullChangelogSummaries[0], /https:\/\/github\.com\/Javis603\/token-monitor\/compare\/v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+/);
+  assert.match(releaseTemplate, /---\s*<details>\s*<summary>繁體中文 · 한국어 · 日本語<\/summary>/);
+  // The updater reads a bounded prefix of the rendered feed entry, so the
+  // generated changelog goes last, after every translated section.
   assert.match(
     releaseTemplate,
-    /---\s*<details>\s*<summary><strong>Full Changelog:<\/strong> <a href="[^"]+">v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+<\/a><\/summary>\s*<!-- github-generated-release-notes -->\s*<\/details>\s*<details>\s*<summary>繁體中文 · 한국어 · 日本語<\/summary>/
+    /<!-- app-update-notes:ja:end -->[\s\S]*<\/details>\s*<\/details>\s*<details>\s*<summary><strong>Full Changelog:<\/strong> <a href="[^"]+">v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+<\/a><\/summary>\s*<!-- github-generated-release-notes -->\s*<\/details>\s*$/
   );
 });
 
@@ -227,7 +230,7 @@ test('fails when updater metadata references an asset that will not be uploaded'
   });
 });
 
-test('merges arm64 and x64 mac updater files into one architecture-aware feed', (t) => {
+test('merges arm64 and x64 ZIPs into one architecture-aware mac updater feed', () => {
   const version = '0.33.0';
   const merged = mergeMacUpdaterMetadata(
     macUpdaterMetadata(version, 'arm64'),
@@ -235,11 +238,10 @@ test('merges arm64 and x64 mac updater files into one architecture-aware feed', 
   );
   assert.deepEqual(referencedArtifactNames(merged), [
     `Token-Monitor-${version}-arm64.zip`,
-    `Token-Monitor-${version}-arm64.dmg`,
-    `Token-Monitor-${version}-x64.zip`,
-    `Token-Monitor-${version}-x64.dmg`
+    `Token-Monitor-${version}-x64.zip`
   ]);
   assert.match(merged, new RegExp(`^path: Token-Monitor-${version}-arm64\\.zip$`, 'm'));
+  assert.match(merged, /^sha512: arm64-zip-hash$/m);
   assert.match(merged, new RegExp(`^minimumSystemVersion: ${MAC_APP_MIN_DARWIN_VERSION.replaceAll('.', '\\.')}$`, 'm'));
   assert.equal((merged.match(/^minimumSystemVersion:/gm) || []).length, 1);
   assert.match(merged, /arm64 release notes survive metadata processing/);
@@ -251,25 +253,51 @@ test('merges arm64 and x64 mac updater files into one architecture-aware feed', 
   }));
   assert.deepEqual(
     MacUpdater.filterFilesForArch(files, true).map((file) => path.basename(file.url.pathname)),
-    [`Token-Monitor-${version}-arm64.zip`, `Token-Monitor-${version}-arm64.dmg`]
+    [`Token-Monitor-${version}-arm64.zip`]
   );
   assert.deepEqual(
     MacUpdater.filterFilesForArch(files, false).map((file) => path.basename(file.url.pathname)),
-    [`Token-Monitor-${version}-x64.zip`, `Token-Monitor-${version}-x64.dmg`]
+    [`Token-Monitor-${version}-x64.zip`]
   );
+});
 
+test('requires both staged DMGs and ZIP blockmaps outside the mac updater feed', (t) => {
+  const version = '0.33.0';
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-mac-release-'));
   t.after(() => fs.rmSync(distDir, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(distDir, 'latest-mac.yml'), merged);
-  for (const fileName of referencedArtifactNames(merged)) {
-    fs.writeFileSync(path.join(distDir, fileName), 'artifact');
+  const [arm64Path, x64Path] = ['arm64', 'x64'].map((arch) => {
+    const metadataPath = path.join(distDir, `${arch}.yml`);
+    fs.writeFileSync(metadataPath, macUpdaterMetadata(version, arch));
+    const artifact = path.join(distDir, `Token-Monitor-${version}-${arch}`);
+    for (const extension of ['.zip', '.zip.blockmap', '.dmg']) {
+      fs.writeFileSync(artifact + extension, 'artifact');
+    }
+    return metadataPath;
+  });
+  const mergedPath = path.join(distDir, 'latest-mac.yml');
+  for (const missing of ['arm64.dmg', 'x64.dmg', 'arm64.zip.blockmap', 'x64.zip.blockmap']) {
+    const artifact = path.join(distDir, `Token-Monitor-${version}-${missing}`);
+    fs.rmSync(artifact);
+    assert.throws(() => mergeMacUpdaterMetadataFiles(mergedPath, arm64Path, x64Path), /Missing staged Mac release artifact/);
+    fs.writeFileSync(artifact, 'artifact');
   }
+  assert.equal(mergeMacUpdaterMetadataFiles(mergedPath, arm64Path, x64Path), mergedPath);
   assert.deepEqual(verifyUpdaterArtifactNames(distDir), {
     metadataFiles: ['latest-mac.yml']
   });
 });
 
 test('rejects mismatched or mislabelled mac updater metadata', () => {
+  assert.throws(
+    () => mergeMacUpdaterMetadata(
+      macUpdaterMetadata('0.33.0', 'arm64').replace(
+        '    size: 100',
+        '    size: 100\n  - url: Token-Monitor-0.33.0-arm64.dmg\n    sha512: dmg-hash\n    size: 200'
+      ),
+      macUpdaterMetadata('0.33.0', 'x64')
+    ),
+    /must contain exactly one arm64 ZIP artifact/
+  );
   assert.throws(
     () => mergeMacUpdaterMetadata(
       macUpdaterMetadata('0.33.0', 'arm64'),

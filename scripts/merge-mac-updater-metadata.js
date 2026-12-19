@@ -98,10 +98,8 @@ function assertArchitecture(metadata, arch) {
       throw new Error(`${metadata.label} references ${fileName}, expected only ${arch} artifacts`);
     }
   }
-  for (const extension of ['.zip', '.dmg']) {
-    if (!metadata.fileNames.some((fileName) => fileName.endsWith(extension))) {
-      throw new Error(`${metadata.label} has no ${arch} ${extension} artifact`);
-    }
+  if (metadata.fileNames.length !== 1 || !metadata.fileNames[0].endsWith('.zip')) {
+    throw new Error(`${metadata.label} must contain exactly one ${arch} ZIP artifact`);
   }
   if (!metadata.pathName.includes(expected)) {
     throw new Error(`${metadata.label} path ${metadata.pathName} does not reference an ${arch} artifact`);
@@ -146,6 +144,18 @@ function mergeMacUpdaterMetadataFiles(outputPath, arm64Path, x64Path) {
     fs.readFileSync(arm64Path, 'utf8'),
     fs.readFileSync(x64Path, 'utf8')
   );
+  const { fileNames } = parseMacUpdaterMetadata(merged);
+  const stagingDirectory = path.dirname(outputPath);
+  for (const zip of fileNames) {
+    // The updater consumes the ZIP and its blockmap. Manual installers are
+    // checked separately because the stapled DMGs are absent from the feed.
+    const dmg = zip.replace(/\.zip$/, '.dmg');
+    for (const artifact of [zip, `${zip}.blockmap`, dmg]) {
+      if (!fs.existsSync(path.join(stagingDirectory, artifact))) {
+        throw new Error(`Missing staged Mac release artifact: ${artifact}`);
+      }
+    }
+  }
   fs.writeFileSync(outputPath, merged);
   return outputPath;
 }
