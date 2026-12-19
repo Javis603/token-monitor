@@ -9,7 +9,7 @@ const { envValue } = require('../../limits/providerHelpers');
 const { findSessionFiles } = require('../../sessionFiles');
 const { readT3SessionMeta } = require('../../t3/sessionMetadata');
 const { normalizeSessionContext, shouldReadSessionContext } = require('../../sessionContext');
-const { normalizeReasoningEffort } = require('../../sessionLive');
+const { normalizeReasoningEffort, RUNNING_WINDOW_MS } = require('../../sessionLive');
 
 const TITLE_MAX_CODE_POINTS = 96;
 const TITLE_READ_CHUNK_BYTES = 256 * 1024;
@@ -672,6 +672,46 @@ function readSessionTurnEnded(filePath, deps = {}) {
   return stopReason !== 'tool_use' && cached?.userSinceStop !== true;
 }
 
+/**
+ * A background subagent keeps writing `<session>/subagents/agent-*.jsonl` after
+ * the main transcript records an ended turn. While one is newer than the main
+ * transcript and its `.meta.json` does not say `finished: true`, the session is
+ * still working. Without a readable meta, a newer transcript is the evidence.
+ * `mainWrittenAt` is the main transcript's mtime from the title index.
+ */
+function subagentWorkingAfter(filePath, sessionId, mainWrittenAt, fsApi = fs) {
+  const dir = path.join(path.dirname(filePath), sessionId, 'subagents');
+  let writtenAt = mainWrittenAt, names;
+  try {
+    if (!Number.isFinite(writtenAt)) writtenAt = fsApi.statSync(filePath).mtimeMs;
+    names = fsApi.readdirSync(dir);
+  } catch (_) { return false; }
+  return names.some((name) => {
+    if (!name.endsWith('.jsonl')) return false;
+    const file = path.join(dir, name);
+    try {
+      if (fsApi.statSync(file).mtimeMs <= writtenAt) return false;
+    } catch (_) { return false; }
+    try {
+      return JSON.parse(fsApi.readFileSync(`${file.slice(0, -'.jsonl'.length)}.meta.json`, 'utf8')).finished !== true;
+    } catch (_) { return true; }
+  });
+}
+
+/**
+ * `sessionActivityState()` reads a row as idle once its newest use is older
+ * than the running window, whatever its turn state, so subagent work cannot
+ * change how such a session reads. The scanned rows carry subagent usage; the
+ * main transcript's own timestamp does not, so both are consulted.
+ */
+function pastRunningWindow(sessionId, lastUsedAt, context) {
+  if (!Number.isFinite(context.now)) return false;
+  const times = [lastUsedAt, ...Object.values(context.periods || {})
+    .map((period) => period?.sessions?.[`claude:${sessionId}`]?.lastUsedAt)]
+    .map((value) => Date.parse(value)).filter(Number.isFinite);
+  return times.length > 0 && context.now - Math.max(...times) > RUNNING_WINDOW_MS;
+}
+
 function readSessionContext(filePath, deps = {}) {
   const file = String(filePath || '');
   if (!file) return undefined;
@@ -824,7 +864,10 @@ function resolveSessionMetadata(sessionIds, context) {
     // model was generating. `undefined` is reserved for "no evidence".
     const index = (deps.claudeMetadataDeps?.cache || titleCache).get(filePath);
     const turnEnded = index?.stopReason
-      ? index.stopReason !== 'tool_use' && index.userSinceStop !== true : undefined;
+      ? index.stopReason !== 'tool_use' && index.userSinceStop !== true
+        && (pastRunningWindow(sessionId, meta.lastUsedAt, context)
+          || !subagentWorkingAfter(filePath, sessionId, index.mtimeMs, deps.claudeMetadataDeps?.fs))
+      : undefined;
     const sessionContext = shouldReadSessionContext(meta.lastUsedAt, context.now) && index?.contextObserved
       ? normalizeSessionContext(index) || { contextTokens: 0, contextWindow: 0 } : undefined;
     result.set(sessionId, {

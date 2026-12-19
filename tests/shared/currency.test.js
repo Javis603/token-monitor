@@ -40,7 +40,21 @@ test('formats converted costs with unambiguous symbols (built-in defaults)', () 
   assert.equal(formatCurrencyFromUsd(1, 'HKD'), 'HK$7.80');
   assert.equal(formatCurrencyFromUsd(1, 'CNY'), '¥6.80');
   // The won has no sub-unit, so a converted cost carries no decimals.
-  assert.equal(formatCurrencyFromUsd(1, 'KRW'), '₩1380');
+  assert.equal(formatCurrencyFromUsd(1, 'KRW'), '₩1,380');
+});
+
+test('groups rounded whole digits without moving currency symbols or changing precision', () => {
+  configureRates(null);
+  assert.equal(formatCurrencyFromUsd(185.388, 'JPY'), 'JP¥29,291');
+  assert.equal(formatCurrencyFromUsd(-185.388, 'JPY'), 'JP¥-29,291');
+  assert.equal(formatCurrencyFromUsd(10, 'KRW'), '₩13,800');
+  assert.equal(formatCurrencyFromUsd(1234.125, 'USD'), '$1,234.13');
+  assert.equal(formatCurrencyFromUsd(999.999, 'USD'), '$1,000.00');
+  assert.equal(formatCurrencyFromUsd(1_234_567.89, 'USD'), '$1,234,567.89');
+  assert.equal(formatCurrencyFromUsd(1500, 'CHF'), 'CHF 1,230.00');
+  assert.equal(formatCurrencyFromUsd(-1500, 'CHF'), 'CHF -1,230.00');
+  assert.equal(formatCurrencyFromUsd(0.0123, 'USD'), '$0.0123');
+  assert.equal(formatCurrencyFromUsd(0, 'JPY'), 'JP¥0');
 });
 
 test('recorded amounts use whole yen and won and two decimals for other currencies', () => {
@@ -80,7 +94,7 @@ test('new currencies convert and format with distinct symbols and currency preci
     ['AUD', 1.44, 'A$14.40'], ['BRL', 5.51, 'R$55.10'],
     ['CAD', 1.41, 'CA$14.10'], ['CHF', 0.82, 'CHF 8.20'],
     ['EUR', 0.89, '€8.90'], ['GBP', 0.74, '£7.40'],
-    ['INR', 93.62, '₹936.20'], ['JPY', 158, 'JP¥1580'], ['SGD', 1.28, 'S$12.80'],
+    ['INR', 93.62, '₹936.20'], ['JPY', 158, 'JP¥1,580'], ['SGD', 1.28, 'S$12.80'],
     ['TRY', 51.03, '₺510.30']
   ]) {
     assert.equal(convertUsd(1, code), rate);

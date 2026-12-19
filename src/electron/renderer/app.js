@@ -597,6 +597,7 @@ Object.assign(els, {
   startupGroup: document.getElementById('startupGroup'),
   startAtLoginInput: document.getElementById('startAtLoginInput'),
   startupNote: document.getElementById('startupNote'),
+  replayOnboardingButton: document.getElementById('replayOnboardingButton'),
   advancedSettingsGroup: document.getElementById('advancedSettingsGroup'),
   advancedSettingsToggle: document.getElementById('advancedSettingsToggle'),
   advancedSettingsDetails: document.getElementById('advancedSettingsDetails'),
@@ -17092,6 +17093,9 @@ els.showTrayProviderBadgeInput.addEventListener('change', () => {
 els.windowToggleShortcutValue?.addEventListener('click', startWindowShortcutRecording);
 els.windowToggleShortcutClearButton?.addEventListener('click', () => setWindowToggleShortcut('').catch(() => {}));
 els.startAtLoginInput?.addEventListener('change', () => saveSettings({ startAtLogin: els.startAtLoginInput.checked }));
+els.replayOnboardingButton?.addEventListener('click', () => {
+  void window.tokenMonitor.replayOnboarding?.();
+});
 els.automaticAppUpdatesInput?.addEventListener('change', () => saveSettings({ automaticAppUpdates: els.automaticAppUpdatesInput.checked }));
 els.proxyUrlInput?.addEventListener('input', () => markNetworkProxyDraft('proxyUrl'));
 els.proxyUrlInput?.addEventListener('change', () => saveNetworkProxySetting('proxyUrl'));
