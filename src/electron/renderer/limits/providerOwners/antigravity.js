@@ -177,6 +177,7 @@ async function startAntigravityLogin() {
   } else if (result?.ok && useCli) {
     cli = result;
     cliStorageError = false;
+    refreshStats({ force: true }).catch(() => {});
   } else if (result?.ok) {
     state.antigravityAccountError = '';
     state.settings.antigravityManagedAccounts = result.accounts || [];

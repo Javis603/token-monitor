@@ -858,7 +858,7 @@ function projectLimitPlanLabels(snapshot, presentation, cliDeviceKey) {
       // A device's existing manual label remains a presentation preference.
       // Keep it out of identity aliases so it cannot adopt anonymous history.
       const key = Object.hasOwn(labels, row.accountKey) ? row.accountKey
-        : row.accountEmail ? cliDeviceKey?.(row.sourceDeviceId || record.deviceId) : null;
+        : row.source === 'cli' && row.accountEmail ? cliDeviceKey?.(row.sourceDeviceId || record.deviceId) : null;
       if (!key || !Object.hasOwn(labels, key)) return row;
       const planLabel = labels[key];
       return planLabel === row.planLabel ? row : { ...row, planLabel };

@@ -15,6 +15,7 @@ const { aggregateLimits } = require('../../src/shared/limits/core');
 const { cliDeviceKey } = require('../../src/shared/providers/antigravity/cliDeviceKey');
 const { buildMacWidgetSnapshot } = require('../../src/shared/macWidgetSnapshot');
 const { formatTrayText } = require('../../src/shared/trayText');
+const { projectLimitPlanLabels } = require('../../src/shared/limits/core');
 
 const projectRoot = path.join(__dirname, '..', '..');
 const updatedAt = '2026-08-09T08:03:00.000Z';
@@ -113,6 +114,15 @@ test('identified local Antigravity CLI quota keeps its device plan preference un
   planLabels[cli.accountKey] = '';
   assert.equal(reading().planLabel, '');
   assert.equal(cli.planLabel, undefined);
+});
+
+test('Antigravity device plan labels do not leak onto identified OAuth rows', () => {
+  const oauth = { provider: 'antigravity', source: 'oauth', status: 'ok', accountKey: 'oauth-account', accountEmail: 'oauth@example.com',
+    windows: [{ kind: 'weekly', usedPercent: 25 }] };
+  const projected = projectLimitPlanLabels({ devices: [deviceWithProviders('this-mac', [oauth])] },
+    { antigravity: { planLabels: { [cliDeviceKey('this-mac')]: 'CLI plan' } } }, cliDeviceKey);
+  const row = projected.devices[0].limits.providers[0];
+  assert.ok(!row.planLabel);
 });
 
 test('disabling Antigravity local detection hides cached local CLI and RPC rows', () => {
