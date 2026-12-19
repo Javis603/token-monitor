@@ -21,7 +21,12 @@ const APP_UPDATE_STARTUP_DELAY_MS = 15 * 1000;
 // cooldown after the check it follows; without slack that tick skips and the
 // real interval grows by an hour.
 const APP_UPDATE_COOLDOWN_SLACK_MS = 60 * 1000;
-const MAX_RELEASE_BODY_CHARS = 128 * 1024;
+// A bound against a malformed body, sized for the rendered HTML in the releases
+// Atom feed rather than the Markdown: every PR reference there becomes a link of
+// several hundred characters, and a busy release passes 200 KB while its
+// Markdown stays under 50 KB. Too small a bound silently drops the locales that
+// come last in the body.
+const MAX_RELEASE_BODY_CHARS = 1024 * 1024;
 const MAX_RELEASE_NOTE_GROUPS = 4;
 // A bound against a malformed body, not an editorial limit: release notes are
 // written summaries, and the update card shows every item. At 12 the busiest
