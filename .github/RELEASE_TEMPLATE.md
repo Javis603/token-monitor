@@ -180,13 +180,6 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 ---
 
 <details>
-<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.109.0...v0.110.0">v0.109.0...v0.110.0</a></summary>
-
-<!-- github-generated-release-notes -->
-
-</details>
-
-<details>
 <summary>繁體中文 · 한국어 · 日本語</summary>
 
 <details>
@@ -389,5 +382,12 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 - **Linux x64** — [Token-Monitor-0.110.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.110.0/Token-Monitor-0.110.0.AppImage)
 
 </details>
+
+</details>
+
+<details>
+<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.109.0...v0.110.0">v0.109.0...v0.110.0</a></summary>
+
+<!-- github-generated-release-notes -->
 
 </details>

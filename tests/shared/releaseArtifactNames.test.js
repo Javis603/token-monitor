@@ -113,9 +113,12 @@ test('mac release scripts build native Apple Silicon and Intel artifacts with th
   assert.equal(fullChangelogSummaries.length, 1);
   assert.match(fullChangelogSummaries[0], />v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+<\/a>/);
   assert.match(fullChangelogSummaries[0], /https:\/\/github\.com\/Javis603\/token-monitor\/compare\/v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+/);
+  assert.match(releaseTemplate, /---\s*<details>\s*<summary>繁體中文 · 한국어 · 日本語<\/summary>/);
+  // The updater reads a bounded prefix of the rendered feed entry, so the
+  // generated changelog goes last, after every translated section.
   assert.match(
     releaseTemplate,
-    /---\s*<details>\s*<summary><strong>Full Changelog:<\/strong> <a href="[^"]+">v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+<\/a><\/summary>\s*<!-- github-generated-release-notes -->\s*<\/details>\s*<details>\s*<summary>繁體中文 · 한국어 · 日本語<\/summary>/
+    /<!-- app-update-notes:ja:end -->[\s\S]*<\/details>\s*<\/details>\s*<details>\s*<summary><strong>Full Changelog:<\/strong> <a href="[^"]+">v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+<\/a><\/summary>\s*<!-- github-generated-release-notes -->\s*<\/details>\s*$/
   );
 });
 
