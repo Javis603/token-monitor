@@ -84,7 +84,8 @@
       "node_modules/@koromix/koffi-*/**/*.node"
     ],
     "dmg": {
-      "format": "ULFO"
+      "format": "ULFO",
+      "writeUpdateInfo": false
     },
     "mac": {
       "artifactName": "Token-Monitor-${version}-${arch}.${ext}",

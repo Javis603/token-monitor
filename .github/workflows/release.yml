@@ -22,7 +22,7 @@ jobs:
               dist/*.dmg
               dist/*.zip
               dist/latest-mac.yml
-              dist/*.blockmap
+              dist/*.zip.blockmap
           - os: macos-26-intel
             target: mac
             arch: x64
@@ -32,7 +32,7 @@ jobs:
               dist/*.dmg
               dist/*.zip
               dist/latest-mac.yml
-              dist/*.blockmap
+              dist/*.zip.blockmap
           - os: windows-latest
             target: win
             dist_script: dist:win
@@ -164,7 +164,6 @@ jobs:
             --wait
           xcrun stapler staple "$dmg_path"
           xcrun stapler validate "$dmg_path"
-          node scripts/mac-update-artifacts.js refresh dist/latest-mac.yml "$dmg_path"
       - name: Validate Windows update signing configuration
         if: matrix.target == 'win'
         id: windows-update-policy
@@ -416,7 +415,6 @@ jobs:
             release-artifacts/latest-mac.yml \
             artifacts/token-monitor-mac-arm64/latest-mac.yml \
             artifacts/token-monitor-mac-x64/latest-mac.yml
-          node scripts/mac-update-artifacts.js verify release-artifacts/latest-mac.yml
           node scripts/verify-updater-artifact-names.js release-artifacts
       - name: Add generated changelog details to release notes
         env:
