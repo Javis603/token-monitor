@@ -80,7 +80,8 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
         }
       }
       failures.delete(method);
-    } catch { if (active === c) failures.add(method); }
+    // A publication that fails after opting out is no longer an error.
+    } catch { if (active === c && (method !== 'PUT' || c.share)) failures.add(method); }
     finally { pending.delete(method); }
   }
   /** @param {Config} c */

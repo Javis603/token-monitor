@@ -151,14 +151,14 @@ test('changing sharing consent keeps local history, samples in flight and clears
   const pending=monitor.snapshot();
   await new Promise(resolve=>setImmediate(resolve));
   config.share=false;
+  monitor.configure(); // The monitor sees the change while the sample is in flight.
   release();
   const during=await pending;
-  assert.ok(during.local,'a sample taken across the change is kept');
+  assert.equal(during.history.length,2,'a sample taken across the change is kept');
   const after=await monitor.snapshot();
   assert.equal(after.generation,before.generation);
   assert.equal(after.share,false);
   assert.equal(after.failed,false,'opting out clears the publication failure');
-  assert.equal(after.history.length,2);
   monitor.close();
 });
 test('publication starts when a saved consent becomes active without a preference change',async t=>{
