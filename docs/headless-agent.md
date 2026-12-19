@@ -27,12 +27,12 @@ You can keep using `npm run tm`, `npm run agent` and `npm run hub` with the chec
 
 Run `tm setup` and select **Hub** for a standalone server or **Agent + Hub** if this machine also collects usage. In combined mode, keep the local device ID and the local Agent’s title-sharing choice. At **Allow devices to sync session titles?**, match the old Hub’s setting.
 
-Before starting `tm`, check the port and access settings under **Hub connection** in `tm settings`. Both **This machine only** options save `127.0.0.1`. **Other devices** saves `0.0.0.0`. Remote Agents need the original shared secret.
+Before starting `tm`, check the port and access settings under **Hub connection** in `tm settings`. **This machine only** saves `127.0.0.1` and makes the shared secret optional. **Other devices** saves `0.0.0.0` and requires a shared secret. Remote Agents need the original shared secret.
 
-`TOKEN_MONITOR_HOST` overrides the saved address. With a shared secret, `TOKEN_MONITOR_HOST=0.0.0.0` makes the Hub listen on all IPv4 interfaces even if you selected **This machine only with a shared secret**. [Check for overrides before using SSH](#connect-a-desktop-widget-over-ssh).
+`TOKEN_MONITOR_HOST` overrides the saved address. With a shared secret, `TOKEN_MONITOR_HOST=0.0.0.0` makes the Hub listen on all IPv4 interfaces even if you selected **This machine only**. [Check for overrides before using SSH](#connect-a-desktop-widget-over-ssh).
 
 - **Specific network address** · For a standalone Hub bound to one network interface, set `TOKEN_MONITOR_HOST` to the original address on every start. **Agent + Hub** requires a loopback or wildcard address.
-- **Local Hub with a shared secret** · Choose **This machine only with a shared secret** to save the original secret in plain text in `cli-config.json`. To supply `TOKEN_MONITOR_SECRET` on every start instead, choose **This machine only**, which clears the saved secret.
+- **Local Hub with a shared secret** · Choose **This machine only**, then enter the original secret after the port prompt. The secret is saved in plain text in `cli-config.json`. If a secret is already saved, the menu defaults to **Keep saved secret** and offers **Replace saved secret** and **Remove saved secret**. To supply `TOKEN_MONITOR_SECRET` on every start instead, skip the optional prompt or select **Remove saved secret**.
 - **SQLite** · In `tm settings`, set **Hub database** to the absolute path of the original `.sqlite` file. Save before starting `tm`.
 - **Legacy JSON** · **Hub database** only accepts SQLite paths. Set `TOKEN_MONITOR_DATA_FILE` to the absolute path of the original `.json` file on every start.
 
@@ -51,7 +51,7 @@ Run **one collector at a time** per user environment. Quit the desktop app befor
 
 Use this manual tunnel only on a trusted desktop and server. The widget uploads desktop usage and cannot verify which process owns either loopback port. [`ExitOnForwardFailure`](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) checks tunnel setup. SSH can stay connected after the Hub stops. If SSH disconnects or the Hub stops, another process listening on the freed port could receive the secret and usage data before you stop the clients.
 
-If you run T3 Code or another AI tool on a remote server, stop any standalone Agent and run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only with a shared secret**, keep port `17321` and set a secret.
+If you run T3 Code or another AI tool on a remote server, stop any standalone Agent and run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only**, keep port `17321` and set a secret when prompted.
 
 The first combined setup starts with the standalone Agent's saved tools and collection settings. Choose title sharing separately for the new Hub. Later runs of setup use the saved combined settings.
 
@@ -132,8 +132,8 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 **Replace the secret at the Hub** using the instructions for your deployment.
 
 - **CLI Hub or Agent + Hub** · Stop the Hub and remove any `--secret` override from its launch command. Check the shell or service environment and, for a checkout, its `.env`. An empty `TOKEN_MONITOR_SECRET` disables authentication. Restart only after updating the secret for your configuration.
-  - **Environment only** · Set `TOKEN_MONITOR_SECRET` to the new nonempty secret on every start. Update all definitions, including any service override of `.env`. **This machine only** has no saved secret to fall back on.
-  - **Saved secret** · Enter the new secret under **Hub connection** in `tm settings` and select **Save changes**. Only then unset `TOKEN_MONITOR_SECRET` to use the saved secret or update it to match.
+  - **Environment only** · Set `TOKEN_MONITOR_SECRET` to the new nonempty secret on every start. Update all definitions, including any service override of `.env`. A profile without a saved secret has no fallback.
+  - **Saved secret** · Enter the new secret under **Hub connection** in `tm settings` and select **Save changes**. For **This machine only**, choose **Replace saved secret** to enter the new value. Only then unset `TOKEN_MONITOR_SECRET` to use the saved secret or update it to match.
 - **Cloudflare Worker** · In the [deployed Worker's project](../worker/README.md#deploy), run `npx wrangler secret put TOKEN_MONITOR_SECRET` and enter the new secret at the prompt. Target the same account and environment as the deployment (add `--env <name>` for a named environment). Confirm the [new version serves all traffic](https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers). Changing Agent settings alone leaves the Worker's secret unchanged.
 - **Widget Hub** · On the hosting device, open **Settings → Multi-device Sync** and select **Regenerate** beside **Shared Secret**.
 
