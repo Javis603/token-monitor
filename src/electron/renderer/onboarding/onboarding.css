@@ -1589,6 +1589,19 @@ html.native-liquid-glass .select-control-option {
   min-width: 0;
 }
 
+.collection-menu-wrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* Size to the chosen cadence like the Settings row instead of filling the card. */
+.collection-menu-wrap .select-control-trigger {
+  width: auto;
+  max-width: 100%;
+}
+
+.collection-menu-wrap .select-control-trigger,
 .currency-menu-wrap .select-control-trigger {
   height: 26px;
   padding: 0 8px 0 10px;
@@ -1600,38 +1613,6 @@ html.native-liquid-glass .select-control-option {
 
 .toggle-pill-card-wide {
   width: 100%;
-}
-
-.segmented-mini {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(var(--overlay-rgb), 0.07);
-  border: 0.5px solid rgba(var(--line-rgb), 0.1);
-  flex-shrink: 0;
-}
-
-.segmented-mini-btn {
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
-  white-space: nowrap;
-  transition: background-color 150ms ease, color 150ms ease;
-}
-
-.segmented-mini-btn:hover {
-  color: var(--text);
-}
-
-.segmented-mini-btn[aria-checked="true"] {
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
 }
 
 .toggle-pill-card {

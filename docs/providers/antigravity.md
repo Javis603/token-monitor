@@ -10,12 +10,8 @@ read_when:
 
 # Antigravity provider
 
-Antigravity appears in Token Monitor in two independent data planes. Keep them separate when changing or debugging the provider.
-
-| Data plane | What it measures | Primary runtime | Inputs |
-| --- | --- | --- | --- |
-| Token/session activity | Local model-token activity attributed to Antigravity | Shared usage collector through `tokscale` | Local Antigravity conversation data and the Token Monitor-managed tokscale cache |
-| Limits/quota | Remaining Google account quota and reset windows | Shared limits runtime | Signed-in Antigravity CLI, a running local RPC endpoint, or standalone Google OAuth accounts |
+- [Usage roots and self-sync](#source-roots-and-self-sync) · [watching](#watch-behavior) · [session metadata](#session-titles-projects-and-turn-state) · [T3 activity](#live-activity-in-t3-code) · [context](#context-window-in-standalone-cli)
+- [Quota source order](#source-order) · [RPC](#local-rpc) · [OAuth](#standalone-oauth) · [account identity](#identity-and-aggregation) · [verification](#verification-checklist)
 
 An OAuth account is not a token-history source. Likewise, finding local Antigravity sessions does not identify the Google account that owns a quota row.
 
@@ -204,20 +200,6 @@ The bundled OAuth client and loopback browser flow are platform-independent. Env
 Local RPC availability depends on a compatible Antigravity process and discoverable loopback endpoint on that machine. Standalone OAuth is the path that allows quota refresh while all Antigravity processes are closed.
 
 Token/session tracking remains dependent on local source data. OAuth does not make local token history available when the underlying Antigravity data is absent.
-
-## Change map
-
-| Concern | Primary files |
-| --- | --- |
-| Usage source roots, health and watch mapping | `src/shared/clientSources.js`, `src/shared/clientSourceObservations.js`, `src/shared/collector.js`, `src/shared/clientTracking.js`, `src/shared/clientHealth.js`, `src/shared/usage.js` |
-| Session metadata and conversation titles | `src/shared/providers/antigravity/sessionMetadata.js`, `src/shared/sessionMetadata.js` |
-| Self-sync and the tokscale sync lock | `src/shared/providers/antigravity/selfSync.js`, `src/shared/selfSyncThrottle.js` |
-| Local RPC and remote quota requests | `src/shared/providers/antigravity/probe.js`, `src/shared/providers/antigravity/oauth.js`, `src/shared/providers/antigravity/limits.js` |
-| Browser OAuth lifecycle | `src/electron/providers/antigravity/oauthLogin.js`, `src/electron/main.js`, `src/electron/preload.js` |
-| Account settings and credentials | `src/shared/credentialStore.js`, `src/electron/main.js`, renderer settings files |
-| Normalization and cross-device aggregation | `src/shared/limits/core.js`, generated `worker/src/shared/limits/core.js` |
-| Limits presentation | `src/electron/renderer/limits/providerPresentation.js`, `src/electron/renderer/app.js`, localized strings |
-| Hub build identity after shared changes | `src/shared/hubBuildRegistry.json`, generated Worker registry |
 
 ## Verification checklist
 

@@ -53,7 +53,7 @@
               <rect x="3.5" y="7.4" width="9" height="6.1" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.35" />
               <path d="M5.6 7.4V5.5a2.4 2.4 0 0 1 4.8 0v1.9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
             </svg>
-            <span data-i18n="onboarding.welcome.privacy">Local-first · Conversations stay on your device; credentials only authenticate provider requests</span>
+            <span data-i18n="onboarding.welcome.privacy">Local-first · Conversations stay on your device; credentials only go to services you connect</span>
           </div>
         </section>
 
@@ -552,9 +552,14 @@
                 <svg viewBox="0 0 16 16"><path d="M2.5 8.5h2.2l1.6-4.2 2.4 7.4 1.6-3.2h3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
               </span>
               <span class="toggle-pill-label" data-i18n="onboarding.look.collection">Collection</span>
-              <div id="collectionModeGroup" class="segmented-mini" role="radiogroup" aria-label="Collection" data-i18n-aria-label="onboarding.look.collection">
-                <button type="button" class="segmented-mini-btn" data-collection-mode="live" role="radio" aria-checked="true" data-i18n="onboarding.look.collectionLive">Live</button>
-                <button type="button" class="segmented-mini-btn" data-collection-mode="smart" role="radio" aria-checked="false" data-i18n="onboarding.look.collectionSmart">Smart 10m</button>
+              <div class="collection-menu-wrap">
+                <select id="collectionSelect" aria-label="Collection" data-i18n-aria-label="onboarding.look.collection">
+                  <option value="live" data-i18n="settings.collection.mode.live" data-select-description="settings.collection.mode.liveDesc">Live watch</option>
+                  <option value="smart" data-i18n="settings.collection.mode.smart" data-select-description="settings.collection.mode.smartDesc">Smart (10 minutes)</option>
+                  <option value="300000" data-i18n="settings.collection.interval.5m" data-select-description="settings.collection.mode.intervalDesc">Every 5 minutes</option>
+                  <option value="900000" data-i18n="settings.collection.interval.15m" data-select-description="settings.collection.mode.intervalDesc">Every 15 minutes</option>
+                  <option value="1800000" data-i18n="settings.collection.interval.30m" data-select-description="settings.collection.mode.intervalDesc">Every 30 minutes</option>
+                </select>
               </div>
             </div>
 
