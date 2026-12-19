@@ -2,7 +2,7 @@
 'use strict';
 
 const { hashKey } = require('../hashKey');
-const { normalizeLimitProvider } = require('./core');
+const { normalizeAccountDisplayName, normalizeLimitProvider } = require('./core');
 /**
  * @typedef {object} AccountSlot
  * @property {any} [owner] Main-only provider metadata and complete credential record.
@@ -22,9 +22,9 @@ const { normalizeLimitProvider } = require('./core');
 function normalizeAmbientAccounts(entry, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   return Object.fromEntries(Object.entries(input).filter(([fingerprint, value]) => /^sha256:[a-f0-9]{64}$/.test(fingerprint) && value && typeof value === 'object').map(([fingerprint, value]) => {
-    const identity = normalizeLimitProvider({ ...value, provider: entry.id, accountLabel: value.label });
+    const identity = normalizeLimitProvider({ ...value, provider: entry.id });
     return [fingerprint, { accountKey: identity?.accountKey || '', accountKeyAliases: identity?.accountKeyAliases || [],
-      accountName: identity?.accountName || '', accountEmail: identity?.accountEmail || '', label: identity?.accountLabel || '',
+      accountName: identity?.accountName || '', accountEmail: identity?.accountEmail || '', label: normalizeAccountDisplayName(value.label),
       sourceName: typeof value.sourceName === 'string' ? value.sourceName.slice(0, 120) : '',
       enabled: value.enabled !== false, order: Number.isFinite(value.order) ? value.order : -1 }];
   }));
@@ -42,11 +42,11 @@ function normalizeAccountSlots(declaration, input) {
     seen.add(record.id);
     if (!record.values || out.length >= 21) continue;
     const values = Object.fromEntries(keys.filter((key) => typeof record.values?.[key] === 'string').map((key) => [key, record.values[key]]));
-    const identity = normalizeLimitProvider({ provider: declaration.id, accountLabel: record.label, accountName: record.accountName });
+    const identity = normalizeLimitProvider({ provider: declaration.id, accountName: record.accountName });
     out.push({
       ...(declaration.accountSlotOwner && record.owner && typeof record.owner === 'object' ? { owner: structuredClone(record.owner) } : {}),
-      id: record.id, label: identity?.accountLabel || '',
-      ...(typeof record.localLabel === 'string' ? { localLabel: normalizeLimitProvider({ provider: declaration.id, accountLabel: record.localLabel })?.accountLabel || '' } : {}),
+      id: record.id, label: normalizeAccountDisplayName(record.label),
+      ...(typeof record.localLabel === 'string' ? { localLabel: normalizeAccountDisplayName(record.localLabel) } : {}),
       enabled: record.enabled !== false, values,
       accountKey: typeof record.accountKey === 'string' ? record.accountKey.trim() : '',
       ...(identity?.accountName ? { accountName: identity.accountName } : {}),

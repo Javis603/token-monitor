@@ -767,6 +767,34 @@ test('Hark daily, period, feature, and top-up rows render and hide independently
   }
 });
 
+test('Hermes daily, weekly, monthly and large-model allowances all render beside the top-up balance', () => {
+  // The generic layout draws only session and weekly windows, which would drop
+  // three of the four Nous Portal allowances.
+  const { parseHermesAccount } = require('../../src/shared/providers/hermes/limits');
+  const now = Date.parse('2026-12-17T08:00:00.000Z');
+  const provider = normalizeLimitProvider({ provider: 'hermes', status: 'ok', ...parseHermesAccount({
+    paid_service_access: { purchased_credits_remaining: 12.5 },
+    usage_window: { gauges: [
+      { id: 'day', scope: 'all', used_bp: 3100 },
+      { id: 'week', scope: 'all', used_bp: 5800 },
+      { id: 'month', scope: 'all', used_bp: 2200 },
+      { id: 'top_tier', scope: 'top_tier', used_bp: 7400 }
+    ] }
+  }, now) });
+  const card = dockView().renderProviderWindows(provider, '#D4AF37');
+  assert.deepEqual(
+    [...card.children].map((row) => row.children[0].children[0].textContent),
+    ['Daily', 'Weekly', 'Monthly', 'Large models', 'Top-up credits']
+  );
+  assert.match(card.children[4].text, /\$12\.50/);
+  const items = dockView().limitProviderUsageItems([provider]);
+  assert.equal(items.length, 5);
+  for (const item of items) {
+    const hidden = dockView({ limitProviderHiddenItems: { hermes: [item.id] } });
+    assert.equal(hidden.renderProviderWindows(provider, '#D4AF37').children.length, 4);
+  }
+});
+
 test('MiniMax API balances reach the shared Limits and dock renderer in both currencies', async () => {
   for (const [region, currency, symbol] of [['cn', 'CNY', '¥'], ['intl', 'USD', '$']]) {
     for (const amount of [98.25, 0, -1.5]) {
@@ -967,7 +995,8 @@ test('Home rows, text and bars use the plan text rendered by Limits account rows
           limitWindowsView: view,
           limitAccountTitle: view.limitAccountTitle,
           ...limitWindowLabels,
-          clientColors: {}
+          clientColors: {},
+          modelColors: {}
         });
         assert.deepEqual(Array.from(home, (row) => row.plan), limitsPlans, `${id}: ${homeLimitDisplayMode}, mask=${maskLimitAccountEmails}`);
         const body = new FakeElement('div');
@@ -3412,7 +3441,7 @@ test('Muse additional tokens follow the existing compact-unit setting without ch
 
 test('Muse additional balance keeps the money fallback only when the website omits token text', () => {
   const { parseMuseWebSubscription } = require('../../src/shared/providers/muse/webLimits');
-  const { paid, free } = require('../fixtures/museWeb');
+  const { paid, freeNoTopup } = require('../fixtures/museWeb');
   const withSummary = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(paid) });
   const before = JSON.stringify(withSummary);
   const fallback = normalizeLimitProvider({ ...withSummary, windows: withSummary.windows.map(window => ({ ...window, resetDescription: '' })) });
@@ -3422,7 +3451,7 @@ test('Muse additional balance keeps the money fallback only when the website omi
   assert.doesNotMatch(row.text, /Additional tokens/);
   dockView().renderProviderWindows(withSummary, '#0866FF');
   assert.equal(JSON.stringify(withSummary), before, 'presentation does not change the synced reading');
-  const noTopup = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(free) });
+  const noTopup = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(freeNoTopup) });
   assert.equal(dockView().renderProviderWindows(noTopup, '#0866FF').children.length, 1);
 });
 
@@ -3766,6 +3795,7 @@ test('rail quota rings preserve the selected vendor color against either glass t
       getComputedStyle: () => ({ getPropertyValue: () => glass }),
       state: {},
       clientColors: { opencode: selected },
+      limitProviderBrandColor: (id) => ({ opencode: selected })[id],
       presentation: { displayPercent: value => value, waitingSessionSummary: () => ({ count: 0 }) },
       runningSessionSummary: () => ({ count: 0 }),
       el: tag => new FakeElement(tag),

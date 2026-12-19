@@ -440,7 +440,8 @@ function claudeFableWeeklyWindow(usage) {
       kind: 'weekly',
       label: displayName,
       usedPercent: claudeUsageWindowUsedPercent(entry),
-      resetsAt: valueFromAliases(entry, ['resets_at', 'resetsAt'])
+      resetsAt: valueFromAliases(entry, ['resets_at', 'resetsAt']),
+      windowMinutes: CLAUDE_WEEKLY_WINDOW_MINUTES
     };
   }
   return null;
@@ -561,14 +562,16 @@ function mapClaudeUsageToProvider(usage, meta = {}) {
     windows.push({
       kind: 'session',
       usedPercent: claudeUsageWindowUsedPercent(session),
-      resetsAt: valueFromAliases(session, ['resets_at', 'resetsAt'])
+      resetsAt: valueFromAliases(session, ['resets_at', 'resetsAt']),
+      windowMinutes: CLAUDE_SESSION_WINDOW_MINUTES
     });
   }
   if (weekly) {
     windows.push({
       kind: 'weekly',
       usedPercent: claudeUsageWindowUsedPercent(weekly),
-      resetsAt: valueFromAliases(weekly, ['resets_at', 'resetsAt'])
+      resetsAt: valueFromAliases(weekly, ['resets_at', 'resetsAt']),
+      windowMinutes: CLAUDE_WEEKLY_WINDOW_MINUTES
     });
   }
   const fableWeekly = claudeFableWeeklyWindow(usage);

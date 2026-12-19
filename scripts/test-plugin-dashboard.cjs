@@ -8,7 +8,7 @@ const os = require('node:os');
 const { createPluginRuntime, registerPluginScheme } = require('../src/electron/plugins/runtime');
 const { CSP_HEADER } = require('../src/electron/contentSecurityPolicy');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-dashboard-plugin-'));
-const source = path.join(scratch, 'fixture');
+let source = path.join(scratch, 'fixture');
 const root = path.resolve(__dirname, '../src/electron');
 app.setPath('userData', path.join(scratch, 'profile'));
 registerPluginScheme(protocol);
@@ -44,16 +44,27 @@ app.whenReady().then(async () => {
   let settings = { pluginsEnabled: true, pluginStates: {}, language: 'en', dashboardStageView: '2d' };
   for (const [channel, value] of Object.entries({
     'settings:get': settings, 'stats:get': null, 'dashboard:getHistory': { daily: [], monthly: [] },
-    'app:getInfo': { platform: process.platform }, 'stream:status': {}, 'appearance:getNativeMaterial': null
+    'app:getInfo': { platform: process.platform }, 'stream:status': {}, 'appearance:getNativeMaterial': { colorScheme: 'dark' }
   })) ipcMain.handle(channel, () => value);
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => callback({
     responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [CSP_HEADER] }
   }));
+  const offline = process.argv.includes('--intelligence');
+  // Keep the actual packaged backend and IPC, replacing only the network in its test process.
+  const feedFile = path.join(scratch, 'feed.json');
+  const mockProcess = { fork(entry, args, options) {
+    const shim = path.join(scratch, 'offline.cjs');
+    fs.writeFileSync(shim, `
+      global.fetch = async () => new Response(require('node:fs').readFileSync(${JSON.stringify(feedFile)}));
+      require(${JSON.stringify(entry)});
+    `);
+    return utilityProcess.fork(shim, args, options);
+  } };
   runtime = createPluginRuntime({
-    electron: { BrowserWindow, ipcMain, session, utilityProcess, dialog: {
+    electron: { BrowserWindow, ipcMain, session, utilityProcess: offline ? mockProcess : utilityProcess, dialog: {
       showOpenDialog: async () => ({ canceled: false, filePaths: [source] }), showMessageBox: async () => ({ response: 1 })
     } },
-    userDataDir: scratch, getSettings: () => settings, getContext: () => ({}), getLocale: () => 'en', env: {},
+    userDataDir: scratch, getSettings: () => settings, getContext: () => ({}), getLocale: () => settings.locale || 'en', env: {},
     isMainSender: event => event.sender === main.webContents,
     isSurfaceSender: (event, surface) => surfaces.includes(surface) && event.sender === dash.webContents,
     persistPluginStates: pluginStates => { settings.pluginStates = pluginStates; },
@@ -303,6 +314,291 @@ export function activate({ ui }) {
     assert.equal(sizes[2], 1);
     await manage("tokenMonitor.plugins.setEnabled('dashboard-test', false)");
     await wait("!document.querySelector('.tm-ui-card, .tm-ui-tooltip')");
+  }
+  if (process.argv.includes('--intelligence')) {
+    await checkIntelligence();
+    assert.deepEqual(errors, []);
+    console.log('Model Intelligence installation, controls, locale and responsive layout passed');
+    return;
+  }
+  async function checkIntelligence() {
+    source = path.join(scratch, 'model-intelligence.tmplugin');
+    // The checkout still carries the last release number until the next release.
+    // Simulate the first host with Dashboard pages only in this isolated process.
+    const host = require('../package.json');
+    if (host.version === '0.109.0') host.version = '0.110.0';
+    require('./build-plugin-package').main([path.resolve(__dirname, '../plugins/model-intelligence'), source]);
+    dash.setSize(1260, 920);
+    await manage("tokenMonitor.plugins.importPackage('file').then(p => tokenMonitor.plugins.install(p.token, {trustInstall:true}))");
+    await wait("document.querySelector('.dash-plugin-tab')?.textContent === 'Model Intelligence'");
+    await js("document.querySelector('.dash-plugin-tab').click()");
+    await wait("document.querySelector('.mi-chart .mi-point') && document.querySelectorAll('.mi-root tbody tr').length > 10");
+    await wait("document.querySelector('.mi-warning').innerText.includes('Update unavailable')");
+    assert.ok(await js("!document.querySelector('.mi-sync').checkVisibility()"));
+    await js("document.querySelector('.mi-notes summary').click()");
+    await wait("document.querySelector('.mi-sync button').checkVisibility()");
+    const { dates, models } = await import('../plugins/model-intelligence/snapshot.mjs');
+    const feed = { schema:1, generatedAt:Date.UTC(2026,11,15,12), ...dates, models };
+    fs.writeFileSync(feedFile, JSON.stringify({...feed, models:[...models, {...models[0], name:'Feed test', id:'test/new', intelligence:100}]}));
+    await js("document.querySelector('.mi-sync button').click()");
+    await wait("document.querySelector('.mi-name').textContent === 'Feed test'");
+    fs.writeFileSync(feedFile, JSON.stringify({...feed, generatedAt:feed.generatedAt + 1000}));
+    await js("document.querySelector('.mi-sync button').click()");
+    await wait("document.querySelector('.mi-name').textContent !== 'Feed test'");
+    await js("document.querySelector('.mi-notes summary').click()");
+    assert.ok(await js("!document.querySelector('.mi-warning').textContent"));
+    assert.ok(await js("!document.querySelector('.mi-legend .mi-mark')"));
+    for (const area of ['.mi-model','.mi-name']) {
+      assert.ok(await js(`getComputedStyle(document.querySelector('${area} .mi-mark')).maskImage.includes('.svg')`));
+    }
+    const ranges = require('../src/electron/renderer/fixedPeriodRanges');
+    const fixed = { yesterday:1101, week:2202, last7:3303, last30:4404 };
+    const nativeRangeWindows = {};
+    const periods = {
+      today:{totalTokens:3874132,modelOutputs:{'gpt-6.3-astra':402000,'google/gemini-4-neon':234000,'claude-fable-5.2':91000},
+        modelCacheReads:{'gpt-6.3-astra':1300000,'google/gemini-4-neon':402000,'claude-fable-5.2':165000},
+        modelCacheWrites:{'claude-fable-5.2':36000},models:{'gpt-6.3-astra':2511330,'google/gemini-4-neon':951300,'claude-fable-5.2':411502}},
+      month:{totalTokens:5000000,models:{'gpt-6.3-astra':5000000}},
+      allTime:{totalTokens:6000000,models:{'gpt-6.3-astra':6000000}}
+    };
+    for (const [key,totalTokens] of Object.entries(fixed)) {
+      nativeRangeWindows[key] = ranges.rangeForSelection(key);
+      periods[key] = {totalTokens,models:{'gpt-6.3-astra':totalTokens}};
+    }
+    runtime.publishStats({periods,nativeRangeWindows});
+    await capture('intelligence');
+    assert.equal(await js("document.querySelectorAll('.mi-root .tm-ui-card').length"), 3);
+    assert.equal(await js("getComputedStyle(document.querySelector('.mi-root th')).backgroundColor"), 'rgba(0, 0, 0, 0)');
+    const overlapping = ".mi-chart .mi-point[data-count]";
+    if (await js(`!!document.querySelector('${overlapping}')`)) {
+      const pickOverlap = () => js(`document.querySelector('${overlapping}').dispatchEvent(new MouseEvent('click')); document.querySelector('.mi-selected .mi-name').dataset.id`);
+      assert.notEqual(await pickOverlap(), await pickOverlap());
+    }
+    await js("document.querySelector('.mi-root tbody .mi-name').click()");
+    assert.ok(await js("document.querySelector('.mi-root tbody tr').classList.contains('mi-selected')"));
+    await js("document.querySelector('.mi-chart .mi-point').dispatchEvent(new MouseEvent('click'))");
+    assert.equal(await js("getComputedStyle(document.querySelector('.dash-header-center')).getPropertyValue('-webkit-app-region')"), 'drag');
+    assert.equal(await js("getComputedStyle(document.querySelector('.dash-tabs')).getPropertyValue('-webkit-app-region')"), 'no-drag');
+    const firstModel = () => js("document.querySelector('.mi-model strong').textContent");
+    const original = await firstModel();
+    await js("document.querySelector('.mi-swap').click()");
+    assert.notEqual(await firstModel(), original);
+    await js("document.querySelector('.mi-swap').click()");
+    assert.equal(await firstModel(), original);
+    await js("document.querySelector('.mi-provider').click()");
+    assert.ok(await js("document.querySelector('.mi-point.mi-dim') && !!document.querySelector('.mi-filters select').value"));
+    await js("document.querySelector('.mi-provider').click()");
+    settings.locale = 'zh-TW';
+    runtime.settingsChanged();
+    dash.webContents.send('settings:push', { locale: 'zh-TW' });
+    await wait("document.querySelector('.mi-compare h3').innerText.includes('比較')");
+    await js("document.querySelector('.mi-reset').click()");
+    await js("document.documentElement.classList.add('native-liquid-glass')");
+    await js("document.documentElement.style.background = 'linear-gradient(125deg, #151c29, #38578a 30%, #14181f 60%, #24456b)'");
+    dash.webContents.sendInputEvent({type:'mouseMove',x:5,y:5});
+    await wait("!document.querySelector('.mi-tip:popover-open')");
+    assert.equal(await js("document.querySelectorAll('.mi-label[data-slot]').length"),2);
+    await capture('intelligence-tw');
+    const section = key => js(`document.querySelector('.mi-modes [data-mode="${key}"]').click()`);
+    const showRanking = async name => {
+      await js("document.querySelector('.mi-ranking').scrollIntoView({block:'start',behavior:'instant'})");
+      await capture('intelligence-'+name);
+    };
+    const checkTheme = async () => {
+      const styles = await js(`(() => {
+        const root = document.querySelector('.mi-root');
+        const css = selector => getComputedStyle(root.querySelector(selector));
+        return [css('th button').userSelect,css('tbody td').userSelect,css('.mi-label').userSelect,
+          css('input[type=search]').userSelect,css('.mi-frontier').stroke,css('.mi-top').color,
+          css('th[aria-sort=descending]').color,css('tbody td').fontSize];
+      })()`);
+      assert.deepEqual(styles.slice(0,4),['none','none','none','text']);
+      assert.deepEqual(styles.slice(4),await js(`['--plugin-chart','--plugin-default','--plugin-accent'].map(token => {
+        const probe = document.createElement('span');
+        document.querySelector('.mi-root').append(probe);
+        probe.style.color = 'var(' + token + ')';
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+      }).concat(getComputedStyle(document.querySelector('.mi-root .tm-ui-title')).fontSize)`));
+    };
+    await checkTheme();
+    await showRanking('rankings');
+    const toggleHeat = () => js("document.querySelector('.mi-heatmap input').click()");
+    const shade = selector => js(`getComputedStyle(document.querySelector('${selector}').parentElement).backgroundColor`);
+    const plain = await shade('.mi-root .mi-top');
+    assert.ok(await js(`[3,4,5].every(index => {
+      const marks = [...document.querySelectorAll('.mi-root tbody td:nth-child('+index+') .mi-result:not(.mi-missing)')];
+      const best = Math.max(...marks.map(mark => Number(mark.textContent)));
+      return marks.every(mark => mark.classList.contains('mi-top') === (Number(mark.textContent) === best));
+    })`));
+    await toggleHeat();
+    assert.notEqual(await shade('.mi-root .mi-top'),plain);
+    assert.equal(await shade('.mi-root .mi-missing'),plain);
+    await showRanking('heat');
+    await toggleHeat();
+    assert.equal(await shade('.mi-root .mi-top'),plain);
+    await section('shortlist');
+    for (const name of ['GPT-6.3 Astra','Claude Sonnet 5.5','MiniMax-M4']) {
+      await js(`(() => {
+        const select = document.querySelector('.mi-lab select');
+        select.value = [...select.options].find(o => o.textContent === '${name}').value;
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+      })()`);
+    }
+    assert.equal(await js("document.querySelectorAll('.mi-choice').length"),5);
+    assert.ok(await js("document.querySelector('.mi-lab select').disabled"));
+    await showRanking('compare');
+    await js("document.querySelector('.mi-choice-head button').click()");
+    assert.equal(await js("document.querySelectorAll('.mi-choice').length"),4);
+    await section('history');
+    await wait("document.querySelector('.mi-observations small')");
+    // Local synthetic publications exercise the timeline without modifying the bundled scores.
+    await js("document.querySelector('.mi-notes summary').click()");
+    for (const [day,score,price] of [[1,60,4],[2,61,4],[3,61,3.5],[4,63,3.5],[5,62,3]]) {
+      const fixture = {...feed,generatedAt:feed.generatedAt+day*86400000,models:models.map(row =>
+        row.name === 'Gemini 4 Neon' ? {...row,intelligence:score,input:price,output:price*5} : row)};
+      fs.writeFileSync(feedFile,JSON.stringify(fixture));
+      await js("document.querySelector('.mi-sync button').click()");
+      await wait(`document.querySelectorAll('.mi-observation').length === ${day+1}`);
+    }
+    await js("document.querySelector('.mi-notes summary').click()");
+    assert.equal(await js("document.querySelectorAll('.mi-series polyline').length"),2);
+    await js("const trace = document.querySelector('.mi-trace input'); trace.value='1'; trace.dispatchEvent(new Event('input'))");
+    assert.equal(await js("document.querySelector('.mi-series b').textContent"),'60');
+    await js("trace.value=trace.max; trace.dispatchEvent(new Event('input'))");
+    await showRanking('history-fixture');
+    await js("document.querySelector('.mi-root tbody tr:nth-child(2) .mi-name').click()");
+    await section('alternatives');
+    await wait("document.querySelector('.mi-option button')");
+    await showRanking('alternatives');
+    await js("document.querySelector('.mi-option button').click()");
+    await js("document.querySelector('.mi-reset').click()");
+    await js("document.querySelector('.mi-toolbar').scrollIntoView({block:'start',behavior:'instant'})");
+    assert.ok(await js("document.querySelectorAll('.mi-root tbody tr:first-child .mi-result').length === 3"));
+    await js("document.querySelector('.mi-root th[data-key=ui] button').click()");
+    assert.equal(await js("document.querySelector('.mi-root tbody tr td').textContent"),'1');
+    assert.ok(await js(`(() => {
+      const scores = [...document.querySelectorAll('.mi-root tbody tr')].map(tr => tr.cells[4].innerText);
+      return scores.every((score,i) => !i || score === '—' || Number(score) <= Number(scores[i-1]));
+    })()`));
+    const pinned = await js("document.querySelector('.mi-pin').closest('tr').querySelector('.mi-name').dataset.id");
+    await js("document.querySelector('.mi-pin').click()");
+    assert.equal(await js("document.querySelector('.mi-versus select').value"),pinned);
+    await js("document.querySelector('.mi-reset').click()");
+    await js("document.querySelector('.mi-mine input').click()");
+    await wait("document.querySelectorAll('.mi-usage').length === 3");
+    assert.equal(await js("document.querySelectorAll('.mi-used').length"),3);
+    assert.ok(await js(`Array.from(document.querySelectorAll('.mi-used')).every(point => {
+      const dot = getComputedStyle(point, '::before');
+      return dot.boxShadow === 'none' && parseFloat(dot.width) <= 11;
+    })`));
+    await wait("document.querySelector('.mi-volume').textContent.includes('3,874,132')");
+    await wait("document.querySelector('.mi-breakdown').textContent.includes('1,867,000')");
+    await capture('intelligence-mine');
+    await js("document.querySelector('.mi-ranking').scrollIntoView({block:'end',behavior:'instant'})");
+    await capture('intelligence-estimate');
+    await js("document.querySelector('.mi-toolbar').scrollIntoView({block:'start',behavior:'instant'})");
+    const difference = () => js("document.querySelector('.mi-estimate > div:last-of-type strong').textContent");
+    const beforeSwap = await difference();
+    await js("document.querySelector('.mi-swap').click()");
+    assert.notEqual(await difference(),beforeSwap);
+    await js("document.querySelector('.mi-swap').click()");
+    await js("document.querySelector('.mi-root input[value=engineering]').click()");
+    assert.ok(await js("document.querySelector('.mi-mine input').checked && !!document.querySelector('.mi-usage')"));
+    await js("document.querySelector('.mi-root input[value=intelligence]').click()");
+    for (const [period,tokens] of Object.entries({...fixed,month:5000000,allTime:6000000})) {
+      await js(`periodSelect.querySelector('[data-period="${period}"]').click()`);
+      await wait(`document.querySelectorAll('.mi-usage').length === 1 && document.querySelector('.mi-usage').textContent.includes('${tokens.toLocaleString('zh-TW')}')`);
+    }
+    await js("periodSelect.querySelector('[data-period=today]').click()");
+    await wait("document.querySelectorAll('.mi-usage').length === 3");
+    await js("document.querySelector('.mi-mine input').click()");
+    await wait("!document.querySelector('.mi-usage, .mi-used')");
+    assert.ok(await js("document.querySelector('.mi-estimate').hidden && !document.querySelector('.mi-volume')"));
+    dash.webContents.sendInputEvent({type:'mouseMove',x:5,y:5});
+    await wait("!document.querySelector('.mi-tip:popover-open')");
+    const point = await js(`(() => {
+      const dot = document.querySelector('.mi-chart .mi-point:last-of-type');
+      dot.addEventListener('pointerenter', event => { window.hoverStart = performance.now(); }, {once:true,capture:true});
+      document.getElementById(dot.getAttribute('aria-describedby')).addEventListener('beforetoggle', event => {
+        window.hoverDelay = performance.now() - window.hoverStart;
+      }, {once:true});
+      const r = dot.getBoundingClientRect();
+      return { x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) };
+    })()`);
+    dash.webContents.sendInputEvent({ type:'mouseMove', ...point });
+    await wait("Number.isFinite(window.hoverDelay) && document.getElementById(document.querySelector('.mi-chart .mi-point:last-of-type').getAttribute('aria-describedby')).matches(':popover-open')");
+    await js("document.querySelector('.mi-chart .tm-ui-tooltip:popover-open').getAnimations().map(a => a.finish()).length");
+    const delay = await js('window.hoverDelay');
+    console.log('Point hover delay (ms)', delay);
+    assert.ok(delay >= 0 && delay < 350);
+    const checkMarkColors = async () => {
+      assert.ok(await js(`Array.from(document.querySelectorAll('.mi-name .mi-mark')).every(mark =>
+        getComputedStyle(mark).color === getComputedStyle(mark.parentElement).color)`), 'ranking marks inherit the model name color');
+      assert.ok(await js(`Array.from(document.querySelectorAll('.mi-model')).every(model =>
+        getComputedStyle(model.querySelector('.mi-mark')).color === getComputedStyle(model.querySelector('.mi-meter div')).backgroundColor)`),
+      'comparison icons match the provider bars');
+      assert.ok(await js(`Array.from(document.querySelectorAll('.mi-provider')).every(item =>
+        getComputedStyle(item, '::before').backgroundColor !== 'rgba(0, 0, 0, 0)' && !item.querySelector('.mi-mark'))`), 'provider legend keeps colored dots');
+    };
+    await checkMarkColors();
+    assert.ok(await js(`(() => {
+      const tip = document.querySelector('.mi-tip:popover-open');
+      const point = document.querySelector('.mi-point[aria-describedby="' + tip.id + '"]');
+      return getComputedStyle(tip.querySelector('.mi-mark')).color === getComputedStyle(point, '::before').backgroundColor;
+    })()`), 'hover icon matches the chart point');
+    await capture('intelligence-hover');
+    dash.webContents.sendInputEvent({ type:'mouseMove', x:5, y:5 });
+    await js(`document.querySelector('.mi-point[tabindex="0"]').focus()`);
+    dash.webContents.sendInputEvent({ type:'keyDown', keyCode:'Right' });
+    dash.webContents.sendInputEvent({ type:'keyUp', keyCode:'Right' });
+    await wait("document.activeElement.matches('.mi-point') && document.activeElement.tabIndex === -1");
+    for (const type of ['keyDown','char','keyUp']) dash.webContents.sendInputEvent({ type, keyCode:'Return' });
+    await wait("document.activeElement.matches('.mi-point') && document.activeElement.tabIndex === 0");
+    await js("document.querySelector('.mi-reset').click()");
+    await js("document.querySelector('.mi-cross:not(:disabled)').click()");
+    await wait("document.querySelector('.mi-figure h3').textContent.includes('工程')");
+    await js("const search = document.querySelector('.mi-root input[type=search]'); search.value='no such model'; search.dispatchEvent(new Event('input', {bubbles:true}))");
+    await wait("!document.querySelector('.mi-empty').hidden");
+    await js("document.querySelector('.mi-empty button').click()");
+    await wait("document.querySelector('.mi-empty').hidden");
+    await js("document.querySelector('th[data-key=price] button').click()");
+    assert.ok(await js("document.querySelector('th[data-key=price]').getAttribute('aria-sort') === 'ascending'"));
+    await js("document.querySelector('.mi-reset').click()");
+    await js("document.querySelector('.mi-root input[type=radio][value=engineering]').click()");
+    await wait("document.querySelector('.mi-figure h3').textContent.includes('工程')");
+    await js("document.querySelector('.mi-root input[type=radio][value=ui]').click()");
+    await wait("document.querySelector('.mi-figure h3').textContent.includes('Elo')");
+    dash.webContents.send('appearance:nativeMaterial', { colorScheme: 'light' });
+    await wait("getComputedStyle(document.documentElement).colorScheme === 'light'");
+    await js("document.documentElement.style.background = 'linear-gradient(120deg, #f6f9fb, #dce9fb 35%, #f8f6f1)'");
+    await checkMarkColors();
+    await checkTheme();
+    await capture('intelligence-light');
+    await toggleHeat();
+    await showRanking('heat-light');
+    dash.setSize(780, 900);
+    await wait("document.querySelector('.mi-compare').offsetTop > document.querySelector('.mi-figure').offsetTop");
+    await capture('intelligence-narrow');
+    assert.ok(await js("document.querySelector('.mi-root').scrollWidth <= document.querySelector('.mi-root').clientWidth"));
+    await js("document.querySelector('.mi-filters input[type=checkbox]').click()");
+    assert.ok(await js("document.querySelectorAll('.mi-root tbody tr').length < document.querySelectorAll('.mi-chart .mi-point').length"));
+    const { labels } = await import('../plugins/model-intelligence/i18n.mjs');
+    const { name } = require('../plugins/model-intelligence/manifest.json');
+    for (const [locale, title] of Object.entries(name)) {
+      settings.locale = locale;
+      runtime.settingsChanged();
+      dash.webContents.send('settings:push', { locale });
+      await wait(`document.querySelector('.dash-plugin-tab')?.textContent === ${JSON.stringify(title)}`);
+      await wait(`document.querySelector('.mi-figure h3')?.textContent === ${JSON.stringify(labels(locale).designIndex)}`);
+      assert.ok(await js("document.querySelector('.mi-filters input[type=checkbox]').checked"));
+      assert.ok(await js("document.querySelector('.mi-root').scrollWidth <= document.querySelector('.mi-root').clientWidth"),locale);
+      assert.ok(await js("document.querySelector('.mi-heatmap input').checked && !!document.querySelector('.mi-heat')"));
+      if (locale === 'pt-BR') await capture('intelligence-pt');
+    }
+    await manage("tokenMonitor.plugins.setEnabled('model-intelligence', false)");
+    await wait("!document.querySelector('.mi-root, .mi-point, .tm-ui-tooltip')");
   }
   await manage("tokenMonitor.plugins.importPackage('directory').then(p => tokenMonitor.plugins.install(p.token, {trustInstall:true}))");
   await wait("dashPluginCards.querySelectorAll('input').length === 2");

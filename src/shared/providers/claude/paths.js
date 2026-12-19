@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { normalizeCustomScanPaths } = require('../../customScanPaths');
 
 function nonBlank(value) {
   const text = String(value ?? '').trim();
@@ -24,4 +25,21 @@ function claudeSessionRoots(options = {}) {
   };
 }
 
-module.exports = { claudeSessionRoots, resolveClaudeConfigDir };
+// Further roots Tokscale reads Claude usage from: configured custom scan paths
+// and inherited `claude:` entries in TOKSCALE_EXTRA_DIRS (for example a second
+// CLAUDE_CONFIG_DIR). Session lookups walk them recursively after the primary
+// roots, so both a config dir and its `projects/` directory work. Scoped homes
+// (WSL, remote mirrors) describe another machine and never use them.
+function claudeExtraSessionRoots(options = {}) {
+  if (options.useEnvRoots === false) return [];
+  const env = options.env || process.env;
+  const configured = normalizeCustomScanPaths(options.customScanPaths).claude || [];
+  const inherited = String(env.TOKSCALE_EXTRA_DIRS || '').split(',').map((entry) => {
+    const separator = entry.indexOf(':');
+    return separator !== -1 && entry.slice(0, separator).trim() === 'claude'
+      ? entry.slice(separator + 1).trim() : '';
+  });
+  return [...new Set([...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir)))];
+}
+
+module.exports = { claudeExtraSessionRoots, claudeSessionRoots, resolveClaudeConfigDir };

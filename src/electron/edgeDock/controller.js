@@ -214,6 +214,7 @@ function createEdgeDockController(deps) {
       for (const { dock } of docks.values()) dock.notifyHistoryChanged();
     },
     isRunning: () => docks.size > 0,
+    isInteracting: () => [...docks.values()].some(({ dock }) => dock.isInteracting()),
     limitsVisible: () => [...docks.values()].some(({ dock }) => dock.limitsVisible()),
     owns: (win) => [...docks.values()].some(({ dock }) => dock.owns(win)),
     webSurface(host) {
@@ -257,6 +258,7 @@ function createDisplayDock(deps, fixedDisplay) {
     cardSpring = CARD_SPRING,
     onPlacementChange,
     onWebSurfaceChanged = () => {},
+    onCardPageLoaded,
     applyShapeMask,
     installNonActivatingInput = () => {},
     keepStationaryAcrossSpaces = () => false,
@@ -921,9 +923,15 @@ function createDisplayDock(deps, fixedDisplay) {
       win.webContents.setZoomMode('isolated');
       win.webContents.setZoomFactor(surface === 'bubble' ? bubbleScale() : dockScale());
     });
+    if (surface === 'bubble' && onCardPageLoaded) {
+      win.webContents.once('did-finish-load', () => {
+        if (windows.bubble === win) onCardPageLoaded(win.webContents.getProcessId());
+      });
+    }
     win.webContents.on('did-finish-load', () => {
-      // Shared renderers can retain an opaque canvas despite transparent:true.
-      if (mac) win.setBackgroundColor('#00000000');
+      // A shared renderer can retain an opaque background after navigation.
+      // Windows exposes the full canvas while the card's native clip is lifted.
+      win.setBackgroundColor('#00000000');
       ready[surface] = true;
       lastSent[surface] = '';
       if (surface === 'rail' && railUnfurlPending && railVisible) startRailUnfurl();
@@ -1782,7 +1790,7 @@ function createDisplayDock(deps, fixedDisplay) {
     ipc.on('edgeDock:ready', (event) => {
       const surface = surfaceFor(event.sender);
       if (!surface) return;
-      if (platform === 'darwin') windows[surface].setBackgroundColor('#00000000');
+      windows[surface].setBackgroundColor('#00000000');
       ready[surface] = true;
       // The page can report ready before did-finish-load; start a waiting unfurl
       // here so the paint it is about to report has an unfurl to start.
@@ -2193,6 +2201,8 @@ function createDisplayDock(deps, fixedDisplay) {
       }
     },
     limitsVisible: () => running && (alwaysVisible() || railVisible || bubbleVisible),
+    isInteracting: () => Boolean(drag || railMotion || railUnfurl || pointerOnRail || refreshHovered
+      || bubbleCell !== null || !surfaceHidden.bubble),
     webSurface: (host) => {
       const kind = ['rail', 'bubble'].find(key => windows[key]?.webContents === host);
       return kind ? { kind, visible: running && !drag && visibleTargets[kind] === true && (kind === 'rail' ? railVisible : bubbleVisible) } : null;

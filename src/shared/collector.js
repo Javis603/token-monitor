@@ -91,6 +91,7 @@ const {
   sessionMetadataMap
 } = require('./sessionMetadata');
 const { kimiWorkSessionsRoots } = require('./providers/kimi/sessionMetadata');
+const { activityBaseline } = require('./usage/activityBaseline');
 const { sessionActivityProvidersFor, refreshSessionActivity } = require('./sessionActivityRegistry');
 const { isSessionActivityClient } = require('./sessionActivityProviders');
 const { normalizeReasoningEffort, isSessionReasoningEffortClient } = require('./sessionLive');
@@ -2679,7 +2680,9 @@ function startCollector(options) {
     try {
       // Snapshot this tick's baseline before later ticks can mutate it. While
       // a write is in flight, only the latest pending snapshot is retained.
-      pendingAnchorWrite = JSON.stringify({
+      // Queue the UTF-8 bytes writeFile needs. Holding the JSON string across
+      // the first await inflates the worker's post-publication GC threshold.
+      pendingAnchorWrite = Buffer.from(JSON.stringify({
         dateKey: anchor.dateKey,
         calendarKey: anchor.calendarKey,
         sessionIdentityVersion: anchor.sessionIdentityVersion,
@@ -2702,7 +2705,7 @@ function startCollector(options) {
         ...(anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
         configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
         fullScanAt: new Date(lastFullScanAt).toISOString()
-      });
+      }));
       anchorWrites ||= drainAnchorWrites();
     } catch (_) {}
   }
@@ -3196,7 +3199,11 @@ function startCollector(options) {
       // Use the actual visible baseline whether archive projection mutated the
       // input or returned a copy. Retained identities suppress temporary rows.
       require('./sessionActivityProjection').invalidateActivityIndex(visibleSummary);
-      latestActivitySummary = visibleSummary;
+      if (activityScheduler) {
+        latestActivitySummary = typeof options.onSessionActivity === 'function'
+          ? activityBaseline(visibleSummary)
+          : visibleSummary;
+      }
       if (historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
         try {
           // The scanner window owns the date, even if the OS timezone changes

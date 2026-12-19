@@ -7,6 +7,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { notchGlassGeometry } = require('../../src/electron/renderer/notch/renderer');
 const { createNotchController, springState, springDuration, NOTCH_SPRINGS, SCROLL_GESTURE_GAP_MS } = require('../../src/electron/notch/controller');
 const { NOTCH_METRICS, notchCanvasBounds, notchGeometry, notchMaxHeight, notchBounds, notchCommands, translateCommands, interpolateCommands } = require('../../src/electron/notch/geometry');
 const { buildNotchData: projectNotchData, notchSummaryMode, summaryLayout } = require('../../src/electron/notch/data');
@@ -649,7 +650,7 @@ test('attached Liquid Glass forwards the camera shade on every material frame an
 // scales translateX, while AppKit/shape coordinates are physical DIPs.
 test('header outer margins stay equal through motion at each summary zoom', () => {
   const code = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
-  const source = code.slice(code.indexOf('function applyNotchMotion('), code.indexOf('function renderNotch('));
+  const source = code.slice(code.indexOf('function setAttributeIfChanged('), code.indexOf('function renderNotch('));
   const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
   assert.match(css, /\.notch-left\s*\{[^}]*justify-content:\s*flex-start/);
   assert.match(css, /\.notch-right\s*\{[^}]*justify-content:\s*flex-end/);
@@ -670,9 +671,9 @@ test('header outer margins stay equal through motion at each summary zoom', () =
     let styleReads = 0;
     const apply = vm.runInNewContext(`${source}; applyNotchMotion`, {
       contentLayer: { querySelectorAll: () => [], querySelector: (selector) => selector === '.notch-summary' ? head : body },
-      shapeLayer: { firstChild: true, dataset: {}, setAttribute() {}, querySelector: () => ({ setAttribute() {} }) },
+      shapeLayer: { firstChild: true, dataset: {}, getAttribute() {}, setAttribute() {}, querySelector: () => ({ getAttribute() {}, setAttribute() {} }) },
       root: { style: { setProperty(key, value) { properties[key] = value; } } }, state: { payload: { geometry: header } },
-      paintHardwareShade() {},
+      notchGlassGeometry,
       getComputedStyle: () => { styleReads++; return { zoom: summaryZoom }; }
     });
     // Production CSS anchors outer edges, so the different content widths
@@ -1333,7 +1334,7 @@ test('hover outline scales its shoulders and lower corners together', () => {
 
 test('the renderer scales each ear around its outer edge without scaling the camera gap', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
-  const code = source.slice(source.indexOf('function applyNotchMotion('), source.indexOf('function renderNotchPanel('));
+  const code = source.slice(source.indexOf('function setAttributeIfChanged('), source.indexOf('function renderNotchPanel('));
   const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
   assert.match(css, /\.notch-left \.notch-slot-content\s*\{[^}]*transform-origin:\s*left center/);
   assert.match(css, /\.notch-right \.notch-slot-content\s*\{[^}]*transform-origin:\s*right center/);
@@ -1342,9 +1343,9 @@ test('the renderer scales each ear around its outer edge without scaling the cam
     const head = { children: [], dataset: {}, style: {}, querySelector: selector => selector.includes('notch-left') ? left : selector.includes('notch-right') ? right : gap };
     const apply = vm.runInNewContext(`${code}; applyNotchMotion`, {
       state: { payload: { geometry: { headerX: 0, headerWidth: 300, shoulder: 8, summaryZoom } } },
-      shapeLayer: { firstChild: true, dataset: {}, setAttribute() {}, querySelector: () => ({ setAttribute() {} }) },
+      shapeLayer: { firstChild: true, dataset: {}, getAttribute() {}, setAttribute() {}, querySelector: () => ({ getAttribute() {}, setAttribute() {} }) },
       contentLayer: { querySelectorAll: () => [], querySelector: selector => selector === '.notch-summary' ? head : null },
-      root: { style: { setProperty() {} } }, paintHardwareShade() {}
+      root: { style: { setProperty() {} } }, notchGlassGeometry
     });
     apply({ shape: { d: '', width: 400, height: 100 }, progress: 0, summaryHeight: 37, summaryScale: 37 / 32, summaryEdges: { left: 10, right: 290 } });
     for (const [node, expected] of [[left, -6], [right, 6]]) {
@@ -2961,8 +2962,12 @@ test('progressive blur fades in under the open panel once its mask lands and tea
   f.screen.point = { x: 20, y: 500 }; f.controller.poll(Date.now()); t.mock.timers.tick(100); f.controller.poll(Date.now());
   assert.equal(last(f.windows[0]).expanded, false);
   assert.equal(win.opacity, 0); assert.equal(win.shown, false);
+  assert.equal(f.controller.isBlurWindow(win), true);
+  assert.equal(f.controller.isBlurWindow(f.windows[0]), false);
+  assert.equal(f.controller.owns(win), false, 'the blur is not a plugin IPC sender');
   f.preferences.notchProgressiveBlur = false; f.controller.sync();
   assert.equal(win.destroyed, true, 'turning the setting off releases the window');
+  assert.equal(f.controller.isBlurWindow(win), false);
   f.preferences.notchProgressiveBlur = true; f.controller.sync();
   f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
   assert.ok(blur());
@@ -3455,14 +3460,18 @@ test('plugin panel preparation is allowed only during an explicit opening, never
   const f = fixture(t, {}, { reducedMotion: false });
   const host = notchWindow(f).webContents;
   assert.equal(f.controller.webSurface(host).preparing, false);
+  assert.equal(f.controller.isInteracting(), false);
   f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
   press(f);
   assert.equal(f.controller.webSurface(host).preparing, true);
+  assert.equal(f.controller.isInteracting(), true);
   assert.equal(f.controller.webSurface(host).visible, false);
   const animation = notchWindow(f).messages.filter(message => message.channel === 'topNotch:animate').at(-1).payload;
   f.ipcMain.emit('topNotch:frame', { sender: host }, { id: animation.id, elapsed: animation.duration });
   assert.equal(f.controller.webSurface(host).visible, true);
+  assert.equal(f.controller.isInteracting(), true);
   f.ipcMain.emit('topNotch:dismiss', { sender: host });
+  assert.equal(f.controller.isInteracting(), true, 'the closing animation is still active');
   assert.equal(f.controller.webSurface(host).preparing, false);
   assert.equal(f.controller.webSurface(host).visible, false);
 });
@@ -3626,15 +3635,15 @@ test('Notch hides Liquid Glass when locked, freezes resting body, and backs off 
   assert.match(css, /\.is-notch-resting \.notch-body \{ visibility: hidden; filter: none; \}/);
   assert.match(css, /\.is-notch-resting \.notch-body \*[\s\S]*animation-play-state: paused !important;/);
 
-  const applySrc = rendererSrc.slice(rendererSrc.indexOf('function applyNotchMotion('), rendererSrc.indexOf('function renderNotch('));
+  const applySrc = rendererSrc.slice(rendererSrc.indexOf('function setAttributeIfChanged('), rendererSrc.indexOf('function renderNotch('));
   const classes = new Map();
   const state = { payload: { expanded: false } };
   const apply = vm.runInNewContext(`${applySrc}; applyNotchMotion`, {
-    shapeLayer: { firstChild: true, dataset: {}, setAttribute() {}, querySelector: () => ({ setAttribute() {} }) },
+    shapeLayer: { firstChild: true, dataset: {}, getAttribute() {}, setAttribute() {}, querySelector: () => ({ getAttribute() {}, setAttribute() {} }) },
     contentLayer: { querySelector: () => null },
     root: { style: { setProperty() {} }, classList: { toggle: (k, v) => classes.set(k, v) } },
     state,
-    paintHardwareShade() {}
+    notchGlassGeometry
   });
   apply({ shape: { key: 'k', width: 100, height: 32, d: 'M0 0Z' }, progress: 0, bodyHeight: 0, headerHeight: 32 });
   assert.equal(classes.get('is-notch-resting'), true);

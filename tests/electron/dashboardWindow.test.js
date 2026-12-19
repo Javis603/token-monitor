@@ -79,6 +79,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   }
   const context = vm.createContext({
     dashboardWindow: null, dashboardWindowReady: false, mainWindow: null, lastRendererStatsFingerprint: null,
+    idleHeapCollector: null, latestStats: null,
+    rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     pendingDashboardWindowBounds: null,
     BrowserWindow: Window, process: { platform }, path, __dirname: path.join(rootDir, 'src', 'electron'),
     screen: {
@@ -115,7 +117,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
   vm.runInContext(main.slice(main.indexOf('function dashboardMaterialSettings('), main.indexOf('function withHistoryPreview(')), context);
-  vm.runInContext(main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('))
+  vm.runInContext(main.slice(main.indexOf('function releaseRendererSnapshots('), main.indexOf('function hibernateMainWindow('))
+    + main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('))
     + main.slice(main.indexOf('function sendDesktopLiveRatesToDashboard()'), main.indexOf('function updateDesktopLiveRate('))
     + main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
   vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:minimize'")), context);
@@ -127,7 +130,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    windows, backdrops, displays, liveRateSends, pluginVisibility, open: () => context.createDashboardWindow(),
+    context, windows, backdrops, displays, liveRateSends, pluginVisibility, open: () => context.createDashboardWindow(),
     setLiveRate(speed) { context.dashboardLiveRates = { all: { sample: { speed }, history: [] }, devices: {} }; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
@@ -151,6 +154,21 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     }
   };
 }
+
+test('Dashboard only retires the shared snapshot history when it closes as the last reader', () => {
+  const { open, context } = dashboardWindowFixture('darwin');
+  const stats = { periods: {} };
+  const { id } = context.rendererSnapshots.stamp(stats, {}).snapshot;
+  context.mainWindow = { isDestroyed: () => false };
+  open().close();
+  assert.equal(context.rendererSnapshots.get(id, 1), stats);
+  context.mainWindow = null;
+  const last = open();
+  last.hide();
+  assert.equal(context.rendererSnapshots.get(id, 1), stats);
+  last.close();
+  assert.equal(context.rendererSnapshots.get(id, 1), null);
+});
 
 test('Dashboard delivers its cached live rate on ready, show and restore', () => {
   const fixture = dashboardWindowFixture();

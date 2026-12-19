@@ -96,6 +96,7 @@ const supportedToolOrder = [
   'Jcode',
   'Junie',
   'OpenCodeReview',
+  'Gemini',
   'TypeSafe',
   'OpenRouter',
   'Volcengine',
@@ -155,6 +156,7 @@ const supportedToolIdOrder = [
   'jcode',
   'junie',
   'opencodereview',
+  'gemini',
   'typesafe',
   'openrouter',
   'volcengine',
@@ -279,6 +281,7 @@ test('localized READMEs disclose the LM Studio server-log tracking boundary', ()
 // its artwork), and GLM/GLM Team share one row, so the two are bridged here.
 const README_ICON_TO_LIMIT_PROVIDERS = {
   droid: ['factory'],
+  'hermes-agent': ['hermes'],
   xai: ['grok'],
   zcode: ['zai', 'zaiteam']
 };

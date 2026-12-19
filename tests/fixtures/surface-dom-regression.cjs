@@ -1,4 +1,4 @@
-/* global state, surface, render, ringNumberAnimations, appendLiveRate, t, document, getComputedStyle, requestAnimationFrame, MouseEvent, PointerEvent */
+/* global state, surface, render, ringNumberAnimations, appendLiveRate, t, document, getComputedStyle, requestAnimationFrame, MouseEvent, PointerEvent, MutationObserver */
 'use strict';
 (async () => {
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
@@ -29,6 +29,27 @@
       }
     }
     host.remove();
+
+    const original = state.payload;
+    const ratePush = (rate, reduceMotion = 'off', platform = 'darwin') => {
+      render({ ...original, platform, appearance: { ...original.appearance, reduceMotion, tokenNumberAnimation: 'roll', compactTokenUnits: 'western' },
+        cells: [{ kind: 'stat', id: 'speed', metric: 'liveRate', rate }] });
+      return document.querySelector('[data-metric="liveRate"] .edge-dock-stat-value');
+    };
+    const before = ratePush(125);
+    const slot = before.querySelector('.rail-digit');
+    const after = ratePush(154);
+    assert(slot && slot === after.querySelector('.rail-digit'), 'macOS reuses the rate digits');
+    assert(after.innerText === '154' && after.parentElement.getAttribute('aria-label').includes('154'), 'the accessible rate updates immediately');
+    assert(after.getAnimations({ subtree: true }).length > 0, 'the rate still rolls');
+    for (const n of [98, 9, 1201, 333, 666]) {
+      ratePush(n);
+      const settled = ratePush(n);
+      assert(settled.textContent === settled.dataset.rollText, 'unit and width changes never leave a stale digit');
+    }
+    assert(!ratePush(123, 'on').querySelector('.rail-digit'), 'reduced motion keeps plain text');
+    assert(!ratePush(123, 'off', 'win32').querySelector('.rail-digit'), 'Windows keeps its existing renderer');
+    render(original);
     const record = { provider: 'codex', accountKey: 'ring-loop', status: 'ok', windows: [{ kind: 'session', remainingPercent: 5, resetsAt: '2026-01-01T00:00:00Z' }] };
     const indicatorSessions = [];
     const payload = { ...state.payload, appearance: { ...state.payload.appearance, reduceMotion: 'off' } };
@@ -96,6 +117,42 @@
   else next.cells = [{ id: 'stat:today', kind: 'stat', metric: 'tokens', available: true, totalTokens: 100, clients: [], models: [] }, { id: 'stat:sessions', kind: 'stat', metric: 'sessions', sessions: rows }];
   render(next); await settle();
   if (surface === 'notch') {
+    const shell = document.querySelector('.edge-dock-shape');
+    const mutations = new MutationObserver(() => {});
+    mutations.observe(shell, { attributes: true, subtree: true });
+    render(next);
+    assert(!mutations.takeRecords().length, 'a repeated Notch frame leaves the SVG untouched');
+    mutations.disconnect();
+    const sessions = running => ({ ...next, expanded: false,
+      motion: { ...next.motion, progress: 0, bodyHeight: 0 },
+      summary: { sessionOnly: true, items: [{ type: 'icon', provider: 'codex' },
+        { type: 'activity', provider: 'codex', running, waiting: 0 }] } });
+    render(sessions(20)); await settle();
+    const count = document.querySelector('.notch-activity-count');
+    const digits = () => [...count.children].map(node => node.style.getPropertyValue('--digit')).join('');
+    assert(digits() === '20', 'the initial session count has both digits');
+    render(sessions(19)); await settle();
+    assert(count === document.querySelector('.notch-activity-count') && digits() === '19',
+      'same-width session totals reuse the visible counter');
+    assert(count.parentElement.getAttribute('aria-label') === t('notch.runningCount', { count: 19 }),
+      'accessible session count follows the new digits');
+    const waiting = sessions(19);
+    waiting.summary.items[1].waiting = 2;
+    render(waiting); await settle();
+    assert(!document.querySelector('.notch-digit') && document.querySelector('.notch-waiting-count').textContent === '2',
+      'waiting sessions restore separate running and waiting counts');
+    const mixed = sessions(19);
+    mixed.summary.items.unshift({ type: 'icon', provider: 'claude' });
+    render(mixed); await settle();
+    assert(document.querySelector('.notch-activity-count.is-mixed')?.textContent === '19',
+      'multiple providers keep their gradient text');
+    render(sessions(19)); await settle();
+    render(sessions(9)); await settle();
+    assert(document.querySelectorAll('.notch-digit').length === 1, 'a shorter count drops the leading digit');
+    render(sessions(1)); await settle();
+    assert(document.querySelector('.notch-wave') && !document.querySelector('.notch-activity-count'),
+      'a single running session restores the waveform');
+    render(next); await settle();
     document.querySelector('.notch-tab[data-page="sessions"]').click(); await settle();
   }
   const titleSelector = surface === 'bubble' ? '.edge-dock-session-title' : '.notch-active-title';

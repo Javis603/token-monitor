@@ -177,10 +177,21 @@ function createRendererSnapshots(options = {}) {
   }
 
   return {
+    hasSnapshots: () => byId.size > 0,
+    clear(current) {
+      // A presentation change can give the same current record several IDs.
+      // Compare records without rebuilding any collected local snapshots.
+      const releasedHistory = [...byId.values()].some(entry =>
+        (entry.replay ? entry.ref.deref() : entry.stats) !== current);
+      byId.clear();
+      return releasedHistory;
+    },
     updateActivity(previous, next) {
       const tag = tagFor(previous);
       tags.set(next, tag);
-      remember(tag, next);
+      // Activity can arrive without an accounting push to either window.
+      // Only a stamped snapshot can be the target of a renderer pull.
+      if (byId.has(tag.id)) remember(tag, next);
       return { ...tag };
     },
     stamp(stats, copy, projection) {

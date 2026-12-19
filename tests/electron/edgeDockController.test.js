@@ -213,6 +213,7 @@ function createFixture(options = {}) {
     rememberLimitHistoryWindow: options.rememberLimitHistoryWindow,
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
+    onCardPageLoaded: options.onCardPageLoaded,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
     cardSpring: options.cardSpring,
     isFullScreen: options.isFullScreen,
@@ -272,28 +273,36 @@ function createFixture(options = {}) {
 
 test('a fixed rail loads its auxiliary pages on demand and keeps them across visits', t => {
   const advance = mockDockClock(t);
-  const fixture = createFixture({ canRefreshLimits: () => true });
+  const loaded = [];
+  const fixture = createFixture({ canRefreshLimits: () => true, onCardPageLoaded: id => loaded.push(id) });
   t.after(() => fixture.controller.stop());
   const { controller, screen, windowFor } = fixture;
   const rail = windowFor('rail'), bubble = windowFor('bubble'), peek = windowFor('peek');
+  bubble.webContents.getProcessId = () => 17;
   const loads = () => [rail, peek, bubble].map(win => win.loads || 0);
   controller.setAppearance({ language: 'ja' });
   controller.sync();
   advance(1000);
   assert.deepEqual(loads(), [1, 0, 0]);
+  assert.deepEqual(loaded, []);
   const point = { x: rail.bounds.x + 30, y: rail.bounds.y + 45 };
   screen.point = point;
   advance(80);
   assert.deepEqual(loads(), [1, 1, 1], 'start loading during hover intent');
+  assert.deepEqual(loaded, [17]);
+  assert.equal(controller.isInteracting(), true, 'the hover delay is part of the interaction');
   assert.equal(sentPayload(bubble, 'bubble').cell, null);
   advance(300);
   assert.equal(sentPayload(bubble, 'bubble').cell.id, 'claude');
   assert.equal(sentPayload(bubble, 'bubble').appearance.language, 'ja');
   screen.point = { x: 100, y: 100 };
   advance(1000);
+  assert.equal(controller.isInteracting(), false);
   screen.point = point;
   advance(400);
   assert.deepEqual(loads(), [1, 1, 1]);
+  assert.equal(controller.isInteracting(), true);
+  assert.deepEqual(loaded, [17], 'reopening a warm page does not request another trim');
 });
 
 test('a forwarded move warms the card only over the rail and cannot open it on its own', t => {
@@ -364,7 +373,9 @@ test('a click before hover loads only the card and a late ready uses the latest 
   assert.equal(bubble.loads, 1);
   assert.equal(peek.loads, undefined);
   assert.equal(sentPayload(bubble, 'bubble'), undefined);
+  bubble.backgroundColor = '#121212';
   ipcMain.emit('edgeDock:ready', { sender: bubble.webContents });
+  assert.equal(bubble.backgroundColor, '#00000000', 'early ready clears an opaque canvas before first paint');
   assert.equal(sentPayload(bubble, 'bubble').cell.id, 'codex');
   settings.edgeDockMode = 'autoHide';
   controller.sync();
@@ -3618,6 +3629,8 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
       fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex });
       fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId, height });
     };
+    // A deferred document can inherit an opaque background from Chromium.
+    card.backgroundColor = '#121212';
     open(0, 'claude', 180);
     advance(160);
     const from = paintedCardBounds(card);
@@ -3646,6 +3659,7 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
     assert.deepEqual(card.getBounds(), platform === 'win32' ? host : paintedCardBounds(card));
     if (platform === 'win32') {
       assert.deepEqual(card.shapeCalls.slice(shapeCount), [[]], 'clear the native clip just once');
+      assert.equal(card.backgroundColor, '#00000000', 'the full-height window stays transparent outside the moving card');
       assert.equal(card.ignoreMouse, true, 'the unshaped canvas passes clicks through');
     }
     assert.equal(card.opacity, opacity, 'no fade-out or hidden interval');

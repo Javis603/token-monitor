@@ -8,6 +8,7 @@ const { serializeSyncPayload } = require('../../src/shared/syncPayload');
 const { encodeFixedRangeSnapshot } = require('../../src/shared/fixedRangeSync');
 const { createDeviceRuntime } = require('../../src/shared/usage/deviceRuntime');
 const { composeLocalOnlySummary, completeLocalSyncStats } = require('../../src/electron/syncDisplayStats');
+const { createRendererSnapshots } = require('../../src/electron/statsPublisher');
 
 const at = '2026-01-01T00:00:00.000Z';
 const key = 'claude:example';
@@ -26,6 +27,41 @@ function usage() {
 function display(record) {
   return composeLocalOnlySummary(record, (/** @type {object} */ stats) => stats, { nowMs: Date.parse(at) });
 }
+
+test('successive worker publications reuse only identical frozen rows and keep the old snapshot readable', () => {
+  const snapshots = createRendererSnapshots({ source: () => 1 });
+  const state = createDeviceState({ readOnlyPeriods: true, hasRetainedSnapshots: snapshots.hasSnapshots });
+  const worker = { ownsSummary: true };
+  const initial = state.updateUsage(usage(), 'full', worker);
+  const first = state.updateUsage(usage(), 'full', worker);
+  assert.notEqual(initial.allTime.sessions[key], first.allTime.sessions[key], 'no comparison before the first reader');
+  const tag = snapshots.stamp(first, {}).snapshot;
+  const changed = usage();
+  changed.month.sessions[key].models = { opus: 9 };
+  changed.today.sessions[key].lastUsedAt = '2026-01-01T01:00:00.000Z';
+  const second = state.updateUsage(changed, 'watch', worker);
+  assert.equal(second.allTime.sessions[key], first.allTime.sessions[key]);
+  assert.equal(second.nativeRanges.week.sessions[key], first.nativeRanges.week.sessions[key]);
+  assert.notEqual(second.month.sessions[key], first.month.sessions[key]);
+  assert.equal(first.month.sessions[key].models.opus, 10);
+  assert.equal(second.month.sessions[key].models.opus, 9);
+  assert.equal(first.today.sessions[key].lastUsedAt, at);
+  assert.equal(second.today.sessions[key].lastUsedAt, changed.today.sessions[key].lastUsedAt);
+  assert.throws(() => { second.allTime.sessions[key].models.opus = 1; }, TypeError);
+
+  const next = usage();
+  const { models, ...other } = next.allTime.sessions[key];
+  const reordered = { models, ...other };
+  next.allTime.sessions[key] = reordered;
+  const third = state.updateUsage(next, 'full', worker);
+  assert.deepEqual(Object.keys(third.allTime.sessions[key]), Object.keys(reordered));
+  const removed = state.updateUsage({ ...usage(), allTime: { sessions: {} } }, 'full', worker);
+  assert.deepEqual(removed.allTime.sessions, {});
+  assert.equal(snapshots.get(tag.id, tag.source).allTime.sessions[key].totalTokens, 10);
+  snapshots.clear(removed);
+  const asleep = state.updateUsage(usage(), 'watch', worker);
+  assert.notEqual(asleep.month.sessions[key], removed.month.sessions[key], 'release stops reconciliation');
+});
 
 test('local usage and limits share only read-only periods and keep mutable snapshots detached', () => {
   const state = createDeviceState({ readOnlyPeriods: true });

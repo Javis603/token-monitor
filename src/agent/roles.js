@@ -6,7 +6,7 @@ const path = require('node:path');
 const { sharedDataDir, defaultDeviceId } = require('../shared/config');
 const { saveSettings } = require('./settings');
 
-const { validPreferences, validDatabase, preferencesPrompt, defaultDatabase } = require('./preferences');
+const { switches, validPreferences, validDatabase, preferencesPrompt, defaultDatabase } = require('./preferences');
 const roles = ['agent', 'hub', 'both'];
 const rolePath = env => path.join(sharedDataDir({ env }), 'cli-config.json');
 
@@ -59,16 +59,35 @@ async function hubConnection(ui, old) {
     validate: v => /^\d+$/.test(v || defaultPort) && Number(v || defaultPort) > 0 && Number(v || defaultPort) <= 65535
       ? undefined : 'Enter a port from 1 to 65535.' });
   if (ui.isCancel(port)) return null;
-  let secret = '';
-  if (host !== '127.0.0.1') {
-    const password = await ui.password({
-      message: old?.secret ? 'Hub secret (Enter to keep saved secret)' : 'Hub secret',
-      validate: v => v?.trim() || old?.secret ? undefined : 'Enter a shared secret.'
+  const local = host === '127.0.0.1';
+  const savedSecret = old?.secret || '';
+  const connection = { ...old, host, port: Number(port || defaultPort), secret: savedSecret };
+  if (local && savedSecret) {
+    const action = await ui.select({
+      message: 'Hub secret',
+      initialValue: 'keep',
+      options: [
+        { value: 'keep', label: 'Keep saved secret' },
+        { value: 'replace', label: 'Replace saved secret' },
+        { value: 'remove', label: 'Remove saved secret' }
+      ]
     });
-    if (ui.isCancel(password)) return null;
-    secret = password.trim() || old.secret;
+    if (ui.isCancel(action)) return null;
+    if (action === 'keep') return connection;
+    if (action === 'remove') return { ...connection, secret: '' };
   }
-  return { ...old, host, port: Number(port || defaultPort), secret };
+
+  const optional = local && !savedSecret;
+  const keepOnBlank = !local && Boolean(savedSecret);
+  let message = local ? 'New Hub secret' : 'Hub secret (required)';
+  if (optional) message = 'Hub secret (optional, press Enter to skip)';
+  if (keepOnBlank) message = 'Hub secret (Enter to keep saved secret)';
+  const password = await ui.password({
+    message,
+    validate: value => value?.trim() || optional || keepOnBlank ? undefined : 'Enter a shared secret.'
+  });
+  if (ui.isCancel(password)) return null;
+  return { ...connection, secret: password.trim() || (keepOnBlank ? savedSecret : '') };
 }
 
 async function configureRole(previous, agent, env = process.env, ui = require('@clack/prompts')) {
@@ -99,7 +118,13 @@ async function configureRole(previous, agent, env = process.env, ui = require('@
       if (ui.isCancel(id)) return cancel();
       config.deviceId = (id || device).trim();
 
-      config.local = { ...(previous?.local || { clients: agent?.clients }) };
+      if (previous?.local) {
+        config.local = { ...previous.local };
+      } else {
+        // Keep collection choices. The remote connection and title consent belong to the old Hub.
+        config.local = { clients: agent?.clients };
+        for (const [key] of switches) if (agent?.[key] !== undefined) config.local[key] = agent[key];
+      }
       if (previous?.deviceId !== config.deviceId) config.local.syncSessionTitles = false;
       if (!await require('./setup').chooseTools(ui, config.local)) return cancel();
     }

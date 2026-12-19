@@ -254,6 +254,22 @@ test('a failed send resets the widget baseline and presentation never repeats pu
   assert.deepEqual(f.effects, []);
 });
 
+test('a stats read finishing after its window closes does not pin a new snapshot', async () => {
+  const f = recoveryFixture();
+  const sender = f.mainScope.mainWindow.webContents;
+  let destroyed = false;
+  sender.isDestroyed = () => destroyed;
+  f.mainScope.fetchStats = async () => ({ periods: {} });
+  const pending = f.read(sender);
+  destroyed = true;
+  f.mainScope.mainWindow = null;
+  f.mainScope.mainWindowStatsPushWanted = () => false;
+  f.snapshots.clear();
+  f.snapshots.stamp = () => assert.fail('the closed window cannot use a new snapshot');
+  assert.equal(await pending, null);
+  assert.ok(f.effects.includes('dock'), 'the publication still feeds the Dock');
+});
+
 test('Dashboard reads retain device projects and do not change the widget delta base', async () => {
   const f = recoveryFixture();
   const dashboard = {};
@@ -272,6 +288,19 @@ test('Dashboard reads retain device projects and do not change the widget delta 
   assert.equal(widget.devices[0].periods.today.projects, undefined);
   assert.deepEqual(widget.snapshot, copy.snapshot);
   assert.deepEqual(f.mainScope.lastRendererStatsFingerprint.snapshot, widget.snapshot);
+  assert.equal(f.sent.length, 0);
+});
+
+test('a cold tray launch publishes its anchor without stamping a snapshot for an absent widget', () => {
+  const f = recoveryFixture();
+  f.mainScope.mainWindow = null;
+  f.mainScope.mainWindowStatsPushWanted = () => false;
+  f.mainScope.rendererSnapshots = { stamp: () => assert.fail('no renderer can read the seed') };
+  const stats = { periods: {} };
+  f.mainScope.sendPush({ event: 'stats', data: { reason: 'anchor', stats } }, { deferToRenderer: true, skipExport: true });
+  assert.equal(f.mainScope.latestStats, stats);
+  assert.ok(f.effects.includes('dock'));
+  assert.ok(f.effects.includes('tray'));
   assert.equal(f.sent.length, 0);
 });
 

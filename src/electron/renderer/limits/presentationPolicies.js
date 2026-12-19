@@ -39,6 +39,7 @@ module.exports = {
   'factory': require('../providers/factory/presentation'),
   'grok': require('../providers/grok/presentation'),
   'hark': require('../providers/hark/presentation'),
+  'hermes': require('../providers/hermes/presentation'),
   'kimi': require('../providers/kimi/presentation'),
   'kiro': require('../providers/kiro/presentation'),
   'manus': require('../providers/manus/presentation'),

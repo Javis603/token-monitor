@@ -17,8 +17,8 @@ installInProcessWatchHost(test);
 
 const CASES = [
   { client: 'kilo', root: '.local/share/kilo',
-    keep: ['kilo.db', 'kilo.db-wal', 'kilo.db-shm'],
-    drop: ['runtime.log', 'cache/nested/blob', 'nested/kilo.db'], direct: true },
+    keep: ['kilo.db', 'kilo.db-wal'],
+    drop: ['kilo.db-shm', 'runtime.log', 'cache/nested/blob', 'nested/kilo.db'], direct: true },
   { client: 'kilo', root: '.config/Code/User/globalStorage/kilocode.kilo-code/tasks',
     keep: ['task/ui_messages.json', 'nested/task/ui_messages.json', 'task/api_conversation_history.json'],
     drop: ['task/runtime.log', 'task/checkpoint.git/objects/pack/file.pack'] },

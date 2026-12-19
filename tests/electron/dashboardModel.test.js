@@ -723,7 +723,7 @@ test('buildQuotaAccounts keys credits formatting off metric === credits across a
   assert.equal(cl.name, 'Claude');
   assert.equal(cl.plan, 'Pro 100');
   assert.equal(cl.resetCount, 2);
-  assert.equal(cl.iconClass, 'home-list-mark row-icon row-icon-claude');
+  assert.equal(cl.iconClass, 'home-list-mark row-icon row-icon-claude limit-icon');
   assert.ok(cl.windows[0].pacePercent >= 29 && cl.windows[0].pacePercent <= 31);
   assert.equal(ags.length, 2);
   assert.equal(ags[0].name, 'l***8@gmail.com');

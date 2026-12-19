@@ -687,6 +687,27 @@ test('a local presentation rename supersedes the saved name before another Hub s
   await h.service.presentation('deepseek', key, 'rename', '');
   assert.deepEqual(h.service.localLabels('deepseek'), []);
 });
+test('a slot rename may be an email, and one the label rules would empty is refused', async () => {
+  const h = harness();
+  const { id } = (await add(h)).accounts[0];
+  assert.equal((await h.service.rename('deepseek', id, 'someone@example.com')).ok, true);
+  assert.equal(h.service.list('deepseek').accounts[0].label, 'someone@example.com');
+  assert.equal((await h.service.rename('deepseek', id, 'https://example.com')).ok, false);
+  // An address gets 64 codepoints; any other name keeps 32.
+  const long = `${'a'.repeat(50)}@example.com`;
+  assert.equal((await h.service.rename('deepseek', id, long)).ok, true);
+  assert.equal((await h.service.rename('deepseek', id, `${'a'.repeat(53)}@example.com`)).ok, false);
+  assert.equal((await h.service.rename('deepseek', id, 'x'.repeat(33))).ok, false);
+  // An address is saved as typed or refused, never rewritten; other schemes are links too.
+  for (const refused of ['"john doe"@example.com', 'Team @ work', 'ftp://example.com/file']) {
+    assert.equal((await h.service.rename('deepseek', id, refused)).ok, false, refused);
+  }
+  assert.equal(h.service.list('deepseek').accounts[0].label, long);
+  assert.equal((await h.service.rename('deepseek', id, "o'connor@example.com")).ok, true);
+  assert.equal(h.service.list('deepseek').accounts[0].label, "o'connor@example.com");
+  assert.equal((await h.service.rename('deepseek', id, '')).ok, true);
+  assert.equal(h.service.list('deepseek').accounts[0].label, '');
+});
 
 test('a resolved account key takes over its provisional key in the shared order', async () => {
   const operations = [];
