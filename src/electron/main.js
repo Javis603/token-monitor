@@ -2471,7 +2471,7 @@ async function limitsHistoryPayload(key, { dock = false } = {}) {
     && !(provider.provider === 'codex' && settings?.showCodexAdditionalLimits === false && entry.window.additional === true));
   if (!history.windows.length) return null;
   const slots = accountSlotService?.list(provider.provider).accounts || [];
-  const [presented] = applyAccountOrder([provider], { [provider.provider]: slots }, settings?.deviceId, settings?.limitAccountPresentation);
+  const [presented] = applyAccountOrder([provider], { [provider.provider]: slots }, settings?.deviceId, settings?.limitAccountPresentation, settings?.maskLimitAccountEmails === true);
   const email = provider.accountEmail || '';
   const account = settings?.maskLimitAccountEmails === true
     ? historyMaskEmail(email) : email;
@@ -4018,7 +4018,7 @@ function desktopQuotaStats(stats) {
     .filter(entry => entry.accountSlots)
     .map(entry => [entry.id, accountSlotService?.list(entry.id).accounts || []]));
   return { ...projected, limits: { ...projected.limits,
-    providers: applyAccountOrder(projected.limits.providers || [], slotLists, settings.deviceId, settings.limitAccountPresentation) } };
+    providers: applyAccountOrder(projected.limits.providers || [], slotLists, settings.deviceId, settings.limitAccountPresentation, settings.maskLimitAccountEmails === true) } };
 }
 
 function syncPluginQuotaSurfaceDemand() {
