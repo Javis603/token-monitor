@@ -91,6 +91,7 @@ function transformed(type, summary, reason) {
 collector = startCollector({
   ...config.options,
   onUpdate: (summary, reason) => transformed('update', summary, reason),
+  ...(callbacks.cursorLoginChanged ? { onCursorLoginChanged: () => post({ type: 'cursorLoginChanged' }) } : {}),
   ...(callbacks.activity ? { onSessionActivity: (patch) => post({ type: 'activity', patch }) } : {}),
   ...(callbacks.preview ? { onPreview: (summary, reason) => { transformed('preview', summary, reason); } } : {}),
   ...(callbacks.error

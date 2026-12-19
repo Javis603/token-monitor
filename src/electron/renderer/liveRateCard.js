@@ -59,7 +59,7 @@
   /** @typedef {{ at: number, x: number, y: number, curve: number[], exit?: number }} Vertex */
   /** @typedef {{ time: number, vertices: Vertex[] }} PlotFrame */
   /** @typedef {{ mode: RateMode, points: PlotPoint[], scope?: string, line?: Animation, area?: Animation, halo?: Animation,
-   *   dot?: Animation, frames?: PlotFrame[] }} Plot */
+   *   dot?: Animation, pulse?: Animation, frames?: PlotFrame[] }} Plot */
   /** @type {WeakMap<SVGSVGElement, Plot>} */
   const plots = new WeakMap();
 
@@ -115,7 +115,10 @@
     const sameSource = !opening && previous?.mode === next.mode && previous.scope === next.scope;
     if (sameSource && animate && previous.frames
         && previous.points.length === next.points.length
-        && next.points.every((p, i) => p.at === previous.points[i].at && p.y === previous.points[i].y)) return;
+        && next.points.every((p, i) => p.at === previous.points[i].at && p.y === previous.points[i].y)) {
+      if (!live) previous.pulse?.cancel();
+      return;
+    }
     const { points } = next;
     const retained = animate && sameSource && points.some(p => p.at === previous.points.at(-1)?.at)
       ? displayedVertices(previous) : [];
@@ -123,7 +126,19 @@
     previous?.area?.cancel();
     previous?.halo?.cancel();
     previous?.dot?.cancel();
+    previous?.pulse?.cancel();
     plots.set(svg, next);
+
+    // A newer timestamp signals a reading even when the rate stays constant.
+    const lastAt = previous?.points.at(-1)?.at;
+    const latestAt = points.at(-1)?.at;
+    if (circle && live && animate && sameSource && lastAt !== undefined && latestAt !== undefined && latestAt > lastAt) {
+      next.pulse = circle.animate([
+        { r: '2.3px', opacity: 1 },
+        { r: '3.55px', opacity: 0.78, offset: 0.38 },
+        { r: '2.3px', opacity: 1 }
+      ], { duration: 480, easing: 'ease-in-out' });
+    }
     if (!path || !circle || points.length < 2) {
       path?.setAttribute('d', '');
       area?.setAttribute('d', '');

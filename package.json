@@ -1,7 +1,7 @@
 {
   "name": "token-monitor",
   "productName": "Token Monitor",
-  "version": "0.109.0",
+  "version": "0.110.0",
   "description": "Live token & cost widget for Claude Code, Codex & Hermes — local-first, optional multi-device sync.",
   "main": "src/electron/launch.js",
   "scripts": {
@@ -38,7 +38,7 @@
     "benchmark:hub-bandwidth": "node scripts/benchmark-hub-bandwidth.js",
     "lint": "eslint .",
     "verify": "npm run lint && npm run typecheck && npm test",
-    "verify:plugins": "electron scripts/test-plugin-icons.cjs && electron scripts/test-plugin-trusted.cjs && electron scripts/test-plugin-trusted-runtime.cjs && electron scripts/test-plugin-trusted-app.cjs && electron scripts/test-plugin-trusted-surfaces.cjs && electron scripts/test-plugin-dashboard.cjs",
+    "verify:plugins": "electron scripts/test-plugin-icons.cjs && electron scripts/test-plugin-trusted.cjs && electron scripts/test-plugin-trusted-runtime.cjs && electron scripts/test-plugin-trusted-app.cjs && electron scripts/test-plugin-trusted-surfaces.cjs && electron scripts/test-plugin-dashboard.cjs && electron scripts/test-plugin-dashboard.cjs --kit && electron scripts/test-plugin-dashboard.cjs --intelligence",
     "typecheck": "tsc --project tsconfig.json"
   },
   "build": {
@@ -84,7 +84,8 @@
       "node_modules/@koromix/koffi-*/**/*.node"
     ],
     "dmg": {
-      "format": "ULFO"
+      "format": "ULFO",
+      "writeUpdateInfo": false
     },
     "mac": {
       "artifactName": "Token-Monitor-${version}-${arch}.${ext}",
@@ -197,7 +198,7 @@
     "koffi": "^3.5.0",
     "markdown-it": "^15.0.3",
     "semver": "^7.8.5",
-    "tokscale": "^4.25.0",
+    "tokscale": "^4.26.0",
     "undici": "^7.30.4"
   },
   "devDependencies": {
@@ -214,7 +215,7 @@
     "globals": "^17.13.0",
     "ink": "8.0.0",
     "react": "19.3.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=22.22.0"

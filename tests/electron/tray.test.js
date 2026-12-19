@@ -812,7 +812,7 @@ test('tray keeps one ordinary refresh entry', () => {
   assert.equal(refreshed, true);
 });
 
-test('tray main-process actions surface refresh errors and expand a collapsed bubble before tray mode', () => {
+test('tray main-process actions surface refresh errors', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const refreshAction = source.slice(
     source.indexOf('async function refreshFromTray'),
@@ -825,7 +825,6 @@ test('tray main-process actions surface refresh errors and expand a collapsed bu
   assert.match(refreshAction, /catch \(error\)[\s\S]*?showTrayRefreshError\(error\?\.message \|\| error\)/);
   assert.match(refreshAction, /return runTrayMenuAction\(\{[\s\S]*?trayRefreshInFlight = value;[\s\S]*?refreshContextMenu: refreshTrayContextMenu/);
   assert.match(codexSwitchAction, /return runTrayMenuAction\(\{[\s\S]*?trayCodexSwitchInFlight = value;[\s\S]*?refreshContextMenu: refreshTrayContextMenu/);
-  assert.match(source, /if \(value === 'tray'\)[\s\S]*?saveSettings\(\);\s*syncFloatingBubbleAvailability\(\);\s*enterTrayMode\(\);/);
 });
 
 test('usage tray icon picks the top token client for day, month and total token modes', () => {
@@ -1391,7 +1390,7 @@ test('tray session quota text keeps lowest-remaining account selection when show
 });
 
 test('tray cost text uses the selected display currency', () => {
-  assert.equal(formatTrayText({ periods: { today: { costUsd: 1, totalTokens: 12_000 } } }, 'cost'), '$1.0000');
+  assert.equal(formatTrayText({ periods: { today: { costUsd: 1, totalTokens: 12_000 } } }, 'cost'), '$1.00');
   assert.equal(formatTrayText({ periods: { today: { costUsd: 1, totalTokens: 12_000 } } }, 'cost', 'TWD'), 'NT$31.50');
   assert.equal(formatTrayText({ periods: { today: { costUsd: 1, totalTokens: 12_000 } } }, 'both', 'HKD'), '12.0K · HK$7.80');
 });

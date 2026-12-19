@@ -1,5 +1,7 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 // Characterization tests for the per-provider limits wiring that the registry
 // refactor moves into one place. They pin what exists today — the credential
 // key set, the settings keys that scope a provider refresh, the env fallbacks,
@@ -112,6 +114,8 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
     factoryApiKey: ['providers', 'factory', 'apiKey'],
     kimiAccountSlots: ['providers', 'kimi', 'accountSlots'],
     kimiDefaultAccountIdentity: ['providers', 'kimi', 'defaultAccountIdentity'],
+    geminiAccountSlots: ['providers', 'gemini', 'accountSlots'],
+    geminiDefaultAccountIdentity: ['providers', 'gemini', 'defaultAccountIdentity'],
     mistralAccountSlots: ['providers', 'mistral', 'accountSlots'],
     mistralDefaultAccountIdentity: ['providers', 'mistral', 'defaultAccountIdentity'],
     stepfunAccountSlots: ['providers', 'stepfun', 'accountSlots'],
@@ -131,6 +135,7 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
     zedCookie: ['providers', 'zed', 'cookie'],
     zedAccountSlots: ['providers', 'zed', 'accountSlots'],
     zedDefaultAccountIdentity: ['providers', 'zed', 'defaultAccountIdentity'],
+    geminiCookie: ['providers', 'gemini', 'cookie'],
     mistralCookie: ['providers', 'mistral', 'cookie'],
     typesafeCookie: ['providers', 'typesafe', 'cookie'],
     typesafeAccountSlots: ['providers', 'typesafe', 'accountSlots'],
@@ -214,8 +219,10 @@ test('the renderer receives no credential values except the two hub secrets', ()
     else if (rendererOmittedAccountKeys().includes(key)) assert.equal(Object.hasOwn(redacted, key), false, key);
     else assert.equal(redacted[key], '', key);
   }
-  // main.js is the only caller; pin that it exposes exactly those two keys.
-  assert.match(mainSource, /credentialSettingsForRenderer\(settings, \{\s*expose: \['hubHostSecret', 'secret'\]\s*\}\)/);
+  const payload = renderSettings({ secret: 'client', hubHostSecret: 'host', deepseekApiKey: 'private' });
+  assert.equal(payload.secret, 'client');
+  assert.equal(payload.hubHostSecret, 'host');
+  assert.equal(payload.deepseekApiKey, '');
 });
 
 test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refresh scopes)', () => {
@@ -238,6 +245,7 @@ test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refre
     qoder: ['qoderCookie', 'qoderSite', 'qoderAccountSlots'],
     deepseek: ['deepseekApiKey', 'deepseekWebToken', 'deepseekAccountSlots'],
     devin: ['devinBearerToken', 'devinOrganization', 'devinAccountSlots'],
+    gemini: ['geminiCookie', 'geminiAccountIndex', 'geminiAccountSlots'],
     mistral: ['mistralCookie', 'mistralAccountSlots'],
     typesafe: ['typesafeCookie', 'typesafeAccountSlots'],
     stepfun: ['stepfunToken', 'stepfunAccountSlots'],
@@ -361,11 +369,12 @@ test('settings:update normalizes provider fields and strips separately managed a
     'volcengineAgentSecretAccessKey', 'volcengineAgentRegion', 'qoderCookie', 'qoderSite',
     'devinBearerToken', 'devinOrganization', 'alibabaCookie', 'alibabaVariant',
     'traeCookie', 'traeAccessToken', 'traeDeviceId', 'zedCookie', 'typesafeCookie', 'stepfunToken',
-    'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie'
+    'geminiCookie', 'geminiAccountIndex', 'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie'
   ].sort());
   for (const key of normalizedKeys) {
     const value = key === 'claudeWebCookie' ? 'sessionKey=sk-ant-test'
-      : key === 'notionWorkspaceId' ? ' 11111111222233334444555555555555 ' : ' example ';
+      : key === 'notionWorkspaceId' ? ' 11111111222233334444555555555555 '
+        : key === 'geminiAccountIndex' ? ' /u/2 ' : ' example ';
     const patch = { [key]: value };
     const normalized = { ...patch };
     normalizeAccountPatch(patch, normalized);
@@ -487,7 +496,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
   for (const url of allowed) assert.equal(isAllowedExternalUrl(url), true, url);
 
   const cursorOwnerSource = fs.readFileSync(path.join(ROOT, 'src/electron/renderer/limits/providerOwners/cursor.js'), 'utf8');
-  const cursorLoginStart = cursorOwnerSource.indexOf("  document.getElementById('cursorLoginButton').addEventListener");
+  const cursorLoginStart = cursorOwnerSource.indexOf("  document.getElementById('cursorLoginButton')?.addEventListener");
   assert.notEqual(cursorLoginStart, -1, 'Cursor owner binds its login button');
   const cursorLoginEnd = cursorOwnerSource.indexOf('\n  });', cursorLoginStart) + '\n  });'.length;
   let cursorLogin;
@@ -540,8 +549,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
 });
 
 test('account projections redact secrets while preserving profile metadata and source labels', () => {
-  assert.match(mainSource, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
-  const projected = accountFieldProjection({
+  const projected = renderSettings({
     claudeWebCookie: 'private',
     zaiTeamOrganizationId: 'private',
     opencodeProfiles: { default: { enabled: false, cookie: 'private', apiKey: 'private' } },
@@ -579,7 +587,7 @@ test('the renderer receives serializable account forms but no credential declara
     }
     assert.equal(candidate.kind, 'credential');
   }
-  for (const id of ['kimi', 'volcengine', 'muse', 'mistral', 'stepfun', 'alibaba']) {
+  for (const id of ['kimi', 'volcengine', 'muse', 'gemini', 'mistral', 'stepfun', 'alibaba']) {
     const form = forms.find(form => form.id === id);
     assert.equal(form?.accountSlots, true, id);
     assert.equal(form.kind, 'credential', id);
@@ -596,7 +604,7 @@ test('the renderer receives serializable account forms but no credential declara
     sourceKey: 'typesafeCookieSource',
     pendingKey: 'typesafePendingCheckSince'
   });
-  assert.match(mainSource, /limitAccountForms: limitAccountFormsForRenderer\(\)/);
+  assert.deepEqual(renderSettings().limitAccountForms, forms);
   assert.match(indexHtml, /<script src="limits\/accountPanels\.js"><\/script>/);
   for (const { id } of forms) assert.doesNotMatch(indexHtml, new RegExp(`id="${id}AccountGroup"`), id);
   assert.match(appSource, /limitAccountPanelsApi\.createCredentialPanel\(form/);
@@ -631,8 +639,7 @@ test('every account form display key exists in each supported locale', () => {
 
 test('declarative account status keys are projected and refreshed from forms', () => {
   assert.doesNotMatch(appSource, /externalLimitAccountConfig/);
-  assert.match(mainSource, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  const projected = accountStatusProjection({}, {});
+  const projected = renderSettings();
   for (const form of limitAccountFormsForRenderer()) {
     for (const key of [form.status.configuredKey, form.status.sourceKey].filter(Boolean)) {
       assert.ok(Object.hasOwn(projected, key), `${form.id}.${key} projected`);
@@ -644,12 +651,12 @@ test('declarative account status keys are projected and refreshed from forms', (
 test('every provider with an account panel has its group and status markup in index.html', () => {
   const nodes = evalTopLevel(appSource, 'const LIMIT_PROVIDER_ACCOUNT_NODES = {', '\nconst TRAY_ICON_VARIANTS');
   const groupIds = Object.fromEntries(Object.entries(nodes).map(([provider, node]) => [provider, node.group]));
-  // Not every catalog provider has a hand-written panel: grok and kiro
+  // Not every catalog provider has a hand-written panel: grok, hermes and kiro
   // take their credentials from the tool itself, and the account-form providers
   // get theirs generated. The map is the list of those whose markup is static.
   assert.deepEqual(
     LIMIT_PROVIDER_IDS.filter((provider) => !groupIds[provider]).sort(),
-    ['grok', 'kiro', ...limitAccountFormsForRenderer().map(({ id }) => id)].sort()
+    ['grok', 'hermes', 'kiro', ...limitAccountFormsForRenderer().map(({ id }) => id)].sort()
   );
   for (const [provider, id] of Object.entries(groupIds)) {
     assert.ok(LIMIT_PROVIDER_IDS.includes(provider), `${provider} is a catalog id`);

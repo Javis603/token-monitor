@@ -41,6 +41,8 @@
     { id: 'claude', portableAccountKey: true, label: 'Claude' },
     { id: 'codex', portableAccountKey: true, label: 'Codex' },
     { id: 'opencode', portableAccountKey: true, label: 'OpenCode' },
+    // Keys come from the Nous Portal user and organization the login token names.
+    { id: 'hermes', portableAccountKey: true, label: 'Hermes' },
     { id: 'cursor', portableAccountKey: true, label: 'Cursor' },
     { id: 'antigravity', label: 'Antigravity' },
     // Keys identify the API key or sign-in account within each lane; matching display emails do not establish identity.
@@ -63,6 +65,7 @@
     { id: 'devin', label: 'Devin' },
     { id: 'minimax', label: 'Minimax' },
     { id: 'mistral', label: 'Mistral' },
+    { id: 'gemini', label: 'Gemini' },
     { id: 'typesafe', label: 'TypeSafe' },
     { id: 'openrouter', portableAccountKey: true, label: 'OpenRouter' },
     // Keys come from AK/SK and region; distinct keys preserve the Coding/Agent plan split.

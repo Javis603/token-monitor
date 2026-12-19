@@ -3,8 +3,37 @@ import { messages, resolveLocale } from './i18n.mjs';
 export function activate(ctx) {
   return { async mount(container, context) {
     let locale = resolveLocale(document.documentElement.lang), words = messages[locale];
+    // Hosts from 0.88 support native credentials but may predate the UI kit.
+    const { ui } = ctx;
     const labels = new Map();
+    const legacy = (tag, className) => Object.assign(document.createElement(tag), { className });
+    const noteNode = () => ui?.note() ?? legacy('p', 'settings-note');
+    const group = () => ui?.settingsGroup() ?? legacy('div', 'cursor-settings-details-inner');
+    const actionsNode = () => ui?.actions() ?? legacy('div', 'settings-actions');
+    function action(key) {
+      const button = ui?.button({ label: words[key] }) ?? legacy('button', 'settings-button');
+      button.type = 'button';
+      setText(button, key);
+      return button;
+    }
+    function status() {
+      if (ui) return ui.feedback();
+      const node = noteNode();
+      node.setAttribute('role', 'status');
+      node.setAttribute('aria-live', 'polite');
+      return node;
+    }
+    function row(title, control, stacked = false) {
+      if (ui) return ui.settingsRow({ title, control, stacked });
+      const label = legacy('label', stacked ? 'settings-field' : 'settings-item');
+      title.className = stacked ? 'settings-field-label' : 'settings-item-text';
+      label.append(title, control);
+      return label;
+    }
     function setText(node, key) {
+      if (node.getAttribute('role') === 'status') {
+        node.dataset.state = key === 'saving' ? 'loading' : ['saved', 'copied'].includes(key) ? 'success' : key ? 'error' : 'info';
+      }
       if (key) labels.set(node, key); else labels.delete(node);
       node.textContent = key ? words[key] : '';
     }
@@ -15,23 +44,23 @@ export function activate(ctx) {
       for (const [node, key] of labels) node.textContent = words[key];
       return true;
     }
-    const root = document.createElement('div'); root.className = 'openai-credit-preferences';
+    const root = group(); root.classList.add('openai-credit-preferences');
     if (!context.moduleId) {
-      const note = document.createElement('p'); note.className = 'settings-note';
+      const note = noteNode();
       setText(note, 'management');
       root.append(note); container.append(root);
       return { update() { updateWords(); }, dispose() { root.remove(); } };
     }
-    root.classList.add('cursor-settings-details-inner');
-    const address = document.createElement('label'); address.className = 'settings-field';
-    const addressLabel = document.createElement('span'); addressLabel.className = 'settings-field-label'; setText(addressLabel, 'billingUrl');
-    const addressInput = document.createElement('input'); addressInput.className = 'credential-input'; addressInput.type = 'url'; addressInput.readOnly = true; addressInput.value = 'https://platform.openai.com/settings/organization/billing/overview'; addressInput.dataset.openaiUrl = '';
+    const addressLabel = document.createElement('span'); setText(addressLabel, 'billingUrl');
+    const addressInput = ui?.input({ type: 'url', readOnly: true }) ??
+      Object.assign(legacy('input', 'credential-input'), { type: 'url', readOnly: true });
+    addressInput.value = 'https://platform.openai.com/settings/organization/billing/overview';
+    addressInput.dataset.openaiUrl = '';
     addressInput.addEventListener('click', () => addressInput.select());
-    address.append(addressLabel, addressInput);
-    const actionsLink = document.createElement('div'); actionsLink.className = 'settings-actions';
-    const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'settings-button'; copy.dataset.openaiCopy = '';
-    setText(copy, 'copyUrl');
-    const copyStatus = document.createElement('p'); copyStatus.className = 'settings-note'; copyStatus.setAttribute('role', 'status'); copyStatus.hidden = true;
+    const address = row(addressLabel, addressInput, true);
+    const actionsLink = actionsNode();
+    const copy = action('copyUrl'); copy.dataset.openaiCopy = '';
+    const copyStatus = status(); copyStatus.hidden = true;
     copy.addEventListener('click', async () => {
       try {
         await ctx.app.copyText(addressInput.value);
@@ -40,7 +69,7 @@ export function activate(ctx) {
       copyStatus.hidden = false;
     });
     actionsLink.append(copy);
-    const guide = document.createElement('p'); guide.className = 'settings-note'; guide.dataset.openaiSetup = '';
+    const guide = noteNode(); guide.dataset.openaiSetup = '';
     const codeValues = { '{request}': 'credit_grants', '{authorization}': 'Authorization', '{organizationHeader}': 'OpenAI-Organization' };
     function renderGuide() {
       guide.replaceChildren();
@@ -56,21 +85,22 @@ export function activate(ctx) {
       });
     }
     renderGuide();
-    const note = document.createElement('p'); note.className = 'settings-note';
+    const note = noteNode();
     setText(note, 'credentialHelp');
-    const instructions = document.createElement('div'); instructions.className = 'cursor-settings-details-inner'; instructions.dataset.openaiInstructions = '';
+    const instructions = group(); instructions.dataset.openaiInstructions = '';
     instructions.append(address, actionsLink, copyStatus, guide, note); root.append(instructions); container.append(root);
     const credentials = await ctx.native.credentials.mount(root, { moduleId: context.moduleId, onStateChange(state) { instructions.hidden = !state.editing; } });
-    const row = document.createElement('label'); row.className = 'settings-item';
-    const title = document.createElement('span'); title.className = 'settings-item-text'; setText(title, 'label');
-    const select = document.createElement('select'); select.dataset.openaiMode = ''; select.disabled = true;
-    for (const value of ['bar', 'balance']) { const option = document.createElement('option'); option.value = value; setText(option, value); select.append(option); }
-    row.append(title, select);
-    const actions = document.createElement('div'); actions.className = 'settings-actions';
-    const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'settings-button'; setText(retry, 'retry'); retry.dataset.openaiRetry = ''; retry.hidden = true;
-    const reload = document.createElement('button'); reload.type = 'button'; reload.className = 'settings-button'; setText(reload, 'reload'); reload.dataset.openaiReload = ''; reload.hidden = true;
-    const feedback = document.createElement('p'); feedback.className = 'settings-note'; feedback.setAttribute('role', 'status'); feedback.setAttribute('aria-live', 'polite');
-    actions.append(retry, reload); root.append(row, actions, feedback);
+    const title = document.createElement('span'); setText(title, 'label');
+    const select = ui?.select({ options: [], disabled: true }) ?? document.createElement('select');
+    select.dataset.openaiMode = ''; select.disabled = true;
+    for (const value of ['bar', 'balance']) {
+      const option = document.createElement('option'); option.value = value; setText(option, value); select.append(option);
+    }
+    const actions = actionsNode();
+    const retry = action('retry'); retry.dataset.openaiRetry = ''; retry.hidden = true;
+    const reload = action('reload'); reload.dataset.openaiReload = ''; reload.hidden = true;
+    const feedback = status();
+    actions.append(retry, reload); root.append(row(title, select), actions, feedback);
     let snapshot, disposed = false, busy = false, recoveryRequired = false, saveFailed = false;
     function sync() {
       select.disabled = busy || !snapshot || snapshot.readOnly || recoveryRequired;

@@ -7,6 +7,8 @@ on:
       - 'plugins/**'
       - 'scripts/official-plugin-distribution.cjs'
       - 'scripts/test-quota-alerts.cjs'
+      - 'scripts/update-model-intelligence.mjs'
+      - 'tests/plugin-model-intelligence/**'
       - 'src/electron/plugins/**'
       - 'src/shared/plugins/**'
       - 'tests/plugin-quota-alerts/**'
@@ -39,7 +41,7 @@ jobs:
         env:
           PLUGIN_REPOSITORY: ${{ github.repository }}
         run: |
-          node --test --test-concurrency=2 tests/plugin-quota-alerts/*.test.js tests/plugin-openai-api-credit/*.test.js tests/electron/pluginDistribution.test.js tests/electron/pluginOfficialSource.test.js tests/electron/pluginQuotaFixture.test.js
+          node --test --test-concurrency=2 tests/plugin-quota-alerts/*.test.js tests/plugin-openai-api-credit/*.test.js tests/electron/pluginDistribution.test.js tests/electron/pluginOfficialSource.test.js tests/electron/pluginQuotaFixture.test.js tests/plugin-model-intelligence/*.test.js
           node scripts/official-plugin-distribution.cjs build "$RUNNER_TEMP/official-plugins"
       - uses: actions/upload-artifact@v4
         with:

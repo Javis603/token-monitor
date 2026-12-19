@@ -102,7 +102,7 @@ test('publishes projected stats to the macOS Widget on collection and presentati
   assert.match(sendPush, /latestStats = payload\.data\.stats;[\s\S]*?const visibleStats = electronPresentationStats\(latestStats\);/);
   assert.match(sendPush, /scheduleMacWidgetSnapshot\(visibleStats, options\.widgetProducerOwner\);/);
   assert.equal((mainSource.match(/scheduleMacWidgetSnapshot\(visibleStats, options\.widgetProducerOwner\)/g) || []).length, 1);
-  const refreshStart = mainSource.indexOf('function refreshLimitStatsPresentation()');
+  const refreshStart = mainSource.indexOf('function refreshLimitStatsPresentation(');
   const refreshEnd = mainSource.indexOf('\nfunction sendMimoAccountsPush', refreshStart);
   assert.ok(refreshStart >= 0 && refreshEnd > refreshStart, 'presentation refresh function should exist');
   assert.match(
@@ -282,7 +282,7 @@ test('starts the runtime immediately and holds only Widget publication until hos
   const settingsIndex = readySource.indexOf('ensureSettingsLoaded();');
   const supportIndex = readySource.indexOf('const widgetRuntime = macWidgetRuntimeSupport({');
   const recoveryStartIndex = readySource.indexOf('const widgetRecovery = widgetRuntimeSupported');
-  const windowIndex = readySource.indexOf('createWindow();');
+  const windowIndex = readySource.indexOf('startMainWindow();');
   const modeIndex = readySource.indexOf('startMode();');
   const recoveryCompletionIndex = readySource.indexOf('void widgetRecovery.then((result) => {');
   assert.ok(settingsIndex >= 0 && supportIndex > settingsIndex && recoveryStartIndex > supportIndex);

@@ -95,7 +95,7 @@ test('Goose Windows roaming fallback preserves native profile and Desktop HOME c
 });
 
 test('Goose health and watch roots match the actual command environment after blank XDG cleaning', (t) => {
-  const homeDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-goose-blank-xdg-'));
+  const homeDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-goose-blank-xdg-'));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
   const file = path.join(homeDir, '.local', 'share', 'goose', 'sessions', 'sessions.db');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -118,11 +118,12 @@ test('Goose health and watch roots match the actual command environment after bl
     assert.equal(deriveClientHealth('goose', null, { sourceChecks: checks }).clients.goose.source.state, 'detected');
     assert.deepEqual(watchPathsForClients('goose', options), [path.dirname(file)]);
     const ignored = watchIgnoreMatcher('goose', options);
-    for (const suffix of ['', '-wal', '-shm']) assert.equal(ignored(file + suffix), false);
+    for (const suffix of ['', '-wal']) assert.equal(ignored(file + suffix), false);
+    assert.equal(ignored(file + '-shm'), true);
   }
 });
 
-test('Goose health needs the exact DB; watch admits only DB/WAL/SHM at each candidate', (t) => {
+test('Goose health needs the exact DB; watch admits only DB/WAL at each candidate', (t) => {
   const homeDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-goose-sources-'));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
   const options = { homeDir, platform: 'linux', env: {} };
@@ -132,7 +133,7 @@ test('Goose health needs the exact DB; watch admits only DB/WAL/SHM at each cand
     fs.mkdirSync(root.dir, { recursive: true });
     for (const name of ['sessions.db', 'sessions.db-wal', 'sessions.db-shm']) {
       const file = path.join(root.dir, name);
-      assert.equal(ignored(file), false);
+      assert.equal(ignored(file), name === 'sessions.db-shm');
       assert.deepEqual(clientsForWatchPath(file, { goose: [root.dir] }), ['goose']);
       assert.equal(isSelfWatchSqliteSidecarEvent(file, { goose: [root.dir] }), name === 'sessions.db-shm');
     }
@@ -160,7 +161,7 @@ test('Goose health needs the exact DB; watch admits only DB/WAL/SHM at each cand
 });
 
 
-test('Goose Windows DB appears in health and its DB/WAL/SHM watcher policy', (t) => {
+test('Goose Windows DB appears in health and its DB/WAL watcher policy', (t) => {
   const homeDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-goose-windows-'));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
   const appData = path.join(homeDir, 'roaming');
@@ -171,7 +172,8 @@ test('Goose Windows DB appears in health and its DB/WAL/SHM watcher policy', (t)
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, '');
   assert.deepEqual(clientSourceChecks('goose', options).goose, [{ id: 'goose-db', exists: true }]);
-  for (const suffix of ['', '-wal', '-shm']) assert.equal(ignored(file + suffix), false);
+  for (const suffix of ['', '-wal']) assert.equal(ignored(file + suffix), false);
+  assert.equal(ignored(file + '-shm'), true);
   assert.equal(ignored(path.join(path.dirname(file), 'nested/sessions.db')), true);
   assert.equal(ignored(path.join(path.dirname(file), 'credentials.json')), true);
 });

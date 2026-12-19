@@ -34,11 +34,11 @@ const { aggregateLimits, normalizeLimitsSummary } = require('../../src/shared/li
 const { probeLimitProvider } = require('../../src/shared/limits/collector');
 const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
 const { mimoExchangeRequestHeaders, mimoRequestHeaders } = require('../../src/shared/providers/mimo/browserHeaders');
-const { mintMimoServiceSession } = require('../../src/shared/providers/mimo/session');
+const { mintMimoServiceSession, readConsoleStatus } = require('../../src/shared/providers/mimo/session');
 
-const CONSOLE_COOKIE = 'unrelated=drop; userId=42; api-platform_serviceToken=secret; api-platform_ph=optional';
-const CONSOLE_BASE = 'https://platform.xiaomimimo.com/api/v1';
-const CONSOLE_STS = 'https://platform.xiaomimimo.com/sts';
+const CONSOLE_COOKIE = 'unrelated=drop; userId=42; mimo-mi-st_serviceToken=secret; mimo-mi-st_ph=optional';
+const CONSOLE_BASE = 'https://mimo.mi.com/platform/api/v1';
+const CONSOLE_STS = 'https://mimo.mi.com/sts';
 const MEMBERSHIP_BASE = 'https://mimo-server-cn.xiaomimimo.com/api';
 const LOGIN_URL = 'https://account.xiaomi.com/pass/serviceLogin';
 const CONSOLE_ACCOUNT_KEY_42 = 'sha256:9c59f5aa7d0dcd4428d62a0b03a13d9a345dbf2fc965e91bf8383f3206c0004d';
@@ -107,17 +107,17 @@ function mimoWorld(options = {}) {
       // The desktop session can end for one service while the other still mints:
       // same account cookie, two service ids.
       if (options.membershipRefused && sid === 'mimopc') return reply(200, '<html>login page</html>');
-      if (options.consoleRefused && sid === 'api-platform') return reply(200, '<html>login page</html>');
+      if (options.consoleRefused && sid === 'mimo-mi-st') return reply(200, '<html>login page</html>');
       return reply(302, '', {
-        location: sid === 'api-platform' ? `${CONSOLE_STS}?sign=1&userId=${userId}` : `${MEMBERSHIP_BASE}/sts?sign=1&userId=${userId}`
+        location: sid === 'mimo-mi-st' ? `${CONSOLE_STS}?sign=1&userId=${userId}` : `${MEMBERSHIP_BASE}/sts?sign=1&userId=${userId}`
       });
     }
 
     if (href.startsWith(`${CONSOLE_BASE}/balance`)) {
-      if (!/api-platform_serviceToken=[^;]+/.test(cookie)) {
+      if (!/mimo-mi-st_serviceToken=[^;]+/.test(cookie)) {
         return reply(401, {
           code: 401,
-          loginUrl: `${LOGIN_URL}?callback=1&followup=${encodeURIComponent(`${CONSOLE_BASE}/balance`)}&sid=api-platform`
+          loginUrl: `${LOGIN_URL}?callback=1&followup=${encodeURIComponent(`${CONSOLE_BASE}/balance`)}&sid=mimo-mi-st`
         });
       }
       if (options.consoleStatus) return reply(options.consoleStatus, { code: options.consoleStatus });
@@ -137,7 +137,7 @@ function mimoWorld(options = {}) {
       consoleMints += 1;
       return reply(307, '', {
         location: `${CONSOLE_BASE}/balance?userId=${userId}`,
-        'set-cookie': ['api-platform_serviceToken=minted; Path=/', `userId=${userId}; Path=/`]
+        'set-cookie': ['mimo-mi-st_serviceToken=minted; Path=/', `userId=${userId}; Path=/`]
       });
     }
     if (href.startsWith(`${CONSOLE_BASE}/userProfile`)) {
@@ -268,7 +268,7 @@ test('a stored account is spent only with an allowlisted cookie, and scope narro
   const rows = scopedMimoManagedAccounts([{ accountKey: 'sha256:a', cookieHeader: CONSOLE_COOKIE }]);
   assert.deepEqual(rows.map(({ accountKey, cookieHeader }) => ({ accountKey, cookieHeader })), [{
     accountKey: 'sha256:a',
-    cookieHeader: 'api-platform_ph=optional; api-platform_serviceToken=secret; userId=42'
+    cookieHeader: 'mimo-mi-st_ph=optional; mimo-mi-st_serviceToken=secret; userId=42'
   }]);
   assert.deepEqual(scopedMimoManagedAccounts(
     [{ accountKey: 'sha256:a', cookieHeader: CONSOLE_COOKIE }, { accountKey: 'sha256:b', cookieHeader: CONSOLE_COOKIE }],
@@ -395,7 +395,7 @@ test('a disabled manual console is not revived by discovery, while membership st
 test('a saved account and a different Desktop account land beside each other', async () => {
   const world = mimoWorld({ balances: { '42': 9.96, '7': 7.51 } });
   const rows = await fetchMimoLimits({
-    mimoManagedAccounts: [{ id: 'mimo-1', accountKey: mimoAccountKey('', { userId: '7' }), cookieHeader: 'api-platform_serviceToken=own; userId=7' }]
+    mimoManagedAccounts: [{ id: 'mimo-1', accountKey: mimoAccountKey('', { userId: '7' }), cookieHeader: 'mimo-mi-st_serviceToken=own; userId=7' }]
   }, world.deps);
   assert.deepEqual(
     rows.map((row) => row.accountKey).sort(),
@@ -795,7 +795,7 @@ test('a stalled Desktop console exchange times out without discarding other rows
     if (String(url) === `${CONSOLE_BASE}/userProfile` && init.headers?.Cookie?.includes('userId=7')) {
       return Promise.resolve(reply(200, { code: 0, data: { userId: '7' } }));
     }
-    if (String(url) === `${CONSOLE_BASE}/balance` && !init.headers?.Cookie?.includes('api-platform_serviceToken=')) {
+    if (String(url) === `${CONSOLE_BASE}/balance` && !init.headers?.Cookie?.includes('mimo-mi-st_serviceToken=')) {
       return new Promise((resolve, reject) => {
         init.signal?.addEventListener('abort', () => {
           exchangeAborted = true;
@@ -963,12 +963,12 @@ test('cancellation during the subscription read is not turned into an unavailabl
 // --- the exchange ------------------------------------------------------------
 
 test('the walk sends the console’s origin headers only to the console', () => {
-  const consoleHop = mimoExchangeRequestHeaders('a=b', 'https://platform.xiaomimimo.com/api/v1/balance');
+  const consoleHop = mimoExchangeRequestHeaders('a=b', 'https://mimo.mi.com/platform/api/v1/balance');
   const accountHop = mimoExchangeRequestHeaders('a=b', 'https://account.xiaomi.com/pass/serviceLogin?sign=x');
   const membershipHop = mimoExchangeRequestHeaders('a=b', 'https://mimo-server-cn.xiaomimimo.com/api/user/xiaomi/me');
 
-  assert.equal(consoleHop.Origin, 'https://platform.xiaomimimo.com');
-  assert.equal(consoleHop.Referer, 'https://platform.xiaomimimo.com/#/console/balance');
+  assert.equal(consoleHop.Origin, 'https://mimo.mi.com');
+  assert.equal(consoleHop.Referer, 'https://mimo.mi.com/platform/console/balance');
   for (const hop of [accountHop, membershipHop]) {
     assert.equal(hop.Origin, undefined, 'the app sends no Origin to these hosts');
     assert.equal(hop.Referer, undefined, 'and no Referer either');
@@ -977,7 +977,45 @@ test('the walk sends the console’s origin headers only to the console', () => 
     assert.equal(hop.Cookie, 'a=b');
   }
   // The console lane keeps the page-shaped set it has always sent.
-  assert.equal(mimoRequestHeaders('a=b').Origin, 'https://platform.xiaomimimo.com');
+  assert.equal(mimoRequestHeaders('a=b').Origin, 'https://mimo.mi.com');
+});
+
+// The shape mimo.mi.com answers with: the login URL's followup names the
+// gateway's own `/api/v1` route over HTTP, not the `/platform` path the console
+// page requests, and `userId` arrives on the parent domain.
+test('the console exchange follows mimo.mi.com’s followup off the /platform prefix', async () => {
+  const requested = [];
+  const minted = await mintMimoServiceSession({
+    baseUrl: CONSOLE_BASE,
+    entry: '/balance',
+    accountCookie: 'passToken=p; userId=42',
+    readAnswer: readConsoleStatus,
+    deps: { fetch: async (url, init) => {
+      const href = String(url);
+      requested.push(href);
+      const cookie = init.headers?.Cookie || '';
+      if (href === `${CONSOLE_BASE}/balance`) {
+        return reply(401, {
+          code: 401,
+          loginUrl: `${LOGIN_URL}?callback=https%3A%2F%2Fmimo.mi.com%2Fsts&followup=${encodeURIComponent('http://mimo.mi.com/api/v1/balance')}&sid=mimo-mi-st`
+        });
+      }
+      if (href.startsWith(LOGIN_URL)) return reply(302, '', { location: `${CONSOLE_STS}?sign=1` });
+      if (href.startsWith(CONSOLE_STS)) {
+        return reply(302, '', {
+          location: 'http://mimo.mi.com/api/v1/balance',
+          'set-cookie': ['mimo-mi-st_serviceToken=minted; Path=/; Secure', 'userId=42; Domain=.mi.com; Path=/; Secure']
+        });
+      }
+      if (href === 'https://mimo.mi.com/api/v1/balance' && cookie.includes('mimo-mi-st_serviceToken=minted')) {
+        return reply(200, { code: 0, data: { balance: '1' } });
+      }
+      return reply(500, {});
+    } }
+  });
+  assert.equal(minted.ok, true);
+  assert.equal(minted.cookieHeader, 'mimo-mi-st_serviceToken=minted; userId=42');
+  assert.ok(!requested.some((href) => href.startsWith('http:')), 'the HTTP followup is upgraded before it is sent');
 });
 
 test('the exchange refuses an off-list redirect without requesting it', async () => {
@@ -1074,9 +1112,9 @@ test('exchange cookies obey path scope and expire before the callback and creden
 });
 
 test('vendor HTTP callbacks are upgraded before Cookie selection and never fall back to HTTP', async (t) => {
-  for (const [product, index, sts, entry, token] of [
-    ['Console', 0, CONSOLE_STS, `${CONSOLE_BASE}/balance`, 'api-platform_serviceToken'],
-    ['Membership', 1, `${MEMBERSHIP_BASE}/sts`, `${MEMBERSHIP_BASE}/user/xiaomi/me`, 'serviceToken']
+  for (const [product, index, sts, entry, token, domain] of [
+    ['Console', 0, CONSOLE_STS, `${CONSOLE_BASE}/balance`, 'mimo-mi-st_serviceToken', '.MIMO.MI.COM'],
+    ['Membership', 1, `${MEMBERSHIP_BASE}/sts`, `${MEMBERSHIP_BASE}/user/xiaomi/me`, 'serviceToken', '.XIAOMIMIMO.COM']
   ]) {
     for (const failHttps of [false, true]) {
       await t.test(`${product}: ${failHttps ? 'HTTPS failure retains the reading' : 'HTTPS success'}`, async () => {
@@ -1094,7 +1132,7 @@ test('vendor HTTP callbacks are upgraded before Cookie selection and never fall 
               return reply(307, '', {
                 location: callback.replace('https:', 'http:'),
                 'set-cookie': [
-                  `${token}=sealed; Domain=.XIAOMIMIMO.COM; Path=/; Secure`, 'userId=42; Path=/; Secure',
+                  `${token}=sealed; Domain=${domain}; Path=/; Secure`, 'userId=42; Path=/; Secure',
                   'outside=drop; Domain=.example.com; Path=/'
                 ]
               });

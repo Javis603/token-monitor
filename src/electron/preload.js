@@ -23,8 +23,8 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   // await, and it can fail in ways a settings write cannot.
   saveSubscriptions: (subscriptions, base) => ipcRenderer.invoke('subscriptions:save', subscriptions, base),
   // Records this device held before it joined a hub that already had a list.
-  adoptOrphanedSubscriptions: () => ipcRenderer.invoke('subscriptions:adoptOrphans'),
-  discardOrphanedSubscriptions: () => ipcRenderer.invoke('subscriptions:discardOrphans'),
+  adoptOrphanedSubscriptions: (hub) => ipcRenderer.invoke('subscriptions:adoptOrphans', hub),
+  discardOrphanedSubscriptions: (hub) => ipcRenderer.invoke('subscriptions:discardOrphans', hub),
   clearSessionUsageArchive: () => ipcRenderer.invoke('sessionUsageArchive:clear'),
   lookupModelPricing: (modelId) => ipcRenderer.invoke('pricing:lookup', modelId),
   previewAppearance: (patch) => ipcRenderer.invoke('appearance:preview', patch),
@@ -146,6 +146,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   repairClientSyncLock: (clientId) => ipcRenderer.invoke('usage:repairClientSyncLock', clientId),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   openUserData: () => ipcRenderer.invoke('app:openUserData'),
+  replayOnboarding: () => ipcRenderer.invoke('onboarding:replay'),
   antigravity: {
     accounts: () => ipcRenderer.invoke('antigravity:accounts'),
     cliAccounts: () => ipcRenderer.invoke('antigravity:cliAccounts'),
@@ -214,8 +215,20 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('appUpdate:push', listener);
     return () => ipcRenderer.removeListener('appUpdate:push', listener);
   },
-  setTrayIcons: (icons) => ipcRenderer.invoke('tray:setIcons', icons),
+  /**
+   * @param {Record<string, string | null>} icons PNG data URLs keyed by icon ID, or null to clear a mark.
+   * @param {boolean} [unbadged] True only for standalone marks drawn without a badge.
+   * @returns {Promise<boolean>} Whether main accepted the delivery.
+   */
+  setTrayIcons: (icons, unbadged) => ipcRenderer.invoke('tray:setIcons', icons, unbadged),
   cursor: {
+    onAccounts: callback => {
+      const handler = () => callback();
+      ipcRenderer.on('cursor:accounts', handler);
+      return () => ipcRenderer.removeListener('cursor:accounts', handler);
+    },
+    isKeychainEnabled: () => ipcRenderer.invoke('cursor:isKeychainEnabled'),
+    setKeychainEnabled: enabled => ipcRenderer.invoke('cursor:setKeychainEnabled', enabled),
     loginManual: (token) => ipcRenderer.invoke('cursor:loginManual', token),
     setAccountEnabled: (accountId, enabled) => ipcRenderer.invoke('cursor:setAccountEnabled', accountId, enabled),
     logout: (accountId) => ipcRenderer.invoke('cursor:logout', accountId),

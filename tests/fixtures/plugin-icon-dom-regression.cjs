@@ -67,6 +67,17 @@
     await waitFor(() => current.firstChild?.style.maskImage);
     assert(host.firstChild === current && !current.querySelector('path'), 'obsolete fallback cannot overwrite new artwork');
   }
+  // Settings centers a 20px navigation wrapper, but image artwork is 26px.
+  host.className = 'plugin-identity-art';
+  for (const view of [{ identityIcon: data }, image, { presentation: { icon: { data: 'data:image/png;base64,AAAA' } }, identityIcon: data }]) {
+    const wrapper = push(view, 20);
+    await waitFor(() => wrapper.querySelector('img')?.naturalWidth > 0);
+    const frame = host.getBoundingClientRect();
+    const art = wrapper.querySelector('img').getBoundingClientRect();
+    assert(art.width === 26 && art.height === 26, 'settings keeps full-size artwork');
+    assert(art.left - frame.left === frame.right - art.right &&
+      art.top - frame.top === frame.bottom - art.bottom, 'settings artwork has equal insets on both axes');
+  }
   host.remove();
   return 'PASS plugin icons: cold/cached native and masks, dark/light themes, image colors, size/art changes, identity/glyph fallback and obsolete callbacks';
 })()

@@ -1013,7 +1013,7 @@
     if (providerOptions.length === 0) return [];
     const showUsed = Boolean(settings?.showLimitUsed);
 
-    const colors = { ...(usageCharts?.clientColors || {}), factory: usageCharts?.clientColors?.droid || '#888888' };
+    const colors = { ...(usageCharts?.clientColors || {}), ...(usageCharts?.modelColors || {}), factory: usageCharts?.clientColors?.droid || '#888888' };
     const maskEmail = settings?.maskLimitAccountEmails === true;
     const showProviderTitle = settings?.showHomeLimitProviderNames === true || settings?.showToolIcons === false;
     /** @param {unknown} value */
@@ -1060,7 +1060,7 @@
     return accounts.map(/** @param {any} account */ (account) => {
       const providerId = String(account.providerId || '').toLowerCase();
       const iconId = String(account.iconId || providerId || '').toLowerCase();
-      const iconClass = hasBrandMask(iconId) ? `home-list-mark row-icon row-icon-${iconId}` : '';
+      const iconClass = hasBrandMask(iconId) ? `home-list-mark row-icon row-icon-${iconId} limit-icon` : '';
       const rawWindows = Array.isArray(account.windows) ? account.windows : [];
       const windows = rawWindows.map(/** @param {any} win */ (win) => {
         const isCredits = balanceDisplay ? balanceDisplay.isCreditsWindow(win) : win.metric === 'credits';

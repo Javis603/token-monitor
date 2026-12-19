@@ -20,7 +20,7 @@ const {
   normalizeInitialRendererViewState,
   applyWindowSizeLimits,
   restoreFloatingBubbleWindow
-} = require('../../src/electron/floatingBubble');
+} = require('../../src/electron/floatingBubble.mts');
 
 const workArea = { x: 0, y: 24, width: 1440, height: 876 };
 const windowsDisplay = {

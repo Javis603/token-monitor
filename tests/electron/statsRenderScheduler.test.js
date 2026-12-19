@@ -247,7 +247,7 @@ test('leaving Settings no longer needs a catch-up repaint', () => {
   // The main surface keeps rendering behind the overlay, so neither exit path
   // may repaint merely because Settings happened to be open.
   assert.doesNotMatch(settingsToggle, /render\(\)/);
-  assert.match(settingsToggle, /if \(settingsOpen\) \{\s+hideHomeTrendTooltip\(\);\s+resetMainViewSettings\(\);\s+syncSettingsForm\(\);\s+\} else \{/);
+  assert.match(settingsToggle, /if \(settingsOpen\) \{\s+if \(state\.viewSwitcherOpen\) setViewSwitcherOpen\(false\);\s+hideHomeTrendTooltip\(\);\s+resetMainViewSettings\(\);\s+syncSettingsForm\(\);\s+\} else \{/);
   assert.doesNotMatch(trayView, /settingsWasOpen/);
   // Tray navigation to the view already on screen still repaints, because it
   // clears the open session and nothing else redraws that.
@@ -448,10 +448,8 @@ test('a hidden Session detail result waits for the main surface to return', () =
   assert.equal(request.renderOptions, null);
 
   const renderBody = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-  const sessionBranch = renderBody.slice(
-    renderBody.indexOf('} else if (state.openSession) {'),
-    renderBody.indexOf('} else {', renderBody.indexOf('} else if (state.openSession) {'))
-  );
+  const start = renderBody.indexOf('if (state.openSession.renderOptions) {');
+  const sessionBranch = renderBody.slice(start, renderBody.indexOf('void refreshOpenSessionDetail();', start));
   assert.match(sessionBranch, /state\.openSession\.renderOptions[\s\S]*renderSessionDetail/);
 });
 

@@ -151,7 +151,7 @@ function incumbentOptions(stats, settings, formatDetailTokens = String) {
   const { CLIENT_LABELS } = require('../../src/shared/clientCatalog');
   const { clientColors } = require('../../src/electron/renderer/usageCharts');
   const { translate: localize } = require('../../src/electron/renderer/i18n');
-  const source = app.slice(app.indexOf('function sessionPresentationOptions()'), app.indexOf('function rawSessionRowsForPeriod('));
+  const source = app.slice(app.indexOf('function sessionPresentationOptions()'), app.indexOf('function displayedSessions('));
   return Function('clientLabels', 'clientColors', 'modelColor', 'stableColor', 'fallbackModelColors', 't',
     'state', 'formatCompact', 'effectiveCompactTokenUnits', 'currentLocale', 'formatDetailTokens', 'detailTokenDisplaySignature', `${source}; return sessionPresentationOptions();`)(
     CLIENT_LABELS, clientColors, () => '', () => '', [], (key, params) => localize('zh-TW', key, params),

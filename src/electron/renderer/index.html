@@ -157,6 +157,12 @@
                       <button id="openConfigButton" type="button" data-i18n="settings.advanced.openConfig">Open Config</button>
                     </div>
                   </div>
+                  <div class="settings-group advanced-settings-block advanced-config-row">
+                    <p class="settings-note" data-i18n="settings.general.onboardingTitle">First-launch walkthrough</p>
+                    <div class="settings-actions">
+                      <button id="replayOnboardingButton" type="button" data-i18n="settings.general.replayOnboarding">Replay setup</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1107,6 +1113,14 @@
                 </span>
               </button>
               <div id="cursorSettingsDetails" class="cursor-settings-details hidden">
+                <div id="cursorKeychainRow" class="checkbox-label settings-item hidden">
+                  <span class="settings-item-text">
+                    <label for="cursorKeychainInput" class="settings-item-title" data-i18n="settings.cursor.keychain">Use macOS Keychain for Cursor</label>
+                    <span id="cursorKeychainNote" class="settings-note" data-i18n="settings.cursor.keychainNote">macOS may ask for permission when your Cursor sign-in changes. You can also add a browser cookie below.</span>
+                  </span>
+                  <input id="cursorKeychainInput" type="checkbox" aria-describedby="cursorKeychainNote" />
+                </div>
+                <p id="cursorDiscoveryNotice" class="settings-note hidden" data-i18n="settings.cursor.encryptedStorageNote">Cursor desktop sign-in uses encrypted storage and cannot be detected automatically. Use Add account below with your browser cookie instead.</p>
                 <div id="cursorAccountList" class="managed-account-list"></div>
                 <div id="cursorManualPanel" class="opencode-add-form">
                   <button id="cursorAddAccountButton" class="opencode-add-summary" type="button" aria-expanded="false" aria-controls="cursorManualDetails">
@@ -1117,7 +1131,7 @@
                   </button>
                   <div id="cursorManualDetails" class="opencode-add-details accordion-animated-container hidden">
                     <div class="accordion-animation-inner opencode-add-body">
-                      <p class="settings-note" data-i18n="settings.cursor.accountsNote">Token Monitor automatically detects accounts signed in to the Cursor desktop app.</p>
+                      <p id="cursorAccountsNote" class="settings-note" data-i18n="settings.cursor.accountsNote">Token Monitor automatically detects accounts signed in to the Cursor desktop app.</p>
                       <div class="settings-actions">
                         <button id="cursorLoginButton" data-i18n="settings.cursor.openBrowser">Open Cursor dashboard</button>
                       </div>
@@ -1128,7 +1142,7 @@
                         <strong>4.</strong> <span data-i18n="settings.cursor.step3Before">Copy the</span> <code>WorkosCursorSessionToken</code> <span data-i18n="settings.cursor.step3After">value.</span><br>
                         <strong>5.</strong> <span data-i18n="settings.cursor.step4">Paste it below and click Save.</span>
                       </p>
-                      <p class="settings-note" data-i18n="settings.cursor.cookieMissing">If the cookie is missing, sign in to the Cursor desktop app, then reopen this account section to detect the account.</p>
+                      <p id="cursorCookieMissing" class="settings-note" data-i18n="settings.cursor.cookieMissing">If the cookie is missing, sign in to the Cursor desktop app, then reopen this account section to detect the account.</p>
                       <textarea id="cursorManualInput" rows="3" spellcheck="false" placeholder="WorkosCursorSessionToken=..." data-i18n-placeholder="settings.cursor.manualPlaceholder" aria-label="Cursor token" data-i18n-aria-label="settings.cursor.tokenLabel"></textarea>
                       <div class="settings-actions">
                         <button id="cursorManualSubmit" data-i18n="settings.cursor.saveToken">Save token</button>
@@ -1793,6 +1807,7 @@
     <script src="providers/hark/windows.js"></script>
     <script src="providers/manus/windows.js"></script>
     <script src="providers/mistral/windows.js"></script>
+    <script src="providers/hermes/windows.js"></script>
     <script src="providers/notion/windows.js"></script>
     <script src="providers/cline/windows.js"></script>
     <script src="providers/muse/windows.js"></script>
@@ -1825,6 +1840,7 @@
     <script src="providers/factory/presentation.js"></script>
     <script src="providers/grok/presentation.js"></script>
     <script src="providers/hark/presentation.js"></script>
+    <script src="providers/hermes/presentation.js"></script>
     <script src="providers/kimi/presentation.js"></script>
     <script src="providers/kiro/presentation.js"></script>
     <script src="providers/manus/presentation.js"></script>
@@ -1879,6 +1895,8 @@
     <script src="sessionRows.js"></script>
     <script src="overflowText.js"></script>
     <script src="breakdownRenderPolicy.js"></script>
+    <script src="breakdownSearch.js"></script>
+    <script src="sessionToolFilter.js"></script>
     <script src="statsRenderScheduler.js"></script>
     <script src="allTimeSessions.js"></script>
     <script src="../../shared/statsDelta.js"></script>
@@ -1923,7 +1941,10 @@
     <script src="liveRateCard.js"></script>
     <script src="../motionPreference.js"></script>
     <script src="../tokenNumberAnimation.js"></script>
+    <script src="rowNumberMotion.js"></script>
+    <script src="breakdownMotion.js"></script>
     <script src="edgeDock/railNumberRoll.js"></script>
+    <script src="pluginUiKit.js"></script>
     <script src="pluginUi.js"></script><script src="pluginContent.js"></script><script src="pluginViews.js"></script>
     <script src="pluginSettings.js"></script>
 

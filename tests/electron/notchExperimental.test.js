@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const { desktopSettings } = require('../fixtures/desktopSettings');
-const { notchSummaryMode } = require('../../src/electron/notch/data');
+const { normalizeNotchPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
 
 const rendererDir = path.join(__dirname, '../../src/electron/renderer');
 const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
@@ -107,20 +107,14 @@ test('collapsed content choices save each mode and describe its behaviour inside
 });
 
 test('sessions is the default in settings loading, patching and the collapsed-content control', () => {
-  const main = fs.readFileSync(path.join(rendererDir, '../main.js'), 'utf8');
-  assert.equal(desktopSettings().notchSummaryMode, 'sessions');
-  const readStart = main.indexOf('    merged.notchSummaryMode =');
-  const read = main.slice(readStart, main.indexOf('    merged.notchSummaryEnabled =', readStart));
-  const patchStart = main.indexOf('      notchSummaryMode:', main.indexOf('function applySettingsPatch('));
-  const patchSource = main.slice(patchStart, main.indexOf('      notchSummaryEnabled:', patchStart));
+  const defaults = desktopSettings();
+  assert.equal(defaults.notchSummaryMode, 'sessions');
   for (const saved of [{}, { notchFollowTray: false }, { notchFollowTray: true },
     { notchSummaryMode: 'unknown' }, ...['auto', 'sessions', 'tray', 'custom'].map(notchSummaryMode => ({ notchSummaryMode }))]) {
     const expected = ['auto', 'sessions', 'tray', 'custom'].includes(saved.notchSummaryMode) ? saved.notchSummaryMode : 'sessions';
-    const context = { merged: { notchSummaryMode: 'sessions', ...saved }, notchSummaryMode };
-    vm.runInNewContext(read, context);
-    assert.equal(context.merged.notchSummaryMode, expected);
-    const next = vm.runInNewContext(`({${patchSource}})`, { settings: context.merged,
-      patch: { notchFollowTray: false }, notchSummaryMode });
+    const merged = normalizeNotchPreferences({ ...defaults, ...saved });
+    assert.equal(merged.notchSummaryMode, expected);
+    const next = normalizeNotchPreferences(merged, { notchFollowTray: false });
     assert.equal(next.notchSummaryMode, expected, 'an old flag does not rewrite the current choice');
   }
   const f = controls('darwin', true);

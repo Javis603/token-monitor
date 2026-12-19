@@ -9,7 +9,9 @@ read_when:
 
 # MiMo provider
 
-Token usage reads the local `mimocode` SQLite store through tokscale; it does not use a limits credential. MiMo Code and MiMo Desktop map to the `mimo` tracked client (`tokscaleClientMapping.js`) and use its black colour, as decided upstream (#772 / #775).
+Token usage reads the local `mimocode` SQLite store through tokscale; it does not use a limits credential. MiMo Code and MiMo Desktop map to the `mimo` tracked client (`tokscaleClientMapping.js`) and use its black colour.
+
+[Credentials](#local-discovery-and-credentials) · [Exchange](#session-exchange) · [Console](#console-data) · [Membership](#membership-data) · [Identity](#status-identity-and-display) · [Verification](#verification)
 
 Limits has two independent products under that provider:
 
@@ -40,7 +42,11 @@ An enabled saved Console credential wins for its account. A disabled saved crede
 
 Settings caches only a successfully detected account fingerprint in the Electron adapter (`accountMetadata.js`), never Cookies or raw user ids. An unchanged Cookie DB/WAL signature reuses it without reopening SQLite; signature changes invalidate it. Empty results and observed failures retry next projection. This is local identity metadata, not proof of current database readability or service validity. Quota refreshes independently read the current Desktop session.
 
-The existing manual form requires `api-platform_serviceToken` and `userId`; one Cookie covers wallet and Token Plan. Its allowlist, account keys and stored-account format remain unchanged. The membership lane has no manual entry: Console and membership use different Xiaomi service ids.
+The manual form requires `mimo-mi-st_serviceToken` and `userId`, copied from the Console at `https://mimo.mi.com/platform/console/balance`; one Cookie covers wallet and Token Plan. The membership lane has no manual entry: Console and membership use different Xiaomi service ids.
+
+The Console moved from `platform.xiaomimimo.com` (`api-platform_*` Cookies) to `mimo.mi.com`. The old host now redirects every request, with or without Cookies. A Cookie saved before the move keeps its account key and reports `unauthorized` without being sent; a new paste needs the current names. Account keys and the stored-account format are unchanged, so re-pasting the same account replaces it in place.
+
+Requests use `https://mimo.mi.com/platform/api/v1`, the prefix the Console page sends. The gateway also answers on `/api/v1` and names that route in its login `followup`; treat it as the gateway's internal path. The Console page also signs its requests (`X-Sign`, `X-Timestamp`, `X-Key-Epoch`, keyed by `/api/v1/user/sign-key`). Cookie-only requests were accepted when the move was reported (#2096), so Token Monitor does not sign; an enforced signature would show up as a failed Console reading, not as a Cookie problem.
 
 The tested inference `sk-` key did not authorize the checked billing routes: inference-host routes returned 404 and Console Bearer requests returned `401` with a login URL. This integration supports Console Cookies, without ruling out future key-authenticated billing APIs.
 
@@ -50,12 +56,12 @@ Membership uses `https://mimo-server-cn.xiaomimimo.com/api`. CN is the only entr
 
 | Service | Entry and login behavior | Service id | Service Cookies |
 |---|---|---|---|
-| Console | `/api/v1/balance` answers `401` with `loginUrl` | `api-platform` | `api-platform_serviceToken`, `api-platform_ph`, `api-platform_slh`, `userId` |
+| Console | `/platform/api/v1/balance` answers `401` with `loginUrl` | `mimo-mi-st` | `mimo-mi-st_serviceToken`, `mimo-mi-st_ph`, `mimo-mi-st_slh`, `userId` |
 | Membership | `/api/user/xiaomi/me` redirects to Xiaomi login | `mimopc` | `serviceToken`, `mimopc_ph`, `mimopc_slh`, `userId` |
 
 The shared walk visits `account.xiaomi.com/pass/serviceLogin`, then the service's `/sts` (`/api/sts` for membership), which sets service Cookies and redirects to the original endpoint. Valid account Cookies make it silent; rejected or absent Cookies land on the HTML login page and mint nothing.
 
-Account Cookies are seeded host-only on `account.xiaomi.com` and HTTPS-only. The SSO's account-domain Cookies cannot reach either service host. `/sts` supplies `userId` under `.xiaomimimo.com`, satisfying the Console credential requirement. The measured `/sts` replies set a live host-scoped `*_slh` and delete its parent-domain variant; only the live variant is forwarded.
+Account Cookies are seeded host-only on `account.xiaomi.com` and HTTPS-only. The SSO's account-domain Cookies cannot reach either service host. `/sts` supplies the service Cookies and `userId`, satisfying the Console credential requirement. On the old Console host, the measured `/sts` replies set a live host-scoped `*_slh` and delete its parent-domain variant; only the live variant is forwarded.
 
 The membership callback includes `?userId=…`. Replaying the minted service Cookie against bare `/user/xiaomi/me` returned a redirect to SSO, while quota endpoints accepted it. Keep the exchange's callback identity step; the two services' Cookies are not interchangeable.
 
@@ -73,16 +79,7 @@ Console requests retain the measured browser headers. `browserHeaders.js` sends 
 
 Redirects allow only the original service host or Xiaomi login domains. Vendor-generated HTTP callbacks to the original service host are upgraded to HTTPS, preserving host, path and query, before Cookie selection and dispatch. Login-domain redirects must already use HTTPS; other hosts remain rejected. HTTPS failure uses the existing unavailable/retained-reading behavior, with no HTTP fallback. The jar enforces Domain/host-only, Secure, Path and expiry. Cookie identity is name/domain/path; absent or invalid Path uses the issuing URL directory, path matching uses a directory boundary, and longer paths are sent first. `Max-Age` overrides `Expires`; deletion/expiry applies to both redirected requests and returned credentials. undici supplies attribute parsing, with local handling for default paths and negative `Max-Age` that its parser does not provide.
 
-### HTTPS evidence
-
-On 2026-10-03, a diagnostic using the repository's Node outbound transport upgraded each vendor callback to HTTPS before sending it. Both complete exchanges succeeded, followed by authenticated HTTPS reads:
-
-| Flow | Vendor callback | Follow-up result |
-|---|---|---|
-| Console | `http://platform.xiaomimimo.com/api/v1/balance` | `/balance`: 200, `code: 0` |
-| Membership | `http://mimo-server-cn.xiaomimimo.com/api/user/xiaomi/me` | `/user/xiaomi/subscription/self`: 200, `code: 0`, `current: null` |
-
-A read-only check of the production shared walker on 2026-10-05 repeated both upgrades: the callbacks and subsequent Console billing and membership subscription requests returned HTTP 200, with no HTTP requests sent. These Node-transport observations do not establish a vendor-native all-HTTPS chain or a live widget-adapter exchange. The shared walker now applies that upgrade to both automatic products, as requested by the maintainer in PR #824. Successful reads establish endpoint access, not broader authority or server-side session lifetime.
+HTTPS callback upgrades were verified with Node on the former Console host and the membership service. Current [verification limits](#unverified-conditions) still apply.
 
 ## Console data
 
@@ -141,6 +138,7 @@ Saving is a read-only, scoped Console probe: it does not write the spend ledger 
 - Live active Token Plan/membership responses, including active reset cycles and zone-less timestamp timezone.
 - Live Windows SQLite reads and service exchanges while Desktop is running; unreadable/encrypted storage still uses the tested unavailable/retention behavior.
 - Long-term exchange tolerance, broader credential authority and server-side lifetime. Successful short reads do not establish these.
+- The Desktop → Console exchange on `mimo.mi.com`. Only its unauthenticated `401`/`loginUrl` (service id `mimo-mi-st`, HTTP `followup` to `/api/v1/balance`) was observed; the minted Cookie set and its domains come from the reported manual Cookie, not a live exchange.
 
 ## Verification
 

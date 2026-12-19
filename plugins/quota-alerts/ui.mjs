@@ -3,42 +3,76 @@ import { t, resolveLocale } from './i18n.mjs';
 export function activate(ctx) {
   return {
     mount(container, context = {}) {
-      const root = document.createElement('section'); root.className = 'qa-settings';
-      const fields = document.createElement('div'); fields.className = 'qa-fields';
-      const actions = document.createElement('div'); actions.className = 'qa-actions settings-actions';
+      // Keep the existing settings-only view usable on pre-kit hosts (0.82+).
+      const { ui } = ctx;
+      function styled(node, className) {
+        node.className = [node.className, className].filter(Boolean).join(' ');
+        return node;
+      }
+      const noteNode = () => styled(ui?.note() ?? document.createElement('p'), 'qa-note');
+      const root = styled(ui?.settingsGroup() ?? document.createElement('section'), ui ? 'qa-settings' : 'qa-settings qa-legacy');
+      const fields = styled(document.createElement('div'), 'qa-fields');
+      const actions = styled(ui?.actions() ?? document.createElement('div'), ui ? 'qa-actions' : 'qa-actions settings-actions');
       const testInfo = document.createElement('details'); testInfo.className = 'qa-test-info';
       const testSummary = document.createElement('summary'); testInfo.append(testSummary);
       const controls = new Map(), labels = new Map(), notes = new Map();
-      const state = document.createElement('p'); state.className = 'qa-state'; state.setAttribute('role', 'status');
-      const feedback = document.createElement('p'); feedback.className = 'qa-feedback'; feedback.setAttribute('role', 'status'); feedback.setAttribute('aria-live', 'polite');
-      const permission = document.createElement('p'); permission.className = 'qa-note';
-      const receipt = document.createElement('p'); receipt.className = 'qa-note';
-      const test = document.createElement('button'); test.type = 'button'; test.disabled = true; test.dataset.channel = 'os';
+      const state = styled(ui?.feedback() ?? document.createElement('p'), 'qa-state');
+      const feedback = styled(ui?.feedback() ?? document.createElement('p'), 'qa-feedback');
+      if (!ui) {
+        state.setAttribute('role', 'status');
+        feedback.setAttribute('role', 'status'); feedback.setAttribute('aria-live', 'polite');
+      }
+      let feedbackKeys = [];
+      function renderFeedback() {
+        feedback.textContent = feedbackKeys.map(key => text(key)).join(' / ');
+      }
+      function report(kind, ...keys) {
+        feedback.dataset.state = kind;
+        feedbackKeys = keys;
+        renderFeedback();
+      }
+      const permission = noteNode(), receipt = noteNode();
+      const test = ui?.button({ disabled: true }) ?? document.createElement('button');
+      test.type = 'button'; test.disabled = true; test.dataset.channel = 'os';
       let testing = false;
       let snapshot, latest = context.data, disposed = false, saving = false, saveTask = Promise.resolve();
       const pending = new Map();
       function field(name, type, parent) {
-        const label = document.createElement('label'); label.className = type === 'checkbox' ? 'qa-setting checkbox-label settings-item' : 'qa-setting settings-item';
-        const title = document.createElement('span'); title.className = 'settings-item-title settings-item-text'; const input = document.createElement('input');
+        const title = document.createElement('span');
+        const toggle = type === 'checkbox';
+        let input, label;
+        if (ui) {
+          input = toggle ? ui.switch({ disabled: true }) : ui.input({ type, min: 1, max: 99, step: 1, disabled: true });
+          label = ui.settingsRow({ title, control: input });
+        } else {
+          label = styled(document.createElement('label'), toggle ? 'checkbox-label settings-item' : 'settings-item');
+          title.className = 'settings-item-title settings-item-text';
+          input = document.createElement('input');
+          input.type = type; input.disabled = true;
+          if (toggle) { input.setAttribute('role', 'switch'); input.className = 'qa-switch'; }
+          else Object.assign(input, { min: '1', max: '99', step: '1' });
+          label.append(title, input);
+        }
         input.name = name;
-        if (type !== 'checkbox') input.className = 'qa-value'; input.type = type; input.disabled = true;
-        if (type === 'checkbox') { input.setAttribute('role', 'switch'); input.className = 'qa-switch'; }
-        if (type === 'number') { input.min = '1'; input.max = '99'; input.step = '1'; }
-        label.append(title, input); parent.append(label); controls.set(name, input); labels.set(name, title);
+        parent.append(styled(label, 'qa-setting')); controls.set(name, input); labels.set(name, title);
         input.addEventListener(type === 'checkbox' ? 'change' : 'blur', () => { void save(name); });
         if (type !== 'checkbox') input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); input.blur(); } });
       }
-      function note(key, parent) { const node = document.createElement('p'); node.className = 'qa-note'; notes.set(key, node); parent.append(node); }
+      function note(key, parent) { const node = noteNode(); notes.set(key, node); parent.append(node); }
       test.addEventListener('click', async () => {
         if (testing || disposed || !snapshot) return;
         testing = true; sync();
         try {
           await saveTask;
           if (disposed) return;
-          feedback.textContent = text('sending');
+          report('loading', 'sending');
           const results = await ctx.backend.call('notification.test');
-          if (!disposed) feedback.textContent = results.length ? results.map(r => text(r.status === 'failed' ? 'testFailed' : r.status)).join(' / ') : text('testFailed');
-        } catch (_) { if (!disposed) feedback.textContent = text('testFailed'); }
+          if (!disposed) {
+            const sent = results.length && results.every(r => r.status === 'submitted');
+            const keys = results.map(r => r.status === 'failed' ? 'testFailed' : r.status);
+            report(sent ? 'success' : 'error', ...(keys.length ? keys : ['testFailed']));
+          }
+        } catch (_) { if (!disposed) report('error', 'testFailed'); }
         finally { testing = false; if (!disposed) sync(); }
       });
       root.append(state, fields, actions, testInfo, permission, receipt);
@@ -60,6 +94,7 @@ export function activate(ctx) {
         if (disposed) return; latest = data;
         for (const [key, node] of labels) node.textContent = text(key);
         for (const [key, node] of notes) node.textContent = text(key);
+        renderFeedback();
         testSummary.textContent = text('testInfo');
         test.textContent = text('testOs');
         const active = data?.active || [];
@@ -84,7 +119,7 @@ export function activate(ctx) {
         saving = true;
         let failed = false;
         // Keep controls usable through blur → click; serialize writes instead.
-        feedback.textContent = text('saving');
+        report('loading', 'saving');
         try {
           while (!disposed && pending.size) {
             const [name, value] = pending.entries().next().value;
@@ -101,14 +136,14 @@ export function activate(ctx) {
             if (Object.is(pending.get(name), value)) pending.delete(name);
             if (!disposed) sync();
           }
-          if (!disposed) feedback.textContent = text(failed ? 'saveFailed' : 'saved');
+          if (!disposed) report(failed ? 'error' : 'success', failed ? 'saveFailed' : 'saved');
         } finally { saving = false; if (!disposed) sync(); }
       }
       const language = new MutationObserver(() => render());
       language.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
       const unsubscribe = ctx.backend.subscribe(render); render();
       ctx.backend.call('preferences.get').then(value => { if (!disposed) { snapshot = value; sync(); } })
-        .catch(() => { if (!disposed) feedback.textContent = text('loadFailed'); });
+        .catch(() => { if (!disposed) report('error', 'loadFailed'); });
       ctx.backend.call('status').then(value => { if (!latest) render(value); }).catch(() => {});
       return {
         update(next) { render(next.data || latest); },

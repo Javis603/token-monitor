@@ -8,9 +8,11 @@ const { normalizeNotchStyle } = require('../../src/electron/notch/controller');
 const { notchGlassGeometry } = require('../../src/electron/renderer/notch/renderer');
 
 function shadeFixture(geometry = { notched: true, height: 32 }, zoom = 1) {
+  let writes = 0;
   class Node {
     constructor() { this.children = []; this.attributes = {}; }
-    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    setAttribute(name, value) { writes++; this.attributes[name] = String(value); }
     append(...nodes) { this.children.push(...nodes); }
     querySelector(selector) {
       for (const node of this.children) {
@@ -22,12 +24,12 @@ function shadeFixture(geometry = { notched: true, height: 32 }, zoom = 1) {
     }
   }
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
-  const code = source.slice(source.indexOf('function paintHardwareShade('), source.indexOf('function applyNotchMotion('));
+  const code = source.slice(source.indexOf('function setAttributeIfChanged('), source.indexOf('function applyNotchMotion('));
   const shapeLayer = new Node();
   let created = 0;
   const context = { shapeLayer, notchGlassGeometry, state: { payload: { geometry, appearance: { zoomFactor: zoom } } },
     document: { createElementNS: () => { created++; return new Node(); } } };
-  return { context, shapeLayer, paint: vm.runInNewContext(`${code}; paintHardwareShade`, context), created: () => created };
+  return { context, shapeLayer, writes: () => writes, paint: vm.runInNewContext(`${code}; paintHardwareShade`, context), created: () => created };
 }
 
 test('missing or invalid Notch styles inherit while explicit selections stay unchanged', () => {
@@ -66,9 +68,11 @@ test('shade proportions use the current frame once, independently of the configu
     f.paint({ shape: { d: `shape-${height}` }, bodyHeight: height });
     const gradient = f.shapeLayer.querySelector('#notch-hardware-gradient');
     const bounds = [gradient.attributes.y1, gradient.attributes.y2];
+    const writes = f.writes();
     for (const zoom of [0.75, 1, 1.5]) {
       f.context.state.payload.appearance.zoomFactor = zoom;
       f.paint({ shape: { d: `shape-${height}` }, bodyHeight: height });
+      assert.equal(f.writes(), writes, 'identical camera and body dimensions reuse the shade and rim');
       assert.deepEqual([gradient.attributes.y1, gradient.attributes.y2], bounds, 'frame dimensions already contain zoom');
     }
   }

@@ -2,8 +2,8 @@
 
 const { BROWSER_USER_AGENT } = require('../../browserUserAgent');
 
-const MIMO_CONSOLE_URL = 'https://platform.xiaomimimo.com/#/console/balance';
-const MIMO_CONSOLE_HOST = 'platform.xiaomimimo.com';
+const MIMO_CONSOLE_URL = 'https://mimo.mi.com/platform/console/balance';
+const MIMO_CONSOLE_HOST = 'mimo.mi.com';
 
 // Keep the measured browser header shape for console reads and session exchange.
 function mimoRequestHeaders(cookieHeader) {
@@ -11,7 +11,7 @@ function mimoRequestHeaders(cookieHeader) {
     Accept: 'application/json, text/plain, */*',
     'Accept-Language': 'en-US,en;q=0.9',
     Cookie: cookieHeader,
-    Origin: 'https://platform.xiaomimimo.com',
+    Origin: `https://${MIMO_CONSOLE_HOST}`,
     Referer: MIMO_CONSOLE_URL,
     'User-Agent': BROWSER_USER_AGENT
   };

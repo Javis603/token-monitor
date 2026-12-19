@@ -385,6 +385,7 @@ test('sparse rate charts form one consistent line with one endpoint', () => {
   assert.match(svg.attributes['aria-label'], /tok\/s/);
   const dots = svg.children.filter(child => child.tag === 'circle');
   assert.equal(dots.length, 1, 'isolated old readings must not become a scatter plot');
+  assert.equal(dots[0].attributes.r, '2.3', 'the resting radius matches both ends of the pulse');
   assert.equal(Number(dots[0].attributes.cx), 144, 'the latest sample ends at the right edge');
   const paths = svg.children.filter(child => child.tag === 'path');
   assert.equal(paths.length, 2, 'a baseline and a single continuous plot');
@@ -402,13 +403,16 @@ test('live rate card joins observed readings and holds the last point while wait
   });
   const document = { createElement: node, createElementNS: node };
   const animations = [];
+  /** @type {Array<{ frames: Keyframe[], timing: number | KeyframeAnimationOptions, cancelled?: boolean }>} */
+  const pulses = [];
   const svg = { querySelector: () => ({
     setAttribute() {},
     /** @param {Keyframe[]} frames @param {number | KeyframeAnimationOptions} timing */
     animate(frames, timing) {
       const animation = { frames, timing,
         cancel() { this.cancelled = true; } };
-      animations.push(animation);
+      if (frames[0].r) pulses.push(animation);
+      else animations.push(animation);
       return animation;
     }
   }) };
@@ -427,8 +431,12 @@ test('live rate card joins observed readings and holds the last point while wait
   assert.equal(animations.length, 0, 'opening shows the latest observations immediately');
   await draw(first, true, false, 8000);
   assert.equal(animations.length, 0, 'the idle repaint does not extend the last reading');
+  assert.equal(pulses.length, 0, 'opening and waiting stay still');
   const next = [...first, [12000, 20]];
   await draw(next);
+  assert.equal(pulses.length, 1);
+  assert.deepEqual(pulses[0].timing, { duration: 480, easing: 'ease-in-out' });
+  assert.deepEqual(pulses[0].frames.map(frame => frame.r), ['2.3px', '3.55px', '2.3px']);
   const [line, dot] = animations;
   assert.equal(line.timing.duration, 500);
   assert.match(line.frames[0].d, /M124.80,34.00 .*144.00,34.00 C144.00,34.00 144.00,34.00 144.00,34.00/);
@@ -436,18 +444,24 @@ test('live rate card joins observed readings and holds the last point while wait
   assert.deepEqual(dot.frames, [{ cy: '34px' }, { cy: '10px' }]);
   await draw(next);
   assert.equal(animations.length, 2, 'a duplicate reading does not restart the transition');
+  assert.equal(pulses.length, 1, 'duplicates do not restart the pulse');
   line.currentTime = 250;
   await draw([...next, [12250, 5]]);
-  assert.ok(line.cancelled && dot.cancelled);
+  assert.ok(line.cancelled && dot.cancelled && pulses[0].cancelled);
+  assert.equal(pulses.length, 2);
   assert.deepEqual(animations[3].frames, [{ cy: '22px' }, { cy: '46px' }]);
   await draw(first, false);
-  assert.ok(animations[2].cancelled && animations[3].cancelled);
+  assert.ok(animations[2].cancelled && animations[3].cancelled && pulses[1].cancelled);
+  assert.equal(pulses.length, 2);
   assert.equal(animations.length, 4, 'reduced motion stays still');
   await draw(first, true, false, 38_000);
   assert.equal(animations.length, 4, 'waiting does not animate the history');
   await draw([...first, [46_000, 20]]);
   assert.match(animations[4].frames[0].d, /M124.80,34.00 .*144.00,34.00/);
   assert.match(animations[4].frames[1].d, /M33.60,34.00 .*52.80,34.00 C.*144.00,10.00/);
+  assert.equal(pulses.length, 3);
+  await draw([...first, [46_000, 20]], true, false);
+  assert.ok(pulses[2].cancelled, 'idle cancels a pulse even when the plot is unchanged');
   assert.ok(animations[4].frames.every(frame => !frame.d.includes('H')), 'no horizontal hold across long gaps');
   await draw([[1000, 10], [151000, 15]], false);
   await draw([[1000, 10], [151000, 15], [301000, 20]]);
@@ -456,6 +470,7 @@ test('live rate card joins observed readings and holds the last point while wait
   const series = Array.from({ length: 60 }, (_, i) => [500000 + i * 3000, 10]);
   await draw(series, false);
   await draw([...series, [680000, 10]]);
+  assert.equal(pulses.length, 5, 'a new timestamp pulses even at the same speed');
   assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 C.* 2.44,10.00 C/, 'retain the old left edge');
   assert.match(animations.at(-2).frames[1].d, /M0.00,10.00 C0.00,10.00 0.00,10.00 0.00,10.00 /,
     'the outgoing segment contracts into the new left edge');

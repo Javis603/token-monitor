@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 const preferences = require('../../src/electron/renderer/homeModulePreferences');
@@ -45,7 +46,8 @@ function resolveHomeRows(providers, settings = {}) {
     limitWindowsView: view,
     limitAccountTitle: view.limitAccountTitle,
     ...windowLabels,
-    clientColors: {}
+    clientColors: {},
+    modelColors: {}
   });
 }
 
@@ -531,11 +533,10 @@ test('Home bars do not invent percentages for unknown, unlimited or non-meter wi
 });
 
 test('Home display mode persists separately from low-limit highlighting and is translated', () => {
-  const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
   assert.equal(desktopSettings().homeLimitDisplayMode, 'default');
-  assert.match(main, /merged\.homeLimitDisplayMode = homeLimitDisplay\.mode;/);
-  assert.match(main, /homeLimitDisplayMode: normalizeHomeLimitDisplayMode\(patch\.homeLimitDisplayMode \?\? settings\.homeLimitDisplayMode\)/);
+  assert.equal(readViewPreferences({ homeLimitDisplayMode: 'text' }, desktopSettings()).preferences.homeLimitDisplayMode, 'default');
+  assert.equal(normalizeViewPatch({ homeLimitDisplayMode: 'text' }, desktopSettings()).homeLimitDisplayMode, 'text');
   assert.match(app, /saveSettings\(\{ homeLimitDisplayMode: displayInput\.value \}\)/);
   // The select stores `default` itself, so picking it keeps following the recommendation.
   assert.match(app, /const storedDisplayMode = homeModulePreferencesApi\.normalizeHomeLimitDisplayMode\(state\.settings\?\.homeLimitDisplayMode\);\s*\/\/[^\n]*\n\s*displayInput\.value = storedDisplayMode === 'rows' \? 'default' : storedDisplayMode;/);
@@ -556,12 +557,11 @@ test('Home display mode persists separately from low-limit highlighting and is t
 });
 
 test('Home low-limit indicators and vendor colours persist through the settings boundary', () => {
-  const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
 
   assert.equal(desktopSettings().homeVendorColors, false);
-  assert.match(main, /merged\.homeVendorColors = parseBoolean\(merged\.homeVendorColors, false\)/);
-  assert.match(main, /homeVendorColors:\s*parseBoolean\(patch\.homeVendorColors \?\? settings\.homeVendorColors, false\)/);
+  assert.equal(readViewPreferences({ homeVendorColors: 'yes' }, desktopSettings()).preferences.homeVendorColors, true);
+  assert.equal(normalizeViewPatch({ homeVendorColors: 'on' }, desktopSettings()).homeVendorColors, true);
   assert.equal(resettableSettingsDefaults(desktopSettings()).homeVendorColors, false);
   assert.match(app, /vendorColorsInput\.checked = homeVendorColorsEnabled\(\)/);
   assert.match(app, /saveSettings\(\{ homeVendorColors: vendorColorsInput\.checked \}\)/);
@@ -572,8 +572,8 @@ test('Home low-limit indicators and vendor colours persist through the settings 
   }
 
   assert.equal(desktopSettings().showHomeLimitBars, false);
-  assert.match(main, /merged\.showHomeLimitBars = parseBoolean\(merged\.showHomeLimitBars, false\)/);
-  assert.match(main, /showHomeLimitBars:\s*parseBoolean\(patch\.showHomeLimitBars \?\? settings\.showHomeLimitBars, false\)/);
+  assert.equal(readViewPreferences({ showHomeLimitBars: '1' }, desktopSettings()).preferences.showHomeLimitBars, true);
+  assert.equal(normalizeViewPatch({ showHomeLimitBars: 'true' }, desktopSettings()).showHomeLimitBars, true);
   assert.match(app, /statusInput\.checked = state\.settings\?\.showHomeLimitBars === true/);
   assert.match(app, /saveSettings\(\{ showHomeLimitBars: statusInput\.checked \}\)/);
 });
@@ -602,13 +602,12 @@ test('Home low-limit indicator setting is translated in every locale', () => {
 });
 
 test('Home multi-account provider names are opt-in and persist through the settings boundary', () => {
-  const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
   const css = read('src/electron/renderer/styles.css');
 
   assert.equal(desktopSettings().showHomeLimitProviderNames, false);
-  assert.match(main, /merged\.showHomeLimitProviderNames = parseBoolean\(merged\.showHomeLimitProviderNames, false\)/);
-  assert.match(main, /showHomeLimitProviderNames:\s*parseBoolean\(patch\.showHomeLimitProviderNames \?\? settings\.showHomeLimitProviderNames, false\)/);
+  assert.equal(readViewPreferences({ showHomeLimitProviderNames: '1' }, desktopSettings()).preferences.showHomeLimitProviderNames, true);
+  assert.equal(normalizeViewPatch({ showHomeLimitProviderNames: 'true' }, desktopSettings()).showHomeLimitProviderNames, true);
   // A provider's row count is its account count — except MiMo, whose two
   // products of one account are two rows. Names resolve over the logical-account
   // grouping the Limits page groups by, so one account's lanes never earn an
@@ -646,13 +645,12 @@ test('Home provider name setting is translated in every locale', () => {
 });
 
 test('Home account display count defaults to three and is configurable', () => {
-  const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
   const html = read('src/electron/renderer/index.html');
 
   assert.equal(desktopSettings().homeLimitAccountCount, 3);
-  assert.match(main, /merged\.homeLimitAccountCount = normalizeHomeLimitAccountCount\(merged\.homeLimitAccountCount\)/);
-  assert.match(main, /homeLimitAccountCount: normalizeHomeLimitAccountCount\(patch\.homeLimitAccountCount \?\? settings\.homeLimitAccountCount\)/);
+  assert.equal(readViewPreferences({ homeLimitAccountCount: 29 }, desktopSettings()).preferences.homeLimitAccountCount, 12);
+  assert.equal(normalizeViewPatch({ homeLimitAccountCount: 0 }, desktopSettings()).homeLimitAccountCount, 1);
   assert.match(app, /limit: state\.settings\?\.homeLimitAccountCount \?\? 3/);
   const renderSettings = app.slice(app.indexOf('function renderHomeLimitSettings'), app.indexOf('function renderHomeLimitProviderList'));
   assert.match(renderSettings, /countInput\.type = 'number'/);

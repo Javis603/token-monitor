@@ -64,7 +64,7 @@ test('before-quit hands over without taking the quit away from the OS', () => {
 test('tray and signal quit flush Dashboard bounds, plugins and quota history before immediate exit', () => {
   const vm = require('node:vm');
   const events = [];
-  const context = { console, quitRequested: false, quitInProgress: false,
+  const context = { console, quitRequested: false, quitInProgress: false, sourceLifecycle: { close() {} }, hubModeGeneration: 1,
     dashboardWindow: {},
     persistDashboardWindowBounds(win) { assert.equal(win, context.dashboardWindow); events.push('bounds'); },
     pluginRuntime: { dispose() { events.push('flush'); } },
@@ -113,6 +113,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null,
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
+    dockSessionExpiry: { cancel() { events.push('session-expiry-cancel'); } },
     edgeDockController: null, notchController: { dispose() { events.push('notch-dispose'); } }, releaseStationarySpace() { events.push('space-release'); }, clearTimeout() {}, notchRateTimer: null,
     electronWorkbuddyLocalAuth: { dispose() {} }, disposePluginRuntime() {},
     performQuit() { throw new Error('the installer owns this quit'); }

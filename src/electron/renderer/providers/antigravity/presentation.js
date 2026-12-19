@@ -23,6 +23,22 @@
     if (!groupLabel) return null;
     return { groupLabel, windowLabel: kind === 'session' ? '5-hour' : 'Weekly' };
   }
+  const WEEKLY_BLOCK_NOTE = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  // While a group's weekly quota is spent, the service disables its 5-hour
+  // lane and explains why instead of giving a reading or a reset. That lane
+  // is blocked, so it reads as exhausted rather than as a reset sentence.
+  /** @param {any} window @param {any[]} windows */
+  function antigravityWeeklyBlockedWindow(window, windows = []) {
+    if (window?.kind !== 'session' || window.showMeter !== false || window.resetsAt
+      || !window.resetDescription?.startsWith(WEEKLY_BLOCK_NOTE)) return window;
+    const groupLabel = antigravityQuotaWindow(window)?.groupLabel;
+    const weeklyExhausted = Boolean(groupLabel) && (windows || []).some((candidate) => candidate?.kind === 'weekly'
+      && candidate.showMeter !== false && candidate.usedPercent === 100
+      && antigravityQuotaWindow(candidate)?.groupLabel === groupLabel);
+    return weeklyExhausted
+      ? { ...window, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: '' }
+      : window;
+  }
   /** @param {any} window */
   function compactWindowRemaining(window) {
     const rawRemaining = window?.remainingPercent;
@@ -113,7 +129,8 @@
       : '';
   }
   return /** @satisfies {import('../../limits/presentationPolicies').PresentationPolicy} */ ({
-    antigravityQuotaWindow, antigravityQuotaWindowVisible,
+    antigravityQuotaWindow, antigravityQuotaWindowVisible, antigravityWeeklyBlockedWindow,
+    homeWindow: (window, { windows }) => antigravityWeeklyBlockedWindow(window, windows),
     compactWindows: windows => limitProviderCompactWindows(null, windows),
     compactWindowLabel: (window, windows) => limitProviderCompactWindowLabel(null, window, windows),
     compactWindowPeriodLabel: (window, windows) => limitProviderCompactWindowPeriodLabel(null, window, windows),

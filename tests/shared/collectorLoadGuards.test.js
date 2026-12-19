@@ -163,14 +163,14 @@ test('watchIgnoreMatcher keeps every direct Tokscale MiMo database variant but p
     const dbFamily = [
       'mimocode.db',
       'mimocode.db-wal',
-      'mimocode.db-shm',
       'mimocode-nightly.db',
-      'mimocode-nightly.db-wal',
-      'mimocode-nightly.db-shm'
+      'mimocode-nightly.db-wal'
     ];
     for (const root of roots) {
       assert.equal(ignored(root), false);
       for (const name of dbFamily) assert.equal(ignored(path.join(root, name)), false);
+      assert.equal(ignored(path.join(root, 'mimocode.db-shm')), true);
+      assert.equal(ignored(path.join(root, 'mimocode-nightly.db-shm')), true);
       assert.equal(ignored(path.join(root, 'log')), true);
       assert.equal(ignored(path.join(root, 'log', 'mimocode-nightly.db')), true);
       assert.equal(ignored(path.join(root, 'other.txt')), true);
@@ -216,7 +216,6 @@ test('watchIgnoreMatcher bounds OpenClaw to its per-agent usage sources', () => 
       path.join(agents, 'main', 'agent'),
       path.join(agents, 'main', 'agent', 'openclaw-agent.sqlite'),
       path.join(agents, 'main', 'agent', 'openclaw-agent.sqlite-wal'),
-      path.join(agents, 'main', 'agent', 'openclaw-agent.sqlite-shm'),
       path.join(agents, 'main', 'agent', 'codex-home'),
       path.join(agents, 'main', 'agent', 'codex-home', 'sessions'),
       path.join(agents, 'main', 'agent', 'codex-home', 'sessions', '2026', '09', '07', 'rollout.jsonl'),
@@ -249,6 +248,7 @@ test('watchIgnoreMatcher bounds OpenClaw to its per-agent usage sources', () => 
       path.join(agents, 'main', 'logs', 'runtime.log'),
       path.join(agents, 'main', 'agent', 'runtime'),
       path.join(agents, 'main', 'agent', 'runtime', 'session.jsonl'),
+      path.join(agents, 'main', 'agent', 'openclaw-agent.sqlite-shm'),
       path.join(agents, 'main', 'agent', 'incognito-openclaw-agent.sqlite'),
       path.join(agents, 'main', 'agent', 'codex-home', 'history.jsonl'),
       path.join(agents, 'main', 'agent', 'codex-home', 'tmp'),
@@ -293,7 +293,6 @@ test('watchIgnoreMatcher bounds OpenCode to its database family and legacy messa
       dataRoot,
       path.join(dataRoot, 'opencode.db'),
       path.join(dataRoot, 'opencode.db-wal'),
-      path.join(dataRoot, 'opencode.db-shm'),
       path.join(dataRoot, 'opencode-stable.db'),
       path.join(dataRoot, 'opencode-nightly.db-wal'),
       path.join(dataRoot, 'storage'),
@@ -307,6 +306,7 @@ test('watchIgnoreMatcher bounds OpenCode to its database family and legacy messa
     const pruned = [
       path.join(dataRoot, 'account.json'),
       path.join(dataRoot, 'other.db'),
+      path.join(dataRoot, 'opencode.db-shm'),
       path.join(dataRoot, 'opencode.db-journal'),
       path.join(dataRoot, 'log'),
       path.join(dataRoot, 'log', 'runtime.log'),
@@ -354,14 +354,14 @@ test('watchIgnoreMatcher bounds Kiro CLI, Zed, and CodeBuddy extension roots', (
     assert.equal(ignored(kiroRoot), false);
     assert.equal(ignored(path.join(kiroRoot, 'data.sqlite3')), false);
     assert.equal(ignored(path.join(kiroRoot, 'data.sqlite3-wal')), false);
-    assert.equal(ignored(path.join(kiroRoot, 'data.sqlite3-shm')), false);
+    assert.equal(ignored(path.join(kiroRoot, 'data.sqlite3-shm')), true);
     assert.equal(ignored(path.join(kiroRoot, 'logs')), true);
     assert.equal(ignored(path.join(kiroRoot, 'logs', 'runtime.log')), true);
 
     assert.equal(ignored(zedRoot), false);
     assert.equal(ignored(path.join(zedRoot, 'threads.db')), false);
     assert.equal(ignored(path.join(zedRoot, 'threads.db-wal')), false);
-    assert.equal(ignored(path.join(zedRoot, 'threads.db-shm')), false);
+    assert.equal(ignored(path.join(zedRoot, 'threads.db-shm')), true);
     assert.equal(ignored(path.join(zedRoot, 'cache')), true);
 
     assert.equal(ignored(codebuddyRoot), false);
@@ -2179,13 +2179,13 @@ test('watchIgnoreMatcher bounds Copilot data, Grok unified, ZCode, and exporter 
     assert.equal(ignored(copilotRoot), false);
     assert.equal(ignored(path.join(copilotRoot, 'data.db')), false);
     assert.equal(ignored(path.join(copilotRoot, 'data.db-wal')), false);
-    assert.equal(ignored(path.join(copilotRoot, 'data.db-shm')), false);
+    assert.equal(ignored(path.join(copilotRoot, 'data.db-shm')), true);
     // The CLI database sits beside the desktop one under the same watch root.
     // Pruning it here would leave tokscale parsing session-store.db while the
     // widget only noticed on a full tick.
     assert.equal(ignored(path.join(copilotRoot, 'session-store.db')), false);
     assert.equal(ignored(path.join(copilotRoot, 'session-store.db-wal')), false);
-    assert.equal(ignored(path.join(copilotRoot, 'session-store.db-shm')), false);
+    assert.equal(ignored(path.join(copilotRoot, 'session-store.db-shm')), true);
     assert.equal(ignored(path.join(copilotRoot, 'otel', 'trace.jsonl')), false);
     assert.equal(ignored(path.join(copilotRoot, 'cache')), true);
 
@@ -2612,7 +2612,7 @@ test('watchIgnoreMatcher prunes the Hermes runtime but keeps the state.db family
     assert.equal(ignored(hermes), false);
     assert.equal(ignored(path.join(hermes, 'state.db')), false);
     assert.equal(ignored(path.join(hermes, 'state.db-wal')), false);
-    assert.equal(ignored(path.join(hermes, 'state.db-shm')), false);
+    assert.equal(ignored(path.join(hermes, 'state.db-shm')), true);
     // Runtime, non-usage logs and cache stay pruned. Agent call logs are sources.
     assert.equal(ignored(path.join(hermes, 'hermes-agent')), true);
     assert.equal(ignored(path.join(hermes, 'hermes-agent', 'node_modules')), true);
@@ -2652,7 +2652,7 @@ test('watchIgnoreMatcher keeps profile dirs and their db family so profile chang
     assert.equal(ignored(profileDir), false);
     assert.equal(ignored(path.join(profileDir, 'state.db')), false);
     assert.equal(ignored(path.join(profileDir, 'state.db-wal')), false);
-    assert.equal(ignored(path.join(profileDir, 'state.db-shm')), false);
+    assert.equal(ignored(path.join(profileDir, 'state.db-shm')), true);
     // Profiles retain direct agent logs without admitting unrelated logs.
     assert.equal(ignored(path.join(profileDir, 'logs')), false);
     assert.equal(ignored(path.join(profileDir, 'logs', 'agent.log.1')), false);

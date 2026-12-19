@@ -7,13 +7,19 @@ const { parseIndex } = require('../src/electron/plugins/catalogSources');
 const { pluginTypes } = require('../src/electron/plugins/types');
 
 const ROOT = path.resolve(__dirname, '..');
-const PLUGINS = Object.freeze(['quota-alerts', 'openai-api-credit']);
+const PLUGINS = Object.freeze(['quota-alerts', 'openai-api-credit', 'model-intelligence']);
 const REPOSITORY = 'Javis603/token-monitor';
 const CHANGELOG_FILES = Object.freeze({ en: 'CHANGELOG.md', 'zh-CN': 'CHANGELOG.zh-CN.md', 'zh-TW': 'CHANGELOG.zh-TW.md',
   ko: 'CHANGELOG.ko.md', ja: 'CHANGELOG.ja.md', 'pt-BR': 'CHANGELOG.pt-BR.md' });
 
+// Earlier official packages predate Spanish support and are immutable.
+function localizedFiles(files) {
+  return files['CHANGELOG.es.md'] || files['README.es.md']
+    ? { ...CHANGELOG_FILES, es: 'CHANGELOG.es.md' } : CHANGELOG_FILES;
+}
+
 function packageChangelog(files, version) {
-  return Object.fromEntries(Object.entries(CHANGELOG_FILES).map(([locale, filename]) => {
+  return Object.fromEntries(Object.entries(localizedFiles(files)).map(([locale, filename]) => {
     if (!files[filename]) throw Error(`Missing packaged ${filename}`);
     const text = new TextDecoder('utf-8', { fatal: true }).decode(files[filename]);
     const sections = [...text.matchAll(/^## (.+)\r?$/gm)];
@@ -41,7 +47,7 @@ function buildDistribution(output, { root = ROOT, repository = REPOSITORY } = {}
     const m = pkg.rawManifest;
     if (m.id !== id || !m.engines?.tokenMonitor) throw Error(`${id}: explicit identity and App compatibility range are required`);
     const filename = `${id}-${m.version}.tmplugin`;
-    const readmePaths = Object.fromEntries(Object.entries(CHANGELOG_FILES).map(([locale, name]) => {
+    const readmePaths = Object.fromEntries(Object.entries(localizedFiles(pkg.files)).map(([locale, name]) => {
       const readme = name.replace('CHANGELOG', 'README');
       if (!pkg.files[readme]) throw Error(`${id}: missing packaged ${readme}`);
       return [locale, `plugins/${id}/${readme}`];

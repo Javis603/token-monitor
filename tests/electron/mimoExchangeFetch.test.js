@@ -32,7 +32,7 @@ test('a direct resolution reaches the origin without a dispatcher', async () => 
     session: { resolveProxy: async () => 'DIRECT' },
     fetch: async (url, init) => { seen.push(init); return { status: 200 }; }
   });
-  await fetch('https://platform.xiaomimimo.com/api/v1/balance', { redirect: 'manual' });
+  await fetch('https://mimo.mi.com/platform/api/v1/balance', { redirect: 'manual' });
   assert.equal(seen.length, 1);
   assert.equal(seen[0].dispatcher, undefined);
   assert.equal(seen[0].redirect, 'manual', 'the walk’s own request options survive');
@@ -46,7 +46,7 @@ test('an explicit proxy environment wins before Chromium proxy resolution', asyn
     env: { HTTPS_PROXY: 'http://env-proxy.example:8080' },
     envFetch: async (url, init) => { seen.push({ url, init }); return { status: 200 }; }
   });
-  await fetch('https://platform.xiaomimimo.com/api/v1/balance', { redirect: 'manual' });
+  await fetch('https://mimo.mi.com/platform/api/v1/balance', { redirect: 'manual' });
   assert.equal(resolutions, 0);
   assert.equal(seen.length, 1);
   assert.equal(seen[0].init.redirect, 'manual');
@@ -65,10 +65,10 @@ test('the proxy route is re-read on every hop', async () => {
     envFetch: async (url) => { viaEnv.push(url); return { status: 200 }; },
     fetch: async () => ({ status: 200 })
   });
-  await fetch('https://platform.xiaomimimo.com/api/v1/balance');
+  await fetch('https://mimo.mi.com/platform/api/v1/balance');
   assert.deepEqual([viaEnv.length, resolutions], [1, 0]);
   route = { env: {}, deps: {} };
-  await fetch('https://platform.xiaomimimo.com/api/v1/balance');
+  await fetch('https://mimo.mi.com/platform/api/v1/balance');
   assert.deepEqual([viaEnv.length, resolutions], [1, 1]);
 });
 
@@ -85,7 +85,7 @@ test('the app route hands its dispatcher to the env transport', async () => {
       deps: { EnvHttpProxyAgent: RecordingAgent }
     })
   });
-  await assert.rejects(fetch('https://platform.xiaomimimo.com/api/v1/balance'));
+  await assert.rejects(fetch('https://mimo.mi.com/platform/api/v1/balance'));
   assert.deepEqual(built, [{ httpProxy: 'http://app.example:8080', httpsProxy: 'http://app.example:8080', noProxy: '' }]);
 });
 
@@ -107,7 +107,7 @@ test('a proxy undici cannot speak fails closed instead of going direct', async (
     session: { resolveProxy: async () => 'SOCKS4 127.0.0.1:1080' },
     fetch: async () => { fetched = true; return { status: 200 }; }
   });
-  await assert.rejects(fetch('https://platform.xiaomimimo.com/api/v1/balance', {}), /cannot use the resolved proxy/u);
+  await assert.rejects(fetch('https://mimo.mi.com/platform/api/v1/balance', {}), /cannot use the resolved proxy/u);
   assert.equal(fetched, false, 'a configured proxy is never silently skipped');
 });
 
@@ -122,7 +122,7 @@ test('a failed PAC proxy advances to Chromium’s direct fallback', async () => 
       return { status: 200 };
     }
   });
-  assert.equal((await fetch('https://platform.xiaomimimo.com/api/v1/balance', {})).status, 200);
+  assert.equal((await fetch('https://mimo.mi.com/platform/api/v1/balance', {})).status, 200);
   assert.deepEqual(attempts, [true, false]);
 });
 

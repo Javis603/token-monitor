@@ -7,6 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const { readJson } = require('../../src/shared/config');
+const { normalizePeriod } = require('../../src/shared/usage');
 
 const {
   captureSessionUsageArchive,
@@ -69,7 +70,7 @@ function databaseWithRowsHook(hook) {
 
     prepare(sql) {
       const statement = this.database.prepare(sql);
-      if (!/SELECT session_key, entry_json FROM sessions/.test(sql)) return statement;
+      if (!/SELECT session_key, entry_json/.test(sql)) return statement;
       return new Proxy(statement, {
         get(target, property) {
           if (property !== 'iterate') {
@@ -487,6 +488,60 @@ test('an older capture cannot overwrite a newer snapshot for the same period', (
   first.close();
   second.close();
 });
+
+for (const delayThrough of ['same handle', 'stale handle', 'fresh reopen']) {
+  test(`confirmed zeros reject a delayed capture (${delayThrough})`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-store-'));
+    const options = { databasePath: path.join(dir, 'archive.sqlite'), path: path.join(dir, 'legacy.json') };
+    const handles = [];
+    t.after(() => {
+      for (const store of handles) store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const open = () => {
+      const store = createSessionUsageArchiveStore(options);
+      handles.push(store);
+      return store;
+    };
+    const at = (minute) => new Date(2026, 8, 15, 12, minute);
+    const initial = Object.fromEntries(Object.entries(summary(500)).map(([period, value]) => [period, normalizePeriod(value)]));
+    const empty = normalizePeriod({ sessions: {} });
+    const zero = { sessionUsageArchiveFullScan: true, today: empty, month: empty, allTime: initial.allTime };
+    const seed = open();
+    assert.equal(seed.capture(initial, at(0)).error, null);
+    assert.equal(seed.capture(zero, at(1)).error, null);
+    seed.close();
+
+    const writer = open();
+    const delayed = delayThrough === 'stale handle' ? open() : writer;
+    assert.equal(delayed.read(at(1)).sessions['codex:one'].periods.today.totalTokens, 0);
+    const database = new DatabaseSync(options.databasePath, { readOnly: true });
+    const row = database.prepare('SELECT entry_json, revision FROM sessions WHERE session_key = ?');
+    const before = row.get('codex:one');
+    const confirmed = writer.capture(zero, at(3));
+    assert.equal(confirmed.error, null);
+    assert.equal(confirmed.changedKeys.size, 0);
+    assert.deepEqual(row.get('codex:one'), before);
+    database.close();
+    const walPath = `${options.databasePath}-wal`;
+    const wal = fs.readFileSync(walPath);
+    assert.equal(writer.capture(zero, at(3)).error, null);
+    assert.deepEqual(fs.readFileSync(walPath), wal);
+    if (delayThrough === 'fresh reopen') writer.release();
+    const late = delayed.capture(summary(200, 'one', ['today', 'month']), at(2));
+    assert.equal(late.error, null);
+    const retained = readSessionUsageArchiveSnapshot({ ...options, strict: true }).sessions['codex:one'];
+    for (const period of ['today', 'month']) {
+      assert.equal(retained.periods[period].totalTokens, 0);
+      assert.equal(retained.periodWindows[period].capturedAt, at(3).toISOString());
+    }
+    assert.equal(retained.periods.allTime.totalTokens, 500);
+    assert.equal(delayed.capture(summary(300, 'one', ['today', 'month']), at(4)).error, null);
+    const newer = readSessionUsageArchiveSnapshot({ ...options, strict: true }).sessions['codex:one'];
+    assert.equal(newer.periods.today.totalTokens, 300);
+    assert.equal(newer.periods.month.totalTokens, 300);
+  });
+}
 
 test('an older capture cannot prune or replace newer day and month windows', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-archive-store-'));

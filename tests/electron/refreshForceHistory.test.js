@@ -144,3 +144,19 @@ test('fetchStats forces History for explicit usage refreshes and keeps plain for
   assert.match(rendererSource, /await window\.tokenMonitor\.scanFullUsage\(\)/);
   assert.match(mainSource, /ipcMain\.handle\('usage:fullScan',[\s\S]*?return scanFullUsage\(\)/);
 });
+
+test('Full scan clears old notices and only shows actionable results', async () => {
+  const handler = rendererSource.match(/document\.getElementById\('fullUsageScanButton'\)[\s\S]*?\n\}\);/)[0];
+  const status = { dataset: {} };
+  const button = { dataset: {}, addEventListener: (_, fn) => { button.click = fn; } };
+  let result;
+  vm.runInNewContext(handler, {
+    document: { getElementById: id => id === 'fullUsageScanButton' ? button : status },
+    window: { tokenMonitor: { scanFullUsage: async () => result } }, t: key => key
+  });
+  for (result of ['failed', 'unavailable', 'historyFailed', 'done']) {
+    await button.click({ currentTarget: button });
+    assert.equal(button.disabled, false);
+    assert.equal(status.textContent, result === 'done' ? '' : `settings.fullScan.${result}`);
+  }
+});

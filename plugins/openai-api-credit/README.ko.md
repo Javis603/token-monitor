@@ -52,7 +52,7 @@ App은 사용자 데이터 디렉터리의 `plugin-credentials/openai-api-credit
 저장소 루트에서 빌드하려면 아직 존재하지 않는 출력 경로를 지정하세요.
 
 ```sh
-node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.0.tmplugin
+node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.1.tmplugin
 ```
 
 ## 라이선스

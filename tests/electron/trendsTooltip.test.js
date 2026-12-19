@@ -260,12 +260,12 @@ function visibleHomeTrendText(tooltip) {
 test('Home trend hover snaps across the full plot, including zero and edge days', () => {
   const { chart, crosshair, marker, tooltip } = homeTrendFixture();
   chart.fire('pointerenter', { clientX: 20, clientY: 130 });
-  assert.equal(visibleHomeTrendText(tooltip), '100tokens$1.25002026-10-21');
+  assert.equal(visibleHomeTrendText(tooltip), '100tokens$1.252026-10-21');
   assert.equal(chart.getAttribute('data-active'), 'true');
   assert.equal(crosshair.style.left, '1%');
   assert.equal(marker.style.left, '1%');
   chart.fire('pointermove', { clientX: 170, clientY: 169 });
-  assert.equal(visibleHomeTrendText(tooltip), '0tokens$0.00002026-10-22');
+  assert.equal(visibleHomeTrendText(tooltip), '0tokens$0.002026-10-22');
   assert.equal(crosshair.style.left, '50%');
   assert.equal(marker.style.top, `${(66 / 70) * 100}%`);
   chart.fire('pointermove', { clientX: 500, clientY: 110 });
@@ -289,14 +289,14 @@ test('Home trend tooltip remains within the window and refreshes hovered values'
     { date: '2026-10-22', tokens: 0, cost: 0 },
     { date: '2026-10-23', tokens: 55, cost: 2 }
   ]);
-  assert.equal(visibleHomeTrendText(tooltip), '55tokens$2.00002026-10-23');
+  assert.equal(visibleHomeTrendText(tooltip), '55tokens$2.002026-10-23');
   assert.equal(Object.values(chart.handlers).flat().length, 3);
   context.hideHomeTrendTooltip();
   assert.equal(tooltip.dataset.visible, 'false');
   assert.equal(chart.getAttribute('data-active'), null);
   chart.fire('pointerenter', { clientX: 319 });
   assert.equal(tooltip.dataset.visible, 'true');
-  assert.equal(visibleHomeTrendText(tooltip), '55tokens$2.00002026-10-23');
+  assert.equal(visibleHomeTrendText(tooltip), '55tokens$2.002026-10-23');
 });
 
 test('Home trend cost marks days with unpriced tokens as incomplete', () => {
@@ -305,7 +305,7 @@ test('Home trend cost marks days with unpriced tokens as incomplete', () => {
     { date: '2026-10-22', tokens: 40, cost: 0, unpricedTokens: 40 }
   ]);
   chart.fire('pointerenter', { clientX: 20 });
-  assert.equal(visibleHomeTrendText(tooltip), '100tokens$1.5000 + ?2026-10-21');
+  assert.equal(visibleHomeTrendText(tooltip), '100tokens$1.50 + ?2026-10-21');
   chart.fire('pointermove', { clientX: 320 });
   assert.equal(visibleHomeTrendText(tooltip), '40tokens—2026-10-22');
 });
@@ -373,16 +373,16 @@ test('Home trend module exposes day selection by keyboard without changing Enter
   let prevented = 0;
   const press = key => module.fire('keydown', { target: module, key, preventDefault: () => { prevented++; } });
   press('Home');
-  assert.equal(visibleHomeTrendText(tooltip), '100tokens$1.25002026-10-21');
+  assert.equal(visibleHomeTrendText(tooltip), '100tokens$1.252026-10-21');
   press('ArrowRight');
-  assert.equal(visibleHomeTrendText(tooltip), '0tokens$0.00002026-10-22');
+  assert.equal(visibleHomeTrendText(tooltip), '0tokens$0.002026-10-22');
   chart.fire('pointermove', { clientX: 320 });
   chart.fire('pointerleave');
   assert.equal(tooltip.dataset.visible, 'false');
   assert.equal(chart.getAttribute('data-active'), null);
   press('Home');
   assert.equal(tooltip.dataset.visible, 'true');
-  assert.equal(visibleHomeTrendText(tooltip), '100tokens$1.25002026-10-21');
+  assert.equal(visibleHomeTrendText(tooltip), '100tokens$1.252026-10-21');
   press('End');
   assert.equal(visibleHomeTrendText(tooltip), '40tokens2026-10-23');
   bind([
@@ -390,7 +390,7 @@ test('Home trend module exposes day selection by keyboard without changing Enter
     { date: '2026-10-23', tokens: 55, cost: 2 },
     { date: '2026-10-24', tokens: 7, cost: 0.1 }
   ]);
-  assert.equal(visibleHomeTrendText(tooltip), '55tokens$2.00002026-10-23');
+  assert.equal(visibleHomeTrendText(tooltip), '55tokens$2.002026-10-23');
   press('Enter');
   assert.equal(prevented, 4);
   escape();
@@ -445,7 +445,7 @@ test('Home panel scroll dismisses keyboard details and chart replacement removes
   assert.equal(tooltip.dataset.visible, 'false');
   assert.equal(module.getAttribute('aria-label'), 'Activity');
   module.fire('keydown', { target: module, key: 'ArrowLeft', preventDefault() {} });
-  assert.equal(visibleHomeTrendText(tooltip), '0tokens$0.00002026-10-22');
+  assert.equal(visibleHomeTrendText(tooltip), '0tokens$0.002026-10-22');
   assert.equal(tooltip.dataset.visible, 'true');
   assert.equal((homePanel.handlers.scroll || []).length, 1);
   const chart = new Element(); chart.className = 'home-area-chart'; chart.closest = () => module;
@@ -459,11 +459,11 @@ test('Home panel scroll dismisses keyboard details and chart replacement removes
   assert.equal(Object.values(module.handlers).flat().length, 3);
   assert.equal((homePanel.handlers.scroll || []).length, 1);
   module.fire('focusin', { target: module });
-  assert.equal(visibleHomeTrendText(tooltip), '7tokens$0.10002026-10-24');
+  assert.equal(visibleHomeTrendText(tooltip), '7tokens$0.102026-10-24');
   previous.fire('pointermove', { clientX: 20 });
   previous.fire('pointerleave');
   assert.equal(tooltip.dataset.visible, 'true');
-  assert.equal(visibleHomeTrendText(tooltip), '7tokens$0.10002026-10-24');
+  assert.equal(visibleHomeTrendText(tooltip), '7tokens$0.102026-10-24');
   assert.equal(Object.values(previous.handlers).flat().length, 0);
 });
 

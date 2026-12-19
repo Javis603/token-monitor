@@ -14,12 +14,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { senpiWatchSources } = require('./providers/senpi/paths');
 const {
-  antigravityCliDataDir, canonicalWatchPath, canonicalWatchFilePath,
+  additionalAntigravityExtensionDirs, antigravityCliDataDir, canonicalWatchPath, canonicalWatchFilePath,
   clientSourceRoots, copilotExporterWatch
 } = require('./clientSources');
 const { dirExists } = require('./clientSourceObservations');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDir } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
 const { activityWatchIgnored, comparablePath } = require('./sessionActivityWatch');
 const { tokscaleHomeDir } = require('./tokscaleConfig');
 const { antigravityDataRoots } = require('./providers/antigravity/selfSync');
@@ -174,9 +174,9 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
     // Watch the parent so a summary DB or WAL created after startup is seen.
     // Its policy below admits only those exact files, never the surrounding tree.
     const summaryDirs = antigravityMetadataWatchSources(options).map(({ dir }) => dir).filter(dirExists);
-    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
-    const acpRoots = [...acpDirs, ...summaryDirs];
-    if (!/[,\r\n]/.test(orcaRoot) && dirExists(orcaRoot)) acpRoots.push(orcaRoot);
+    const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
+    const acpRoots = [...acpDirs, ...summaryDirs, ...additionalAntigravityExtensionDirs(options).filter(dirExists)];
+    for (const dir of orcaRoots) if (dirExists(dir)) acpRoots.push(dir);
     if (acpRoots.length > 0) {
       rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...acpRoots])];
     }
@@ -235,19 +235,27 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
   }
   if (rootsByClient.antigravity) {
     const canonicalRoot = (dir) => path.resolve(canonicalWatchPath(dir));
+    const extensionDirs = additionalAntigravityExtensionDirs(options);
     const usageRoots = new Set([
       ...antigravityDataRoots(options.homeDir || os.homedir()), antigravityCliDataDir(options),
+      ...extensionDirs,
       ...(options.antigravityAcpPaths ?? discoverAntigravityAcpPaths(options)),
       ...(normalizeCustomScanPaths(options.customScanPaths, options).antigravity || [])
     ].map(canonicalRoot));
-    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
-    if (!/[,\r\n]/.test(orcaRoot)) usageRoots.add(canonicalRoot(orcaRoot));
+    const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
+    for (const dir of orcaRoots) usageRoots.add(canonicalRoot(dir));
     const summaries = antigravityMetadataWatchSources(options);
     const summaryDirs = new Set(summaries.map(({ dir }) => dir));
     const watched = new Set(rootsByClient.antigravity.map(canonicalRoot));
     const antigravity = rootsByClient.antigravity.filter((dir) => !summaryDirs.has(canonicalRoot(dir)) || usageRoots.has(canonicalRoot(dir)));
     for (const { file, dir } of summaries) {
       if (watched.has(dir)) antigravity.push(file, `${file}-wal`);
+    }
+    // A watched summary directory can acquire its conversations child after
+    // startup. Attribute that subtree without claiming unrelated siblings.
+    for (const dir of extensionDirs) {
+      const parent = canonicalRoot(path.dirname(dir));
+      if (watched.has(parent)) antigravity.push(path.join(parent, path.basename(dir)));
     }
     attributed.antigravity = [...new Set(antigravity)];
   }
@@ -276,10 +284,10 @@ function clientsForWatchPath(filePath, rootsByClient, ignoreByClient = null, cop
 }
 
 // Hermes database totals also use direct logs/agent.log* siblings as per-call
-// date evidence. Keep those narrow lanes and dynamically created WAL/SHM files
+// date evidence. Keep those narrow lanes and dynamically created WAL files
 // under each home/profile watch root, while pruning the Desktop runtime and
 // unrelated logs/cache (issue #38's unbounded polling regression).
-const HERMES_DB_FILES = new Set(['state.db', 'state.db-wal', 'state.db-shm']);
+const HERMES_DB_FILES = new Set(['state.db', 'state.db-wal']);
 // OpenClaw keeps each agent's usage sources in a small set of lanes under
 // ~/.openclaw/agents/<agentId>: legacy/published JSONL under sessions/, doctor
 // migration archives beside it, the current per-agent SQLite store, and Codex
@@ -290,15 +298,15 @@ const HERMES_DB_FILES = new Set(['state.db', 'state.db-wal', 'state.db-shm']);
 // lanes live; Tokscale's periodic full scan remains the fallback for a
 // non-standard JSONL placed elsewhere under agents/.
 const OPENCLAW_TRANSCRIPT_DIRS = new Set(['sessions', 'session-sqlite-import-archive']);
-const OPENCLAW_AGENT_DB_WATCH_PATTERN = /^openclaw-agent\.sqlite(?:-(?:wal|shm))?$/;
+const OPENCLAW_AGENT_DB_WATCH_PATTERN = /^openclaw-agent\.sqlite(?:-wal)?$/;
 // Every Codex home exposes its rollouts under these two directories: the
 // built-in home, a custom root that is a home, and both homes an OpenClaw agent
 // can own (`agent/codex-home` and the legacy `agent/cli-auth/codex/<profile>`).
 const CODEX_HOME_TRANSCRIPT_DIRS = new Set(['sessions', 'archived_sessions']);
 // OpenCode discovers only direct opencode.db / opencode-<channel>.db files.
 // WAL/SHM are not database inputs to tokscale. WAL events refresh transactions
-// committed before a checkpoint; scan-generated SHM events are filtered below.
-const OPENCODE_DB_WATCH_PATTERN = /^opencode(?:-[A-Za-z0-9._-]+)?\.db(?:-(?:wal|shm))?$/;
+// committed before a checkpoint; scan-generated SHM sidecars are not watched.
+const OPENCODE_DB_WATCH_PATTERN = /^opencode(?:-[A-Za-z0-9._-]+)?\.db(?:-wal)?$/;
 // MiMo keeps a multi-gigabyte log/ tree alongside its SQLite state files.
 // A plain recursive watch of ~/.local/share/mimocode storms the watcher (every
 // SQLite WAL/SHM transaction is a chokidar event, the log dir holds thousands
@@ -308,25 +316,25 @@ const OPENCODE_DB_WATCH_PATTERN = /^opencode(?:-[A-Za-z0-9._-]+)?\.db(?:-(?:wal|
 // Keep the home dir watched but ignore everything except that direct db family.
 // The home root itself stays watched so a freshly created database or sidecar
 // still surfaces on the next top-level readdir.
-const MIMO_DB_WATCH_PATTERN = /^mimocode(?:-[A-Za-z0-9._-]+)?\.db(?:-(?:wal|shm))?$/;
+const MIMO_DB_WATCH_PATTERN = /^mimocode(?:-[A-Za-z0-9._-]+)?\.db(?:-wal)?$/;
 // Kiro CLI and Zed expose one SQLite database at a known path. Keep their
 // parent dirs watched so the database can appear after startup, but do not
 // recurse through the application data trees around them.
-const KIRO_DB_WATCH_PATTERN = /^data\.sqlite3(?:-(?:wal|shm))?$/;
-const ZED_DB_WATCH_PATTERN = /^threads\.db(?:-(?:wal|shm))?$/;
-const KILO_DB_WATCH_PATTERN = /^kilo\.db(?:-(?:wal|shm))?$/;
+const KIRO_DB_WATCH_PATTERN = /^data\.sqlite3(?:-wal)?$/;
+const ZED_DB_WATCH_PATTERN = /^threads\.db(?:-wal)?$/;
+const KILO_DB_WATCH_PATTERN = /^kilo\.db(?:-wal)?$/;
 // Copilot is two exact databases directly under ~/.copilot, not one: `data.db`
 // (desktop) and `session-store.db` (CLI, tokscale's copilot_session_store
 // parser). Both are `path.is_file()` reads upstream, so the directory stays the
-// watch root and each file rides along with its WAL/SHM sidecars. Leaving
+// watch root and each file rides along with its WAL sidecar. Leaving
 // session-store.db out of this pattern prunes it from the watcher, so CLI usage
 // would only appear on the next full tick instead of within the refresh window.
-const COPILOT_DB_WATCH_PATTERN = /^(?:data|session-store)\.db(?:-(?:wal|shm))?$/;
-const ZCODE_DB_WATCH_PATTERN = /^db\.sqlite(?:-(?:wal|shm))?$/;
-const CHERRY_STUDIO_DB_WATCH_PATTERN = /^cherrystudio\.sqlite(?:-(?:wal|shm))?$/;
-const UNSLOTH_DB_WATCH_PATTERN = /^studio\.db(?:-(?:wal|shm))?$/;
-const DEVIN_CLI_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
-const GOOSE_DB_WATCH_PATTERN = /^sessions\.db(?:-(?:wal|shm))?$/;
+const COPILOT_DB_WATCH_PATTERN = /^(?:data|session-store)\.db(?:-wal)?$/;
+const ZCODE_DB_WATCH_PATTERN = /^db\.sqlite(?:-wal)?$/;
+const CHERRY_STUDIO_DB_WATCH_PATTERN = /^cherrystudio\.sqlite(?:-wal)?$/;
+const UNSLOTH_DB_WATCH_PATTERN = /^studio\.db(?:-wal)?$/;
+const DEVIN_CLI_DB_WATCH_PATTERN = /^sessions\.db(?:-wal)?$/;
+const GOOSE_DB_WATCH_PATTERN = /^sessions\.db(?:-wal)?$/;
 const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
 // Tokscale scans only these two CodeBuddy extension log subtrees. Keep their
 // recursive layout intact, but prune unrelated siblings under Logs before
@@ -400,6 +408,10 @@ function isCodexHome(dir) {
 }
 const pruneCodexHome = (parts) => !CODEX_HOME_TRANSCRIPT_DIRS.has(parts[0]) || pruneDependencyTrees(parts);
 
+function isClaudeTranscript(name) {
+  return name.endsWith('.jsonl') || name.endsWith('.jsonl.zst');
+}
+
 function ignoreDesktopTranscriptPath(parts, resolved) {
   const marker = parts.indexOf('.claude');
   const discovery = marker < 0 ? parts : parts.slice(0, marker);
@@ -415,7 +427,7 @@ function ignoreDesktopTranscriptPath(parts, resolved) {
     try { stat = fs.lstatSync(current); } catch (_) {
       // A removed directory or transcript must still invalidate the scan.
       // Missing entries cannot cause chokidar to descend into a new tree.
-      return marker < 0 || parts.length <= marker + 2 ? false : !resolved.endsWith('.jsonl');
+      return marker < 0 || parts.length <= marker + 2 ? false : !isClaudeTranscript(resolved);
     }
     const laneRoot = marker >= 0 && index === marker + 1;
     const transcriptFile = marker >= 0 && index === parts.length - 1 && index > marker + 1;
@@ -427,13 +439,13 @@ function ignoreDesktopTranscriptPath(parts, resolved) {
         // A previously admitted link can outlive its target. Keep its removal
         // signal; a missing target cannot cause traversal outside the source.
         const missing = error.code === 'ENOENT' || error.code === 'ENOTDIR';
-        return !missing || (!laneRoot && !resolved.endsWith('.jsonl'));
+        return !missing || (!laneRoot && !isClaudeTranscript(resolved));
       }
       if (laneRoot ? !stat.isDirectory() : !stat.isFile()) return true;
     }
     if (index < parts.length - 1 || !transcriptFile) {
       if (!stat.isDirectory()) return true;
-    } else if (!stat.isDirectory() && (!stat.isFile() || !resolved.endsWith('.jsonl'))) {
+    } else if (!stat.isDirectory() && (!stat.isFile() || !isClaudeTranscript(resolved))) {
       return true;
     }
   }
@@ -441,10 +453,9 @@ function ignoreDesktopTranscriptPath(parts, resolved) {
 }
 
 // Tokscale opens one exact database directly under this root instead of walking
-// it. Keep the direct children it names, including WAL/SHM sidecars, so a
-// database created later is still discovered. The event handler filters SHM
-// for measured self-writing clients; DB/WAL changes remain usage signals.
-// Never recurse into the runtime files beside it.
+// it. Keep the direct children it names, including WAL sidecars, so a database
+// created later is still discovered while scan-rewritten SHM sidecars stay
+// ignored. Never recurse into the runtime files beside it.
 function directChildOnly(isSource) {
   return (parts) => parts.length > 1 || !isSource(parts[0]);
 }
@@ -500,9 +511,10 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     // custom root follows Tokscale's recursive extra-root contract instead,
     // even when it belongs to a client whose default root is tightly pruned.
     const boundedDirs = dirs.filter((dir) => !customRoots.get(client)?.has(canonicalRoot(dir)));
+    const effectivePolicy = withSqliteShmPruned(client, policy);
     for (const dir of boundedDirs) seen.add(dir);
     for (const root of new Set(boundedDirs.map(canonicalRoot))) {
-      entries.push({ root, prefix: descendantPrefix(root), policy });
+      entries.push({ root, prefix: descendantPrefix(root), policy: effectivePolicy });
       boundedCount += 1;
     }
   };
@@ -533,7 +545,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
 
   // Claude's parser and source fingerprint also read same-stem agent metadata.
   bound('claude', sourceRoots('claude', 'claude-projects', 'claude-transcripts'),
-    recursiveSourceFiles((name) => name.endsWith('.jsonl') || name.endsWith('.meta.json')));
+    recursiveSourceFiles((name) => isClaudeTranscript(name) || name.endsWith('.meta.json')));
   // Codex compresses a finished rollout to `.jsonl.zst` beside it. chokidar
   // holds a native watcher per discovered file, so an archive that can never
   // grow again keeps a descriptor for the rest of the session — 5.8k of them on
@@ -665,19 +677,22 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     return false;
   });
   if (antigravityEnabled) {
-    const orcaRoot = options.orcaUserDataDir ?? orcaUserDataDir(options);
-    const orcaSessions = descendantPrefix(path.join(orcaRoot, 'agy-sessions'));
+    const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
+    const orcaSessions = orcaRoots.map(dir => descendantPrefix(path.join(dir, 'agy-sessions')));
     const ignoreConversation = recursiveSourceFiles(name => /\.db(?:-wal)?$/.test(name));
+    bound('antigravity', additionalAntigravityExtensionDirs(options), ignoreConversation);
     // Orca creates a new slot for an isolated chat. Keep the directory chain
     // live while pruning the rest of Orca's state and each slot's side files.
-    bound('antigravity', [orcaRoot], (parts, resolved) => {
-      if (parts[0] !== 'agy-sessions' || /[,\r\n]/.test(parts[1] || '')) return true;
-      if (parts.length <= 2) return false;
-      if (parts[2] === 'conversations') return parts.length > 3 && ignoreConversation(parts, resolved);
-      return parts.length !== 3 || !/^conversation_summaries\.db(?:-wal)?$/.test(parts[2]);
-    });
+    for (const dir of orcaRoots) {
+      bound('antigravity', [dir], (parts, resolved) => {
+        if (parts[0] !== 'agy-sessions') return true;
+        if (parts.length <= 2) return false;
+        if (parts[2] === 'conversations') return parts.length > 3 && ignoreConversation(parts, resolved);
+        return parts.length !== 3 || !/^conversation_summaries\.db(?:-wal)?$/.test(parts[2]);
+      });
+    }
     bound('antigravity', sourceRoots('antigravity', ANTIGRAVITY_ACP_SOURCE_ID)
-      .filter(dir => dir.startsWith(orcaSessions)), ignoreConversation);
+      .filter(dir => orcaSessions.some(prefix => dir.startsWith(prefix))), ignoreConversation);
     for (const { file, dir } of antigravityMetadataWatchSources(options)) {
       const name = path.basename(file);
       bound('antigravity', [dir], directChildOnly((child) => child === name || child === `${name}-wal`));
@@ -746,7 +761,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('opencodereview', sourceRoots('opencodereview', 'opencodereview-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
   bound('goose', candidates.goose || [], directChildOnly((name) => GOOSE_DB_WATCH_PATTERN.test(name)));
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
-  bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-(?:wal|shm)$/, ''))));
+  bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-wal$/, ''))));
   bound('unsloth', candidates.unsloth || [], directChildOnly((name) => UNSLOTH_DB_WATCH_PATTERN.test(name)));
   bound('devin', sourceRoots('devin', 'devin-cli-db'), (parts) => {
     if (parts[0] === 'sessions') {
@@ -798,12 +813,16 @@ function watchPolicyEntries(clientsCsv, options = {}) {
       ? [{ client: 'antigravity', root: canonicalRoot(antigravityCliDataDir(options)), custom: false }]
       : [])
   ];
-  // A directory that is a built-in root for any client keeps everything, even
-  // where it is also named as a custom root, by that client or another: the
-  // built-in contract is the one that must hold.
-  const builtInRoots = new Set(recursive.filter((entry) => !entry.custom).map((entry) => entry.root));
-  for (const root of builtInRoots) {
-    entries.push({ root, prefix: descendantPrefix(root), policy: KEEP_EVERYTHING });
+  // A directory that is a built-in root for any client keeps its built-in
+  // contract, even where it is also named as a custom root by that client or
+  // another; sidecar-only built-in roots still prune `-shm` before chokidar.
+  const builtInRoots = new Map();
+  for (const { client, root, custom } of recursive) {
+    if (!custom) builtInRoots.set(root, builtInRoots.get(root) || !SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.has(client));
+  }
+  for (const [root, keepAll] of builtInRoots) {
+    entries.push({ root, prefix: descendantPrefix(root), policy: keepAll ? KEEP_EVERYTHING : pruneSqliteShm });
+    if (!keepAll) boundedCount += 1;
   }
   // A path stays watched while any policy on its root keeps it, so a root
   // named by two clients keeps the union of their contracts.
@@ -830,8 +849,8 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   };
   const customPolicies = new Map();
   for (const { client, root, custom } of recursive) {
-    if (!custom || builtInRoots.has(root)) continue;
-    const policy = client === 'codex' ? codexCustomPolicy(root) : pruneDependencyTrees;
+    if (!custom || builtInRoots.get(root)) continue;
+    const policy = withSqliteShmPruned(client, client === 'codex' ? codexCustomPolicy(root) : pruneDependencyTrees);
     if (!customPolicies.has(root)) customPolicies.set(root, new Set());
     customPolicies.get(root).add(policy);
   }
@@ -1000,7 +1019,7 @@ function openWatch(chokidar, config = {}, onEvent) {
   const ignored = activityWatchIgnored(watchIgnoreMatcher(config.clients, {
     customScanPaths: config.customScanPaths,
     antigravityAcpPaths: config.antigravityAcpPaths,
-    orcaUserDataDir: config.orcaUserDataDir,
+    orcaUserDataDirs: config.orcaUserDataDirs,
     cursorDesktopRoots: config.cursorDesktopRoots,
     homeDir: config.homeDir,
     env: config.env,
@@ -1115,22 +1134,31 @@ function watcherOptions(usePolling, ignored) {
 // MiniMax Code rewrites runtime-state.sqlite-shm on every read-only metadata scan of a watched data directory (measured on darwin with the pinned 4.23 scanner, first and repeat scans).
 // Cherry Studio, CatPaw and Goose also rewrite their wal-index on repeated read-only WAL scans.
 // Cursor's read-only desktop credential/title queries change state.vscdb-shm too.
-const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = Object.freeze([
+const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = new Set([
   'antigravity', 'catpaw', 'cherrystudio', 'copilot', 'cursor', 'devin', 'goose',
   'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'qoder', 'unsloth', 'zcode', 'zed'
 ]);
+const SQLITE_SIDECAR_PATTERN = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/;
+const pruneSqliteShm = (parts, resolved) => {
+  if (SQLITE_SIDECAR_PATTERN.exec(parts[parts.length - 1] || '')?.[1] !== 'shm') return false;
+  try { return !fs.statSync(resolved, { throwIfNoEntry: false })?.isDirectory(); }
+  catch (_) { return true; }
+};
+const withSqliteShmPruned = (client, policy) => SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.has(client)
+  ? (parts, resolved) => policy(parts, resolved) || pruneSqliteShm(parts, resolved)
+  : policy;
 
 function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null, emptyAntigravityWals = null) {
   // Drop wal-index (`-shm`) and empty 0-byte `-wal` add/change sidecars that
   // read-only SQLite scans create on quiescent WAL databases (committed WALs
   // carry at least a 32-byte header + frame; checkpoints write the DB first).
   const name = path.basename(String(filePath || ''));
-  const match = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/.exec(name);
+  const match = SQLITE_SIDECAR_PATTERN.exec(name);
   if (!match) return false;
   const resolved = path.resolve(filePath);
   const insideRoot = client => (rootsByClient[client] || [])
     .some(root => resolved.startsWith(descendantPrefix(path.resolve(root))));
-  if (!SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.some(insideRoot)) return false;
+  if (!Object.keys(rootsByClient).some(client => SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.has(client) && insideRoot(client))) return false;
   if (match[1] === 'shm') return true;
   // A scanner can also remove the empty Antigravity conversation WAL on
   // close. An unlink has no stat, so use the last observed size for this path.

@@ -34,6 +34,7 @@ function renderAccountShellError(id) {
   });
 }
 const { clientColors, fallbackModelColors, modelVendorFor, modelColor } = window.TokenMonitorUsageCharts;
+const { modelColors, limitProviderBrandColor } = window.TokenMonitorUsageCharts;
 const motionPreferenceApi = window.TokenMonitorMotionPreference;
 const tokenNumberAnimationApi = window.TokenMonitorTokenNumberAnimation;
 const windowsGlassApi = window.TokenMonitorWindowsGlass;
@@ -89,8 +90,14 @@ function iconKindFor(rowData, breakdown) {
       : { kind: 'dot' };
   }
   if (breakdown === 'project') return { kind: 'icon', iconClass: 'row-icon-project' };
-  const iconSet = breakdown === 'limits' ? limitMarksWithIcon : clientsWithIcon;
-  return iconSet.has(rowData.key)
+  if (breakdown === 'limits') {
+    // .limit-icon picks the limits provider's mark where it differs from the
+    // tracked client sharing its id (Grok, Gemini); Home keeps its own sizing.
+    return limitMarksWithIcon.has(rowData.key)
+      ? { kind: 'icon', iconClass: `row-icon-${rowData.key} limit-icon` }
+      : { kind: 'dot' };
+  }
+  return clientsWithIcon.has(rowData.key)
     ? { kind: 'icon', iconClass: `row-icon-${rowData.key}` }
     : { kind: 'dot' };
 }
@@ -139,7 +146,7 @@ function limitProviderColor(providerId) {
   const module = state.pluginCatalog?.limits?.modules?.find(module => module.id === providerId);
   if (module) return window.TokenMonitorPluginViews.presentationColor(module.presentation, clientColors);
   if (providerId === 'factory') return clientColors.droid;
-  return clientColors[providerId] || clientColors.default;
+  return limitProviderBrandColor(providerId);
 }
 const limitResetMotionApi = window.TokenMonitorLimitResetMotion;
 const limitResetAnimator = window.TokenMonitorLimitResetAnimator.createLimitResetAnimator({
@@ -199,8 +206,6 @@ const {
   breakdownPage,
   rowRenderFingerprint,
   rowWidth,
-  shouldAnimateBreakdownRows,
-  visibleBreakdownNumberRows,
   toolIconsEnabled
 } = breakdownRenderPolicyApi;
 const deviceBreakdownApi = window.TokenMonitorDeviceBreakdown;
@@ -254,6 +259,8 @@ const LIMIT_CAPABILITY_TAG_KEYS = {
   'Sign in again': 'settings.limits.status.signInAgain',
   'Run grok login': 'settings.limits.status.runGrokLogin',
   'Run kiro-cli login': 'settings.limits.status.runKiroLogin',
+  'Run hermes auth add nous': 'settings.limits.status.runHermesAuth',
+  'Open Hermes': 'settings.limits.status.openHermes',
   'Check arkcli login and plan': 'settings.limits.status.checkArkcliSetup',
   'Install Muse Code': 'settings.limits.status.installMuseCode',
   'Run muse login': 'settings.limits.status.runMuseLogin',
@@ -296,6 +303,7 @@ const pluginPlacementsApi = window.TokenMonitorPluginPlacements;
 // Assigned in the Plugins block below; read lazily by Home, tray and settings.
 let pluginViewHost = null;
 let pluginContent = null;
+let mainPluginContentRestoreBreakdown = null;
 let pluginMainPages = null;
 function pluginPageOptions() { return window.TokenMonitorPluginMainPages?.entries(state.pluginCatalog) || []; }
 let pluginApi = null;
@@ -410,10 +418,8 @@ state.periodMenuOpen = false;
 state.sessionToolFilter = '';
 state.sessionPage = 0;
 state.sessionPagerSignature = '';
-state.sessionSearchOpen = false;
-state.sessionSearchQuery = '';
 state.sessionSort = 'recent';
-state.sessionRowsCache = null;
+state.searchRowsCache = null;
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
@@ -592,6 +598,7 @@ Object.assign(els, {
   startupGroup: document.getElementById('startupGroup'),
   startAtLoginInput: document.getElementById('startAtLoginInput'),
   startupNote: document.getElementById('startupNote'),
+  replayOnboardingButton: document.getElementById('replayOnboardingButton'),
   advancedSettingsGroup: document.getElementById('advancedSettingsGroup'),
   advancedSettingsToggle: document.getElementById('advancedSettingsToggle'),
   advancedSettingsDetails: document.getElementById('advancedSettingsDetails'),
@@ -2279,9 +2286,22 @@ function animateTotalNumber(el, from, to, duration, options) {
   animateNumber(el, from, to, duration, () => updateTotalCompact(to), options);
 }
 
-const rowNumberAnimations = new Map();
 const rowBarAnimations = new Map();
-let breakdownNumberMotionVisibleOnly = false;
+const rowCounters = window.TokenMonitorRowNumberMotion.create({
+  numbers: tokenNumberAnimationApi,
+  mode: () => state.settings?.tokenNumberAnimation,
+  reducedMotion: prefersReducedMotion,
+  format: formatDetailTokens,
+  clock: window
+});
+const { active: rowNumberAnimations, cancel: cancelRowNumberAnimation, settleAll: settleRowNumberAnimations } = rowCounters;
+const {
+  capture: captureBreakdownMotion, animateFrom: animateBreakdownFrom, settleOffscreen: settleOffscreenBreakdownNumbers
+} = window.TokenMonitorBreakdownMotion.create({
+  list: els.breakdown, policy: breakdownRenderPolicyApi, numbers: tokenNumberAnimationApi, counters: rowCounters,
+  mode: () => state.settings?.tokenNumberAnimation, isSession: () => state.breakdown === 'session',
+  reducedMotion: prefersReducedMotion, animateBar: animateBarBetween
+});
 const rowRenderFingerprints = new WeakMap();
 const toolDetailData = new WeakMap();
 
@@ -2310,201 +2330,12 @@ function settleMotionAnimations() {
   rowBarAnimations.clear();
 }
 
-function settleRowNumberAnimations() {
-  for (const [el, motion] of rowNumberAnimations) {
-    cancelAnimationFrame(motion.handle);
-    motion.settleRoll?.();
-    const target = Number(motion.target ?? el.dataset.motionTarget ?? el.dataset.motionValue ?? 0);
-    el.textContent = formatDetailTokens(target);
-    el.dataset.motionValue = String(target);
-    delete el.dataset.motionTarget;
-  }
-  rowNumberAnimations.clear();
-}
-
 function applyReduceMotionPreference(value) {
   const preference = motionPreferenceApi.normalize(value);
   document.documentElement.dataset.reduceMotion = preference;
   pluginViewHost?.refreshMotion();
   if (motionPreferenceApi.shouldReduceMotion(preference, reducedMotionMedia?.matches)) settleMotionAnimations();
   return preference;
-}
-
-function captureBreakdownMotion() {
-  const rows = Array.from(els.breakdown?.querySelectorAll('.row[data-key]') || []);
-  if (prefersReducedMotion()) return null;
-  const animateLayout = shouldAnimateBreakdownRows(rows.length, { reducedMotion: prefersReducedMotion() });
-  if (!animateLayout && state.breakdown !== 'session') return null;
-  const visibleNumbersOnly = !animateLayout || tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'roll';
-  const motionRows = new Set(!visibleNumbersOnly ? rows : visibleBreakdownNumberRows(rows,
-    els.breakdown.getBoundingClientRect(), row => row.querySelector('.row-value')?.getBoundingClientRect()));
-  const snapshot = new Map();
-  for (const row of rows) {
-    // Keep cheap old values for every key: a reordered row may become visible
-    // after the update. Only visible readings need a glyph/layout snapshot.
-    const valueEl = row.querySelector('.row-value');
-    const rect = animateLayout ? row.getBoundingClientRect() : null;
-    const fill = animateLayout ? row.querySelector('.bar-fill') : null;
-    const trackWidth = fill?.parentElement?.getBoundingClientRect().width || 0;
-    const fillWidth = fill?.getBoundingClientRect().width || 0;
-    snapshot.set(row.dataset.key, {
-      layoutCaptured: animateLayout,
-      top: rect?.top,
-      value: Number(valueEl?.dataset.motionValue || row.dataset.motionValue || 0),
-      rollSnapshot: motionRows.has(row) ? tokenNumberAnimationApi.capture(valueEl) : null,
-      barScale: trackWidth > 0 ? Math.max(0, Math.min(1, fillWidth / trackWidth)) : 0
-    });
-  }
-  return snapshot;
-}
-
-function animateRowNumber(el, from, to, duration = 420, capturedRoll = null, { synchronized = false } = {}) {
-  const previous = rowNumberAnimations.get(el);
-  if (previous?.target === to && !prefersReducedMotion()) return;
-  const rolling = tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'roll';
-  const rollSnapshot = rolling ? capturedRoll || tokenNumberAnimationApi.capture(el) : null;
-  if (previous) {
-    cancelAnimationFrame(previous.handle);
-    previous.settleRoll?.();
-  }
-  const startValue = Number.isFinite(previous?.value) ? previous.value : from;
-  if (!Number.isFinite(startValue) || !Number.isFinite(to) || startValue === to || prefersReducedMotion()) {
-    el.textContent = formatDetailTokens(to);
-    el.dataset.motionValue = String(Number(to) || 0);
-    delete el.dataset.motionTarget;
-    rowNumberAnimations.delete(el);
-    return;
-  }
-  const startedAt = performance.now();
-  const delta = to - startValue;
-  const motion = { handle: 0, target: to, value: startValue };
-  if (rolling) {
-    duration = tokenNumberAnimationApi.duration;
-    motion.value = to;
-    motion.settleRoll = tokenNumberAnimationApi.beginRoll(el, formatDetailTokens(startValue), formatDetailTokens(to), to > startValue, null, rollSnapshot,
-      { period: synchronized, whole: synchronized });
-  } else {
-    el.textContent = formatDetailTokens(startValue);
-  }
-  el.dataset.motionValue = String(motion.value);
-  el.dataset.motionTarget = String(to);
-  function frame(now) {
-    if (prefersReducedMotion()) {
-      motion.settleRoll?.();
-      el.textContent = formatDetailTokens(to);
-      el.dataset.motionValue = String(Number(to) || 0);
-      delete el.dataset.motionTarget;
-      if (rowNumberAnimations.get(el) === motion) rowNumberAnimations.delete(el);
-      return;
-    }
-    const progress = Math.min(1, (now - startedAt) / duration);
-    if (!rolling) {
-      motion.value = startValue + delta * easeOutQuart(progress);
-      el.textContent = formatDetailTokens(motion.value);
-      el.dataset.motionValue = String(motion.value);
-    }
-    if (progress < 1) {
-      motion.handle = requestAnimationFrame(frame);
-    } else {
-      motion.settleRoll?.();
-      delete el.dataset.motionTarget;
-      if (rowNumberAnimations.get(el) === motion) rowNumberAnimations.delete(el);
-    }
-  }
-  motion.handle = requestAnimationFrame(frame);
-  rowNumberAnimations.set(el, motion);
-}
-
-function cancelRowNumberAnimation(el) {
-  if (!el) return;
-  const motion = rowNumberAnimations.get(el);
-  if (motion) cancelAnimationFrame(motion.handle);
-  motion?.settleRoll?.();
-  rowNumberAnimations.delete(el);
-  delete el.dataset.motionTarget;
-}
-
-function settleOffscreenBreakdownNumbers() {
-  if (!breakdownNumberMotionVisibleOnly || rowNumberAnimations.size === 0) return;
-  const visible = new Set(visibleBreakdownNumberRows([...rowNumberAnimations.keys()],
-    els.breakdown.getBoundingClientRect(), el => el.getBoundingClientRect()));
-  for (const [el, motion] of rowNumberAnimations) {
-    if (visible.has(el)) continue;
-    cancelRowNumberAnimation(el);
-    el.textContent = formatDetailTokens(motion.target);
-    el.dataset.motionValue = String(motion.target);
-  }
-}
-
-// A period switch (synchronized) starts every row on the headline's frame,
-// each sweeping its own reading left to right; live updates keep the gentle
-// entering stagger.
-function animateBreakdownFrom(snapshot, { duration = 420, synchronized = false } = {}) {
-  if (!snapshot || prefersReducedMotion()) return;
-  const rows = Array.from(els.breakdown?.querySelectorAll('.row[data-key]') || []);
-  const animateLayout = shouldAnimateBreakdownRows(rows.length, { reducedMotion: prefersReducedMotion() });
-  if (!animateLayout && state.breakdown !== 'session') return;
-  breakdownNumberMotionVisibleOnly = !animateLayout || tokenNumberAnimationApi.normalize(state.settings?.tokenNumberAnimation) === 'roll';
-  const motionRows = !breakdownNumberMotionVisibleOnly ? rows : visibleBreakdownNumberRows(rows,
-    els.breakdown.getBoundingClientRect(), row => row.querySelector('.row-value')?.getBoundingClientRect());
-  const animatedValues = new Set(motionRows.map(row => row.querySelector('.row-value')));
-  for (const [el, motion] of rowNumberAnimations) {
-    if (animatedValues.has(el)) continue;
-    cancelRowNumberAnimation(el);
-    el.textContent = formatDetailTokens(motion.target);
-    el.dataset.motionValue = String(motion.target);
-  }
-  let enteringIndex = 0;
-  for (const row of motionRows) {
-    // Show the zero placeholder immediately. Tweening from a previous reading
-    // would briefly show token values we don't have for this session.
-    if (row.dataset.tokenDataUnavailable === 'true') {
-      cancelRowNumberAnimation(row.querySelector('.row-value'));
-      continue;
-    }
-    const previous = snapshot.get(row.dataset.key);
-    const value = Number(row.dataset.motionValue || 0);
-    const valueEl = row.querySelector('.row-value');
-    const animateReading = () => {
-      if (!breakdownNumberMotionVisibleOnly || !previous || previous.value !== value || rowNumberAnimations.has(valueEl)) {
-        animateRowNumber(valueEl, previous?.value ?? 0, value,
-          duration, previous?.rollSnapshot, { synchronized });
-      }
-    };
-    // Crossing back under the row budget cannot recover the old geometry.
-    // Keep number motion, but do not treat the uncaptured bar scale as zero.
-    if (!animateLayout || previous?.layoutCaptured === false) {
-      animateReading();
-      continue;
-    }
-    const fill = row.querySelector('.bar-fill');
-    const targetScale = Math.max(0, Math.min(1, Number(fill?.style.getPropertyValue('--bar-scale')) || 0));
-    if (previous) {
-      const deltaY = previous.top - row.getBoundingClientRect().top;
-      if (Math.abs(deltaY) > 0.5) {
-        row.animate([
-          { transform: `translate3d(0, ${deltaY}px, 0)` },
-          { transform: 'translate3d(0, 0, 0)' }
-        ], { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
-      }
-      animateBarBetween(fill, previous.barScale, targetScale, 0, duration);
-      animateReading();
-      continue;
-    }
-    const delay = synchronized ? 0 : Math.min(enteringIndex, 6) * 18;
-    row.animate([
-      { opacity: 0, transform: 'translate3d(0, 7px, 0)' },
-      { opacity: 1, transform: 'translate3d(0, 0, 0)' }
-    ], {
-      duration: 240,
-      delay,
-      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-      fill: 'backwards'
-    });
-    animateBarBetween(fill, 0, targetScale, delay, Math.max(1, duration - delay));
-    animateReading();
-    enteringIndex += 1;
-  }
 }
 
 function periodBreakdownMotionDuration() {
@@ -3176,8 +3007,10 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
     }
     decorateDetailTokenElement(valueEl, value);
   }
-  valueEl.dataset.motionValue = String(Number(value) || 0);
+  // The row holds the target. An active counter owns its unrounded snapshot,
+  // including through metadata-only updates between frames.
   row.dataset.motionValue = String(Number(value) || 0);
+  if (!rowNumberAnimations.has(valueEl)) valueEl.dataset.motionValue = row.dataset.motionValue;
   const costEl = row.querySelector('.row-cost');
   const costLabelText = formatCost(cost || 0, unpricedTokens);
   costEl.textContent = unpricedTokens > 0 ? (cost > 0 ? `${formatCost(cost)} + ?` : '—') : costLabelText;
@@ -3289,9 +3122,7 @@ function sessionPageButton(direction) {
   button.append(icon);
   button.addEventListener('click', () => {
     state.sessionPage += direction === 'previous' ? -1 : 1;
-    state.rowSignature = '';
-    els.breakdown.scrollTop = 0;
-    render();
+    renderListChange('page');
   });
   return button;
 }
@@ -3340,166 +3171,43 @@ function renderSessionPager(page) {
   pager.querySelector('.session-page-status').textContent = t('sessions.pageRange', page);
 }
 
-function updateSessionToolScrollButtons() {
-  const strip = els.sessionToolFilterItems;
-  const overflow = strip.scrollWidth > strip.clientWidth + 1;
-  els.sessionToolFilter.classList.toggle('has-overflow', overflow);
-  els.sessionToolPrevious.disabled = !overflow || strip.scrollLeft <= 1;
-  els.sessionToolNext.disabled = !overflow || strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+const sessionToolFilter = window.TokenMonitorSessionToolFilter.create({
+  els, state, knownClients: KNOWN_CLIENTS, clientLabels, clientsWithIcon, currentLocale, t,
+  onChange: () => renderListChange('tool')
+});
+
+const {
+  query: sessionSearchQuery, setStatus: setSessionSearchStatus, emptyNode: sessionSearchEmptyNode,
+  sync: syncSessionSearchChrome, reset: resetSessionSearch, isOpen: isBreakdownSearchOpen
+} = window.TokenMonitorBreakdownSearch.create({ els, getView: () => state, t, onChange: renderListChange });
+
+function cacheSearchRows(rows, nextChangeAt = 0, sessionDay = '') {
+  const { stats, settings, period, breakdown } = state;
+  // Fixed-range history can replace one period in place before the next repaint.
+  state.searchRowsCache = { stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows, nextChangeAt, sessionDay };
 }
 
-function scrollSessionTools(direction) {
-  els.sessionToolFilterItems.scrollBy({
-    left: direction * els.sessionToolFilterItems.clientWidth * 0.75,
-    behavior: prefersReducedMotion() ? 'instant' : 'smooth'
-  });
-}
-
-function sessionToolClients(row) {
-  if (row.kind !== 'session' && row.kind !== 'summary') return [];
-  return [row.client, ...(row.groupRows || []).map(member => member.client)].filter(Boolean);
-}
-
-function sessionSearchQuery() {
-  return String(state.sessionSearchQuery || '').trim();
-}
-
-function setSessionSearchStatus(query, count) {
-  if (!els.sessionSearchStatus) return;
-  const text = query
-    ? t('sessions.searchResults', { count })
-    : '';
-  if (els.sessionSearchStatus.textContent !== text) els.sessionSearchStatus.textContent = text;
-}
-
-function syncSessionSearchChrome() {
-  const sessionsVisible = state.breakdown === 'session' && !state.openSession;
-  const modelsVisible = state.breakdown === 'model';
-  const visible = sessionsVisible || modelsVisible;
-  const open = visible && state.sessionSearchOpen;
-  els.sessionSortToggle.classList.toggle('hidden', !sessionsVisible);
-  const sortLabel = t(state.sessionSort === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
-  if (els.sessionSortToggle.textContent !== sortLabel) els.sessionSortToggle.textContent = sortLabel;
-  els.sessionSearchToggle?.classList.toggle('hidden', !visible);
-  els.sessionSearchToggle?.classList.toggle('is-active', open);
-  els.sessionSearchToggle?.setAttribute('aria-expanded', String(open));
-  if (visible) {
-    const label = t(modelsVisible ? 'models.filter' : 'sessions.search');
-    els.sessionSearchToggle?.setAttribute('aria-label', label);
-    els.sessionSearchInput?.setAttribute('aria-label', label);
-    if (els.sessionSearchInput) els.sessionSearchInput.placeholder = label;
-  }
-  els.sessionSearchHost?.classList.toggle('hidden', !visible);
-  els.sessionSearchHost?.classList.toggle('is-open', open);
-  if (els.sessionSearchHost) {
-    els.sessionSearchHost.inert = !open;
-    els.sessionSearchHost.setAttribute('aria-hidden', String(!open));
-  }
-  if (!sessionSearchComposing && els.sessionSearchInput && els.sessionSearchInput.value !== state.sessionSearchQuery) {
-    els.sessionSearchInput.value = state.sessionSearchQuery;
-  }
-  els.sessionSearchClear?.classList.toggle('hidden', !state.sessionSearchQuery);
-  if (!open) setSessionSearchStatus('', 0);
-}
-
-function setSessionSearchOpen(open, { focus = false } = {}) {
-  const next = Boolean(open);
-  if (next !== state.sessionSearchOpen) {
-    state.sessionSearchOpen = next;
-    if (!next) state.sessionSearchQuery = '';
-    state.sessionPage = 0;
-    els.breakdown.scrollTop = 0;
-    state.rowSignature = '';
-    syncSessionSearchChrome();
-  }
-  if (next && focus) els.sessionSearchInput?.focus({ preventScroll: true });
-}
-
-function updateSessionSearchQuery(value) {
-  const next = String(value || '');
-  if (next === state.sessionSearchQuery) return;
-  state.sessionSearchQuery = next;
-  state.sessionPage = 0;
+function renderListChange(change) {
+  const fromSearch = change === 'query' || change === 'toggle';
+  if (change !== 'page') state.sessionPage = 0;
   els.breakdown.scrollTop = 0;
-  const cache = state.sessionRowsCache;
-  if (state.breakdown === 'session' && cache?.stats === state.stats && cache?.period === state.period) {
-    syncSessionSearchChrome();
-    const incompleteHint = sessionBreakdownIncomplete()
-      ? 'sessions.incomplete' : '';
-    overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch: true, reuseToolFilter: true }));
+  if (change !== 'query') state.rowSignature = '';
+  const cache = state.searchRowsCache;
+  // Keep the existing status timer on navigation. Its callback can run a
+  // little after the deadline, so check the clock before reusing the rows.
+  if (change !== 'toggle' && cache && cache.breakdown === state.breakdown
+    && visibleStatsSurface() === 'main' && !state.openSession && !state.periodLoadingReason
+    && cache.settings === state.settings && cache.period === state.period
+    && cache.stats === state.stats && cache.periodData === state.stats?.periods?.[state.period]
+    && (!cache.nextChangeAt || Date.now() < cache.nextChangeAt)
+    && (!cache.sessionDay || cache.sessionDay === localDayKey())
+    && !pluginContent?.hasTarget(`main.${state.breakdown}.content`)) {
+    if (fromSearch) syncSessionSearchChrome();
+    const incompleteHint = state.breakdown === 'session' && sessionBreakdownIncomplete() ? 'sessions.incomplete' : '';
+    overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch, reuseToolFilter: change !== 'tool' }));
     return;
   }
-  render({ fromSearch: true });
-}
-
-function sessionSearchEmptyNode(query) {
-  const empty = document.createElement('div');
-  empty.className = 'session-search-empty';
-  const text = document.createElement('p');
-  text.className = 'session-search-empty-text';
-  text.textContent = state.breakdown === 'model'
-    ? t('models.noMatches')
-    : t('sessions.searchNoResults', { query });
-  const clear = document.createElement('button');
-  clear.type = 'button';
-  clear.className = 'session-search-empty-clear';
-  clear.textContent = t('sessions.searchClear');
-  clear.addEventListener('click', () => {
-    updateSessionSearchQuery('');
-    els.sessionSearchInput?.focus({ preventScroll: true });
-  });
-  empty.append(text, clear);
-  return empty;
-}
-
-// Filter only the session list; shared projections also feed Home and details.
-function renderSessionToolFilter(rows) {
-  const host = els.sessionToolFilter;
-  const strip = els.sessionToolFilterItems;
-  const clients = [...new Set(rows.flatMap(sessionToolClients))];
-  clients.sort((a, b) => KNOWN_CLIENTS.findIndex(client => client.id === a) - KNOWN_CLIENTS.findIndex(client => client.id === b) || a.localeCompare(b));
-  if (state.sessionToolFilter && (clients.length < 2 || !clients.includes(state.sessionToolFilter))) {
-    state.sessionToolFilter = '';
-    state.sessionPage = 0;
-  }
-  host.classList.toggle('hidden', clients.length < 2);
-  host.setAttribute('aria-label', t('sessions.filterTools'));
-  els.sessionToolPrevious.setAttribute('aria-label', t('sessions.toolsPrevious'));
-  els.sessionToolNext.setAttribute('aria-label', t('sessions.toolsNext'));
-  const signature = JSON.stringify([currentLocale(), clients, state.sessionToolFilter]);
-  if (host.dataset.signature !== signature) {
-    host.dataset.signature = signature;
-    const focused = strip.contains(document.activeElement) ? document.activeElement.dataset.client : null;
-    const buttons = ['', ...clients].map(client => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'session-tool-filter-button';
-      button.dataset.client = client;
-      const label = client ? clientLabels[client] || client : t('sessions.allTools');
-      button.setAttribute('aria-label', label);
-      button.setAttribute('aria-pressed', String(state.sessionToolFilter === client));
-      if (client && clientsWithIcon.has(client)) {
-        const icon = document.createElement('span');
-        icon.className = `row-icon row-icon-${client}`;
-        icon.setAttribute('aria-hidden', 'true');
-        button.append(icon);
-      } else {
-        button.textContent = label;
-      }
-      button.addEventListener('click', () => {
-        state.sessionToolFilter = state.sessionToolFilter === client ? '' : client;
-        state.sessionPage = 0;
-        state.rowSignature = '';
-        els.breakdown.scrollTop = 0;
-        render();
-      });
-      return button;
-    });
-    strip.replaceChildren(...buttons);
-    if (focused !== null) buttons.find(button => button.dataset.client === focused)?.focus({ preventScroll: true });
-  }
-  updateSessionToolScrollButtons();
-  return state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows;
+  render({ fromSearch });
 }
 
 const BREAKDOWN_EMPTY_KEYS = {
@@ -3573,16 +3281,17 @@ function renderSessionToolSubtotal(rows, incomplete) {
   setTotalCost(cost, unpriced, true, els.sessionToolSubtotalCost);
 }
 
-// A fixed range still loading shows its list as pulsing ghosts under the
-// loading reason. The cleared row signature lets the first real rows replace them.
+// Match the pending view and keep its placeholders across stats updates.
 function renderPeriodLoadingRows(reason) {
-  const signature = JSON.stringify(['period-loading', state.breakdown, reason]);
-  if (els.breakdown.dataset.ghost !== signature || !els.breakdown.querySelector(':scope > .breakdown-ghost-list')) {
-    els.breakdown.replaceChildren(...breakdownGhostNodes(true, reason));
+  const detail = state.openSession?.kind === 'session';
+  const signature = JSON.stringify(['period-loading', state.breakdown, detail, reason]);
+  if (els.breakdown.dataset.ghost !== signature || !els.breakdown.querySelector(':scope > .ghost-list.is-pending')) {
+    const nodes = detail ? sessionDetailGhostNodes(reason) : breakdownGhostNodes(true, reason);
+    els.breakdown.replaceChildren(...nodes);
     els.breakdown.dataset.ghost = signature;
   }
   state.rowSignature = '';
-  state.sessionRowsCache = null;
+  state.searchRowsCache = null;
   renderSessionPager(null);
   // The query stays; its result count belonged to the previous range.
   setSessionSearchStatus('', 0);
@@ -3596,8 +3305,8 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
   }
   if (state.breakdown === 'session') {
     rows = reuseToolFilter
-      ? state.sessionToolFilter ? rows.filter(row => sessionToolClients(row).includes(state.sessionToolFilter)) : rows
-      : renderSessionToolFilter(rows);
+      ? window.TokenMonitorSessionToolFilter.filterRows(rows, state.sessionToolFilter)
+      : sessionToolFilter.render(rows);
     if (!reuseToolFilter) renderSessionToolSubtotal(rows, Boolean(incompleteHint));
     rows = sessionRowsApi.filterSessionRows(rows, searchQuery);
   }
@@ -3929,10 +3638,6 @@ function displayedSessions(periodKey, period = state.stats?.periods?.[periodKey]
   return paged?.period.sessions ?? period?.sessions;
 }
 
-function rawSessionRowsForPeriod(period, options = sessionPresentationOptions()) {
-  return sessionRowsApi.sessionRowsForPeriod({ ...period, sessions: displayedSessions(state.period, period) }, options);
-}
-
 const sessionRowLabelCache = {};
 
 let reasonixSessionList = null;
@@ -3958,6 +3663,7 @@ function loadReasonixSessionList() {
   window.tokenMonitor.listReasonixSessions().then((periods) => {
     if (reasonixSessionList !== request) return;
     request.periods = periods;
+    state.searchRowsCache = null;
     statsRenderScheduler.request();
   }, (error) => {
     if (reasonixSessionList !== request) return;
@@ -3968,18 +3674,23 @@ function loadReasonixSessionList() {
 }
 
 function sessionRowsForPeriod(period) {
+  return projectSessionList(period, { trackStatus: false }).rows;
+}
+
+function projectSessionList(period, { trackStatus = true, now } = {}) {
   const options = sessionPresentationOptions();
   if (state.breakdown === 'session') {
     options.rowLabelCache = sessionRowLabelCache;
     if (reasonixSessionList?.titlesEnabled === (state.settings?.sessionTitlesEnabled !== false)
       && clientRowTracked('reasonix')) options.reasonixSessions = reasonixSessionList.periods[state.period];
   }
-  const rows = rawSessionRowsForPeriod(period, options);
-  if (rows.length > 0) return sessionRowsApi.sessionListRows(rows, {
-    ...options, sortBy: state.sessionSort, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
+  const snapshot = sessionRowsApi.sessionListSnapshot({
+    ...period, sessions: displayedSessions(state.period, period)
+  }, {
+    ...options, now, trackStatus, sortBy: state.sessionSort, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
   });
-  if (Number(period?.totalTokens || 0) === 0) return [];
-  return modelRowsForPeriod(period);
+  if (!snapshot.rows.length && Number(period?.totalTokens || 0) !== 0) snapshot.rows = modelRowsForPeriod(period);
+  return snapshot;
 }
 
 const readAllTimeProjects = projectRowsApi.createPagedProjectReader(
@@ -4580,6 +4291,8 @@ function renderSubscriptionOrphanNotice() {
   const notice = els.subscriptionOrphanNotice;
   if (!notice) return;
   const orphans = state.settings?.subscriptionsOrphaned || [];
+  // A settings push may have arrived before this notice is repainted.
+  state.subscriptionOrphanHub = orphans.length ? subscriptionSettingsVersion().hub : null;
   notice.classList.toggle('hidden', orphans.length === 0);
   if (orphans.length === 0) return;
   if (els.subscriptionOrphanText) {
@@ -4967,7 +4680,7 @@ function refreshAccountSlotPanels() {
 }
 function desktopLimitRecords() {
   const modules = new Map((state.pluginCatalog?.limits?.modules || []).map(module => [module.id, module]));
-  return window.TokenMonitorAccountSlotsPanel.applyAccountOrder([...(state.stats?.limits?.providers || []), ...(state.pluginCatalog?.limits?.providers || []).filter(row => modules.has(row.provider)).map(row => ({ ...row, pluginQuota: modules.get(row.provider) }))], accountSlotLists, state.settings?.deviceId, state.settings?.limitAccountPresentation);
+  return window.TokenMonitorAccountSlotsPanel.applyAccountOrder([...(state.stats?.limits?.providers || []), ...(state.pluginCatalog?.limits?.providers || []).filter(row => modules.has(row.provider)).map(row => ({ ...row, pluginQuota: modules.get(row.provider) }))], accountSlotLists, state.settings?.deviceId, state.settings?.limitAccountPresentation, state.settings?.maskLimitAccountEmails === true);
 }
 function desktopSurfaceStats() {
   return state.stats ? { ...state.stats, limits: { ...state.stats.limits, providers: desktopLimitRecords() }, pluginLimitModules: state.pluginCatalog?.limits?.modules || [] } : state.stats;
@@ -5756,7 +5469,7 @@ function stopServiceStatusTicker() {
 }
 
 function applySessionDetailResult(request, options) {
-  if (state.openSession !== request) return;
+  if (!isCurrentSessionDetailRequest(request)) return;
   request.renderOptions = options;
   if (visibleStatsSurface() !== 'main') {
     if (isRendererWindowHidden()) statsRenderScheduler.request();
@@ -5765,6 +5478,12 @@ function applySessionDetailResult(request, options) {
   request.renderOptions = null;
   request.pendingDisplayRefresh = false;
   renderSessionDetail(options);
+}
+
+// TOTAL retains the previous selection while its rows load or are unavailable.
+// Only the selected period may publish transcript results, including live reads.
+function isCurrentSessionDetailRequest(request) {
+  return state.openSession === request && state.period === request.period;
 }
 
 // A native range's turns are its days; other periods keep their names.
@@ -5802,7 +5521,7 @@ async function openSessionDetail({ client, sessionId, sessionCost, title, source
       client, sessionId, period: request.detailPeriod || request.period, sessionCost,
       ...(reasonixSessionRef ? { reasonixSessionRef } : {})
     });
-    if (state.openSession === request) {
+    if (isCurrentSessionDetailRequest(request)) {
       request.detail = detail;
       request.liveSignature = liveSignature;
       applySessionDetailResult(request, { detail });
@@ -5863,7 +5582,7 @@ async function refreshOpenSessionDetail() {
     const detail = await window.tokenMonitor.getSessionDetail({
       client: request.client, sessionId: request.sessionId, period: detailPeriod || request.period, sessionCost
     });
-    if (state.openSession !== request) return;
+    if (!isCurrentSessionDetailRequest(request)) return;
     // Readers resolve filesystem failures as payloads rather than rejecting.
     // Keep the last good snapshot and signature so the next tick can retry.
     if (!detail || detail.found !== true || detail.error) return;
@@ -5879,7 +5598,7 @@ async function refreshOpenSessionDetail() {
     request.detailLiveBusy = false;
     // A successful read checks for a final push via
     // the same visibility/signature guards; failures wait for a later retry.
-    if (readSucceeded && state.openSession === request
+    if (readSucceeded && isCurrentSessionDetailRequest(request)
       && sessionDetailLiveSignature() !== request.liveSignature) void refreshOpenSessionDetail();
   }
 }
@@ -5920,11 +5639,11 @@ const SESSION_DETAIL_GHOST_ROWS = 4;
 
 // A transcript still being read shows ghosts of its exchanges under the
 // loading line, so the page already has its populated shape.
-function sessionDetailGhostNodes() {
+function sessionDetailGhostNodes(reasonText = '') {
   const reason = document.createElement('p');
   reason.className = 'breakdown-empty-reason';
   reason.setAttribute('role', 'status');
-  reason.textContent = t('detailLoading');
+  reason.textContent = reasonText || t('detailLoading');
   const list = document.createElement('div');
   list.className = 'ghost-list detail-ghost-list is-pending';
   list.setAttribute('aria-hidden', 'true');
@@ -6983,7 +6702,7 @@ function requestSyncedFixedPeriod() {
         requestSyncedFixedPeriod();
       }, FIXED_PERIOD_HISTORY_RETRY_MS);
     }
-    state.sessionRowsCache = null;
+    state.searchRowsCache = null;
     statsRenderScheduler.request();
   };
   void readSyncedFixedPeriod(state.period, key)
@@ -7343,9 +7062,7 @@ function updateViewSwitcherOpenState({ focusMenu = false, focusDisclosure = fals
   if (state.viewSwitcherOpen && (!wasOpen || focusMenu)) requestAnimationFrame(() => menu.querySelector('.is-current')?.scrollIntoView({ block: 'nearest' }));
   if (focusMenu) requestAnimationFrame(() => menu.querySelector('.is-current')?.focus());
   if (focusDisclosure) requestAnimationFrame(() => disclosure.focus());
-  if (visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !isRendererWindowHidden() && !state.floatingBubble.collapsed) {
-    pluginContent?.render('main.navigation.content', els.viewSwitcher, { surface: 'page', navigate: openViewFromTray });
-  }
+  renderNavigationPluginContent();
   return true;
 }
 
@@ -7510,9 +7227,7 @@ function renderViewSwitcher({ focusMenu = false, focusDisclosure = false } = {})
   if (state.viewSwitcherOpen) requestAnimationFrame(() => menu.querySelector('.is-current')?.scrollIntoView({ block: 'nearest' }));
   if (focusMenu) requestAnimationFrame(() => menu.querySelector('.is-current')?.focus());
   if (focusDisclosure) requestAnimationFrame(() => disclosure.focus());
-  if (visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !isRendererWindowHidden() && !state.floatingBubble.collapsed) {
-    pluginContent?.render('main.navigation.content', els.viewSwitcher, { surface: 'page', navigate: openViewFromTray });
-  }
+  renderNavigationPluginContent();
 }
 
 function homeModuleShell(kind, title, viewId, meta = '') {
@@ -7589,9 +7304,15 @@ function homeLimitRows() {
         resetCredits: limitUsageItemsApi.hiddenUsageItemSet(state.settings?.limitProviderHiddenItems, provider.provider).has('resets')
           ? null
           : provider.resetCredits,
-        windows: compact
+        // Picks rank the raw readings; a reshaped reading must not change which
+        // windows a compact layout keeps (Antigravity's spent weekly reset).
+        windows: (compact
           ? limitProviderPresentationApi.limitProviderCompactWindows(provider, shown)
           : limitProviderPresentationApi.limitProviderHomeWindows(provider, shown)
+        ).map((window) => limitProviderPresentationApi.limitProviderHomeWindow(provider, window, {
+          formatCompact: (value) => formatCompact(value),
+          windows: provider.windows || []
+        }))
       };
     }),
     providerOptions,
@@ -7599,7 +7320,7 @@ function homeLimitRows() {
     hiddenProviderIds: Array.from(hiddenHomeLimitProviderSet()),
     isWindowHidden,
     compact,
-    colors: { ...clientColors, factory: clientColors.droid },
+    colors: { ...clientColors, ...modelColors, factory: clientColors.droid },
     limit: state.settings?.homeLimitAccountCount ?? 3,
     sort: hasConfiguredOrder ? 'configured' : 'remaining',
     orderedAccountProviders: [...new Set([...Object.keys(accountSlotLists), ...Object.keys(state.settings?.limitAccountPresentation || {})])],
@@ -8207,23 +7928,21 @@ function stopSessionStatusRepaint() {
   clearTimeout(sessionStatusRepaintTimer);
   sessionStatusRepaintTimer = null;
 }
-function scheduleSessionStatusRepaint(period, incompleteHint = '') {
+function renderSessionList(period, { incompleteHint = '', fromSearch = false } = {}) {
   stopSessionStatusRepaint();
-  const now = Date.now();
-  const sessions = [
-    ...Object.entries(displayedSessions(state.period, period) || {}).map(([key, session]) => window.TokenMonitorSessionLive.sessionWithActivity(period, key, session)),
-    ...Object.values(state.stats?.nativeSessions?.[state.period] || {})
-  ];
-  const next = window.TokenMonitorSessionLive.nextSessionStatusChangeAt(sessions, now);
-  if (!next) return;
+  // Even idle rows switch from a time to a dated label at local midnight.
+  const now = new Date();
+  const { rows, nextChangeAt } = projectSessionList(period, { now });
+  const { stats, period: periodKey } = state;
+  cacheSearchRows(rows, nextChangeAt, localDayKey(now));
+  renderRows(rows, { incompleteHint, fromSearch });
+  if (!nextChangeAt) return;
   sessionStatusRepaintTimer = setTimeout(() => {
     sessionStatusRepaintTimer = null;
     if (visibleStatsSurface() !== 'main' || state.breakdown !== 'session' || state.openSession) return;
-    const rows = sessionRowsForPeriod(period);
-    state.sessionRowsCache = { stats: state.stats, period: state.period, rows };
-    renderRows(rows, { incompleteHint });
-    scheduleSessionStatusRepaint(period, incompleteHint);
-  }, Math.min(60_000, Math.max(1_000, next - now + 50)));
+    if (state.stats !== stats || state.period !== periodKey) return;
+    renderSessionList(period, { incompleteHint });
+  }, Math.min(60_000, Math.max(1_000, nextChangeAt - Date.now() + 50)));
 }
 
 function renderHomeSessionModule(rows) {
@@ -8873,19 +8592,35 @@ function render({ fromSearch = false } = {}) {
   // Composition supplies current native anchors/context below. Do not dispatch
   // an extra update with the previous composition options first.
   pluginViewHost?.refreshContext({ includeContent: false });
-  if (pluginContent) {
-    const target = `main.${state.breakdown}.content`;
-    const roots = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, status: els.serviceStatusPanel };
-    const native = state.breakdown === 'session' && state.openSession ? els.sessionDetail : roots[state.breakdown] || els.breakdown;
-    const visible = visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !isRendererWindowHidden() && !state.floatingBubble.collapsed;
-    pluginContent.retain(visible ? [target, 'main.navigation.content'] : []);
-    if (visible && !state.breakdown.startsWith('plugin:')) pluginContent.render(target, native, {
-      surface: 'page', period: state.period, source: state.settings?.hubMode, stats: state.stats,
-      navigate: openViewFromTray, session: state.openSession
-    });
-  }
-
+  renderMainPluginContent();
 }
+
+function isMainPluginContentVisible(settingsOpen = isSettingsPanelOpen()) {
+  return !settingsOpen && visibleStatsSurface() === 'main';
+}
+
+function renderNavigationPluginContent() {
+  if (isMainPluginContentVisible()) {
+    pluginContent?.render('main.navigation.content', els.viewSwitcher, { surface: 'page', navigate: openViewFromTray });
+  }
+}
+
+function renderMainPluginContent() {
+  if (!pluginContent) return;
+  const settingsOpen = isSettingsPanelOpen();
+  const visible = isMainPluginContentVisible(settingsOpen);
+  mainPluginContentRestoreBreakdown = settingsOpen ? state.breakdown : null;
+  const target = `main.${state.breakdown}.content`;
+  pluginContent.retain(visible ? [target, 'main.navigation.content'] : []);
+  if (!visible || state.breakdown.startsWith('plugin:')) return;
+  const roots = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, status: els.serviceStatusPanel };
+  const native = state.breakdown === 'session' && state.openSession ? els.sessionDetail : roots[state.breakdown] || els.breakdown;
+  pluginContent.render(target, native, {
+    surface: 'page', period: state.period, source: state.settings?.hubMode, stats: state.stats,
+    navigate: openViewFromTray, session: state.openSession
+  });
+}
+
 // Startup shows the window before the first snapshot lands. Until it does, each
 // view keeps its shape with pending ghosts instead of the page's static zeros.
 function renderStatsPending() {
@@ -8919,7 +8654,9 @@ function renderAppContent({ fromSearch = false } = {}) {
     if (!surface) statsRenderScheduler.request();
     return;
   }
+  state.searchRowsCache = null;
   ensureBreakdownVisible();
+  if (state.breakdown !== 'session') sessionRowLabelCache.entries = null;
   loadReasonixSessionList();
   syncSessionSearchChrome();
   if (state.breakdown !== 'session' || state.openSession) {
@@ -8970,14 +8707,26 @@ function renderAppContent({ fromSearch = false } = {}) {
   }
   warmSyncedFixedPeriod();
   if (state.openSession && state.breakdown !== 'session') { state.openSession = null; els.sessionDetail.classList.add('hidden'); rendererDom.clear(els.sessionDetail); els.sessionDetailHead.classList.add('hidden'); rendererDom.clear(els.sessionDetailHead); }
-  if (state.openSession) { els.sessionDetail.classList.remove('hidden'); els.sessionDetailHead.classList.remove('hidden'); } else { els.sessionDetail.classList.add('hidden'); els.sessionDetailHead.classList.add('hidden'); }
   const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
   const { fixedUnavailable, detailUnavailable } = periodContentAvailability();
-  const periodHeld = fixedUnavailable || detailUnavailable;
-  const messageKey = periodHeld && !PERIOD_INDEPENDENT_VIEWS.has(state.breakdown)
-    ? fixedPeriodMessageKey(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : '') : '';
-  // An open session detail has no ghost of its own, so it keeps the message.
-  state.periodLoadingReason = PERIOD_LOADING_KEYS.has(messageKey) && !state.openSession ? t(messageKey) : '';
+  // A first pull has totals but no list. Don't substitute model rows for
+  // sessions or projects. A refresh can keep showing its same-source list.
+  const waitingForList = allTimeSessionsNeeded() && state.stats.snapshot && !allTimeSessions.loaded();
+  // Keep the selection while TOTAL loads, without showing the previous period's detail.
+  const showSessionDetail = state.openSession && !waitingForList;
+  els.sessionDetail.classList.toggle('hidden', !showSessionDetail);
+  els.sessionDetailHead.classList.toggle('hidden', !showSessionDetail);
+  const periodHeld = fixedUnavailable || detailUnavailable || waitingForList;
+  let messageKey = '';
+  if (waitingForList) {
+    const loading = allTimeSessions.loading();
+    messageKey = state.breakdown === 'session'
+      ? (loading ? 'periodRange.sessionLoading' : 'periodRange.sessionUnavailable')
+      : (loading ? 'periodRange.projectLoading' : 'periodRange.projectUnavailable');
+  } else if (periodHeld && !PERIOD_INDEPENDENT_VIEWS.has(state.breakdown)) {
+    messageKey = fixedPeriodMessageKey(state.fixedPeriodSnapshot, detailUnavailable ? state.breakdown : '');
+  }
+  state.periodLoadingReason = PERIOD_LOADING_KEYS.has(messageKey) && !showSessionDetail ? t(messageKey) : '';
   // A cold start's first scan may not have reached this window yet, with no
   // earlier reading to stand in for it: its zero is not known to be no usage.
   const totalUnknown = fixedUnavailable || state.stats.pendingPeriods?.includes(state.period) === true;
@@ -9091,7 +8840,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.subscriptionsPanel?.classList.add('hidden');
     els.serviceStatusPanel?.classList.remove('hidden');
     renderServiceStatus();
-  } else if (state.openSession) {
+  } else if (showSessionDetail) {
     // session-detail view replaces the breakdown list; keep both the list and
     // limits hidden so a periodic re-render doesn't surface them over the detail.
     els.limitsPanel.classList.add('hidden');
@@ -9136,18 +8885,19 @@ function renderAppContent({ fromSearch = false } = {}) {
     }
     const projectStats = state.breakdown === 'project' && state.period === 'allTime'
       ? readAllTimeProjects(state.stats, state.settings) : state.stats;
-    const rows = projectStats === state.stats ? rowsForPeriod(period) : projectRowsForPeriod(projectStats.periods.allTime, projectStats);
-    state.sessionRowsCache = state.breakdown === 'session'
-      ? { stats: state.stats, period: state.period, rows }
-      : null;
     let incompleteHint = '';
     if (state.breakdown === 'project' && projectRowsApi.projectBreakdownIncomplete(projectStats, state.period)) {
       incompleteHint = 'projects.incomplete';
     } else if (state.breakdown === 'session' && sessionBreakdownIncomplete()) {
       incompleteHint = 'sessions.incomplete';
     }
-    renderRows(rows, { incompleteHint, fromSearch });
-    if (state.breakdown === 'session') scheduleSessionStatusRepaint(period, incompleteHint);
+    if (state.breakdown === 'session') {
+      renderSessionList(period, { incompleteHint, fromSearch });
+    } else {
+      const rows = projectStats === state.stats ? rowsForPeriod(period) : projectRowsForPeriod(projectStats.periods.allTime, projectStats);
+      if (state.breakdown === 'model' && isBreakdownSearchOpen()) cacheSearchRows(rows);
+      renderRows(rows, { incompleteHint, fromSearch });
+    }
   }
   
   renderFloatingBubbleContent();
@@ -9376,9 +9126,8 @@ function setBreakdown(breakdown, options = {}) {
   }
   state.homeReturnVisible = options.fromHome === true && state.breakdown === 'home' && next !== 'home';
   state.breakdown = next;
-  state.sessionSearchOpen = false;
-  state.sessionSearchQuery = '';
-  sessionSearchComposing = false;
+  resetSessionSearch();
+  state.searchRowsCache = null;
   syncPluginLimitsDemand();
   state.sessionPage = 0;
   state.rowSignature = '';
@@ -12005,15 +11754,17 @@ function applyPreferenceOrder(kind, order) {
   if (!list) return;
   const attr = preferenceItemAttribute(kind);
   const rowsById = new Map(preferenceRows(kind).map((row) => [row.dataset[attr], row]));
-  // Grouped lists keep their ordered rows above the collapsed group.
-  const tail = list.querySelector(':scope > .settings-list-group-toggle, :scope > .settings-list-group');
+  // The first paint after drop must keep fixed controls below the sortable rows.
+  const tail = kind === 'homeModule'
+    ? document.getElementById('homeSettingsFooter')
+    : list.querySelector(':scope > .settings-list-group-toggle, :scope > .settings-list-group');
   for (const id of order || []) {
     const row = rowsById.get(id);
     if (!row) continue;
     list.insertBefore(row, tail);
     const companionId = kind === 'homeModule' ? HOME_MODULE_SUBGROUPS[id]?.[1] : '';
     const companion = companionId ? document.getElementById(companionId) : null;
-    if (companion) list.appendChild(companion);
+    if (companion) list.insertBefore(companion, tail);
   }
 }
 
@@ -12716,6 +12467,7 @@ function renderHomeSettingsList() {
   // Home is monochrome by default; this brings back each provider's colour.
   // The row is not a <label>, so a click on its reset button does not toggle it.
   const vendorColors = document.createElement('div');
+  vendorColors.id = 'homeSettingsFooter';
   vendorColors.className = 'checkbox-label settings-item';
   const vendorColorsText = document.createElement('span');
   vendorColorsText.className = 'settings-item-text';
@@ -16172,6 +15924,9 @@ async function init() {
 // An open session follows a period change when the new period lists sessions,
 // re-reading its detail for the new period (and range); otherwise it closes.
 function followOpenSessionToPeriod() {
+  // The first TOTAL pull supplies the destination group and transcript cost.
+  // Keep the existing selection until that pull lands, unless the user leaves.
+  if (state.period === 'allTime' && state.stats?.snapshot && !allTimeSessions.loaded()) return;
   if (state.openSession && fixedPeriodRangesApi.supportsBreakdown(state.period, 'session', {
     native: Boolean(currentNativeRangeSnapshot())
   })) {
@@ -16335,13 +16090,10 @@ els.pinButton.addEventListener('click', (event) => {
 });
 initFooterActionDisclosure();
 els.settingsButton.addEventListener('click', (event) => {
-  if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
   els.settingsPanel.classList.toggle('hidden');
   const settingsOpen = isSettingsPanelOpen();
-  // Settings is an overlay over a surface that keeps rendering behind it, so
-  // closing it needs no catch-up repaint. Only the panel's own DOM has to be
-  // caught up when it opens, because its renderers idle while it is closed.
   if (settingsOpen) {
+    if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
     hideHomeTrendTooltip();
     resetMainViewSettings();
     syncSettingsForm();
@@ -16357,6 +16109,15 @@ els.settingsButton.addEventListener('click', (event) => {
   els.shell.classList.toggle('settings-open', settingsOpen);
   syncPluginLimitsDemand();
   if (!settingsOpen && event.detail > 0) els.settingsButton.blur();
+  if (!settingsOpen && mainPluginContentRestoreBreakdown !== null) {
+    // Recompose against the latest native DOM without rebuilding the page or
+    // changing the navigation popover. A close with no redraw keeps its mounts.
+    const renderedBreakdown = mainPluginContentRestoreBreakdown;
+    mainPluginContentRestoreBreakdown = null;
+    // A Settings change can pick a new breakdown before its first native render.
+    if (renderedBreakdown === state.breakdown) renderMainPluginContent();
+    renderNavigationPluginContent();
+  }
   els.shell.style.transform = 'translateZ(0)';
   requestAnimationFrame(() => { els.shell.style.transform = ''; });
   ensureServiceStatusTicker();
@@ -16591,30 +16352,19 @@ els.subscriptionAddToggle?.addEventListener('click', () => {
   }
   closeSubscriptionEditor();
 });
-els.subscriptionOrphanAdopt?.addEventListener('click', async () => {
+async function decideOrphanedSubscriptions(action) {
+  if (state.subscriptionOrphanHub == null) return;
   try {
-    applySubscriptionSettings(await window.tokenMonitor.adoptOrphanedSubscriptions());
-    state.subscriptionSyncError = '';
-  } catch (error) {
-    // The records stay set aside on failure — they are only cleared once the
-    // shared list has actually accepted them.
-    state.subscriptionSyncError = subscriptionWriteErrorKey(error);
-    try { applySubscriptionSettings(await window.tokenMonitor.getSettings()); } catch (_) {}
-  }
-  renderSubscriptionSettings();
-});
-els.subscriptionOrphanDiscard?.addEventListener('click', async () => {
-  try {
-    applySubscriptionSettings(await window.tokenMonitor.discardOrphanedSubscriptions());
-    // A discard that worked resolves whatever the failed adopt was complaining
-    // about; leaving the message up would describe a state that is over.
+    applySubscriptionSettings(await action(state.subscriptionOrphanHub));
     state.subscriptionSyncError = '';
   } catch (error) {
     state.subscriptionSyncError = subscriptionWriteErrorKey(error);
     try { applySubscriptionSettings(await window.tokenMonitor.getSettings()); } catch (_) {}
   }
   renderSubscriptionSettings();
-});
+}
+els.subscriptionOrphanAdopt?.addEventListener('click', () => decideOrphanedSubscriptions(window.tokenMonitor.adoptOrphanedSubscriptions));
+els.subscriptionOrphanDiscard?.addEventListener('click', () => decideOrphanedSubscriptions(window.tokenMonitor.discardOrphanedSubscriptions));
 els.subscriptionScopeTabs?.addEventListener('click', (event) => {
   const tab = event.target.closest('.tab[data-scope]');
   if (!tab || tab.dataset.scope === state.subscriptionsHeroScope) return;
@@ -16738,7 +16488,7 @@ document.getElementById('fullUsageScanButton')?.addEventListener('click', async 
   status.textContent = '';
   try {
     const result = await window.tokenMonitor.scanFullUsage();
-    translate(status, `settings.fullScan.${result}`);
+    if (result !== 'done') translate(status, `settings.fullScan.${result}`);
   } catch (error) {
     console.log(`[refresh] full scan failed: ${error.message}`);
     translate(status, 'settings.fullScan.failed');
@@ -16932,47 +16682,10 @@ els.sessionSortToggle.addEventListener('click', () => {
   els.breakdown.scrollTop = 0;
   render();
 });
-els.sessionSearchToggle?.addEventListener('click', () => {
-  const open = !state.sessionSearchOpen;
-  setSessionSearchOpen(open, { focus: open });
-  render({ fromSearch: true });
-});
-let sessionSearchComposing = false;
-els.sessionSearchInput?.addEventListener('compositionstart', () => {
-  sessionSearchComposing = true;
-});
-els.sessionSearchInput?.addEventListener('compositionend', () => {
-  sessionSearchComposing = false;
-  if (state.sessionSearchOpen) updateSessionSearchQuery(els.sessionSearchInput.value);
-});
-els.sessionSearchInput?.addEventListener('input', (event) => {
-  if (!state.sessionSearchOpen || sessionSearchComposing || event.isComposing) return;
-  updateSessionSearchQuery(els.sessionSearchInput.value);
-});
-els.sessionSearchInput?.addEventListener('search', () => {
-  if (state.sessionSearchOpen && !sessionSearchComposing) updateSessionSearchQuery(els.sessionSearchInput.value);
-});
-els.sessionSearchClear?.addEventListener('click', () => {
-  updateSessionSearchQuery('');
-  els.sessionSearchInput?.focus({ preventScroll: true });
-});
-els.sessionSearchInput?.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (sessionSearchQuery()) {
-    updateSessionSearchQuery('');
-    els.sessionSearchInput?.focus({ preventScroll: true });
-    return;
-  }
-  setSessionSearchOpen(false);
-  render({ fromSearch: true });
-  els.sessionSearchToggle?.focus({ preventScroll: true });
-});
-els.sessionToolFilterItems.addEventListener('scroll', updateSessionToolScrollButtons, { passive: true });
-els.sessionToolPrevious.addEventListener('click', () => scrollSessionTools(-1));
-els.sessionToolNext.addEventListener('click', () => scrollSessionTools(1));
-new ResizeObserver(updateSessionToolScrollButtons).observe(els.sessionToolFilterItems);
+els.sessionToolFilterItems.addEventListener('scroll', sessionToolFilter.updateScrollButtons, { passive: true });
+els.sessionToolPrevious.addEventListener('click', () => sessionToolFilter.scroll(-1, prefersReducedMotion()));
+els.sessionToolNext.addEventListener('click', () => sessionToolFilter.scroll(1, prefersReducedMotion()));
+new ResizeObserver(sessionToolFilter.updateScrollButtons).observe(els.sessionToolFilterItems);
 
 els.toolIconsInput.addEventListener('change', async () => {
   state.settings.showToolIcons = els.toolIconsInput.checked;
@@ -17381,6 +17094,9 @@ els.showTrayProviderBadgeInput.addEventListener('change', () => {
 els.windowToggleShortcutValue?.addEventListener('click', startWindowShortcutRecording);
 els.windowToggleShortcutClearButton?.addEventListener('click', () => setWindowToggleShortcut('').catch(() => {}));
 els.startAtLoginInput?.addEventListener('change', () => saveSettings({ startAtLogin: els.startAtLoginInput.checked }));
+els.replayOnboardingButton?.addEventListener('click', () => {
+  void window.tokenMonitor.replayOnboarding?.();
+});
 els.automaticAppUpdatesInput?.addEventListener('change', () => saveSettings({ automaticAppUpdates: els.automaticAppUpdatesInput.checked }));
 els.proxyUrlInput?.addEventListener('input', () => markNetworkProxyDraft('proxyUrl'));
 els.proxyUrlInput?.addEventListener('change', () => saveNetworkProxySetting('proxyUrl'));
@@ -17693,11 +17409,10 @@ const statsRenderScheduler = statsRenderSchedulerApi.createStatsRenderScheduler(
   isHidden: isRendererWindowHidden,
   render: renderStatsUpdate
 });
-// Pulled once up front, then only while TOTAL sessions/projects show it.
+// Only TOTAL sessions and projects need the full history.
 // Settings' archived count is counted in main (requestArchivedSessionCount), and
 // bot identity arrives in a compact snapshot projection; neither needs the list.
 function allTimeSessionsNeeded() {
-  if (!allTimeSessions.loaded()) return true;
   return state.period === 'allTime' && (state.breakdown === 'session' || state.breakdown === 'project');
 }
 const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
@@ -17709,8 +17424,12 @@ const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
   projectionKey: () => state.settings?.sessionTitlesEnabled !== false,
   onLoaded: () => {
     if (state.stats) replaceDerivedStats(sessionStatsForDisplay(allTimeSessions.attach(state.stats)));
+    if (state.breakdown === 'session' && state.period === 'allTime' && state.openSession && state.openSession.period !== state.period) {
+      followOpenSessionToPeriod();
+    }
     statsRenderScheduler.request();
   },
+  onUnavailable: () => statsRenderScheduler.request(),
   onError: (error) => console.log(`[stats] all-time sessions failed: ${error?.message || error}`)
 });
 function handleWindowVisibilityChange() {
@@ -19156,7 +18875,7 @@ async function deliverTrayProviderIcons(showBadge = state.settings?.showTrayProv
   // Drop absent built-in bitmaps so main can use its fallback until a fresh
   // mark arrives, even if it changes providers while the renderer is hidden.
   const cleared = Object.fromEntries([...trayIconProviderIds].map((id) => [id, null]));
-  await window.tokenMonitor.setTrayIcons({ ...cleared, ...icons });
+  await window.tokenMonitor.setTrayIcons({ ...cleared, ...icons }, !showBadge);
   if (!trayProviderIconDeliveryGuard.isCurrent(deliveryId)) return;
   trayProviderIconsRequested.clear();
   for (const id of [...Object.keys(icons), ...failed]) trayProviderIconsRequested.add(id);

@@ -1,5 +1,5 @@
 'use strict';
-// Execute the actual Home render pipeline with the actual content compositor.
+// Execute the main composition pipeline and native Home renderer.
 // The DOM double records disconnections/focus loss, not browser scroll layout.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,6 +16,13 @@ function extract(name) {
   const node = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
   assert.ok(node, name); return source.slice(node.start, node.end);
 }
+const settingsClick = ast.body.find(node => {
+  const call = node.expression;
+  return call?.callee?.object?.property?.name === 'settingsButton'
+    && call.callee.property?.name === 'addEventListener' && call.arguments[0]?.value === 'click';
+});
+assert.ok(settingsClick, 'settings button handler');
+
 function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-module-body', standaloneRefs = []) {
   const instances = new Map(), trace = [], mutations = [];
   const standalone = new Map();
@@ -70,13 +77,16 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
   } };
   document.body = document.createElement('body');
   const home = document.createElement('main'); document.body.append(home);
+  const roots = Object.fromEntries(['breakdown', 'limitsPanel', 'sessionDetail', 'trendsPanel',
+    'subscriptionsPanel', 'serviceStatusPanel', 'viewSwitcher'].map(name => [name, document.createElement('section')]));
+  document.body.append(...Object.values(roots));
   const originalQuery = home.querySelectorAll.bind(home);
   home.querySelectorAll = selector => selector === '.home-module-tool > .home-module-body'
     ? originalQuery('.home-module-tool').map(module => module.querySelector('.home-module-body'))
     : originalQuery(selector);
   const descriptor = { ref: 'fixture/cards', revision: 'one', targets: ['main.home.content'], selector, mode };
-  let views = mode === 'native' ? [] : [descriptor];
-  const composition = create({ document, getViews: () => views, selection: () => descriptor.ref,
+  const catalog = { id: 'fixture', status: 'active', views: mode === 'native' ? [] : [descriptor] };
+  const composition = create({ document, getViews: () => activeViews(), selection: () => descriptor.ref,
     host: {
       mount(node, _descriptor, context) {
         container = node; latest = context;
@@ -93,15 +103,25 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
   t.after(() => composition.dispose());
   const state = { stats: { periods: { today: { totalTokens: 100, clients: { codex: 100 } },
     month: { totalTokens: 200, clients: { codex: 200 } } } }, period: 'today', settings: {},
-    breakdown: 'home', floatingBubble: { collapsed: false } };
+    breakdown: 'home', floatingBubble: { collapsed: false }, pluginCatalog: { plugins: [catalog] } };
+  // Use the renderer's catalog filter so the eligibility cases exercise its actual policy.
+  const assignment = ast.body.find(node => node.expression?.left?.name === 'pluginContent');
+  const getViews = assignment.expression.right.consequent.arguments[0].properties.find(node => node.key.name === 'getViews').value;
+  const activeViews = vm.runInNewContext(source.slice(getViews.start, getViews.end), { state });
   let context, modules = ['tool', 'model', 'trends'];
+  let nativeRenders = 0;
+  const shell = document.createElement('div');
+  const settingsPanel = document.createElement('section');
+  const settingsButton = document.createElement('button');
+  settingsPanel.classList.add('hidden');
   const navigations = [];
-  context = vm.createContext({ document, state, els: { homePanel: home }, pluginContent: composition,
+  context = vm.createContext({ document, state, els: { ...roots, homePanel: home, shell, settingsPanel, settingsButton },
+    pluginContent: composition, mainPluginContentRestoreBreakdown: null,
     pluginViewHost: { refreshContext() {}, mount(node, ref) {
       const control = document.createElement('input'); control.value = ref + ' draft'; node.append(control);
       standalone.set(ref, { node, control });
     } }, homeSessionRenderPending: false,
-    sessionTooltipShouldHoldRender: () => false, hideHomeActivityTooltip() {}, updateHomeActivity() {}, homeLimitMotion: { capture() {}, animate() {} },
+    sessionTooltipShouldHoldRender: () => false, hideHomeActivityTooltip() {}, hideHomeTrendTooltip() {}, updateHomeActivity() {}, homeLimitMotion: { capture() {}, animate() {} },
     rendererDom: require('../../src/electron/renderer/domReconcile').create({ nodesFor: node => composition.nodesFor(node) }),
     homeModuleIds: () => modules, loadHomeHistory() {}, HOME_PERIOD_MODULE_TITLES: {}, HOME_USAGE_MODULE_TITLES: {},
     homeModulePreferencesApi: { homeModuleCount: () => 5, isPluginModuleId: placements.isHomeToken },
@@ -121,15 +141,28 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
       });
       body.append(scroller); return module;
     },
-    renderAppContent() { context.renderHome(); },
-    visibleStatsSurface: () => 'main', openViewFromTray() {}, isSettingsPanelOpen: () => false,
-    isRendererWindowHidden: () => false
+    renderAppContent() {
+      nativeRenders++;
+      context.renderNavigationPluginContent();
+      if (state.breakdown === 'home') context.renderHome();
+    },
+    setViewSwitcherOpen(open) { state.viewSwitcherOpen = open; },
+    visibleStatsSurface: () => 'main', openViewFromTray() {},
+    isSettingsPanelOpen: () => !settingsPanel.classList.contains('hidden'),
+    isRendererWindowHidden: () => false, requestAnimationFrame() {},
+    syncPluginLimitsDemand() {}, resetMainViewSettings() {}, syncSettingsForm() {},
+    resetSettingsListSearch() {}, stopWindowShortcutRecording() {}, ensureServiceStatusTicker() {},
+    syncContentForm: null, syncModeSelect: null, displaySettings: null, appearanceColorPicker: { close() {} }
   });
-  vm.runInContext(['homeModuleShell', 'homeNearBlackColor', 'homeVendorColorsEnabled', 'homeVendorRevealColor', 'homeListMarkColor', 'homeSplitRow', 'renderHomeToolModule', 'renderHomePluginModule', 'renderHome', 'render'].map(extract).join('\n'), context);
-  return { render: () => context.render(), home, state, document, trace, mutations, navigations, standalone,
+  vm.runInContext(['homeModuleShell', 'homeNearBlackColor', 'homeVendorColorsEnabled', 'homeVendorRevealColor', 'homeListMarkColor', 'homeSplitRow',
+    'renderHomeToolModule', 'renderHomePluginModule', 'renderHome', 'render', 'isMainPluginContentVisible',
+    'renderMainPluginContent', 'renderNavigationPluginContent'].map(extract).join('\n'), context);
+  vm.runInContext(source.slice(settingsClick.start, settingsClick.end), context);
+  return { render: () => context.render(), toggleSettings: () => settingsButton.fire('click', { detail: 0 }),
+    home, roots, state, catalog, document, trace, mutations, navigations, standalone,
     get input() { return input; }, get container() { return container; }, get mounts() { return mounts; },
-    get disposals() { return disposals; }, get latest() { return latest; },
-    set ready(value) { ready = value; }, set views(value) { views = value; },
+    get disposals() { return disposals; }, get nativeRenders() { return nativeRenders; }, get latest() { return latest; },
+    set ready(value) { ready = value; }, set views(value) { catalog.views = value; },
     set modules(value) { modules = value; }
   };
 }
@@ -267,4 +300,163 @@ test('native Home rows and their focused names survive consecutive usage pushes'
     assert.equal(f.document.activeElement, name);
     assert.match(row.textContent, new RegExp(String(tokens)));
   }
+});
+
+test('closing Settings restores Home content against the latest native render', t => {
+  const f = fixture(t, 'decorate');
+  f.render();
+  const native = f.home.querySelector('.home-module-tool');
+  f.toggleSettings();
+  f.state.stats = { periods: { today: { totalTokens: 175, clients: { codex: 175 } } } };
+  f.render();
+  assert.equal(f.disposals, 1);
+  assert.equal(f.container.isConnected, false);
+  native.focus();
+  f.home.scrollTop = 80;
+  const renders = f.nativeRenders;
+
+  f.toggleSettings();
+  assert.equal(f.container.isConnected, true);
+  assert.equal(f.mounts, 2);
+  assert.equal(f.latest.stats, f.state.stats);
+  assert.equal(f.latest.native, native.querySelector('.home-module-body'));
+  assert.equal(f.nativeRenders, renders);
+  assert.equal(f.home.scrollTop, 80);
+  assert.equal(f.document.activeElement, native);
+  native.fire('click');
+  assert.deepEqual(f.navigations, ['tool']);
+
+  f.render();
+  assert.equal(f.mounts, 2);
+});
+
+test('closing Settings without a Home redraw retains the existing extension', t => {
+  const f = fixture(t, 'decorate');
+  f.render();
+  const container = f.container;
+  f.toggleSettings();
+  f.toggleSettings();
+  assert.equal(f.container, container);
+  assert.equal(f.mounts, 1);
+  assert.equal(f.disposals, 0);
+  assert.equal(f.nativeRenders, 1);
+});
+
+for (const reason of ['no extensions', 'disabled', 'untrusted', 'uninstalled', 'another view']) {
+  test(`closing Settings does not restore Home content with ${reason}`, t => {
+    const f = fixture(t, reason === 'no extensions' ? 'native' : 'decorate');
+    f.render();
+    f.toggleSettings();
+    f.render();
+    if (reason === 'disabled' || reason === 'untrusted') f.catalog.status = reason;
+    if (reason === 'uninstalled') f.state.pluginCatalog.plugins = [];
+    if (reason === 'another view') f.state.breakdown = 'model';
+    const renders = f.nativeRenders;
+    const latest = f.latest;
+    f.toggleSettings();
+    assert.equal(f.mounts, reason === 'no extensions' ? 0 : 1);
+    assert.equal(f.latest, latest);
+    assert.equal(f.nativeRenders, renders);
+  });
+}
+
+function extension(id, target, selector) {
+  return { ref: `fixture/${id}`, revision: 'one', targets: [`main.${target}.content`], mode: 'append', selector };
+}
+
+for (const [view, root, detail] of [
+  ['model', 'breakdown'], ['tool', 'breakdown'], ['device', 'breakdown'], ['project', 'breakdown'],
+  ['session', 'breakdown'], ['session', 'sessionDetail', { kind: 'session' }], ['limits', 'limitsPanel'],
+  ['trends', 'trendsPanel'], ['subscriptions', 'subscriptionsPanel'], ['status', 'serviceStatusPanel']
+]) test(`closing Settings restores ${view}${detail ? ' detail' : ''} content on the existing native root`, t => {
+  const f = fixture(t, 'native');
+  f.state.breakdown = view;
+  f.state.openSession = detail;
+  f.views = [extension('page', view)];
+  f.render();
+  assert.equal(f.latest.native, f.roots[root]);
+  f.toggleSettings();
+  for (const totalTokens of [125, 175]) {
+    f.state.stats = { periods: { today: { totalTokens } } };
+    f.render();
+  }
+  assert.equal(f.disposals, 1);
+  assert.equal(f.container.isConnected, false);
+  const renders = f.nativeRenders;
+  const native = f.roots[root];
+  native.scrollTop = 80;
+  native.focus();
+  f.toggleSettings();
+  assert.equal(f.mounts, 2);
+  assert.equal(f.latest.native, native);
+  assert.equal(f.latest.stats, f.state.stats);
+  assert.equal(f.latest.session, detail);
+  assert.equal(f.nativeRenders, renders);
+  assert.equal(native.scrollTop, 80);
+  assert.equal(f.document.activeElement, native);
+  f.render();
+  assert.equal(f.mounts, 2);
+});
+
+for (const view of ['home', 'model', 'plugin:fixture/page']) {
+  test(`navigation content returns on ${view} without disturbing the switcher`, t => {
+    const f = fixture(t, 'native');
+    f.state.breakdown = view;
+    f.views = [extension('nav', 'navigation', '.view-switcher-label')];
+    const label = f.document.createElement('button');
+    label.className = 'view-switcher-label';
+    f.roots.viewSwitcher.append(label);
+    f.render();
+    const original = f.container;
+    f.toggleSettings();
+    f.toggleSettings();
+    assert.equal(f.container, original);
+    assert.equal(f.mounts, 1);
+    assert.equal(f.disposals, 0);
+    assert.equal(f.nativeRenders, 1);
+
+    f.toggleSettings();
+    f.render();
+    assert.equal(original.isConnected, false);
+    label.focus();
+    f.state.viewSwitcherOpen = true;
+    f.toggleSettings();
+    assert.equal(f.mounts, 2);
+    assert.equal(f.disposals, 1);
+    assert.equal(f.nativeRenders, 2);
+    assert.equal(f.latest.native, label);
+    assert.equal(f.container.isConnected, true);
+    assert.equal(f.document.activeElement, label);
+    assert.equal(f.state.viewSwitcherOpen, true);
+  });
+}
+
+test('a view change under Settings only restores the rendered destination and navigation', t => {
+  const f = fixture(t, 'native');
+  f.views = [extension('home', 'home'), extension('models', 'model'), extension('nav', 'navigation')];
+  f.render();
+  f.toggleSettings();
+  f.state.breakdown = 'model';
+  f.render();
+  assert.equal(f.disposals, 2);
+  f.toggleSettings();
+  assert.equal(f.mounts, 4);
+  assert.deepEqual(f.document.body.querySelectorAll('.plugin-content').map(node => node.dataset.pluginTarget).sort(),
+    ['main.model.content', 'main.navigation.content']);
+  assert.equal(f.nativeRenders, 2);
+});
+
+test('a view selected before its native redraw does not compose against the previous page', t => {
+  const f = fixture(t, 'native');
+  f.state.breakdown = 'model';
+  f.views = [extension('models', 'model'), extension('tools', 'tool'), extension('nav', 'navigation')];
+  f.render();
+  f.toggleSettings();
+  f.render();
+  f.state.breakdown = 'tool';
+  f.toggleSettings();
+  assert.equal(f.mounts, 3, 'only navigation restores immediately');
+  f.render();
+  assert.equal(f.mounts, 4, 'the destination composes after its native redraw');
+  assert.equal(f.latest.target, 'main.tool.content');
 });

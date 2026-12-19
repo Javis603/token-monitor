@@ -1,6 +1,8 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+
+ipcRenderer.on('window:mainHibernated', () => webFrame.clearCache());
 
 contextBridge.exposeInMainWorld('limitsHistory', {
   platform: process.platform,

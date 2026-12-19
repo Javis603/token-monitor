@@ -440,6 +440,13 @@
     }
   }
   applyVendorColors(modelColors);
+
+  // A limits provider is the vendor's product, so it takes the vendor colour
+  // even where a client of the same id paints its usage rows with its own
+  // artwork colour (Gemini CLI's near-black mark against the Gemini app).
+  function limitProviderBrandColor(id) {
+    return modelColors[id] || clientColors[id] || clientColors.default;
+  }
   // Kept distinct from every named vendor colour in the table — sharing a hex with a real
   // vendor (as '#cc7c5e'/'#49a3b0' used to, colliding with claude/codex) makes an
   // unrelated unrecognized model look like it belongs to that vendor.
@@ -709,7 +716,7 @@
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
-    applyVendorColors, modelColors, clientColors, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
+    applyVendorColors, modelColors, clientColors, limitProviderBrandColor, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };
 });

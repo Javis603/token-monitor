@@ -11,6 +11,14 @@ const { classifyClientSyncDetailCode } = require('../../clientHealth');
 const { normalizeClientsCsv } = require('../../clientTracking');
 const cursorAuth = require('./auth');
 
+function legacyWarningsOnly(error) {
+  // The CLI joins account warnings with "; " and uses the same separator
+  // inside each legacy warning. Keep that suffix attached to its message.
+  return error.split(/; (?!kept Billing V2 usage)/).every(message =>
+    /^(?:[^;]+: )?Cursor legacy usage [^;]+; kept Billing V2 usage$/.test(message)
+  );
+}
+
 // See createAntigravitySelfSync for why the throttle is injected rather than
 // created here. Both self-syncs drive the one collector-owned instance; its
 // state is per client, so this is about that object's lifetime, not a budget
@@ -26,13 +34,21 @@ function createCursorSelfSync({ selfSyncThrottle }) {
     options.signal?.addEventListener('abort', cancelAttempt, { once: true });
     if (options.signal?.aborted) cancelAttempt();
     try {
-      await cursorAuth.runCursorSync({
+      const result = await cursorAuth.runCursorSync({
+        discover: true,
+        onCursorLoginChanged: options.onCursorLoginChanged,
+        backfill: options.backfill === true,
         signal: options.signal,
         timeoutMs: options.timeoutMs ?? (options.explicit === true
           ? cursorAuth.CURSOR_EXPLICIT_SYNC_TIMEOUT_MS : cursorAuth.CURSOR_BACKGROUND_SYNC_TIMEOUT_MS),
         terminationOptions: options.terminationOptions,
         onTerminationUnconfirmed: options.onTerminationUnconfirmed
       });
+      // Tokscale reports success if any account synced. Only legacy API
+      // warnings that explicitly retain V2 usage can safely end a backfill.
+      if (options.backfill && result?.synced && result.error && !legacyWarningsOnly(result.error)) {
+        options.onBackfillPending?.();
+      }
       selfSyncThrottle.completeAttempt('cursor', attempt, false);
     } catch (err) {
       if (options.signal?.aborted) {
