@@ -136,7 +136,9 @@ test('several surfaces share a sample, rankings are on demand and publication re
   assert.equal(requests[0].redirect,'error');
   monitor.close();
 });
-test('changing sharing consent keeps local history, samples in flight and clears its own failure',async()=>{
+test('changing sharing consent keeps local history, samples in flight and clears its own failure',async t=>{
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
   const config={deviceId:data.deviceId,share:true,url:'https://example.invalid',secret:'test'};
   let release=()=>{}, slow=false;
   const monitor=createMonitor(()=>({...config}),async()=>new Response('',{status:503}),
@@ -146,7 +148,7 @@ test('changing sharing consent keeps local history, samples in flight and clears
   for (let i=0;i<5;i++) await new Promise(resolve=>setImmediate(resolve));
   const before=await monitor.snapshot();
   assert.equal(before.failed,true,'the PUT failed');
-  await new Promise(resolve=>setTimeout(resolve,900));
+  now+=1000; // The next snapshot takes a new sample.
   slow=true;
   const pending=monitor.snapshot();
   await new Promise(resolve=>setImmediate(resolve));

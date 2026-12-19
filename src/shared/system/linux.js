@@ -60,16 +60,19 @@ function linux() {
         try { target = fs.readlinkSync('/proc/'+id+'/fd/'+fd); } catch { continue; }
         if (!target.startsWith('/dev/dri/')) continue;
         const info = parseDrmFdinfo(read('/proc/'+id+'/fdinfo/'+fd));
-        if (!info || seen.has(info.client)) continue;
-        seen.add(info.client);
+        if (!info) continue;
+        // A non-PCI adapter has no drm-pdev; its device node identifies it.
+        const adapter = info.device || target, client = info.device ? info.client : target+info.client;
+        if (seen.has(client)) continue;
+        seen.add(client);
         for (const [name, engine] of info.engines) {
-          const key = info.client+'/'+name, before = clients.get(key);
+          const key = client+'/'+name, before = clients.get(key);
           const busy = engineBusy(engine, before, now-(before?.at ?? now));
           // A counter may dip briefly (drm-usage-stats); keep the larger
           // baseline until it catches up rather than count work twice.
           next.set(key, before && busy === undefined ? before : {...engine, at:now});
           // Engines of the same class on different adapters stay separate.
-          const engineKey = info.device+'/'+name;
+          const engineKey = adapter+'/'+name;
           if (busy !== undefined) engines.set(engineKey, (engines.get(engineKey) || 0)+busy);
           else pending = true;
         }
