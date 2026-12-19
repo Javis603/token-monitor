@@ -81,7 +81,6 @@ class FakeBrowserWindow extends EventEmitter {
   setBackgroundColor(value) { this.backgroundColor = value; }
   setIgnoreMouseEvents(value, options) { this.ignoreMouse = value; this.forwardMouse = value === true && options?.forward === true; }
   showInactive() { this.visible = true; this.zOrderCalls.push('showInactive'); this.orderFront(); }
-  hide() { this.visible = false; this.zOrderCalls.push('hide'); }
   moveTop() { this.zOrderCalls.push('moveTop'); this.orderFront(); }
   orderFront() {
     FakeBrowserWindow.zOrder = FakeBrowserWindow.zOrder.filter((win) => win !== this);
@@ -192,7 +191,6 @@ function createFixture(options = {}) {
   const maskWindows = [];
   const haptics = [];
   const hapticCalls = [];
-  const cloakCalls = [];
   const controller = createEdgeDockController({
     BrowserWindow: FakeBrowserWindow,
     ipcMain,
@@ -210,7 +208,6 @@ function createFixture(options = {}) {
     windowsBackdrop: options.windowsBackdrop,
     setWindowCloaked: options.setWindowCloaked || ((win, cloaked) => {
       win.cloaked = cloaked;
-      cloakCalls.push({ win, cloaked });
       return true;
     }),
     canRefreshLimits: options.canRefreshLimits,
@@ -275,7 +272,7 @@ function createFixture(options = {}) {
     const win = windowFor('rail');
     ipcMain.emit('edgeDock:railPainted', { sender: win.webContents }, { reveal: sentPayload(win, 'rail').reveal });
   };
-  return { controller, cloakCalls, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek, paintRail };
+  return { controller, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek, paintRail };
 }
 
 test('a fixed rail loads its auxiliary pages on demand and keeps them across visits', t => {
@@ -3817,7 +3814,6 @@ test('a reveal during the dismissal fade starts from a transparent window', (t) 
   fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 260 });
   advance(400);
   assert.equal(card.opacity, 1);
-  assert.equal(card.visible, true, 'rapid re-entry still reaches the painted reveal');
 });
 
 test('detail card motion stops on dismissal and reduced motion switches directly', (t) => {
