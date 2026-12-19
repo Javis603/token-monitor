@@ -136,6 +136,19 @@ test('several surfaces share a sample, rankings are on demand and publication re
   assert.equal(requests[0].redirect,'error');
   monitor.close();
 });
+test('changing sharing consent keeps local history and its generation',async()=>{
+  const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
+  const monitor=createMonitor(()=>({...config}),async()=>Response.json({ok:true}),
+    ()=>({sample(){return {...data};},rank(){return {};},stopRanking(){},close(){}}));
+  const before=await monitor.snapshot();
+  config.share=true;
+  const after=await monitor.snapshot();
+  assert.equal(after.generation,before.generation);
+  assert.equal(after.share,true);
+  assert.equal(after.history.length,before.history.length);
+  assert.ok(after.history.length>0);
+  monitor.close();
+});
 test('publication starts when a saved consent becomes active without a preference change',async t=>{
   t.mock.timers.enable({apis:['setInterval']});
   const requests=[];

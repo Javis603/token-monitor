@@ -37,11 +37,16 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   const pending = new Set();
   function context() {
     const c = config();
-    if (!active || c.url !== active.url || c.secret !== active.secret || c.deviceId !== active.deviceId || c.share !== active.share) {
+    if (!active || c.url !== active.url || c.secret !== active.secret || c.deviceId !== active.deviceId) {
       active = c;
       generation++;
       remote = []; history = []; failures.clear();
       lastGet = lastPut = lastSample = -Infinity;
+      unwatched = false;
+    } else if (c.share !== active.share) {
+      // Consent covers publication only; local history and fleet readings stay.
+      active = c;
+      lastPut = -Infinity;
       unwatched = false;
     }
     return active;
