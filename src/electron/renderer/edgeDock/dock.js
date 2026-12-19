@@ -32,7 +32,7 @@ const subscriptionTextApi = window.TokenMonitorSubscriptionText;
 const { limitFillPercent, limitModeSuffix } = window.TokenMonitorLimitDisplayMode;
 const codexAccountControlApi = window.TokenMonitorCodexAccountControl;
 const { activateOnPress } = window.TokenMonitorPressActivation;
-const { clientColors, modelColor, modelVendorFor } = window.TokenMonitorUsageCharts;
+const { clientColors, limitProviderBrandColor, modelColor, modelVendorFor } = window.TokenMonitorUsageCharts;
 const { UNATTRIBUTED_KEY } = window.TokenMonitorUsageAttributionRows;
 const { LIMIT_PROVIDER_IDS, LIMIT_PROVIDER_LABELS } = window.TokenMonitorLimitProviders;
 const { CLIENT_LABELS } = window.TokenMonitorClientCatalog;
@@ -294,7 +294,7 @@ function limitProviderColor(id) {
   const module = pluginQuotaMetadata(id);
   if (module) return pluginViewsApi.presentationColor(module.presentation, clientColors);
   if (id === 'factory') return clientColors.droid;
-  return clientColors[id] || clientColors.default;
+  return limitProviderBrandColor(id);
 }
 
 function providerLabel(id) {

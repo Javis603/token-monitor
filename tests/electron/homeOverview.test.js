@@ -483,6 +483,7 @@ for (const { name, settings, mode = 'local', expected, pending } of [
         settings: () => settings
       }),
       clientColors: {},
+      modelColors: {},
       hiddenHomeLimitProviderSet: () => new Set(),
       homeModuleShell,
       document: { createElement: fakeElement },
@@ -708,7 +709,7 @@ test('Home keeps both MiniMax readings named and in their own units', () => {
       homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
       desktopLimitProviders: () => [{ id: 'minimax', label: 'Minimax' }], desktopLimitRecords: () => providers,
       LIMIT_PROVIDERS: [{ id: 'minimax', label: 'Minimax' }],
-      clientColors: {}, enabledLimitProviderSet: () => new Set(['minimax']), hiddenHomeLimitProviderSet: () => new Set(),
+      clientColors: {}, modelColors: {}, enabledLimitProviderSet: () => new Set(['minimax']), hiddenHomeLimitProviderSet: () => new Set(),
       limitProviderOrderApi, limitWindowsView: view, limitProviderPresentationApi: presentation,
       limitUsageItemsApi: require('../../src/shared/limits/usageItems'),
       limitAccountTitle: (...args) => view.limitAccountTitle(...args),
