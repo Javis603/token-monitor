@@ -74,7 +74,7 @@ test('compact currency supports explicit display precision without changing auto
   );
   assert.equal(
     formatCompactCurrencyFromUsd(0.0049, 'USD', 'western', 'en', { fractionDigits: 'auto' }),
-    '< $0.01'
+    '$0.00'
   );
   assert.equal(
     formatCompactCurrencyFromUsd(0.0049, 'USD', 'western', 'en', {

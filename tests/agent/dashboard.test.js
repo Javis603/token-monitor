@@ -88,7 +88,7 @@ test('marks and bars follow vendor identity when rankings change, with terminal 
 test('home ordering, unclassified remainder and small API estimates match desktop display rules', () => {
   const usage = summarize({ today: { totalTokens: 3000, costUsd: 0.0042, clients: { codex: 1250, claude: 1250 } } });
   const screen = frame({ usage });
-  assert.match(screen, /< \$0\.01/);
+  assert.match(screen, /\$0\.00\b/);
   assert.match(screen, /Claude.*42%[\s\S]*Codex.*42%[\s\S]*Unclassified.*17%/);
   assert.equal(usage[0].tools.reduce((sum, tool) => sum + tool.tokens, 0), 3000);
 });

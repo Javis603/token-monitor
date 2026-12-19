@@ -599,7 +599,7 @@ test('cost items preserve legacy output and support compact per-item decimal cho
       source: {}
     }]
   }, { periods: { today: { costUsd: 0.0049 } } }, { currency: 'USD' });
-  assert.equal(legacySmall.items[0].text, '< $0.01');
+  assert.equal(legacySmall.items[0].text, '$0.00');
 
   const compact = createTrayLayoutItem('cost', { idFactory: () => 'compact-cost' });
   assert.equal(compact.costDecimals, 'auto');
@@ -610,7 +610,7 @@ test('cost items preserve legacy output and support compact per-item decimal cho
     { ...oldItem, id: 'missing-precision' },
     { ...compact, id: 'fixed-precision', costDecimals: 4 }
   ] }, smallStats, { currency: 'HKD' });
-  assert.deepEqual(small.items.map(item => item.text), ['< HK$0.01', 'HK$0.00', 'HK$0.0049']);
+  assert.deepEqual(small.items.map(item => item.text), ['HK$0.00', 'HK$0.00', 'HK$0.0049']);
   compact.period = 'allTime';
   const full = { ...compact, id: 'full-cost', costFormat: 'full', costDecimals: 0 };
   const info = createTrayLayoutItem('doubleInfo', { idFactory: () => 'cost-info' });

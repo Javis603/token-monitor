@@ -77,21 +77,21 @@
     return CURRENCY_RATES[normalizeCurrency(currency)].fractionDigits;
   }
 
-  function formatCurrencyFromUsd(value, currency = 'USD', fractionDigits) {
-    const code = normalizeCurrency(currency);
-    const usd = Number(value || 0);
-    const amount = convertUsd(value, code);
-    // Check the cent boundary before convertUsd rounds to six places.
-    return formatAmount(amount, code, fractionDigits, usd > 0 && usd < 0.01 / activeRates[code]);
+  const twoDecimalAmount = new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+
+  function formatCurrencyFromUsd(value, currency = 'USD') {
+    return formatCurrencyAmount(convertUsd(value, currency), currency);
   }
 
   function formatCurrencyAmount(amount, currency = 'USD', fractionDigits) {
-    return formatAmount(amount, normalizeCurrency(currency), fractionDigits, amount > 0 && amount < 0.01);
-  }
-
-  function formatAmount(amount, code, fractionDigits, belowOneCent) {
+    const code = normalizeCurrency(currency);
     const { symbol, fractionDigits: defaultDigits } = CURRENCY_RATES[code];
-    if (fractionDigits == null && defaultDigits === 2 && belowOneCent) return `< ${symbol}0.01`;
+    if (fractionDigits == null && defaultDigits === 2 && Number.isFinite(amount)) {
+      return `${symbol}${twoDecimalAmount.format(amount)}`;
+    }
     const digits = fractionDigits ?? defaultDigits;
     const rounded = amount.toFixed(digits);
     const grouped = rounded.replace(/^-?\d+(?=\.|$)/, integer =>

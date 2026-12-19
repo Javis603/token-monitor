@@ -28,7 +28,7 @@
 
     // Use the full currency label below the compact unit threshold.
     if (options.compact === false || !Number.isFinite(amount) || Math.abs(amount) < threshold) {
-      return currencyApi.formatCurrencyFromUsd(value, code, fractionDigits);
+      return currencyApi.formatCurrencyAmount(amount, code, fractionDigits);
     }
 
     const symbol = currencyApi.CURRENCY_RATES[code].symbol;

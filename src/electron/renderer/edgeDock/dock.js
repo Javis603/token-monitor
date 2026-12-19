@@ -1084,7 +1084,6 @@ function formatRailCost(value, unpricedTokens) {
   if (unpricedTokens > 0) return '—';
   const code = currencyApi.normalizeCurrency(appearance().currency);
   const amount = Math.abs(currencyApi.convertUsd(value, code));
-  if (value > 0 && amount <= 0.01) return currencyApi.formatCurrencyFromUsd(value, code);
   if (amount >= 10_000) {
     return compactMoneyApi.formatCompactCurrencyFromUsd(
       Math.abs(value), code, appearance().compactTokenUnits, state.locale
@@ -1092,6 +1091,7 @@ function formatRailCost(value, unpricedTokens) {
   }
   const symbol = currencyApi.CURRENCY_RATES[code].symbol;
   const digits = Math.min(currencyApi.currencyFractionDigits(code), amount >= 100 ? 0 : amount >= 10 ? 1 : 2);
+  if (digits === 2) return currencyApi.formatCurrencyAmount(amount, code);
   return `${symbol}${amount.toFixed(digits)}`;
 }
 

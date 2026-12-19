@@ -878,7 +878,7 @@ function renderLegend(model, daily) {
       const soloCls = state.soloKey === r.key ? ' is-solo' : (state.soloKey && state.soloKey !== r.key ? ' is-dimmed' : '');
       return `<div class="dash-legend-row${soloCls}" data-legend-key="${escapeHtml(r.key)}" tabindex="0" role="button">`
         + `<span class="dash-legend-name"><span class="dash-legend-swatch" data-c="${colorFor(r.key)}"></span>${escapeHtml(r.key)}</span>`
-        + `<span class="dash-legend-val">${escapeHtml(state.trendMetric === 'cost' ? formatCost(r.value) : formatCompact(r.value))}</span>`
+        + `<span class="dash-legend-val">${state.trendMetric === 'cost' ? formatCost(r.value) : formatCompact(r.value)}</span>`
         + `<span class="dash-legend-pct">${(r.value / grand * 100).toFixed(1)}%</span>`
         + `</div>`;
     }).join('');

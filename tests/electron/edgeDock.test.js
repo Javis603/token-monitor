@@ -74,9 +74,10 @@ test('rail cost respects whole-currency precision and preserves catalogue prefix
   const compactMoney = require('../../src/shared/compactMoney');
   currency.configureRates(null);
   for (const [code, value, expected] of [
-    ['HKD', 0, 'HK$0.00'], ['HKD', 0.0049 / 7.8, '< HK$0.01'],
-    ['HKD', 0.0099999 / 7.8, '< HK$0.01'], ['HKD', 0.01 / 7.8, 'HK$0.01'],
-    ['HKD', 0.45 / 7.8, 'HK$0.45'], ['USD', 0.0000001, '< $0.01'],
+    ['HKD', 0, 'HK$0.00'], ['HKD', 0.0049 / 7.8, 'HK$0.00'],
+    ['HKD', 0.005 / 7.8, 'HK$0.01'], ['HKD', 0.008 / 7.8, 'HK$0.01'],
+    ['HKD', 0.015 / 7.8, 'HK$0.02'], ['HKD', 0.01 / 7.8, 'HK$0.01'],
+    ['HKD', 0.45 / 7.8, 'HK$0.45'], ['USD', 0.0000001, '$0.00'],
     ['JPY', 0.00001, 'JP¥0'], ['KRW', 0.000001, '₩0'],
     ['JPY', 0.1, 'JP¥16'], ['KRW', 0.01, '₩14'], ['CHF', 10, 'CHF 8.20'],
     ['USD', 0.1, '$0.10'], ['HKD', 10, 'HK$78.0'],

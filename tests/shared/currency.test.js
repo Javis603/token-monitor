@@ -58,10 +58,14 @@ test('groups rounded whole digits without moving currency symbols or changing pr
   assert.equal(formatCurrencyFromUsd(0, 'JPY'), 'JP¥0');
 });
 
-test('default two-decimal labels mark only positive amounts below one cent', () => {
+test('default two-decimal labels round to the nearest cent', () => {
   assert.equal(formatCurrencyAmount(0, 'HKD'), 'HK$0.00');
   assert.equal(formatCurrencyAmount(0.45, 'HKD'), 'HK$0.45');
-  assert.equal(formatCurrencyAmount(0.0099999, 'HKD'), '< HK$0.01');
+  assert.equal(formatCurrencyAmount(0.0049, 'HKD'), 'HK$0.00');
+  assert.equal(formatCurrencyAmount(0.005, 'HKD'), 'HK$0.01');
+  assert.equal(formatCurrencyAmount(0.008, 'HKD'), 'HK$0.01');
+  assert.equal(formatCurrencyAmount(0.015, 'HKD'), 'HK$0.02');
+  assert.equal(formatCurrencyAmount(1.005, 'HKD'), 'HK$1.01');
   assert.equal(formatCurrencyAmount(0.01, 'HKD'), 'HK$0.01');
   assert.equal(formatCurrencyAmount(-0.0049, 'HKD'), 'HK$-0.00');
   assert.equal(formatCurrencyAmount(-0.0099, 'HKD'), 'HK$-0.01');
@@ -70,14 +74,13 @@ test('default two-decimal labels mark only positive amounts below one cent', () 
   assert.equal(formatCurrencyAmount(0.0049, 'JPY'), 'JP¥0');
 });
 
-test('converted costs check the cent boundary before six-place conversion rounding', () => {
-  assert.equal(convertUsd(0.0099999), 0.01);
-  assert.equal(convertUsd(0.0000001), 0);
-  assert.equal(formatCurrencyFromUsd(0.0099999), '< $0.01');
-  assert.equal(formatCurrencyFromUsd(0.0000001), '< $0.01');
-  assert.equal(formatCurrencyFromUsd(0.01), '$0.01');
-  assert.equal(formatCurrencyFromUsd(0.0099999 / 7.8, 'HKD'), '< HK$0.01');
-  assert.equal(formatCurrencyFromUsd(0.01 / 7.8, 'HKD'), 'HK$0.01');
+test('converted costs round display cents without changing conversion precision', () => {
+  for (const [code, symbol, rate] of [['USD', '$', 1], ['HKD', 'HK$', 7.8]]) {
+    for (const [amount, expected] of [[0.0049, '0.00'], [0.005, '0.01'], [0.008, '0.01'], [0.01, '0.01'], [0.45, '0.45']]) {
+      assert.equal(convertUsd(amount / rate, code), amount);
+      assert.equal(formatCurrencyFromUsd(amount / rate, code), symbol + expected);
+    }
+  }
 });
 
 test('recorded amounts use whole yen and won and two decimals for other currencies', () => {

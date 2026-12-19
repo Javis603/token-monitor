@@ -526,18 +526,18 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         }
     }
 
-    func testUsageCostChecksTheCentBoundaryBeforeRounding() {
+    func testUsageCostRoundsConvertedAmountsToTheNearestCent() {
         for (code, symbol, rate) in [("HKD", "HK$", 7.8), ("USD", "$", 1.0)] {
             let presentation = WidgetPresentation(
                 currencyCode: code, currencySymbol: symbol, currencyRate: rate,
                 numberStyle: "compact", compactTokenUnits: "western",
                 showCost: true, locale: "zh-TW", theme: "system"
             )
-            let cent = 0.01 / rate
             for (usd, expected) in [
-                (0, "\(symbol)0.00"), (0.0049 / rate, "< \(symbol)0.01"),
-                (0.0000001 / rate, "< \(symbol)0.01"), (cent.nextDown, "< \(symbol)0.01"),
-                (cent, "\(symbol)0.01"), (0.45 / rate, "\(symbol)0.45"),
+                (0, "\(symbol)0.00"), (0.0049 / rate, "\(symbol)0.00"),
+                (0.005 / rate, "\(symbol)0.01"), (0.008 / rate, "\(symbol)0.01"),
+                (0.015 / rate, "\(symbol)0.02"), (0.01 / rate, "\(symbol)0.01"),
+                (0.45 / rate, "\(symbol)0.45"),
                 (-0.0099 / rate, "\(symbol)-0.01")
             ] {
                 XCTAssertEqual(WidgetFormat.cost(usd, presentation: presentation), expected, code)
