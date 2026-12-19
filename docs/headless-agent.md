@@ -27,7 +27,9 @@ You can keep using `npm run tm`, `npm run agent` and `npm run hub` with the chec
 
 Run `tm setup` and select **Hub** for a standalone server or **Agent + Hub** if this machine also collects usage. In combined mode, keep the local device ID and the local Agent’s title-sharing choice. At **Allow devices to sync session titles?**, match the old Hub’s setting.
 
-Before starting `tm`, check the port and access settings under **Hub connection** in `tm settings`. Both **This machine only** options bind to `127.0.0.1`. **Other devices** listens on all IPv4 interfaces. Remote Agents need the original shared secret.
+Before starting `tm`, check the port and access settings under **Hub connection** in `tm settings`. Both **This machine only** options save `127.0.0.1`. **Other devices** saves `0.0.0.0`. Remote Agents need the original shared secret.
+
+`TOKEN_MONITOR_HOST` overrides the saved address. With a shared secret, `TOKEN_MONITOR_HOST=0.0.0.0` makes the Hub listen on all IPv4 interfaces even if you selected **This machine only with a shared secret**. [Check for overrides before using SSH](#connect-a-desktop-widget-over-ssh).
 
 - **Specific network address** · For a standalone Hub bound to one network interface, set `TOKEN_MONITOR_HOST` to the original address on every start. **Agent + Hub** requires a loopback or wildcard address.
 - **Local Hub with a shared secret** · Choose **This machine only with a shared secret** to save the original secret in plain text in `cli-config.json`. To supply `TOKEN_MONITOR_SECRET` on every start instead, choose **This machine only**, which clears the saved secret.
@@ -47,7 +49,9 @@ Run **one collector at a time** per user environment. Quit the desktop app befor
 
 ### Connect a desktop widget over SSH
 
-If you run T3 Code or another AI tool on a remote server, run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only with a shared secret**, keep port `17321`, set a secret and start `tm`. Check for environment overrides, especially `TOKEN_MONITOR_HOST` and `TOKEN_MONITOR_SECRET`.
+If you run T3 Code or another AI tool on a remote server, run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only with a shared secret**, keep port `17321` and set a secret.
+
+To use these saved settings, leave `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` unset in the server process's environment. An empty `TOKEN_MONITOR_SECRET` disables authentication. Start `tm` and check that the Hub dashboard shows `127.0.0.1:17321`.
 
 On the desktop, replace `dev-host` with your SSH destination and keep this command running:
 
