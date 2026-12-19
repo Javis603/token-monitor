@@ -20,7 +20,7 @@ Track tokens, estimated API costs and available usage limits for Claude Code, Co
 
 Install [Node.js](https://nodejs.org/en/download) 22.22.0 or later. On each Agent machine, quit the desktop widget and stop any running Agent or Agent service.
 
-Switching from **Agent** to **Agent + Hub**? Note your collection choices before setup and reselect them under **Agent features** in advanced settings. The roles have separate settings, so history and session archiving may turn back on.
+Switching from **Agent** to **Agent + Hub**? The first combined setup starts with your saved tools and collection settings. Choose title sharing separately for the new Hub. The two roles keep separate settings after setup.
 
 Reusing a Hub database? [Check title sync before starting](https://github.com/Javis603/token-monitor/blob/main/docs/headless-agent.md#switching-from-a-git-checkout). Starting with sync off removes stored titles.
 

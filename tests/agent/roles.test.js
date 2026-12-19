@@ -43,6 +43,61 @@ function profileEnv(t) {
   return { TOKEN_MONITOR_SHARED_DIR: dir };
 }
 
+test('editing the port of an authenticated loopback Hub keeps its secret by default', async t => {
+  const env = profileEnv(t);
+  const hub = { host: '127.0.0.1', port: 17321, secret: 'saved' };
+  saveSettings(path.join(env.TOKEN_MONITOR_SHARED_DIR, 'cli-config.json'), { role: 'hub', hub });
+  const ui = prompts('network', '17322', 'save');
+  ui.password = () => '';
+  const select = ui.select;
+  ui.select = prompt => prompt.message === 'Who can connect?' ? prompt.initialValue : select();
+  await editSettings(env, ui);
+  assert.deepEqual(readRole(env).hub, { ...hub, port: 17322 });
+});
+
+test('combined setup can require a secret on loopback without enabling network access', async t => {
+  const env = profileEnv(t);
+  const ui = prompts('both', '', 'local', 'default', false, false, false, true);
+  const select = ui.select;
+  ui.select = prompt => prompt.message === 'Who can connect?'
+    ? prompt.options.find(option => option.value === 'local-secret').value : select();
+  ui.password = ({ validate }) => {
+    assert.ok(validate('  '));
+    return ' shared ';
+  };
+  await configureRole(null, null, env, ui);
+  const saved = readRole(env);
+  assert.deepEqual(saved.hub, { host: '127.0.0.1', port: 17321, secret: 'shared', syncSessionTitles: false });
+
+  await editSettings(env, prompts('network', '127.0.0.1', '', 'exit'));
+  assert.deepEqual(readRole(env), saved);
+  await editSettings(env, prompts('network', '127.0.0.1', '', 'save'));
+  assert.equal(readRole(env).hub.secret, '');
+});
+
+test('first combined setup keeps Agent switches without copying its connection or title consent', async t => {
+  const env = profileEnv(t);
+  const features = { watch: false, limits: false, history: false, projects: false, sessionArchive: false, wslScan: true };
+  const remote = { deviceId: 'lab', hubUrl: 'https://example.org', secret: 'remote', syncSessionTitles: true,
+    clients: ['codex'], ...features };
+  saveSettings(settingsPath(env), remote);
+  const setup = previous => {
+    const ui = prompts('both', 'local-secret', '', 'local', '', 'custom');
+    ui.confirm = prompt => prompt.initialValue ?? true;
+    ui.multiselect = prompt => prompt.initialValues;
+    return configureRole(previous, readSettings(settingsPath(env)), env, ui);
+  };
+  await setup({ role: 'agent' });
+  const saved = readRole(env);
+  assert.deepEqual(saved.local, { clients: ['codex'], ...features, syncSessionTitles: false });
+  assert.equal(saved.hub.secret, 'local');
+  assert.deepEqual(readSettings(settingsPath(env)), { version: 1, ...remote });
+
+  await editSettings(env, prompts('history', 'save'));
+  await setup(readRole(env));
+  assert.deepEqual(readRole(env).local, { ...saved.local, history: true });
+});
+
 test('combined setup and edits isolate title permission, local consent and the remote Agent', async t => {
   const env = profileEnv(t);
   const remote = { deviceId: 'remote', hubUrl: 'https://example.org', secret: 'remote-secret', syncSessionTitles: true };
