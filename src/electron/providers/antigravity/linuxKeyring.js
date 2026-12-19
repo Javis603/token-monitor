@@ -27,7 +27,7 @@ function createLinuxKeyring(username) {
   const getService = secret.func('void *secret_service_get_sync(int, void *, _Out_ void **)');
   const getCollections = secret.func('void *secret_service_get_collections(void *)');
   const getDefault = secret.func('void *secret_collection_for_alias_sync(void *, const char *, int, void *, _Out_ void **)');
-  const search = secret.func('void *secret_collection_search_sync(void *, void *, void *, int, void *, _Out_ void **)');
+  const search = secret.func('void *secret_collection_search_sync(void *, int, void *, void *, _Out_ void **)');
   const getValue = secret.func('void *secret_item_get_secret(void *)');
   const text = secret.func('const char *secret_value_get_text(void *)');
   const freeValue = secret.func('void secret_value_unref(void *)');
@@ -79,7 +79,7 @@ function createLinuxKeyring(username) {
 
   return {
     read: () => withCollection(async (collection, attributes) => {
-      const matches = await call(search, collection, null, attributes, UNLOCK_AND_LOAD_SECRETS);
+      const matches = await call(search, collection, UNLOCK_AND_LOAD_SECRETS, attributes);
       if (!matches) return null;
       const value = getValue(koffi.decode(matches, listNode).data);
       try {
