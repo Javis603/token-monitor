@@ -17,7 +17,7 @@
   // Logical points inside the zoomed panel. The band shares the camera row on
   // an attached shell and becomes the first row of a capsule.
   const PANEL_METRICS = Object.freeze({ band: 34, pages: 176, gap: 6, bottom: 18, padding: 24 });
-  const PAGES = placements.NOTCH_BUILTIN_PAGES;
+  const PAGES = Object.freeze(['home', 'limits', 'sessions', 'breakdown']);
   // Plugin pages follow the fixed ones as `plugin:<pluginId>/<viewId>`.
   const PLUGIN_PAGE_PREFIX = 'plugin:';
   const LIMIT_COLUMNS = 3;
@@ -189,11 +189,11 @@
     }
     const pages = el('div', 'notch-pages');
     // The fixed pages first, then any plugin pages the user placed here.
-    let pageOrder = [...placements.DEFAULT_NOTCH_BUILTIN_PAGES];
+    let pageOrder = [...PAGES];
     const pageNodes = new Map();
     const tabButtons = new Map();
     const TAB_ICONS = {
-      home: 'home', limits: 'limits', sessions: 'session', breakdown: 'model', system: 'system'
+      home: 'home', limits: 'limits', sessions: 'session', breakdown: 'model'
     };
     const domId = (page) => encodeURIComponent(page);
     function pluginPageState(page) {
@@ -236,7 +236,7 @@
     // is removed, and the panel falls back to Home if it was showing.
     function syncPluginPages(refs, builtins, order) {
       const wanted = (Array.isArray(refs) && pluginHost ? refs : []).map((ref) => `${PLUGIN_PAGE_PREFIX}${ref}`);
-      const selectedBuiltins = placements.normalizeNotchBuiltinPages(builtins);
+      const selectedBuiltins = Array.isArray(builtins) ? PAGES.filter(page => builtins.includes(page)) : PAGES;
       const next = placements.orderNotchPages([...selectedBuiltins, ...wanted], order);
       if (next.join('|') === pageOrder.join('|')) return;
       dropGesture();
@@ -1305,13 +1305,6 @@
       pageNode.replaceChildren(head, columns);
     }
 
-    // The system monitor owns the page's readings and their once-a-second
-    // updates; the panel only mounts it while the page is visible.
-    function renderSystem(pageNode) {
-      const system = window.SystemMonitor;
-      pageNode.replaceChildren(...(system ? [system.meter('page')] : []));
-    }
-
     // ---- Shared ---------------------------------------------------------------
 
     function wave() {
@@ -1335,8 +1328,6 @@
       // Plugin content repaints itself in place; the page only needs mounting.
       if (page.startsWith(PLUGIN_PAGE_PREFIX)) return JSON.stringify([state.appearanceKey, state.locale, page]);
       if (page === 'sessions') return JSON.stringify([...base, cell('stat:sessions')?.sessions, status]);
-      // Readings repaint inside the page every second.
-      if (page === 'system') return JSON.stringify([state.appearanceKey, state.locale]);
       return JSON.stringify([...base, view.breakdownPeriod, cell(`stat:${view.breakdownPeriod}`)]);
     }
 
@@ -1358,7 +1349,6 @@
       else if (page === 'home') renderHome(next, nowMs);
       else if (page === 'limits') renderLimits(next, nowMs);
       else if (page === 'sessions') renderSessions(next, nowMs);
-      else if (page === 'system') renderSystem(next);
       else renderBreakdown(next, nowMs);
       if (!page.startsWith(PLUGIN_PAGE_PREFIX) && pluginContent?.hasTarget(`notch.${page}.content`)) {
         const native = el('div', 'plugin-native-content'); native.append(...next.childNodes); next.append(native);
@@ -1523,8 +1513,6 @@
       node.classList.remove('is-entering');
       view.scrub = null; view.monthDate = null;
       dropHiddenPages();
-      // A collapsed panel keeps its current page, but no reading is visible.
-      if (view.page === 'system') { dom.clear(pageNodes.get('system')); pageKeys.delete('system'); }
     }
     const fuelObserver = typeof window.ResizeObserver === 'function'
       ? new window.ResizeObserver(() => { fitHomeFuel(); fitLimitPlans(); }) : null;

@@ -185,8 +185,7 @@ function createWindowSettingsFixture({ platform = 'darwin', prefs = {} } = {}) {
     itemWith(reg('input', 'notchHapticInput')),
     itemWith(reg('input', 'notchSwipeGesturesInput')),
     itemWith(reg('select', 'notchSummaryModeInput')),
-    reg('div', 'notchComposerDetails'),
-    reg('div', 'notchSystemSummaryRow', 'settings-item')
+    reg('div', 'notchComposerDetails')
   );
   notchMore.append(notchMoreDetails);
   notchOptions.append(
@@ -334,7 +333,6 @@ test('surface header shows plain intro and dims cards while off, then switches t
   f.controller.open('notch');
   const notchPage = f.root.querySelector('#display-page-notch');
   const subblock = notchPage.querySelector('.display-settings-subblock');
-  assert.ok(subblock.querySelector('#notchSystemSummaryRow'), 'system readings follow the collapsed summary switch');
   assert.equal(subblock.hidden, false);
   f.inputs.notchSummaryInput.checked = false;
   f.controller.sync();

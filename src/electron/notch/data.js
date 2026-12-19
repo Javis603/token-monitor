@@ -8,7 +8,7 @@ const presentation = require('../renderer/edgeDock/presentation');
 const { notchWeek } = require('./panel');
 const { normalizeNotchPluginPages, normalizeNotchBuiltinPages, normalizeNotchPageOrder } = require('../../shared/plugins/placements');
 
-const { NOTCH_SUMMARY_MODES, notchSummaryMode, normalizeNotchSystemSummary } = require('./preferences.mts');
+const { NOTCH_SUMMARY_MODES, notchSummaryMode } = require('./preferences.mts');
 
 // Ordinary tray presets select canonical provider/account pairs before layout.
 // Custom layouts continue to use their own source selectors unchanged.
@@ -160,21 +160,7 @@ function automaticIdleLayout() {
   return { version: trayLayout.VERSION, items: [make('appIcon', 'notch-icon'), { ...make('tokens', 'notch-tokens'), period: 'today' }] };
 }
 
-// System readings are live in the Notch renderer, so the projection only
-// reserves their places after whatever the selected summary shows.
-function withSystemSummary(summary, settings) {
-  const metrics = normalizeNotchSystemSummary(settings.notchSystemSummary).split(',').filter(Boolean);
-  if (!metrics.length) return summary;
-  const items = metrics.map(metric => ({ type: 'system', id: `notch-system-${metric}`, metric, available: true }));
-  return summary ? { ...summary, items: [...summary.items, ...items] } : { version: trayLayout.VERSION, needsClock: false, items };
-}
-
 function buildNotchData(stats, cells, settings, options = {}) {
-  const data = buildNotchSummary(stats, cells, settings, options);
-  return settings.notchSummaryEnabled === false ? data : { ...data, summary: withSystemSummary(data.summary, settings) };
-}
-
-function buildNotchSummary(stats, cells, settings, options) {
   const panel = {
     week: notchWeek(stats, new Date(options.nowMs ?? Date.now()), settings.historyEnabled === false ? null : stats?.historyPreview),
     // Content arrives on the plugin channel; visibility and mixed order travel here.

@@ -20,14 +20,6 @@ export function normalizeNotchShape(value: unknown) {
   return value === 'notch' || value === 'pill' ? value : 'auto';
 }
 
-// System readings the collapsed summary can append, in display order.
-export const NOTCH_SYSTEM_SUMMARY_METRICS = Object.freeze(['cpu', 'ram', 'gpu']);
-
-export function normalizeNotchSystemSummary(value: unknown) {
-  const picked = new Set((Array.isArray(value) ? value : String(value ?? '').split(',')).map(item => String(item).trim()));
-  return NOTCH_SYSTEM_SUMMARY_METRICS.filter(metric => picked.has(metric)).join(',');
-}
-
 // Auto adapts to activity, sessions stays quiet between sessions, tray mirrors
 // the menu bar and custom uses the Notch's own layout.
 export function notchSummaryMode(settings: { notchSummaryMode?: unknown } = {}) {

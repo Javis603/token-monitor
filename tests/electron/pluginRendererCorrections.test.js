@@ -91,7 +91,7 @@ test('Notch choices exclude inactive plugins without removing native pages', () 
  const d=makeDoc(), container=d.createElement('div');d.body.append(container);
  req('src/electron/renderer/notch/pageSettings.js').render({document:d,container,settings:{},catalog,t,save:async()=>{},place:async()=>{},onError:e=>{throw e;}});
  const chips=container.querySelectorAll('.notch-page-chip');
- assert.equal(chips.length,7);assert.equal(chips.some(n=>n.dataset.page==='plugin:idle/main'),false);
+ assert.equal(chips.length,6);assert.equal(chips.some(n=>n.dataset.page==='plugin:idle/main'),false);
 });
 
 test('settings limit list leads plugin rows with their manifest mark, not an initial', () => {

@@ -18,6 +18,8 @@
   const host = window;
   /** @type {{systemRead(request:object): Promise<any>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
   const api = host.tokenMonitorEdgeDock || host.tokenMonitor;
+  // The Notch shares the Edge Dock page but has no system bridge.
+  if (!api?.systemRead) return;
   const pane = document.getElementById('systemPane');
   /** @param {string} key @returns {string} */
   const t = key => host.TokenMonitorI18n.translate(document.documentElement.lang,'system.'+key);
@@ -478,7 +480,7 @@
       if (focusPanel) previous.querySelector('.sm-focus')?.replaceWith(focusPanel);
     }
   }
-  // Home and the Notch page reuse their surface's own rows and meters; only
+  // Home reuses its own rows and meters; only
   // the readings change each second, so the markup is built once and updated.
   const usageKeys = ['sysCpu','sysRam','sysGpu'];
   const percentOf = (/** @type {string} */ key,/** @type {SystemReading} */ row) => key==='sysRam' ? row.ram/row.total*100 : row[metrics[key][1]];
@@ -525,7 +527,6 @@
     if (lineNode.getAttribute('d')!==line) { lineNode.setAttribute('d',line); areaNode.setAttribute('d',area); }
   }
   const usageValue = (/** @type {string} */ key,/** @type {SystemReading} */ row) => fmt(key==='sysRam' ? 'cpu' : metrics[key][1],percentOf(key,row));
-  const memoryDetail = (/** @type {SystemReading} */ row) => Number.isFinite(row.ram) && row.total ? (row.ram/2**30).toFixed(1)+' / '+Math.round(row.total/2**30)+' GiB' : '';
   // Each rate row names both directions with the same words on every surface.
   /** @type {[string,[string,string][]][]} */
   const rateRows = [['sysNet',[['rx','down'],['tx','up']]],['sysDisk',[['read','read'],['write','write']]]];
@@ -577,51 +578,11 @@
     }
     paintRates(node,row);
   }
-  // The Notch page follows the Limits page: three ruled columns, then a footer line.
-  /** @param {HTMLElement} node */
-  function pageParts(node) {
-    const columns = el('div','notch-system-columns');
-    for (const key of usageKeys) {
-      const column = el('section','notch-system-column');
-      column.dataset.key = key;
-      column.setAttribute('aria-label',label(key));
-      const head = el('div','notch-limit-head');
-      head.append(mark(key),el('span','notch-limit-name',label(key)));
-      const figure = el('div','notch-system-figure');
-      const value = el('span','notch-limit-value notch-system-value');
-      value.append(el('span','notch-system-number'),el('span','notch-limit-percent','%'));
-      figure.append(value,el('span','notch-limit-reset notch-system-detail'));
-      column.append(head,figure,spark('sm-spark notch-system-spark'));
-      columns.append(column);
-    }
-    const foot = el('div','notch-fuel notch-system-foot');
-    foot.append(...rates('notch-system-rate','notch-system-rate-label','notch-fuel-value'));
-    node.replaceChildren(columns,foot);
-  }
-  /** @param {HTMLElement} node @param {SystemReading} row */
-  function paintPage(node,row) {
-    if (!node.querySelector('.notch-system-columns') || node.dataset.lang!==document.documentElement.lang) {
-      pageParts(node);
-      node.dataset.lang=document.documentElement.lang;
-    }
-    for (const column of /** @type {NodeListOf<HTMLElement>} */ (node.querySelectorAll('.notch-system-column'))) {
-      const key = /** @type {string} */ (column.dataset.key), percent = percentOf(key,row);
-      setText(child(column,'.notch-system-number'),Number.isFinite(percent) ? String(Math.round(percent)) : '—');
-      setText(child(column,'.notch-system-detail'),key==='sysRam' ? memoryDetail(row) : '');
-      paintSpark(child(column,'.notch-system-spark'),key,row);
-    }
-    paintRates(node,row);
-  }
   /** @param {HTMLElement} node */
   function paintMeter(node) {
     const key = /** @type {string} */ (node.dataset.key), mode = node.getAttribute('mode');
     const row = snapshot.local;
     if (mode==='home') return paintHome(node,row);
-    if (mode==='page') return paintPage(node,row);
-    if (mode==='summary') {
-      setText(node,usageValue(key,row));
-      return;
-    }
     if (mode==='bubble') {
       if (key==='sysFleet') {
         const scroll = node.querySelector('.sm-fleet')?.scrollTop ?? 0;
@@ -652,8 +613,7 @@
     }
     setText(value,fmt(field,n,true));
   }
-  // Unselected Notch pages stay laid out at zero opacity.
-  const shown = (/** @type {HTMLElement} */ node) => node.checkVisibility() && !node.closest('.shell.settings-open, .notch-page:not(.is-selected)');
+  const shown = (/** @type {HTMLElement} */ node) => node.checkVisibility() && !node.closest('.shell.settings-open');
   function paint() {
     if (!snapshot) return;
     if (enabled) dashboardView();
@@ -664,7 +624,7 @@
     timer = undefined;
     if (busy || document.hidden || surfaceHidden) return;
     // A meter stays connected while its view is only CSS-hidden (Home behind
-    // another view, an unselected Notch page) or covered by Settings. It
+    // another view) or covered by Settings. It
     // creates no demand then, but is re-checked each second.
     const visible = [...meters].filter(shown);
     if ((!enabled || paused) && !visible.length) {
@@ -740,18 +700,7 @@
       meters.delete(this);
     }
   }
-  // A monochrome metric mark for rows and summaries that sit beside text.
-  /** @param {string} key */
-  function mark(key) {
-    const node = el('span','sm-mark');
-    node.append(icon(key,true));
-    return node;
-  }
-  /** @type {Record<string,string>} */
-  const summaryKeys = {cpu:'sysCpu',ram:'sysRam',gpu:'sysGpu'};
   host.SystemMonitor = {label,icon,
-    /** @param {string} metric */
-    mark(metric) { return mark(summaryKeys[metric] || metric); },
     /** @param {string} key @param {string} [id] */
     focus(key,id) {
       scope='all';
@@ -767,7 +716,6 @@
     visibility(hidden) { surfaceHidden=hidden; syncVisibility(); },
     /** @param {string} mode @param {string} [key] @param {(percent:number, color:string, mark:HTMLElement) => Node} [ringNode] */
     meter(mode,key='sysCpu',ringNode) {
-      key = summaryKeys[key] || key;
       const node = document.createElement('system-meter');
       node.setAttribute('mode',mode);
       node.dataset.domIsland = mode+'-'+key;

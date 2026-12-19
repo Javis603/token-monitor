@@ -4,7 +4,7 @@ import trayLayout from '../../shared/trayLayout.js';
 import geometry from '../edgeDock/geometry.js';
 import macBackdrop from '../macBackdropMode.js';
 import {
-  normalizeNotchHoverAction, normalizeNotchHoverDelay, normalizeNotchShape, normalizeNotchStyle, normalizeNotchSystemSummary, notchSummaryMode
+  normalizeNotchHoverAction, normalizeNotchHoverDelay, normalizeNotchShape, normalizeNotchStyle, notchSummaryMode
 } from '../notch/preferences.mts';
 import items from '../renderer/edgeDock/items.js';
 import windowsBackdrop from '../windowsBackdropMode.js';
@@ -44,7 +44,6 @@ export function normalizeNotchPreferences(current: NotchInput, patch: NotchInput
     notchRefreshEnabled: parseBoolean(patch.notchRefreshEnabled ?? current.notchRefreshEnabled, false),
     notchSummaryMode: notchSummaryMode({ notchSummaryMode: patch.notchSummaryMode ?? current.notchSummaryMode }),
     notchSummaryEnabled: parseBoolean(patch.notchSummaryEnabled ?? current.notchSummaryEnabled, true),
-    notchSystemSummary: normalizeNotchSystemSummary(patch.notchSystemSummary ?? current.notchSystemSummary),
     notchCustomLayout: trayLayout.normalizeTrayLayout(patch.notchCustomLayout ?? current.notchCustomLayout),
     notchDisplayId: geometry.normalizeEdgeDockDisplayId(patch.notchDisplayId ?? current.notchDisplayId)
   } satisfies Required<NotchInput>;

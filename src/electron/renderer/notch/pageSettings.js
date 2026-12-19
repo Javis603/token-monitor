@@ -5,11 +5,11 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorNotchPageSettings = api;
 })(typeof window !== 'undefined' ? window : null, (placements) => {
-  const builtin = placements.NOTCH_BUILTIN_PAGES;
+  const builtin = ['home', 'limits', 'sessions', 'breakdown'];
   // The same names the Notch tab row paints, so a chip reads like its tab.
-  const BUILTIN_ICONS = { home: 'home', limits: 'limits', sessions: 'session', breakdown: 'model', system: 'system' };
+  const BUILTIN_ICONS = { home: 'home', limits: 'limits', sessions: 'session', breakdown: 'model' };
   function entries(settings = {}, catalog, t) {
-    const chosen = Array.isArray(settings.notchBuiltinPages) ? settings.notchBuiltinPages : placements.DEFAULT_NOTCH_BUILTIN_PAGES;
+    const chosen = Array.isArray(settings.notchBuiltinPages) ? settings.notchBuiltinPages : builtin;
     const list = [
       ...builtin.map(id => ({ id, label: t(`notch.tab.${id}`), title: t(`notch.tab.${id}`),
         icon: { kind: 'builtin', name: BUILTIN_ICONS[id] }, checked: chosen.includes(id) })),

@@ -42,7 +42,7 @@
           ids: ['notchHoverActionLabel', 'notchHoverDelayRow', 'notchSummaryInput'],
           subblock: {
             toggleId: 'notchSummaryInput',
-            ids: ['notchSummaryModeInput', 'notchComposerDetails', 'notchSystemSummaryRow', 'notchHideSummaryInFullScreenInput']
+            ids: ['notchSummaryModeInput', 'notchComposerDetails', 'notchHideSummaryInFullScreenInput']
           }
         },
         {

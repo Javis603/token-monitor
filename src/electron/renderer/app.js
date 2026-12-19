@@ -487,7 +487,6 @@ Object.assign(els, {
   notchSummaryModeInput: document.getElementById('notchSummaryModeInput'),
   notchSummaryInput: document.getElementById('notchSummaryInput'),
   notchWarnColorsInput: document.getElementById('notchWarnColorsInput'),
-  notchSystemSummaryChoices: document.getElementById('notchSystemSummaryChoices'),
   notchComposer: document.getElementById('notchComposer'),
   notchComposerDetails: document.getElementById('notchComposerDetails'),
   notchItemsComposer: document.getElementById('notchItemsComposer'),
@@ -16872,7 +16871,6 @@ function syncDockControls() {
   syncNotchSummaryMode();
   if (els.notchSummaryInput) els.notchSummaryInput.checked = state.settings?.notchSummaryEnabled !== false;
   if (els.notchWarnColorsInput) els.notchWarnColorsInput.checked = state.settings?.notchWarnColors === true;
-  renderNotchSystemSummaryChoices();
   if (els.notchRunningIndicatorInput) els.notchRunningIndicatorInput.checked = state.settings?.notchRunningIndicatorEnabled === true;
   syncNotchCapabilities();
   if (els.notchProgressiveBlurInput) els.notchProgressiveBlurInput.checked = state.settings?.notchProgressiveBlur !== false;
@@ -16889,46 +16887,6 @@ function syncNotchSummaryMode() {
   const mode = state.settings?.notchSummaryMode || 'sessions';
   if (els.notchSummaryModeInput) els.notchSummaryModeInput.value = mode;
 }
-
-// Readings follow the Notch's own summary items, so they stay out of the
-// composer it shares with the menu bar.
-function renderNotchSystemSummaryChoices() {
-  const container = els.notchSystemSummaryChoices;
-  if (!container || !window.SystemMonitor) return;
-  if (!container.childElementCount) {
-    container.append(...['cpu', 'ram', 'gpu'].map((metric) => {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'notch-page-chip';
-      chip.dataset.metric = metric;
-      chip.append(window.SystemMonitor.mark(metric), document.createElement('span'));
-      return chip;
-    }));
-  }
-  const picked = notchSystemSummaryPicked();
-  const keys = { cpu: 'sysCpu', ram: 'sysRam', gpu: 'sysGpu' };
-  for (const chip of container.children) {
-    chip.setAttribute('aria-pressed', String(picked.includes(chip.dataset.metric)));
-    chip.lastElementChild.textContent = window.SystemMonitor.label(keys[chip.dataset.metric]);
-  }
-}
-
-// Rapid edits compose against submitted patches, so a settings push for an
-// earlier edit cannot undo a later one.
-function notchSystemSummaryPicked() {
-  return String(Object.assign({}, state.settings, ...pendingSettingsPatches).notchSystemSummary || '').split(',').filter(Boolean);
-}
-
-els.notchSystemSummaryChoices?.addEventListener('click', (event) => {
-  const metric = event.target.closest('button[data-metric]')?.dataset.metric;
-  if (!metric) return;
-  const picked = notchSystemSummaryPicked();
-  const next = picked.includes(metric) ? picked.filter((item) => item !== metric) : [...picked, metric];
-  const saved = saveSettings({ notchSystemSummary: next.join(',') });
-  renderNotchSystemSummaryChoices();
-  // saveSettings reports a failed write itself and restores the saved settings.
-  void saved.then(renderNotchSystemSummaryChoices, renderNotchSystemSummaryChoices);
-});
 
 function createDockItemsComposer(root, itemsKey) {
   return root && window.TokenMonitorEdgeDockComposer

@@ -105,9 +105,6 @@ system-meter .sm-tip { visibility:hidden; }
   #systemPane .sm-focus { grid-template-columns:minmax(0,1fr); }
 
 }
-/* A monochrome metric mark beside text, sized by its row. */
-.sm-mark { display:inline-grid; place-items:center; flex:none; width:14px; height:14px; }
-.sm-mark svg { width:100%; height:100%; }
 /* Home: three usage readings with a last-minute trace, then the two rate rows. */
 .home-module-system system-meter { display:grid; gap:10px; }
 .sm-home-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:14px; }
@@ -121,8 +118,6 @@ system-meter .sm-tip { visibility:hidden; }
 .sm-home-rate { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:14px; align-items:baseline; }
 .sm-rate { display:flex; justify-content:space-between; align-items:baseline; gap:6px; min-width:0; }
 .sm-rate-name { color:var(--readable-muted); font-size:0.625rem; white-space:nowrap; }
-/* Fixed digits so a changing reading cannot resize the collapsed Notch each second. */
-system-meter[mode=summary] { display:inline-block; min-width:3.2ch; text-align:right; }
 .edge-dock-card:has(system-meter) { overflow-y:auto; scrollbar-width:none; }
 .sm-peer .sm-between { gap:10px; min-width:0; }
 .sm-peer .sm-between b { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
