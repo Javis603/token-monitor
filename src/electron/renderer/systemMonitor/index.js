@@ -288,9 +288,9 @@
     const known = new Set(readings.keys());
     if (!compact) for (const m of machines) known.add(m.deviceId);
     const score=(/** @type {string} */ id)=>{
+      if (compare==='ai') return machines.find(m=>m.deviceId===id)?.liveTokPerSec ?? -1;
       const r=readings.get(id);
       if (!r) return -2;
-      if (compare==='ai') return machines.find(m=>m.deviceId===id)?.liveTokPerSec ?? -1;
       return compare==='ram'?r.ram/r.total:r[compare] ?? -1;
     };
     const ids=[...known];
@@ -446,7 +446,12 @@
       const previous = pane.querySelector('.sm-body');
       if (!previous) { pane.replaceChildren(header,body); return; }
       const oldName = pane.querySelector('.sm-heading');
-      if (oldName?.textContent!==name.textContent) oldName?.replaceWith(name);
+      if (oldName?.textContent!==name.textContent) {
+        // The session disclosure keeps keyboard focus across a new token rate.
+        const refocus = Boolean(oldName?.querySelector('summary:focus'));
+        oldName?.replaceWith(name);
+        if (refocus) name.querySelector('summary')?.focus();
+      }
       // Keep the toolbar and card buttons mounted across samples. Pointer and
       // keyboard activation must survive a new reading during a press.
       const oldCards = /** @type {NodeListOf<HTMLButtonElement>} */ (previous.querySelectorAll('button.sm-card'));
@@ -618,7 +623,12 @@
       return;
     }
     if (mode==='bubble') {
-      if (key==='sysFleet') node.replaceChildren(title(key),fleet(true));
+      if (key==='sysFleet') {
+        const scroll = node.querySelector('.sm-fleet')?.scrollTop ?? 0;
+        const list = fleet(true);
+        node.replaceChildren(title(key),list);
+        list.scrollTop = scroll;
+      }
       else node.replaceChildren(focus(key,row,node));
       return;
     }
@@ -687,7 +697,8 @@
         for (const [id,list] of histories) if (list[list.length-1].at<Date.now()-900000) histories.delete(id);
         if (!paused) paint();
       }
-    } catch { if (enabled) pane?.replaceChildren(el('p','sm-dim',t('unavailable'))); }
+    // A paused view keeps its toolbar, so Resume stays available.
+    } catch { if (enabled && !paused) pane?.replaceChildren(el('p','sm-dim',t('unavailable'))); }
     finally { busy=false; timer=setTimeout(refresh,1000); }
   }
   const controls = /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('input[data-monitor-pref]'));

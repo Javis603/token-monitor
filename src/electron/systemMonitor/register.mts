@@ -22,7 +22,9 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const widget = path.join(root,'index.html');
   const icons = processIcons(electron);
   const {decorate} = icons;
-  const sampler = samplerClient({onIdle: icons.clear});
+  // A sharing device must keep its worker, and so its CPU and rate baselines,
+  // between unwatched publications; a cold sampler has no CPU reading.
+  const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: icons.clear});
   // Apple sensors have their own worker; Windows and Linux read in the sampler's.
   const appleSensors = sensorReader();
   const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);

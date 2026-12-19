@@ -26,7 +26,7 @@ function parseDrmFdinfo(text) {
     else if (key.startsWith('drm-total-cycles-')) engine(key.slice(17)).total = Number(value);
     else if (key.startsWith('drm-cycles-')) engine(key.slice(11)).cycles = Number(value);
   }
-  return client && engines.size ? {client:device+'/'+client, engines} : undefined;
+  return client && engines.size ? {client:device+'/'+client, device, engines} : undefined;
 }
 /** @param {Engine} now @param {Engine|undefined} before @param {number} ms */
 function engineBusy(now, before, ms) {
@@ -68,7 +68,9 @@ function linux() {
           // A counter may dip briefly (drm-usage-stats); keep the larger
           // baseline until it catches up rather than count work twice.
           next.set(key, before && busy === undefined ? before : {...engine, at:now});
-          if (busy !== undefined) engines.set(name, (engines.get(name) || 0)+busy);
+          // Engines of the same class on different adapters stay separate.
+          const engineKey = info.device+'/'+name;
+          if (busy !== undefined) engines.set(engineKey, (engines.get(engineKey) || 0)+busy);
           else pending = true;
         }
       }
@@ -137,6 +139,7 @@ function linux() {
     }
     return rows;
   }
-  return { counters, processes, io };
+  // Ranking restarts from a fresh baseline, as the sampler's task rates do.
+  return { counters, processes, io, stopRanking() { clients = new Map(); } };
 }
 module.exports = { linux, parseDrmFdinfo, engineBusy };

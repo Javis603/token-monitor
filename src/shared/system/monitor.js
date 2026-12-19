@@ -9,6 +9,8 @@ const { createSampler } = require('./sampler');
 // The desktop runs its sampler in a worker, so each call may return a promise.
 /** @typedef {{sample():ReturnType<SyncSampler['sample']>|Promise<ReturnType<SyncSampler['sample']>>,
  *   rank():Ranking|Promise<Ranking>, stopRanking():void, close():void}} Sampler */
+// A Hub that reports no recent fleet reader receives readings this often.
+const UNWATCHED_PUBLISH_MS = 30000;
 /** @param {()=>Config} config @param {typeof fetch} transport @param {()=>Sampler} factory */
 function createMonitor(config, transport = fetch, factory = createSampler) {
   /** @type {Sampler|undefined} */
@@ -25,8 +27,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   let remote = [];
   let lastSample = -Infinity, lastRank = -Infinity, lastGet = -Infinity, lastPut = -Infinity;
   let ranking = false, fresh = false, generation = 0;
-  // A Hub that reports no recent fleet reader receives readings every 30 s
-  // instead of every 10 s. Hubs without the field keep the 10 s cadence.
+  // Hubs without the watched field keep the 10 s cadence.
   let unwatched = false;
   const failures = new Set();
   /** @type {NodeJS.Timeout|undefined} */
@@ -109,7 +110,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   }
   async function publish() {
     const c = context();
-    if (!c.share || !c.secret || !c.url || performance.now()-lastPut < (unwatched ? 29500 : 9500)) return;
+    if (!c.share || !c.secret || !c.url || performance.now()-lastPut < (unwatched ? UNWATCHED_PUBLISH_MS-500 : 9500)) return;
     lastPut = performance.now();
     const safe = reading(await sample(c));
     // Settings saved while sampling may have changed the Hub or device.
@@ -151,4 +152,4 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     close(){ clearInterval(timer); active = undefined; sampler?.close(); sampler = undefined; }
   };
 }
-module.exports = {createMonitor};
+module.exports = {createMonitor,UNWATCHED_PUBLISH_MS};
