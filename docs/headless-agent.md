@@ -49,6 +49,8 @@ Run **one collector at a time** per user environment. Quit the desktop app befor
 
 ### Connect a desktop widget over SSH
 
+Use this manual tunnel only on a trusted desktop. The widget uploads desktop usage and cannot verify that SSH still owns the local port. If SSH disconnects unexpectedly, another process listening there could receive the Hub secret and usage data before you quit the app.
+
 If you run T3 Code or another AI tool on a remote server, stop any standalone Agent and run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only with a shared secret**, keep port `17321` and set a secret.
 
 The first combined setup starts with the standalone Agent's saved tools and collection settings. Choose title sharing separately for the new Hub. Later runs of setup use the saved combined settings.
@@ -61,9 +63,9 @@ On the desktop, replace `dev-host` with your SSH destination and keep this comma
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17322:127.0.0.1:17321 dev-host
 ```
 
-In the widget, open **Settings → Multi-device Sync → Connect to a hub**. Enter `http://127.0.0.1:17322` and the same secret. The widget also sends the desktop's usage to the Hub.
+Once SSH has opened the local port, open **Settings → Multi-device Sync → Connect to a hub** in the widget. If another Hub is already configured, choose **Add Hub…** from the Hub menu. Enter `http://127.0.0.1:17322` in **Hub URL**, enter the same secret in **Secret**, then select **Save** to apply the connection.
 
-Quit the widget before stopping the tunnel. If SSH disconnects, quit the widget and reopen it only after SSH has successfully bound the local port again. Another process listening on that port could receive the secret and usage data.
+Start the tunnel before launching Token Monitor each time. Choose **Quit Token Monitor** before stopping SSH. On macOS, closing the window leaves sync running. If the tunnel drops, quit the app and leave it closed until SSH successfully reopens the port. If another process may have received the secret, change it on the Hub and update its clients before resuming sync.
 
 ## Requirements
 
