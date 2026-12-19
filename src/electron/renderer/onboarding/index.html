@@ -10,26 +10,21 @@
     <main id="onboardingStage" class="stage" data-step="0" data-material="frosted" data-polarity="dark">
       <header class="stage-topbar">
         <div class="lang-more-wrap">
-          <button id="langMoreButton" class="lang-trigger" type="button" aria-expanded="false" aria-haspopup="menu" aria-label="Language" data-i18n-aria-label="settings.language.label">
-            <svg class="lang-globe-icon" viewBox="0 0 16 16" aria-hidden="true">
-              <circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.2" />
-              <ellipse cx="8" cy="8" rx="2.6" ry="5.75" fill="none" stroke="currentColor" stroke-width="1.15" />
-              <path d="M2.6 6.2h10.8M2.6 9.8h10.8" fill="none" stroke="currentColor" stroke-width="1.1" />
-            </svg>
-            <span id="langMoreLabel">English</span>
-            <svg class="lang-chevron-icon" viewBox="0 0 10 10" aria-hidden="true">
-              <path d="M2.5 3.8 5 6.3l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </button>
-          <div id="langMoreMenu" class="lang-more-menu hidden" role="menu">
-            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="zh-TW"><span>繁體中文</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
-            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="zh-CN"><span>简体中文</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
-            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="en"><span>English</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
-            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="ja"><span>日本語</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
-            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="ko"><span>한국어</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
-            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="pt-BR"><span>Português</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
-            <button class="lang-menu-item" type="button" role="menuitemradio" aria-checked="false" data-lang="es"><span>Español</span><span class="lang-menu-check" aria-hidden="true">✓</span></button>
-          </div>
+          <svg class="lang-globe-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.2" />
+            <ellipse cx="8" cy="8" rx="2.6" ry="5.75" fill="none" stroke="currentColor" stroke-width="1.15" />
+            <path d="M2.6 6.2h10.8M2.6 9.8h10.8" fill="none" stroke="currentColor" stroke-width="1.1" />
+          </svg>
+          <select id="langSelect" aria-label="Language" data-i18n-aria-label="settings.language.label">
+            <option value="auto" data-i18n="settings.language.auto">Auto (system)</option>
+            <option value="zh-TW">繁體中文</option>
+            <option value="zh-CN">简体中文</option>
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="ko">한국어</option>
+            <option value="pt-BR">Português (Brasil)</option>
+            <option value="es">Español</option>
+          </select>
         </div>
       </header>
 
@@ -58,7 +53,7 @@
               <rect x="3.5" y="7.4" width="9" height="6.1" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.35" />
               <path d="M5.6 7.4V5.5a2.4 2.4 0 0 1 4.8 0v1.9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
             </svg>
-            <span data-i18n="onboarding.welcome.privacy">Local-first · Conversations stay on your device; credentials only authenticate provider requests</span>
+            <span data-i18n="onboarding.welcome.privacy">Local-first · Conversations stay on your device; credentials only go to services you connect</span>
           </div>
         </section>
 
@@ -557,9 +552,14 @@
                 <svg viewBox="0 0 16 16"><path d="M2.5 8.5h2.2l1.6-4.2 2.4 7.4 1.6-3.2h3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
               </span>
               <span class="toggle-pill-label" data-i18n="onboarding.look.collection">Collection</span>
-              <div id="collectionModeGroup" class="segmented-mini" role="radiogroup" aria-label="Collection" data-i18n-aria-label="onboarding.look.collection">
-                <button type="button" class="segmented-mini-btn" data-collection-mode="live" role="radio" aria-checked="true" data-i18n="onboarding.look.collectionLive">Live</button>
-                <button type="button" class="segmented-mini-btn" data-collection-mode="smart" role="radio" aria-checked="false" data-i18n="onboarding.look.collectionSmart">Smart 10m</button>
+              <div class="collection-menu-wrap">
+                <select id="collectionSelect" aria-label="Collection" data-i18n-aria-label="onboarding.look.collection">
+                  <option value="live" data-i18n="settings.collection.mode.live" data-select-description="settings.collection.mode.liveDesc">Live watch</option>
+                  <option value="smart" data-i18n="settings.collection.mode.smart" data-select-description="settings.collection.mode.smartDesc">Smart (10 minutes)</option>
+                  <option value="300000" data-i18n="settings.collection.interval.5m" data-select-description="settings.collection.mode.intervalDesc">Every 5 minutes</option>
+                  <option value="900000" data-i18n="settings.collection.interval.15m" data-select-description="settings.collection.mode.intervalDesc">Every 15 minutes</option>
+                  <option value="1800000" data-i18n="settings.collection.interval.30m" data-select-description="settings.collection.mode.intervalDesc">Every 30 minutes</option>
+                </select>
               </div>
             </div>
 
@@ -569,13 +569,7 @@
               </span>
               <span class="toggle-pill-label" data-i18n="settings.currency.label">Currency</span>
               <div class="currency-menu-wrap">
-                <button id="currencyButton" type="button" class="currency-trigger" aria-expanded="false" aria-haspopup="menu" aria-label="Currency" data-i18n-aria-label="settings.currency.label">
-                  <span id="currencyButtonLabel" class="tabular-nums">USD</span>
-                  <svg class="lang-chevron-icon" viewBox="0 0 10 10" aria-hidden="true">
-                    <path d="M2.5 3.8 5 6.3l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                </button>
-                <div id="currencyMenu" class="currency-menu hidden" role="menu"></div>
+                <select id="currencySelect" aria-label="Currency" data-i18n-aria-label="settings.currency.label"></select>
               </div>
             </div>
           </div>
@@ -623,6 +617,8 @@
     <script src="../themePresets.js"></script>
     <script src="../glassRendering.js"></script>
     <script src="../rowIconMasks.js"></script>
+    <script src="../selectControl.js"></script>
+    <script src="../overlayScrollbar.js" data-surfaces="onboarding"></script>
     <script src="../i18n.js"></script>
     <script src="onboarding.js"></script>
   </body>

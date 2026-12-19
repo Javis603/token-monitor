@@ -205,7 +205,7 @@ test('extractDiscoveredTools aggregates tokens, accounts, and balance metrics wi
 test('availableMaterialChoices adapts to platform and macOS Liquid Glass support', () => {
   assert.deepEqual(availableMaterialChoices({ platform: 'darwin', liquidGlassSupported: true }), ['liquid-glass', 'liquid-glass-clear', 'frosted']);
   assert.deepEqual(availableMaterialChoices({ platform: 'darwin', liquidGlassSupported: false }), ['frosted', 'solid']);
-  assert.deepEqual(availableMaterialChoices({ platform: 'win32', liquidGlassSupported: false }), ['acrylic', 'mica', 'solid']);
+  assert.deepEqual(availableMaterialChoices({ platform: 'win32', liquidGlassSupported: false }), ['accent', 'acrylic', 'mica']);
   assert.deepEqual(availableMaterialChoices({ platform: 'linux', liquidGlassSupported: false }), ['frosted', 'solid']);
 });
 
@@ -351,6 +351,67 @@ test('buildOnboardingCompletionPatch keeps live default, supports smart opt-in, 
     { platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
   );
   assert.equal('collectionMode' in intervalReplay.patch, false);
+
+  const intervalChoice = buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      collectionMode: 'interval',
+      collectionIntervalMs: 1800000
+    },
+    {},
+    { platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  );
+  assert.equal(intervalChoice.patch.collectionMode, 'interval');
+  assert.equal(intervalChoice.patch.collectionIntervalMs, 1800000);
+
+  const unsupportedInterval = buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      collectionMode: 'interval',
+      collectionIntervalMs: 600000
+    },
+    { collectionMode: 'smart' },
+    { platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  );
+  assert.equal('collectionMode' in unsupportedInterval.patch, false);
+  assert.equal('collectionIntervalMs' in unsupportedInterval.patch, false);
+
+  const replaySelection = deriveInitialOnboardingSelection(
+    { collectionMode: 'interval', collectionIntervalMs: 900000 },
+    { mode: 'replay', platform: 'darwin' }
+  );
+  assert.equal(replaySelection.collectionMode, 'interval');
+  assert.equal(replaySelection.collectionIntervalMs, 900000);
+
+  const replayChoice = (collectionTouched) => buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      collectionMode: 'interval',
+      collectionIntervalMs: 300000,
+      collectionTouched
+    },
+    { collectionMode: 'interval', collectionIntervalMs: 1800000 },
+    { mode: 'replay', platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  ).patch;
+  assert.equal('collectionMode' in replayChoice(false), false);
+  assert.equal('collectionIntervalMs' in replayChoice(false), false);
+  assert.equal(replayChoice(true).collectionIntervalMs, 300000);
+});
+
+test('onboarding offers the Settings collection cadence choices in a shared select', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/index.html'), 'utf8');
+  const settingsHtml = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/index.html'), 'utf8');
+  const values = (source, id) => {
+    const block = source.match(new RegExp(`<select id="${id}"[^>]*>([\\s\\S]*?)</select>`))[1];
+    return Array.from(block.matchAll(/value="([^"]+)"/g), (match) => match[1]);
+  };
+  assert.deepEqual(values(html, 'collectionSelect'), values(settingsHtml, 'collectionCadenceInput'));
+  assert.doesNotMatch(html, /data-collection-mode=/);
+  const onboardingJs = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.js'), 'utf8');
+  assert.match(onboardingJs, /selectControlApi\.enhance\(els\.collectionSelect/);
 });
 
 test('buildOnboardingCompletionPatch enforces desktop surface lockout guard and never mutates hubMode', () => {
@@ -702,4 +763,168 @@ test('createOnboardingController keeps window open on Finish failure and allows 
   await handlers.get('onboarding:skip')(fromWin, {});
   assert.equal(cancelAttempts, 2);
   assert.equal(win.closed, true);
+});
+
+test('onboarding matches OS corner radii and places Replay setup inside Advanced settings actions', () => {
+  const onboardingCss = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.css'), 'utf8');
+  assert.match(onboardingCss, /html\.is-windows\s*\{\s*--stage-radius:\s*8px;/);
+  assert.match(onboardingCss, /html\.is-windows\.windows-glass-square\s*\{\s*--stage-radius:\s*0px;/);
+  assert.match(onboardingCss, /html\.is-mac-legacy\s*\{\s*--stage-radius:\s*10px;/);
+
+  const mainHtml = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/index.html'), 'utf8');
+  const advancedStart = mainHtml.indexOf('<div id="advancedSettingsDetails"');
+  const aboutStart = mainHtml.indexOf('<div class="settings-subgroup settings-page-card about-settings"', advancedStart);
+  assert.ok(advancedStart >= 0 && aboutStart > advancedStart);
+  const advancedSection = mainHtml.slice(advancedStart, aboutStart);
+  assert.match(advancedSection, /<div class="settings-actions">\s*<button id="replayOnboardingButton" type="button" data-i18n="settings\.general\.replayOnboarding">/);
+});
+
+test('onboarding aligns glass opacity with the main app and exposes Accent Blur on Windows', () => {
+  const winDefault = deriveInitialOnboardingSelection({}, { mode: 'first-launch', platform: 'win32', systemDark: true });
+  assert.equal(winDefault.material, 'accent');
+
+  const winAccent = resolveOnboardingAppearancePatch(
+    { material: 'accent', appearance: 'system', accentId: 'monochrome' },
+    { platform: 'win32', liquidGlassSupported: false, systemDark: true }
+  );
+  assert.equal(winAccent.patch.systemGlass, true);
+  assert.equal(winAccent.patch.windowsBackdrop, 'accent');
+  assert.equal(winAccent.patch.glassOpacity, 35);
+  assert.equal(winAccent.glassOpacity, 35);
+
+  const winReplayAccent = deriveInitialOnboardingSelection(
+    { systemGlass: true, windowsBackdrop: 'accent' },
+    { mode: 'replay', platform: 'win32', systemDark: true }
+  );
+  assert.equal(winReplayAccent.material, 'accent');
+
+  const linuxGlass = resolveOnboardingAppearancePatch(
+    { material: 'frosted', appearance: 'system', accentId: 'monochrome' },
+    { platform: 'linux', liquidGlassSupported: false, systemDark: true }
+  );
+  assert.equal(linuxGlass.glassOpacity, 68);
+
+  const onboardingCss = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.css'), 'utf8');
+  assert.match(onboardingCss, /--stage-alpha:\s*0\.35;/);
+  assert.match(onboardingCss, /\.mini-mat-accent\s*\{/);
+  assert.match(onboardingCss, /html\.native-liquid-glass \.stage\[data-polarity="light"\]\s*\{[^}]*background:\s*transparent;/);
+
+  const onboardingJs = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.js'), 'utf8');
+  assert.match(onboardingJs, /rootStyle\.setProperty\('--stage-alpha'/);
+  assert.match(onboardingJs, /accent:\s*'onboarding\.look\.materialAccent'/);
+
+  // Replay with systemGlass: false keeps material === 'solid' across platforms so
+  // clicking Acrylic/Frosted is not a no-op and editing only colors keeps glass off.
+  const winReplayDisabled = deriveInitialOnboardingSelection(
+    { systemGlass: false, windowsBackdrop: 'acrylic' },
+    { mode: 'replay', platform: 'win32', systemDark: true }
+  );
+  assert.equal(winReplayDisabled.material, 'solid');
+  const macReplayDisabled = deriveInitialOnboardingSelection(
+    { systemGlass: false, macBackdrop: 'liquid-glass' },
+    { mode: 'replay', platform: 'darwin', liquidGlassSupported: true, systemDark: true }
+  );
+  assert.equal(macReplayDisabled.material, 'solid');
+  const colorOnlyPatch = resolveOnboardingAppearancePatch(
+    { material: winReplayDisabled.material, appearance: 'light', accentId: 'blue' },
+    { platform: 'win32', liquidGlassSupported: false, systemDark: true }
+  );
+  assert.equal(colorOnlyPatch.patch.systemGlass, false);
+
+  // macOS replay preserves the main app's 5% minimum backing opacity when systemGlass is false.
+  const handlers = new Map();
+  class MockWindow {
+    constructor() {
+      this.webContents = {
+        send() {},
+        isDestroyed() { return false; },
+        on() {},
+        setWindowOpenHandler() {}
+      };
+    }
+    isDestroyed() { return false; }
+    show() {}
+    focus() {}
+    close() {}
+    on() {}
+    once() {}
+    loadFile() { return Promise.resolve(); }
+  }
+  const macController = createOnboardingController({
+    BrowserWindow: MockWindow,
+    ipcMain: {
+      handle(channel, fn) { handlers.set(channel, fn); },
+      on() {},
+      removeListener() {}
+    },
+    platform: 'darwin',
+    osRelease: '25.0.0',
+    getSettings: () => ({ systemGlass: false, glassOpacity: 0 })
+  });
+  const macWin = macController.open({ mode: 'replay' });
+  const macState = handlers.get('onboarding:get-state')({ sender: macWin.webContents });
+  assert.equal(macState.resolvedAppearance.glassOpacity, 5);
+
+  // Color-only edit during macOS replay preserves saved opacity (5% backing) and omits material/opacity writes.
+  const macColorPreview = handlers.get('onboarding:preview-appearance')(
+    { sender: macWin.webContents },
+    { material: 'solid', appearance: 'system', accentId: 'blue', materialTouched: false }
+  );
+  assert.equal(macColorPreview.glassOpacity, 5);
+  assert.equal('glassOpacity' in macColorPreview.patch, false);
+  assert.equal('systemGlass' in macColorPreview.patch, false);
+
+  const macColorCompletion = buildOnboardingCompletionPatch(
+    {
+      material: 'solid',
+      appearance: 'system',
+      accentId: 'blue',
+      appearanceTouched: true,
+      materialTouched: false
+    },
+    { systemGlass: false, glassOpacity: 0 },
+    { mode: 'replay', platform: 'darwin', liquidGlassSupported: true, systemDark: true }
+  );
+  assert.equal('glassOpacity' in macColorCompletion.patch, false);
+  assert.equal('systemGlass' in macColorCompletion.patch, false);
+
+  const winHandlers = new Map();
+  const winController = createOnboardingController({
+    BrowserWindow: MockWindow,
+    ipcMain: {
+      handle(channel, fn) { winHandlers.set(channel, fn); },
+      on() {},
+      removeListener() {}
+    },
+    platform: 'win32',
+    osRelease: '10.0.22631',
+    getSettings: () => ({ systemGlass: false, glassOpacity: 0 })
+  });
+  const winWin = winController.open({ mode: 'replay' });
+  const winState = winHandlers.get('onboarding:get-state')({ sender: winWin.webContents });
+  assert.equal(winState.resolvedAppearance.glassOpacity, 0);
+});
+
+test('onboarding reuses shared selectControl and overlayScrollbar for language and currency menus', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/index.html'), 'utf8');
+  assert.match(html, /<script src="\.\.\/selectControl\.js"><\/script>/);
+  assert.match(html, /<script src="\.\.\/overlayScrollbar\.js" data-surfaces="onboarding"><\/script>/);
+  assert.match(html, /<select id="langSelect"/);
+  assert.match(html, /<option value="auto" data-i18n="settings\.language\.auto">/);
+  assert.match(html, /<select id="currencySelect"/);
+  assert.doesNotMatch(html, /id="langMoreMenu"|id="currencyMenu"/);
+
+  const onboardingJs = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.js'), 'utf8');
+  assert.match(onboardingJs, /selectControlApi\.enhance\(els\.langSelect/);
+  assert.match(onboardingJs, /selectControlApi\.enhance\(els\.currencySelect/);
+  assert.match(onboardingJs, /maxPopupHeight:\s*224/);
+  assert.match(onboardingJs, /getValueLabel:\s*\(option\)\s*=>\s*\(option\.value === 'auto' \? languageOptionLabel\(state\.locale\)/);
+
+  const onboardingCss = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/onboarding/onboarding.css'), 'utf8');
+  assert.match(onboardingCss, /\.select-control-popup\s*\{/);
+  assert.match(onboardingCss, /html\.native-liquid-glass \.select-control-popup\s*\{/);
+  assert.match(onboardingCss, /\.tm-overlay-scrollbar-layer\s*\{/);
+
+  const overlayScrollbar = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/overlayScrollbar.js'), 'utf8');
+  assert.match(overlayScrollbar, /onboarding:\s*SELECTS/);
 });

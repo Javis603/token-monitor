@@ -364,6 +364,20 @@ test('option annotations sit beside the label and remain part of its accessible 
   f.control.destroy();
 });
 
+test('a custom value label replaces only the trigger text and falls back to the option label', () => {
+  let resolved = 'This device';
+  const f = harness({ controlOptions: { getValueLabel: option => (option.value === 'local' ? resolved : '') } });
+  assert.equal(f.trigger.children[1].textContent, 'This device');
+  assert.equal(f.popup.children[0].getAttribute('aria-label'), f.select.options[0].textContent.trim());
+  resolved = 'Another device';
+  f.control.sync();
+  assert.equal(f.trigger.children[1].textContent, 'Another device');
+  f.select.value = 'client';
+  f.control.sync();
+  assert.equal(f.trigger.children[1].textContent, f.select.options[1].textContent.trim());
+  f.control.destroy();
+});
+
 test('sync updates translations, value and availability without events or needless row replacement', () => {
   const metadata = { local: { description: 'This device only.' } };
   const f = harness({ metadata });

@@ -26,7 +26,8 @@
     ].join(', '),
     notch: '.notch-active-list, .notch-recent-list',
     spend: '#spendTooltip .limit-detail-tooltip',
-    plugin: `${SELECTS}, #pageContent`
+    plugin: `${SELECTS}, #pageContent`,
+    onboarding: SELECTS
   };
   const TOP_LAYER = '[popover]:popover-open, dialog[open]';
   const LAYER = '.tm-overlay-scrollbar-layer';

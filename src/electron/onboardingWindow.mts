@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import macBackdropMode from './macBackdropMode.js';
+import glassRendering from './renderer/glassRendering.js';
 import themePresets from './renderer/themePresets.js';
 import {
   ONBOARDING_ACCENT_SWATCHES,
@@ -18,6 +19,7 @@ import type {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const { isLiquidGlassBackdrop, liquidGlassStyle, liquidGlassTint } = macBackdropMode;
+const { renderedGlassOpacity } = glassRendering;
 const { DEFAULT_THEME, isLightHex, themePalette, themePaletteKey } = themePresets;
 
 export const ONBOARDING_WIDTH = 680;
@@ -113,7 +115,7 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
     nativeTheme,
     shell,
     platform = process.platform,
-    osRelease = platform === 'darwin' ? os.release() : '',
+    osRelease = os.release(),
     appWindowIcon = () => ({}),
     applyWindowsChrome = () => {},
     suppressLinuxSystemContextMenu = () => {},
@@ -197,6 +199,16 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
       loginItemSupported: env.loginItemSupported === true,
       loginItemOpenAtLogin: env.loginItemOpenAtLogin === true
     });
+    const savedOpacityRaw = settings.glassOpacity == null ? NaN : Number(settings.glassOpacity);
+    const replayGlassOpacity = Math.round(
+      renderedGlassOpacity(
+        {
+          ...settings,
+          glassOpacity: Number.isFinite(savedOpacityRaw) ? savedOpacityRaw : (platform === 'linux' ? 68 : 35)
+        },
+        { platform }
+      ) * 100
+    );
     const resolved = mode === 'replay'
       ? {
         patch: {},
@@ -204,7 +216,8 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
         resolvedDark: !isLightHex(((themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>).bg),
         material: selection.material,
         appearance: selection.appearance,
-        accentHex: ((themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>).accent || DEFAULT_THEME.accent
+        accentHex: ((themePalette(settings, themePaletteKey(settings, systemDark ? 'dark' : 'light')) || DEFAULT_THEME) as Record<string, string>).accent || DEFAULT_THEME.accent,
+        glassOpacity: replayGlassOpacity
       }
       : resolveOnboardingAppearancePatch(selection, {
         platform,
@@ -284,9 +297,11 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
     ipcMain.handle('onboarding:preview-appearance', (event, selection: OnboardingSelection | undefined) => {
       if (!isFromOnboarding(event)) return null;
       const resolved = resolveOnboardingAppearancePatch(selection || {}, {
+        mode,
         platform,
         liquidGlassSupported: liquidGlassSupported(),
-        systemDark: currentSystemDark()
+        systemDark: currentSystemDark(),
+        previousSettings: getSettings() || {}
       });
       currentAppearancePatch = resolved.patch;
       syncWindowMaterial();

@@ -664,10 +664,20 @@ function withCodexPathHints(env = process.env, platform = process.platform) {
 
 function existingCodexCommandCandidates(candidates, deps = {}) {
   const existsSync = deps.existsSync || fs.existsSync;
-  const pathApi = pathApiForPlatform(deps.platform || process.platform);
+  const env = deps.env || process.env;
+  const platform = deps.platform || process.platform;
+  const pathApi = pathApiForPlatform(platform);
   return candidates.filter((candidate) => {
-    if (!pathApi.isAbsolute(candidate)) return true;
-    return existsSync(candidate);
+    if (pathApi.isAbsolute(candidate)) return existsSync(candidate);
+    if (platform === 'win32' && candidate === 'codex.cmd' && !env.TOKEN_MONITOR_CODEX_COMMAND) {
+      // cmd.exe can start successfully even when the shim is missing and then
+      // report that failure in the system language and code page.
+      const searchPath = envValue(withCodexPathHints(env, platform), 'PATH') || '';
+      return existsSync(candidate) || searchPath.split(';').filter(Boolean).some((directory) =>
+        existsSync(pathApi.join(directory.replace(/^"(.*)"$/, '$1'), candidate))
+      );
+    }
+    return true;
   });
 }
 
@@ -852,7 +862,7 @@ function spawnCodexAppServer(deps = {}) {
   const spawnFn = deps.spawn || spawn;
   const env = deps.env || process.env;
   const platform = deps.platform || process.platform;
-  const command = deps.codexCommand || existingCodexCommandCandidates(codexCommandCandidates(env, platform, deps), deps)[0];
+  const command = codexRpcCommandCandidates(deps)[0];
   if (!command) throw errorWithStatus('notConfigured', 'Codex CLI not found');
   const spec = codexSpawnSpec(command, platform);
   return spawnFn(spec.command, spec.args, {
@@ -974,8 +984,9 @@ function codexCommandCandidates(env = process.env, platform = process.platform, 
     if (programFiles) candidates.push(pathApi.join(programFiles, 'Codex', 'resources', 'codex.exe'));
     if (programFilesX86) candidates.push(pathApi.join(programFilesX86, 'Codex', 'resources', 'codex.exe'));
     candidates.push(...windowsCodexStoreCandidates(env, deps));
+    candidates.push('codex.exe');
     if (appData) candidates.push(pathApi.join(appData, 'npm', 'codex.cmd'));
-    candidates.push('codex.cmd', 'codex.exe');
+    candidates.push('codex.cmd');
     if (localAppData) candidates.push(pathApi.join(localAppData, 'Programs', 'Codex', 'Codex.exe'));
   }
   candidates.push('codex');
