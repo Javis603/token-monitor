@@ -551,6 +551,26 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         XCTAssertEqual(WidgetFormat.cost(0.00001, presentation: yen), "JP¥0")
     }
 
+    func testUsageCostNormalizesConversionBeforeRoundingCents() {
+        let hkd = WidgetPresentation(
+            currencyCode: "HKD", currencySymbol: "HK$", currencyRate: 7.8,
+            numberStyle: "compact", compactTokenUnits: "western",
+            showCost: true, locale: "zh-TW", theme: "system"
+        )
+        for (usd, expected) in [
+            (0.2006409, "HK$1.56"),
+            (0.200641, "HK$1.57"),
+            (0.2006411, "HK$1.57"),
+            (-0.200641, "HK$-1.57")
+        ] {
+            XCTAssertEqual(WidgetFormat.cost(usd, presentation: hkd), expected)
+        }
+
+        let boundary = 0.0049995
+        XCTAssertEqual(WidgetFormat.cost(boundary, presentation: .default), "$0.00")
+        XCTAssertEqual(WidgetFormat.cost(boundary.nextUp, presentation: .default), "$0.01")
+    }
+
     func testQuotaWindowValuePreservesCurrencyAndSpendSemantics() {
         let usd = WidgetLimitWindow(
             kind: "billing", remainingPercent: nil, resetsAt: nil,
