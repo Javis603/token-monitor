@@ -139,12 +139,18 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 **Resuming combined Agent title sharing is optional.** Cleanup leaves **Share session titles** off. To resume after successful cleanup, keep forwards closed, stop `tm` and open `tm settings`. Enable **Allow title sync** for the Hub and **Share session titles** for the local Agent. Select **Save changes** and restart `tm` with `TOKEN_MONITOR_SYNC_SESSION_TITLES` unset.
 
-**Reconnect clients.** [Verify authentication](#verify-hub-authentication) directly at the Hub or Worker URL with the new secret before reopening any tunnels.
+**Reconnect clients.** [Verify authentication](#verify-hub-authentication) directly at the Hub or Worker URL with the new secret. Keep tunneled Agents and widgets stopped while you [reopen the SSH forward](#connect-a-desktop-widget-over-ssh). Check that SSH is listening on the expected local port before editing the connection. The Agent's settings editor checks Hub access before it can save.
 
-- **Standalone Agents** · Remove any `--secret` override from each launch command and restart each Agent after updating its connection.
-  - **Environment only** · Keep `TOKEN_MONITOR_HUB_URL` pointed at the same Hub. Replace `TOKEN_MONITOR_SECRET` in the shell or service environment and in the checkout's `.env` wherever set. A process variable takes precedence over `.env`.
-  - **Saved connection** · Update **Hub connection** in `tm settings` and select **Save changes**. For that Hub, remove `TOKEN_MONITOR_SECRET` from the environment and checkout's `.env` or update it to match.
-- On each connecting widget, select **Change connection**, update **Secret** and select **Save**. Changing the secret clears optional sync choices. Under **Additional sync**, review **Model aliases and grouping**, **Custom pricing** and **Session titles**. Re-enable only the choices you still want and leave titles off while cleanup is pending.
+**Standalone Agents** · Stop each Agent and remove any `--secret` override from its launch command. Check the destination before entering a secret. The Agent looks for a URL in `--hub`, then `--hubUrl`, then `TOKEN_MONITOR_HUB_URL` before using the saved URL. Check the service or shell environment and the checkout's `.env`. Process variables take precedence over `.env`.
+
+- **Saved connection** · Remove URL overrides or match them to the saved URL, including its path. The Agent withholds the saved secret for a different URL. In `tm settings`, open **Hub connection**, confirm the URL, enter the new secret and select **Save changes**. Unset `TOKEN_MONITOR_SECRET` wherever defined or update it to match.
+- **Environment only or intentional URL override** · Set `TOKEN_MONITOR_SECRET` to the new secret for the verified destination wherever this Agent gets it. Leave any saved connection to a different Hub unchanged.
+
+Run `tm doctor` with the Agent's launch environment and any retained URL flag. Confirm the reported Hub URL and access before restarting the Agent.
+
+**Widgets** · Under **Settings → Multi-device Sync**, select the affected Hub, choose **Change connection**, check **Hub URL**, update **Secret** and select **Save**. Wait for the editor to close and the widget to reconnect. If saving fails, retry before changing sync options.
+
+Changing the secret clears optional sync choices. Under **Additional sync**, re-enable only the choices you still want. For **Model aliases and grouping** and **Custom pricing**, choose which settings to use if prompted. For **Session titles**, wait for cleanup to finish and confirm with **Enable title sync**.
 
 **If cleanup is pending after rotation.** The Agent retries cleanup with the old secret. Usage can sync with the new secret, but title sharing stays blocked for the same Hub URL and device ID. Updating clients alone cannot clear the pending request.
 
