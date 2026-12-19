@@ -602,6 +602,15 @@ test('cost items preserve legacy output and support compact per-item decimal cho
   assert.equal(legacySmall.items[0].text, '< $0.01');
 
   const compact = createTrayLayoutItem('cost', { idFactory: () => 'compact-cost' });
+  assert.equal(compact.costDecimals, 'auto');
+  const smallStats = { periods: { today: { costUsd: 0.0049 / 7.8 } } };
+  const { costDecimals: _decimals, ...oldItem } = compact;
+  const small = resolveTrayLayout({ version: 3, items: [
+    compact,
+    { ...oldItem, id: 'missing-precision' },
+    { ...compact, id: 'fixed-precision', costDecimals: 4 }
+  ] }, smallStats, { currency: 'HKD' });
+  assert.deepEqual(small.items.map(item => item.text), ['< HK$0.01', 'HK$0.00', 'HK$0.0049']);
   compact.period = 'allTime';
   const full = { ...compact, id: 'full-cost', costFormat: 'full', costDecimals: 0 };
   const info = createTrayLayoutItem('doubleInfo', { idFactory: () => 'cost-info' });
@@ -618,7 +627,7 @@ test('cost items preserve legacy output and support compact per-item decimal cho
     nowMs: now
   });
 
-  assert.equal(resolved.items[0].text, 'HK$1.52K');
+  assert.equal(resolved.items[0].text, 'HK$1.5K');
   assert.equal(resolved.items[1].text, 'HK$1,517');
   assert.equal(resolved.items[2].rows[1].text, 'HK$1.5K');
 

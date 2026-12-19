@@ -376,7 +376,7 @@
       period: 'today',
       source: sourceDefaults()
     };
-    if (metric === 'cost') return { ...item, usageScope: 'all', ...normalizeCostDisplay() };
+    if (metric === 'cost') return { ...item, usageScope: 'all', ...normalizeCostDisplay({}, { costDecimals: 'auto' }) };
     return metric === 'tokens' ? { ...item, usageScope: 'all' } : item;
   }
 
