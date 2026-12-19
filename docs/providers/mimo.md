@@ -9,7 +9,9 @@ read_when:
 
 # MiMo provider
 
-Token usage reads the local `mimocode` SQLite store through tokscale; it does not use a limits credential. MiMo Code and MiMo Desktop map to the `mimo` tracked client (`tokscaleClientMapping.js`) and use its black colour, as decided upstream (#772 / #775).
+Token usage reads the local `mimocode` SQLite store through tokscale; it does not use a limits credential. MiMo Code and MiMo Desktop map to the `mimo` tracked client (`tokscaleClientMapping.js`) and use its black colour.
+
+[Credentials](#local-discovery-and-credentials) · [Exchange](#session-exchange) · [Console](#console-data) · [Membership](#membership-data) · [Identity](#status-identity-and-display) · [Verification](#verification)
 
 Limits has two independent products under that provider:
 
@@ -77,16 +79,7 @@ Console requests retain the measured browser headers. `browserHeaders.js` sends 
 
 Redirects allow only the original service host or Xiaomi login domains. Vendor-generated HTTP callbacks to the original service host are upgraded to HTTPS, preserving host, path and query, before Cookie selection and dispatch. Login-domain redirects must already use HTTPS; other hosts remain rejected. HTTPS failure uses the existing unavailable/retained-reading behavior, with no HTTP fallback. The jar enforces Domain/host-only, Secure, Path and expiry. Cookie identity is name/domain/path; absent or invalid Path uses the issuing URL directory, path matching uses a directory boundary, and longer paths are sent first. `Max-Age` overrides `Expires`; deletion/expiry applies to both redirected requests and returned credentials. undici supplies attribute parsing, with local handling for default paths and negative `Max-Age` that its parser does not provide.
 
-### HTTPS evidence
-
-On 2026-10-03, while the Console was still on `platform.xiaomimimo.com`, a diagnostic using the repository's Node outbound transport upgraded each vendor callback to HTTPS before sending it. Both complete exchanges succeeded, followed by authenticated HTTPS reads:
-
-| Flow | Vendor callback | Follow-up result |
-|---|---|---|
-| Console | `http://platform.xiaomimimo.com/api/v1/balance` | `/balance`: 200, `code: 0` |
-| Membership | `http://mimo-server-cn.xiaomimimo.com/api/user/xiaomi/me` | `/user/xiaomi/subscription/self`: 200, `code: 0`, `current: null` |
-
-A read-only check of the production shared walker on 2026-10-05 repeated both upgrades: the callbacks and subsequent Console billing and membership subscription requests returned HTTP 200, with no HTTP requests sent. These Node-transport observations do not establish a vendor-native all-HTTPS chain or a live widget-adapter exchange. The shared walker now applies that upgrade to both automatic products, as requested by the maintainer in PR #824. Successful reads establish endpoint access, not broader authority or server-side session lifetime.
+HTTPS callback upgrades were verified with Node on the former Console host and the membership service. Current [verification limits](#unverified-conditions) still apply.
 
 ## Console data
 
