@@ -112,4 +112,5 @@ test('account presentation whitespace labels normalize to explicit clears throug
   for (const label of ['!!!', ' https://example.com ']) {
     assert.throws(() => normalizeSharedSyncValue('limitAccountPresentation', { deepseek: { labels: { a: label }, order: [] } }), { code: 'bad_request' });
   }
+  assert.throws(() => normalizeSharedSyncValue('limitAccountPresentation', { antigravity: { labels: {}, order: [], planLabels: { a: 'x@y.com' } } }), { code: 'bad_request' });
 });

@@ -37,7 +37,7 @@ function aliasKey(value) {
 function normalizeSharedSyncValue(kind, value) {
   if (kind === 'limitAccountPresentation') {
     const { LIMIT_PROVIDER_IDS } = require('./limits/providers');
-    const { normalizeAccountDisplayName } = require('./limits/core');
+    const { normalizeAccountDisplayName, normalizeLimitProvider } = require('./limits/core');
     if (!object(value) || Object.keys(value).length > LIMIT_PROVIDER_IDS.length) throw badRequest('invalid account presentation');
     const validKey = key => typeof key === 'string' && key.length > 0 && key.length <= 256 && key.trim() === key;
     return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, group]) => {
@@ -45,17 +45,18 @@ function normalizeSharedSyncValue(kind, value) {
       onlyKeys(group, id === 'antigravity' ? ['labels', 'order', 'planLabels'] : ['labels', 'order']);
       if (!Array.isArray(group.order) || group.order.length > 200 || !group.order.every(validKey)
         || new Set(group.order).size !== group.order.length) throw badRequest('invalid account presentation order');
-      const normalizeLabels = labels => {
+      // Account names may be emails; plan labels keep the provider label rule.
+      const normalizeLabels = (labels, plan = false) => {
         if (!object(labels) || Object.keys(labels).length > 200) throw badRequest('invalid account presentation labels');
         return Object.fromEntries(Object.entries(labels).map(([key, label]) => {
           if (!validKey(key) || typeof label !== 'string' || label.length > 256) throw badRequest('invalid account label');
-          const clean = normalizeAccountDisplayName(label);
+          const clean = plan ? normalizeLimitProvider({ provider: id, accountLabel: label })?.accountLabel || '' : normalizeAccountDisplayName(label);
           if (label.trim() && !clean) throw badRequest('invalid account label');
           return [key, clean];
         }));
       };
       const labels = normalizeLabels(group.labels);
-      const planLabels = Object.hasOwn(group, 'planLabels') ? normalizeLabels(group.planLabels) : {};
+      const planLabels = Object.hasOwn(group, 'planLabels') ? normalizeLabels(group.planLabels, true) : {};
       return [id, { labels, order: [...group.order], ...(Object.keys(planLabels).length ? { planLabels } : {}) }];
     }));
   }

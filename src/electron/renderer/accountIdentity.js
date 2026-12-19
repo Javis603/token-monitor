@@ -263,7 +263,7 @@
           // belong only on `accountDisplayName` so explicit clears stay cleared
           // and renames never leak into saved subscription bindings.
           accountName: String(slot.accountName || '').trim(),
-          ...(slotLabel ? { accountDisplayName: slotLabel } : {}),
+          ...(slotLabel ? { accountDisplayName: maskEmailName(slotLabel, settings?.maskLimitAccountEmails === true) } : {}),
           ...(region ? { region } : {}),
           paused: true
         });
@@ -534,7 +534,7 @@
       const ownerLabel = String(owner?.label || '').trim();
       if (ownerLabel) {
         const { displayNameCleared: _cleared, ...rest } = row;
-        return { ...rest, accountDisplayName: ownerLabel };
+        return { ...rest, accountDisplayName: maskEmailName(ownerLabel, settings?.maskLimitAccountEmails === true) };
       }
       return row;
     });

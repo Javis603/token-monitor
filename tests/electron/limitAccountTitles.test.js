@@ -378,4 +378,11 @@ test('withAccountDisplayNames applies limitAccountPresentation renames, alias ke
   assert.equal(pausedDecorated.find((row) => row.provider === 'claude').accountDisplayName, undefined);
   assert.equal(pausedDecorated.find((row) => row.provider === 'alibaba' && row.region === 'cn').accountDisplayName, 'CN Shared');
   assert.equal(pausedDecorated.find((row) => row.provider === 'alibaba' && row.region === 'intl').accountDisplayName, 'Intl Shared');
+
+  // A paused slot named after an email, with no shared label, follows the mask too.
+  const emailSlots = { claude: [{ accountKey: 'cl-email', enabled: false, label: 'someone@example.com', accountEmail: '', accountName: '' }] };
+  const masked = { maskLimitAccountEmails: true };
+  assert.equal(configuredAccounts(masked, emailSlots)[0].accountDisplayName, 's***e@example.com');
+  assert.equal(withAccountDisplayNames(configuredAccounts(masked, emailSlots), masked, emailSlots)[0].accountDisplayName, 's***e@example.com');
+  assert.equal(withAccountDisplayNames([{ provider: 'claude', accountKey: 'cl-email' }], masked, emailSlots)[0].accountDisplayName, 's***e@example.com');
 });
