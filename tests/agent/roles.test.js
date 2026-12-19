@@ -43,6 +43,38 @@ function profileEnv(t) {
   return { TOKEN_MONITOR_SHARED_DIR: dir };
 }
 
+test('editing the port of an authenticated loopback Hub keeps its secret by default', async t => {
+  const env = profileEnv(t);
+  const hub = { host: '127.0.0.1', port: 17321, secret: 'saved' };
+  saveSettings(path.join(env.TOKEN_MONITOR_SHARED_DIR, 'cli-config.json'), { role: 'hub', hub });
+  const ui = prompts('network', '17322', 'save');
+  ui.password = () => '';
+  const select = ui.select;
+  ui.select = prompt => prompt.message === 'Who can connect?' ? prompt.initialValue : select();
+  await editSettings(env, ui);
+  assert.deepEqual(readRole(env).hub, { ...hub, port: 17322 });
+});
+
+test('combined setup can require a secret on loopback without enabling network access', async t => {
+  const env = profileEnv(t);
+  const ui = prompts('both', '', 'local', 'default', false, false, false, true);
+  const select = ui.select;
+  ui.select = prompt => prompt.message === 'Who can connect?'
+    ? prompt.options.find(option => option.value === 'local-secret').value : select();
+  ui.password = ({ validate }) => {
+    assert.ok(validate('  '));
+    return ' shared ';
+  };
+  await configureRole(null, null, env, ui);
+  const saved = readRole(env);
+  assert.deepEqual(saved.hub, { host: '127.0.0.1', port: 17321, secret: 'shared', syncSessionTitles: false });
+
+  await editSettings(env, prompts('network', '127.0.0.1', '', 'exit'));
+  assert.deepEqual(readRole(env), saved);
+  await editSettings(env, prompts('network', '127.0.0.1', '', 'save'));
+  assert.equal(readRole(env).hub.secret, '');
+});
+
 test('combined setup and edits isolate title permission, local consent and the remote Agent', async t => {
   const env = profileEnv(t);
   const remote = { deviceId: 'remote', hubUrl: 'https://example.org', secret: 'remote-secret', syncSessionTitles: true };

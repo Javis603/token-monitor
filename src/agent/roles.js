@@ -45,22 +45,24 @@ function readRole(env = process.env) {
 }
 
 async function hubConnection(ui, old) {
-  const host = await ui.select({
+  const access = await ui.select({
     message: 'Who can connect?',
-    initialValue: old?.host || '127.0.0.1',
+    initialValue: old?.host === '127.0.0.1' && old.secret ? 'local-secret' : old?.host || '127.0.0.1',
     options: [
-      { value: '127.0.0.1', label: 'This machine only' },
+      { value: '127.0.0.1', label: 'This machine only', hint: 'No saved secret' },
+      { value: 'local-secret', label: 'This machine only with a shared secret', hint: 'For SSH tunnels' },
       { value: '0.0.0.0', label: 'Other devices', hint: 'All IPv4 interfaces · use a trusted network or HTTPS proxy' }
     ]
   });
-  if (ui.isCancel(host)) return null;
+  if (ui.isCancel(access)) return null;
+  const host = access === 'local-secret' ? '127.0.0.1' : access;
   const defaultPort = String(old?.port || 17321);
   const port = await ui.text({ message: 'Hub port', defaultValue: defaultPort, placeholder: defaultPort,
     validate: v => /^\d+$/.test(v || defaultPort) && Number(v || defaultPort) > 0 && Number(v || defaultPort) <= 65535
       ? undefined : 'Enter a port from 1 to 65535.' });
   if (ui.isCancel(port)) return null;
   let secret = '';
-  if (host !== '127.0.0.1') {
+  if (access !== '127.0.0.1') {
     const password = await ui.password({
       message: old?.secret ? 'Hub secret (Enter to keep saved secret)' : 'Hub secret',
       validate: v => v?.trim() || old?.secret ? undefined : 'Enter a shared secret.'
