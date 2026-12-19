@@ -1017,6 +1017,57 @@ test('Claude resolver keeps a turn open while a background subagent is still wor
   assert.equal(turnEnded(), true, 'a subagent older than the main transcript is not current work');
 });
 
+test('Claude resolver checks background subagents only inside the running window', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-subagent-window-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const project = path.join(home, '.claude', 'projects', 'p');
+  const subagents = path.join(project, 's', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  const main = path.join(project, 's.jsonl');
+  fs.writeFileSync(main, `${JSON.stringify({ type: 'assistant', message: { id: 'm1', stop_reason: 'end_turn' } })}\n`);
+  const agent = path.join(subagents, 'agent-a.jsonl');
+  fs.writeFileSync(agent, '{}\n');
+  fs.writeFileSync(path.join(subagents, 'agent-a.meta.json'), JSON.stringify({ agentType: 'worker' }));
+  fs.utimesSync(main, 1000, 1000);
+  fs.utimesSync(agent, 2000, 2000);
+  const now = Date.parse('2026-12-01T12:00:00.000Z');
+  const iso = (ms) => new Date(ms).toISOString();
+  const calls = [];
+  const spyFs = {
+    ...fs,
+    statSync: (file, ...rest) => { calls.push(['stat', file]); return fs.statSync(file, ...rest); },
+    readdirSync: (dir, ...rest) => { calls.push(['readdir', dir]); return fs.readdirSync(dir, ...rest); }
+  };
+  const resolve = ({ transcriptAt, rowAt }) => {
+    calls.length = 0;
+    return resolveSessionMetadata(new Set(['s']), {
+      home,
+      now,
+      deps: { scopedHome: true, claudeMetadataDeps: { cache: new Map(), fs: spyFs } },
+      metadata: new Map([['claude:s', { lastUsedAt: iso(transcriptAt) }]]),
+      periods: { today: { sessions: { 'claude:s': { client: 'claude', sessionId: 's', lastUsedAt: iso(rowAt) } } } },
+      fileSessionMetadata: (_id, _file, cached) => ({ ...cached })
+    }).get('s').turnEnded;
+  };
+  const count = (kind, file) => calls.filter(([k, f]) => k === kind && f === file).length;
+
+  const old = now - RUNNING_WINDOW_MS - 1;
+  assert.equal(resolve({ transcriptAt: old, rowAt: old }), true,
+    'a session already idle keeps the transcript turn end');
+  assert.equal(count('readdir', subagents), 0, 'an idle session does not list subagents/');
+  assert.equal(count('stat', main), 1, 'only the title index stats the main transcript');
+
+  assert.equal(resolve({ transcriptAt: old, rowAt: now - 1000 }), false,
+    'subagent usage in the scanned row keeps the window open after the main transcript went quiet');
+  assert.equal(count('readdir', subagents), 1);
+  assert.equal(count('stat', main), 1, 'the subagent check reuses the indexed mtime');
+
+  assert.equal(resolve({ transcriptAt: now + 60_000, rowAt: now + 60_000 }), false,
+    'a timestamp ahead of the clock still counts as recent');
+});
+
 test('Claude resolver falls back to the Desktop sidebar title when the transcript has none', (t) => {
   const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-desktop-title-'));
