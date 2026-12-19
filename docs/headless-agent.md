@@ -117,13 +117,22 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 ### Rotating the Hub secret
 
-**Suspected exposure.** Replace the Hub secret immediately, even if title cleanup is pending. Never restore a potentially compromised secret to finish cleanup.
+**Suspected exposure.** Stop the Hub immediately and proceed to step 1 below without waiting for title cleanup. Never restore a potentially compromised secret.
 
-**Planned rotation.** For each Agent that has shared session titles, [complete title cleanup](#title-sync-state-and-migration) while the old secret still works. In **Agent + Hub**, turn off **Share session titles** for the local Agent and follow the restart steps below. Wait for cleanup to finish before changing the secret and updating clients.
+**Planned rotation.** While the old secret still works, turn off **Session titles** under **Settings → Multi-device Sync → Additional sync** on each widget sharing titles. Use **Retry title removal** if needed. [Complete title cleanup](#title-sync-state-and-migration) on each Agent that shared titles. In **Agent + Hub**, this includes turning off **Share session titles** for the local Agent. Wait for removal to finish on all devices, then stop the Hub.
+
+**For both rotation paths**
+
+1. Replace the saved secret under **Hub connection** in `tm settings` and select **Save changes**. If you manage the secret through the environment only, replace it there.
+2. **Before restarting**, remove any `--secret` override from the launch command. Check `TOKEN_MONITOR_SECRET` in the shell or service environment and the checkout's `.env`. Unset it to use the saved secret or set it to the new value. An empty value overrides the saved secret and disables authentication.
+3. Restart the Hub. From the Hub machine, check `GET /api/sync/content` directly using an [authentication header](API.md#authentication). Expect `200` with the new secret and `401` without a secret or with the old one if available. If these checks fail, stop the Hub and recheck steps 1 and 2. The combined Agent uses the Hub's effective secret, so its uploads alone cannot confirm rotation.
+4. Update the other clients and any launch overrides to use the new secret.
+
+**Resuming title sharing is optional.** Changing the secret leaves **Share session titles** off if you disabled it during cleanup. After cleanup and rotation, stop `tm` and open `tm settings` on the **Agent + Hub** machine. Enable **Allow title sync** for the Hub and turn **Share session titles** back on only if the local Agent should share them. Select **Save changes** and restart `tm` with `TOKEN_MONITOR_SYNC_SESSION_TITLES` unset. Re-enable **Session titles** on each widget that should share them.
 
 **If cleanup is pending after rotation.** The Agent retries cleanup with the old secret. Usage can sync with the new secret, but title sharing stays blocked for the same Hub URL and device ID. Updating clients alone cannot clear the pending request.
 
-If you still have the old secret and trust it, temporarily restore it on the Hub. Finish cleanup with title sharing off, then switch back to the new secret. If the old secret is lost or suspect, keep the new secret and leave title sharing off.
+If you still have the old secret and trust it, temporarily restore it on the Hub. Finish cleanup with title sharing off, then repeat the rotation and verification steps above. If the old secret is lost or suspect, keep the new secret and leave title sharing off.
 
 ### Title-sync state and migration
 
