@@ -599,7 +599,7 @@ test('cost items preserve legacy output and support compact per-item decimal cho
       source: {}
     }]
   }, { periods: { today: { costUsd: 0.0049 } } }, { currency: 'USD' });
-  assert.equal(legacySmall.items[0].text, '$0.0049');
+  assert.equal(legacySmall.items[0].text, '< $0.01');
 
   const compact = createTrayLayoutItem('cost', { idFactory: () => 'compact-cost' });
   compact.period = 'allTime';

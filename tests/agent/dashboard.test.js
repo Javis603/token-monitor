@@ -71,7 +71,7 @@ test('pending, zero usage and failed uploads remain distinct', () => {
   assert.match(loading, /Reading local usage/);
   assert.doesNotMatch(loading, /Synced|\$0.00/);
   const empty = summarize({ today: { totalTokens: 0, costUsd: 0 } });
-  assert.match(frame({ usage: empty }), /No tool usage.*\$0\.0000/);
+  assert.match(frame({ usage: empty }), /No tool usage.*\$0\.00/);
   const offline = frame({ usage: summarize(record), syncError: 'Sync failed', synced: '12:00:00' });
   assert.match(offline, /Sync failed[\s\S]*12:00[\s\S]*10,000/);
 });
@@ -88,7 +88,7 @@ test('marks and bars follow vendor identity when rankings change, with terminal 
 test('home ordering, unclassified remainder and small API estimates match desktop display rules', () => {
   const usage = summarize({ today: { totalTokens: 3000, costUsd: 0.0042, clients: { codex: 1250, claude: 1250 } } });
   const screen = frame({ usage });
-  assert.match(screen, /\$0\.0042/);
+  assert.match(screen, /< \$0\.01/);
   assert.match(screen, /Claude.*42%[\s\S]*Codex.*42%[\s\S]*Unclassified.*17%/);
   assert.equal(usage[0].tools.reduce((sum, tool) => sum + tool.tokens, 0), 3000);
 });

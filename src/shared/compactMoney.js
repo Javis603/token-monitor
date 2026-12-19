@@ -26,11 +26,9 @@
     const threshold = compactTokenApi.compactTokenUnitThreshold(unitSystem, locale);
     const fractionDigits = normalizeFractionDigits(options.fractionDigits);
 
-    // Keep the currency formatter's precision for values that do not need a
-    // unit. This matters for small costs such as $0.1250, which would become
-    // an incorrect bare "$0" if they went through the token formatter.
+    // Use the full currency label below the compact unit threshold.
     if (options.compact === false || !Number.isFinite(amount) || Math.abs(amount) < threshold) {
-      return currencyApi.formatCurrencyAmount(amount, code, fractionDigits);
+      return currencyApi.formatCurrencyFromUsd(value, code, fractionDigits);
     }
 
     const symbol = currencyApi.CURRENCY_RATES[code].symbol;

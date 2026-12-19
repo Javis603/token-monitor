@@ -80,24 +80,26 @@
     return CURRENCY_RATES[normalizeCurrency(currency)].fractionDigits;
   }
 
-  function fractionDigitsFor(amount, currency) {
+  function formatCurrencyFromUsd(value, currency = 'USD', fractionDigits) {
     const code = normalizeCurrency(currency);
-    if (CURRENCY_RATES[code].fractionDigits === 0) return 0;
-    if (code === 'USD') return Math.abs(amount) >= 10 ? 2 : 4;
-    return Math.abs(amount) >= 1 ? 2 : 4;
-  }
-
-  function formatCurrencyFromUsd(value, currency = 'USD') {
-    return formatCurrencyAmount(convertUsd(value, currency), currency);
+    const usd = Number(value || 0);
+    const amount = convertUsd(value, code);
+    // Check the cent boundary before convertUsd rounds to six places.
+    return formatAmount(amount, code, fractionDigits, usd > 0 && usd < 0.01 / activeRates[code]);
   }
 
   function formatCurrencyAmount(amount, currency = 'USD', fractionDigits) {
-    const code = normalizeCurrency(currency);
-    const digits = fractionDigits ?? fractionDigitsFor(amount, code);
+    return formatAmount(amount, normalizeCurrency(currency), fractionDigits, amount > 0 && amount < 0.01);
+  }
+
+  function formatAmount(amount, code, fractionDigits, belowOneCent) {
+    const { symbol, fractionDigits: defaultDigits } = CURRENCY_RATES[code];
+    if (fractionDigits == null && defaultDigits === 2 && belowOneCent) return `< ${symbol}0.01`;
+    const digits = fractionDigits ?? defaultDigits;
     const rounded = amount.toFixed(digits);
     const grouped = rounded.replace(/^-?\d+(?=\.|$)/, integer =>
       integer.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
-    return `${CURRENCY_RATES[code].symbol}${grouped}`;
+    return `${symbol}${grouped}`;
   }
 
   return {
