@@ -220,28 +220,20 @@ test('rename Enter saves, Escape cancels; pushes retain input, caret and open me
   await h.row('a').querySelector('.slot-rename').key('Escape');
   assert.equal(h.calls.length, 1);
 });
-test('a refused rename says why, and a corrected rename clears the message', async () => {
+test('a refused name stays on its field without a failed-operation message', async () => {
   const h = harness();
   const message = h.panel.element.querySelector('.slot-message');
-  h.ipc.rename = async () => ({ ok: false, errorCode: 'invalidOperation' });
+  h.ipc.rename = async () => ({ ok: false, errorCode: 'invalidName' });
   h.click(h.row('a'), 'Rename');
   const input = h.row('a').querySelector('.slot-rename'); input.value = 'https://example.com';
   await input.key('Enter');
   assert.equal(input.attributes['aria-invalid'], 'true');
-  assert.equal(input.attributes['aria-describedby'], message.id);
-  assert.equal(message.textContent, t('settings.slots.invalidName'));
+  assert.equal(h.row('a').querySelector('.slot-rename'), input);
+  assert.equal(message.textContent, '');
   h.ipc.rename = async () => ({ ok: true, accounts: h.slots });
   input.value = 'Work';
   await input.key('Enter');
-  assert.equal(message.textContent, '');
-  // Cancelling a refused rename clears its message too.
-  h.ipc.rename = async () => ({ ok: false, errorCode: 'invalidOperation' });
-  h.click(h.row('a'), 'Rename');
-  const again = h.row('a').querySelector('.slot-rename'); again.value = 'ftp://example.com';
-  await again.key('Enter');
-  assert.equal(message.textContent, t('settings.slots.invalidName'));
-  await again.key('Escape');
-  assert.equal(message.textContent, '');
+  assert.equal(h.row('a').querySelector('.slot-rename'), undefined);
 });
 test('a provider email shown as the account name is masked once', () => {
   const h = harness(t, 'qoder', undefined, value => maskEmailAddress(value));

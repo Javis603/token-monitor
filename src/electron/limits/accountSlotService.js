@@ -265,7 +265,7 @@ function createAccountSlotService({ getSettings, write, onChanged, onPresentatio
       // A name the rules reduce to nothing (a link, only symbols) is refused, as
       // presentation() refuses it, instead of being saved as a cleared name.
       if (operation === 'rename' && typeof value === 'string' && value.trim()
-        && !normalizeAccountDisplayName(value)) return failure('invalidOperation');
+        && !normalizeAccountDisplayName(value)) return failure('invalidName');
       if (operation === 'move' && ['up', 'down'].includes(value)) {
         const rows = accountRows(entry).primary;
         const index = rows.findIndex(item => item.id === id);
@@ -397,7 +397,7 @@ function createAccountSlotService({ getSettings, write, onChanged, onPresentatio
       const next = normalizeAccountPresentation({ ...all, [providerId]: group });
       const local = slots(entry, next[providerId].order);
       const stored = normalizeAccountSlots(entry, getSettings()[accountSlotKey(entry)]);
-      if (operation === 'rename' && !Object.hasOwn(next[providerId]?.labels || {}, accountKey)) return failure('invalidOperation');
+      if (operation === 'rename' && !Object.hasOwn(next[providerId]?.labels || {}, accountKey)) return failure('invalidName');
       const renamed = operation === 'rename' && local.find(slot => slotPresentationKey(entry, slot) === accountKey);
       if (renamed) {
         renamed.label = next[providerId]?.labels[accountKey] || '';

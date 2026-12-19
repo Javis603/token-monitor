@@ -202,7 +202,6 @@
     const editor = make('div', 'slot-editor');
     editorInner.append(editor); editorReveal.append(editorInner);
     const message = make('div', 'settings-note slot-message');
-    message.id = `${form.id}SlotMessage`;
     message.setAttribute('role', 'status');
     list.append(editorReveal);
     root.append(list, message);
@@ -231,15 +230,13 @@
     let editorOpenUrl;
     let editorRevision = 0;
     const error = () => { message.textContent = tr('failed'); };
-    // A refused rename's message, cleared when that rename ends however it ends;
-    // a later message from another operation is left alone.
-    let renameNotice = '';
     const enqueue = operation => {
       const task = operationLane.then(async () => {
         try {
           const result = await operation();
           if (result.ok === false) {
-            if (result.errorCode !== 'slotLimit') error();
+            // A refused name is shown on its field, not as a failed operation.
+            if (!['slotLimit', 'invalidName'].includes(result.errorCode)) error();
             return result;
           }
           if (result.presentation) presentation = result.presentation[form.id] || {};
@@ -622,7 +619,6 @@
         if (plan) input.maxLength = 256;
         input.placeholder = plan ? tr('planLabel') : name.textContent;
         input.setAttribute('aria-label', tr(plan ? 'planLabel' : 'rename'));
-        input.setAttribute('aria-describedby', message.id);
         if (plan) copy.insertBefore(input, item.fix);
         else {
           name.replaceChildren(input);
@@ -638,8 +634,6 @@
           // Invalidate before removing the input: its resulting blur must not save.
           item.renameRevision++;
           item.editing = false;
-          if (renameNotice && message.textContent === renameNotice) message.textContent = '';
-          renameNotice = '';
           if (plan) input.remove();
           preserveScroll(render);
           if (restoreFocus) (plan ? item.menuTrigger : item.renameButton).focus({ preventScroll: true });
@@ -655,9 +649,6 @@
           input.readOnly = false;
           if (!result?.ok) {
             input.setAttribute('aria-invalid', 'true');
-            // Say what the rules refused, not only that something failed.
-            if (!plan && result?.errorCode === 'invalidOperation') message.textContent = tr('invalidName');
-            renameNotice = message.textContent;
             return;
           }
           finish();
