@@ -599,9 +599,18 @@ test('cost items preserve legacy output and support compact per-item decimal cho
       source: {}
     }]
   }, { periods: { today: { costUsd: 0.0049 } } }, { currency: 'USD' });
-  assert.equal(legacySmall.items[0].text, '$0.0049');
+  assert.equal(legacySmall.items[0].text, '$0.00');
 
   const compact = createTrayLayoutItem('cost', { idFactory: () => 'compact-cost' });
+  assert.equal(compact.costDecimals, 'auto');
+  const smallStats = { periods: { today: { costUsd: 0.0049 / 7.8 } } };
+  const { costDecimals: _decimals, ...oldItem } = compact;
+  const small = resolveTrayLayout({ version: 3, items: [
+    compact,
+    { ...oldItem, id: 'missing-precision' },
+    { ...compact, id: 'fixed-precision', costDecimals: 4 }
+  ] }, smallStats, { currency: 'HKD' });
+  assert.deepEqual(small.items.map(item => item.text), ['HK$0.00', 'HK$0.00', 'HK$0.0049']);
   compact.period = 'allTime';
   const full = { ...compact, id: 'full-cost', costFormat: 'full', costDecimals: 0 };
   const info = createTrayLayoutItem('doubleInfo', { idFactory: () => 'cost-info' });
@@ -618,7 +627,7 @@ test('cost items preserve legacy output and support compact per-item decimal cho
     nowMs: now
   });
 
-  assert.equal(resolved.items[0].text, 'HK$1.52K');
+  assert.equal(resolved.items[0].text, 'HK$1.5K');
   assert.equal(resolved.items[1].text, 'HK$1,517');
   assert.equal(resolved.items[2].rows[1].text, 'HK$1.5K');
 
@@ -629,6 +638,21 @@ test('cost items preserve legacy output and support compact per-item decimal cho
     nowMs: now
   });
   assert.equal(localized.items[0].text, 'HK$1,517.10');
+});
+
+test('automatic and fixed Cost items agree when they use the same precision', () => {
+  const automatic = createTrayLayoutItem('cost', { idFactory: () => 'auto-cost' });
+  const layout = { version: 3, items: [
+    automatic,
+    { ...automatic, id: 'two-decimal-cost', costDecimals: 2 },
+    { ...automatic, id: 'four-decimal-cost', costDecimals: 4 }
+  ] };
+  for (const [costUsd, rounded, exact] of [
+    [0.015, '$0.02', '$0.0150'], [1.005, '$1.01', '$1.0050']
+  ]) {
+    const result = resolveTrayLayout(layout, { periods: { today: { costUsd } } }, { currency: 'USD' });
+    assert.deepEqual(result.items.map(item => item.text), [rounded, rounded, exact]);
+  }
 });
 
 test('stacked quota values resolve two percentages or reset times independently', () => {

@@ -28,8 +28,8 @@ test('compact money module does not pollute the Node global scope', () => {
   assert.equal(Object.hasOwn(globalThis, 'TokenMonitorCompactMoney'), false);
 });
 
-test('compact currency preserves exact currency precision below the unit threshold', () => {
-  assert.equal(formatCompactCurrencyFromUsd(0.125, 'USD', 'localized', 'zh-TW'), '$0.1250');
+test('compact currency uses currency labels below the unit threshold', () => {
+  assert.equal(formatCompactCurrencyFromUsd(0.125, 'USD', 'localized', 'zh-TW'), '$0.13');
   assert.equal(formatCompactCurrencyFromUsd(999, 'USD', 'localized', 'zh-TW'), '$999.00');
   assert.equal(formatCompactCurrencyFromUsd(999.5, 'USD', 'western', 'en'), '$999.50');
   assert.equal(formatCompactCurrencyFromUsd(9_999.5, 'USD', 'localized', 'zh-TW'), '$9,999.50');
@@ -74,7 +74,7 @@ test('compact currency supports explicit display precision without changing auto
   );
   assert.equal(
     formatCompactCurrencyFromUsd(0.0049, 'USD', 'western', 'en', { fractionDigits: 'auto' }),
-    '$0.0049'
+    '$0.00'
   );
   assert.equal(
     formatCompactCurrencyFromUsd(0.0049, 'USD', 'western', 'en', {

@@ -28,5 +28,5 @@ test('widget cost labels group whole digits without changing currency precision'
   assert.equal(context.formatCost(10, 0), '₩13,800');
   state.settings.currency = 'USD';
   assert.equal(context.formatCost(1234.125, 0), '$1,234.13');
-  assert.equal(context.formatCost(0.0123, 0), '$0.0123');
+  assert.equal(context.formatCost(0.0123, 0), '$0.01');
 });
