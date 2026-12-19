@@ -576,6 +576,16 @@ function createDisplayDock(deps, fixedDisplay) {
   function setVisible(surface, visible, duration) {
     const win = windows[surface];
     if (!alive(win)) return;
+    if (platform === 'win32' && surface === 'bubble' && visible && cloakedBubbles.has(win)
+      && !setWindowCloaked(win, false)) {
+      // A failed uncloak must not fade an invisible window up. Fall back to the
+      // old hidden-window path and retain the cloak marker for a later retry.
+      setOpacity(win, 0);
+      win.hide?.();
+      visibleTargets[surface] = false;
+      setSurfaceHidden(surface, true);
+      return false;
+    }
     const revealing = visible && !visibleTargets[surface];
     visibleTargets[surface] = visible;
     onWebSurfaceChanged();
@@ -598,8 +608,7 @@ function createDisplayDock(deps, fixedDisplay) {
         windows.peek?.moveTop?.();
       }
       if (visible) {
-        if (platform === 'win32' && surface === 'bubble' && cloakedBubbles.has(win)
-          && setWindowCloaked(win, false)) cloakedBubbles.delete(win);
+        if (platform === 'win32' && surface === 'bubble' && cloakedBubbles.has(win)) cloakedBubbles.delete(win);
         unpark(surface);
         setSurfaceHidden(surface, false);
       }
@@ -609,8 +618,16 @@ function createDisplayDock(deps, fixedDisplay) {
       if (platform === 'win32' && surface === 'bubble' && !visibleTargets[surface]
         && win === windows.bubble && alive(win) && !cloakedBubbles.has(win)
         && setWindowCloaked(win, true)) cloakedBubbles.add(win);
+      else if (platform === 'win32' && surface === 'bubble' && !visibleTargets[surface]
+        && win === windows.bubble && alive(win) && !cloakedBubbles.has(win)) {
+        // DWM may be unavailable on older or degraded hosts. Hide only this
+        // fallback path so a failed cloak never leaves a selectable host.
+        setOpacity(win, 0);
+        win.hide?.();
+      }
     } });
     if (platform === 'win32') reorderBackdrops();
+    return true;
   }
 
   function parks(surface) {
@@ -1859,8 +1876,7 @@ function createDisplayDock(deps, fixedDisplay) {
       if (surfaceFor(event.sender) !== 'bubble' || bubbleVisible || !railVisible || bubbleCell === null
         || payload?.reveal !== bubbleReveal || payload.cellId !== cells[bubbleCell]?.id
         || bubblePlaced?.cellId !== payload.cellId) return;
-      bubbleVisible = true;
-      setVisible('bubble', true, FADE_IN_MS);
+      if (setVisible('bubble', true, FADE_IN_MS) !== false) bubbleVisible = true;
     });
     ipc.on('edgeDock:peekPainted', (event, payload) => {
       if (surfaceFor(event.sender) !== 'peek' || !peekPaintPending
