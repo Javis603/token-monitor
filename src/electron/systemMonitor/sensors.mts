@@ -41,7 +41,12 @@ export function sensorReader() {
       busy = true;
       started = now;
       if (!worker) {
-        const owned: Worker = worker = new Worker(path.join(import.meta.dirname, 'appleSensorsWorker.js'));
+        let owned: Worker;
+        try { owned = new Worker(path.join(import.meta.dirname, 'appleSensorsWorker.js')); } catch {
+          busy = false; // The OS refused a thread; the next read tries again.
+          return sample;
+        }
+        worker = owned;
         owned.unref();
         owned.on('message', (values: Float64Array) => {
           if (worker !== owned) return;

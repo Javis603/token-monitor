@@ -61,8 +61,9 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     idle = setTimeout(rest, idleMs).unref();
     return new Promise<T>((resolve, reject) => {
       const id = ++next;
+      // The OS can refuse a thread; such a call is not left waiting.
+      try { (worker ?? start()).postMessage({id, method}); } catch (error) { return reject(error as Error); }
       waiting.set(id, {resolve, reject});
-      (worker ?? start()).postMessage({id, method});
     });
   }
   return {
