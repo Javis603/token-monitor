@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     return () => ipcRenderer.removeListener('system:focus',listener);
   },
   systemRead: (options) => ipcRenderer.invoke('system:read', options),
+  systemSetShare: (value) => ipcRenderer.invoke('system:set-share', value),
   onSystemPrefs: (callback) => {
     const listener = (_event, prefs) => callback(prefs);
     ipcRenderer.on('system:prefs', listener);

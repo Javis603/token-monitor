@@ -16,7 +16,7 @@
    */
   /** @type {any} */
   const host = window;
-  /** @type {{systemRead(request:object): Promise<any>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
+  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean): Promise<any>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
   const api = host.tokenMonitorEdgeDock || host.tokenMonitor;
   // The Notch shares the Edge Dock page but has no system bridge.
   if (!api?.systemRead) return;
@@ -674,7 +674,7 @@
     control.addEventListener('change',async()=>{
       control.disabled = true;
       try {
-        const saved = await api.systemRead({change:control.dataset.monitorPref,value:control.checked});
+        const saved = await api.systemSetShare(control.checked);
         if (saved) return syncControls(saved);
       } catch { /* Restore the last persisted state below. */ }
       syncControls(prefs);

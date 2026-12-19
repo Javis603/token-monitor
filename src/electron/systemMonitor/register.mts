@@ -47,26 +47,30 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const service = monitor.createMonitor(config,deps.transport,() => sampler);
   service.configure();
   let rankTimeout: NodeJS.Timeout | undefined;
+  const setShare = (event: Electron.IpcMainInvokeEvent, value: unknown) => {
+    const source = page(event.sender.getURL());
+    if (source !== widget || typeof value !== 'boolean') return null;
+    const settings = deps.settings();
+    const {url,secret} = deps.hub();
+    if (value && (!url || !secret)) return null;
+    settings.systemShareTarget = value && url ? target(url,deps.device()) : null;
+    if (!deps.save()) return null;
+    service.configure();
+    const saved = prefs();
+    for (const wc of webContents.getAllWebContents()) {
+      if (!wc.isDestroyed() && allowed.has(page(wc.getURL()))) wc.send('system:prefs',saved);
+    }
+    return saved;
+  };
+  ipcMain.handle('system:set-share',(event,value) => {
+    if (event.senderFrame !== event.sender.mainFrame) return null;
+    return setShare(event,value);
+  });
   ipcMain.handle('system:read',async (event,request) => {
     const source = page(event.sender.getURL());
     if (!allowed.has(source) || event.senderFrame !== event.sender.mainFrame) return null;
     if (request?.deviceInfo) return source === dashboard ? readDevice() : null;
     if (request?.prefs) return prefs();
-    if (request?.change) {
-      if (source !== widget || typeof request.value !== 'boolean') return null;
-      const settings = deps.settings();
-      if (request.change !== 'share') return null;
-      const {url,secret} = deps.hub();
-      if (request.value && (!url || !secret)) return null;
-      settings.systemShareTarget = request.value && url ? target(url,deps.device()) : null;
-      if (!deps.save()) return null;
-      service.configure();
-      const saved = prefs();
-      for (const wc of webContents.getAllWebContents()) {
-        if (!wc.isDestroyed() && allowed.has(page(wc.getURL()))) wc.send('system:prefs',saved);
-      }
-      return saved;
-    }
     const rank = request?.rank === true;
     if (rank) {
       clearTimeout(rankTimeout);
