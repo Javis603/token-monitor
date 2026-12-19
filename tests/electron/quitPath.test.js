@@ -141,7 +141,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
   });
   assert.equal(guard.request(), true);
   beforeQuit();
-  assert.deepEqual(events, ['preview-close', 'history-drain', 'cli-login-cancel', 'notch-dispose', 'space-release']);
+  assert.deepEqual(events, ['preview-close', 'history-drain', 'cli-login-cancel', 'session-expiry-cancel', 'notch-dispose', 'space-release']);
   assert.equal(guard.abort(), true);
   const recovered = context.getLimitsHistoryStore();
   assert.notEqual(recovered, previous, 'an aborted update cannot retain the permanently closed store');
