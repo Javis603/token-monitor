@@ -21,8 +21,12 @@
   }
 
   // A name the user typed is masked like an account email when it is one.
+  function isEmailName(name) {
+    return /^[^\s@]+@[^\s@]+$/.test(name);
+  }
+
   function maskEmailName(name, maskEmail) {
-    return maskEmail && /^[^\s@]+@[^\s@]+$/.test(name) ? maskEmailAddress(name) : name;
+    return maskEmail && isEmailName(name) ? maskEmailAddress(name) : name;
   }
 
   function manualSubscriptionAccountLabel(subscription, maskEmail) {
@@ -748,6 +752,7 @@
     isCodexLiveAccount,
     localDeviceLimitsProviders,
     localLiveCodexProvider,
+    isEmailName,
     maskEmailAddress,
     maskEmailName,
     sameAccount,

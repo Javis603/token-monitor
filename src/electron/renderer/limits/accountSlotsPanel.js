@@ -957,7 +957,7 @@
           reading ? { ...reading, accountEmail: maskEmail(reading.accountEmail || ''), email: maskEmail(reading.email || '') } : reading,
           t, presentation);
         // A chosen name may itself be an email address.
-        const accountDisplayName = /^[^\s@]+@[^\s@]+$/.test(named) ? maskEmail(named) : named;
+        const accountDisplayName = accountIdentity.isEmailName(named) ? maskEmail(named) : named;
         return { id: slot.id, accountKey: selectionKey(form.id, slot), accountDisplayName, reading, slot, status: rowStatus(slot, reading) };
       });
       const statuses = new Map(displayed.map(({ id, status }) => [id, status]));
