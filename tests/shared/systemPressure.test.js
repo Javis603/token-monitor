@@ -27,12 +27,17 @@ test('waiting work is CPU pressure only while the CPUs are nearly all busy', () 
   assert.equal(next({ cpuSome: 70 }, null).cpuPressure, null);
 });
 
-test('the Windows ready queue is averaged over a minute before it is graded', () => {
+test('the Windows ready queue is read only while the CPUs are busy and averaged over a minute', () => {
   const next = createPressure(4);
-  assert.equal(next({ queue: 10 }, 99, 0).cpuPressure, 2, 'the first reading seeds the average');
+  let reads = 0;
+  const queue = (/** @type {number} */ n) => () => { reads++; return n; };
+  assert.equal(next({ queue: queue(10) }, 50, 0).cpuPressure, 0);
+  assert.equal(reads, 0, 'an idle machine pays nothing for the queue');
+  assert.equal(next({ queue: queue(10) }, 99, 0).cpuPressure, 2, 'the first reading seeds the average');
   // One quiet second barely moves a one-minute average.
-  assert.equal(next({ queue: 0 }, 99, 1000).cpuPressure, 2);
-  assert.equal(next({ queue: 0 }, 99, 300000).cpuPressure, 0);
+  assert.equal(next({ queue: queue(0) }, 99, 1000).cpuPressure, 2);
+  assert.equal(next({ queue: () => undefined }, 99, 2000).cpuPressure, 2, 'no reading due keeps the average');
+  assert.equal(next({ queue: queue(0) }, 99, 300000).cpuPressure, 0);
 });
 
 test('PSI averages are parsed per line and window', () => {

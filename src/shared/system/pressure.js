@@ -10,8 +10,10 @@ const os = require('node:os');
 // - memoryLevel: the OS's own grade (macOS kern.memorystatus_vm_pressure_level,
 //   Windows low-memory resource notification).
 // - memorySome, memoryFull, cpuSome: Linux PSI percentages.
-// - queue: Windows ready threads (System\Processor Queue Length).
-/** @typedef {{memoryLevel?:number, memorySome?:number, memoryFull?:number, cpuSome?:number, queue?:number}} Signals */
+// - queue: reads Windows ready threads (System\Processor Queue Length), or
+//   undefined when no new reading is due. A read is costly, so it is made only
+//   while the CPUs are busy, the only time the queue can count.
+/** @typedef {{memoryLevel?:number, memorySome?:number, memoryFull?:number, cpuSome?:number, queue?:()=>number|undefined}} Signals */
 /** @typedef {0|1|2} Level */
 
 // A level is left only well below where it was entered, so it does not flicker.
@@ -46,17 +48,19 @@ function createPressure(cpus = os.availableParallelism()) {
     ].filter(level => level !== null);
     const ramPressure = memoryLevels.length ? /** @type {Level} */ (Math.max(...memoryLevels)) : null;
 
-    if (signals.queue !== undefined) {
-      queue = queue === undefined ? signals.queue : queue+(signals.queue-queue)*(1-Math.exp(-(now-queueAt)/QUEUE_WINDOW_MS));
+    if (cpuPercent != null) busy = 100-cpuPercent < (busy ? BUSY_IDLE/EXIT_RATIO : BUSY_IDLE);
+    const read = busy ? signals.queue?.() : undefined;
+    if (read !== undefined) {
+      // A reading after a long pause replaces the stale average.
+      queue = queue === undefined ? read : queue+(read-queue)*(1-Math.exp(-(now-queueAt)/QUEUE_WINDOW_MS));
       queueAt = now;
     }
     // Load counts running and waiting threads, the queue only waiting ones, so
     // the queue's thresholds are the load's less one thread per CPU.
     const waiting = signals.cpuSome !== undefined ? grade(cpu, signals.cpuSome, 25, 60)
-      : queue !== undefined ? grade(cpu, queue/cpus, 0.5, 2)
+      : signals.queue ? (busy ? grade(cpu, (queue ?? NaN)/cpus, 0.5, 2) : 0)
       : process.platform === 'win32' ? null
       : grade(cpu, os.loadavg()[0]/cpus, 1.5, 3);
-    if (cpuPercent != null) busy = 100-cpuPercent < (busy ? BUSY_IDLE/EXIT_RATIO : BUSY_IDLE);
     const cpuPressure = waiting === null || cpuPercent == null ? null : busy ? waiting : 0;
 
     cpu = cpuPressure ?? 0;
