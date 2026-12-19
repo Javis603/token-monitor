@@ -53,9 +53,11 @@ Use this manual tunnel only on a trusted desktop and server. The widget uploads 
 
 If you run T3 Code or another AI tool on a remote server, stop any standalone Agent and run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only**, keep port `17321` and set a secret when prompted.
 
-The first combined setup starts with the standalone Agent's saved tools and collection settings. Choose title sharing separately for the new Hub. Later runs of setup use the saved combined settings.
+The first combined setup starts with the standalone Agent's saved tools and collection settings. Choose separately whether the Hub accepts session titles and whether the local Agent shares them. Later runs of setup use the saved combined settings.
 
-To use these saved settings, leave `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` unset in the server process's environment and the checkout's `.env`. An empty `TOKEN_MONITOR_SECRET` disables authentication. Start `tm`, confirm the Hub dashboard shows `127.0.0.1:17321` and [verify authentication](#verify-hub-authentication) on the server before opening the tunnel.
+To use the saved settings, unset `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` and `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the server's launch environment and the checkout's `.env`. An empty `TOKEN_MONITOR_SECRET` disables authentication. Setting `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` enables both title-sharing options even if you turned them off in setup.
+
+Start `tm`, confirm the Hub dashboard shows `127.0.0.1:17321` and [verify authentication](#verify-hub-authentication) on the server before opening the tunnel.
 
 On the desktop, replace `dev-host` with your SSH destination and keep this command running:
 
