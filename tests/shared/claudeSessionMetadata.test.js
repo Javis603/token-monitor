@@ -2030,3 +2030,48 @@ test('cleared retained Cowork rows stay empty on repeated Today-only ticks', asy
     assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectLabel || ''), ['real', '', '']);
   }
 });
+
+test('Claude session titles resolve from custom scan paths but not for scoped homes', (t) => {
+  const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-extra-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const id = 'team-session-1';
+  const dir = path.join(home, '.claude-team', 'projects', '-team-project');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.jsonl`), `${JSON.stringify({ type: 'ai-title', aiTitle: 'Team title' })}\n`);
+  const run = (deps) => {
+    const periods = { allTime: { sessions: { [`claude:${id}`]: { client: 'claude', sessionId: id, totalTokens: 1 } } } };
+    applySessionMetadata(periods, home, {
+      env: {},
+      readT3Meta: () => new Map(),
+      resolveProjects: false,
+      customScanPaths: { claude: [path.join(home, '.claude-team')] },
+      ...deps
+    });
+    return periods.allTime.sessions[`claude:${id}`].title;
+  };
+
+  assert.equal(run({}), 'Team title');
+  assert.ok(!run({ scopedHome: true }));
+});
+
+test('Claude metadata and detail select the same extra-root transcript in a batch with a miss', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { resolveSessionFile } = require('../../src/shared/sessionFiles');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-claude-duplicate-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const extra = path.join(home, '.claude-team', 'projects');
+  const id = 'team-id';
+  for (const title of ['First project', 'Second project']) {
+    const dir = path.join(extra, title);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'custom-title', customTitle: title }) + '\n');
+  }
+  const deps = { env: {}, customScanPaths: { claude: [extra] }, claudeMetadataDeps: { cache: new Map() } };
+  const detailFile = resolveSessionFile('claude', id, home, deps);
+  const titles = resolveSessionMetadata(new Set([id, 'missing-id']), {
+    home, deps, metadata: new Map(), fileSessionMetadata: () => ({})
+  });
+  assert.equal(titles.get(id).title, path.basename(path.dirname(detailFile)));
+  assert.equal(titles.has('missing-id'), false);
+});

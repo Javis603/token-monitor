@@ -67,6 +67,56 @@ test('an explicit scoped home ignores the host CLAUDE_CONFIG_DIR', () => {
   } finally { cleanup(home); }
 });
 
+test('resolves Claude sessions from custom scan paths and inherited extra dirs', () => {
+  const home = tmpHome();
+  try {
+    const teamProjects = path.join(home, '.claude-team', 'projects', '-team-project');
+    const inheritedProjects = path.join(home, '.claude-other', 'projects', '-other-project');
+    fs.mkdirSync(teamProjects, { recursive: true });
+    fs.mkdirSync(inheritedProjects, { recursive: true });
+    const teamFile = path.join(teamProjects, 'team-123.jsonl');
+    const inheritedFile = path.join(inheritedProjects, 'other-123.jsonl');
+    fs.writeFileSync(teamFile, '{}\n');
+    fs.writeFileSync(inheritedFile, '{}\n');
+    const options = {
+      env: { TOKSCALE_EXTRA_DIRS: `claude:${path.join(home, '.claude-other', 'projects')}` },
+      customScanPaths: { claude: [path.join(home, '.claude-team')] }
+    };
+    assert.equal(resolveSessionFile('claude', 'team-123', home, options), teamFile);
+    assert.equal(resolveSessionFile('claude', 'other-123', home, options), inheritedFile);
+    assert.equal(resolveSessionFile('claude', 'team-123', home, { ...options, useEnvRoots: false }), '');
+  } finally { cleanup(home); }
+});
+
+test('a wide Claude extra-root miss prunes auxiliary directories and stops at the entry budget', (t) => {
+  const home = tmpHome();
+  t.after(() => cleanup(home));
+  const extra = path.join(home, '.claude-team');
+  const directory = name => ({ name, isDirectory: () => true, isFile: () => false });
+  const rootEntries = [directory('subagents'), directory('model-calls'),
+    ...Array.from({ length: 2_000 }, (_, i) => directory(`project-${i}`))];
+  const projectEntries = Array.from({ length: 100 }, (_, i) => ({
+    name: `transcript-${i}.jsonl`, isDirectory: () => false, isFile: () => true
+  }));
+  const reads = [];
+  const readdirSync = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, options) => {
+    if (dir === extra) return rootEntries;
+    if (path.dirname(dir) === extra) {
+      reads.push(path.basename(dir));
+      return projectEntries;
+    }
+    return readdirSync(dir, options);
+  });
+
+  assert.equal(resolveSessionFile('claude', 'unresolved-id', home, {
+    env: {}, customScanPaths: { claude: [extra] }
+  }), '');
+  assert.deepEqual(reads.filter(name => !name.startsWith('project-')), []);
+  // Each visited project costs one directory entry plus 100 file entries.
+  assert.equal(reads.length, Math.ceil((100_000 - 2) / 101));
+});
+
 test('resolves a codex rollout via the dated path', () => {
   const home = tmpHome();
   try {

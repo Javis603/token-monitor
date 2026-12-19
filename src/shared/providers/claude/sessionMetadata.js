@@ -3,10 +3,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createPromptCacheState, applyPromptCacheEntry } = require('../../sessionPromptCache');
-const { claudeSessionRoots } = require('./paths');
+const { claudeExtraSessionRoots, claudeSessionRoots } = require('./paths');
 const { readDesktopSessionMetadata } = require('./desktopSessionTitles');
 const { envValue } = require('../../limits/providerHelpers');
-const { findSessionFiles } = require('../../sessionFiles');
+const { findClaudeExtraSessionFiles, findSessionFiles } = require('../../sessionFiles');
 const { readT3SessionMeta } = require('../../t3/sessionMetadata');
 const { normalizeSessionContext, shouldReadSessionContext } = require('../../sessionContext');
 const { normalizeReasoningEffort, RUNNING_WINDOW_MS } = require('../../sessionLive');
@@ -884,7 +884,22 @@ function resolveSessionMetadata(sessionIds, context) {
   const projectFiles = findSessionFiles(roots.projects, sessionIds);
   for (const [id, file] of projectFiles) applyFile(id, file);
   const missingIds = new Set([...sessionIds].filter(id => !projectFiles.has(id)));
-  for (const [id, file] of findSessionFiles(roots.transcripts, missingIds)) applyFile(id, file);
+  for (const [id, file] of findSessionFiles(roots.transcripts, missingIds)) {
+    applyFile(id, file);
+    missingIds.delete(id);
+  }
+  const extraRoots = claudeExtraSessionRoots({
+    env: deps.env,
+    useEnvRoots: !deps.scopedHome,
+    customScanPaths: deps.customScanPaths
+  });
+  for (const root of extraRoots) {
+    if (missingIds.size === 0) break;
+    for (const [id, file] of findClaudeExtraSessionFiles(root, missingIds)) {
+      applyFile(id, file);
+      missingIds.delete(id);
+    }
+  }
   // A scoped home never inherits the host's LocalAppData.
   const localAppData = deps.scopedHome ? '' : String(envValue(deps.env || process.env, 'LOCALAPPDATA') || '').trim();
   const store = readDesktopSessionMetadata(home, sessionIds, localAppData, result);
