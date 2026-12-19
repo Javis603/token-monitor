@@ -1091,6 +1091,7 @@ function formatRailCost(value, unpricedTokens) {
   }
   const symbol = currencyApi.CURRENCY_RATES[code].symbol;
   const digits = Math.min(currencyApi.currencyFractionDigits(code), amount >= 100 ? 0 : amount >= 10 ? 1 : 2);
+  if (digits === 2) return currencyApi.formatCurrencyAmount(amount, code);
   return `${symbol}${amount.toFixed(digits)}`;
 }
 

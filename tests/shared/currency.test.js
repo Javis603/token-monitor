@@ -7,6 +7,7 @@ const {
   CURRENCY_CODES,
   convertUsd,
   formatCurrencyFromUsd,
+  formatCurrencyAmount,
   currencyFractionDigits,
   normalizeCurrency,
   configureRates,
@@ -35,7 +36,7 @@ test('converts USD costs into supported display currencies (built-in defaults)',
 
 test('formats converted costs with unambiguous symbols (built-in defaults)', () => {
   configureRates(null);
-  assert.equal(formatCurrencyFromUsd(1, 'USD'), '$1.0000');
+  assert.equal(formatCurrencyFromUsd(1, 'USD'), '$1.00');
   assert.equal(formatCurrencyFromUsd(1, 'TWD'), 'NT$31.50');
   assert.equal(formatCurrencyFromUsd(1, 'HKD'), 'HK$7.80');
   assert.equal(formatCurrencyFromUsd(1, 'CNY'), '¥6.80');
@@ -53,8 +54,50 @@ test('groups rounded whole digits without moving currency symbols or changing pr
   assert.equal(formatCurrencyFromUsd(1_234_567.89, 'USD'), '$1,234,567.89');
   assert.equal(formatCurrencyFromUsd(1500, 'CHF'), 'CHF 1,230.00');
   assert.equal(formatCurrencyFromUsd(-1500, 'CHF'), 'CHF -1,230.00');
-  assert.equal(formatCurrencyFromUsd(0.0123, 'USD'), '$0.0123');
+  assert.equal(formatCurrencyFromUsd(0.0123, 'USD'), '$0.01');
   assert.equal(formatCurrencyFromUsd(0, 'JPY'), 'JP¥0');
+});
+
+test('default two-decimal labels round to the nearest cent', () => {
+  assert.equal(formatCurrencyAmount(0, 'HKD'), 'HK$0.00');
+  assert.equal(formatCurrencyAmount(0.45, 'HKD'), 'HK$0.45');
+  assert.equal(formatCurrencyAmount(0.0049, 'HKD'), 'HK$0.00');
+  assert.equal(formatCurrencyAmount(0.005, 'HKD'), 'HK$0.01');
+  assert.equal(formatCurrencyAmount(0.008, 'HKD'), 'HK$0.01');
+  assert.equal(formatCurrencyAmount(0.015, 'HKD'), 'HK$0.02');
+  assert.equal(formatCurrencyAmount(1.005, 'HKD'), 'HK$1.01');
+  assert.equal(formatCurrencyAmount(0.01, 'HKD'), 'HK$0.01');
+  assert.equal(formatCurrencyAmount(-0.0049, 'HKD'), 'HK$-0.00');
+  assert.equal(formatCurrencyAmount(-0.0099, 'HKD'), 'HK$-0.01');
+  assert.equal(formatCurrencyAmount(0.0049, 'HKD', 4), 'HK$0.0049');
+  assert.equal(formatCurrencyAmount(0.0049, 'HKD', 0), 'HK$0');
+  assert.equal(formatCurrencyAmount(0.0049, 'JPY'), 'JP¥0');
+});
+
+test('converted costs round display cents without changing conversion precision', () => {
+  for (const [code, symbol, rate] of [['USD', '$', 1], ['HKD', 'HK$', 7.8]]) {
+    for (const [amount, expected] of [[0.0049, '0.00'], [0.005, '0.01'], [0.008, '0.01'], [0.01, '0.01'], [0.45, '0.45']]) {
+      assert.equal(convertUsd(amount / rate, code), amount);
+      assert.equal(formatCurrencyFromUsd(amount / rate, code), symbol + expected);
+    }
+  }
+});
+
+test('automatic and fixed precision use the same decimal rounding and grouping', () => {
+  for (const [value, expected] of [
+    [0.015, '$0.02'], [1.005, '$1.01'], [-0.015, '$-0.02'], [-1.005, '$-1.01'],
+    [1234.005, '$1,234.01'], [-1234.005, '$-1,234.01'],
+    [0, '$0.00'], [-0.0000001, '$0.00'], [-0.0049, '$-0.00'],
+    [Infinity, '$Infinity'], [-Infinity, '$-Infinity']
+  ]) {
+    const amount = convertUsd(value);
+    assert.equal(formatCurrencyAmount(amount), expected);
+    assert.equal(formatCurrencyAmount(amount, 'USD', 2), expected);
+  }
+  assert.equal(formatCurrencyAmount(NaN, 'USD', 2), '$NaN');
+  assert.equal(formatCurrencyAmount(1234.5, 'USD', 4), '$1,234.5000');
+  assert.equal(formatCurrencyAmount(1234.5, 'JPY'), 'JP¥1,235');
+  assert.equal(formatCurrencyAmount(1234.5, 'JPY', 0), 'JP¥1,235');
 });
 
 test('recorded amounts use whole yen and won and two decimals for other currencies', () => {
