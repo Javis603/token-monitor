@@ -56,18 +56,18 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     if (waiting.size) idle = setTimeout(rest, idleMs).unref();
     else if (worker) { stop(); onIdle(); }
   }
-  function call<T>(method: string) {
+  function call<T>(method: string, needIo?: boolean) {
     clearTimeout(idle);
     idle = setTimeout(rest, idleMs).unref();
     return new Promise<T>((resolve, reject) => {
       const id = ++next;
       // The OS can refuse a thread; such a call is not left waiting.
-      try { (worker ?? start()).postMessage({id, method}); } catch (error) { return reject(error as Error); }
+      try { (worker ?? start()).postMessage({id, method, ...(needIo === undefined ? {} : {needIo})}); } catch (error) { return reject(error as Error); }
       waiting.set(id, {resolve, reject});
     });
   }
   return {
-    sample: () => call<ReturnType<Sampler['sample']>>('sample'),
+    sample: (_now?: number, needIo = true) => call<ReturnType<Sampler['sample']>>('sample', needIo),
     rank: () => call<ReturnType<Sampler['rank']>>('rank'),
     table: () => call<ReturnType<typeof processTable>>('table').then(table => ({...table, revision: ++revision})),
     sensors: () => call<HostSensors | null>('sensors'),

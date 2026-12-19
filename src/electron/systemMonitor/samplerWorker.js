@@ -19,9 +19,9 @@ let sensors;
 // told to stop ranking, has no process list yet, which is not an empty table.
 let ranked = false;
 
-/** @param {string} method */
-function run(method) {
-  if (method === 'sample') return sampler.sample();
+/** @param {string} method @param {boolean | undefined} needIo */
+function run(method, needIo) {
+  if (method === 'sample') return sampler.sample(undefined, needIo);
   if (method === 'rank') {
     const top = sampler.rank();
     ranked = true;
@@ -38,7 +38,7 @@ function run(method) {
   throw Error('unknown sampler method ' + method);
 }
 
-parentPort?.on('message', (/** @type {{id?: number, method: string}} */ { id, method }) => {
+parentPort?.on('message', (/** @type {{id?: number, method: string, needIo?: boolean}} */ { id, method, needIo }) => {
   if (method === 'close') {
     sampler.close();
     sensors?.close();
@@ -49,7 +49,7 @@ parentPort?.on('message', (/** @type {{id?: number, method: string}} */ { id, me
     return void sampler.stopRanking();
   }
   try {
-    parentPort?.postMessage({ id, result: run(method) });
+    parentPort?.postMessage({ id, result: run(method, needIo) });
   } catch (error) {
     parentPort?.postMessage({ id, error: String(error) });
   }

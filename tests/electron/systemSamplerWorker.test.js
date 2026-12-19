@@ -52,3 +52,10 @@ test('the sampler worker exits once nothing has read for the idle period', async
     await assert.rejects(client.table(), /no ranking/);
   } finally { client.close(); }
 });
+
+test('the sampler worker forwards the optional IO-read flag', async () => {
+  const client = samplerClient();
+  try {
+    assert.ok((await client.sample(undefined, false)).total > 0);
+  } finally { client.close(); }
+});
