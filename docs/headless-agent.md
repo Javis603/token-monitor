@@ -49,7 +49,7 @@ Run **one collector at a time** per user environment. Quit the desktop app befor
 
 ### Connect a desktop widget over SSH
 
-Use this manual tunnel only on a trusted desktop and server. The widget uploads desktop usage and cannot verify which process owns either loopback port. If SSH disconnects or the Hub stops, another process on that machine could receive the secret and usage data.
+Use this manual tunnel only on a trusted desktop and server. The widget uploads desktop usage and cannot verify which process owns either loopback port. [`ExitOnForwardFailure`](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) checks tunnel setup. SSH can stay connected after the Hub stops. If SSH disconnects or the Hub stops, another process listening on the freed port could receive the secret and usage data before you stop the clients.
 
 If you run T3 Code or another AI tool on a remote server, stop any standalone Agent and run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only with a shared secret**, keep port `17321` and set a secret.
 
@@ -131,7 +131,9 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 **Replace the secret at the Hub** using the instructions for your deployment.
 
-- **CLI Hub or Agent + Hub** · Stop the Hub. Replace any saved secret under **Hub connection** in `tm settings` and select **Save changes**. Remove `--secret` from the launch command. In the shell or service environment and the checkout's `.env`, unset `TOKEN_MONITOR_SECRET` to use the saved secret or set it to the new value. An empty value disables authentication. Restart the Hub.
+- **CLI Hub or Agent + Hub** · Stop the Hub and remove any `--secret` override from its launch command. Check the shell or service environment and, for a checkout, its `.env`. An empty `TOKEN_MONITOR_SECRET` disables authentication. Restart only after updating the secret for your configuration.
+  - **Environment only** · Set `TOKEN_MONITOR_SECRET` to the new nonempty secret on every start. Update all definitions, including any service override of `.env`. **This machine only** has no saved secret to fall back on.
+  - **Saved secret** · Enter the new secret under **Hub connection** in `tm settings` and select **Save changes**. Only then unset `TOKEN_MONITOR_SECRET` to use the saved secret or update it to match.
 - **Cloudflare Worker** · In the [deployed Worker's project](../worker/README.md#deploy), run `npx wrangler secret put TOKEN_MONITOR_SECRET` and enter the new secret at the prompt. Target the same account and environment as the deployment (add `--env <name>` for a named environment). Confirm the [new version serves all traffic](https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers). Changing Agent settings alone leaves the Worker's secret unchanged.
 - **Widget Hub** · On the hosting device, open **Settings → Multi-device Sync** and select **Regenerate** beside **Shared Secret**.
 
@@ -139,7 +141,9 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 **Reconnect clients.** [Verify authentication](#verify-hub-authentication) directly at the Hub or Worker URL with the new secret before reopening any tunnels.
 
-- For each standalone Agent with a saved connection, update **Hub connection** in `tm settings` and select **Save changes**. Remove any `--secret` override. Set `TOKEN_MONITOR_SECRET` to the new value or unset it to use the saved secret, then restart the Agent.
+- **Standalone Agents** · Remove any `--secret` override from each launch command and restart each Agent after updating its connection.
+  - **Environment only** · Keep `TOKEN_MONITOR_HUB_URL` pointed at the same Hub. Replace `TOKEN_MONITOR_SECRET` in the shell or service environment and in the checkout's `.env` wherever set. A process variable takes precedence over `.env`.
+  - **Saved connection** · Update **Hub connection** in `tm settings` and select **Save changes**. For that Hub, remove `TOKEN_MONITOR_SECRET` from the environment and checkout's `.env` or update it to match.
 - On each connecting widget, select **Change connection**, update **Secret** and select **Save**. Changing the secret clears optional sync choices. Under **Additional sync**, review **Model aliases and grouping**, **Custom pricing** and **Session titles**. Re-enable only the choices you still want and leave titles off while cleanup is pending.
 
 **If cleanup is pending after rotation.** The Agent retries cleanup with the old secret. Usage can sync with the new secret, but title sharing stays blocked for the same Hub URL and device ID. Updating clients alone cannot clear the pending request.
