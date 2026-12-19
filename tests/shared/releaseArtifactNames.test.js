@@ -6,7 +6,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { buildBlockMap } = require('app-builder-lib/out/targets/blockmap/blockmap');
+const { serializeToYaml } = require('builder-util');
 const { MacUpdater } = require('electron-updater');
+const { parseUpdateInfo } = require('electron-updater/out/providers/Provider');
 
 const rootPackage = require('../../package.json');
 const {
@@ -14,6 +17,7 @@ const {
   verifyUpdaterArtifactNames
 } = require('../../scripts/verify-updater-artifact-names');
 const { mergeMacUpdaterMetadata } = require('../../scripts/merge-mac-updater-metadata');
+const { refreshMacDmgMetadata, verifyMacUpdateArtifacts } = require('../../scripts/mac-update-artifacts');
 const { resolveElectronVersionOverride } = require('../../scripts/electron-builder-version');
 const { fullChangelogRange } = require('../../scripts/prepare-github-release-notes');
 const { extractReleaseNotes } = require('../../src/shared/appUpdater');
@@ -120,6 +124,68 @@ test('mac release scripts build native Apple Silicon and Intel artifacts with th
     releaseTemplate,
     /<!-- app-update-notes:ja:end -->[\s\S]*<\/details>\s*<\/details>\s*<details>\s*<summary><strong>Full Changelog:<\/strong> <a href="[^"]+">v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+<\/a><\/summary>\s*<!-- github-generated-release-notes -->\s*<\/details>\s*$/
   );
+});
+
+test('mac release refreshes the DMG metadata after stapling and verifies the merged artifacts', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(workflow, /xcrun stapler validate "\$dmg_path"\s+node scripts\/mac-update-artifacts\.js refresh dist\/latest-mac\.yml "\$dmg_path"/);
+  assert.match(workflow, /artifacts\/token-monitor-mac-x64\/latest-mac\.yml\s+node scripts\/mac-update-artifacts\.js verify release-artifacts\/latest-mac\.yml/);
+});
+
+test('mac release metadata and blockmaps match the final DMGs and ZIPs for both architectures', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-stapled-dmg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const fixtures = [];
+  for (const arch of ['arm64', 'x64']) {
+    const zip = `Token-Monitor-1.2.3-${arch}.zip`;
+    const dmg = `Token-Monitor-1.2.3-${arch}.dmg`;
+    const zipPath = path.join(dir, zip);
+    const dmgPath = path.join(dir, dmg);
+    fs.writeFileSync(zipPath, `ZIP fixture for ${arch}`);
+    fs.writeFileSync(dmgPath, `DMG fixture for ${arch}`);
+    const zipBlockmap = `${zipPath}.blockmap`;
+    const dmgBlockmap = `${dmgPath}.blockmap`;
+    const zipInfo = await buildBlockMap(zipPath, 'gzip', zipBlockmap);
+    const dmgInfo = await buildBlockMap(dmgPath, 'gzip', dmgBlockmap);
+    const metadata = {
+      version: '1.2.3',
+      files: [{ url: zip, ...zipInfo }, { url: dmg, ...dmgInfo }],
+      path: zip,
+      sha512: zipInfo.sha512,
+      releaseDate: '2026-07-21T00:00:00.000Z'
+    };
+    const metadataPath = path.join(dir, `latest-mac-${arch}.yml`);
+    fs.writeFileSync(metadataPath, serializeToYaml(metadata, false, true));
+    fixtures.push({
+      metadataPath, metadata, dmgPath, dmgBlockmap, zipBlockmap,
+      originalDmgBlockmap: fs.readFileSync(dmgBlockmap),
+      originalZipBlockmap: fs.readFileSync(zipBlockmap)
+    });
+    fs.appendFileSync(dmgPath, `\nNotarization ticket fixture for ${arch}`);
+  }
+
+  const mergedPath = path.join(dir, 'latest-mac.yml');
+  function merge() {
+    fs.writeFileSync(mergedPath, mergeMacUpdaterMetadata(
+      ...fixtures.map(({ metadataPath }) => fs.readFileSync(metadataPath, 'utf8'))
+    ));
+  }
+  merge();
+  await assert.rejects(verifyMacUpdateArtifacts(mergedPath), /size or SHA-512 does not match .*arm64\.dmg/);
+
+  for (const fixture of fixtures) {
+    await refreshMacDmgMetadata(fixture.metadataPath, fixture.dmgPath);
+    const refreshed = parseUpdateInfo(fs.readFileSync(fixture.metadataPath, 'utf8'));
+    assert.deepEqual({ ...refreshed, files: [refreshed.files[0], fixture.metadata.files[1]] }, fixture.metadata);
+    assert.deepEqual(fs.readFileSync(fixture.zipBlockmap), fixture.originalZipBlockmap);
+  }
+  merge();
+  await verifyMacUpdateArtifacts(mergedPath);
+
+  const intel = fixtures[1];
+  fs.writeFileSync(intel.dmgBlockmap, intel.originalDmgBlockmap);
+  await assert.rejects(verifyMacUpdateArtifacts(mergedPath), /blockmap does not match .*x64\.dmg/);
 });
 
 test('release workflow uses the package Electron version on every platform', () => {
