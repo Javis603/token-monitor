@@ -41,6 +41,10 @@ function linux() {
   let clients = new Map();
   // Only the user's own processes expose their file descriptors. A process is
   // as busy as its busiest engine class; a shared client counts once.
+  /** @param {string} node */
+  function nodeDevice(node) {
+    try { return fs.realpathSync('/sys/class/drm/'+require('node:path').basename(node)+'/device'); } catch { return node; }
+  }
   /** @param {string[]} ids */
   function gpuUsage(ids) {
     const now = performance.now();
@@ -61,8 +65,9 @@ function linux() {
         if (!target.startsWith('/dev/dri/')) continue;
         const info = parseDrmFdinfo(read('/proc/'+id+'/fdinfo/'+fd));
         if (!info) continue;
-        // A non-PCI adapter has no drm-pdev; its device node identifies it.
-        const adapter = info.device || target, client = info.device ? info.client : target+info.client;
+        // A non-PCI adapter has no drm-pdev; its card and render nodes share
+        // one sysfs device.
+        const adapter = info.device || nodeDevice(target), client = info.device ? info.client : adapter+info.client;
         if (seen.has(client)) continue;
         seen.add(client);
         for (const [name, engine] of info.engines) {
