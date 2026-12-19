@@ -1,6 +1,7 @@
 // @ts-check
 'use strict';
 const fs = require('node:fs');
+const { psiAverage } = require('./pressure');
 /** @param {string} path */
 function read(path) {
   try { return fs.readFileSync(path,'utf8').trim(); } catch { return ''; }
@@ -92,7 +93,12 @@ function linux() {
       found = true;
       rx += +values[0]; tx += +values[8];
     }
-    return found ? {ram,rx,tx} : {ram};
+    // PSI: memory over ten seconds, CPU over a minute so a build's burst is
+    // not an overload. Kernels without PSI fall back to the load average.
+    const cpu = read('/proc/pressure/cpu'), memory = read('/proc/pressure/memory');
+    const pressure = { cpuSome:psiAverage(cpu,'some','avg60'),
+      memorySome:psiAverage(memory,'some','avg10'), memoryFull:psiAverage(memory,'full','avg10') };
+    return found ? {ram,rx,tx,pressure} : {ram,pressure};
   }
   function io() {
     let readBytes=0, write=0, disks=0;

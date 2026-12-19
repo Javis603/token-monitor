@@ -136,8 +136,11 @@ test('Worker keeps system readings transient, private and separate from device a
   const put=body=>hub.fetch(request(url,headers,{method:'PUT',body:JSON.stringify(body)}));
   assert.equal((await put({})).status,400);
   assert.equal((await put({data:'x'.repeat(5000)})).status,413);
-  assert.equal((await put({deviceId:'one',ram:10,total:30,top:['private']})).status,200);
+  const first=await put({deviceId:'one',ram:10,total:30,top:['private']});
+  assert.equal(first.status,200);
+  assert.equal((await first.json()).watched,false);
   const reply=await (await hub.fetch(request(url,headers))).json();
+  assert.equal((await (await put({deviceId:'one',ram:10,total:30})).json()).watched,true);
   assert.equal(reply.devices[0].ram,10);
   assert.ok(!JSON.stringify(reply).includes('private'));
   assert.equal(hub.deviceHeads.size,0);

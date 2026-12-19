@@ -25,6 +25,9 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   let remote = [];
   let lastSample = -Infinity, lastRank = -Infinity, lastGet = -Infinity, lastPut = -Infinity;
   let ranking = false, fresh = false, generation = 0;
+  // A Hub that reports no recent fleet reader receives readings every 30 s
+  // instead of every 10 s. Hubs without the field keep the 10 s cadence.
+  let unwatched = false;
   const failures = new Set();
   /** @type {NodeJS.Timeout|undefined} */
   let timer;
@@ -38,6 +41,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
       generation++;
       remote = []; history = []; failures.clear();
       lastGet = lastPut = lastSample = -Infinity;
+      unwatched = false;
     }
     return active;
   }
@@ -54,6 +58,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
       if (!response.ok) throw Error('system sync unavailable');
       const data = await response.json();
       if (active !== c) return;
+      if (method === 'PUT') unwatched = data.watched === false;
       if (method === 'GET') {
         if (!Array.isArray(data.devices)) throw Error('invalid readings');
         const now = Date.now();
@@ -104,7 +109,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   }
   async function publish() {
     const c = context();
-    if (!c.share || !c.secret || !c.url || performance.now()-lastPut < 9500) return;
+    if (!c.share || !c.secret || !c.url || performance.now()-lastPut < (unwatched ? 29500 : 9500)) return;
     lastPut = performance.now();
     const safe = reading(await sample(c));
     // Settings saved while sampling may have changed the Hub or device.

@@ -104,6 +104,12 @@ test('Hub bounds live data, clears stale samples and never retains process field
   assert.deepEqual(store.list(45000),[]);
   for (let i=0;i<150;i++) store.put({...data,deviceId:String(i)},0);
   assert.equal(store.list(100).length,128);
+  // A fleet read marks the Hub as watched for 15 s.
+  const viewed = createReadings();
+  assert.equal(viewed.watched(100),false);
+  viewed.list(1000);
+  assert.equal(viewed.watched(15999),true);
+  assert.equal(viewed.watched(16000),false);
   for (const bad of [{cpu:101},{gpu:NaN},{ram:101},{total:0},{rx:-1},{deviceId:''},{deviceId:[]}]) {
     assert.equal(reading({...data,...bad}),null);
   }
@@ -145,6 +151,35 @@ test('publication starts when a saved consent becomes active without a preferenc
   t.mock.timers.tick(10000);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,1);
+  monitor.close();
+});
+test('publication slows to every 30 s while the Hub reports no fleet reader',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  let watched;
+  const requests=[];
+  const config={deviceId:data.deviceId,share:true,url:'https://example.invalid',secret:'test'};
+  const monitor=createMonitor(()=>({...config}),async(url,options)=>{
+    requests.push(options.method);
+    return Response.json(watched===undefined?{ok:true}:{ok:true,watched});
+  },()=>({sample(){return {...data};},rank(){return {};},stopRanking(){},close(){}}));
+  const tick=async()=>{ now+=10000; t.mock.timers.tick(10000); for (let i=0;i<5;i++) await new Promise(resolve=>setImmediate(resolve)); };
+  const puts=()=>requests.filter(method=>method==='PUT').length;
+  watched=false;
+  monitor.configure();
+  for (let i=0;i<5;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(puts(),1);
+  for (let i=0;i<6;i++) await tick();
+  assert.equal(puts(),3,'one reading every 30 s');
+  watched=true;
+  for (let i=0;i<3;i++) await tick();
+  assert.equal(puts(),4,'the next reading learns of a reader');
+  for (let i=0;i<3;i++) await tick();
+  assert.equal(puts(),7,'one reading every 10 s');
+  watched=undefined; // A Hub without the field keeps the 10 s cadence.
+  for (let i=0;i<3;i++) await tick();
+  assert.equal(puts(),10);
   monitor.close();
 });
 test('a failed sampler is replaced and a sample from the previous Hub is discarded',async()=>{
@@ -195,10 +230,13 @@ test('Node Hub isolates authenticated live readings from stats',async(t)=>{
   const put=body=>fetch(base+'system',{headers,method:'PUT',body:JSON.stringify(body)});
   assert.equal((await put({})).status,400);
   assert.equal((await put({...data,extra:'x'.repeat(5000)})).status,413);
-  assert.equal((await put({...data,name:'private'})).status,200);
+  const first=await put({...data,name:'private'});
+  assert.equal(first.status,200);
+  assert.deepEqual(await first.json(),{ok:true,watched:false});
   const result=await (await fetch(base+'system',{headers})).json();
   assert.deepEqual(reading(result.devices[0]),data);
   assert.ok(!JSON.stringify(result).includes('private'));
+  assert.deepEqual(await (await put(data)).json(),{ok:true,watched:true});
   assert.deepEqual(hub.getDevices(),[]);
 });
 

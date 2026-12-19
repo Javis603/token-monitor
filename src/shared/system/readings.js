@@ -17,12 +17,20 @@ function reading(input) {
     values[key] = n ?? null;
   }
   if (!values.total || values.ram == null || values.ram > values.total) return null;
+  // Pressure levels are optional; a level this version does not know is dropped.
+  for (const key of ['cpuPressure','ramPressure']) {
+    const level = obj[key];
+    if (level === 0 || level === 1 || level === 2) values[key] = level;
+  }
   return { deviceId, ...values };
 }
 
 // Per Hub instance, independent of accounting, durable storage and public stats.
+// Publishers slow down while no client has read the list for this long.
+const WATCH_MS = 15000;
 function createReadings() {
   const live = new Map();
+  let viewed = -Infinity;
   return {
     /** @param {unknown} input */
     put(input, now = Date.now()) {
@@ -33,7 +41,9 @@ function createReadings() {
       live.set(row.deviceId, {...row, at:now});
       return true;
     },
+    watched(now = Date.now()) { return now - viewed < WATCH_MS; },
     list(now = Date.now()) {
+      viewed = now;
       for (const [id,row] of live) if (now-row.at >= 45000) live.delete(id);
       return [...live.values()].map(({at,...data}) => ({...data, ageMs:Math.max(0,now-at)}));
     }

@@ -89,6 +89,24 @@
     const value = n/1000**power;
     return value.toFixed(value>=10||power===0?0:1)+(short?'':' ')+['B','K','M','G'][power]+(short?'':(power?'B/s':'/s'));
   }
+  /** @type {Record<string,string>} */
+  const pressureFields = {sysCpu:'cpuPressure',sysRam:'ramPressure'};
+  // CPU and memory take the caution or alert colour when work on that machine
+  // stalls, not when they are merely full. Devices that do not report a level
+  // keep their usual colours.
+  /** @param {HTMLElement} node @param {string} key @param {SystemReading|undefined} row */
+  function pressure(node,key,row) {
+    const level = row?.[pressureFields[key]];
+    const name = level===2 ? 'severe' : level===1 ? 'elevated' : '';
+    if ((node.dataset.pressure || '')===name) return;
+    if (name) {
+      node.dataset.pressure = name;
+      node.setAttribute('aria-description',t(name==='severe' ? 'pressureSevere' : 'pressureElevated'));
+    } else {
+      delete node.dataset.pressure;
+      node.removeAttribute('aria-description');
+    }
+  }
   /** @param {string} key */
   function title(key) {
     const node = el('div','sm-title');
@@ -232,6 +250,7 @@
     for (const key of keys) {
       const [,field,ink,,other,primary='',secondary=''] = metrics[key];
       const item=el('div','sm-peer-metric');
+      pressure(item,key,row);
       const n=row[field];
       item.append(title(key));
       if (other) {
@@ -249,7 +268,7 @@
         const track=el('div','sm-track');
         const bar=el('div','');
         bar.style.width=(percent || 0)+'%';
-        bar.style.background=ink;
+        bar.style.background=`var(--pressure, ${ink})`;
         track.append(bar);
         item.append(line,track);
       }
@@ -320,6 +339,7 @@
       const [,field,,,,a] = metrics[k];
       const item = el('div','sm-item');
       item.ariaLabel = label(k)+(a?' · '+t(a):'');
+      pressure(item,k,row);
       item.append(icon(k),el('span','',fmt(field,row?.[field],small)));
       line.append(item);
     }
@@ -338,6 +358,7 @@
     });
     card.dataset.key=key;
     card.setAttribute('aria-pressed',String(active));
+    pressure(card,key,row);
     card.style.setProperty('--ink',metrics[key][2]);
     const [,field,,,other='',a='',b=''] = metrics[key];
     const heading = title(key);
@@ -568,6 +589,7 @@
     for (const stat of /** @type {NodeListOf<HTMLElement>} */ (node.querySelectorAll('.sm-home-stat'))) {
       const key = /** @type {string} */ (stat.dataset.key);
       setText(child(stat,'.sm-home-value'),usageValue(key,row));
+      pressure(stat,key,row);
       paintSpark(child(stat,'.sm-spark'),key,row);
     }
     paintRates(node,row);
@@ -603,6 +625,7 @@
       const key = /** @type {string} */ (column.dataset.key), percent = percentOf(key,row);
       setText(child(column,'.notch-system-number'),Number.isFinite(percent) ? String(Math.round(percent)) : '—');
       setText(child(column,'.notch-system-detail'),key==='sysRam' ? memoryDetail(row) : '');
+      pressure(column,key,row);
       paintSpark(child(column,'.notch-system-spark'),key,row);
     }
     paintRates(node,row);
@@ -613,6 +636,7 @@
     const row = snapshot.local;
     if (mode==='home') return paintHome(node,row);
     if (mode==='page') return paintPage(node,row);
+    pressure(node,key,row);
     if (mode==='summary') {
       setText(node,usageValue(key,row));
       return;

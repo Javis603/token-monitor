@@ -199,3 +199,16 @@ system-meter[mode=summary] { display:inline-block; min-width:3.2ch; text-align:r
   .sm-toolbar:has(.sm-fleet-sort) {flex-wrap:wrap}
   .sm-fleet-sort {order:3;overflow:auto;max-width:100%}
 }
+
+/* Pressure: work on that machine is stalling, not merely using the resource. */
+[data-pressure="elevated"] { --pressure: var(--yellow); }
+[data-pressure="severe"] { --pressure: var(--red); }
+.sm-tile[data-pressure] .sm-value strong,
+.sm-peer-metric[data-pressure] .sm-peer-number strong,
+.sm-item[data-pressure] > span,
+.sm-home-stat[data-pressure] .sm-home-value,
+.notch-system-column[data-pressure] .notch-system-value,
+system-meter[mode=summary][data-pressure],
+system-meter[mode=rail][data-pressure] .edge-dock-value,
+system-meter[mode=bubble][data-pressure] .sm-value strong { color: var(--pressure); }
+system-meter[mode=rail][data-pressure] .edge-dock-ring-fill { stroke: var(--pressure); }

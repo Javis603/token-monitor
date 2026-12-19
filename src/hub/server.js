@@ -682,7 +682,7 @@ function createHub({
       if (req.method === 'GET') return sendJson(res, 200, { devices: systemReadings.list() });
       if (req.method === 'PUT') {
         try {
-          if (systemReadings.put(await readJsonBody(req, 4096))) return sendJson(res, 200, { ok: true });
+          if (systemReadings.put(await readJsonBody(req, 4096))) return sendJson(res, 200, { ok: true, watched: systemReadings.watched() });
         } catch (error) {
           if (error.code === 'payload_too_large') return sendJson(res, 413, { error: 'payload_too_large' });
         }

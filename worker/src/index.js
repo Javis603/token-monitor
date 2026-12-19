@@ -851,7 +851,7 @@ export class HubDO {
       if (request.method === 'GET') return jsonResponse(200, { devices: this.systemReadings.list() });
       if (request.method === 'PUT') {
         try {
-          if (this.systemReadings.put(await readBoundedJson(request, 4096))) return jsonResponse(200, { ok: true });
+          if (this.systemReadings.put(await readBoundedJson(request, 4096))) return jsonResponse(200, { ok: true, watched: this.systemReadings.watched() });
         } catch (error) {
           if (error.status === 413) return jsonResponse(413, { error: 'payload_too_large' });
         }
