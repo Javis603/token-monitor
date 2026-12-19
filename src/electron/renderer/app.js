@@ -212,6 +212,7 @@ const deviceIconsApi = window.TokenMonitorDeviceIcons;
 const toolDetailsApi = window.TokenMonitorToolDetails;
 const usageAttributionRowsApi = window.TokenMonitorUsageAttributionRows;
 const projectRowsApi = window.TokenMonitorProjectRows;
+const rowPinPreferencesApi = window.TokenMonitorRowPinPreferences;
 const sessionDetailApi = window.TokenMonitorSessionDetail;
 const windowShortcutApi = window.TokenMonitorWindowShortcut;
 const LIMIT_REFRESH_OPTIONS = [60000, 120000, 300000, 900000, 1800000];
@@ -419,6 +420,7 @@ state.sessionPage = 0;
 state.sessionPagerSignature = '';
 state.sessionSort = 'recent';
 state.searchRowsCache = null;
+state.projectSort = 'tokens';
 let directBreakdownOverride = null;
 state.homeActivitySettingsExpanded = false;
 state.settingsSections = Object.fromEntries(SETTINGS_SECTION_IDS.map((id) => [id, false]));
@@ -758,7 +760,7 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.target.closest('[data-detail-token-toggle="true"]')) return;
+  if (event.target.closest('button, a, input, select, textarea, [data-detail-token-toggle="true"]')) return;
   const row = event.target.closest('.row-head')?.closest('.row.has-accordion');
   if (!row || (event.key !== 'Enter' && event.key !== ' ')) return;
   event.preventDefault();
@@ -2304,6 +2306,22 @@ const {
 const rowRenderFingerprints = new WeakMap();
 const toolDetailData = new WeakMap();
 
+/** @param {'pinnedProjects' | 'pinnedSessions' | string} field @returns {string[]} */
+function effectivePinnedKeys(field) {
+  return rowPinPreferencesApi.effectivePinnedKeysFromSettings(state.settings, pendingSettingsPatches, field);
+}
+
+/** @type {string[] | null} */
+let activeDisplayPinnedSessions = null;
+const pinSaveTokens = { pinnedProjects: 0, pinnedSessions: 0 };
+const pinSaveErrors = { pinnedProjects: false, pinnedSessions: false };
+
+/** @param {'pinnedProjects' | 'pinnedSessions' | string} field @returns {string[]} */
+function displayPinnedKeys(field) {
+  if (field === 'pinnedSessions' && Array.isArray(activeDisplayPinnedSessions)) return activeDisplayPinnedSessions;
+  return effectivePinnedKeys(field);
+}
+
 function prefersReducedMotion() {
   return motionPreferenceApi.shouldReduceMotion(state.settings?.reduceMotion, reducedMotionMedia?.matches);
 }
@@ -2473,7 +2491,7 @@ function rowTemplate(rowData) {
   // `.row-live` is absolutely positioned over the mark's corner and `.row-context`
   // is the third metrics line; both stay empty and hidden on every row that is
   // not a live session, so the shared template keeps building one shape.
-  row.innerHTML = `<div class="row-head"><div class="row-name"><span class="row-mark"></span><span class="row-live" aria-hidden="true">${rowLiveMarkup}</span><div class="row-label"><span class="row-title"></span><span class="row-subtitle"></span><span class="row-activity"></span><span class="row-device hidden"></span><span class="row-detail"></span></div></div><div class="row-metrics"><div class="row-value"></div><div class="row-cost"></div><div class="row-context hidden"><span class="row-context-meter"><span class="row-context-fill"></span></span><span class="row-context-value"></span></div></div></div><div class="row-body"><div class="bar"><div class="bar-fill"></div></div><div class="row-accordion"><div class="row-accordion-inner"></div></div></div>`;
+  row.innerHTML = `<div class="row-head"><div class="row-name"><span class="row-mark"></span><span class="row-live" aria-hidden="true">${rowLiveMarkup}</span><div class="row-label"><span class="row-title"></span><span class="row-subtitle"></span><span class="row-activity"></span><span class="row-device hidden"></span><span class="row-detail"></span></div></div><button class="row-pin-button tool-pin-button hidden" type="button" data-row-pin="true"></button><div class="row-metrics"><div class="row-value"></div><div class="row-cost"></div><div class="row-context hidden"><span class="row-context-meter"><span class="row-context-fill"></span></span><span class="row-context-value"></span></div></div></div><div class="row-body"><div class="bar"><div class="bar-fill"></div></div><div class="row-accordion"><div class="row-accordion-inner"></div></div></div>`;
   row.querySelector('.row-title').textContent = name;
   row.querySelector('.row-subtitle').textContent = subtitle || '';
   row.querySelector('.row-activity').textContent = activity || '';
@@ -2864,7 +2882,7 @@ function updateRowLive(row, activityState, activityAt) {
   dot.classList.add('pulse');
 }
 
-function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, activity, detail, sessionDetailHeading, value, cost, unpricedTokens, barValue, max, color, barBackground, accordionRows, deviceDetail, stale, platform, local, client, clientLabel, sourceDevice, kind, modelSource, cacheReadTokens, outputTokens, unclassifiedTokens, modelRows, modelLabel, modelTooltipEntries, titleModelLabel, reasoningEffort, tokenDataUnavailable, sessionDetailAvailable, sessionGroup, running, activityState, context, promptCache, contextSnapshot, sortTime }) {
+function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, activity, detail, sessionDetailHeading, value, cost, unpricedTokens, barValue, max, color, barBackground, accordionRows, deviceDetail, stale, platform, local, client, clientLabel, sourceDevice, kind, modelSource, cacheReadTokens, outputTokens, unclassifiedTokens, modelRows, modelLabel, modelTooltipEntries, titleModelLabel, reasoningEffort, tokenDataUnavailable, sessionDetailAvailable, sessionGroup, running, activityState, context, promptCache, contextSnapshot, sortTime, allowPin = false, pinKey, pinMatchKeys }) {
   const width = rowWidth(barValue, max);
   const isExpanded = row.classList.contains('expanded');
   // `running` still drives the row class for layout, but the mark's own state
@@ -3090,6 +3108,42 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
   const rowHead = row.querySelector('.row-head');
   const hasAccordion = row.classList.contains('has-accordion');
   accordionInner.inert = !row.classList.contains('expanded');
+  const pinnable = allowPin === true && (state.breakdown === 'project'
+    || (state.breakdown === 'session' && !state.openSession && (kind === 'session' || kind === 'summary')));
+  const pinnedField = state.breakdown === 'project'
+    ? 'pinnedProjects'
+    : state.breakdown === 'session'
+      ? 'pinnedSessions'
+      : '';
+  const pinnedList = pinnable && pinnedField
+    ? (typeof displayPinnedKeys === 'function'
+      ? displayPinnedKeys(pinnedField)
+      : (typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys(pinnedField) : state.settings?.[pinnedField]))
+    : null;
+  const rowKey = row.dataset.key || '';
+  if (pinnable) {
+    row.dataset.pinKey = pinKey || rowKey;
+    if (Array.isArray(pinMatchKeys) && pinMatchKeys.length > 0) row.dataset.pinMatchKeys = JSON.stringify(pinMatchKeys);
+    else delete row.dataset.pinMatchKeys;
+  } else {
+    delete row.dataset.pinKey;
+    delete row.dataset.pinMatchKeys;
+  }
+  const matchKeys = Array.isArray(pinMatchKeys) && pinMatchKeys.length > 0 ? pinMatchKeys : [pinKey || rowKey];
+  const pinned = Boolean(pinnable && Array.isArray(pinnedList) && matchKeys.some((candidate) => candidate && pinnedList.includes(candidate)));
+  row.classList.toggle('is-pinned', pinned);
+  const pinButton = row.querySelector('.row-pin-button');
+  if (pinButton) {
+    pinButton.classList.toggle('hidden', !pinnable);
+    pinButton.classList.toggle('is-pinned', pinned);
+    if (pinnable) {
+      pinButton.setAttribute('aria-pressed', String(pinned));
+      pinButton.setAttribute('aria-label', t(pinned ? 'rows.unpin' : 'rows.pin', { name: name || '' }));
+    } else {
+      pinButton.removeAttribute('aria-pressed');
+      pinButton.removeAttribute('aria-label');
+    }
+  }
   const costLabel = `, ${t('dashboard.stat.totalCost')}: ${costLabelText}`;
   sessionRowsApi.applyBreakdownRowSemantics(row, rowHead, {
     interactive,
@@ -3175,15 +3229,28 @@ const sessionToolFilter = window.TokenMonitorSessionToolFilter.create({
   onChange: () => renderListChange('tool')
 });
 
+let activeProjectStats = null;
+
 const {
   query: sessionSearchQuery, setStatus: setSessionSearchStatus, emptyNode: sessionSearchEmptyNode,
   sync: syncSessionSearchChrome, reset: resetSessionSearch, isOpen: isBreakdownSearchOpen
-} = window.TokenMonitorBreakdownSearch.create({ els, getView: () => state, t, onChange: renderListChange });
+} = window.TokenMonitorBreakdownSearch.create({
+  els,
+  getView: () => ({
+    ...state,
+    projectSortAvailable: isProjectSortAvailable(activeProjectStats || state.stats),
+    projectSortPending: isProjectSortPending(activeProjectStats || state.stats)
+  }),
+  t,
+  onChange: renderListChange
+});
 
-function cacheSearchRows(rows, nextChangeAt = 0, sessionDay = '') {
+function cacheSearchRows(rows, nextChangeAt = 0, sessionDay = '', displayPinnedSessions = null) {
   const { stats, settings, period, breakdown } = state;
   // Fixed-range history can replace one period in place before the next repaint.
-  state.searchRowsCache = { stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows, nextChangeAt, sessionDay };
+  state.searchRowsCache = {
+    stats, settings, period, periodData: stats?.periods?.[period], breakdown, rows, nextChangeAt, sessionDay, displayPinnedSessions
+  };
 }
 
 function renderListChange(change) {
@@ -3201,9 +3268,17 @@ function renderListChange(change) {
     && (!cache.nextChangeAt || Date.now() < cache.nextChangeAt)
     && (!cache.sessionDay || cache.sessionDay === localDayKey())
     && !pluginContent?.hasTarget(`main.${state.breakdown}.content`)) {
-    if (fromSearch) syncSessionSearchChrome();
-    const incompleteHint = state.breakdown === 'session' && sessionBreakdownIncomplete() ? 'sessions.incomplete' : '';
-    overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch, reuseToolFilter: change !== 'tool' }));
+    const prevDisplayPins = typeof activeDisplayPinnedSessions !== 'undefined' ? activeDisplayPinnedSessions : null;
+    if (typeof activeDisplayPinnedSessions !== 'undefined' && Array.isArray(cache.displayPinnedSessions)) {
+      activeDisplayPinnedSessions = cache.displayPinnedSessions;
+    }
+    try {
+      if (fromSearch) syncSessionSearchChrome();
+      const incompleteHint = state.breakdown === 'session' && sessionBreakdownIncomplete() ? 'sessions.incomplete' : '';
+      overflowText.batch(() => renderRows(cache.rows, { incompleteHint, fromSearch, reuseToolFilter: change !== 'tool' }));
+    } finally {
+      if (typeof activeDisplayPinnedSessions !== 'undefined') activeDisplayPinnedSessions = prevDisplayPins;
+    }
     return;
   }
   render({ fromSearch });
@@ -3312,9 +3387,14 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
   const searchEmpty = Boolean(searchQuery && rows.length === 0);
   const reasonixReadFailed = state.breakdown === 'session' && reasonixSessionList?.failed
     && !fixedPeriodRangesApi.isDerived(state.period);
+  const pinSaveFailed = typeof pinSaveErrors === 'object' && Boolean(
+    (state.breakdown === 'project' && pinSaveErrors.pinnedProjects)
+    || (state.breakdown === 'session' && pinSaveErrors.pinnedSessions)
+  );
   const hintText = [
     incompleteHint ? t(incompleteHint) : '',
-    reasonixReadFailed ? t('sessions.reasonixReadFailed') : ''
+    reasonixReadFailed ? t('sessions.reasonixReadFailed') : '',
+    pinSaveFailed ? t('rows.pinSaveFailed') : ''
   ].filter(Boolean).join(' ');
   if (rows.length === 0) {
     // A search with no match says so in words; ghosts would read as loading.
@@ -3382,7 +3462,9 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
     // The context gauge carries its own Remaining/Used preference, so flipping
     // either it or the limits meters has to invalidate these rows.
     showLimitUsed: state.settings?.showLimitUsed === true,
-    sessionContextMetric: state.settings?.sessionContextMetric === 'remaining' ? 'remaining' : 'used'
+    sessionContextMetric: state.settings?.sessionContextMetric === 'remaining' ? 'remaining' : 'used',
+    pinnedProjects: (typeof displayPinnedKeys === 'function' ? displayPinnedKeys('pinnedProjects') : (typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedProjects') : state.settings?.pinnedProjects)) || [],
+    pinnedSessions: (typeof displayPinnedKeys === 'function' ? displayPinnedKeys('pinnedSessions') : (typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedSessions') : state.settings?.pinnedSessions)) || []
   };
   const nextFingerprints = new Map(visibleRows.map((row) => [
     row.key,
@@ -3419,7 +3501,7 @@ function renderRows(rows, { incompleteHint = '', fromSearch = false, reuseToolFi
       if (!row) continue;
       const fingerprint = nextFingerprints.get(rowData.key);
       if (rowRenderFingerprints.get(row) === fingerprint) continue;
-      updateRow(row, { ...rowData, barValue: rowData.barValue ?? rowData.value, max });
+      updateRow(row, { ...rowData, allowPin: true, barValue: rowData.barValue ?? rowData.value, max });
       rowRenderFingerprints.set(row, fingerprint);
     }
   });
@@ -3686,7 +3768,7 @@ function projectSessionList(period, { trackStatus = true, now } = {}) {
   const snapshot = sessionRowsApi.sessionListSnapshot({
     ...period, sessions: displayedSessions(state.period, period)
   }, {
-    ...options, now, trackStatus, sortBy: state.sessionSort, sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
+    ...options, now, trackStatus, sortBy: state.sessionSort, pinnedKeys: typeof displayPinnedKeys === 'function' ? displayPinnedKeys('pinnedSessions') : (typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedSessions') : state.settings?.pinnedSessions), sessionTitlesEnabled: state.settings?.sessionTitlesEnabled
   });
   if (!snapshot.rows.length && Number(period?.totalTokens || 0) !== 0) snapshot.rows = modelRowsForPeriod(period);
   return snapshot;
@@ -3697,18 +3779,83 @@ const readAllTimeProjects = projectRowsApi.createPagedProjectReader(
   () => statsRenderScheduler.request()
 );
 
+/** @param {any} [stats] @param {string} [periodName] */
+function projectSortContext(stats = state.stats, periodName = state.period) {
+  const sessionIncomplete = typeof sessionRowsApi !== 'undefined'
+    ? sessionRowsApi.sessionBreakdownIncomplete(stats, periodName)
+    : Number(stats?.sessionDetailsOmitted?.[periodName] || 0) > 0;
+  const detailsAvailable = typeof syncedSessionPeriod === 'function'
+    ? Boolean(syncedSessionPeriod()?.detailsAvailable)
+    : false;
+  const request = state.syncedFixedPeriod;
+  const pagedReadExhausted = Boolean(
+    request && !request.pending && request.retryAt === Infinity
+    && (typeof syncedFixedPeriodKey !== 'function' || request.key === syncedFixedPeriodKey(periodName))
+  );
+  const allTimeSessionsCurrent = typeof allTimeSessions !== 'undefined'
+    ? (typeof allTimeSessions?.current === 'function'
+      ? allTimeSessions.current()
+      : (typeof allTimeSessions?.loaded === 'function' ? allTimeSessions.loaded() : true))
+    : true;
+  const allTimeSessionsPending = typeof allTimeSessions !== 'undefined' && typeof allTimeSessions?.isPending === 'function'
+    ? allTimeSessions.isPending()
+    : false;
+  const allTimeSessionsFailed = typeof allTimeSessions !== 'undefined' && typeof allTimeSessions?.hasFailed === 'function'
+    ? allTimeSessions.hasFailed()
+    : false;
+  return {
+    localDeviceId: state.settings?.deviceId,
+    hubMode: state.settings?.hubMode,
+    hasPagedSessionReader: !(typeof window !== 'undefined' && window.tokenMonitor && !window.tokenMonitor.getSyncedFixedPeriod),
+    pagedReadExhausted,
+    sessionIncomplete,
+    detailsAvailable,
+    allTimeSessionsCurrent,
+    allTimeSessionsPending,
+    allTimeSessionsFailed,
+    allTimeNativeProjects: stats?.nativeProjects?.allTime,
+    allTimeNativeSessions: stats?.nativeSessions?.allTime
+  };
+}
+
+/** @param {any} [stats] @param {string} [periodName] */
+function isProjectSortAvailable(stats = state.stats, periodName = state.period) {
+  return projectRowsApi.isProjectSortAvailable(stats, periodName, projectSortContext(stats, periodName));
+}
+
+/** @param {any} [stats] @param {string} [periodName] */
+function projectRecencyPendingOrUnavailable(stats = state.stats, periodName = state.period) {
+  return projectRowsApi.projectRecencyPendingOrUnavailable(stats, periodName, projectSortContext(stats, periodName));
+}
+
+/** @param {any} [stats] @param {string} [periodName] */
+function isProjectSortPending(stats = state.stats, periodName = state.period) {
+  return projectRowsApi.isProjectSortPending(stats, periodName, state.projectSort, projectSortContext(stats, periodName));
+}
+
 function projectRowsForPeriod(period, stats = state.stats) {
-  return projectRowsApi.projectRowsForPeriod(period, {
+  const sessions = stats === state.stats && period === state.stats?.periods?.[state.period]
+    ? displayedSessions(state.period, period)
+    : period?.sessions;
+  const projectPeriod = sessions === period?.sessions ? period : { ...period, sessions };
+  const sortBy = state.projectSort === 'recent' && !projectRecencyPendingOrUnavailable(stats, state.period)
+    ? 'recent'
+    : 'tokens';
+  return projectRowsApi.projectRowsForPeriod(projectPeriod, {
     clientLabels,
     clientColors,
     stableColor,
     shareBy: state.settings?.projectBreakdownMode,
+    sortBy,
+    fallbackToTokensOnMissingRecency: state.period === 'allTime',
+    pinnedKeys: typeof effectivePinnedKeys === 'function' ? effectivePinnedKeys('pinnedProjects') : state.settings?.pinnedProjects,
     modelColor,
     fallbackColors: fallbackModelColors,
     unknownClientLabel: t('projects.unknownTool'),
     unknownModelLabel: t('projects.unknownModel'),
     allowSessionModelAttribution: !projectRowsApi.projectBreakdownIncomplete(stats, state.period),
-    nativeProjects: state.stats?.nativeProjects?.[state.period] || {}
+    nativeProjects: state.stats?.nativeProjects?.[state.period] || {},
+    nativeSessions: state.stats?.nativeSessions?.[state.period] || {}
   });
 }
 
@@ -6553,8 +6700,10 @@ function syncedFixedPeriodKey(period = state.period) {
   if (state.settings?.hubMode === 'local' || (!revisions.length && !stats?.localFixedRangeRevision) || !stats?.snapshot) return '';
   if (!fixedPeriodRangesApi.isDerived(period)) {
     if (!needsPagedSessions()) return '';
-    const canReadPages = stats.devices?.some(device => device.sessionDetailsOmitted?.[state.period] > 0
-      && device.periodWindows?.today?.key && Object.hasOwn(revisionMap, device.deviceId) && revisionMap[device.deviceId]);
+    const canReadPages = typeof projectRowsApi?.canRecoverPeriodSessionDetails === 'function'
+      ? projectRowsApi.canRecoverPeriodSessionDetails(stats, period, { hubMode: state.settings?.hubMode })
+      : Boolean(stats.devices?.some(device => device.sessionDetailsOmitted?.[state.period] > 0
+        && device.periodWindows?.today?.key && Object.hasOwn(revisionMap, device.deviceId) && revisionMap[device.deviceId]));
     if (!canReadPages) return '';
   }
   // A fallback device can update live Today without a range or History revision.
@@ -6648,7 +6797,8 @@ function warmSyncedFixedPeriod() {
 }
 
 function needsPagedSessions() {
-  return state.breakdown === 'session' && (state.period === 'today' || state.period === 'month')
+  return (state.breakdown === 'session' || (state.breakdown === 'project' && state.projectSort === 'recent'))
+    && (state.period === 'today' || state.period === 'month')
     && state.stats?.sessionDetailsOmitted?.[state.period] > 0;
 }
 
@@ -7931,17 +8081,37 @@ function renderSessionList(period, { incompleteHint = '', fromSearch = false } =
   stopSessionStatusRepaint();
   // Even idle rows switch from a time to a dated label at local midnight.
   const now = new Date();
-  const { rows, nextChangeAt } = projectSessionList(period, { now });
-  const { stats, period: periodKey } = state;
-  cacheSearchRows(rows, nextChangeAt, localDayKey(now));
-  renderRows(rows, { incompleteHint, fromSearch });
-  if (!nextChangeAt) return;
-  sessionStatusRepaintTimer = setTimeout(() => {
-    sessionStatusRepaintTimer = null;
-    if (visibleStatsSurface() !== 'main' || state.breakdown !== 'session' || state.openSession) return;
-    if (state.stats !== stats || state.period !== periodKey) return;
-    renderSessionList(period, { incompleteHint });
-  }, Math.min(60_000, Math.max(1_000, nextChangeAt - Date.now() + 50)));
+  const initial = projectSessionList(period, { now });
+  const currentPins = typeof effectivePinnedKeys === 'function'
+    ? effectivePinnedKeys('pinnedSessions')
+    : (state.settings?.pinnedSessions || []);
+  const migrated = state.settings?.pinnedSessions?.length && typeof migratePinnedSessionAliases === 'function'
+    ? migratePinnedSessionAliases(initial.rows)
+    : false;
+  const displayPins = state.settings?.pinnedSessions?.length && typeof resolveDisplayPinnedSessionKeys === 'function'
+    ? resolveDisplayPinnedSessionKeys(initial.rows)
+    : currentPins;
+  if (typeof activeDisplayPinnedSessions !== 'undefined') activeDisplayPinnedSessions = displayPins;
+  try {
+    const updatedPins = typeof effectivePinnedKeys === 'function'
+      ? effectivePinnedKeys('pinnedSessions')
+      : (state.settings?.pinnedSessions || []);
+    const needsReproject = migrated || displayPins.length !== updatedPins.length
+      || displayPins.some((key, index) => key !== updatedPins[index]);
+    const { rows, nextChangeAt } = needsReproject ? projectSessionList(period, { now }) : initial;
+    const { stats, period: periodKey } = state;
+    cacheSearchRows(rows, nextChangeAt, localDayKey(now), displayPins);
+    renderRows(rows, { incompleteHint, fromSearch });
+    if (!nextChangeAt) return;
+    sessionStatusRepaintTimer = setTimeout(() => {
+      sessionStatusRepaintTimer = null;
+      if (visibleStatsSurface() !== 'main' || state.breakdown !== 'session' || state.openSession) return;
+      if (state.stats !== stats || state.period !== periodKey) return;
+      renderSessionList(period, { incompleteHint });
+    }, Math.min(60_000, Math.max(1_000, nextChangeAt - Date.now() + 50)));
+  } finally {
+    if (typeof activeDisplayPinnedSessions !== 'undefined') activeDisplayPinnedSessions = null;
+  }
 }
 
 function renderHomeSessionModule(rows) {
@@ -8542,7 +8712,17 @@ function setRendererSettings(next) {
   const previousLocale = currentLocale();
   const detailCompactChanged = (state.settings?.detailTokensUseCompactUnits === true) !== (next.detailTokensUseCompactUnits === true);
   const detailUnitsChanged = (state.settings?.compactTokenUnits === 'localized') !== (next.compactTokenUnits === 'localized');
-  state.settings = next;
+  if (typeof pendingSettingsPatches !== 'undefined' && typeof effectivePinnedKeys === 'function' && pendingSettingsPatches.size > 0) {
+    state.settings = {
+      ...next,
+      ...(Array.from(pendingSettingsPatches).some((patch) => Object.hasOwn(patch, 'pinnedProjects'))
+        ? { pinnedProjects: effectivePinnedKeys('pinnedProjects') } : {}),
+      ...(Array.from(pendingSettingsPatches).some((patch) => Object.hasOwn(patch, 'pinnedSessions'))
+        ? { pinnedSessions: effectivePinnedKeys('pinnedSessions') } : {})
+    };
+  } else {
+    state.settings = next;
+  }
   const localeChanged = previousLocale !== currentLocale();
   if (next.periodTabOrder?.length) ensureVisiblePeriod(next.periodTabOrder);
   else if (restoringPeriodTabs && fixedPeriodRangesApi.slotForSelection(state.period) === 'month') {
@@ -8884,6 +9064,14 @@ function renderAppContent({ fromSearch = false } = {}) {
     }
     const projectStats = state.breakdown === 'project' && state.period === 'allTime'
       ? readAllTimeProjects(state.stats, state.settings) : state.stats;
+    if (state.breakdown === 'project') {
+      activeProjectStats = projectStats;
+      try {
+        syncSessionSearchChrome();
+      } finally {
+        activeProjectStats = null;
+      }
+    }
     let incompleteHint = '';
     if (state.breakdown === 'project' && projectRowsApi.projectBreakdownIncomplete(projectStats, state.period)) {
       incompleteHint = 'projects.incomplete';
@@ -15546,8 +15734,8 @@ pluginViewHost = pluginViewsApi && pluginBridge ? pluginViewsApi.createPluginVie
       quota: limitWindowsView,
       credentials: call => window.TokenMonitorPluginCredentials.create({ document, call, t, localize: value => window.TokenMonitorPluginLocalized.localize(value, state.settings?.language),
         statusInHeader: container => Boolean(container.closest('[data-limit-module]')) }),
-      usageRow: data => { const node = rowTemplate(data); updateRow(node, { ...data, barValue: data.barValue ?? data.value, max: data.max ?? data.value, color: data.color || 'var(--accent)' }); return node; },
-      updateUsageRow: updateRow,
+      usageRow: data => { const node = rowTemplate(data); updateRow(node, { ...data, allowPin: false, barValue: data.barValue ?? data.value, max: data.max ?? data.value, color: data.color || 'var(--accent)' }); return node; },
+      updateUsageRow: (row, data) => updateRow(row, { ...data, allowPin: false }),
       quotaProvider: (id, label, record, color) => renderLimitProviderSolo(id, label, record, color),
       quotaGroup: (id, label, records, color) => renderLimitProviderGroup(id, label, records, color)
     },
@@ -16039,8 +16227,148 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+let failedPinnedSessionMigration = '';
+
+function collectSessionReferenceRows() {
+  const baseOptions = sessionPresentationOptions();
+  const cacheScope = typeof syncedFixedPeriodScope === 'function' ? syncedFixedPeriodScope() : '';
+  const cache = state.syncedFixedPeriodCache;
+  const hasCache = typeof cache?.get === 'function' && typeof cache?.keys === 'function';
+  const referenceKeys = new Set([
+    ...Object.keys(state.stats?.periods || {}),
+    ...Object.keys(state.stats?.nativeRanges || {}),
+    ...Object.keys(state.stats?.nativeSessions || {}),
+    ...(hasCache ? cache.keys() : [])
+  ]);
+  referenceKeys.delete(state.period);
+  return Array.from(referenceKeys).flatMap((periodKey) => {
+    const direct = state.stats?.periods?.[periodKey];
+    const native = state.stats?.nativeRanges?.[periodKey];
+    const cachedEntry = hasCache ? cache.get(periodKey) : null;
+    const cached = cachedEntry && (!cachedEntry.scope || !cacheScope || cachedEntry.scope === cacheScope)
+      ? cachedEntry.snapshot?.period
+      : null;
+    return [direct, native, cached]
+      .filter((refPeriod, index, list) => refPeriod?.sessions
+        && list.indexOf(refPeriod) === index
+        && (
+          Object.keys(refPeriod.sessions).length > 0
+          || Object.keys(state.stats?.nativeSessions?.[periodKey] || {}).length > 0
+        ))
+      .flatMap((refPeriod) => {
+        const refOptions = { ...baseOptions, nativeSessions: state.stats?.nativeSessions?.[periodKey] || {} };
+        return sessionRowsApi.groupSessionRows(
+          sessionRowsApi.sessionRowsForPeriod(refPeriod, refOptions),
+          { ...refOptions, sortBy: state.sessionSort }
+        );
+      });
+  });
+}
+
+function resolveDisplayPinnedSessionKeys(rows) {
+  const current = effectivePinnedKeys('pinnedSessions');
+  if (!state.settings || !Array.isArray(rows) || current.length === 0) return current;
+  if (typeof rowPinPreferencesApi?.displayPinnedRowKeys !== 'function') return current;
+  const referenceRows = collectSessionReferenceRows();
+  return rowPinPreferencesApi.displayPinnedRowKeys(current, rows, undefined, referenceRows);
+}
+
+function migratePinnedSessionAliases(rows) {
+  if (!state.settings || !Array.isArray(rows)) return false;
+  if (Array.from(pendingSettingsPatches).some((patch) => Object.hasOwn(patch, 'pinnedSessions'))) return false;
+  const current = effectivePinnedKeys('pinnedSessions');
+  if (current.length === 0) return false;
+  const initialMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, rows);
+  const hasUnmatched = current.some((saved) => !rows.some((row) => row?.pinKey && rowPinPreferencesApi.isRowPinned([saved], row)));
+  let nextMigration = initialMigration;
+  if (initialMigration.changed || hasUnmatched) {
+    const referenceRows = collectSessionReferenceRows();
+    if (referenceRows.length > 0) {
+      nextMigration = rowPinPreferencesApi.migratePinnedRowKeys(current, rows, undefined, referenceRows);
+    }
+  }
+  const { next, changed } = nextMigration;
+  if (!changed) return false;
+  state.settings = { ...state.settings, pinnedSessions: next };
+  const attemptKey = JSON.stringify([current, next]);
+  if (failedPinnedSessionMigration !== attemptKey) {
+    void saveSettings({ pinnedSessions: next }).catch(() => {
+      failedPinnedSessionMigration = attemptKey;
+    });
+  }
+  return true;
+}
+
+/** @param {{ key?: string, pinKey?: string, pinMatchKeys?: string[] }} target */
+async function togglePinnedBreakdownRow(target) {
+  if (!target) return;
+  const field = state.breakdown === 'project'
+    ? 'pinnedProjects'
+    : state.breakdown === 'session'
+      ? 'pinnedSessions'
+      : '';
+  if (!field) return;
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const focusInBreakdown = Boolean(activeEl && els?.breakdown?.contains?.(activeEl));
+  const prevRowEl = focusInBreakdown ? /** @type {any} */ (activeEl)?.closest?.('.row') : null;
+  const prevIndex = prevRowEl && typeof els?.breakdown?.querySelectorAll === 'function'
+    ? Array.from(els.breakdown.querySelectorAll('.row')).indexOf(prevRowEl)
+    : -1;
+  const token = typeof pinSaveTokens === 'object' ? ++pinSaveTokens[field] : 0;
+  if (typeof pinSaveErrors === 'object') pinSaveErrors[field] = false;
+  if (field === 'pinnedSessions') failedPinnedSessionMigration = '';
+  const saved = effectivePinnedKeys(field);
+  let next;
+  if (field === 'pinnedSessions' && typeof rowPinPreferencesApi?.togglePinnedSessionWithAliases === 'function') {
+    const refRows = typeof collectSessionReferenceRows === 'function' ? collectSessionReferenceRows() : [];
+    next = rowPinPreferencesApi.togglePinnedSessionWithAliases(saved, target, refRows);
+  } else {
+    next = rowPinPreferencesApi.togglePinnedRowKey(saved, target);
+  }
+  if (state.settings) state.settings = { ...state.settings, [field]: next };
+  const saving = saveSettings({ [field]: next });
+  if (state.breakdown === 'session') {
+    state.sessionPage = 0;
+    state.searchRowsCache = null;
+  }
+  render();
+  if (focusInBreakdown && typeof document !== 'undefined' && !els.breakdown.contains(document.activeElement)) {
+    const remainingRows = typeof els.breakdown.querySelectorAll === 'function'
+      ? Array.from(els.breakdown.querySelectorAll('.row'))
+      : [];
+    const fallbackRow = remainingRows[Math.min(Math.max(0, prevIndex), remainingRows.length - 1)] || remainingRows[0] || null;
+    const nextTarget = fallbackRow?.querySelector?.('.row-pin-button:not(.hidden)')
+      || fallbackRow
+      || els.sessionPagerHost?.querySelector?.('button:not(:disabled)')
+      || null;
+    nextTarget?.focus?.({ preventScroll: true });
+  }
+  try {
+    await saving;
+    if (typeof pinSaveTokens === 'object' && pinSaveTokens[field] === token
+      && typeof pinSaveErrors === 'object' && pinSaveErrors[field]) {
+      pinSaveErrors[field] = false;
+      render();
+    }
+  } catch (_) {
+    if (typeof pinSaveTokens === 'object' && pinSaveTokens[field] === token && typeof pinSaveErrors === 'object') {
+      pinSaveErrors[field] = true;
+      render();
+    }
+  }
+}
+
 els.breakdown.addEventListener('scroll', settleOffscreenBreakdownNumbers, { passive: true });
 els.breakdown.addEventListener('click', (event) => {
+  if (event.target?.dataset?.rowPin === 'true') {
+    const rowEl = event.target.closest?.('.row');
+    if (rowEl?.dataset?.key) {
+      let pinMatchKeys;
+      try { pinMatchKeys = rowEl.dataset.pinMatchKeys ? JSON.parse(rowEl.dataset.pinMatchKeys) : undefined; } catch (_) {}
+      void togglePinnedBreakdownRow({ key: rowEl.dataset.key, pinKey: rowEl.dataset.pinKey, pinMatchKeys });
+    }
+    return;
+  }
   if (event.target?.dataset?.detailTokenToggle === 'true') return;
   if (state.breakdown !== 'session') return;
   const rowEl = event.target.closest('.row');
@@ -16676,8 +17004,17 @@ for (const input of els.reduceMotionInputs || []) {
 }
 els.liveDotInput.addEventListener('change', saveAppearanceFromControls);
 els.sessionSortToggle.addEventListener('click', () => {
-  state.sessionSort = state.sessionSort === 'tokens' ? 'recent' : 'tokens';
-  state.sessionPage = 0;
+  if (state.breakdown === 'project') {
+    const projectStats = typeof readAllTimeProjects === 'function' && state.period === 'allTime' && state.stats
+      ? readAllTimeProjects(state.stats, state.settings)
+      : state.stats;
+    if (typeof isProjectSortAvailable === 'function' && !isProjectSortAvailable(projectStats)) return;
+    state.projectSort = state.projectSort === 'recent' ? 'tokens' : 'recent';
+  } else {
+    state.sessionSort = state.sessionSort === 'tokens' ? 'recent' : 'tokens';
+    state.sessionPage = 0;
+    state.searchRowsCache = null;
+  }
   els.breakdown.scrollTop = 0;
   render();
 });
@@ -17429,7 +17766,10 @@ const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
     statsRenderScheduler.request();
   },
   onUnavailable: () => statsRenderScheduler.request(),
-  onError: (error) => console.log(`[stats] all-time sessions failed: ${error?.message || error}`)
+  onError: (error) => console.log(`[stats] all-time sessions failed: ${error?.message || error}`),
+  onSettled: () => {
+    if (allTimeSessions.hasFailed()) statsRenderScheduler.request();
+  }
 });
 function handleWindowVisibilityChange() {
   syncPluginLimitsDemand();

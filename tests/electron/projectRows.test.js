@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -111,7 +112,7 @@ test('project rows default to tool share and can show alias-aware model share wi
   const aliasedStats = projectModelAliasStats({ periods: { today: period } }, { 'vendor/gpt-5': 'gpt-5' });
   const models = projectRowsForPeriod(aliasedStats.periods.today, {
     shareBy: 'model',
-    modelColor: (model) => model === 'gpt-5' ? '#111111' : '#eeeeee',
+    modelColor: (/** @type {string} */ model) => model === 'gpt-5' ? '#111111' : '#eeeeee',
     unknownModelLabel: 'Unknown model'
   });
   assert.equal(models[0].value, 200);
@@ -141,6 +142,7 @@ test('project model share caps malformed attribution at the project total', () =
 
 test('project model share does not infer missing model data from partial session details', () => {
   for (const models of [undefined, { 'gpt-5': 0 }]) {
+    /** @type {Record<string, any>} */
     const project = { label: 'App', tokens: 100, clients: { codex: 100 } };
     if (models !== undefined) project.models = models;
     const [row] = projectRowsForPeriod({
@@ -194,7 +196,7 @@ test('project model maps safely retain reserved keys without prototype pollution
     { key: 'constructor', value: 3 },
     { key: 'prototype', value: 2 }
   ]);
-  assert.equal({}.polluted, undefined);
+  assert.equal(/** @type {any} */ ({}).polluted, undefined);
 });
 
 test('projectRowsForPeriod does not create Reasonix project rows from nativeSessions', () => {
@@ -267,7 +269,7 @@ test('projectRowsForPeriod labels unknown inherited client ids that tie with a k
 });
 
 test('projectRowsForPeriod folds client aliases into one share when asked', () => {
-  const clientKey = client => (client === 'antigravity-cli' ? 'antigravity' : client);
+  const clientKey = (/** @type {string} */ client) => (client === 'antigravity-cli' ? 'antigravity' : client);
   const colors = { antigravity: '#4285f4', claude: '#d97757' };
   const fromSessions = projectRowsForPeriod({ sessions: {
     a: { client: 'claude', projectLabel: 'repo', totalTokens: 30 },
@@ -358,6 +360,7 @@ test('an unavailable device leaves verified project rows visible and the total i
   };
   let finish;
   const ready = new Promise(resolve => { finish = resolve; });
+  /** @type {string[]} */
   const reads = [];
   const attach = createPagedProjectReader(async (_, id) => {
     reads.push(id);
@@ -420,4 +423,95 @@ test('paged project reads resume after the longer retry without an unrelated rep
   }
   assert.equal(reads, 4);
   assert.equal(attach(stats, {}).periods.allTime.projects.sample.tokens, 7);
+});
+
+test('projectRowsForPeriod supports sorting by tokens or recent activity and pins stay first', () => {
+  const period = {
+    projects: {
+      heavy: { label: 'Heavy', tokens: 900, costUsd: 5, clients: { codex: 900 } },
+      mid: { label: 'Mid', tokens: 400, costUsd: 2, clients: { claude: 400 } },
+      light: { label: 'Light', tokens: 100, costUsd: 1, clients: { codex: 100 } }
+    },
+    sessions: {
+      'codex:heavy': { client: 'codex', projectLabel: 'Heavy', totalTokens: 900, lastUsedAt: '2026-11-20T08:00:00Z' },
+      'claude:mid': { client: 'claude', projectLabel: 'Mid', totalTokens: 400, lastUsedAt: '2026-11-22T08:00:00Z' },
+      'codex:light': { client: 'codex', projectLabel: 'Light', totalTokens: 100, lastUsedAt: '2026-11-24T08:00:00Z' }
+    }
+  };
+
+  // Unpinned default matches existing token-descending order.
+  assert.deepEqual(projectRowsForPeriod(period).map(row => row.key), ['heavy', 'mid', 'light']);
+  assert.deepEqual(projectRowsForPeriod(period, { sortBy: 'tokens' }).map(row => row.key), ['heavy', 'mid', 'light']);
+  assert.deepEqual(projectRowsForPeriod(period, { sortBy: 'recent' }).map(row => row.key), ['light', 'mid', 'heavy']);
+
+  // Pinning keeps pinned projects at the top across sort-mode switches.
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'tokens', pinnedKeys: ['light'] }).map(row => row.key),
+    ['light', 'heavy', 'mid']
+  );
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'recent', pinnedKeys: ['heavy'] }).map(row => row.key),
+    ['heavy', 'light', 'mid']
+  );
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'tokens', pinnedKeys: ['mid', 'light'] }).map(row => row.key),
+    ['mid', 'light', 'heavy']
+  );
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'recent', pinnedKeys: ['mid', 'light'] }).map(row => row.key),
+    ['light', 'mid', 'heavy']
+  );
+});
+
+test('projectRowsForPeriod updates existing project recency from nativeSessions without creating rows', () => {
+  const period = {
+    projects: {
+      alpha: { label: 'Alpha', tokens: 500, clients: { codex: 500 } },
+      beta: { label: 'Beta', tokens: 300, clients: { claude: 300 } }
+    },
+    sessions: {
+      'codex:alpha': { client: 'codex', projectLabel: 'Alpha', totalTokens: 500, lastUsedAt: '2026-11-20T08:00:00Z' },
+      'claude:beta': { client: 'claude', projectLabel: 'Beta', totalTokens: 300, lastUsedAt: '2026-11-21T08:00:00Z' }
+    }
+  };
+  const rows = projectRowsForPeriod(period, {
+    sortBy: 'recent',
+    nativeSessions: {
+      'reasonix:alpha': { client: 'reasonix', projectLabel: 'Alpha', totalTokens: 50, lastUsedAt: '2026-11-25T08:00:00Z' },
+      'reasonix:only': { client: 'reasonix', projectLabel: 'OnlyNative', totalTokens: 999, lastUsedAt: '2026-11-26T08:00:00Z' }
+    }
+  });
+  assert.deepEqual(rows.map(row => row.key), ['alpha', 'beta']);
+});
+
+test('projectRowsForPeriod keeps token order for recent sort when fallbackToTokensOnMissingRecency sees untimestamped rollups', () => {
+  const period = {
+    projects: {
+      heavyOld: { label: 'HeavyOld', tokens: 900, clients: { codex: 900 } },
+      midOld: { label: 'MidOld', tokens: 400, clients: { codex: 400 } },
+      lightMonth: { label: 'LightMonth', tokens: 100, clients: { claude: 100 } }
+    },
+    sessions: {
+      'claude:light': { client: 'claude', projectLabel: 'LightMonth', totalTokens: 100, lastUsedAt: '2026-12-14T08:00:00Z' }
+    }
+  };
+  assert.deepEqual(
+    projectRowsForPeriod(period, { sortBy: 'recent', fallbackToTokensOnMissingRecency: true }).map(row => row.key),
+    ['heavyold', 'midold', 'lightmonth']
+  );
+});
+
+test('projectRowsForPeriod preserves tokens -> cost -> name tie order in Most tokens mode', () => {
+  const period = {
+    projects: {
+      newerCheap: { label: 'NewerCheap', tokens: 500, costUsd: 1, clients: { codex: 500 } },
+      olderExpensive: { label: 'OlderExpensive', tokens: 500, costUsd: 4, clients: { claude: 500 } }
+    },
+    sessions: {
+      'codex:new': { client: 'codex', projectLabel: 'NewerCheap', totalTokens: 500, lastUsedAt: '2026-12-14T10:00:00Z' },
+      'claude:old': { client: 'claude', projectLabel: 'OlderExpensive', totalTokens: 500, lastUsedAt: '2026-12-14T08:00:00Z' }
+    }
+  };
+  assert.deepEqual(projectRowsForPeriod(period, { sortBy: 'tokens' }).map(row => row.key), ['olderexpensive', 'newercheap']);
+  assert.deepEqual(projectRowsForPeriod(period, { sortBy: 'recent' }).map(row => row.key), ['newercheap', 'olderexpensive']);
 });
