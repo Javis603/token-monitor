@@ -136,17 +136,29 @@ test('several surfaces share a sample, rankings are on demand and publication re
   assert.equal(requests[0].redirect,'error');
   monitor.close();
 });
-test('changing sharing consent keeps local history and its generation',async()=>{
-  const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
-  const monitor=createMonitor(()=>({...config}),async()=>Response.json({ok:true}),
-    ()=>({sample(){return {...data};},rank(){return {};},stopRanking(){},close(){}}));
+test('changing sharing consent keeps local history, samples in flight and clears its own failure',async()=>{
+  const config={deviceId:data.deviceId,share:true,url:'https://example.invalid',secret:'test'};
+  let release=()=>{}, slow=false;
+  const monitor=createMonitor(()=>({...config}),async()=>new Response('',{status:503}),
+    ()=>({sample:()=>slow ? new Promise(resolve=>{release=()=>resolve({...data});}) : {...data},
+      rank(){return {};},stopRanking(){},close(){}}));
+  monitor.configure();
+  for (let i=0;i<5;i++) await new Promise(resolve=>setImmediate(resolve));
   const before=await monitor.snapshot();
-  config.share=true;
+  assert.equal(before.failed,true,'the PUT failed');
+  await new Promise(resolve=>setTimeout(resolve,900));
+  slow=true;
+  const pending=monitor.snapshot();
+  await new Promise(resolve=>setImmediate(resolve));
+  config.share=false;
+  release();
+  const during=await pending;
+  assert.ok(during.local,'a sample taken across the change is kept');
   const after=await monitor.snapshot();
   assert.equal(after.generation,before.generation);
-  assert.equal(after.share,true);
-  assert.equal(after.history.length,before.history.length);
-  assert.ok(after.history.length>0);
+  assert.equal(after.share,false);
+  assert.equal(after.failed,false,'opting out clears the publication failure');
+  assert.equal(after.history.length,2);
   monitor.close();
 });
 test('publication starts when a saved consent becomes active without a preference change',async t=>{

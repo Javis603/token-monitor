@@ -38,14 +38,17 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   function context() {
     const c = config();
     if (!active || c.url !== active.url || c.secret !== active.secret || c.deviceId !== active.deviceId) {
-      active = c;
+      // A private copy: consent changes below update it in place.
+      active = {...c};
       generation++;
       remote = []; history = []; failures.clear();
       lastGet = lastPut = lastSample = -Infinity;
       unwatched = false;
     } else if (c.share !== active.share) {
-      // Consent covers publication only; local history and fleet readings stay.
-      active = c;
+      // Consent covers publication only. The scope keeps its identity, so
+      // local history, fleet readings and requests in flight stay valid.
+      active.share = c.share;
+      failures.delete('PUT');
       lastPut = -Infinity;
       unwatched = false;
     }
@@ -119,7 +122,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     lastPut = performance.now();
     const safe = reading(await sample(c));
     // Settings saved while sampling may have changed the Hub or device.
-    if (safe && context() === c) void exchange(c,'PUT',safe);
+    if (safe && context() === c && c.share) void exchange(c,'PUT',safe);
   }
   // The timer runs whenever the app does: a saved consent becomes active again
   // when its Hub is reconnected, which no monitor preference change reports.
