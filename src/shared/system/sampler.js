@@ -32,7 +32,7 @@ function createSampler(source = platform()) {
   let busy = NaN, idle = NaN;
   /** @type {{gpu?:number,gpus?:Gpu[],read?:number|null,write?:number|null}} */
   let io = {};
-  function sample(now = performance.now()) {
+  function sample(now = performance.now(), needIo = true) {
     const times = os.cpus().reduce((a,{times:t}) => {
       a.busy += t.user+t.sys+t.nice+t.irq;
       a.idle += t.idle;
@@ -43,7 +43,7 @@ function createSampler(source = platform()) {
     const cpu = b>=0 && i>=0 && b+i>0 ? 100*b/(b+i) : null;
     const c = source.counters();
     const ms = now-last;
-    if (source.io && now-lastIO >= 1900) {
+    if (needIo && source.io && now-lastIO >= 1900) {
       const d = source.io();
       io = { gpu:d.gpu,gpus:d.gpus,read:rate(d.read,disk.read,now-lastIO),write:rate(d.write,disk.write,now-lastIO) };
       disk = d; lastIO = now;

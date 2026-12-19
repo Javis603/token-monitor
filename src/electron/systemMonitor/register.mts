@@ -76,7 +76,8 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       clearTimeout(rankTimeout);
       rankTimeout = setTimeout(()=>service.stopRanking(),4000);
     }
-    const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0);
+    const needIo = request?.needIo !== false;
+    const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0,needIo);
     const field = request?.field;
     if (rank && source===dashboard) {
       // A sampler ranking is shared for three seconds. Only the local Dashboard

@@ -7,7 +7,7 @@ const { createSampler } = require('./sampler');
 /** @typedef {ReturnType<typeof createSampler>} SyncSampler */
 /** @typedef {ReturnType<SyncSampler['rank']>} Ranking */
 // The desktop runs its sampler in a worker, so each call may return a promise.
-/** @typedef {{sample():ReturnType<SyncSampler['sample']>|Promise<ReturnType<SyncSampler['sample']>>,
+  /** @typedef {{sample(now?:number,needIo?:boolean):ReturnType<SyncSampler['sample']>|Promise<ReturnType<SyncSampler['sample']>>,
  *   rank():Ranking|Promise<Ranking>, stopRanking():void, close():void}} Sampler */
 // A Hub that reports no recent fleet reader receives readings this often.
 const UNWATCHED_PUBLISH_MS = 30000;
@@ -85,11 +85,11 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     finally { pending.delete(method); }
   }
   /** @param {Config} c */
-  async function take(c) {
+  async function take(c, needIo = true) {
     lastSample = performance.now();
     try {
       sampler ??= factory();
-      const row = await sampler.sample();
+      const row = await sampler.sample(undefined, needIo);
       // A Hub or device change while sampling starts a new history.
       if (active !== c) return;
       history.push({...row,deviceId:c.deviceId,at:Date.now()});
@@ -104,8 +104,8 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     }
   }
   // Concurrent surfaces share one reading in flight.
-  async function sample(c = context()) {
-    if (!sampling && performance.now()-lastSample >= 850) sampling = take(c).finally(() => { sampling = undefined; });
+  async function sample(c = context(), needIo = true) {
+    if (!sampling && performance.now()-lastSample >= 850) sampling = take(c, needIo).finally(() => { sampling = undefined; });
     await sampling;
     return fresh ? history.at(-1) : undefined;
   }
@@ -121,7 +121,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     const c = context();
     if (!c.share || !c.secret || !c.url || performance.now()-lastPut < (unwatched ? UNWATCHED_PUBLISH_MS-500 : 9500)) return;
     lastPut = performance.now();
-    const safe = reading(await sample(c));
+    const safe = reading(await sample(c, true));
     // Settings saved while sampling may have changed the Hub or device.
     if (safe && context() === c && c.share) void exchange(c,'PUT',safe);
   }
@@ -139,9 +139,9 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     sampler?.stopRanking();
   }
   return {configure,stopRanking,
-    async snapshot(rank = false, fleet = false, since = 0) {
+    async snapshot(rank = false, fleet = false, since = 0, needIo = true) {
       const c = context();
-      const local = await sample(c);
+      const local = await sample(c, needIo);
       if (!local) throw Error('system reading unavailable');
       const now = performance.now();
       if (rank && sampler && !ranked && now-lastRank >= 2850) {

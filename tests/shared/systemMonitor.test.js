@@ -29,6 +29,18 @@ test('monitor deltas, unavailable hardware and reused PIDs', () => {
   assert.equal(rate(3,8,1000),null);
   assert.equal(rate(20,10,0),null);
 });
+test('sampler skips disk and GPU reads when the surface does not need them', () => {
+  let ioReads = 0;
+  const sampler = createSampler({
+    counters:()=>({ram:30}),
+    io:()=>{ ioReads++; return {read:10,write:20,gpu:30}; }
+  });
+  sampler.sample(1000,false);
+  sampler.sample(3000,false);
+  assert.equal(ioReads,0);
+  sampler.sample(5000,true);
+  assert.equal(ioReads,1);
+});
 test('per-process GPU comes from OS rates or cumulative GPU time', () => {
   let n=0;
   const sampler = createSampler({
