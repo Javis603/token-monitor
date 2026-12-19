@@ -35,6 +35,24 @@ test('compact currency preserves exact currency precision below the unit thresho
   assert.equal(formatCompactCurrencyFromUsd(9_999.5, 'USD', 'localized', 'zh-TW'), '$9,999.50');
 });
 
+test('full currency labels group thousands at the selected precision', () => {
+  const full = { compact: false, fractionDigits: 2 };
+  assert.equal(formatCompactCurrencyFromUsd(1_234.5, 'USD', 'western', 'en', full), '$1,234.50');
+  assert.equal(formatCompactCurrencyFromUsd(-1_234.5, 'USD', 'western', 'en', full), '$-1,234.50');
+  assert.equal(formatCompactCurrencyFromUsd(-1_500, 'CHF', 'western', 'en', full), 'CHF -1,230.00');
+  assert.equal(formatCompactCurrencyFromUsd(0, 'USD', 'western', 'en', full), '$0.00');
+});
+
+test('localized compact currency groups below its unit threshold at the selected precision', () => {
+  const fixed = { fractionDigits: 2 };
+  assert.equal(formatCompactCurrencyFromUsd(1_234.5, 'USD', 'localized', 'zh-TW', fixed), '$1,234.50');
+  assert.equal(formatCompactCurrencyFromUsd(-1_500, 'CHF', 'localized', 'zh-TW', fixed), 'CHF -1,230.00');
+  assert.equal(formatCompactCurrencyFromUsd(9_999.5, 'USD', 'localized', 'zh-TW', { fractionDigits: 0 }), '$10,000');
+  assert.equal(formatCompactCurrencyFromUsd(10_000, 'USD', 'localized', 'zh-TW', fixed), '$1.00萬');
+  assert.equal(formatCompactCurrencyFromUsd(Infinity, 'USD', 'localized', 'zh-TW', fixed), '$Infinity');
+  assert.equal(formatCompactCurrencyFromUsd('invalid', 'USD', 'localized', 'zh-TW', fixed), '$NaN');
+});
+
 test('compact currency preserves fractional precision after crossing a unit threshold', () => {
   assert.equal(formatCompactCurrencyFromUsd(1_249.5, 'USD', 'western', 'en'), '$1.2K');
   assert.equal(formatCompactCurrencyFromUsd(1_250, 'USD', 'western', 'en'), '$1.3K');

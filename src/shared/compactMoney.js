@@ -22,26 +22,18 @@
     options = {}
   ) {
     const code = currencyApi.normalizeCurrency(currency);
-    const amount = Number(currencyApi.convertUsd(value, code));
+    const amount = currencyApi.convertUsd(value, code);
     const threshold = compactTokenApi.compactTokenUnitThreshold(unitSystem, locale);
     const fractionDigits = normalizeFractionDigits(options.fractionDigits);
-    const symbol = currencyApi.CURRENCY_RATES[code]?.symbol || `${code} `;
-
-    if (options.compact === false) {
-      return fractionDigits === null
-        ? currencyApi.formatCurrencyFromUsd(value, code)
-        : `${symbol}${amount.toFixed(fractionDigits)}`;
-    }
 
     // Keep the currency formatter's precision for values that do not need a
     // unit. This matters for small costs such as $0.1250, which would become
     // an incorrect bare "$0" if they went through the token formatter.
-    if (!Number.isFinite(amount) || Math.abs(amount) < threshold) {
-      return fractionDigits === null
-        ? currencyApi.formatCurrencyFromUsd(value, code)
-        : `${symbol}${amount.toFixed(fractionDigits)}`;
+    if (options.compact === false || !Number.isFinite(amount) || Math.abs(amount) < threshold) {
+      return currencyApi.formatCurrencyAmount(amount, code, fractionDigits);
     }
 
+    const symbol = currencyApi.CURRENCY_RATES[code].symbol;
     return `${symbol}${compactTokenApi.formatCompactValue(amount, unitSystem, locale, {
       fractionDigits,
       keepTrailingZeros: fractionDigits !== null || options.keepTrailingZeros === true
