@@ -24,6 +24,7 @@ const MODE_STRUCTURAL_KEYS = Object.freeze([
   'hubUrl',
   'secret',
   'hubHostPort',
+  'hubHostHttpsUrl',
   'hubHostSecret',
   'deviceId'
 ]);
