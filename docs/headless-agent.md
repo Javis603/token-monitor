@@ -49,13 +49,13 @@ Run **one collector at a time** per user environment. Quit the desktop app befor
 
 ### Connect a desktop widget over SSH
 
-Use this manual tunnel only on a trusted desktop. The widget uploads desktop usage and cannot verify that SSH still owns the local port. If SSH disconnects unexpectedly, another process listening there could receive the Hub secret and usage data before you quit the app.
+Use this manual tunnel only on a trusted desktop and server. The widget uploads desktop usage and cannot verify which process owns either loopback port. If SSH disconnects or the Hub stops, another process on that machine could receive the secret and usage data.
 
 If you run T3 Code or another AI tool on a remote server, stop any standalone Agent and run `tm setup` there as the user who runs the tool. Choose **Agent + Hub** → **This machine only with a shared secret**, keep port `17321` and set a secret.
 
 The first combined setup starts with the standalone Agent's saved tools and collection settings. Choose title sharing separately for the new Hub. Later runs of setup use the saved combined settings.
 
-To use these saved settings, leave `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` unset in the server process's environment. An empty `TOKEN_MONITOR_SECRET` disables authentication. Start `tm` and check that the Hub dashboard shows `127.0.0.1:17321`.
+To use these saved settings, leave `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` and `TOKEN_MONITOR_SECRET` unset in the server process's environment and the checkout's `.env`. An empty `TOKEN_MONITOR_SECRET` disables authentication. Start `tm`, confirm the Hub dashboard shows `127.0.0.1:17321` and [verify authentication](#verify-hub-authentication) on the server before opening the tunnel.
 
 On the desktop, replace `dev-host` with your SSH destination and keep this command running:
 
@@ -65,7 +65,15 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17322:127.0.0.1:17321 dev-host
 
 Once SSH has opened the local port, open **Settings → Multi-device Sync → Connect to a hub** in the widget. If another Hub is already configured, choose **Add Hub…** from the Hub menu. Enter `http://127.0.0.1:17322` in **Hub URL**, enter the same secret in **Secret**, then select **Save** to apply the connection.
 
-Start the tunnel before launching Token Monitor each time. Choose **Quit Token Monitor** before stopping SSH. On macOS, closing the window leaves sync running. If the tunnel drops, quit the app and leave it closed until SSH successfully reopens the port. If another process may have received the secret, [rotate it immediately](#rotating-the-hub-secret) and update all clients before resuming sync.
+#### Pausing and resuming the tunnel
+
+Before stopping SSH or restarting the Hub, choose **Quit Token Monitor** on each connected desktop and stop any Agents using the tunnel. Closing the window on macOS leaves sync running. Close the forwards before stopping the Hub.
+
+If either end goes down unexpectedly, stop the clients and forwards immediately. If the secret may have leaked, [rotate it](#rotating-the-hub-secret). On every start, verify the Hub on the server, reopen SSH and confirm it bound the desktop port, then start the clients.
+
+#### Verify Hub authentication
+
+Confirm the intended Hub is listening before sending a secret. From the Hub machine (or at the deployed Worker HTTPS URL), request `GET /api/sync/content`. Expect `401` without credentials and `200` with the current secret in an [authentication header](API.md#authentication). After rotation, also expect `401` with the old secret if available. If a check fails, keep clients disconnected, take the affected Hub offline and correct the active configuration. Combined Agent uploads alone cannot confirm rotation because they use the Hub's effective secret.
 
 ## Requirements
 
@@ -117,28 +125,32 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 ### Rotating the Hub secret
 
-**Suspected exposure.** Stop the Hub immediately and proceed to step 1 below without waiting for title cleanup. Never restore a potentially compromised secret.
+**Suspected exposure.** [Pause tunneled clients](#pausing-and-resuming-the-tunnel) and replace the secret at the Hub immediately. Skip title cleanup and never restore a potentially compromised secret.
 
-**Planned rotation.** While the old secret still works, turn off **Session titles** under **Settings → Multi-device Sync → Additional sync** on each widget sharing titles. Use **Retry title removal** if needed. [Complete title cleanup](#title-sync-state-and-migration) on each Agent that shared titles. In **Agent + Hub**, this includes turning off **Share session titles** for the local Agent. Wait for removal to finish on all devices, then stop the Hub.
+**Planned rotation.** Note each widget's choices under **Settings → Multi-device Sync → Additional sync**. While the old secret works, turn off **Session titles** on widgets sharing titles and wait for removal. Use **Retry title removal** if needed. [Complete title cleanup](#title-sync-state-and-migration) on standalone Agents, then [pause tunneled clients](#pausing-and-resuming-the-tunnel). For **Agent + Hub**, finish the local Agent's cleanup too, keeping the forwards closed.
 
-**For both rotation paths**
+**Replace the secret at the Hub** using the instructions for your deployment.
 
-1. Replace the saved secret under **Hub connection** in `tm settings` and select **Save changes**. If you manage the secret through the environment only, replace it there.
-2. **Before restarting**, remove any `--secret` override from the launch command. Check `TOKEN_MONITOR_SECRET` in the shell or service environment and the checkout's `.env`. Unset it to use the saved secret or set it to the new value. An empty value overrides the saved secret and disables authentication.
-3. Restart the Hub. From the Hub machine, check `GET /api/sync/content` directly using an [authentication header](API.md#authentication). Expect `200` with the new secret and `401` without a secret or with the old one if available. If these checks fail, stop the Hub and recheck steps 1 and 2. The combined Agent uses the Hub's effective secret, so its uploads alone cannot confirm rotation.
-4. Update the other clients and any launch overrides to use the new secret.
+- **CLI Hub or Agent + Hub** · Stop the Hub. Replace any saved secret under **Hub connection** in `tm settings` and select **Save changes**. Remove `--secret` from the launch command. In the shell or service environment and the checkout's `.env`, unset `TOKEN_MONITOR_SECRET` to use the saved secret or set it to the new value. An empty value disables authentication. Restart the Hub.
+- **Cloudflare Worker** · In the [deployed Worker's project](../worker/README.md#deploy), run `npx wrangler secret put TOKEN_MONITOR_SECRET` and enter the new secret at the prompt. Target the same account and environment as the deployment (add `--env <name>` for a named environment). Confirm the [new version serves all traffic](https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers). Changing Agent settings alone leaves the Worker's secret unchanged.
+- **Widget Hub** · On the hosting device, open **Settings → Multi-device Sync** and select **Regenerate** beside **Shared Secret**.
 
-**Resuming title sharing is optional.** Changing the secret leaves **Share session titles** off if you disabled it during cleanup. After cleanup and rotation, stop `tm` and open `tm settings` on the **Agent + Hub** machine. Enable **Allow title sync** for the Hub and turn **Share session titles** back on only if the local Agent should share them. Select **Save changes** and restart `tm` with `TOKEN_MONITOR_SYNC_SESSION_TITLES` unset. Re-enable **Session titles** on each widget that should share them.
+**Resuming combined Agent title sharing is optional.** Cleanup leaves **Share session titles** off. To resume after successful cleanup, keep forwards closed, stop `tm` and open `tm settings`. Enable **Allow title sync** for the Hub and **Share session titles** for the local Agent. Select **Save changes** and restart `tm` with `TOKEN_MONITOR_SYNC_SESSION_TITLES` unset.
+
+**Reconnect clients.** [Verify authentication](#verify-hub-authentication) directly at the Hub or Worker URL with the new secret before reopening any tunnels.
+
+- For each standalone Agent with a saved connection, update **Hub connection** in `tm settings` and select **Save changes**. Remove any `--secret` override. Set `TOKEN_MONITOR_SECRET` to the new value or unset it to use the saved secret, then restart the Agent.
+- On each connecting widget, select **Change connection**, update **Secret** and select **Save**. Changing the secret clears optional sync choices. Under **Additional sync**, review **Model aliases and grouping**, **Custom pricing** and **Session titles**. Re-enable only the choices you still want and leave titles off while cleanup is pending.
 
 **If cleanup is pending after rotation.** The Agent retries cleanup with the old secret. Usage can sync with the new secret, but title sharing stays blocked for the same Hub URL and device ID. Updating clients alone cannot clear the pending request.
 
-If you still have the old secret and trust it, temporarily restore it on the Hub. Finish cleanup with title sharing off, then repeat the rotation and verification steps above. If the old secret is lost or suspect, keep the new secret and leave title sharing off.
+If the Hub supports restoring a known secret and you still trust the old one, pause tunneled clients before temporarily restoring it. Verify the Hub, finish cleanup with title sharing off, then repeat rotation and verification. If the old secret is lost, suspect or cannot be restored, keep the new secret and leave title sharing off.
 
 ### Title-sync state and migration
 
 Title sync is off by default and needs opt-in on both the Hub and agent. For the agent, use `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` or `--sync-session-titles`. The widget's title-display setting is independent. See the [title-sync API](API.md#put-apisynctitlesdeviceid) for protocol and legacy-agent cleanup details.
 
-**Agent + Hub** · Stop the combined process. In `tm settings` (Git checkout: `npm run tm -- settings`), turn off **Share session titles** for the local Agent. To preserve other devices’ titles, make sure **Allow title sync** is on for the Hub, even if an environment variable previously enabled it. Select **Save changes** before removing the override.
+**Agent + Hub** · [Pause tunneled clients](#pausing-and-resuming-the-tunnel) before stopping the combined process. In `tm settings` (Git checkout: `npm run tm -- settings`), turn off **Share session titles** for the local Agent. To preserve other devices’ titles, make sure **Allow title sync** is on for the Hub, even if an environment variable previously enabled it. Select **Save changes** before removing the override.
 
 Unset `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the launch environment, including the service configuration or checkout’s `.env`. Restart the saved combined role with `tm` (Git checkout: `npm run tm`) using the original device ID, Hub connection and state directory. Keep the state until the Hub confirms revocation. If you see pending cleanup or state warnings, leave the process running to retry and resolve any connection or storage errors.
 
