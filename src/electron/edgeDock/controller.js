@@ -39,6 +39,7 @@ const { shapeRectsFromPolygons } = require('./mask');
 const { createSpendTooltip } = require('./spendTooltip');
 const { historyRowKey } = require('../limits/historyIdentity');
 const { normalizeWindowsDockBackdropMode } = require('../windowsBackdropMode');
+const { setWindowsWindowCloaked } = require('../windowsChrome');
 const { normalizeEdgeDockBackdropMode } = require('../macBackdropMode');
 const { bubbleCommands, peekCommands, railCommands, refreshCommands, toPolygons, toSvgPath } = require('../renderer/edgeDock/shapes');
 
@@ -254,6 +255,7 @@ function createDisplayDock(deps, fixedDisplay) {
     liquidGlass = () => null,
     createGlass,
     windowsBackdrop,
+    setWindowCloaked = setWindowsWindowCloaked,
     prefersReducedMotion = () => false,
     cardSpring = CARD_SPRING,
     onPlacementChange,
@@ -293,6 +295,7 @@ function createDisplayDock(deps, fixedDisplay) {
   // the bounds the layout wants while a surface is parked.
   const parked = { rail: false, bubble: false };
   const placed = { rail: null, bubble: null };
+  const cloakedBubbles = new WeakSet();
   const backdrops = new Map();
   const backdropShapes = new WeakMap();
   const intent = createEdgeDockIntent();
@@ -564,10 +567,12 @@ function createDisplayDock(deps, fixedDisplay) {
     for (const backdrop of backdrops.values()) backdrop.reorder();
   }
 
-  // Surfaces are shown once and then only faded and made click-through. The
-  // Windows detail card is hidden once its fade reaches zero: its transparent
-  // host spans the work area and would otherwise remain selectable as a window.
-  // Reveals still start transparent and wait for the painted reading.
+  // Surfaces are shown once and then only faded and made click-through, never
+  // hidden. A hidden window keeps its last frame and presents it for a moment
+  // when shown again, which read as a flash of stale content on every reveal.
+  // The Windows detail card is instead cloaked once its fade reaches zero: the
+  // compositor keeps painting it, but capture pickers that honour cloaking no
+  // longer see the transparent work-area-height host as a selectable window.
   function setVisible(surface, visible, duration) {
     const win = windows[surface];
     if (!alive(win)) return;
@@ -581,18 +586,20 @@ function createDisplayDock(deps, fixedDisplay) {
     else win.setIgnoreMouseEvents(ignore);
     cardVisibility.setVisible(win, visible, duration, { beforeFade(firstShow) {
       if (platform === 'win32' && firstShow) {
-        // Reassert stacking after the first non-activating native show. A hidden
-        // card's reveal also restores the visible group below.
+        // Reassert stacking after the first non-activating native show.
         win.setSkipTaskbar?.(true);
-        if (!revealing) win.setAlwaysOnTop(true, 'pop-up-menu');
+        win.setAlwaysOnTop(true, 'pop-up-menu');
+      } else if (platform === 'win32' && revealing) {
+        restoreWindowsTopmost(true);
       }
-      if (platform === 'win32' && revealing) restoreWindowsTopmost(true);
       // Keep the nested refresh action above the rail's transparent shoulder.
       if (visible && peekMode === 'refresh' && !peekPaintPending
         && (surface === 'peek' || (surface === 'rail' && refreshVisible))) {
         windows.peek?.moveTop?.();
       }
       if (visible) {
+        if (platform === 'win32' && surface === 'bubble' && cloakedBubbles.has(win)
+          && setWindowCloaked(win, false)) cloakedBubbles.delete(win);
         unpark(surface);
         setSurfaceHidden(surface, false);
       }
@@ -600,7 +607,8 @@ function createDisplayDock(deps, fixedDisplay) {
       park(surface);
       if (!visibleTargets[surface]) setSurfaceHidden(surface, true);
       if (platform === 'win32' && surface === 'bubble' && !visibleTargets[surface]
-        && win === windows.bubble && alive(win) && win.isVisible()) win.hide();
+        && win === windows.bubble && alive(win) && !cloakedBubbles.has(win)
+        && setWindowCloaked(win, true)) cloakedBubbles.add(win);
     } });
     if (platform === 'win32') reorderBackdrops();
   }

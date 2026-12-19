@@ -192,6 +192,7 @@ function createFixture(options = {}) {
   const maskWindows = [];
   const haptics = [];
   const hapticCalls = [];
+  const cloakCalls = [];
   const controller = createEdgeDockController({
     BrowserWindow: FakeBrowserWindow,
     ipcMain,
@@ -207,6 +208,11 @@ function createFixture(options = {}) {
     liquidGlass: () => (typeof options.liquidGlass === 'function' ? options.liquidGlass() : options.liquidGlass || null),
     createGlass: options.createGlass,
     windowsBackdrop: options.windowsBackdrop,
+    setWindowCloaked: options.setWindowCloaked || ((win, cloaked) => {
+      win.cloaked = cloaked;
+      cloakCalls.push({ win, cloaked });
+      return true;
+    }),
     canRefreshLimits: options.canRefreshLimits,
     onRefreshLimits: options.onRefreshLimits,
     onRefreshLimitAccount: options.onRefreshLimitAccount,
@@ -269,7 +275,7 @@ function createFixture(options = {}) {
     const win = windowFor('rail');
     ipcMain.emit('edgeDock:railPainted', { sender: win.webContents }, { reveal: sentPayload(win, 'rail').reveal });
   };
-  return { controller, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek, paintRail };
+  return { controller, cloakCalls, hapticCalls, haptics, ipcMain, powerMonitor, maskWindows, placements, screen, settings, windowFor, paintPeek, paintRail };
 }
 
 test('a fixed rail loads its auxiliary pages on demand and keeps them across visits', t => {
@@ -474,10 +480,7 @@ test('Windows Edge Dock creates toolbar windows and reasserts taskbar exclusion 
   const fixture = createFixture();
   t.after(() => fixture.controller.stop());
   const surfaces = ['peek', 'rail', 'bubble'];
-  const expectedFor = (surface) => [
-    'showInactive', ['setSkipTaskbar', true], ['setAlwaysOnTop', true, 'pop-up-menu'],
-    ...(surface === 'bubble' ? ['hide'] : [])
-  ];
+  const expected = ['showInactive', ['setSkipTaskbar', true], ['setAlwaysOnTop', true, 'pop-up-menu']];
 
   for (const surface of surfaces) {
     const win = fixture.windowFor(surface);
@@ -485,12 +488,12 @@ test('Windows Edge Dock creates toolbar windows and reasserts taskbar exclusion 
     assert.equal(win.options.skipTaskbar, true);
     assert.equal(win.options.thickFrame, false);
     assert.equal(win.options.alwaysOnTop, true);
-    assert.deepEqual(win.zOrderCalls, expectedFor(surface), `${surface} reasserts taskbar exclusion and topmost after showing`);
+    assert.deepEqual(win.zOrderCalls, expected, `${surface} reasserts taskbar exclusion and topmost after showing`);
   }
 
   fixture.controller.sync();
   for (const surface of surfaces) {
-    assert.deepEqual(fixture.windowFor(surface).zOrderCalls, expectedFor(surface), `${surface} is not repeatedly raised`);
+    assert.deepEqual(fixture.windowFor(surface).zOrderCalls, expected, `${surface} is not repeatedly raised`);
   }
 
   fixture.controller.stop();
@@ -500,7 +503,6 @@ test('Windows Edge Dock creates toolbar windows and reasserts taskbar exclusion 
   }
   for (const surface of surfaces) {
     const win = fixture.windowFor(surface);
-    const expected = surface === 'bubble' ? [...expectedFor(surface), ...expectedFor(surface)] : expectedFor(surface);
     assert.equal(win.options.type, 'toolbar');
     assert.deepEqual(win.zOrderCalls, expected, `${surface} reasserts taskbar exclusion and topmost after rebuild`);
   }
@@ -634,22 +636,21 @@ for (const platform of ['win32', 'darwin']) {
     fixture.ipcMain.emit('edgeDock:dismiss', { sender: bubble.webContents });
     const ordinary = new FakeBrowserWindow({ width: 1200, height: 900 });
     ordinary.showInactive();
-    const topmostRestores = () => bubble.zOrderCalls.filter((call) => Array.isArray(call) && call[0] === 'setAlwaysOnTop').length;
-    const count = topmostRestores();
+    const count = bubble.zOrderCalls.length;
     assert.equal(bubble.alwaysOnTop, true, 'the flag can stay set while native ordering is wrong');
     open();
-    assert.equal(topmostRestores(), count + (platform === 'win32' ? 1 : 0));
+    assert.equal(bubble.zOrderCalls.length, count + (platform === 'win32' ? 1 : 0));
     if (platform === 'win32') assert.equal(FakeBrowserWindow.zOrder.at(-1), bubble);
     assert.equal(bubble.opacity, 1);
     assert.equal(bubble.ignoreMouse, false);
-    const revealedCount = topmostRestores();
+    const revealedCount = bubble.zOrderCalls.length;
     fixture.controller.sync();
     t.mock.timers.tick(5000);
-    assert.equal(topmostRestores(), revealedCount, 'steady visibility does not keep raising the card');
+    assert.equal(bubble.zOrderCalls.length, revealedCount, 'steady visibility does not keep raising the card');
     fixture.ipcMain.emit('edgeDock:dismiss', { sender: bubble.webContents });
     ordinary.moveTop();
     open();
-    assert.equal(topmostRestores(), revealedCount + (platform === 'win32' ? 1 : 0));
+    assert.equal(bubble.zOrderCalls.length, revealedCount + (platform === 'win32' ? 1 : 0));
     if (platform === 'win32') assert.equal(FakeBrowserWindow.zOrder.at(-1), bubble);
   });
 }
@@ -3760,11 +3761,13 @@ test('reopening a dismissed card starts a new reveal without moving from the old
   fixture.ipcMain.emit('edgeDock:dismiss', { sender: card.webContents });
   advance(200);
   assert.equal(card.opacity, 0);
-  assert.equal(card.visible, false, 'the closed Windows card is hidden natively');
+  assert.equal(card.visible, true, 'the closed Windows card stays composed instead of being hidden');
+  assert.equal(card.cloaked, true, 'the closed Windows card is cloaked from window pickers');
   const oldBounds = paintedCardBounds(card);
   const reopenedReveal = open(2, 'cursor', 300);
-  assert.notEqual(reopenedReveal, first, 'a hidden native window is still a new opening');
-  assert.equal(card.visible, true, 'the painted reopen shows the hidden window again');
+  assert.notEqual(reopenedReveal, first, 'a cloaked native window is still a new opening');
+  assert.equal(card.visible, true, 'the painted reopen never hides the native window');
+  assert.equal(card.cloaked, false, 'the painted reopen uncloaks the window');
   const reopened = paintedCardBounds(card);
   assert.notEqual(reopened.y, oldBounds.y);
   assert.equal(reopened.height, 300, 'new geometry is placed directly before fading in');
