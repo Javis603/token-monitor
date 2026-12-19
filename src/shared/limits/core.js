@@ -85,19 +85,22 @@ function normalizeAccountLabel(value) {
   return clean && [...clean].length <= 32 ? clean : '';
 }
 
+// An address as typed: mailbox characters, one @, a domain.
+const ACCOUNT_EMAIL_NAME = /^[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~.-]+@[\p{L}\p{M}\p{N}.-]+$/u;
+
 // A name the user chose for an account. Unlike provider-supplied labels it may
-// be an email address, which surfaces mask like any account email, and an
-// address gets room for a full mailbox; links are still refused.
+// be an email address, which surfaces mask like any account email. An address
+// is kept exactly as typed with room for a full mailbox, or refused: stripping
+// characters would save someone else's address. Links are still refused.
 function normalizeAccountDisplayName(value) {
-  const raw = String(value || '').trim();
-  if (!raw || raw.length > MAX_ACCOUNT_LABEL_INPUT_LENGTH || /https?:\/\//i.test(raw.normalize('NFKC'))) return '';
+  const raw = String(value || '').trim().normalize('NFC');
+  if (!raw || raw.length > MAX_ACCOUNT_LABEL_INPUT_LENGTH || /[a-z][a-z0-9+.-]*:\/\//i.test(raw.normalize('NFKC'))) return '';
+  if (raw.includes('@')) return ACCOUNT_EMAIL_NAME.test(raw) && [...raw].length <= 64 ? raw : '';
   const clean = raw
-    .normalize('NFC')
-    .replace(/[^\p{L}\p{M}\p{N} +._@-]/gu, '')
+    .replace(/[^\p{L}\p{M}\p{N} +._-]/gu, '')
     .replace(/\s+/gu, ' ')
     .trim();
-  const limit = /^[^\s@]+@[^\s@]+$/u.test(clean) ? 64 : 32;
-  return clean && [...clean].length <= limit ? clean : '';
+  return clean && [...clean].length <= 32 ? clean : '';
 }
 
 function normalizeAccountName(value) {

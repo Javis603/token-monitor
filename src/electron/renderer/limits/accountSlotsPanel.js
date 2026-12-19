@@ -231,6 +231,9 @@
     let editorOpenUrl;
     let editorRevision = 0;
     const error = () => { message.textContent = tr('failed'); };
+    // A refused rename's message, cleared when that rename ends however it ends;
+    // a later message from another operation is left alone.
+    let renameNotice = '';
     const enqueue = operation => {
       const task = operationLane.then(async () => {
         try {
@@ -628,7 +631,6 @@
         item.renameButton.classList.add('hidden');
         let saving = false;
         let composing = false;
-        let failed = false;
         const current = () => item.editing && revision === item.renameRevision;
         const finish = () => {
           if (!current()) return;
@@ -636,6 +638,8 @@
           // Invalidate before removing the input: its resulting blur must not save.
           item.renameRevision++;
           item.editing = false;
+          if (renameNotice && message.textContent === renameNotice) message.textContent = '';
+          renameNotice = '';
           if (plan) input.remove();
           preserveScroll(render);
           if (restoreFocus) (plan ? item.menuTrigger : item.renameButton).focus({ preventScroll: true });
@@ -653,10 +657,9 @@
             input.setAttribute('aria-invalid', 'true');
             // Say what the rules refused, not only that something failed.
             if (!plan && result?.errorCode === 'invalidOperation') message.textContent = tr('invalidName');
-            failed = true;
+            renameNotice = message.textContent;
             return;
           }
-          if (failed) message.textContent = '';
           finish();
         };
         input.addEventListener('compositionstart', () => { composing = true; });

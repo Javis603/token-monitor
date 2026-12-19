@@ -234,6 +234,14 @@ test('a refused rename says why, and a corrected rename clears the message', asy
   input.value = 'Work';
   await input.key('Enter');
   assert.equal(message.textContent, '');
+  // Cancelling a refused rename clears its message too.
+  h.ipc.rename = async () => ({ ok: false, errorCode: 'invalidOperation' });
+  h.click(h.row('a'), 'Rename');
+  const again = h.row('a').querySelector('.slot-rename'); again.value = 'ftp://example.com';
+  await again.key('Enter');
+  assert.equal(message.textContent, t('settings.slots.invalidName'));
+  await again.key('Escape');
+  assert.equal(message.textContent, '');
 });
 test('a provider email shown as the account name is masked once', () => {
   const h = harness(t, 'qoder', undefined, value => maskEmailAddress(value));
