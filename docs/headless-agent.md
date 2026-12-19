@@ -65,7 +65,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17322:127.0.0.1:17321 dev-host
 
 Once SSH has opened the local port, open **Settings → Multi-device Sync → Connect to a hub** in the widget. If another Hub is already configured, choose **Add Hub…** from the Hub menu. Enter `http://127.0.0.1:17322` in **Hub URL**, enter the same secret in **Secret**, then select **Save** to apply the connection.
 
-Start the tunnel before launching Token Monitor each time. Choose **Quit Token Monitor** before stopping SSH. On macOS, closing the window leaves sync running. If the tunnel drops, quit the app and leave it closed until SSH successfully reopens the port. If another process may have received the secret, change it on the Hub and update its clients before resuming sync.
+Start the tunnel before launching Token Monitor each time. Choose **Quit Token Monitor** before stopping SSH. On macOS, closing the window leaves sync running. If the tunnel drops, quit the app and leave it closed until SSH successfully reopens the port. If another process may have received the secret, [rotate it immediately](#rotating-the-hub-secret) and update all clients before resuming sync.
 
 ## Requirements
 
@@ -114,6 +114,16 @@ The agent reads `.env` from the checkout root, wherever it is started from.
 Usage periods and daily graphs follow the agent process's system timezone. On a UTC server, set `TZ=Asia/Shanghai` (or another IANA timezone) in the agent service environment before starting it if you want that device to use a different calendar. The collector passes that timezone to its scanner even when Tokscale previously saved a different timezone. Each device retains its own day boundary; other devices are not rebucketed to the viewer's timezone.
 
 Restart the agent after changing `TZ` in its service environment. If `TZ` is unset, also restart it after changing the OS timezone: Node can cache the previous timezone and day boundary. Once the agent observes a new timezone, it performs a full rescan. Daily history is kept separately for each timezone. Previously saved daily history is preserved as recorded and is not automatically repaired.
+
+### Rotating the Hub secret
+
+**Suspected exposure.** Replace the Hub secret immediately, even if title cleanup is pending. Never restore a potentially compromised secret to finish cleanup.
+
+**Planned rotation.** For each Agent that has shared session titles, [complete title cleanup](#title-sync-state-and-migration) while the old secret still works. In **Agent + Hub**, turn off **Share session titles** for the local Agent and follow the restart steps below. Wait for cleanup to finish before changing the secret and updating clients.
+
+**If cleanup is pending after rotation.** The Agent retries cleanup with the old secret. Usage can sync with the new secret, but title sharing stays blocked for the same Hub URL and device ID. Updating clients alone cannot clear the pending request.
+
+If you still have the old secret and trust it, temporarily restore it on the Hub. Finish cleanup with title sharing off, then switch back to the new secret. If the old secret is lost or suspect, keep the new secret and leave title sharing off.
 
 ### Title-sync state and migration
 
