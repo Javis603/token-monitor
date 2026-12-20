@@ -356,6 +356,10 @@ function reconcileQoderLiveDay(liveDay, scanned) {
     || (previous.length === incoming.length && incoming.every(([key, row]) => liveDay.observations[key]?.tokens === row.tokens))) {
     return liveDay;
   }
+  return replaceLiveClient(liveDay, 'qoder', previous, incoming);
+}
+
+function replaceLiveClient(liveDay, client, previous, incoming) {
   const observations = { ...liveDay.observations };
   for (const [key] of previous) delete observations[key];
   for (const [key, row] of incoming) observations[key] = row;
@@ -363,17 +367,17 @@ function reconcileQoderLiveDay(liveDay, scanned) {
   const summary = liveDay.componentSummary;
   if (!summary) return { ...liveDay, observations };
 
-  // Move Qoder's contribution between the saved model buckets. A later scan
+  // Move this client's contribution between the saved model buckets. A later scan
   // can have different component counts for other clients with the same usage.
   const fields = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens'];
   const adjust = (saved, removed, added) => Object.fromEntries(fields.map(field => [
     field, num(saved?.[field]) - num(removed?.[field]) + num(added?.[field])
   ]));
-  const savedQoder = summary.perClient.qoder;
+  const savedClient = summary.perClient[client];
   const otherModels = new Set(Object.values(liveDay.observations)
-    .filter(row => row.client !== 'qoder' && row.tokens > 0).map(row => row.modelId));
+    .filter(row => row.client !== client && row.tokens > 0).map(row => row.modelId));
   const perModel = { ...summary.perModel };
-  let remainder = savedQoder || {};
+  let remainder = savedClient || {};
   let sharedModel;
   for (const [, row] of previous) {
     if (row.tokens === 0) continue;
@@ -389,7 +393,7 @@ function reconcileQoderLiveDay(liveDay, scanned) {
     else delete perModel[row.modelId];
   }
   // After accounting for known models, one shared model owns the remaining
-  // Qoder components. Two unresolved shared models cannot be split safely.
+  // client components. Two unresolved shared models cannot be split safely.
   if (sharedModel) {
     const values = Object.values(remainder);
     if (values.some(value => value < 0) || values.reduce((sum, value) => sum + value, 0) > sharedModel.tokens) {
@@ -398,17 +402,36 @@ function reconcileQoderLiveDay(liveDay, scanned) {
     perModel[sharedModel.modelId] = adjust(perModel[sharedModel.modelId], remainder);
   }
   if (Object.values(perModel).some(model => Object.values(model).some(value => value < 0))) return liveDay;
-  let qoder = {};
+  let current = {};
   for (const [, row] of incoming) {
     perModel[row.modelId] = adjust(perModel[row.modelId], undefined, row);
-    qoder = adjust(qoder, undefined, row);
+    current = adjust(current, undefined, row);
   }
-  const totals = adjust(summary, savedQoder, qoder);
+  const totals = adjust(summary, savedClient, current);
+  const perClient = { ...summary.perClient };
+  if (incoming.length) perClient[client] = current;
+  else delete perClient[client];
   return {
     ...liveDay,
     observations,
-    componentSummary: { ...summary, ...totals, perClient: { ...summary.perClient, qoder }, perModel }
+    componentSummary: { ...summary, ...totals, perClient, perModel }
   };
+}
+
+// The two DeepTutor partitions share one mutable ledger. A full graph with
+// ledger rows for a date supersedes both selected distributions on that date.
+// A missing day is not evidence that its archived usage has been deleted.
+function reconcileDeepTutorDay(day, scanned, clients) {
+  for (const client of clients) {
+    const previous = Object.entries(day.observations).filter(([, row]) => row.client === client);
+    const incoming = Object.entries(scanned).filter(([, row]) => row.client === client);
+    if (!previous.length && !incoming.length) continue;
+    const updated = replaceLiveClient(day, client, previous, incoming);
+    // A whole-day summary cannot be redistributed if multiple shared models
+    // lack component data. Preserve the observations without that summary.
+    day = updated !== day ? updated : replaceLiveClient({ ...day, componentSummary: undefined }, client, previous, incoming);
+  }
+  return day;
 }
 
 function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
@@ -455,7 +478,7 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     // post-split day from being absorbed into the merged id when Pi happens to be
     // scanned first.
     const legacy = existing !== null && isPreSplitEntry(existing);
-    const next = {
+    let next = {
       date,
       activeTimeMs: Math.max(previous.activeTimeMs, incoming.activeTimeMs),
       ...(legacy ? {} : { clientIdentityGeneration: CLIENT_IDENTITY_GENERATION }),
@@ -468,12 +491,19 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
       }
     }
     const reconciledQoder = options.reconcileQoderHistory && reconcileQoderObservations(next.observations, incoming.observations);
+    const ledgerClients = options.reconcileDeepTutorClients;
+    const reconcileLedger = ledgerClients?.length && Object.values(incoming.observations)
+      .some(row => ledgerClients.includes(row.client));
+    if (reconcileLedger) next = reconcileDeepTutorDay(next, incoming.observations, ledgerClients);
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;
     // When the collector rescans with current pricing, matching source usage
     // owns its price (including explicit zero). Keep archive-only usage and
     // richer live metadata, but do not let an older live cost undo repricing.
     let liveDay = archive.liveDays?.[date];
+    if (liveDay && reconcileLedger) {
+      liveDay = archive.liveDays[date] = reconcileDeepTutorDay(liveDay, incoming.observations, ledgerClients);
+    }
     if (liveDay && reconciledQoder) {
       liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, incoming.observations);
     }
@@ -998,9 +1028,9 @@ function retainDailyHistory(graphs, options = {}) {
     }
   }
   const graph = graphFromDailyHistoryArchive(graphs, next, options);
-  if (options.reconcileQoderHistory && options.onQoderLiveDays) {
+  if ((options.reconcileQoderHistory || options.reconcileDeepTutorClients?.length) && options.onReconciledLiveDays) {
     const scope = options.timeZone ? next.calendars?.[options.timeZone] : next;
-    options.onQoderLiveDays(scope?.liveDays || {});
+    options.onReconciledLiveDays(scope?.liveDays || {});
   }
   return graph;
 }

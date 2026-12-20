@@ -19,6 +19,8 @@ The fork parser reads only the [official v1.6.14 `llm_calls` ledger](https://git
 
 SQLite WAL commits refresh the cache. A missing/inaccessible ledger, invalid schema or over-budget read retains the last complete snapshot and emits a warning; it does not claim the retained values are fresh. A successfully read empty ledger clears old usage. Unknown precision and malformed counters are omitted with a count-only warning, not treated as reported tokens. Without a prior complete cache, a failed read returns no usage; that is not proof that no usage exists.
 
+When a configured ledger read fails, the fork emits one fixed stderr line, `TOKSCALE_DEEPTUTOR_STATUS=stale` (cached snapshot) or `TOKSCALE_DEEPTUTOR_STATUS=unavailable` (no snapshot). Tools shows a collection warning for the selected partitions, even when cached counts are positive. No stderr text, source path or ledger content enters the health record. A successful read clears the warning.
+
 ## Source precedence
 
 Only the ledger is collected. DeepTutor's conversation snapshots may repeat those calls and are not added again. Historical calls recovered only from conversations are deliberately outside this initial integration; no ledger does not prove no past usage. A DB path change invalidates the collector anchor. WSL scans exclude these env-selected sources to avoid reading host data twice.
@@ -27,7 +29,7 @@ Only the ledger is collected. DeepTutor's conversation snapshots may repeat thos
 
 DeepTutor's prompt counter includes cache-read/cache-creation counts, and completion includes reasoning. The parser splits these into disjoint buckets; Token Monitor restores inclusive display output without adding reasoning twice. Estimated and OAuth calls remain unpriced; zero calculated cost is not a statement that usage is free or an invoice. Estimated calls have no measured throughput.
 
-The watcher observes only the selected database and its WAL, not the surrounding settings/course files or SHM events. No new timers, network requests, credentials or dependencies are required.
+The watcher observes only the selected database and its WAL, not the surrounding settings/course files or SHM events. These writes can update an earlier day, so they invalidate the period and history baselines. A complete graph replaces the selected ledger partitions on days with ledger observations, including archived live totals. A missing day alone never deletes archived usage. A failed read keeps the previous history and leaves the change pending for the next refresh.
 
 Source reads are limited to 100,000 rows, 64 MiB of selected text and 64 KiB per usage JSON. Limits reject the scan, not just its tail. Cached JSON is read with a bounded stream; corrupt cache data is rebuilt from the ledger. Concurrent collectors may read, but only the holder of the nonblocking cache lock can publish an atomic cache replacement. Removing the source environment setting disables collection; temporary source disappearance alone preserves the last good cache.
 

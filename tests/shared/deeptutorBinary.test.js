@@ -10,9 +10,10 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const {
-  TOKEN_CONTRACT_CASES, runAgainstFixture, assertTokenContract
+  TOKEN_CONTRACT_CASES, runAgainstFixture, assertTokenContract, hermeticEnv
 } = require('../../scripts/verify-vendored-tokscale');
 const { extractUsageFromTokscale } = require('../../src/shared/usage');
+const { spawnTokscaleJson } = require('../../src/shared/tokscaleProcess');
 const { writeDeepTutorLedger } = require('../fixtures/deeptutor');
 
 const bin = process.env.TOKEN_MONITOR_TEST_TOKSCALE;
@@ -25,7 +26,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dbPath = writeDeepTutorLedger(home);
   const read = (clients = bothClients) => runAgainstFixture(bin, home, 'client,session,model', clients);
-  return { dbPath, read };
+  return { home, dbPath, read };
 }
 
 function hash(file) {
@@ -104,4 +105,37 @@ test('unknown precision is excluded rather than converted to reported usage', bi
   } finally { writer.close(); }
   assert.equal(read().entries.length, 0);
   assert.equal(extractUsageFromTokscale(read()).totalTokens, 0);
+});
+
+test('DeepTutor report and graph expose bounded read status without leaking ledger diagnostics', binaryOptions, async t => {
+  const { home, dbPath } = fixture(t);
+  const command = { bin, env: hermeticEnv(home), prefixArgs: ['--offline'] };
+  const verify = async (expectedStatus, tokens) => {
+    const run = args => spawnTokscaleJson([...args, '--client', bothClients, '--no-spinner'], 15_000, command);
+    const report = await run(['--json', '--group-by', 'client,session,model']);
+    const graph = await run(['graph', '--bucket-timezone', 'UTC']);
+    for (const result of [report, graph]) {
+      assert.equal(result.deepTutorReadStatus ?? null, expectedStatus);
+      assert.equal(Object.keys(result).includes('deepTutorReadStatus'), false);
+      const published = JSON.stringify(result);
+      for (const privateText of [path.basename(home), 'private-ledger-content', 'TOKSCALE_DEEPTUTOR_STATUS=', 'usage.sqlite3']) {
+        assert.equal(published.includes(privateText), false, 'raw ledger diagnostics must not reach consumers');
+      }
+    }
+    assert.equal(extractUsageFromTokscale(report).totalTokens, tokens);
+    assert.equal(graph.summary.totalTokens, tokens);
+  };
+  // Keep the source present so file existence alone cannot distinguish a
+  // failed read from a valid empty ledger. Restore the same path each time.
+  const original = fs.readFileSync(dbPath);
+  fs.writeFileSync(dbPath, 'private-ledger-content');
+  await verify('unavailable', 0);
+  fs.writeFileSync(dbPath, original);
+  await verify(null, 300);
+  fs.writeFileSync(dbPath, 'private-ledger-content');
+  await verify('stale', 300);
+  fs.writeFileSync(dbPath, original);
+  const writer = new DatabaseSync(dbPath);
+  try { writer.exec('DELETE FROM llm_calls;'); } finally { writer.close(); }
+  await verify(null, 0);
 });

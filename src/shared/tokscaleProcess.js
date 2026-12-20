@@ -7,6 +7,7 @@ const { StringDecoder } = require('node:string_decoder');
 const { abortReason } = require('./abortSignal');
 const { lowerSubprocessPriority } = require('./subprocessPriority');
 const { createSubprocessTermination, terminationUnconfirmedError } = require('./subprocessTermination');
+const { DEEPTUTOR_CLIENTS } = require('./providers/deeptutor/paths');
 const { parseSupportedClients } = require('./tokscaleCapabilities');
 
 const TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS = 10_000;
@@ -33,7 +34,7 @@ function liveScanEnvironment(env, platform = process.platform, arch = process.ar
  *   terminationOptions?: Parameters<typeof createSubprocessTermination>[1],
  *   onTerminationUnconfirmed?: (error: Error) => void
  * }} TerminationOptions
- * @typedef {{ code: number | null, stdout: string, stderr: string }} Output
+ * @typedef {{ code: number | null, stdout: string, stderr: string, deepTutorReadStatus?: 'stale' | 'unavailable' }} Output
  */
 
 /**
@@ -57,6 +58,25 @@ function captureTokscale(command, args, options) {
     const errDecoder = new StringDecoder('utf8');
     let stdout = '';
     let stderr = '';
+    // A partial ledger read exits successfully. Only accept the fork's exact
+    // status line, including across pipe chunks and beyond the stderr log cap.
+    const selected = args.includes('--client') ? args[args.indexOf('--client') + 1]?.split(',') : [];
+    const watchLedger = !args.includes('--home') && DEEPTUTOR_CLIENTS.some(id => selected?.includes(id));
+    /** @type {Output['deepTutorReadStatus']} */
+    let deepTutorReadStatus;
+    let pendingLine = '';
+    /** @param {string} text */
+    function drainDiagnostics(text, final = false) {
+      stderr += text.slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
+      if (!watchLedger) return;
+      const lines = (pendingLine + text).split('\n');
+      if (!final) pendingLine = (lines.pop() || '').slice(0, 64);
+      for (const line of lines) {
+        const marker = line.replace(/\r$/, '');
+        if (marker === 'TOKSCALE_DEEPTUTOR_STATUS=unavailable') deepTutorReadStatus = 'unavailable';
+        if (marker === 'TOKSCALE_DEEPTUTOR_STATUS=stale' && !deepTutorReadStatus) deepTutorReadStatus = 'stale';
+      }
+    }
     let settled = false;
     /** @type {Error | null} */
     let terminalError = null;
@@ -76,11 +96,13 @@ function captureTokscale(command, args, options) {
       settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener('abort', onAbort);
+      drainDiagnostics(errDecoder.end(), true);
       if (error) reject(error);
       else resolve({
         code,
         stdout: stdout + outDecoder.end(),
-        stderr: stderr + errDecoder.end().slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length)
+        stderr,
+        ...(deepTutorReadStatus ? { deepTutorReadStatus } : {})
       });
     }
 
@@ -100,8 +122,8 @@ function captureTokscale(command, args, options) {
     // Continue draining both pipes after cancellation without retaining more data.
     child.stdout.on('data', chunk => { if (!settled && !terminalError) stdout += outDecoder.write(chunk); });
     child.stderr.on('data', chunk => {
-      if (settled || terminalError || stderr.length >= MAX_TOKSCALE_STDERR_LENGTH) return;
-      stderr += errDecoder.write(chunk).slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
+      if (settled || terminalError || (!watchLedger && stderr.length >= MAX_TOKSCALE_STDERR_LENGTH)) return;
+      drainDiagnostics(errDecoder.write(chunk));
     });
     child.on('error', error => {
       if (!terminalError) finish(error);
@@ -136,11 +158,17 @@ function parseJsonOutput(stdout) {
  * @param {TerminationOptions & { operation?: string, killTree?: boolean, readErrorJson?: boolean }} [options]
  */
 async function spawnTokscaleJson(args, timeoutMs, command, signal, options = {}) {
-  const { code, stdout, stderr } = await captureTokscale(command, args, {
+  const { code, stdout, stderr, deepTutorReadStatus } = await captureTokscale(command, args, {
     timeoutMs, signal, operation: options.operation || 'tokscale', killTree: options.killTree,
     terminationOptions: options.terminationOptions, onTerminationUnconfirmed: options.onTerminationUnconfirmed
   });
-  if (code === 0) return parseJsonOutput(stdout);
+  if (code === 0) {
+    const json = parseJsonOutput(stdout);
+    if (deepTutorReadStatus && json && typeof json === 'object') {
+      Object.defineProperty(json, 'deepTutorReadStatus', { value: deepTutorReadStatus });
+    }
+    return json;
+  }
   /** @type {Error & { tokscaleExitCode: number | null, tokscaleStderr: string, tokscaleJson?: unknown }} */
   const error = Object.assign(new Error(`tokscale exited with code ${code}: ${stderr.trim() || stdout.trim()}`), {
     tokscaleExitCode: code, tokscaleStderr: stderr

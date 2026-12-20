@@ -1,0 +1,73 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const test = require('node:test');
+const { collectUsageOnce } = require('../../src/shared/collector');
+const { normalizeClientHealth } = require('../../src/shared/clientHealth');
+const { clientHealthDetail } = require('../../src/electron/renderer/clientHealthPresentation');
+
+const ledger = ['deeptutor', 'deeptutor-estimated'];
+const options = {
+  clients: [...ledger, 'claude'].join(','), allTimeSince: '2024-01-01',
+  env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: __filename },
+  deviceId: 'test-device', agentVersion: 'test', limitsEnabled: false, projectsEnabled: false,
+  wslScanEnabled: false, historyEnabled: false, now: new Date('2026-01-04T12:00:00')
+};
+const entries = [{ client: 'deeptutor', modelId: 'test', input: 23 }];
+
+function checkFailure(summary, status) {
+  const health = normalizeClientHealth(summary.clientHealth);
+  for (const id of ledger) {
+    const detail = clientHealthDetail(health, id);
+    assert.equal(detail.overall, 'attention');
+    assert.deepEqual(detail.notes, [{ code: 'source-read-' + status, group: 'collection', tone: 'warn' }]);
+  }
+  assert.equal(health.clients.claude.collection.state, 'direct');
+  assert.doesNotMatch(JSON.stringify(summary), /private-path|TOKSCALE_DEEPTUTOR_STATUS|deepTutorReadStatus/);
+}
+
+test('windowed scans preserve a split ledger warning beyond the stderr cap and clear it on recovery', async t => {
+  let chunks = ['private-path'.repeat(6000) + '\nTOKSCALE_DEEP', 'TUTOR_STATUS=stale\r\n'];
+  t.mock.method(require('node:child_process'), 'spawn', (_bin, args) => {
+    assert.ok(args.includes('--window'));
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    const windows = { today: { entries }, month: { entries }, allTime: { entries } };
+    setImmediate(() => {
+      for (const chunk of chunks) child.stderr.emit('data', Buffer.from(chunk));
+      child.stdout.emit('data', Buffer.from(JSON.stringify({ schemaVersion: 1, windows })));
+      child.emit('close', 0);
+    });
+    return child;
+  });
+  const stale = await collectUsageOnce(options);
+  assert.equal(stale.allTime.totalTokens, 23);
+  checkFailure(stale, 'stale');
+  chunks = ['ignored TOKSCALE_DEEPTUTOR_STATUS=stale\nTOKSCALE_DEEPTUTOR_STATUS=unavailable-extra\n'];
+  const fresh = await collectUsageOnce(options);
+  assert.equal(fresh.clientHealth.clients.deeptutor.overall, 'healthy');
+  assert.equal(fresh.clientHealth.clients['deeptutor-estimated'].overall, 'waiting');
+});
+
+test('a failed range read is not an empty ledger and unrelated watch ticks preserve the warning', async () => {
+  let captured;
+  const snapshot = await collectUsageOnce({
+    ...options,
+    runTokscale: async ({ flags }) => ({
+      entries: [], deepTutorReadStatus: flags.includes('--month') ? 'unavailable' : 'stale'
+    }),
+    onAnchorComputed(anchor) { captured = anchor; }
+  });
+  checkFailure(snapshot, 'unavailable');
+  const updated = await collectUsageOnce({
+    ...options, targetClients: ['claude'],
+    todayOnlyAnchor: { ...captured, ...captured.windowsPeriods, dateKey: '2026-01-04' },
+    runTokscale: async ({ clients }) => {
+      assert.equal(clients, 'claude');
+      return { entries: [] };
+    }
+  });
+  checkFailure(updated, 'unavailable');
+});

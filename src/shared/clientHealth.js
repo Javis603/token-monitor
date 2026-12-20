@@ -269,6 +269,8 @@ const CLIENT_HEALTH_DIAGNOSTIC_CODES = Object.freeze([
   'sync-spawn-failed',     // the self-sync subprocess could not be started
   'sync-exit-error',       // the self-sync subprocess exited non-zero
   'sync-lock-present',     // an existing Antigravity sync lock blocked the subprocess
+  'source-read-stale',     // the reader reused a prior complete snapshot
+  'source-read-unavailable', // the reader could not obtain a snapshot
   'no-usage-observed',     // sources are present, all-time usage is zero
   'wsl-detected-no-data'   // a WSL marker was found but the scan returned nothing
 ]);
@@ -382,7 +384,7 @@ function normalizeChecks(value) {
 // a collection that failed, `source-missing` a source that is absent, and
 // `no-usage-observed` a client with nothing counted.
 function diagnosticAgreesWithEntry(code, entry) {
-  if (code.startsWith('sync-')) return entry.collection.state === 'failed';
+  if (code.startsWith('sync-') || code.startsWith('source-read-')) return entry.collection.state === 'failed';
   if (code === 'source-missing') return entry.source.state === 'missing';
   // Both halves: "we can read this client and found nothing" is a different
   // statement from "there is nothing to read", and only the first is this code.

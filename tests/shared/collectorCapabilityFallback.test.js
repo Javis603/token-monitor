@@ -408,7 +408,8 @@ async function collectWithFallback(clients, acceptsForkOnly, rejectedForkClients
     if (!isForkOnlyProbe(args)) calls.push(requested.join(','));
     if (requested.includes('amp')) return exitChild(2, "error: invalid value 'amp' for --client");
     if (!acceptsForkOnly && requested.some((id) => rejectedForkClients.includes(id))) {
-      return exitChild(2, "error: invalid value 'catpaw' for --client");
+      const rejected = requested.find((id) => rejectedForkClients.includes(id));
+      return exitChild(2, "error: invalid value '" + rejected + "' for --client");
     }
     return jsonChild({ entries: [] });
   });
@@ -456,7 +457,18 @@ test('an older fork missing CatPaw retains its supported Qoder CN client', async
   ]);
 });
 
-test('CatPaw probing preserves the existing fork-client batch acceptance rule', async () => {
+test('a pre-DeepTutor fork retains Qoder CN when the ledger clients are rejected', async () => {
+  const calls = await collectWithFallback('claude,qodercn,deeptutor,deeptutor-estimated', false,
+    ['deeptutor', 'deeptutor-estimated']);
+  assert.deepEqual(calls, [
+    'claude,qodercn,deeptutor,deeptutor-estimated',
+    'claude,qodercn',
+    'claude,qodercn',
+    'claude,qodercn'
+  ]);
+});
+
+test('an unsupported Qoder CN is removed even when the DeepTutor clients are supported', async () => {
   const calls = await collectWithFallback('claude,amp,qodercn', false, ['catpaw', 'qodercn']);
   assert.deepEqual(calls, ['claude,amp,qodercn', 'claude', 'claude', 'claude']);
 });
