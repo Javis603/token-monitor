@@ -772,3 +772,88 @@ test('additive Orca agy-sessions slot preserves anchor and routes to targeted an
     delete require.cache[collectorPath];
   }
 });
+
+test('late Orca additions stay pending until a covering Today scan succeeds', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-orca-late-'));
+  const slot1 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-1', 'conversations');
+  const slot2 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-2', 'conversations');
+  fs.mkdirSync(slot1, { recursive: true });
+
+  const childProcess = require('node:child_process');
+  const originalSpawn = childProcess.spawn;
+  const calls = [];
+  let lateAdditionCreated = false;
+  let failFirstAntigravityScan = true;
+  let antigravityTodayScans = 0;
+  childProcess.spawn = (_bin, args) => {
+    calls.push(args);
+    const targetedAntigravity = args.includes('--today') && args.some((arg) => arg.includes('antigravity'));
+    if (!lateAdditionCreated && calls.length > 1) {
+      fs.mkdirSync(slot2, { recursive: true });
+      lateAdditionCreated = true;
+    }
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = { end: () => {} };
+    child.kill = () => {};
+    if (targetedAntigravity) antigravityTodayScans += 1;
+    setImmediate(() => {
+      if (targetedAntigravity && failFirstAntigravityScan) {
+        failFirstAntigravityScan = false;
+        child.stderr.emit('data', Buffer.from('transient scan failure'));
+        child.emit('close', 1);
+        return;
+      }
+      const report = { entries: [{
+        client: targetedAntigravity ? 'antigravity' : 'claude',
+        sessionId: targetedAntigravity ? 'agy-s1' : 's1',
+        model: 'fixture', input: 1, output: 0, cost: 0
+      }] };
+      const windows = args.flatMap((arg, index) => (args[index - 1] === '--window' ? [arg.split(':')[0]] : []));
+      const payload = windows.length
+        ? { schemaVersion: 1, windows: Object.fromEntries(windows.map((name) => [name, report])) }
+        : report;
+      child.stdout.emit('data', Buffer.from(JSON.stringify(payload)));
+      child.emit('close', 0);
+    });
+    return child;
+  };
+
+  const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = tmpHome;
+  let handle = null;
+  try {
+    const { startCollector } = freshCollector();
+    const updates = [];
+    handle = startCollector({
+      ...baseOptions,
+      clients: 'claude,antigravity',
+      homeDir: tmpHome,
+      env: {},
+      intervalMs: 60 * 60 * 1000,
+      watchEnabled: false,
+      historyEnabled: false,
+      anchorPersistenceEnabled: false,
+      pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} },
+      onUpdate: (summary) => updates.push(summary)
+    });
+
+    await waitForUpdates(updates, 1);
+    const firstResult = await handle.tick('watch:change:claude.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    assert.equal(firstResult, false, 'failed covering scan must not publish the stale tick');
+    assert.equal(antigravityTodayScans, 1, 'late discovery must queue one targeted Antigravity scan');
+
+    const retryResult = await handle.tick('watch:change:claude.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    assert.equal(retryResult, true, 'the next targeted tick must retry the pending Antigravity scan');
+    assert.ok(antigravityTodayScans >= 2, 'pending source must be retried after the failed covering scan');
+    assert.equal(updates.length, 2);
+  } finally {
+    if (handle) handle.stop();
+    childProcess.spawn = originalSpawn;
+    if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    delete require.cache[collectorPath];
+  }
+});

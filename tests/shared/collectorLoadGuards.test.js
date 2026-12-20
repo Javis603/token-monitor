@@ -5926,6 +5926,7 @@ test('non-senpi watch ticks do not rebuild watchers when senpi is tracked', asyn
 
     // An empty target set means the watch tick scans every tracked client. It
     // must refresh Senpi sources as well, even though no explicit target is listed.
+    fs.mkdirSync(path.join(tmp, '.omo', 'agent', 'projects', 'p2', 'senpi-task', 'children'), { recursive: true });
     await handle.tick('watch:change:all.jsonl', { todayOnly: true, targetClients: [] });
     await waitForCondition(() => updates.length === 4);
     assert.equal(watchCount, afterInitial + 2, 'all-client watch tick must refresh Senpi watchers');

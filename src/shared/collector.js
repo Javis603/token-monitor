@@ -2757,6 +2757,7 @@ function startCollector(options) {
 
   const pricingChangedDuringScan = Symbol('pricing changed during scan');
   const sourcesChangedDuringScan = Symbol('scan sources changed during scan');
+  const antigravitySourceChangedDuringScan = Symbol('antigravity source changed during scan');
 
   async function performTick(reason, tickOptions = {}) {
     const ampImportInProgress = Boolean(ampImport);
@@ -2789,6 +2790,7 @@ function startCollector(options) {
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
     const pricingChanged = tickPricingRevision !== pricingRevision;
+    const prevSourceRevision = sourceRevision;
     const prevAcpPaths = antigravityAcpPaths;
     antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
     const tickCatpawRevision = catpawSourcesFingerprint(normalizedClients, sourceOptions);
@@ -2798,7 +2800,6 @@ function startCollector(options) {
       && isAdditiveOrcaOnlyChange(prevAcpPaths, antigravityAcpPaths);
     const sourcesChanged = tickSourceRevision !== sourceRevision && !additiveOrcaOnly;
     if (additiveOrcaOnly) {
-      sourceRevision = tickSourceRevision;
       if (anchor && anchor.dateKey === todayKey) {
         const curTargets = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
         if (curTargets.length > 0 && !curTargets.includes('antigravity')) {
@@ -3071,11 +3072,16 @@ function startCollector(options) {
         && catpawSourcesFingerprint(normalizedClients, sourceOptions) === tickCatpawRevision
         && isAdditiveOrcaOnlyChange(antigravityAcpPaths, endAcp);
       if (!sourceChangeObserved && endAdditiveOrca) {
+        if (!scansAntigravity) {
+          antigravitySourceScanDue = true;
+          return antigravitySourceChangedDuringScan;
+        }
         antigravityAcpPaths = endAcp;
         sourceRevision = endSourceRev;
       } else if (sourceChangeObserved || endSourceRev !== tickSourceRevision) {
         return sourcesChangedDuringScan;
       }
+      if (additiveOrcaOnly && scansAntigravity) sourceRevision = tickSourceRevision;
       // A settings save can land between the serial period scans. Discard that
       // mixed result and replay all windows against one pricing revision.
       if (pricingFingerprint(options) !== tickPricingRevision) {
@@ -3294,8 +3300,7 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      const refreshAllSenpiWatchers = watchEvent && trackedClients.has('senpi') && requestedTargetClients.length === 0;
-      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers(refreshAllSenpiWatchers);
+      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {
@@ -3304,6 +3309,11 @@ function startCollector(options) {
       }
       return true;
     } catch (error) {
+      if (additiveOrcaOnly) {
+        antigravityAcpPaths = prevAcpPaths;
+        sourceRevision = prevSourceRevision;
+        antigravitySourceScanDue = true;
+      }
       if (stopped) return;
       if (includeHistory) {
         settleRolloverHistoryAttempt(false, tickOptions.rolloverHistoryRetry === true);
@@ -3438,6 +3448,19 @@ function startCollector(options) {
     let inputReplayUsed = false;
     const performWithInputReplay = async (tickReason, scanOptions) => {
       const result = await performTick(tickReason, scanOptions);
+      if (result === antigravitySourceChangedDuringScan && !inputReplayUsed && !stopped) {
+        inputReplayUsed = true;
+        const todayOnly = Boolean(anchor && anchor.dateKey === localTodayKey(collectionDate(options.now)));
+        return performTick('antigravity-source-reconcile', {
+          ...scanOptions,
+          forceHistory: !todayOnly,
+          todayOnly,
+          targetClients: todayOnly ? ['antigravity'] : [],
+          forceSelfSync: null,
+          sourceSelfSync: null,
+          acknowledgedSourceSync: null
+        });
+      }
       if ((result !== pricingChangedDuringScan && result !== sourcesChangedDuringScan) || inputReplayUsed || stopped) return result;
       inputReplayUsed = true;
       // At most one automatic replay belongs to this initiating tick, including
@@ -3620,7 +3643,7 @@ function startCollector(options) {
     });
   }
 
-  function setupWatchers(force = false) {
+  function setupWatchers() {
     if (!watchEnabled || watchIntervalFallback) return;
     const watchOptions = {
       ...sourceOptions,
@@ -3675,7 +3698,7 @@ function startCollector(options) {
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
     const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
-    if (!force && directoryKey === watchedDirectoryKey) return;
+    if (directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
     const t3ContextStamps = new Map();
     for (const source of activitySources) {
