@@ -5,6 +5,7 @@
 // feature-detection used by ./opencodeLimits (node:sqlite, read-only, deps.sqlite seam).
 // OpenCode has no jsonl transcript like Claude/Codex — everything lives in the DB.
 
+const fs = require('node:fs');
 const { discoverDbPaths } = require('./goLimits');
 const path = require('node:path');
 const { openDb } = require('../../sqliteReadOnly');
@@ -166,14 +167,75 @@ function readMessageActivity(db, shape, ids, placeholders) {
   return { lastMessageBySession, turnEndedBySession };
 }
 
+const OPENCODE_META_CACHE_MAX = 64;
+const openCodeMetaCache = new Map();
+
+function readHeaderHex(filePath, offset, length) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(length);
+    const bytes = fs.readSync(fd, buf, 0, length, offset);
+    return bytes === length ? buf.toString('hex') : '';
+  } catch (_) {
+    return '';
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} }
+  }
+}
+
+function dbStamp(dbPath) {
+  let dbStat;
+  try { dbStat = fs.statSync(dbPath, { bigint: true }); } catch (_) { return null; }
+  // SQLite header bytes 24..27 hold the 32-bit file change counter, which
+  // increments on main-DB writes even when size and coarse mtime are unchanged.
+  const changeCounter = dbStat.size >= 28n ? readHeaderHex(dbPath, 24, 4) : '';
+  let walKey = '0:0:';
+  try {
+    const walPath = `${dbPath}-wal`;
+    const walStat = fs.statSync(walPath, { bigint: true });
+    if (walStat.size > 0n) {
+      // WAL header bytes 16..23 hold salt-1 and salt-2, which rotate on reset.
+      const walSalt = walStat.size >= 24n ? readHeaderHex(walPath, 16, 8) : '';
+      walKey = `${walStat.size}:${walStat.mtimeNs}:${walSalt}`;
+    }
+  } catch (_) {}
+  return `${dbPath}|${dbStat.size}:${dbStat.mtimeNs}:${changeCounter}|${walKey}`;
+}
+
 function readSessionMeta(sessionIds, deps = {}) {
-  const ids = Array.from(sessionIds || []).filter(Boolean).map(String);
+  const ids = Array.from(new Set(Array.from(sessionIds || []).filter(Boolean).map(String)));
   const out = new Map();
   if (ids.length === 0) return out;
   const sqliteMod = resolveSqlite(deps);
   if (!sqliteMod) return out;
 
-  for (const dbPath of resolvePaths(deps)) {
+  const paths = resolvePaths(deps);
+  const metaCache = deps.metaCache instanceof Map ? deps.metaCache : openCodeMetaCache;
+  const useCache = deps.cache !== false && (deps.metaCache instanceof Map || deps.sqlite === undefined || deps.sqlite === sqlite);
+  let cacheKey = null;
+  if (useCache && paths.length > 0) {
+    let hasExistingDb = false;
+    const stamps = paths.map((dbPath) => {
+      const stamp = dbStamp(dbPath);
+      if (stamp) {
+        hasExistingDb = true;
+        return stamp;
+      }
+      return `${dbPath}|missing`;
+    });
+    if (hasExistingDb) {
+      cacheKey = `${stamps.join(';')}#${[...ids].sort().join(',')}`;
+      const cached = metaCache.get(cacheKey);
+      if (cached) {
+        metaCache.delete(cacheKey);
+        metaCache.set(cacheKey, cached);
+        return new Map(Array.from(cached, ([k, v]) => [k, { ...v }]));
+      }
+    }
+  }
+
+  for (const dbPath of paths) {
     let db;
     try {
       db = openDb(dbPath, sqliteMod);
@@ -209,6 +271,14 @@ function readSessionMeta(sessionIds, deps = {}) {
       }
     } catch (_) { /* skip unreadable db */ } finally {
       if (db) { try { db.close(); } catch (_) {} }
+    }
+  }
+  if (cacheKey) {
+    const snapshot = new Map(Array.from(out, ([k, v]) => [k, { ...v }]));
+    metaCache.delete(cacheKey);
+    metaCache.set(cacheKey, snapshot);
+    while (metaCache.size > OPENCODE_META_CACHE_MAX) {
+      metaCache.delete(metaCache.keys().next().value);
     }
   }
   return out;

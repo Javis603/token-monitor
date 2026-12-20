@@ -640,3 +640,98 @@ maybe('current metadata preserves session fields when message type is absent', (
     projectPath: 'D:/repo'
   });
 });
+
+maybe('readSessionMeta caches unchanged DB stamps and returns isolated copies', () => {
+  const file = currentFixture();
+  const metaCache = new Map();
+  let openCount = 0;
+  class CountingDatabase extends sqlite.DatabaseSync {
+    constructor(...args) {
+      openCount += 1;
+      super(...args);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: CountingDatabase }, metaCache };
+
+  const first = ocs.readSessionMeta(['s1', 'missing'], deps);
+  assert.equal(openCount, 1);
+  assert.equal(first.get('s1').title, 'Greeting');
+
+  // Mutating the returned map/object must not corrupt cached metadata.
+  first.get('s1').title = 'Mutated';
+  first.delete('s1');
+
+  // Reordered and duplicate session IDs hit the exact same cache entry.
+  const second = ocs.readSessionMeta(['missing', 's1', 's1'], deps);
+  assert.equal(openCount, 1, 'cache hit must not reopen SQLite');
+  assert.equal(second.get('s1').title, 'Greeting');
+});
+
+maybe('readSessionMeta invalidates cached metadata on main DB writes and WAL updates', () => {
+  const file = currentFixture();
+  const metaCache = new Map();
+  let openCount = 0;
+  class CountingDatabase extends sqlite.DatabaseSync {
+    constructor(...args) {
+      openCount += 1;
+      super(...args);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: CountingDatabase }, metaCache };
+
+  const initial = ocs.readSessionMeta(['s1'], deps).get('s1');
+  assert.equal(openCount, 1);
+  assert.equal(initial.turnEnded, true);
+
+  // Main-DB write (DELETE journal mode): SQLite file change counter invalidates cache.
+  const writer = new sqlite.DatabaseSync(file);
+  writer.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run(
+    'm5', 's1', 'user', 5, T4 + 1000, T4 + 1000,
+    JSON.stringify({ time: { created: T4 + 1000 }, text: 'Follow up' })
+  );
+  writer.close();
+
+  const afterMainWrite = ocs.readSessionMeta(['s1'], deps).get('s1');
+  assert.equal(openCount, 2, 'main DB write must invalidate cache');
+  assert.equal(afterMainWrite.turnEnded, false);
+  assert.equal(afterMainWrite.lastUsedAt, new Date(T4 + 1000).toISOString());
+
+  // Switch to WAL mode and keep a writer connection open so writes live in -wal.
+  const walWriter = new sqlite.DatabaseSync(file);
+  try {
+    walWriter.exec('PRAGMA journal_mode = WAL');
+    const afterWalEnable = ocs.readSessionMeta(['s1'], deps).get('s1');
+    const opensAfterWalEnable = openCount;
+    assert.equal(afterWalEnable.turnEnded, false);
+
+    // Cached hit while WAL is unchanged.
+    ocs.readSessionMeta(['s1'], deps);
+    assert.equal(openCount, opensAfterWalEnable, 'unchanged WAL must hit cache');
+
+    // Appending a frame to -wal must invalidate immediately.
+    walWriter.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run(
+      'm6', 's1', 'idle', 6, T4 + 2000, T4 + 2000,
+      JSON.stringify({ time: { created: T4 + 2000 }, outcome: 'succeeded' })
+    );
+    const afterWalWrite = ocs.readSessionMeta(['s1'], deps).get('s1');
+    assert.equal(openCount, opensAfterWalEnable + 1, 'WAL append must invalidate cache');
+    assert.equal(afterWalWrite.turnEnded, true);
+    assert.equal(afterWalWrite.lastUsedAt, new Date(T4 + 2000).toISOString());
+  } finally {
+    walWriter.close();
+  }
+});
+
+maybe('readSessionMeta bounds its metadata cache to 64 entries', () => {
+  const file = currentFixture();
+  const metaCache = new Map();
+  const deps = { dbPaths: [file], sqlite, metaCache };
+
+  for (let i = 0; i < 70; i += 1) {
+    ocs.readSessionMeta(['s1', `extra-${i}`], deps);
+  }
+  assert.equal(metaCache.size, 64);
+  const remainingKeys = Array.from(metaCache.keys());
+  assert.equal(remainingKeys.some((k) => k.endsWith('#extra-0,s1')), false, 'oldest entries must be evicted');
+  assert.equal(remainingKeys.some((k) => k.endsWith('#extra-69,s1')), true, 'newest entries must remain cached');
+});
