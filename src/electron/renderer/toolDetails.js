@@ -55,11 +55,17 @@
     const codexModels = { ...period.clientModels?.codex };
     const ollamaModels = Object.assign(Object.create(null), period.clientModels?.ollama);
     let remaining = moved;
+    let codexBreakdownComplete = true;
     for (const [model, value] of Object.entries(period.codexOllamaModels || {})) {
-      if (!Object.hasOwn(codexModels, model)) continue;
-      const tokens = Math.min(remaining, amount(value), amount(codexModels[model]));
+      const tokens = Math.min(remaining, amount(value));
       if (tokens <= 0) continue;
-      codexModels[model] -= tokens;
+      // The Hub already bounds the raw IDs, but display settings may have
+      // renamed the Codex rows. Keep the verified Ollama IDs in that case.
+      if (Object.hasOwn(codexModels, model) && amount(codexModels[model]) >= tokens) {
+        codexModels[model] -= tokens;
+      } else {
+        codexBreakdownComplete = false;
+      }
       ollamaModels[model] = amount(ollamaModels[model]) + tokens;
       remaining -= tokens;
     }
@@ -69,7 +75,7 @@
       clientModels: { codex: codexModels, ollama: ollamaModels }
     };
     return {
-      codex: remaining === 0 ? visibleModelRowsForTool(display, 'codex', formatCost) : [],
+      codex: codexBreakdownComplete && remaining === 0 ? visibleModelRowsForTool(display, 'codex', formatCost) : [],
       ollama: visibleModelRowsForTool(display, 'ollama', formatCost)
     };
   }

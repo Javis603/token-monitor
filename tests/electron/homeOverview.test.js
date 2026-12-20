@@ -960,6 +960,11 @@ test('the full Tools view splits Ollama across periods and keeps model variants 
   const partial = source({ ...period, codexOllamaModels: { muse: 40 } });
   assert.equal(partial[0].modelRows.length, 0);
   assert.deepEqual(Array.from(partial[2].modelRows, (row) => [row.key, row.value]), [['muse', 40], ['__unattributed', 5]]);
+  const projected = source({
+    ...period, clientModels: { codex: { 'Muse display label': 40, 'muse-text-only': 5, hosted: 75 } }
+  });
+  assert.deepEqual(Array.from(projected[2].modelRows, (row) => [row.key, row.value]), [['muse', 40], ['muse-text-only', 5]]);
+  assert.equal(projected[0].modelRows.length, 0);
   assert.deepEqual(Array.from(source({ ...period, codexOllamaTokens: 0 }), (row) => row.key), ['codex', 'claude']);
   assert.deepEqual(Array.from(source({ ...period, codexOllamaTokens: undefined }), (row) => row.key), ['codex', 'claude']);
 });
