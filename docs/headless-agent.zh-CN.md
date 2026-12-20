@@ -38,7 +38,7 @@ npm 版不会自动复制 Hub 数据库。首次启动前，请先备份数据�
 在远程服务器上，可以运行仅监听本机的 Hub，再通过手动 SSH 隧道连接桌面应用（请在可信的电脑与服务器之间使用；桌面应用也会上传本机用量）。
 
 1. 在服务器上停止现有采集器，以运行 AI 工具的用户身份执行 `tm setup`，选择 **Agent + Hub** → **This machine only**，保留端口 `17321` 并设置共享密钥。
-2. 取消可能冲突的 `TOKEN_MONITOR_HOST`、`TOKEN_MONITOR_PORT` 或 `TOKEN_MONITOR_SECRET` 环境变量覆盖（源码运行同时检查根目录 `.env`），然后运行 `tm`，确认 Hub 只监听 `127.0.0.1:17321`。
+2. 取消可能冲突的 `TOKEN_MONITOR_HOST`、`TOKEN_MONITOR_PORT`、`TOKEN_MONITOR_SECRET` 或 `TOKEN_MONITOR_SYNC_SESSION_TITLES` 环境变量覆盖（源码运行同时检查根目录 `.env`），然后运行 `tm`，确认 Hub 只监听 `127.0.0.1:17321`。
 3. 在电脑上建立端口转发（将 `dev-host` 换成你的 SSH 目标）：
 
    ```sh

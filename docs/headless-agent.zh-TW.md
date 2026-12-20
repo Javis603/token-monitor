@@ -38,7 +38,7 @@ npm 版不會自動複製 Hub 資料庫。首次啟動前，請先備份資料�
 在遠端伺服器上，可以執行僅監聽本機的 Hub，再透過手動 SSH 通道連接桌面應用程式（請在可信的電腦與伺服器之間使用；桌面應用程式也會上傳本機用量）。
 
 1. 在伺服器上停止現有採集器，以執行 AI 工具的使用者身分執行 `tm setup`，選擇 **Agent + Hub** → **This machine only**，保留連接埠 `17321` 並設定共享密鑰。
-2. 取消可能衝突的 `TOKEN_MONITOR_HOST`、`TOKEN_MONITOR_PORT` 或 `TOKEN_MONITOR_SECRET` 環境變數覆寫（原始碼版同時檢查根目錄 `.env`），然後執行 `tm`，確認 Hub 只監聽 `127.0.0.1:17321`。
+2. 取消可能衝突的 `TOKEN_MONITOR_HOST`、`TOKEN_MONITOR_PORT`、`TOKEN_MONITOR_SECRET` 或 `TOKEN_MONITOR_SYNC_SESSION_TITLES` 環境變數覆寫（原始碼版同時檢查根目錄 `.env`），然後執行 `tm`，確認 Hub 只監聽 `127.0.0.1:17321`。
 3. 在電腦上建立連接埠轉送（將 `dev-host` 換成你的 SSH 目的地）：
 
    ```sh

@@ -50,7 +50,7 @@ Run **one collector at a time** per user environment. Quit the desktop app befor
 On a remote server, you can run a local Hub and connect the desktop app over a manual SSH tunnel (use a trusted desktop and server; the desktop app also uploads its own usage).
 
 1. On the server, stop any existing collector. As the user running the AI tools, run `tm setup`, choose **Agent + Hub** → **This machine only**, keep port `17321` and set a shared secret.
-2. Unset any conflicting `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT` or `TOKEN_MONITOR_SECRET` overrides (and check the checkout’s `.env` if running from source), then run `tm` and confirm the Hub listens on `127.0.0.1:17321`.
+2. Unset any conflicting `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` or `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides (and check the checkout’s `.env` if running from source), then run `tm` and confirm the Hub listens on `127.0.0.1:17321`.
 3. On your computer, forward the port to the server (`dev-host`):
 
    ```sh
