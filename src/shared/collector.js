@@ -1051,7 +1051,9 @@ async function collectHistoryOnce(options) {
         todayKey,
         capDays,
         reconcileQoderHistory,
-        reconcileDeepTutorClients: !failureCode && !baseline ? deepTutorClients : [],
+        // A baseline scan is already scoped to Today. A promotion on that
+        // day supersedes both client partitions just as a full scan does.
+        reconcileDeepTutorClients: !failureCode ? deepTutorClients : [],
         onReconciledLiveDays: options.onReconciledLiveDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
@@ -1166,6 +1168,7 @@ async function collectUsageOnce(options) {
   // Both DeepTutor partitions share a ledger. Keep the most severe read
   // failure across the period scans and the independent history scan.
   let deepTutorReadStatus;
+  let preserveDeepTutor = false;
   function observeLedgerRead(result) {
     const status = result?.deepTutorReadStatus;
     if (status === 'unavailable' || (status === 'stale' && !deepTutorReadStatus)) deepTutorReadStatus = status;
@@ -1236,6 +1239,12 @@ async function collectUsageOnce(options) {
     const graph = await runGraphScan({ ...input, antigravityAcpPaths, timeZone: periodWindows.timeZone });
     assertCollectionCalendar();
     observeLedgerRead(graph);
+    // Graph runs after the period scan and may see a newer SQLite commit.
+    // Its ledger rows must survive the deferred capture of an older Today.
+    if (Array.isArray(graph?.contributions) && graph.contributions.some(day =>
+      day?.date === periodWindows.today.key && Array.isArray(day.clients)
+      && day.clients.some(row => DEEPTUTOR_CLIENTS.includes(row?.client) && trackedClientSet.has(row.client))
+    )) preserveDeepTutor = true;
     return graph;
   };
   const collectWsl = options.collectWslUsage || collectWslUsageImpl;
@@ -1305,6 +1314,7 @@ async function collectUsageOnce(options) {
   );
   if (anchorUsed && targetRequested && !DEEPTUTOR_CLIENTS.some(client => targetClientSet.has(client))) {
     observeLedgerRead(anchor);
+    preserveDeepTutor = anchor.preserveDeepTutor === true;
   }
   // Full-scan rows are native, even when their title matches an old override.
   // Retain their fallback through the progressive metadata passes this tick.
@@ -1420,6 +1430,13 @@ async function collectUsageOnce(options) {
           // Empty tokscale output uses the unattributed fallback shape. Keep the
           // anchor's real unattributed partition while clearing the target.
           delete freshPartitions[UNATTRIBUTED_USAGE_CLIENT];
+        }
+      }
+      // An unavailable reader has no snapshot to replace this anchor.
+      // A successful empty ledger still clears the selected partitions.
+      if (deepTutorReadStatus === 'unavailable' && anchor.todayPartitions) {
+        for (const id of DEEPTUTOR_CLIENTS) {
+          if (trackedClientSet.has(id) && anchor.todayPartitions[id]) freshPartitions[id] = anchor.todayPartitions[id];
         }
       }
       todayPartitions = useTargetedPartitions
@@ -1679,13 +1696,13 @@ async function collectUsageOnce(options) {
   if (
     options.historyEnabled !== false
     && options.dailyHistoryArchiveEnabled
-    && !deepTutorReadStatus
     && options.deferLiveHistoryCapture !== true
   ) {
     try {
       const retainedLive = retainLiveDailyHistory(today, {
         ...(options.dailyHistoryArchiveOptions || {}),
         liveDays: dailyHistoryLiveDays,
+        preserveDeepTutor: preserveDeepTutor || Boolean(deepTutorReadStatus),
         timeZone: periodWindows.timeZone,
         todayKey: periodWindows.today.key,
         pricingRevision: options.pricingRevision,
@@ -1922,6 +1939,7 @@ async function collectUsageOnce(options) {
   }
   if (computedAnchor) {
     if (deepTutorReadStatus) computedAnchor.deepTutorReadStatus = deepTutorReadStatus;
+    if (preserveDeepTutor) computedAnchor.preserveDeepTutor = true;
     options.onAnchorComputed(computedAnchor);
   }
   // After history, so `lastActivityDay` can come from the daily buckets this
@@ -3113,6 +3131,7 @@ function startCollector(options) {
           allTime: captured.windowsPeriods.allTime,
           todayPartitions: captured.todayPartitions,
           deepTutorReadStatus: captured.deepTutorReadStatus,
+          preserveDeepTutor: captured.preserveDeepTutor,
           t3Titles: captured.t3Titles,
           todayT3Titles: captured.t3Titles,
           catalogTitleSources: captured.catalogTitleSources,
@@ -3161,6 +3180,7 @@ function startCollector(options) {
         // watch ticks. WSL stays independently frozen between interval ticks.
         if (captured.todayPartitions) anchor.todayPartitions = captured.todayPartitions;
         anchor.deepTutorReadStatus = captured.deepTutorReadStatus;
+        anchor.preserveDeepTutor = captured.preserveDeepTutor;
         const titlesChanged = JSON.stringify(anchor.todayT3Titles || anchor.t3Titles || {}) !== JSON.stringify(captured.t3Titles);
         const projectsChanged = JSON.stringify(anchor.catalogProjects || {}) !== JSON.stringify(captured.catalogProjects || {});
         const sourcesChanged = JSON.stringify(anchor.catalogTitleSources || {}) !== JSON.stringify(captured.catalogTitleSources || {});
@@ -3262,9 +3282,7 @@ function startCollector(options) {
           ? activityBaseline(visibleSummary)
           : visibleSummary;
       }
-      // A graph can recover after the Today read failed. Do not let the
-      // retained maximum of a stale period overwrite that newer graph.
-      if (historyEnabled !== false && options.dailyHistoryArchiveEnabled && !captured?.deepTutorReadStatus) {
+      if (historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
         try {
           // The scanner window owns the date, even if the OS timezone changes
           // while the runtime awaits its archive/presentation transform.
@@ -3275,6 +3293,7 @@ function startCollector(options) {
           const retainedLive = retainLiveDailyHistory(retainedToday, {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,
+            preserveDeepTutor: Boolean(captured?.deepTutorReadStatus || captured?.preserveDeepTutor),
             timeZone: summary.periodWindows.timeZone,
             todayKey: visibleDateKey,
             pricingRevision: tickPricingRevision,

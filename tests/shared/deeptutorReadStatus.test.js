@@ -117,3 +117,31 @@ test('refreshing the only tracked ledger partition does not opt in to the other'
   });
   assert.deepEqual(seen, ['deeptutor,claude', 'deeptutor,claude', 'deeptutor,claude', 'deeptutor']);
 });
+
+test('a failed targeted ledger read retains both partitions while a confirmed empty ledger clears them', async () => {
+  let captured;
+  const initial = [{ client: 'deeptutor', input: 10 }, { client: 'deeptutor-estimated', input: 15 },
+    { client: 'claude', input: 3 }].map(row => ({ ...row, modelId: 'same-model' }));
+  const refresh = async (targetClients, report) => collectUsageOnce({
+    ...options, targetClients, runTokscale: async () => report,
+    todayOnlyAnchor: captured && { ...captured, ...captured.windowsPeriods, dateKey: '2026-01-04' },
+    onAnchorComputed(anchor) { captured = anchor; }
+  });
+  await refresh([], { entries: initial });
+  const unavailable = await refresh(['deeptutor'], { entries: [], deepTutorReadStatus: 'unavailable' });
+  checkFailure(unavailable, 'unavailable');
+  for (const period of [unavailable.today, unavailable.month, unavailable.allTime]) {
+    assert.equal(period.totalTokens, 28);
+    assert.equal(period.clients.deeptutor, 10);
+    assert.equal(period.clients['deeptutor-estimated'], 15);
+  }
+  const healthy = await refresh(['claude'], { entries: [{ ...initial[2], input: 13 }] });
+  assert.equal(healthy.today.totalTokens, 38);
+  checkFailure(healthy, 'unavailable');
+  const empty = await refresh(['deeptutor-estimated'], { entries: [] });
+  for (const period of [empty.today, empty.month, empty.allTime]) {
+    assert.equal(period.totalTokens, 13);
+    assert.equal(period.clients.claude, 13);
+  }
+  assert.equal(empty.clientHealth.clients.deeptutor.overall, 'waiting');
+});

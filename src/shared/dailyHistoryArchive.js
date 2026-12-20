@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { sharedDataDir, writeJsonAtomic } = require('./config');
+const { DEEPTUTOR_CLIENTS } = require('./providers/deeptutor/paths');
 const {
   normalizeTokscaleClientName, normalizeTokscaleModelNameForClient,
   normalizeTokscaleModelComponentSummary, num, sumOutputTokens, sumTokens
@@ -501,8 +502,12 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     // owns its price (including explicit zero). Keep archive-only usage and
     // richer live metadata, but do not let an older live cost undo repricing.
     let liveDay = archive.liveDays?.[date];
-    if (liveDay && reconcileLedger) {
-      liveDay = archive.liveDays[date] = reconcileDeepTutorDay(liveDay, incoming.observations, ledgerClients);
+    if (reconcileLedger && (liveDay || date === todayKey)) {
+      // A first full graph may precede the first live capture. Seed only the
+      // ledger rows so that an earlier Today scan cannot undo this snapshot.
+      archive.liveDays ||= {};
+      const base = liveDay || { date, activeTimeMs: 0, clientIdentityGeneration: CLIENT_IDENTITY_GENERATION, observations: {} };
+      liveDay = archive.liveDays[date] = reconcileDeepTutorDay(base, incoming.observations, ledgerClients);
     }
     if (liveDay && reconciledQoder) {
       liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, incoming.observations);
@@ -730,18 +735,49 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
   };
 }
 
+// Graph rows already carry exact components. An older live-only snapshot can
+// instead keep them in the day summary. Reuse a bucket only when it belongs to
+// one row; a shared model cannot identify a particular client's components.
+function retainedLedgerObservations(day) {
+  const rows = Object.values(day?.observations || {});
+  const summary = day?.componentSummary;
+  const retained = {};
+  for (const row of rows) {
+    if (!DEEPTUTOR_CLIENTS.includes(row.client)) continue;
+    const key = observationKey(row);
+    retained[key] = row;
+    if (!summary || row.tokenComponentsAvailable) continue;
+    const onlyClientModel = !rows.some(other => other !== row && other.client === row.client);
+    const onlyModelOwner = !rows.some(other => other !== row && other.modelId === row.modelId);
+    if (!onlyClientModel && !onlyModelOwner) continue;
+    const components = onlyClientModel ? summary.perClient[row.client] : summary.perModel[row.modelId];
+    retained[key] = normalizeObservation({
+      ...row, ...components, unclassifiedTokens: components?.unclassifiedTokens ?? (summary.tokenComponentsAvailable ? 0 : undefined),
+      tokenComponentsAvailable: summary.tokenComponentsAvailable
+    });
+  }
+  return retained;
+}
+
 // The live-day half of captureLiveDailyHistory, without the archive read or
 // normalization. A watch tick that may not write only needs the in-memory live
 // maximum; keeping this pure lets that path avoid a synchronous read, parse and
 // two normalizations every few seconds.
 function captureLiveDay(previous, period, options = {}) {
   const date = String(options.todayKey || '').slice(0, 10);
-  const incoming = periodLiveDay(period, date);
+  let incoming = periodLiveDay(period, date);
   if (!incoming) return previous || null;
   if (typeof options.pricingRevision === 'string') {
     for (const observation of Object.values(incoming.observations)) {
       observation.pricingRevision = options.pricingRevision;
     }
+  }
+  if (options.preserveDeepTutor) {
+    // Compare live maxima with the same ledger on both sides. A stale or
+    // earlier Today read must not freeze healthy clients or inflate the total.
+    incoming = reconcileDeepTutorDay(incoming, retainedLedgerObservations(previous), DEEPTUTOR_CLIENTS);
+    incoming = normalizeDay(incoming, date);
+    if (!incoming) return previous || null;
   }
   if (!previous) return incoming;
   const equalUsage = dayTokens(incoming) === dayTokens(previous);

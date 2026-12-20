@@ -214,3 +214,85 @@ test('a stale Today scan cannot put a larger estimate back after a successful le
   assert.equal(latest.today.totalTokens, 8);
   checkArchive(reported, 8);
 });
+
+test('a failed DeepTutor read retains its last snapshot without freezing other live clients', async t => {
+  const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);
+  const date = '2026-01-04';
+  let failed = false;
+  await start({
+    clients: [estimated, reported, 'claude'].join(','),
+    async runTokscale() {
+      return {
+        entries: [
+          { client: failed ? estimated : reported, model: 'shared', input: 6, output: failed ? 4 : 2 },
+          { client: 'claude', model: 'shared', input: failed ? 6 : 4, output: failed ? 3 : 1 }
+        ],
+        ...(failed ? { deepTutorReadStatus: 'stale' } : {})
+      };
+    },
+    async runGraph() {
+      if (failed) return { deepTutorReadStatus: 'stale', contributions: [] };
+      return { contributions: [{ date, clients: [
+        { client: reported, modelId: 'shared', tokens: { input: 6, output: 2 } },
+        { client: 'claude', modelId: 'shared', tokens: { input: 4, output: 1 } }
+      ] }] };
+    }
+  });
+  failed = true;
+  await change(wal);
+  const live = readDailyHistoryArchive({ path: archivePath }).calendars[timeZone].liveDays[date];
+  assert.deepEqual(Object.fromEntries(Object.values(live.observations).map(row => [row.client, row.tokens])),
+    { [reported]: 8, claude: 9 });
+  const summary = live.componentSummary;
+  assert.equal(summary.perClient[reported].outputTokens, 2);
+  assert.equal(summary.perClient[estimated], undefined);
+  assert.equal(summary.perClient.claude.outputTokens, 3);
+  assert.equal(summary.perModel.shared.outputTokens, 5);
+  assert.equal(summary.outputTokens, 5);
+});
+
+test('an earlier successful Today read cannot overwrite a later graph correction on the same tick', async t => {
+  const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);
+  const date = '2026-01-04';
+  let corrected = false;
+  await start({
+    clients: [estimated, reported].join(','),
+    async runTokscale() {
+      return { entries: [{ client: estimated, model: 'fixture', input: 10 }] };
+    },
+    async runGraph() {
+      return { contributions: [{ date, clients: [{
+        client: corrected ? reported : estimated, modelId: 'fixture', tokens: { input: corrected ? 8 : 10 }
+      }] }] };
+    }
+  });
+  corrected = true;
+  await change(wal);
+  const scope = readDailyHistoryArchive({ path: archivePath }).calendars[timeZone];
+  for (const key of ['days', 'liveDays']) {
+    const rows = Object.values(scope[key][date].observations).map(row => [row.client, row.tokens]);
+    assert.deepEqual(rows, [[reported, 8]], key);
+  }
+});
+
+test('a first graph seeds the ledger and later memory-only updates keep unrelated live maxima', () => {
+  const { captureDailyHistoryArchive } = require('../../src/shared/dailyHistoryArchive');
+  const date = '2026-01-04';
+  const snapshot = captureDailyHistoryArchive(null, { contributions: [{ date, clients: [
+    { client: reported, modelId: 'shared', tokens: { input: 6, output: 2 } }
+  ] }] }, { todayKey: date, reconcileDeepTutorClients: [estimated, reported] });
+  const options = { todayKey: date, preserveDeepTutor: true, writeEnabled: false };
+  const period = {
+    totalTokens: 19, outputTokens: 7, capabilities: { tokenComponents: true },
+    clients: { [estimated]: 10, claude: 9 }, clientOutputs: { [estimated]: 4, claude: 3 },
+    clientModels: { [estimated]: { shared: 10 }, claude: { shared: 9 } },
+    models: { shared: 19 }, modelOutputs: { shared: 7 }
+  };
+  const live = retainLiveDailyHistory(period, { ...options, liveDays: snapshot.liveDays });
+  const day = live.liveDays[date];
+  assert.deepEqual(Object.fromEntries(Object.values(day.observations).map(row => [row.client, row.tokens])),
+    { [reported]: 8, claude: 9 });
+  assert.equal(day.componentSummary.perModel.shared.outputTokens, 5);
+  const smaller = retainLiveDailyHistory({ totalTokens: 1, clients: { claude: 1 } }, { ...options, liveDays: live.liveDays });
+  assert.deepEqual(smaller.liveDays[date], day);
+});
