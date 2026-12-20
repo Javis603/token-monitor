@@ -5862,6 +5862,19 @@ test('custom Antigravity agy-sessions path does not break built-in Orca watch pr
     assert.equal(ignored(summaryDb), false, 'summary DB remains watched');
     assert.equal(ignored(brainNote), true, 'brain artifacts remain pruned despite custom agy-sessions entry');
     assert.equal(ignored(logFile), true, 'slot logs remain pruned despite custom agy-sessions entry');
+
+    // Persisting the parent Orca data directory itself as a custom scan path
+    // must likewise keep built-in Orca pruning intact rather than dropping both
+    // the built-in and custom policies.
+    const parentIgnored = watchIgnoreMatcher('antigravity', {
+      ...opts,
+      customScanPaths: { antigravity: [orcaDir] }
+    });
+    assert.equal(typeof parentIgnored, 'function');
+    assert.equal(parentIgnored(convDb), false, 'conversation DB stays watched with parent Orca custom path');
+    assert.equal(parentIgnored(summaryDb), false, 'summary DB stays watched with parent Orca custom path');
+    assert.equal(parentIgnored(brainNote), true, 'brain artifacts remain pruned with parent Orca custom path');
+    assert.equal(parentIgnored(logFile), true, 'slot logs remain pruned with parent Orca custom path');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

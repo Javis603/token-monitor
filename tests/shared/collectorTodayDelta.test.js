@@ -857,3 +857,125 @@ test('late Orca additions stay pending until a covering Today scan succeeds', as
     delete require.cache[collectorPath];
   }
 });
+
+test('mid-scan Orca slot replays original targets plus Antigravity and preserves combined additive revisions', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-orca-replay-targets-'));
+  const slot1 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-1', 'conversations');
+  const slot2 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-2', 'conversations');
+  const slot3 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-3', 'conversations');
+  const slot4 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-4', 'conversations');
+  fs.mkdirSync(slot1, { recursive: true });
+
+  const childProcess = require('node:child_process');
+  const originalSpawn = childProcess.spawn;
+  const calls = [];
+  let claudeTokens = 1;
+  let createSlot2OnNextClaudeScan = false;
+  let createSlot3OnNextAntigravityScan = false;
+  let failNextPublish = false;
+  childProcess.spawn = (_bin, args) => {
+    calls.push(args);
+    const todayScan = args.includes('--today');
+    const hasClaude = !todayScan || args.some((arg) => arg.includes('claude'));
+    const hasAntigravity = !todayScan || args.some((arg) => arg.includes('antigravity'));
+    if (createSlot2OnNextClaudeScan && todayScan && hasClaude && !hasAntigravity) {
+      createSlot2OnNextClaudeScan = false;
+      fs.mkdirSync(slot2, { recursive: true });
+    } else if (createSlot3OnNextAntigravityScan && todayScan && hasAntigravity) {
+      createSlot3OnNextAntigravityScan = false;
+      fs.mkdirSync(slot3, { recursive: true });
+    }
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = { end: () => {} };
+    child.kill = () => {};
+    setImmediate(() => {
+      const entries = [];
+      if (hasClaude) {
+        entries.push({ client: 'claude', sessionId: 's1', model: 'fixture', input: claudeTokens, output: 0, cost: 0 });
+      }
+      if (hasAntigravity) {
+        const slotCount = [slot1, slot2, slot3, slot4].filter((dir) => fs.existsSync(dir)).length;
+        entries.push({ client: 'antigravity', sessionId: 'agy-s1', model: 'fixture', input: slotCount * 10, output: 0, cost: 0 });
+      }
+      const report = { entries };
+      const windows = args.flatMap((arg, index) => (args[index - 1] === '--window' ? [arg.split(':')[0]] : []));
+      const payload = windows.length
+        ? { schemaVersion: 1, windows: Object.fromEntries(windows.map((name) => [name, report])) }
+        : report;
+      child.stdout.emit('data', Buffer.from(JSON.stringify(payload)));
+      child.emit('close', 0);
+    });
+    return child;
+  };
+
+  const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = tmpHome;
+  let handle = null;
+  try {
+    const { startCollector } = freshCollector();
+    const updates = [];
+    handle = startCollector({
+      ...baseOptions,
+      clients: 'claude,antigravity',
+      homeDir: tmpHome,
+      env: {},
+      intervalMs: 60 * 60 * 1000,
+      watchEnabled: false,
+      historyEnabled: false,
+      anchorPersistenceEnabled: false,
+      pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} },
+      onUpdate: (summary) => {
+        if (failNextPublish) {
+          failNextPublish = false;
+          throw new Error('transient publish failure');
+        }
+        updates.push(summary);
+      }
+    });
+
+    await waitForUpdates(updates, 1);
+    const fullCallsBefore = calls.filter((args) => args.includes('--window')).length;
+    assert.equal(fullCallsBefore, 1);
+    assert.equal(updates[0].today.clients.claude, 1);
+    assert.equal(updates[0].today.clients.antigravity, 10);
+
+    // 1. Mid-scan slot2 during a Claude-only refresh must replay BOTH claude and antigravity.
+    claudeTokens = 2;
+    createSlot2OnNextClaudeScan = true;
+    const ok1 = await handle.tick('watch:change:claude.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    assert.equal(ok1, true);
+    assert.equal(updates.length, 2);
+    assert.equal(updates[1].today.clients.claude, 2, 'replay must preserve the initiating Claude refresh');
+    assert.equal(updates[1].today.clients.antigravity, 20, 'replay must include the newly added Orca slot');
+    assert.equal(calls.filter((args) => args.includes('--window')).length, fullCallsBefore);
+
+    // 2. Simultaneous pre-tick addition (already failing publish once) + mid-scan slot3
+    //    during an Antigravity scan must replay slot3 and keep anchor + revision aligned.
+    failNextPublish = true;
+    createSlot3OnNextAntigravityScan = true;
+    fs.mkdirSync(slot4, { recursive: true });
+    const failedPub = await handle.tick('watch:change:antigravity.db', { todayOnly: true, targetClients: ['antigravity'] });
+    assert.equal(failedPub, false, 'failed publication must not report success or commit revision');
+    assert.equal(updates.length, 2);
+
+    // Next tick sees the uncommitted additive slots and publishes them on targeted Today without a full scan.
+    const ok2 = await handle.tick('watch:change:claude.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    assert.equal(ok2, true);
+    assert.equal(updates.length, 3);
+    assert.equal(updates[2].today.clients.antigravity, 40, 'reconciled tick must cover all added Orca slots');
+    assert.equal(
+      calls.filter((args) => args.includes('--window')).length,
+      fullCallsBefore,
+      'pre-tick + mid-scan additive Orca slots must never desync revision and force a full scan'
+    );
+  } finally {
+    if (handle) handle.stop();
+    childProcess.spawn = originalSpawn;
+    if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    delete require.cache[collectorPath];
+  }
+});

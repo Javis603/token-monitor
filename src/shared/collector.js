@@ -2790,16 +2790,16 @@ function startCollector(options) {
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
     const pricingChanged = tickPricingRevision !== pricingRevision;
-    const prevSourceRevision = sourceRevision;
-    const prevAcpPaths = antigravityAcpPaths;
-    antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+    const hadAcpPaths = antigravityAcpPaths.length > 0;
+    const tickAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
     const tickCatpawRevision = catpawSourcesFingerprint(normalizedClients, sourceOptions);
-    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
+    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, tickAcpPaths);
     const additiveOrcaOnly = tickSourceRevision !== sourceRevision
       && tickCatpawRevision === catpawSourceRevision
-      && isAdditiveOrcaOnlyChange(prevAcpPaths, antigravityAcpPaths);
+      && isAdditiveOrcaOnlyChange(antigravityAcpPaths, tickAcpPaths);
     const sourcesChanged = tickSourceRevision !== sourceRevision && !additiveOrcaOnly;
     if (additiveOrcaOnly) {
+      antigravitySourceScanDue = true;
       if (anchor && anchor.dateKey === todayKey) {
         const curTargets = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
         if (curTargets.length > 0 && !curTargets.includes('antigravity')) {
@@ -2817,6 +2817,7 @@ function startCollector(options) {
       lastFullScanAt = 0;
       lastHistoryAt = 0;
       pricingRevision = tickPricingRevision;
+      antigravityAcpPaths = tickAcpPaths;
       sourceRevision = tickSourceRevision;
       catpawSourceRevision = tickCatpawRevision;
     }
@@ -2921,7 +2922,7 @@ function startCollector(options) {
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
-        antigravityAcpPaths,
+        antigravityAcpPaths: tickAcpPaths,
         ...(tickCursorSnapshot ? { cursorSnapshot: tickCursorSnapshot } : {}),
         offlinePricing: true,
         codexDotsVisible,
@@ -2986,7 +2987,7 @@ function startCollector(options) {
           const curAcp = antigravityAcpScanPaths(normalizedClients, sourceOptions);
           if (scanSourceFingerprint(normalizedClients, sourceOptions, curAcp) !== tickSourceRevision
             && !(catpawSourcesFingerprint(normalizedClients, sourceOptions) === tickCatpawRevision
-              && isAdditiveOrcaOnlyChange(antigravityAcpPaths, curAcp))) {
+              && isAdditiveOrcaOnlyChange(tickAcpPaths, curAcp))) {
             sourceChangeObserved = true;
           }
           if (visibilityRevision !== codexVisibilityRevision) return;
@@ -3070,18 +3071,16 @@ function startCollector(options) {
       const endSourceRev = scanSourceFingerprint(normalizedClients, sourceOptions, endAcp);
       const endAdditiveOrca = endSourceRev !== tickSourceRevision
         && catpawSourcesFingerprint(normalizedClients, sourceOptions) === tickCatpawRevision
-        && isAdditiveOrcaOnlyChange(antigravityAcpPaths, endAcp);
+        && isAdditiveOrcaOnlyChange(tickAcpPaths, endAcp);
       if (!sourceChangeObserved && endAdditiveOrca) {
-        if (!scansAntigravity) {
-          antigravitySourceScanDue = true;
-          return antigravitySourceChangedDuringScan;
-        }
-        antigravityAcpPaths = endAcp;
-        sourceRevision = endSourceRev;
-      } else if (sourceChangeObserved || endSourceRev !== tickSourceRevision) {
+        // The scan ran against tickAcpPaths, so any Orca slot added mid-scan
+        // has not been covered yet (even if this tick scanned Antigravity).
+        antigravitySourceScanDue = true;
+        return antigravitySourceChangedDuringScan;
+      }
+      if (sourceChangeObserved || endSourceRev !== tickSourceRevision) {
         return sourcesChangedDuringScan;
       }
-      if (additiveOrcaOnly && scansAntigravity) sourceRevision = tickSourceRevision;
       // A settings save can land between the serial period scans. Discard that
       // mixed result and replay all windows against one pricing revision.
       if (pricingFingerprint(options) !== tickPricingRevision) {
@@ -3203,7 +3202,7 @@ function startCollector(options) {
           wslStatusAnchor = captured.wslStatus || null;
         }
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
-          || revokedLinks.length > 0 || changedLinks.length > 0 || additiveOrcaOnly || endAdditiveOrca;
+          || revokedLinks.length > 0 || changedLinks.length > 0 || additiveOrcaOnly;
       }
       if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) {
         // The catalog event was handled even though there is nothing to publish.
@@ -3216,12 +3215,16 @@ function startCollector(options) {
       let transformedSummary;
       try {
         transformedSummary = await onUpdate?.(summary, reason);
+        if (additiveOrcaOnly && scansAntigravity) {
+          antigravityAcpPaths = tickAcpPaths;
+          sourceRevision = tickSourceRevision;
+          catpawSourceRevision = tickCatpawRevision;
+        }
       } finally {
         const isWatchTick = anchored && watchEvent && !stopped;
-        const effectiveSourceRevision = endAdditiveOrca ? endSourceRev : tickSourceRevision;
         if (anchorChanged) {
-          if (isWatchTick) deferredAnchorWrite = { pricingRevision: tickPricingRevision, sourceRevision: effectiveSourceRevision };
-          else queueAnchorWrite(tickPricingRevision, effectiveSourceRevision);
+          if (isWatchTick) deferredAnchorWrite = { pricingRevision: tickPricingRevision, sourceRevision };
+          else queueAnchorWrite(tickPricingRevision, sourceRevision);
         } else if (!isWatchTick && deferredAnchorWrite) {
           queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
         }
@@ -3300,7 +3303,10 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
+      if (!anchored
+        || (additiveOrcaOnly && !hadAcpPaths)
+        || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi')))
+        || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {
@@ -3309,11 +3315,6 @@ function startCollector(options) {
       }
       return true;
     } catch (error) {
-      if (additiveOrcaOnly) {
-        antigravityAcpPaths = prevAcpPaths;
-        sourceRevision = prevSourceRevision;
-        antigravitySourceScanDue = true;
-      }
       if (stopped) return;
       if (includeHistory) {
         settleRolloverHistoryAttempt(false, tickOptions.rolloverHistoryRetry === true);
@@ -3451,11 +3452,15 @@ function startCollector(options) {
       if (result === antigravitySourceChangedDuringScan && !inputReplayUsed && !stopped) {
         inputReplayUsed = true;
         const todayOnly = Boolean(anchor && anchor.dateKey === localTodayKey(collectionDate(options.now)));
+        const priorTargets = [...new Set(normalizeClientsCsv(scanOptions.targetClients).split(',').filter(Boolean))];
+        const replayTargets = !todayOnly || priorTargets.length === 0
+          ? []
+          : (priorTargets.includes('antigravity') ? priorTargets : [...priorTargets, 'antigravity']);
         return performTick('antigravity-source-reconcile', {
           ...scanOptions,
           forceHistory: !todayOnly,
           todayOnly,
-          targetClients: todayOnly ? ['antigravity'] : [],
+          targetClients: replayTargets,
           forceSelfSync: null,
           sourceSelfSync: null,
           acknowledgedSourceSync: null
@@ -3687,6 +3692,17 @@ function startCollector(options) {
     );
     const antigravityMetadataFiles = new Set(antigravityMetadataWatchSources(sourceOptions)
       .flatMap(({ file }) => [file, `${file}-wal`]));
+    const orcaSessionsPrefixes = (watchOptions.orcaUserDataDirs || [])
+      .map((dir) => `${path.resolve(canonicalWatchPath(path.join(canonicalWatchPath(dir), 'agy-sessions')))}${path.sep}`);
+    const isAntigravityMetadataFile = (filePath) => {
+      const resolved = path.resolve(filePath || '.');
+      if (antigravityMetadataFiles.has(resolved)) return true;
+      const name = path.basename(resolved);
+      if (name !== 'conversation_summaries.db' && name !== 'conversation_summaries.db-wal') return false;
+      return orcaSessionsPrefixes.some((prefix) => (
+        resolved.startsWith(prefix) && resolved.slice(prefix.length).split(path.sep).length === 2
+      ));
+    };
     const qoderMigrationFiles = new Set(watchOptions.qoderMigrationSources
       .flatMap(({ file }) => [file, `${file}-wal`].map(comparablePath)));
     const usageDirs = [...new Set(Object.values(rootsByClient).flat())];
@@ -3767,7 +3783,7 @@ function startCollector(options) {
       )) return;
       for (const client of clientsForWatchPath(filePath, sourceSyncRootsByClient, attributionIgnores)) {
         // Catalog and context changes only refresh session metadata.
-        if (client === 'antigravity' && antigravityMetadataFiles.has(path.resolve(filePath))) continue;
+        if (client === 'antigravity' && isAntigravityMetadataFile(filePath)) continue;
         // Another client's scan root may overlap the desktop store. Its unrelated
         // files can request a local scan, but only database/WAL writes earn a
         // Cursor cloud sync.
@@ -3780,7 +3796,7 @@ function startCollector(options) {
         scheduleTick(
           `watch:${event}:${path.basename(filePath || '')}`,
           eventClients,
-          antigravityMetadataFiles.has(path.resolve(filePath))
+          isAntigravityMetadataFile(filePath)
         );
       }
     }
@@ -3871,8 +3887,10 @@ function startCollector(options) {
     // retain the hourly reconciliation path for missed events, newly created
     // client directories, WSL-only activity, and cross-day metadata refreshes.
     const calendarChanged = Boolean(anchor && anchor.calendarKey !== collectionCalendarKey(collectionDate(options.now)));
-    const acpPathsChanged = JSON.stringify(antigravityAcpScanPaths(normalizedClients, sourceOptions)) !== JSON.stringify(antigravityAcpPaths);
-    const fullScanDue = calendarChanged || acpPathsChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
+    const nextAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+    const acpPathsChanged = JSON.stringify(nextAcpPaths) !== JSON.stringify(antigravityAcpPaths);
+    const additiveOrcaPending = acpPathsChanged && isAdditiveOrcaOnlyChange(antigravityAcpPaths, nextAcpPaths);
+    const fullScanDue = calendarChanged || (acpPathsChanged && !additiveOrcaPending) || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
     // Smart mode trusts the watcher to say which clients moved. Without one it
     // is plain interval collection, or it would scan nothing but the hourly
     // reconciliation.
@@ -3882,6 +3900,7 @@ function startCollector(options) {
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
+      !additiveOrcaPending &&
       !antigravitySourceScanDue &&
       antigravityStartupSync !== 'synced' &&
       !qoderHistoryChanged &&

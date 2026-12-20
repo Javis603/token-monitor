@@ -174,9 +174,9 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
     // Watch the parent so a summary DB or WAL created after startup is seen.
     // Its policy below admits only those exact files, never the surrounding tree.
     const orcaRoots = (options.orcaUserDataDirs ?? orcaUserDataDirs(options)).filter(dirExists);
-    const orcaSessions = orcaRoots.map((dir) => descendantPrefix(canonicalWatchPath(path.join(canonicalWatchPath(dir), 'agy-sessions'))));
+    const orcaSessions = orcaRoots.map((dir) => descendantPrefix(path.resolve(canonicalWatchPath(path.join(canonicalWatchPath(dir), 'agy-sessions')))));
     const coveredByOrca = (dir) => {
-      const canon = canonicalWatchPath(dir);
+      const canon = path.resolve(canonicalWatchPath(dir));
       return orcaSessions.some((prefix) => canon.startsWith(prefix));
     };
     const summaryDirs = antigravityMetadataWatchSources(options)
@@ -184,10 +184,10 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
       .filter((dir) => dirExists(dir) && !coveredByOrca(dir));
     const nonOrcaAcpDirs = acpDirs.filter((dir) => !coveredByOrca(dir));
     const acpRoots = [...nonOrcaAcpDirs, ...summaryDirs, ...additionalAntigravityExtensionDirs(options).filter(dirExists), ...orcaRoots];
-    const orcaSessionExact = new Set(orcaRoots.map((dir) => canonicalWatchPath(path.join(canonicalWatchPath(dir), 'agy-sessions'))));
+    const orcaSessionExact = new Set(orcaRoots.map((dir) => path.resolve(canonicalWatchPath(path.join(canonicalWatchPath(dir), 'agy-sessions')))));
     if (acpRoots.length > 0) {
       const merged = [...new Set([...(rootsByClient.antigravity || []), ...acpRoots])]
-        .filter((dir) => !orcaSessionExact.has(canonicalWatchPath(dir)));
+        .filter((dir) => !orcaSessionExact.has(path.resolve(canonicalWatchPath(dir))));
       rootsByClient.antigravity = merged;
     }
   }
@@ -518,13 +518,15 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // which is why `claimed` is keyed per client — an identical path under two
   // clients would otherwise let the bounded one swallow the recursive one, the
   // very failure this table replaced.
-  const bound = (client, dirs, policy) => {
+  const bound = (client, dirs, policy, { keepOverCustom = false } = {}) => {
     if (!claimed.has(client)) claimed.set(client, new Set());
     const seen = claimed.get(client);
     // Built-in policies describe each client's default directory shape. A
     // custom root follows Tokscale's recursive extra-root contract instead,
     // even when it belongs to a client whose default root is tightly pruned.
-    const boundedDirs = dirs.filter((dir) => !customRoots.get(client)?.has(canonicalRoot(dir)));
+    const boundedDirs = keepOverCustom
+      ? dirs
+      : dirs.filter((dir) => !customRoots.get(client)?.has(canonicalRoot(dir)));
     const effectivePolicy = withSqliteShmPruned(client, policy);
     for (const dir of boundedDirs) seen.add(dir);
     for (const root of new Set(boundedDirs.map(canonicalRoot))) {
@@ -696,14 +698,15 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     const ignoreConversation = recursiveSourceFiles(name => /\.db(?:-wal)?$/.test(name));
     bound('antigravity', additionalAntigravityExtensionDirs(options), ignoreConversation);
     // Orca creates a new slot for an isolated chat. Keep the directory chain
-    // live while pruning the rest of Orca's state and each slot's side files.
+    // live while pruning the rest of Orca's state and each slot's side files,
+    // even if the user also persisted the Orca data root as a custom path.
     for (const dir of orcaRoots) {
       bound('antigravity', [dir], (parts, resolved) => {
         if (parts[0] !== 'agy-sessions') return true;
         if (parts.length <= 2) return false;
         if (parts[2] === 'conversations') return parts.length > 3 && ignoreConversation(parts, resolved);
         return parts.length !== 3 || !/^conversation_summaries\.db(?:-wal)?$/.test(parts[2]);
-      });
+      }, { keepOverCustom: true });
     }
     bound('antigravity', sourceRoots('antigravity', ANTIGRAVITY_ACP_SOURCE_ID)
       .filter(dir => orcaSessions.some(prefix => dir.startsWith(prefix))), ignoreConversation);
