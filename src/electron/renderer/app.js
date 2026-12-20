@@ -3015,8 +3015,8 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
   const reportedCostLabel = formatCost(cost || 0, unpricedTokens);
   const compactCostLabel = unpricedTokens > 0 ? (cost > 0 ? `${formatCost(cost)} + ?` : '—') : reportedCostLabel;
   const costSuffix = costIncludesOllama ? ` · ${t('usage.includesOllama')}` : '';
-  const costLabelText = costUnavailable ? '—' : reportedCostLabel + costSuffix;
-  costEl.textContent = costUnavailable ? '—' : compactCostLabel + costSuffix;
+  const costLabelText = costUnavailable ? t('usage.costIncludedInCodex') : reportedCostLabel + costSuffix;
+  costEl.textContent = costUnavailable ? costLabelText : compactCostLabel + costSuffix;
   costEl.setAttribute('aria-label', costLabelText);
   // The row builder already applied the shared gate (recent enough to have a
   // reading), so this draws whatever arrived rather than re-deciding from
