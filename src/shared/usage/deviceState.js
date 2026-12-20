@@ -41,6 +41,21 @@ function cloneValue(value, seen = new Map()) {
   return copy;
 }
 
+function captureCodexOllamaTokens(period) {
+  delete period.codexOllamaTokens;
+  const codex = period.clients?.codex;
+  if (!Number.isSafeInteger(codex) || codex <= 0) return;
+  let tokens = 0;
+  for (const session of Object.values(period.sessions || {})) {
+    if (session?.client !== 'codex') continue;
+    const reported = session.providers?.ollama;
+    if (Number.isSafeInteger(reported) && Number.isSafeInteger(session.totalTokens)) {
+      tokens += Math.max(0, Math.min(reported, session.totalTokens));
+    }
+  }
+  if (tokens > 0) period.codexOllamaTokens = Math.min(tokens, codex);
+}
+
 function sanitizeUsagePeriods(value, ownsSummary) {
   const next = ownsSummary && value ? value : cloneValue(value || {});
   const periods = next?.periods && typeof next.periods === 'object' ? next.periods : next;
@@ -48,6 +63,9 @@ function sanitizeUsagePeriods(value, ownsSummary) {
     const period = periods?.[periodName];
     if (period && typeof period === 'object' && hasOwn(period, 'sessions')) {
       period.sessions = filterReasonixSyntheticSessions(period.sessions);
+      // Host and agent uploads discard All Time sessions. Capture the known
+      // provider subset from this scan before those rows are removed.
+      captureCodexOllamaTokens(period);
     }
   }
   return next;

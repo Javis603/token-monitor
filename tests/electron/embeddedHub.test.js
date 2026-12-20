@@ -72,3 +72,33 @@ test('embedded worker reports corrupt legacy data instead of starting a blank ho
   await assert.rejects(open().start(), /JSON/);
   assert.equal(fs.readFileSync(dataFile, 'utf8'), '{');
 });
+
+test('embedded Hub serves Codex Ollama attribution after trimming lifetime sessions', async context => {
+  const { createDeviceState } = require('../../src/shared/usage/deviceState');
+  const { open } = host(context);
+  const hub = open();
+  const port = await hub.start();
+  const period = {
+    totalTokens: 120,
+    clients: { codex: 120 },
+    sessions: {
+      'codex:local': { client: 'codex', sessionId: 'local', totalTokens: 45, providers: { ollama: 45 } },
+      'codex:other': { client: 'codex', sessionId: 'other', totalTokens: 75 }
+    }
+  };
+  const summary = createDeviceState().updateUsage({
+    deviceId: 'local', updatedAt: new Date().toISOString(), today: period, month: period, allTime: period
+  });
+  // Host Mode hands the embedded Hub the compact lifetime record.
+  const { sessions: _sessions, ...allTime } = summary.allTime;
+  await hub.ingest({ summary: { ...summary, allTime }, options: {} });
+  const response = await fetch('http://127.0.0.1:' + port + '/api/stats');
+  assert.equal(response.status, 200);
+  const stats = await response.json();
+  for (const range of ['today', 'month', 'allTime']) {
+    assert.equal(stats.periods[range].codexOllamaTokens, 45);
+    assert.equal(stats.periods[range].clients.codex, 120);
+    assert.equal(stats.periods[range].totalTokens, 120);
+  }
+  assert.deepEqual(stats.periods.allTime.sessions, {});
+});

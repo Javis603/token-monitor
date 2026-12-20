@@ -1166,6 +1166,9 @@ function normalizePeriod(input, options = {}) {
       }
     }
   }
+  if (Number.isSafeInteger(input.codexOllamaTokens) && input.codexOllamaTokens > 0 && period.clients.codex > 0) {
+    period.codexOllamaTokens = Math.min(input.codexOllamaTokens, period.clients.codex, period.totalTokens);
+  }
   if (input.clientCosts && typeof input.clientCosts === 'object') {
     for (const [client, value] of Object.entries(input.clientCosts)) {
       const key = normalizeClientName(client);
@@ -2004,6 +2007,9 @@ function addPeriodInto(target, source, copyNormalizedSessions = false) {
       const merged = target.modelThroughput[model] ||= { timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 };
       for (const field of ['timedTokens', 'timedOutputTokens', 'timedDurationMs']) merged[field] += counters[field];
     }
+  }
+  if (source.codexOllamaTokens > 0) {
+    target.codexOllamaTokens = (target.codexOllamaTokens || 0) + source.codexOllamaTokens;
   }
   for (const [client, tokens] of Object.entries(source.clients)) {
     target.clients[client] = (target.clients[client] || 0) + tokens;

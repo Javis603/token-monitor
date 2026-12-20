@@ -8,6 +8,7 @@ const test = require('node:test');
 test('public stats periods strip every project identity field', async () => {
   const worker = await import(pathToFileURL(path.resolve(__dirname, '../../worker/src/index.js')).href);
   const periods = worker.publicPeriods({ today: {
+    codexOllamaTokens: 1,
     projects: {
       'private-client': { label: 'Private-Client', tokens: 1, clients: { codex: 1 } }
     },
@@ -19,6 +20,7 @@ test('public stats periods strip every project identity field', async () => {
   } });
   assert.deepEqual(periods.today.sessions['codex:s1'], { client: 'codex', sessionId: 's1', totalTokens: 1 });
   assert.equal(Object.hasOwn(periods.today, 'projects'), false);
+  assert.equal(Object.hasOwn(periods.today, 'codexOllamaTokens'), false);
   const json = JSON.stringify(periods);
   assert.doesNotMatch(json, /Private-Client/);
   assert.doesNotMatch(json, /private-client/);

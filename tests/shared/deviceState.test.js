@@ -50,6 +50,49 @@ test('buffers limits until usage exists instead of emitting a zero-period record
   assert.deepEqual(emitted[0].meta, { revision: 1, source: 'usage', reason: 'startup', epoch: 7 });
 });
 
+test('keeps verified Ollama tokens across a Hub upload without lifetime sessions', () => {
+  const { syncPayload } = require('../../src/shared/syncPayload');
+  const { aggregateDevices } = require('../../src/shared/usage');
+  const { statsPatch, applyStatsPatch } = require('../../src/shared/hubDelta');
+  const state = createDeviceState();
+  const period = {
+    totalTokens: 150,
+    clients: { codex: 120, claude: 30 },
+    models: { 'test-local-model': 150 },
+    sessions: {
+      'codex:local': { client: 'codex', sessionId: 'local', totalTokens: 40, providers: { ollama: 45 } },
+      'codex:mixed': { client: 'codex', sessionId: 'mixed', totalTokens: 40, providers: { ollama: 5, openai: 35 } },
+      'codex:unknown': { client: 'codex', sessionId: 'unknown', totalTokens: 40 },
+      'claude:other': { client: 'claude', sessionId: 'other', totalTokens: 30, providers: { ollama: 30 } }
+    }
+  };
+  const old = { ...usage(), deviceId: 'old-client', allTime: { totalTokens: 80, clients: { codex: 80 } } };
+  const record = state.updateUsage(usage(undefined, { today: period, month: period, allTime: period }), 'interval');
+  const payload = syncPayload(record);
+  assert.equal(record.allTime.codexOllamaTokens, 45);
+  assert.equal(payload.allTime.sessions, undefined);
+  assert.equal(payload.allTime.codexOllamaTokens, 45);
+  assert.equal(period.codexOllamaTokens, undefined, 'does not modify the source scan');
+
+  const time = Date.parse('2026-07-21T12:00:00.000Z');
+  const before = aggregateDevices([old], 0, time);
+  const stats = aggregateDevices([old, payload], 0, time);
+  assert.equal(stats.periods.today.codexOllamaTokens, 45);
+  assert.equal(stats.periods.month.codexOllamaTokens, 45);
+  assert.equal(stats.periods.allTime.codexOllamaTokens, 45);
+  assert.equal(stats.periods.allTime.clients.codex, 200);
+  assert.equal(stats.periods.allTime.totalTokens, 230);
+  assert.equal(applyStatsPatch(before, statsPatch(before, stats)).periods.allTime.codexOllamaTokens, 45);
+
+  const overreported = { ...payload, allTime: { ...payload.allTime, codexOllamaTokens: 10_000 } };
+  assert.equal(aggregateDevices([overreported], 0, time).periods.allTime.codexOllamaTokens, 120);
+  const next = state.updateUsage({
+    today: { ...period, sessions: { 'codex:unknown': period.sessions['codex:unknown'] } }
+  }, 'interval');
+  assert.equal(next.today.codexOllamaTokens, undefined);
+  assert.equal(next.allTime.codexOllamaTokens, 45);
+});
+
 test('usage emits immediately and a later limits update emits a second full record', () => {
   const emitted = [];
   const state = createDeviceState({ onRecord: (record, meta) => emitted.push({ record, meta }) });
