@@ -1139,6 +1139,8 @@ function publicPeriods(periods) {
         customTitle, custom_title, aiTitle, ai_title,
         ...safe
       } = session;
+      // The full Codex provider breakdown reveals the private Ollama subtotal.
+      if (safe.client === 'codex') delete safe.providers;
       return [key, safe];
       }))
     }];

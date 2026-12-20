@@ -27,6 +27,43 @@ test('public stats periods strip every project identity field', async () => {
   assert.doesNotMatch(json, /Private conversation|Private preview|Private prompt/);
 });
 
+test('Worker keeps Codex provider usage on authenticated stats only', async () => {
+  const worker = await import(pathToFileURL(path.resolve(__dirname, '../../worker/src/index.js')).href);
+  const device = {
+    deviceId: 'fixture',
+    updatedAt: new Date().toISOString(),
+    allTime: {
+      totalTokens: 120,
+      clients: { codex: 100, opencode: 20 },
+      codexOllamaTokens: 40,
+      sessions: {
+        'codex:local': { client: 'codex', sessionId: 'local', totalTokens: 100, providers: { ollama: 40, openai: 60 } },
+        'opencode:other': { client: 'opencode', sessionId: 'other', totalTokens: 20, providers: { openai: 20 } }
+      }
+    }
+  };
+  const hub = new worker.HubDO({ storage: {
+    async get() { return undefined; },
+    async list({ prefix }) { return prefix === 'dev:' ? new Map([['dev:fixture', device]]) : new Map(); }
+  } }, { TOKEN_MONITOR_SECRET: 'secret', PUBLIC_STATS_ENABLED: '1' });
+
+  const publicResponse = await hub.fetch(new Request('https://example.com/api/public/stats'));
+  assert.equal(publicResponse.status, 200);
+  const publicPeriod = (await publicResponse.json()).periods.allTime;
+  assert.equal(Object.hasOwn(publicPeriod, 'codexOllamaTokens'), false);
+  assert.equal(Object.hasOwn(publicPeriod.sessions['codex:local'], 'providers'), false);
+  assert.equal(publicPeriod.sessions['codex:local'].totalTokens, 100);
+  assert.deepEqual(publicPeriod.sessions['opencode:other'].providers, { openai: 20 });
+
+  const authenticatedResponse = await hub.fetch(new Request('https://example.com/api/stats', {
+    headers: { authorization: 'Bearer secret' }
+  }));
+  assert.equal(authenticatedResponse.status, 200);
+  const authenticatedPeriod = (await authenticatedResponse.json()).periods.allTime;
+  assert.equal(authenticatedPeriod.codexOllamaTokens, 40);
+  assert.deepEqual(authenticatedPeriod.sessions['codex:local'].providers, { ollama: 40, openai: 60 });
+});
+
 test('Worker ingest never stores conversation text from an untrusted sender', async () => {
   const worker = await import(pathToFileURL(path.resolve(__dirname, '../../worker/src/index.js')).href);
   const stored = new Map();
