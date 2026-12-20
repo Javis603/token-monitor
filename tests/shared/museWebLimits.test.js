@@ -42,7 +42,7 @@ test('Free, Power and Maximum expose only known weekly usage, reset and addition
       assert.equal(row.windows[1].usedPercent, null);
       assert.equal(row.windows[1].showMeter, false);
     }
-    assert.equal(row.accountLabel, 'Meta');
+    assert.equal(row.accountLabel, '');
   }
   assert.equal(parseMuseWebSubscription(freeNoTopup).windows.length, 1);
   for (const text of ['1:{"success":false}', free.replace('"percentUsed":4', '"percentUsed":null'), free.replace('1797471379', '"invalid"')]) assert.throws(() => parseMuseWebSubscription(text));
