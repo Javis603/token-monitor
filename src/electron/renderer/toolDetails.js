@@ -51,6 +51,29 @@
     );
   }
 
+  function splitCodexOllamaModelRows(period, moved, formatCost) {
+    const codexModels = { ...period.clientModels?.codex };
+    const ollamaModels = Object.assign(Object.create(null), period.clientModels?.ollama);
+    let remaining = moved;
+    for (const [model, value] of Object.entries(period.codexOllamaModels || {})) {
+      if (!Object.hasOwn(codexModels, model)) continue;
+      const tokens = Math.min(remaining, amount(value), amount(codexModels[model]));
+      if (tokens <= 0) continue;
+      codexModels[model] -= tokens;
+      ollamaModels[model] = amount(ollamaModels[model]) + tokens;
+      remaining -= tokens;
+    }
+
+    const display = {
+      clients: { codex: amount(period.clients?.codex) - moved, ollama: amount(period.clients?.ollama) + moved },
+      clientModels: { codex: codexModels, ollama: ollamaModels }
+    };
+    return {
+      codex: remaining === 0 ? visibleModelRowsForTool(display, 'codex', formatCost) : [],
+      ollama: visibleModelRowsForTool(display, 'ollama', formatCost)
+    };
+  }
+
   function detailPercentLabel(value) {
     const percent = amount(value);
     if (percent > 0 && percent < 1) return '<1%';
@@ -67,5 +90,5 @@
     };
   }
 
-  return { detailPercentLabel, modelRowsForTool, tokenInputPercentages, visibleModelRowsForTool };
+  return { detailPercentLabel, modelRowsForTool, splitCodexOllamaModelRows, tokenInputPercentages, visibleModelRowsForTool };
 });

@@ -2704,7 +2704,7 @@ function renderToolDetailAccordion(accordionInner, detail) {
       unclassifiedTokens: detail.unclassifiedTokens
     })
     : null;
-  const mode = state.toolDetailMode === 'models' && hasModels ? 'models' : 'tokens';
+  const mode = hasModels && (!hasTokenDetails || state.toolDetailMode === 'models') ? 'models' : 'tokens';
   const signature = JSON.stringify([
     detail.name,
     detail.value,
@@ -2865,7 +2865,7 @@ function updateRowLive(row, activityState, activityAt) {
   dot.classList.add('pulse');
 }
 
-function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, activity, detail, sessionDetailHeading, value, cost, unpricedTokens, barValue, max, color, barBackground, accordionRows, deviceDetail, stale, platform, local, client, clientLabel, sourceDevice, kind, modelSource, cacheReadTokens, outputTokens, unclassifiedTokens, modelRows, modelLabel, modelTooltipEntries, titleModelLabel, reasoningEffort, tokenDataUnavailable, sessionDetailAvailable, sessionGroup, running, activityState, context, promptCache, contextSnapshot, sortTime }) {
+function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, activity, detail, sessionDetailHeading, value, cost, unpricedTokens, costIncludesOllama, costUnavailable, barValue, max, color, barBackground, accordionRows, deviceDetail, stale, platform, local, client, clientLabel, sourceDevice, kind, modelSource, cacheReadTokens, outputTokens, unclassifiedTokens, modelRows, modelLabel, modelTooltipEntries, titleModelLabel, reasoningEffort, tokenDataUnavailable, sessionDetailAvailable, sessionGroup, running, activityState, context, promptCache, contextSnapshot, sortTime }) {
   const width = rowWidth(barValue, max);
   const isExpanded = row.classList.contains('expanded');
   // `running` still drives the row class for layout, but the mark's own state
@@ -3012,8 +3012,11 @@ function updateRow(row, { name, subtitle, subtitleIdentity, subagentCountLabel, 
   row.dataset.motionValue = String(Number(value) || 0);
   if (!rowNumberAnimations.has(valueEl)) valueEl.dataset.motionValue = row.dataset.motionValue;
   const costEl = row.querySelector('.row-cost');
-  const costLabelText = formatCost(cost || 0, unpricedTokens);
-  costEl.textContent = unpricedTokens > 0 ? (cost > 0 ? `${formatCost(cost)} + ?` : '—') : costLabelText;
+  const reportedCostLabel = formatCost(cost || 0, unpricedTokens);
+  const compactCostLabel = unpricedTokens > 0 ? (cost > 0 ? `${formatCost(cost)} + ?` : '—') : reportedCostLabel;
+  const costSuffix = costIncludesOllama ? ` · ${t('usage.includesOllama')}` : '';
+  const costLabelText = costUnavailable ? '—' : reportedCostLabel + costSuffix;
+  costEl.textContent = costUnavailable ? '—' : compactCostLabel + costSuffix;
   costEl.setAttribute('aria-label', costLabelText);
   // The row builder already applied the shared gate (recent enough to have a
   // reading), so this draws whatever arrived rather than re-deciding from
@@ -3555,6 +3558,27 @@ function periodAttributionRows(period, values, costs, unpricedTokens) {
 function toolRowsForPeriod(period) {
   const clientRows = periodAttributionRows(period, period?.clients, period?.clientCosts, period?.clientUnpricedTokens)
     .map(({ key: client, value, cost, unpricedTokens }) => ({ key: client, unpricedTokens, name: client === usageAttributionRowsApi.UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : clientLabels[client] || client, value, cost, color: clientColors[client] || clientColors.default, stale: false, cacheReadTokens: attributionComponent(period, 'clientCacheReads', client), cacheWriteTokens: attributionComponent(period, 'clientCacheWrites', client), outputTokens: attributionComponent(period, 'clientOutputs', client), unclassifiedTokens: attributionComponent(period, 'clientUnclassifiedTokens', client), modelRows: toolDetailsApi.visibleModelRowsForTool(period, client, formatCost) }));
+  const allTimeSubtotal = state.period === 'allTime' ? state.stats?.allTimeCodexOllamaTokens : undefined;
+  const moved = usageAttributionRowsApi.codexOllamaToolTokens(period, allTimeSubtotal);
+  if (moved > 0) {
+    const codex = clientRows.find((row) => row.key === 'codex');
+    const existingOllama = clientRows.find((row) => row.key === 'ollama');
+    const modelRows = toolDetailsApi.splitCodexOllamaModelRows(period, moved, formatCost);
+    Object.assign(codex, {
+      value: codex.value - moved, costIncludesOllama: codex.cost > 0,
+      cacheReadTokens: undefined, cacheWriteTokens: undefined, outputTokens: undefined,
+      unclassifiedTokens: undefined, modelRows: modelRows.codex
+    });
+    const ollama = {
+      ...existingOllama, key: 'ollama', name: clientLabels.ollama || 'Ollama', color: clientColors.ollama || clientColors.default,
+      value: (existingOllama?.value || 0) + moved, costUnavailable: !(existingOllama?.value > 0),
+      cacheReadTokens: undefined, cacheWriteTokens: undefined, outputTokens: undefined,
+      unclassifiedTokens: undefined, modelRows: modelRows.ollama
+    };
+    if (existingOllama) Object.assign(existingOllama, ollama);
+    else clientRows.push(ollama);
+    if (codex.value === 0 && codex.cost === 0 && !codex.unpricedTokens) clientRows.splice(clientRows.indexOf(codex), 1);
+  }
   if (clientRows.length > 0) {
     const separate = state.settings?.separateQoderClients === true;
     const visible = clientDisplayPreferencesApi.applyClientDisplayPreferences(clientRows, '', state.settings?.hiddenClients, KNOWN_CLIENTS, '');
@@ -7874,17 +7898,10 @@ function homeToolSourceRows(period, ollamaSummary) {
     value: Number(value || 0),
     color: clientColors[client] || clientColors.default
   }));
-  const codex = rows.find((row) => row.key === 'codex');
-  if (!Number.isFinite(codex?.value) || codex.value <= 0) return rows;
-
-  // Periods can carry only part of their session detail. Move only the
-  // tokens explicitly attributed to Ollama in the sessions we received.
-  const reported = period?.codexOllamaTokens;
-  const exact = Number.isSafeInteger(reported) && reported >= 0 ? reported : undefined;
-  const ollamaTokens = Math.min(codex.value, exact ?? ollamaSummary ?? usageAttributionRowsApi.codexOllamaTokens(period.sessions));
+  const ollamaTokens = usageAttributionRowsApi.codexOllamaToolTokens(period, ollamaSummary);
   if (!ollamaTokens) return rows;
 
-  codex.value -= ollamaTokens;
+  rows.find((row) => row.key === 'codex').value -= ollamaTokens;
   const ollama = rows.find((row) => row.key === 'ollama');
   if (ollama) ollama.value += ollamaTokens;
   else rows.push({ key: 'ollama', name: clientLabels.ollama || 'Ollama', value: ollamaTokens, color: clientColors.ollama || clientColors.default });

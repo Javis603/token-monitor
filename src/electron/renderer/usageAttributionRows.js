@@ -25,6 +25,14 @@
     return tokens;
   }
 
+  function codexOllamaToolTokens(period, allTimeSubtotal) {
+    const codex = finiteNumber(period?.clients?.codex);
+    if (codex <= 0) return 0;
+    const reported = period?.codexOllamaTokens;
+    const exact = Number.isSafeInteger(reported) && reported >= 0 ? reported : undefined;
+    return Math.min(codex, exact ?? allTimeSubtotal ?? codexOllamaTokens(period.sessions));
+  }
+
   function usageCostLabel(cost, unpricedTokens, formatCost, formatTokens, unpricedLabel) {
     const amount = finiteNumber(cost);
     if (!(finiteNumber(unpricedTokens) > 0)) return formatCost(amount);
@@ -148,6 +156,7 @@
 
   return {
     codexOllamaSessionTokens,
+    codexOllamaToolTokens,
     codexOllamaTokens,
     usageCostLabel,
     compactUsageCostLabel,

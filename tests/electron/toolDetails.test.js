@@ -137,7 +137,7 @@ test('tool details helper loads before app.js and exposes a contextual app foote
   assert.match(app, /state\.toolDetailMode = mode;\s*renderToolDetailAccordion\(active\.accordionInner, active\.detail\);\s*renderToolDetailFooter\(\);/);
   assert.doesNotMatch(app, /state\.toolDetailMode = mode;\s*render\(\);/);
   assert.match(app, /row\.classList\.add\('expanded'\);\s*row\.querySelector\('\.row-head'\)\?\.setAttribute\('aria-expanded', 'true'\);\s*renderActiveToolDetail\(\);/);
-  assert.match(app, /const mode = state\.toolDetailMode === 'models' && hasModels/);
+  assert.match(app, /const mode = hasModels && \(!hasTokenDetails \|\| state\.toolDetailMode === 'models'\)/);
   assert.match(app, /model\.unattributed === true \? labels\.unclassified : model\.name/);
   assert.match(app, /els\.toolDetailFooter\.classList\.toggle\('hidden', !active\)/);
   assert.ok(app.indexOf("if (surface !== 'main')") < app.indexOf("els.toolDetailFooter.classList.add('hidden')"));

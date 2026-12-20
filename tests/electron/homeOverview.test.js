@@ -919,6 +919,51 @@ test('Home Tools moves exact Ollama usage out of Codex while keeping the period 
   ]);
 });
 
+test('the full Tools view splits Ollama across periods and keeps model variants separate', () => {
+  const state = { period: 'month', stats: {}, settings: {} };
+  const usageAttributionRowsApi = require('../../src/electron/renderer/usageAttributionRows');
+  const toolDetailsApi = require('../../src/electron/renderer/toolDetails');
+  const source = vm.runInNewContext(
+    `${appFunctions(['attributionComponent', 'periodAttributionRows', 'toolRowsForPeriod'])}\ntoolRowsForPeriod;`,
+    {
+      state, usageAttributionRowsApi, toolDetailsApi,
+      clientDisplayPreferencesApi: require('../../src/electron/renderer/clientDisplayPreferences'),
+      qoderDisplayApi: require('../../src/electron/renderer/qoderDisplay'),
+      KNOWN_CLIENTS: ['codex', 'claude', 'ollama'],
+      clientLabels: { codex: 'Codex', claude: 'Claude', ollama: 'Ollama' },
+      clientColors: { default: '#888', ollama: '#aaa' },
+      t: (key) => key, formatCost: String
+    }
+  );
+  const period = {
+    totalTokens: 180, costUsd: 6, clients: { codex: 120, claude: 60 },
+    clientCosts: { codex: 4, claude: 2 }, clientCacheReads: { codex: 33, claude: 13 },
+    codexOllamaTokens: 45, codexOllamaModels: { muse: 40, 'muse-text-only': 5 },
+    clientModels: { codex: { muse: 40, 'muse-text-only': 5, hosted: 75 } }
+  };
+
+  for (const key of ['today', 'month', 'allTime', 'last7']) {
+    state.period = key;
+    const rows = source(period);
+    assert.deepEqual(Array.from(rows, (row) => [row.key, row.value]), [
+      ['codex', 75], ['claude', 60], ['ollama', 45]
+    ]);
+    assert.equal(rows[0].cost, 4);
+    assert.equal(rows[0].costIncludesOllama, true);
+    assert.equal(rows[0].cacheReadTokens, undefined);
+    assert.equal(rows[1].cacheReadTokens, 13);
+    assert.equal(rows[2].costUnavailable, true);
+    assert.deepEqual(Array.from(rows[0].modelRows, (row) => [row.key, row.value]), [['hosted', 75]]);
+    assert.deepEqual(Array.from(rows[2].modelRows, (row) => [row.key, row.value]), [['muse', 40], ['muse-text-only', 5]]);
+  }
+  assert.equal(period.clients.codex, 120);
+  const partial = source({ ...period, codexOllamaModels: { muse: 40 } });
+  assert.equal(partial[0].modelRows.length, 0);
+  assert.deepEqual(Array.from(partial[2].modelRows, (row) => [row.key, row.value]), [['muse', 40], ['__unattributed', 5]]);
+  assert.deepEqual(Array.from(source({ ...period, codexOllamaTokens: 0 }), (row) => row.key), ['codex', 'claude']);
+  assert.deepEqual(Array.from(source({ ...period, codexOllamaTokens: undefined }), (row) => row.key), ['codex', 'claude']);
+});
+
 test('Home retains the source mark for fully attributed unknown usage', () => {
   const rows = homeModelRows([
     { key: 'unknown', name: 'unknown', value: 200, color: '#49a3b0', modelSource: 'codex' }
