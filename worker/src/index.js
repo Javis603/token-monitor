@@ -1130,6 +1130,7 @@ function publicPeriods(periods) {
     const safePeriod = { ...(period || {}) };
     delete safePeriod.projects;
     delete safePeriod.codexOllamaTokens;
+    delete safePeriod.codexOllamaModels;
     return [name, {
       ...safePeriod,
       sessions: Object.fromEntries(Object.entries(period?.sessions || {}).map(([key, session]) => {

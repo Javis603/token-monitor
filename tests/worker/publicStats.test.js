@@ -36,6 +36,8 @@ test('Worker keeps Codex provider usage on authenticated stats only', async () =
       totalTokens: 120,
       clients: { codex: 100, opencode: 20 },
       codexOllamaTokens: 40,
+      clientModels: { codex: { 'ollama-model': 40, 'other-model': 60 } },
+      codexOllamaModels: { 'ollama-model': 40 },
       sessions: {
         'codex:local': { client: 'codex', sessionId: 'local', totalTokens: 100, providers: { ollama: 40, openai: 60 } },
         'opencode:other': { client: 'opencode', sessionId: 'other', totalTokens: 20, providers: { openai: 20 } }
@@ -51,6 +53,7 @@ test('Worker keeps Codex provider usage on authenticated stats only', async () =
   assert.equal(publicResponse.status, 200);
   const publicPeriod = (await publicResponse.json()).periods.allTime;
   assert.equal(Object.hasOwn(publicPeriod, 'codexOllamaTokens'), false);
+  assert.equal(Object.hasOwn(publicPeriod, 'codexOllamaModels'), false);
   assert.equal(Object.hasOwn(publicPeriod.sessions['codex:local'], 'providers'), false);
   assert.equal(publicPeriod.sessions['codex:local'].totalTokens, 100);
   assert.deepEqual(publicPeriod.sessions['opencode:other'].providers, { openai: 20 });
@@ -61,6 +64,7 @@ test('Worker keeps Codex provider usage on authenticated stats only', async () =
   assert.equal(authenticatedResponse.status, 200);
   const authenticatedPeriod = (await authenticatedResponse.json()).periods.allTime;
   assert.equal(authenticatedPeriod.codexOllamaTokens, 40);
+  assert.deepEqual(authenticatedPeriod.codexOllamaModels, { 'ollama-model': 40 });
   assert.deepEqual(authenticatedPeriod.sessions['codex:local'].providers, { ollama: 40, openai: 60 });
 });
 

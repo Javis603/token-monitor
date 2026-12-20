@@ -81,6 +81,9 @@ test('embedded Hub serves Codex Ollama attribution after trimming lifetime sessi
   const period = {
     totalTokens: 120,
     clients: { codex: 120 },
+    clientModels: { codex: { 'ollama-model': 45, 'other-model': 75 } },
+    codexOllamaTokens: 45,
+    codexOllamaModels: { 'ollama-model': 45 },
     sessions: {
       'codex:local': { client: 'codex', sessionId: 'local', totalTokens: 45, providers: { ollama: 45 } },
       'codex:other': { client: 'codex', sessionId: 'other', totalTokens: 75 }
@@ -97,6 +100,7 @@ test('embedded Hub serves Codex Ollama attribution after trimming lifetime sessi
   const stats = await response.json();
   for (const range of ['today', 'month', 'allTime']) {
     assert.equal(stats.periods[range].codexOllamaTokens, 45);
+    assert.deepEqual(stats.periods[range].codexOllamaModels, { 'ollama-model': 45 });
     assert.equal(stats.periods[range].clients.codex, 120);
     assert.equal(stats.periods[range].totalTokens, 120);
   }

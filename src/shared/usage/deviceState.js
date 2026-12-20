@@ -42,9 +42,13 @@ function cloneValue(value, seen = new Map()) {
 }
 
 function captureCodexOllamaTokens(period) {
+  const fromRows = period.codexOllamaTokens;
   delete period.codexOllamaTokens;
   const codex = period.clients?.codex;
-  if (!Number.isSafeInteger(codex) || codex <= 0) return;
+  if (!Number.isSafeInteger(codex) || codex <= 0) {
+    delete period.codexOllamaModels;
+    return;
+  }
   let tokens = 0;
   for (const session of Object.values(period.sessions || {})) {
     if (session?.client !== 'codex') continue;
@@ -53,7 +57,11 @@ function captureCodexOllamaTokens(period) {
       tokens += Math.max(0, Math.min(reported, session.totalTokens));
     }
   }
-  if (tokens > 0) period.codexOllamaTokens = Math.min(tokens, codex);
+  // Older collectors only carry session summaries. This is an alternate
+  // observation of the same usage and must not be added to the row count.
+  const count = Math.min(Math.max(tokens, Number.isSafeInteger(fromRows) ? fromRows : 0), codex);
+  if (count > 0) period.codexOllamaTokens = count;
+  else delete period.codexOllamaModels;
 }
 
 function sanitizeUsagePeriods(value, ownsSummary) {

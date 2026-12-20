@@ -93,6 +93,46 @@ test('keeps verified Ollama tokens across a Hub upload without lifetime sessions
   assert.equal(next.allTime.codexOllamaTokens, 45);
 });
 
+test('carries only observed Ollama model counts through scans, trimming and multi-device aggregation', () => {
+  const { extractUsageFromTokscale, aggregateDevices, applyPeriodDelta, mergePeriods } = require('../../src/shared/usage');
+  const { syncPayload } = require('../../src/shared/syncPayload');
+  const { statsPatch, applyStatsPatch } = require('../../src/shared/hubDelta');
+  const row = (client, model, provider, input, extra = {}) => ({ client, model, provider, input, output: 0, sessionId: 'fixture', ...extra });
+  const scan = (local) => extractUsageFromTokscale({ entries: [
+    row('codex', 'mixed-model', 'ollama, openai', 30, { codexOllamaTokens: 9 }),
+    row('codex', 'legacy-local', 'ollama', local),
+    row('codex', 'unresolved-mixed', 'ollama, openai', 25),
+    row('codex', 'unknown', 'ollama', 2),
+    row('claude', 'other-provider', 'ollama', 15),
+  ] });
+  const initial = scan(10);
+  const later = scan(16);
+  assert.equal(initial.totalTokens, 82);
+  assert.equal(initial.clients.codex, 67);
+  assert.equal(initial.codexOllamaTokens, 21);
+  assert.deepEqual({ ...initial.codexOllamaModels }, { 'mixed-model': 9, 'legacy-local': 10 });
+  const allTime = applyPeriodDelta(mergePeriods(initial, initial), later, initial);
+  assert.equal(allTime.codexOllamaTokens, 48);
+  assert.deepEqual({ ...allTime.codexOllamaModels }, { 'mixed-model': 18, 'legacy-local': 26 });
+  const state = createDeviceState();
+  const record = state.updateUsage(usage(undefined, { today: later, month: later, allTime }), 'interval');
+  const payload = syncPayload(record);
+  assert.equal(payload.allTime.sessions, undefined);
+  const now = Date.parse('2026-07-21T12:00:00.000Z');
+  const old = { ...usage(), deviceId: 'stock', allTime: { totalTokens: 80, clients: { codex: 80 } } };
+  const other = { ...payload, deviceId: 'second', allTime: { ...payload.allTime, totalTokens: 25, clients: { codex: 25 },
+    clientModels: { codex: { 'mixed-model': 25 } }, codexOllamaTokens: 7, codexOllamaModels: { 'mixed-model': 10, 'unknown-model': 100 } } };
+  const before = aggregateDevices([old], 0, now);
+  const after = aggregateDevices([old, payload, other], 0, now);
+  const period = after.periods.allTime;
+  assert.equal(period.totalTokens, 275);
+  assert.equal(period.clients.codex, 245);
+  assert.equal(period.codexOllamaTokens, 55);
+  assert.deepEqual({ ...period.codexOllamaModels }, { 'mixed-model': 25, 'legacy-local': 26 });
+  assert.deepEqual(applyStatsPatch(before, statsPatch(before, after)).periods.allTime.codexOllamaModels, period.codexOllamaModels);
+  assert.equal(before.periods.allTime.codexOllamaModels, undefined);
+});
+
 test('usage emits immediately and a later limits update emits a second full record', () => {
   const emitted = [];
   const state = createDeviceState({ onRecord: (record, meta) => emitted.push({ record, meta }) });

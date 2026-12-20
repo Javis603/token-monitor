@@ -1230,6 +1230,19 @@ function normalizePeriod(input, options = {}) {
     }
   }
   reconcileRenamedGlobalModels(period, input);
+  if (period.codexOllamaTokens > 0 && input.codexOllamaModels && typeof input.codexOllamaModels === 'object') {
+    let remaining = period.codexOllamaTokens;
+    for (const [name, value] of Object.entries(input.codexOllamaModels)) {
+      const model = normalizeModelNameForClient(name, 'codex');
+      if (!model || model === 'unknown' || !Number.isSafeInteger(value) || value <= 0) continue;
+      const seen = period.codexOllamaModels?.[model] || 0;
+      const available = hasOwn(period.clientModels.codex, model) ? period.clientModels.codex[model] - seen : 0;
+      const count = Math.min(value, remaining, available);
+      if (count <= 0) continue;
+      (period.codexOllamaModels ||= Object.create(null))[model] = seen + count;
+      remaining -= count;
+    }
+  }
   if (input.sessions && typeof input.sessions === 'object') {
     for (const [key, value] of Object.entries(input.sessions)) {
       const session = normalizeSession(sessionWithActivity(input, key, value, now), key);
@@ -1357,6 +1370,22 @@ function addUsageRowToPeriod(period, row, detectedClient = detectClient(row)) {
   if (client && model && cost > 0) {
     if (!period.clientModelCosts[client]) period.clientModelCosts[client] = {};
     period.clientModelCosts[client][model] = (period.clientModelCosts[client][model] || 0) + cost;
+  }
+  if (client === 'codex' && tokens > 0) {
+    // A grouped scanner row can list multiple providers. Only use an explicit
+    // split from that row, or its full count when Ollama is the sole provider.
+    const rowTokens = Math.round(tokens);
+    const reported = row.codexOllamaTokens;
+    const ollama = Number.isSafeInteger(reported) && reported >= 0 && reported <= rowTokens
+      ? reported
+      : normalizeProviderName(row.provider) === 'ollama' ? rowTokens : 0;
+    if (ollama > 0) {
+      period.codexOllamaTokens = (period.codexOllamaTokens || 0) + ollama;
+      if (model && model !== 'unknown') {
+        const models = period.codexOllamaModels ||= Object.create(null);
+        models[model] = (models[model] || 0) + ollama;
+      }
+    }
   }
   const session = sessionFromRow(row);
   if (session) addSession(period, session);
@@ -1632,6 +1661,7 @@ function preserveUntrackedClientUsage(existingRecord, incomingRecord, trackedCli
       preservedClients.add(client);
       if (client === 'codex' && source.codexOllamaTokens > 0) {
         target.codexOllamaTokens = source.codexOllamaTokens;
+        if (source.codexOllamaModels) target.codexOllamaModels = copyStringMap(source.codexOllamaModels);
       }
       if (cost > 0) target.clientCosts[client] = cost;
       // Global model buckets may include live clients too. Restore only this
@@ -2010,6 +2040,12 @@ function addPeriodInto(target, source, copyNormalizedSessions = false) {
   }
   if (source.codexOllamaTokens > 0) {
     target.codexOllamaTokens = (target.codexOllamaTokens || 0) + source.codexOllamaTokens;
+    if (source.codexOllamaModels) {
+      const models = target.codexOllamaModels ||= Object.create(null);
+      for (const [model, count] of Object.entries(source.codexOllamaModels)) {
+        models[model] = (models[model] || 0) + count;
+      }
+    }
   }
   for (const [client, tokens] of Object.entries(source.clients)) {
     target.clients[client] = (target.clients[client] || 0) + tokens;
@@ -2287,6 +2323,7 @@ function adoptNormalizedPeriod(base) {
     clientModelCosts: copyNestedMap(base.clientModelCosts),
     clientModelUnpricedTokens: copyNestedMap(base.clientModelUnpricedTokens),
     ...(base.modelThroughput ? { modelThroughput: copyThroughput(base.modelThroughput) } : {}),
+    ...(base.codexOllamaModels ? { codexOllamaModels: copyStringMap(base.codexOllamaModels) } : {}),
     projects: copyProjects(base.projects),
     sessions: {}
   };
@@ -2331,7 +2368,7 @@ function sessionAsMerged(session) {
 const OVERLAY_NUMERIC_FIELDS = [
   'totalTokens', 'costUsd', 'unpricedTokens',
   'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens',
-  'timedTokens', 'timedOutputTokens', 'timedDurationMs'
+  'timedTokens', 'timedOutputTokens', 'timedDurationMs', 'codexOllamaTokens'
 ];
 const OVERLAY_MAP_FIELDS = [
   'sessions', 'clients', 'clientCosts', 'clientCacheReads', 'clientCacheWrites',
@@ -2339,7 +2376,7 @@ const OVERLAY_MAP_FIELDS = [
   'models', 'modelCosts', 'modelCacheReads', 'modelCacheWrites', 'modelOutputs',
   'modelUnclassifiedTokens', 'modelUnpricedTokens',
   'clientModels', 'clientModelCosts', 'clientModelUnpricedTokens',
-  'projects', 'modelThroughput'
+  'projects', 'modelThroughput', 'codexOllamaModels'
 ];
 
 // True when addPeriodInto(base, period) can change base. A false capability
