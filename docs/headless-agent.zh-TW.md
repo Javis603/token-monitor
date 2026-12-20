@@ -20,7 +20,7 @@ Headless agent 可以獨立於桌面小工具執行採集。它掃描本機上�
 
 首次啟動前請先備份資料庫，並沿用原本的 Hub 標題同步設定。關閉標題同步啟動 Hub 會清除已儲存的標題。使用 **Agent + Hub** 時，請另外保留本機 Agent 的標題分享設定。如果兩者不同，請勿設定 `TOKEN_MONITOR_SYNC_SESSION_TITLES`。
 
-在 `tm setup` 選擇 **Hub** 或 **Agent + Hub** 後，開啟 `tm settings` 並將 **Hub database** 設為原 SQLite 檔案的絕對路徑後儲存。若使用舊版 JSON 資料檔，請在啟動環境設定 `TOKEN_MONITOR_DATA_FILE`。只啟動一次獨立 Hub 時，可用 `tm hub --dataFile "/absolute/path/to/devices.sqlite"`。
+在 `tm setup` 選擇 **Hub** 或 **Agent + Hub** 後，開啟 `tm settings` 並將 **Hub database** 設為原 SQLite 檔案的絕對路徑後儲存。若使用舊版 JSON 資料檔，請在啟動環境將 `TOKEN_MONITOR_DATA_FILE` 設為原 `.json` 檔案的絕對路徑。只啟動一次獨立 Hub 時，可用 `tm hub --dataFile "/absolute/path/to/devices.sqlite"`。
 
 沿用原本的連接埠、監聽位址和密鑰，包括所有[啟動覆寫設定](configuration.md#headless-agent--hub-env)。**This machine only** 監聽 `127.0.0.1`，密鑰選填。修改連接埠時預設會保留已儲存的密鑰。**Other devices** 監聽所有 IPv4 介面，密鑰必填。若獨立 Hub 綁定至特定介面，請保留原本的 `TOKEN_MONITOR_HOST` 設定。
 
@@ -53,7 +53,7 @@ Headless agent 可以獨立於桌面小工具執行採集。它掃描本機上�
 
 #### 確認 Hub 驗證
 
-在伺服器上（Worker 則用已部署的 HTTPS 網址）確認連到正確的 Hub。向 `GET /api/sync/content` 送出請求，不帶憑證應回傳 `401`，透過[驗證標頭](API.md#authentication)提供目前密鑰應回傳 `200`。更換後若仍有舊密鑰，也應確認用它會得到 `401`。若驗證失敗，請保持用戶端中斷連線。[`ExitOnForwardFailure`](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) 只檢查 SSH 轉送能否建立。Hub 停止後 SSH 仍可能連線。
+在伺服器上（Worker 則用已部署的 HTTPS 網址）確認連到正確的 Hub。向 `GET /api/sync/content` 送出請求，不帶憑證應回傳 `401`，透過[驗證標頭](API.md#authentication)提供目前密鑰應回傳 `200`。更換後若仍有舊密鑰，也應確認用它會得到 `401`。若驗證失敗，請保持用戶端中斷連線，並先停止或修正 Hub 再重試。[`ExitOnForwardFailure`](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) 只檢查 SSH 轉送能否建立。Hub 停止後 SSH 仍可能連線。
 
 ## 前置需求
 
@@ -99,13 +99,13 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 
 ### 更換 Hub 密鑰
 
-懷疑密鑰外洩時，請[停止透過 SSH 通道連線的用戶端](#暫停與恢復-ssh-通道)，並立即更換密鑰。若是計畫性更換，請趁舊密鑰仍有效，在各已連線小工具的 **額外同步** 關閉 **會話標題** 並等候移除，然後[完成 Agent 標題清理](#標題同步狀態與遷移)。
+懷疑密鑰外洩時，請[停止透過 SSH 通道連線的用戶端](#暫停與恢復-ssh-通道)，並立即更換密鑰。若是計畫性更換，請趁舊密鑰仍有效，在各已連線小工具的 **額外同步** 關閉 **會話標題** 並等候移除，[完成 Agent 標題清理](#標題同步狀態與遷移)，再[暫停透過 SSH 通道連線的用戶端](#暫停與恢復-ssh-通道)，然後才停止 Hub。
 
-- **CLI Hub** · 停止 Hub，在 `tm settings` 編輯 **Hub connection** 並選擇 **Save changes**。若 **This machine only** 已有密鑰，選擇 **Replace saved secret**。更新或移除 `--secret`、`TOKEN_MONITOR_SECRET` 等啟動覆寫。若只用環境變數設定密鑰，請在啟動環境設定新的非空密鑰。
+- **CLI Hub** · 停止 Hub，在 `tm settings` 編輯 **Hub connection** 並選擇 **Save changes**。若 **This machine only** 已有密鑰，選擇 **Replace saved secret**。更新或取消設定 `--secret`、`TOKEN_MONITOR_SECRET` 等啟動覆寫。若只用環境變數設定密鑰，請在啟動環境設定新的非空密鑰。使用更新後的設定重新啟動 Hub。
 - **小工具 Hub** · 在主機的 **設定 → 多裝置同步** 下，選擇 **共享密鑰** 旁的 **重新產生**。
 - **Cloudflare Worker** · 參照 [Worker 部署指南](../worker/README.md#deploy)更新已部署的 Worker 密鑰。使用原本的帳戶和環境，並[確認流量已切換到新版](https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers)。
 
-重新連線前先[確認 Hub 驗證](#確認-hub-驗證)，如有使用 SSH，請先重新建立轉送。先停止獨立 Agent 並確認實際 Hub 網址（包括啟動覆寫），再到 **Hub connection** 更新密鑰並選擇 **Save changes**，或在啟動環境更新密鑰。用同一啟動設定執行 `tm doctor`。在小工具選取受影響的 Hub，選擇 **更改連線**，確認 **Hub URL**，輸入新 **密鑰** 後選擇 **儲存**。更換小工具的密鑰會清除 **額外同步** 的選項。重新連線後請確認這些選項，並等候待處理的標題移除完成，再重新開啟標題同步。
+重新連線前先在 Hub 端[確認 Hub 驗證](#確認-hub-驗證)，如有使用 SSH，再重新建立轉送後更新用戶端。先停止獨立 Agent 並確認實際 Hub 網址（包括啟動覆寫）。若設定了 `--secret` 或 `TOKEN_MONITOR_SECRET`，請更新或取消該覆寫。若 Hub 網址覆寫與已儲存網址不同，請在啟動環境更新密鑰，而不是在 `tm settings` 中修改。否則，輸入新密鑰前請先確認 **Hub connection** 中顯示的 URL 與目標 Hub 一致，再選擇 **Save changes**。用同一啟動設定執行 `tm doctor`。在小工具選取受影響的 Hub，選擇 **更改連線**，確認 **Hub URL**，輸入新 **密鑰** 後選擇 **儲存**。更換小工具的密鑰會清除 **額外同步** 的選項。重新連線後請確認這些選項，並等候待處理的標題移除完成，再重新開啟標題同步。
 
 ### 標題同步狀態與遷移
 

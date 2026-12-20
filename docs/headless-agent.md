@@ -20,7 +20,7 @@ Stop the old processes. For an Agent, keep the OS user, Hub URL, device ID and s
 
 Back up the database and match the old Hub’s title-sync setting before the first start. Starting with title sync off removes stored titles. In **Agent + Hub**, keep the local Agent’s title-sharing choice separately. Leave `TOKEN_MONITOR_SYNC_SESSION_TITLES` unset if the two choices differ.
 
-After choosing **Hub** or **Agent + Hub** in `tm setup`, open `tm settings` and set **Hub database** to the original absolute SQLite path and save. For legacy JSON, set `TOKEN_MONITOR_DATA_FILE` in the launch environment. For a one-off standalone Hub, use `tm hub --dataFile "/absolute/path/to/devices.sqlite"`.
+After choosing **Hub** or **Agent + Hub** in `tm setup`, open `tm settings` and set **Hub database** to the original absolute SQLite path and save. For legacy JSON, set `TOKEN_MONITOR_DATA_FILE` to the absolute path of the original `.json` file in the launch environment. For a one-off standalone Hub, use `tm hub --dataFile "/absolute/path/to/devices.sqlite"`.
 
 Keep the original port, bind address and secret, including any [launch overrides](configuration.md#headless-agent--hub-env). **This machine only** binds to `127.0.0.1` and makes the secret optional. Editing the port keeps the saved secret by default. **Other devices** binds to all IPv4 interfaces and requires a secret. For a standalone Hub bound to a specific interface, keep its `TOKEN_MONITOR_HOST` setting.
 
@@ -53,7 +53,7 @@ Choose **Quit Token Monitor** and stop any other clients using the tunnel before
 
 #### Verify Hub authentication
 
-On the server (or at the deployed Worker HTTPS URL), confirm you are contacting the intended Hub. Request `GET /api/sync/content` and expect `401` without credentials and `200` with the current secret in an [authentication header](API.md#authentication). After rotation, test that the old secret returns `401` if you still have it. Keep clients disconnected if verification fails. [`ExitOnForwardFailure`](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) checks SSH forward setup only. SSH can stay connected after the Hub stops.
+On the server (or at the deployed Worker HTTPS URL), confirm you are contacting the intended Hub. Request `GET /api/sync/content` and expect `401` without credentials and `200` with the current secret in an [authentication header](API.md#authentication). After rotation, test that the old secret returns `401` if you still have it. If verification fails, keep clients disconnected and stop or fix the Hub before retrying. [`ExitOnForwardFailure`](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) checks SSH forward setup only. SSH can stay connected after the Hub stops.
 
 ## Requirements
 
@@ -105,13 +105,13 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 ### Rotating the Hub secret
 
-If exposure is suspected, [stop tunneled clients](#pausing-and-resuming-the-tunnel) and replace the secret immediately. For planned rotation, turn off **Session titles** in each connected widget’s **Additional sync** settings and wait for removal, then [finish Agent title cleanup](#title-sync-state-and-migration) while the old secret still works.
+If exposure is suspected, [stop tunneled clients](#pausing-and-resuming-the-tunnel) and replace the secret immediately. For planned rotation, turn off **Session titles** in each connected widget’s **Additional sync** settings and wait for removal, [finish Agent title cleanup](#title-sync-state-and-migration) while the old secret still works, then [pause tunneled clients](#pausing-and-resuming-the-tunnel) before stopping the Hub.
 
-- **CLI Hub** · Stop it. In `tm settings`, edit **Hub connection** and select **Save changes**. For **This machine only** with a saved secret, choose **Replace saved secret**. Update or clear any launch override, including `--secret` or `TOKEN_MONITOR_SECRET`. For an environment-only setup, set the new nonempty secret in the launch environment.
+- **CLI Hub** · Stop it. In `tm settings`, edit **Hub connection** and select **Save changes**. For **This machine only** with a saved secret, choose **Replace saved secret**. Update or unset any launch override, including `--secret` or `TOKEN_MONITOR_SECRET`. For an environment-only setup, set the new nonempty secret in the launch environment. Restart the Hub with the updated configuration.
 - **Widget Hub** · On the hosting device, select **Regenerate** next to **Shared Secret** under **Settings → Multi-device Sync**.
 - **Cloudflare Worker** · Update the secret on the deployed Worker using the [Worker deployment guide](../worker/README.md#deploy). Use the same account and environment, and [confirm the new version serves traffic](https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers).
 
-[Verify authentication](#verify-hub-authentication) before reconnecting. Reopen any SSH forward first. Stop standalone Agents and check the effective Hub URL, including launch overrides. Update the secret in **Hub connection** with **Save changes**, or in the launch environment. Run `tm doctor` with the same launch configuration. In widgets, select the affected Hub, use **Change connection**, verify **Hub URL**, enter the new **Secret** and select **Save**. Changing the widget’s secret clears its **Additional sync** choices. Review them after reconnecting, and wait for any pending title removal before enabling titles again.
+[Verify authentication](#verify-hub-authentication) on the Hub before reconnecting, then reopen any SSH forward before updating clients. Stop standalone Agents and check the effective Hub URL, including launch overrides. If `--secret` or `TOKEN_MONITOR_SECRET` is set, update or unset that override. If a Hub URL override differs from the saved URL, update the secret in the launch environment instead of `tm settings`. Otherwise, confirm the URL shown in **Hub connection** matches the intended Hub before entering the new secret, then select **Save changes**. Run `tm doctor` with the same launch configuration. In widgets, select the affected Hub, use **Change connection**, verify **Hub URL**, enter the new **Secret** and select **Save**. Changing the widget’s secret clears its **Additional sync** choices. Review them after reconnecting, and wait for any pending title removal before enabling titles again.
 
 ### Title-sync state and migration
 
