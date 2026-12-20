@@ -12,12 +12,18 @@ const { parseSupportedClients } = require('./tokscaleCapabilities');
 const TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS = 10_000;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
 
-// Repeated Today scans spend more CPU time using every core on Apple silicon.
-// Limit only the scanner's Rayon pool and respect both names supported by Rayon.
+// Repeated targeted Today scans use less CPU time with a smaller Rayon pool.
 /** @param {NodeJS.ProcessEnv} env */
 function liveScanEnvironment(env, platform = process.platform, arch = process.arch, parallelism = os.availableParallelism()) {
-  if (platform !== 'darwin' || arch !== 'arm64' || parallelism <= 4
-    || env.RAYON_NUM_THREADS !== undefined || env.RAYON_RS_NUM_CPUS !== undefined) return env;
+  const appleSilicon = platform === 'darwin' && arch === 'arm64';
+  const windowsX64 = platform === 'win32' && arch === 'x64';
+  if (parallelism <= 4 || (!appleSilicon && !windowsX64)) return env;
+
+  // The collector copies process.env, losing Windows' case-insensitive lookup.
+  for (const key of Object.keys(env)) {
+    const name = windowsX64 ? key.toUpperCase() : key;
+    if ((name === 'RAYON_NUM_THREADS' || name === 'RAYON_RS_NUM_CPUS') && env[key] !== undefined) return env;
+  }
   return { ...env, RAYON_NUM_THREADS: '4' };
 }
 
