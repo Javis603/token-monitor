@@ -2619,7 +2619,6 @@ button.settings-help-trigger:focus-visible { outline: 1px solid var(--accent); o
 .sync-https-advanced-toggle .cursor-disclosure-icon { transform: rotate(0deg); }
 .sync-https-advanced-toggle[aria-expanded="true"] .cursor-disclosure-icon { transform: rotate(180deg); }
 .sync-https-advanced-body { display: grid; gap: 6px; padding-top: 8px; }
-.sync-https-advanced-body[hidden] { display: none; }
 /* Devices hang off one rail. It reaches up to the target only while nothing
    sits between them; otherwise it starts at the first device. */
 .sync-map { --rail-link: transparent; }
