@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowJs": true,
+    "checkJs": false,
+    "strict": true,
+    "module": "node20",
+    "moduleResolution": "node16",
+    "target": "ES2023",
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/**/*.js",
+    "src/**/*.mts",
+    "tests/**/*.js"
+  ],
+  "exclude": [
+    "worker",
+    "tmp",
+    "node_modules",
+    "dist",
+    "build"
+  ]
+}

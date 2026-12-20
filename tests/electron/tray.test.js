@@ -16,8 +16,8 @@ const {
   runTrayMenuAction,
   shouldUseTemplateTrayIcon,
   sortCodexAccountsForDisplay
-} = require('../../src/electron/tray');
-const { translate } = require('../../src/electron/renderer/i18n');
+} = require('../helpers/trayWithElectronStub');
+const { LANGUAGE_OPTIONS, MESSAGES, translate } = require('../../src/electron/renderer/i18n');
 const {
   compactLimitSelection,
   isBarsTrayIconMode,
@@ -28,8 +28,7 @@ const {
   pickRecentUsageActivity,
   pickRecentUsageProviderId,
   pickWorstLimitProvider,
-  trayShowsTitle,
-  usageSessionActivityTimestampMs
+  trayShowsTitle
 } = require('../../src/shared/trayText');
 
 const stats = {
@@ -37,6 +36,10 @@ const stats = {
     today: {
       clients: { claude: 10, codex: 25 },
       clientCosts: { claude: 0.5, codex: 0.2 }
+    },
+    month: {
+      clients: { claude: 50, codex: 75 },
+      clientCosts: { claude: 1.5, codex: 1.2 }
     },
     allTime: {
       clients: { claude: 100, codex: 40 },
@@ -88,6 +91,16 @@ function trayCalls() {
   };
 }
 
+test('system tray has no native tooltip on any platform', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const calls = trayCalls();
+    const electron = fakeTrayElectron(calls);
+    electron.nativeImage.createFromPath = () => ({ resize: () => ({ setTemplateImage() {} }) });
+    createTray({ electron, platform });
+    assert.deepEqual(calls.tooltips, [''], platform);
+  }
+});
+
 test('recent usage provider follows the newest valid session timestamp', () => {
   const recentStats = {
     periods: {
@@ -119,8 +132,8 @@ test('recent usage provider follows the newest valid session timestamp', () => {
   assert.equal(pickRecentUsageProviderId({ periods: { today: {} } }), null);
 });
 
-test('recent usage provider includes the local Reasonix native session view', () => {
-  const recentStats = {
+test('pickRecentUsageActivity ignores retired Reasonix native sessions', () => {
+  const stats = {
     periods: {
       today: {
         sessions: {
@@ -135,47 +148,14 @@ test('recent usage provider includes the local Reasonix native session view', ()
           lastMessageAt: '2026-08-12T10:05:00.000Z',
           lastUsedAt: '2026-08-12T10:06:00.000Z'
         }
-      },
-      month: {},
-      allTime: {}
-    }
-  };
-
-  recentStats.localRecentUsageActivity = pickRecentUsageActivity(recentStats);
-  assert.equal(pickRecentUsageProviderId(recentStats), 'reasonix');
-  assert.equal(pickRecentUsageProviderId(recentStats, ['claude', 'reasonix']), 'reasonix');
-});
-
-test('Reasonix title metadata cannot masquerade as recent activity', () => {
-  const renamedReasonix = {
-    client: 'reasonix',
-    createdAt: '2026-08-12T09:00:00.000Z',
-    lastUsedAt: '2026-08-12T10:05:00.000Z',
-    updatedAt: '2026-08-12T10:05:00.000Z'
-  };
-  assert.equal(
-    usageSessionActivityTimestampMs(renamedReasonix, 'native'),
-    Date.parse('2026-08-12T09:00:00.000Z')
-  );
-
-  const statsAfterRename = {
-    periods: {
-      today: {
-        sessions: {
-          'claude:active': { client: 'claude', lastUsedAt: '2026-08-12T10:00:00.000Z' }
-        }
       }
-    },
-    nativeSessions: {
-      today: {},
-      month: {},
-      allTime: { 'reasonix:renamed': renamedReasonix }
     }
   };
-  assert.equal(pickRecentUsageActivity(statsAfterRename)?.provider, 'claude');
 
-  statsAfterRename.nativeSessions.allTime['reasonix:renamed'].lastMessageAt = '2026-08-12T10:10:00.000Z';
-  assert.equal(pickRecentUsageActivity(statsAfterRename)?.provider, 'reasonix');
+  assert.deepEqual(pickRecentUsageActivity(stats), {
+    provider: 'claude',
+    timestampMs: Date.parse('2026-08-12T10:00:00.000Z')
+  });
 });
 
 test('fallback tray icon source stays transparent and high-resolution', () => {
@@ -515,7 +495,7 @@ test('tray context menu complements the primary click with useful commands', () 
   });
 
   assert.deepEqual(template.map((item) => item.label || item.type), [
-    'Refresh Now', 'Open View', 'separator', 'Tray Display', 'Window Presentation', 'separator', 'Version 0.27.0', 'Settings…', 'Quit Token Monitor'
+    'Refresh Now', 'Open View', 'separator', 'Tray Display', 'Window Presentation', 'separator', 'Version 0.27.0', 'Settings…', 'Restart without plugins', 'Quit Token Monitor'
   ]);
   assert.equal(template.some((item) => item.label === 'Show / Hide'), false);
   assert.equal(template[3].submenu.find((item) => item.label === 'Today Tokens + Cost').checked, true);
@@ -528,10 +508,54 @@ test('tray context menu complements the primary click with useful commands', () 
   template[4].submenu.find((item) => item.label === 'Desktop Pinned').click();
   assert.equal(template[6].enabled, false);
   template[7].click();
-  template[8].click();
+  template[9].click();
   assert.deepEqual(calls, [
     ['refresh'], ['view', 'project'], ['content', 'icon'], ['presentation', 'desktop'], ['settings'], ['quit']
   ]);
+});
+
+test('monthly tray menu presets are selectable radio items with exactly one checked mode', () => {
+  const monthlyItems = [
+    ['tokensMonth', 'Tokens This Month'],
+    ['costMonth', 'Cost This Month'],
+    ['bothMonth', 'Tokens + Cost This Month']
+  ];
+  for (const [selectedMode, selectedLabel] of monthlyItems) {
+    const calls = [];
+    const template = buildTrayMenuTemplate({
+      state: { trayContent: selectedMode },
+      onSetTrayContent: mode => calls.push(mode)
+    });
+    const { submenu } = template.find(item => item.label === 'Tray Display');
+    assert.deepEqual(submenu.filter(item => item.checked).map(item => item.label), [selectedLabel], selectedMode);
+    for (const [mode, label] of monthlyItems) {
+      const item = submenu.find(entry => entry.label === label);
+      assert.ok(item, label);
+      assert.equal(item.type, 'radio', label);
+      assert.equal(item.checked, mode === selectedMode, label);
+      item.click();
+    }
+    assert.deepEqual(calls, monthlyItems.map(([mode]) => mode), selectedMode);
+  }
+});
+
+test('monthly tray menu labels are localized in every supported language', async (t) => {
+  const keys = ['tokensMonth', 'costMonth', 'bothMonth'].map(mode => `trayMenu.content.${mode}`);
+  for (const { value: locale } of LANGUAGE_OPTIONS.filter(option => option.value !== 'auto')) {
+    await t.test(locale, () => {
+      assert.deepEqual(keys.filter(key => !MESSAGES[locale][key]), [], `${locale}: missing monthly labels`);
+      const template = buildTrayMenuTemplate({
+        state: { trayContent: 'tokensMonth' },
+        translate: (key, params) => translate(locale, key, params)
+      });
+      const { submenu } = template.find(item => item.label === translate(locale, 'trayMenu.trayDisplay'));
+      for (const key of keys) {
+        const label = MESSAGES[locale][key];
+        assert.equal(submenu.filter(item => item.label === label).length, 1, `${locale}: ${key}`);
+        if (locale !== 'en') assert.notEqual(label, MESSAGES.en[key], `${locale}: ${key} must not fall back to English`);
+      }
+    });
+  }
 });
 
 test('tray context menu offers edge dock controls only where the dock is supported', () => {
@@ -583,7 +607,7 @@ test('tray context menu uses the selected locale for every visible level', () =>
   });
 
   assert.deepEqual(template.map((item) => item.label || item.type), [
-    '立即重新整理', '開啟頁面', 'separator', '托盤顯示', '視窗呈現方式', 'separator', '版本 0.27.0', '設定…', '結束 Token Monitor'
+    '立即重新整理', '開啟頁面', 'separator', '托盤顯示', '視窗呈現方式', 'separator', '版本 0.27.0', '設定…', '不載入外掛並重新啟動', '結束 Token Monitor'
   ]);
   assert.equal(template[1].submenu[0].label, '主頁');
   assert.equal(template[3].submenu[0].label, '今日 Tokens');
@@ -780,7 +804,15 @@ test('Codex tray account selection waits for a post-switch local provider snapsh
   }), { activeAccountId: 'other', pendingAccountId: '' });
 });
 
-test('tray main-process actions surface refresh errors and expand a collapsed bubble before tray mode', () => {
+test('tray keeps one ordinary refresh entry', () => {
+  let refreshed = false;
+  const menu = buildTrayMenuTemplate({ onRefresh: () => { refreshed = true; } });
+  assert.deepEqual(menu.slice(0, 2).map(item => item.label), ['Refresh Now', 'Open View']);
+  menu[0].click();
+  assert.equal(refreshed, true);
+});
+
+test('tray main-process actions surface refresh errors', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const refreshAction = source.slice(
     source.indexOf('async function refreshFromTray'),
@@ -793,18 +825,20 @@ test('tray main-process actions surface refresh errors and expand a collapsed bu
   assert.match(refreshAction, /catch \(error\)[\s\S]*?showTrayRefreshError\(error\?\.message \|\| error\)/);
   assert.match(refreshAction, /return runTrayMenuAction\(\{[\s\S]*?trayRefreshInFlight = value;[\s\S]*?refreshContextMenu: refreshTrayContextMenu/);
   assert.match(codexSwitchAction, /return runTrayMenuAction\(\{[\s\S]*?trayCodexSwitchInFlight = value;[\s\S]*?refreshContextMenu: refreshTrayContextMenu/);
-  assert.match(source, /if \(value === 'tray'\)[\s\S]*?saveSettings\(\);\s*syncFloatingBubbleAvailability\(\);\s*enterTrayMode\(\);/);
 });
 
-test('usage tray icon picks the top token client for day and total token modes', () => {
+test('usage tray icon picks the top token client for day, month and total token modes', () => {
   assert.equal(pickUsageTrayIconId(stats, 'tokens', ['claude', 'codex']), 'codex');
   assert.equal(pickUsageTrayIconId(stats, 'both', ['claude', 'codex']), 'codex');
+  assert.equal(pickUsageTrayIconId(stats, 'tokensMonth', ['claude', 'codex']), 'codex');
+  assert.equal(pickUsageTrayIconId(stats, 'bothMonth', ['claude', 'codex']), 'codex');
   assert.equal(pickUsageTrayIconId(stats, 'tokensAll', ['claude', 'codex']), 'claude');
   assert.equal(pickUsageTrayIconId(stats, 'bothAll', ['claude', 'codex']), 'claude');
 });
 
-test('usage tray icon picks the top cost client for day and total cost modes', () => {
+test('usage tray icon picks the top cost client for day, month and total cost modes', () => {
   assert.equal(pickUsageTrayIconId(stats, 'cost', ['claude', 'codex']), 'claude');
+  assert.equal(pickUsageTrayIconId(stats, 'costMonth', ['claude', 'codex']), 'claude');
   assert.equal(pickUsageTrayIconId(stats, 'costAll', ['claude', 'codex']), 'codex');
 });
 
@@ -1356,9 +1390,16 @@ test('tray session quota text keeps lowest-remaining account selection when show
 });
 
 test('tray cost text uses the selected display currency', () => {
-  assert.equal(formatTrayText({ periods: { today: { costUsd: 1, totalTokens: 12_000 } } }, 'cost'), '$1.0000');
+  assert.equal(formatTrayText({ periods: { today: { costUsd: 1, totalTokens: 12_000 } } }, 'cost'), '$1.00');
   assert.equal(formatTrayText({ periods: { today: { costUsd: 1, totalTokens: 12_000 } } }, 'cost', 'TWD'), 'NT$31.50');
   assert.equal(formatTrayText({ periods: { today: { costUsd: 1, totalTokens: 12_000 } } }, 'both', 'HKD'), '12.0K · HK$7.80');
+});
+
+test('tray month modes use monthly token and cost totals', () => {
+  const monthlyStats = { periods: { month: { costUsd: 12, totalTokens: 345_000 } } };
+  assert.equal(formatTrayText(monthlyStats, 'tokensMonth'), '345.0K');
+  assert.equal(formatTrayText(monthlyStats, 'costMonth'), '$12.00');
+  assert.equal(formatTrayText(monthlyStats, 'bothMonth', 'HKD'), '345.0K · HK$93.60');
 });
 
 test('tray token text follows the shared localized unit setting', () => {
@@ -1380,7 +1421,7 @@ test('live rate is a generated tray mode with no legacy token title', () => {
 
 test('only macOS draws a tray title beside the icon', () => {
   // main.js gates tray.setTitle() on darwin; Windows and Linux show the icon
-  // alone and put the text in the tooltip. The settings Live preview reads the
+  // alone. The settings Live preview reads the
   // same helper so it cannot promise text the platform will never render.
   assert.equal(trayShowsTitle('darwin'), true);
   assert.equal(trayShowsTitle('win32'), false);
@@ -1394,7 +1435,7 @@ test('every tray helper main.js destructures is actually exported', () => {
   // without widening that re-export leaves main.js holding undefined, and no
   // test drives updateTrayDisplay(), so the suite stays green while the real
   // tray throws on every refresh.
-  const trayModule = require('../../src/electron/tray');
+  const trayModule = require('../helpers/trayWithElectronStub');
   const mainSource = fs.readFileSync(
     path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'),
     'utf8'
@@ -1408,4 +1449,11 @@ test('every tray helper main.js destructures is actually exported', () => {
   assert.ok(names.length > 0);
   const missing = names.filter((name) => typeof trayModule[name] === 'undefined');
   assert.deepEqual(missing, []);
+});
+test('plugin menu callbacks keep native Settings, recovery and Quit entries available', () => {
+  const calls = [];
+  const template = buildTrayMenuTemplate({ state: { pluginMenu: [{ pluginId: 'fixture', id: 'ping', pluginName: 'Fixture', label: 'Ping' }] }, onPluginMenu: (...args) => calls.push(args) });
+  template.find(item => item.label === 'Fixture: Ping').click();
+  assert.deepEqual(calls, [['fixture', 'ping']]);
+  for (const label of ['Settings…', 'Restart without plugins', 'Quit Token Monitor']) assert.ok(template.some(item => item.label === label));
 });

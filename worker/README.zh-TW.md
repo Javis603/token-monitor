@@ -17,7 +17,7 @@
 ## 前置條件
 
 - Cloudflare 帳號（免費）。
-- Node.js 22+（Wrangler v4 要求 `>=22.0.0`）。
+- Node.js `22.19.0` 或更新版本。
 
 ## 部署
 
@@ -92,13 +92,7 @@ npm run agent
 
 Worker 以開放 CORS 的純 JSON 暴露 `GET /api/stats`，所以 iOS 小工具執行環境可以直接呼叫。當 `PUBLIC_STATS_ENABLED=1` 時，它也能暴露無需驗證的 `GET /api/public/stats` 供公開儀表板使用；該回應會省略每裝置記錄和帳號識別。
 
-開啟公開端點：
-
-```bash
-npx wrangler secret put PUBLIC_STATS_ENABLED   # enter 1
-```
-
-不設定則保持 `/api/public/stats` 關閉。
+開啟公開端點：在 Cloudflare dashboard 打開這個 Worker，進入 **Settings → Variables and Secrets → Add**，類型選 **Text**，把 `PUBLIC_STATS_ENABLED` 設為 `1`，再按 **Deploy**。dashboard 會直接顯示目前的值，`keep_vars = true` 會在重新部署時保留它。不設定則保持 `/api/public/stats` 關閉。
 
 ### Widgy
 
@@ -255,11 +249,9 @@ iOS 小工具沒有省電的推送通道，所以執行環境會自行每隔幾�
 
 ## 儲存與成本
 
-裝置記錄存放在 Durable Object 的 SQLite 儲存裡，以 `dev:<deviceId>` 為鍵。每次 ingest 寫一列；讀取時在記憶體中聚合所有列。對於小團隊（≤ 10 台裝置，每台每分鐘一次 ingest），這遠在免費方案限額之內：
+裝置記錄存放在 Durable Object 的 SQLite 儲存中，以 `dev:<deviceId>` 為鍵。同步上傳也可能儲存工作階段和專案詳細資料。目前的限額與費率請參閱 [Cloudflare Durable Object 儲存定價](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend)。
 
-- Worker 請求：≤ 15k/天，免費額度為 100k/天
-- DO SQL 讀/寫：≤ 30k/天，免費額度為數百萬
-- DO 儲存：總共幾 KB
+在 Workers 免費方案下，通常最先用完的是寫入列數（rows written）。桌面應用程式在**即時**同步模式下，每次用量更新都會寫入幾列；只要有受追蹤的工具在執行，即時模式每隔幾秒就會上傳一次。多台裝置整天高強度使用時，可能超過免費方案的每日列數限額。超出後，上傳會失敗，直到每日額度重設。若要控制在限額內，可在部分或全部裝置上把**設定 → 多裝置同步 → 同步上傳頻率**設為**每 10 分鐘**或更長，或者升級到 Workers 付費方案。
 
 ## Tail 日誌
 
@@ -272,6 +264,6 @@ npm run tail
 
 ## 可選共享內容
 
-`wrangler.toml` 中的 `TOKEN_MONITOR_SYNC_SESSION_TITLES = "false"` 是預設關閉的伺服器端標題接收權限。只有需要允許裝置傳送標題時才設為 `"true"`；裝置仍需個別選擇加入，通過身分驗證存取 `/api/sync/content`，並與 `/api/sync/titles/:deviceId` 協商。關閉權限會清除離線裝置已儲存的標題，並使已啟用的世代權杖失效。公開統計始終不包含標題、共享設定及其版本標記。
+`TOKEN_MONITOR_SYNC_SESSION_TITLES` 是伺服器端標題接收權限，未設定時預設關閉。請在 Cloudflare dashboard 管理；`keep_vars = true` 會在重新部署時保留 dashboard 變數。`wrangler.toml` 中明確宣告的變數仍會覆蓋 dashboard 值。只有需要允許裝置傳送標題時才設為 `"true"`；裝置仍需個別選擇加入，通過身分驗證存取 `/api/sync/content`，並與 `/api/sync/titles/:deviceId` 協商。關閉權限會清除離線裝置已儲存的標題，並使已啟用的世代權杖失效。公開統計始終不包含標題、共享設定及其版本標記。
 
-經過身分驗證的 `/api/sync/settings/modelAliases` 和 `/api/sync/settings/customPricing` 只儲存有大小限制的共享群組，使用整數 `baseRevision` 進行比較並交換（CAS）。從未初始化的值為 `null`；主動清空的群組具有正數修訂版本。過期寫入會回傳 `409` 和目前群組，用戶端必須先重新整理並處理衝突。私有統計和 SSE 透過 `syncSettingsRevisions` 通知變更。設定和標題策略使用獨立於 `dev:` 的儲存前綴；刪除裝置仍會保留已停用的策略記錄，防止舊上傳恢復標題。完整請求格式見主專案的 `docs/API.md`。
+經過身分驗證的 `/api/sync/settings/modelAliases`、`/api/sync/settings/customPricing` 和 `/api/sync/settings/limitAccountPresentation` 只儲存有大小限制的共享群組，使用整數 `baseRevision` 進行比較並交換（CAS）。從未初始化的值為 `null`；主動清空的群組具有正數修訂版本。過期寫入會回傳 `409` 和目前群組，用戶端必須先重新整理並處理衝突。私有統計和 SSE 透過 `syncSettingsRevisions` 通知變更。設定和標題策略使用獨立於 `dev:` 的儲存前綴；刪除裝置仍會保留已停用的策略記錄，防止舊上傳恢復標題。完整請求格式見主專案的 `docs/API.md`。Hub 用戶端／主機模式的快取與同步、本機模式行為、共享名稱優先順序及綁定目的地的重試，請見[自動帳號呈現](../docs/API.md#automatic-account-presentation)。

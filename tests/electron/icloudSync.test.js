@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 
 const {
   atomicWriteJson,
@@ -17,6 +18,7 @@ const {
   syncDirectory,
   writerFilenameForId
 } = require('../../src/electron/icloudSync');
+const { encodeFixedRangeSnapshot, FIXED_RANGE_PAGE_BYTES } = require('../../src/shared/fixedRangeSync');
 
 function makeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-icloud-'));
@@ -297,7 +299,7 @@ test('subscription winner is deterministic by counter then writer id and stale b
 
     const paths = alpha.status();
     const tied = (writerId, subscriptions) => ({
-      schemaVersion: 1,
+      schemaVersion: 2,
       kind: 'subscriptions',
       writerId,
       revision: { counter: 9, writerId },
@@ -307,6 +309,38 @@ test('subscription winner is deterministic by counter then writer id and stale b
     await atomicWriteJson(fs.promises, path.join(paths.subscriptionsRoot, writerFilenameForId('alpha')), tied('alpha', [subscription('alpha-tie')]));
     await atomicWriteJson(fs.promises, path.join(paths.subscriptionsRoot, writerFilenameForId('zulu')), tied('zulu', [subscription('zulu-tie')]));
     assert.equal((await alpha.discoverSubscriptions()).winner.writerId, 'zulu');
+  } finally {
+    root.cleanup();
+  }
+});
+
+test('iCloud carries custom icons in version 2 snapshots', async () => {
+  const root = makeRoot();
+  try {
+    fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+    const alpha = storeFor(root.root, 'alpha');
+    const beta = storeFor(root.root, 'beta');
+    const service = {
+      ...subscription('custom', 'custom'), customName: 'Mosaic', customAccountName: 'Personal', customColor: '#36c7ab',
+      customIcon: uploadedIcon, customIconMonochrome: true
+    };
+    const unbound = { ...subscription('codex', 'codex'), bindingMode: 'none', customAccountName: 'Work' };
+    await alpha.writeSubscriptions([service, unbound]);
+    const read = await beta.discoverSubscriptions();
+    assert.equal(read.winner.schemaVersion, 2);
+    assert.equal(read.winner.subscriptions[0].customIcon, service.customIcon);
+    assert.equal(read.winner.subscriptions[0].customIconMonochrome, true);
+    assert.equal(read.winner.subscriptions[0].customColor, service.customColor);
+    assert.equal(read.winner.subscriptions[0].customAccountName, 'Personal');
+    assert.equal(read.winner.subscriptions[1].customAccountName, 'Work');
+    assert.equal(read.winner.subscriptions[1].bindingMode, 'none');
+    await beta.writeSubscriptions([{ ...service, customIcon: '' }], { baseRevision: read.revisionToken });
+    const result = await storeFor(root.root, 'alpha').discoverSubscriptions();
+    assert.equal(result.winner.schemaVersion, 2);
+    assert.equal(result.winner.writerId, 'beta');
+    assert.equal(result.winner.subscriptions[0].id, service.id);
+    assert.equal(result.winner.subscriptions[0].customIcon, undefined);
+    assert.equal(result.winner.subscriptions[0].customIconMonochrome, undefined);
   } finally {
     root.cleanup();
   }
@@ -805,7 +839,7 @@ test('oversized subscriptions never reserve an unrecoverable pending snapshot', 
     const first = await store.writeSubscriptions([subscription('published')]);
     const ledgerPath = store.status().revisionLedgerPath;
     const before = await fs.promises.readFile(ledgerPath, 'utf8');
-    const oversized = { ...subscription('oversized'), planName: '界'.repeat(400_000) };
+    const oversized = { ...subscription('oversized'), planName: '界'.repeat(Math.ceil((MAX_ICLOUD_DOCUMENT_BYTES + 1) / 3)) };
     assert.ok(Buffer.byteLength(JSON.stringify(oversized), 'utf8') > MAX_ICLOUD_DOCUMENT_BYTES);
     await assert.rejects(
       () => store.writeSubscriptions([oversized], { baseRevision: first.revisionToken }),
@@ -867,6 +901,68 @@ test('an interrupted subscription publication with a legacy counter cannot make 
   }
 });
 
+test('a snapshot from a build before plan history is read but never outranks a current one', async () => {
+  const root = makeRoot();
+  try {
+    fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+    const legacyWrite = (writerId, counter, subscriptions) => atomicWriteJson(
+      fs.promises,
+      path.join(storeFor(root.root, 'reader').status().subscriptionsRoot, writerFilenameForId(writerId)),
+      { schemaVersion: 1, kind: 'subscriptions', writerId, revision: { counter, writerId }, updatedAt: '2026-09-06T10:00:00.000Z', subscriptions }
+    );
+    fs.mkdirSync(storeFor(root.root, 'reader').status().subscriptionsRoot, { recursive: true });
+    // What an older build left behind is still this list until a current build writes.
+    await legacyWrite('old-mac', 3, [subscription('kept')]);
+    const current = storeFor(root.root, 'new-mac');
+    const before = await current.discoverSubscriptions();
+    assert.equal(before.winner.subscriptions[0].id, 'kept');
+    await current.writeSubscriptions([subscription('migrated')], { baseRevision: before.revisionToken });
+    const written = JSON.parse(await fs.promises.readFile(path.join(current.status().subscriptionsRoot, writerFilenameForId('new-mac'))));
+    assert.equal(written.schemaVersion, 2);
+    // An older build cannot read that snapshot, so it refuses to write; one that
+    // wrote anyway, whatever its counter, would not replace the current list.
+    await legacyWrite('old-mac', 99, [subscription('stripped')]);
+    const after = await current.discoverSubscriptions();
+    assert.equal(after.winner.subscriptions[0].id, 'migrated');
+  } finally {
+    root.cleanup();
+  }
+});
+
+test('a version 1 snapshot cannot stand in for this writer when its own is out of sight', async () => {
+  const root = makeRoot();
+  try {
+    fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+    const first = storeFor(root.root, 'writer-a');
+    await first.writeSubscriptions([subscription('current')]);
+    const subscriptionsRoot = first.status().subscriptionsRoot;
+    await first.close();
+    // An older build on another Mac, which could not see that snapshot yet,
+    // published a list without plan history under a far higher counter.
+    await atomicWriteJson(fs.promises, path.join(subscriptionsRoot, writerFilenameForId('old-mac')), {
+      schemaVersion: 1, kind: 'subscriptions', writerId: 'old-mac',
+      revision: { counter: 99, writerId: 'old-mac' }, updatedAt: '2026-09-06T10:00:00.000Z', subscriptions: [subscription('stripped')]
+    });
+    const ownFilename = writerFilenameForId('writer-a');
+    const restarted = createIcloudSyncStore({
+      platform: 'darwin', home: root.root, cloudDocsRoot: path.join(root.root, 'CloudDocs'), writerId: 'writer-a',
+      fsApi: {
+        ...fs.promises,
+        readdir: async (directory, ...args) => {
+          const files = await fs.promises.readdir(directory, ...args);
+          return String(directory).endsWith('subscriptions') ? files.filter((file) => file !== ownFilename) : files;
+        }
+      }
+    });
+    const discovered = await restarted.discoverSubscriptions();
+    assert.equal(discovered.winner, null);
+    assert.ok(discovered.errors.some((entry) => entry.category === 'subscription-snapshot-unavailable'));
+    await assert.rejects(() => restarted.writeSubscriptions([subscription('stripped')]), { code: 'subscription_discovery_incomplete' });
+  } finally {
+    root.cleanup();
+  }
+});
+
 test('a crash after reserving a subscription snapshot can publish the same edit on restart', async () => {
   const root = makeRoot();
   try {
@@ -890,7 +986,7 @@ test('a crash after reserving a subscription snapshot can publish the same edit 
     const ledger = JSON.parse(await fs.promises.readFile(ledgerPath, 'utf8'));
     ledger.pendingSubscriptionCounter = ledger.subscriptionCounter;
     ledger.pendingSubscriptionDocument = {
-      schemaVersion: 1, kind: 'subscriptions', writerId: 'writer-a',
+      schemaVersion: 2, kind: 'subscriptions', writerId: 'writer-a',
       revision: { counter: ledger.subscriptionCounter, writerId: 'writer-a' },
       updatedAt: '2026-09-06T10:21:00.000Z', subscriptions: [subscription('new')]
     };
@@ -1193,4 +1289,207 @@ test('an unchanged device is republished when its cloud file disappears or becom
   } finally {
     fixture.cleanup();
   }
+});
+
+test('iCloud device write and read preserve the normalized multi-account signal', async () => {
+  const root = makeRoot();
+  const writer = storeFor(root.root, 'multi-writer');
+  const reader = storeFor(root.root, 'multi-reader');
+  try {
+    fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+    const record = device('multi-device');
+    record.limits = { multiAccountProviders: ['deepseek', 'unknown', 'deepseek'], providers: [] };
+    await writer.writeDevice(record);
+    const discovered = await reader.discoverDevices();
+    assert.deepEqual(discovered.records[0].limits.multiAccountProviders, ['deepseek']);
+  } finally {
+    await writer.close();
+    await reader.close();
+    root.cleanup();
+  }
+});
+
+test('iCloud selected range pages are bound to the visible device revision', async (t) => {
+  const root = makeRoot();
+  t.after(root.cleanup);
+  fs.mkdirSync(path.join(root.root, 'CloudDocs'), { recursive: true });
+  const first = storeFor(root.root, 'writer-a');
+  const second = storeFor(root.root, 'writer-b');
+  const record = {
+    ...device('mac-a'),
+    periodWindows: { today: { key: '2026-09-06', endsAt: '2026-09-07T00:00:00.000Z' }, timeZone: 'UTC' },
+    nativeRangeWindows: { yesterday: { start: '2026-09-05', end: '2026-09-05' } },
+    nativeRanges: { yesterday: { totalTokens: 10, sessions: { 'claude:s': {
+      client: 'claude', sessionId: 's', totalTokens: 10, title: 'local only', projectLabel: 'Project'
+    } } } }
+  };
+  const firstWrite = await first.writeDevice(record);
+  await second.discoverDevices();
+  const window = record.nativeRangeWindows.yesterday;
+  assert.deepEqual(second.fixedRangeRevisions(), { 'mac-a': String(firstWrite.revision) });
+  const initial = await second.readFixedRange('mac-a', 'yesterday', window, String(firstWrite.revision));
+  assert.equal(initial.totalTokens, 10);
+  assert.equal(initial.sessions['claude:s'].title, '');
+  assert.equal(initial.projects.project.tokens, 10);
+
+  const secondWrite = await first.writeDevice({
+    ...record, nativeRanges: { yesterday: { totalTokens: 20, sessions: {} } }
+  });
+  assert.ok(secondWrite.revision > firstWrite.revision);
+  assert.equal((await second.readFixedRange('mac-a', 'yesterday', window, String(firstWrite.revision))).totalTokens, 10);
+  await second.discoverDevices();
+  assert.equal(await second.readFixedRange('mac-a', 'yesterday', window, String(firstWrite.revision)), null);
+  assert.equal((await second.readFixedRange('mac-a', 'yesterday', window, String(secondWrite.revision))).totalTokens, 20);
+  await second.deleteDevice('mac-a');
+  assert.equal(await second.readFixedRange('mac-a', 'yesterday', window, String(secondWrite.revision)), null);
+  assert.deepEqual(second.fixedRangeRevisions(), {});
+});
+
+test('iCloud migrates legacy ranges and reuses unchanged pages across revisions and restarts', async (t) => {
+  const fixture = makeRoot();
+  t.after(fixture.cleanup);
+  const cloudDocsRoot = path.join(fixture.root, 'CloudDocs');
+  fs.mkdirSync(cloudDocsRoot);
+  const makeRecord = tokens => ({
+    ...device('mac-a', tokens),
+    periodWindows: { today: { key: '2026-09-06', endsAt: '2026-09-07T00:00:00.000Z' }, timeZone: 'UTC' },
+    nativeRangeWindows: {
+      yesterday: { start: '2026-09-05', end: '2026-09-05' },
+      last7: { start: '2026-08-31', end: '2026-09-06' }
+    },
+    nativeRanges: {
+      yesterday: { totalTokens: 10, sessions: { 'codex:past': { client: 'codex', sessionId: 'past', totalTokens: 10 } } },
+      last7: { totalTokens: tokens + 10, sessions: { 'codex:live': { client: 'codex', sessionId: 'live', totalTokens: tokens } } }
+    }
+  });
+  const first = storeFor(fixture.root, 'writer');
+  const { nativeRanges, nativeRangeWindows, ...record } = makeRecord(1);
+  const legacy = await first.writeDevice(record);
+  const { devicesRoot, fixedRangesRoot } = first.paths();
+  const filename = deviceFilenameForId(record.deviceId);
+  const target = path.join(devicesRoot, filename);
+  const indexPath = revision => path.join(fixedRangesRoot, `${filename.slice(0, -5)}-${revision}-index.json`);
+  const contentPath = hash => path.join(fixedRangesRoot, `${filename.slice(0, -5)}-sha256-${hash}.json`);
+  const indexFor = revision => JSON.parse(fs.readFileSync(indexPath(revision), 'utf8'));
+  const legacyDoc = JSON.parse(fs.readFileSync(target, 'utf8'));
+  const { ranges, pages } = encodeFixedRangeSnapshot({ nativeRanges, nativeRangeWindows }, { maxPageBytes: FIXED_RANGE_PAGE_BYTES });
+  fs.mkdirSync(fixedRangesRoot, { recursive: true });
+  const bound = { deviceId: record.deviceId, revision: legacy.revision };
+  fs.writeFileSync(indexPath(legacy.revision), JSON.stringify({ ...bound, ranges, totalPages: pages.length }));
+  for (const [i, rows] of pages.entries()) {
+    fs.writeFileSync(path.join(fixedRangesRoot, `${filename.slice(0, -5)}-${legacy.revision}-${i}.json`), JSON.stringify({ ...bound, rows }));
+  }
+  fs.writeFileSync(target, JSON.stringify({ ...legacyDoc, fixedRanges: true }));
+  await first.close();
+
+  const reader = storeFor(fixture.root, 'reader');
+  t.after(() => reader.close());
+  await reader.discoverDevices();
+  const readLast7 = revision => reader.readFixedRange(record.deviceId, 'last7', nativeRangeWindows.last7, String(revision));
+  assert.equal((await readLast7(legacy.revision)).totalTokens, 11);
+
+  const writer = storeFor(fixture.root, 'writer');
+  const migrated = await writer.writeDevice(makeRecord(2));
+  const migratedIndex = indexFor(migrated.revision);
+  const migratedDoc = JSON.parse(fs.readFileSync(target, 'utf8'));
+  assert.equal(migratedDoc.schemaVersion, legacyDoc.schemaVersion);
+  assert.equal(migratedDoc.fixedRanges, 'content-v1');
+  assert.equal(fs.existsSync(indexPath(legacy.revision)), true);
+  const unchangedPath = contentPath(migratedIndex.pageHashes[0]);
+  const unchangedStat = fs.statSync(unchangedPath);
+  await writer.close();
+
+  const restarted = storeFor(fixture.root, 'writer');
+  t.after(() => restarted.close());
+  const changed = await restarted.writeDevice(makeRecord(3));
+  const changedIndex = indexFor(changed.revision);
+  assert.equal(changedIndex.pageHashes[0], migratedIndex.pageHashes[0]);
+  assert.notEqual(changedIndex.pageHashes[1], migratedIndex.pageHashes[1]);
+  assert.equal(fs.statSync(unchangedPath).ino, unchangedStat.ino);
+  assert.equal(fs.statSync(unchangedPath).mtimeMs, unchangedStat.mtimeMs);
+  assert.equal(fs.existsSync(indexPath(legacy.revision)), false);
+  assert.equal(fs.existsSync(contentPath(migratedIndex.pageHashes[1])), true, 'previous revision remains readable');
+
+  await reader.discoverDevices();
+  const changedPath = contentPath(changedIndex.pageHashes[1]);
+  const changedPage = fs.readFileSync(changedPath);
+  fs.renameSync(changedPath, `${changedPath}.waiting`);
+  assert.equal(await readLast7(changed.revision), null);
+  fs.writeFileSync(changedPath, fs.readFileSync(contentPath(migratedIndex.pageHashes[1])));
+  assert.equal(await readLast7(changed.revision), null, 'different content under the correct filename is rejected');
+  fs.writeFileSync(changedPath, changedPage);
+  assert.equal((await readLast7(changed.revision)).totalTokens, 13);
+
+  // Keep shared pages when the previous manifest is temporarily unavailable.
+  fs.unlinkSync(indexPath(changed.revision));
+  const next = await restarted.writeDevice(makeRecord(4));
+  assert.equal(fs.existsSync(changedPath), true);
+  assert.equal(fs.existsSync(unchangedPath), true);
+  await restarted.writeDevice(makeRecord(5));
+  assert.equal(fs.existsSync(indexPath(next.revision)), true);
+  assert.equal(fs.existsSync(changedPath), false);
+  assert.equal(fs.existsSync(unchangedPath), true);
+});
+
+test('an interrupted iCloud range publication leaves the previous device revision readable', async (t) => {
+  const root = makeRoot();
+  t.after(root.cleanup);
+  const cloudDocsRoot = path.join(root.root, 'CloudDocs');
+  fs.mkdirSync(cloudDocsRoot, { recursive: true });
+  let rejectDeviceWrite = false;
+  let rejectRangeIndex = false;
+  const first = createIcloudSyncStore({
+    platform: 'darwin', home: root.root, cloudDocsRoot, writerId: 'writer-a',
+    fsApi: {
+      ...fs.promises,
+      rename(from, to) {
+        if (rejectRangeIndex && to.endsWith('-index.json')) throw new Error('range index write interrupted');
+        if (rejectDeviceWrite && path.dirname(to).endsWith(path.sep + 'devices')) throw new Error('device write interrupted');
+        return fs.promises.rename(from, to);
+      }
+    }
+  });
+  const second = storeFor(root.root, 'writer-b');
+  const makeRecord = totalTokens => ({
+    ...device('mac-a'),
+    periodWindows: { today: { key: '2026-09-06', endsAt: '2026-09-07T00:00:00.000Z' }, timeZone: 'UTC' },
+    nativeRangeWindows: { yesterday: { start: '2026-09-05', end: '2026-09-05' } },
+    nativeRanges: { yesterday: { totalTokens, sessions: { 'claude:s': {
+      client: 'claude', sessionId: 's', totalTokens, projectLabel: 'Project'
+    } } } }
+  });
+  const rangeFiles = () => fs.readdirSync(path.join(cloudDocsRoot, 'Token Monitor', 'sync-v1', 'fixed-ranges')).sort();
+  const indexes = () => rangeFiles().filter(name => name.endsWith('-index.json'));
+  rejectRangeIndex = true;
+  const partial = await first.writeDevice(makeRecord(5));
+  assert.equal(partial.fixedRanges, false);
+  assert.deepEqual(indexes(), []);
+  const [orphan] = rangeFiles();
+  assert.match(orphan, /-sha256-/);
+  rejectRangeIndex = false;
+
+  const record = makeRecord(10);
+  const written = await first.writeDevice(record);
+  const revision = String(written.revision);
+  const range = record.nativeRangeWindows.yesterday;
+  await second.discoverDevices();
+  const publishedFiles = rangeFiles();
+  const publishedIndexes = indexes();
+  assert.ok(!publishedFiles.includes(orphan));
+  rejectDeviceWrite = true;
+  await assert.rejects(first.writeDevice(makeRecord(20)), /device write interrupted/);
+  assert.deepEqual(indexes(), publishedIndexes);
+  assert.ok(publishedFiles.every(file => rangeFiles().includes(file)));
+  const failedPage = rangeFiles().find(file => !publishedFiles.includes(file));
+  assert.match(failedPage, /-sha256-/);
+  assert.deepEqual(second.fixedRangeRevisions(), { 'mac-a': revision });
+  const retained = await second.readFixedRange('mac-a', 'yesterday', range, revision);
+  assert.equal(retained.totalTokens, 10);
+  assert.equal(retained.sessions['claude:s'].totalTokens, 10);
+  assert.equal(retained.projects.project.tokens, 10);
+  rejectDeviceWrite = false;
+  const retried = await first.writeDevice(makeRecord(30));
+  assert.ok(!rangeFiles().includes(failedPage));
+  await second.discoverDevices();
+  assert.equal((await second.readFixedRange('mac-a', 'yesterday', range, String(retried.revision))).totalTokens, 30);
 });

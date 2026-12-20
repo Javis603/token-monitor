@@ -159,7 +159,7 @@ test('MiMo sends the shared agent on the wire', async () => {
       mimoManagedAccounts: [{
         id: 'mimo-probe',
         accountKey: 'sha256:mimo-probe',
-        cookieHeader: 'userId=1; api-platform_serviceToken=probe',
+        cookieHeader: 'userId=1; mimo-mi-st_serviceToken=probe',
         enabled: true
       }]
     },

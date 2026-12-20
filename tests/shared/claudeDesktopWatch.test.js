@@ -5,11 +5,23 @@ const test = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const chokidar = require('chokidar');
+const chokidar = require('../../src/shared/fileWatcher');
 const { openWatch, watchIgnoreMatcher } = require('../../src/shared/collector');
 const { installSourceEnvGuard } = require('../helpers/sourceEnv');
 
 installSourceEnvGuard(test);
+
+function openTestWatch(chokidarModule, config) {
+  if (config.usePolling !== true) return openWatch(chokidarModule, config);
+  const prior = process.env.CHOKIDAR_INTERVAL;
+  process.env.CHOKIDAR_INTERVAL = '50';
+  try {
+    return openWatch(chokidarModule, config);
+  } finally {
+    if (prior === undefined) delete process.env.CHOKIDAR_INTERVAL;
+    else process.env.CHOKIDAR_INTERVAL = prior;
+  }
+}
 
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-desktop-watch-'));
@@ -44,6 +56,11 @@ test('Desktop pruning keeps dynamic ancestors and transcript removal without fol
     'new-account/new-session/.claude/transcripts', 'account/session/.claude/projects/a/deleted.jsonl']) {
     assert.equal(ignored(path.join(f.root, relative)), false, relative);
   }
+  const archive = path.join(f.lane, 'archived.jsonl.zst');
+  fs.writeFileSync(archive, 'fixture');
+  assert.equal(ignored(archive), false);
+  fs.unlinkSync(archive);
+  assert.equal(ignored(archive), false);
   // A recursive source on the same root retains the source-policy union.
   const overlap = watchIgnoreMatcher('claude,codex', { ...f.options, customScanPaths: { codex: [f.root] } });
   const file = path.join(f.lane, 'log.txt'); fs.writeFileSync(file, 'fixture');
@@ -146,8 +163,9 @@ for (const usePolling of [false, true]) {
       if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('Windows symlink privilege unavailable');
       throw error;
     }
-    const watcher = openWatch(chokidar, { ...f.options, clients: 'claude', dirs: [f.root], usePolling });
+    const watcher = openTestWatch(chokidar, { ...f.options, clients: 'claude', dirs: [f.root], usePolling });
     f.watcher = watcher;
+    if (usePolling) assert.equal(watcher.options.interval, 50, 'the test polling interval override must reach chokidar');
     await new Promise((resolve, reject) => { watcher.once('ready', resolve); watcher.once('error', reject); });
     await awaitWatcherLive(watcher, f.lane);
     // Windows native fs.watch watches the file link's parent, not its external
@@ -179,8 +197,9 @@ for (const usePolling of [false, true]) {
     const f = fixture(t);
     const dependencies = path.join(f.root, 'runtime/node_modules/pkg/dist');
     fs.mkdirSync(dependencies, { recursive: true });
-    const watcher = openWatch(chokidar, { ...f.options, clients: 'claude', dirs: [f.root], usePolling });
+    const watcher = openTestWatch(chokidar, { ...f.options, clients: 'claude', dirs: [f.root], usePolling });
     f.watcher = watcher;
+    if (usePolling) assert.equal(watcher.options.interval, 50, 'the test polling interval override must reach chokidar');
     const events = [];
     watcher.on('all', (_event, file) => events.push(file));
     await new Promise((resolve, reject) => { watcher.once('ready', resolve); watcher.once('error', reject); });
@@ -192,7 +211,9 @@ for (const usePolling of [false, true]) {
     await waitForEvent(watcher, fresh, () => fs.appendFileSync(fresh, '{}\n'));
     fs.mkdirSync(path.join(dependencies, 'new'), { recursive: true });
     fs.writeFileSync(path.join(dependencies, 'new/unrelated.jsonl'), '{}\n');
-    await new Promise(resolve => setTimeout(resolve, usePolling ? 2500 : 1000));
+    // One polling cycle plus awaitWriteFinish costs at most about
+    // 50 + 500 + 200 ms; 2 s leaves margin for a loaded runner.
+    await new Promise(resolve => setTimeout(resolve, 2000));
     assert.equal(events.some(file => file.includes(`${path.sep}node_modules${path.sep}`)), false);
     assert.equal(Object.keys(watcher.getWatched()).some(dir => dir.includes(`${path.sep}node_modules`)), false);
     await waitForEvent(watcher, fresh, () => { if (fs.existsSync(fresh)) fs.unlinkSync(fresh); });

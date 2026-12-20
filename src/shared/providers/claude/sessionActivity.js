@@ -8,15 +8,19 @@ const { readLinuxPidDomain, readLinuxProcessStarts } = require('./linuxProcessId
 const { resolveClaudeConfigDir, claudeSessionRoots } = require('./paths');
 const { claudeProbeDir, isClaudeProbeCwd } = require('./probe');
 const { isSafeSessionId } = require('../../sessionFiles');
-const { readT3Activity } = require('../../t3SessionActivity');
-const { readT3SessionMeta } = require('../../t3SessionMetadata');
+const { readT3Activity } = require('../../t3/sessionActivity');
+const { readT3SessionMeta } = require('../../t3/sessionMetadata');
 const { readSessionTitle } = require('./sessionMetadata');
 const { isArchivedSession } = require('../../sessionLive');
 
-const { hasKnownSession, nativeSessionsForPeriod, activityEntries, rememberProjection, compactActivity } = require('../../sessionActivityProjection');
+const { hasKnownSession, projectNativeActivitySessions, activityEntries, rememberProjection, compactActivity } = require('../../sessionActivityProjection');
 
 const RENEW_INTERVAL_MS = 10_000;
 const MAX_RECORD_BYTES = 64 * 1024;
+// Activity refreshes run every few seconds per live session, so a fresh record
+// buffer per read turned into a steady allocator stream with no live owner.
+// Reads are synchronous and the parsed record never retains the buffer.
+const RECORD_BUFFER = Buffer.alloc(MAX_RECORD_BYTES + 1);
 
 function readRegistryRecord(file) {
   let fd;
@@ -24,7 +28,7 @@ function readRegistryRecord(file) {
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) return null;
-    const buffer = Buffer.alloc(MAX_RECORD_BYTES + 1);
+    const buffer = RECORD_BUFFER;
     const bytes = fs.readSync(fd, buffer, 0, buffer.length, 0);
     return bytes <= MAX_RECORD_BYTES ? JSON.parse(buffer.toString('utf8', 0, bytes)) : null;
   } finally {
@@ -138,22 +142,10 @@ function projectSessionActivity(summary, readings, now = Date.now(), nativeSessi
     next ||= { ...summary, updatedAt: new Date(now).toISOString() };
     next[name] = { ...summary[name], sessionActivity: sessions };
   }
-  if (nativeSessions) {
-    const oldNative = summary.nativeSessions || {};
-    const claudeOnly = (view) => Object.fromEntries(Object.entries(view || {}).filter(([, session]) => session.client === 'claude'));
-    const withoutClock = (view) => JSON.stringify(view, (key, value) => key === 'observedAt' ? undefined : value);
-    const byPeriod = Object.fromEntries(['today', 'month', 'allTime'].map((name) =>
-      [name, nativeSessionsForPeriod(summary, 'claude', nativeSessions, name)]));
-    const changed = ['today', 'month', 'allTime'].some((name) => withoutClock(claudeOnly(oldNative[name])) !== withoutClock(byPeriod[name]));
-    const renew = Object.values(claudeOnly(oldNative.today)).some((session) => now - Date.parse(session.liveActivity?.observedAt) >= RENEW_INTERVAL_MS);
-    if (changed || renew) {
-      next ||= { ...summary, updatedAt: new Date(now).toISOString() };
-      next.nativeSessions = { ...oldNative };
-      for (const name of ['today', 'month', 'allTime']) {
-        const existing = Object.fromEntries(Object.entries(oldNative[name] || {}).filter(([, session]) => session.client !== 'claude'));
-        next.nativeSessions[name] = { ...existing, ...byPeriod[name] };
-      }
-    }
+  const nativeView = nativeSessions && projectNativeActivitySessions(summary, 'claude', nativeSessions, now, RENEW_INTERVAL_MS);
+  if (nativeView) {
+    next ||= { ...summary, updatedAt: new Date(now).toISOString() };
+    next.nativeSessions = nativeView;
   }
   rememberProjection(summary, next, observations);
   return next;

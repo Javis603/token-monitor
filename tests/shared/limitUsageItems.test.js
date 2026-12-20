@@ -1,9 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const {
   hiddenUsageItemSet,
@@ -88,9 +88,15 @@ test('a hidden window the payload no longer draws is still named', () => {
   assert.equal(usageItemFallbackLabel('codex', 'credits'), 'Balance', 'fixed items keep the card\'s English name');
 });
 
-test('main stores the setting normalized and pushes it to the dock', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  assert.match(main, /limitProviderHiddenItems: \{\},/);
-  assert.match(main, /merged\.limitProviderHiddenItems = normalizeLimitProviderHiddenItems\(merged\.limitProviderHiddenItems\);/);
-  assert.match(main, /limitProviderHiddenItems: normalizeLimitProviderHiddenItems\(patch\.limitProviderHiddenItems \?\? settings\.limitProviderHiddenItems\)/);
+test('saved and edited hidden items filter only the selected provider windows', () => {
+  const defaults = desktopSettings();
+  assert.deepEqual(defaults.limitProviderHiddenItems, {});
+  const { preferences } = readViewPreferences({
+    limitProviderHiddenItems: { Codex: [weeklyKey, weeklyKey, 'unknown'] }
+  }, defaults);
+  assert.deepEqual(preferences.limitProviderHiddenItems, { codex: [weeklyKey] });
+  const updated = normalizeViewPatch({ limitProviderHiddenItems: { Claude: [weeklyKey, 'bad'] } }, preferences);
+  assert.deepEqual(updated.limitProviderHiddenItems, { claude: [weeklyKey] });
+  assert.equal(isLimitWindowHidden(updated.limitProviderHiddenItems, 'claude', weekly), true);
+  assert.equal(isLimitWindowHidden(updated.limitProviderHiddenItems, 'codex', weekly), false);
 });

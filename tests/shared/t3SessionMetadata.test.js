@@ -5,11 +5,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { readT3SessionMeta } = require('../../src/shared/t3SessionMetadata');
+const { readT3SessionMeta } = require('../../src/shared/t3/sessionMetadata');
 const claude = require('../../src/shared/providers/claude/sessionMetadata');
 const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
 const { sessionActivityState } = require('../../src/shared/sessionLive');
 const { collectUsageOnce, localTodayKey, startCollector } = require('../../src/shared/collector');
+const { withTransaction } = require('../helpers/sqliteFixture');
 let sqlite;
 try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
 const maybe = sqlite ? test : test.skip;
@@ -27,24 +28,24 @@ function store(t) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'statev2.sqlite');
   db = new sqlite.DatabaseSync(file);
-  db.exec(`
+  withTransaction(db, () => db.exec(`
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, updated_at TEXT);
     CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, driver TEXT, provider TEXT, provider_session_id TEXT, payload_json TEXT);
     CREATE TABLE projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT);
     CREATE TABLE provider_session_runtime (thread_id TEXT PRIMARY KEY, provider_name TEXT, resume_cursor_json TEXT);
-  `);
-  const v2 = (appId, nativeId, title, driver = 'claudeAgent', deleted = null) => {
+  `));
+  const v2 = (appId, nativeId, title, driver = 'claudeAgent', deleted = null) => withTransaction(db, () => {
     db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?)').run(appId, title, deleted, '2026-10-04T00:00:00Z');
     db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?)').run(
       appId, driver, `custom-${driver}`, 'shared-provider-session', JSON.stringify({ nativeThreadRef: { driver, nativeId } })
     );
-  };
-  const legacy = (appId, nativeId, title, driver = 'claudeAgent') => {
+  });
+  const legacy = (appId, nativeId, title, driver = 'claudeAgent') => withTransaction(db, () => {
     db.prepare('INSERT INTO projection_threads VALUES (?, ?, NULL)').run(appId, title);
     db.prepare('INSERT INTO provider_session_runtime VALUES (?, ?, ?)').run(
       appId, driver, JSON.stringify({ threadId: appId, resume: nativeId })
     );
-  };
+  });
   const read = (ids) => readT3SessionMeta(ids, { driver: 'claudeAgent', homeDir: home, env: {}, sqlite });
   return { home, db, file, v2, legacy, read };
 }
@@ -490,6 +491,7 @@ for (const removal of ['tombstone', 'placeholder']) {
           assert.equal(current.totalTokens, initial[period].totalTokens);
           assert.equal(current.costUsd, initial[period].costUsd);
         }
+        await handle.whenIdle();
         const saved = JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
         for (const id of ids) assert.equal(saved.t3Titles[`claude:${id}`], null);
       }
@@ -551,4 +553,31 @@ maybe('missing T3 stores skip candidate expansion and failed stores do not inval
   assert.equal(readT3SessionMeta(['native'], {
     driver: 'claudeAgent', t3DbPaths: [absent, file], sqlite, invalidatedSessionIds
   }).get('native').title, 'Confirmed title');
+});
+
+maybe('a T3 title that wins over a Desktop fallback survives a later T3 read miss', (t) => {
+  const { home, v2 } = store(t);
+  const projects = path.join(home, '.claude', 'projects', 'test-project');
+  fs.mkdirSync(projects, { recursive: true });
+  fs.writeFileSync(path.join(projects, 'both.jsonl'), `${JSON.stringify({ type: 'user', message: { content: 'hi' } })}\n`);
+  const desktopStore = path.join(home, 'Library', 'Application Support', 'Claude', 'claude-code-sessions', 'account', 'org');
+  fs.mkdirSync(desktopStore, { recursive: true });
+  fs.writeFileSync(path.join(desktopStore, 'local_a.json'), JSON.stringify({ cliSessionId: 'both', title: 'Desktop title' }));
+  v2('app', 'both', 'T3 title');
+  // Each collection starts with fresh metadata and only the anchored ledger, as the collector does.
+  const ledger = { t3Titles: {}, catalogTitleSources: {} };
+  const resolve = (sqliteMod) => {
+    const result = claude.resolveSessionMetadata(new Set(['both']), {
+      home, now: new Date('2026-10-04T00:00:01Z'), metadata: new Map(),
+      deps: { scopedHome: true, claudeMetadataDeps: { sqlite: sqliteMod, cache: new Map() }, ...ledger },
+      fileSessionMetadata: (_id, _file, meta) => ({ ...meta })
+    });
+    const meta = result.get('both');
+    ledger.t3Titles = { 'claude:both': meta.t3Title || meta.catalogTitle };
+    if (meta.catalogTitleSource) ledger.catalogTitleSources = { 'claude:both': meta.catalogTitleSource };
+    return meta.title;
+  };
+
+  assert.equal(resolve(sqlite), 'T3 title');
+  assert.equal(resolve(null), 'T3 title');
 });

@@ -15,7 +15,8 @@ const TOKSCALE_CLIENT_ALIASES = new Map([
   ['micode-desktop', 'mimo'],
   ['kilocode', 'kilo'],
   ['devin-cli', 'devin'],
-  ['devin-desktop', 'devin']
+  ['devin-desktop', 'devin'],
+  ['vibe', 'mistral']
 ]);
 
 // Canonical Token Monitor identity for client ids emitted by Tokscale. Keep
@@ -27,16 +28,46 @@ function normalizeTokscaleClientName(value) {
   return TOKSCALE_CLIENT_ALIASES.get(raw) || raw;
 }
 
+// Released Antigravity scans used these route IDs before Tokscale 4.24.
+const ANTIGRAVITY_MODEL_ALIASES = new Map([
+  ['gemini-flash-worker-agy', 'gemini-4-hydrogen'],
+  ['gemini-pro-orchestrator-neon', 'gemini-4-neon'],
+  ['gemini-pro-orchestrator-g1-pro', 'gemini-4-argon'],
+  ['gemini-pro-orchestrator-argon', 'gemini-4-argon'],
+  ['gemini-pro-orchestrator', 'gemini-4-carbon'],
+  ['model_placeholder_m669', 'gemini-4-hydrogen'],
+  ['model_placeholder_m537', 'gemini-4-neon'],
+  ['model_placeholder_m668', 'gemini-4-argon'],
+  ['model_placeholder_m681', 'gemini-4-argon'],
+  ['model_placeholder_m667', 'gemini-4-carbon'],
+  ['model_placeholder_m532', 'gemini-4-neon'],
+  ['model_placeholder_m533', 'gemini-4-neon'],
+  ['model_placeholder_m534', 'gemini-4-neon'],
+  ['model_placeholder_m535', 'gemini-4-neon'],
+  ['model_placeholder_m525', 'gemini-4-hydrogen'],
+  ['model_placeholder_m526', 'gemini-4-hydrogen'],
+  ['model_placeholder_m527', 'gemini-4-hydrogen'],
+  ['model_placeholder_m528', 'gemini-4-hydrogen'],
+  ['model_placeholder_m427', 'gemini-4-carbon'],
+  ['model_placeholder_m437', 'gemini-4-carbon'],
+  ['model_placeholder_m438', 'gemini-4-carbon'],
+  ['model_placeholder_m417', 'gemini-4-argon'],
+  ['model_placeholder_m418', 'gemini-4-argon'],
+  ['model_placeholder_m419', 'gemini-4-argon']
+]);
+
 function normalizeTokscaleModelNameForClient(value, client) {
   const model = String(value ?? '').trim();
-  if (normalizeTokscaleClientName(client) === 'cursor' && /^(?:auto|default)$/i.test(model)) {
+  const clientId = normalizeTokscaleClientName(client);
+  if (clientId === 'antigravity') return ANTIGRAVITY_MODEL_ALIASES.get(model.toLowerCase()) || model;
+  if (clientId === 'cursor' && /^(?:auto|default)$/i.test(model)) {
     return 'cursor-auto';
   }
   return model;
 }
 
 // A graph/day component summary is keyed by the source model labels. Its
-// per-model buckets can follow a Cursor rename only if no other client shares
+// per-model buckets can follow a client-specific rename only if no other client shares
 // the old label; otherwise the aggregate has no client split to recover.
 function normalizeTokscaleModelComponentSummary(summary, rows) {
   if (!summary?.perModel) return summary;
@@ -100,7 +131,8 @@ function normalizeTimeMetrics(value) {
 // carries that fix. On an older pin, whose `output` is already
 // reasoning-inclusive, folding reasoning back in here counts it twice.
 // Grok, Tencent Buddy and Cherry Studio chat ledgers also emit independent reasoning.
-const TOKSCALE_DISJOINT_REASONING_CLIENTS = new Set([REASONIX_CLIENT, 'antigravity', 'codex', 'droid', 'dsh', 'grok', 'zcode', 'opencode', 'muse', 'codebuddy', 'workbuddy', 'cherrystudio', 'hermes', 'deeptutor', 'deeptutor-estimated']);
+// Gemini CLI `thoughts` are a separate additive bucket; `output` is candidates only.
+const TOKSCALE_DISJOINT_REASONING_CLIENTS = new Set([REASONIX_CLIENT, 'antigravity', 'codex', 'droid', 'dsh', 'grok', 'gemini', 'zcode', 'opencode', 'muse', 'codebuddy', 'workbuddy', 'cherrystudio', 'hermes', 'jcode', 'junie', 'qoder', 'qodercn', 'mistral', 'deeptutor', 'deeptutor-estimated']);
 
 function hasDisjointReasoning(client) {
   return TOKSCALE_DISJOINT_REASONING_CLIENTS.has(normalizeTokscaleClientName(client));
@@ -387,6 +419,23 @@ function activeTimeTotal(days) {
   return (Array.isArray(days) ? days : []).reduce((sum, day) => sum + num(day.activeTimeMs), 0);
 }
 
+// Full-history daily totals stay intentionally compact: they carry exactly what
+// an all-time active-day count and a future year heatmap need, without repeating
+// the per-client/per-model maps retained in the rolling `daily` tier.
+function compactDailyTotals(days) {
+  const byDate = new Map();
+  for (const day of (Array.isArray(days) ? days : [])) {
+    const date = String(day?.date || '').slice(0, 10);
+    if (!date) continue;
+    const current = byDate.get(date) || { date, tokens: 0, cost: 0, activeTimeMs: 0 };
+    current.tokens += num(day.tokens);
+    current.cost += num(day.cost);
+    current.activeTimeMs += num(day.activeTimeMs);
+    byDate.set(date, current);
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
 function monthlyRollup(days) {
   const byMonth = new Map();
   for (const d of (Array.isArray(days) ? days : [])) {
@@ -438,6 +487,7 @@ function normalizeHistory(graphData, options = {}) {
   const full = (graphData && Array.isArray(graphData.contributions) ? graphData.contributions : [])
     .slice()
     .sort((a, b) => a.date.localeCompare(b.date));
+  const dailyTotals = compactDailyTotals(full);
 
   const daily = rollingDailyWindow(full, todayKey, capDays).map((d) => ({ ...d }));
   computeIntensities(daily);
@@ -447,17 +497,18 @@ function normalizeHistory(graphData, options = {}) {
   const totalCost = full.reduce((s, d) => s + num(d.cost), 0);
   const unpricedTokens = full.reduce((s, d) => s + unpricedTokensFor(d), 0);
   const messages = full.reduce((s, d) => s + num(d.messages), 0);
-  const activeDays = full.reduce((s, d) => s + (num(d.tokens) > 0 ? 1 : 0), 0);
-  const peakDayTokens = full.reduce((m, d) => Math.max(m, num(d.tokens)), 0);
-  const { currentStreak, longestStreak } = computeStreaks(full, todayKey);
+  const activeDays = dailyTotals.reduce((s, d) => s + (num(d.tokens) > 0 ? 1 : 0), 0);
+  const peakDayTokens = dailyTotals.reduce((m, d) => Math.max(m, num(d.tokens)), 0);
+  const { currentStreak, longestStreak } = computeStreaks(dailyTotals, todayKey);
   const timeMetrics = normalizeTimeMetrics(graphData?.timeMetrics);
-  const activeTimeMs = timeMetrics ? timeMetrics.totalActiveTimeMs : activeTimeTotal(full);
+  const activeTimeMs = timeMetrics ? timeMetrics.totalActiveTimeMs : activeTimeTotal(dailyTotals);
 
   return {
     daily,
+    dailyTotals,
     monthly,
     summary: {
-      totalTokens, totalCost, activeDays, currentStreak, longestStreak,
+      totalTokens, totalCost, activeDays, activeDaysComplete: true, currentStreak, longestStreak,
       ...(unpricedTokens > 0 ? { unpricedTokens } : {}),
       peakDayTokens, favoriteModel: favoriteModelOf(full), messages,
       activeTimeMs,
@@ -507,9 +558,18 @@ function mergeMonthlyMaps(histories) {
   return [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month));
 }
 
+function mergeDailyTotalMaps(histories) {
+  const days = [];
+  for (const history of histories) {
+    for (const day of history.dailyTotals) days.push(day);
+  }
+  return compactDailyTotals(days);
+}
+
 // Combine per-device histories. daily unions by date (sum + recompute intensity); monthly
-// unions by month. Lifetime totals come from the uncapped monthly tier; daily-granularity
-// stats (active days / peak / streaks) come from the merged daily window.
+// unions by month. New devices also provide compact all-time dailyTotals, which lets the
+// hub deduplicate dates exactly across devices. Mixed-version aggregates fail closed to
+// the rolling daily window instead of treating partial lifetime dates as complete.
 function mergeHistories(histories, options = {}) {
   const list = Array.isArray(histories) ? histories : [];
   const todayKey = String(options.todayKey || localDayKey()).slice(0, 10);
@@ -521,6 +581,12 @@ function mergeHistories(histories, options = {}) {
   const daily = rollingDailyWindow(mergeDailyMaps(list), todayKey, capDays);
   computeIntensities(daily);
   const monthly = mergeMonthlyMaps(list);
+  const activeDaysComplete = list.length > 0 && list.every((history) => (
+    Array.isArray(history?.dailyTotals)
+    && history?.summary?.activeDaysComplete === true
+  ));
+  const dailyTotals = activeDaysComplete ? mergeDailyTotalMaps(list) : null;
+  const dailyDerived = dailyTotals || daily;
 
   const totalTokens = monthly.reduce((s, m) => s + num(m.tokens), 0);
   const totalCost = monthly.reduce((s, m) => s + num(m.cost), 0);
@@ -529,17 +595,18 @@ function mergeHistories(histories, options = {}) {
     for (const v of Object.values(m.perClient || {})) s += num(v.messages);
     return s;
   }, 0);
-  const activeDays = daily.reduce((s, d) => s + (num(d.tokens) > 0 ? 1 : 0), 0);
-  const peakDayTokens = daily.reduce((mx, d) => Math.max(mx, num(d.tokens)), 0);
-  const { currentStreak, longestStreak } = computeStreaks(daily, todayKey);
+  const activeDays = dailyDerived.reduce((s, d) => s + (num(d.tokens) > 0 ? 1 : 0), 0);
+  const peakDayTokens = dailyDerived.reduce((mx, d) => Math.max(mx, num(d.tokens)), 0);
+  const { currentStreak, longestStreak } = computeStreaks(dailyDerived, todayKey);
   const favoriteModel = favoriteModelOf(daily);
   const activeTimeMs = activeTimeTotal(monthly.length ? monthly : daily);
 
   return {
     daily,
+    ...(dailyTotals ? { dailyTotals } : {}),
     monthly,
     summary: {
-      totalTokens, totalCost, activeDays, currentStreak, longestStreak,
+      totalTokens, totalCost, activeDays, activeDaysComplete, currentStreak, longestStreak,
       ...(unpricedTokens > 0 ? { unpricedTokens } : {}),
       peakDayTokens, favoriteModel, messages, activeTimeMs
     }
@@ -549,11 +616,17 @@ function mergeHistories(histories, options = {}) {
 // Defensively normalize arbitrary wire JSON to the { daily, monthly, summary } shape.
 function coerceHistory(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  return {
+  const history = {
     daily: Array.isArray(src.daily) ? src.daily : [],
     monthly: Array.isArray(src.monthly) ? src.monthly : [],
     summary: src.summary && typeof src.summary === 'object' ? src.summary : {}
   };
+  if (Array.isArray(src.dailyTotals)) history.dailyTotals = src.dailyTotals;
+  if (Number.isFinite(src.dailyTotalsOmitted)) history.dailyTotalsOmitted = src.dailyTotalsOmitted;
+  if (typeof src.dailyTotalsRevision === 'string' && /^[a-f0-9]{64}$/.test(src.dailyTotalsRevision)) {
+    history.dailyTotalsRevision = src.dailyTotalsRevision;
+  }
+  return history;
 }
 
 // Trim a full History to a compact, per-client-free payload for /api/stats.
@@ -626,6 +699,6 @@ module.exports = {
   hasDisjointReasoning, num, normalizeTokscaleClientName, normalizeTokscaleModelNameForClient,
   normalizeTokscaleModelComponentSummary, sumOutputTokens, sumTokens,
   parseGraphResult, computeIntensities, localDayKey, dayKeyAddDays,
-  computeStreaks, monthlyRollup, normalizeHistory, mergeHistories,
+  computeStreaks, monthlyRollup, normalizeHistory, mergeHistories, mergeDailyMaps,
   coerceHistory, historyPreview, historyRevision, deviceHistoryRevision
 };

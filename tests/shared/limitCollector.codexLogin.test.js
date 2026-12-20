@@ -280,7 +280,35 @@ test('runCodexLogin tries the next discovered command after spawn ENOENT', async
   assert.equal(result.outcome, 'success');
 });
 
-test('runCodexLogin tries the next Windows command after cmd reports it missing', async () => {
+test('runCodexLogin starts the standalone Windows CLI without invoking a missing shim', async () => {
+  const child = fakeChild();
+  const spawnCalls = [];
+  const promise = runCodexLogin(
+    { homePath: 'C:/managed/standalone-home' },
+    {
+      ...noopTimers,
+      platform: 'win32',
+      env: { PATH: 'C:\\Tools\\Codex' },
+      existsSync: () => false,
+      spawn: (command, args) => {
+        spawnCalls.push({ command, args });
+        return child;
+      }
+    }
+  );
+
+  if (spawnCalls[0].command === 'cmd.exe') {
+    child.stderr.emit('data', "'codex.cmd' 不是内部或外部命令，也不是可运行的程序或批处理文件。\n");
+    child.emit('close', 1);
+  } else {
+    child.emit('close', 0);
+  }
+
+  assert.equal((await promise).outcome, 'success');
+  assert.deepEqual(spawnCalls, [{ command: 'codex.exe', args: ['login'] }]);
+});
+
+test('runCodexLogin falls back to the Windows npm shim when the native CLI is absent', async () => {
   const firstChild = fakeChild();
   const secondChild = fakeChild();
   const spawnCalls = [];
@@ -289,8 +317,8 @@ test('runCodexLogin tries the next Windows command after cmd reports it missing'
     {
       ...noopTimers,
       platform: 'win32',
-      env: {},
-      existsSync: () => false,
+      env: { Path: '"C:\\npm tools"' },
+      existsSync: (candidate) => candidate === 'C:\\npm tools\\codex.cmd',
       spawn: (command, args) => {
         spawnCalls.push({ command, args });
         return spawnCalls.length === 1 ? firstChild : secondChild;
@@ -298,18 +326,46 @@ test('runCodexLogin tries the next Windows command after cmd reports it missing'
     }
   );
 
-  firstChild.stderr.emit('data', "'codex.cmd' is not recognized as an internal or external command.\n");
-  firstChild.emit('close', 1);
+  firstChild.emit('error', Object.assign(new Error('spawn codex.exe ENOENT'), { code: 'ENOENT' }));
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(spawnCalls.length, 2);
-  assert.equal(spawnCalls[0].command, 'cmd.exe');
-  assert.match(spawnCalls[0].args.at(-1), /codex\.cmd login/);
-  assert.equal(spawnCalls[1].command, 'codex.exe');
+  assert.deepEqual(spawnCalls[0], { command: 'codex.exe', args: ['login'] });
+  assert.equal(spawnCalls[1].command, 'cmd.exe');
+  assert.match(spawnCalls[1].args.at(-1), /codex\.cmd login/);
   secondChild.emit('close', 0);
 
   const result = await promise;
   assert.equal(result.outcome, 'success');
+});
+
+test('runCodexLogin skips the missing Windows shim when no CLI is installed', async () => {
+  const spawnCalls = [];
+  const result = await runCodexLogin(
+    { homePath: 'C:/managed/missing-cli-home' },
+    {
+      ...noopTimers,
+      platform: 'win32',
+      env: {},
+      existsSync: () => false,
+      spawn: (command) => {
+        spawnCalls.push(command);
+        if (command === 'cmd.exe') {
+          const child = fakeChild();
+          queueMicrotask(() => {
+            child.stderr.emit('data', "'codex.cmd' ����������������");
+            child.emit('close', 1);
+          });
+          return child;
+        }
+        throw Object.assign(new Error(`spawn ${command} ENOENT`), { code: 'ENOENT' });
+      }
+    }
+  );
+
+  assert.deepEqual(spawnCalls, ['codex.exe', 'codex']);
+  assert.equal(result.outcome, 'launchFailed');
+  assert.match(result.output, /ENOENT/);
 });
 
 test('runCodexLogin does not retry a normal login failure', async () => {

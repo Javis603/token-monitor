@@ -14,6 +14,8 @@ const {
   createWatcherHost,
   inProcessRequested
 } = require('../../src/shared/watcherHost');
+const { copilotExporterWatch } = require('../../src/shared/clientSources');
+const { clientsForWatchPath, watchAttributionRootsForClients, watchIgnoreMatcher } = require('../../src/shared/watchPolicy');
 
 const WATCH_HOST_ENV = 'TOKEN_MONITOR_WATCH_IN_PROCESS';
 
@@ -70,7 +72,7 @@ class FakeWorker extends EventEmitter {
 FakeWorker.instances = [];
 
 function stubChokidar() {
-  const chokidar = require('chokidar');
+  const chokidar = require('../../src/shared/fileWatcher');
   const original = chokidar.watch;
   const built = [];
   chokidar.watch = (dirs, options) => {
@@ -413,6 +415,24 @@ test('a worker error reaches the owner with its code intact', async () => {
   assert.equal(seen[0].code, 'ENOSPC');
 });
 
+// On macOS the worker can report the initial crawl complete before the native
+// stream is live. As in watcherNativeEvents.test.js, retry only a separate
+// probe. The actual creation and retirement checks below remain single writes.
+/** @param {string} root @param {string[]} seen */
+async function awaitNativeDelivery(root, seen) {
+  if (process.platform !== 'darwin') return;
+  const probe = path.join(root, 'nested', 'stream-probe.jsonl');
+  let nextWrite = 0;
+  assert.ok(await until(() => {
+    if (seen.includes(probe)) return true;
+    if (performance.now() >= nextWrite) {
+      fs.appendFileSync(probe, '{}\n');
+      nextWrite = performance.now() + 1500;
+    }
+    return false;
+  }), 'the native watcher did not deliver the probe from the active root');
+}
+
 test('a real worker delivers events and stops watching the old roots after a reconfigure', async () => {
   const rootA = tmpTree();
   const rootB = tmpTree();
@@ -426,6 +446,7 @@ test('a real worker delivers events and stops watching the old roots after a rec
   try {
     const first = coordinator.acquire({ dirs: [rootA], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => readyCount >= 1), 'worker never reported ready');
+    await awaitNativeDelivery(rootA, seen);
     fs.writeFileSync(path.join(rootA, 'nested', 'a.jsonl'), 'x');
     assert.ok(await until(() => seen.some((p) => p.endsWith('a.jsonl'))), 'no event from the worker');
 
@@ -434,6 +455,7 @@ test('a real worker delivers events and stops watching the old roots after a rec
     readyCount = 0;
     const second = coordinator.acquire({ dirs: [rootB], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => readyCount >= 1), 'worker never reported ready after reconfigure');
+    await awaitNativeDelivery(rootB, seen);
 
     // The old roots must be genuinely released, not merely filtered.
     fs.writeFileSync(path.join(rootA, 'nested', 'stale.jsonl'), 'x');
@@ -447,6 +469,60 @@ test('a real worker delivers events and stops watching the old roots after a rec
     fs.rmSync(rootB, { recursive: true, force: true });
   }
 });
+
+for (const inProcess of [false, true]) {
+  test(`a Copilot exporter discovered at startup keeps unlink attribution (${inProcess ? 'in-process' : 'child'})`, async (t) => {
+    const home = tmpTree('.claude/projects/repo');
+    const projects = path.join(home, '.claude', 'projects');
+    const dir = path.join(projects, 'repo');
+    const file = path.join(dir, 'export.jsonl');
+    const sibling = path.join(dir, 'other.jsonl');
+    const configured = path.join(dir, 'EXPORT.JSONL');
+    const previous = process.env.COPILOT_OTEL_FILE_EXPORTER_PATH;
+    process.env.COPILOT_OTEL_FILE_EXPORTER_PATH = configured;
+    t.after(() => {
+      if (previous === undefined) delete process.env.COPILOT_OTEL_FILE_EXPORTER_PATH;
+      else process.env.COPILOT_OTEL_FILE_EXPORTER_PATH = previous;
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+
+    const clients = 'claude,copilot';
+    const exporter = copilotExporterWatch(home);
+    const options = { homeDir: home, env: {}, copilotExporter: exporter };
+    const roots = watchAttributionRootsForClients(clients, { claude: [projects], copilot: [dir] }, options);
+    const ignores = Object.fromEntries(clients.split(',').map(client => [client, watchIgnoreMatcher(client, options)]));
+    // The collector seeds its independent matcher before the file exists.
+    exporter.rememberExistingAlias();
+    fs.writeFileSync(file, 'export');
+    fs.writeFileSync(sibling, 'transcript');
+    const isAlias = fs.existsSync(configured);
+
+    let ready = false;
+    const seen = [];
+    const host = createWatcherHost({ clients, dirs: [projects, dir], homeDir: home, env: {} }, {
+      onReady: () => { ready = true; },
+      onEvent(event, filePath, exporterFile) {
+        seen.push({ event, filePath, clients: clientsForWatchPath(filePath, roots, ignores, exporter, exporterFile) });
+      }
+    }, { inProcess, coordinator: createWatcherCoordinator() });
+    try {
+      assert.equal(host.kind, inProcess ? 'in-process' : 'worker');
+      assert.ok(await until(() => ready), 'watcher never reported ready');
+      assert.deepEqual(seen, [], 'initial discovery must suppress add events');
+      fs.unlinkSync(file);
+      fs.unlinkSync(sibling);
+      assert.ok(await until(() => seen.length >= 2), 'watcher did not deliver both unlinks');
+      assert.deepEqual(seen.find(entry => entry.filePath === file), {
+        event: 'unlink', filePath: file, clients: isAlias ? ['claude', 'copilot'] : ['claude']
+      });
+      assert.deepEqual(seen.find(entry => entry.filePath === sibling), {
+        event: 'unlink', filePath: sibling, clients: ['claude']
+      });
+    } finally {
+      host.close();
+    }
+  });
+}
 
 test('a reconfigure issued before the first watcher is ready still lands', async () => {
   const rootA = tmpTree();
@@ -463,6 +539,7 @@ test('a reconfigure issued before the first watcher is ready still lands', async
     first.close();
     const second = coordinator.acquire({ dirs: [rootB], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => ready >= 1), 'the latest config never became ready');
+    await awaitNativeDelivery(rootB, seen);
 
     fs.writeFileSync(path.join(rootB, 'nested', 'fresh.jsonl'), 'x');
     assert.ok(await until(() => seen.some((p) => p.endsWith('fresh.jsonl'))), 'latest roots not watched');

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const {
   USAGE_STRUCTURAL_KEYS,
@@ -16,6 +17,7 @@ const {
   usageConfigFingerprint,
   usageConfigFromSettings
 } = require('../../src/electron/runtimeConfig');
+const { collectionSchedule } = require('../../src/electron/settings/collection.mts');
 const { alibabaVariant } = require('../../src/shared/providers/alibaba/limits');
 const { clineApiKey } = require('../../src/shared/providers/cline/limits');
 
@@ -32,6 +34,11 @@ const BASE_USAGE_SETTINGS = Object.freeze({
   wslScanEnabled: true
 });
 
+test('startup Antigravity self-sync deferral is opt-in', () => {
+  assert.equal(usageConfigFromSettings({}).deferAntigravityStartupSync, false);
+  assert.equal(usageConfigFromSettings({}, { deferAntigravityStartupSync: true }).deferAntigravityStartupSync, true);
+});
+
 test('Cursor account metadata ids are trimmed, deduplicated, and bounded', () => {
   assert.deepEqual(
     normalizeCursorAccountIds([' work ', 'work', '', 'personal', 'x'.repeat(257)]),
@@ -39,19 +46,33 @@ test('Cursor account metadata ids are trimmed, deduplicated, and bounded', () =>
   );
 });
 
-function fingerprintContext(settings) {
-  const mode = settings.collectionMode;
-  return {
-    intervalMs: mode === 'smart' ? 10 * 60 * 1000 : settings.collectionIntervalMs,
-    historyIntervalMs: settings.historyIntervalMs,
-    watchEnabled: mode !== 'interval',
-    watchTriggersCollection: mode === 'live',
-    intervalRequiresActivity: mode === 'smart'
-  };
-}
+test('WSL scanning defaults off and preserves explicit saved choices', () => {
+  assert.equal(usageConfigFromSettings({}).wslScanEnabled, false);
+  assert.equal(usageConfigFromSettings({ wslScanEnabled: false }).wslScanEnabled, false);
+  assert.equal(usageConfigFromSettings({ wslScanEnabled: true }).wslScanEnabled, true);
+});
+
+test('the headless agent defaults WSL scanning off and honors env and CLI opt-in', () => {
+  const agent = fs.readFileSync(path.resolve(__dirname, '../../src/agent/agent.js'), 'utf8');
+  const declaration = agent.match(/^const wslScanEnabled = .+;$/m)?.[0];
+  assert.ok(declaration, 'agent entry point must resolve the WSL usage option');
+  const { parseArgs } = require('../../src/shared/config');
+  const { parseBoolean } = require('../../src/shared/limits/providerHelpers');
+  const resolve = (argv, env = {}, preferences = {}) => vm.runInNewContext(`${declaration}\nwslScanEnabled`, {
+    args: parseArgs(argv), process: { env }, preferences, parseBoolean
+  });
+  assert.equal(resolve([]), false);
+  assert.equal(resolve([], {}, { wslScan: true }), true);
+  assert.equal(resolve([], { TOKEN_MONITOR_WSL_SCAN: '0' }, { wslScan: true }), false);
+  assert.equal(resolve([], { TOKEN_MONITOR_WSL_SCAN: '1' }), true);
+  assert.equal(resolve(['--wslScan=true'], { TOKEN_MONITOR_WSL_SCAN: '0' }), true);
+  assert.equal(resolve(['--wslScan=false'], { TOKEN_MONITOR_WSL_SCAN: '1' }), false);
+});
 
 function fingerprintForSettings(settings) {
-  return usageConfigFingerprint(usageConfigFromSettings(settings, fingerprintContext(settings)));
+  return usageConfigFingerprint(usageConfigFromSettings(settings, {
+    ...collectionSchedule(settings), historyIntervalMs: settings.historyIntervalMs
+  }));
 }
 
 test('all-time dates are normalized before entering the usage runtime', () => {
@@ -108,13 +129,13 @@ test('usage config fingerprint dedupes raw settings with the same effective runt
     historyEnabled: true,
     sessionUsageArchiveEnabled: true,
     projectsEnabled: true,
-    wslScanEnabled: true
+    wslScanEnabled: false
   }, smartContext);
 
   assert.equal(
     usageConfigFingerprint(omittedDefaults),
     usageConfigFingerprint(explicitDefaults),
-    'smart mode ignores raw intervals and explicit true defaults'
+    'smart mode ignores raw intervals and explicit defaults'
   );
   assert.notEqual(
     usageConfigFingerprint(explicitDefaults),
@@ -129,8 +150,8 @@ test('every usage structural setting maps to an effective fingerprint change', (
     customScanPaths: { customScanPaths: { claude: [path.resolve('tmp', 'claude-sessions')] } },
     allTimeSince: { allTimeSince: '2025-01-01' },
     collectionIntervalMs: {
-      previous: { collectionMode: 'fixed' },
-      next: { collectionMode: 'fixed', collectionIntervalMs: 15 * 60 * 1000 }
+      previous: { collectionMode: 'interval' },
+      next: { collectionMode: 'interval', collectionIntervalMs: 15 * 60 * 1000 }
     },
     collectionMode: { collectionMode: 'live' },
     historyEnabled: { historyEnabled: false },
@@ -176,9 +197,22 @@ test('diagnostic configuration projects effective normalized values without cred
     wslScanEnabled: false,
     syncUploadIntervalMs: 20 * 60 * 1000,
     limitsRefreshMode: 'fixed',
-    limitsRefreshMs: 5 * 60 * 1000
+    limitsRefreshMs: 5 * 60 * 1000,
+    networkProxySource: 'system',
+    claudeCliFallbackEnabled: true
   });
   assert.equal(JSON.stringify(configuration).includes('secret'), false);
+});
+
+test('diagnostic configuration names the proxy source without its URL', () => {
+  const context = { limits: { env: { HTTPS_PROXY: 'http://user:env-secret@proxy.example:8080' } } };
+  const fromEnv = diagnosticConfigurationFromSettings({ claudeCliFallbackEnabled: false }, context);
+  assert.equal(fromEnv.networkProxySource, 'environment');
+  assert.equal(fromEnv.claudeCliFallbackEnabled, false);
+  const fromSetting = diagnosticConfigurationFromSettings({ proxyUrl: 'http://proxy.example:3128' }, context);
+  assert.equal(fromSetting.networkProxySource, 'setting');
+  assert.equal(JSON.stringify([fromEnv, fromSetting]).includes('secret'), false);
+  assert.equal(JSON.stringify([fromEnv, fromSetting]).includes('proxy.example'), false);
 });
 
 test('diagnostic configuration preserves a custom all-time date and false flags', () => {
@@ -208,9 +242,10 @@ test('runtime config keeps usage, limits credentials, and envelope in separate i
     collectionIntervalMs: 300000,
     limitsRefreshMs: 60000,
     cursorDisabledAccountIds: [' work ', 'work', '', 'personal'],
+    cursorManualAccountIds: [' manual ', 'manual', ''],
     claudeWebCookie: 'sessionKey=settings-secret',
     kimiApiKey: 'secret',
-    openrouterProfiles: { work: { apiKey: 'openrouter-secret', enabled: true } },
+    openrouterAccountSlots: [{ id: 'work', values: { openrouterApiKey: 'openrouter-secret' }, enabled: true }],
     thirdPartyProfiles: {
       relay: {
         adapter: 'newapi-account',
@@ -236,7 +271,9 @@ test('runtime config keeps usage, limits credentials, and envelope in separate i
   assert.equal(limits.claudeWebCookie, 'sessionKey=settings-secret');
   assert.equal(limits.kimiApiKey, 'secret');
   assert.deepEqual(limits.cursorDisabledAccountIds, ['work', 'personal']);
-  assert.deepEqual(limits.openrouterProfiles, { work: { apiKey: 'openrouter-secret', enabled: true } });
+  assert.deepEqual(limits.cursorManualAccountIds, ['manual']);
+  assert.equal(limits.openrouterProfiles, undefined);
+  assert.equal(limits.openrouterAccountSlots[0].values.openrouterApiKey, 'openrouter-secret');
   assert.deepEqual(limits.thirdPartyProfiles, {
     relay: {
       adapter: 'newapi-account',
@@ -455,10 +492,10 @@ test('Dots visibility changes projection without replacing the observer runtime'
   assert.equal(usageConfigFromSettings(next).codexDotsVisible, false);
 });
 
-test('OpenRouter profile changes invalidate only the OpenRouter limits lane', () => {
+test('OpenRouter slot changes invalidate only the OpenRouter limits lane', () => {
   const classification = classifySettingsChange(
-    { openrouterProfiles: { work: { apiKey: 'old', enabled: true } } },
-    { openrouterProfiles: { work: { apiKey: 'new', enabled: true } } }
+    { openrouterAccountSlots: [{ id: 'work', values: { openrouterApiKey: 'old' }, enabled: true }] },
+    { openrouterAccountSlots: [{ id: 'work', values: { openrouterApiKey: 'new' }, enabled: true }] }
   );
   assert.deepEqual(classification.limitScopes, [{ provider: 'openrouter' }]);
 });
@@ -470,6 +507,14 @@ test('Cursor account selection reconfigures limits and invalidates only the Curs
   );
   assert.equal(classification.limitsReconfigure, true);
   assert.deepEqual(classification.limitScopes, [{ provider: 'cursor' }]);
+});
+
+test('Cursor ownership metadata distinguishes desktop discovery from headless saved accounts', () => {
+  assert.equal(limitsConfigFromSettings({}, { env: {} }).cursorManualAccountIds, undefined);
+  assert.deepEqual(limitsConfigFromSettings({ cursorManualAccountIds: [] }, { env: {} }).cursorManualAccountIds, []);
+  assert.equal(classifySettingsChange(
+    { cursorManualAccountIds: [] }, { cursorManualAccountIds: ['user_MANUAL'] }
+  ).limitsReconfigure, true);
 });
 
 test('WorkBuddy provider selection reconfigures the limits runtime', () => {
@@ -614,4 +659,37 @@ test('WorkBuddy managed field is private and owned by the managed service', () =
   assert.equal(Object.hasOwn(normalized, 'workbuddyManagedAccounts'), false);
   assert.ok(rendererOmittedAccountKeys().includes('workbuddyManagedAccounts'));
   assert.equal(require('../../src/electron/runtimeConfig').LIMIT_PROVIDER_SETTING_KEYS.workbuddy.includes('workbuddyManagedAccounts'), false);
+});
+
+
+test('Claude CLI fallback defaults on and toggling it reconfigures only Claude limits', () => {
+  assert.equal(limitsConfigFromSettings({}).claudeCliFallbackEnabled, true);
+  for (const enabled of [false, true]) {
+    const settings = { claudeCliFallbackEnabled: enabled };
+    assert.equal(limitsConfigFromSettings(settings).claudeCliFallbackEnabled, enabled);
+    const change = classifySettingsChange({ claudeCliFallbackEnabled: !enabled }, settings);
+    assert.equal(change.limitsReconfigure, true);
+    assert.deepEqual(change.limitScopes, [{ provider: 'claude', preserveReadings: true }]);
+    assert.equal(change.usageStructural, false);
+    assert.equal(change.modeStructural, false);
+  }
+});
+
+test('Antigravity source selection defaults to CLI and refreshes only Antigravity limits', () => {
+  const { normalizeAntigravityQuotaSource } = require('../../src/shared/providers/antigravity/quotaSource');
+  for (const unset of [undefined, null, 'invalid', 'cli']) {
+    assert.equal(normalizeAntigravityQuotaSource(unset), 'cli');
+  }
+  assert.equal(normalizeAntigravityQuotaSource('auto'), 'auto');
+  assert.equal(normalizeAntigravityQuotaSource('oauth'), 'oauth');
+  assert.equal(limitsConfigFromSettings({}).antigravityQuotaSource, 'cli');
+  for (const mode of ['auto', 'cli', 'oauth']) {
+    const settings = { antigravityQuotaSource: mode };
+    assert.equal(limitsConfigFromSettings(settings).antigravityQuotaSource, mode);
+    const change = classifySettingsChange({ antigravityQuotaSource: mode === 'cli' ? 'auto' : 'cli' }, settings);
+    assert.equal(change.limitsReconfigure, true);
+    assert.deepEqual(change.limitScopes, [{ provider: 'antigravity', preserveReadings: true }]);
+    assert.equal(change.usageStructural, false);
+    assert.equal(change.modeStructural, false);
+  }
 });

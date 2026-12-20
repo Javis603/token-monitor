@@ -230,6 +230,329 @@ test('startCollector finalizes history on local day rollover before the interval
   }
 });
 
+test('resident History replaces Today every 15 minutes and reconciles older days at six hours', async (t) => {
+  const initial = new Date(2026, 7, 11, 8).getTime();
+  let now = initial;
+  let todayTokens = 100;
+  let olderTokens = 40;
+  const graphCalls = [];
+  let failDayGraph = false;
+  let emptyGraph = false;
+  let failPublication = false;
+  const updates = [];
+  const today = '2026-08-11';
+  const older = '2026-07-31';
+  const runtime = startCollector({
+    clients: 'claude,codex',
+    codexLocalUsageEnabled: false,
+    allTimeSince: '2026-01-01',
+    intervalMs: 60 * 60 * 1000,
+    historyCapDays: 2,
+    watchEnabled: false,
+    historyEnabled: true,
+    dailyHistoryArchiveEnabled: false,
+    anchorPersistenceEnabled: false,
+    sessionActivityPolling: false,
+    now: () => now,
+    runTokscale: async () => usageSnapshot(todayTokens),
+    runGraph: async ({ day: graphDay }) => {
+      graphCalls.push(graphDay || 'full');
+      if (graphDay && failDayGraph) throw new Error('day graph unavailable');
+      if (emptyGraph) return { contributions: [] };
+      const day = (date, tokens) => ({
+        date, activeTimeMs: graphDay && date === today ? 900 : 500, clients: [
+          { client: 'claude', modelId: 'opus', tokens: { input: tokens }, cost: 0, messages: graphDay && date === today ? 4 : 2 },
+          ...(date === today ? [{ client: 'codex', modelId: 'gpt-5', tokens: { input: 0 }, cost: 0, messages: 1 }] : [])
+        ]
+      });
+      return {
+        contributions: [day(older, olderTokens), day(today, todayTokens)],
+        timeMetrics: { totalActiveTimeMs: 1000, longestContinuousMs: 500 }
+      };
+    },
+    onUpdate(summary) {
+      if (failPublication) throw new Error('publication unavailable');
+      updates.push(summary);
+    }
+  });
+  t.after(() => runtime.stop());
+  await waitForCondition(() => updates.length > 0);
+
+  todayTokens = 150;
+  olderTokens = 70;
+  now = initial + 14 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(updates.at(-1).history, undefined);
+
+  now = initial + 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  const projected = updates.at(-1).history;
+  assert.deepEqual(graphCalls, ['full', today]);
+  assert.equal(projected.daily.find(day => day.date === today).tokens, 150);
+  assert.equal(projected.monthly.find(month => month.month === '2026-07').tokens, 40);
+  assert.equal(projected.summary.totalTokens, 190);
+  assert.equal(projected.summary.timeMetrics.longestContinuousMs, 500);
+  assert.equal(projected.summary.messages, 7);
+  assert.equal(projected.daily.find(day => day.date === today).activeTimeMs, 900);
+  assert.equal(projected.daily.find(day => day.date === today).perClient.codex.messages, 1);
+  assert.equal(projected.daily.find(day => day.date === today).perClient.codex.tokens, 0);
+
+  todayTokens = 120;
+  now = initial + 30 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(updates.at(-1).history.summary.totalTokens, 160);
+  assert.deepEqual(graphCalls, ['full', today, today]);
+  failDayGraph = true;
+  now = initial + 45 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(updates.at(-1).history, undefined, 'a failed day graph leaves published History intact');
+  failDayGraph = false;
+
+  now = initial + 6 * 60 * 60_000;
+  await runtime.tick('manual', { todayOnly: true, refreshTodayHistory: true });
+  assert.equal(graphCalls.at(-1), today, 'ordinary manual refresh stays bounded even when reconciliation is due');
+  await runtime.tick('interval', { todayOnly: true });
+  assert.deepEqual(graphCalls, ['full', today, today, today, today, 'full']);
+  assert.equal(updates.at(-1).history.summary.totalTokens, 190);
+
+  emptyGraph = true;
+  now = initial + 12 * 60 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(graphCalls.length, 7);
+  assert.equal(updates.at(-1).history, undefined, 'retain the published History on an empty graph');
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(graphCalls.at(-1), today);
+  assert.deepEqual(updates.at(-1).history.daily, [], 'a successful empty day clears Today');
+  assert.equal(updates.at(-1).history.summary.totalTokens, 70, 'the earlier graph day is retained');
+  emptyGraph = false;
+  olderTokens = 90;
+  failPublication = true;
+  assert.equal(await runtime.tick('manual', { forceHistory: true }), false);
+  assert.equal(graphCalls.at(-1), 'full');
+  failPublication = false;
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.deepEqual(graphCalls.slice(-2), ['full', 'full'], 'retry an unpublished full scan at the configured interval');
+  assert.equal(updates.at(-1).history.summary.totalTokens, 210);
+});
+
+test('Today History keeps archive-only models with the same retention rules as a full graph', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'archived-today-history-'));
+  const initial = new Date(2026, 7, 11, 8).getTime();
+  const todayKey = localTodayKey(new Date(initial));
+  const archiveOptions = { path: path.join(homeDir, 'history.json') };
+  const graphRow = (modelId, tokens, cost) => ({ client: 'claude', modelId, tokens: { input: tokens }, cost, messages: 1 });
+  require('../../src/shared/dailyHistoryArchive').retainDailyHistory({
+    contributions: [{ date: todayKey, clients: [graphRow('archived', 80, 2)] }]
+  }, { ...archiveOptions, todayKey, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  let now = initial;
+  let entries = [{ client: 'claude', model: 'opus', input: 100, cost: 1 }];
+  let graphCalls = 0;
+  const updates = [];
+  const runtime = startCollector({
+    clients: 'claude', allTimeSince: '2026-01-01', homeDir,
+    now: () => now, intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: archiveOptions,
+    runTokscale: async () => ({ entries }),
+    runGraph: async () => {
+      graphCalls += 1;
+      return { contributions: [{ date: todayKey, clients: [graphRow('opus', entries[0].input, entries[0].cost)] }] };
+    },
+    onUpdate: summary => updates.push(summary)
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  await waitForCondition(() => updates.length > 0);
+  const assertHistory = (tokens, cost, archivedTokens) => {
+    const history = updates.at(-1).history;
+    for (const row of [history.daily[0], history.monthly[0]]) {
+      assert.equal(row.tokens, tokens);
+      assert.equal(row.cost, cost);
+      assert.equal(row.perClient.claude.tokens, tokens);
+      assert.equal(row.perModel.archived.tokens, archivedTokens);
+    }
+    assert.equal(history.summary.totalTokens, tokens);
+    assert.equal(history.summary.totalCost, cost);
+    assert.equal(history.summary.messages, 2);
+  };
+  assertHistory(180, 3, 80);
+
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assertHistory(180, 3, 80);
+
+  entries = [{ ...entries[0], input: 220, cost: 4 }];
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assertHistory(300, 6, 80);
+
+  assert.equal(graphCalls, 3);
+});
+
+test('a failed Dots ledger read preserves published History and retries at the next interval', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-history-retry-'));
+  const state = createDeviceState();
+  const initial = new Date(2026, 5, 8, 12).getTime();
+  let now = initial;
+  let ledgerFailed = false;
+  let dotsTokens = 30;
+  let graphCalls = 0;
+  const updates = [];
+  const runtime = startCollector({
+    clients: 'claude,codex', allTimeSince: '2026-01-01', homeDir,
+    env: { TOKEN_MONITOR_SHARED_DIR: homeDir, CODEX_HOME: path.join(homeDir, '.codex') },
+    now: () => now, intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: true,
+    codexLocalUsageStore: { rows() {
+      if (ledgerFailed) throw new Error('ledger temporarily unavailable');
+      return [{
+        threadId: 'dots-history-retry', model: 'unknown', observedAt: new Date(2026, 5, 7, 12).toISOString(),
+        usage: { input: dotsTokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: dotsTokens }
+      }];
+    } },
+    runTokscale: async () => usageSnapshot(100),
+    runGraph: async () => {
+      graphCalls += 1;
+      return { contributions: [{ ...SAMPLE_GRAPH.contributions[0], date: '2026-06-08' }] };
+    },
+    onUpdate(summary) { updates.push(state.updateUsage(summary)); }
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  await waitForCondition(() => updates.length > 0);
+  const initialHistory = updates.at(-1).history;
+  assert.equal(initialHistory.daily.find(day => day.date === '2026-06-07').perClient.codex.tokens, 30);
+
+  now += 60_000;
+  ledgerFailed = true;
+  await runtime.tick('manual', { forceHistory: true });
+  assert.deepEqual(updates.at(-1).history, initialHistory);
+  assert.equal(runtime.getDiagnostics().lastHistoryFailureCode, 'codex-local-usage-read-failed');
+  assert.equal(graphCalls, 1);
+
+  ledgerFailed = false;
+  dotsTokens = 45;
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(updates.at(-1).history.daily.find(day => day.date === '2026-06-07').perClient.codex.tokens, 45);
+  assert.equal(runtime.getDiagnostics().lastHistoryFailureCode, null);
+  assert.equal(graphCalls, 2);
+});
+
+test('Today refresh keeps the same active-time semantics as reconciled Dots History', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-history-cadence-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  let now = new Date(2026, 5, 7, 12).getTime();
+  const date = localTodayKey(new Date(now));
+  const updates = [];
+  const runtime = startCollector({
+    clients: 'claude,codex', allTimeSince: '2026-01-01', homeDir,
+    env: { TOKEN_MONITOR_SHARED_DIR: homeDir, CODEX_HOME: path.join(homeDir, '.codex') },
+    now: () => now,
+    intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
+    sessionActivityPolling: false,
+    codexLocalUsageEnabled: true,
+    codexLocalUsageStore: { rows: () => [{
+      threadId: 'dots-cadence', model: 'unknown', observedAt: new Date(now).toISOString(),
+      usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 10 }
+    }] },
+    runTokscale: async () => usageSnapshot(30),
+    runGraph: async () => ({
+      contributions: [{ ...SAMPLE_GRAPH.contributions[0], date, activeTimeMs: 900 }],
+      timeMetrics: { totalActiveTimeMs: 500, longestContinuousMs: 500 }
+    }),
+    onUpdate: summary => updates.push(summary)
+  });
+  t.after(() => runtime.stop());
+  await waitForCondition(() => updates.length > 0);
+  assert.equal(updates[0].history.summary.totalTokens, 40);
+  assert.equal(updates[0].history.summary.activeTimeMs, 900);
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.equal(updates.at(-1).history.summary.activeTimeMs, 900);
+  assert.equal(updates.at(-1).history.summary.totalTokens, 40);
+});
+
+test('a successful empty day graph clears Dots Today while retaining Yesterday', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-day-graph-clear-'));
+  let now = new Date(2026, 5, 8, 12).getTime();
+  let ledgerRows = [{
+    threadId: 'dots-today', model: 'unknown', observedAt: new Date(now).toISOString(),
+    usage: { input: 30, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 30 }
+  }];
+  const updates = [];
+  const runtime = startCollector({
+    clients: 'claude,codex', allTimeSince: '2026-01-01', homeDir,
+    env: { TOKEN_MONITOR_SHARED_DIR: homeDir, CODEX_HOME: path.join(homeDir, '.codex') },
+    now: () => now, intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveOptions: { path: path.join(homeDir, 'history.json') },
+    codexLocalUsageEnabled: true,
+    codexLocalUsageStore: { rows: () => ledgerRows },
+    runTokscale: async () => ({ entries: [] }),
+    runGraph: async ({ day }) => day ? { contributions: [] } : SAMPLE_GRAPH,
+    onUpdate: summary => updates.push(summary)
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  await waitForCondition(() => updates.length > 0);
+  assert.equal(updates.at(-1).history.summary.totalTokens, 60);
+
+  ledgerRows = [];
+  now += 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.deepEqual(updates.at(-1).history.daily.map(row => [row.date, row.tokens]), [['2026-06-07', 30]]);
+});
+
+test('routine Today tick preserves fallback History published by a failed archive read', async (t) => {
+  const initial = new Date(2026, 5, 8, 8).getTime();
+  let now = initial;
+  let failArchive = false;
+  const state = createDeviceState();
+  const runtime = startCollector({
+    clients: 'claude', allTimeSince: '2026-01-01',
+    intervalMs: 60 * 60 * 1000, now: () => now,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveWriteEnabled: false,
+    dailyHistoryArchiveOptions: { readJson() {
+      if (failArchive) throw new Error('archive unavailable');
+      return {};
+    } },
+    runTokscale: async () => usageSnapshot(100),
+    runGraph: async () => ({ contributions: [{
+      ...SAMPLE_GRAPH.contributions[0],
+      clients: [{ client: 'claude', modelId: 'opus', tokens: { input: failArchive ? 70 : 40 } }]
+    }] }),
+    onUpdate: summary => { state.updateUsage(summary); }
+  });
+  t.after(() => runtime.stop());
+  await waitForCondition(() => state.getSnapshot()?.history);
+  failArchive = true;
+  now = initial + 14 * 60_000;
+  await runtime.tick('manual', { forceHistory: true });
+  const fallback = state.getSnapshot().history;
+  assert.equal(fallback.dailyTotals[0].tokens, 70);
+  assert.equal(fallback.summary.activeDaysComplete, false);
+
+  now = initial + 15 * 60_000;
+  await runtime.tick('interval', { todayOnly: true });
+  assert.deepEqual(state.getSnapshot().history, fallback);
+});
+
 test('startCollector retries a failed rollover History scan once', async () => {
   let nowMs = new Date(2026, 7, 11, 23, 45).getTime();
   let graphCalls = 0;
@@ -278,6 +601,51 @@ test('startCollector retries a failed rollover History scan once', async () => {
   } finally {
     runtime.stop();
   }
+});
+
+for (const first of ['manual', 'interval']) test(`a queued ${first} refresh keeps a coalesced reconciliation due`, async (t) => {
+  const initial = new Date(2026, 7, 11, 8).getTime();
+  let now = initial;
+  let releaseScan;
+  let scanStarted;
+  const scanBlocked = new Promise((resolve) => { scanStarted = resolve; });
+  const blocked = new Promise((resolve) => { releaseScan = resolve; });
+  let blockNext = false;
+  const graphCalls = [];
+  const runtime = startCollector({
+    clients: 'claude', allTimeSince: '2026-01-01', intervalMs: 3600000,
+    watchEnabled: false, wslScanEnabled: false, historyEnabled: true,
+    dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
+    sessionActivityPolling: false, now: () => now,
+    runTokscale: async () => {
+      if (blockNext) {
+        blockNext = false;
+        scanStarted();
+        await blocked;
+      }
+      return usageSnapshot(100);
+    },
+    runGraph: async ({ day }) => {
+      graphCalls.push(day || 'full');
+      return { contributions: [{ date: '2026-08-11', clients: [
+        { client: 'claude', modelId: 'opus', tokens: { input: 100 }, cost: 0 }
+      ] }] };
+    }
+  });
+  t.after(async () => { releaseScan(); await runtime.stop(); });
+  await runtime.whenIdle();
+  assert.deepEqual(graphCalls, ['full']);
+
+  blockNext = true;
+  const inFlight = runtime.tick('watch', { todayOnly: true });
+  await scanBlocked;
+  now = initial + 6 * 3600000;
+  const tick = (reason) => runtime.tick(reason, { todayOnly: true, refreshTodayHistory: reason === 'manual' });
+  const firstRequest = tick(first);
+  const secondRequest = tick(first === 'manual' ? 'interval' : 'manual');
+  releaseScan();
+  assert.deepEqual(await Promise.all([inFlight, firstRequest, secondRequest]), [true, true, true]);
+  assert.deepEqual(graphCalls, ['full', 'full']);
 });
 
 test('a coalesced rollover retry keeps its one-attempt marker', async () => {
@@ -518,7 +886,7 @@ test('startCollector retains a transformed watch total until the next history ti
     assert.equal(latest.history.daily.find((day) => day.date === todayKey).tokens, 300);
     const stored = JSON.parse(fs.readFileSync(archivePath, 'utf8'));
     assert.equal(
-      Object.values(stored.liveDays[todayKey].observations).reduce((sum, item) => sum + item.tokens, 0),
+      Object.values(stored.calendars[Intl.DateTimeFormat().resolvedOptions().timeZone].liveDays[todayKey].observations).reduce((sum, item) => sum + item.tokens, 0),
       300
     );
   } finally {
@@ -592,7 +960,7 @@ test('startCollector does not subtract a stale Dots view after the current read 
 
   const retainedTokens = () => {
     const stored = JSON.parse(fs.readFileSync(archivePath, 'utf8'));
-    return Object.values(stored.liveDays[todayKey].observations)
+    return Object.values(stored.calendars[Intl.DateTimeFormat().resolvedOptions().timeZone].liveDays[todayKey].observations)
       .reduce((sum, item) => sum + item.tokens, 0);
   };
 
@@ -709,9 +1077,10 @@ test('collectUsageOnce omits history entirely on a non-history tick', async () =
   assert.equal(Object.hasOwn(summary, 'history'), false);
 });
 
-test('collectUsageOnce requests fork-only Proma history from tokscale graph', async () => {
+test('collectUsageOnce requests Proma history from tokscale graph', async () => {
   const graphClients = [];
   const summary = await collectUsageOnce({
+    now: new Date('2026-06-07T12:00:00Z'),
     clients: 'proma', allTimeSince: '2026-01-01', deviceId: 'proma-only',
     includeHistory: true, limitsEnabled: false, projectsEnabled: false,
     runTokscale: async () => ({ entries: [] }),
@@ -757,4 +1126,47 @@ test('a failed Dots ledger and throwing diagnostic observer do not discard nativ
   assert.equal(summary.today.totalTokens, 100);
   assert.equal(summary.today.costUsd, 1);
   assert.ok(diagnostics.includes('codex-local-usage-read-failed'));
+});
+
+test('failed graph scans retain archive data without claiming complete lifetime active days', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-incomplete-history-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const options = {
+    clients: 'claude', todayKey: '2026-06-07', dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveOptions: { path: path.join(dir, 'history.json') }
+  };
+  const initial = await collectHistoryOnce({ ...options, runGraph: async () => SAMPLE_GRAPH });
+  assert.equal(initial.summary.activeDaysComplete, true);
+  for (const codexLocalGraph of [undefined, SAMPLE_GRAPH]) {
+    const fallback = await collectHistoryOnce({ ...options, codexLocalGraph,
+      runGraph: async () => { throw new Error('fixture graph scan failed'); }
+    });
+    assert.equal(fallback.summary.activeDaysComplete, false);
+    assert.ok(fallback.daily.some(day => day.date === '2026-06-07' && day.tokens > 0));
+  }
+  const recovered = await collectHistoryOnce({ ...options, runGraph: async () => SAMPLE_GRAPH });
+  assert.equal(recovered.summary.activeDaysComplete, true);
+});
+
+test('archive read or write failures keep live History incomplete without losing its rows', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-history-archive-failure-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const options = {
+    clients: 'claude', todayKey: '2026-06-07', dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveOptions: { path: path.join(dir, 'history.json') }
+  };
+  await collectHistoryOnce({ ...options, runGraph: async () => ({ contributions: [
+    { ...SAMPLE_GRAPH.contributions[0], date: '2024-01-01' }
+  ] }) });
+  const fail = () => { throw new Error('fixture archive I/O failure'); };
+  for (const io of [{ readJson: fail }, { writeJsonAtomic: fail }]) {
+    const history = await collectHistoryOnce({ ...options, runGraph: async () => SAMPLE_GRAPH,
+      dailyHistoryArchiveOptions: { ...options.dailyHistoryArchiveOptions, ...io }
+    });
+    assert.equal(history.summary.activeDaysComplete, false);
+    assert.equal(history.daily[0].tokens, 30);
+  }
+  const recovered = await collectHistoryOnce({ ...options, runGraph: async () => SAMPLE_GRAPH });
+  assert.equal(recovered.summary.activeDaysComplete, true);
+  assert.equal(recovered.summary.activeDays, 2);
 });

@@ -10,8 +10,6 @@ const runtimeScripts = [
   'start',
   'widget',
   'dev',
-  'agent',
-  'agent:once',
   'pack',
   'pack:mac:widget',
   'pack:mac:widget:x64',
@@ -32,6 +30,13 @@ test('runtime and packaging scripts explicitly ensure vendored tokscale', () => 
   assert.match(packageJson.scripts['pack:mac:widget:x64'], /--platform=darwin-x64/);
   assert.match(packageJson.scripts['dist:win:dir'], /--platform=win32-x64/);
   assert.match(packageJson.scripts['dist:linux'], /--platform=linux-x64/);
+});
+
+test('agent CLI ensures the pinned binary before starting collection', () => {
+  assert.equal(packageJson.scripts.agent, 'node src/agent/cli.js');
+  assert.equal(packageJson.scripts['agent:once'], 'node src/agent/cli.js once');
+  const cli = fs.readFileSync(path.resolve(__dirname, '../../src/agent/cli.js'), 'utf8');
+  assert.match(cli, /await ensureVendoredTokscale\([\s\S]*?useAgentScanner\(scanner\.targetBinPath\);[\s\S]*?require\('\.\/agent'\)/);
 });
 
 test('ordinary install-adjacent scripts do not pull the vendored binary', () => {

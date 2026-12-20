@@ -41,6 +41,7 @@ function makeBundle({ appGroup, configAppGroup = appGroup, widgetInfoAppGroup = 
   const extensionContents = path.join(extension, 'Contents');
   const extensionExecutable = path.join(extensionContents, 'MacOS', 'TokenMonitorWidget');
   const reloader = path.join(contents, 'Resources', 'TokenMonitorWidgetReloader');
+  const reloadLibrary = path.join(contents, 'Frameworks', 'libTokenMonitorWidgetReload.dylib');
   const configPath = path.join(contents, 'Resources', 'token-monitor-widget.json');
   const helpers = ['', ' (GPU)', ' (Plugin)', ' (Renderer)']
     .map((suffix) => path.join(contents, 'Frameworks', `Token Monitor Helper${suffix}.app`));
@@ -53,6 +54,7 @@ function makeBundle({ appGroup, configAppGroup = appGroup, widgetInfoAppGroup = 
   fs.writeFileSync(path.join(contents, 'MacOS', 'Token Monitor'), 'fixture');
   fs.writeFileSync(extensionExecutable, 'fixture');
   fs.writeFileSync(reloader, 'fixture');
+  fs.writeFileSync(reloadLibrary, 'fixture');
   fs.writeFileSync(configPath, `${JSON.stringify({
     appGroup: configAppGroup,
     widgetKind: WIDGET_KIND,
@@ -65,6 +67,7 @@ function makeBundle({ appGroup, configAppGroup = appGroup, widgetInfoAppGroup = 
     extension,
     helpers,
     reloader,
+    reloadLibrary,
     configPath,
     appInfo: plistForApp(),
     extensionInfo: plistForWidget(widgetInfoAppGroup)
@@ -108,6 +111,7 @@ function verifyFixture(bundle, {
   developmentTeam,
   appTeam = 'ABCDE12345',
   widgetTeam = appTeam,
+  reloadTeam = appTeam,
   appEntitlementGroup = appGroup,
   widgetEntitlementGroup = appGroup,
   helperLibraryValidation = true,
@@ -127,7 +131,7 @@ function verifyFixture(bundle, {
         stdout: '',
         stderr: args.at(-1) === bundle.extension
           ? signatureText(widgetTeam, authority, includeTeamIdentifier, WIDGET_BUNDLE_ID)
-          : signatureText(appTeam, authority, includeTeamIdentifier)
+          : signatureText(args.at(-1) === bundle.reloadLibrary ? reloadTeam : appTeam, authority, includeTeamIdentifier)
       };
     }
     if (command === 'spctl') return '';
@@ -282,6 +286,13 @@ test('formal verification matches signed Teams and requires Developer ID authori
     developmentTeam: 'ABCDE12345',
     widgetTeam: 'ZZZZZ99999'
   }), /Widget extension TeamIdentifier differs from main app/);
+  assert.throws(() => verifyFixture(bundle, {
+    appGroup,
+    distributionBuild: true,
+    localDevelopmentSigning: false,
+    developmentTeam: 'ABCDE12345',
+    reloadTeam: 'ZZZZZ99999'
+  }), /timeline reload library TeamIdentifier differs from main app/);
   assert.throws(() => verifyFixture(bundle, {
     appGroup,
     distributionBuild: true,

@@ -7,6 +7,7 @@
 
 const { discoverDbPaths } = require('./goLimits');
 const path = require('node:path');
+const { openDb } = require('../../sqliteReadOnly');
 
 let sqlite = null;
 try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
@@ -32,12 +33,6 @@ function resolveSqlite(deps) {
 
 function resolvePaths(deps) {
   return deps.dbPaths || discoverDbPaths(deps.env || process.env);
-}
-
-function openDb(dbPath, sqliteMod) {
-  const db = new sqliteMod.DatabaseSync(dbPath, { readOnly: true });
-  db.exec('PRAGMA busy_timeout = 250');
-  return db;
 }
 
 // ---------------------------------------------------------------------------

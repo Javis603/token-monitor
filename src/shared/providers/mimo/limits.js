@@ -21,7 +21,9 @@ const {
 } = require('./membership');
 
 const MIMO_PLATFORM_CONSOLE_URL = MIMO_CONSOLE_URL;
-const MIMO_API_BASE_URL = 'https://platform.xiaomimimo.com/api/v1';
+// The console page's own API prefix. The gateway also answers without
+// `/platform`, but that is its internal route, not what the browser sends.
+const MIMO_API_BASE_URL = 'https://mimo.mi.com/platform/api/v1';
 // The console product's word, from the shared display vocabulary: the renderer,
 // the tray and the macOS widget all route on it.
 const MIMO_CONSOLE_LABEL = MIMO_CONSOLE_PRODUCT;
@@ -31,13 +33,15 @@ const MIMO_CONSOLE_ENTRY = '/balance';
 const MIMO_ACCOUNT_TIMEOUT_MS = 15_000;
 const MIMO_ACCOUNT_METADATA_STATE_KEY = 'mimo.account-metadata';
 const MIMO_UNATTRIBUTED_DESKTOP_KEY = hashKey('mimo:desktop-membership:unattributed');
-const MIMO_COOKIE_NAMES = new Set([
-  'api-platform_serviceToken',
-  'userId',
-  'api-platform_ph',
-  'api-platform_slh'
-]);
-const MIMO_REQUIRED_COOKIE_NAMES = new Set(['api-platform_serviceToken', 'userId']);
+const MIMO_SERVICE_COOKIE = 'mimo-mi-st_serviceToken';
+const MIMO_COOKIE_NAMES = new Set([MIMO_SERVICE_COOKIE, 'mimo-mi-st_ph', 'mimo-mi-st_slh']);
+const MIMO_REQUIRED_COOKIE_NAMES = new Set([MIMO_SERVICE_COOKIE, 'userId']);
+// Saved before the console moved off platform.xiaomimimo.com. The new host never
+// accepts them, so a stored one keeps its account and reports an expired session
+// until the user pastes a new Cookie; it is never sent, and a new paste needs
+// the current names.
+const MIMO_LEGACY_SERVICE_COOKIE = 'api-platform_serviceToken';
+const MIMO_LEGACY_COOKIE_NAMES = new Set([MIMO_LEGACY_SERVICE_COOKIE, 'api-platform_ph', 'api-platform_slh']);
 const MIMO_NO_PLAN_CODES = new Set([
   'default',
   'none',
@@ -66,18 +70,23 @@ function cookiePairs(value) {
     if (separator <= 0) continue;
     const name = part.slice(0, separator).trim();
     const cookieValue = part.slice(separator + 1).trim();
-    if (!MIMO_COOKIE_NAMES.has(name) || !cookieValue) continue;
+    if (!cookieValue) continue;
+    if (name !== 'userId' && !MIMO_COOKIE_NAMES.has(name) && !MIMO_LEGACY_COOKIE_NAMES.has(name)) continue;
     pairs.push([name, cookieValue]);
   }
   return pairs;
 }
 
+// One service's names only: a current token drops any legacy names beside it.
 function normalizeMimoCookieHeader(value) {
   const byName = new Map(cookiePairs(value));
-  for (const required of MIMO_REQUIRED_COOKIE_NAMES) {
-    if (!byName.has(required)) return '';
-  }
+  if (!byName.has('userId')) return '';
+  let names;
+  if (byName.has(MIMO_SERVICE_COOKIE)) names = MIMO_COOKIE_NAMES;
+  else if (byName.has(MIMO_LEGACY_SERVICE_COOKIE)) names = MIMO_LEGACY_COOKIE_NAMES;
+  else return '';
   return [...byName.entries()]
+    .filter(([name]) => name === 'userId' || names.has(name))
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, cookieValue]) => `${name}=${cookieValue}`)
     .join('; ');
@@ -281,6 +290,9 @@ async function fetchMimoAccount(account, deps = {}) {
   const updatedAt = nowIso((deps.now || Date.now)());
   const cookieHeader = normalizeMimoCookieHeader(account.cookieHeader);
   if (!cookieHeader) return statusProvider('notConfigured', updatedAt, account);
+  if (!new Map(cookiePairs(cookieHeader)).has(MIMO_SERVICE_COOKIE)) {
+    return statusProvider('unauthorized', updatedAt, account);
+  }
   try {
     const [balanceBody, profileBody, detailBody, usageBody, spendBody] = await Promise.all([
       requestMimo('/balance', cookieHeader, deps),
@@ -352,7 +364,7 @@ async function fetchMimoAccount(account, deps = {}) {
       accountEmail,
       accountLabel: MIMO_CONSOLE_LABEL,
       planLabel,
-      windows,
+      windows: windows.map(window => ({ ...window, productId: 'console' })),
       balance: {
         ...balance,
         // What the console reports as spent. The row's meter percentage is
@@ -723,7 +735,7 @@ function mimoRowsForEntry(entry, { consoleRow, consoleFailure, membership }, upd
     accountEmail: identity.email,
     accountLabel: MIMO_MEMBERSHIP_LABEL,
     planLabel: label,
-    windows: membershipWindows
+    windows: membershipWindows.map(window => ({ ...window, productId: 'membership' }))
   }));
   return rows;
 }

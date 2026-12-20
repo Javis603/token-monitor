@@ -12,6 +12,7 @@ const usage = require('../../src/shared/usage');
 const archive = require('../../src/shared/usage/sessionUsageArchive');
 const presentation = require('../../src/electron/renderer/edgeDock/presentation');
 const sessionRows = require('../../src/electron/renderer/sessionRows');
+const { claudeProbeDir: defaultProbeDir, prepareClaudeProbeDir } = require('../../src/shared/providers/claude/probe');
 
 const now = Date.parse('2026-10-08T12:00:00Z');
 const start = now - 60_000;
@@ -41,6 +42,41 @@ function fixture(t) {
     readProcessStarts: async (pids) => new Map(pids.map((pid) => [pid, start]))
   };
   return { home, root, write, options, cleanups, read: (extra = {}) => activity.readSessionActivity(new Set(['test-session']), { ...options, ...extra }) };
+}
+
+function controlledActivityTimers() {
+  let current = 0;
+  let nextId = 1;
+  const armed = new Map();
+  const timers = {
+    now: () => current,
+    setTimeout: (callback, delay) => {
+      const timer = { id: nextId++, callback, due: current + delay };
+      armed.set(timer.id, timer);
+      return timer;
+    },
+    clearTimeout: (timer) => {
+      if (timer) armed.delete(timer.id);
+    }
+  };
+  const earliest = () => [...armed.values()].sort((a, b) => (a.due - b.due) || (a.id - b.id))[0] || null;
+  return {
+    timers,
+    armedCount: () => armed.size,
+    armedTimers: () => [...armed.values()],
+    isArmed: (timer) => Boolean(timer && armed.get(timer.id) === timer),
+    pendingDelay: () => {
+      const timer = earliest();
+      return timer ? timer.due - current : null;
+    },
+    fireDue() {
+      const timer = earliest();
+      assert.ok(timer, 'session activity scheduler must be armed');
+      current = timer.due;
+      armed.delete(timer.id);
+      timer.callback();
+    }
+  };
 }
 
 test('activity after midnight preserves the accounting timestamp and scan windows', async t => {
@@ -102,17 +138,23 @@ test('registry recognizes explicit states and publishes only a sanitized observa
 
 test('registry excludes Token Monitor probe cwd from readings and pre-token rows', async t => {
   const f = fixture(t);
+  t.mock.method(os, 'userInfo', () => ({ homedir: f.home }));
   const probe = path.join(f.home, 'probe');
   const alias = path.join(f.home, 'probe-alias');
-  fs.mkdirSync(probe);
+  fs.mkdirSync(probe, { mode: 0o700 });
   fs.symlinkSync(probe, alias, 'junction');
   const canonical = fs.realpathSync(probe);
   const missing = path.join(f.home, 'missing-probe');
   for (const platform of ['darwin', 'win32']) {
-    for (const [claudeProbeDir, cwd] of [
+    const cases = [
       [undefined, path.join(os.tmpdir(), 'token-monitor-claude-probe')],
-      [probe, probe], [alias, canonical], [canonical, alias], [missing, missing]
-    ]) {
+      [undefined, defaultProbeDir({ ...f.options, platform })]
+    ];
+    if (platform !== 'win32') cases.push(
+      [probe, path.join(os.tmpdir(), 'token-monitor-claude-probe')],
+      [probe, probe], [canonical, alias], [missing, missing]
+    );
+    for (const [claudeProbeDir, cwd] of cases) {
       const options = { ...f.options, platform, claudeProbeDir };
       f.write({ sessionId: 'probe-session', pidDomain: platform, cwd });
       // The registry name is deliberately identical; only cwd identifies ours.
@@ -126,6 +168,65 @@ test('registry excludes Token Monitor probe cwd from readings and pre-token rows
       assert.equal(observed.sessions['claude:real-session'].tokenDataUnavailable, true);
     }
   }
+});
+
+test('a linked current probe cannot hide real project activity or pre-token rows', async t => {
+  for (const platform of ['darwin', 'win32']) await t.test(platform, async t => {
+    const f = fixture(t);
+    t.mock.method(os, 'userInfo', () => ({ homedir: f.home }));
+    const options = { ...f.options, platform };
+    const probe = defaultProbeDir(options);
+    const project = path.join(f.home, 'real-project');
+    fs.mkdirSync(probe, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(project, { mode: 0o700 });
+    f.write({ sessionId: 'real-session', pidDomain: platform, cwd: project });
+    assert.equal((await activity.readSessionActivity(null, options)).get('real-session').state, 'waiting');
+    fs.rmdirSync(probe);
+    fs.symlinkSync(project, probe, 'junction');
+    const observed = await activity.readSummaryActivity({}, options);
+    assert.equal(observed.readings.get('real-session')?.state, 'waiting');
+    assert.equal(observed.sessions['claude:real-session']?.tokenDataUnavailable, true);
+    assert.equal(fs.lstatSync(probe).isSymbolicLink(), true);
+  });
+});
+
+test('a redirected POSIX parent cannot hide a nonprivate real probe-named project', { skip: process.platform === 'win32' }, async t => {
+  const f = fixture(t);
+  const projects = path.join(f.home, 'projects');
+  const project = path.join(projects, 'claude-probe');
+  fs.mkdirSync(project, { recursive: true }); fs.chmodSync(project, 0o755);
+  fs.writeFileSync(path.join(project, 'keep'), 'untouched');
+  const alias = path.join(f.home, 'redirected');
+  fs.symlinkSync(projects, alias);
+  const probe = path.join(alias, 'claude-probe');
+  await assert.rejects(prepareClaudeProbeDir({ claudeProbeDir: probe }), /unavailable or unsafe/);
+  f.write({ sessionId: 'real-session', cwd: project });
+  const observed = await activity.readSummaryActivity({}, { ...f.options, claudeProbeDir: probe });
+  assert.equal(observed.readings.get('real-session')?.state, 'waiting');
+  assert.equal(observed.sessions['claude:real-session']?.tokenDataUnavailable, true);
+  assert.equal(fs.statSync(project).mode & 0o7777, 0o755);
+  assert.equal(fs.readFileSync(path.join(project, 'keep'), 'utf8'), 'untouched');
+});
+
+test('Windows registry filtering follows the fixed profile cwd and tolerates a missing profile', async t => {
+  const f = fixture(t);
+  let available = true;
+  t.mock.method(os, 'userInfo', () => {
+    if (!available) throw new Error('fixture profile unavailable');
+    return { homedir: f.home };
+  });
+  const ignored = path.join(f.home, 'shared-probe');
+  const options = { ...f.options, platform: 'win32', claudeProbeDir: ignored,
+    env: { TOKEN_MONITOR_SHARED_DIR: path.join(f.home, 'shared-data') } };
+  const fixed = defaultProbeDir(options);
+  f.write({ sessionId: 'probe-session', pidDomain: 'win32', cwd: fixed });
+  f.write({ sessionId: 'real-session', pidDomain: 'win32', cwd: ignored }, 2345);
+  let readings = await activity.readSessionActivity(null, options);
+  assert.equal(readings.has('probe-session'), false);
+  assert.equal(readings.get('real-session').state, 'waiting');
+  available = false;
+  readings = await activity.readSessionActivity(null, options);
+  assert.equal(readings.get('real-session').state, 'waiting');
 });
 
 test('same-day archived Claude resumes across the patch lane without losing usage or duplicating Sessions', async t => {
@@ -254,6 +355,7 @@ test('Linux registry validates machine, PID namespace, PID and proc start ticks'
 });
 
 test('Linux dead registry owners clear Waiting even when their start ticks are retained', { skip: process.platform === 'win32' }, async t => {
+  t.mock.method(Date, 'now', () => now + 60_000);
   const f = linuxFixture(t); f.writeLinux();
   const key = 'claude:test-session';
   for (const state of ['Z', 'X', 'x']) {
@@ -284,7 +386,8 @@ test('Linux live PID registry fixture matches this process on Linux CI', { skip:
   assert.deepEqual(reading.get('test-session'), { state: 'running', observedAt: new Date(now).toISOString() });
 });
 
-test('activity applies to every period, renews without token changes, and explicitly clears missing evidence', () => {
+test('activity applies to every period, renews without token changes, and explicitly clears missing evidence', (t) => {
+  t.mock.method(Date, 'now', () => now + 60_000);
   const original = Object.fromEntries(['today', 'month', 'allTime'].map(name =>
     [name, { sessions: { 'claude:test-session': session() } }]));
   let summary = original;
@@ -307,7 +410,8 @@ test('activity applies to every period, renews without token changes, and explic
   assert.equal(original.today.sessions['claude:test-session'].liveActivity.state, 'waiting');
 });
 
-test('unchanged polling keeps object identity and changed observations share the accounting maps', () => {
+test('unchanged polling keeps object identity and changed observations share the accounting maps', (t) => {
+  t.mock.method(Date, 'now', () => now + 60_000);
   const row = session();
   const codex = { ...session(), client: 'codex', sessionId: 'codex-session' };
   const summary = { today: { totalTokens: 200, sessions: { claude: row, codex } }, month: usage.emptyPeriod() };
@@ -340,7 +444,8 @@ test('explicit activity overrides transcript recency but expires, clears and res
   assert.equal(live.nextSessionStatusChangeAt([session()], now), now + live.LIVE_ACTIVITY_TTL_MS);
 });
 
-test('normalization strips private fields and merging follows the activity clock independently of token time', () => {
+test('normalization strips private fields and merging follows the activity clock independently of token time', (t) => {
+  t.mock.method(Date, 'now', () => now + 60_000);
   const old = session('waiting', { liveActivity: { state: 'waiting', observedAt: new Date(now).toISOString(), pid: 1234, waitingFor: 'private' } });
   const fresh = session('unknown', { liveActivity: { state: 'unknown', observedAt: new Date(now + 1000).toISOString() } });
   const period = (row) => usage.normalizePeriod({ sessions: { 'claude:test-session': row } });
@@ -393,6 +498,7 @@ test('waiting survives normal row caps, is excluded from running counts and fall
 test('collector publishes waiting changes without rescanning usage or mutating earlier snapshots', { timeout: 20_000 }, async (t) => {
   const f = fixture(t);
   f.write();
+  const activityTimers = controlledActivityTimers();
   const { startCollector } = require('../../src/shared/collector');
   let scans = 0;
   let nextUpdate;
@@ -405,6 +511,7 @@ test('collector publishes waiting changes without rescanning usage or mutating e
     anchorPersistenceEnabled: false,
     homeDir: f.home, platform: 'darwin', env: {},
     sessionMetadataDeps: { readProcessStarts: f.options.readProcessStarts },
+    sessionActivityTimers: activityTimers.timers,
     runTokscale: async () => {
       scans += 1;
       return { entries: [{ client: 'claude', sessionId: 'test-session', model: 'claude-sonnet-4-6', input: 100, output: 0, cost: 0 }] };
@@ -424,7 +531,10 @@ test('collector publishes waiting changes without rescanning usage or mutating e
   // The polling lane works even with native usage watching disabled.
   const changed = new Promise((resolve) => { nextUpdate = resolve; });
   f.write({ status: 'busy' });
+  activityTimers.fireDue();
   await changed;
+  await new Promise((resolve) => setImmediate(resolve));
+  await collector.whenIdle();
   assert.equal(scans, 3);
   assert.equal(updates[1].reason, 'session-activity');
   for (const name of ['today', 'month', 'allTime']) {
@@ -435,6 +545,7 @@ test('collector publishes waiting changes without rescanning usage or mutating e
   }
   const cleared = new Promise((resolve) => { nextUpdate = resolve; });
   fs.unlinkSync(path.join(f.root, '1234.json'));
+  activityTimers.fireDue();
   await cleared;
   assert.equal(scans, 3);
   assert.equal(updates[2].summary.month.sessions['claude:test-session'].liveActivity.state, 'unknown');
@@ -520,6 +631,7 @@ function t3Fixture(f) {
 }
 
 test('T3 terminal runs yield to native Claude registry and expire without renewing idle', async t => {
+  t.mock.method(Date, 'now', () => now + 60_000);
   const f = fixture(t); const db = t3Fixture(f); f.write({ status: 'busy' });
   const completedAt = new Date(now - 1000).toISOString();
   db.prepare("UPDATE orchestration_v2_projection_runs SET status = 'cancelled', completed_at = ?, requested_at = ?")
@@ -563,6 +675,7 @@ test('T3 Claude formal waiting supersedes registry and resolves without transcri
 });
 
 test('a late T3 Claude message answer clears newer waiting through projection and patches', async t => {
+  t.mock.method(Date, 'now', () => now + 60_000);
   const f = fixture(t); const db = t3Fixture(f);
   db.prepare("UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ?")
     .run(new Date(now).toISOString());
@@ -605,6 +718,7 @@ test('T3 Claude answerable message questions survive completion until answered',
 
 test('collector discovers zero-token Claude waiting and polling removes it without scans or anchor changes', { timeout: 12_000 }, async t => {
   const f = fixture(t); f.write();
+  const activityTimers = controlledActivityTimers();
   const { startCollector, collectUsageOnce } = require('../../src/shared/collector');
   const updates = [];
   let scans = 0;
@@ -616,6 +730,7 @@ test('collector discovers zero-token Claude waiting and polling removes it witho
     historyEnabled: false, limitsEnabled: false, projectsEnabled: false, watchEnabled: false,
     codexLocalUsageEnabled: false, anchorPersistenceEnabled: false,
     sessionMetadataDeps: { readProcessStarts: f.options.readProcessStarts },
+    sessionActivityTimers: activityTimers.timers,
     runTokscale: async () => { scans += 1; return { entries: [] }; },
     onAnchorComputed: value => { anchor = value; },
     onUpdate: (summary, reason) => { updates.push({ summary, reason }); resolveUpdate?.(); },
@@ -639,6 +754,7 @@ test('collector discovers zero-token Claude waiting and polling removes it witho
   assert.equal(anchor.nativeSessions, undefined);
   const changed = new Promise(resolve => { resolveUpdate = resolve; });
   fs.unlinkSync(path.join(f.root, '1234.json'));
+  activityTimers.fireDue();
   await changed;
   assert.equal(scans, 3);
   assert.equal(updates[1].reason, 'session-activity');
@@ -665,6 +781,7 @@ test('temporary Claude rows reuse native titles and remain outside recursive sub
 test('collector patch observers receive state changes without a usage publication or scan', async (t) => {
   const f = fixture(t);
   f.write();
+  const activityTimers = controlledActivityTimers();
   let scans = 0;
   const updates = [];
   const patches = [];
@@ -675,6 +792,7 @@ test('collector patch observers receive state changes without a usage publicatio
     intervalMs: 300_000, codexLocalUsageEnabled: false, anchorPersistenceEnabled: false,
     homeDir: f.home, platform: 'darwin', env: {},
     sessionMetadataDeps: { readProcessStarts: f.options.readProcessStarts },
+    sessionActivityTimers: activityTimers.timers,
     runTokscale: async () => { scans += 1; return { entries: [{ client: 'claude', sessionId: 'test-session', model: 'claude-sonnet-4-6', input: 100, output: 0, cost: 0 }] }; },
     onUpdate: (summary) => updates.push(summary),
     onSessionActivity: (patch) => { patches.push(patch); resolvePatch?.(); },
@@ -684,6 +802,7 @@ test('collector patch observers receive state changes without a usage publicatio
   await collector.whenIdle();
   const changed = new Promise((resolve) => { resolvePatch = resolve; });
   f.write({ status: 'busy' });
+  activityTimers.fireDue();
   await changed;
   assert.equal(scans, 3);
   assert.equal(updates.length, 1);
@@ -693,8 +812,9 @@ test('collector patch observers receive state changes without a usage publicatio
 });
 
 test('the existing watcher routes registry changes into activity without scheduling token scans', async (t) => {
+  const activityTimers = controlledActivityTimers();
   const { EventEmitter } = require('node:events');
-  const chokidar = require('chokidar');
+  const chokidar = require('../../src/shared/fileWatcher');
   const f = fixture(t); f.write();
   const original = chokidar.watch;
   const prior = process.env.TOKEN_MONITOR_WATCH_IN_PROCESS;
@@ -712,6 +832,7 @@ test('the existing watcher routes registry changes into activity without schedul
     codexLocalUsageEnabled: false, anchorPersistenceEnabled: false,
     homeDir: f.home, platform: 'darwin', env: {},
     sessionMetadataDeps: { readProcessStarts: f.options.readProcessStarts, t3DbPaths: [] },
+    sessionActivityTimers: activityTimers.timers,
     runTokscale: async () => { scans++; return { entries: [{ client: 'claude', sessionId: 'test-session', model: 'claude-sonnet-4-6', input: 100, output: 0, cost: 0 }] }; },
     onUpdate: () => { updates++; }, onSessionActivity: resolvePatch,
     onError: error => { throw error; }
@@ -723,9 +844,15 @@ test('the existing watcher routes registry changes into activity without schedul
   const registry = path.join(registryRoot, '1234.json');
   assert.equal(watchOptions.ignored(registry), false);
   assert.equal(watchOptions.ignored(path.join(registryRoot, 'secret.json')), true);
+  assert.equal(activityTimers.pendingDelay(), 3000, 'startup reconciliation arm begins at three seconds');
+  const [startupTimer] = activityTimers.armedTimers();
   f.write({ status: 'busy' });
   watcher.emit('all', 'change', registry);
   watcher.emit('all', 'change', registry);
+  assert.equal(activityTimers.armedCount(), 1, 'each registry event must cancel the prior timer before re-arming');
+  assert.equal(activityTimers.isArmed(startupTimer), false, 'registry events clear the 3000 ms startup timer');
+  assert.ok(activityTimers.pendingDelay() <= 500, 'registry events replace the startup timer with the short watcher-request debounce');
+  activityTimers.fireDue();
   const patch = await changed; await collector.whenIdle();
   assert.equal(scans, 3); assert.equal(updates, 1);
   assert.deepEqual(patch.observations.map(row => row.liveActivity.state), ['running']);
@@ -735,6 +862,7 @@ test('the existing watcher routes registry changes into activity without schedul
 
 test('a copied archive projection keeps accounting while admitting resumed no-token activity', async (t) => {
   const f = fixture(t); f.write();
+  const activityTimers = controlledActivityTimers();
   let resolvePatch;
   const patches = [];
   const collector = require('../../src/shared/collector').startCollector({
@@ -743,6 +871,7 @@ test('a copied archive projection keeps accounting while admitting resumed no-to
     intervalMs: 300_000, codexLocalUsageEnabled: false, anchorPersistenceEnabled: false,
     homeDir: f.home, platform: 'darwin', env: {},
     sessionMetadataDeps: { readProcessStarts: f.options.readProcessStarts },
+    sessionActivityTimers: activityTimers.timers,
     runTokscale: async () => ({ entries: [] }),
     onUpdate(summary) {
       const visible = { ...summary };
@@ -756,12 +885,16 @@ test('a copied archive projection keeps accounting while admitting resumed no-to
   });
   t.after(async () => { collector.stop(); await collector.whenIdle(); });
   await collector.whenIdle();
-  await new Promise((resolve) => { resolvePatch = resolve; });
+  const observed = new Promise((resolve) => { resolvePatch = resolve; });
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + 10_001);
+  activityTimers.fireDue();
+  await observed;
   assert.deepEqual(patches[0].observations, []);
   assert.equal(patches[0].nativeSessions.today['claude:test-session'].liveActivity.state, 'waiting');
   const list = sessionRows.sessionRowsForPeriod({ sessions: {
     'claude:test-session': { client: 'claude', sessionId: 'test-session', totalTokens: 100, archived: true }
-  } }, { nativeSessions: patches[0].nativeSessions.today });
+  } }, { nativeSessions: patches[0].nativeSessions.today, now: new Date(Date.now()) });
   assert.equal(list.length, 1);
   assert.equal(list[0].activityState, 'waiting');
   assert.equal(list[0].value, 100);

@@ -52,13 +52,14 @@ const supportedToolIds = (text, file) => text
   });
 
 const supportedToolOrder = [
-  'Claude Code',
+  'Claude',
   'Codex',
   'OpenCode',
   'Hermes Agent',
   'OpenClaw',
   'Cursor IDE / Cursor CLI / Grok Bot',
   'Antigravity',
+  'Gemini CLI',
   'Cline',
   'Amp',
   'Factory Droid',
@@ -68,12 +69,13 @@ const supportedToolOrder = [
   'GitHub Copilot',
   'Pi',
   'Oh My Pi',
+  'OmO Native',
   'Goose',
   'Zed',
   'Kilo',
   'Command Code',
   'MiMo Code / MiMo Desktop',
-  'Muse Code',
+  'Muse / Muse Code',
   'ZCode / GLM',
   'Kiro',
   'CodeBuddy',
@@ -89,8 +91,14 @@ const supportedToolOrder = [
   'Devin CLI / Devin Desktop',
   'fx',
   'MiniMax / MiniMax Code',
+  'Mistral Vibe',
+  'Prime Agent',
+  'Jcode',
+  'Junie',
+  'OpenCodeReview',
   'DeepTutor (reported)',
   'DeepTutor (estimated)',
+  'Gemini',
   'TypeSafe',
   'OpenRouter',
   'Volcengine',
@@ -99,6 +107,9 @@ const supportedToolOrder = [
   'Alibaba Cloud',
   'StepFun',
   'Notion AI',
+  'Manus',
+  'Hark',
+  'OpenDesign',
   'Third-party APIs'
 ];
 
@@ -110,6 +121,7 @@ const supportedToolIdOrder = [
   'openclaw',
   'cursor',
   'antigravity',
+  'gemini-cli',
   'cline',
   'amp',
   'droid',
@@ -119,6 +131,7 @@ const supportedToolIdOrder = [
   'copilot',
   'pi',
   'omp',
+  'senpi',
   'goose',
   'zed',
   'kilo',
@@ -140,8 +153,14 @@ const supportedToolIdOrder = [
   'devin',
   'fx',
   'minimax',
+  'mistral',
+  'prime-agent',
+  'jcode',
+  'junie',
+  'opencodereview',
   'deeptutor',
   'deeptutor-estimated',
+  'gemini',
   'typesafe',
   'openrouter',
   'volcengine',
@@ -150,6 +169,9 @@ const supportedToolIdOrder = [
   'alibaba',
   'stepfun',
   'notion',
+  'manus',
+  'hark',
+  'opendesign',
   'thirdparty'
 ];
 
@@ -213,6 +235,22 @@ test('localized READMEs list the same supported tools', () => {
   }
 });
 
+// The logo wall under "Supported Tools" is a second copy of the table's tool list, kept
+// short so the showcase stays near the top. Adding a table row without its icon (or the
+// reverse) would leave the wall silently out of date.
+const logoWallIds = (text, file) => {
+  const wall = text.match(/^<p align="center">\n((?:\s+<img src="\.github\/assets\/tools-icon\/[^\n]+\n)+)<\/p>/m)?.[1];
+  assert.ok(wall, `${file}: no supported-tools logo wall found`);
+  return [...wall.matchAll(/tools-icon\/([^".]+)\.[a-z]+"/gi)].map((match) => match[1]);
+};
+
+test('localized README logo walls match the supported-tools table', () => {
+  for (const file of localizedReadmes) {
+    const text = read(file);
+    assert.deepEqual(logoWallIds(text, file), supportedToolIds(text, file), file);
+  }
+});
+
 test('localized READMEs describe native macOS Widget data and layouts', () => {
   for (const [file, copy] of Object.entries(nativeMacWidgetCopy)) {
     const text = read(file);
@@ -224,7 +262,7 @@ test('localized READMEs describe native macOS Widget data and layouts', () => {
 test('localized READMEs disclose the LM Studio server-log tracking boundary', () => {
   for (const file of localizedReadmes) {
     const text = read(file);
-    const rowEnd = text.indexOf('\n', text.indexOf('tools-icon/lmstudio.png'));
+    const rowEnd = text.indexOf('\n', text.indexOf('| <img src=".github/assets/tools-icon/lmstudio.png'));
     const detailsStart = text.indexOf('<details>', rowEnd);
     const detailsEnd = text.indexOf('</details>', detailsStart);
     const beforeDetails = text.slice(rowEnd, detailsStart);
@@ -247,6 +285,7 @@ test('localized READMEs disclose the LM Studio server-log tracking boundary', ()
 // its artwork), and GLM/GLM Team share one row, so the two are bridged here.
 const README_ICON_TO_LIMIT_PROVIDERS = {
   droid: ['factory'],
+  'hermes-agent': ['hermes'],
   xai: ['grok'],
   zcode: ['zai', 'zaiteam']
 };
@@ -353,7 +392,7 @@ test('translated guides link every locale from their language switcher', () => {
 test('WSL SQLite guides state and verify the Node.js prerequisite', () => {
   for (const file of ['docs/wsl-sqlite-setup.md', 'docs/wsl-sqlite-setup.zh-CN.md', 'docs/wsl-sqlite-setup.zh-TW.md']) {
     const guide = read(file);
-    assert.match(guide, /Node\.js 22\.15\.0/, file);
+    assert.match(guide, /Node\.js 22\.22\.0/, file);
     assert.match(guide, /node --version\nnpm --version\n/, file);
   }
 });
@@ -372,7 +411,7 @@ test('localized README internal links resolve to their own heading anchors', () 
   for (const file of localizedReadmes) {
     const text = read(file);
     const anchors = new Set([...text.matchAll(/^#{2,3} (.+)$/gm)].map((match) => githubSlug(match[1])));
-    const targets = [...text.matchAll(/\]\(#([^)]+)\)/g)].map((match) => match[1]);
+    const targets = [...text.matchAll(/\]\(#([^)]+)\)|href="#([^"]+)"/g)].map((match) => match[1] || match[2]);
     assert.ok(targets.length > 0, `${file}: no internal anchor links found`);
     for (const target of targets) {
       assert.ok(anchors.has(target), `${file}: #${target} does not match any heading in this README`);

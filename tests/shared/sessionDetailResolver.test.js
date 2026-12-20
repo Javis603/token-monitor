@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { Worker } = require('node:worker_threads');
 
 const {
   readSessionDetailForPlatform,
@@ -362,6 +363,45 @@ test('the production worker entry returns session detail', async () => {
     exchanges: [],
     totals: { totalTokens: 0, costUsd: 0, exchangeCount: 0, turnCount: 0 }
   });
+});
+
+test('the production worker opens Codex transcripts from additional homes after the primary home', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-detail-codex-homes-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const primary = path.join(root, 'primary');
+  const configured = path.join(root, 'configured');
+  const inherited = path.join(root, 'inherited');
+  const threadId = '11111111-1111-4111-8111-111111111111';
+  const sessionId = `rollout-2026-12-01T10-00-00-${threadId}`;
+  const inheritedId = 'legacy-rollout';
+  function writeRollout(home, directory, id, nativeId) {
+    const dir = path.join(home, directory);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'session_meta', payload: { id: nativeId } }) + '\n');
+  }
+  writeRollout(configured, 'sessions/2026/12/01', sessionId, threadId);
+  writeRollout(inherited, 'archived_sessions', inheritedId, threadId);
+  class FixtureWorker extends Worker {
+    constructor(workerPath, options) {
+      super(workerPath, { ...options, env: {
+        ...process.env,
+        CODEX_HOME: primary,
+        TOKEN_MONITOR_SHARED_DIR: path.join(root, 'shared'),
+        TOKSCALE_EXTRA_DIRS: `codex:${inherited}`
+      } });
+    }
+  }
+  const read = (id) => readSessionDetailForPlatform(
+    { client: 'codex', sessionId: id, customScanPaths: { codex: [configured] } },
+    { Worker: FixtureWorker }
+  );
+
+  assert.equal((await read(sessionId)).canonicalSessionId, threadId);
+  assert.equal((await read(inheritedId)).canonicalSessionId, threadId);
+
+  const primaryThreadId = '22222222-2222-4222-8222-222222222222';
+  writeRollout(primary, 'sessions/nonstandard-layout', sessionId, primaryThreadId);
+  assert.equal((await read(sessionId)).canonicalSessionId, primaryThreadId);
 });
 
 test('terminates and rejects a session detail worker that exceeds its deadline', async () => {

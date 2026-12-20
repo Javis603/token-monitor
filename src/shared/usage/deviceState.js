@@ -19,6 +19,10 @@ const PARTIAL_USAGE_CARRY_FIELDS = Object.freeze([
   'periodProjectsOmitted',
   'nativeSessions',
   'nativeProjects',
+  // A Today/Month preview keeps the last native ranges until the full result
+  // replaces or drops them, instead of flashing the History fallback.
+  'nativeRanges',
+  'nativeRangeWindows',
   'syncUploadIntervalMs'
 ]);
 
@@ -33,12 +37,12 @@ function cloneValue(value, seen = new Map()) {
   }
   const copy = Object.create(Object.getPrototypeOf(value) === null ? null : Object.prototype);
   seen.set(value, copy);
-  for (const [key, entry] of Object.entries(value)) copy[key] = cloneValue(entry, seen);
+  for (const key of Object.keys(value)) copy[key] = cloneValue(value[key], seen);
   return copy;
 }
 
-function sanitizeUsagePeriods(value) {
-  const next = cloneValue(value || {});
+function sanitizeUsagePeriods(value, ownsSummary) {
+  const next = ownsSummary && value ? value : cloneValue(value || {});
   const periods = next?.periods && typeof next.periods === 'object' ? next.periods : next;
   for (const periodName of ['today', 'month', 'allTime']) {
     const period = periods?.[periodName];
@@ -57,13 +61,11 @@ function normalizedEnvelope(value) {
   return envelope;
 }
 
-// The usage part is copied once on the way in and never mutated afterwards:
-// every update builds a new part, and everything handed out is a copy. That is
-// what lets a carried field be shared with the previous part by reference. A
-// carried period in particular needs no second sanitize, because it was
-// filtered when it arrived.
-function mergeUsagePart(previous, incoming) {
-  const next = sanitizeUsagePeriods(incoming || {});
+// Take ownership of a freshly deserialized worker summary. Other producers
+// may retain their input, so copy it before sanitizing. After sanitation, the
+// parts are immutable and carried fields can be shared across usage parts.
+function mergeUsagePart(previous, incoming, ownsSummary) {
+  const next = sanitizeUsagePeriods(incoming, ownsSummary);
   delete next.limits;
   if (!previous) return next;
 
@@ -73,6 +75,16 @@ function mergeUsagePart(previous, incoming) {
 
   const partial = !hasOwn(next, 'month') || !hasOwn(next, 'allTime');
   if (partial) {
+    // A carried period keeps the window it was collected under; only the
+    // periods this update scanned take its windows. Otherwise last month's
+    // total would read as this month's after a month boundary.
+    if (hasOwn(next, 'periodWindows') && hasOwn(previous, 'periodWindows')) {
+      const windows = { ...previous.periodWindows };
+      for (const period of ['today', 'month', 'allTime']) {
+        if (hasOwn(next, period) && next.periodWindows?.[period]) windows[period] = next.periodWindows[period];
+      }
+      next.periodWindows = windows;
+    }
     for (const field of PARTIAL_USAGE_CARRY_FIELDS) {
       if (!hasOwn(next, field) && hasOwn(previous, field)) {
         next[field] = previous[field];
@@ -82,11 +94,81 @@ function mergeUsagePart(previous, incoming) {
   return next;
 }
 
+// Desktop readers can retain these periods for many limits publications.
+// Mark only trees we own and have frozen, never arbitrary caller-frozen input.
+const sharedPeriods = new WeakSet();
+
+function freezeTree(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  for (const key of Object.keys(value)) freezeTree(value[key]);
+}
+
+const accountingPeriods = new Set(['today', 'month', 'allTime']);
+const sharedViews = new Set(['nativeRanges', 'nativeSessions', 'nativeProjects', 'dailySessionPeriods']);
+
+// Worker messages are structured clones of plain accounting data. Preserve
+// field order too: both row fingerprints and serialized uploads observe it.
+function sameRowValue(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+  } else if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false;
+  const keys = Object.keys(a);
+  const previous = Object.keys(b);
+  if (keys.length !== previous.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key !== previous[i] || !sameRowValue(a[key], b[key])) return false;
+  }
+  return true;
+}
+
+// Older renderer snapshots can still be pulled after the next scan. Reuse
+// identical rows only from the previous immutable publication. Incoming
+// membership, ordering and metadata always come from the new scan.
+function reuseSessionRows(period, previous) {
+  const rows = period?.sessions;
+  const before = previous?.sessions;
+  if (!rows || !before || rows === before || !Object.isFrozen(before)) return;
+  for (const key of Object.keys(rows)) {
+    if (Object.hasOwn(before, key) && sameRowValue(rows[key], before[key])) rows[key] = before[key];
+  }
+}
+
+function sharePeriods(usage) {
+  // Preserve field order for serialized uploads. Only the three accounting
+  // periods participate in the period normalization cache.
+  const copy = { ...usage };
+  const seen = new Map();
+  for (const [name, value] of Object.entries(usage)) {
+    if (accountingPeriods.has(name)) {
+      if (value && typeof value === 'object') {
+        freezeTree(value);
+        sharedPeriods.add(value);
+      }
+    } else if (sharedViews.has(name)) {
+      freezeTree(value);
+    } else {
+      copy[name] = cloneValue(value, seen);
+    }
+  }
+  return copy;
+}
+
 function createDeviceState(options = {}) {
   const epoch = options.epoch ?? 0;
   const envelope = normalizedEnvelope(options.envelope);
   const onRecord = typeof options.onRecord === 'function' ? options.onRecord : null;
+  const onColdPreview = typeof options.onColdPreview === 'function' ? options.onColdPreview : null;
   let usagePart = null;
+  // Previews received before the first complete baseline. Kept out of usagePart
+  // because every publish, limits-only ones included, sends usagePart, and a
+  // record is taken as complete by everything downstream (display, exports,
+  // archive capture, uploads): a Today-only part there reads as a device whose
+  // month and all-time are zero.
+  let coldUsagePart = null;
   let limitsPart = hasOwn(options, 'initialLimits') ? cloneValue(options.initialLimits) : undefined;
   // The parts as of the last publish. The parts are never mutated in place, so
   // holding them is enough to rebuild that record on demand.
@@ -100,40 +182,58 @@ function createDeviceState(options = {}) {
     return !hasOwn(meta, 'epoch') || meta.epoch === epoch;
   }
 
-  function recordFrom(parts) {
-    const record = { ...cloneValue(materializeActivity(parts.usagePart)), ...cloneValue(envelope) };
+  function recordFrom(parts, copyUsage = cloneValue) {
+    const record = { ...copyUsage(materializeActivity(parts.usagePart)), ...cloneValue(envelope) };
     if (parts.limitsPart !== undefined) record.limits = cloneValue(parts.limitsPart);
     return record;
   }
 
-  // One copy per publish. Every tick lands here, limits-only updates included,
-  // and on a long history the record runs to megabytes, so each extra
-  // defensive copy was a measurable stall on the main process. The observer and
-  // the caller share that one copy; neither can reach the parts behind it.
-  function publish(source, reason) {
+  // Snapshots and cold previews stay detached even for read-only consumers.
+  const copyPublishedUsage = options.readOnlyPeriods === true ? sharePeriods : cloneValue;
+  function publish(source, reason, deferUpload = false) {
     if (!usagePart || stopped) return null;
     published = { usagePart, limitsPart };
-    const record = recordFrom(published);
+    const record = recordFrom(published, copyPublishedUsage);
     revision += 1;
-    const meta = { revision, source, reason, epoch };
+    const meta = { revision, source, reason, epoch, ...(deferUpload ? { deferUpload: true } : {}) };
     if (onRecord) onRecord(record, meta);
     return record;
   }
 
   function updateUsage(summary, reason = 'usage', meta = {}) {
     if (!accepts(meta)) return null;
-    usagePart = mergeUsagePart(usagePart, summary);
-    if (hasOwn(usagePart, 'month') && hasOwn(usagePart, 'allTime')) {
+    const cold = meta.preview === true && !hasCompleteUsageBaseline;
+    const next = mergeUsagePart(cold ? coldUsagePart : usagePart, summary, meta.ownsSummary === true);
+    if (hasOwn(next, 'month') && hasOwn(next, 'allTime')) {
       hasCompleteUsageBaseline = true;
     }
-    if (meta.preview === true && !hasCompleteUsageBaseline) return null;
+    if (cold && !hasCompleteUsageBaseline) {
+      coldUsagePart = next;
+      // Not a record, for the same reason. A caller holding last-known values
+      // for the missing windows can still show the fresh ones, unexported.
+      if (onColdPreview) onColdPreview(recordFrom({ usagePart: next, limitsPart }), { source: 'usage', reason, epoch });
+      return null;
+    }
+    if (usagePart && options.readOnlyPeriods === true && meta.ownsSummary === true && options.hasRetainedSnapshots?.()) {
+      for (const name of accountingPeriods) reuseSessionRows(next[name], usagePart[name]);
+      for (const name of Object.keys(next.nativeRanges || {})) {
+        reuseSessionRows(next.nativeRanges[name], usagePart.nativeRanges?.[name]);
+      }
+    }
+    coldUsagePart = null;
+    usagePart = next;
     return publish('usage', reason);
   }
 
   function updateLimits(limits, reason = 'limits', meta = {}) {
     if (!accepts(meta)) return null;
     limitsPart = cloneValue(limits);
-    return publish('limits', reason);
+    // Limits often land long before the first complete usage. They cannot ride
+    // a record yet, but the cold-preview observer can show them.
+    if (!hasCompleteUsageBaseline && onColdPreview) {
+      onColdPreview(recordFrom({ usagePart: coldUsagePart || {}, limitsPart }), { source: 'limits', reason, epoch });
+    }
+    return publish('limits', reason, meta.deferUpload);
   }
 
   function updateActivity(patch, meta = {}) {
@@ -163,5 +263,6 @@ function createDeviceState(options = {}) {
 }
 
 module.exports = {
-  createDeviceState
+  createDeviceState,
+  isSharedPeriod: (period) => sharedPeriods.has(period)
 };

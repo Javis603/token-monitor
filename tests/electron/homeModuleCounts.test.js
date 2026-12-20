@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 const preferences = require('../../src/electron/renderer/homeModulePreferences');
 const overview = require('../../src/electron/renderer/homeOverview');
@@ -24,10 +26,19 @@ class Element {
     this.events = {};
     this.attributes = {};
     this.dataset = {};
+    this.style = { setProperty(name, value) { this[name] = value; } };
     this.classList = { add() {}, toggle() {} };
   }
   append(...children) { this.children.push(...children); }
-  appendChild(child) { this.append(child); }
+  appendChild(child) { this.insertBefore(child, null); }
+  insertBefore(child, before) {
+    const current = this.children.indexOf(child);
+    if (current >= 0) this.children.splice(current, 1);
+    const index = this.children.indexOf(before);
+    if (index < 0) this.append(child);
+    else this.children.splice(index, 0, child);
+  }
+  querySelector() { return null; }
   addEventListener(name, fn) { this.events[name] = fn; }
   setAttribute(name, value) { this.attributes[name] = value; }
 }
@@ -42,19 +53,14 @@ test('Home counts retain old defaults, normalize bounds, and merge partial updat
   }
 });
 
-test('main registers defaults, normalizes saved counts and preserves other counts on IPC updates', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const assignments = [...main.matchAll(/^\s*homeModuleCounts: (.+),$/gm)].map(match => match[1]);
-  assert.equal(assignments.length, 2, 'default settings and settings:update both register counts');
-  const context = { ...preferences, settings: { homeModuleCounts: { tool: 10, model: 8, session: 7, device: 6 } }, patch: { homeModuleCounts: { tool: 15 } } };
-  assert.deepEqual(vm.runInNewContext(assignments[0], context), preferences.normalizeHomeModuleCounts());
-  context.merged = { homeModuleCounts: JSON.parse(JSON.stringify(vm.runInNewContext(assignments[1], context))) };
-  const load = main.match(/^\s*(merged\.homeModuleCounts = .+;)$/m);
-  assert.ok(load, 'loadSettings normalizes persisted counts');
-  vm.runInNewContext(load[1], context);
-  assert.deepEqual(context.merged.homeModuleCounts, { tool: 15, model: 8, session: 7, device: 6 });
-  context.patch = {};
-  assert.deepEqual(vm.runInNewContext(assignments[1], context), context.settings.homeModuleCounts);
+test('Home settings normalize saved counts and preserve other counts on partial edits', () => {
+  const defaults = desktopSettings();
+  assert.deepEqual(defaults.homeModuleCounts, preferences.normalizeHomeModuleCounts());
+  const counts = { tool: 10, model: 8, session: 7, device: 6 };
+  const { preferences: saved } = readViewPreferences({ homeModuleCounts: counts }, defaults);
+  const updated = normalizeViewPatch({ homeModuleCounts: { tool: 15 } }, saved);
+  assert.deepEqual(updated.homeModuleCounts, { ...counts, tool: 15 });
+  assert.deepEqual(normalizeViewPatch({}, saved).homeModuleCounts, counts);
 });
 
 test('Tools, Models and Devices render more than their old hardcoded caps with unchanged shares', () => {
@@ -74,9 +80,16 @@ test('Tools, Models and Devices render more than their old hardcoded caps with u
     ['renderHomeModelModule', 'homeToolSourceRows', 8],
     ['renderHomeDeviceModule', 'dailyWithHeatIntensity', 7]
   ]) {
-    vm.runInNewContext(`${source(name, next)}; ${name}(period);`, { ...context, period, homeModuleShell: () => ({ module: new Element(), body: context.body = new Element() }) });
-    assert.equal(context.body.children.length, count);
-    if (count !== 7) assert.equal(context.body.children[0].children[3].textContent, '5', 'share uses the full period total');
+    vm.runInNewContext(`${source('homeNearBlackColor', 'renderHomeModelModule')}; ${source(name, next)}; ${name}(period);`, { ...context, period, homeModuleShell: () => ({ module: new Element(), body: context.body = new Element() }) });
+    const [first] = context.body.children;
+    assert.equal(context.body.children.length, count, 'one aligned row per item, with no share bar');
+    assert.equal(first.className, `home-list-row ${{ renderHomeToolModule: 'home-tool-row', renderHomeModelModule: 'home-model-row', renderHomeDeviceModule: 'home-device-row' }[name]}`);
+    if (name !== 'renderHomeDeviceModule') {
+      assert.equal(first.children[2].textContent, '100', 'each row keeps its amount');
+      assert.equal(first.children[3].textContent, '5', 'share uses the full period total');
+    } else {
+      assert.equal(first.children[3].textContent, String(100 / 1395 * 100), 'share uses every device, not just the shown rows');
+    }
   }
 });
 
@@ -86,7 +99,7 @@ test('each Home count control saves only its own count and refreshes immediately
     let patch;
     let refreshed = false;
     const wrap = vm.runInNewContext(`${source('renderHomeModuleCountSettings', 'renderHomeSettingsList')}; renderHomeModuleCountSettings(id);`, {
-      id, state, document: { createElement: () => new Element() }, homeModulePreferencesApi: preferences,
+      id, state, document: { createElement: () => new Element() }, homeModulePreferencesApi: preferences, addRenderedSettingReset() {},
       t: key => i18n.translate('en', key),
       saveSettings: async value => { patch = value; }, renderHomeIfVisible: () => { refreshed = true; }
     });
@@ -99,8 +112,38 @@ test('each Home count control saves only its own count and refreshes immediately
     assert.equal(input.value, '50');
     assert.equal(JSON.stringify(patch), JSON.stringify({ homeModuleCounts: { [id]: 50 } }));
     assert.equal(refreshed, true);
-    if (id === 'session') assert.equal(input.attributes['aria-describedby'], wrap.children[1].id);
+    if (id === 'session') {
+      assert.equal(input.attributes['aria-describedby'], wrap.children[1].id);
+      // Sessions also choose between compact and detailed rows.
+      const display = wrap.children[2].children[1];
+      assert.deepEqual(display.children.map(option => option.value), ['compact', 'detailed']);
+      assert.equal(display.value, 'compact');
+      display.value = 'detailed';
+      await display.events.change();
+      assert.equal(JSON.stringify(patch), JSON.stringify({ homeSessionDisplayMode: 'detailed' }));
+    }
   }
+});
+
+test('a failed Session display save never leaves an unhandled rejection', async () => {
+  const state = { settings: {} };
+  const wrap = vm.runInNewContext(`${source('renderHomeModuleCountSettings', 'renderHomeSettingsList')}; renderHomeModuleCountSettings('session');`, {
+    state, document: { createElement: () => new Element() }, homeModulePreferencesApi: preferences, addRenderedSettingReset() {},
+    t: key => i18n.translate('en', key),
+    saveSettings: async () => { throw new Error('Settings write failed'); }, renderHomeIfVisible() {}
+  });
+  const display = wrap.children[2].children[1];
+  display.value = 'detailed';
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    display.events.change();
+    await new Promise(resolve => setImmediate(resolve));
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  assert.deepEqual(unhandled, []);
 });
 
 test('failed Home count saves restore persisted controls without rejecting the change handler', async () => {
@@ -116,7 +159,7 @@ test('failed Home count saves restore persisted controls without rejecting the c
     let successRefreshes = 0;
     let control;
     const context = {
-      id, state, document: { createElement: () => new Element() }, homeModulePreferencesApi: preferences,
+      id, state, document: { createElement: () => new Element() }, homeModulePreferencesApi: preferences, addRenderedSettingReset() {},
       t: key => i18n.translate('en', key), appearancePreview: {}, pendingSettingsPatches: new Set(), syncContentForm: null,
       window: { tokenMonitor: {
         updateSettings: async () => { throw error; },
@@ -145,21 +188,32 @@ test('failed Home count saves restore persisted controls without rejecting the c
   }
 });
 
-test('every Home settings panel stays beside its module when reordered', () => {
+test('Home drops keep modules and their panels above the fixed vendor colour setting before save', () => {
   const definitions = app.slice(app.indexOf('const HOME_MODULE_SUBGROUPS ='), app.indexOf('function expandedPreferenceSubgroups('));
   const order = ['device', 'session', 'model', 'tool', 'limits', 'trends'];
-  const rows = order.map(id => ({ dataset: { homeModule: id } }));
-  const panels = Object.fromEntries(['homeDeviceSettingsContainer', 'homeSessionSettingsContainer', 'homeModelSettingsContainer',
-    'homeToolSettingsContainer', 'homeLimitProviderContainer', 'homeActivitySettingsContainer'].map(id => [id, { id }]));
-  const list = new Element();
-  vm.runInNewContext(`${definitions}\n${source('applyPreferenceOrder', 'createPreferenceOrderHandle')}\napplyPreferenceOrder('homeModule', order);`, {
-    order, preferenceRows: () => rows, preferenceListForKind: () => list, preferenceItemAttribute: () => 'homeModule',
-    document: { getElementById: id => panels[id] }
+  const options = [...order, 'subscriptions'].map(id => ({ id }));
+  const context = vm.createContext({
+    state: { settings: {} }, t: key => key, document: { createElement: () => new Element() },
+    HOME_MODULE_OPTIONS: options, homeModuleOptions: () => options, homeModulePreferencesApi: preferences,
+    hiddenHomeModuleSet: () => new Set(), homeModuleSummary: () => '', createPreferenceOrderHandle: () => new Element(),
+    renderHomeLimitSettings() {}, renderHomeActivitySettings() {}, renderHomeModuleCountSettings() {},
+    homeVendorColorsEnabled: () => false, addRenderedSettingReset() {}
   });
-  assert.equal(list.children.length, 12);
+  const list = vm.runInContext(`${definitions}\n${source('renderHomeSettingsList', 'renderHomeActivitySettings')}\nrenderHomeSettingsList();`, context);
+  const header = list.children[0];
+  const footer = list.children.at(-1);
+  const rows = list.children.filter(child => child.dataset.homeModule);
+  context.document.getElementById = id => list.children.find(child => child.id === id);
+  Object.assign(context, { order: [...order, 'subscriptions'], preferenceRows: () => rows,
+    preferenceListForKind: () => list, preferenceItemAttribute: () => 'homeModule' });
+  vm.runInContext(`${source('applyPreferenceOrder', 'createPreferenceOrderHandle')}\napplyPreferenceOrder('homeModule', order);`, context);
+  assert.equal(list.children[0], header);
+  assert.equal(list.children.at(-1), footer, 'vendor colours must not jump above the modules on drop');
+  assert.equal(list.children.at(-2).dataset.homeModule, 'subscriptions');
   order.forEach((id, index) => {
-    assert.equal(list.children[index * 2].dataset.homeModule, id);
-    assert.equal(list.children[index * 2 + 1], Object.values(panels)[index]);
+    const row = list.children[index * 2 + 1];
+    assert.equal(row.dataset.homeModule, id);
+    assert.equal(list.children[index * 2 + 2].id, row.children[0].attributes['aria-controls']);
   });
 });
 
@@ -178,8 +232,8 @@ test('Home sessions respect a smaller count while retaining an active session be
     window: { TokenMonitorEdgeDockPresentation: presentation, TokenMonitorSessionLive: { sessionStateMarkup: () => '' } },
     sessionPresentationOptions: () => ({}), homeModuleShell: () => ({ module: new Element(), body: context.body = new Element() }),
     applyHomeListMark() {}, iconKindFor() {}, clientColors: {}, stableColor() {}, fallbackModelColors: [], bindHoverMarquee() {},
-    formatCompact: String, homeSessionAgo: () => '', t: key => key, limitWindowsView: {},
-    sessionRowsApi: { sessionModelLabel: () => '', sessionModelTooltipEntries: () => [], sessionStatusNode: () => null }
+    formatCompact: String, homeSessionAgo: () => '', homeSessionAgoShort: () => '', t: key => key, limitWindowsView: {},
+    sessionRowsApi: require('../../src/electron/renderer/sessionRows')
   };
   vm.runInNewContext(`${source('renderHomeSessionModule', 'renderHomeDeviceModule')}; renderHomeSessionModule();`, context);
   assert.equal(context.body.children.length, 3);
@@ -188,7 +242,7 @@ test('Home sessions respect a smaller count while retaining an active session be
 
 test('all supported locales translate the Home count controls and active-session explanation', () => {
   for (const { value: locale } of i18n.LANGUAGE_OPTIONS.filter(option => option.value !== 'auto')) {
-    for (const key of ['settings.home.itemCount', 'settings.home.configureModule', 'settings.home.sessionCountNote']) {
+    for (const key of ['settings.home.itemCount', 'settings.home.itemCountValue', 'settings.home.sessionCountNote']) {
       assert.notEqual(i18n.translate(locale, key, { name: 'Models' }), key);
     }
   }

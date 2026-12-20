@@ -6,22 +6,11 @@
 // Devin (Cognition) data roots, mirroring the upstream tokscale scanners
 // (clients.rs + scanner.rs `devin_*_additional_roots`):
 //
-//   devin-cli      PathRoot::XdgData, relative "devin/cli/sessions.db" —
-//                  $XDG_DATA_HOME/devin/cli (fallback ~/.local/share) on every
-//                  platform — plus `devin_cli_additional_roots`: %APPDATA%/
-//                  devin/cli when Windows env roots apply, and the
-//                  unconditional home-relative AppData/Roaming/devin/cli.
-//   devin-desktop  PathRoot::Home, relative "Library/Application Support/
-//                  Devin/User/acp-events" — plus
-//                  `devin_desktop_additional_roots`: ~/.config/Devin/... and
-//                  ~/.config/devin/... (both casings), %APPDATA%/Devin/... on
-//                  Windows, and the unconditional home-relative
-//                  AppData/Roaming/Devin/User/acp-events.
-//
 // Kept free of Node built-ins so it stays vendorable like the other
 // providers/*/paths.js modules.
 const DEVIN_CLIENT = 'devin';
 const DEVIN_CLI_SOURCE_CHECK_ID = 'devin-cli-db';
+const DEVIN_CLI_SESSIONS_CHECK_ID = 'devin-cli-sessions';
 const DEVIN_DESKTOP_SOURCE_CHECK_ID = 'devin-desktop-acp';
 
 function nonEmpty(value) {
@@ -89,22 +78,28 @@ function devinDesktopAcpDirs(options = {}) {
   const platform = options.platform || '';
   const env = options.env || {};
   const home = homeDirFor(options);
-  const dirs = [
-    joinPath(platform, home, 'Library', 'Application Support', 'Devin', 'User', 'acp-events'),
-    joinPath(platform, home, '.config', 'Devin', 'User', 'acp-events'),
-    joinPath(platform, home, '.config', 'devin', 'User', 'acp-events')
+  const roots = [
+    joinPath(platform, home, 'Library', 'Application Support'),
+    joinPath(platform, home, '.config'),
+    nonEmpty(env.XDG_CONFIG_HOME),
+    platform === 'win32' && nonEmpty(env.APPDATA),
+    joinPath(platform, home, 'AppData', 'Roaming')
   ];
-  if (platform === 'win32') {
-    const appData = nonEmpty(env.APPDATA);
-    if (appData) dirs.push(joinPath(platform, appData, 'Devin', 'User', 'acp-events'));
+  const dirs = new Set();
+  for (const root of roots.filter(Boolean)) {
+    for (const app of ['Devin', 'devin']) {
+      for (const store of ['acp-events', 'acp-messages']) {
+        dirs.add(joinPath(platform, root, app, 'User', store));
+      }
+    }
   }
-  dirs.push(joinPath(platform, home, 'AppData', 'Roaming', 'Devin', 'User', 'acp-events'));
-  return [...new Set(dirs)];
+  return [...dirs];
 }
 
 module.exports = {
   DEVIN_CLIENT,
   DEVIN_CLI_SOURCE_CHECK_ID,
+  DEVIN_CLI_SESSIONS_CHECK_ID,
   DEVIN_DESKTOP_SOURCE_CHECK_ID,
   devinCliDbDirs,
   devinCliDbPaths,

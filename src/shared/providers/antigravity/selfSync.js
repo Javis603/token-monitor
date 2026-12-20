@@ -166,7 +166,9 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
       if (options.signal?.aborted) cancelAttempt();
       try {
         await options.run({ signal: options.signal });
+        throwIfAborted(options.signal);
         selfSyncThrottle.completeAttempt('antigravity', attempt, false);
+        return true;
       } catch (err) {
         if (options.signal?.aborted) {
           cancelAttempt();
@@ -191,7 +193,7 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
     // already consumed the source event that asked for this sync, and silently
     // scanning the unchanged cache would put the refresh back on the fallback
     // interval, which is the latency this whole path exists to remove.
-    await new Promise((resolve) => {
+    const synced = await new Promise((resolve) => {
       const childStartedAt = Date.now();
       const child = childProcess.spawn(bin, [...prefixArgs, 'antigravity', 'sync'], { env, windowsHide: true });
       lowerSubprocessPriority(child);
@@ -229,7 +231,7 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
         if (cancelled) selfSyncThrottle.cancelAttempt('antigravity', attempt);
         else selfSyncThrottle.completeAttempt('antigravity', attempt, failed, code, details);
         if (failed && notifyFailure) options.onFailure?.('antigravity');
-        resolve();
+        resolve(!failed && !cancelled);
       };
       const onAbort = () => {
         if (terminalOutcome) return;
@@ -294,6 +296,7 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
       child.stdin?.end();
     });
     throwIfAborted(options.signal);
+    return synced;
   }
 
   return { maybeSyncAntigravity };

@@ -13,9 +13,10 @@
   }
 
   function usageCostLabel(cost, unpricedTokens, formatCost, formatTokens, unpricedLabel) {
-    if (!(finiteNumber(unpricedTokens) > 0)) return formatCost(finiteNumber(cost));
+    const amount = finiteNumber(cost);
+    if (!(finiteNumber(unpricedTokens) > 0)) return formatCost(amount);
     const missing = `${formatTokens(unpricedTokens)} ${unpricedLabel}`;
-    return finiteNumber(cost) > 0 ? `${formatCost(cost)} + ${missing}` : `— (${missing})`;
+    return amount > 0 ? `${formatCost(amount)} + ${missing}` : `— (${missing})`;
   }
 
   function compactUsageCostLabel(cost, unpricedTokens, formatCost) {

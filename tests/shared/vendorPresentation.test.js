@@ -6,6 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
+  CLIENT_PRESENTATION,
   DEFAULT_VENDOR_COLOR,
   MARK_IDS,
   ROW_ICON_MASKS,
@@ -19,7 +20,8 @@ const {
 const { rowIconMaskRules } = require('../../src/electron/renderer/rowIconMasks');
 
 const iconsDir = path.join(__dirname, '..', '..', 'assets', 'icons');
-const HEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+// Six digits only: renderers such as displayColor and the Live Flow beams parse no shorthand.
+const HEX = /^#[0-9a-fA-F]{6}$/;
 
 test('each mark id appears once and names only safe characters', () => {
   // rowIconMasks.js writes ids and file stems into CSS unquoted.
@@ -74,9 +76,11 @@ test('the widget palette omits entries that restate the defaults', () => {
   assert.deepEqual(palette.hermes, { color: '#d4af37', icon: 'hermes-agent' });
 });
 
-test('one mask rule is installed per mark id', () => {
+test('each mark has one rule plus model and ink overrides for distinct client artwork', () => {
   const rules = rowIconMaskRules('../../../assets/icons/').split('\n');
-  assert.equal(rules.length, MARK_IDS.length);
+  assert.equal(rules.length, MARK_IDS.length + 2 * Object.values(CLIENT_PRESENTATION).filter(style => style.fullColor).length);
+  // Monochrome lists paint Gemini CLI's own artwork in the text colour.
+  assert.ok(rules.includes('.row-icon-gemini.ink-icon { background: currentColor; -webkit-mask-image: url("../../../assets/icons/gemini-cli.svg"); mask-image: url("../../../assets/icons/gemini-cli.svg"); }'));
   assert.ok(rules.includes('.row-icon-grok { -webkit-mask-image: url("../../../assets/icons/xai.svg"); mask-image: url("../../../assets/icons/xai.svg"); }'));
 });
 
@@ -87,11 +91,16 @@ test('a mask url survives an install path with parentheses', () => {
   // invalid CSS and every vendor mark degrades to a solid currentColor square.
   const base = 'file:///C:/Program%20Files%20(x86)/Token%20Monitor/resources/app.asar/assets/icons/';
   const rules = rowIconMaskRules(base).split('\n');
-  assert.equal(rules.length, MARK_IDS.length);
+  assert.equal(rules.length, MARK_IDS.length + 2 * Object.values(CLIENT_PRESENTATION).filter(style => style.fullColor).length);
   assert.ok(
     rules.includes(`.row-icon-grok { -webkit-mask-image: url("${base}xai.svg"); mask-image: url("${base}xai.svg"); }`)
   );
   for (const rule of rules) {
+    // Client artwork and its model override both keep quoted file URLs.
+    if (rule.startsWith('.row-icon-gemini')) {
+      assert.match(rule, /url\("[^"\n]+gemini(?:-cli)?\.svg"\)/);
+      continue;
+    }
     // Exactly the two quoted url() tokens, each containing no bare `)`.
     assert.match(rule, /^\.row-icon-[a-z0-9-]+ \{ -webkit-mask-image: url\("([^"\\]|\\.)*"\); mask-image: url\("([^"\\]|\\.)*"\); \}$/);
   }
@@ -105,4 +114,65 @@ test('a mask url escapes quotes and backslashes in the base', () => {
   assert.ok(quoted.includes(String.raw`a\"b`), quoted);
   const slashed = rowIconMaskRules(String.raw`file:///tmp/a\b/assets/icons/`).split('\n')[0];
   assert.ok(slashed.includes(String.raw`a\\b`), slashed);
+});
+
+
+test('Mistral Vibe uses the existing Mistral mark and brand colour', () => {
+  const mistral = VENDOR_PRESENTATION.filter(({ id }) => id === 'mistral');
+  assert.equal(mistral.length, 1);
+  assert.equal(mistral[0].color.toLowerCase(), '#fa520f');
+  assert.equal(ROW_ICON_MASKS.mistral, 'mistral');
+  assert.equal(trayIconFile('mistral'), 'mistral');
+});
+
+test('ERNIE models use the Wenxin mark and brand colour', () => {
+  const { modelColor, modelVendorFor } = require('../../src/electron/renderer/usageCharts');
+  for (const model of [
+    'ERNIE-4.5-300B-A47B',
+    'ERNIE-X1-Turbo-32K',
+    'ERNIE-Speed-8K',
+    'baidu/ernie-5.5-flash-preview:free',
+    ' ERNIE 5.0 '
+  ]) {
+    assert.equal(modelVendorFor(model), 'ernie', model);
+    assert.equal(modelColor(model), '#167ADF', model);
+  }
+  assert.equal(modelVendorFor('baidu/deepseek-v3'), 'deepseek');
+  assert.equal(modelVendorFor('qianfan-agent-speed-8k'), null);
+  assert.equal(modelVendorFor('ernie-proxy/other-model'), null);
+  assert.equal(modelVendorFor('erniest'), null);
+  assert.equal(ROW_ICON_MASKS.ernie, 'ernie');
+  assert.deepEqual(widgetVendorPalette().ernie, { color: '#167ADF' });
+});
+
+
+test('Gemini CLI overrides leave model branding, identity and stored vendor colours independent', () => {
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const clients = charts.clientColors;
+  const models = charts.modelColors;
+  const original = { ...models };
+  try {
+    assert.equal(charts.modelVendorFor('gemini-3.1-pro-preview'), 'gemini');
+    assert.equal(clients.gemini, '#1E1E2E');
+    assert.equal(charts.modelColor('gemini-3.1-pro-preview'), '#4285f4');
+    assert.equal(VENDOR_LABELS.gemini, 'Gemini');
+    assert.equal(trayIconFile('gemini'), 'gemini-cli');
+    assert.equal(VENDOR_IDS.includes('gemini-cli'), false);
+    charts.applyVendorColors({ ...original, gemini: '#123456', codex: '#654321' });
+    assert.equal(charts.modelColor('gemini-3.1-pro-preview'), '#123456');
+    assert.equal(clients.gemini, '#1E1E2E');
+    assert.equal(clients.codex, '#654321');
+    assert.equal(charts.modelColor('gpt-5'), '#654321');
+    assert.equal(charts.clientColors, clients, 'existing client readers retain the same map');
+    assert.equal(charts.modelColors, models);
+  } finally {
+    charts.applyVendorColors(original);
+  }
+  const rules = rowIconMaskRules('../../../assets/icons/');
+  assert.ok(rules.includes('.row-icon-gemini { -webkit-mask-image: none;'));
+  assert.ok(rules.includes('background: url("../../../assets/icons/gemini-cli.svg")'));
+  assert.ok(rules.includes('.row-icon-gemini.model-icon { background: currentColor;'));
+  assert.deepEqual(widgetVendorPalette().gemini, {
+    icon: 'gemini-cli', ink: true, fullColor: true, modelIcon: 'gemini', modelColor: '#4285f4'
+  });
 });

@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { validTitleOwner } = require('../shared/syncContent');
 const { destinationBinding, sameDestination } = require('./syncContentRuntime');
 const opaque = value => typeof value === 'string'
   && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
@@ -26,6 +27,7 @@ function createSyncContentCredentialQueue(getStore) {
         changed = true;
       }
       rows.push([identity, { ...destinationBinding(value), identity,
+        ...(validTitleOwner(value.owner) ? { owner: value.owner } : {}),
         ...(legacy(records[identity].legacyIdentity) ? { legacyIdentity: records[identity].legacyIdentity } : {}) }]);
     }
     if (changed) store.writeDocument(document);
@@ -49,6 +51,27 @@ function createSyncContentCredentialQueue(getStore) {
     cachedIdentity = document.credentials.hub.syncContentIdentity;
     return identity;
   }
+  // Presentation edits must return to the same destination after A → B → A.
+  // Optional-sync consent keeps its separate, rotating active identity above.
+  function resolvePresentationIdentity(context) {
+    const binding = destinationBinding(context);
+    if (!binding) return '';
+    const store = getStore();
+    const document = store.readDocument();
+    document.credentials.hub ||= {};
+    const hub = document.credentials.hub;
+    const identities = hub.accountPresentationIdentities ||= {};
+    for (const [identity, destination] of Object.entries(identities)) {
+      if (opaque(identity) && sameDestination(destination, binding)) return identity;
+    }
+    // Preserve journals/cache written with the former shared active identity.
+    const active = hub.syncContentIdentity;
+    const identity = opaque(active?.identity) && sameDestination(active, binding)
+      ? active.identity : crypto.randomUUID();
+    identities[identity] = binding;
+    store.writeDocument(document);
+    return identity;
+  }
   function save(context) {
     const binding = destinationBinding(context);
     if (!binding || !opaque(context.identity)) throw new Error('Invalid cleanup context');
@@ -56,7 +79,7 @@ function createSyncContentCredentialQueue(getStore) {
     const document = store.readDocument();
     document.credentials.hub ||= {};
     document.credentials.hub.syncTitleCleanup ||= {};
-    document.credentials.hub.syncTitleCleanup[context.identity] = binding;
+    document.credentials.hub.syncTitleCleanup[context.identity] = { ...binding, ...(validTitleOwner(context.owner) ? { owner: context.owner } : {}) };
     store.writeDocument(document);
   }
   function remove(identity) {
@@ -67,7 +90,7 @@ function createSyncContentCredentialQueue(getStore) {
       store.writeDocument(document);
     }
   }
-  return { read, save, remove, resolveIdentity };
+  return { read, save, remove, resolveIdentity, resolvePresentationIdentity };
 }
 
 module.exports = { createSyncContentCredentialQueue };

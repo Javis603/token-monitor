@@ -11,13 +11,7 @@ read_when:
 
 # WorkBuddy provider
 
-WorkBuddy's usage, transcript enrichment and quota reads have independent sources. Keep them separate when changing or debugging the provider.
-
-| Data plane | What it measures | Primary runtime | Inputs |
-| --- | --- | --- | --- |
-| Token/session activity | Local model-token activity attributed to WorkBuddy | Shared usage collector through `tokscale` | Local WorkBuddy conversation data |
-| Session metadata and Detail | Titles, turn boundaries, prompts, tools and per-turn tokens | Shared local metadata and Session Detail readers | WorkBuddy JSONL transcripts |
-| Limits/quota | Remaining WorkBuddy Credits | Shared limits runtime | The discovered desktop session, managed browser logins, or a headless billing token |
+Usage comes from [local transcripts](#session-transcripts), independently of [quota sources](#account-sources). For authentication see [managed login](#managed-login-and-refresh), [app session](#the-app-owned-session) and [request restrictions](#request-contract).
 
 Local App quota monitoring runs in the Electron main process on macOS and Windows. Linux has no supported local app credential session. Managed browser login is independent of desktop-session discovery and remains available there. This platform restriction does not apply to local transcript readers.
 
@@ -39,7 +33,7 @@ The shared metadata scanner still skips records above 64 KiB, so oversized user 
 
 `parsePersonalUsage()` fails closed when any active package carries unusable quota data: a partial aggregate would look plausible while silently omitting a package. An account with no active package stays a configured row with zero resources instead of becoming an error.
 
-### Source selection
+### Account sources
 
 The widget keeps app-owned discovery and adds explicit managed accounts. `workbuddyDesktopSessionOnly` continues to suppress legacy settings/env tokens: a stale `.env` must not silently outrank the discovered session. Managed accounts enter a separate runtime context, with secrets resolved in main through the existing `CredentialStore`. The headless agent and CLI retain their existing `TOKEN_MONITOR_WORKBUDDY_*` path and never read widget credentials.
 
@@ -47,9 +41,11 @@ Discovered and managed identities form one set. A managed account takes preceden
 
 ### Managed login and refresh
 
-The main process starts a realm-specific official login, opens the returned official authorization page, and polls the server-issued state. CN uses `https://www.codebuddy.cn/v2/plugin/auth/state?platform=workbuddy`; international uses `https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai`. The accepted authorization URL must match the initiating realm, platform and state. Token polling treats only code `11217` as pending; account polling treats `12151` as pending. Request deadlines, an overall timeout and cancellation bound the flow. This is the official state/polling protocol, not a loopback authorization-code callback. Settings advertise this login entry point as `Web` alongside automatic desktop discovery; do not label it standard OAuth without a verified protocol contract.
+CN sign-in and token refresh use the Node transport because the service rejects Chromium fetches on those routes. This transport follows the widget's app, environment and system proxy routing.
 
-Settings hold bounded identity metadata; access/refresh tokens live under `providers.workbuddy.accounts.<id>.credentials` in the shared credential store. Raw tokens, state, authorization URLs and provider error payloads never enter renderer settings, logs or the device wire record. Token Monitor does not switch the WorkBuddy app account or write any WorkBuddy/CodeBuddy session file.
+The main process starts a realm-specific official login, opens the returned official authorization page, and polls the server-issued state. CN uses `https://www.codebuddy.cn/v2/plugin/auth/state?platform=workbuddy`; international uses `https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai`. The authorization URL must use an allowed HTTPS origin for the initiating realm and match the platform and state. CN accepts `www.codebuddy.cn/login` and `www.workbuddy.cn/login`. International accepts `www.workbuddy.ai/login`. CN sends a WorkBuddy desktop User-Agent on the state request so Tencent can select the WorkBuddy web entry point, and adds the matching client version to the validated browser URL for WeCom sign-in visibility. Token polling treats only code `11217` as pending; account polling treats `12151` as pending. Request deadlines, an overall timeout and cancellation bound the flow. This is the official state/polling protocol, not a loopback authorization-code callback. Settings advertise this login entry point as `Web` alongside automatic desktop discovery; do not label it standard OAuth without a verified protocol contract.
+
+Saved accounts use shared account-slot persistence, with bounded identity metadata projected into renderer settings. Existing managed accounts migrate with stable IDs after destination readback; disabled and incomplete records are preserved, and overflow remains available through the legacy owner. The WorkBuddy owner retains realm handling, login and atomic access/refresh-token renewal. Raw tokens, state, authorization URLs and provider error payloads never enter renderer settings, logs or the device wire record. Token Monitor does not switch the WorkBuddy app account or write any WorkBuddy/CodeBuddy session file.
 
 Refresh runs once per account at a time, uses the initiating account's realm and `X-Refresh-Token` / `X-Auth-Refresh-Source: plugin`, and saves valid rotated credentials before quota retry. Removed, disabled or replaced account state fences late refresh results. Network errors, throttling and server failures preserve credentials; confirmed authentication rejection requires sign-in. Stable identity remains available to subscription bindings while credentials are missing or unavailable. Official enterprise account types include `ultimate` and `exclusive`. Department names remain bound metadata; refresh does not need a department header. Billing preserves printable ASCII department headers for compatibility and omits names that cannot be represented as an HTTP header, without inventing a server-side encoding.
 
@@ -59,11 +55,15 @@ The official protocol and anonymous entry point have been checked with Node and 
 
 Grouped quota cards show one provider mark and an account count in the header; account rows align with the other managed providers without repeating the mark. A standalone account retains its provider mark.
 
-Limits, Home and the Edge Dock show individual accounts by default. The WorkBuddy option “Show quota total” (`workbuddyQuotaTotalEnabled`, default `false`) adds a group total on Limits and Dock and combines compatible accounts on Home. This is a display sum, not a shared quota pool: each account retains its own spendable balance. With the option enabled, accounts still stay independent whenever any account is unavailable, stale, unlimited, has no finite quota, or uses a different realm or quota/reset contract. Fresh observations of one account do not discard stale siblings in the cross-device aggregate. A total is display-only and appears only when every unique account has compatible healthy finite Credits windows. The wire continues to carry the individual accounts. Known identities and saved subscription bindings remain selectable through failed or missing credentials, including when editing an existing record. The legacy realm-specific `local-app` sentinel hashes remain wire-compatible, but unnamed failed placeholder rows are excluded from subscription choices and suppressed in the cross-device aggregate whenever a real account identity exists, even when all real accounts have missing or encrypted credentials; saved bindings are added independently afterward. The shared `providers/workbuddy/identity.js` predicate distinguishes these placeholders from real known accounts, including unnamed identities with missing or rejected credentials. Each real account retains its own failure hint. Only when no real account identity exists does the aggregate retain the placeholder and its first-sign-in/encryption hint; the underlying local device observation is unchanged. Managed-account Settings status follows the existing visibility-aware stats render path, without additional polling.
+`workbuddyQuotaTotalEnabled` defaults off. When enabled, Limits and Dock add a group total and Home combines compatible accounts. Require healthy, fresh, finite Credits windows for every unique account with matching realm, quota and reset rules. Keep independent balances and wire rows. A fresh reading cannot discard stale siblings.
+
+Known identities and saved bindings stay selectable through credential failures. `providers/workbuddy/identity.js` distinguishes real unnamed accounts from failed realm-specific `local-app` placeholders. Preserve sentinel hashes on the wire. Omit failed placeholders from choices and hide them in aggregates with any real account, even a failed one. Preserve each real account's hint. With no real identity, keep the first-sign-in or encryption hint. Add saved bindings independently. Settings reuses visible stats without extra polls.
 
 Full discovery compares against the runtime’s accepted snapshot and emits internal removal markers for confirmed vanished or disabled accounts. Malformed or incomplete local discovery does not establish absence: even a known encrypted account with no successful quota retains its identity metadata during a transient missing observation. Removing a managed account clears that exact identity and refreshes the discovery union, so a still-signed-in desktop session can become visible again. Limits and Dock totals additionally require their visible rows to cover the complete known account pool; hidden or non-reporting siblings cannot produce a partial total. This completeness check excludes only `isWorkbuddyPlaceholder` rows, which may remain in the raw local/aggregate subscription pool during sync. Real failed, keyless, incomplete, stale or unlimited accounts still prevent a partial total; the global pool and first-sign-in/encryption hints are unchanged. A saved WorkBuddy context key matches exactly, without healing onto a sibling by name, email, or a sole-account fallback.
 
-Quota collection runs at most four distinct accounts concurrently across the managed and discovered lanes; credential resolution, refresh and billing all occupy the same account slot. Each network/credential step retains its 12-second deadline. The entire account sequence also receives a share of the remaining 120-second provider work budget, divided by the remaining waves of up to four accounts. Fast completions leave time available to later accounts; stalled first accounts cannot consume the full provider deadline before the queue advances. The runtime's additional 5-second cleanup grace is not included in this work budget. Large account sets can consequently receive shorter account deadlines and report `unavailable`; this does not guarantee that every slow account can succeed within a finite provider budget. Cancellation or budget exhaustion prevents queued credential/network operations from starting. Every selected identity still returns an ordered result row, including an `unavailable` row for canceled or timed-out work, and one account's failure does not discard its siblings or remove credentials.
+### Collection budget
+
+Resolution, refresh and billing share four concurrent slots across sources. Divide the remaining 120-second work budget over pending waves, with 12-second step deadlines and separate cleanup grace. On cancellation or exhaustion start no further work. Return ordered rows including `unavailable` for unfinished accounts. Preserve credentials and successful siblings.
 
 ## The app-owned session
 
@@ -97,20 +97,6 @@ That distinction is the whole point: an encrypted credential is not a signed-out
 ## Request contract
 
 `createWorkbuddyLocalAuth().request()` injects authentication only after `isAllowedWorkbuddyApiUrl()` has matched the exact https host, path and method with no credentials, port, query or fragment. It sets `redirect: 'error'` so the token can never follow a redirect, strips caller-supplied authentication headers, and re-reads the session after the response to reject a mid-request account switch. Preserve all four when touching the transport: they are the reason the provider is allowed to handle an app-owned credential at all.
-
-## Change map
-
-| Concern | Primary files |
-| --- | --- |
-| Transcript metadata and roots | `src/shared/providers/workbuddy/sessionMetadata.js`, shared CodeBuddy transcript readers |
-| Transcript discovery and streaming Detail | `src/shared/sessionFiles.js`, `src/shared/sessionDetail.js`, `src/shared/sessionDetailResolver.js` |
-| App session reading, encryption detection, read reasons | `src/electron/providers/workbuddy/localAuth.js` |
-| Official login, refresh and managed credentials | `src/shared/providers/workbuddy/oauth.js`, `src/electron/providers/workbuddy/oauthLogin.js`, `src/electron/providers/workbuddy/managedAccounts.js`, shared `CredentialStore` |
-| Billing request and response mapping | `src/shared/providers/workbuddy/limits.js` |
-| Widget lane configuration and reason plumbing | `src/electron/main.js`, `src/electron/runtimeConfig.js` |
-| Action hint bounds | `src/shared/limits/core.js`, generated `worker/src/shared/limits/core.js` |
-| Status label and localized strings | `src/electron/renderer/limits/providerPresentation.js`, `src/electron/renderer/i18n.js` |
-| Wire contract | `docs/API.md` |
 
 ## Verification checklist
 

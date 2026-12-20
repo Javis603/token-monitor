@@ -325,6 +325,51 @@ test('parseCodexTranscript skips session-start/empty token_count ticks', () => {
   assert.equal(turns[0].tokens.total, 820);
 });
 
+test('archived Codex detail skips repeated cumulative usage and keeps a new turn with equal usage', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-codex-detail-repeat-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const sessionId = 'rollout-2026-05-30T03-00-00-11111111-1111-4111-8111-111111111111';
+  const archive = path.join(home, '.codex', 'archived_sessions');
+  const file = path.join(archive, `${sessionId}.jsonl`);
+  fs.mkdirSync(archive, { recursive: true });
+
+  const usage = (input, cache, output, reasoning) => ({
+    input_tokens: input,
+    cached_input_tokens: cache,
+    output_tokens: output,
+    reasoning_output_tokens: reasoning,
+    total_tokens: input + output
+  });
+  const turn = (second, last, total) => JSON.stringify({
+    type: 'event_msg',
+    timestamp: `2026-05-30T03:00:0${second}.000Z`,
+    payload: { type: 'token_count', info: { last_token_usage: last, total_token_usage: total } }
+  });
+  const firstUsage = usage(120, 20, 40, 8);
+  const secondUsage = usage(60, 10, 20, 5);
+  const second = turn(2, secondUsage, usage(180, 30, 60, 13));
+  const tool = JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command' } });
+  fs.writeFileSync(file, [turn(1, firstUsage, firstUsage), second, tool, second].join('\n'));
+
+  const readDetail = () => readSessionDetail({ client: 'codex', sessionId, home, env: {} });
+  const totals = () => {
+    const detail = readDetail();
+    assert.equal(detail.found, true);
+    return [detail.totals.turnCount, detail.totals.totalTokens];
+  };
+  assert.deepEqual(totals(), [2, 240]);
+
+  fs.appendFileSync(file, '\n' + turn(3, secondUsage, usage(240, 40, 80, 18)));
+  const detail = readDetail();
+  assert.deepEqual([detail.totals.turnCount, detail.totals.totalTokens], [3, 320]);
+  assert.deepEqual(detail.exchanges.flatMap(exchange => exchange.turns).map(turn => turn.tools), [
+    [], [], ['exec_command']
+  ]);
+
+  fs.appendFileSync(file, '\n' + [turn(4, secondUsage), turn(5, secondUsage)].join('\n'));
+  assert.deepEqual(totals(), [5, 480]);
+});
+
 test('parseClaudeTranscript counts one reply once across content-block splits and resume replay', () => {
   // One assistant API response is written as several content-block lines sharing message.id + usage;
   // on resume the whole transcript is re-appended verbatim (same line uuids). Both must collapse.
@@ -495,4 +540,15 @@ test('readSessionDetail filters by the injected clock and passes the period cost
   const totalDetail = readSessionDetail({ client: 'claude', sessionId: id, period: 'total', sessionCost: 1.5, home, deps: { now: () => nowMs } });
   assert.equal(totalDetail.totals.totalTokens, 150);
   assert.ok(Math.abs(totalDetail.totals.costUsd - 1.5) < 1e-9);
+});
+
+test('a native range keeps only the turns on its local days', () => {
+  const { filterExchangesByPeriod } = require('../../src/shared/sessionDetail');
+  const at = (day, hour) => new Date(2026, 10, day, hour).toISOString();
+  const turn = (timestamp) => ({ timestamp, tokens: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 1 }, tools: [] });
+  const exchanges = [{ promptPreview: 'p', startedAt: at(16, 9), turns: [turn(at(16, 9)), turn(at(18, 0)), turn(at(24, 23))] }];
+  const kept = filterExchangesByPeriod(exchanges, 'range:2026-11-18:2026-11-24', new Date(2026, 10, 24, 12));
+  assert.equal(kept.length, 1);
+  assert.deepEqual(kept[0].turns.map((t) => t.timestamp), [at(18, 0), at(24, 23)]);
+  assert.equal(filterExchangesByPeriod(exchanges, 'range:2026-11-19:2026-11-23', new Date()).length, 0);
 });

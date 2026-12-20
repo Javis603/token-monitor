@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Page not found · Token Monitor</title>
+    <meta name="robots" content="noindex">
+    <meta name="theme-color" content="#06070a">
+    <link rel="icon" href="/token-monitor/favicon.ico" sizes="32x32">
+    <link rel="icon" href="/token-monitor/assets/icon-192.png" type="image/png" sizes="192x192">
+    <link rel="apple-touch-icon" href="/token-monitor/assets/apple-touch-icon.png" sizes="180x180">
+    <link rel="manifest" href="/token-monitor/site.webmanifest">
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #06070a;
+        --ink: #f4f8fc;
+        --ink-soft: #c9d2dd;
+        --ink-mute: #8a95a4;
+        --hair: rgba(232, 238, 244, 0.08);
+        --hair-strong: rgba(232, 238, 244, 0.16);
+        --mint: #b7ead4;
+        --sky: #73bdf5;
+        --sans: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Helvetica Neue", "PingFang TC", "PingFang SC", "Hiragino Sans", sans-serif;
+        --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background:
+          radial-gradient(60% 45% at 50% 0%, rgba(79, 145, 255, 0.14), transparent 70%),
+          var(--bg);
+        color: var(--ink);
+        font-family: var(--sans);
+        -webkit-font-smoothing: antialiased;
+      }
+      .card {
+        width: min(560px, 100%);
+        padding: clamp(28px, 5vw, 44px);
+        border: 1px solid var(--hair);
+        border-radius: 24px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.01));
+        box-shadow: 0 30px 90px rgba(0, 0, 0, 0.5);
+        text-align: center;
+      }
+      .mark {
+        display: inline-grid;
+        place-items: center;
+        width: 56px;
+        height: 56px;
+        margin-bottom: 18px;
+        border-radius: 16px;
+        background: linear-gradient(180deg, #27b4ff, #0d6dff);
+        box-shadow: 0 14px 34px rgba(32, 134, 255, 0.32);
+      }
+      .code {
+        margin: 0 0 8px;
+        color: var(--sky);
+        font-family: var(--mono);
+        font-size: 13px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      h1 {
+        margin: 0 0 12px;
+        font-size: clamp(28px, 4vw, 38px);
+        line-height: 1.1;
+        letter-spacing: -0.025em;
+      }
+      p {
+        margin: 0 0 26px;
+        color: var(--ink-mute);
+        font-size: 15.5px;
+        line-height: 1.6;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+      }
+      a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 0 18px;
+        border-radius: 999px;
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 600;
+        transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+      }
+      a:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
+      .btn-primary {
+        background: linear-gradient(180deg, #ffffff, #dfe7ee);
+        color: #07080b;
+      }
+      .btn-primary:hover { transform: translateY(-1px); }
+      .btn-secondary {
+        border: 1px solid var(--hair-strong);
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--ink-soft);
+      }
+      .btn-secondary:hover {
+        color: var(--ink);
+        background: rgba(255, 255, 255, 0.07);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="mark" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+          <path d="M18.5 5H6.5L13 12L6.5 19H18.5" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <p class="code">404 · Not found</p>
+      <h1>This page isn’t here</h1>
+      <p>The link may be outdated or moved. Head back to the Token Monitor homepage, browse the documentation, or grab the latest release.</p>
+      <div class="actions">
+        <a class="btn-primary" href="/token-monitor/">Homepage</a>
+        <a class="btn-secondary" href="/token-monitor/docs/">Docs</a>
+        <a class="btn-secondary" href="https://github.com/Javis603/token-monitor/releases/latest">Latest release</a>
+      </div>
+    </main>
+  </body>
+</html>

@@ -2,16 +2,20 @@
 
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PassThrough, Writable } = require('node:stream');
 const test = require('node:test');
+const { hashKey } = require('../../src/shared/hashKey');
 
 const {
   GROK_WEB_BILLING_GRPC_URL,
   resolveGrokHome,
   resolveGrokCredential,
+  withGrokPathHints,
+  grokRpcCommand,
   isRetryableNetworkError,
   validateGrokGrpcStatus
 } = require('../../src/shared/providers/grok/limits');
@@ -43,9 +47,9 @@ test('isRetryableNetworkError classifies transient undici failures only', () => 
   assert.equal(isRetryableNetworkError(new Error('invalid proxy URL')), false);
 });
 
-function fakeGrokRpcSpawn(assertArgs = ['agent', 'stdio']) {
+function fakeGrokRpcSpawn(assertArgs = ['agent', 'stdio'], assertCommand = 'grok') {
   return (command, args) => {
-    assert.equal(command, 'grok');
+    assert.equal(command, assertCommand);
     assert.deepEqual(args, assertArgs);
     const child = new EventEmitter();
     child.stdout = new PassThrough();
@@ -385,14 +389,185 @@ test('parseGrokBilling throws when monthly window cannot be built', () => {
   assert.throws(() => parseGrokBilling(body), /no monthly quota/);
 });
 
+test('grokRpcCommand honours explicit commands without changing their environment', () => {
+  const env = { GROK_CLI_PATH: ' "/env/grok" ', PATH: '/original/bin' };
+  assert.equal(grokRpcCommand(env, { grokCommand: ' "/opt/custom/grok" ' }), '/opt/custom/grok');
+  assert.equal(grokRpcCommand(env), '/env/grok');
+  assert.strictEqual(withGrokPathHints(env), env);
+  const customEnv = {};
+  assert.strictEqual(withGrokPathHints(customEnv, { grokCommand: '/custom/grok' }), customEnv);
+});
+
+test('withGrokPathHints appends install directories without rewriting the original PATH', () => {
+  const env = { PATH: './tools::/dir with spaces:/usr/bin:', HOME: '/Users/alice' };
+  const result = withGrokPathHints(env, {}, { platform: 'darwin' });
+  assert.equal(result.PATH, env.PATH + ':/Users/alice/.grok/bin:/Users/alice/.local/bin:/opt/homebrew/bin:/usr/local/bin');
+  assert.deepEqual(env, { PATH: './tools::/dir with spaces:/usr/bin:', HOME: '/Users/alice' });
+});
+
+test('withGrokPathHints distinguishes missing PATH from an intentionally empty PATH', () => {
+  const deps = { platform: 'darwin', homeDir: '/Users/alice' };
+  assert.equal(withGrokPathHints({}, {}, deps).PATH,
+    '/usr/bin:/bin:/Users/alice/.grok/bin:/Users/alice/.local/bin:/opt/homebrew/bin:/usr/local/bin');
+  assert.equal(withGrokPathHints({ PATH: '' }, {}, deps).PATH,
+    ':/Users/alice/.grok/bin:/Users/alice/.local/bin:/opt/homebrew/bin:/usr/local/bin');
+});
+
+test('withGrokPathHints uses native home rules with an OS fallback and explicit test homes', () => {
+  const env = { HOME: '/home/alice', USERPROFILE: '/other/home' };
+  assert.equal(withGrokPathHints(env, {}, { platform: 'linux' }).PATH,
+    '/usr/bin:/bin:/home/alice/.grok/bin:/home/alice/.local/bin:/opt/homebrew/bin:/usr/local/bin');
+  const pathApi = process.platform === 'win32' ? path.win32 : path.posix;
+  const pathKey = Object.keys(withGrokPathHints({})).find((key) => key.toLowerCase() === 'path');
+  assert.ok(withGrokPathHints({})[pathKey].split(path.delimiter).includes(pathApi.join(os.homedir(), '.grok', 'bin')));
+  assert.ok(withGrokPathHints({}, { homeDir: '/options' }, { platform: 'linux', homeDir: '/deps' }).PATH.includes('/deps/.grok/bin'));
+});
+
+test('withGrokPathHints preserves one Windows Path key and prioritizes USERPROFILE over HOME', () => {
+  const env = { Path: 'D:\\Tools', USERPROFILE: 'C:\\Users\\alice', HOME: 'D:\\MSYSHome' };
+  const result = withGrokPathHints(env, {}, { platform: 'win32' });
+  assert.equal(result.Path, 'D:\\Tools;C:\\Users\\alice\\.grok\\bin;C:\\Users\\alice\\.local\\bin');
+  assert.equal(Object.hasOwn(result, 'PATH'), false);
+  const duplicate = withGrokPathHints({ ...env, PATH: 'C:\\First' }, {}, { platform: 'win32' });
+  assert.deepEqual(Object.keys(duplicate).filter((key) => key.toLowerCase() === 'path'), ['PATH']);
+  assert.ok(duplicate.PATH.startsWith('C:\\First;'));
+  assert.deepEqual(env, { Path: 'D:\\Tools', USERPROFILE: 'C:\\Users\\alice', HOME: 'D:\\MSYSHome' });
+});
+
+test('withGrokPathHints preserves Windows inherited PATH when a custom env omits it', () => {
+  const inheritedKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path');
+  const inherited = inheritedKey === undefined ? undefined : process.env[inheritedKey];
+  const result = withGrokPathHints({}, {}, { platform: 'win32', homeDir: 'C:\\Users\\alice' });
+  assert.equal(result.PATH, [...(inherited === undefined ? [] : [inherited]),
+    'C:\\Users\\alice\\.grok\\bin', 'C:\\Users\\alice\\.local\\bin'].join(';'));
+});
+
 test('fetchGrokRpcBilling speaks Grok agent stdio x.ai/billing JSON-RPC', async () => {
+  const fakeSpawn = fakeGrokRpcSpawn();
   const body = await fetchGrokRpcBilling({}, {
     env: {},
-    spawn: fakeGrokRpcSpawn(),
+    homeDir: '',
+    resolveLimitsCliEnv: async env => ({ ...env, HTTPS_PROXY: 'http://proxy.test:8080' }),
+    spawn(command, args, options) {
+      assert.equal(options.env.HTTPS_PROXY, 'http://proxy.test:8080');
+      return fakeSpawn(command, args, options);
+    },
     rpcTimeoutMs: 100
   });
   assert.equal(body.monthlyLimit.val, 10000);
   assert.equal(body.usage.totalUsed.val, 4200);
+});
+
+function createNativeGrokRpcFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-rpc-path-'));
+  // Windows can hold a just-exited .exe open briefly (EBUSY on unlink).
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const script = path.join(root, 'billing.cjs');
+  fs.writeFileSync(script, `
+    const readline = require('node:readline');
+    readline.createInterface({ input: process.stdin }).on('line', (line) => {
+      const request = JSON.parse(line);
+      const result = request.method === 'initialize' ? {} : {
+        executable: process.execPath,
+        rpcArgs: process.argv.slice(2),
+        monthlyLimit: { val: 10000 }, usage: { totalUsed: { val: 4200 } }
+      };
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+    });
+  `);
+  function install(directory) {
+    fs.mkdirSync(directory, { recursive: true });
+    const executable = path.join(directory, process.platform === 'win32' ? 'grok.exe' : 'grok');
+    fs.copyFileSync(process.execPath, executable, fs.constants.COPYFILE_FICLONE);
+    return fs.realpathSync(executable);
+  }
+  async function run(pathValue, options = {}, extraEnv = {}) {
+    const env = { ...process.env, HOME: root, USERPROFILE: root };
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'path' || key === 'GROK_CLI_PATH') delete env[key];
+    }
+    if (pathValue !== undefined) env[process.platform === 'win32' ? 'Path' : 'PATH'] = pathValue;
+    Object.assign(env, extraEnv);
+    let closed;
+    try {
+      return await fetchGrokRpcBilling({ grokRpcArgs: [script, 'fixture'], ...options }, {
+        env,
+        rpcTimeoutMs: 5000,
+        spawn: (command, args, init) => {
+          const child = spawn(command, args, { ...init, cwd: root });
+          closed = new Promise((resolve) => child.once('close', resolve));
+          return child;
+        }
+      });
+    } finally {
+      await closed;
+    }
+  }
+  return { root, install, run };
+}
+
+test('fetchGrokRpcBilling resolves a real native CLI through the child PATH', async (t) => {
+  const fixture = createNativeGrokRpcFixture(t);
+  const homeCli = fixture.install(path.join(fixture.root, '.grok', 'bin'));
+  const originalDir = path.join(fixture.root, 'original tools');
+  const originalCli = fixture.install(originalDir);
+  const customCli = fixture.install(path.join(fixture.root, 'custom tools'));
+  const cwdCli = process.platform === 'win32' ? null : fixture.install(fixture.root);
+
+  await t.test('GUI PATH omits the installed CLI', async () => {
+    const body = await fixture.run(path.join(fixture.root, 'missing'));
+    assert.equal(body.executable, homeCli);
+    assert.deepEqual(body.rpcArgs, ['fixture']);
+    assert.equal(body.usage.totalUsed.val, 4200);
+  });
+  await t.test('original PATH wins over the home installation', async () => {
+    assert.equal((await fixture.run(originalDir)).executable, originalCli);
+  });
+  await t.test('relative PATH keeps its precedence', async () => {
+    assert.equal((await fixture.run(path.relative(fixture.root, originalDir))).executable, originalCli);
+  });
+  await t.test('explicit options command overrides the environment and PATH', async () => {
+    assert.equal((await fixture.run(originalDir, { grokCommand: customCli }, { GROK_CLI_PATH: homeCli })).executable, customCli);
+  });
+  await t.test('GROK_CLI_PATH overrides PATH', async () => {
+    assert.equal((await fixture.run(originalDir, {}, { GROK_CLI_PATH: customCli })).executable, customCli);
+  });
+  await t.test('Windows spawn receives one PATH key and uses USERPROFILE', {
+    skip: process.platform !== 'win32' && 'Windows native executable lookup'
+  }, async () => {
+    assert.equal((await fixture.run(path.dirname(homeCli), {}, { PATH: originalDir })).executable, originalCli);
+    assert.equal((await fixture.run(path.join(fixture.root, 'missing'), {}, {
+      HOME: path.join(fixture.root, 'other-home')
+    })).executable, homeCli);
+  });
+  await t.test('missing PATH does not introduce a current-directory search on POSIX', {
+    skip: process.platform === 'win32' && 'Windows natively searches the current directory'
+  }, async () => {
+    assert.equal((await fixture.run(undefined)).executable, homeCli);
+  });
+  await t.test('explicitly empty PATH retains current-directory search on POSIX', {
+    skip: process.platform === 'win32' && 'POSIX empty PATH semantics'
+  }, async () => {
+    assert.equal((await fixture.run('')).executable, cwdCli);
+  });
+  await t.test('a CLI symlink on PATH remains usable on POSIX', {
+    skip: process.platform === 'win32' && 'POSIX symlink fixture'
+  }, async () => {
+    const links = path.join(fixture.root, 'links');
+    fs.mkdirSync(links);
+    fs.symlinkSync(originalCli, path.join(links, 'grok'));
+    assert.equal((await fixture.run(links)).executable, originalCli);
+  });
+  await t.test('non-executable files and directories do not block a later CLI on POSIX', {
+    skip: process.platform === 'win32' && 'POSIX executable permissions'
+  }, async () => {
+    const blocked = path.join(fixture.root, 'blocked');
+    const directory = path.join(fixture.root, 'directory');
+    fs.mkdirSync(blocked);
+    fs.writeFileSync(path.join(blocked, 'grok'), 'not executable', { mode: 0o644 });
+    fs.mkdirSync(path.join(directory, 'grok'), { recursive: true });
+    assert.equal((await fixture.run([blocked, directory, originalDir].join(path.delimiter))).executable, originalCli);
+  });
 });
 
 test('fetchGrokRpcBilling kills the CLI when the parent signal aborts', async () => {
@@ -522,6 +697,221 @@ test('fetchGrokLimits prefers Grok CLI RPC billing before bearer web fallback', 
   assert.equal(r.windows[0].usedPercent, 25);
   assert.ok(rpcCalled);
   assert.ok(!JSON.stringify(r).includes('eyJsecret'));
+});
+
+const unifiedGrokQuota = {
+  status: 'ok',
+  plan: 'Premium',
+  period: 'weekly',
+  usedPercent: 47.32394366197183,
+  resetsAt: '2026-12-16T02:06:43Z',
+  payAsYouGo: { mode: 'unlimited', usedCents: 0 },
+  partialFailure: null
+};
+
+function unifiedGrokFixture(t, version = '2.0.7') {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-unified-quota-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const unifiedClaims = { iss: 'https://authentication.cursor.sh', sub: 'unified-user' };
+  const entries = {
+    'https://auth.x.ai::client': { key: 'legacy-token', email: 'legacy@example.com' },
+    'cursor::session': { key: oidcToken(unifiedClaims), email: 'unified@example.com' }
+  };
+  writeAuthJson(home, entries);
+  const calls = [];
+  const deps = {
+    env: { GROK_HOME: home, GROK_CLI_PATH: 'grok-fixture' },
+    resolveLimitsCliEnv: async env => ({ ...env, HTTPS_PROXY: 'http://proxy.test:8080' }),
+    spawn(command, args) {
+      assert.equal(command, 'grok-fixture');
+      assert.deepEqual(args, ['agent', 'stdio']);
+      const child = new EventEmitter();
+      child.kill = () => {};
+      child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+      setImmediate(() => child.emit('exit', 2));
+      return child;
+    },
+    execFile(command, args, options, callback) {
+      assert.equal(command, 'grok-fixture');
+      assert.equal(options.env.GROK_HOME, home);
+      assert.equal(options.env.HTTPS_PROXY, 'http://proxy.test:8080');
+      assert.equal(options.timeout, args[0] === '--version' ? 2000 : 12000);
+      assert.ok(options.maxBuffer > 0);
+      calls.push(args);
+      const stdout = args[0] === '--version' ? `grok ${version} (fixture) [unified]` : JSON.stringify(unifiedGrokQuota);
+      queueMicrotask(() => callback(null, stdout));
+      return {};
+    }
+  };
+  return { calls, deps, home, entries, unifiedClaims };
+}
+
+test('fetchGrokLimits credits the unified login when auth.json also contains a legacy account', async (t) => {
+  const { calls, deps, home, entries, unifiedClaims } = unifiedGrokFixture(t);
+  const legacy = await fetchGrokLimits({}, {
+    ...deps,
+    fetchRpcBilling: async () => ({ monthlyLimit: { val: 100 }, usage: { totalUsed: { val: 25 } } })
+  });
+  let webCalls = 0;
+  const row = await fetchGrokLimits({}, {
+    ...deps,
+    fetchWebGrpcBilling: async () => { webCalls += 1; throw new Error('old web billing is unavailable'); }
+  });
+  assert.equal(row.status, 'ok');
+  assert.equal(row.source, 'rpc');
+  assert.equal(legacy.accountEmail, 'legacy@example.com');
+  assert.notEqual(row.accountKey, legacy.accountKey);
+  assert.equal(row.accountKey, hashKey('grok', 'oidc', unifiedClaims.iss, unifiedClaims.sub));
+  assert.equal(row.accountEmail, 'unified@example.com');
+  assert.doesNotMatch(JSON.stringify(row), /legacy-token|"credential"/);
+  assert.equal(row.planLabel, 'Premium');
+  assert.equal(row.windows.length, 1);
+  assert.equal(row.windows[0].kind, 'billing');
+  assert.equal(row.windows[0].label, 'Weekly');
+  assert.equal(row.windows[0].usedPercent, unifiedGrokQuota.usedPercent);
+  assert.equal(row.windows[0].resetsAt, '2026-12-16T02:06:43.000Z');
+  assert.equal(row.windows[0].windowMinutes, 7 * 24 * 60);
+  assert.deepEqual(calls, [['--version'], ['usage', '--json']]);
+  assert.equal(webCalls, 0);
+
+  const rotated = await fetchGrokLimits({}, {
+    ...deps,
+    execFile(command, args, options, callback) {
+      if (args[0] === 'usage') {
+        entries['cursor::session'].key = oidcToken(unifiedClaims, 'rotated');
+        writeAuthJson(home, entries);
+      }
+      return deps.execFile(command, args, options, callback);
+    }
+  });
+  assert.equal(rotated.accountKey, row.accountKey);
+});
+
+test('fetchGrokLimits binds unified quota to the login around the usage command', async (t) => {
+  for (const switchDuring of ['--version', 'usage']) {
+    const { deps, home, entries, unifiedClaims } = unifiedGrokFixture(t);
+    const newClaims = { ...unifiedClaims, sub: 'new-account' };
+    const row = await fetchGrokLimits({}, {
+      ...deps,
+      execFile(command, args, options, callback) {
+        if (args[0] === switchDuring) {
+          entries['cursor::session'] = { key: oidcToken(newClaims), email: 'new@example.com' };
+          writeAuthJson(home, entries);
+        }
+        return deps.execFile(command, args, options, callback);
+      },
+      fetchWebGrpcBilling: async () => [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }]
+    });
+    if (switchDuring === '--version') {
+      assert.equal(row.accountKey, hashKey('grok', 'oidc', newClaims.iss, newClaims.sub));
+      assert.equal(row.accountEmail, 'new@example.com');
+      assert.equal(row.windows[0].usedPercent, unifiedGrokQuota.usedPercent);
+    } else {
+      assert.equal(row.source, 'web');
+      assert.equal(row.accountEmail, 'legacy@example.com');
+      assert.equal(row.windows[0].usedPercent, 67);
+    }
+  }
+});
+
+test('fetchGrokLimits tries unified quota after legacy RPC authorization fails', async (t) => {
+  for (const quotaAvailable of [true, false]) {
+    const { calls, deps } = unifiedGrokFixture(t);
+    let webCalls = 0;
+    const row = await fetchGrokLimits({}, {
+      ...deps,
+      fetchRpcBilling: async () => { throw new Error('Authentication required'); },
+      execFile(command, args, options, callback) {
+        return deps.execFile(command, args, options, (error, stdout) => {
+          callback(error, args[0] === 'usage' && !quotaAvailable ? '{"status":"unavailable"}' : stdout);
+        });
+      },
+      fetchWebGrpcBilling: async () => { webCalls += 1; return []; }
+    });
+    assert.deepEqual(calls, [['--version'], ['usage', '--json']]);
+    assert.equal(row.status, quotaAvailable ? 'ok' : 'unauthorized');
+    assert.equal(row.windows[0]?.usedPercent, quotaAvailable ? unifiedGrokQuota.usedPercent : undefined);
+    assert.equal(webCalls, 0);
+  }
+});
+
+test('fetchGrokLimits reads quota on Grok 2.0.6 unified', async (t) => {
+  const { calls, deps } = unifiedGrokFixture(t, '2.0.6');
+  const row = await fetchGrokLimits({}, { ...deps, fetchWebGrpcBilling: async () => [] });
+  assert.equal(row.status, 'ok');
+  assert.equal(row.source, 'rpc');
+  assert.equal(row.windows[0].usedPercent, unifiedGrokQuota.usedPercent);
+  assert.deepEqual(calls, [['--version'], ['usage', '--json']]);
+});
+
+test('fetchGrokLimits keeps web billing bound to the legacy credential when unified login cannot be identified', async (t) => {
+  const { calls, deps, home, entries } = unifiedGrokFixture(t);
+  delete entries['cursor::session'];
+  writeAuthJson(home, entries);
+  const row = await fetchGrokLimits({}, {
+    ...deps,
+    fetchWebGrpcBilling: async ({ token }) => {
+      assert.equal(token, 'legacy-token');
+      return [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }];
+    }
+  });
+  assert.equal(row.source, 'web');
+  assert.equal(row.accountEmail, 'legacy@example.com');
+  assert.deepEqual(calls, []);
+});
+
+test('fetchGrokLimits skips unified quota when a CLI auth override may select another account', async (t) => {
+  const { calls, deps } = unifiedGrokFixture(t);
+  const row = await fetchGrokLimits({}, {
+    ...deps,
+    env: { ...deps.env, CURSOR_AUTH_TOKEN: 'override-token' },
+    fetchWebGrpcBilling: async ({ token }) => {
+      assert.equal(token, 'legacy-token');
+      return [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }];
+    }
+  });
+  assert.equal(row.source, 'web');
+  assert.deepEqual(calls, []);
+});
+
+test('fetchGrokLimits uses web billing for older Grok CLIs and malformed unified quota', async (t) => {
+  for (const [version, expected] of [['grok 1.0.106', ['--version']], ['grok 2.0.7', ['--version', 'usage']]]) {
+    const { calls, deps } = unifiedGrokFixture(t);
+    const row = await fetchGrokLimits({}, {
+      ...deps,
+      execFile(_command, args, _options, callback) {
+        calls.push(args[0]);
+        const stdout = args[0] === '--version' ? version : JSON.stringify({ ...unifiedGrokQuota, usedPercent: null });
+        queueMicrotask(() => callback(null, stdout));
+        return {};
+      },
+      fetchWebGrpcBilling: async () => [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }]
+    });
+    assert.equal(row.status, 'ok');
+    assert.equal(row.source, 'web');
+    assert.equal(row.windows[0].usedPercent, 67);
+    assert.deepEqual(calls, expected);
+  }
+});
+
+test('aborting Grok usage kills the child and skips web billing', async (t) => {
+  const { deps } = unifiedGrokFixture(t);
+  const controller = new AbortController();
+  let webCalls = 0;
+  let killSignal;
+  const pending = fetchGrokLimits({}, {
+    ...deps,
+    signal: controller.signal,
+    execFile(command, args, options, callback) {
+      if (args[0] === '--version') return deps.execFile(command, args, options, callback);
+      queueMicrotask(() => controller.abort(new Error('quota probe superseded')));
+      return { kill(signal) { killSignal = signal; callback(new Error('child stopped')); } };
+    },
+    fetchWebGrpcBilling: async () => { webCalls += 1; return []; }
+  });
+  await assert.rejects(pending, /quota probe superseded/);
+  assert.equal(killSignal, 'SIGKILL');
+  assert.equal(webCalls, 0);
 });
 
 test('fetchGrokLimits falls back to CodexBar grok.com grpc-web billing when CLI RPC is unavailable', async () => {
@@ -779,6 +1169,7 @@ test('fetchGrokLimits falls back to ~/.grok/auth.json when no env or settings', 
     {
       env: {},
       grokHome: home,
+      fetchRpcBilling: async () => { throw new Error('RPC unavailable'); },
       fetch: async (_url, init) => {
         capturedAuth = init.headers.Authorization;
         return { status: 200, ok: true, json: async () => ({ config: { monthlyLimit: 1, used: 0 } }) };
@@ -837,4 +1228,92 @@ test('fetchGrokLimits returns notConfigured when real ~/.grok/auth.json has no u
     { env: {}, grokHome: path.join(os.tmpdir(), 'grok-definitely-missing-' + Date.now() + '-' + Math.random()) }
   );
   assert.equal(r.status, 'notConfigured');
+});
+
+function oidcToken(claims, signature = 'signature') {
+  return `${Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.${signature}`;
+}
+
+async function identityReading(token, source, email = 'same@example.test', now = Date.UTC(2026, 10, 9, 9)) {
+  const billing = { creditUsagePercent: 0, currentPeriod: { start: '2026-11-03T00:00:00Z', end: '2026-11-10T00:00:00Z' } };
+  return fetchGrokLimits({}, {
+    env: {}, now: () => now, grokHome: path.join(os.tmpdir(), 'grok-identity-fixture'),
+    readFileSync: () => JSON.stringify({ 'https://auth.x.ai::fixture': { key: token, email } }),
+    fetchRpcBilling: async () => { if (source === 'web') throw new Error('RPC unavailable'); return billing; },
+    fetch: async () => ({ status: 200, ok: true, arrayBuffer: async () => arrayBufferFrom(grpcFrame(
+      billingCycleProtobufPayload({ usedPercent: 0, startEpoch: Date.UTC(2026, 10, 3) / 1000, endEpoch: Date.UTC(2026, 10, 10) / 1000 })
+    )) })
+  });
+}
+
+for (const source of ['rpc', 'web']) {
+  test(`Grok ${source} identity survives OIDC rotation and separates subjects sharing an email`, async () => {
+    const claims = { iss: 'https://auth.x.ai', sub: 'user-a', iat: 1, jti: 'first' };
+    const first = await identityReading(oidcToken(claims), source);
+    const rotated = await identityReading(oidcToken({ ...claims, iat: 2, jti: 'second' }, 'rotated'), source, 'renamed@example.test');
+    const other = await identityReading(oidcToken({ ...claims, sub: 'user-b' }), source);
+    assert.equal(first.status, 'ok');
+    assert.equal(first.source, source);
+    assert.equal(rotated.accountKey, first.accountKey);
+    assert.notEqual(other.accountKey, first.accountKey);
+  });
+
+  test(`Grok ${source} unknown and malformed identities retain isolated token keys`, async () => {
+    const { hashKey } = require('../../src/shared/hashKey');
+    const identity = oidcToken({ iss: 'https://auth.x.ai', sub: 'user-a' }).split('.').slice(1).join('.');
+    const malformedHeaders = ['a', ...[null, [], {}, { alg: null }, { alg: '' }, { alg: 'none' }].map(header => Buffer.from(JSON.stringify(header)).toString('base64url'))];
+    const tokens = [...malformedHeaders.map(header => `${header}.${identity}`), 'opaque-token', 'a.invalid!.c', 'a.b.c', oidcToken(null), oidcToken([]),
+      ...[undefined, null, '', ' ', 12, {}, []].map(sub => oidcToken({ iss: 'https://auth.x.ai', sub })),
+      ...[undefined, null, '', 'https://other.test', 12, {}].map(iss => oidcToken({ iss, sub: 'user-a' }))];
+    for (const token of tokens) {
+      const row = await identityReading(token, source);
+      assert.equal(row.accountKey, hashKey('grok', token));
+    }
+  });
+
+  test(`Grok ${source} rotated records keep one SQLite history segment at 100% remaining`, async t => {
+    const { createLimitsHistoryStore } = require('../../src/electron/limits/historyStore');
+    const { segments } = require('../../src/electron/renderer/limits/historyModel');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-identity-'));
+    const start = Date.UTC(2026, 10, 9, 9);
+    const errors = [];
+    const store = createLimitsHistoryStore(path.join(directory, 'history.sqlite'), { now: () => start + 300000, onError: e => errors.push(e) });
+    t.after(async () => { await store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+    let latest;
+    for (let i = 0; i < 2; i++) {
+      latest = await identityReading(oidcToken({ iss: 'https://auth.x.ai', sub: 'user-a', iat: i }), source, '', start + i * 300000);
+      await store.record('fixture', { providers: [latest] });
+    }
+    const result = await store.query('fixture', latest);
+    assert.equal(result.persistent, true);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(segments(result.windows[0].points).map(run => run.map(p => [p.at, 100 - p.value])),
+      [[[start, 100], [start + 300000, 100]]]);
+    const other = await identityReading(oidcToken({ iss: 'https://auth.x.ai', sub: 'user-b' }), source, '', start + 300000);
+    assert.deepEqual((await store.query('fixture', other)).windows[0].points, []);
+  });
+}
+
+test('Grok CLI auth override cannot bind another RPC account to the selected OIDC identity', async () => {
+  const token = oidcToken({ iss: 'https://auth.x.ai', sub: 'selected-user' });
+  let rpcCalls = 0;
+  const row = await fetchGrokLimits({}, {
+    env: { GROK_AUTH: 'other-cli-account' },
+    grokHome: path.join(os.tmpdir(), 'grok-identity-fixture'),
+    readFileSync: () => JSON.stringify({ 'https://auth.x.ai::fixture': { key: token, email: 'selected@example.test' } }),
+    fetchRpcBilling: async () => {
+      rpcCalls++;
+      return { creditUsagePercent: 80, currentPeriod: { start: '2026-11-03T00:00:00Z', end: '2026-11-10T00:00:00Z' } };
+    },
+    fetchWebGrpcBilling: async credential => {
+      assert.equal(credential.token, token);
+      return [{ kind: 'weekly', label: 'Weekly', usedPercent: 20, remainingPercent: 80 }];
+    }
+  });
+  assert.equal(rpcCalls, 0);
+  assert.equal(row.status, 'ok');
+  assert.equal(row.source, 'web');
+  assert.equal(row.windows[0].usedPercent, 20);
+  const expected = await identityReading(token, 'web', 'selected@example.test');
+  assert.equal(row.accountKey, expected.accountKey);
 });

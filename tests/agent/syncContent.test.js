@@ -145,12 +145,17 @@ test('agent entrypoint honors default/CLI/env consent and wires safe negotiation
     } } }, month: { totalTokens: 1 }, allTime: { totalTokens: 1 } };
     const context = {
       require(id) {
+        if (id === '../shared/usage/collectorLock') return { claimCollector() {} };
         if (id === '../shared/config') return { ...agentRequire(id), loadDotEnv() {}, pidFilePath: () => path.join(directory, 'agent.pid') };
         if (id === './seedClients') return { seedAgentClients: (clients) => clients };
         if (id === '../shared/usage/sessionUsageArchiveStore') return { createSessionUsageArchiveStore: () => ({ close() {} }) };
         if (id === '../shared/providers/cursor/usageEvents') return { createCursorUsageEventIndex: () => ({}) };
         if (id === './runtime') return { async runAgentOnce(options) {
-          try { await options.deliver(summary); resolveDelivery(); } catch (error) { rejectDelivery(error); throw error; }
+          try {
+            assert.equal(options.usageOptions.dailySessionSyncEnabled, true);
+            await options.deliver(summary);
+            resolveDelivery();
+          } catch (error) { rejectDelivery(error); throw error; }
         } };
         return agentRequire(id);
       },
@@ -292,6 +297,7 @@ test('actual agent startup reconciles the previous device before a failed scan, 
     const scanFailure = new Error('collector fixture failed');
     const context = {
       require(id) {
+        if (id === '../shared/usage/collectorLock') return { claimCollector() {} };
         if (id === '../shared/config') return { ...agentRequire(id), loadDotEnv() {}, pidFilePath: () => path.join(directory, 'agent.pid') };
         if (id === './seedClients') return { seedAgentClients: clients => clients };
         if (id === '../shared/usage/sessionUsageArchiveStore') return { createSessionUsageArchiveStore: () => ({ close() {} }) };

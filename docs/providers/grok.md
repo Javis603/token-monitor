@@ -2,9 +2,10 @@
 summary: "Grok Build session metadata fallbacks, disjoint reasoning accounting and request throughput."
 ids: [grok]
 read_when:
-  - Changing what a grok session's title, timestamps or project come from
+  - Changing what a grok session's title, timestamps, project or context usage come from
   - Debugging a missing or mislabelled Grok session list
   - Changing Grok token accounting or throughput
+  - Changing Grok quota account identity or history persistence
 ---
 
 # Grok Build
@@ -29,16 +30,28 @@ Grok writes nanosecond ISO strings (`2026-08-19T07:53:22.948065400Z`). V8 trunca
 
 `generated_title`, whitespace-collapsed and capped at 96 code points — the same cap claude, codex and kimi each carry locally (there is no shared cleaner). Grok titles are the writer's own prompt text and run to ~173 code points, so the cap is load-bearing. A blank title yields no `title` field at all rather than an empty one, and the row still resolves on its timestamps.
 
+## Live context usage
+
+For recent sessions, the meter uses the newest usage sample in a bounded tail of `updates.jsonl`. A successful compaction supplies `tokens_after` until a later usage sample arrives. For a transcript reading, capacity comes from `summary.json` or, if absent, `signals.json`. When the transcript has no sample, a valid usage and capacity pair from `signals.json` can supply the meter. Signals can lag compaction, so an available transcript reading takes precedence.
+
 ## Scope
 
 A scoped home is a WSL distro, so host `GROK_HOME` and extra scan roots are ignored there — a host root must never answer a distro's session. `chat_history.jsonl` is never read: it carries no timestamp on any line, so it cannot establish a session's span.
 
-There is no cross-tick cache. The registry rebuilds its map every tick, and a full sweep of ~100 summaries costs single-digit milliseconds.
+Summary metadata is rebuilt each tick, and a full sweep of ~100 summaries costs single-digit milliseconds. The context reader caches unchanged transcript tails.
 
 Roughly 45% of the session directories on a busy machine are subagent sessions, and each resolves to its own row once this adapter lands, so the Sessions list reads busier than the chat sessions alone would suggest.
 
 ## Verification
 
 ```
-node --test tests/shared/grokSessionMetadata.test.js tests/shared/mixedTimingThroughput.test.js tests/shared/history.test.js
+node --test tests/shared/grokLimits.test.js tests/shared/grokSessionMetadata.test.js tests/shared/mixedTimingThroughput.test.js tests/shared/history.test.js
 ```
+
+## Quota account identity
+
+Grok quota history keys supported OIDC sessions by issuer and subject. The legacy xAI login uses `https://auth.x.ai`, and the unified `cursor::session` login uses `https://authentication.cursor.sh`. Token refreshes retain the same account history. Email is display metadata only, and the two login types retain separate histories. Opaque tokens, unknown issuers and malformed identities retain token-based keys. Existing token-keyed history is not migrated or merged automatically.
+
+## Collection sources
+
+With a local `auth.json` login, collection tries CLI RPC first. After an RPC failure, supported Grok CLI 2.x builds can supply a plan and billing window through `grok usage --json`. This reading uses the unified login for its history, even when an older xAI login remains in the file. Collection falls back to web billing with the resolved credential when neither CLI path yields a usable reading. An RPC authorization failure prompts for sign-in if the unified CLI cannot supply a reading. Environment credentials, WSL credentials and `GROK_AUTH` overrides use web billing. Other CLI authentication overrides skip the unified fallback when they could select a different login.

@@ -6,16 +6,18 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const customIcon = require('../fixtures/subscriptionIcon');
 
 const { createHub, resolveBindHost } = require('../../src/hub/server');
+const { MAX_JSON_BODY_BYTES } = require('../../src/shared/http');
 const { codexAccountKey } = require('../../src/shared/providers/codex/auth');
 
 function waitFor(predicate, timeoutMs = 1000) {
   return new Promise((resolve, reject) => {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     const check = () => {
       if (predicate()) return resolve();
-      if (Date.now() >= deadline) return reject(new Error('timed out waiting for SSE event'));
+      if (performance.now() >= deadline) return reject(new Error('timed out waiting for SSE event'));
       setTimeout(check, 10);
     };
     check();
@@ -149,9 +151,9 @@ test('ingest, devices, and history share the same header gate', async () => {
   }
 });
 
-test('health exposes the Node Hub build identity without authentication', async () => {
+test('health exposes the Node Hub build identity and App deployment without authentication', async () => {
   const dataFile = tempDataFile();
-  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
+  const hub = createHub({ port: 0, host: '127.0.0.1', deployment: 'app', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
   await hub.start();
   try {
     const { port } = hub.server.address();
@@ -159,6 +161,7 @@ test('health exposes the Node Hub build identity without authentication', async 
     const health = await response.json();
     assert.equal(response.status, 200);
     assert.equal(health.runtime, 'node-hub');
+    assert.equal(health.deployment, 'app');
     assert.equal(health.hubBuild.runtime, 'node-hub');
     assert.match(health.hubBuild.coreBuildId, /^sha256:[a-f0-9]{64}$/);
     assert.match(health.hubBuild.runtimeBuildId, /^sha256:[a-f0-9]{64}$/);
@@ -342,7 +345,7 @@ test('oversized ingest returns 413 without storing the device', async () => {
     const response = await fetch(`http://127.0.0.1:${port}/api/ingest`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId: 'oversized', padding: '🚀'.repeat(270_000) })
+      body: JSON.stringify({ deviceId: 'oversized', padding: '🚀'.repeat(Math.ceil((MAX_JSON_BODY_BYTES + 1) / 4)) })
     });
 
     assert.equal(response.status, 413);
@@ -384,7 +387,7 @@ test('the hub stores one shared subscription list, not one per device', async ()
   await hub.start();
   try {
     const { port } = hub.server.address();
-    const call = (method, body) => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+    const call = (method, body) => fetch(`http://127.0.0.1:${port}/api/${method === 'PUT' ? 'v2/' : ''}subscriptions`, {
       method,
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       ...(body ? { body: JSON.stringify(body) } : {})
@@ -461,13 +464,60 @@ test('the shared subscription list survives a hub restart and needs the secret',
   }
 });
 
+test('the Node hub stores and resets custom icons through the version 2 endpoint', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
+  await hub.start();
+  try {
+    const { port } = hub.server.address();
+    const get = () => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+      headers: { authorization: 'Bearer shh' }
+    });
+    const put = (body, route = '/api/v2/subscriptions') => fetch(`http://127.0.0.1:${port}${route}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
+      body: JSON.stringify(body)
+    });
+    const record = {
+      id: 'sub_1', provider: 'custom', customName: 'Mosaic', customAccountName: 'Personal',
+      customColor: '#36c7ab', customIcon, customIconMonochrome: true,
+      amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31'
+    };
+    const unbound = {
+      id: 'sub_2', provider: 'codex', bindingMode: 'none', customAccountName: 'Work',
+      amountMinor: 2000, currency: 'USD', startDate: '2026-05-31'
+    };
+    const response = await put({ subscriptions: [record, unbound], baseUpdatedAt: '' });
+    assert.equal(response.status, 200);
+    const written = await response.json();
+    assert.equal(written.version, 2);
+    const read = await (await get()).json();
+    assert.equal(read.subscriptions[0].customIcon, customIcon);
+    assert.equal(read.subscriptions[0].customColor, record.customColor);
+    assert.equal(read.subscriptions[0].customAccountName, 'Personal');
+    assert.equal(read.subscriptions[1].customAccountName, 'Work');
+    assert.equal(read.subscriptions[1].bindingMode, 'none');
+    assert.equal(read.subscriptions[0].customIconMonochrome, true);
+    const resetIcon = { subscriptions: [{ ...record, customIcon: '' }], baseUpdatedAt: written.updatedAt };
+    assert.equal((await put(resetIcon, '/api/subscriptions')).status, 426);
+    assert.equal((await (await get()).json()).subscriptions[0].customIcon, customIcon);
+    const reset = await (await put(resetIcon)).json();
+    assert.equal(reset.version, 2);
+    assert.equal(reset.subscriptions[0].customIcon, undefined);
+    assert.equal(reset.subscriptions[0].customIconMonochrome, undefined);
+  } finally {
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
 test('a malformed subscription write is refused instead of emptying the ledger', async () => {
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
   await hub.start();
   try {
     const { port } = hub.server.address();
-    const put = (body) => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+    const put = (body) => fetch(`http://127.0.0.1:${port}/api/v2/subscriptions`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       body: JSON.stringify(body)
@@ -554,27 +604,30 @@ test('a currency the app carries no rate for is refused, not rewritten', async (
   await hub.start();
   try {
     const { port } = hub.server.address();
-    const put = (body) => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+    const put = (body) => fetch(`http://127.0.0.1:${port}/api/v2/subscriptions`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
       body: JSON.stringify(body)
     });
-    // Coercing EUR to USD reports an amount the user never entered, and the
+    // Coercing ZAR to USD reports an amount the user never entered, and the
     // endpoint documents this as validation.
     const refused = await put({
-      subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', amountMinor: 10000, currency: 'EUR' }],
+      subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', amountMinor: 10000, currency: 'ZAR' }],
       baseUpdatedAt: ''
     });
     assert.equal(refused.status, 400);
-    assert.match((await refused.json()).message, /EUR/);
+    assert.match((await refused.json()).message, /ZAR/);
     assert.deepEqual(hub.getSubscriptions().subscriptions, []);
 
-    for (const code of ['USD', 'TWD', 'HKD', 'CNY']) {
+    for (const code of ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TRY', 'TWD']) {
       const ok = await put({
-        subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', currency: code }],
+        subscriptions: [{ id: 'a', provider: 'codex', startDate: '2026-05-31', currency: code, amountMinor: 49999 }],
         baseUpdatedAt: hub.getSubscriptions().updatedAt
       });
       assert.equal(ok.status, 200, `${code} should be accepted`);
+      const { subscriptions: [stored] } = await ok.json();
+      assert.equal(stored.currency, code);
+      assert.equal(stored.amountMinor, 49999);
     }
   } finally {
     await hub.stop();
@@ -614,7 +667,10 @@ test('official senders can request a minimal ingest acknowledgement while legacy
   }
 });
 
-test('the stats stream coalesces bursts and negotiates timestamp-only freshness events', async () => {
+test('the stats stream coalesces bursts and negotiates timestamp-only freshness events', async (t) => {
+  // Lease observations must be in the past regardless of the runner's wall clock.
+  // Only Date is mocked; SSE timers and monotonic wait deadlines remain real.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 9, 28, 12) });
   const dataFile = tempDataFile();
   const hub = createHub({
     port: 0,
@@ -631,28 +687,50 @@ test('the stats stream coalesces bursts and negotiates timestamp-only freshness 
     const initialAt = utcTodayAt('10:00:00.000');
     const refreshedAt = utcTodayAt('10:01:00.000');
     const changedAt = utcTodayAt('10:02:00.000');
+    // Live observations must be in the past even when CI runs before 10:00 UTC.
+    const activityAt = new Date(Date.now() - 2000).toISOString();
+    const renewedActivityAt = new Date(Date.now() - 1000).toISOString();
     const base = {
       deviceId: 'dev-a',
       updatedAt: initialAt,
-      today: { totalTokens: 1, sessions: { a: { totalTokens: 1, lastUsedAt: initialAt } } }
+      today: { totalTokens: 1, sessions: { a: { client: 'codex', sessionId: 'a', totalTokens: 1, lastUsedAt: initialAt, liveActivity: { state: 'waiting', observedAt: activityAt } } } },
+      clientHealth: {
+        version: 1,
+        clients: { codex: { source: { checkedCount: 1, detectedCount: 1 }, collection: { state: 'direct' }, data: { liveTokens: 1 } } },
+        observedAt: initialAt
+      }
     };
     hub.ingest(base);
     const { port } = hub.server.address();
     const streamUrl = `http://127.0.0.1:${port}/api/stats/stream`;
-    modern = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '2' });
-    legacy = await openSse(streamUrl, { authorization: 'Bearer shh' });
+    modern = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '3' });
+    legacy = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '2' });
     await waitFor(() => modern.events.length === 1 && legacy.events.length === 1);
     assert.equal(modern.events[0].event, 'snapshot');
     assert.equal(legacy.events[0].event, 'snapshot');
     modern.events.length = 0;
     legacy.events.length = 0;
 
-    hub.ingest({ ...base, updatedAt: refreshedAt });
+    hub.ingest({ ...base, updatedAt: refreshedAt, clientHealth: { ...base.clientHealth, observedAt: refreshedAt } });
     await waitFor(() => modern.events.length === 1 && legacy.events.length === 1);
     assert.equal(modern.events[0].event, 'freshness');
     assert.equal(modern.events[0].data.stats.devices[0].updatedAt, refreshedAt);
+    assert.equal(modern.events[0].data.stats.devices[0].clientHealthObservedAt, refreshedAt);
     assert.equal(legacy.events[0].event, 'stats');
     assert.equal(legacy.events[0].data.stats.devices[0].updatedAt, refreshedAt);
+    modern.events.length = 0;
+    legacy.events.length = 0;
+
+    // A session-only lease renewal must not resend accounting detail.
+    hub.ingest({ ...base, today: { ...base.today, sessions: { a: {
+      ...base.today.sessions.a, liveActivity: { state: 'waiting', observedAt: renewedActivityAt }
+    } } } });
+    await waitFor(() => modern.events.length === 1 && legacy.events.length === 1);
+    assert.equal(modern.events[0].event, 'freshness');
+    assert.equal(Object.values(modern.events[0].data.stats.sessionActivityObservedAt.today)[0], renewedActivityAt);
+    assert.equal(Object.values(modern.events[0].data.stats.devices[0].sessionActivityObservedAt.today)[0], renewedActivityAt);
+    assert.equal(legacy.events[0].event, 'stats');
+    assert.equal(Object.values(legacy.events[0].data.stats.periods.today.sessions)[0].liveActivity.observedAt, renewedActivityAt);
     modern.events.length = 0;
     legacy.events.length = 0;
 
@@ -776,8 +854,8 @@ test('SSE subscribers receive identical frames and delete/subscription writes st
     hub.ingest(base);
     const { port } = hub.server.address();
     const streamUrl = `http://127.0.0.1:${port}/api/stats/stream`;
-    modernA = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '2' });
-    modernB = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '2' });
+    modernA = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '3' });
+    modernB = await openSse(streamUrl, { authorization: 'Bearer shh', 'x-token-monitor-stream': '3' });
     legacy = await openSse(streamUrl, { authorization: 'Bearer shh' });
     await waitFor(() => modernA.events.length === 1 && modernB.events.length === 1 && legacy.events.length === 1);
     assert.deepEqual(modernA.events[0].data.stats.periods, modernB.events[0].data.stats.periods);
@@ -858,7 +936,7 @@ test('SSE skips empty fan-out and isolates a throwing response from later client
       responses.push(res);
       hub.server.emit('request', {
         method: 'GET', url: '/api/stats/stream',
-        headers: freshnessEvents ? { 'x-token-monitor-stream': '2' } : {}
+        headers: freshnessEvents ? { 'x-token-monitor-stream': '3' } : {}
       }, res);
       assert.equal(res.frames.length, 1);
       res.frames.length = 0;
@@ -877,6 +955,29 @@ test('SSE skips empty fan-out and isolates a throwing response from later client
   } finally {
     spy.restore();
     for (const res of responses) res.emit('close');
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
+test('a device that predates plan history cannot write the list at all', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
+  await hub.start();
+  try {
+    const { port } = hub.server.address();
+    const written = hub.setSubscriptions([{ id: 'sub_1', provider: 'codex', planName: 'Plus', amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31' }], '');
+    // Its old route would put every record back without plan history, unbinding,
+    // custom services and credits, so it is refused and that device stays read-only.
+    const legacy = await fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
+      body: JSON.stringify({ subscriptions: [], baseUpdatedAt: written.updatedAt })
+    });
+    assert.equal(legacy.status, 426);
+    assert.equal((await legacy.json()).error, 'client_outdated');
+    assert.equal(hub.getSubscriptions().subscriptions.length, 1);
+  } finally {
     await hub.stop();
     fs.rmSync(dataFile, { force: true });
   }

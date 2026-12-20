@@ -6,7 +6,7 @@
 
 ## 什麼時候需要這樣設定
 
-Windows 版 Token Monitor 預設會透過 `\\wsl$` 掃描所有正在執行的 WSL 發行版，並約每五分鐘合併一次用量。Codex JSONL session 這類檔案型資料通常可以直接讀取。
+Windows 版 Token Monitor 預設關閉 WSL 掃描。在 **設定 → 採集 → 掃描 WSL 裡的工具** 啟用後，才會透過 `\\wsl$` 掃描正在執行的 WSL 發行版，並約每五分鐘合併一次用量。掃描可能增加 WSL 記憶體用量；已儲存的開關選擇會保留。Codex JSONL session 這類檔案型資料通常可以直接讀取。
 
 OpenCode、Hermes、ZCode 和 Antigravity 等工具的目前用量儲存在 SQLite 資料庫中。Windows 程序可以透過 `\\wsl$` 找到資料庫，但 SQLite 無法可靠地跨 WSL 9P 邊界協調檔案鎖和正在使用的 WAL。因此，Token Monitor 可能會在 **設定 → 採集 → WSL 偵測** 裡顯示已找到工具，卻沒有用量。
 
@@ -28,7 +28,7 @@ Agent 在資料庫旁邊執行 Linux 版 tokscale，再把正規化後的用量�
 
 ## 2. 在 WSL 安裝 Headless Agent
 
-Token Monitor 需要 Node.js 22.15.0 或更新版本。安裝前請先在 WSL 內檢查 Node.js 與 npm；如果 Node.js 版本過舊，請先完成升級。
+Token Monitor 需要 Node.js 22.22.0 或更新版本。安裝前請先在 WSL 內檢查 Node.js 與 npm；如果 Node.js 版本過舊，請先完成升級。
 
 ```bash
 node --version
@@ -38,13 +38,12 @@ cd token-monitor
 npm ci
 ```
 
-建立 `token-monitor/.env`：
+請在 **WSL 內**執行 `npm run agent -- setup`，輸入 Windows Hub 網址、共享密鑰及獨立裝置 ID（例如 `wsl-agent`），選擇預設工具。Windows 端只開小工具。若需無人值守設定，也可以在 WSL 內建立 `token-monitor/.env`。
 
 ```env
 TOKEN_MONITOR_HUB_URL=http://WINDOWS_HOST_IP:17321
 TOKEN_MONITOR_SECRET=你的共享密鑰
 TOKEN_MONITOR_DEVICE_ID=wsl-agent
-TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 ```
 
 `TOKEN_MONITOR_DEVICE_ID` 必須與 Windows 小工具的裝置 ID 不同。Hub 會把相同 ID 當作同一台裝置，後傳送的紀錄會覆蓋前一筆。
@@ -53,8 +52,8 @@ TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 
 Hub 會直接相加不同裝置的總量，不會跨裝置去除重複的 session。請選擇一種設定：
 
-- 建議：保留 Windows 的 WSL 掃描，只讓 WSL agent 採集 Windows 無法可靠讀取的 SQLite 工具，例如 `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`。
-- 另一種方式：讓 WSL agent 採集全部 WSL 工具，然後在 Windows 小工具的 **設定 → 採集** 中關閉 **掃描 WSL 裡的工具**。
+- 建議由 WSL 內的 Agent 採集 WSL 用量，在 Windows 小工具的 **設定 → 採集** 中關閉 **掃描 WSL 裡的工具**。
+- 若保留 Windows 的 WSL 掃描，請只讓 WSL Agent 採集 Windows 無法可靠讀取的 SQLite 工具，例如 `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`。
 
 不要讓兩個採集器同時回報相同的 Codex、Claude Code 或其他檔案型 session。
 

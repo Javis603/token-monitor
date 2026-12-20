@@ -32,8 +32,31 @@ function createDeviceRuntime(options = {}, deps = {}) {
   const deviceState = makeDeviceState({
     epoch,
     envelope: options.envelope,
+    hasRetainedSnapshots: options.hasRetainedSnapshots,
+    // A sink and an observer receive the same record. Keep mixed consumers
+    // detached even if the sink alone accepts frozen accounting trees.
+    readOnlyPeriods: sink
+      ? sink.readOnlyPeriods === true && !options.onRecord
+      : options.readOnlyPeriods === true,
     ...(Object.prototype.hasOwnProperty.call(options, 'initialLimits')
       ? { initialLimits: options.initialLimits }
+      : {}),
+    // Only when someone listens: each call copies the partial record.
+    ...(typeof options.onColdPreview === 'function'
+      ? {
+          onColdPreview(record, meta) {
+            if (!active) return;
+            try {
+              options.onColdPreview(record, meta);
+            } catch (error) {
+              try {
+                options.onError?.(error, 'cold-preview');
+              } catch {
+                // Optional observers must never block the delivery path.
+              }
+            }
+          }
+        }
       : {}),
     onRecord(record, meta) {
       if (!active) return;
@@ -47,7 +70,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
         }
       }
       if (sink?.enqueue) {
-        Promise.resolve(sink.enqueue(record, meta.revision)).catch((error) => {
+        Promise.resolve(sink.enqueue(record, meta.revision, meta.deferUpload === true)).catch((error) => {
           options.onError?.(error, 'sink');
         });
       }
@@ -71,7 +94,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
         const transformed = options.transformUsage && meta?.transformed !== true
           ? options.transformUsage(summary, reason, { preview: false })
           : summary;
-        deviceState.updateUsage(transformed, reason, { epoch, preview: false });
+        deviceState.updateUsage(transformed, reason, { epoch, preview: false, ownsSummary: meta?.ownsSummary === true });
         return transformed;
       },
       onDiagnosticEvent(event) {
@@ -94,7 +117,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
         const transformed = options.transformUsage && meta?.transformed !== true
           ? options.transformUsage(summary, reason, { preview: true })
           : summary;
-        deviceState.updateUsage(transformed, reason, { epoch, preview: true });
+        deviceState.updateUsage(transformed, reason, { epoch, preview: true, ownsSummary: meta?.ownsSummary === true });
       };
     } else {
       delete configured.onPreview;
@@ -103,6 +126,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
   }
   const limitsOptions = {
     ...(options.limitsOptions || {}),
+    deviceId: options.envelope?.deviceId,
     ...(Object.prototype.hasOwnProperty.call(options, 'initialLimits')
       && !Object.prototype.hasOwnProperty.call(options.limitsOptions || {}, 'previousLimits')
       ? { previousLimits: options.initialLimits }
@@ -110,9 +134,14 @@ function createDeviceRuntime(options = {}, deps = {}) {
   };
   const limitsDeps = {
     ...(deps.limitsDeps || {}),
-    onUpdate(summary) {
+    onUpdate(summary, { deferUpload = false } = {}) {
       if (!active) return;
-      deviceState.updateLimits(summary, 'limits', { epoch });
+      try {
+        deps.limitsDeps?.onUpdate?.(summary);
+      } catch (error) {
+        try { options.onError?.(error, 'limits-observer'); } catch (_) {}
+      }
+      deviceState.updateLimits(summary, 'limits', { epoch, deferUpload });
     },
     onEvent(event) {
       if (!active) return;
@@ -209,6 +238,8 @@ function createDeviceRuntime(options = {}, deps = {}) {
       ? limitsRuntime.refresh(scope, reason)
       : Promise.resolve(false),
     stop,
+    // stop() severs callbacks synchronously but can queue a final restart anchor.
+    whenIdle: () => usageRuntime?.whenIdle?.() ?? Promise.resolve(),
     tick: (reason, tickOptions) => active
       ? usageRuntime.tick(reason, tickOptions)
       : Promise.resolve(false)

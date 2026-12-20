@@ -15,21 +15,34 @@ const { staleAfterMsForSyncUpload } = require('../shared/syncUploadInterval');
 const { normalizeDeviceRecord } = require('../shared/usage');
 const { syncPayload } = require('../shared/syncPayload');
 const {
+  FIXED_RANGE_PAGE_BYTES, encodeFixedRangeSnapshot, admitFixedRangeIndex,
+  admitFixedRangePage, decodeFixedRangePeriod, rangesMatchDeviceDay
+} = require('../shared/fixedRangeSync');
+const {
   normalizeSubscription,
   normalizeSubscriptions
 } = require('../shared/subscriptionDisplay');
 
 const ICLOUD_SCHEMA_VERSION = 1;
+// Subscription snapshots carry plan history, explicit unbinding, custom
+// services and credited top-ups from version 2. A build that predates them
+// cannot read such a snapshot, and refuses to write while one is unreadable, so
+// it cannot publish a list without them; version 1 snapshots are still read, and
+// any version 2 snapshot outranks them.
+const SUBSCRIPTION_SCHEMA_VERSION = 2;
 const ICLOUD_SYNC_DIR = 'Token Monitor';
 const ICLOUD_SYNC_VERSION_DIR = 'sync-v1';
+const CONTENT_FIXED_RANGES = 'content-v1';
+const FIXED_RANGE_HASH_RE = /^[a-f0-9]{64}$/;
+const MAX_FIXED_RANGE_FILE_BYTES = FIXED_RANGE_PAGE_BYTES + 2048;
 const DEVICE_FILE_RE = /^device-([a-f0-9]{64})\.json$/;
 const WRITER_FILE_RE = /^writer-([a-f0-9]{64})\.json$/;
 const MAX_DEVICE_ID_LENGTH = 512;
 const MAX_WRITER_ID_LENGTH = 512;
 
-// The sync payload is already reduced below the Hub's one-megabyte request
-// limit. Keeping the document cap at that limit leaves room for the device
-// envelope and avoids making a valid Hub payload impossible to persist here.
+// The sync payload is already reduced below the Hub request limit. Keeping
+// the document cap at that limit leaves room for the device envelope and
+// avoids making a valid Hub payload impossible to persist here.
 const MAX_ICLOUD_DOCUMENT_BYTES = MAX_JSON_BODY_BYTES;
 // The local ledger may also hold one pending subscription snapshot for recovery.
 const MAX_REVISION_LEDGER_BYTES = 2 * MAX_JSON_BODY_BYTES;
@@ -118,6 +131,7 @@ function pathLayout({ platform = process.platform, home = os.homedir(), cloudDoc
     cloudDocsRoot: root,
     syncRoot,
     devicesRoot,
+    fixedRangesRoot: path.join(syncRoot, 'fixed-ranges'),
     subscriptionsRoot,
     deletionsRoot,
     displayRoot: safePathForDisplay(syncRoot, home)
@@ -365,6 +379,8 @@ function validDeviceDocument(document, expectedFilename) {
     deviceId,
     revision,
     updatedAt: String(document.updatedAt || record.updatedAt || ''),
+    fixedRanges: document.fixedRanges === true || document.fixedRanges === CONTENT_FIXED_RANGES,
+    contentFixedRanges: document.fixedRanges === CONTENT_FIXED_RANGES,
     record
   };
 }
@@ -372,6 +388,11 @@ function validDeviceDocument(document, expectedFilename) {
 function revisionToken(revision) {
   if (!revision || !Number.isSafeInteger(Number(revision.counter)) || revision.counter < 1 || !revision.writerId) return '';
   return `${Number(revision.counter)}:${revision.writerId}`;
+}
+
+function compareSubscriptionDocuments(left, right) {
+  return (Number(left?.schemaVersion) - Number(right?.schemaVersion))
+    || compareSubscriptionRevision(left?.revision, right?.revision);
 }
 
 function compareSubscriptionRevision(left, right) {
@@ -384,7 +405,8 @@ function compareSubscriptionRevision(left, right) {
 
 function validSubscriptionDocument(document, expectedFilename) {
   if (!document || typeof document !== 'object' || Array.isArray(document)) return null;
-  if (document.schemaVersion !== ICLOUD_SCHEMA_VERSION || document.kind !== 'subscriptions') return null;
+  const schemaVersion = document.schemaVersion;
+  if (![ICLOUD_SCHEMA_VERSION, SUBSCRIPTION_SCHEMA_VERSION].includes(schemaVersion) || document.kind !== 'subscriptions') return null;
   const writerId = cleanId(document.writerId, MAX_WRITER_ID_LENGTH);
   if (!writerId || writerFilenameForId(writerId) !== expectedFilename) return null;
   const counter = Number(document.revision?.counter);
@@ -402,7 +424,7 @@ function validSubscriptionDocument(document, expectedFilename) {
     normalized.push(subscription);
   }
   return {
-    schemaVersion: ICLOUD_SCHEMA_VERSION,
+    schemaVersion,
     kind: 'subscriptions',
     writerId,
     revision: { counter, writerId },
@@ -527,6 +549,14 @@ function semanticDeviceFingerprint(record) {
     delete semantic.receivedAt;
   }
   return crypto.createHash('sha256').update(stableSerialize(semantic)).digest('hex');
+}
+
+function fixedRangePageHash(rows) {
+  const json = JSON.stringify(rows, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+  return crypto.createHash('sha256').update(json).digest('hex');
 }
 
 function createIcloudSyncStore(options = {}) {
@@ -855,7 +885,7 @@ function createIcloudSyncStore(options = {}) {
     return allocateRevision(async (ledger) => {
       const counter = Math.max(ledger.subscriptionCounter, observedCounter) + 1;
       const document = {
-        schemaVersion: ICLOUD_SCHEMA_VERSION,
+        schemaVersion: SUBSCRIPTION_SCHEMA_VERSION,
         kind: 'subscriptions',
         writerId,
         revision: { counter, writerId },
@@ -906,7 +936,109 @@ function createIcloudSyncStore(options = {}) {
 
   function cachedDeviceIsVisible(deviceId, revision) {
     const targetRevision = cacheRecordsForDeletionTargets().get(deviceId);
-    return !Number.isSafeInteger(targetRevision) || revision > targetRevision;
+    if (!Number.isSafeInteger(targetRevision)) return true;
+    const observedRevision = revision ?? deviceCache.get(deviceFilenameForId(deviceId))?.document.revision ?? 0;
+    return observedRevision > targetRevision;
+  }
+
+  function rangeFile(paths, filename, revision, part) {
+    return path.join(paths.fixedRangesRoot, `${filename.slice(0, -5)}-${revision}-${part}.json`);
+  }
+
+  function contentRangeFile(paths, filename, hash) {
+    return path.join(paths.fixedRangesRoot, `${filename.slice(0, -5)}-sha256-${hash}.json`);
+  }
+
+  async function readRevisionRangePart(paths, filename, document, part, maxBytes) {
+    const file = await readJsonFile(fsApi, rangeFile(paths, filename, document.revision, part), maxBytes, platform, hostPlatform);
+    return file.ok && file.value?.deviceId === document.deviceId && file.value?.revision === document.revision
+      ? file.value : null;
+  }
+
+  async function readRangeIndex(paths, filename, document) {
+    const index = await readRevisionRangePart(paths, filename, document, 'index', MAX_ICLOUD_DOCUMENT_BYTES);
+    const ranges = index && admitFixedRangeIndex(index.ranges, index.totalPages);
+    if (!ranges) return null;
+    if (!document.contentFixedRanges) return { ranges };
+    const { pageHashes } = index;
+    if (!Array.isArray(pageHashes) || pageHashes.length !== index.totalPages
+      || pageHashes.some(hash => typeof hash !== 'string' || !FIXED_RANGE_HASH_RE.test(hash))) return null;
+    return { ranges, pageHashes };
+  }
+
+  async function readContentRangePage(target, deviceId, hash) {
+    const file = await readJsonFile(fsApi, target, MAX_FIXED_RANGE_FILE_BYTES, platform, hostPlatform);
+    const rows = file.ok && file.value?.deviceId === deviceId && file.value.rows;
+    return Array.isArray(rows) && fixedRangePageHash(rows) === hash ? rows : null;
+  }
+
+  async function pruneFixedRanges(paths, filename, previous, revision, pageHashes) {
+    const prefix = filename.slice(0, -5) + '-';
+    const { files } = await listFiles(paths.fixedRangesRoot, name => name.startsWith(prefix));
+    const previousIndex = previous?.contentFixedRanges ? await readRangeIndex(paths, filename, previous) : null;
+    // An evicted or incomplete previous index may still reference local pages.
+    // A missing device document can also leave the previous revision unknown.
+    const hasNewerIndex = files?.some(name => Number(/^(\d+)-index\.json$/.exec(name.slice(prefix.length))?.[1]) > revision);
+    const canPrunePages = previous && (!previous.contentFixedRanges || previousIndex)
+      && !hasNewerIndex;
+    const retainedHashes = new Set([...pageHashes, ...(previousIndex?.pageHashes || [])]);
+    for (const name of files || []) {
+      const part = name.slice(prefix.length);
+      const prior = Number(/^(\d+)-(?:index|\d+)\.json$/.exec(part)?.[1]);
+      const hash = /^sha256-([a-f0-9]{64})\.json$/.exec(part)?.[1];
+      const obsoleteRevision = prior < revision && prior !== previous?.revision;
+      const obsoletePage = canPrunePages && hash && !retainedHashes.has(hash);
+      if (obsoleteRevision || obsoletePage) {
+        await fsApi.unlink(path.join(paths.fixedRangesRoot, name)).catch(() => {});
+      }
+    }
+  }
+
+  function fixedRangeRevisions() {
+    return Object.fromEntries(visibleDeviceEntries().flatMap(({ document }) => (
+      document.fixedRanges ? [[document.deviceId, String(document.revision)]] : []
+    )));
+  }
+
+  async function readFixedRange(deviceId, name, window, revision) {
+    const filename = deviceFilenameForId(deviceId);
+    const document = deviceCache.get(filename)?.document;
+    if (!document?.fixedRanges || String(document.revision) !== revision
+      || !cachedDeviceIsVisible(deviceId, document.revision)) return null;
+    const available = await availablePaths();
+    if (available.error || !available.paths.available) return null;
+    const { paths } = available;
+    const index = await readRangeIndex(paths, filename, document);
+    const ranges = index?.ranges;
+    const range = ranges?.[name];
+    if (range?.start !== window.start || range.end !== window.end
+      || !rangesMatchDeviceDay(ranges, document.record.periodWindows?.today?.key)) return null;
+    const pages = [];
+    for (let page = range.firstPage; page < range.firstPage + range.pageCount; page += 1) {
+      const hash = index.pageHashes?.[page];
+      const storedRows = hash
+        ? await readContentRangePage(contentRangeFile(paths, filename, hash), deviceId, hash)
+        : (await readRevisionRangePart(paths, filename, document, page, MAX_FIXED_RANGE_FILE_BYTES))?.rows;
+      const rows = admitFixedRangePage(storedRows, { projectsEnabled: document.record.projectsEnabled !== false });
+      if (!rows) return null;
+      pages.push(rows);
+    }
+    if (String(deviceCache.get(filename)?.document.revision) !== revision
+      || !cachedDeviceIsVisible(deviceId, document.revision)) return null;
+    return decodeFixedRangePeriod(ranges, pages, name);
+  }
+
+  async function writeFixedRanges(paths, filename, deviceId, revision, encoded, pageHashes) {
+    await ensureDirectory(fsApi, paths.fixedRangesRoot);
+    for (const [page, rows] of encoded.pages.entries()) {
+      const hash = pageHashes[page];
+      const target = contentRangeFile(paths, filename, hash);
+      if (await readContentRangePage(target, deviceId, hash)) continue;
+      await atomicWriteJson(fsApi, target, { deviceId, rows }, { platform, hostPlatform, maxBytes: MAX_FIXED_RANGE_FILE_BYTES });
+    }
+    await atomicWriteJson(fsApi, rangeFile(paths, filename, revision, 'index'), {
+      deviceId, revision, ranges: encoded.ranges, totalPages: pageHashes.length, pageHashes
+    }, { platform, hostPlatform });
   }
 
   async function writeDeviceNow(record) {
@@ -933,13 +1065,21 @@ function createIcloudSyncStore(options = {}) {
     const prior = deviceCache.get(filename);
     const existing = await readJsonFile(fsApi, target, MAX_ICLOUD_DOCUMENT_BYTES, platform, hostPlatform);
     const existingDocument = existing.ok ? validDeviceDocument(existing.value, filename) : null;
-    const publishedRevision = Math.max(
-      Number(prior?.document?.revision || 0),
-      Number(existingDocument?.revision || 0)
-    );
+    const previous = (prior?.document.revision || 0) > (existingDocument?.revision || 0)
+      ? prior.document : existingDocument;
+    const publishedRevision = previous?.revision || 0;
     const deletionTargetRevision = cacheRecordsForDeletionTargets().get(deviceId);
     const observedRevision = Math.max(publishedRevision, deletionTargetRevision || 0);
-    const fingerprint = semanticDeviceFingerprint(wire);
+    let encoded;
+    if (record.nativeRanges) {
+      try {
+        const candidate = encodeFixedRangeSnapshot(record, { maxPageBytes: FIXED_RANGE_PAGE_BYTES });
+        if (admitFixedRangeIndex(candidate.ranges, candidate.pages.length)
+          && rangesMatchDeviceDay(candidate.ranges, wire.periodWindows?.today?.key)) encoded = candidate;
+      } catch (_) { /* optional range detail cannot block the ordinary publication */ }
+    }
+    const pageHashes = encoded ? encoded.pages.map(fixedRangePageHash) : [];
+    const fingerprint = semanticDeviceFingerprint(encoded ? { ...wire, fixedRanges: encoded.ranges, pageHashes } : wire);
     const elapsedMs = lastDeviceWriteAt === null ? Number.POSITIVE_INFINITY : Math.max(0, now() - lastDeviceWriteAt);
     if (
       lastDeviceFingerprint === fingerprint
@@ -947,19 +1087,30 @@ function createIcloudSyncStore(options = {}) {
       && deviceHeartbeatMs(wire) > elapsedMs
       && (!Number.isSafeInteger(deletionTargetRevision) || publishedRevision > deletionTargetRevision)
     ) {
-      const cached = Number(prior?.document?.revision || 0) > Number(existingDocument?.revision || 0)
-        ? prior.document
-        : (existingDocument || prior.document);
-      return { ...cached, skipped: true, visible: cachedDeviceIsVisible(deviceId, cached.revision) };
+      return { ...previous, skipped: true, visible: cachedDeviceIsVisible(deviceId, publishedRevision) };
     }
 
     const revision = await nextDeviceRevision(deviceId, observedRevision);
+    const indexPath = rangeFile(available.paths, filename, revision, 'index');
+    // Shared pages may still be referenced by a readable older publication.
+    // Only roll back this revision's index. Later pruning reclaims orphan pages.
+    const discardIndex = () => fsApi.unlink(indexPath).catch(() => {});
+    let fixedRanges = false;
+    if (encoded) {
+      try {
+        await writeFixedRanges(available.paths, filename, deviceId, revision, encoded, pageHashes);
+        fixedRanges = CONTENT_FIXED_RANGES;
+      } catch (error) {
+        if (error.atomicWriteRenamed) await discardIndex();
+      }
+    }
     const document = {
       schemaVersion: ICLOUD_SCHEMA_VERSION,
       kind: 'device',
       deviceId,
       revision,
       updatedAt: String(wire.updatedAt || nowIso(now)),
+      ...(fixedRanges ? { fixedRanges } : {}),
       record: wire
     };
     try {
@@ -969,14 +1120,18 @@ function createIcloudSyncStore(options = {}) {
         maxBytes: MAX_ICLOUD_DOCUMENT_BYTES
       });
     } catch (error) {
+      if (!error.atomicWriteRenamed && fixedRanges) await discardIndex();
       lastError = { category: error.code === 'document_too_large' ? 'document-too-large' : 'device-write-failed', error };
       error.code = error.code || lastError.category;
       throw error;
     }
     const normalized = validDeviceDocument(document, filename);
     deviceCache.set(filename, { document: normalized, record: normalized.record });
-    lastDeviceFingerprint = fingerprint;
+    lastDeviceFingerprint = encoded && !fixedRanges ? null : fingerprint;
     lastDeviceWriteAt = now();
+    if (encoded || previous?.fixedRanges) {
+      await pruneFixedRanges(available.paths, filename, previous, revision, fixedRanges ? pageHashes : []);
+    }
     return { ...normalized, skipped: false, visible: cachedDeviceIsVisible(deviceId, revision) };
   }
 
@@ -1125,9 +1280,13 @@ function createIcloudSyncStore(options = {}) {
     const pathToOwnSnapshot = path.join(available.paths.subscriptionsRoot, filename);
     const result = await readJsonFile(fsApi, pathToOwnSnapshot, MAX_ICLOUD_DOCUMENT_BYTES, platform, hostPlatform);
     const visible = result.ok ? validSubscriptionDocument(result.value, filename) : null;
-    if (visible?.revision.counter >= pending.revision.counter) {
-      if (visible.revision.counter === pending.revision.counter
-        && stableSerialize(visible.subscriptions) !== stableSerialize(validSubscriptionDocument(pending, filename).subscriptions)) {
+    const candidate = validSubscriptionDocument(pending, filename);
+    // Schema version first, as discovery ranks them: a version 1 copy with a
+    // higher counter neither settles a version 2 candidate nor gets replaced by
+    // an older version 1 one.
+    const order = visible ? compareSubscriptionDocuments(visible, candidate) : -1;
+    if (order >= 0) {
+      if (order === 0 && stableSerialize(visible.subscriptions) !== stableSerialize(candidate.subscriptions)) {
         throw Object.assign(new Error('The pending iCloud subscription snapshot differs from the visible copy'), { code: 'subscription-snapshot-unavailable' });
       }
       subscriptionCache.set(filename, visible);
@@ -1138,7 +1297,7 @@ function createIcloudSyncStore(options = {}) {
       throw Object.assign(new Error('The pending iCloud subscription snapshot cannot be verified'), { code: 'subscription-snapshot-unavailable' });
     }
     const cached = subscriptionCache.get(filename);
-    if (cached?.revision.counter > pending.revision.counter) {
+    if (cached && compareSubscriptionDocuments(cached, candidate) > 0) {
       throw Object.assign(new Error('A newer iCloud subscription snapshot was already observed'), { code: 'subscription-snapshot-unavailable' });
     }
     // Re-publish only the exact candidate persisted before the interrupted write.
@@ -1147,7 +1306,7 @@ function createIcloudSyncStore(options = {}) {
     await atomicWriteJson(fsApi, pathToOwnSnapshot, pending, {
       platform, hostPlatform, maxBytes: MAX_ICLOUD_DOCUMENT_BYTES
     });
-    subscriptionCache.set(filename, validSubscriptionDocument(pending, filename));
+    subscriptionCache.set(filename, candidate);
     await markPublishedSubscription(pending.revision.counter);
   }
 
@@ -1155,7 +1314,7 @@ function createIcloudSyncStore(options = {}) {
     const available = await availablePaths();
     if (available.error || !available.paths.available) {
       const documents = [...subscriptionCache.values()];
-      const winner = documents.slice().sort((left, right) => compareSubscriptionRevision(left.revision, right.revision)).at(-1) || null;
+      const winner = documents.slice().sort(compareSubscriptionDocuments).at(-1) || null;
       return {
         documents,
         winner,
@@ -1188,12 +1347,12 @@ function createIcloudSyncStore(options = {}) {
         continue;
       }
       const prior = subscriptionCache.get(filename);
-      if (!prior || compareSubscriptionRevision(document.revision, prior.revision) > 0) {
+      if (!prior || compareSubscriptionDocuments(document, prior) > 0) {
         subscriptionCache.set(filename, document);
       }
     }
     const documents = [...subscriptionCache.values()];
-    const winner = documents.slice().sort((left, right) => compareSubscriptionRevision(left.revision, right.revision)).at(-1) || null;
+    const winner = documents.slice().sort(compareSubscriptionDocuments).at(-1) || null;
     // A pending counter means the file may have landed before its success
     // marker. A failed write clears it; an interrupted write stays conservative
     // until its own snapshot is visible again.
@@ -1202,7 +1361,9 @@ function createIcloudSyncStore(options = {}) {
     if (ownCounter > 0
       && !documents.some((document) => document.writerId === writerId
         && document.revision.counter >= ownCounter)
-      && compareSubscriptionRevision(winner?.revision, { counter: ownCounter, writerId }) < 0) {
+      // Only a current snapshot can stand in for this writer's own: a version 1
+      // one, whatever its counter, may be a list without plan history.
+      && compareSubscriptionDocuments(winner, { schemaVersion: SUBSCRIPTION_SCHEMA_VERSION, revision: { counter: ownCounter, writerId } }) < 0) {
       errors.push({ category: 'subscription-snapshot-unavailable' });
       return { documents, winner: null, revisionToken: '', status: status(), errors };
     }
@@ -1280,6 +1441,8 @@ function createIcloudSyncStore(options = {}) {
     discoverDevices,
     discoverSubscriptions,
     getLastGoodDevices: () => visibleDeviceEntries().map((entry) => entry.record),
+    fixedRangeRevisions,
+    readFixedRange,
     isDeviceVisible: cachedDeviceIsVisible,
     whenIdle,
     paths,

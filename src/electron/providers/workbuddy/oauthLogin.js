@@ -3,13 +3,19 @@
 const { realmConfig, normalizeCredential, verifyIdentity, authRequest, authError,
   boundedOperation, isSuccessCode } = require('../../../shared/providers/workbuddy/oauth');
 
+// Match the WorkBuddy desktop version used by Magpie. Tencent uses the
+// User-Agent to select the sign-in origin and the URL version to enable WeCom.
+const CHINA_BROWSER_LOGIN_VERSION = '5.9.3';
+
 function validateLoginUrl(value, state, realm) {
   const config = realmConfig(realm);
   try {
     const url = new URL(value);
+    const allowedOrigin = url.origin === config.origin
+      || (realm === 'cn' && url.origin === 'https://www.workbuddy.cn');
     // URL.port erases explicit :443. Check the raw authority as well.
-    if (typeof value !== 'string' || !value.startsWith(`${config.origin}/`)
-      || url.origin !== config.origin || url.pathname !== '/login'
+    if (typeof value !== 'string' || !value.startsWith(`${url.origin}/`)
+      || !allowedOrigin || url.pathname !== '/login'
       || url.username || url.password || url.port || url.hash
       || url.searchParams.getAll('state').length !== 1 || url.searchParams.get('state') !== state
       || url.searchParams.getAll('platform').length !== 1 || url.searchParams.get('platform') !== config.platform) {
@@ -28,12 +34,16 @@ async function runWorkbuddyOAuthLogin(options = {}) {
     const request = (path, extra = {}) => authRequest(realm, path, {
       fetch, signal: loginSignal, timeoutMs: requestTimeoutMs, ...extra
     });
-    const initial = await request(`/v2/plugin/auth/state?platform=${config.platform}`, { method: 'POST' });
+    const initial = await request(`/v2/plugin/auth/state?platform=${config.platform}`, {
+      method: 'POST',
+      ...(realm === 'cn' ? { headers: { 'User-Agent': `WorkBuddy/${CHINA_BROWSER_LOGIN_VERSION}` } } : {})
+    });
     const state = initial?.data?.state;
     if (!isSuccessCode(initial.code) || typeof state !== 'string' || !state || state.length > 2048
       || /[\x00-\x20\x7f]/.test(state)) throw authError('INVALID_STATE');
-    const url = validateLoginUrl(initial.data.authUrl, state, realm);
-    try { await boundedOperation(() => openExternal(url), { signal: loginSignal, timeoutMs: requestTimeoutMs }); }
+    const url = new URL(validateLoginUrl(initial.data.authUrl, state, realm));
+    if (realm === 'cn') url.searchParams.set('version', CHINA_BROWSER_LOGIN_VERSION);
+    try { await boundedOperation(() => openExternal(url.toString()), { signal: loginSignal, timeoutMs: requestTimeoutMs }); }
     catch (error) {
       if (['CANCELED', 'TIMEOUT'].includes(error?.code)) throw authError(error.code);
       throw authError('BROWSER_UNAVAILABLE');

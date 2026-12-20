@@ -35,8 +35,8 @@ test('DeepTutor filename matching follows Windows case-insensitive paths', { ski
 });
 
 test('changing the selected DeepTutor ledger invalidates the collector anchor', () => {
-  const fingerprint = (client, db) => configFingerprint(client, '2026-01-01', true, '', '', null,
-    'fixed-pricing', { env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: path.resolve(db) } }, '');
+  const fingerprint = (client, db) => configFingerprint(client, '2026-01-01', true, null,
+    'fixed-pricing', { env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: path.resolve(db) } });
   assert.notEqual(fingerprint('deeptutor', 'first.db'), fingerprint('deeptutor', 'second.db'));
   assert.notEqual(fingerprint('deeptutor-estimated', 'first.db'), fingerprint('deeptutor-estimated', 'second.db'));
   assert.equal(fingerprint('codex', 'first.db'), fingerprint('codex', 'second.db'));

@@ -7,12 +7,11 @@
 // A mark id is a tracked client, a model vendor that modelVendorFor() resolves
 // to, or a limits provider — three domains that share one string and one mark,
 // which is why this is its own table rather than a field on the client catalog
-// or the limits registry. Labels are not repeated here for catalog ids: the
-// catalog already names them, so an entry only carries `label` for an id no
-// catalog owns.
+// or the limits registry. Labels normally come from the catalog; an explicit
+// label keeps a model vendor distinct from the client sharing its id.
 //
 // Fields, all optional except `id`:
-//   label        display name for an id the client catalog does not name
+//   label        display name when it differs from the client catalog
 //   color        brand colour; an entry with one is a vendor the appearance
 //                picker lists and the user can override (the override keys are
 //                persisted, so removing a colour drops a user's setting)
@@ -41,6 +40,7 @@
     { id: 'openclaw', color: '#ff4d4d' },
     { id: 'cursor', color: '#000000', widgetInk: true },
     { id: 'antigravity', color: '#4285f4' },
+    { id: 'gemini', label: 'Gemini', color: '#4285f4' },
     { id: 'cline', color: '#9D4EDD', widgetColor: '#53616D' },
     { id: 'amp', color: '#F34E3F' },
     { id: 'droid', color: '#000000', widgetInk: true },
@@ -48,8 +48,9 @@
     { id: 'qwen', color: '#615ced', widgetColor: '#7771F4' },
     { id: 'grok', color: '#000000', mask: 'xai', widgetInk: true },
     { id: 'copilot', color: '#000000', widgetInk: true },
-    { id: 'pi', color: '#000', widgetInk: true },
+    { id: 'pi', color: '#000000', widgetInk: true },
     { id: 'omp', color: '#ED4ABF' },
+    { id: 'senpi', color: '#00D4FF' },
     { id: 'goose', color: '#FFFFFF' },
     { id: 'zed', color: '#4173e7', widgetColor: '#5C8BFF' },
     { id: 'kilo', color: '#F8F676' },
@@ -62,6 +63,7 @@
     { id: 'workbuddy', color: '#0DC8A5' },
     { id: 'proma', color: '#000000', widgetInk: true },
     { id: 'catpaw', color: '#00FFA2' },
+    { id: 'qoder', color: '#2ADB5C' },
     { id: 'qodercn', color: '#2ADB5C' },
     { id: 'reasonix', color: '#4d6bfe' },
     { id: 'dsh', color: '#4d6bfe' },
@@ -71,17 +73,20 @@
     { id: 'devin', color: '#000000', widgetInk: true },
     { id: 'fx', color: '#000000', widgetInk: true },
     { id: 'mcode', color: '#f23f5d', icon: 'minimax' },
+    { id: 'mistral', color: '#fa520f' },
+    { id: 'prime-agent', color: '#000000', widgetInk: true },
+    { id: 'jcode', color: '#000000', widgetInk: true },
+    { id: 'junie', color: '#47E054' },
+    { id: 'opencodereview', color: '#2BDE5E' },
     { id: 'deeptutor', color: '#247BA0' },
     { id: 'deeptutor-estimated', color: '#8471A3', icon: 'deeptutor' },
     // Not tracked clients: model vendors and limits providers. A vendor shares
     // the colour of the client it names (moonshot/kimi, zai/zaiteam, xai/grok).
     { id: 'openrouter', label: 'OpenRouter', color: '#6566F1' },
-    { id: 'gemini', color: '#4285f4' },
-    { id: 'qoder', label: 'Qoder', color: '#2ADB5C' },
     { id: 'deepseek', label: 'DeepSeek', color: '#4d6bfe' },
+    { id: 'ernie', label: 'ERNIE', color: '#167ADF' },
     { id: 'xai', label: 'xAI', color: '#000000', mask: 'grok', widgetInk: true },
     { id: 'meta', label: 'Meta', color: '#1d65c1', widgetColor: '#4385DB' },
-    { id: 'mistral', label: 'Mistral', color: '#fa520f' },
     { id: 'moonshot', label: 'Moonshot', color: '#16191e', widgetInk: true },
     { id: 'zai', label: 'GLM', color: '#000000', widgetInk: true },
     { id: 'zaiteam', label: 'GLM Team', color: '#000000', icon: 'zai', widgetInk: true },
@@ -96,8 +101,12 @@
     { id: 'alibaba', label: 'Alibaba Cloud', color: '#615CED', widgetColor: '#7771F4' },
     { id: 'stepfun', label: 'StepFun', color: '#000000', widgetInk: true },
     { id: 'nvidia', label: 'NVIDIA', color: '#74B71B' },
+    { id: 'thinkingmachines', label: 'Thinking Machines', color: '#000000', widgetInk: true },
     { id: 'typesafe', label: 'TypeSafe', color: '#000000', widgetInk: true },
     { id: 'notion', label: 'Notion AI', color: '#FFFFFF' },
+    { id: 'manus', label: 'Manus', color: '#FFFFFF' },
+    { id: 'hark', label: 'Hark', color: '#1C1C1C', widgetInk: true },
+    { id: 'opendesign', label: 'OpenDesign', color: '#FFFFFF' },
     { id: 'thirdparty', label: 'Third-party APIs', color: '#8090A6' },
     // Marks without a colour of their own. Factory is the limits provider for
     // the Droid client and borrows its mark; the relays only ever appear as a
@@ -106,6 +115,12 @@
     { id: 'newapi' },
     { id: 'sub2api' }
   ].map((entry) => Object.freeze(entry)));
+
+  // A client can use different artwork and ink from the model vendor sharing
+  // its accounting id. These defaults do not rename either identity.
+  const CLIENT_PRESENTATION = Object.freeze({
+    gemini: Object.freeze({ icon: 'gemini-cli', color: '#1E1E2E', fullColor: true, widgetInk: true })
+  });
 
   // What an id with no entry, or an unrecognised model, is painted with.
   const DEFAULT_VENDOR_COLOR = '#6ab4f0';
@@ -142,8 +157,45 @@
     };
   }
 
+  function modelVendorFor(model) {
+    const name = String(model || '').toLowerCase();
+    if (/^(cursor-)?auto$/.test(name)) return 'cursor';
+    if (/(?:^\s*|[/])ernie(?:[-_.:\s][^/]*)?$/.test(name)) return 'ernie';
+    if (/claude|anthropic|sonnet|opus|haiku/.test(name)) return 'claude';
+    if (/gpt|openai|codex|^o[134](?:-|$)|o[134]-(mini|pro|preview)|chatgpt/.test(name)) return 'codex';
+    if (/gemini|gemma|google/.test(name)) return 'gemini';
+    if (/grok|xai/.test(name)) return 'xai';
+    if (/deepseek/.test(name)) return 'deepseek';
+    if (/nemotron|nvidia/.test(name)) return 'nvidia';
+    if (/llama|meta|(?:^|[^a-z0-9])muse-(?:spark|wonder|glimmer|image|voice)(?:-|$)/.test(name)) return 'meta';
+    if (/mistral|mixtral|codestral/.test(name)) return 'mistral';
+    if (/qwen|qwq|qvq|qmodel/.test(name)) return 'qwen';
+    // Kimi's coding-plan catalog also serves bare `k2`/`k3` ids with no `kimi`
+    // prefix (`k3`, `k3-256k`), which the name alternatives cannot see. The
+    // delimited-token alternative mirrors Tokscale's provider identity, and the
+    // two `-agent` ids stay explicit because their suffix is alphanumeric.
+    // Kept inside the same pattern — the widget copies these regexes verbatim
+    // (tests/electron/widgetVendorParity.test.js), so a `||` second test would
+    // drift the two resolvers apart.
+    if (/kimi|moonshot|k2d6-agent|k3-agent|(?:^|[^a-z0-9])k[23](?:[^a-z0-9]|$)/.test(name)) return 'kimi';
+    if (/chatglm|\bglm-|\bzai\b|z\.ai|zhipu/.test(name)) return 'zai';
+    if (/cohere|command-r/.test(name)) return 'cohere';
+    if (/mimo|xiaomi/.test(name)) return 'xiaomi';
+    if (/minimax|\babab/.test(name)) return 'minimax';
+    if (/doubao|\bseed(?:-|$)/.test(name)) return 'doubao';
+    if (/stepfun|step-/.test(name)) return 'stepfun';
+    if (/hy\d|hunyuan/.test(name)) return 'hunyuan';
+    if (/^swe[-_]|devin|cognition/.test(name)) return 'devin';
+    // Inkling (Thinking Machines Lab): bare ids like `inkling-2-small`, plus the
+    // OpenRouter vendor prefix. `thinking[ -]?machines` cannot catch `-thinking`
+    // model suffixes — it requires "machines" to follow.
+    if (/inkling|thinking[ -]?machines/.test(name)) return 'thinkingmachines';
+    if (/^big-pickle$/.test(name)) return 'opencode'; // OpenCode Zen stealth model — no vendor hint in the name
+    return null;
+  }
+
   function trayIconFile(id) {
-    const entry = byId.get(id);
+    const entry = CLIENT_PRESENTATION[id] || byId.get(id);
     return entry ? entry.trayIcon || iconFile(entry) : id;
   }
 
@@ -157,12 +209,22 @@
       if (entry.widgetInk) style.ink = true;
       else if (entry.widgetColor || entry.color) style.color = entry.widgetColor || entry.color;
       if (iconFile(entry) !== entry.id) style.icon = iconFile(entry);
+      const client = CLIENT_PRESENTATION[entry.id];
+      if (client) {
+        style.modelIcon = iconFile(entry);
+        style.modelColor = entry.widgetColor || entry.color;
+        style.icon = client.icon;
+        if (client.widgetInk) { style.ink = true; delete style.color; }
+        else style.color = client.color;
+        if (client.fullColor) style.fullColor = true;
+      }
       if (Object.keys(style).length) palette[entry.id] = style;
     }
     return palette;
   }
 
   return {
+    CLIENT_PRESENTATION,
     DEFAULT_VENDOR_COLOR,
     MARK_IDS,
     ROW_ICON_MASKS,
@@ -171,6 +233,7 @@
     VENDOR_PRESENTATION,
     trayIconFile,
     vendorColors,
+    modelVendorFor,
     widgetVendorPalette
   };
 });

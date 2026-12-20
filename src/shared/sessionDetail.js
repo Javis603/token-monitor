@@ -11,10 +11,11 @@ const {
   userPromptText
 } = require('./providers/codebuddy/transcript');
 const codebuddyExtension = require('./providers/codebuddy/extension');
-const opencodeSession = require('./providers/opencode/session');
+const { readAntigravitySessionEvents } = require('./providers/antigravity/sessionDetail');
 const { readReasonixSessionEvents } = require('./providers/reasonix/sessionDetail');
+const opencodeSession = require('./providers/opencode/session');
 const { createLocalUsageStore } = require('./providers/codex/localUsageStore');
-const PI_FORMAT_CLIENTS = new Set(['pi', 'omp']);
+const PI_FORMAT_CLIENTS = new Set(['pi', 'omp', 'senpi']);
 
 function* readTranscriptLines(filePath, transcriptFs = fs) {
   const decoded = isCompressedCodexTranscript(filePath) ? readCompressedCodexTranscript(filePath, { fs: transcriptFs }) : null;
@@ -208,6 +209,7 @@ function parseCodexTranscriptData(lines) {
   let sawSessionMeta = false;
   let pendingTools = [];
   let adjacentPrompt = null;
+  let previousUsageCheckpoint = null;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -276,7 +278,20 @@ function parseCodexTranscriptData(lines) {
         reasoning: u.reasoning_output_tokens
       });
       if (tokens.total === 0) { pendingTools = []; continue; } // empty bookkeeping tick — skip
-      events.push({ kind: 'turn', timestamp: obj.timestamp || '', tokens, tools: uniqueTools(pendingTools) });
+      // Repeated usage records share a timestamp, a cumulative checkpoint and turn usage.
+      // Keep later records with the same counters, including in concatenated archives.
+      const timestamp = obj.timestamp || '';
+      const cumulative = payload.info.total_token_usage;
+      const hasCheckpoint = typeof timestamp === 'string' && timestamp
+        && Number.isSafeInteger(cumulative?.total_tokens) && cumulative.total_tokens > 0;
+      const checkpoint = hasCheckpoint
+        ? [timestamp, cumulative.total_tokens, num(cumulative.input_tokens), num(cumulative.cached_input_tokens),
+          num(cumulative.output_tokens), num(cumulative.reasoning_output_tokens),
+          tokens.input, tokens.cacheRead, tokens.output, tokens.reasoning].join(':')
+        : null;
+      if (checkpoint !== null && checkpoint === previousUsageCheckpoint) continue;
+      previousUsageCheckpoint = checkpoint;
+      events.push({ kind: 'turn', timestamp, tokens, tools: uniqueTools(pendingTools) });
       pendingTools = [];
     }
   }
@@ -514,6 +529,7 @@ function groupEvents(events) {
       const turnEntry = {
         ...(event.type ? { type: event.type } : {}),
         timestamp: event.timestamp,
+        ...(event.replyText ? { replyText: event.replyText } : {}),
         tokens: event.tokens,
         tokensAvailable: event.tokensAvailable !== false,
         tools: event.tools,
@@ -531,10 +547,19 @@ function groupEvents(events) {
   return exchanges;
 }
 
+// `range:<YYYY-MM-DD>:<YYYY-MM-DD>` selects local days inclusively, for the
+// native Yesterday / Week / Last 7 days / Last 30 days a session row was opened from.
+const DAY_RANGE_PERIOD = /^range:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/;
+
 function withinPeriod(timestamp, period, now) {
   if (period === 'total') return true;
   const date = new Date(timestamp || '');
   if (Number.isNaN(date.getTime())) return false;
+  const range = DAY_RANGE_PERIOD.exec(String(period));
+  if (range) {
+    const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    return day >= range[1] && day <= range[2];
+  }
   if (period === 'today') {
     return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
   }
@@ -598,9 +623,10 @@ function readOpenCodeSessionDetail({ sessionId, period = 'total', deps = {} }) {
   return { found: true, client: 'opencode', sessionId, period, exchanges: grouped, totals: totalsOf(grouped, filteredCost) };
 }
 
-function readReasonixSessionDetail({ sessionId, period = 'total', home, deps = {} }) {
+function readReasonixSessionDetail({ sessionId, reasonixSessionRef, period = 'total', home, deps = {} }) {
   const result = readReasonixSessionEvents({
     sessionId,
+    sessionRef: reasonixSessionRef,
     home,
     env: deps.env || process.env,
     platform: deps.platform || process.platform,
@@ -614,7 +640,7 @@ function readReasonixSessionDetail({ sessionId, period = 'total', home, deps = {
   const grouped = filterExchangesByPeriod(groupEvents(result.events), period, now);
   // Reasonix's reported session cost belongs to the native-session sidecar.
   // It is intentionally not promoted to the generic Session Detail cost.
-  const tokenDataAvailable = result.tokenDataAvailable === true;
+  const tokenDataAvailable = grouped.every((exchange) => exchange.tokensAvailable !== false);
   return {
     found: true,
     client: 'reasonix',
@@ -673,10 +699,23 @@ function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, h
   return { found: true, client: 'codebuddy', sessionId, period, exchanges: grouped, totals: totalsOf(grouped, sessionCost) };
 }
 
-function readSessionDetail({ client, sessionId, period = 'total', sessionCost = 0, home, env, useEnvRoots, deps = {} }) {
+function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, customScanPaths, deps = {} }) {
   if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, deps });
-  if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, period, home, deps });
-  const filePath = resolveSessionFile(client, sessionId, home, { env, useEnvRoots, fs: deps.fs });
+  if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, home, deps });
+  if (client === 'antigravity') {
+    const { found, events, error } = readAntigravitySessionEvents({ sessionId, home, env, useEnvRoots, customScanPaths });
+    const now = new Date((deps.now || Date.now)());
+    const exchanges = filterExchangesByPeriod(groupEvents(events), period === 'allTime' ? 'total' : period, now);
+    // Match the existing estimate for providers that report tokens but no actual cost.
+    distributeCost(exchanges, sessionCost);
+    return {
+      found, client, sessionId, period, exchanges,
+      totals: totalsOf(exchanges, exchanges.some(exchange => exchange.tokens.total > 0) ? sessionCost : 0),
+      tokenDataUnavailable: exchanges.length > 0 && exchanges.every(exchange => exchange.tokens.total === 0),
+      ...(error ? { error } : {})
+    };
+  }
+  const filePath = resolveSessionFile(client, sessionId, home, { env, useEnvRoots, customScanPaths, fs: deps.fs });
   if (!filePath && client === 'codebuddy') {
     return readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, home, env, deps });
   }
@@ -753,6 +792,5 @@ module.exports = {
   groupEvents,
   filterExchangesByPeriod,
   distributeCost,
-  readReasonixSessionDetail,
   readSessionDetail
 };

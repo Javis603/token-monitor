@@ -1,6 +1,5 @@
 'use strict';
 
-const { Client } = require('@xhayper/discord-rpc');
 const { formatCurrencyFromUsd, normalizeCurrency } = require('../shared/currency');
 const compactTokens = require('../shared/compactTokens');
 const { CLIENT_LABELS } = require('../shared/clientCatalog');
@@ -68,7 +67,7 @@ function flush() {
   lastSentAt = Date.now();
   const payload = pendingPayload;
   pendingPayload = null;
-  client.user?.setActivity(payload).catch((error) => {
+  client?.setActivity(payload).catch((error) => {
     console.log(`[discord-rpc] setActivity failed: ${error.message}`);
   });
 }
@@ -91,23 +90,28 @@ function scheduleReconnect() {
 
 function connect() {
   if (stopped || client) return;
-  client = new Client({ clientId: CLIENT_ID });
-  client.on('ready', () => {
+  const { DiscordIpcClient } = require('./discordIpcClient');
+  const current = new DiscordIpcClient({ clientId: CLIENT_ID });
+  client = current;
+  current.on('ready', () => {
+    if (client !== current || stopped) return;
     isConnected = true;
     startTimestamp = Date.now();
     pendingPayload = buildPayload(latestStats, latestCurrency, latestCompactTokenUnits, latestLocale);
     flush();
   });
-  client.on('disconnected', () => {
+  current.on('disconnected', () => {
+    if (client !== current) return;
     isConnected = false;
-    try { client?.destroy?.(); } catch (_) {}
+    try { current.destroy?.(); } catch (_) {}
     client = null;
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     scheduleReconnect();
   });
-  client.login().catch((error) => {
+  current.login().catch((error) => {
+    if (client !== current) return;
     console.log(`[discord-rpc] connect failed: ${error.message}`);
-    try { client?.destroy?.(); } catch (_) {}
+    try { current.destroy?.(); } catch (_) {}
     client = null;
     scheduleReconnect();
   });
@@ -127,7 +131,7 @@ function stopDiscordRpc() {
   lastSentAt = 0;
   startTimestamp = 0;
   if (client) {
-    try { client.user?.clearActivity?.(); } catch (_) {}
+    try { client.clearActivity?.().catch(() => {}); } catch (_) {}
     try { client.destroy(); } catch (_) {}
   }
   client = null;

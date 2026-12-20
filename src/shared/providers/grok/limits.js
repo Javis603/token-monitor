@@ -3,8 +3,8 @@
 // Grok (xAI) SuperGrok subscription usage lookup.
 //
 // Primary path: Grok CLI's `grok agent stdio` JSON-RPC extension method
-// `x.ai/billing`. Web fallback mirrors CodexBar/tokscale's grok.com
-// gRPC-web billing endpoint with a bearer token from ~/.grok/auth.json
+// `x.ai/billing`, then `grok usage --json` on supported CLIs. Web fallback
+// mirrors CodexBar/tokscale's grok.com gRPC-web billing endpoint with a bearer token from ~/.grok/auth.json
 // (written by `grok login`) or GROK_BEARER_TOKEN env var.
 //
 // The CLI RPC may return a JSON `config` envelope; the web fallback returns
@@ -13,18 +13,26 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { normalizeLimitProvider } = require('../../limits/core');
-const { cleanSecret } = require('../../limits/providerHelpers');
+const {
+  cleanSecret,
+  envValue,
+  pathDelimiterForPlatform,
+  uniqueStrings
+} = require('../../limits/providerHelpers');
 const { hashKey } = require('../../hashKey');
 const { createOutboundFetch } = require('../../outboundFetch');
 const { abortError } = require('../../probeDeadline');
 const { listRunningWslDistros } = require('../../wslUsage');
 
 const GROK_WEB_BILLING_GRPC_URL = 'https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig';
+const GROK_BILLING_TIMEOUT_MS = 12000;
 const GROK_KEY_NAMES = ['GROK_BEARER_TOKEN'];
 const GROK_OIDC_PREFIX = 'https://auth.x.ai::';
 const GROK_LEGACY_SCOPE = 'https://accounts.x.ai/sign-in';
+const GROK_UNIFIED_SCOPE = 'cursor::session';
+const GROK_UNIFIED_AUTH_OVERRIDES = ['GROK_AUTH_PATH', 'CURSOR_API_KEY', 'CURSOR_AUTH_TOKEN', 'CURSOR_REFRESH_TOKEN', 'CURSOR_TOKEN_COMMAND'];
 
 function resolveGrokHome(env = process.env) {
   if (typeof env.GROK_HOME === 'string' && env.GROK_HOME.trim()) {
@@ -44,7 +52,7 @@ function grokAuthPath(home) {
 // Returns { token, source, path } or null. Synchronous — uses fs.readFileSync
 // because auth.json is tiny and the only async entry point (limits/collector.js)
 // just needs the data ready before issuing the HTTP fetch.
-function readAuthJson(env = process.env, deps = {}) {
+function readAuthJson(env = process.env, deps = {}, requiredScope) {
   const home = deps.grokHome || resolveGrokHome(env);
   const filePath = grokAuthPath(home);
   let raw;
@@ -60,12 +68,12 @@ function readAuthJson(env = process.env, deps = {}) {
     && typeof v.key === 'string' && v.key.trim() !== '');
   const oidc = entries.find(([scope]) => scope.startsWith(GROK_OIDC_PREFIX));
   const legacy = entries.find(([scope]) => scope === GROK_LEGACY_SCOPE || scope.includes('/sign-in'));
-  const picked = oidc || legacy || entries[0];
+  const picked = requiredScope ? entries.find(([scope]) => scope === requiredScope) : oidc || legacy || entries[0];
   if (!picked) return null;
   const [scope, entry] = picked;
   return {
     token: entry.key.trim(),
-    source: oidc ? 'auth.json-oidc' : legacy ? 'auth.json-legacy' : `auth.json:${scope}`,
+    source: picked === oidc ? 'auth.json-oidc' : picked === legacy ? 'auth.json-legacy' : `auth.json:${scope}`,
     email: typeof entry.email === 'string' ? entry.email.trim() : '',
     path: filePath
   };
@@ -455,8 +463,32 @@ function parseGrokGrpcWebBilling(data, nowMs = Date.now()) {
 }
 
 function grokRpcCommand(env = process.env, options = {}) {
-  const explicit = cleanSecret(options.grokCommand || env.GROK_CLI_PATH);
-  return explicit || 'grok';
+  return cleanSecret(options.grokCommand || envValue(env, 'GROK_CLI_PATH')) || 'grok';
+}
+
+function withGrokPathHints(env = process.env, options = {}, deps = {}) {
+  if (cleanSecret(options.grokCommand || envValue(env, 'GROK_CLI_PATH'))) return env;
+  const platform = deps.platform || options.platform || process.platform;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const delimiter = pathDelimiterForPlatform(platform);
+  // Match Node's Windows key selection, then pass only one spelling to spawn.
+  const pathKeys = Object.keys(env)
+    .filter((key) => platform === 'win32' ? key.toLowerCase() === 'path' : key === 'PATH')
+    .sort();
+  const pathKey = pathKeys[0] || 'PATH';
+  const defaultPath = platform === 'win32' ? envValue(process.env, 'PATH') : '/usr/bin:/bin';
+  const currentPath = env[pathKey] ?? defaultPath;
+  const explicitHome = deps.homeDir !== undefined ? deps.homeDir : options.homeDir;
+  const homeDir = explicitHome !== undefined ? explicitHome
+    : envValue(env, platform === 'win32' ? 'USERPROFILE' : 'HOME') || os.homedir();
+  const hints = [];
+  if (homeDir) hints.push(pathApi.join(homeDir, '.grok', 'bin'), pathApi.join(homeDir, '.local', 'bin'));
+  if (platform !== 'win32') hints.push('/opt/homebrew/bin', '/usr/local/bin');
+  const childEnv = { ...env };
+  for (const key of pathKeys) delete childEnv[key];
+  // Preserve relative and empty PATH entries; a missing PATH uses Node's default.
+  childEnv[pathKey] = [...(currentPath === undefined ? [] : [currentPath]), ...uniqueStrings(hints)].join(delimiter);
+  return childEnv;
 }
 
 function grokRpcArgs(options = {}) {
@@ -485,6 +517,8 @@ async function fetchGrokRpcBilling(options = {}, deps = {}) {
   const env = deps.env || process.env;
   const spawnFn = deps.spawn || spawn;
   const command = grokRpcCommand(env, options);
+  const routedEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const childEnv = withGrokPathHints(routedEnv, options, deps);
   const args = grokRpcArgs(options);
   const timeoutMs = Number(deps.rpcTimeoutMs || deps.fetchTimeoutMs || 5000);
   const signal = deps.signal;
@@ -559,7 +593,7 @@ async function fetchGrokRpcBilling(options = {}, deps = {}) {
 
     try {
       child = spawnFn(command, args, {
-        env,
+        env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe']
       });
     } catch (error) {
@@ -611,9 +645,105 @@ async function fetchGrokRpcBilling(options = {}, deps = {}) {
 }
 
 function shouldTryGrokRpc(credential, deps = {}) {
+  // CLI auth overrides can select another account than the resolved auth.json.
+  // Web billing authenticates the exact credential used for the history key.
+  const env = deps.env || process.env;
+  if (cleanSecret(envValue(env, 'GROK_AUTH'))) return false;
   if (typeof deps.fetchRpcBilling === 'function') return true;
   return credential && !credential.wsl
     && typeof credential.source === 'string' && credential.source.startsWith('auth.json');
+}
+
+function runGrokQuotaCommand(command, args, env, timeout, deps) {
+  const { signal } = deps;
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => child.kill('SIGKILL');
+    const child = (deps.execFile || execFile)(command, args, {
+      env, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, windowsHide: true
+    }, (error, stdout) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted) reject(abortError(signal));
+      else if (error) reject(error);
+      else resolve(stdout);
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    child.stdin?.end();
+  });
+}
+
+async function readGrokCliQuota(options, deps, credential) {
+  const inheritedEnv = deps.env || process.env;
+  if (GROK_UNIFIED_AUTH_OVERRIDES.some(name => cleanSecret(envValue(inheritedEnv, name)))) return null;
+  // Unified Grok reads cursor::session even when a legacy xAI login is still on disk.
+  const grokHome = path.dirname(credential.path);
+  const readUnifiedCredential = () => readAuthJson(inheritedEnv, { ...deps, grokHome }, GROK_UNIFIED_SCOPE);
+  if (!readUnifiedCredential()) return null;
+
+  const env = { ...inheritedEnv, GROK_HOME: grokHome };
+  const command = grokRpcCommand(env, options);
+  const routedEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+  const childEnv = withGrokPathHints(routedEnv, options, deps);
+  const version = await runGrokQuotaCommand(command, ['--version'], childEnv, 2000, deps);
+  const match = /^grok (\d+)\.\d+\.\d+(?=\s|$)/.exec(version.trim());
+  if (!match || Number(match[1]) < 2) return null;
+
+  // A login can switch while the CLI is running. Match its account key across
+  // the quota read so a token refresh can still keep the reading.
+  const before = readUnifiedCredential();
+  if (!before) return null;
+  const timeoutMs = Number(deps.fetchTimeoutMs || GROK_BILLING_TIMEOUT_MS);
+  const stdout = await runGrokQuotaCommand(command, ['usage', '--json'], childEnv, timeoutMs, deps);
+  const unifiedCredential = readUnifiedCredential();
+  if (!unifiedCredential || grokAccountKey(unifiedCredential) !== grokAccountKey(before)) return null;
+  const data = JSON.parse(stdout);
+  const { period, usedPercent, resetsAt, plan } = data || {};
+  const label = period === 'weekly' ? 'Weekly' : period === 'monthly' ? 'Monthly' : null;
+  if (data?.status !== 'ok' || !label || !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return null;
+  const reset = normalizeIsoReset(resetsAt);
+  if (resetsAt != null && !reset) return null;
+  return {
+    windows: [buildWindow(label, usedPercent, 100, reset, period === 'weekly' ? 7 * 24 * 60 : null)],
+    planLabel: typeof plan === 'string' ? plan : '',
+    credential: unifiedCredential
+  };
+}
+
+async function fetchGrokCliBilling(options, deps, credential) {
+  try {
+    const body = await (deps.fetchRpcBilling || fetchGrokRpcBilling)(options, deps);
+    return { windows: parseGrokBilling(body), credential };
+  } catch (error) {
+    if (deps.signal?.aborted || !credential?.path || error?.code === 'ENOENT') throw error;
+    const reading = await readGrokCliQuota(options, deps, credential).catch(() => null);
+    if (deps.signal?.aborted) throw abortError(deps.signal);
+    if (reading) return reading;
+    throw error;
+  }
+}
+
+function grokAccountKey(credential) {
+  if (!credential) return '';
+  // Identity only: billing still authenticates the credential. Session tokens
+  // rotate, but their issuer/subject pair identifies the same account. Email
+  // is display metadata, not a safe substitute for a missing subject.
+  const parts = credential.token.split('.');
+  if (parts.length === 3 && parts.every(part => /^[A-Za-z0-9_-]+$/.test(part))) {
+    try {
+      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+      const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      const knownIssuer = claims?.iss === 'https://auth.x.ai'
+        || (credential.source === `auth.json:${GROK_UNIFIED_SCOPE}` && claims?.iss === 'https://authentication.cursor.sh');
+      if (header && !Array.isArray(header) && typeof header.alg === 'string'
+        && header.alg.trim() && header.alg === header.alg.trim() && header.alg !== 'none'
+        && knownIssuer && typeof claims.sub === 'string'
+        && claims.sub.trim() && claims.sub === claims.sub.trim()) {
+        return hashKey('grok', 'oidc', claims.iss, claims.sub);
+      }
+    } catch (_) { /* Unknown token formats keep their isolated legacy key. */ }
+  }
+  return hashKey('grok', credential.token);
 }
 
 function unauthorizedGrokProvider(updatedAt, source = 'web', sourceDetail = '') {
@@ -649,7 +779,7 @@ function isRetryableNetworkError(error) {
 }
 
 async function fetchGrokWebGrpcBillingOnce(credential, deps = {}) {
-  const timeoutMs = Number(deps.fetchTimeoutMs || 12000);
+  const timeoutMs = Number(deps.fetchTimeoutMs || GROK_BILLING_TIMEOUT_MS);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
@@ -707,18 +837,19 @@ async function fetchGrokLimits(options = {}, deps = {}) {
   const credential = await resolveGrokCredential(env, options, deps);
   if (shouldTryGrokRpc(credential, deps)) {
     try {
-      const rpcBody = await (deps.fetchRpcBilling || fetchGrokRpcBilling)(options, deps);
-      const windows = parseGrokBilling(rpcBody);
+      const { credential: billingCredential, windows, planLabel } = await fetchGrokCliBilling(options, deps, credential);
+      if (deps.signal?.aborted) throw abortError(deps.signal);
       return normalizeLimitProvider({
         provider: 'grok',
-        accountKey: credential ? hashKey('grok', credential.token) : '',
+        accountKey: grokAccountKey(billingCredential),
         accountLabel: 'SuperGrok',
-        accountEmail: credential?.email || '',
+        accountEmail: billingCredential?.email || '',
         source: 'rpc',
         sourceDetail: 'cli',
         status: 'ok',
         updatedAt,
-        windows
+        windows,
+        planLabel
       });
     } catch (error) {
       if (deps.signal?.aborted) throw abortError(deps.signal);
@@ -768,7 +899,7 @@ async function fetchGrokLimits(options = {}, deps = {}) {
   try {
     return normalizeLimitProvider({
       provider: 'grok',
-      accountKey: hashKey('grok', credential.token),
+      accountKey: grokAccountKey(credential),
       accountLabel: 'SuperGrok',
       accountEmail: credential.email || '',
       source: 'web',
@@ -800,6 +931,8 @@ module.exports = {
   resolveGrokCredential,
   parseGrokBilling,
   parseGrokGrpcWebBilling,
+  withGrokPathHints,
+  grokRpcCommand,
   resolveGrokFetch,
   fetchGrokRpcBilling,
   fetchGrokWebGrpcBilling,

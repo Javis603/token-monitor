@@ -209,9 +209,9 @@ test('device records carry, expose, and preserve friendly OS metadata', () => {
   assert.equal(limitsOnly.osVersion, '26.0');
 });
 
-test('aggregateDevices does not let an orphaned stale device id override the current limits state', () => {
-  const oldDevice = recordWithLimits({
-    deviceId: 'old-device-id',
+test('aggregateDevices keeps a stale quota until its owning device clears it or is removed', () => {
+  const quotaDevice = recordWithLimits({
+    deviceId: 'quota-device',
     updatedAt: '2026-07-08T13:08:54.000Z',
     receivedAt: '2026-07-08T13:08:54.000Z',
     limits: {
@@ -230,8 +230,8 @@ test('aggregateDevices does not let an orphaned stale device id override the cur
       }]
     }
   });
-  const currentDevice = recordWithLimits({
-    deviceId: 'current-device-id',
+  const unconfiguredDevice = recordWithLimits({
+    deviceId: 'unconfigured-device',
     updatedAt: '2026-07-10T02:58:40.000Z',
     receivedAt: '2026-07-10T02:58:41.000Z',
     limits: {
@@ -246,19 +246,19 @@ test('aggregateDevices does not let an orphaned stale device id override the cur
     }
   });
 
-  const aggregate = aggregateDevices(
-    [oldDevice, currentDevice],
-    10 * 60 * 1000,
-    Date.parse('2026-07-10T03:00:00.000Z')
-  );
+  const summarize = devices => aggregateDevices(devices, 600_000, Date.parse('2026-07-10T03:00:00.000Z'));
+  const aggregate = summarize([quotaDevice, unconfiguredDevice]);
+  assert.deepEqual(aggregate.devices.map(device => device.stale), [true, false]);
+  assert.deepEqual(aggregate.limits.providers.map(row => [row.sourceDeviceId, row.status, row.stale]),
+    [['quota-device', 'ok', true]]);
+  assert.deepEqual(aggregate.limits.providers[0].windows.map(window => window.usedPercent), [59, 54]);
 
-  assert.equal(aggregate.devices.find((device) => device.deviceId === 'old-device-id').stale, true);
-  assert.equal(aggregate.devices.find((device) => device.deviceId === 'current-device-id').stale, false);
-  assert.equal(aggregate.limits.providers.length, 1);
-  assert.equal(aggregate.limits.providers[0].provider, 'codex');
-  assert.equal(aggregate.limits.providers[0].status, 'notConfigured');
-  assert.equal(aggregate.limits.providers[0].sourceDeviceId, 'current-device-id');
-  assert.deepEqual(aggregate.limits.providers[0].windows, []);
+  const signedOut = mergeDeviceRecord(quotaDevice, { ...unconfiguredDevice, deviceId: quotaDevice.deviceId });
+  for (const devices of [[signedOut], [unconfiguredDevice]]) {
+    const { limits } = summarize(devices);
+    assert.deepEqual(limits.providers.map(row => [row.sourceDeviceId, row.status, row.stale, row.windows]),
+      [[devices[0].deviceId, 'notConfigured', false, []]]);
+  }
 });
 
 test('aggregateDevices keeps interval-synced devices and limits fresh through their upload window', () => {
@@ -321,6 +321,32 @@ test('mergeDeviceRecord supports limitsOnly updates without wiping usage periods
   assert.deepEqual(merged.sessionDetailsOmitted, { month: 12 });
   assert.deepEqual(merged.periodProjectsOmitted, { month: 4 });
   assert.equal(merged.syncUploadIntervalMs, 20 * 60 * 1000);
+});
+
+test('a limits-only refresh cannot extend a legacy usage day or month with newer windows', () => {
+  const previous = {
+    deviceId: 'legacy', updatedAt: '2026-11-30T08:00:00Z', trackedClients: ['claude'],
+    today: { totalTokens: 21 }, month: { totalTokens: 44 }, allTime: { totalTokens: 60 }
+  };
+  const refresh = {
+    deviceId: previous.deviceId, updatedAt: '2026-12-01T08:00:00Z', limitsOnly: true,
+    periodWindows: {
+      today: { key: '2026-12-01', endsAt: '2026-12-02T00:00:00Z' },
+      month: { key: '2026-12', endsAt: '2027-01-01T00:00:00Z' }
+    }
+  };
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    const record = api.mergeSyncDeviceRecord(previous, refresh);
+    const { today, month, allTime } = api.aggregateDevices([record], 0, Date.parse(refresh.updatedAt)).periods;
+    assert.deepEqual([today.totalTokens, month.totalTokens, allTime.totalTokens], [0, 0, 60]);
+    assert.equal(record.updatedAt, previous.updatedAt);
+    assert.equal(Object.hasOwn(record, 'periodWindows'), false);
+    assert.deepEqual(record.trackedClients, ['claude']);
+    assert.deepEqual(api.mergeSyncDeviceRecord(record, { ...refresh, trackedClients: [] }).trackedClients, []);
+    const full = api.mergeSyncDeviceRecord(record, { ...refresh, limitsOnly: false });
+    assert.equal(full.periodWindows.today.key, '2026-12-01');
+    assert.equal(Object.hasOwn(full, 'trackedClients'), false);
+  }
 });
 
 test('normal device updates replace all-time project diagnostics', () => {
@@ -815,6 +841,67 @@ test('mergeDeviceRecord does not restore project metadata when tracking is disab
   assert.equal(aggregate.devices[0].projectsEnabled, false);
 });
 
+test('omitted clients expire at device midnight independently of the month and upload time', () => {
+  const month = { key: '2026-11', endsAt: '2026-11-30T16:00:00Z' };
+  const period = {
+    totalTokens: 50, clients: { claude: 50 }, costUsd: 1, clientCosts: { claude: 1 },
+    sessions: { 'claude:c': { client: 'claude', sessionId: 'c', totalTokens: 50, projectLabel: 'Archive' } }
+  };
+  const existing = {
+    updatedAt: '2026-11-15T15:59:00Z', trackedClients: ['claude'],
+    periodWindows: { today: { key: '2026-11-15', endsAt: '2026-11-15T16:00:00Z' }, month },
+    today: period, month: period, allTime: period
+  };
+  const incoming = {
+    updatedAt: '2026-11-15T16:00:00Z', receivedAt: '2026-12-02T10:00:00Z', trackedClients: ['codex'],
+    periodWindows: { today: { key: '2026-11-16', endsAt: '2026-11-16T16:00:00Z' }, month }
+  };
+  const limits = mergeDeviceRecord(existing, { ...incoming, limitsOnly: true });
+  assert.equal(limits.updatedAt, existing.updatedAt);
+  assert.equal(limits.periodWindows.today.key, '2026-11-15');
+  const { today, month: current, allTime } = mergeDeviceRecord(limits, incoming).periods;
+  assert.equal(today.totalTokens, 0);
+  assert.equal(today.costUsd, 0);
+  assert.equal(today.sessions['claude:c'], undefined);
+  assert.equal(Object.keys(today.projects).length, 0);
+  for (const retained of [current, allTime]) {
+    assert.equal(retained.clients.claude, 50);
+    assert.equal(retained.clientCosts.claude, 1);
+    assert.equal(retained.sessions['claude:c'].totalTokens, 50);
+  }
+});
+
+test('omitted-client retention uses normalized window ends and respects legacy agents', () => {
+  const before = '2026-11-30T15:30:00Z';
+  const after = '2026-11-30T16:30:00Z';
+  const closed = { endsAt: '2026-11-30T16:00:00Z' };
+  const open = { endsAt: '2026-12-01T16:00:00Z' };
+  function kept(previous, next, from = before, to = after, name = 'today') {
+    const existing = { updatedAt: from, periodWindows: { [name]: previous },
+      [name]: { totalTokens: 50, clients: { claude: 50 } } };
+    const incoming = { updatedAt: to, periodWindows: { [name]: next }, trackedClients: ['codex'] };
+    return mergeDeviceRecord(existing, incoming).periods[name].totalTokens;
+  }
+  assert.equal(kept(closed, open), 0);
+  assert.equal(kept(open, closed, after, before), 0, 'late upload from the previous day');
+  assert.equal(kept(closed, undefined), 0, 'downgrade after a known deadline');
+  assert.equal(kept(undefined, open), 50, 'no previous deadline, same UTC day');
+  assert.equal(kept({ key: '2026-11-30' }, { endsAt: 'invalid' }), 50);
+  assert.equal(kept(open, { endsAt: '2026-12-02T00:00:00+08:00' }, after, '2026-12-01T01:00:00Z'), 50);
+  assert.equal(kept(open, undefined, after, '2026-12-01T01:00:00Z'), 0, 'missing window uses UTC');
+  assert.equal(kept({ key: '2026-12-01', ...open },
+    { key: '2026-12-01', endsAt: '2026-12-01T15:00:00Z' }, after, '2026-11-30T17:30:00Z'), 0);
+  // Kiritimati and Honolulu can share a midnight instant but be a day apart.
+  const sharedEnd = '2026-12-01T10:00:00Z';
+  assert.equal(kept({ key: '2026-12-01', endsAt: sharedEnd },
+    { key: '2026-11-30', endsAt: sharedEnd }), 0);
+  assert.equal(kept({ key: '2026-11-31', ...open }, { key: '2026-12-01', ...open }), 50);
+  assert.equal(kept(open, open, after, open.endsAt), 0, 'stale deadline on both records');
+  const month = { key: '2026-12', endsAt: '2026-12-31T16:00:00Z' };
+  assert.equal(kept(month, { ...month, key: '2026-11' }, after, after, 'month'), 0);
+  assert.equal(kept(month, { ...month, key: '2026-13' }, after, after, 'month'), 50);
+});
+
 test('mergeDeviceRecord preserves omitted-client day and month usage only inside matching calendar periods', () => {
   const existing = {
     deviceId: 'macbook',
@@ -1052,6 +1139,19 @@ test('normalizeClientName folds both Kilo sources together and keeps Oh My Pi se
   assert.equal(period.clients.omp, 18);
   assert.equal(period.clients.pi, undefined);
   assert.ok(!('kilocode' in period.clients));
+  assert.equal(normalizeClientName('senpi'), 'senpi');
+  assert.equal(normalizeClientName('OmO Native'), 'senpi');
+  assert.equal(normalizeClientName('Senpi (OmO Native)'), 'senpi');
+  assert.notEqual(normalizeClientName('senpi'), 'pi');
+});
+
+test('normalizeClientName trims edge dashes without slowing down on long dash runs', () => {
+  assert.equal(normalizeClientName(' --My Tool!-- '), 'my-tool');
+  assert.equal(normalizeClientName('a--b'), 'a--b');
+  assert.equal(normalizeClientName('---'), null);
+  const started = process.hrtime.bigint();
+  assert.equal(normalizeClientName(`a${'-'.repeat(100_000)}a!`), `a${'-'.repeat(100_000)}a`);
+  assert.ok(process.hrtime.bigint() - started < 1_000_000_000n);
 });
 
 test('normalizeClientName keeps Qoder CN distinct from international Qoder', () => {
@@ -1179,6 +1279,24 @@ test('extractUsageBundleFromTokscale partitions every aggregate field exactly by
   );
 });
 
+test('extractUsageBundleFromTokscale can skip partitions without changing the aggregate', () => {
+  const json = {
+    entries: [
+      { client: 'Claude', sessionId: 'c1', model: 'shared', totalTokens: 10, cacheRead: 4, cacheWrite: 2, output: 3, costUsd: 0.1 },
+      { client: 'Codex', sessionId: 'x1', model: 'shared', totalTokens: 20, cacheRead: 8, cacheWrite: 1, output: 5, costUsd: 0.2 },
+      { model: 'unknown', totalTokens: 7, costUsd: 0.07 }
+    ]
+  };
+  const full = extractUsageBundleFromTokscale(json);
+  const lean = extractUsageBundleFromTokscale(json, { partitions: false });
+  assert.equal(lean.byClient, undefined);
+  assert.deepEqual(lean.period, full.period);
+  assert.deepEqual(
+    extractUsageBundleFromTokscale({}, { partitions: false }).period,
+    extractUsageBundleFromTokscale({}).period
+  );
+});
+
 test('extractUsageBundleFromTokscale isolates rows without a client for safe fallback', () => {
   const bundle = extractUsageBundleFromTokscale({
     entries: [{ model: 'unknown', totalTokens: 7, costUsd: 0.07 }]
@@ -1243,6 +1361,99 @@ test('extractUsageFromTokscale folds disjoint Codex reasoning into the public ou
   assert.equal(codex.models['gpt-4o'], 5);
   assert.equal(codex.providers.openai, 122);
   assert.equal(period.sessions['cursor:cursor-active'].models['cursor-auto'], 3);
+});
+
+test('saved Antigravity model totals and costs match their client and session rows after a rename', () => {
+  const old = 'gemini-pro-orchestrator-neon';
+  const model = 'gemini-4-neon';
+  const period = normalizePeriod({
+    timedTokens: 140, timedOutputTokens: 25, timedDurationMs: 1000, outputTokens: 25,
+    modelThroughput: {
+      [old]: { timedTokens: 100, timedOutputTokens: 20, timedDurationMs: 600 },
+      [model]: { timedTokens: 40, timedOutputTokens: 5, timedDurationMs: 400 }
+    },
+    totalTokens: 140, models: { [old]: 100, [model]: 40 }, modelCosts: { [old]: 1, [model]: 0.4 },
+    modelOutputs: { [old]: 20, [model]: 5 }, clientModels: { 'antigravity-cli': { [old]: 100, [model]: 40 } },
+    clientModelCosts: { 'antigravity-cli': { [old]: 1, [model]: 0.4 } },
+    sessions: { 'antigravity:s': { client: 'antigravity', sessionId: 's', totalTokens: 140, models: { [old]: 100, [model]: 40 } } }
+  });
+  assert.deepEqual(Object.entries(period.models), [[model, 140]]);
+  assert.equal(period.modelOutputs[model], 25);
+  assert.equal(period.modelCosts[model], 1.4);
+  assert.equal(period.clientModels.antigravity[model], 140);
+  assert.equal(period.sessions['antigravity:s'].models[model], 140);
+  assert.deepEqual(normalizePeriod(period).models, period.models);
+  assert.deepEqual(Object.entries(period.modelThroughput), [[model, { timedTokens: 140, timedOutputTokens: 25, timedDurationMs: 1000 }]]);
+});
+
+test('a shared route moves its client-attributed unpriced tokens into the canonical model', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [oldUnpriced, antigravityUnpriced] of [[100, 60], [45, 15], [30, 0]]) {
+    const period = normalizePeriod({
+      totalTokens: 110, models: { [raw]: 100, [canonical]: 10 },
+      clientModels: { antigravity: { [raw]: 60, [canonical]: 10 }, codex: { [raw]: 40 } },
+      unpricedTokens: oldUnpriced + 5, modelUnpricedTokens: { [raw]: oldUnpriced, [canonical]: 5 },
+      clientModelUnpricedTokens: {
+        antigravity: { ...(antigravityUnpriced ? { [raw]: antigravityUnpriced } : {}), [canonical]: 5 }, codex: { [raw]: oldUnpriced - antigravityUnpriced }
+      }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], oldUnpriced - antigravityUnpriced);
+    assert.equal(period.modelUnpricedTokens[canonical], antigravityUnpriced + 5);
+    assert.equal(period.unpricedTokens, oldUnpriced + 5);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
+test('a partial retained-client pricing map does not assign its missing tokens to the renamed model', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [clientUnpricedTokens, expectedRaw] of [
+    [undefined, 30],
+    [{ codex: 30 }, 30],
+    [{ codex: 10, antigravity: 20 }, 10]
+  ]) {
+    const period = normalizePeriod({
+      totalTokens: 100, models: { [raw]: 100 },
+      clientModels: { antigravity: { [raw]: 60 }, codex: { [raw]: 40 } },
+      unpricedTokens: 30, modelUnpricedTokens: { [raw]: 30 }, clientUnpricedTokens,
+      clientModelUnpricedTokens: { codex: { [raw]: 10 } }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], expectedRaw);
+    assert.equal(period.modelUnpricedTokens[canonical] || 0, 30 - expectedRaw);
+    assert.equal(period.unpricedTokens, 30);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
+test('a partial rename without client pricing preserves the saved model subtotal up to its remaining capacity', () => {
+  const raw = 'gemini-pro-orchestrator-neon';
+  const canonical = 'gemini-4-neon';
+  for (const [unpriced, expectedRaw] of [[30, 30], [75, 40]]) {
+    const period = normalizePeriod({
+      totalTokens: 100, models: { [raw]: 100 },
+      clientModels: { antigravity: { [raw]: 60 }, codex: { [raw]: 40 } },
+      unpricedTokens: unpriced, modelUnpricedTokens: { [raw]: unpriced }
+    });
+    assert.equal(period.modelUnpricedTokens[raw], expectedRaw);
+    assert.equal(period.modelUnpricedTokens[canonical] || 0, unpriced - expectedRaw);
+    assert.equal(period.unpricedTokens, unpriced);
+    assert.deepEqual(normalizePeriod(period).modelUnpricedTokens, period.modelUnpricedTokens);
+  }
+});
+
+test('a shared Antigravity rename leaves period timing available without claiming a zero model baseline', () => {
+  const old = 'gemini-pro-orchestrator-neon';
+  const timing = { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 600 };
+  const period = normalizePeriod({
+    ...timing, totalTokens: 100, outputTokens: 10, models: { [old]: 100 },
+    modelThroughput: { [old]: timing },
+    clientModels: { antigravity: { [old]: 60 }, codex: { [old]: 40 } }
+  });
+  assert.equal(period.modelThroughput, undefined);
+  assert.equal(period.timedDurationMs, 600);
+  assert.equal(period.timedOutputTokens, 10);
+  assert.equal(period.timedTokens, 100);
 });
 
 test('extractUsageFromTokscale maps Cursor `default` to cursor-auto without touching other clients', () => {
@@ -1489,6 +1700,60 @@ test('normalizePeriod is idempotent, including under default options on a second
 
 const { normalizeDeviceRecord, aggregateHistory, carryDeviceHistory } = require('../../src/shared/usage');
 
+test('aggregateDevices isolates the first session contribution in every period', () => {
+  const updatedAt = '2026-05-30T12:00:00.000Z';
+  const components = { totalTokens: 10, inputTokens: 8, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const session = {
+    client: 'codex', sessionId: 'one', ...components, lastUsedAt: updatedAt,
+    models: { 'gpt-5': 10 }, modelCosts: { 'gpt-5': 0.12345678 }, providers: { openai: 10 },
+    modelTokenComponents: { 'gpt-5': components },
+    promptCache: { observedAt: updatedAt, ttlSeconds: 300 }
+  };
+  const period = { totalTokens: 10, sessions: { legacyKey: session } };
+  const device = { deviceId: 'a', updatedAt, today: period, month: period, allTime: period };
+  const result = aggregateDevices([device], 0, Date.parse(updatedAt));
+  for (const name of ['today', 'month', 'allTime']) {
+    const row = result.periods[name].sessions['codex:one'];
+    const original = result.devices[0].periods[name].sessions['codex:one'];
+    assert.equal(row.modelCosts['gpt-5'], 0.123457);
+    assert.equal(original.modelCosts['gpt-5'], 0.12345678);
+    row.models['gpt-5'] = row.modelCosts['gpt-5'] = row.providers.openai = 0;
+    row.modelTokenComponents['gpt-5'].inputTokens = 0;
+    row.promptCache.ttlSeconds = 3600;
+    assert.equal(original.models['gpt-5'], 10);
+    assert.equal(original.modelCosts['gpt-5'], 0.12345678);
+    assert.equal(original.providers.openai, 10);
+    assert.equal(original.modelTokenComponents['gpt-5'].inputTokens, 8);
+    assert.equal(original.promptCache.ttlSeconds, 300);
+  }
+});
+
+test('aggregateDevices matches full session merging across aliases, overlaps and live activity', () => {
+  const updatedAt = '2026-05-30T12:00:00.000Z';
+  const now = Date.parse(updatedAt);
+  const row = { client: 'claude', sessionId: 'shared', totalTokens: 10, lastUsedAt: updatedAt };
+  const period = { sessions: {
+    first: { ...row, client: 'Claude Code', archived: true },
+    second: { ...row, title: ' A   title ' },
+    active: { ...row, sessionId: 'active', liveActivity: { state: 'waiting', observedAt: updatedAt } }
+  } };
+  const other = { sessions: { shared: { ...row, archived: true, totalTokens: 5 } } };
+  const devices = [period, other].map((value, i) => ({
+    deviceId: String(i), updatedAt, today: value, month: value, allTime: value
+  }));
+  for (const records of [devices, [...devices].reverse()]) {
+    // A custom normalizer without a canonical-row guarantee uses the full merge.
+    const reference = aggregateDevices(records, 0, now, { normalizeRecord: record => normalizeDeviceRecord(record) });
+    const result = aggregateDevices(records, 0, now);
+    assert.deepEqual(result.periods, reference.periods);
+    const sessions = result.periods.today.sessions;
+    assert.equal(sessions['claude:shared'].totalTokens, 25);
+    assert.equal(sessions['claude:shared'].archived, undefined);
+    assert.equal(sessions['claude:shared'].title, 'A title');
+    assert.equal(sessions['claude:active'].liveActivity.state, 'waiting');
+  }
+});
+
 test('normalizeDeviceRecord carries a history field when present', () => {
   const rec = normalizeDeviceRecord({
     deviceId: 'm1',
@@ -1537,7 +1802,7 @@ test('aggregateHistory retains stored history from stale devices', () => {
     history: { daily: [{ date: '2026-06-07', tokens: 999, cost: 99, perClient: {}, perModel: {} }],
       monthly: [{ month: '2026-06', tokens: 999, cost: 99, perClient: {}, perModel: {} }], summary: {} }
   };
-  const merged = aggregateHistory([fresh, stale]);
+  const merged = aggregateHistory([fresh, stale], { todayKey: '2026-06-08' });
   assert.equal(merged.daily.length, 1);
   assert.equal(merged.daily[0].tokens, 1009);
   assert.equal(merged.summary.totalTokens, 1009);
@@ -1546,6 +1811,52 @@ test('aggregateHistory retains stored history from stale devices', () => {
 test('aggregateHistory tolerates devices without history', () => {
   const merged = aggregateHistory([{ deviceId: 'm1', receivedAt: new Date().toISOString() }]);
   assert.deepEqual(merged.daily, []);
+});
+
+test('aggregateHistory fails closed when a usage-contributing device has no history', () => {
+  const merged = aggregateHistory([
+    {
+      deviceId: 'new-agent',
+      allTime: { totalTokens: 10 },
+      history: {
+        daily: [{ date: '2026-06-07', tokens: 10, cost: 1, perClient: {}, perModel: {} }],
+        dailyTotals: [{ date: '2026-06-07', tokens: 10, cost: 1, activeTimeMs: 0 }],
+        monthly: [],
+        summary: { activeDaysComplete: true }
+      }
+    },
+    {
+      deviceId: 'old-agent',
+      allTime: { totalTokens: 20 }
+    }
+  ]);
+
+  assert.equal(merged.summary.activeDaysComplete, false);
+  assert.equal('dailyTotals' in merged, false);
+});
+
+test('aggregateHistory fails closed when a usage-contributing device explicitly disables history', () => {
+  const merged = aggregateHistory([
+    {
+      deviceId: 'new-agent',
+      allTime: { totalTokens: 10 },
+      history: {
+        daily: [{ date: '2026-06-07', tokens: 10, cost: 1, perClient: {}, perModel: {} }],
+        dailyTotals: [{ date: '2026-06-07', tokens: 10, cost: 1, activeTimeMs: 0 }],
+        monthly: [],
+        summary: { activeDaysComplete: true }
+      }
+    },
+    {
+      deviceId: 'old-agent',
+      historyAvailable: false,
+      history: null,
+      allTime: { totalTokens: 20 }
+    }
+  ]);
+
+  assert.equal(merged.summary.activeDaysComplete, false);
+  assert.equal('dailyTotals' in merged, false);
 });
 
 test('carryDeviceHistory carries prior history forward when the incoming snapshot omits it', () => {
@@ -1586,7 +1897,7 @@ test('a history-less local tick keeps the trends dashboard populated', () => {
       monthly: [{ month: '2026-06', tokens: 5, cost: 1, perClient: {}, perModel: {} }], summary: {} }
   };
   const second = carryDeviceHistory(first, { deviceId: 'm1', receivedAt: '2026-06-08T00:05:00.000Z' });
-  const agg = aggregateHistory([second]);
+  const agg = aggregateHistory([second], { todayKey: '2026-06-08' });
   assert.equal(agg.daily.length, 1);
   assert.equal(agg.daily[0].tokens, 5);
 });
@@ -1799,4 +2110,126 @@ test('aggregateDevices folds a pre-rename micode device into the mimo row', () =
   assert.equal(aggregate.periods.today.clients.mimo, 140);
   assert.equal(aggregate.periods.today.clients.micode, undefined);
   assert.equal(aggregate.periods.today.clientCosts.mimo, 2);
+});
+
+test('aggregateHistory ignores only confirmed empty legacy devices when computing completeness', () => {
+  const complete = {
+    deviceId: 'complete', allTime: { totalTokens: 30 },
+    history: {
+      daily: [{ date: '2026-06-07', tokens: 20 }],
+      dailyTotals: [{ date: '2024-01-01', tokens: 10 }, { date: '2026-06-07', tokens: 20 }],
+      monthly: [], summary: { activeDays: 2, activeDaysComplete: true }
+    }
+  };
+  for (const aggregate of [aggregateHistory, require('../../worker/src/shared/usage').aggregateHistory]) {
+    const emptyCurrent = aggregate([{ allTime: { totalTokens: 0 }, history: {
+      daily: [], monthly: [], dailyTotals: [], summary: { activeDaysComplete: true }
+    } }]);
+    assert.equal(emptyCurrent.summary.activeDaysComplete, true);
+    for (const allTime of [{ totalTokens: 0 }, { total_tokens: '0' }]) {
+      const legacy = { deviceId: 'empty', periods: { allTime }, history: { daily: [], monthly: [], summary: {} } };
+      const merged = aggregate([complete, legacy], { todayKey: '2026-06-07' });
+      assert.equal(merged.summary.activeDaysComplete, true);
+      assert.equal(merged.summary.activeDays, 2);
+    }
+    for (const legacy of [
+      {},
+      { history: null },
+      { allTime: { totalTokens: 10 }, history: { daily: [], monthly: [], summary: {} } },
+      { history: { daily: [], monthly: [], summary: {} } },
+      { allTime: { totalTokens: 0 }, history: { summary: { activeDays: 1 } } },
+      { allTime: { totalTokens: 0 }, history: { summary: { totalTokens: 10 } } },
+      { allTime: { totalTokens: 0 }, history: { monthly: [{ month: '2024-01', tokens: 10 }] } },
+      { allTime: { totalTokens: 0 }, history: { daily: [{ date: '2024-01-01', tokens: 10 }] } },
+      { allTime: { totalTokens: 0 }, history: { dailyTotalsOmitted: 500, summary: { activeDaysComplete: false } } }
+    ]) {
+      const merged = aggregate([complete, { deviceId: 'legacy', ...legacy }], { todayKey: '2026-06-07' });
+      assert.equal(merged.summary.activeDaysComplete, false, JSON.stringify(legacy));
+    }
+  }
+});
+
+test('aggregateHistory checks usage counters without traversing unrelated device detail', () => {
+  const unrelated = () => { throw new Error('History aggregation must not normalize unrelated detail'); };
+  for (const aggregate of [aggregateHistory, require('../../worker/src/shared/usage').aggregateHistory]) {
+    for (const nested of [false, true]) {
+      for (const history of [undefined, null, { daily: [], monthly: [], summary: {} }]) {
+        const allTime = { total_tokens: '20' };
+        Object.defineProperty(allTime, 'sessions', { get: unrelated });
+        Object.defineProperty(allTime, 'projects', { get: unrelated });
+        const record = { deviceId: 'legacy', history, ...(nested ? { periods: { allTime } } : { allTime }) };
+        Object.defineProperty(record, 'limits', { get: unrelated });
+        Object.defineProperty(record, 'today', { get: unrelated });
+        const merged = aggregate([record]);
+        assert.equal(merged.summary.activeDaysComplete, false);
+      }
+    }
+  }
+});
+
+test('ingress retains missing lifetime counter provenance across storage and limits-only updates', () => {
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    const complete = { deviceId: 'complete', allTime: { totalTokens: 10 }, history: {
+      daily: [], monthly: [], dailyTotals: [{ date: '2024-01-01', tokens: 10 }],
+      summary: { activeDaysComplete: true }
+    } };
+    for (const history of [undefined, null, { daily: [], monthly: [], summary: {} }]) {
+      let record = api.mergeSyncDeviceRecord(null, { deviceId: 'partial', today: { totalTokens: 5 }, history });
+      record = api.normalizeDeviceRecord(JSON.parse(JSON.stringify(record)));
+      assert.equal(api.aggregateHistory([complete, record]).summary.activeDaysComplete, false);
+      record = api.mergeSyncDeviceRecord(record, { deviceId: 'partial', limitsOnly: true, limits: { providers: [] } });
+      assert.equal(api.aggregateHistory([complete, record]).summary.activeDaysComplete, false);
+      record = api.mergeSyncDeviceRecord(record, { deviceId: 'partial', allTime: { totalTokens: 0 }, history: null });
+      assert.equal(record.allTimeTokensUnavailable, undefined);
+      record = api.mergeSyncDeviceRecord(record, { deviceId: 'partial', limitsOnly: true, limits: { providers: [] } });
+      assert.equal(api.aggregateHistory([complete, record]).summary.activeDaysComplete, true);
+    }
+  }
+});
+
+test('lifetime completeness rejects malformed counters and contradictory stored zeros', () => {
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    const complete = { deviceId: 'complete', allTime: { totalTokens: 10 }, history: {
+      daily: [], monthly: [], dailyTotals: [{ date: '2024-01-01', tokens: 10 }],
+      summary: { activeDaysComplete: true }
+    } };
+    for (const value of ['unknown', '', ' ', {}, [], false, Infinity]) {
+      const record = api.mergeSyncDeviceRecord(null, { deviceId: 'malformed', allTime: { totalTokens: value } });
+      assert.equal(record.allTimeTokensUnavailable, true, String(value));
+      assert.equal(api.aggregateHistory([complete, record]).summary.activeDaysComplete, false);
+    }
+    for (const value of [0, '0', '0.0', '1,000', 20]) {
+      const record = api.normalizeDeviceRecord({ allTime: { totalTokens: value } });
+      assert.equal(record.allTimeTokensUnavailable, undefined, String(value));
+    }
+    for (const period of ['today', 'month']) {
+      for (const history of [undefined, null, { daily: [], monthly: [], summary: {} }]) {
+        const stored = { deviceId: 'stored-legacy', periods: { allTime: { totalTokens: 0 }, [period]: { totalTokens: 5 } }, history };
+        assert.equal(api.aggregateHistory([complete, stored]).summary.activeDaysComplete, false);
+      }
+    }
+    const empty = api.normalizeDeviceRecord({ allTime: { totalTokens: '0.0' } });
+    assert.equal(api.aggregateHistory([complete, empty]).summary.activeDaysComplete, true);
+  }
+});
+
+test('disabled retained History stays incomplete after re-enabling until a fresh History arrives', () => {
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    const complete = { deviceId: 'switch-history', allTime: { totalTokens: 10 }, historyAvailable: true,
+      history: { daily: [{ date: '2026-06-07', tokens: 10 }], monthly: [],
+        dailyTotals: [{ date: '2026-06-07', tokens: 10 }], summary: { activeDaysComplete: true } } };
+    const original = api.mergeSyncDeviceRecord(null, complete);
+    const disabled = api.mergeSyncDeviceRecord(original, {
+      deviceId: complete.deviceId, allTime: { totalTokens: 20 }, historyAvailable: false
+    });
+    assert.equal(disabled.history.summary.activeDaysComplete, false);
+    assert.equal(original.history.summary.activeDaysComplete, true, 'do not mutate the prior snapshot');
+    assert.deepEqual(disabled.history.daily, original.history.daily);
+    let retained = JSON.parse(JSON.stringify(disabled));
+    retained = api.mergeSyncDeviceRecord(retained, { deviceId: complete.deviceId, allTime: { totalTokens: 20 }, historyAvailable: true });
+    assert.equal(api.aggregateHistory([retained]).summary.activeDaysComplete, false);
+    assert.equal(api.aggregateHistory([{ ...original, historyAvailable: false }]).summary.activeDaysComplete, false, 'old persisted records also fail closed');
+    const refreshed = api.mergeSyncDeviceRecord(retained, complete);
+    assert.equal(api.aggregateHistory([refreshed]).summary.activeDaysComplete, true);
+  }
 });

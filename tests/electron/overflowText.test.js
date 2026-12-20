@@ -1,4 +1,6 @@
 'use strict';
+// Presentation doubles delegate child commits; native fixtures exercise reconciliation.
+const rendererDom = { clear: node => node.replaceChildren(), reconcileChildren: (node, nodes) => node.replaceChildren(...nodes), placeChildren: (node, nodes) => node.replaceChildren(...nodes) };
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,12 +17,16 @@ function harness(distance = 7, options = {}) {
   function node() {
     const classes = new Set();
     return {
-      children: [], dataset: {}, style: {}, isConnected: true, clientWidth: 200, scrollLeft: 0,
+      children: [], dataset: {}, style: { transform: '' }, isConnected: true, clientWidth: 200, scrollLeft: 0,
       get childNodes() { return this.children; },
       get textContent() { return this.children.map(child => child.textContent).join(''); },
       set textContent(text) { this.children = [{ textContent: text }]; },
       append(...children) { this.children = children; },
+      prepend(...children) { this.children.unshift(...children); },
       replaceChildren(...children) { this.children = children; },
+      querySelector(selector) {
+        return this.children.find(child => child.className === selector.slice(1) || child.classList?.contains(selector.slice(1))) || null;
+      },
       getBoundingClientRect: () => ({ width: 200 + distance, left: 0, right: 200, top: 0, bottom: 20 }),
       classList: {
         add: value => classes.add(value), remove: value => classes.delete(value),
@@ -28,6 +34,7 @@ function harness(distance = 7, options = {}) {
         toggle: (value, enabled) => enabled ? classes.add(value) : classes.delete(value)
       },
       addEventListener(type, handler) { this[type] = handler; },
+      setAttribute(name, value) { this[name] = value; },
       hasAttribute(name) { return Object.hasOwn(this, name); },
       removeAttribute(name) { delete this[name]; }
     };
@@ -41,7 +48,7 @@ function harness(distance = 7, options = {}) {
     requestAnimationFrame(callback) { const id = ++nextId; frames.set(id, callback); return id; },
     cancelAnimationFrame: id => frames.delete(id)
   };
-  const document = { createElement: node, querySelectorAll: () => [element] };
+  const document = { createElement: node, createTextNode: text => ({ textContent: String(text) }), querySelectorAll: () => [element] };
   const api = create({ document, window, prefersReducedMotion: () => false, ...options });
   function frame(at) {
     now = at;
@@ -62,6 +69,85 @@ function harness(distance = 7, options = {}) {
   return { api, element, node, document, window, frame, hover, frames, timers };
 }
 
+test('batched text updates measure each label once before applying overflow styles', () => {
+  const h = harness(100);
+  const second = h.node();
+  second.textContent = 'Another conversation';
+  h.api.bind(second);
+  h.frame(0);
+  const operations = [];
+  for (const [index, element] of [h.element, second].entries()) {
+    const content = element.children[0];
+    content.getBoundingClientRect = () => {
+      operations.push(`read:${index}`);
+      return { width: 300 };
+    };
+    const toggle = element.classList.toggle;
+    element.classList.toggle = (name, value) => {
+      if (name === 'has-overflow-fade') operations.push(`write:${index}`);
+      return toggle(name, value);
+    };
+  }
+  h.api.batch(() => {
+    h.api.setText(h.element, 'Changed title');
+    h.api.batch(() => h.api.setText(second, 'Changed second title'));
+    h.api.update(h.element);
+    assert.equal(operations.some(operation => operation.startsWith('read:')), false);
+  });
+  assert.deepEqual(operations.filter(operation => operation.startsWith('read:')), ['read:0', 'read:1']);
+  const lastRead = operations.lastIndexOf('read:1');
+  assert.deepEqual(operations.slice(lastRead + 1), ['write:0', 'write:1']);
+  assert.equal(h.element.textContent, 'Changed title');
+  assert.equal(second.textContent, 'Changed second title');
+  assert.equal(h.element.classList.contains('has-overflow-fade'), true);
+  assert.equal(second.classList.contains('has-overflow-fade'), true);
+});
+
+test('text changes reset scroll once after all writes and before measuring the fade', () => {
+  const h = harness(100, { prefersReducedMotion: () => true });
+  const unchanged = h.node();
+  unchanged.textContent = 'Still reading';
+  h.api.bind(unchanged);
+  unchanged.scrollLeft = 100;
+  const events = [];
+  let offset = 100;
+  Object.defineProperty(h.element, 'scrollLeft', {
+    get() { return offset; },
+    set(value) { events.push(['reset', h.element.textContent]); offset = value; }
+  });
+  h.element.children[0].getBoundingClientRect = () => {
+    events.push(['measure', offset]);
+    return { width: 300 };
+  };
+  h.api.batch(() => {
+    h.api.setText(h.element, 'First edit');
+    h.api.batch(() => h.api.setText(h.element, 'Final edit'));
+    h.api.setText(unchanged, 'Still reading');
+    h.api.update(unchanged);
+    assert.deepEqual(events, [], 'a scroll write can force layout in the middle of a render');
+  });
+  assert.deepEqual(events, [['reset', 'Final edit'], ['measure', 0]]);
+  assert.equal(h.element.classList.contains('has-overflow-fade'), true);
+  assert.equal(unchanged.scrollLeft, 100);
+  assert.equal(unchanged.classList.contains('has-overflow-fade'), false);
+  h.api.stop(unchanged);
+  assert.equal(unchanged.scrollLeft, 0, 'stopping outside a batch remains synchronous');
+});
+
+test('batch cleanup preserves immediate overflow updates after a failed render', () => {
+  const h = harness(100);
+  h.element.scrollLeft = 100;
+  assert.throws(() => h.api.batch(() => {
+    h.api.setText(h.element, 'Changed title');
+    throw new Error('render failed');
+  }), /render failed/);
+  assert.equal(h.element.scrollLeft, 0);
+  assert.equal(h.element.classList.contains('has-overflow-fade'), true);
+  h.element.children[0].getBoundingClientRect = () => ({ width: 100 });
+  h.api.update(h.element);
+  assert.equal(h.element.classList.contains('has-overflow-fade'), false);
+});
+
 test('sync endpoint reuses hover reading and preserves its wrapper across settings pushes', () => {
   let reduced = false;
   const h = harness(100);
@@ -79,6 +165,7 @@ test('sync endpoint reuses hover reading and preserves its wrapper across settin
   const setup = app.slice(app.indexOf('const overflowText ='), app.indexOf('// Two clicks to remove from sync settings'));
   const ui = app.slice(app.indexOf('function syncHubConnectionUi('), app.indexOf('function beginClientConnectionEdit('));
   const context = vm.createContext({
+    rendererDom,
     document, window: { ...h.window, TokenMonitorOverflowText: { create } }, els, state,
     requestAnimationFrame: h.window.requestAnimationFrame, homeSessionRenderPending: false,
     prefersReducedMotion: () => reduced, clientConnectionEditing: false, hubSaveBusy: false, hubSaveError: false,
@@ -102,20 +189,22 @@ test('sync endpoint reuses hover reading and preserves its wrapper across settin
   reduced = true;
   context.syncHubConnectionUi();
   h.frame(0);
-  assert.equal(endpoint.title, 'long-host.example:8443', 'the reduced-motion tooltip contains only the safe host');
+  assert.equal(endpoint.hasAttribute('title'), false);
+  assert.equal(endpoint.classList.contains('is-overflow-static'), true);
   state.settings.hubUrl = 'https://next.example/secret';
   context.syncHubConnectionUi();
   assert.equal(endpoint.children[0], content);
-  assert.equal(endpoint.title, 'next.example');
+  assert.equal(endpoint.textContent, 'next.example');
+  assert.equal(endpoint.hasAttribute('title'), false);
   state.settings.hubUrl = 'invalid credential text';
   context.syncHubConnectionUi();
   assert.equal(endpoint.textContent, 'Saved Hub URL');
-  assert.equal(endpoint.title, 'Saved Hub URL');
+  assert.equal(endpoint.hasAttribute('title'), false);
 });
 
 for (const className of ['detail-ex-title', 'detail-heading']) {
   for (const [midFlight, finalUpdate, earlyLeave] of [[false, false, false], [true, false, false], [true, true, false], [true, true, true]]) {
-    test(`${className} reading catches the final detail update on leave (${midFlight ? `read in flight${finalUpdate ? ', final stats update' : ''}${earlyLeave ? ', early leave' : ''}` : 'read not started'})`, async () => {
+    test(`${className} reading permits the final detail update without waiting for leave (${midFlight ? `read in flight${finalUpdate ? ', final stats update' : ''}${earlyLeave ? ', early leave' : ''}` : 'read not started'})`, async () => {
       const h = harness(400);
       h.element.classList.add(className);
       h.element.closest = () => ({});
@@ -135,7 +224,6 @@ for (const className of ['detail-ex-title', 'detail-heading']) {
       };
       const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
       const setup = app.slice(app.indexOf('const overflowText ='), app.indexOf('// Two clicks to remove from sync settings'));
-      const hold = app.slice(app.indexOf('function sessionTooltipShouldHoldRender()'), app.indexOf('function flushPendingLimitDetailTooltipRender()'));
       const detail = app.slice(app.indexOf('function applySessionDetailResult('), app.indexOf('\nfunction toggleDetailSort'));
       const renders = [];
       let reads = 0;
@@ -145,7 +233,9 @@ for (const className of ['detail-ex-title', 'detail-heading']) {
         sessions: { 'claude:s': { totalTokens: 100, costUsd: 1 } }
       } } } };
       const context = vm.createContext({
+    rendererDom,
         document, state, els: { syncConnectionEndpoint: endpoint },
+        displayedSessions: key => state.stats?.periods?.[key]?.sessions,
         window: { ...h.window, TokenMonitorOverflowText: { create }, tokenMonitor: { getSessionDetail: async () => {
           reads += 1;
           if (defer) return new Promise(resolve => { finishRead = resolve; });
@@ -154,9 +244,10 @@ for (const className of ['detail-ex-title', 'detail-heading']) {
         requestAnimationFrame: h.window.requestAnimationFrame,
         prefersReducedMotion: () => false, homeSessionRenderPending: false,
         visibleStatsSurface: () => 'main', isRendererWindowHidden: () => false,
-        statsRenderScheduler: { request() {} }, renderSessionDetail: options => renders.push(options)
+        statsRenderScheduler: { request() {} }, renderSessionDetail: options => renders.push(options),
+        currentNativeRangeSnapshot: () => null
       });
-      vm.runInContext(`${setup}\n${hold}\n${detail}`, context);
+      vm.runInContext(`${setup}\n${detail}`, context);
       context.bindHoverMarquee(h.element);
       await context.openSessionDetail({ client: 'claude', sessionId: 's', sessionCost: 1 });
       h.frame(0);
@@ -168,43 +259,25 @@ for (const className of ['detail-ex-title', 'detail-heading']) {
       }
       h.hover();
       assert.equal(h.element.classList.contains('is-hover-reading'), true);
-      assert.equal(context.sessionTooltipShouldHoldRender(), true, 'the real marquee class triggers the real hold selector');
       if (midFlight) {
         if (finalUpdate) {
           state.stats.periods.today.sessions['claude:s'] = { totalTokens: 300, costUsd: 3 };
           await context.refreshOpenSessionDetail();
-          assert.equal(reads, 2, 'a final push during the held read must not start another read');
+          assert.equal(reads, 2, 'a push while busy does not overlap reads');
         }
-        if (earlyLeave) {
-          h.element.mouseleave();
-          h.frame(100);
-          await new Promise(resolve => setImmediate(resolve));
-          assert.equal(reads, 2, 'leave while busy must not start a concurrent read');
-          assert.equal(state.openSession.detailLiveBusy, true);
-          assert.equal(renders.at(-1).detail.marker, 1);
-          defer = false;
-        }
+        if (earlyLeave) { h.element.mouseleave(); h.frame(100); }
+        defer = false;
         finishRead({ found: true, marker: 2 });
         await reading;
-        if (!earlyLeave) {
-          assert.equal(state.openSession.detailRenderPending, true);
-          assert.equal(state.openSession.liveSignature, JSON.stringify([200, 2, 0]));
-        }
       } else {
         await context.refreshOpenSessionDetail();
-        assert.equal(reads, 1, 'the held update has not started a read');
-      }
-      if (!earlyLeave) {
-        assert.equal(renders.at(-1).detail.marker, 1);
-        defer = false;
-        h.element.mouseleave();
-        h.frame(100);
+        assert.equal(reads, 2, 'reading no longer defers transcript updates');
       }
       await new Promise(resolve => setImmediate(resolve));
       const finalReads = finalUpdate ? 3 : 2;
-      assert.equal(reads, finalReads, 'leave performs exactly the missing read, if any');
+      assert.equal(reads, finalReads, 'the latest push performs exactly the required reads');
       assert.equal(renders.at(-1).detail.marker, finalReads, 'the final update paints without another stats push');
-      assert.equal(state.openSession.liveSignature, JSON.stringify(finalUpdate ? [300, 3, 0] : [200, 2, 0]));
+      assert.equal(state.openSession.liveSignature, JSON.stringify(finalUpdate ? [300, 3] : [200, 2]));
       assert.equal(state.openSession.sessionCost, finalUpdate ? 3 : 2);
       assert.deepEqual(renders.filter(render => render.detail).map(render => render.detail.marker), finalUpdate ? [1, 2, 3] : [1, 2]);
       assert.equal(renders.at(-1).preserveScroll, true);
@@ -216,6 +289,26 @@ for (const className of ['detail-ex-title', 'detail-heading']) {
     });
   }
 }
+
+test('idle labels stay untransformed through binding, refresh and delayed hover', () => {
+  const h = harness(120);
+  const content = h.element.children[0];
+  assert.equal(content.style.transform, '');
+  const writes = [];
+  Object.defineProperty(content.style, 'transform', { set(value) { writes.push(value); } });
+  h.api.setText(h.element, 'A different long title');
+  h.frame(0);
+  h.element.mouseenter();
+  h.element.mouseleave();
+  assert.deepEqual(writes, []);
+  h.hover();
+  h.frame(500);
+  h.api.update(h.element);
+  h.element.mouseleave();
+  h.api.refresh();
+  h.frame(600);
+  assert.deepEqual(writes, ['translate3d(-50px, 0, 0)', '']);
+});
 
 test('small overflow moves smoothly in fractional pixels and finishes promptly', () => {
   const h = harness();
@@ -229,7 +322,7 @@ test('small overflow moves smoothly in fractional pixels and finishes promptly',
   assert.equal(content.style.transform, 'translate3d(-7px, 0, 0)');
   assert.equal(h.element.classList.contains('has-overflow-fade'), false);
   h.element.mouseleave();
-  assert.equal(content.style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(content.style.transform, '');
   assert.equal(h.element.classList.contains('has-overflow-fade'), true);
 });
 
@@ -254,9 +347,9 @@ test('mouseleave cancels an active long-preview animation', () => {
   assert.equal(h.element.children[0].style.transform, 'translate3d(-400px, 0, 0)');
   h.element.mouseleave();
   assert.equal(h.frames.size, 0);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(h.element.children[0].style.transform, '');
   h.frame(30_000);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)', 'cancelled motion cannot resume');
+  assert.equal(h.element.children[0].style.transform, '', 'cancelled motion cannot resume');
 });
 
 test('unchanged text preserves pending, active and completed hover motion', () => {
@@ -282,181 +375,32 @@ test('unchanged text preserves pending, active and completed hover motion', () =
   h.frame(2300);
   assert.equal(content.style.transform, 'translate3d(-100px, 0, 0)');
   h.api.setText(h.element, 'A renamed session');
-  assert.equal(content.style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(content.style.transform, '');
   assert.equal(h.element.textContent, 'A renamed session');
   assert.equal(h.element.hasAttribute('title'), false);
   assert.equal(h.element.classList.contains('is-hover-reading'), false);
 });
 
-test('leaving before the delay cancels motion, and reduced motion keeps the full tooltip', () => {
+test('leaving before the delay cancels motion, and reduced motion keeps static overflow reading', () => {
   let reduced = false;
-  let releases = 0;
-  const h = harness(100, { prefersReducedMotion: () => reduced, onLeave: () => { releases++; } });
+  const h = harness(100, { prefersReducedMotion: () => reduced });
   h.element.mouseenter();
   h.element.mouseleave();
   assert.equal(h.timers.size, 0);
   h.frame(1000);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)');
-  assert.equal(releases, 1);
+  assert.equal(h.element.children[0].style.transform, '');
   reduced = true;
   h.element.mouseenter();
   h.element.mouseleave();
   assert.equal(h.timers.size, 0);
-  assert.equal(releases, 1, 'reduced-motion hover exits do not notify a reading release');
   assert.equal(h.element.classList.contains('is-hover-reading'), false);
-  assert.equal(h.element.title, h.element.textContent);
+  assert.equal(h.element.hasAttribute('title'), false);
+  assert.equal(h.element.classList.contains('is-overflow-static'), true);
 });
 
-test('fitting titles do not notify a reading release on ordinary hover exits', () => {
-  let releases = 0;
-  const h = harness(0, { onLeave: () => { releases++; } });
-  h.element.mouseenter();
-  h.element.mouseleave();
-  assert.equal(h.timers.size, 0);
-  assert.equal(releases, 0);
-});
 
-for (const phase of ['pending', 'active', 'completed']) {
-  test(`card replacement preserves ${phase} reading motion through commitCard`, () => {
-    let releases = 0;
-    const h = harness(100, { onLeave: () => { releases++; } });
-    h.element.dataset.overflowKey = 'codex:session-1';
-    const pointer = { clientX: 50, clientY: 10 };
-    if (phase === 'pending') h.element.mouseenter(pointer);
-    else {
-      h.hover(pointer);
-      h.frame(phase === 'active' ? 500 : 2200);
-    }
-    const before = h.element.children[0].style.transform;
-    const delayId = [...h.timers.keys()][0];
-    const replacement = h.node();
-    replacement.textContent = h.element.textContent;
-    replacement.dataset.overflowKey = h.element.dataset.overflowKey;
-    replacement.isConnected = false;
-    h.api.bind(replacement);
-    // A detached replacement has no text geometry until commitCard mounts it.
-    const content = replacement.children[0];
-    content.getBoundingClientRect = () => ({ width: replacement.isConnected ? 300 : 0 });
-    const previousList = { scrollTop: 37, closest: () => null };
-    const nextList = { scrollTop: 0, closest: () => null };
-    function card(title, list) {
-      return {
-        dataset: { cellId: 'sessions', breakdownMode: 'session' },
-        querySelector: () => list,
-        querySelectorAll: selector => selector === '.scroll' ? [list] : selector === '.fade-overflow'
-          || (selector === '.fade-overflow.is-hover-reading' && title.classList.contains('is-hover-reading'))
-          ? [title] : []
-      };
-    }
-    const previous = card(h.element, previousList);
-    const next = card(replacement, nextList);
-    const contentLayer = {
-      firstElementChild: previous,
-      querySelector: () => previous,
-      replaceChildren(value) {
-        assert.equal(value, next);
-        this.firstElementChild = value;
-        h.element.isConnected = false;
-        replacement.isConnected = true;
-        h.document.querySelectorAll = () => [replacement];
-      }
-    };
-    const dock = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/edgeDock/dock.js'), 'utf8');
-    const start = dock.indexOf('function commitCard(');
-    const end = dock.indexOf('\n}', start) + 2;
-    assert.ok(start >= 0 && end > start, 'commitCard source boundaries exist');
-    const context = {
-      document: h.document,
-      contentLayer, overflowText: h.api, CARD_SCROLL_SELECTOR: '.scroll',
-      cardResetAnimator: { capture: () => null, animate() {} }
-    };
-    vm.runInNewContext(`${dock.slice(start, end)}\nglobalThis.commit = commitCard;`, context);
-    context.commit(next, 'sessions');
-    assert.equal(nextList.scrollTop, 37, 'reading handoff preserves card scroll position');
-    assert.equal(content.style.transform, before);
-    assert.equal(replacement.classList.contains('is-hover-reading'), true);
-    h.element.mouseleave();
-    replacement.mouseenter(pointer);
-    assert.equal(releases, 0, 'old-node leave does not interrupt the replacement');
-    if (phase === 'pending') {
-      assert.equal(h.timers.size, 1);
-      assert.equal([...h.timers.keys()][0], delayId, 'the original delay continues');
-      const timer = h.timers.get(delayId);
-      h.timers.delete(delayId);
-      timer.callback();
-      h.frame(500);
-      assert.notEqual(content.style.transform, before);
-    } else {
-      assert.equal(h.timers.size, 0, 'mouseenter on a replacement does not restart reading');
-      h.frame(1000);
-      if (phase === 'active') assert.notEqual(content.style.transform, before);
-      else assert.equal(content.style.transform, before, 'completed reading remains at the end');
-    }
-    replacement.mouseleave();
-    assert.equal(releases, 1);
-    assert.equal(content.style.transform, 'translate3d(0px, 0, 0)');
-  });
-}
 
-test('reading handoff ignores renamed, different and moved session titles', () => {
-  for (const change of ['title', 'key', 'position', 'missing']) {
-    const h = harness(100);
-    h.element.dataset.overflowKey = 'codex:session-1';
-    if (change === 'position') h.hover({ clientX: 50, clientY: 10 });
-    else h.hover();
-    h.frame(500);
-    const replacement = h.node();
-    replacement.textContent = change === 'title' ? 'Renamed session' : h.element.textContent;
-    replacement.dataset.overflowKey = change === 'key' ? 'codex:session-2' : h.element.dataset.overflowKey;
-    h.api.bind(replacement);
-    replacement.getBoundingClientRect = () => ({ left: 0, right: 200, top: 40, bottom: 60, width: 200 });
-    h.api.preserveReading({ querySelectorAll: () => [h.element] }, {
-      querySelectorAll: () => change === 'missing' ? [] : [replacement]
-    });
-    assert.equal(replacement.classList.contains('is-hover-reading'), false);
-    assert.equal(replacement.children[0].style.transform, 'translate3d(0px, 0, 0)');
-    assert.equal(h.element.classList.contains('is-hover-reading'), false, 'failed handoff stops the old motion immediately');
-    h.element.isConnected = false;
-    h.frame(1000);
-    assert.equal(h.element.classList.contains('is-hover-reading'), false);
-  }
-});
-
-for (const phase of ['pending', 'active', 'completed']) {
-  for (const width of [180, 240, 320]) {
-    test(`${phase} reading reaches the new endpoint after replacement width changes to ${width}px`, () => {
-      const h = harness(100);
-      const pointer = { clientX: 50, clientY: 10 };
-      h.element.dataset.overflowKey = 'codex:session-1';
-      if (phase === 'pending') h.element.mouseenter(pointer);
-      else {
-        h.hover(pointer);
-        h.frame(phase === 'active' ? 500 : 2200);
-      }
-      const before = h.element.children[0].style.transform;
-      const replacement = h.node();
-      replacement.clientWidth = width;
-      replacement.dataset.overflowKey = h.element.dataset.overflowKey;
-      replacement.textContent = h.element.textContent;
-      h.api.bind(replacement);
-      h.api.preserveReading({ querySelectorAll: () => [h.element] }, { querySelectorAll: () => [replacement] });
-      h.element.isConnected = false;
-      h.document.querySelectorAll = () => [replacement];
-      if (width === 180) assert.equal(replacement.children[0].style.transform, before, 'narrowing continues from the existing offset');
-      if (phase === 'pending') {
-        const [id, timer] = [...h.timers][0];
-        h.timers.delete(id);
-        timer.callback();
-      }
-      h.frame(10_000);
-      assert.equal(replacement.children[0].style.transform, `translate3d(${-Math.max(0, 300 - width)}px, 0, 0)`);
-      assert.equal(replacement.classList.contains('has-overflow-fade'), false, 'the complete tail is visible at the new endpoint');
-      assert.equal(h.frames.size, 0, 'the animation finishes without a perpetual repaint');
-    });
-  }
-}
-
-test('native text tooltips follow reduced motion for binding, updates and preference changes', () => {
+test('static overflow reading follows reduced motion without native tooltips', () => {
   let reduced = false;
   const h = harness(100, { prefersReducedMotion: () => reduced });
   assert.equal(h.element.hasAttribute('title'), false);
@@ -465,31 +409,40 @@ test('native text tooltips follow reduced motion for binding, updates and prefer
   reduced = true;
   h.api.refresh();
   h.frame(0);
-  assert.equal(h.element.title, 'Renamed title');
+  assert.equal(h.element.hasAttribute('title'), false);
+  assert.equal(h.element.classList.contains('is-overflow-static'), true);
   h.api.setText(h.element, 'Another title');
-  assert.equal(h.element.title, 'Another title');
+  assert.equal(h.element.textContent, 'Another title');
+  assert.equal(h.element.hasAttribute('title'), false);
   const reducedTitle = h.node();
   reducedTitle.textContent = 'Bound with reduced motion';
   h.api.bind(reducedTitle);
-  assert.equal(reducedTitle.title, reducedTitle.textContent);
+  assert.equal(reducedTitle.hasAttribute('title'), false);
+  assert.equal(reducedTitle.classList.contains('is-overflow-static'), true);
   reduced = false;
   h.api.setText(h.element, h.element.textContent);
   h.frame(0);
   assert.equal(h.element.hasAttribute('title'), false, 'unchanged text also observes the latest preference');
+  assert.equal(h.element.classList.contains('is-overflow-static'), false);
   const fitting = harness(0);
   assert.equal(fitting.element.hasAttribute('title'), false, 'fitting text has no tooltip in normal mode');
 });
 
-test('failed handoff cancels a pending delay immediately', () => {
-  const h = harness(100);
-  h.element.dataset.overflowKey = 'codex:session-1';
-  h.element.mouseenter();
-  assert.equal(h.timers.size, 1);
-  h.api.preserveReading({ querySelectorAll: () => [h.element] }, { querySelectorAll: () => [] });
+test('manual reduced-motion scrolling exposes the tail and updates its fade without animation', () => {
+  const h = harness(100, { prefersReducedMotion: () => true });
+  const text = h.element.textContent;
+  assert.equal(h.element.classList.contains('has-overflow-fade'), true);
+  h.element.scrollLeft = 100;
+  h.element.scroll();
+  assert.equal(h.element.classList.contains('has-overflow-fade'), false);
+  assert.equal(h.element.textContent, text);
+  assert.equal(h.element.children[0].style.transform, '');
   assert.equal(h.timers.size, 0);
   assert.equal(h.frames.size, 0);
-  assert.equal(h.element.classList.contains('is-hover-reading'), false);
+  assert.equal(h.element.hasAttribute('title'), false);
 });
+
+
 
 test('resizing clamps the offset and detaching a hovered title stops its animation', () => {
   const h = harness(100);
@@ -500,7 +453,7 @@ test('resizing clamps the offset and detaching a hovered title stops its animati
   assert.equal(h.element.children[0].style.transform, 'translate3d(-20px, 0, 0)');
   h.element.clientWidth = 320;
   h.api.update(h.element);
-  assert.equal(h.element.children[0].style.transform, 'translate3d(0px, 0, 0)');
+  assert.equal(h.element.children[0].style.transform, '');
   assert.equal(h.element.classList.contains('has-overflow-fade'), false);
   h.element.isConnected = false;
   h.frame(1100);
@@ -521,9 +474,13 @@ test('updateRow keeps IDs for untitled sessions and moves them into Details for 
   const end = app.indexOf('function applyHomeListMark(');
   let interactive;
   const context = {
+    document: h.document, overflowText: h.api,
+    rendererDom,
+    window: { TokenMonitorDomReconcile: require('../../src/electron/renderer/domReconcile') },
     state: { breakdown: 'session' }, rowWidth: () => 50,
     iconKindFor: () => ({ kind: 'dot' }),
-    setHoverMarqueeText: h.api.setText, formatNumber: String, formatCost: String,
+    setHoverMarqueeText: h.api.setText, formatNumber: String, formatDetailTokens: String, formatCost: String,
+    detailTokenDisplaySignature: () => '0:0:western:en', decorateDetailTokenElement() {},
     rowNumberAnimations: new Map(), cancelRowNumberAnimation() {},
     updateRowContext() {}, updateRowLive() {}, applyBarScale() {},
     sessionRowsApi: { ...require('../../src/electron/renderer/sessionRows'), applyBreakdownRowSemantics(_row, _head, options) { interactive = options.interactive; } },
@@ -534,7 +491,7 @@ test('updateRow keeps IDs for untitled sessions and moves them into Details for 
     ['claude', undefined, true], ['codex', undefined, true],
     ['opencode', undefined, true], ['dsh', undefined, true],
     ['cursor', undefined, false], ['copilot', undefined, false], ['zed', undefined, false],
-    ['reasonix', false, false], ['reasonix', true, true], ['reasonix', false, false]
+    ['reasonix', undefined, false]
   ]) {
     for (const titled of [true, false, true]) {
       context.update(row, { name: titled ? 'Named session' : 'Tool · Model',
@@ -589,9 +546,13 @@ test('a token and cost update through updateRow keeps the hovered title moving',
   assert.ok(start >= 0 && end > start, 'updateRow source boundaries exist in the expected order');
   const body = app.slice(start, end);
   const context = {
+    document: h.document, overflowText: h.api,
+    rendererDom,
+    window: { TokenMonitorDomReconcile: require('../../src/electron/renderer/domReconcile') },
     state: { breakdown: 'session' }, rowWidth: () => 50,
     iconKindFor: () => ({ kind: 'dot' }),
-    setHoverMarqueeText: h.api.setText, formatNumber: String, formatCost: String,
+    setHoverMarqueeText: h.api.setText, formatNumber: String, formatDetailTokens: String, formatCost: String,
+    detailTokenDisplaySignature: () => '0:0:western:en', decorateDetailTokenElement() {},
     rowNumberAnimations: new Map(), cancelRowNumberAnimation() {},
     updateRowContext() {}, updateRowLive() {}, applyBarScale() {},
     sessionRowsApi: { ...require('../../src/electron/renderer/sessionRows'), applyBreakdownRowSemantics() {} }, t: key => key
@@ -621,6 +582,7 @@ test('actual shared row rendering keeps group availability and binds Auto Review
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const makeNode = () => {
     const node = h.node();
+    node.append = (...children) => node.children.push(...children);
     node.querySelector = selector => {
       const name = selector.slice(1);
       const find = children => {
@@ -641,8 +603,12 @@ test('actual shared row rendering keeps group availability and binds Auto Review
   };
   const bindings = [];
   const context = {
-    state: { breakdown: 'session' }, rowWidth: () => 50, iconKindFor: () => ({ kind: 'dot' }),
-    setHoverMarqueeText: h.api.setText, overflowText: h.api, formatNumber: String, formatCost: String,
+    rendererDom,
+    state: { breakdown: 'session', settings: { showToolIcons: true, deviceId: 'imac' } }, rowWidth: () => 50,
+    toolIconsEnabled: value => value !== false, clientsWithIcon: new Set(['codex', 'claude']),
+    deviceIconsApi: require('../../src/electron/renderer/deviceIcons'),
+    setHoverMarqueeText: h.api.setText, overflowText: h.api, formatNumber: String, formatDetailTokens: String, formatCost: String,
+    detailTokenDisplaySignature: () => '0:0:western:en', decorateDetailTokenElement() {},
     rowNumberAnimations: new Map(),
     updateRowContext() {}, updateRowLive() {}, applyBarScale() {}, cancelRowNumberAnimation() {},
     document: { createElement: makeNode, createTextNode: text => ({ textContent: text }) },
@@ -651,11 +617,12 @@ test('actual shared row rendering keeps group availability and binds Auto Review
       if (entries) bindings.push({ node, entries });
     } },
     sessionRowsApi: { ...rowsApi, applyBreakdownRowSemantics() {} }, t: key => key,
-    rowTemplate: makeRow, openSessionDetail() {}
+    rowTemplate: makeRow, openSessionDetail() {}, window: { TokenMonitorDomReconcile: require('../../src/electron/renderer/domReconcile') }
   };
   const update = app.slice(app.indexOf('function updateRow('), app.indexOf('function applyHomeListMark('));
+  const iconKind = app.slice(app.indexOf('function iconKindFor('), app.indexOf('const LIMIT_PROVIDER_ACCOUNT_NODES ='));
   const member = app.slice(app.indexOf('function sessionGroupRunNode('), app.indexOf('function renderSessionGroupDetail('));
-  vm.runInNewContext(`${update}\n${member}\nglobalThis.update = updateRow; globalThis.member = sessionGroupRunNode;`, context);
+  vm.runInNewContext(`${iconKind}\n${update}\n${member}\nglobalThis.update = updateRow; globalThis.member = sessionGroupRunNode;`, context);
   const now = new Date();
   const accounting = { client: 'codex', sessionId: 'old', t3ThreadId: 'main', totalTokens: 500, costUsd: 2,
     models: { a: 500 }, lastUsedAt: new Date(2026, 9, 11, 8, 0).toISOString() };
@@ -672,9 +639,17 @@ test('actual shared row rendering keeps group availability and binds Auto Review
   const [unavailable] = rowsApi.groupSessionRows(rowsApi.sessionRowsForPeriod({ sessions: {} }, {
     now, nativeSessions: { new: native, other: { ...native, sessionId: 'other' } }
   }));
+  const pendingRow = makeRow();
+  context.update(pendingRow, unavailable.groupRows[0]);
+  assert.equal(pendingRow.querySelector('.row-value').textContent, '0');
+  assert.equal(pendingRow.querySelector('.row-cost').textContent, '0');
   context.update(row, unavailable);
   assert.equal(row.dataset.tokenDataUnavailable, 'true');
-  assert.equal(row.querySelector('.row-cost').textContent, '');
+  assert.equal(row.querySelector('.row-value').textContent, '0');
+  assert.equal(row.querySelector('.row-cost').textContent, '0');
+  context.update(row, group);
+  assert.equal(row.querySelector('.row-value').textContent, '500');
+  assert.equal(row.querySelector('.row-cost').textContent, '2');
   for (const titled of [true, false]) {
     const [review] = rowsApi.sessionRowsForPeriod({ sessions: { review: { ...accounting,
       sessionId: 'review', sessionKind: 'background-review', title: titled ? 'Review' : '', models: { a: 300, b: 200 }
@@ -687,4 +662,36 @@ test('actual shared row rendering keeps group availability and binds Auto Review
     assert.equal(rendered.querySelector('.row-title').textContent, '2 models · 08:00');
     assert.equal(rendered.classList.contains('session-group-run'), true, 'existing tooltip repaint guard includes the target');
   }
+  const sourced = { name: 'Review', kind: 'session', client: 'codex', clientLabel: 'Codex',
+    subtitle: 'Codex · a · high', modelLabel: 'a', reasoningEffort: 'high', value: 500, cost: 2,
+    sourceDevice: { deviceId: 'macbook', name: 'MacBook', deviceKind: 'laptop' } };
+  const sourcedRow = makeRow();
+  for (const value of [500, 600]) {
+    context.update(sourcedRow, { ...sourced, value });
+    assert.equal(sourcedRow.querySelector('.row-subtitle').textContent, 'a · high');
+    assert.equal(sourcedRow.querySelector('.row-subtitle').querySelector('.device-kind-icon'), null);
+    assert.equal(sourcedRow.querySelector('.row-device').textContent, 'MacBook');
+    assert.equal(sourcedRow.querySelector('.row-device').classList.contains('hidden'), false);
+    assert.equal(sourcedRow.querySelector('.row-device').querySelector('.device-kind-icon').className,
+      'device-kind-icon device-kind-laptop');
+  }
+  for (const sourceDevice of [
+    { deviceId: 'imac', name: 'MacBook', deviceKind: 'desktop' }, undefined,
+    { name: 'Unknown device' }
+  ]) {
+    context.update(sourcedRow, { ...sourced, sourceDevice });
+    assert.equal(sourcedRow.querySelector('.row-device').classList.contains('hidden'), true);
+    assert.equal(sourcedRow.querySelector('.row-device').textContent, '');
+    assert.equal(sourcedRow.querySelector('.row-subtitle').textContent, 'a · high');
+  }
+  context.update(sourcedRow, { ...sourced, client: 'custom-tool', clientLabel: 'Custom Tool', subtitle: 'Custom Tool · a', reasoningEffort: null });
+  assert.equal(sourcedRow.querySelector('.row-mark').className, 'row-mark dot');
+  assert.equal(sourcedRow.querySelector('.row-subtitle').textContent, 'Custom Tool · a');
+  context.state.settings.showToolIcons = false;
+  context.update(sourcedRow, sourced);
+  assert.equal(sourcedRow.querySelector('.row-subtitle').textContent, 'Codex · a · high');
+  assert.equal(sourcedRow.querySelector('.row-device').textContent, 'MacBook');
+  delete context.state.settings.deviceId;
+  context.update(sourcedRow, sourced);
+  assert.equal(sourcedRow.querySelector('.row-device').classList.contains('hidden'), true);
 });

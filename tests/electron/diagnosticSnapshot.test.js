@@ -62,9 +62,7 @@ function createBuilder(overrides = {}) {
   let hubGetStatsCalls = 0;
   const builder = createDiagnosticSnapshotBuilder({
     getSettings: () => ({ hubMode: 'host', deviceId: 'local-device', clients: 'codex', language: 'zh-TW' }),
-    getMode: () => 'host',
     getEffectiveHubConfig: () => ({ url: 'http://127.0.0.1:17321' }),
-    getExternalAgentActive: () => false,
     getDeviceRuntime: () => ({
       getDiagnostics: () => ({
         usage: {
@@ -92,7 +90,6 @@ function createBuilder(overrides = {}) {
     getArchiveState: () => ({ enabled: true, loaded: false, countSource: 'not-loaded' }),
     getAppVersion: () => '0.41.0',
     getDefaultDeviceId: () => 'local-device',
-    canRefreshUsageRuntime: () => true,
     getAppState: () => ({ packaged: true, preferredLanguages: ['zh-TW'], locale: 'zh-TW' }),
     getProcessVersions: () => ({ electron: '43.0.0', node: '22.13.0', chrome: '134.0.0' }),
     getPlatform: () => 'darwin',
@@ -159,10 +156,9 @@ test('host snapshots ignore a cache from an older generation or Hub endpoint', (
   assert.equal(endpointSnapshot.hub.devices.summaryAvailable, false);
 });
 
-test('external-agent freshness uses the received local record, not the widget tick', () => {
+test('widget freshness follows the local tick even with an older Hub record', () => {
   const nowMs = Date.parse('2026-08-06T10:00:00.000Z');
   const snapshot = createBuilder({
-    getExternalAgentActive: () => true,
     getDeviceRuntime: () => ({
       getDiagnostics: () => ({
         usage: { lastTickSuccessAt: new Date(nowMs - 1000).toISOString() },
@@ -178,11 +174,11 @@ test('external-agent freshness uses the received local record, not the widget ti
     })
   }).builder.build(new Date(nowMs));
 
-  assert.equal(snapshot.usage.usageOwner, 'external-agent');
-  assert.equal(snapshot.usage.usageObservationAgeSeconds, 3600);
+  assert.equal(snapshot.usage.usageOwner, 'electron-widget');
+  assert.equal(snapshot.usage.usageObservationAgeSeconds, 1);
 });
 
-test('external-agent record selection prefers the raw Hub record over a composed widget record', () => {
+test('device selection accepts a fresher Hub record from an earlier agent', () => {
   const widgetRecord = {
     deviceId: 'local-device',
     agentRuntime: 'electron-widget',
@@ -196,7 +192,6 @@ test('external-agent record selection prefers the raw Hub record over a composed
 
   assert.equal(selectLocalDeviceRecord({
     deviceId: 'local-device',
-    externalAgentActive: true,
     lastCollectedDevice: widgetRecord,
     latestHubStats: { devices: [agentRecord] },
     latestStats: { devices: [widgetRecord] }
@@ -251,12 +246,10 @@ test('iCloud snapshots expose safe sync diagnostics without a Hub URL', () => {
   assert.equal(snapshot.icloud.root, '~/Library/Mobile Documents/com~apple~CloudDocs/Token Monitor/sync-v1');
 });
 
-test('iCloud keeps the widget as the usage producer when an external agent is alive', () => {
+test('iCloud keeps the widget as the usage producer', () => {
   const nowMs = Date.parse('2026-08-06T10:00:00.000Z');
   const { builder } = createBuilder({
     getSettings: () => ({ hubMode: 'icloud', deviceId: 'local-device', clients: 'codex', language: 'en' }),
-    getMode: () => 'sync',
-    getExternalAgentActive: () => true,
     getDeviceRuntime: () => ({
       getDiagnostics: () => ({
         usage: {
@@ -275,4 +268,75 @@ test('iCloud keeps the widget as the usage producer when an external agent is al
   assert.equal(snapshot.usage.usageCompleteness, 'full');
   assert.equal(snapshot.topology.icloudWidgetProducerActive, true);
   assert.equal(snapshot.collector.detailsAvailable, true);
+});
+
+test('client archive capture uses the full local observation over its later Hub receipt', () => {
+  const { serializeSyncPayload } = require('../../src/shared/syncPayload');
+  const { emptyPeriod, extractUsageFromTokscale, mergeSyncDeviceRecord } = require('../../src/shared/usage');
+  const { captureArchivedClientUsage } = require('../../src/shared/usage/clientUsageArchive');
+  const { captureSessionUsageArchive } = require('../../src/shared/usage/sessionUsageArchive');
+  const { createUsageTransform } = require('../../src/shared/usage/usageTransform');
+  const now = new Date('2026-11-18T12:00:00.000Z');
+  const usage = () => extractUsageFromTokscale({ entries: [
+    { client: 'claude', sessionId: 'current', model: 'shared', input: 200, cost: 0.3 }
+  ] });
+  const local = {
+    deviceId: 'local-device', updatedAt: now.toISOString(), receivedAt: now.toISOString(),
+    clientHealth: { observedAt: now.toISOString(), clients: { claude: { source: { state: 'detected' } } } },
+    today: usage(), month: usage(),
+    allTime: extractUsageFromTokscale({ entries: [
+      { client: 'claude', sessionId: 'current', model: 'shared', input: 200, cost: 0.3 },
+      { client: 'claude', sessionId: 'earlier', model: 'shared', input: 800, cost: 1.2 }
+    ] })
+  };
+  const { payload } = serializeSyncPayload(local);
+  const hub = mergeSyncDeviceRecord(null, { ...payload, receivedAt: '2026-11-18T12:00:01.000Z' });
+  const later = '2026-11-18T12:00:02.000Z';
+  const afterLimits = mergeSyncDeviceRecord(hub, {
+    deviceId: local.deviceId, updatedAt: later, receivedAt: '2026-11-18T12:00:03.000Z', limitsOnly: true, limits: {}
+  });
+  assert.equal(afterLimits.updatedAt, now.toISOString());
+  assert.equal(afterLimits.receivedAt, '2026-11-18T12:00:03.000Z');
+  assert.equal(afterLimits.clientHealth.observedAt, now.toISOString());
+  assert.equal(selectLocalDeviceRecord({
+    deviceId: local.deviceId, lastCollectedDevice: local, latestHubStats: { devices: [afterLimits] },
+    forClientArchive: true
+  }), local, 'a limits-only update advances receipt time and retains the usage observation');
+  const legacyLocal = { ...local, clientHealth: undefined };
+  const legacyHub = { ...afterLimits, clientHealth: undefined };
+  for (const [lastCollectedDevice, hubRecord] of [
+    [legacyLocal, legacyHub], [local, legacyHub], [legacyLocal, afterLimits]
+  ]) {
+    assert.equal(selectLocalDeviceRecord({
+      deviceId: local.deviceId, lastCollectedDevice, latestHubStats: { devices: [hubRecord] },
+      forClientArchive: true
+    }) === lastCollectedDevice, true, 'the complete local record wins even when observation times are unknown');
+  }
+  assert.deepEqual(Object.keys(hub.periods.allTime.sessions), []);
+  const options = { deviceId: local.deviceId, lastCollectedDevice: local, latestHubStats: { devices: [hub] } };
+  assert.equal(selectLocalDeviceRecord(options), hub, 'diagnostics still report the later receipt');
+  assert.equal(selectLocalDeviceRecord({
+    ...options, forClientArchive: true, lastCollectedDevice: null, latestHubStats: { devices: [legacyHub] }
+  }), legacyHub, 'Hub-only capture retains the available snapshot');
+  const source = selectLocalDeviceRecord({ ...options, forClientArchive: true });
+  const archivedClientUsage = captureArchivedClientUsage(null, source, ['claude'], now);
+  const retained = captureSessionUsageArchive(null, local, now);
+  const transform = createUsageTransform({
+    getSettings: () => ({ clients: 'codex', archivedClientUsage })
+  });
+  const summary = transform.project({ today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod() }, retained, now);
+  assert.deepEqual(
+    [summary.allTime.totalTokens, summary.allTime.costUsd, summary.allTime.unclassifiedTokens],
+    [1000, 1.5, 0]
+  );
+  assert.deepEqual([summary.month.totalTokens, summary.month.costUsd], [200, 0.3]);
+
+  const newerHub = { ...hub, updatedAt: later, clientHealth: { ...hub.clientHealth, observedAt: later } };
+  assert.equal(selectLocalDeviceRecord({
+    ...options, forClientArchive: true, latestHubStats: { devices: [newerHub] }
+  }), local, 'the widget archives its complete collector record even if Hub usage is newer');
+  assert.equal(selectLocalDeviceRecord({
+    ...options, forClientArchive: true, lastCollectedDevice: null,
+    latestStats: { devices: [newerHub] }, latestHubStats: { devices: [afterLimits] }
+  }), afterLimits, 'Hub-only capture keeps the ordinary freshness order');
 });

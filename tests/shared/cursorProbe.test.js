@@ -184,8 +184,35 @@ test('probe returns unauthorized error for 401', async () => {
   assert.equal(result.error.kind, 'unauthorized');
 });
 
-test('probe includes legacy request usage when auth returns a user id', async () => {
+test('Cursor quota uses the injected HTTP transport for dashboard and cross-origin RPC calls', async () => {
   const calls = [];
+  const directCalls = [];
+  const result = await probe(UNIFIED_SESSION, {
+    httpsLib: dashboardFakeHttps({ '/api/usage-summary': null }, directCalls),
+    async fetch(input, init) {
+      const url = new URL(input);
+      calls.push({ url, init });
+      if (url.pathname === '/api/dashboard/get-plan-info') return Response.json({ isMerged: true });
+      if (url.pathname === PERIOD_USAGE_PATH) return Response.json({ planUsage: { totalPercentUsed: 0 } });
+      return Response.json({});
+    }
+  });
+  assert.deepEqual(directCalls, []);
+  assert.equal(result.ok, true);
+  assert.equal(result.usage.planPercent, 0);
+  assert.equal(calls.find(call => call.url.pathname === '/api/usage-summary').init.headers.Cookie,
+    `WorkosCursorSessionToken=${UNIFIED_SESSION}`);
+  const rpc = calls.find(call => call.url.pathname === PERIOD_USAGE_PATH).init;
+  assert.match(rpc.headers.Authorization, /^Bearer /);
+  assert.equal(rpc.headers.Cookie, undefined);
+  assert.equal(rpc.headers.Referer, 'https://cursor.com/');
+  assert.equal(rpc.redirect, 'manual');
+});
+
+test('probe caches Cursor identity while refreshing legacy request usage', async () => {
+  const calls = [];
+  let now = 0;
+  let unauthorized = false;
   const fakeHttps = {
     request(opts, cb) {
       const call = { path: opts.path, method: opts.method, headers: opts.headers, body: '', timeoutMs: null };
@@ -212,7 +239,7 @@ test('probe includes legacy request usage when auth returns a user id', async ()
         payload = {};
       }
       const res = new EventEmitter();
-      res.statusCode = 200;
+      res.statusCode = unauthorized && opts.path === '/api/usage-summary' ? 401 : 200;
       setImmediate(() => {
         cb(res);
         setImmediate(() => {
@@ -229,7 +256,8 @@ test('probe includes legacy request usage when auth returns a user id', async ()
     }
   };
 
-  const result = await probe('tok', { httpsLib: fakeHttps });
+  const deps = { httpsLib: fakeHttps, providerRuntimeState: new Map(), now: () => now };
+  const result = await probe('tok', deps);
   assert.equal(result.ok, true);
   assert.equal(result.usage.requestsUsed, 4);
   assert.equal(result.usage.requestsLimit, 8);
@@ -246,6 +274,40 @@ test('probe includes legacy request usage when auth returns a user id', async ()
   assert.equal(sand.headers['Content-Type'], 'application/json');
   assert.equal(sand.body, '{}');
   assert.equal(sand.timeoutMs, 5000);
+
+  calls.length = 0;
+  const warm = await probe('tok', deps);
+  assert.deepEqual(warm, result);
+  assert.equal(calls.length, 4);
+  assert.ok(!calls.some(call => call.path === '/api/auth/me'));
+  assert.ok(calls.some(call => call.path === '/api/usage?user=user_1'));
+
+  calls.length = 0;
+  await probe('different-token', deps);
+  assert.ok(calls.some(call => call.path === '/api/auth/me'));
+
+  calls.length = 0;
+  now = 60 * 60_000;
+  await probe('different-token', deps);
+  assert.equal(deps.providerRuntimeState.get('cursor-user-info').size, 1);
+  calls.length = 0;
+  await probe('tok', deps);
+  assert.ok(calls.some(call => call.path === '/api/auth/me'));
+
+  unauthorized = true;
+  assert.equal((await probe('tok', deps)).error.kind, 'unauthorized');
+  unauthorized = false;
+  calls.length = 0;
+  await probe('tok', deps);
+  assert.ok(calls.some(call => call.path === '/api/auth/me'));
+
+  calls.length = 0;
+  const dateClock = { ...deps, now: () => new Date(now) };
+  await probe('date-clock-token', dateClock);
+  assert.ok(calls.some(call => call.path === '/api/auth/me'));
+  calls.length = 0;
+  assert.deepEqual(await probe('date-clock-token', dateClock), result);
+  assert.equal(calls.length, 4);
 });
 
 test('probe treats Grok Bot as a best-effort optional request', async () => {

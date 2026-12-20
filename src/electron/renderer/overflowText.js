@@ -1,26 +1,37 @@
+// @ts-check
 'use strict';
 
-(function expose(root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.TokenMonitorOverflowText = api;
-})(typeof window !== 'undefined' ? window : null, function createApi() {
-  function create({ document, window, prefersReducedMotion, enabled = () => true, onLeave = () => {} }) {
+(function () {
+  /**
+   * @typedef {{element: HTMLElement, delayId: number, frameId: number, startedAt: number | null,
+   *   offset: number, from: number, distance: number, duration: number, step: FrameRequestCallback}} Motion
+   * @param {{document: Document, window: Window & typeof globalThis, prefersReducedMotion: () => boolean,
+   *   enabled?: (element: HTMLElement) => boolean}} options
+   */
+  function create({ document, window, prefersReducedMotion, enabled = () => true }) {
+    /** @type {WeakMap<HTMLElement, Motion>} */
     const motions = new WeakMap();
+    /** @type {WeakMap<HTMLElement, HTMLElement>} */
     const contents = new WeakMap();
-    const offsets = new WeakMap();
     let refreshFrame = 0;
+    /** @type {{elements: Set<HTMLElement>, scrollResets: Set<HTMLElement>} | null} */
+    let pendingUpdates = null;
+    /** @param {HTMLElement} element */
     function distanceFor(element) {
       const content = contents.get(element);
       return Math.max(0, (content ? content.getBoundingClientRect().width : element.scrollWidth) - element.clientWidth);
     }
-    function move(element, offset) {
-      offsets.set(element, offset);
-      const content = contents.get(element);
-      if (content) content.style.transform = `translate3d(${-offset}px, 0, 0)`;
+    /** @param {Motion} motion @param {number} offset */
+    function move(motion, offset) {
+      if (motion.offset === offset) return;
+      motion.offset = offset;
+      // Even translate3d(0, 0, 0) can keep a compositor layer per resting label.
+      const content = contents.get(motion.element);
+      if (content) content.style.transform = offset ? `translate3d(${-offset}px, 0, 0)` : '';
     }
+    /** @param {Motion} motion @param {number} distance */
     function animate(motion, distance) {
-      motion.from = offsets.get(motion.element) || 0;
+      motion.from = motion.offset;
       motion.distance = distance;
       motion.startedAt = window.performance.now();
       // Keep a readable 100 px/s pace even for long task briefs. Capping the
@@ -28,58 +39,96 @@
       motion.duration = Math.max(240, Math.abs(distance - motion.from) * 10);
       if (!motion.frameId) motion.frameId = window.requestAnimationFrame(motion.step);
     }
-    function update(element) {
+    /** @param {HTMLElement} element */
+    function prepare(element) {
       element.classList.toggle('is-overflow-enabled', enabled(element));
-      if (prefersReducedMotion()) element.title = element.textContent || '';
-      else element.removeAttribute('title');
+      // Reduced motion keeps the full text manually scrollable, without asking
+      // Chromium to create an OS tooltip that can outlive a floating window.
+      element.classList.toggle('is-overflow-static', prefersReducedMotion());
+      element.removeAttribute('title');
+    }
+    /** @param {HTMLElement} element */
+    function measure(element) {
       const distance = distanceFor(element);
-      const offset = Math.min(offsets.get(element) || 0, distance);
-      move(element, offset);
-      element.classList.toggle('has-overflow-fade', enabled(element)
-        && distance - offset > 1);
+      const offset = Math.min(motions.get(element)?.offset || 0, distance);
+      return { element, distance, offset, scrollLeft: element.scrollLeft };
+    }
+    /** @param {ReturnType<typeof measure>} measurement */
+    function apply({ element, distance, offset, scrollLeft }) {
       const motion = motions.get(element);
+      if (motion) move(motion, offset);
+      element.classList.toggle('has-overflow-fade', enabled(element)
+        && distance - offset - scrollLeft > 1);
       if (motion && motion.startedAt !== null && motion.distance !== distance) animate(motion, distance);
+    }
+    /** @param {HTMLElement} element */
+    function update(element) {
+      if (pendingUpdates) {
+        pendingUpdates.elements.add(element);
+        return;
+      }
+      prepare(element);
+      apply(measure(element));
+    }
+    /** @template T @param {() => T} callback */
+    function batch(callback) {
+      if (pendingUpdates) return callback();
+      pendingUpdates = { elements: new Set(), scrollResets: new Set() };
+      try {
+        return callback();
+      } finally {
+        const { elements, scrollResets } = pendingUpdates;
+        pendingUpdates = null;
+        elements.forEach(prepare);
+        // Setting scrollLeft can force Chromium to lay out every preceding
+        // write. Finish text and class changes for the whole list first.
+        for (const element of scrollResets) element.scrollLeft = 0;
+        Array.from(elements, measure).forEach(apply);
+      }
     }
     function refresh() {
       if (refreshFrame) return;
       refreshFrame = window.requestAnimationFrame(() => {
         refreshFrame = 0;
-        document.querySelectorAll('.fade-overflow').forEach(update);
+        batch(() => document.querySelectorAll('.fade-overflow').forEach(element => update(/** @type {HTMLElement} */ (element))));
       });
     }
+    /** @param {HTMLElement} element */
     function stop(element) {
       const motion = motions.get(element);
       if (motion?.delayId) window.clearTimeout(motion.delayId);
       if (motion?.frameId) window.cancelAnimationFrame(motion.frameId);
-      motions.delete(element);
+      if (motion) {
+        move(motion, 0);
+        motions.delete(element);
+      }
       element.classList.remove('is-hover-scrolling');
       element.classList.remove('is-hover-reading');
-      move(element, 0);
-      element.scrollLeft = 0;
+      if (pendingUpdates) pendingUpdates.scrollResets.add(element);
+      else element.scrollLeft = 0;
       update(element);
     }
-    function start(element, event) {
-      // A replacement card may hand this element an existing hover motion.
+    /** @param {HTMLElement} element */
+    function start(element) {
       if (motions.has(element)) return;
       stop(element);
       if (!enabled(element) || prefersReducedMotion()) return;
       const distance = distanceFor(element);
       if (distance <= 1) return;
       element.classList.add('is-hover-reading');
-      const motion = {
-        element, delayId: 0, frameId: 0, startedAt: null,
-        point: event ? { x: event.clientX, y: event.clientY } : null
-      };
-      motion.step = now => {
+      /** @type {Motion} */
+      const motion = { element, delayId: 0, frameId: 0, startedAt: null, offset: 0, from: 0, distance, duration: 0, step };
+      /** @param {number} now */
+      function step(now) {
         motion.frameId = 0;
         const current = motion.element;
         if (!current.isConnected || !enabled(current) || prefersReducedMotion()) { stop(current); return; }
         update(current);
-        const progress = Math.max(0, Math.min(1, (now - motion.startedAt) / motion.duration));
-        move(current, motion.from + (motion.distance - motion.from) * progress);
+        const progress = Math.max(0, Math.min(1, (now - (motion.startedAt ?? now)) / motion.duration));
+        move(motion, motion.from + (motion.distance - motion.from) * progress);
         update(current);
         if (progress < 1 && !motion.frameId) motion.frameId = window.requestAnimationFrame(motion.step);
-      };
+      }
       motions.set(element, motion);
       motion.delayId = window.setTimeout(() => {
         motion.delayId = 0;
@@ -91,6 +140,13 @@
         animate(motion, distanceFor(motion.element));
       }, 240);
     }
+    /** @this {HTMLElement} */
+    function onScroll() { update(this); }
+    /** @this {HTMLElement} */
+    function onEnter() { start(this); }
+    /** @this {HTMLElement} */
+    function onLeave() { stop(this); }
+    /** @param {HTMLElement} element */
     function bind(element) {
       if (contents.has(element)) return;
       const content = document.createElement('span');
@@ -100,65 +156,29 @@
       contents.set(element, content);
       element.classList.add('fade-overflow');
       update(element);
-      element.addEventListener('mouseenter', event => start(element, event));
-      element.addEventListener('mousemove', event => {
-        const motion = motions.get(element);
-        if (motion) motion.point = { x: event.clientX, y: event.clientY };
-      });
-      element.addEventListener('mouseleave', () => {
-        const wasReading = element.classList.contains('is-hover-reading');
-        stop(element);
-        if (wasReading) onLeave();
-      });
+      element.addEventListener('scroll', onScroll);
+      element.addEventListener('mouseenter', onEnter);
+      element.addEventListener('mouseleave', onLeave);
       refresh();
     }
+    /** @param {HTMLElement} element @param {string | null | undefined} value */
     function setText(element, value) {
       const text = value || '';
-      if (element.textContent === text) {
-        refresh();
-        return;
+      if (element.textContent !== text) {
+        batch(() => {
+          stop(element);
+          (contents.get(element) || element).textContent = text;
+        });
       }
-      stop(element);
-      (contents.get(element) || element).textContent = text;
-      update(element);
       refresh();
-    }
-    function preserveReading(previous, next) {
-      const replacements = new Map(Array.from(next.querySelectorAll('.fade-overflow'))
-        .filter(element => element.dataset.overflowKey)
-        .map(element => [element.dataset.overflowKey, element]));
-      for (const element of previous.querySelectorAll('.fade-overflow.is-hover-reading')) {
-        const replacement = replacements.get(element.dataset.overflowKey);
-        const motion = motions.get(element);
-        if (!motion || !replacement || !contents.has(replacement)
-          || replacement.textContent !== element.textContent) {
-          stop(element);
-          continue;
-        }
-        // A reordered or resized row may no longer contain the stationary pointer.
-        const rect = replacement.getBoundingClientRect();
-        if (motion.point && (motion.point.x < rect.left || motion.point.x >= rect.right
-          || motion.point.y < rect.top || motion.point.y >= rect.bottom)) {
-          stop(element);
-          continue;
-        }
-        stop(replacement);
-        motions.delete(element);
-        motions.set(replacement, motion);
-        motion.element = replacement;
-        replacement.classList.add('is-hover-reading');
-        replacement.classList.toggle('is-hover-scrolling', element.classList.contains('is-hover-scrolling'));
-        move(replacement, offsets.get(element) || 0);
-        element.classList.remove('is-hover-reading');
-        element.classList.remove('is-hover-scrolling');
-        update(replacement);
-      }
     }
     window.addEventListener('resize', refresh);
     if (typeof window.ResizeObserver === 'function') {
       new window.ResizeObserver(refresh).observe(document.body);
     }
-    return { bind, setText, refresh, stop, update, preserveReading };
+    return { bind, setText, refresh, stop, update, batch };
   }
-  return { create };
-});
+  const api = { create };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (typeof window !== 'undefined') Object.assign(window, { TokenMonitorOverflowText: api });
+})();

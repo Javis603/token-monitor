@@ -11,12 +11,12 @@ struct SmallUsageWidgetView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(period.displayTitle)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(WidgetDesignTokens.muted)
+                    .foregroundStyle(.secondary)
 
                 Text(WidgetFormat.tokens(snapshot.overview.totalTokens, style: "compact", presentation: snapshot.presentation))
                     .font(.system(size: 37, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(WidgetDesignTokens.number)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.68)
                     .contentTransition(.numericText())
@@ -26,7 +26,7 @@ struct SmallUsageWidgetView: View {
                 if snapshot.presentation.showCost {
                     Text(WidgetFormat.cost(snapshot.overview.costUsd, presentation: snapshot.presentation))
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(WidgetDesignTokens.muted)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -100,7 +100,8 @@ struct MediumUsageWidgetView: View {
                 label: $0.displayName,
                 vendorID: WidgetVendorIdentity.modelVendor(for: $0.displayName),
                 tokens: $0.totalTokens,
-                share: $0.sharePercent
+                share: $0.sharePercent,
+                isModel: true
             )
         }
     }
@@ -132,7 +133,7 @@ struct LargeDashboardWidgetView: View {
                                 Text(trendCaption)
                                     .font(.caption.weight(.medium))
                                     .monospacedDigit()
-                                    .foregroundStyle(WidgetDesignTokens.muted)
+                                    .foregroundStyle(.secondary)
                                 SmoothTrendChart(points: snapshot.trend.points)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: WidgetDesignTokens.dashboardTrendHeight)
@@ -200,7 +201,7 @@ struct LargeDashboardWidgetView: View {
             }
         }
         return snapshot.models.map {
-            WidgetBreakdownRow(id: $0.id, label: $0.displayName, vendorID: WidgetVendorIdentity.modelVendor(for: $0.displayName), tokens: $0.totalTokens, share: $0.sharePercent)
+            WidgetBreakdownRow(id: $0.id, label: $0.displayName, vendorID: WidgetVendorIdentity.modelVendor(for: $0.displayName), tokens: $0.totalTokens, share: $0.sharePercent, isModel: true)
         }
     }
 
@@ -218,11 +219,11 @@ struct WidgetMetricBlock: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(period.displayTitle.uppercased())
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(WidgetDesignTokens.muted)
+                .foregroundStyle(.secondary)
             Text(WidgetFormat.tokens(snapshot.overview.totalTokens, style: "compact", presentation: snapshot.presentation))
                 .font(.system(size: metricSize, weight: .semibold))
                 .monospacedDigit()
-                .foregroundStyle(WidgetDesignTokens.number)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .contentTransition(.numericText())
@@ -230,7 +231,7 @@ struct WidgetMetricBlock: View {
                 Text(WidgetFormat.cost(snapshot.overview.costUsd, presentation: snapshot.presentation))
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(WidgetDesignTokens.muted)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -242,6 +243,7 @@ struct WidgetBreakdownRow: Identifiable {
     let vendorID: String
     let tokens: Int
     let share: Double
+    var isModel = false
 }
 
 struct MediumBreakdownModule: View {
@@ -283,7 +285,7 @@ struct BreakdownRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
-                WidgetVendorMark(vendorID: row.vendorID, size: 13)
+                WidgetVendorMark(vendorID: row.vendorID, size: 13, isModel: row.isModel)
                 Text(row.label)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
@@ -298,7 +300,7 @@ struct BreakdownRow: View {
                     .foregroundStyle(.tertiary)
                     .frame(width: 30, alignment: .trailing)
             }
-            PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID))
+            PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID, model: row.isModel))
         }
     }
 }
@@ -324,7 +326,7 @@ struct DashboardBreakdownModule: View {
                         ForEach(visibleRows) { row in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
-                                    WidgetVendorMark(vendorID: row.vendorID, size: 11)
+                                    WidgetVendorMark(vendorID: row.vendorID, size: 11, isModel: row.isModel)
                                     Text(row.label)
                                         .font(.system(size: WidgetDesignTokens.dashboardRowLabelSize, weight: .semibold))
                                         .lineLimit(1)
@@ -334,7 +336,7 @@ struct DashboardBreakdownModule: View {
                                         .monospacedDigit()
                                         .foregroundStyle(.secondary)
                                 }
-                                PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID))
+                                PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID, model: row.isModel))
                             }
                         }
                     }
@@ -440,12 +442,12 @@ private struct DashboardQuotaProviderRow: View {
                     WidgetVendorMark(vendorID: provider.provider, size: 12, isMuted: isStale)
                     Text(provider.displayName ?? WidgetFormat.provider(provider.provider))
                         .font(.system(size: WidgetDesignTokens.dashboardRowLabelSize, weight: .semibold))
-                        .foregroundStyle(isStale ? WidgetDesignTokens.muted : Color.primary)
+                        .foregroundStyle(isStale ? Color.secondary : Color.primary)
                         .lineLimit(1)
                     if isStale, differentiateWithoutColor {
                         Image(systemName: "clock.badge.exclamationmark")
                             .font(.system(size: WidgetDesignTokens.dashboardDetailSize, weight: .semibold))
-                            .foregroundStyle(WidgetDesignTokens.muted)
+                            .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
                 }
@@ -504,12 +506,12 @@ private struct DashboardQuotaWindowCell: View {
                 Spacer(minLength: 2)
                 Text(value)
                     .font(.system(size: WidgetDesignTokens.dashboardValueSize, weight: .semibold))
-                    .foregroundStyle(isStale ? WidgetDesignTokens.muted : Color.primary)
+                    .foregroundStyle(isStale ? Color.secondary : Color.primary)
                     .monospacedDigit()
                     .lineLimit(1)
             }
             if window.showMeter, let remaining = window.remainingPercent {
-                PercentageBar(value: remaining, color: isStale ? WidgetDesignTokens.muted : color)
+                PercentageBar(value: remaining, color: isStale ? Color.secondary : color)
             }
             if window.resetsAt != nil {
                 Text(WidgetFormat.boundary(window))
@@ -540,7 +542,7 @@ struct QuotaProviderRow: View {
                 WidgetVendorMark(vendorID: provider.provider, size: 13, isMuted: isStale)
                 Text(provider.displayName ?? WidgetFormat.provider(provider.provider))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(isStale ? WidgetDesignTokens.muted : Color.primary)
+                    .foregroundStyle(isStale ? Color.secondary : Color.primary)
                     .lineLimit(1)
                 if showAccountLabel, let accountLabel = provider.accountLabel, !accountLabel.isEmpty {
                     Text(accountLabel)
@@ -552,7 +554,7 @@ struct QuotaProviderRow: View {
                 if isStale, differentiateWithoutColor {
                     Image(systemName: "clock.badge.exclamationmark")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(WidgetDesignTokens.muted)
+                        .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
                 Spacer(minLength: 6)
@@ -597,13 +599,13 @@ struct QuotaWindowCell: View {
                 Spacer(minLength: 4)
                 Text(value)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(isStale ? WidgetDesignTokens.muted : Color.primary)
+                    .foregroundStyle(isStale ? Color.secondary : Color.primary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
             if window.showMeter, let remaining = window.remainingPercent {
-                PercentageBar(value: remaining, color: isStale ? WidgetDesignTokens.muted : color)
+                PercentageBar(value: remaining, color: isStale ? Color.secondary : color)
             }
             if window.resetsAt != nil {
                 Text(WidgetFormat.boundary(window))
@@ -630,7 +632,7 @@ struct ModuleTitle: View {
     var body: some View {
         Text(title.uppercased())
             .font(.system(size: WidgetDesignTokens.dashboardSectionTitleSize, weight: .medium))
-            .foregroundStyle(WidgetDesignTokens.muted)
+            .foregroundStyle(.secondary)
     }
 }
 
@@ -648,13 +650,14 @@ enum WidgetVendorIdentity {
             value.range(of: pattern, options: .regularExpression) != nil
         }
         if matches("^(cursor-)?auto$") { return "cursor" }
+        if matches("(?:^\\s*|[/])ernie(?:[-_.:\\s][^/]*)?$") { return "ernie" }
         if matches("claude|anthropic|sonnet|opus|haiku") { return "claude" }
         if matches("gpt|openai|codex|^o[134](?:-|$)|o[134]-(mini|pro|preview)|chatgpt") { return "codex" }
         if matches("gemini|gemma|google") { return "gemini" }
         if matches("grok|xai") { return "xai" }
         if matches("deepseek") { return "deepseek" }
         if matches("nemotron|nvidia") { return "nvidia" }
-        if matches("llama|meta|muse-spark(?:-|$)") { return "meta" }
+        if matches("llama|meta|(?:^|[^a-z0-9])muse-(?:spark|wonder|glimmer|image|voice)(?:-|$)") { return "meta" }
         if matches("mistral|mixtral|codestral") { return "mistral" }
         if matches("qwen|qwq|qvq|qmodel") { return "qwen" }
         if matches("kimi|moonshot|k2d6-agent|k3-agent|(?:^|[^a-z0-9])k[23](?:[^a-z0-9]|$)") { return "kimi" }
@@ -666,15 +669,16 @@ enum WidgetVendorIdentity {
         if matches("stepfun|step-") { return "stepfun" }
         if matches("hy\\d|hunyuan") { return "hunyuan" }
         if matches("^swe[-_]|devin|cognition") { return "devin" }
+        if matches("inkling|thinking[ -]?machines") { return "thinkingmachines" }
         if matches("^big-pickle$") { return "opencode" }
         return "default"
     }
 }
 
 extension WidgetVendorPalette {
-    func color(for vendorID: String) -> Color {
-        switch ink(for: vendorID) {
-        case .adaptive: Color.white.opacity(0.86)
+    func color(for vendorID: String, model: Bool = false) -> Color {
+        switch ink(for: vendorID, model: model) {
+        case .adaptive: Color.primary.opacity(0.86)
         case .hex(let hex): Color(widgetHex: hex)
         }
     }
@@ -696,25 +700,31 @@ struct WidgetVendorMark: View {
     let vendorID: String
     let size: CGFloat
     var isMuted = false
+    var isModel = false
 
     var body: some View {
         Group {
             if let image = image {
-                Image(nsImage: image)
-                    .resizable()
-                    .renderingMode(.template)
-                    .scaledToFit()
+                let mark = Image(nsImage: image).resizable()
+                if !image.isTemplate, #available(macOS 15.0, *) {
+                    mark.renderingMode(.original)
+                        .widgetAccentedRenderingMode(.desaturated)
+                        .scaledToFit()
+                } else {
+                    mark.renderingMode(image.isTemplate ? .template : .original)
+                        .scaledToFit()
+                }
             } else {
                 Circle()
             }
         }
-        .foregroundStyle(isMuted ? WidgetDesignTokens.muted : Color.primary.opacity(0.88))
+        .foregroundStyle(isMuted ? Color.secondary : Color.primary.opacity(0.88))
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 
     private var image: NSImage? {
-        let name = vendorPalette.iconName(for: vendorID)
+        let name = vendorPalette.iconName(for: vendorID, model: isModel)
         guard let url = Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "icons") else { return nil }
         guard
             let data = try? Data(contentsOf: url),
@@ -733,7 +743,7 @@ struct WidgetVendorMark: View {
         source = source.replacingOccurrences(of: "currentColor", with: "#000000", options: .caseInsensitive)
 
         guard let normalizedData = source.data(using: .utf8), let image = NSImage(data: normalizedData) else { return nil }
-        image.isTemplate = true
+        image.isTemplate = isModel || vendorPalette.styles[vendorID]?.fullColor != true
         return image
     }
 }
@@ -752,14 +762,19 @@ private extension Color {
 
 struct PercentageBar: View {
     let value: Double
-    var color: Color = WidgetDesignTokens.chartBlue
+    let color: Color
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.07))
+                Capsule().fill(.primary.opacity(0.14))
                 Capsule()
-                    .fill(color.opacity(0.82))
+                    .fill(renderingMode == .fullColor ? color : .white)
+                    // Keep even white and pastel vendor fills visible on Porcelain.
+                    .colorMultiply(renderingMode == .fullColor && colorScheme == .light ? Color(white: 0.56) : .white)
+                    .widgetAccentable()
                     .frame(width: proxy.size.width * max(0, min(1, value / 100)))
             }
         }
@@ -769,15 +784,17 @@ struct PercentageBar: View {
 }
 
 struct SmoothTrendChart: View {
+    @Environment(\.colorScheme) private var colorScheme
     let points: [WidgetTrendPoint]
 
     var body: some View {
         GeometryReader { proxy in
             SmoothTrendShape(values: points.map { Double($0.totalTokens) })
                 .stroke(
-                    WidgetDesignTokens.chartBlue,
+                    WidgetDesignTokens.chartBlue(for: colorScheme),
                     style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
                 )
+                .widgetAccentable()
                 .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .accessibilityHidden(true)

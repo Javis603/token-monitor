@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { providerCredentialSettingPaths } = require('./limits/accounts');
+const { LIMIT_PROVIDER_ACCOUNTS, providerCredentialSettingPaths } = require('./limits/accounts');
 
 const CREDENTIALS_VERSION = 1;
 const SETTINGS_MIGRATION_VERSION = 1;
@@ -17,6 +17,7 @@ const MIMO_MIGRATION_VERSION = 1;
 const CREDENTIAL_SETTING_PATHS = Object.freeze({
   hubHostSecret: ['hub', 'hostSecret'],
   secret: ['hub', 'clientSecret'],
+  hubProfiles: ['hub', 'profiles'],
   ...providerCredentialSettingPaths()
 });
 
@@ -202,8 +203,10 @@ function hasCredentialSettings(settings) {
 
 function credentialSettingsForRenderer(settings, options = {}) {
   const exposed = new Set(options.expose || []);
+  const omitted = new Set(LIMIT_PROVIDER_ACCOUNTS.flatMap(entry => entry.fields.filter(field => field.rendererOmit).map(field => field.key)));
   const out = {};
   for (const key of Object.keys(CREDENTIAL_SETTING_PATHS)) {
+    if (omitted.has(key)) continue;
     out[key] = exposed.has(key) ? cloneJson(settings?.[key]) : '';
   }
   return out;
@@ -318,6 +321,31 @@ class CredentialStore {
     }
     document.migrations.settings = SETTINGS_MIGRATION_VERSION;
     return this.writeDocument(document);
+  }
+
+  readClaudeWebCredential(id, document = this.readDocument()) {
+    const accountId = safeDynamicKey(id);
+    if (!accountId) return '';
+    const value = valueAt(document.credentials, ['providers', 'claude', 'accounts', accountId, 'cookie']);
+    return typeof value === 'string' ? value : '';
+  }
+
+  writeClaudeWebCredential(id, cookie) {
+    const accountId = safeDynamicKey(id);
+    if (!accountId || !credentialValuePresent(cookie)) return false;
+    const document = this.readDocument();
+    setValueAt(document.credentials, ['providers', 'claude', 'accounts', accountId, 'cookie'], cookie);
+    this.writeDocument(document);
+    return this.readClaudeWebCredential(accountId) === cookie;
+  }
+
+  removeClaudeWebCredential(id) {
+    const accountId = safeDynamicKey(id);
+    if (!accountId) return false;
+    const document = this.readDocument();
+    deleteValueAt(document.credentials, ['providers', 'claude', 'accounts', accountId]);
+    this.writeDocument(document);
+    return !this.readClaudeWebCredential(accountId);
   }
 
   readMimoCredential(id, document = this.readDocument()) {

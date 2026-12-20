@@ -17,10 +17,16 @@ const SOURCE_ENV_KEYS = Object.freeze([
   // be cleared like the rest of this list.
   'HOME',
   'USERPROFILE',
+  // Windows sources under %APPDATA% and %LOCALAPPDATA% resolve through these
+  // before the stubbed home, so a developer's real VS Code, Zed or Kiro data
+  // would answer for the fixture.
+  'APPDATA',
+  'LOCALAPPDATA',
   'XDG_DATA_HOME',
   'COPILOT_OTEL_FILE_EXPORTER_PATH',
   'CODEX_HOME',
   'TOKSCALE_HEADLESS_DIR',
+  'TOKSCALE_CONFIG_DIR',
   'CLINE_SESSION_DATA_DIR',
   'CLINE_DATA_DIR',
   'CLINE_DIR',
@@ -31,7 +37,10 @@ const SOURCE_ENV_KEYS = Object.freeze([
   'ANTIGRAVITY_HOME',
   'ANTIGRAVITY_DATA_DIR',
   'HERMES_HOME',
-  'UNSLOTH_STUDIO_HOME'
+  'VIBE_HOME',
+  'UNSLOTH_STUDIO_HOME',
+  'SENPI_CODING_AGENT_DIR',
+  'SENPI_CODING_AGENT_SESSION_DIR'
 ]);
 
 // Applied to a whole file rather than case by case, so a test added later is

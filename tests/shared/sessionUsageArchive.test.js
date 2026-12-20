@@ -2,7 +2,9 @@
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { performance } = require('node:perf_hooks');
+const fs = require('node:fs');
+const { createRequire } = require('node:module');
+const { compileFunction } = require('node:vm');
 const test = require('node:test');
 
 let archiveApi = {};
@@ -11,6 +13,7 @@ try {
 } catch (_) {}
 
 const {
+  applySessionDayArchive,
   applySessionUsageArchive,
   captureSessionUsageArchive,
   clearSessionUsageArchive,
@@ -202,10 +205,10 @@ test('captures and reapplies missing sessions for any client without double-coun
   assert.equal(visible.today.clientOutputs.opencode, 30);
   assert.equal(visible.today.models['claude-3-5-sonnet'], 100);
   assert.equal(visible.today.modelCacheReads['claude-3-5-sonnet'], 50);
-  assert.equal(visible.today.capabilities.tokenComponents, false);
-  assert.equal(visible.today.unclassifiedTokens, 10);
-  assert.equal(visible.today.clientUnclassifiedTokens.opencode, 10);
-  assert.equal(visible.today.modelUnclassifiedTokens['claude-3-5-sonnet'], 10);
+  assert.equal(visible.today.capabilities.tokenComponents, true);
+  assert.equal(visible.today.unclassifiedTokens, 0);
+  assert.equal(visible.today.clientUnclassifiedTokens.opencode || 0, 0);
+  assert.equal(visible.today.modelUnclassifiedTokens['claude-3-5-sonnet'] || 0, 0);
   assert.equal(visible.today.sessions['opencode:o1'].archived, true);
   assert.equal(visible.today.sessions['opencode:o1'].totalTokens, 100);
   assert.equal(visible.today.sessions['codex:c1'].archived, undefined);
@@ -553,6 +556,22 @@ test('multi-model archive classification is independent of map property order', 
 });
 
 test('reapplies a large session archive without repeatedly normalizing growing periods', () => {
+  // Load an isolated instance so the spy cannot affect other archive tests.
+  // Count whole-period normalization, not wall time on a shared CI runner.
+  const filename = require.resolve('../../src/shared/usage/sessionUsageArchive');
+  const localRequire = createRequire(filename);
+  const helpers = localRequire('../archiveHelpers');
+  let targetNormalizations = 0;
+  const module = { exports: {} };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module', 'exports'], { filename })(
+    id => id === '../archiveHelpers' ? {
+      ...helpers,
+      targetPeriod(...args) {
+        targetNormalizations += 1;
+        return helpers.targetPeriod(...args);
+      }
+    } : localRequire(id), module, module.exports
+  );
   const archive = { version: 1, sessions: {} };
   for (let index = 0; index < 2000; index += 1) {
     const sessionId = `session-${index}`;
@@ -573,14 +592,13 @@ test('reapplies a large session archive without repeatedly normalizing growing p
     };
   }
 
-  const startedAt = performance.now();
-  const visible = applySessionUsageArchive({ allTime: { sessions: {} } }, archive, {
+  const visible = module.exports.applySessionUsageArchive({ allTime: { sessions: {} } }, archive, {
     now: new Date('2026-07-15T00:00:00.000Z')
   });
-  const elapsedMs = performance.now() - startedAt;
-
+  assert.equal(targetNormalizations, 1, 'normalize the target period once, not once per archived session');
   assert.equal(Object.keys(visible.allTime.sessions).length, 2000);
-  assert.ok(elapsedMs < 500, `large archive apply took ${elapsedMs.toFixed(1)}ms`);
+  assert.equal(visible.allTime.totalTokens, 2000 * 2001 / 2);
+  assert.equal(visible.allTime.models['gpt-5'], 2000 * 2001 / 2);
 });
 
 // Same invariant as the client archive: the periods a progressive preview omits
@@ -951,4 +969,70 @@ test('still preserves Cursor conversation sessions after the live source drops t
   assert.equal(visible.allTime.totalTokens, 1000);
   assert.equal(visible.allTime.clients.cursor, 1000);
   assert.equal(visible.allTime.sessions[`cursor:${CURSOR_UUID}`].archived, true);
+});
+
+test('shareSessions matches full replay without cloning retained maps while default and range replay detach', () => {
+  const freeze = (v) => { if (v && typeof v === 'object' && !Object.isFrozen(v)) { Object.values(v).forEach(freeze); Object.freeze(v); } return v; };
+  const key = `cursor:${CURSOR_UUID}`;
+  const base = cursorSummary([cursorSession(CURSOR_UUID, 1000)]);
+  const archive = freeze(captureSessionUsageArchive({}, { ...base, today: base.allTime }, NOW));
+  const empty = () => ({ allTime: normalizePeriod({ sessions: {} }) });
+
+  const detached = applySessionUsageArchive(empty(), archive, { now: NOW, canonical: true, canonicalSummary: true });
+  const shared = applySessionUsageArchive(empty(), archive, { now: NOW, canonical: true, canonicalSummary: true, shareSessions: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(shared)), JSON.parse(JSON.stringify(detached)));
+  assert.equal(shared.allTime.sessions[key].models, archive.sessions[key].periods.allTime.models);
+  assert.notEqual(detached.allTime.sessions[key].models, archive.sessions[key].periods.allTime.models);
+
+  const day = require('../../src/shared/archiveHelpers').localDay(NOW);
+  const ranged = applySessionDayArchive({ nativeRanges: { last7: normalizePeriod({ sessions: {} }) }, nativeRangeWindows: { last7: { start: day, end: day } } }, archive, { now: NOW, canonical: true });
+  assert.notEqual(ranged.nativeRanges.last7.sessions[key].models, archive.sessions[key].periods.today.models);
+});
+
+test('updateSessionUsageArchive ignores null-vs-Object prototype differences on unchanged sessions', () => {
+  const key = 'codex:proto-check';
+  const makePeriod = (input, cacheRead, output) => {
+    const total = input + cacheRead + output;
+    return normalizePeriod({
+      sessions: {
+        [key]: {
+          client: 'codex', sessionId: 'proto-check', totalTokens: total, inputTokens: input, cacheReadTokens: cacheRead,
+          cacheWriteTokens: 0, outputTokens: output, costUsd: 0.12, models: { 'gpt-5': total }, modelCosts: { 'gpt-5': 0.12 },
+          modelTokenComponents: { 'gpt-5': { totalTokens: total, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: 0, outputTokens: output } },
+          lastUsedAt: NOW.toISOString()
+        }
+      }
+    });
+  };
+  const archive = normalizeSessionUsageArchive(captureSessionUsageArchive({}, { allTime: makePeriod(200, 700, 100) }, NOW));
+  const jsonAnchor = JSON.parse(JSON.stringify(makePeriod(200, 700, 100)));
+  const t = (ms) => new Date(NOW.getTime() + ms);
+  const opts = { canonicalSummary: true };
+  assert.equal(updateSessionUsageArchive(archive, { allTime: jsonAnchor }, t(5000), opts).changedKeys.size, 0);
+
+  const updated = makePeriod(200, 700, 300);
+  const grown = updateSessionUsageArchive(archive, { allTime: updated, nativeRangeDays: { '2026-09-11': updated } }, t(10000), opts);
+  assert.equal(grown.changedKeys.has(key), true);
+  let copies = 0;
+  Object.defineProperty(updated.sessions[key], 'toJSON', { enumerable: false, value() { copies += 1; return { ...this }; } });
+  assert.equal(updateSessionUsageArchive(grown.archive, { allTime: updated, nativeRangeDays: { '2026-09-11': updated } }, t(15000), opts).changedKeys.size, 0);
+  assert.equal(copies, 0);
+
+  const withTransient = { allTime: { ...updated, sessions: { [key]: { ...updated.sessions[key], liveActivity: { state: 'working', observedAt: t(15000).toISOString() } } } } };
+  assert.equal(updateSessionUsageArchive(grown.archive, withTransient, t(20000), opts).changedKeys.size, 0);
+  assert.equal(updateSessionUsageArchive(grown.archive, { allTime: makePeriod(250, 650, 300) }, t(25000), opts).changedKeys.has(key), true);
+});
+
+test('updateSessionUsageArchive does not rewrite unchanged zeroed today/month periods after archive reload', () => {
+  const key = 'codex:zero-period-check', opts = { canonicalSummary: true };
+  const t = ms => new Date(NOW.getTime() + ms);
+  const allTime = normalizePeriod({ sessions: { [key]: { client: 'codex', sessionId: 'zero-period-check', totalTokens: 500, costUsd: 0.05, lastUsedAt: NOW.toISOString() } } });
+  const empty = normalizePeriod({ sessions: {} });
+  const full = { sessionUsageArchiveFullScan: true, periods: { today: empty, month: empty, allTime } };
+  const initial = normalizeSessionUsageArchive(captureSessionUsageArchive({}, { periods: { today: allTime, month: allTime, allTime } }, NOW));
+  const cleared = updateSessionUsageArchive(initial, full, t(5000), opts);
+  assert.equal(cleared.changedKeys.has(key), true);
+  assert.equal(cleared.archive.sessions[key].periods.today.totalTokens, 0);
+  const reloaded = normalizeSessionUsageArchive(JSON.parse(JSON.stringify(cleared.archive)));
+  assert.equal(updateSessionUsageArchive(reloaded, full, t(10000), opts).changedKeys.size, 0);
 });

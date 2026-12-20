@@ -140,7 +140,90 @@ test('nothing is pulled before the renderer holds a stamped snapshot', async () 
   assert.equal(loader.loaded(), false);
 });
 
-test('a hidden list is only marked stale, and pulled once it shows again', async () => {
+test('leaving the list keeps a quick return warm until another snapshot arrives', async () => {
+  for (const delta of [false, true]) {
+    const { applyStatsDelta, buildStatsDelta, fingerprintStats } = require('../../src/shared/statsDelta');
+    const { loader, calls, setNeeded, adopt } = harness();
+    const rows = { 'claude:a': { totalTokens: 9 } };
+    loader.ensure();
+    await settle();
+    calls[0].resolve(rows);
+    await settle();
+    const previous = loader.attach(stats());
+    setNeeded(false);
+    loader.ensure();
+    assert.equal(loader.attach(stats()).periods.allTime.sessions, rows);
+    setNeeded(true);
+    loader.ensure();
+    await settle();
+    assert.equal(calls.length, 1, 'same snapshot stays warm');
+
+    setNeeded(false);
+    const next = stats({ id: 2, source: 0 });
+    const incoming = delta
+      ? applyStatsDelta(previous, buildStatsDelta(fingerprintStats(stats()), next).delta)
+      : next;
+    if (delta) assert.equal(incoming.periods.allTime.sessions, rows, 'a delta inherits the last map');
+    adopt(next.snapshot);
+    const idle = loader.attach(incoming);
+    loader.ensure();
+    await settle();
+    assert.equal(loader.loaded(), false);
+    assert.equal(calls.length, 1);
+    assert.equal(Object.hasOwn(idle.periods.allTime, 'sessions'), false);
+    assert.equal(idle.periods.allTime.totalTokens, 9);
+    assert.equal(idle.periods.today, incoming.periods.today);
+    assert.equal(previous.periods.allTime.sessions, rows, 'the previous snapshot stays immutable');
+    setNeeded(true);
+    loader.ensure();
+    await settle();
+    assert.deepEqual(calls.map(c => c.id), [1, 2]);
+    calls[1].resolve({ fresh: {} });
+    await settle();
+    assert.deepEqual(loader.attach(idle).periods.allTime.sessions, { fresh: {} });
+  }
+});
+
+test('a late pull cannot repopulate an inactive view after a newer snapshot', async () => {
+  const { loader, calls, loaded, setNeeded, adopt } = harness();
+  loader.ensure();
+  await settle();
+  setNeeded(false);
+  adopt({ id: 2, source: 0 });
+  loader.ensure();
+  calls[0].resolve({ old: {} });
+  await settle();
+  assert.equal(loaded.length, 0);
+  assert.equal(loader.loaded(), false);
+  assert.equal(calls.length, 1);
+  setNeeded(true);
+  loader.ensure();
+  await settle();
+  assert.equal(calls[1].id, 2);
+  calls[1].resolve({});
+  await settle();
+});
+
+test('an active view keeps the last list through a refresh failure', async () => {
+  const { loader, calls, adopt } = harness();
+  loader.ensure();
+  await settle();
+  const rows = { previous: {} };
+  calls[0].resolve(rows);
+  await settle();
+  const next = stats({ id: 2, source: 0 });
+  adopt(next.snapshot);
+  assert.equal(loader.attach(next).periods.allTime.sessions, rows);
+  loader.ensure();
+  await settle();
+  calls[1].resolve(null);
+  await settle();
+  assert.equal(loader.loaded(), true);
+  assert.equal(loader.current(), false);
+  assert.equal(loader.attach(next).periods.allTime.sessions, rows);
+});
+
+test('an inactive list pulls again only when it is needed', async () => {
   const { loader, calls, setNeeded } = harness();
   loader.ensure();
   await settle();
@@ -190,8 +273,11 @@ test('the renderer attaches the pulled list to every stats it adopts and pulls f
   assert.match(app, /fetchSessions: \(snapshotId\) => window\.tokenMonitor\.getAllTimeSessions\(snapshotId\),\s*currentSnapshot: \(\) => state\.stats\?\.snapshot,/);
   assert.equal((app.match(/allTimeSessions\.invalidate\(\);\s*state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(/g) || []).length, 2, 'push and refresh');
   assert.doesNotMatch(app, /state\.stats = (payload\.data\.stats|nextStats);/);
-  assert.match(app, /function render\(\) \{[\s\S]*?if \(!state\.stats\) return;\s*allTimeSessions\.ensure\(\);/);
-  assert.match(app, /allTimeSessions\.ensure\(\);\s*renderSessionUsageArchiveStatus\(\);/, 'Settings pulls for the archived count');
+  assert.match(app, /function render\([^)]*\) \{\s*renderAppContent\(/);
+  assert.match(app, /function renderAppContent\([^)]*\) \{[\s\S]*?if \(!state\.stats\) \{\s*renderStatsPending\(\);\s*return;\s*\}\s*allTimeSessions\.ensure\(\);/);
+  const neededBody = app.slice(app.indexOf('function allTimeSessionsNeeded()'), app.indexOf('const allTimeSessions ='));
+  assert.doesNotMatch(neededBody, /isSettingsPanelOpen|isSettingsSurfaceVisible/, 'an open Settings panel does not pull the list');
+  assert.doesNotMatch(app, /allTimeSessions\.ensure\(\);\s*renderSessionUsageArchiveStatus\(\);/);
 });
 
 test('a title-bearing pull that lands after titles are hidden is projected using the current policy', async () => {
@@ -242,4 +328,170 @@ test('re-enabling re-pulls a titleless list for the same snapshot', async () => 
   calls[1].resolve({ 'codex:s': { title: 'Recovered title', totalTokens: 9 } });
   await settle();
   assert.equal(loaded[1].periods.allTime.sessions['codex:s'].title, 'Recovered title');
+});
+
+// Settings shows only a count of this machine's archived sessions. Pulling the
+// whole all-time list for it on every push while the panel was open cloned
+// megabytes per push and stalled scrolling there, so main counts it instead.
+function archivedCountHarness({ visible = true } = {}) {
+  const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
+  const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
+  const source = app.slice(app.indexOf('const archivedSessionCountState ='), app.indexOf('const HUB_DRAFT_FIELDS'));
+  const requests = [];
+  const env = {
+    state: { settings: {}, stats: { snapshot: { id: 1, source: 0 } } },
+    els: { sessionUsageArchiveStatus: { textContent: '' } },
+    visible,
+    t: (key, values) => (values ? `${key}:${values.count}` : key),
+    console: { log() {} },
+    window: { tokenMonitor: { getArchivedSessionCount: () => new Promise((resolve, reject) => requests.push({ id: env.state.stats.snapshot.id, resolve, reject })) } }
+  };
+  const api = Function('env', `const { state, els, t, console, window } = env;
+    const isSettingsSurfaceVisible = () => env.visible;
+    ${source}; return { renderSessionUsageArchiveStatus, archivedSessionCountCleared };`)(env);
+  return { ...api, env, requests };
+}
+
+test('Settings asks main for the archived count once per snapshot', async () => {
+  const h = archivedCountHarness();
+  h.renderSessionUsageArchiveStatus();
+  h.renderSessionUsageArchiveStatus();
+  await settle();
+  assert.deepEqual(h.requests.map(r => r.id), [1], 'one request per snapshot, not per render');
+  assert.equal(h.env.els.sessionUsageArchiveStatus.textContent, '');
+
+  h.env.state.stats = { snapshot: { id: 2, source: 0 } };
+  h.renderSessionUsageArchiveStatus();
+  await settle();
+  assert.equal(h.requests.length, 1, 'a newer snapshot waits for the request in flight');
+  h.requests[0].resolve(3);
+  await settle();
+  assert.equal(h.env.els.sessionUsageArchiveStatus.textContent, 'settings.collection.sessionArchiveActiveCount:3');
+  assert.deepEqual(h.requests.map(r => r.id), [1, 2], 'then asks again for the snapshot now shown');
+
+  h.requests[1].reject(new Error('gone'));
+  await settle();
+  h.renderSessionUsageArchiveStatus();
+  await settle();
+  assert.equal(h.requests.length, 2, 'a failed count waits for the next stats');
+  assert.equal(h.env.els.sessionUsageArchiveStatus.textContent, 'settings.collection.sessionArchiveActiveCount:3');
+
+  h.env.state.stats = { snapshot: { id: 3, source: 0 } };
+  h.renderSessionUsageArchiveStatus();
+  await settle();
+  h.requests[2].resolve(0);
+  await settle();
+  assert.equal(h.env.els.sessionUsageArchiveStatus.textContent, 'settings.collection.sessionArchiveEmpty');
+
+  h.env.state.stats = { snapshot: { id: 4, source: 0 } };
+  h.renderSessionUsageArchiveStatus();
+  await settle();
+  h.requests[3].resolve(null);
+  await settle();
+  assert.equal(h.env.els.sessionUsageArchiveStatus.textContent, '', 'no local count blanks the previous one');
+});
+
+test('a successful Clear shows zero and drops a count asked for before it', async () => {
+  const h = archivedCountHarness();
+  h.renderSessionUsageArchiveStatus();
+  await settle();
+  h.requests[0].resolve(5);
+  await settle();
+  h.env.state.stats = { snapshot: { id: 2, source: 0 } };
+  h.renderSessionUsageArchiveStatus();
+  await settle();
+  h.archivedSessionCountCleared();
+  assert.equal(h.env.els.sessionUsageArchiveStatus.textContent, 'settings.collection.sessionArchiveEmpty');
+  h.requests[1].resolve(5);
+  await settle();
+  assert.equal(h.env.els.sessionUsageArchiveStatus.textContent, 'settings.collection.sessionArchiveEmpty', 'the pre-clear count is dropped');
+});
+
+test('a hidden Settings panel does not ask for the archived count', async () => {
+  const h = archivedCountHarness({ visible: false });
+  h.renderSessionUsageArchiveStatus();
+  await settle();
+  assert.equal(h.requests.length, 0);
+});
+
+test('main answers the archived count from the local record, not a composed snapshot', () => {
+  const electronDir = path.join(__dirname, '..', '..', 'src', 'electron');
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(electronDir, 'preload.js'), 'utf8');
+  assert.match(preload, /getArchivedSessionCount: \(\) => ipcRenderer\.invoke\('stats:archivedSessionCount'\)/);
+  assert.match(main, /createLocalArchivedSessionCounter\(\(\) => lastCollectedDevice \|\| anchorSeedDevice\)/);
+  assert.match(main, /ipcMain\.handle\('stats:archivedSessionCount', \(\) => localArchivedSessionCount\(\)\)/);
+  assert.match(fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8'), /clearSessionUsageArchive\(\);[\s\S]{0,300}archivedSessionCountCleared\(\);\s*await refreshStats\(\);/);
+  assert.match(main, /sessionUsageArchiveStore\.clear\(\);[\s\S]{0,120}localArchivedSessionCount\.archiveCleared\(\);\s*return \{ ok: true \};/);
+});
+
+test('a later explicit ensure retries a failed snapshot without an immediate loop', async () => {
+  let calls = 0;
+  const current = { id: 1, source: 1 };
+  const loader = createAllTimeSessionsLoader({
+    currentSnapshot: () => current,
+    needed: () => true,
+    onLoaded() {},
+    fetchSessions: async () => {
+      if (++calls === 1) throw new Error('temporary failure');
+      return {};
+    }
+  });
+  loader.ensure();
+  await new Promise(setImmediate);
+  assert.equal(calls, 1);
+  assert.equal(loader.current(), false);
+  loader.ensure();
+  await new Promise(setImmediate);
+  assert.equal(calls, 2);
+  assert.equal(loader.current(), true);
+});
+
+test('a first pull shows loading, repaints once on failure and retries when the view reopens', async () => {
+  let needed = true;
+  let attempts = 0;
+  let fallbacks = 0;
+  const loader = createAllTimeSessionsLoader({
+    currentSnapshot: () => ({ id: 1, source: 0 }),
+    needed: () => needed,
+    fetchSessions: async () => ++attempts === 1 ? null : { recovered: {} },
+    onLoaded() {},
+    onUnavailable() {
+      fallbacks++;
+      assert.equal(loader.loading(), false);
+      loader.ensure();
+    }
+  });
+  loader.ensure();
+  assert.equal(loader.loading(), true);
+  await settle();
+  loader.ensure();
+  await settle();
+  assert.equal(attempts, 1);
+  assert.equal(fallbacks, 1);
+  needed = false;
+  loader.ensure();
+  needed = true;
+  loader.ensure();
+  await settle();
+  assert.equal(attempts, 2);
+  assert.equal(loader.current(), true);
+  loader.invalidate();
+  loader.ensure();
+  assert.equal(loader.loading(), false, 'refreshes keep the previous list visible');
+  await settle();
+});
+
+test('switching source releases the previous list even while the view is hidden', async () => {
+  const { loader, calls, setNeeded, adopt } = harness();
+  loader.ensure();
+  await settle();
+  calls[0].resolve({ previous: {} });
+  await settle();
+  assert.ok(loader.attach(stats()).periods.allTime.sessions);
+  setNeeded(false);
+  adopt({ id: 2, source: 1 });
+  loader.ensure();
+  assert.equal(loader.attach(stats()).periods.allTime.sessions, undefined);
+  assert.equal(calls.length, 1);
 });

@@ -1,5 +1,7 @@
 'use strict';
 
+const { accountSlotJobs } = require('./accountSlotFetcher');
+const { mergedOwnerAccounts } = require('./ownerAccountSlots');
 const { LIMIT_PROVIDER_IDS } = require('./providers');
 const { LIMIT_PROVIDER_FETCHERS, limitProviderEntry } = require('./registry');
 const {
@@ -140,6 +142,10 @@ function providerPhysicalBoundMs(provider, options = {}, deps = {}) {
     ? configured
     : DEFAULT_PROVIDER_PHYSICAL_BOUND_MS;
   let jobs = 1;
+  if (provider === 'claude') {
+    jobs = claudeLimits.normalizeClaudeManagedAccounts(mergedOwnerAccounts(options, 'claude', options.claudeManagedAccounts || [])).filter((account) => account.enabled).length
+      + (claudeWebCookie(deps.env || process.env, options) ? 1 : 0) + 1;
+  }
   if (provider === 'codex') {
     const managed = normalizeCodexManagedAccounts(options.codexManagedAccounts || deps.codexManagedAccounts);
     jobs = options.limitRefreshScope?.provider === 'codex' && [
@@ -156,6 +162,8 @@ function providerPhysicalBoundMs(provider, options = {}, deps = {}) {
       ? 1
       : Math.max(1, managed.length + 1);
   }
+  const entry = limitProviderEntry(provider);
+  if (entry?.accountSlots && provider !== 'claude') jobs = accountSlotJobs(entry, options, deps);
   return base * jobs;
 }
 
@@ -163,11 +171,20 @@ function createProbeFetch(fetchFn, context = {}, deps = {}) {
   return async (url, init = {}) => {
     const signals = [context.signal, init.signal].filter(Boolean);
     const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-    const response = await fetchFn(url, {
-      ...init,
-      ...(signal ? { signal } : {})
-    });
+    let response;
+    try {
+      response = await fetchFn(url, {
+        ...init,
+        ...(signal ? { signal } : {})
+      });
+    } catch (error) {
+      // Observed here because a provider often rethrows its own error without
+      // the transport cause; the diagnostic report keeps only network codes.
+      context.onTransportError?.(error);
+      throw error;
+    }
     if (Number(response?.status) >= 400) {
+      context.onHttpStatus?.(Number(response.status));
       const retryAfterMs = parseRetryAfterHeader(
         response?.headers?.get?.('retry-after'),
         (deps.now || Date.now)()
@@ -195,10 +212,20 @@ async function probeLimitProvider(provider, options = {}, context = {}, deps = {
     const result = await fetcher(options, {
       ...deps,
       fetch: createProbeFetch(resolveProviderFetch(provider, deps), { ...context, signal }, deps),
-      signal
+      signal,
+      // Diagnostic-only: a provider that turns a caught failure into a row
+      // (one account of several, a fallback source) reports the cause here.
+      ...(context.onFailure ? { noteLimitFailure: context.onFailure } : {})
     });
-    return (Array.isArray(result) ? result : [result]).filter(Boolean);
+    const entry = limitProviderEntry(provider);
+    const products = [...new Set((entry?.sources || []).flatMap(source => source.products))];
+    return (Array.isArray(result) ? result : [result]).filter(Boolean).map(row => ({
+      ...row,
+      ...(Array.isArray(row.windows) ? { windows: row.windows.map(window => ({ ...window,
+        ...(!window.productId && products.length === 1 ? { productId: products[0] } : {}) })) } : {})
+    }));
   } catch (error) {
+    context.onFailure?.(error);
     return [statusProvider(provider, providerStatusFromError(error), nowIso(nowMs))];
   }
 }
@@ -323,6 +350,7 @@ module.exports = {
   devinBearerToken,
   fetchDevinLimits,
   traeAccessToken: traeLimits.traeAccessToken,
+  traeCookie: traeLimits.traeCookie,
   traeDeviceId: traeLimits.traeDeviceId,
   fetchTraeLimits: traeLimits.fetchTraeLimits,
   fetchWorkbuddyLimits: workbuddyLimits.fetchWorkbuddyLimits,

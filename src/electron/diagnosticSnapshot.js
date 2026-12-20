@@ -26,7 +26,11 @@ function selectLocalDeviceRecord(options = {}) {
     .find((device) => device?.deviceId === deviceId) || null;
   const displayHubRecord = (Array.isArray(options.latestStats?.devices) ? options.latestStats.devices : [])
     .find((device) => device?.deviceId === deviceId) || null;
-  if (options.externalAgentActive === true && options.hubMode !== 'icloud') return rawHubRecord;
+
+  const forClientArchive = options.forClientArchive === true;
+  // The widget owns this device's collection here. Hub and display summaries
+  // can omit session IDs needed to reconcile the client and session archives.
+  if (forClientArchive && options.lastCollectedDevice?.deviceId === deviceId) return options.lastCollectedDevice;
 
   const candidates = [options.lastCollectedDevice, options.localDevice, displayHubRecord, rawHubRecord]
     .filter((device) => device?.deviceId === deviceId);
@@ -110,9 +114,7 @@ function diagnosticTokscaleInfo(getTokscaleStatus) {
 
 function createDiagnosticSnapshotBuilder(options = {}) {
   const getSettings = options.getSettings || (() => ({}));
-  const getMode = options.getMode || (() => 'idle');
   const getEffectiveHubConfig = options.getEffectiveHubConfig || (() => ({ url: null }));
-  const getExternalAgentActive = options.getExternalAgentActive || (() => false);
   const getDeviceRuntime = options.getDeviceRuntime || (() => null);
   const getEmbeddedHub = options.getEmbeddedHub || (() => null);
   const getIcloudSync = options.getIcloudSync || (() => null);
@@ -131,7 +133,6 @@ function createDiagnosticSnapshotBuilder(options = {}) {
   const getArchiveState = options.getArchiveState || (() => ({}));
   const getAppVersion = options.getAppVersion || (() => 'unknown');
   const getDefaultDeviceId = options.getDefaultDeviceId || (() => 'unknown');
-  const canRefreshUsageRuntime = options.canRefreshUsageRuntime || (() => false);
   const getAppState = options.getAppState || (() => ({ packaged: false, preferredLanguages: ['en'], locale: 'en' }));
   const getProcessVersions = options.getProcessVersions || (() => process.versions);
   const getPlatform = options.getPlatform || (() => process.platform);
@@ -144,28 +145,16 @@ function createDiagnosticSnapshotBuilder(options = {}) {
     const settings = getSettings() || {};
     const hubMode = settings.hubMode || 'local';
     const { url: hubUrl } = getEffectiveHubConfig() || {};
-    const externalAgentActive = Boolean(getExternalAgentActive());
     const runtimeHandle = getDeviceRuntime();
     const icloud = getIcloudSync() || null;
     const icloudWidgetProducerActive = hubMode === 'icloud' && Boolean(runtimeHandle && icloud);
     const runtimeDiagnostics = runtimeHandle?.getDiagnostics?.() || {};
     const usageDiagnostics = runtimeDiagnostics.usage || null;
     const limitsDiagnostics = runtimeDiagnostics.limits || null;
-    const usageOwner = icloudWidgetProducerActive
-      ? 'electron-widget'
-      : externalAgentActive
-        ? 'external-agent'
-        : usageDiagnostics && canRefreshUsageRuntime(getMode(), () => false)
-          ? 'electron-widget'
-          : 'none';
+    const usageAvailable = icloudWidgetProducerActive || Boolean(usageDiagnostics);
+    const usageOwner = usageAvailable ? 'electron-widget' : 'none';
     const limitsOwner = limitsDiagnostics ? 'electron-widget' : 'none';
-    const usageCompleteness = icloudWidgetProducerActive
-      ? 'full'
-      : externalAgentActive
-        ? 'partial-external-owner'
-        : usageDiagnostics
-          ? 'full'
-          : 'partial-no-runtime';
+    const usageCompleteness = usageAvailable ? 'full' : 'partial-no-runtime';
     const limitsCompleteness = limitsDiagnostics ? 'full' : 'partial-no-runtime';
     let hubKind = 'none';
     let hubSoftwareVersion = 'not-applicable';
@@ -230,7 +219,6 @@ function createDiagnosticSnapshotBuilder(options = {}) {
       hubStatsCacheAgeSeconds
     };
     return {
-      externalAgentActive,
       runtimeDiagnostics,
       usageDiagnostics,
       limitsDiagnostics,
@@ -246,7 +234,6 @@ function createDiagnosticSnapshotBuilder(options = {}) {
         hubMode,
         hubTarget: hubRuntime.hubTarget,
         hubTransport: hubRuntime.hubTransport,
-        externalAgentAlive: externalAgentActive,
         icloudWidgetProducerActive,
         usageOwner,
         limitsOwner,
@@ -269,9 +256,7 @@ function createDiagnosticSnapshotBuilder(options = {}) {
       || clientsCsvForSetting(settings.clients).split(',').filter(Boolean);
     const clientDevice = localRecord || { trackedClients };
     const clients = projectClientHealth(localRecord?.clientHealth || null, clientDevice);
-    const usageObservationAt = runtime.usageOwner === 'external-agent'
-      ? localRecord?.receivedAt || localRecord?.updatedAt || clients.observedAt
-      : runtime.usageDiagnostics?.lastTickSuccessAt || clients.observedAt;
+    const usageObservationAt = runtime.usageDiagnostics?.lastTickSuccessAt || clients.observedAt;
     const syncIntervalMs = Number(localRecord?.syncUploadIntervalMs);
     const usageStaleAfterMs = Math.max(10 * 60 * 1000, Number.isFinite(syncIntervalMs) ? syncIntervalMs * 2 : 0);
     const localRecordAgeSeconds = diagnosticAgeSeconds(localRecord?.receivedAt || localRecord?.updatedAt, nowMs);

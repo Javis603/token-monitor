@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeAppearancePatch } = require('../../src/electron/settings/appearance.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
@@ -85,14 +87,13 @@ test('compact total is an opt-in appearance preference', () => {
   assert.match(css, /\.total-number-row\s*\{[^}]*display:\s*flex/s);
   assert.match(css, /\.total-compact\s*\{[^}]*white-space:\s*nowrap/s);
   assert.match(css, /\.total-compact\s*\{[^}]*font-weight:\s*500/s);
-  assert.match(main, /showCompactTotalTokens:\s*false/);
-  assert.match(main, /compactTokenUnits:\s*'western'/);
-  assert.match(main, /showCompactTotalTokens:\s*parseBoolean\(patch\.showCompactTotalTokens \?\? settings\.showCompactTotalTokens, false\)/);
-  assert.match(main, /compactTokenUnits:\s*normalizeCompactTokenUnits\(patch\.compactTokenUnits \?\? settings\.compactTokenUnits\)/);
-  assert.match(main, /require\('\.\.\/shared\/compactTokens'\)/);
+  assert.equal(desktopSettings().showCompactTotalTokens, false);
+  assert.equal(desktopSettings().compactTokenUnits, 'western');
+  const edited = normalizeAppearancePatch({ showCompactTotalTokens: 'on', compactTokenUnits: 'localized' }, desktopSettings());
+  assert.equal(edited.showCompactTotalTokens, true);
+  assert.equal(edited.compactTokenUnits, 'localized');
   assert.match(main, /function compactTokenDisplayOptions\(\)[\s\S]*?locale: trayMenuLocale\(\)/);
   assert.match(main, /function updateDiscordRpcDisplay\(stats\)[\s\S]*?compactTokenDisplayOptions\(\)/);
-  assert.match(main, /function settingsForRenderer\(\)[\s\S]*?locale: trayMenuLocale\(\)/);
   assert.match(app, /showCompactTotalTokensInput: document\.getElementById\('showCompactTotalTokensInput'\)/);
   assert.match(app, /compactTokenUnitsInput: document\.getElementById\('compactTokenUnitsInput'\)/);
   assert.match(app, /showCompactTotalTokens: false/);
@@ -146,7 +147,7 @@ test('compact total stays visible through the count-up, with the font pre-locked
 
 test('unit changes made during the count-up are applied when the animation settles', () => {
   const start = app.indexOf('function easeOutQuart(');
-  const end = app.indexOf('const rowNumberAnimations', start);
+  const end = app.indexOf('const rowBarAnimations', start);
   assert.notEqual(start, -1);
   assert.notEqual(end, -1);
 

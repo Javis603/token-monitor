@@ -49,6 +49,10 @@ class FakeNode {
       this.children.push(child);
     }
   }
+  prepend(...children) {
+    for (const child of children) child.parentNode = this;
+    this.children.unshift(...children);
+  }
 
   replaceChildren(...children) {
     this.children = [];
@@ -107,6 +111,7 @@ function createHarness() {
   const document = {
     createElement: (tagName) => {
       const node = new FakeNode(tagName);
+      node.ownerDocument = document;
       createdNodes.push(node);
       return node;
     },
@@ -129,8 +134,9 @@ function createHarness() {
   const context = {
     document,
     state: { mode: 'sync', settings: { showToolIcons: false, hubMode: 'client' } },
-    els: { syncPanelCount: {}, syncPanelOpenDevices: {} },
+    els: { syncPanelCount: {} },
     syncDevicePanelApi: require('../../src/electron/renderer/syncDevicePanel'),
+    deviceIconsApi: require('../../src/electron/renderer/deviceIcons'),
     currentLocale: () => 'en',
     availableBreakdownIds: () => ['device'],
     osIconFor: () => '',
@@ -141,6 +147,10 @@ function createHarness() {
     clientsWithIcon: new Set(),
     formatNumber: (value) => String(value),
     formatCompact: (value) => String(value),
+    formatDetailTokens: (value) => String(value),
+    isDetailCompactEnabled: () => false,
+    detailTokenDisplaySignature: () => '0:0:western:en',
+    decorateDetailTokenElement() {},
     t: (key) => ({
       'devices.remove': 'Delete',
       'devices.removeConfirm': 'Confirm removal'

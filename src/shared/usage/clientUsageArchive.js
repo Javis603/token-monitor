@@ -1,18 +1,19 @@
 'use strict';
 
-const { PERIODS, normalizeClientName, normalizePeriod } = require('../usage');
+const { PERIODS, isPeriodExpired, normalizeClientName, normalizePeriod } = require('../usage');
 const { normalizeTokscaleModelNameForClient } = require('../history');
 const {
   CLIENT_IDENTITY_GENERATION, CLIENT_IDENTITY_SPLITS, isPreSplitEntry
 } = require('../clientIdentitySplits');
 const {
+  archivedSessionInput,
   cloneJson,
+  cloneSummaryWithSharedSessions,
   hasSummaryPeriod,
   localDay,
   localMonth,
   numberValue,
   periodFor,
-  targetPeriod,
   toDate
 } = require('../archiveHelpers');
 
@@ -139,7 +140,15 @@ function captureArchivedClientUsage(existingArchive, deviceRecord, clients, capt
     const periods = {};
     let includesUsage = false;
     for (const periodName of PERIODS) {
-      const usage = clientUsageFromPeriod(periodFor(deviceRecord, periodName), client, ledgerKeys);
+      // A record from before midnight (a cold-start seed, a device that last
+      // reported yesterday) still carries that day's Today. The entry is dated
+      // at capture, so that window would be counted again as today's. Only a
+      // record's own local windows can say so; the UTC fallback cannot.
+      const ended = Boolean(deviceRecord.periodWindows?.[periodName]?.endsAt)
+        && isPeriodExpired(deviceRecord, periodName, captureDate.getTime());
+      const usage = ended
+        ? clientUsageFromPeriod(null, client, ledgerKeys)
+        : clientUsageFromPeriod(periodFor(deviceRecord, periodName), client, ledgerKeys);
       periods[periodName] = usage;
       includesUsage = includesUsage || hasUsage(usage);
     }
@@ -248,7 +257,7 @@ function mergeResidueIntoPeriod(oldPeriod, newPeriod) {
   };
 }
 
-function addClientUsage(period, client, usage) {
+function addClientUsage(period, client, usage, shareSessions = false) {
   const tokens = Math.max(0, Math.round(numberValue(usage?.totalTokens)));
   const cost = numberValue(usage?.costUsd);
   const beforeComponents = {
@@ -275,15 +284,31 @@ function addClientUsage(period, client, usage) {
     if (!period.clientModelCosts[client]) period.clientModelCosts[client] = {};
     period.clientModelCosts[client][model] = (period.clientModelCosts[client][model] || 0) + numberValue(modelCost);
   }
-  const normalizedSessions = normalizePeriod({ sessions: usage?.sessions }).sessions;
-  for (const [key, session] of Object.entries(normalizedSessions)) {
-    period.sessions[key] = session;
+  let inputTokens = 0;
+  const modelInputs = Object.create(null);
+  for (const [key, session] of Object.entries(usage?.sessions || {})) {
+    period.sessions[key] = shareSessions ? session : cloneJson(session);
     addSessionBreakdown(period, client, session);
+    const input = archivedSessionInput(session);
+    inputTokens += input;
+    // Session input is attributable to a model only with a single model bucket.
+    const models = Object.entries(session.models || {}).filter(([, count]) => numberValue(count) > 0);
+    if (models.length === 1) {
+      const [model, count] = models[0];
+      const remaining = Math.max(0, numberValue(count) - numberValue(session.cacheReadTokens)
+        - numberValue(session.cacheWriteTokens) - numberValue(session.outputTokens));
+      modelInputs[model] = (modelInputs[model] || 0) + Math.min(input, remaining);
+    } else if (session.modelTokenComponents) {
+      for (const [model, row] of Object.entries(session.modelTokenComponents)) {
+        modelInputs[model] = (modelInputs[model] || 0) + row.inputTokens;
+      }
+    }
   }
   const known = Math.min(tokens,
     period.cacheReadTokens - beforeComponents.cacheRead
     + period.cacheWriteTokens - beforeComponents.cacheWrite
-    + period.outputTokens - beforeComponents.output);
+    + period.outputTokens - beforeComponents.output
+    + inputTokens);
   const unclassified = Math.max(0, tokens - known);
   if (unclassified > 0) {
     period.unclassifiedTokens += unclassified;
@@ -295,7 +320,8 @@ function addClientUsage(period, client, usage) {
     const modelKnown = Math.min(Math.max(0, Math.round(numberValue(modelTokens))),
       numberValue(period.modelCacheReads?.[model]) - numberValue(before.cacheRead)
       + numberValue(period.modelCacheWrites?.[model]) - numberValue(before.cacheWrite)
-      + numberValue(period.modelOutputs?.[model]) - numberValue(before.output));
+      + numberValue(period.modelOutputs?.[model]) - numberValue(before.output)
+      + numberValue(modelInputs[model]));
     const modelUnclassified = Math.max(0, Math.round(numberValue(modelTokens)) - modelKnown);
     if (modelUnclassified > 0) {
       period.modelUnclassifiedTokens[model] = (period.modelUnclassifiedTokens[model] || 0) + modelUnclassified;
@@ -312,7 +338,7 @@ function addSessionBreakdown(period, client, session) {
   const cacheRead = Math.max(0, Math.round(numberValue(session?.cacheReadTokens)));
   const cacheWrite = Math.max(0, Math.round(numberValue(session?.cacheWriteTokens)));
   const output = Math.max(0, Math.round(numberValue(session?.outputTokens)));
-  if (cacheRead === 0 && cacheWrite === 0 && output === 0) return;
+  if (cacheRead === 0 && cacheWrite === 0 && output === 0 && !session.modelTokenComponents) return;
 
   if (cacheRead > 0) period.clientCacheReads[client] = (period.clientCacheReads[client] || 0) + cacheRead;
   if (cacheWrite > 0) period.clientCacheWrites[client] = (period.clientCacheWrites[client] || 0) + cacheWrite;
@@ -326,21 +352,21 @@ function addSessionBreakdown(period, client, session) {
     .filter(([, tokens]) => tokens > 0);
   const totalModelTokens = modelTokens.reduce((sum, [, tokens]) => sum + tokens, 0);
   if (totalModelTokens === 0) return;
-  // Session-level components have no client×model provenance. They are exact
-  // only when the session has one model; a multi-model split would be a guess.
-  if (modelTokens.length > 1) return;
-  const [[model, tokens]] = modelTokens;
-  const cr = Math.min(tokens, cacheRead);
-  const cw = Math.min(tokens - cr, cacheWrite);
-  const ou = Math.min(tokens - cr - cw, output);
-  if (cr > 0) period.modelCacheReads[model] = (period.modelCacheReads[model] || 0) + cr;
-  if (cw > 0) period.modelCacheWrites[model] = (period.modelCacheWrites[model] || 0) + cw;
-  if (ou > 0) period.modelOutputs[model] = (period.modelOutputs[model] || 0) + ou;
+  for (const [model, tokens] of modelTokens) {
+    const observed = modelTokens.length === 1 ? null : session.modelTokenComponents?.[model];
+    if (!observed && modelTokens.length > 1) continue;
+    const cr = observed ? observed.cacheReadTokens : Math.min(tokens, cacheRead);
+    const cw = observed ? observed.cacheWriteTokens : Math.min(tokens - cr, cacheWrite);
+    const ou = observed ? observed.outputTokens : Math.min(tokens - cr - cw, output);
+    if (cr > 0) period.modelCacheReads[model] = (period.modelCacheReads[model] || 0) + cr;
+    if (cw > 0) period.modelCacheWrites[model] = (period.modelCacheWrites[model] || 0) + cw;
+    if (ou > 0) period.modelOutputs[model] = (period.modelOutputs[model] || 0) + ou;
+  }
 }
 
-function shouldApplyPeriod(periodName, entry, now) {
-  if (periodName === 'today') return entry.day === localDay(now);
-  if (periodName === 'month') return entry.month === localMonth(now);
+function shouldApplyPeriod(periodName, entry, getTodayKey, getMonthKey) {
+  if (periodName === 'today') return entry.day === getTodayKey();
+  if (periodName === 'month') return entry.month === getMonthKey();
   return periodName === 'allTime';
 }
 
@@ -366,6 +392,49 @@ function mergedSnapshotFor(client, entry) {
   return null;
 }
 
+function normalizePeriodAggregates(period) {
+  const sessions = period?.sessions;
+  const normalized = normalizePeriod({ ...period, sessions: {} });
+  normalized.sessions = sessions && typeof sessions === 'object' ? sessions : {};
+  return normalized;
+}
+
+function indexSessions(index, sessions) {
+  if (!sessions || typeof sessions !== 'object') return index;
+  for (const key in sessions) {
+    if (!Object.hasOwn(sessions, key)) continue;
+    const session = sessions[key];
+    if (session?.client) index.rawClients.add(session.client);
+    const separator = key.indexOf(':');
+    const rawClient = session?.client || (separator >= 0 ? key.slice(0, separator) : '');
+    let client = index.normalizedClients.get(rawClient);
+    if (client === undefined) {
+      client = normalizeClientId(rawClient);
+      index.normalizedClients.set(rawClient, client);
+    }
+    const sessionId = sessionIdFromKey(key, session);
+    if (!sessionId) continue;
+    let ids = index.sessionIdsByClient.get(client);
+    if (!ids) {
+      ids = new Set();
+      index.sessionIdsByClient.set(client, ids);
+    }
+    ids.add(sessionId);
+  }
+  return index;
+}
+
+// Only the pair's own sessions can overlap the snapshot; matching on bare
+// session ids across unrelated clients would erase usage the snapshot never held.
+function liveSessionIdsForPair(index, splitDef) {
+  const mergedIds = index.sessionIdsByClient.get(splitDef.merged);
+  if (splitDef.merged === splitDef.split) return mergedIds;
+  const splitIds = index.sessionIdsByClient.get(splitDef.split);
+  if (!mergedIds?.size) return splitIds;
+  if (!splitIds?.size) return mergedIds;
+  return new Set([...mergedIds, ...splitIds]);
+}
+
 // Drop the archived sessions the live scan is now reporting, and keep the rest.
 //
 // A merged-window snapshot cannot be divided into "this much was Pi, this much was
@@ -377,20 +446,8 @@ function mergedSnapshotFor(client, entry) {
 // the overlap and leaves the residue with the merged id, which is the only owner
 // that data actually has. A live session that has since grown past its archived
 // size still removes only its own archived contribution, so the growth survives.
-function netOutLiveUsage(usage, livePeriod, splitDef) {
+function netOutLiveUsage(usage, livePeriod, splitDef, liveSessionIds) {
   const archivedSessions = Object.entries(usage?.sessions || {});
-  const liveSessionIds = new Set();
-  // Only the pair's own sessions can overlap the snapshot. Matching on the bare
-  // session id against every client in the period would let an unrelated client
-  // that happens to mint the same id erase archived usage it never contained.
-  const pairIds = new Set([splitDef.merged, splitDef.split]);
-  for (const [key, session] of Object.entries(livePeriod?.sessions || {})) {
-    const separator = key.indexOf(':');
-    const client = normalizeClientId(session?.client || (separator >= 0 ? key.slice(0, separator) : ''));
-    if (!pairIds.has(client)) continue;
-    const sessionId = sessionIdFromKey(key, session);
-    if (sessionId) liveSessionIds.add(sessionId);
-  }
 
   // Without session detail on either side there is no identity to match on, so
   // fall back to subtracting the live total. That is exact at the moment of the
@@ -399,7 +456,7 @@ function netOutLiveUsage(usage, livePeriod, splitDef) {
   // disappearing, and a figure that is too low is a smaller error than one that
   // counts the same tokens twice. Real captures carry session detail for every
   // period, so this path is a guard rather than the normal route.
-  if (archivedSessions.length === 0 || liveSessionIds.size === 0) {
+  if (archivedSessions.length === 0 || !liveSessionIds?.size) {
     let liveTokens = 0;
     let liveCost = 0;
     const models = { ...(usage?.models || {}) };
@@ -436,9 +493,11 @@ function netOutLiveUsage(usage, livePeriod, splitDef) {
   const modelCosts = { ...(usage?.modelCosts || {}) };
   let removedTokens = 0;
   let removedCost = 0;
+  let matchedSession = false;
   for (const [key, session] of archivedSessions) {
     const sessionId = sessionIdFromKey(key, session);
     if (sessionId && liveSessionIds.has(sessionId)) {
+      matchedSession = true;
       removedTokens += Math.max(0, Math.round(numberValue(session?.totalTokens)));
       removedCost += numberValue(session?.costUsd);
       // Removing the session but not its model rows would leave the breakdown
@@ -458,7 +517,7 @@ function netOutLiveUsage(usage, livePeriod, splitDef) {
     }
     sessions[key] = session;
   }
-  if (removedTokens === 0 && removedCost === 0) return usage;
+  if (!matchedSession) return usage;
   return {
     ...usage,
     totalTokens: Math.max(0, Math.round(numberValue(usage?.totalTokens)) - removedTokens),
@@ -473,7 +532,55 @@ function applyArchivedClientUsage(summary, archive, options = {}) {
   const normalizedArchive = normalizeArchivedClientUsage(archive);
   const activeClients = clientSet(options.activeClients);
   const now = toDate(options.now);
-  const next = cloneJson(summary);
+  let todayKey = null;
+  let monthKey = null;
+  const getTodayKey = () => (todayKey ??= localDay(now));
+  const getMonthKey = () => (monthKey ??= localMonth(now));
+  const shareSessions = options.shareSessions === true;
+  const canonicalSummary = options.canonicalSummary === true;
+  const next = shareSessions ? cloneSummaryWithSharedSessions(summary, canonicalSummary) : cloneJson(summary);
+  const container = next.periods && typeof next.periods === 'object' ? next.periods : next;
+
+  // Keep per-client aggregate normalization exact without re-normalizing
+  // already-canonical session rows on every archived client.
+  const cachedPeriods = new Map();
+  const cachedSessionIndexes = new Map();
+  const dirtyAggregates = new Set();
+  const readPeriod = (periodName) => {
+    if (cachedPeriods.has(periodName)) {
+      let period = cachedPeriods.get(periodName);
+      if (dirtyAggregates.has(periodName)) {
+        period = normalizePeriodAggregates(period);
+        cachedPeriods.set(periodName, period);
+        dirtyAggregates.delete(periodName);
+      }
+      return period;
+    }
+    const raw = container[periodName];
+    const period = canonicalSummary && raw && typeof raw === 'object'
+      && Object.hasOwn(raw, 'projects') && !raw.sessionActivity
+      ? normalizePeriodAggregates(raw)
+      : normalizePeriod(raw);
+    cachedPeriods.set(periodName, period);
+    return period;
+  };
+  const writePeriod = (periodName) => {
+    const period = readPeriod(periodName);
+    container[periodName] = period;
+    return period;
+  };
+  const liveSessionsFor = (periodName, livePeriod) => {
+    let index = cachedSessionIndexes.get(periodName);
+    if (!index) {
+      index = indexSessions({
+        rawClients: new Set(),
+        sessionIdsByClient: new Map(),
+        normalizedClients: new Map()
+      }, livePeriod.sessions);
+      cachedSessionIndexes.set(periodName, index);
+    }
+    return index;
+  };
 
   // Merged snapshots replay after every ordinary entry. An archived split-id
   // entry and a merged snapshot can hold the same session under two ids, and
@@ -495,13 +602,24 @@ function applyArchivedClientUsage(summary, archive, options = {}) {
     if (activeClients.has(client) && !splitDef) continue;
     for (const periodName of PERIODS) {
       const usage = entry.periods?.[periodName];
-      if (!hasUsage(usage) || !shouldApplyPeriod(periodName, entry, now)) continue;
+      if (!hasUsage(usage) || !shouldApplyPeriod(periodName, entry, getTodayKey, getMonthKey)) continue;
       if (!hasSummaryPeriod(next, periodName)) continue;
-      const effective = splitDef
-        ? netOutLiveUsage(usage, periodFor(next, periodName), splitDef)
+      const livePeriod = readPeriod(periodName);
+      // Native observations (including explicit zero/lower corrections) win by
+      // identity even if the caller's tracked-client selection has changed.
+      // Aggregate-only legacy snapshots cannot prove overlap and stay retained.
+      const hasUsageSessions = Object.keys(usage.sessions || {}).length > 0;
+      const liveIndex = (splitDef || hasUsageSessions) ? liveSessionsFor(periodName, livePeriod) : null;
+      const pair = splitDef
+        || (hasUsageSessions && liveIndex.rawClients.has(client) ? { merged: client, split: client } : null);
+      const effective = pair
+        ? netOutLiveUsage(usage, livePeriod, pair, liveSessionIdsForPair(liveIndex, pair))
         : usage;
       if (!hasUsage(effective)) continue;
-      addClientUsage(targetPeriod(next, periodName), client, effective);
+      addClientUsage(writePeriod(periodName), client, effective, shareSessions);
+      dirtyAggregates.add(periodName);
+      const indexed = cachedSessionIndexes.get(periodName);
+      if (indexed) indexSessions(indexed, effective.sessions);
     }
   }
 

@@ -166,7 +166,9 @@ function runProcessText(command, args = [], options = {}) {
     };
     const timer = setTimeout(() => {
       stopChild();
-      finish(reject, errorWithStatus('unavailable', `${command} timed out`));
+      // Same `unavailable` status as any other failed probe; the code is what
+      // lets the diagnostic report name a process timeout.
+      finish(reject, requestTimeoutError(`${command} timed out`));
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
     child.stderr?.on('data', (chunk) => { stderr += chunk.toString(); });
@@ -185,9 +187,14 @@ async function fetchJson(url, headers, deps = {}, options = {}) {
   const fetchFn = deps.fetch || fetch;
   const timeoutMs = Number(deps.fetchTimeoutMs || 12000);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const signal = controller && deps.signal
+    ? AbortSignal.any([deps.signal, controller.signal])
+    : controller?.signal;
+  const timer = controller ? setTimeout(() => {
+    controller.abort(requestTimeoutError(`${url} timed out`));
+  }, timeoutMs) : null;
   try {
-    const response = await fetchFn(url, { headers, ...(controller ? { signal: controller.signal } : {}) });
+    const response = await fetchFn(url, { headers, ...(signal ? { signal } : {}) });
     if (typeof options.onResponse === 'function') await options.onResponse(response);
     if (!response.ok) {
       const sourceChallenge = response.status === 403
@@ -208,11 +215,19 @@ async function fetchJson(url, headers, deps = {}, options = {}) {
     }
     return await response.json();
   } catch (error) {
-    if (error?.name === 'AbortError') throw errorWithStatus('unavailable', `${url} timed out`);
+    if (error?.name === 'AbortError' && signal?.aborted) throw signal.reason;
     throw error;
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+// Still `unavailable` to the runtime; the code only lets the diagnostic report
+// tell a timeout from an outage.
+function requestTimeoutError(message) {
+  const error = errorWithStatus('unavailable', message);
+  error.code = 'REQUEST_TIMEOUT';
+  return error;
 }
 
 function pathDelimiterForPlatform(platform = process.platform) {
@@ -250,6 +265,7 @@ module.exports = {
   pathDelimiterForPlatform,
   planLabelFromParts,
   providerStatusFromError,
+  requestTimeoutError,
   runProcessText,
   statusForHttp,
   toIso,

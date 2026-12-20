@@ -5,6 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 const {
   appSignOptions,
+  widgetNativeSigningOptions,
   extensionSignArgs,
   localCodesignWrapperScript,
   localElectronHelperEntitlements,
@@ -30,11 +31,11 @@ test('keeps release timestamp and hardened runtime signing defaults', () => {
   ]);
 });
 
-test('disables timestamp and hardened runtime only for local development signing', async () => {
+test('disables timestamp and hardened runtime only for local development signing', () => {
   const options = {
     identity: 'Apple Development: Example',
     hardenedRuntime: true,
-    optionsForFile: async () => ({ entitlements: '/tmp/inherit.entitlements' })
+    optionsForFile: () => ({ entitlements: '/tmp/inherit.entitlements' })
   };
 
   const localOptions = appSignOptions(options, true);
@@ -60,7 +61,7 @@ test('disables timestamp and hardened runtime only for local development signing
     'Resources',
     'locale.pak'
   )), false);
-  assert.deepEqual(await localOptions.optionsForFile('/tmp/example'), {
+  assert.deepEqual(localOptions.optionsForFile('/tmp/example'), {
     entitlements: '/tmp/inherit.entitlements',
     hardenedRuntime: false,
     timestamp: 'none'
@@ -75,6 +76,28 @@ test('disables timestamp and hardened runtime only for local development signing
   ]);
   assert.equal(options.hardenedRuntime, true);
   assert.equal(options.timestamp, undefined);
+});
+
+test('provides synchronous reload-library entitlements in both signing modes', () => {
+  const app = path.join(path.sep, 'tmp', 'Token Monitor.app');
+  const contents = path.join(app, 'Contents');
+  const library = path.join(contents, 'Frameworks', 'libTokenMonitorWidgetReload.dylib');
+  const helper = path.join(contents, 'Resources', 'TokenMonitorWidgetReloader');
+  const original = { entitlements: '/tmp/inherit.entitlements', hardenedRuntime: true };
+  const options = { app, optionsForFile: () => original };
+
+  const release = widgetNativeSigningOptions(appSignOptions(options, false));
+  assert.deepEqual(release.optionsForFile(library), { ...original, entitlements: [] });
+  assert.equal(release.optionsForFile(app), original);
+  assert.match(release.optionsForFile(helper).entitlements, /TokenMonitorWidgetReloader\.entitlements$/);
+
+  const local = widgetNativeSigningOptions(appSignOptions(options, true));
+  assert.deepEqual(local.optionsForFile(library), {
+    entitlements: [], hardenedRuntime: false, timestamp: 'none'
+  });
+  assert.deepEqual(local.optionsForFile(app), {
+    ...original, hardenedRuntime: false, timestamp: 'none'
+  });
 });
 
 test('local ad-hoc signing explicitly signs every Electron helper with preview entitlements', () => {

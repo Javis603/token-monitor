@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeAppearancePatch, readAppearancePreferences } = require('../../src/electron/settings/appearance.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
+const vm = require('node:vm');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
 const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
@@ -426,7 +429,6 @@ test('all live-rate surfaces use shared scope for iCloud', () => {
   assert.match(app, /function effectiveLiveTokenRateScope\(\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
   assert.match(app, /function effectiveDisplayLiveTokenRateScope\(scope\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
   assert.match(app, /const liveRateHasScope = state\.settings\.showLiveTokenRate === true\s*&& tokenRateApi\.isSharedSyncMode\(state\.settings\.hubMode\)/);
-  assert.match(main, /function edgeDockLiveRateSample\(visibleStats\)[\s\S]*?tokenRateApi\.isSharedSyncMode\(hubMode\)/);
 });
 
 test('holding the title mark accelerates from the real rate and keeps rising', () => {
@@ -607,10 +609,10 @@ test('mode changes cancel settling before the next interaction uses the new unit
 });
 
 test('the reveal mode is a persisted setting that defaults to speed', () => {
-  assert.match(main, /tokenRateMode: 'speed',/);
-  assert.match(main, /function normalizeTokenRateMode\(value\) \{\s*return value === 'burn' \? 'burn' : 'speed';/);
-  assert.match(main, /merged\.tokenRateMode = normalizeTokenRateMode\(merged\.tokenRateMode\);/);
-  assert.match(main, /tokenRateMode: normalizeTokenRateMode\(patch\.tokenRateMode \?\? settings\.tokenRateMode\)/);
+  assert.equal(desktopSettings().tokenRateMode, 'speed');
+  const loaded = readAppearancePreferences({ tokenRateMode: 'burn' }, undefined);
+  assert.equal(loaded.tokenRateMode, 'burn');
+  assert.equal(normalizeAppearancePatch({ tokenRateMode: 'unknown' }, desktopSettings()).tokenRateMode, 'speed');
   // Hover and click must cover the same surface, so both reveal triggers toggle.
   assert.match(app, /els\.appTitleMark\?\.addEventListener\('click', toggleTokenRateMode\)/);
   assert.match(app, /els\.liveDot\?\.addEventListener\('click', toggleTokenRateMode\)/);
@@ -621,12 +623,14 @@ test('the reveal mode is a persisted setting that defaults to speed', () => {
 });
 
 test('the live footer rate is opt-in, accessible, and shares the persisted mode', () => {
-  assert.match(main, /showLiveTokenRate: false,/);
-  assert.match(main, /liveTokenRateScope: 'all',/);
-  assert.match(main, /merged\.showLiveTokenRate = parseBoolean\(merged\.showLiveTokenRate, false\)/);
-  assert.match(main, /merged\.liveTokenRateScope = normalizeLiveTokenRateScope\(merged\.liveTokenRateScope\)/);
-  assert.match(main, /showLiveTokenRate: parseBoolean\(patch\.showLiveTokenRate \?\? settings\.showLiveTokenRate, false\)/);
-  assert.match(main, /liveTokenRateScope: normalizeLiveTokenRateScope\(patch\.liveTokenRateScope \?\? settings\.liveTokenRateScope\)/);
+  assert.equal(desktopSettings().showLiveTokenRate, false);
+  assert.equal(desktopSettings().liveTokenRateScope, 'all');
+  const loaded = readAppearancePreferences({ showLiveTokenRate: '1', liveTokenRateScope: 'device' }, undefined);
+  assert.equal(loaded.showLiveTokenRate, true);
+  assert.equal(loaded.liveTokenRateScope, 'device');
+  const edited = normalizeAppearancePatch({ showLiveTokenRate: 'no', liveTokenRateScope: 'unknown' }, desktopSettings());
+  assert.equal(edited.showLiveTokenRate, false);
+  assert.equal(edited.liveTokenRateScope, 'all');
   assert.match(html, /id="showLiveTokenRateInput" type="checkbox"/);
   assert.match(html, /id="liveTokenRateScopeRow" class="settings-item hidden"/);
   assert.match(html, /id="liveTokenRateScopeInput"/);
@@ -639,26 +643,204 @@ test('the live footer rate is opt-in, accessible, and shares the persisted mode'
   assert.match(app, /els\.showLiveTokenRateInput\.checked = state\.settings\.showLiveTokenRate === true/);
   assert.match(app, /els\.liveTokenRateScopeInput\.value = state\.settings\.liveTokenRateScope === 'device' \? 'device' : 'all'/);
   assert.match(app, /els\.liveTokenRate\?\.addEventListener\('click', toggleTokenRateMode\)/);
-  assert.match(app, /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(payload\.data\.stats\)\);\s*observeLiveTokenRate\(state\.stats\);/);
-  assert.match(app, /observeLiveTokenRate\(nextStats\);\s*allTimeSessions\.invalidate\(\);\s*state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(nextStats\)\);/);
+  assert.match(app, /onLiveTokenRatePush\?\.\(\(reading\) => \{\s*widgetLiveRate = reading;\s*renderLiveTokenRate\(\);/);
   assert.match(app, /createLiveTokenRateGroupTracker\([\s\S]*activeMs: LIVE_TOKEN_RATE_ACTIVE_MS[\s\S]*\)/);
   assert.match(app, /const LIVE_TOKEN_RATE_ACTIVE_MS = 8000;/);
   assert.match(app, /const LIVE_TOKEN_RATE_CLEAR_MS = 3 \* 60 \* 1000;/);
   assert.match(app, /clearMs: LIVE_TOKEN_RATE_CLEAR_MS/);
-  assert.match(app, /selectLiveTokenRatePeriods\([\s\S]*stats,[\s\S]*state\.settings\?\.deviceId,[\s\S]*state\.settings\?\.hubMode,[\s\S]*effectiveLiveTokenRateScope\(\)[\s\S]*\)/);
   assert.match(app, /return syncMode && state\.settings\?\.liveTokenRateScope !== 'device' \? 'all' : 'device';/);
-  assert.match(app, /function observeLiveTokenRate\(stats\) \{\s*if \(state\.settings\?\.showLiveTokenRate !== true\) return;/);
-  assert.match(app, /const result = liveTokenRateTracker\.observe\(selection\.entries\);\s*if \(!result\.changed\) return;\s*scheduleLiveTokenRateExpiry\(\);/);
   assert.match(app, /const idle = !sample \|\| sample\.idle === true;/);
   assert.match(app, /idle && sample[\s\S]*home\.liveTokenRate\.burnIdleTitle[\s\S]*home\.liveTokenRate\.speedIdleTitle/);
   assert.match(app, /els\.liveTokenRate\.tabIndex = enabled && !obscured \? 0 : -1;/);
   assert.match(app, /els\.liveTokenRate\.setAttribute\('aria-hidden', String\(!enabled \|\| obscured\)\);/);
-  assert.match(app, /if \(!enabled\) \{\s*resetLiveTokenRateTracking\(\);/);
-  assert.match(app, /if \(state\.settings\.showLiveTokenRate\) observeLiveTokenRate\(state\.stats\);/);
   assert.match(app, /els\.liveTokenRateScopeInput\?\.addEventListener\('change'/);
   assert.match(css, /\.live-token-rate-icon[\s\S]*icons\/actions\/zap\.svg/);
   assert.match(css, /--view-switcher-max-width: min\(112px, max\(0px, calc\(50% - 66px\)\)\)/);
-  assert.match(css, /\.footer\.live-token-rate-obscured \.live-token-rate,[\s\S]*visibility: hidden;/);
+  assert.match(css, /\.footer\.live-token-rate-obscured :is\(\.live-token-rate, \.live-token-rate-card\),[\s\S]*visibility: hidden;/);
+});
+
+test('the footer card stays open while moving to its scroll area and accepts keyboard scrolling', () => {
+  assert.match(html, /id="liveTokenRateCard"[^>]*role="dialog"[^>]*aria-labelledby="liveTokenRateCardTitle"/);
+  assert.match(html, /id="liveTokenRateCardBody"[^>]*tabindex="-1"/);
+  class FixtureNode extends EventTarget {
+    states = new Set();
+    contains(node) { return node === this || node === this.child; }
+    matches(selector) { return selector.split(', ').some(state => this.states.has(state)); }
+  }
+  const button = new FixtureNode();
+  const document = new EventTarget();
+  button.ownerDocument = document;
+  button.focus = () => { document.activeElement = button; };
+  const card = new FixtureNode();
+  const body = new FixtureNode();
+  card.child = body;
+  body.scrollTop = 0;
+  body.clientHeight = 100;
+  body.scrollHeight = 260;
+  let open = false;
+  card.showPopover = () => { open = true; };
+  card.hidePopover = () => { open = false; };
+  card.matches = selector => selector === ':popover-open' ? open : card.states.has(selector);
+  const source = app.slice(app.indexOf('function bindLiveTokenRateCard('), app.indexOf('function renderLiveTokenRate('));
+  const bind = Function('Node', `${source}\nreturn bindLiveTokenRateCard;`)(FixtureNode);
+  let prepared = 0;
+  bind(button, card, body, () => { prepared++; });
+  const dispatch = (node, type, fields) => node.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), fields));
+  dispatch(button, 'pointerenter');
+  dispatch(button, 'pointerleave', { relatedTarget: body });
+  dispatch(button, 'focusout', { relatedTarget: body });
+  assert.equal(open, true);
+  dispatch(button, 'focusin');
+  assert.equal(prepared, 1, 'focus after hover does not redraw the open card');
+  assert.equal(dispatch(button, 'keydown', { key: 'PageDown' }), false);
+  assert.equal(body.scrollTop, 100);
+  const outside = new FixtureNode();
+  document.activeElement = outside;
+  dispatch(card, 'focusout', { relatedTarget: outside });
+  assert.equal(open, false);
+  assert.equal(document.activeElement, outside, 'tabbing away leaves focus on the destination');
+  dispatch(button, 'focusin');
+  assert.equal(open, true);
+  button.states.add(':focus-within');
+  dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, false, 'mouse focus alone does not keep the tooltip open');
+  button.states.add(':focus-visible');
+  dispatch(button, 'focusin');
+  dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, true, 'keyboard focus keeps the tooltip open');
+  document.activeElement = body;
+  dispatch(document, 'keydown', { key: 'Escape', isComposing: true });
+  assert.equal(open, true);
+  assert.equal(document.activeElement, body);
+  dispatch(document, 'keydown', { key: 'Escape' });
+  assert.equal(open, false);
+  assert.equal(document.activeElement, button, 'Escape returns focus from the card to its trigger');
+  dispatch(button, 'focusin');
+  document.activeElement = body;
+  dispatch(card, 'pointerdown');
+  dispatch(card, 'pointerleave', { relatedTarget: outside });
+  assert.equal(open, false);
+  assert.equal(document.activeElement, button, 'leaving after a press inside the card returns focus to its trigger');
+  dispatch(button, 'focusin');
+  dispatch(button, 'pointerdown');
+  dispatch(button, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, false, 'clicking an already keyboard-focused trigger allows pointer dismissal');
+  button.states.delete(':focus-within');
+  button.states.delete(':focus-visible');
+  dispatch(button, 'focusin');
+  card.states.add(':hover');
+  dispatch(button, 'focusout', { relatedTarget: new FixtureNode() });
+  assert.equal(open, true);
+  card.states.delete(':hover');
+  dispatch(card, 'pointerleave', { relatedTarget: new FixtureNode() });
+  assert.equal(open, false);
+});
+
+test('footer updates while closed, builds the latest card on open, and ignores title animation frames', () => {
+  const cardApi = require(path.join(rendererDir, 'liveRateCard.js'));
+  const { translate } = require(path.join(rendererDir, 'i18n.js'));
+  const cardUpdates = [];
+  const classList = { toggle() {}, remove() {} };
+  const body = { scrollTop: 0, ownerDocument: { createElement: () => ({ childNodes: [] }) } };
+  const button = { classList, dataset: {}, setAttribute(key, value) { this[key] = value; } };
+  let open = false;
+  let hidden = false;
+  let receiveReading;
+  const sample = { revision: 1, speed: 38, burn: 1000, idle: false, devices: [], deviceCount: 1 };
+  const history = [{ at: 1000, speed: 38, burn: 1000 }];
+  let titleFrame;
+  const context = vm.createContext({
+    els: { liveTokenRate: button, liveTokenRateValue: {}, liveTokenRateCard: { matches: () => open }, liveTokenRateCardBody: body, tokenRateReveal: { classList } },
+    state: { settings: { showLiveTokenRate: true } },
+    tokenRateApi: { createTokenRateBoostController({ onChange }) {
+      titleFrame = onChange;
+      return { refresh() {}, getSnapshot: () => ({ displayRate: 200, mode: 'speed', phase: 'boosting' }) };
+    } },
+    currentTokenRateValue: () => ({ burn: false, rate: 38 }), prefersReducedMotion: () => false, tokenRateText: String,
+    widgetLiveRate: { sample, history },
+    liveTokenRateRenderedRevision: 1, syncLiveTokenRateFooterState() {},
+    liveTokenRateRenderPending: false, isRendererWindowHidden: () => hidden,
+    syncPluginLimitsDemand() {}, syncPluginTrayDemand() {}, pluginViewHost: null,
+    cancelTokenRateBoost() {}, applyFloatingBubbleState() {},
+    isSettingsSurfaceVisible: () => false, settingsDomSyncPending: false, ensureServiceStatusTicker() {},
+    statsRenderScheduler: { visibilityChanged: () => true, flush() {} },
+    currentLocale: () => 'en', effectiveCompactTokenUnits: () => 'western', effectiveLiveTokenRateScope: () => 'device',
+    toggleTokenRateMode() {}, rendererDom: { reconcileChildren() {} },
+    t: (key, values) => translate('en', key, values),
+    window: {
+      tokenMonitor: { onLiveTokenRatePush(handler) { receiveReading = handler; } },
+      TokenMonitorLiveRateCard: { ...cardApi, render(_, options) { cardUpdates.push(options); return { figure: {}, title: {} }; } },
+      TokenMonitorPressActivation: { activateOnPress() {} }
+    }
+  });
+  const section = (start, stop) => app.slice(app.indexOf(start), app.indexOf(stop));
+  vm.runInContext(section('const tokenRateBoost =', 'let widgetLiveRate =')
+    + section('function renderLiveTokenRate(', 'function syncLiveTokenRateFooterState(')
+    + section('function handleWindowVisibilityChange(', "document.addEventListener('visibilitychange'")
+    + section('window.tokenMonitor.onLiveTokenRatePush?.', 'window.tokenMonitor.onStatsPush?.')
+    + section('function renderTitleTokenRate(', 'function startTokenRateBoost('), context);
+  context.renderTokenRate();
+  assert.equal(context.els.liveTokenRateValue.textContent, '38 tok/s');
+  assert.equal(cardUpdates.length, 0);
+  context.widgetLiveRate.sample = { ...sample, speed: 40 };
+  history.push({ at: 2000, speed: 40, burn: 1000 });
+  context.renderLiveTokenRate();
+  assert.match(button['aria-label'], /40 tok\/s/);
+  assert.equal(cardUpdates.length, 0);
+  context.renderLiveTokenRate(true);
+  assert.equal(cardUpdates[0].details.reading, '40 tok/s');
+  assert.equal(cardUpdates[0].details.secondary, '≈ 1.0K TPM');
+  assert.equal(cardUpdates[0].history.length, 2);
+  open = true;
+  titleFrame();
+  assert.equal(context.els.tokenRateReveal.textContent, '200');
+  assert.equal(cardUpdates.length, 1);
+  context.state.settings.tokenRateMode = 'burn';
+  body.scrollTop = 19;
+  context.renderTokenRate();
+  assert.equal(cardUpdates[1].details.reading, '1.0K TPM');
+  assert.equal(cardUpdates[1].details.secondary, '≈ 40 tok/s');
+  assert.equal(body.scrollTop, 19);
+
+  hidden = true;
+  context.handleWindowVisibilityChange();
+  receiveReading({ sample: { ...sample, burn: 2000 }, history });
+  receiveReading({ sample: { ...sample, burn: 3000 }, history });
+  assert.equal(cardUpdates.length, 2, 'hidden pushes leave the DOM untouched');
+  assert.equal(context.els.liveTokenRateValue.textContent, '1.0K TPM');
+  hidden = false;
+  context.handleWindowVisibilityChange();
+  assert.equal(cardUpdates.length, 3);
+  assert.equal(context.els.liveTokenRateValue.textContent, '3.0K TPM');
+
+  hidden = true;
+  receiveReading({ sample: { ...sample, burn: 4000 }, history });
+  context.statsRenderScheduler.flush = () => context.renderLiveTokenRate();
+  hidden = false;
+  context.handleWindowVisibilityChange();
+  assert.equal(cardUpdates.length, 4, 'a stats flush that rendered the rate avoids a second paint');
+  assert.equal(context.els.liveTokenRateValue.textContent, '4.0K TPM');
+});
+
+test('rolling back a rejected disable keeps the last shared speed card reading', async () => {
+  const settings = { showLiveTokenRate: true };
+  const original = { sample: { speed: 42 }, history: [{ speed: 40 }, { speed: 42 }] };
+  let change;
+  const context = {
+    state: { settings }, widgetLiveRate: original,
+    tokenRateApi: { isSharedSyncMode: () => false },
+    els: { showLiveTokenRateInput: { checked: false, addEventListener: (_, handler) => { change = handler; } } },
+    renderLiveTokenRate() {},
+    async saveAppearanceFromControls() {
+      assert.equal(settings.showLiveTokenRate, false, 'the optimistic update hides the card');
+      settings.showLiveTokenRate = true;
+      throw new Error('settings write failed');
+    }
+  };
+  vm.runInNewContext(app.slice(app.indexOf('els.showLiveTokenRateInput.addEventListener('), app.indexOf('function saveLiveTokenRateScope(')), context);
+  await assert.rejects(change(), /settings write failed/);
+  assert.equal(settings.showLiveTokenRate, true);
+  assert.equal(context.widgetLiveRate, original);
 });
 
 test('compact display surfaces can render live rates independently of the footer setting', () => {
@@ -675,9 +857,10 @@ test('compact display surfaces can render live rates independently of the footer
   assert.match(trayComposer, /if \(metric === 'liveTokenRate'\) \{[\s\S]*liveTokenRateEditor\(item, rowIndex\)/);
   assert.match(trayComposer, /rateMode\.speed/);
   assert.match(trayComposer, /rateScope\.device/);
-  assert.match(main, /const TRAY_CONTENT_VALUES = new Set\([\s\S]*'liveTokenRate'/);
-  assert.doesNotMatch(main, /FLOATING_BUBBLE_CONTENT_VALUES/);
-  assert.match(main, /floatingBubbleContent: normalizeTrayContent\([^\n]+, 'icon'\)/);
+  const { normalizeWindowPatch } = require('../../src/electron/settings/windowPreferences.mts');
+  const rates = normalizeWindowPatch({}, { trayContent: 'liveTokenRate', floatingBubbleContent: 'liveTokenRate' });
+  assert.equal(rates.trayContent, 'liveTokenRate');
+  assert.equal(rates.floatingBubbleContent, 'liveTokenRate');
   assert.match(main, /const trayImageMode = \(mode === 'limitsAllSessions'[\s\S]*mode === 'liveTokenRate'/);
   assert.match(traySource, /\['liveTokenRate', 'trayMenu\.content\.liveTokenRate'\]/);
   assert.match(app, /const displayLiveTokenRateTrackers = new Map\(\)/);
@@ -690,7 +873,7 @@ test('compact display surfaces can render live rates independently of the footer
   assert.match(app, /if \(mode === 'liveTokenRate'\) \{[\s\S]*liveTokenRateTrayLayout\(\)/);
   assert.match(app, /if \(isSettingsSurfaceVisible\(\)\) refreshTrayComposers\(\)/);
   assert.match(app, /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(nextStats\)\);\s*observeDisplayLiveTokenRates\(nextStats\)/);
-  assert.match(app, /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(payload\.data\.stats\)\);\s*observeLiveTokenRate\(state\.stats\);\s*observeDisplayLiveTokenRates\(state\.stats\)/);
+  assert.match(app, /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(incomingStats\)\);\s*observeDisplayLiveTokenRates\(state\.stats\)/);
   assert.match(app, /liveTokenRates: options\.liveTokenRates \|\| displayLiveTokenRateSamples\(\)/);
   assert.match(app, /renderFloatingBubbleContent\(\);\s*if \(isSettingsSurfaceVisible\(\)\) refreshTrayComposers\(\)/);
   assert.match(app, /trayContentInput\.value = \['tokens',[\s\S]*'liveTokenRate'/);
@@ -836,6 +1019,61 @@ test('live model rates use matched model deltas and follow device expiry', () =>
   assert.equal(tracker.getSample(), null);
 });
 
+test('staggered model updates on the same device retain concurrent active models until each expires', () => {
+  let now = 0;
+  const tracker = tokenRateApi.createLiveTokenRateGroupTracker({ now: () => now, activeMs: 8000, clearMs: 180000 });
+  const base = modelRatePeriod({});
+  const codexTick = modelRatePeriod({
+    'gpt-5': { timedTokens: 100, timedOutputTokens: 40, timedDurationMs: 1000 }
+  });
+  const antigravityTick = modelRatePeriod({
+    'gpt-5': { timedTokens: 100, timedOutputTokens: 40, timedDurationMs: 1000 },
+    'gemini-3-flash': { timedTokens: 200, timedOutputTokens: 20, timedDurationMs: 2000 }
+  });
+  tracker.reset([{ id: 'device:local', name: 'Local', period: base }]);
+
+  now = 100;
+  tracker.observe([{ id: 'device:local', name: 'Local', period: codexTick }]);
+  assert.equal(tracker.getSample().speed, 40);
+  assert.equal(tracker.nextExpiryAt(), 8100);
+  assert.deepEqual(tracker.getSample().devices[0].models, [
+    { model: 'gpt-5', speed: 40, burn: 6000 }
+  ]);
+
+  now = 200;
+  tracker.observe([{ id: 'device:local', name: 'Local', period: antigravityTick }]);
+  assert.equal(tracker.getSample().speed, 20);
+  assert.equal(tracker.getSample().burn, 6000);
+  assert.equal(tracker.nextExpiryAt(), 8100);
+  assert.deepEqual(tracker.getSample().devices[0].models, [
+    { model: 'gpt-5', speed: 40, burn: 6000 },
+    { model: 'gemini-3-flash', speed: 10, burn: 6000 }
+  ]);
+  assert.deepEqual(
+    tokenRateApi.liveTokenRateTooltipEntries(tracker.getSample(), 'speed', String),
+    [['gpt-5', '40 tok/s'], ['gemini-3-flash', '10 tok/s']]
+  );
+
+  now = 8100;
+  assert.equal(tracker.getSample().idle, false);
+  assert.equal(tracker.getSample().speed, 10);
+  assert.equal(tracker.nextExpiryAt(), 8200);
+  assert.deepEqual(tracker.getSample().devices[0].models, [
+    { model: 'gemini-3-flash', speed: 10, burn: 6000 }
+  ]);
+
+  now = 8200;
+  assert.equal(tracker.getSample().idle, true);
+  assert.equal(tracker.getSample().speed, 10);
+  assert.equal(tracker.nextExpiryAt(), 180200);
+  assert.deepEqual(tracker.getSample().devices[0].models, [
+    { model: 'gemini-3-flash', speed: 10, burn: 6000 }
+  ]);
+
+  now = 180200;
+  assert.equal(tracker.getSample(), null);
+});
+
 test('legacy model attribution establishes a baseline and regressions reset it', () => {
   const tracker = tokenRateApi.createLiveTokenRateTracker({ now: () => 100 });
   tracker.reset({ timedTokens: 0, timedOutputTokens: 0, timedDurationMs: 0 });
@@ -950,4 +1188,123 @@ test('changing a model alias cannot turn historical counters into a live model d
   assert.equal(first.speed, 20);
   assert.deepEqual(first.models, []);
   assert.deepEqual(tracker.observe(aliased(raw(10200, 4060, 102000))).models, [{ model: 'GPT', speed: 40, burn: 6000 }]);
+
+  // Merging alpha into an existing beta in the same snapshot where gamma adds usage
+  // makes both beta and gamma individually <= stepDelta while their sum exceeds it.
+  const mergedTracker = tokenRateApi.createLiveTokenRateTracker();
+  mergedTracker.reset(modelRatePeriod({
+    alpha: { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 1000 },
+    beta: { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 1000 },
+    gamma: { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 1000 }
+  }));
+  const mergedIntoBeta = (period) => projectModelAliasStats({ periods: { today: period } }, { alpha: 'beta' }).periods.today;
+  const conflict = mergedTracker.observe(mergedIntoBeta(modelRatePeriod({
+    alpha: { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 1000 },
+    beta: { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 1000 },
+    gamma: { timedTokens: 200, timedOutputTokens: 110, timedDurationMs: 2000 }
+  })));
+  assert.equal(conflict.speed, 100);
+  assert.equal(conflict.burn, 6000);
+  assert.deepEqual(conflict.models, []);
+
+  const recovered = mergedTracker.observe(mergedIntoBeta(modelRatePeriod({
+    alpha: { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 1000 },
+    beta: { timedTokens: 100, timedOutputTokens: 10, timedDurationMs: 1000 },
+    gamma: { timedTokens: 300, timedOutputTokens: 150, timedDurationMs: 3000 }
+  })));
+  assert.equal(recovered.speed, 40);
+  assert.deepEqual(recovered.models, [{ model: 'gamma', speed: 40, burn: 6000 }]);
+
+  // A partial counter regression on one model while overall device counters still
+  // grow also falls back to the device delta and re-baselines model attribution.
+  const partialRegression = mergedTracker.observe({
+    timedTokens: 600,
+    timedOutputTokens: 210,
+    timedDurationMs: 6000,
+    modelThroughput: {
+      beta: { timedTokens: 150, timedOutputTokens: 15, timedDurationMs: 1500 },
+      gamma: { timedTokens: 450, timedOutputTokens: 195, timedDurationMs: 4500 }
+    }
+  });
+  assert.equal(partialRegression.speed, 40);
+  assert.deepEqual(partialRegression.models, []);
+});
+
+test('attributed ticks retain a consistent unattributed remainder only until its own expiry', () => {
+  let now = 0;
+  const tracker = tokenRateApi.createLiveTokenRateGroupTracker({ now: () => now });
+  const entries = (period) => [{ id: 'local', period }];
+  const base = modelRatePeriod({});
+  const unknown = { timedTokens: 100, timedOutputTokens: 80, timedDurationMs: 1000, modelThroughput: {} };
+  const known = {
+    timedTokens: 300, timedOutputTokens: 100, timedDurationMs: 3000,
+    modelThroughput: { beta: { timedTokens: 200, timedOutputTokens: 20, timedDurationMs: 2000 } }
+  };
+  tracker.reset(entries(base));
+  now = 100;
+  tracker.observe(entries(unknown));
+  assert.equal(tracker.getSample().speed, 80);
+  now = 200;
+  tracker.observe(entries(known));
+  assert.equal(tracker.getSample().speed, 100 / 3);
+  assert.equal(tracker.getSample().burn, 6000);
+  assert.equal(tracker.nextExpiryAt(), 8100);
+  assert.deepEqual(tracker.getSample().devices[0].models, [{ model: 'beta', speed: 10, burn: 6000 }]);
+  now = 8000;
+  assert.equal(tracker.observe(entries(known)).changed, false);
+  assert.equal(tracker.nextExpiryAt(), 8100, 'duplicate pushes do not renew the unknown sample');
+  now = 8100;
+  assert.equal(tracker.getSample().speed, 10);
+  assert.equal(tracker.nextExpiryAt(), 8200);
+  now = 8200;
+  assert.equal(tracker.getSample().idle, true);
+});
+
+test('five-minute rate history records fresh samples only and outlives the headline', () => {
+  let now = 1_000;
+  const history = tokenRateApi.createLiveTokenRateHistory({ now: () => now });
+  const sample = { revision: 1, sampledAt: now, speed: 32, burn: 600_000, idle: false };
+  history.observe(sample);
+  now += 1_000;
+  history.observe(sample); // Repaint / repeated snapshot is not a new reading.
+  history.observe({ ...sample, idle: true });
+  history.observe(null);
+  assert.equal(history.getSamples().length, 1);
+  now = 181_000;
+  assert.equal(history.getSamples().length, 1, 'three-minute headline expiry keeps the chart');
+  now = 301_001;
+  assert.deepEqual(history.getSamples(), []);
+});
+
+test('rate history resets its revision baseline with the monitored source', () => {
+  const history = tokenRateApi.createLiveTokenRateHistory({ now: () => 1_000 });
+  history.observe({ revision: 1, sampledAt: 1_000, speed: 32, burn: 600_000 });
+  history.reset();
+  assert.deepEqual(history.getSamples(), []);
+  history.observe({ revision: 1, sampledAt: 1_000, speed: 40, burn: 700_000 });
+  assert.equal(history.getSamples()[0].speed, 40);
+});
+
+test('rate chart spaces recent samples evenly, expires old readings and supports TPM', () => {
+  const samples = [
+    { at: 1_000, speed: 20, burn: 600 },
+    { at: 6_000, speed: 40, burn: 1_200 },
+    { at: 30_000, speed: 10, burn: 300 }
+  ];
+  const chart = tokenRateApi.liveTokenRateChart(samples, 301_000, 'speed');
+  assert.deepEqual(chart.points.map(point => point.x), [0, 72, 144]);
+  assert.equal(chart.peak, 40);
+  assert.equal(tokenRateApi.liveTokenRateChart(samples, 301_000, 'burn').peak, 1_200);
+  assert.deepEqual(tokenRateApi.liveTokenRateChart(samples, 331_001, 'speed').points, []);
+  assert.equal(tokenRateApi.liveTokenRateChart([samples[2]], 301_000, 'speed').points[0].x, 144);
+});
+
+test('rate chart draws only the latest 60 samples without discarding retained history', () => {
+  const samples = Array.from({ length: 70 }, (_, i) => ({ at: i * 1000, speed: i < 10 ? 9999 : i, burn: i * 60 }));
+  const chart = tokenRateApi.liveTokenRateChart(samples, 100_000, 'speed');
+  assert.equal(chart.points.length, 60);
+  assert.equal(chart.peak, 69, 'older points do not affect the displayed scale');
+  assert.equal(chart.points[0].x, 0);
+  assert.equal(chart.points.at(-1).x, 144);
+  assert.equal(samples.length, 70, 'drawing does not truncate the five-minute history');
 });

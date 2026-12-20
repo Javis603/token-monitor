@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { stripTypeScriptTypes } = require('node:module');
 const js = require('@eslint/js');
 const globals = require('globals');
 const { includeIgnoreFile } = require('@eslint/compat');
@@ -25,11 +26,50 @@ module.exports = [
   },
 
   {
+    files: ['src/agent/**/*.mjs', 'scripts/update-model-intelligence.mjs'],
+    languageOptions: { sourceType: 'module' },
+  },
+
+  {
+    // Lint the JavaScript Node runs. Strip mode preserves source positions.
+    // Leave fixes disabled on processed text; tsc checks the original types.
+    files: ['src/**/*.mts'],
+    languageOptions: { sourceType: 'module' },
+    processor: {
+      preprocess: source => [stripTypeScriptTypes(source)],
+      postprocess: messages => messages.flat(),
+    },
+  },
+
+  {
+    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/model-intelligence/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs'],
+    languageOptions: { sourceType: 'module', globals: globals.browser },
+  },
+
+  {
     // Renderer runs in the browser; UMD modules also touch module/window
     files: ['src/electron/renderer/**/*.js'],
     languageOptions: {
       sourceType: 'commonjs',
       globals: { ...globals.node, ...globals.browser },
+    },
+  },
+
+  {
+    // The plugin host page and the Worker prelude run in the plugin sandbox.
+    files: ['src/electron/plugins/host/runtime.js', 'src/electron/plugins/host/prelude.js', 'src/electron/plugins/host/message.js'],
+    languageOptions: {
+      sourceType: 'script',
+      globals: { ...globals.browser, ...globals.worker },
+    },
+  },
+
+  {
+    // Plugin code runs inside a Worker with the host's `tm` API as its only global.
+    files: ['src/electron/plugins/builtin/**/*.js', 'docs/plugins/examples/**/*.js', 'tests/fixtures/plugins/**/*.js'],
+    languageOptions: {
+      sourceType: 'script',
+      globals: { ...globals.worker, tm: 'readonly' },
     },
   },
 

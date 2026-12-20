@@ -11,6 +11,7 @@ const {
 } = require('../shared/trayText');
 const { codexAccountDisplayLabel } = require('./renderer/accountIdentity');
 const { EDGE_DOCK_MODES, normalizeEdgeDockMode } = require('./edgeDock/geometry');
+const { normalizeNotchHoverAction } = require('./notch/preferences.mts');
 const { translate: translateMessage } = require('./renderer/i18n');
 
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon.png');
@@ -215,6 +216,7 @@ function buildTrayIcon(options = {}) {
 
 function trayUsagePeriod(contentMode) {
   if (contentMode === 'tokensAll' || contentMode === 'costAll' || contentMode === 'bothAll') return 'allTime';
+  if (contentMode === 'tokensMonth' || contentMode === 'costMonth' || contentMode === 'bothMonth') return 'month';
   if (contentMode === 'tokens' || contentMode === 'cost' || contentMode === 'both') return 'today';
   return null;
 }
@@ -222,7 +224,7 @@ function trayUsagePeriod(contentMode) {
 function pickUsageTrayIconId(stats, contentMode = 'tokens', availableIconIds = []) {
   const periodKey = trayUsagePeriod(contentMode);
   if (!periodKey) return null;
-  const metric = contentMode === 'cost' || contentMode === 'costAll' ? 'cost' : 'tokens';
+  const metric = contentMode === 'cost' || contentMode === 'costMonth' || contentMode === 'costAll' ? 'cost' : 'tokens';
   return pickUsageProviderId(stats, metric, periodKey, availableIconIds);
 }
 
@@ -257,6 +259,9 @@ const TRAY_CONTENT_MENU_ITEMS = [
   ['tokens', 'trayMenu.content.todayTokens'],
   ['cost', 'trayMenu.content.todayCost'],
   ['both', 'trayMenu.content.todayBoth'],
+  ['tokensMonth', 'trayMenu.content.tokensMonth'],
+  ['costMonth', 'trayMenu.content.costMonth'],
+  ['bothMonth', 'trayMenu.content.bothMonth'],
   ['tokensAll', 'trayMenu.content.totalTokens'],
   ['costAll', 'trayMenu.content.totalCost'],
   ['bothAll', 'trayMenu.content.totalBoth'],
@@ -353,6 +358,29 @@ function buildTrayMenuTemplate(options = {}) {
       ]
     };
   })() : null;
+  const notchItem = platform === 'darwin' && state.notchSupported ? (() => {
+    const setNotch = callback('onSetNotch');
+    const toggle = (key, labelKey, fallback = true) => {
+      const checked = typeof state[key] === 'boolean' ? state[key] : fallback;
+      return { label: t(labelKey), type: 'checkbox', checked, click: () => setNotch({ [key]: !checked }) };
+    };
+    return {
+      label: t('settings.notch.title'),
+      submenu: [
+        toggle('notchEnabled', 'trayMenu.notchShow', false),
+        { type: 'separator' },
+        ...[['peek', 'trayMenu.notchHoverPeek'], ['open', 'trayMenu.notchHoverOpen']].map(([value, labelKey]) => ({
+          label: t(labelKey), type: 'radio', checked: normalizeNotchHoverAction(state.notchHoverAction) === value,
+          click: () => setNotch({ notchHoverAction: value })
+        })),
+        { type: 'separator' },
+        toggle('notchSummaryEnabled', 'settings.notch.showSummary'),
+        toggle('notchHideSummaryInFullScreen', 'settings.notch.hideSummaryInFullScreen'),
+        { type: 'separator' },
+        { label: t('trayMenu.settings'), click: () => callback('onOpenSettings')('notch') }
+      ]
+    };
+  })() : null;
   return [
     {
       label: t(state.refreshing ? 'trayMenu.refreshing' : 'trayMenu.refreshNow'),
@@ -388,13 +416,12 @@ function buildTrayMenuTemplate(options = {}) {
       }))
     },
     ...(edgeDockItem ? [edgeDockItem] : []),
-    ...(platform === 'darwin' && state.notchSupported ? [{
-      label: t('settings.notch.title'), type: 'checkbox', checked: state.notchEnabled === true,
-      click: () => callback('onSetEdgeDock')({ notchEnabled: state.notchEnabled !== true })
-    }] : []),
+    ...(notchItem ? [notchItem] : []),
+    ...(state.pluginMenu || []).map(item => ({ label: `${item.pluginName}: ${item.label}`, click: () => callback('onPluginMenu')(item.pluginId, item.id) })),
     { type: 'separator' },
     { label: t('trayMenu.version', { version: state.appVersion || '' }), enabled: false },
     { label: t('trayMenu.settings'), click: callback('onOpenSettings') },
+    { label: t('plugins.trusted.safeMode'), click: callback('onRestartPluginsSafe') },
     {
       label: t('trayMenu.quit'),
       // macOS draws a menu item's shortcut from `accelerator` as that item's key
@@ -431,12 +458,15 @@ function createTray({
   electron = require('electron'),
   getMenuState,
   onOpenSettings,
+  onRestartPluginsSafe,
+  onPluginMenu,
   onOpenView,
   onQuit,
   onRefresh,
   onSetTrayContent,
   onSetWindowPresentation,
   onSetEdgeDock,
+  onSetNotch,
   onSwitchCodexAccount,
   onToggle,
   getWindowVisible,
@@ -447,13 +477,15 @@ function createTray({
 }) {
   const { Tray, Menu, nativeImage } = electron;
   const tray = new Tray(buildTrayIcon({ platform, nativeImage }));
-  tray.setToolTip('Token Monitor');
+  tray.setToolTip('');
 
   const menuState = () => (typeof getMenuState === 'function' ? getMenuState() : {});
   const buildMenu = (state = menuState()) => Menu.buildFromTemplate(buildTrayMenuTemplate({
     state,
     platform,
     onOpenSettings,
+    onRestartPluginsSafe,
+    onPluginMenu,
     onOpenView,
     onQuit,
     onRefresh,
@@ -476,6 +508,7 @@ function createTray({
         refreshContextMenu();
       }
     },
+    onSetNotch,
     onSwitchCodexAccount,
     translate: translateMenu
   }));
@@ -544,7 +577,7 @@ function createTray({
     press = null;
     releasedPress = null;
     if (completedPress?.canceled) return;
-    onToggle(tray, pointerPoint(position, electron, platform), completedPress?.visible ?? null, completedPress?.matchedBlur === true);
+    onToggle(tray, pointerPoint(position, electron, platform), completedPress?.visible ?? null, completedPress?.matchedBlur === true, Boolean(completedPress));
   });
   tray.on('double-click', () => {
     press = null;
@@ -645,6 +678,7 @@ function popoverBounds(tray, popoverWidth, popoverHeight, options = {}) {
 }
 
 module.exports = {
+  DARWIN_TRAY_ICON_HEIGHT,
   SYSTEM_UI_THEME_CONFIRM_MS,
   SYSTEM_UI_THEME_SETTLE_MS,
   buildTrayIcon,
@@ -669,6 +703,7 @@ module.exports = {
   sortCodexAccountsForDisplay,
   trayIconOpaqueBounds,
   trayShowsTitle,
+  trayUsagePeriod,
   trimTrayIconPadding,
   windowsTrayIconHeight
 };

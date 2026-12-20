@@ -1,12 +1,15 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { claudeSessionRoots } = require('./providers/claude/paths');
+const { normalizeCustomScanPaths } = require('./customScanPaths');
+const { claudeExtraSessionRoots, claudeSessionRoots } = require('./providers/claude/paths');
 const { codebuddyProjectsRoot } = require('./providers/codebuddy/paths');
 const { resolvePiSessionsDir } = require('./providers/pi/paths');
 const { resolveOmpSessionsDir } = require('./providers/omp/paths');
 const { findOmpSubagentSessionFile } = require('./providers/omp/subagents');
+const { resolveSenpiSessionsDirs } = require('./providers/senpi/paths');
 const { findSubagentSessionFile } = require('./providers/codebuddy/subagents');
 
 // 5.5 moved the WorkBuddy home to ~/.workbuddy-ai and tokscale still scans
@@ -31,7 +34,7 @@ function isPathInside(root, candidate) {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-function findSessionFiles(root, sessionIds) {
+function findSessionFiles(root, sessionIds, { maxDepth = Infinity, maxEntries = Infinity, skipDirectories } = {}) {
   const wanted = new Set();
   for (const sessionId of sessionIds) {
     if (!isSafeSessionId(sessionId)) continue;
@@ -40,23 +43,33 @@ function findSessionFiles(root, sessionIds) {
   const found = new Map();
   if (wanted.size === 0) return found;
 
-  function walk(dir) {
-    if (found.size >= wanted.size) return;
+  let entriesLeft = maxEntries;
+  function walk(dir, depth) {
+    if (depth > maxDepth || entriesLeft <= 0) return;
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
     for (const entry of entries) {
-      if (found.size >= wanted.size) return;
-      const nextPath = path.join(dir, entry.name);
+      if (wanted.size === 0 || entriesLeft-- <= 0) return;
       if (entry.isDirectory()) {
-        walk(nextPath);
-      } else if (entry.isFile() && wanted.has(entry.name)) {
-        found.set(entry.name.slice(0, -'.jsonl'.length), nextPath);
+        if (!skipDirectories?.has(entry.name)) walk(path.join(dir, entry.name), depth + 1);
+      } else if (entry.isFile() && wanted.delete(entry.name)) {
+        found.set(entry.name.slice(0, -'.jsonl'.length), path.join(dir, entry.name));
       }
     }
   }
 
-  walk(root);
+  walk(root, 0);
   return found;
+}
+
+const CLAUDE_EXTRA_WALK_OPTIONS = {
+  maxDepth: 32,
+  maxEntries: 100_000,
+  skipDirectories: new Set(['subagents', 'model-calls'])
+};
+
+function findClaudeExtraSessionFiles(root, sessionIds) {
+  return findSessionFiles(root, sessionIds, CLAUDE_EXTRA_WALK_OPTIONS);
 }
 
 // Pi and OMP name transcripts `<ISO-timestamp>_<sessionId>.jsonl`, so the id
@@ -93,10 +106,25 @@ function findTimestampedSessionFiles(root, sessionIds) {
   return found;
 }
 
-function codexHomeDir(home, options = {}) {
+function codexHomeDir({ homeDir, env, useEnvRoot } = {}) {
+  const configured = useEnvRoot !== false ? String((env || process.env).CODEX_HOME || '').trim() : '';
+  return configured ? path.resolve(configured) : path.join(homeDir || os.homedir(), '.codex');
+}
+
+// Metadata and detail lookups use the same home order. An explicitly scoped
+// lookup (WSL or a remote mirror) never inherits the host's additional homes.
+function codexSessionHomes(options = {}) {
+  const primary = options.codexHome || codexHomeDir(options);
+  if (options.useEnvRoot === false) return [primary];
   const env = options.env || process.env;
-  const configured = options.useEnvRoots !== false ? String(env.CODEX_HOME || '').trim() : '';
-  return configured ? path.resolve(configured) : path.join(home, '.codex');
+  const configured = normalizeCustomScanPaths(options.customScanPaths).codex || [];
+  const inherited = String(env.TOKSCALE_EXTRA_DIRS || '').split(',').map((entry) => {
+    const separator = entry.indexOf(':');
+    return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
+      ? entry.slice(separator + 1).trim() : '';
+  });
+  const extra = [...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir));
+  return [...new Set([primary, ...extra])];
 }
 
 function preferredCodexSessionFile(file) {
@@ -147,7 +175,7 @@ function codexSessionFile(home, sessionId, options = {}) {
   if (!isSafeSessionId(sessionId)) return '';
   const match = String(sessionId).match(/^rollout-(\d{4})-(\d{2})-(\d{2})T/);
   if (!match) return '';
-  const codexHome = options.codexHome || codexHomeDir(home, options);
+  const codexHome = options.codexHome || codexHomeDir({ homeDir: home, env: options.env, useEnvRoot: options.useEnvRoots });
   const sessionsRoot = path.join(codexHome, 'sessions');
   const filePath = path.join(sessionsRoot, match[1], match[2], match[3], `${sessionId}.jsonl`);
   if (!isPathInside(sessionsRoot, filePath)) return '';
@@ -172,9 +200,20 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
       env: options.env,
       useEnvRoots: options.useEnvRoots
     });
-    const projectFile = findSessionFiles(projects, [id]).get(id);
-    if (projectFile) return projectFile;
-    return findSessionFiles(transcripts, [id]).get(id) || '';
+    const extraRoots = claudeExtraSessionRoots({
+      env: options.env,
+      useEnvRoots: options.useEnvRoots,
+      customScanPaths: options.customScanPaths
+    });
+    for (const root of [projects, transcripts]) {
+      const file = findSessionFiles(root, [id]).get(id);
+      if (file) return file;
+    }
+    for (const root of extraRoots) {
+      const file = findClaudeExtraSessionFiles(root, [id]).get(id);
+      if (file) return file;
+    }
+    return '';
   }
   if (client === 'codebuddy') {
     const projectsRoot = codebuddyProjectsRoot({ homeDir: home });
@@ -197,10 +236,15 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
     return '';
   }
   if (client === 'codex') {
-    const codexHome = options.codexHome || codexHomeDir(home, options);
-    const direct = codexSessionFile(home, id, { codexHome });
-    if (direct) return direct;
-    return findCodexSessionFiles(codexHome, [id]).get(id) || '';
+    const homes = codexSessionHomes({
+      homeDir: home, env: options.env, useEnvRoot: options.useEnvRoots,
+      codexHome: options.codexHome, customScanPaths: options.customScanPaths
+    });
+    for (const codexHome of homes) {
+      const file = codexSessionFile(home, id, { codexHome }) || findCodexSessionFiles(codexHome, [id]).get(id);
+      if (file) return file;
+    }
+    return '';
   }
   if (client === 'pi') {
     const sessionsDir = resolvePiSessionsDir({ homeDir: home });
@@ -212,7 +256,18 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
       || findOmpSubagentSessionFile(sessionsDir, id, { fs: options.fs })
       || '';
   }
+  if (client === 'senpi') {
+    for (const sessionsDir of resolveSenpiSessionsDirs({
+      homeDir: home,
+      env: options.env,
+      useEnvRoots: options.useEnvRoots
+    })) {
+      const found = findTimestampedSessionFiles(sessionsDir, [id]).get(id);
+      if (found) return found;
+    }
+    return '';
+  }
   return '';
 }
 
-module.exports = { findSessionFiles, findTimestampedSessionFiles, findCodexSessionFiles, preferredCodexSessionFile, codexSessionFile, resolveSessionFile, isSafeSessionId };
+module.exports = { findSessionFiles, findClaudeExtraSessionFiles, findTimestampedSessionFiles, findCodexSessionFiles, preferredCodexSessionFile, codexSessionFile, codexHomeDir, codexSessionHomes, resolveSessionFile, isSafeSessionId };

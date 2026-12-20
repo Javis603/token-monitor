@@ -19,6 +19,7 @@ const {
 } = require('../../src/shared/collector');
 const { SYNC_SOURCE_EVENT_MIN_INTERVAL_MS } = require('../../src/shared/selfSyncThrottle');
 const { referencedTerminationOptions } = require('../helpers/referencedTerminationTimers');
+const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
 
 function nextTurn() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -145,7 +146,7 @@ test('usage replacement waits for an aborted tokscale child to close before spaw
   const collectorPath = require.resolve('../../src/shared/collector');
   const originalSpawn = childProcess.spawn;
   const children = [];
-  childProcess.spawn = () => {
+  childProcess.spawn = withoutWindowedScan(() => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -159,7 +160,7 @@ test('usage replacement waits for an aborted tokscale child to close before spaw
       });
     }
     return child;
-  };
+  });
   delete require.cache[collectorPath];
 
   let runtime = null;
@@ -179,7 +180,9 @@ test('usage replacement waits for an aborted tokscale child to close before spaw
       anchorPersistenceEnabled: false
     };
     runtime = createDeviceRuntime({ usageOptions }, {
-      createUsageRuntime: (next) => fresh.startCollector(next),
+      createUsageRuntime: (next) => fresh.startCollector({
+        ...next, pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} }
+      }),
       createLimitsRuntime: () => ({ stop() {} })
     });
     await waitFor(() => children.length === 1);
@@ -220,7 +223,7 @@ test('usage replacement abandons its wait for a shared capability probe without 
     return child;
   }
 
-  childProcess.spawn = (_bin, args) => {
+  childProcess.spawn = withoutWindowedScan((_bin, args) => {
     calls.push(args);
     if (args.includes('--help')) {
       helpChild = new EventEmitter();
@@ -236,7 +239,7 @@ test('usage replacement abandons its wait for a shared capability probe without 
       return closingChild(2, '', "error: invalid value 'dsh' for --client");
     }
     return closingChild(0, JSON.stringify({ entries: [] }));
-  };
+  });
   delete require.cache[collectorPath];
 
   let runtime = null;
@@ -256,7 +259,9 @@ test('usage replacement abandons its wait for a shared capability probe without 
       anchorPersistenceEnabled: false
     };
     runtime = createDeviceRuntime({ usageOptions }, {
-      createUsageRuntime: (next) => fresh.startCollector(next),
+      createUsageRuntime: (next) => fresh.startCollector({
+        ...next, pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} }
+      }),
       createLimitsRuntime: () => ({ stop() {} })
     });
     await waitFor(() => helpChild !== null);
@@ -304,7 +309,7 @@ test('timed-out tokscale remains the replacement barrier through forced terminat
   const collectorPath = require.resolve('../../src/shared/collector');
   const originalSpawn = childProcess.spawn;
   const children = [];
-  childProcess.spawn = () => {
+  childProcess.spawn = withoutWindowedScan(() => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -319,7 +324,7 @@ test('timed-out tokscale remains the replacement barrier through forced terminat
       });
     }
     return child;
-  };
+  });
   delete require.cache[collectorPath];
 
   let runtime = null;
@@ -339,7 +344,9 @@ test('timed-out tokscale remains the replacement barrier through forced terminat
       anchorPersistenceEnabled: false
     };
     runtime = createDeviceRuntime({ usageOptions }, {
-      createUsageRuntime: (next) => fresh.startCollector(next),
+      createUsageRuntime: (next) => fresh.startCollector({
+        ...next, pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} }
+      }),
       createLimitsRuntime: () => ({ stop() {} })
     });
     await waitFor(() => children[0]?.signals.includes('SIGTERM'));
@@ -365,7 +372,7 @@ test('unconfirmed forced termination releases the replacement barrier with a dia
   const collectorPath = require.resolve('../../src/shared/collector');
   const originalSpawn = childProcess.spawn;
   const children = [];
-  childProcess.spawn = () => {
+  childProcess.spawn = withoutWindowedScan(() => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -380,7 +387,7 @@ test('unconfirmed forced termination releases the replacement barrier with a dia
       });
     }
     return child;
-  };
+  });
   delete require.cache[collectorPath];
 
   const diagnostics = [];
@@ -405,7 +412,9 @@ test('unconfirmed forced termination releases the replacement barrier with a dia
       usageOptions,
       onDiagnosticEvent: (event) => diagnostics.push(event)
     }, {
-      createUsageRuntime: (next) => fresh.startCollector(next),
+      createUsageRuntime: (next) => fresh.startCollector({
+        ...next, pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} }
+      }),
       createLimitsRuntime: () => ({ stop() {} })
     });
     await waitFor(() => children[0]?.signals.includes('SIGTERM'));
@@ -474,7 +483,7 @@ test('a self-sync cancelled by usage replacement is neutral and returns its allo
 
     const updates = [];
     replacement = startCollector({ ...options, onUpdate: (summary) => updates.push(summary) });
-    await waitFor(() => updates.length === 1);
+    await waitFor(() => updates.length > 0 && syncCalls === 2 && selfSyncThrottle.syncStatus('cursor').state === 'ok');
 
     assert.equal(syncCalls, 2, 'the cancelled claim does not block the replacement sync');
     assert.equal(selfSyncThrottle.sourceFloorMs('cursor'), SYNC_SOURCE_EVENT_MIN_INTERVAL_MS);
@@ -501,7 +510,7 @@ test('native Antigravity cancellation releases the claim without publishing fail
   let syncSpawns = 0;
   let killed = 0;
   let firstSyncChild = null;
-  childProcess.spawn = (_bin, args) => {
+  childProcess.spawn = withoutWindowedScan((_bin, args) => {
     const child = new EventEmitter();
     child.pid = 42420 + syncSpawns;
     child.stdout = new EventEmitter();
@@ -514,7 +523,7 @@ test('native Antigravity cancellation releases the claim without publishing fail
       if (syncSpawns > 1) setImmediate(() => child.emit('close', 0));
     }
     return child;
-  };
+  });
   delete require.cache[collectorPath];
 
   try {
@@ -663,7 +672,7 @@ test('native Antigravity timeout remains pending until the child closes', async 
   fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
   const syncLockPath = path.join(home, 'sync.lock');
   let syncChild = null;
-  childProcess.spawn = () => {
+  childProcess.spawn = withoutWindowedScan(() => {
     const child = new EventEmitter();
     child.pid = 42520;
     child.stdout = new EventEmitter();
@@ -674,7 +683,7 @@ test('native Antigravity timeout remains pending until the child closes', async 
     fs.writeFileSync(syncLockPath, `${child.pid} ${Math.floor(Date.now() / 1000)}\n`);
     syncChild = child;
     return child;
-  };
+  });
   delete require.cache[collectorPath];
 
   try {
@@ -721,7 +730,7 @@ test('native Antigravity reports and settles an unconfirmed forced termination',
   fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
   const syncLockPath = path.join(home, 'sync.lock');
   let syncChild = null;
-  childProcess.spawn = () => {
+  childProcess.spawn = withoutWindowedScan(() => {
     const child = new EventEmitter();
     child.pid = 42620;
     child.stdout = new EventEmitter();
@@ -732,7 +741,7 @@ test('native Antigravity reports and settles an unconfirmed forced termination',
     fs.writeFileSync(syncLockPath, `${child.pid} ${Math.floor(Date.now() / 1000)}\n`);
     syncChild = child;
     return child;
-  };
+  });
   delete require.cache[collectorPath];
 
   try {

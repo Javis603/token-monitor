@@ -7,7 +7,7 @@
 //
 //   1. Electron itself, for the `floating` z-order level — SetAlwaysOnTop and
 //      every window activation re-run its own SetWindowPos(hwnd, taskbar).
-//      floatingAlwaysOnTopLevel() in windowBehavior.js opts out of that set,
+//      floatingAlwaysOnTopLevel() in windowBehavior.mts opts out of that set,
 //      which is what makes re-asserting worth doing at all: before that, every
 //      activation undid it again.
 //   2. Windows, on its own. Handing activation to the taskbar raises

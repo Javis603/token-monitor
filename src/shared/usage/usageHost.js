@@ -37,15 +37,16 @@ const WORKER_PATH = require.resolve('./usageWorker');
 // How long a stopping worker gets to stop its collector (which terminates its
 // tokscale subprocesses) and close the archive before it is terminated anyway.
 const STOP_GRACE_MS = 5000;
-const TRANSFORMED = Object.freeze({ transformed: true });
+// The receiver owns the deserialized summary; the worker keeps its own copy.
+const TRANSFORMED = Object.freeze({ transformed: true, ownsSummary: true });
 const CALLER_OPTION_KEYS = Object.freeze([
   'onUpdate',
   'onSessionActivity',
+  'onCursorLoginChanged',
   'onPreview',
   'onError',
   'onDiagnosticEvent',
   'logger',
-  'dailyHistoryArchiveWriteEnabled',
   'startBarrier'
 ]);
 
@@ -79,26 +80,18 @@ function createUsageHostCoordinator(deps = {}) {
 
   // `host` carries what the worker needs that is not a collector option:
   //   transformSettings   the settings the usage transform reads
-  //   agentPidPath        the headless agent's PID file
-  // A function-valued dailyHistoryArchiveWriteEnabled is taken to mean "write
-  // unless the headless agent owns the archive" and is rebuilt in the worker
-  // from agentPidPath, which is the only rule any caller passes.
+  //   workerResourceLimits   V8 limits for this worker isolate
   function create(options = {}, host = {}) {
     if (workerDisabled) return startInProcess(options);
 
     const collectorOptions = { ...options };
     for (const key of CALLER_OPTION_KEYS) delete collectorOptions[key];
-    const archiveWritesYieldToAgent = typeof options.dailyHistoryArchiveWriteEnabled === 'function';
-    if (!archiveWritesYieldToAgent && options.dailyHistoryArchiveWriteEnabled !== undefined) {
-      collectorOptions.dailyHistoryArchiveWriteEnabled = options.dailyHistoryArchiveWriteEnabled;
-    }
     const workerData = {
       options: collectorOptions,
       transformSettings: host.transformSettings || {},
-      agentPidPath: host.agentPidPath,
-      archiveWritesYieldToAgent,
       liveSubprocesses: createLiveSubprocessTable(),
       callbacks: {
+        ...(typeof options.onCursorLoginChanged === 'function' ? { cursorLoginChanged: true } : {}),
         ...(typeof options.onSessionActivity === 'function' ? { activity: true } : {}),
         preview: typeof options.onPreview === 'function',
         error: typeof options.onError === 'function',
@@ -175,6 +168,9 @@ function createUsageHostCoordinator(deps = {}) {
     function onMessage(message) {
       if (message?.diagnostics !== undefined) diagnostics = message.diagnostics;
       switch (message?.type) {
+        case 'cursorLoginChanged':
+          if (!stopped) notify(options.onCursorLoginChanged);
+          return;
         case 'activity':
           if (stopped) return;
           notify(options.onSessionActivity, message.patch);
@@ -247,7 +243,7 @@ function createUsageHostCoordinator(deps = {}) {
       }
       let spawned;
       try {
-        spawned = new WorkerClass(workerPath, { workerData });
+        spawned = new WorkerClass(workerPath, { workerData, resourceLimits: host.workerResourceLimits });
       } catch (error) {
         fallBack(error);
         resolveExit();

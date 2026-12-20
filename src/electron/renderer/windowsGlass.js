@@ -10,12 +10,16 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, (backdropModeApi) => {
   const { normalizeWindowsBackdropMode } = backdropModeApi;
 
-  function appearanceState(settings = {}, { isWindows = false } = {}) {
+  function appearanceState(settings = {}, { isWindows = false, osRelease = '', appliedBackdrop = 'transparent' } = {}) {
     const systemGlassEnabled = settings.systemGlass !== false;
     const backdropMode = normalizeWindowsBackdropMode(settings.windowsBackdrop);
+    const showAccentNote = isWindows && systemGlassEnabled && backdropMode === 'accent';
+    const build = Number(osRelease.split('.')[2]);
     return {
       showBackdropControl: isWindows && systemGlassEnabled,
-      showAccentNote: isWindows && systemGlassEnabled && backdropMode === 'accent',
+      showAccentNote,
+      // Rounded content leaves the rectangular host visible at the corners on Windows 10.
+      squareCorners: isWindows && build > 0 && build < 22000 && (appliedBackdrop === 'accent' || appliedBackdrop === 'acrylic'),
       backdropMode
     };
   }

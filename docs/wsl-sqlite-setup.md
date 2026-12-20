@@ -6,7 +6,7 @@
 
 ## When this setup is needed
 
-On Windows, Token Monitor normally scans supported tools inside every running WSL distribution through `\\wsl$` and merges their usage about every five minutes. File-based sources such as Codex JSONL sessions work well with this path.
+On Windows, WSL scanning is off by default. Enable **Settings → Collection → Scan tools inside WSL** to scan supported tools inside running WSL distributions through `\\wsl$` and merge their usage about every five minutes. Scanning may increase WSL memory use. Previously saved on/off choices are preserved. File-based sources such as Codex JSONL sessions work well with this path.
 
 SQLite-backed tools such as OpenCode, Hermes, ZCode, and Antigravity store current usage in SQLite databases. A Windows process can discover those databases through `\\wsl$` while SQLite still cannot reliably coordinate locks or an active WAL across the WSL 9P boundary. Token Monitor may therefore show the tool under **Settings → Collection → WSL detection** with no usage.
 
@@ -28,7 +28,7 @@ Keep the hub on a trusted network and retain the generated secret. If WSL cannot
 
 ## 2. Install the headless agent in WSL
 
-Token Monitor requires Node.js 22.15.0 or newer. Verify Node.js and npm inside WSL before installing; upgrade Node.js first if the reported version is older.
+Token Monitor requires Node.js 22.22.0 or newer. Verify Node.js and npm inside WSL before installing; upgrade Node.js first if the reported version is older.
 
 ```bash
 node --version
@@ -38,13 +38,12 @@ cd token-monitor
 npm ci
 ```
 
-Create `token-monitor/.env`:
+Run `npm run agent -- setup` **inside WSL**. Choose a unique device ID such as `wsl-agent`, enter the Windows Hub address and secret, and use the default tools. Run only the widget on Windows. For an unattended setup, create `token-monitor/.env` inside WSL instead.
 
 ```env
 TOKEN_MONITOR_HUB_URL=http://WINDOWS_HOST_IP:17321
 TOKEN_MONITOR_SECRET=YOUR_SHARED_SECRET
 TOKEN_MONITOR_DEVICE_ID=wsl-agent
-TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 ```
 
 `TOKEN_MONITOR_DEVICE_ID` must differ from the Windows widget device ID. The hub treats matching IDs as the same device, so a duplicate ID would make the latest post replace the previous record.
@@ -53,8 +52,8 @@ TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 
 The hub adds device totals; it does not deduplicate the same session across devices. Choose one of these configurations:
 
-- Recommended: keep Windows WSL scanning enabled and restrict the WSL agent to SQLite-backed tools that Windows cannot read reliably, for example `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`.
-- Alternative: let the WSL agent collect every WSL tool, then turn off **Settings → Collection → Scan tools inside WSL** in the Windows widget.
+- Recommended: collect WSL usage with the agent inside WSL and turn off **Settings → Collection → Scan tools inside WSL** in the Windows widget.
+- Alternative: keep Windows WSL scanning enabled and restrict the WSL agent to SQLite-backed tools that Windows cannot read reliably, for example `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`.
 
 Do not let both collectors report the same Codex, Claude Code, or other file-based sessions.
 

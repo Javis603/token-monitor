@@ -59,6 +59,8 @@ function status(code, body = '{}') {
   return () => ({ ok: code >= 200 && code < 300, status: code, text: async () => body });
 }
 
+// Cookie-only tests explicitly disable CLI discovery, including fixed install
+// directories, so a developer's local Bailian login cannot bypass fixture HTTP.
 // A sec_token is resolved before every quota call; these routes keep it out of
 // the way so each test asserts on the request it actually cares about.
 const NO_SEC_TOKEN = [
@@ -151,7 +153,7 @@ test('parseTeamSummary reads the captured mainland Team payload', () => {
   // The captured payload names no tier, so the row still says which product it
   // is for. A payload that does name one shows that instead.
   assert.equal(summary.planName, 'Token Plan');
-  assert.equal(summary.resetsAt, '2026-09-28T08:00:00.000Z');
+  assert.equal(summary.resetsAt, null);
 });
 
 // The gateway double-stringifies its envelopes; without expansion a perfectly
@@ -201,9 +203,25 @@ test('parseTeamSummary prefers a reported used over deriving it', () => {
 
 // Both consoles run on UTC+8 (Beijing and ap-southeast-1). Reading a bare
 // console timestamp as UTC would report every reset eight hours early.
-test('parseTeamSummary reads a zoneless reset timestamp at the console offset', () => {
-  const summary = parseTeamSummary({ Data: { TotalValue: 100, TotalSurplusValue: 40, EndTime: '2026-09-28 16:00:00' } });
+test('parseTeamSummary uses the quota cycle end at the console offset', () => {
+  const summary = parseTeamSummary({ Data: {
+    TotalValue: 100,
+    TotalSurplusValue: 40,
+    CycleEndTime: '2026-09-28 16:00:00',
+    ExpireTime: '2027-05-01 16:00:00',
+    EndTime: '2027-05-01 16:00:00'
+  } });
   assert.equal(summary.resetsAt, '2026-09-28T08:00:00.000Z');
+});
+
+test('parseTeamSummary ignores dates outside the account quota summary', () => {
+  const summary = parseTeamSummary({ Data: {
+    TotalValue: 100,
+    TotalSurplusValue: 40,
+    EndTime: '2027-05-01 16:00:00',
+    Seats: [{ CycleEndTime: '2026-09-28 16:00:00' }]
+  } });
+  assert.equal(summary.resetsAt, null);
 });
 
 test('secTokenFromHtml reads the console shell’s unquoted upper-case key', () => {
@@ -362,7 +380,7 @@ test('parsePersonalUsage rejects a payload with no window fields', () => {
 });
 
 test('fetchAlibabaLimits reports notConfigured without a cookie', async () => {
-  const [provider] = await fetchAlibabaLimits({}, { env: {} });
+  const [provider] = await fetchAlibabaLimits({}, { env: {}, existsSync: () => false });
   assert.equal(provider.provider, 'alibaba');
   assert.equal(provider.status, 'notConfigured');
   assert.equal(provider.region, 'cn');
@@ -377,7 +395,7 @@ test('fetchAlibabaLimits posts GetSubscriptionSummary and normalizes the Team po
 
   const [provider] = await fetchAlibabaLimits(
     { alibabaCookie: 'login_aliyunid_pk=abc; login_aliyunid_csrf=tok' },
-    { env: {}, fetch: fetchFn }
+    { env: {}, existsSync: () => false, fetch: fetchFn }
   );
 
   const quota = calls.find((call) => call.url.includes('GetSubscriptionSummary') && call.init.method === 'POST');
@@ -397,6 +415,7 @@ test('fetchAlibabaLimits posts GetSubscriptionSummary and normalizes the Team po
   assert.equal(provider.windows[0].label, '');
   assert.equal(provider.windows[0].limit, 250000);
   assert.equal(provider.windows[0].remaining, 239673.78313);
+  assert.equal(provider.windows[0].resetsAt, null);
 });
 
 // Chromium cancels a cross-origin Referer that carries a path, so the console
@@ -407,7 +426,7 @@ test('fetchAlibabaLimits sends a bare-origin Referer', async () => {
     ['GetSubscriptionSummary', ok(REAL_MAINLAND_TEAM_BODY)]
   ]);
 
-  await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, { env: {}, fetch: fetchFn });
+  await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, { env: {}, existsSync: () => false, fetch: fetchFn });
 
   for (const call of calls) {
     const referer = call.init.headers?.Referer;
@@ -424,13 +443,112 @@ test('fetchAlibabaLimits targets the international console for the intl variant'
 
   await fetchAlibabaLimits(
     { alibabaCookie: 'a=b', alibabaVariant: 'intl' },
-    { env: {}, fetch: fetchFn }
+    { env: {}, existsSync: () => false, fetch: fetchFn }
   );
 
   const quota = calls.find((call) => call.url.includes('GetSubscriptionSummary') && call.init.method === 'POST');
   assert.ok(quota.url.startsWith('https://modelstudio.console.alibabacloud.com/data/api.json'));
   assert.match(quota.init.body, /sfm_tokenplanteams_dp_intl/);
   assert.match(quota.init.body, /region=ap-southeast-1/);
+});
+
+const TEAM_RESET_AT = '2026-12-21T08:00:00.000Z';
+
+for (const [variant, origin, region, productCode] of [
+  ['cn', 'https://bailian.console.aliyun.com', 'cn-beijing', 'sfm_tokenplanteams_dp_cn'],
+  ['intl', 'https://modelstudio.console.alibabacloud.com', 'ap-southeast-1', 'sfm_tokenplanteams_dp_intl']
+]) {
+  test(`fetchAlibabaLimits uses the ${variant} Team seats' shared quota reset`, async () => {
+    const { calls, fetchFn } = routedFetch([
+      ...NO_SEC_TOKEN,
+      ['GetSubscriptionSummary', ok({ Data: { TotalCount: 2, TotalValue: 250000,
+        TotalSurplusValue: 170000, NearestExpireDate: '2027-07-15T08:00:00.000Z' } })],
+      ['GetSeatSubscriptionSummary', ok({ code: '200', data: { Success: true, Data: {
+        ProductCode: productCode, EndTime: Date.parse('2027-07-15T08:00:00.000Z'), SubscriptionGroupList: [
+          { SpecType: 'standard', NextCycleFlushTime: Date.parse(TEAM_RESET_AT) },
+          { SpecType: 'pro', NextCycleFlushTime: String(Date.parse(TEAM_RESET_AT)) }
+        ]
+      } } })]
+    ]);
+
+    const [row] = await fetchAlibabaLimits({ alibabaCookie: 'sec_token=fixture', alibabaVariant: variant }, {
+      env: {}, existsSync: () => false, fetch: fetchFn, now: () => Date.parse('2026-12-04T08:00:00.000Z')
+    });
+
+    assert.equal(row.status, 'ok');
+    assert.equal(row.windows[0].remaining, 170000);
+    assert.equal(row.windows[0].resetsAt, TEAM_RESET_AT);
+    const seats = calls.find(call => call.url.includes('GetSeatSubscriptionSummary'));
+    assert.equal(new URL(seats.url).origin, origin);
+    assert.equal(seats.init.method, 'POST');
+    assert.equal(seats.init.headers.Cookie, 'sec_token=fixture');
+    const form = new URLSearchParams(seats.init.body);
+    assert.equal(form.get('region'), region);
+    assert.equal(form.get('sec_token'), 'fixture');
+    assert.deepEqual(JSON.parse(form.get('params')), { ProductCode: productCode });
+  });
+}
+
+test('fetchAlibabaLimits preserves Team quota without a common seat reset', async () => {
+  for (const response of [
+    status(403),
+    ok({ Data: { SubscriptionGroupList: [] } }),
+    ok({ Data: { ProductCode: 'sfm_tokenplanteams_dp_intl', SubscriptionGroupList: [{ NextCycleFlushTime: TEAM_RESET_AT }] } }),
+    ok({ Data: { SubscriptionGroupList: [{ NextCycleFlushTime: TEAM_RESET_AT }, {}] } }),
+    ok({ Data: { SubscriptionGroupList: [{ NextCycleFlushTime: TEAM_RESET_AT }, { NextCycleFlushTime: '2026-12-22T08:00:00.000Z' }] } })
+  ]) {
+    const { calls, fetchFn } = routedFetch([
+      ...NO_SEC_TOKEN,
+      ['GetSubscriptionSummary', ok(REAL_MAINLAND_TEAM_BODY)],
+      ['GetSeatSubscriptionSummary', response]
+    ]);
+    const [row] = await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, {
+      env: {}, existsSync: () => false, fetch: fetchFn, now: () => Date.parse('2026-12-04T08:00:00.000Z')
+    });
+    assert.ok(calls.some(call => call.url.includes('GetSeatSubscriptionSummary')));
+    assert.equal(row.status, 'ok');
+    assert.equal(row.windows[0].remaining, 239673.78313);
+    assert.equal(row.windows[0].resetsAt, null);
+  }
+});
+
+test('fetchAlibabaLimits keeps the Team quota when the seat lookup times out', async () => {
+  let seatSignal;
+  const { fetchFn } = routedFetch([
+    ...NO_SEC_TOKEN,
+    ['GetSubscriptionSummary', ok(REAL_MAINLAND_TEAM_BODY)],
+    ['GetSeatSubscriptionSummary', (_url, { signal }) => {
+      seatSignal = signal;
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }]
+  ]);
+  const [row] = await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, {
+    env: {}, existsSync: () => false, fetch: fetchFn, fetchTimeoutMs: 20
+  });
+
+  assert.equal(seatSignal.reason.code, 'PROBE_TIMEOUT');
+  assert.equal(row.status, 'ok');
+  assert.equal(row.windows[0].remaining, 239673.78313);
+  assert.equal(row.windows[0].resetsAt, null);
+});
+
+test('fetchAlibabaLimits propagates cancellation during the Team seat lookup', async () => {
+  const controller = new AbortController();
+  const cancellation = new Error('refresh superseded');
+  const { fetchFn } = routedFetch([
+    ...NO_SEC_TOKEN,
+    ['GetSubscriptionSummary', ok(REAL_MAINLAND_TEAM_BODY)],
+    ['GetSeatSubscriptionSummary', () => {
+      controller.abort(cancellation);
+      return new Response('{}');
+    }]
+  ]);
+
+  await assert.rejects(fetchAlibabaLimits({ alibabaCookie: 'a=b' }, {
+    env: {}, existsSync: () => false, fetch: fetchFn, signal: controller.signal
+  }), error => error === cancellation);
 });
 
 // An account with no active subscription is a real, authorized account. The row
@@ -442,7 +560,7 @@ test('fetchAlibabaLimits keeps an empty subscription visible without a window', 
     ['GetSubscriptionSummary', ok({ Success: true, Data: { TotalCount: 0 }, Code: '200' })]
   ]);
 
-  const [provider] = await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, { env: {}, fetch: fetchFn });
+  const [provider] = await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, { env: {}, existsSync: () => false, fetch: fetchFn });
   assert.equal(provider.status, 'ok');
   assert.deepEqual(provider.windows, []);
 });
@@ -459,7 +577,7 @@ test('fetchAlibabaLimits maps HTTP and envelope failures to distinct statuses', 
 
   for (const [respond, expected] of cases) {
     const { fetchFn } = routedFetch([...NO_SEC_TOKEN, ['GetSubscriptionSummary', respond]]);
-    const [provider] = await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, { env: {}, fetch: fetchFn });
+    const [provider] = await fetchAlibabaLimits({ alibabaCookie: 'a=b' }, { env: {}, existsSync: () => false, fetch: fetchFn });
     assert.equal(provider.status, expected);
     assert.equal(provider.region, 'cn');
   }
@@ -491,7 +609,7 @@ test('fetchAlibabaLimits reads Personal rolling windows from the quota host', as
 
   const [provider] = await fetchAlibabaLimits(
     { alibabaCookie: 'login_aliyunid_pk=abc; cna=anon1', alibabaVariant: 'cn-personal' },
-    { env: {}, fetch: fetchFn }
+    { env: {}, existsSync: () => false, fetch: fetchFn }
   );
 
   const usage = calls.find((call) => decodeURIComponent(call.url).includes('api/v2/usage'));
@@ -536,7 +654,7 @@ test('fetchAlibabaLimits reads a monthly-only Personal window', async () => {
 
   const [provider] = await fetchAlibabaLimits(
     { alibabaCookie: 'a=b', alibabaVariant: 'cn-personal' },
-    { env: {}, fetch: fetchFn }
+    { env: {}, existsSync: () => false, fetch: fetchFn }
   );
 
   assert.equal(provider.status, 'ok');
@@ -574,7 +692,7 @@ test('fetchAlibabaLimits keeps a monthly window beside the rolling pair', async 
 
   const [provider] = await fetchAlibabaLimits(
     { alibabaCookie: 'a=b', alibabaVariant: 'cn-personal' },
-    { env: {}, fetch: fetchFn }
+    { env: {}, existsSync: () => false, fetch: fetchFn }
   );
 
   assert.equal(provider.status, 'ok');
@@ -600,7 +718,7 @@ test('fetchAlibabaLimits retries a Personal response that carries no windows', a
 
   const [provider] = await fetchAlibabaLimits(
     { alibabaCookie: 'a=b', alibabaVariant: 'intl-personal' },
-    { env: {}, fetch: fetchFn, setTimeout: (fn) => fn() }
+    { env: {}, existsSync: () => false, fetch: fetchFn, setTimeout: (fn) => fn() }
   );
 
   assert.equal(usageCalls, 2);
@@ -622,7 +740,7 @@ test('fetchAlibabaLimits gives up after the bounded Personal retry budget', asyn
 
   const [provider] = await fetchAlibabaLimits(
     { alibabaCookie: 'a=b', alibabaVariant: 'cn-personal' },
-    { env: {}, fetch: fetchFn, setTimeout: (fn) => fn() }
+    { env: {}, existsSync: () => false, fetch: fetchFn, setTimeout: (fn) => fn() }
   );
 
   assert.equal(usageCalls, 3);
@@ -638,7 +756,7 @@ test('fetchAlibabaLimits propagates an abort instead of reporting a status', asy
   await assert.rejects(
     () => fetchAlibabaLimits(
       { alibabaCookie: 'a=b' },
-      { env: {}, fetch: async () => { throw new Error('must not reach the network'); }, signal: controller.signal }
+      { env: {}, existsSync: () => false, fetch: async () => { throw new Error('must not reach the network'); }, signal: controller.signal }
     ),
     (error) => error.name === 'AbortError'
   );
@@ -656,7 +774,7 @@ test('fetchAlibabaLimits stops the sec_token hunt once the refresh is aborted', 
   await assert.rejects(
     () => fetchAlibabaLimits(
       { alibabaCookie: 'a=b' },
-      { env: {}, fetch: fetchFn, signal: controller.signal }
+      { env: {}, existsSync: () => false, fetch: fetchFn, signal: controller.signal }
     ),
     (error) => error.name === 'AbortError'
   );

@@ -599,9 +599,18 @@ test('cost items preserve legacy output and support compact per-item decimal cho
       source: {}
     }]
   }, { periods: { today: { costUsd: 0.0049 } } }, { currency: 'USD' });
-  assert.equal(legacySmall.items[0].text, '$0.0049');
+  assert.equal(legacySmall.items[0].text, '$0.00');
 
   const compact = createTrayLayoutItem('cost', { idFactory: () => 'compact-cost' });
+  assert.equal(compact.costDecimals, 'auto');
+  const smallStats = { periods: { today: { costUsd: 0.0049 / 7.8 } } };
+  const { costDecimals: _decimals, ...oldItem } = compact;
+  const small = resolveTrayLayout({ version: 3, items: [
+    compact,
+    { ...oldItem, id: 'missing-precision' },
+    { ...compact, id: 'fixed-precision', costDecimals: 4 }
+  ] }, smallStats, { currency: 'HKD' });
+  assert.deepEqual(small.items.map(item => item.text), ['HK$0.00', 'HK$0.00', 'HK$0.0049']);
   compact.period = 'allTime';
   const full = { ...compact, id: 'full-cost', costFormat: 'full', costDecimals: 0 };
   const info = createTrayLayoutItem('doubleInfo', { idFactory: () => 'cost-info' });
@@ -618,8 +627,8 @@ test('cost items preserve legacy output and support compact per-item decimal cho
     nowMs: now
   });
 
-  assert.equal(resolved.items[0].text, 'HK$1.52K');
-  assert.equal(resolved.items[1].text, 'HK$1517');
+  assert.equal(resolved.items[0].text, 'HK$1.5K');
+  assert.equal(resolved.items[1].text, 'HK$1,517');
   assert.equal(resolved.items[2].rows[1].text, 'HK$1.5K');
 
   const localized = resolveTrayLayout({ version: 3, items: [compact] }, stats, {
@@ -628,7 +637,22 @@ test('cost items preserve legacy output and support compact per-item decimal cho
     locale: 'zh-TW',
     nowMs: now
   });
-  assert.equal(localized.items[0].text, 'HK$1517.10');
+  assert.equal(localized.items[0].text, 'HK$1,517.10');
+});
+
+test('automatic and fixed Cost items agree when they use the same precision', () => {
+  const automatic = createTrayLayoutItem('cost', { idFactory: () => 'auto-cost' });
+  const layout = { version: 3, items: [
+    automatic,
+    { ...automatic, id: 'two-decimal-cost', costDecimals: 2 },
+    { ...automatic, id: 'four-decimal-cost', costDecimals: 4 }
+  ] };
+  for (const [costUsd, rounded, exact] of [
+    [0.015, '$0.02', '$0.0150'], [1.005, '$1.01', '$1.0050']
+  ]) {
+    const result = resolveTrayLayout(layout, { periods: { today: { costUsd } } }, { currency: 'USD' });
+    assert.deepEqual(result.items.map(item => item.text), [rounded, rounded, exact]);
+  }
 });
 
 test('stacked quota values resolve two percentages or reset times independently', () => {
@@ -820,59 +844,6 @@ test('recent activity uses a stable app or unavailable fallback without timestam
   assert.equal(resolved.items[1].text, '--');
 });
 
-test('local Reasonix native activity selects aggregate Reasonix Token and Cost values', () => {
-  const reasonixStats = {
-    localRecentUsageActivity: {
-      provider: 'reasonix',
-      timestampMs: Date.parse('2026-08-12T10:05:00.000Z')
-    },
-    periods: {
-      today: {
-        totalTokens: 1_040,
-        costUsd: 8.25,
-        clients: { claude: 1_000, reasonix: 40 },
-        clientCosts: { claude: 8, reasonix: 0.25 },
-        sessions: {
-          'claude:older': {
-            client: 'claude',
-            sessionId: 'older',
-            lastUsedAt: '2026-08-12T10:00:00.000Z'
-          }
-        }
-      }
-    },
-    nativeSessions: {
-      today: {
-        'reasonix:newer': {
-          client: 'reasonix',
-          sessionId: 'reasonix:newer',
-          lastMessageAt: '2026-08-12T10:05:00.000Z',
-          lastUsedAt: '2026-08-12T10:05:00.000Z',
-          totalTokens: 999,
-          reportedCostUsd: 99
-        }
-      },
-      month: {},
-      allTime: {}
-    }
-  };
-  const icon = createTrayLayoutItem('providerIcon', { idFactory: () => 'reasonix-icon' });
-  icon.autoMode = 'recent';
-  const tokens = createTrayLayoutItem('tokens', { idFactory: () => 'reasonix-tokens' });
-  tokens.usageScope = 'recent';
-  const cost = createTrayLayoutItem('cost', { idFactory: () => 'reasonix-cost' });
-  cost.usageScope = 'recent';
-
-  const resolved = resolveTrayLayout({ version: 3, items: [icon, tokens, cost] }, reasonixStats, {
-    availableProviderIds: ['claude', 'reasonix'],
-    currency: 'USD'
-  });
-
-  assert.equal(resolved.items[0].provider, 'reasonix');
-  assert.equal(resolved.items[1].text, '40');
-  assert.equal(resolved.items[2].text, '$0.25');
-});
-
 test('one layout resolution reads the local recent provider only once', () => {
   const original = trayTextApi.pickRecentUsageProviderId;
   let calls = 0;
@@ -1025,4 +996,27 @@ test('active account window choices exclude managed-only Codex windows', () => {
 
   assert.deepEqual(choices.map((option) => option.kind), ['session', 'weekly']);
   assert.ok(choices.every((option) => option.selection.providerRecord.accountKey === 'active'));
+});
+
+test('tray selection distinguishes Alibaba plans sharing an account key', () => {
+  const reading = (region, remainingPercent) => ({
+    provider: 'alibaba', accountKey: 'same-uid', region, status: 'ok',
+    windows: [{ kind: 'session', remainingPercent }]
+  });
+  const team = reading('cn', 80);
+  const personal = reading('cn-personal', 10);
+  const snapshot = { limits: { providers: [team, personal] } };
+  const options = accountOptions(snapshot, 'alibaba');
+  assert.equal(options.length, 2);
+  assert.notEqual(options[0].label, options[1].label);
+  const { translate } = require('../../src/electron/renderer/i18n');
+  const localized = accountOptions(snapshot, 'alibaba', key => translate('zh-TW', key));
+  assert.deepEqual(localized.map(option => option.label), ['中國站 · 團隊版', '中國站 · 個人版']);
+  for (const [index, row] of [team, personal].entries()) {
+    const selected = selectSource(snapshot, {
+      provider: 'alibaba', accountMode: 'specific', accountKey: options[index].value, window: 'primary'
+    });
+    assert.equal(selected.providerRecord.region, row.region);
+    assert.equal(selected.window.remainingPercent, row.windows[0].remainingPercent);
+  }
 });

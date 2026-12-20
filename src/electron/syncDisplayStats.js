@@ -1,6 +1,7 @@
 'use strict';
 
 const { aggregateDevices, normalizeDeviceRecord, normalizePeriod } = require('../shared/usage');
+const { isSharedPeriod } = require('../shared/usage/deviceState');
 const { deviceHistoryRevision } = require('../shared/history');
 const { pickRecentUsageActivity } = require('../shared/trayText');
 const { grokBotSessionIdsForMaps } = require('./renderer/sessionRows');
@@ -9,9 +10,33 @@ function hasOwn(object, key) {
   return Object.prototype.hasOwnProperty.call(object || {}, key);
 }
 
+// Only the upload needs the daily breakdown. Retained renderer snapshots
+// read this device's fixed ranges directly, including their session rows.
+function localDisplayRecord({ dailySessionPeriods: _days, ...record }) {
+  record.receivedAt = new Date().toISOString();
+  return record;
+}
+
 function nonNegativeNumber(value) {
   const numeric = Number(value);
   return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
+}
+
+// Local mode only: this machine's native Yesterday / Week / Last 7 days / Last 30 days are
+// periods of the same stats, so every presentation step and the session deltas
+// treat them like Today and Month. A Hub aggregate spans devices, so ranges
+// there use synchronized fixed-range revisions when available.
+function attachLocalNativeRanges(stats, localDevice) {
+  if (!stats || typeof stats !== 'object') return stats;
+  const ranges = localDevice?.nativeRanges;
+  const windows = localDevice?.nativeRangeWindows;
+  if (!ranges || typeof ranges !== 'object' || !windows || typeof windows !== 'object') return stats;
+  stats.periods = { ...stats.periods };
+  for (const [name, period] of Object.entries(ranges)) {
+    if (period && typeof period === 'object' && windows[name]) stats.periods[name] = period;
+  }
+  stats.nativeRangeWindows = windows;
+  return stats;
 }
 
 function attachLocalNativeViews(stats, localDevice) {
@@ -78,10 +103,14 @@ function withoutRawAllTimeSessions(record) {
   return stripped;
 }
 
+function normalizeLocalPeriod(period, options) {
+  return isSharedPeriod(period) ? cachedPeriod(period, options) : normalizePeriod(period, options);
+}
+
 function normalizedLocalSummary(localDevice) {
   let normalized = normalizedLocalSummaries.get(localDevice);
   if (!normalized) {
-    normalized = normalizeDeviceRecord(withoutRawAllTimeSessions(localDevice));
+    normalized = normalizeDeviceRecord(withoutRawAllTimeSessions(localDevice), { normalizePeriod: normalizeLocalPeriod });
     normalizedLocalSummaries.set(localDevice, normalized);
   }
   return normalized;
@@ -91,11 +120,57 @@ function normalizedLocalRecord(localDevice) {
   let normalized = normalizedLocalRecords.get(localDevice);
   if (!normalized) {
     const summary = normalizedLocalSummary(localDevice);
-    const allTime = normalizePeriod(rawAllTime(localDevice), { projectsEnabled: summary.projectsEnabled !== false });
+    const allTime = normalizeLocalPeriod(rawAllTime(localDevice), { projectsEnabled: summary.projectsEnabled !== false });
     normalized = { ...summary, periods: { ...summary.periods, allTime } };
     normalizedLocalRecords.set(localDevice, normalized);
   }
   return normalized;
+}
+
+// The Hub re-sends every device on each event, if only for its new ageMs, so a
+// Hub device record is a new object every time. Its periods are not: a delta
+// copies only the containers it touches and a freshness event keeps the periods
+// it does not re-stamp. Normalizing the periods is most of normalizing a record,
+// so reuse it for unchanged Hub periods and read-only local periods alike.
+const normalizedPeriods = new WeakMap();
+
+// Normalization judges live-activity observations against a clock: one from a
+// peer clock that is ahead counts only once it is no longer in the future. A
+// period normalized at one sample therefore matches any clock between that
+// sample and the earliest observation it found in the future.
+function futureActivityAt(period, nowMs) {
+  let earliest = Infinity;
+  const consider = (observation) => {
+    const at = Date.parse(String(observation?.observedAt || ''));
+    if (at > nowMs && at < earliest) earliest = at;
+  };
+  for (const session of Object.values(period.sessions || {})) consider(session?.liveActivity);
+  for (const observation of Object.values(period.sessionActivity || {})) consider(observation);
+  return earliest;
+}
+
+function cachedPeriod(period, options) {
+  if (!period || typeof period !== 'object') return normalizePeriod(period, options);
+  const projects = options.projectsEnabled !== false ? 'withProjects' : 'withoutProjects';
+  let cached = normalizedPeriods.get(period);
+  if (!cached) {
+    cached = {};
+    normalizedPeriods.set(period, cached);
+  }
+  const nowMs = Date.now();
+  const entry = cached[projects];
+  if (!entry || nowMs < entry.filledAt || nowMs >= entry.refreshAt) {
+    cached[projects] = {
+      normalized: normalizePeriod(period, { ...options, nowMs }),
+      filledAt: nowMs,
+      refreshAt: futureActivityAt(period, nowMs)
+    };
+  }
+  return cached[projects].normalized;
+}
+
+function normalizedHubRecord(record) {
+  return normalizeDeviceRecord(record, { normalizePeriod: cachedPeriod });
 }
 
 const summaryRecords = new WeakMap();
@@ -123,12 +198,14 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
     .concat(localDevice);
   const hubStaleAfterMs = nonNegativeNumber(hubStats?.staleAfterMs);
   const hasHubStaleAfterMs = hubStaleAfterMs !== null;
-  const normalize = (record) => (record === localDevice ? normalizedLocalRecord(localDevice) : normalizeDeviceRecord(record));
+  const normalize = (record) => (record === localDevice ? normalizedLocalRecord(localDevice) : normalizedHubRecord(record));
   const summarize = (record) => (record === localDevice
     ? normalizedLocalSummary(localDevice)
-    : withoutAllTimeSessions(normalizeDeviceRecord(record)));
-  const aggregate = aggregateDevices(devices, hubStaleAfterMs ?? 0, options.nowMs, {
-    normalizeRecord: options.allTimeSessions === false ? summarize : normalize
+    : withoutAllTimeSessions(normalizedHubRecord(record)));
+  const nowMs = options.nowMs ?? Date.now();
+  const aggregate = aggregateDevices(devices, hubStaleAfterMs ?? 0, nowMs, {
+    normalizeRecord: options.allTimeSessions === false ? summarize : normalize,
+    copyNormalizedMonthSessions: true
   });
 
   aggregate.devices = aggregate.devices.map((device) => {
@@ -137,7 +214,11 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
     // time; the Hub's copy is the only proof an upload landed, so it travels
     // alongside for the sync settings panel (null until the Hub has one).
     if (device.deviceId === localDeviceId) {
-      return { ...previous, ...device, hubReceivedAt: previous?.receivedAt || null };
+      const merged = { ...previous, ...device, hubReceivedAt: previous?.receivedAt || null };
+      for (const flag of ['sessionDetailsOmitted', 'allTimeProjectsOmitted', 'allTimeProjectsIncomplete']) {
+        if (!hasOwn(device, flag)) delete merged[flag];
+      }
+      return merged;
     }
     if (!previous) return device;
     if (hasHubStaleAfterMs) return { ...previous, ...device };
@@ -151,7 +232,7 @@ function composeLocalSyncStats(hubStats, localDevice, options = {}) {
 
   const displayStats = {
     ...(hubStats || {}),
-    updatedAt: aggregate.updatedAt,
+    updatedAt: new Date(nowMs).toISOString(),
     periods: aggregate.periods,
     devices: aggregate.devices,
     projectsIncomplete: aggregate.projectsIncomplete,
@@ -183,6 +264,12 @@ const completions = new WeakMap();
 const { applyActivityPatch, materializeActivity } = require('../shared/sessionActivityProjection');
 const localActivity = new WeakMap();
 
+// Keep this closure separate from the completion that caches the full
+// aggregate. A retained heartbeat needs only the base recipe and latest patch.
+function replayWithActivity(replay, patch, now) {
+  return () => projectLocalActivity(replay(), patch, now);
+}
+
 // Keep lazy all-time completion tied to the same accounting snapshot while
 // refreshing its small local metadata overlay. No aggregation on a heartbeat.
 function projectLocalActivity(stats, patch, now = Date.now()) {
@@ -195,7 +282,13 @@ function projectLocalActivity(stats, patch, now = Date.now()) {
   const next = applyActivityPatch(stats, patch);
   const base = prior?.base || completions.get(stats);
   localActivity.set(next, { base, patch: merged });
-  if (base) completions.set(next, { compose: () => applyActivityPatch(base.complete ||= base.compose(), merged), complete: null });
+  if (base) {
+    completions.set(next, {
+      compose: () => applyActivityPatch(base.complete ||= base.compose(), merged),
+      replay: base.replay && replayWithActivity(base.replay, merged, now),
+      complete: null
+    });
+  }
   return next;
 }
 
@@ -215,10 +308,26 @@ function composeLocalSyncSummary(hubStats, localDevice, options = {}) {
 // to its completion when that is asked for.
 function composeLocalOnlySummary(localDevice, finish, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
-  const compose = (normalizeRecord) => finish(aggregateDevices([localDevice], 0, nowMs, { normalizeRecord }));
+  const compose = (normalizeRecord) => {
+    const aggregate = aggregateDevices([localDevice], 0, nowMs, {
+      normalizeRecord, copyNormalizedMonthSessions: true
+    });
+    aggregate.updatedAt = new Date(nowMs).toISOString();
+    return finish(aggregate);
+  };
   const summary = compose(normalizedLocalSummary);
-  completions.set(summary, { compose: () => compose(normalizedLocalRecord), complete: null });
+  completions.set(summary, {
+    compose: () => compose(normalizedLocalRecord),
+    replay: () => composeLocalOnlySummary(localDevice, finish, { nowMs }),
+    complete: null
+  });
   return summary;
+}
+
+// Only standalone local publications have all inputs to reproduce a pull.
+// Hub records and cold previews keep their original snapshot and identity.
+function localSnapshotReplay(stats) {
+  return completions.get(stats)?.replay;
 }
 
 // Any other stats object is already complete and comes back as it is.
@@ -230,6 +339,7 @@ function completeLocalSyncStats(stats) {
 }
 
 module.exports = {
+  attachLocalNativeRanges,
   attachLocalNativeViews,
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
@@ -237,5 +347,7 @@ module.exports = {
   composeLocalSyncStats,
   composeLocalSyncSummary,
   projectLocalActivity,
-  localActivityPatch
+  localActivityPatch,
+  localSnapshotReplay,
+  localDisplayRecord
 };
