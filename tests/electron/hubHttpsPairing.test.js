@@ -89,17 +89,58 @@ test('Host mode displays and copies the HTTPS origin instead of LAN addresses', 
     addEventListener(_event, listener) { this.click = listener; }
   });
   const context = vm.createContext({
-    els: { hubAddressList: { replaceChildren() { children.length = 0; }, append(row) { children.push(row); } } },
+    els: { hubAddressList: { replaceChildren() { children.length = 0; }, append(...items) { children.push(...items); } } },
     document: { createElement: node },
     copyToClipboard: address => copied.push(address),
     t: (key, values) => key + (values?.url || '')
   });
   vm.runInContext(extract(renderer, 'function hubAddressRow(', '\nasync function copyToClipboard('), context);
   context.renderHubAddresses([{ address: '192.168.1.2', interface: 'Ethernet' }], 17321, 'https://hub.example.com:443');
-  assert.equal(children.length, 1);
-  assert.equal(children[0].children[0].textContent, 'https://hub.example.com:443');
-  children[0].children[2].click();
+  assert.equal(children.length, 2);
+  assert.equal(children[0].textContent, 'settings.sync.connectWith');
+  assert.equal(children[1].children[0].textContent, 'https://hub.example.com:443');
+  assert.equal(children[1].children[1].textContent, '');
+  children[1].children[2].click();
   assert.deepEqual(copied, ['https://hub.example.com:443']);
+});
+
+test('Host mode keeps the HTTPS proxy disclosure collapsed when blank and opens when configured', () => {
+  const details = { open: false, dataset: {} };
+  const summary = { textContent: '' };
+  const legacyNote = { hidden: false };
+  const context = vm.createContext({
+    state: { settings: { hubHostHttpsUrl: '' }, hubInfo: { listening: true, listeningPort: 17321, httpsUrl: '', lanAddresses: [] } },
+    els: {
+      hubStatusRow: {},
+      hubAddressList: { replaceChildren() {} },
+      hubHttpsDetails: details,
+      hubHttpsSummary: summary,
+      hubLegacyHostNote: legacyNote
+    },
+    renderIcloudStatus() {},
+    renderHubAddresses() {},
+    t: key => key
+  });
+  vm.runInContext(extract(renderer, 'function renderHubStatus(', '\nconst SYNC_PANEL_AGE_REFRESH_MS'), context);
+
+  context.renderHubStatus();
+  assert.equal(details.open, false);
+  assert.equal(details.dataset.active, 'false');
+  assert.equal(summary.textContent, 'settings.sync.httpsProxyOptional');
+  assert.equal(legacyNote.hidden, false);
+
+  context.state.settings.hubHostHttpsUrl = 'https://hub.example.com:443';
+  context.state.hubInfo.httpsUrl = 'https://hub.example.com:443';
+  context.renderHubStatus();
+  assert.equal(details.open, true);
+  assert.equal(details.dataset.active, 'true');
+  assert.equal(summary.textContent, 'settings.sync.httpsProxyEnabled');
+  assert.equal(legacyNote.hidden, true);
+
+  // Manual collapse is preserved across subsequent status refreshes while the URL is unchanged.
+  details.open = false;
+  context.renderHubStatus();
+  assert.equal(details.open, false);
 });
 
 test('Host mode hides the previous pairing address while the listener restarts', () => {

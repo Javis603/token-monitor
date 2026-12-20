@@ -557,6 +557,8 @@ Object.assign(els, {
   syncUploadIntervalRow: document.getElementById('syncUploadIntervalRow'),
   hubHostFields: document.getElementById('hubHostFields'),
   hubPortInput: document.getElementById('hubPortInput'),
+  hubHttpsDetails: document.getElementById('hubHttpsDetails'),
+  hubHttpsSummary: document.getElementById('hubHttpsSummary'),
   hubHttpsUrlInput: document.getElementById('hubHttpsUrlInput'),
   hubLegacyHostNote: document.getElementById('hubLegacyHostNote'),
   hubSecretInput: document.getElementById('hubSecretInput'),
@@ -10376,7 +10378,19 @@ function renderHubStatus() {
   if (!els.hubStatusRow || !els.hubAddressList) return;
   const info = state.hubInfo;
   const port = Number(state.settings.hubHostPort || 17321);
-  if (els.hubLegacyHostNote) els.hubLegacyHostNote.hidden = Boolean(state.settings.hubHostHttpsUrl || info?.httpsUrl);
+  const httpsOrigin = String(state.settings.hubHostHttpsUrl || info?.httpsUrl || '');
+  const hasHttps = Boolean(httpsOrigin);
+  if (els.hubLegacyHostNote) els.hubLegacyHostNote.hidden = hasHttps;
+  if (els.hubHttpsSummary) {
+    els.hubHttpsSummary.textContent = t(hasHttps ? 'settings.sync.httpsProxyEnabled' : 'settings.sync.httpsProxyOptional');
+  }
+  if (els.hubHttpsDetails) {
+    els.hubHttpsDetails.dataset.active = String(hasHttps);
+    if ((els.hubHttpsDetails.dataset.syncedHttps || '') !== httpsOrigin) {
+      els.hubHttpsDetails.dataset.syncedHttps = httpsOrigin;
+      if (hasHttps) els.hubHttpsDetails.open = true;
+    }
+  }
   const awaitingHost = info?.listening && !info.error
     && (state.settings.hubHostHttpsUrl || '') !== (info.httpsUrl || '');
   if (!info || awaitingHost) {
@@ -10727,7 +10741,10 @@ function hubAddressRow(url, interfaceName = '') {
 function renderHubAddresses(addresses, port, httpsUrl = '') {
   els.hubAddressList.replaceChildren();
   if (httpsUrl) {
-    els.hubAddressList.append(hubAddressRow(httpsUrl));
+    const header = document.createElement('div');
+    header.className = 'hub-address-header';
+    header.textContent = t('settings.sync.connectWith');
+    els.hubAddressList.append(header, hubAddressRow(httpsUrl));
     return;
   }
   if (addresses.length === 0) {

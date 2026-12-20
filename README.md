@@ -378,9 +378,9 @@ Pick ONE multi-device sync backend for your devices (and any headless agents). O
 
 In the widget on one always-on machine, open Settings → Multi-device Sync and pick **Host hub on this device**. The widget generates a random secret and lists the LAN URLs other devices can connect to (Tailscale or ZeroTier addresses appear here too). On every other device, pick **Connect to a hub** and paste the URL + secret.
 
-For HTTPS pairing, run a reverse proxy on the same computer with a certificate trusted by the connecting devices. Restrict access to the proxy to the host computer during setup. Forward requests and the stats stream to `http://127.0.0.1:<Hub port>`, then save the proxy’s HTTPS address in Host settings. The built-in Hub restarts on loopback and lists the HTTPS address for pairing.
+For HTTPS pairing, run a reverse proxy on the same computer with a certificate trusted by the connecting devices, keeping proxy access restricted to the host computer during setup. Forward requests and the stats stream (`/api/stats/stream`) to `http://127.0.0.1:<Hub port>`, then open **HTTPS reverse proxy** in Host settings and save the proxy’s HTTPS address. The built-in Hub restarts on loopback and lists the HTTPS address for pairing.
 
-If the Hub secret was used over LAN HTTP, regenerate it once the Hub is listening on loopback. Before allowing other devices through the proxy, verify that the previous secret is rejected and the new secret can read stats and open the live stream. Reconnect your devices using the HTTPS address and current secret.
+If the Hub secret was previously used over LAN HTTP, regenerate it once the Hub is listening on loopback, verify locally that the previous secret is rejected and the new secret can read stats and open the live stream, and only then allow other devices through the proxy. Reconnect your devices using the HTTPS address and current secret.
 
 Before downgrading to a version without HTTPS pairing, switch out of Host mode or block inbound connections to the Hub port with your firewall. Those versions listen on all IPv4 interfaces in Host mode even if the HTTPS address is still saved and the reverse proxy works.
 
