@@ -1,0 +1,48 @@
+{
+  "name": "token-monitor-plugin-contract",
+  "contractVersion": 1,
+  "plugin": {
+    "apiMajor": 1,
+    "acceptedApiMajors": [1],
+    "contextMethods": [
+      "data.query",
+      "data.subscribe",
+      "settings.get",
+      "settings.update",
+      "app.context",
+      "app.settings",
+      "app.updateSettings",
+      "notify"
+    ],
+    "data": {
+      "version": 1,
+      "schemaVersion": 1,
+      "resources": ["usage", "models", "tools", "devices", "sessions", "projects", "history", "limits", "subscriptions", "status", "liveRate"],
+      "failureAvailability": ["invalidFilter", "invalidPeriod", "unsupportedResource", "unsupportedVersion", "invalidQuery", "invalidSort", "invalidPage", "scopeUnavailable", "denied", "snapshotExpired", "invalidCursor", "budgetExceeded", "payloadTooLarge", "notCollected", "temporarilyUnavailable", "rateLimited"]
+    },
+    "permissions": {
+      "manifestNetworkPermission": false,
+      "hubSecretProjection": false,
+      "dataQueryStartsCollection": false
+    }
+  },
+  "hub": {
+    "protocolVersion": 1,
+    "buildSchemaVersion": 1,
+    "authHeaders": ["authorization", "x-token-monitor-secret"],
+    "nodeWithoutSecret": "loopback-only",
+    "workerWithoutSecret": "secret_required",
+    "sseVersions": [2, 3, 4],
+    "routes": {
+      "health": "/api/health",
+      "stats": "/api/stats",
+      "statsStream": "/api/stats/stream",
+      "subscriptionsRead": "/api/subscriptions",
+      "subscriptionsWrite": "/api/v2/subscriptions",
+      "subscriptionsLegacyWrite": "/api/subscriptions"
+    },
+    "legacySubscriptionWriteStatus": 426,
+    "pluginRegistrationEndpoint": null,
+    "pluginDiscoveryEndpoint": null
+  }
+}

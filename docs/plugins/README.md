@@ -14,6 +14,8 @@ Start with the [quickstart](author-quickstart.md) to build and import a plugin. 
 
 This is the plugin `ctx` API. [`docs/API.md`](../API.md) documents the separate Hub HTTP API, not plugin context methods.
 
+The machine-readable compatibility descriptor is [`contract.json`](contract.json). It records the accepted `tmApi`, data query versions and availability failures, Hub transport versions, and the negative boundary that no plugin registration or discovery endpoint exists.
+
 ## Execution and trust
 
 Author UI is an ES module loaded into the host renderer document. It can use DOM/CSS/JS, existing host elements and exposed renderer services. It does not receive Node `require`: Electron retains context isolation, disabled Node integration and its normal CSP. For filesystem, network, subprocesses or computation, declare an optional Node backend. It runs in an Electron utility process under the same OS user, with ordinary Node authority. It is not a credential-isolating sandbox. Formal data projections remain useful contracts, not a security boundary against trusted backend code reading accessible internal files.
@@ -126,6 +128,20 @@ With a backend and `background: true`, optional `backgroundDescription` explains
 ## Host data and settings
 
 Formal host methods are `data.query`, `settings.get`, `settings.update`, `app.context`, `app.settings`, `app.updateSettings` and `notify`. Host integrations may expose additional explicit operations. `app.settings` uses the existing public renderer projection; it does not intentionally return stored secrets. Plugin management is separate from generic settings updates.
+
+### Compatibility matrix
+
+| Surface | Current contract | Compatibility behavior |
+| --- | --- | --- |
+| Plugin manifest | `tmApi: 1` | Other values fail with `incompatible-plugin-api`. There is no adapter for another major. |
+| Package trust | Managed package revision | Changed package bytes become untrusted until the user approves the new revision. |
+| `ctx.data` query | `version: 1`, `schemaVersion: 1` | Unknown versions, resources, filters, sorts and pages return the documented availability failure. |
+| Hub storage/API | `version: 1` | The value is the legacy Hub API/storage version, not a deployment version. |
+| Hub build marker | `hubBuild.schemaVersion: 1` | Missing metadata is legacy-compatible. Malformed present metadata is unrecognized. |
+| Stats stream | Request versions `2`, `3`, and `4` | Version 4 may use RFC 6902 deltas. Older or absent negotiation receives complete stats events. |
+| Shared subscriptions | Read `/api/subscriptions`, write `/api/v2/subscriptions` | `PUT /api/subscriptions` returns `426 client_outdated` and stores nothing. |
+
+The Node Hub accepts the shared secret in `Authorization: Bearer` or `X-Token-Monitor-Secret`. Without a secret it is loopback-only. The Worker requires a secret for authenticated data routes, with its documented query-string compatibility exception for older iOS widget runtimes. These are Hub transport rules and do not grant a plugin a Hub secret. `ctx.data.query` reads an immutable App snapshot and does not start collection.
 
 `notify` accepts `{title, body}` and sends a native system notification. It resolves to `true` after Electron reports `show`, and rejects on unsupported platforms, native failure, or no display confirmation within five seconds. A `show` event does not prove the user read a banner; OS permissions, Focus settings and platform installation/signing requirements still apply. Catch errors and show useful feedback in your UI.
 

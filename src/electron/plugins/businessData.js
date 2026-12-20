@@ -4,6 +4,7 @@ const { performance } = require('node:perf_hooks');
 const { createHmac, randomBytes } = require('node:crypto');
 const { CURRENCY_CODES } = require('../../shared/currency');
 const { normalizeQuery, projectResource, sessionSources, projectSessionRow, matchesRow, compareRows } = require('../../shared/plugins/businessData');
+const { DATA_QUERY_VERSION, DATA_QUERY_SCHEMA_VERSION } = require('../../shared/plugins/contract');
 
 const { setImmediate: immediate } = require('node:timers/promises');
 const { createSessionBacking, buildSessionIndex, isLargeSessionPlan, PAGE_SCRATCH_BYTES } = require('./lazySessions');
@@ -227,7 +228,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
   }
 
   function envelope(code, revision = latest.revision) {
-    return { version: 1, schemaVersion: 1, snapshotRevision: revision, availability: code, rows: [], pageInfo: { nextCursor: null, hasMore: false }, aggregateCoverage: { kind: 'unavailable', totalRows: null } };
+    return { version: DATA_QUERY_VERSION, schemaVersion: DATA_QUERY_SCHEMA_VERSION, snapshotRevision: revision, availability: code, rows: [], pageInfo: { nextCursor: null, hasMore: false }, aggregateCoverage: { kind: 'unavailable', totalRows: null } };
   }
   function assertLive(value, key) {
     if (disposed || authorityFingerprint(authority(value)) !== key) throw new Error('denied');
@@ -328,7 +329,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
   function makeSnapshot(captured, q, a, key, stamp, projected, rows, projectionId, createdAt = now()) {
     const asOf = typeof captured.stats?.updatedAt === 'string' ? captured.stats.updatedAt : null;
     const ageMs = asOf && Number.isFinite(Date.parse(asOf)) ? Math.max(0, now() - Date.parse(asOf)) : null;
-    return { id: randomBytes(16).toString('hex'), traversed: false, fence: cursorFence(captured, q), stamp, query: q, projectionId, revision: captured.revision, authorityFingerprint: key, pluginId: a.pluginId, queryKey: queryKey(q), rows, createdAt, envelope: { version: 1, schemaVersion: 1, snapshotRevision: captured.revision, asOf, collectedAt: asOf, freshness: { ageMs, state: ageMs === null ? 'unknown' : ageMs > 120000 ? 'stale' : 'fresh' }, availability: projected.availability, redacted: projected.redacted ? ['identities'] : [], aggregateCoverage: { kind: projected.incomplete ? 'partial' : projected.availability === 'available' ? 'authorizedCollection' : 'unavailable', totalRows: rows.length, filtered: Object.keys(q.filter).length > 0, totalsArePageSums: false } } };
+    return { id: randomBytes(16).toString('hex'), traversed: false, fence: cursorFence(captured, q), stamp, query: q, projectionId, revision: captured.revision, authorityFingerprint: key, pluginId: a.pluginId, queryKey: queryKey(q), rows, createdAt, envelope: { version: DATA_QUERY_VERSION, schemaVersion: DATA_QUERY_SCHEMA_VERSION, snapshotRevision: captured.revision, asOf, collectedAt: asOf, freshness: { ageMs, state: ageMs === null ? 'unknown' : ageMs > 120000 ? 'stale' : 'fresh' }, availability: projected.availability, redacted: projected.redacted ? ['identities'] : [], aggregateCoverage: { kind: projected.incomplete ? 'partial' : projected.availability === 'available' ? 'authorizedCollection' : 'unavailable', totalRows: rows.length, filtered: Object.keys(q.filter).length > 0, totalsArePageSums: false } } };
   }
   function retainSnapshot(snapshot) {
     for (const [id, s] of snapshots) if (!s.traversed && s.authorityFingerprint === snapshot.authorityFingerprint && s.queryKey === snapshot.queryKey) deleteSnapshot(id);
@@ -556,7 +557,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
     subscription.timer = setTimeout(() => {
       subscription.timer = null; subscription.retryAt = 0;
       const reset = subscription.reset; subscription.reset = false;
-      deliver(subscription, { type: 'invalidate', version: 1, snapshotRevision: latest.revision, sequence: ++subscription.sequence, refetch: true, reset });
+      deliver(subscription, { type: 'invalidate', version: DATA_QUERY_VERSION, snapshotRevision: latest.revision, sequence: ++subscription.sequence, refetch: true, reset });
     }, Math.min(2147483647, due - now()));
     subscription.timer.unref?.();
   }
@@ -611,7 +612,7 @@ function createBusinessDataService({ identitySecret = randomBytes(32), loadHisto
       const initialStamp = subscription.stamp;
       Promise.resolve().then(() => subscription.closed ? null : query(q, getAuth, { owner, signal: subscription.controller.signal })).then(value => {
         if (subscription.closed) return;
-        deliver(subscription, { type: 'snapshot', version: 1, value, sequence: ++subscription.sequence });
+        deliver(subscription, { type: 'snapshot', version: DATA_QUERY_VERSION, value, sequence: ++subscription.sequence });
         subscription.initialized = true;
         if (initialStamp !== dependency(latest, q, a.pluginId) || subscription.reset || subscription.retryAt) invalidate(subscription);
       });

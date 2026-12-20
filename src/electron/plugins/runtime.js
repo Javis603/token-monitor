@@ -27,6 +27,7 @@ const { DASHBOARD_SURFACES, placementPatch, placementsFor, summaryBitmapRefs } =
 const { trayLayoutPluginRefs } = require('../../shared/trayLayout');
 const { createElectronNetFetch } = require('../limits/fetch');
 const { createOutboundFetch, resolveProxyConfig } = require('../../shared/outboundFetch');
+const { DATA_QUERY_VERSION } = require('../../shared/plugins/contract');
 
 const NET_PARTITION = 'tm-plugin-net';
 const CHANGED_THROTTLE_MS = 1000;
@@ -151,7 +152,7 @@ function createPluginRuntime({
     }
     if (method === 'data.query') {
       businessReaders.add(id);
-      return businessData.query({ version: 1, ...args }, auth(id), { owner });
+      return businessData.query({ version: DATA_QUERY_VERSION, ...args }, auth(id), { owner });
     }
     if (method === 'limits.read') return { modules: limits.catalog(), providers: limits.records() };
     if (method === 'settings.get') return manager.getAuthorSettings(id);
@@ -839,7 +840,7 @@ function createPluginRuntime({
       requireHost(event);
       registerSubscriber(event.sender);
       businessReaders.add(id);
-      const subscription = businessData.subscribe(String(event.sender.id), { version: 1, ...query }, auth(id), value => {
+      const subscription = businessData.subscribe(String(event.sender.id), { version: DATA_QUERY_VERSION, ...query }, auth(id), value => {
         if (!event.sender.isDestroyed()) event.sender.send('plugins:data', { id, subscription, value });
       });
       return subscription;
