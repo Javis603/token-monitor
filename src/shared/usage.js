@@ -1163,7 +1163,7 @@ function normalizePeriod(input, options = {}) {
       }
     }
   }
-  if (Number.isSafeInteger(input.codexOllamaTokens) && input.codexOllamaTokens > 0 && period.clients.codex > 0) {
+  if (Number.isSafeInteger(input.codexOllamaTokens) && input.codexOllamaTokens > 0 && period.clients.codex > 0 && period.totalTokens > 0) {
     period.codexOllamaTokens = Math.min(input.codexOllamaTokens, period.clients.codex, period.totalTokens);
   }
   if (input.clientCosts && typeof input.clientCosts === 'object') {
@@ -1630,6 +1630,9 @@ function preserveUntrackedClientUsage(existingRecord, incomingRecord, trackedCli
       target.costUsd += cost;
       target.clients[client] = tokens;
       preservedClients.add(client);
+      if (client === 'codex' && source.codexOllamaTokens > 0) {
+        target.codexOllamaTokens = source.codexOllamaTokens;
+      }
       if (cost > 0) target.clientCosts[client] = cost;
       // Global model buckets may include live clients too. Restore only this
       // client's explicit missing-price attribution, not the global bucket.

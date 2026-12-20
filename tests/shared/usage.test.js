@@ -704,6 +704,28 @@ test('mergeDeviceRecord preserves usage for clients omitted by the active tracke
   });
 });
 
+test('keeps Ollama attribution only with the Codex usage it describes', () => {
+  const existing = {
+    deviceId: 'fixture',
+    allTime: { totalTokens: 100, clients: { codex: 100 }, codexOllamaTokens: 45 }
+  };
+  const paused = mergeDeviceRecord(existing, {
+    deviceId: 'fixture',
+    trackedClients: ['claude'],
+    allTime: { totalTokens: 20, clients: { claude: 20 } }
+  });
+  assert.equal(paused.periods.allTime.clients.codex, 100);
+  assert.equal(paused.periods.allTime.codexOllamaTokens, 45);
+
+  const active = mergeDeviceRecord(paused, {
+    deviceId: 'fixture',
+    trackedClients: ['codex'],
+    allTime: { totalTokens: 110, clients: { codex: 110 } }
+  });
+  assert.equal(active.periods.allTime.clients.codex, 110);
+  assert.equal(active.periods.allTime.codexOllamaTokens, undefined);
+});
+
 test('preserved missing-price maps cannot exceed the untracked client token contribution', () => {
   const merged = mergeDeviceRecord({
     deviceId: 'fixture',
