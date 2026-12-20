@@ -102,6 +102,16 @@ test('motion keys preserve account and window identity without exposing labels',
   assert.notEqual(session, weekly);
 });
 
+test('motion keys keep anonymous Muse Web and Code separate without splitting other transport fallbacks', () => {
+  const museWeb = providerKey({ provider: 'muse', source: 'web' });
+  const museCode = providerKey({ provider: 'muse', source: 'cli' });
+  assert.notEqual(museWeb, museCode);
+
+  const codexOauth = providerKey({ provider: 'codex', accountKey: 'acct', source: 'oauth' });
+  const codexRpc = providerKey({ provider: 'codex', accountKey: 'acct', source: 'rpc' });
+  assert.equal(codexOauth, codexRpc);
+});
+
 test('renderer wires reset motion before app boot and respects reduced motion', () => {
   const html = fs.readFileSync(path.join(root, 'src/electron/renderer/index.html'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'src/electron/renderer/app.js'), 'utf8');

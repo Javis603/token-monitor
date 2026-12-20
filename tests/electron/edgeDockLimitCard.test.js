@@ -3475,6 +3475,50 @@ test('Muse names its product sources without numbered accounts or repeated row i
   }
 });
 
+test('Muse hides an unconfigured Code lane when Web already has a reading', () => {
+  const view = dockView();
+  const group = view.renderLimitProviderGroup('muse', 'Muse', [
+    { provider: 'muse', source: 'cli', status: 'notConfigured', windows: [] },
+    { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }] }
+  ], '#0866FF');
+  assert.equal(group.find('limit-name-title').textContent, 'Muse');
+  assert.equal(group.find('limit-account-list'), null);
+  assert.doesNotMatch(group.text, /Not signed in/);
+});
+
+test('Muse account display names do not replace the provider title', () => {
+  const view = dockView();
+  const webRow = view.renderLimitProviderSolo('muse', 'Muse', {
+    provider: 'muse', source: 'web', accountDisplayName: '112', status: 'ok',
+    planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }]
+  }, '#0866FF');
+  assert.equal(webRow.find('limit-name-title').textContent, 'Muse');
+  const cliRow = view.renderLimitProviderSolo('muse', 'Muse', {
+    provider: 'muse', source: 'cli', accountDisplayName: '112', status: 'ok',
+    windows: [{ kind: 'weekly', remainingPercent: 97 }]
+  }, '#0866FF');
+  assert.equal(cliRow.find('limit-name-title').textContent, 'Muse Code');
+  const owner = require('../../src/electron/renderer/providers/muse/windows')({});
+  assert.equal(owner.rowPolicy({ source: 'web', accountDisplayName: '112' }, '#0866FF', { grouped: false }).options.title, 'Muse');
+  assert.equal(owner.rowPolicy({ source: 'cli', accountDisplayName: '112' }, '#0866FF', { grouped: false }).options.title, 'Muse Code');
+});
+
+test('Muse keeps a group subscription when the empty Code lane is hidden', () => {
+  const subscription = {
+    id: 'muse-sub-hidden-code', provider: 'muse', kind: 'subscription', planName: 'Maximum',
+    amountMinor: 2000, currency: 'USD', intervalCount: 1, interval: 'month',
+    startDate: '2026-08-01', autoRenew: true, topUps: []
+  };
+  const providers = [
+    { provider: 'muse', source: 'cli', status: 'notConfigured', windows: [] },
+    { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }] }
+  ];
+  const group = dockView({ subscriptions: [subscription], accounts: providers })
+    .renderLimitProviderGroup('muse', 'Muse', providers, '#0866FF');
+  assert.ok(group.find('limit-account-list'));
+  assert.ok(group.find('subscription-plan-wrap'));
+});
+
 test('Muse duplicate product rows identify their devices with source display off', () => {
   const providers = ['cli', 'web'].flatMap((source) => ['a', 'b'].map((sourceDeviceId) => ({
     provider: 'muse', source, sourceDeviceId, status: 'ok', windows: []

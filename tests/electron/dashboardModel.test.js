@@ -1393,6 +1393,39 @@ test('buildQuotaAccounts preserves MiMo expired plan metadata without fabricatin
   assert.equal(expiredWin.remainingPercent, null);
 });
 
+test('buildQuotaAccounts keeps anonymous Muse Web and Code distinguishable while honoring named slots', () => {
+  const stats = {
+    limits: {
+      providers: [
+        { provider: 'muse', source: 'cli', status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 20 }] },
+        { provider: 'muse', source: 'web', status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 90 }] }
+      ]
+    }
+  };
+  const iconOnly = model.buildQuotaAccounts(stats, { limitProviders: 'muse' }, Date.now());
+  assert.deepEqual(iconOnly.map((account) => account.name), ['Code', 'Web']);
+
+  const withTitles = model.buildQuotaAccounts(stats, {
+    limitProviders: 'muse',
+    showHomeLimitProviderNames: true
+  }, Date.now());
+  assert.deepEqual(withTitles.map((account) => account.name), ['Muse · Code', 'Muse · Web']);
+
+  const namedStats = {
+    limits: {
+      providers: [
+        { provider: 'muse', source: 'cli', status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 20 }] },
+        { provider: 'muse', source: 'web', accountKey: 'slot-1', accountDisplayName: 'Work', status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 90 }] }
+      ]
+    }
+  };
+  const named = model.buildQuotaAccounts(namedStats, {
+    limitProviders: 'muse',
+    showHomeLimitProviderNames: true
+  }, Date.now());
+  assert.deepEqual(named.map((account) => account.name), ['Muse · Code', 'Muse · Work']);
+});
+
 test('buildLiveVelocityModel computes exact per-device totals from real tracker samples including unattributed devices', () => {
   const { createLiveTokenRateGroupTracker } = require('../../src/electron/renderer/tokenRatePresentation');
   let now = 1_760_000_000_000;
