@@ -43,7 +43,10 @@ const CASES = [
     drop: ['project/s/session.lock', 'runtime.db-shm', 'session.vnext.jsonl', 'session.v3.jsonl.zstd.tmp'] },
   { client: 'grok', root: '.grok/sessions',
     keep: ['project/s/updates.jsonl', 'project/s/summary.json', 'project/s/signals.json', 'project/s/events.jsonl'],
-    drop: ['project/s/history.sqlite', 'project/s/lock', 'project/s/chat_history.jsonl'] }
+    drop: ['project/s/history.sqlite', 'project/s/lock', 'project/s/chat_history.jsonl', 'project/s/usage.json'] },
+  { client: 'grok', root: '.grok/agent-host/sessions',
+    keep: ['session/usage.json', 'session/meta.json', 'session/grok-session-model'],
+    drop: ['session/history.sqlite', 'session/lock', 'session/updates.jsonl'] }
 ];
 
 for (const entry of CASES) {
@@ -266,6 +269,10 @@ for (const entry of [
     field: 'totalTokens', before: 100, after: 200 },
   { client: 'grok', root: '.grok/sessions/project/session', source: 'updates.jsonl', sidecar: 'events.jsonl',
     field: 'model_id', before: 'model-one', after: 'model-two' },
+  { client: 'grok', root: '.grok/agent-host/sessions/session', source: 'usage.json', sidecar: 'meta.json',
+    field: 'model', before: 'grok-one', after: 'grok-two' },
+  { client: 'grok', root: '.grok/agent-host/sessions/session', source: 'usage.json', sidecar: 'grok-session-model',
+    field: 'model', before: 'grok-one', after: 'grok-two' },
   { client: 'claude', root: '.claude/projects/project/session/subagents', source: 'agent-one.jsonl', sidecar: 'agent-one.meta.json',
     field: 'agentType', before: 'explorer', after: 'reviewer' }
 ]) {
