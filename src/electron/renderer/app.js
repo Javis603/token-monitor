@@ -10990,6 +10990,7 @@ const periodChips = new Map(fixedPeriodRangesApi.PERIOD_TAB_OPTIONS.map(period =
     const target = index + offset;
     if (target < 0 || target >= order.length) return;
     order.splice(target, 0, ...order.splice(index, 1));
+    dismissTooltip();
     void savePeriodTabOrder(order, period);
   });
   return [period, chip];
