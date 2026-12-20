@@ -32,9 +32,8 @@
   /** @param {any} provider @param {any} color @param {any} windows @returns {any} */ function renderWindows(provider, color, windows) { renderGenericWindows(provider, color, windows, { appendCredits }); }
 
   /** @param {any} provider @param {any} index @param {any} providers @returns {any} */ function museSourceTitle(provider, index, providers = [provider]) {
-    if (provider?.accountDisplayName) return provider.accountDisplayName;
     const title = provider?.source === 'cli' ? 'Muse Code' : provider?.source === 'web' ? 'Muse' : '';
-    if (!title) return limitAccountDefaultTitle(provider, index, providers);
+    if (!title) return provider?.accountDisplayName || limitAccountDefaultTitle(provider, index, providers);
     if (providers.filter(/** @param {any} row @returns {any} */ (row) => row.source === provider.source).length < 2) return title;
     const device = presentationApi.limitProviderProvenance(provider, provenanceContext()).selectedDeviceLabel;
     return [title, device].filter(Boolean).join(' · ');
@@ -46,7 +45,23 @@
 
   const accountTitle = museSourceTitle;
 
+  // Muse Code and Muse Web are complementary products, but an unconfigured
+  // Code lane is only an empty probe placeholder when the Web lane already has
+  // a live reading. Keep a real stale/last-good Code row visible, while avoiding
+  // a misleading "Not signed in" account row for users who only use Muse Web.
+  /** @param {any[]} providers */ function filterGroupProviders(providers) {
+    const hasLiveWeb = providers.some((provider) => provider?.source === 'web'
+      && (provider.status === 'ok' || provider.stale === true));
+    if (!hasLiveWeb) return providers;
+    return providers.filter((provider) => !(
+      provider?.source === 'cli'
+      && provider.status === 'notConfigured'
+      && provider.stale !== true
+      && !(provider.windows || []).length
+    ));
+  }
+
   /** @param {any} providers @returns {any} */ function groupPlanText(providers) { return subscriptionsForProviderGroup('muse', providers).length ? t('settings.subscriptions.title') : ''; }
 
-  return { renderWindows, museSourceTitle, rowPolicy, accountTitle, hideGroupCount: true, groupPlanText };
+  return { renderWindows, museSourceTitle, rowPolicy, accountTitle, filterGroupProviders, hideGroupCount: true, groupPlanText };
 });

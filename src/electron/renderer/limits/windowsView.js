@@ -1430,6 +1430,8 @@
   // passing a different set.
   function renderLimitProviderGroup(providerId, label, providers, color) {
     const owner = windowOwners[providerId];
+    providers = owner?.filterGroupProviders?.(providers) || providers;
+    if (providers.length === 1) return renderLimitProviderSolo(providerId, label, providers[0], color);
     const custom = owner?.renderGroup?.(label, providers, color);
     if (custom) return custom;
     const policy = owner?.groupPolicy || (() => ({}));

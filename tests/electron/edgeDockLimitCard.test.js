@@ -3475,6 +3475,26 @@ test('Muse names its product sources without numbered accounts or repeated row i
   }
 });
 
+test('Muse hides an unconfigured Code lane when Web already has a reading', () => {
+  const view = dockView();
+  const group = view.renderLimitProviderGroup('muse', 'Muse', [
+    { provider: 'muse', source: 'cli', status: 'notConfigured', windows: [] },
+    { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }] }
+  ], '#0866FF');
+  assert.equal(group.find('limit-name-title').textContent, 'Muse');
+  assert.equal(group.find('limit-account-list'), null);
+  assert.doesNotMatch(group.text, /Not signed in/);
+});
+
+test('Muse account display names do not replace the provider title', () => {
+  const view = dockView();
+  const row = view.renderLimitProviderSolo('muse', 'Muse', {
+    provider: 'muse', source: 'web', accountDisplayName: '112', status: 'ok',
+    planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }]
+  }, '#0866FF');
+  assert.equal(row.find('limit-name-title').textContent, 'Muse');
+});
+
 test('Muse duplicate product rows identify their devices with source display off', () => {
   const providers = ['cli', 'web'].flatMap((source) => ['a', 'b'].map((sourceDeviceId) => ({
     provider: 'muse', source, sourceDeviceId, status: 'ok', windows: []

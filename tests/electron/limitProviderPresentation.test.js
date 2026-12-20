@@ -3152,6 +3152,13 @@ for (const id of ['mimo', 'minimax']) {
   });
 }
 
+test('Muse Settings prefers its live Web lane over an unconfigured Code lane', () => {
+  const web = { provider: 'muse', source: 'web', status: 'ok' };
+  const cli = { provider: 'muse', source: 'cli', status: 'notConfigured' };
+  assert.equal(presentation.limitProviderSettingsRecord([web, cli], 'muse'), web);
+  assert.equal(presentation.limitProviderSettingsRecord([cli, web], 'muse'), web);
+});
+
 test('OpenRouter grouped plan policy separates profile identities, explicit plans, and recovery status', () => {
   const view = createLimitWindowsView({ presentation: require('../../src/electron/renderer/limits/providerPresentation') });
   for (const [status, recovery] of [['ok', ''], ['unauthorized', 'Sign in again'], ['unavailable', 'Unavailable']]) {
