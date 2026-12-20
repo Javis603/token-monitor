@@ -3103,7 +3103,7 @@ function getAccountPresentationSync() {
       try { return getSyncContentCredentials().resolvePresentationIdentity(context); } catch (_) { return ''; }
     },
     getCacheIdentity: () => settings.limitAccountPresentationCacheIdentity || '',
-    loadJournal: () => (Array.isArray(settings.limitAccountPresentationPending) ? settings.limitAccountPresentationPending : []),
+    loadJournal: () => (settings.limitAccountPresentationPending === undefined ? [] : settings.limitAccountPresentationPending),
     saveJournal: (journal) => {
       settings = { ...settings, limitAccountPresentationPending: journal };
       saveSettings({ throwOnError: true });
