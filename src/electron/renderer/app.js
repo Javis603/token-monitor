@@ -557,8 +557,10 @@ Object.assign(els, {
   syncUploadIntervalRow: document.getElementById('syncUploadIntervalRow'),
   hubHostFields: document.getElementById('hubHostFields'),
   hubPortInput: document.getElementById('hubPortInput'),
-  hubHttpsDetails: document.getElementById('hubHttpsDetails'),
+  hubHttpsSection: document.getElementById('hubHttpsSection'),
+  hubHttpsToggle: document.getElementById('hubHttpsToggle'),
   hubHttpsSummary: document.getElementById('hubHttpsSummary'),
+  hubHttpsBody: document.getElementById('hubHttpsBody'),
   hubHttpsUrlInput: document.getElementById('hubHttpsUrlInput'),
   hubLegacyHostNote: document.getElementById('hubLegacyHostNote'),
   hubSecretInput: document.getElementById('hubSecretInput'),
@@ -10384,11 +10386,14 @@ function renderHubStatus() {
   if (els.hubHttpsSummary) {
     els.hubHttpsSummary.textContent = t(hasHttps ? 'settings.sync.httpsProxyEnabled' : 'settings.sync.httpsProxyOptional');
   }
-  if (els.hubHttpsDetails) {
-    els.hubHttpsDetails.dataset.active = String(hasHttps);
-    if ((els.hubHttpsDetails.dataset.syncedHttps || '') !== httpsOrigin) {
-      els.hubHttpsDetails.dataset.syncedHttps = httpsOrigin;
-      if (hasHttps) els.hubHttpsDetails.open = true;
+  if (els.hubHttpsSection) {
+    els.hubHttpsSection.dataset.active = String(hasHttps);
+    if ((els.hubHttpsSection.dataset.syncedHttps || '') !== httpsOrigin) {
+      els.hubHttpsSection.dataset.syncedHttps = httpsOrigin;
+      if (hasHttps && els.hubHttpsBody) {
+        els.hubHttpsBody.hidden = false;
+        els.hubHttpsToggle?.setAttribute('aria-expanded', 'true');
+      }
     }
   }
   const awaitingHost = info?.listening && !info.error
@@ -16328,6 +16333,13 @@ els.currencyRateOverrideInput?.addEventListener('change', async () => {
   if (Number.isFinite(num) && num > 0) next[code] = num;
   else delete next[code];                  // cleared/invalid -> revert to auto
   await saveSettings({ currencyRates: next });
+});
+
+els.hubHttpsToggle?.addEventListener('click', () => {
+  if (!els.hubHttpsBody) return;
+  const nextOpen = els.hubHttpsBody.hidden;
+  els.hubHttpsBody.hidden = !nextOpen;
+  els.hubHttpsToggle.setAttribute('aria-expanded', String(nextOpen));
 });
 
 els.hubSecretCopyButton?.addEventListener('click', () => {

@@ -105,7 +105,10 @@ test('Host mode displays and copies the HTTPS origin instead of LAN addresses', 
 });
 
 test('Host mode keeps the HTTPS proxy disclosure collapsed when blank and opens when configured', () => {
-  const details = { open: false, dataset: {} };
+  const section = { dataset: {} };
+  const body = { hidden: true };
+  let expanded = 'false';
+  const toggle = { setAttribute(name, value) { if (name === 'aria-expanded') expanded = value; } };
   const summary = { textContent: '' };
   const legacyNote = { hidden: false };
   const context = vm.createContext({
@@ -113,8 +116,10 @@ test('Host mode keeps the HTTPS proxy disclosure collapsed when blank and opens 
     els: {
       hubStatusRow: {},
       hubAddressList: { replaceChildren() {} },
-      hubHttpsDetails: details,
+      hubHttpsSection: section,
+      hubHttpsToggle: toggle,
       hubHttpsSummary: summary,
+      hubHttpsBody: body,
       hubLegacyHostNote: legacyNote
     },
     renderIcloudStatus() {},
@@ -124,23 +129,27 @@ test('Host mode keeps the HTTPS proxy disclosure collapsed when blank and opens 
   vm.runInContext(extract(renderer, 'function renderHubStatus(', '\nconst SYNC_PANEL_AGE_REFRESH_MS'), context);
 
   context.renderHubStatus();
-  assert.equal(details.open, false);
-  assert.equal(details.dataset.active, 'false');
+  assert.equal(body.hidden, true);
+  assert.equal(expanded, 'false');
+  assert.equal(section.dataset.active, 'false');
   assert.equal(summary.textContent, 'settings.sync.httpsProxyOptional');
   assert.equal(legacyNote.hidden, false);
 
   context.state.settings.hubHostHttpsUrl = 'https://hub.example.com:443';
   context.state.hubInfo.httpsUrl = 'https://hub.example.com:443';
   context.renderHubStatus();
-  assert.equal(details.open, true);
-  assert.equal(details.dataset.active, 'true');
+  assert.equal(body.hidden, false);
+  assert.equal(expanded, 'true');
+  assert.equal(section.dataset.active, 'true');
   assert.equal(summary.textContent, 'settings.sync.httpsProxyEnabled');
   assert.equal(legacyNote.hidden, true);
 
   // Manual collapse is preserved across subsequent status refreshes while the URL is unchanged.
-  details.open = false;
+  body.hidden = true;
+  expanded = 'false';
   context.renderHubStatus();
-  assert.equal(details.open, false);
+  assert.equal(body.hidden, true);
+  assert.equal(expanded, 'false');
 });
 
 test('Host mode hides the previous pairing address while the listener restarts', () => {
