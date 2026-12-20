@@ -1,5 +1,9 @@
-type TraySettings = { showTrayIcon?: unknown, trayMode?: unknown, hideAppIcon?: unknown };
+type TraySettings = { showTrayIcon?: unknown, trayMode?: unknown, hideAppIcon?: unknown, trayClickAction?: unknown };
 type Point = { x: number, y: number };
+
+export function normalizeTrayClickAction(value: unknown): 'main' | 'dashboard' {
+  return String(value ?? '').trim().toLowerCase() === 'dashboard' ? 'dashboard' : 'main';
+}
 
 function parseBoolean(value: unknown, fallback = false) {
   if (typeof value === 'boolean') return value;
@@ -39,6 +43,7 @@ export function shouldCreateTray(settings: TraySettings = {}) {
 export function trayToggleAction(settings: TraySettings = {}) {
   const normalized = normalizeTrayModeSettings(settings);
   if (!normalized.showTrayIcon) return 'none';
+  if (normalizeTrayClickAction(settings.trayClickAction) === 'dashboard') return 'openDashboard';
   return normalized.trayMode ? 'togglePopover' : 'focusWindow';
 }
 

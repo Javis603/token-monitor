@@ -504,13 +504,14 @@ test('tray context menu complements the primary click with useful commands', () 
 
   template[0].click();
   template[1].submenu.find((item) => item.label === 'Projects').click();
+  template[1].submenu.find((item) => item.label === 'Dashboard').click();
   template[3].submenu.find((item) => item.label === 'App Icon Only').click();
   template[4].submenu.find((item) => item.label === 'Desktop Pinned').click();
   assert.equal(template[6].enabled, false);
   template[7].click();
   template[9].click();
   assert.deepEqual(calls, [
-    ['refresh'], ['view', 'project'], ['content', 'icon'], ['presentation', 'desktop'], ['settings'], ['quit']
+    ['refresh'], ['view', 'project'], ['view', 'dashboard'], ['content', 'icon'], ['presentation', 'desktop'], ['settings'], ['quit']
   ]);
 });
 

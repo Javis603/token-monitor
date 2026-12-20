@@ -288,7 +288,8 @@ const OPEN_VIEW_MENU_ITEMS = [
   ['session', 'views.session'],
   ['limits', 'views.limits'],
   ['trends', 'views.trends'],
-  ['status', 'views.status']
+  ['status', 'views.status'],
+  ['dashboard', 'dashboard.menuLabel']
 ];
 
 function buildTrayMenuTemplate(options = {}) {

@@ -84,7 +84,7 @@
       options: ['trayIconOptions'],
       cards: [
         { header: 'settings.displayModes.group.trayDisplay', ids: ['trayContentInput', 'trayComposer', 'showTrayProviderBadgeInput'] },
-        { header: 'settings.displayModes.group.trayWindow', ids: ['trayModeInput', 'trayOptions', 'hideAppIconRow', 'hideAppIconOptions'] }
+        { header: 'settings.displayModes.group.trayWindow', ids: ['trayClickActionInput', 'trayModeInput', 'trayOptions', 'hideAppIconRow', 'hideAppIconOptions'] }
       ]
     }
   ];
