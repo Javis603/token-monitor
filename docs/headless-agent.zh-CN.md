@@ -6,23 +6,23 @@
 
 Headless agent 可以独立于桌面小组件运行采集。它扫描本机上的 AI 工具，把用量摘要发送到 hub，让这台机器在所有已连接的 widget 里显示为一台设备。
 
-使用 `npm install -g token-monitor-cli` 安装 CLI。运行 `tm setup` 选择 **Agent**、**Hub** 或 **Agent + Hub**，再运行 `tm` 启动已保存的角色。组合模式会将用量同步到本机 Hub。按 Tab 切换仪表板，按 q 同时停止两者。
+在源码目录执行 `npm run tm` 可选择或启动角色。用 `npm run tm -- setup` 切换角色，`npm run tm -- settings` 修改当前角色的设置。源码版会读取项目的 `.env`，Hub 默认使用 `data/devices.sqlite`。直接执行 `npm run hub` 会直接启动 Hub 并沿用已保存的 Hub 设置，在交互式终端打开仪表板。可用 `npm run hub -- --plain` 查看纯文本日志，重定向输出时也会自动使用纯文本。
 
-用 `tm settings` 修改设置，选择 **Save changes** 后重启。角色、命令及更新方法见 [CLI 指南](cli-npm.md)。请妥善保管 `cli-config.json`，其中会以明文保存 Hub 密钥。
+使用 `npm install -g token-monitor-cli` 安装 CLI。未保存角色时，`tm` 和 `npm run tm` 根据 Agent 设置或 Hub 网址识别 Agent，根据 Hub 监听地址、端口、数据文件路径或非空的默认数据库识别 Hub。两者都有或都没有时，会在终端提示选择。仅有密钥不足以判断角色。下方源码示例中的 `npm run agent --` 或 `npm run --silent agent --` 可换成 `tm`。安装版不读取工作目录的 `.env`。
 
-源码版使用 `npm run tm`、`npm run tm -- setup` 或 `npm run tm -- settings`，会读取根目录的 `.env`，Hub 默认使用 `data/devices.sqlite`。npm 安装版不读取工作目录的 `.env`。源码版可用 `npm run hub` 单独启动 Hub（加上 `-- --plain` 可输出纯文本日志）。
+用 `tm setup` 选择 Agent、Hub 或 Agent + Hub，之后运行 `tm` 会启动已保存的角色。组合模式会将用量同步到本机 Hub，按 Tab 切换仪表板，按 q 同时停止两者。
+
+运行 `tm settings` 可逐项修改当前角色的设置，选择 **Save changes** 后重新启动即可生效。高级选项包括文件监听、额度、用量历史、项目统计、会话归档、Windows 上的 WSL 扫描及 Hub 数据库路径。同步会话标题需要 Hub 允许和设备同意，两者默认都关闭。组合模式下，`TOKEN_MONITOR_SYNC_SESSION_TITLES` 会同时覆盖两个开关。
+
+通过 npm 全局安装后，可用 `tm update --check` 查询版本。先停止 Agent 和 Hub，再运行 `tm update` 一并更新，完成后重新启动。设置 `TOKEN_MONITOR_UPDATE_CHECK=0` 可停用终端仪表板的自动更新检查。
 
 ### 从 Git 版本切换到 npm 版
 
-先停止旧进程。Agent 请沿用原来的操作系统用户、Hub 地址、设备 ID 和状态目录（含自定义的 `TOKEN_MONITOR_SHARED_DIR`），再将原来的环境设置传给 npm 版，或重新运行 `tm setup`。
+更新原来的 Git 目录后，可以照常启动并沿用该目录的 `.env`。切换到 npm 版时，请先停止旧 Agent，并将原有环境变量传给新进程，包括自定义的 `TOKEN_MONITOR_SHARED_DIR`。同一用户、相同数据目录会共享 Agent 状态。沿用原来的 Hub 地址和设备 ID，就能接续同一条设备记录。
 
-#### 沿用 Hub 数据文件
+npm 版不会自动复制 Hub 数据库。首次启动前，请先备份数据文件并保留原来的标题同步设置。关闭标题同步启动 Hub 会清除已保存的标题。请先阅读[完整迁移步骤](headless-agent.md#switching-from-a-git-checkout)。
 
-首次启动前请先备份数据库，并沿用原来的 Hub 标题同步设置。关闭标题同步启动 Hub 会清除已保存的标题。使用 **Agent + Hub** 时，请另外保留本机 Agent 的标题分享设置。如果两者不同，请勿设置 `TOKEN_MONITOR_SYNC_SESSION_TITLES`。
-
-在 `tm setup` 选择 **Hub** 或 **Agent + Hub** 后，打开 `tm settings` 并将 **Hub database** 设为原 SQLite 文件的绝对路径后保存。若使用旧版 JSON 数据文件，请在启动环境将 `TOKEN_MONITOR_DATA_FILE` 设为原 `.json` 文件的绝对路径。只启动一次独立 Hub 时，可用 `tm hub --dataFile "/absolute/path/to/devices.sqlite"`。
-
-沿用原来的端口、监听地址和密钥，包括所有[启动覆盖设置](configuration.md#headless-agent--hub-env)。**This machine only** 监听 `127.0.0.1`，密钥选填。修改端口时默认会保留已保存的密钥。**Other devices** 监听所有 IPv4 接口，密钥必填。若独立 Hub 绑定到特定接口，请保留原来的 `TOKEN_MONITOR_HOST` 设置。
+请先停止旧 Hub，沿用原来的连接和验证设置，再运行 `tm hub --dataFile "/原来的项目目录/data/devices.sqlite"`。请换成实际的绝对路径。如果每次都要使用这个文件，请在服务或终端环境设置 `TOKEN_MONITOR_DATA_FILE`。
 
 ## 什么时候需要
 
@@ -33,32 +33,26 @@ Headless agent 可以独立于桌面小组件运行采集。它扫描本机上�
 
 **同一用户环境一次只能运行一个采集器。** 启动 Agent 前请完全退出桌面小工具。要改用小工具，请先停止 Agent 服务和定时任务。`once`、`preview` 和 `--dry-run` 都会启动扫描，也受此限制。`setup`、`doctor` 和独立 Hub 可以同时运行。使用相同的数据目录即可保留历史数据。旧版无法保证互斥，请先停止旧版并更新两端。
 
-### 通过 SSH 连接桌面小组件
+### 通过 SSH 连接桌面应用
 
-若在远程服务器上使用 AI 工具，可在该处采集用量，再通过手动建立的 SSH 隧道连接桌面小组件。请使用可信的桌面电脑和服务器。小组件也会上传桌面端的用量。
+在远程服务器上，可以运行仅监听本机的 Hub，再通过手动 SSH 隧道连接桌面应用（请在可信的电脑与服务器之间使用；桌面应用也会上传本机用量）。
 
-1. 在服务器上停止现有采集器，以运行 AI 工具的用户身份运行 `tm setup`。选择 **Agent + Hub** → **This machine only**，使用端口 `17321` 并设置共享密钥。分别选择是否允许 Hub 接收标题及是否由本机 Agent 分享标题，两者默认关闭。确认保存。
-2. 若要采用已保存的设置，请从启动环境和源码目录的 `.env` 移除 `TOKEN_MONITOR_HOST`、`TOKEN_MONITOR_PORT`、`TOKEN_MONITOR_SECRET` 和 `TOKEN_MONITOR_SYNC_SESSION_TITLES`。覆盖监听地址可能让 Hub 对网络开放，空密钥会禁用验证，标题覆盖会同时控制两个开关。启动 `tm`，确认 Hub 只监听 `127.0.0.1:17321`，并在服务器上[确认 Hub 验证](#确认-hub-验证)。
-3. 在桌面电脑上把 `dev-host` 换成你的 SSH 目标，运行并保持以下命令运行：
+1. 在服务器上停止现有采集器，以运行 AI 工具的用户身份执行 `tm setup`，选择 **Agent + Hub** → **This machine only**，保留端口 `17321` 并设置共享密钥。
+2. 取消可能冲突的 `TOKEN_MONITOR_HOST`、`TOKEN_MONITOR_PORT` 或 `TOKEN_MONITOR_SECRET` 环境变量覆盖（源码运行同时检查根目录 `.env`），然后运行 `tm`，确认 Hub 只监听 `127.0.0.1:17321`。
+3. 在电脑上建立端口转发（将 `dev-host` 换成你的 SSH 目标）：
 
    ```sh
    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17322:127.0.0.1:17321 dev-host
    ```
 
-4. 确认 SSH 正在监听桌面端口后，在小组件打开 **设置 → 多设备同步 → 连接到 Hub**。如果已设置其他 Hub，从 Hub 菜单选择 **添加 Hub…**。在 **Hub URL** 输入 `http://127.0.0.1:17322`，在 **密钥** 输入共享密钥，再选择 **保存**。
+4. 在桌面应用打开 **设置 → 多设备同步 → 连接到 Hub**（若已配置其他 Hub，从 Hub 菜单选 **添加 Hub…**）。在 **Hub URL** 填入 `http://127.0.0.1:17322`，在 **密钥** 填入共享密钥，再点 **保存**。
 
-#### 暂停与恢复 SSH 隧道
-
-关闭 SSH 或停止 Hub 前，请选择 **退出 Token Monitor** 并停止其他通过隧道连接的客户端。在 macOS 上只关闭窗口仍会继续同步。如果 SSH 或 Hub 意外停止，请立即停止客户端并关闭仍在运行的转发。两端一旦有端口空出，其他进程可能接手并收到密钥和用量数据。若可能泄露，请[更换密钥](#更换-hub-密钥)。恢复同步前，先确认 Hub，再重新建立转发。
-
-#### 确认 Hub 验证
-
-在服务器上（Worker 则用已部署的 HTTPS 地址）确认连到正确的 Hub。向 `GET /api/sync/content` 发送请求，不带凭证应返回 `401`，通过[验证请求头](API.md#authentication)提供当前密钥应返回 `200`。更换后若仍有旧密钥，也应确认用它会得到 `401`。若验证失败，请保持客户端断开连接，并先停止或修正 Hub 再重试。[`ExitOnForwardFailure`](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) 只检查 SSH 转发能否建立。Hub 停止后 SSH 仍可能保持连接。
+停止 Hub 或关闭 SSH 前，请先完全退出桌面应用（**退出 Token Monitor**）并停止所有经隧道连接的客户端，先关闭 SSH 转发再停止 Hub。
 
 ## 前置条件
 
 - Node.js 22.22.0 或更高版本及 npm。只有从源码安装才需要 Git。
-- 一个 agent 能访问到的 Hub，可用小组件内置 Hub、Node Hub 或 Cloudflare Worker（见[多设备同步](../README.zh-CN.md#多设备同步)）。准备好 Hub URL，若设置了共享密钥，也请一并准备。
+- 一个 agent 能访问到的 hub：widget 内置 hub、Node hub 或 Cloudflare Worker（见 [多设备同步](../README.zh-CN.md#多设备同步)），并准备好它的 URL 与共享密钥。
 
 ## 从源码安装
 
@@ -97,24 +91,17 @@ TOKEN_MONITOR_DEVICE_ID=build-server
 
 无论从哪个目录启动，agent 都会读取 checkout 根目录下的 `.env`。
 
-### 更换 Hub 密钥
-
-怀疑密钥泄露时，请[停止通过 SSH 隧道连接的客户端](#暂停与恢复-ssh-隧道)，并立即更换密钥。若是计划性更换，请趁旧密钥仍有效，在各已连接小组件的 **额外同步** 关闭 **会话标题** 并等候移除，[完成 Agent 标题清理](#标题同步状态与迁移)，再[暂停通过 SSH 隧道连接的客户端](#暂停与恢复-ssh-隧道)，然后才停止 Hub。
-
-- **CLI Hub** · 停止 Hub，在 `tm settings` 编辑 **Hub connection** 并选择 **Save changes**。若 **This machine only** 已有密钥，选择 **Replace saved secret**。更新或取消设置 `--secret`、`TOKEN_MONITOR_SECRET` 等启动覆盖。若只用环境变量设置密钥，请在启动环境设置新的非空密钥。使用更新后的配置重新启动 Hub。
-- **小组件 Hub** · 在主机的 **设置 → 多设备同步** 下，选择 **共享密钥** 旁的 **重新生成**。
-- **Cloudflare Worker** · 参照 [Worker 部署指南](../worker/README.md#deploy)更新已部署的 Worker 密钥。使用原来的账户和环境，并[确认流量已切换到新版本](https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers)。
-
-重新连接前先在 Hub 端[确认 Hub 验证](#确认-hub-验证)，如有使用 SSH，再重新建立转发后更新客户端。先停止独立 Agent 并确认实际 Hub 地址（包括启动覆盖）。若设置了 `--secret` 或 `TOKEN_MONITOR_SECRET`，请更新或取消该覆盖。若 Hub 地址覆盖与已保存地址不同，请在启动环境更新密钥，而不是在 `tm settings` 中修改。否则，输入新密钥前请先确认 **Hub connection** 中显示的 URL 与目标 Hub 一致，再选择 **Save changes**。用同一启动设置运行 `tm doctor`。在小组件选取受影响的 Hub，选择 **更改连接**，确认 **Hub URL**，输入新 **密钥** 后选择 **保存**。更换小组件的密钥会清除 **额外同步** 的选项。重新连接后请确认这些选项，并等候待处理的标题移除完成，再重新开启标题同步。
-
 ### 标题同步状态与迁移
 
-标题同步默认关闭，需要 Hub 允许及 Agent 同意。小组件的标题显示设置独立。撤销及旧版 Agent 的清理方法见[标题同步 API](API.md#put-apisynctitlesdeviceid)。
+标题同步默认关闭，需分别在 Hub 和 agent 上开启。agent 使用 `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` 或 `--sync-session-titles`，与 widget 的标题显示设置独立。协议及旧版 agent 的清理说明见[标题同步 API](API.md#put-apisynctitlesdeviceid)。
 
-- **Agent + Hub** · [暂停通过 SSH 隧道连接的客户端](#暂停与恢复-ssh-隧道)。停止 `tm`，在 `tm settings` 关闭本机 Agent 的 **Share session titles**。若要保留其他设备的标题，请保持 **Allow title sync** 开启。选择 **Save changes**，移除 `TOKEN_MONITOR_SYNC_SESSION_TITLES` 的覆盖设置，再重新启动已保存的角色。
-- **独立 Agent** · 停止 Agent 或其服务，沿用原来的 Hub 地址、密钥、设备 ID 和状态目录，运行 `tm once --sync-session-titles=false`（源码版：`npm run agent:once -- --sync-session-titles=false`）。这会一并上传不含标题的用量。若要跳过上传，可删除 Hub 上的旧设备并保持原 Agent 停止。删除设备也会清除该设备的用量记录。
+**Agent + Hub** · 停止组合进程，打开 `tm settings`（源码版使用 `npm run tm -- settings`），关闭本机 Agent 的 **Share session titles**。要保留其他设备的标题，请确认 Hub 的 **Allow title sync** 已开启，即使之前已通过环境变量启用。先选择 **Save changes**，再移除环境变量。
 
-请保留原来的状态目录，直到 Hub 确认移除。待处理的请求可能仍需要旧密钥，并会阻止相同 Hub 地址及设备 ID 分享标题。若更换密钥后仍待清理，请保持该设备的标题分享关闭。撤销无法移除导出的副本或备份。
+从启动环境中移除 `TOKEN_MONITOR_SYNC_SESSION_TITLES`，同时检查服务配置或源码目录的 `.env`。保留原来的设备 ID、Hub 连接设置和状态目录，用 `tm`（源码版使用 `npm run tm`）重新启动组合模式。Hub 确认撤销前请保留状态。如果仍有待清理请求或状态警告，请保持进程运行以便重试，并排查连接或存储问题。
+
+**仅适用于独立 Agent。** 删除或迁移 agent 的状态目录（若设置了 `TOKEN_MONITOR_SHARED_DIR`，则为该目录）前，先停止 agent 或其服务，再使用原来的 Hub URL、凭据、设备 ID 和状态目录运行 `tm once --sync-session-titles=false`（Git 源码：`npm run agent:once -- --sync-session-titles=false`）。确认撤销成功前不要删除状态；仍有清理待处理或状态警告时，应保留它。这个命令在清理后仍会正常采集并上传不含标题的用量。
+
+若不想再次上传用量，可改为在旧 Hub 上删除旧设备，并保持原 agent 停止，避免它重新创建设备。撤销无法删除已导出的副本或备份。删除设备也会删除该设备的用量记录。
 
 ## 验证
 
@@ -180,7 +167,9 @@ npm ci
 
 ## 排查
 
-- **找不到设备** · 使用 Agent 的启动设置运行 `tm doctor`（源码版：`npm run agent -- doctor`）。确认实际 Hub 地址、凭证、网络连接和[代理设置](configuration.md#headless-agent--hub-env)。
-- **找不到 SQLite 模块** · 确认终端或服务使用 Node.js 22.22.0 或更高版本。
-- **总量不符** · 每台机器使用不同的设备 ID，避免重复采集，包括 Windows 和 WSL。Hub 会累加各设备的用量。
-- **工具缺少用量** · 检查 `tm preview` 的输出、已选择的工具和拥有该工具数据的用户。
+- **设备一直没有出现**：检查 `TOKEN_MONITOR_HUB_URL` 与 `TOKEN_MONITOR_SECRET`，以及本机能否访问 hub 端口（防火墙、局域网或 VPN）。启动时出现 `TOKEN_MONITOR_SECRET` 警告，表示 agent 正在不带密钥发送。
+- **`No such built-in module: node:sqlite`**：Node 版本低于要求。升级后重新打开终端，确认 `node --version` 显示新版本。
+- **请求经过代理**：把 hub 主机加入 `NO_PROXY` 与 `no_proxy`，或为 agent 取消代理环境变量。
+- **两台设备互相覆盖**：为每台机器设置不同的 `TOKEN_MONITOR_DEVICE_ID`。
+- **总量翻倍**：有两个采集器读取了同一份工具数据，例如 Windows widget 的 WSL 扫描与 WSL 内的 agent。请在其中一边缩小 `TOKEN_MONITOR_CLIENTS`；hub 只会相加设备总量，不会跨设备去重 session。
+- **某个工具没有用量**：运行 `tm preview`（Git 源码：`npm run agent:once -- --dry-run`），看摘要中是否有该工具；如果没有，确认它在 `TOKEN_MONITOR_CLIENTS` 中（或该变量未设置），并且其数据位于当前用户的主目录下。
