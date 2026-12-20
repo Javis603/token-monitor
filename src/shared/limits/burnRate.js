@@ -47,13 +47,14 @@ function text(value) {
 // a label rename restarts that window's history and self-heals on the next two
 // samples.
 function providerIdentityKey(provider) {
+  const providerId = text(provider?.provider);
   const identity = [
     provider?.accountKey,
     provider?.accountEmail,
     provider?.accountLabel
   ].map(text);
-  const source = text(provider?.source);
-  return [text(provider?.provider), ...(source ? [source] : []), ...identity].join(':');
+  const source = providerId.toLowerCase() === 'muse' ? text(provider?.source) : '';
+  return [providerId, ...(source ? [source] : []), ...identity].join(':');
 }
 
 // Same triple the OpenCode window merge keys on, so a provider that reorders or

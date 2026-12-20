@@ -944,10 +944,11 @@ test('Muse widget rows keep Web and Code sources distinguishable', () => {
   const snapshot = buildSnapshot({
     limits: { providers: [
       { provider: 'muse', source: 'web', status: 'ok', windows: [] },
-      { provider: 'muse', source: 'cli', status: 'ok', windows: [] }
+      { provider: 'muse', source: 'cli', status: 'unavailable', windows: [] }
     ] }
   }, { now: NOW });
-  assert.deepEqual(snapshot.quota.map((row) => row.accountLabel).sort(), ['Code', 'Web']);
+  const labelByStatus = Object.fromEntries(snapshot.quota.map((row) => [row.status, row.accountLabel]));
+  assert.deepEqual(labelByStatus, { ok: 'Web', unavailable: 'Code' });
 });
 
 test('Cursor widget quota labels follow the included period without renaming stored data', () => {
