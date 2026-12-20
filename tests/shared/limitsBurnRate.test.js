@@ -225,6 +225,25 @@ test('the most urgent window of a provider wins', () => {
   assert.equal(due.scopes.length, 1);
 });
 
+test('Muse Web and Code lanes keep separate burn-rate identities', () => {
+  const state = createLimitsBurnState();
+  const rows = (webUsed, codeUsed, updatedAt) => ({
+    providers: [
+      { ...summary([sessionWindow(webUsed)], { provider: 'muse', accountKey: '', accountLabel: '', updatedAt }).providers[0], source: 'web' },
+      { ...summary([sessionWindow(codeUsed)], { provider: 'muse', accountKey: '', accountLabel: '', updatedAt }).providers[0], source: 'cli' }
+    ]
+  });
+  const first = rows(60, 60, 'a');
+  sample(state, first, 0);
+  const second = rows(80, 80, 'b');
+  sample(state, second, BASE_MS);
+
+  assert.equal(state.windows.size, 2);
+  const due = next(second, state, BASE_MS);
+  assert.equal(due.keys.length, 2);
+  assert.deepEqual(due.scopes.map((scope) => scope.provider), ['muse', 'muse']);
+});
+
 test('the earliest provider wins and only its scope is returned', () => {
   const state = createLimitsBurnState();
   const both = (claudeUsed, kimiUsed, updatedAt) => ({
