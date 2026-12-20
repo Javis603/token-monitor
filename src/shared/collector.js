@@ -3294,7 +3294,8 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
+      const refreshAllSenpiWatchers = watchEvent && trackedClients.has('senpi') && requestedTargetClients.length === 0;
+      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers(refreshAllSenpiWatchers);
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {
@@ -3619,7 +3620,7 @@ function startCollector(options) {
     });
   }
 
-  function setupWatchers() {
+  function setupWatchers(force = false) {
     if (!watchEnabled || watchIntervalFallback) return;
     const watchOptions = {
       ...sourceOptions,
@@ -3674,7 +3675,7 @@ function startCollector(options) {
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
     const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
-    if (directoryKey === watchedDirectoryKey) return;
+    if (!force && directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
     const t3ContextStamps = new Map();
     for (const source of activitySources) {
