@@ -3488,11 +3488,19 @@ test('Muse hides an unconfigured Code lane when Web already has a reading', () =
 
 test('Muse account display names do not replace the provider title', () => {
   const view = dockView();
-  const row = view.renderLimitProviderSolo('muse', 'Muse', {
+  const webRow = view.renderLimitProviderSolo('muse', 'Muse', {
     provider: 'muse', source: 'web', accountDisplayName: '112', status: 'ok',
     planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }]
   }, '#0866FF');
-  assert.equal(row.find('limit-name-title').textContent, 'Muse');
+  assert.equal(webRow.find('limit-name-title').textContent, 'Muse');
+  const cliRow = view.renderLimitProviderSolo('muse', 'Muse', {
+    provider: 'muse', source: 'cli', accountDisplayName: '112', status: 'ok',
+    windows: [{ kind: 'weekly', remainingPercent: 97 }]
+  }, '#0866FF');
+  assert.equal(cliRow.find('limit-name-title').textContent, 'Muse Code');
+  const owner = require('../../src/electron/renderer/providers/muse/windows')({});
+  assert.equal(owner.rowPolicy({ source: 'web', accountDisplayName: '112' }, '#0866FF', { grouped: false }).options.title, 'Muse');
+  assert.equal(owner.rowPolicy({ source: 'cli', accountDisplayName: '112' }, '#0866FF', { grouped: false }).options.title, 'Muse Code');
 });
 
 test('Muse keeps a group subscription when the empty Code lane is hidden', () => {

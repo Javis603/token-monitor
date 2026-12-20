@@ -6,7 +6,7 @@
   if (typeof module === 'object' && module.exports) module.exports = factory;
   if (root) (root.TokenMonitorProviderWindows ||= {}).muse = factory;
 })(/** @type {any} */ (typeof window !== 'undefined' ? window : globalThis), /** @param {Record<string, any>} deps */ function createWindows(deps) {
-  const { tagUsageItem, limitNoteRowNode, formatCompact, usageItems, renderGenericWindows, limitAccountDefaultTitle, presentationApi, provenanceContext, limitAccountTitle, subscriptionsForProviderGroup, t } = deps;
+  const { tagUsageItem, limitNoteRowNode, formatCompact, usageItems, renderGenericWindows, limitAccountDefaultTitle, presentationApi, provenanceContext, subscriptionsForProviderGroup, t } = deps;
 
   /** @param {any} provider @param {any} creditsWindow @param {any} windows @returns {any} */ function appendCredits(provider, creditsWindow, windows) {
     // Muse supplies the token balance as display text; keep it ahead of the
@@ -41,7 +41,7 @@
   }
 
   const rowPolicy = /** @param {any} provider @param {any} color @param {any} options2 @returns {any} */ (provider, color, { grouped }) => ({
-    options: grouped ? { showIcon: false } : provider?.source ? { title: limitAccountTitle('muse', provider, 0) } : {}
+    options: grouped ? { showIcon: false } : provider?.source ? { title: provider.source === 'cli' ? 'Muse Code' : 'Muse' } : {}
   });
 
   const accountTitle = museSourceTitle;

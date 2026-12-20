@@ -3166,6 +3166,13 @@ test('Muse Settings ignores a stale successful Code lane when Web is fresh', () 
   assert.equal(presentation.limitProviderSettingsRecord([staleCode, web], 'muse'), web);
 });
 
+test('Muse Settings keeps a stale successful reading ahead of a non-stale failed Web lane', () => {
+  const staleCode = { provider: 'muse', source: 'cli', status: 'ok', stale: true };
+  const failedWeb = { provider: 'muse', source: 'web', status: 'unavailable', stale: false };
+  assert.equal(presentation.limitProviderSettingsRecord([staleCode, failedWeb], 'muse'), staleCode);
+  assert.equal(presentation.limitProviderSettingsRecord([failedWeb, staleCode], 'muse'), staleCode);
+});
+
 test('OpenRouter grouped plan policy separates profile identities, explicit plans, and recovery status', () => {
   const view = createLimitWindowsView({ presentation: require('../../src/electron/renderer/limits/providerPresentation') });
   for (const [status, recovery] of [['ok', ''], ['unauthorized', 'Sign in again'], ['unavailable', 'Unavailable']]) {

@@ -1357,11 +1357,8 @@
     // Standing alone, the row is titled with the provider's name, so the account
     // name is resolved here instead: the switch control still has to say which
     // account it would move this device to.
-    const options = id === 'muse' && provider?.source
-      ? { ...policy.options, title: provider.source === 'cli' ? 'Muse Code' : 'Muse' }
-      : policy.options;
     return renderLimitProviderRow(id, label, provider, policy.color, {
-      ...options,
+      ...policy.options,
       accountLabel: limitAccountTitle(id, provider, 0, [provider])
     });
   }
