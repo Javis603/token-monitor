@@ -252,3 +252,25 @@ test('non-darwin platforms never negative-cache /home paths', (t) => {
     ]);
   }
 });
+
+test('macOS autofs negative cache uses LRU recency when capped', () => {
+  const probed = [];
+  const resolve = createProjectRootResolver({
+    cacheFile: () => path.join(os.tmpdir(), 'token-monitor-project-roots-lru.json'),
+    platform: 'darwin',
+    now: () => 1_000,
+    lstatSync: (target) => {
+      probed.push(target);
+      throw new Error(`ENOENT: ${target}`);
+    }
+  });
+  for (let i = 0; i < 512; i += 1) resolve(`/home/user-${i}/repo`);
+  assert.equal(probed.length, 512);
+  resolve('/home/user-0/other');
+  resolve('/home/user-512/repo');
+  assert.equal(probed.length, 513);
+  resolve('/home/user-0/again');
+  assert.equal(probed.length, 513, 'recently used root stays cached');
+  resolve('/home/user-1/again');
+  assert.equal(probed.length, 514, 'least recently used root is evicted');
+});

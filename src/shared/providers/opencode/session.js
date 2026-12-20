@@ -214,6 +214,7 @@ function readSessionMeta(sessionIds, deps = {}) {
   const metaCache = deps.metaCache instanceof Map ? deps.metaCache : openCodeMetaCache;
   const useCache = deps.cache !== false && (deps.metaCache instanceof Map || deps.sqlite === undefined || deps.sqlite === sqlite);
   let cacheKey = null;
+  let cacheable = paths.length > 0;
   if (useCache && paths.length > 0) {
     let hasExistingDb = false;
     const stamps = paths.map((dbPath) => {
@@ -239,7 +240,11 @@ function readSessionMeta(sessionIds, deps = {}) {
     let db;
     try {
       db = openDb(dbPath, sqliteMod);
-      for (const shape of openCodeShapes(db)) {
+      const shapes = openCodeShapes(db);
+      // A transient open/schema failure can look like an empty or partial read.
+      // Never retain that result, or a later healthy tick would keep serving it.
+      if (shapes.length === 0) cacheable = false;
+      for (const shape of shapes) {
         const missing = ids.filter((id) => !out.has(id));
         if (missing.length === 0) break;
         const placeholders = missing.map(() => '?').join(',');
@@ -269,11 +274,14 @@ function readSessionMeta(sessionIds, deps = {}) {
           out.set(id, meta);
         }
       }
-    } catch (_) { /* skip unreadable db */ } finally {
+    } catch (_) {
+      cacheable = false;
+      // Skip unreadable databases without poisoning the metadata cache.
+    } finally {
       if (db) { try { db.close(); } catch (_) {} }
     }
   }
-  if (cacheKey) {
+  if (cacheKey && cacheable) {
     const snapshot = new Map(Array.from(out, ([k, v]) => [k, { ...v }]));
     metaCache.delete(cacheKey);
     metaCache.set(cacheKey, snapshot);

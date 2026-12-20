@@ -62,7 +62,12 @@ function createProjectRootResolver({
     const root = match[1];
     const currentTime = now();
     const cachedUntil = missingAutofsRoots.get(root);
-    if (cachedUntil !== undefined && currentTime < cachedUntil) return true;
+    if (cachedUntil !== undefined && currentTime < cachedUntil) {
+      // Refresh recency on a hit so a hot missing mount does not evict newer roots.
+      missingAutofsRoots.delete(root);
+      missingAutofsRoots.set(root, cachedUntil);
+      return true;
+    }
     try {
       stat(root);
       missingAutofsRoots.delete(root);

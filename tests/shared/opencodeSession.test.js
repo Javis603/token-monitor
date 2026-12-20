@@ -735,3 +735,25 @@ maybe('readSessionMeta bounds its metadata cache to 64 entries', () => {
   assert.equal(remainingKeys.some((k) => k.endsWith('#extra-0,s1')), false, 'oldest entries must be evicted');
   assert.equal(remainingKeys.some((k) => k.endsWith('#extra-69,s1')), true, 'newest entries must remain cached');
 });
+
+maybe('readSessionMeta does not cache empty metadata after a transient SQLite schema failure', () => {
+  const file = currentFixture();
+  const metaCache = new Map();
+  let opens = 0;
+  class FlakyDatabase {
+    constructor(...args) {
+      opens += 1;
+      if (opens === 1) throw new Error('transient schema read failure');
+      return new sqlite.DatabaseSync(...args);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: FlakyDatabase }, metaCache };
+  const first = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(first.size, 0);
+  assert.equal(metaCache.size, 0, 'transient failure must not cache an empty result');
+
+  const second = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(opens, 2, 'healthy retry must reopen SQLite');
+  assert.equal(second.get('s1').title, 'Greeting');
+  assert.equal(metaCache.size, 1);
+});
