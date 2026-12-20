@@ -173,7 +173,8 @@ test('Orca ACP discovers the platform profile and watches it under Antigravity',
   }), [t3, mac, linux, custom]);
 
   const roots = watchClientRootsForClients('antigravity', windowsOptions);
-  assert.ok(roots.antigravity.includes(win));
+  assert.ok(roots.antigravity.includes(path.join(roaming, 'orca')), 'parent Orca root covers nested slot conversations');
+  assert.ok(!roots.antigravity.includes(win), 'Orca-covered slot subroot is not duplicated as a separate watch root');
   const sources = visibleDiagnosticRoots('antigravity', windowsOptions).antigravity;
   assert.deepEqual(sources.filter(source => source.id === ANTIGRAVITY_ACP_SOURCE_ID).map(source => source.dir), [t3, mac, win]);
   const attribution = watchAttributionRootsForClients('antigravity', roots, windowsOptions);
@@ -198,7 +199,9 @@ test('native T3 and Orca roots stay out of extra dirs, including relocated paths
   assert.deepEqual(paths, [t3, slot(standard), slot(custom)]);
   assert.deepEqual(discoverAntigravityAcpPaths({ ...options, useEnvRoot: false }), [slot(standard)]);
   const roots = watchClientRootsForClients('antigravity', options).antigravity;
-  assert.ok(paths.every(dir => roots.includes(dir)));
+  assert.ok(roots.includes(t3), 'non-Orca T3 ACP root stays watched directly');
+  assert.ok(roots.includes(standard) && roots.includes(custom), 'Orca roots cover their nested slot conversations');
+  assert.ok(!roots.includes(slot(standard)) && !roots.includes(slot(custom)), 'Orca-covered slots are not duplicated as watch roots');
   assert.equal(watchIgnoreMatcher('antigravity', options)(path.join(slot(custom), 'a.db-wal')), false);
   const args = { home: homeDir, env: options.env, antigravityAcpPaths: paths };
   assert.equal(tokscaleExtraDirsEnv({}, 'claude:/inherited', args), 'claude:/inherited');
@@ -216,7 +219,7 @@ test('ACP watches a profile with a comma without sending it through the extra-di
   assert.equal(tokscaleExtraDirsEnv({}, '', { antigravityAcpPaths: discovered }), '');
 });
 
-test('an Orca slot under a shared catalog root refreshes all windows and History', async t => {
+test('an additive Orca slot under a shared catalog root stays on targeted Today while removal reconciles all windows and History', async t => {
   const { homeDir } = fixture(t);
   const orcaRoot = path.join(homeDir, 'orca');
   // The watch host must use the collector's resolved Orca root when their
@@ -280,10 +283,23 @@ test('an Orca slot under a shared catalog root refreshes all windows and History
     await nextScan;
     await runtime.whenIdle();
     assert.deepEqual(errors, []);
+    // Adding a live Orca slot preserves the anchor and scans only --today with the new slot included.
     assert.deepEqual(scans.slice(3), [
-      [['--today'], [first, second]], [['--month'], [first, second]], [['--since', '2024-01-01'], [first, second]]
+      [['--today'], [first, second]]
     ]);
-    assert.deepEqual(graphs, [[first], [first, second]]);
+    assert.deepEqual(graphs, [[first]]);
+
+    // Removing a slot is non-additive and still invalidates the anchor to reconcile all windows and History.
+    fs.rmSync(second, { recursive: true, force: true });
+    const removeScan = once(updates, 'watch', { signal: AbortSignal.timeout(8000) });
+    watcher.emit('all', 'unlink', chat);
+    await removeScan;
+    await runtime.whenIdle();
+    assert.deepEqual(errors, []);
+    assert.deepEqual(scans.slice(4), [
+      [['--today'], [first]], [['--month'], [first]], [['--since', '2024-01-01'], [first]]
+    ]);
+    assert.deepEqual(graphs, [[first], [first]]);
   } finally {
     runtime.stop();
     await runtime.whenIdle();

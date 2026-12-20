@@ -700,3 +700,75 @@ for (const client of ['codex', 'claude']) test(`${client} anchored latest-model 
     }
   }
 });
+
+test('additive Orca agy-sessions slot preserves anchor and routes to targeted antigravity today scan', async (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-orca-additive-'));
+  const slot1 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-1', 'conversations');
+  const slot2 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-2', 'conversations');
+  fs.mkdirSync(slot1, { recursive: true });
+
+  const childProcess = require('node:child_process');
+  const originalSpawn = childProcess.spawn;
+  const calls = [];
+  childProcess.spawn = recordingSpawn(calls, 50);
+
+  const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = tmpHome;
+  let handle = null;
+  try {
+    const { startCollector } = freshCollector();
+    const updates = [];
+    handle = startCollector({
+      ...baseOptions,
+      clients: 'claude,antigravity',
+      homeDir: tmpHome,
+      env: {},
+      intervalMs: 60 * 60 * 1000,
+      watchEnabled: false,
+      watchDebounceMs: 10,
+      historyEnabled: false,
+      anchorPersistenceEnabled: false,
+      pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} },
+      onUpdate: (summary, reason) => updates.push({ summary, reason })
+    });
+    t.after(() => handle.stop());
+
+    await waitForUpdates(updates, 1);
+    const fullCallsBefore = calls.filter((args) => args.includes('--window')).length;
+    assert.equal(fullCallsBefore, 1, 'initial tick runs one full windowed scan');
+
+    // Adding a brand-new Orca slot must preserve the anchor and only add
+    // antigravity to the targeted --today scan.
+    fs.mkdirSync(slot2, { recursive: true });
+    await handle.tick('watch:change:claude.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    await waitForUpdates(updates, 2);
+    assert.equal(
+      calls.filter((args) => args.includes('--window')).length,
+      fullCallsBefore,
+      'additive Orca slot must not trigger a full multi-window rescan'
+    );
+    const targetedArgs = calls.at(-1);
+    assert.ok(targetedArgs.includes('--today'), 'additive Orca slot stays on targeted --today scan');
+    assert.ok(
+      targetedArgs.some((arg) => arg.includes('antigravity')),
+      'additive Orca slot includes antigravity in the targeted today scan'
+    );
+
+    // Removing an existing Orca slot is non-additive and must invalidate the anchor.
+    fs.rmSync(slot2, { recursive: true, force: true });
+    await handle.tick('watch:change:claude.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    await waitForUpdates(updates, 3);
+    assert.equal(
+      calls.filter((args) => args.includes('--window')).length,
+      fullCallsBefore + 1,
+      'removing an Orca slot must invalidate the anchor and run a full scan'
+    );
+  } finally {
+    if (handle) handle.stop();
+    childProcess.spawn = originalSpawn;
+    if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    delete require.cache[collectorPath];
+  }
+});

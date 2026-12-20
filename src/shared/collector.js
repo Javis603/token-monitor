@@ -2383,9 +2383,23 @@ function startCollector(options) {
   // process owns the shared archive. A watch tick can then hand its value to a
   // later full/history tick instead of losing it at the tick boundary.
   let liveDailyHistoryDays = {};
+  function resolveRealOrAbs(dir) {
+    try { return fs.realpathSync(dir); } catch (_) { return path.resolve(dir); }
+  }
+  function isAdditiveOrcaOnlyChange(prevPaths, nextPaths) {
+    if (!Array.isArray(prevPaths) || !Array.isArray(nextPaths) || nextPaths.length <= prevPaths.length) return false;
+    const prevSet = new Set(prevPaths);
+    for (const p of prevSet) if (!nextPaths.includes(p)) return false;
+    const orcaPrefixes = orcaUserDataDirs(sourceOptions)
+      .map((d) => `${resolveRealOrAbs(path.join(d, 'agy-sessions'))}${path.sep}`);
+    if (orcaPrefixes.length === 0) return false;
+    return nextPaths.every((p) => prevSet.has(p) || orcaPrefixes.some((pref) => resolveRealOrAbs(p).startsWith(pref)));
+  }
+
   let pricingRevision = pricingFingerprint(options);
   let antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
   let sourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
+  let catpawSourceRevision = catpawSourcesFingerprint(normalizedClients, sourceOptions);
   let lastFullScanAt = 0;
   let pendingWaiters = [];
   let debounceTimer = null;
@@ -2775,9 +2789,23 @@ function startCollector(options) {
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
     const pricingChanged = tickPricingRevision !== pricingRevision;
+    const prevAcpPaths = antigravityAcpPaths;
     antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+    const tickCatpawRevision = catpawSourcesFingerprint(normalizedClients, sourceOptions);
     const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
-    const sourcesChanged = tickSourceRevision !== sourceRevision;
+    const additiveOrcaOnly = tickSourceRevision !== sourceRevision
+      && tickCatpawRevision === catpawSourceRevision
+      && isAdditiveOrcaOnlyChange(prevAcpPaths, antigravityAcpPaths);
+    const sourcesChanged = tickSourceRevision !== sourceRevision && !additiveOrcaOnly;
+    if (additiveOrcaOnly) {
+      sourceRevision = tickSourceRevision;
+      if (anchor && anchor.dateKey === todayKey) {
+        const curTargets = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
+        if (curTargets.length > 0 && !curTargets.includes('antigravity')) {
+          tickOptions = { ...tickOptions, targetClients: [...curTargets, 'antigravity'] };
+        }
+      }
+    }
     if (pricingChanged || sourcesChanged || timezoneChanged) {
       deferredAnchorWrite = null;
       anchor = null;
@@ -2789,6 +2817,7 @@ function startCollector(options) {
       lastHistoryAt = 0;
       pricingRevision = tickPricingRevision;
       sourceRevision = tickSourceRevision;
+      catpawSourceRevision = tickCatpawRevision;
     }
     // The previous live DAY becomes durable history at local midnight. Finalize
     // it before publishing the new day, even when the normal History interval
@@ -2952,7 +2981,12 @@ function startCollector(options) {
         refreshWsl: anchored ? refreshWsl : false,
         onAnchorComputed: (x) => { captured = x; },
         onProgress: (partial) => {
-          if (scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) sourceChangeObserved = true;
+          const curAcp = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+          if (scanSourceFingerprint(normalizedClients, sourceOptions, curAcp) !== tickSourceRevision
+            && !(catpawSourcesFingerprint(normalizedClients, sourceOptions) === tickCatpawRevision
+              && isAdditiveOrcaOnlyChange(antigravityAcpPaths, curAcp))) {
+            sourceChangeObserved = true;
+          }
           if (visibilityRevision !== codexVisibilityRevision) return;
           if (visibilityRevision !== publishedCodexVisibilityRevision) return;
           if (!partial.today) return;
@@ -3030,7 +3064,15 @@ function startCollector(options) {
         summary.history = historyScanSucceeded ? normalizeHistory([], { todayKey }) : null;
         if (summary.history) nextHistoryBaseline = { contributions: [] };
       }
-      if (sourceChangeObserved || scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) {
+      const endAcp = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+      const endSourceRev = scanSourceFingerprint(normalizedClients, sourceOptions, endAcp);
+      const endAdditiveOrca = endSourceRev !== tickSourceRevision
+        && catpawSourcesFingerprint(normalizedClients, sourceOptions) === tickCatpawRevision
+        && isAdditiveOrcaOnlyChange(antigravityAcpPaths, endAcp);
+      if (endAdditiveOrca) {
+        antigravityAcpPaths = endAcp;
+        sourceRevision = endSourceRev;
+      } else if (sourceChangeObserved || endSourceRev !== tickSourceRevision) {
         return sourcesChangedDuringScan;
       }
       // A settings save can land between the serial period scans. Discard that
@@ -3154,7 +3196,7 @@ function startCollector(options) {
           wslStatusAnchor = captured.wslStatus || null;
         }
         anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
-          || revokedLinks.length > 0 || changedLinks.length > 0;
+          || revokedLinks.length > 0 || changedLinks.length > 0 || additiveOrcaOnly || endAdditiveOrca;
       }
       if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) {
         // The catalog event was handled even though there is nothing to publish.
@@ -3169,9 +3211,10 @@ function startCollector(options) {
         transformedSummary = await onUpdate?.(summary, reason);
       } finally {
         const isWatchTick = anchored && watchEvent && !stopped;
+        const effectiveSourceRevision = endAdditiveOrca ? endSourceRev : tickSourceRevision;
         if (anchorChanged) {
-          if (isWatchTick) deferredAnchorWrite = { pricingRevision: tickPricingRevision, sourceRevision: tickSourceRevision };
-          else queueAnchorWrite(tickPricingRevision, tickSourceRevision);
+          if (isWatchTick) deferredAnchorWrite = { pricingRevision: tickPricingRevision, sourceRevision: effectiveSourceRevision };
+          else queueAnchorWrite(tickPricingRevision, effectiveSourceRevision);
         } else if (!isWatchTick && deferredAnchorWrite) {
           queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
         }
@@ -3250,7 +3293,7 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || trackedClients.has('senpi') || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
+      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {

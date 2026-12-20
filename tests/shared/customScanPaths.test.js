@@ -204,3 +204,38 @@ test('the built-in extension dir overlap folds Windows case and separators', () 
     'antigravity:C:\\USERS\\ME\\.gemini\\antigravity\\conversations'
   );
 });
+
+test('Antigravity custom roots matching Orca user data or agy-sessions are deduplicated from TOKSCALE_EXTRA_DIRS', () => {
+  const home = '/Users/example';
+  const darwinOpts = { platform: 'darwin', home, env: {} };
+  // Built-in Orca discovery already scans agy-sessions/*/conversations; keeping
+  // the parent dir in TOKSCALE_EXTRA_DIRS forces a redundant full WalkDir pass.
+  assert.equal(
+    tokscaleExtraDirsEnv({ antigravity: [`${home}/Library/Application Support/orca/agy-sessions`] }, '', darwinOpts),
+    ''
+  );
+  assert.equal(
+    tokscaleExtraDirsEnv({ antigravity: [`${home}/Library/Application Support/orca`] }, '', darwinOpts),
+    ''
+  );
+  // Explicit ORCA_USER_DATA_PATH override is also deduplicated.
+  assert.equal(
+    tokscaleExtraDirsEnv(
+      { antigravity: ['/srv/orca-data/agy-sessions', '/srv/orca-data'] },
+      '',
+      { platform: 'linux', home: '/home/example', env: { ORCA_USER_DATA_PATH: '/srv/orca-data' } }
+    ),
+    ''
+  );
+  // Non-Orca custom Antigravity roots remain untouched with both legs intact.
+  const otherRoots = [`${home}/.gemini/antigravity-acp`, '/var/cache/remote-tokens/antigravity-orca'];
+  assert.equal(
+    tokscaleExtraDirsEnv({ antigravity: [`${home}/Library/Application Support/orca/agy-sessions`, ...otherRoots] }, '', darwinOpts),
+    [
+      `antigravity:${otherRoots[0]}`,
+      `antigravity-cli:${otherRoots[0]}`,
+      `antigravity:${otherRoots[1]}`,
+      `antigravity-cli:${otherRoots[1]}`
+    ].join(',')
+  );
+});
