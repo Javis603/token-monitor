@@ -2582,6 +2582,43 @@ button.settings-help-trigger:focus-visible { outline: 1px solid var(--accent); o
 /* The port is one short number: a labelled row, not a full-width field. */
 .settings-panel label.sync-port-field { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 0.625rem; }
 .settings-panel .sync-port-field input { flex: 0 0 84px; width: 84px; text-align: right; }
+.sync-https-advanced {
+  min-width: 0;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(var(--line-rgb), 0.08);
+}
+.sync-https-advanced-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.65625rem;
+  font-weight: 500;
+  line-height: 1.45;
+  text-align: left;
+  user-select: none;
+}
+.sync-https-advanced-toggle:hover { color: var(--blue); }
+.sync-https-advanced-toggle:focus-visible {
+  border-radius: 3px;
+  outline: 1px solid rgba(115, 189, 245, 0.72);
+  outline-offset: 3px;
+}
+.sync-https-advanced-meta { display: flex; align-items: center; gap: 6px; }
+.sync-https-advanced[data-active="true"] .sync-https-advanced-meta > .settings-note { color: var(--success); }
+.sync-https-advanced-toggle .cursor-disclosure-icon { transform: rotate(0deg); }
+.sync-https-advanced-toggle[aria-expanded="true"] .cursor-disclosure-icon { transform: rotate(180deg); }
+.sync-https-advanced-body { display: grid; gap: 6px; padding-top: 8px; }
 /* Devices hang off one rail. It reaches up to the target only while nothing
    sits between them; otherwise it starts at the first device. */
 .sync-map { --rail-link: transparent; }

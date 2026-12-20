@@ -1539,7 +1539,23 @@
                     </div>
                   </div>
                   <label class="sync-port-field"><span data-i18n="settings.sync.port">Port</span><input id="hubPortInput" type="number" min="1" max="65535" spellcheck="false" /></label>
-                  <p class="settings-note" data-i18n="settings.sync.hostNote">Other devices connect using one of the URLs above with the shared secret. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.</p>
+                  <p id="hubLegacyHostNote" class="settings-note" data-i18n="settings.sync.hostNote">Other devices connect using one of the URLs above with the shared secret. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.</p>
+                  <div id="hubHttpsSection" class="sync-https-advanced">
+                    <button id="hubHttpsToggle" type="button" class="sync-https-advanced-toggle" aria-expanded="false" aria-controls="hubHttpsBody">
+                      <span data-i18n="settings.sync.httpsProxyTitle">HTTPS reverse proxy</span>
+                      <span class="sync-https-advanced-meta">
+                        <span id="hubHttpsSummary" class="settings-note"></span>
+                        <span class="cursor-disclosure-icon" aria-hidden="true"></span>
+                      </span>
+                    </button>
+                    <div id="hubHttpsBody" class="sync-https-advanced-body" hidden>
+                      <div class="settings-field sync-share-secret">
+                        <label for="hubHttpsUrlInput" data-i18n="settings.sync.httpsHubUrl">HTTPS address</label>
+                        <input id="hubHttpsUrlInput" type="text" inputmode="url" spellcheck="false" placeholder="https://hub.example.com" aria-describedby="hubHttpsUrlNote" />
+                      </div>
+                      <p id="hubHttpsUrlNote" class="settings-note" data-i18n="settings.sync.httpsHubNote">Enter the HTTPS address of a reverse proxy on this computer. Forward it to the Hub’s local port. Leave this blank for direct LAN access.</p>
+                    </div>
+                  </div>
                 </div>
               </div>
               <div id="icloudFields" class="hub-mode-fields sync-map-hub hidden">

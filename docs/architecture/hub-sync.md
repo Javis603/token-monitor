@@ -13,6 +13,8 @@ Explicit JSON files retain atomic replacement. Opt-in batching uses a fixed firs
 
 **Node Hub shutdown.** `stop()` closes HTTP/direct-ingest admission before ending response-owned SSE streams, flushes before draining admitted HTTP bodies, and flushes again afterward. Force-close lingering connections after the drain timer; event-loop load can delay timers, so they are not hard bounds. Concurrent stops share completion; final-save failures reject without discarding pending data. Clear batch timers on stop and re-arm retained data on successful restart. Standalone signal handlers use this lifecycle and report failures. The [API reference](../API.md) defines client-visible shutdown behavior.
 
+**HTTPS Host pairing.** An optional HTTPS address in Host settings selects a same-machine reverse proxy. The embedded Hub listens on loopback with its shared-secret gate and advertises only the configured HTTPS address. The proxy terminates TLS and must support streaming `/api/stats/stream`. A malformed saved address stops Host startup so it cannot expose a plaintext LAN listener. A blank address selects direct LAN hosting.
+
 ## Device updates
 
 `DeviceState` combines collected usage, runtime metadata and limits. [Limits-only updates](../API.md#limits-only-updates) preserve usage time. Node and Worker normalize on ingest and aggregate on read without provider credentials.
