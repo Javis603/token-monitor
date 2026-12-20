@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { tokscaleHomeDir } = require('./tokscaleConfig');
-const { profileOnlyAcpPaths, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
+const { profileOnlyAcpPaths } = require('./providers/antigravity/acpPaths');
 const { CLIENT_IDS, FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
 const { LEGACY_CLIENT_ID_ALIASES } = require('./clientTracking');
 const { tokscaleCustomScanClientIds } = require('./tokscaleClientMapping');
@@ -204,28 +204,15 @@ function coveredByAntigravityExtension(target, options) {
 // custom one. The reverse containment must keep the leg: a custom root holding
 // the extension directory may also hold databases elsewhere under it, and
 // dropping the leg would silently lose that usage.
-function isBuiltInOrcaSessionsRoot(target, options = {}) {
-  const platform = options.platform || process.platform;
-  const mod = platformPath(platform);
-  const orcaDirs = orcaUserDataDirs({ ...options, homeDir: options.home || options.homeDir });
-  return orcaDirs.some((dir) => {
-    const normalized = platform === 'win32' ? dir : dir.replace(/\\/g, '/');
-    const base = canonicalDir(normalized, options);
-    const sessions = canonicalDir(mod.join(normalized, 'agy-sessions'), options);
-    return target === base || target === sessions;
-  });
-}
-
 function suppressedCustomScanIds(client, dir, options = {}) {
   const ids = tokscaleCustomScanClientIds(client);
   if (client !== 'antigravity') return ids;
   const mod = platformPath(options.platform || process.platform);
   const target = canonicalDir(dir, options);
-  // Tokscale natively discovers Orca's built-in agy-sessions/*/conversations
-  // via ORCA_USER_DATA_PATH. Re-supplying the parent Orca or agy-sessions dir
-  // through TOKSCALE_EXTRA_DIRS forces WalkDir to traverse all non-DB session
-  // artifacts twice without adding any new usage.
-  if (isBuiltInOrcaSessionsRoot(target, options)) return [];
+  // Keep exact Orca roots in TOKSCALE_EXTRA_DIRS. Native discovery covers
+  // agy-sessions/*/conversations, while a persisted parent or agy-sessions root
+  // may also contain custom databases outside that subtree. Dropping both
+  // parser legs would silently discard that explicitly requested coverage.
   const coveredByAcp = options.antigravityAcpPaths?.some(root => dirContains(canonicalDir(root, options), target, mod));
   if (!coveredByAcp && !coveredByAntigravityExtension(target, options)) return ids;
   return ids.filter((id) => id !== 'antigravity-cli');

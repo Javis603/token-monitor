@@ -2899,6 +2899,7 @@ function startCollector(options) {
       // current Today anchor are available and no reconciliation is due.
       const catalogOnly = Boolean(tickOptions.antigravityCatalogOnly && cachedAntigravityToday
         && !includeHistory && !refreshTodayHistory && !refreshWsl && !antigravitySourceScanDue
+        && !additiveOrcaOnly
         && targetClients.length === 1 && targetClients[0] === 'antigravity');
       const scansAntigravity = !catalogOnly && trackedClients.has('antigravity')
         && (targetClients.length === 0 || targetClients.includes('antigravity'));
@@ -3069,7 +3070,7 @@ function startCollector(options) {
       const endAdditiveOrca = endSourceRev !== tickSourceRevision
         && catpawSourcesFingerprint(normalizedClients, sourceOptions) === tickCatpawRevision
         && isAdditiveOrcaOnlyChange(antigravityAcpPaths, endAcp);
-      if (endAdditiveOrca) {
+      if (!sourceChangeObserved && endAdditiveOrca) {
         antigravityAcpPaths = endAcp;
         sourceRevision = endSourceRev;
       } else if (sourceChangeObserved || endSourceRev !== tickSourceRevision) {
@@ -3293,7 +3294,7 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
+      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {
