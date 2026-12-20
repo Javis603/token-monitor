@@ -253,10 +253,11 @@ test('non-darwin platforms never negative-cache /home paths', (t) => {
   }
 });
 
-test('macOS autofs negative cache uses LRU recency when capped', () => {
+test('macOS autofs negative cache uses LRU recency when capped', (t) => {
+  const root = tempRoot(t);
   const probed = [];
   const resolve = createProjectRootResolver({
-    cacheFile: () => path.join(os.tmpdir(), 'token-monitor-project-roots-lru.json'),
+    cacheFile: () => path.join(root, 'project-roots.json'),
     platform: 'darwin',
     now: () => 1_000,
     lstatSync: (target) => {

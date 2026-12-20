@@ -48,9 +48,7 @@ function resolvePaths(deps) {
 // task assistants. Restore only verified omitted usage; the two histories cannot
 // simply be added together. Unmigrated sessions still use the legacy triple.
 function tableColumns(db, table) {
-  try {
-    return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)));
-  } catch (_) { return new Set(); }
+  return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)));
 }
 
 function openCodeShapes(db) {
@@ -61,6 +59,8 @@ function openCodeShapes(db) {
     shapes.push({
       sessionTable: 'session_v2',
       messageTable: 'session_message',
+      sessionColumns: sessionV2,
+      messageColumns: sessionMessage,
       role: 'type',
       contentInRow: true,
       // Metadata is readable from the session row alone; a database that never
@@ -76,6 +76,8 @@ function openCodeShapes(db) {
     shapes.push({
       sessionTable: 'session',
       messageTable: 'message',
+      sessionColumns: session,
+      messageColumns: message,
       role: "json_extract(data,'$.role')",
       contentInRow: false,
       readsMessages: message.has('session_id') && message.has('data')
@@ -97,7 +99,7 @@ function createdMsExpr(columns) {
 function readMessageActivity(db, shape, ids, placeholders) {
   const lastMessageBySession = new Map();
   const turnEndedBySession = new Map();
-  const columns = tableColumns(db, shape.messageTable);
+  const columns = shape.messageColumns || tableColumns(db, shape.messageTable);
   if (!columns.has('session_id') || !columns.has('data') || (shape.contentInRow && !columns.has('type'))) {
     return { lastMessageBySession, turnEndedBySession };
   }
@@ -176,9 +178,9 @@ function readHeaderHex(filePath, offset, length) {
     fd = fs.openSync(filePath, 'r');
     const buf = Buffer.alloc(length);
     const bytes = fs.readSync(fd, buf, 0, length, offset);
-    return bytes === length ? buf.toString('hex') : '';
+    return bytes === length ? buf.toString('hex') : null;
   } catch (_) {
-    return '';
+    return null;
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} }
   }
@@ -190,17 +192,29 @@ function dbStamp(dbPath) {
   // SQLite header bytes 24..27 hold the 32-bit file change counter, which
   // increments on main-DB writes even when size and coarse mtime are unchanged.
   const changeCounter = dbStat.size >= 28n ? readHeaderHex(dbPath, 24, 4) : '';
-  let walKey = '0:0:';
+  if (changeCounter === null) return null;
+  let walKey = '0:0:0:';
   try {
     const walPath = `${dbPath}-wal`;
     const walStat = fs.statSync(walPath, { bigint: true });
     if (walStat.size > 0n) {
       // WAL header bytes 16..23 hold salt-1 and salt-2, which rotate on reset.
       const walSalt = walStat.size >= 24n ? readHeaderHex(walPath, 16, 8) : '';
-      walKey = `${walStat.size}:${walStat.mtimeNs}:${walSalt}`;
+      if (walSalt === null) return null;
+      walKey = `${walStat.ino}:${walStat.size}:${walStat.mtimeNs}:${walSalt}`;
     }
-  } catch (_) {}
-  return `${dbPath}|${dbStat.size}:${dbStat.mtimeNs}:${changeCounter}|${walKey}`;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return null;
+  }
+  return `${dbStat.ino}:${dbStat.size}:${dbStat.mtimeNs}:${changeCounter}|${walKey}`;
+}
+
+function rememberDbCacheEntry(metaCache, dbPath, entry) {
+  metaCache.delete(dbPath);
+  metaCache.set(dbPath, entry);
+  while (metaCache.size > OPENCODE_META_CACHE_MAX) {
+    metaCache.delete(metaCache.keys().next().value);
+  }
 }
 
 function readSessionMeta(sessionIds, deps = {}) {
@@ -213,42 +227,43 @@ function readSessionMeta(sessionIds, deps = {}) {
   const paths = resolvePaths(deps);
   const metaCache = deps.metaCache instanceof Map ? deps.metaCache : openCodeMetaCache;
   const useCache = deps.cache !== false && (deps.metaCache instanceof Map || deps.sqlite === undefined || deps.sqlite === sqlite);
-  let cacheKey = null;
-  let cacheable = paths.length > 0;
-  if (useCache && paths.length > 0) {
-    let hasExistingDb = false;
-    const stamps = paths.map((dbPath) => {
-      const stamp = dbStamp(dbPath);
-      if (stamp) {
-        hasExistingDb = true;
-        return stamp;
-      }
-      return `${dbPath}|missing`;
-    });
-    if (hasExistingDb) {
-      cacheKey = `${stamps.join(';')}#${[...ids].sort().join(',')}`;
-      const cached = metaCache.get(cacheKey);
-      if (cached) {
-        metaCache.delete(cacheKey);
-        metaCache.set(cacheKey, cached);
-        return new Map(Array.from(cached, ([k, v]) => [k, { ...v }]));
-      }
-    }
-  }
 
   for (const dbPath of paths) {
+    const remaining = ids.filter((id) => !out.has(id));
+    if (remaining.length === 0) break;
+
+    let stamp = null;
+    let cachedEntry = null;
+    let queryIds = remaining;
+    if (useCache) {
+      stamp = dbStamp(dbPath);
+      if (!stamp) metaCache.delete(dbPath);
+      const existing = stamp ? metaCache.get(dbPath) : null;
+      if (existing && existing.stamp === stamp) {
+        rememberDbCacheEntry(metaCache, dbPath, existing);
+        cachedEntry = existing;
+        queryIds = [];
+        for (const id of remaining) {
+          if (existing.rows.has(id)) {
+            out.set(id, { ...existing.rows.get(id) });
+          } else if (!existing.misses.has(id)) {
+            queryIds.push(id);
+          }
+        }
+        if (queryIds.length === 0) continue;
+      }
+    }
+
     let db;
+    const foundInDb = new Map();
     try {
       db = openDb(dbPath, sqliteMod);
       const shapes = openCodeShapes(db);
-      // A transient open/schema failure can look like an empty or partial read.
-      // Never retain that result, or a later healthy tick would keep serving it.
-      if (shapes.length === 0) cacheable = false;
       for (const shape of shapes) {
-        const missing = ids.filter((id) => !out.has(id));
+        const missing = queryIds.filter((id) => !foundInDb.has(id));
         if (missing.length === 0) break;
         const placeholders = missing.map(() => '?').join(',');
-        const columns = tableColumns(db, shape.sessionTable);
+        const columns = shape.sessionColumns;
         const title = columns.has('title') ? "COALESCE(title,'')" : "''";
         const directory = columns.has('directory') ? "COALESCE(directory,'')" : "''";
         const created = columns.has('time_created') ? 'time_created' : 'NULL';
@@ -257,7 +272,7 @@ function readSessionMeta(sessionIds, deps = {}) {
                      FROM ${shape.sessionTable} WHERE id IN (${placeholders})`;
         for (const r of db.prepare(sql).all(...missing)) {
           const id = String(r.id);
-          if (out.has(id)) continue;
+          if (foundInDb.has(id)) continue;
           const startedAt = isoFromMs(r.created);
           // session.time_updated can change for metadata/background work. Only a
           // persisted message is real usage activity; a message-less session
@@ -271,22 +286,27 @@ function readSessionMeta(sessionIds, deps = {}) {
           // guessed at.
           const ended = turnEndedBySession.get(id);
           if (ended !== undefined) meta.turnEnded = ended;
-          out.set(id, meta);
+          foundInDb.set(id, meta);
         }
       }
+      for (const [id, meta] of foundInDb) out.set(id, meta);
+      if (useCache && stamp) {
+        const entry = cachedEntry || { stamp, rows: new Map(), misses: new Set() };
+        for (const id of queryIds) {
+          const meta = foundInDb.get(id);
+          if (meta) {
+            entry.rows.set(id, { ...meta });
+            entry.misses.delete(id);
+          } else {
+            entry.misses.add(id);
+          }
+        }
+        rememberDbCacheEntry(metaCache, dbPath, entry);
+      }
     } catch (_) {
-      cacheable = false;
-      // Skip unreadable databases without poisoning the metadata cache.
+      // Skip unreadable databases without poisoning or mutating the cache.
     } finally {
       if (db) { try { db.close(); } catch (_) {} }
-    }
-  }
-  if (cacheKey && cacheable) {
-    const snapshot = new Map(Array.from(out, ([k, v]) => [k, { ...v }]));
-    metaCache.delete(cacheKey);
-    metaCache.set(cacheKey, snapshot);
-    while (metaCache.size > OPENCODE_META_CACHE_MAX) {
-      metaCache.delete(metaCache.keys().next().value);
     }
   }
   return out;
