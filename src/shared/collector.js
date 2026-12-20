@@ -1278,7 +1278,9 @@ async function collectUsageOnce(options) {
     { ...localSessionMetadataDeps, retryMisses, deferT3SessionParents, resolveProjects: projectsEnabled }
   );
   const trackedClientSet = new Set(normalizedClients.split(',').filter(Boolean));
-  const targetClients = [...new Set(normalizeClientsCsv(options.targetClients).split(',').filter((client) => trackedClientSet.has(client)))];
+  const targetClients = expandLedgerTargets(
+    normalizeClientsCsv(options.targetClients).split(',').filter(client => trackedClientSet.has(client)), trackedClientSet
+  );
   const targetRequested = targetClients.length > 0;
   const targetClientSet = new Set(targetClients);
   const targetClientsCsv = targetClients.join(',');
@@ -1377,7 +1379,10 @@ async function collectUsageOnce(options) {
         freshPartitions = bundle.byClient;
         const unattributed = freshPartitions[UNATTRIBUTED_USAGE_CLIENT];
         const attributedClients = Object.keys(freshPartitions).filter((client) => client !== UNATTRIBUTED_USAGE_CLIENT);
-        const missingTargets = targetClients.length > 1
+        // A ledger-only scan always reads both partitions in one SQLite
+        // snapshot. An omitted side is empty, including after a promotion.
+        const ledgerOnly = targetClients.every(client => DEEPTUTOR_CLIENTS.includes(client));
+        const missingTargets = targetClients.length > 1 && !ledgerOnly
           ? targetClients.filter((client) => !Object.prototype.hasOwnProperty.call(freshPartitions, client))
           : [];
         // If every target is missing, a targeted retry would repeat the same
@@ -1674,6 +1679,7 @@ async function collectUsageOnce(options) {
   if (
     options.historyEnabled !== false
     && options.dailyHistoryArchiveEnabled
+    && !deepTutorReadStatus
     && options.deferLiveHistoryCapture !== true
   ) {
     try {
@@ -2179,6 +2185,16 @@ function periodHasUsage(period) {
   return Number(period.totalTokens || 0) > 0
     || Number(period.costUsd || 0) > 0
     || Object.keys(period.sessions || {}).length > 0;
+}
+
+// A correction can move the same call between the reported and estimated
+// partitions. Replace them from one read without opting in to a new client.
+function expandLedgerTargets(requested, tracked) {
+  const targets = new Set(requested);
+  if (DEEPTUTOR_CLIENTS.some(id => targets.has(id))) {
+    for (const id of DEEPTUTOR_CLIENTS) if (tracked.has(id)) targets.add(id);
+  }
+  return [...targets];
 }
 
 function canTargetTodayPartitions(anchor, targetClients) {
@@ -2833,7 +2849,7 @@ function startCollector(options) {
     const previousDay = anchor?.dateKey || historyBaseline?.dateKey;
     const localDayRolledOver = Boolean(previousDay && previousDay !== todayKey);
     if (localDayRolledOver && historyEnabled) rolloverHistoryPending = true;
-    const requestedTargetClients = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
+    const requestedTargetClients = expandLedgerTargets(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean), trackedClients);
     const targetAnchorReady = canTargetTodayPartitions(anchor, requestedTargetClients);
     const targeted = tickOptions.todayOnly && anchor?.dateKey === todayKey && targetAnchorReady;
     const coversStartupSync = !targeted || requestedTargetClients.length === 0 || requestedTargetClients.includes('antigravity');
@@ -3232,7 +3248,7 @@ function startCollector(options) {
       }
       if (historyScanSucceeded) {
         publishedQoderMigrationRevision = tickQoderMigrationRevision;
-        publishedDeepTutorLedgerRevision = tickDeepTutorLedgerRevision;
+        if (!captured?.deepTutorReadStatus) publishedDeepTutorLedgerRevision = tickDeepTutorLedgerRevision;
       }
       publishedCodexVisibilityRevision = visibilityRevision;
       const visibleSummary = transformedSummary && typeof transformedSummary === 'object'
@@ -3246,7 +3262,9 @@ function startCollector(options) {
           ? activityBaseline(visibleSummary)
           : visibleSummary;
       }
-      if (historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
+      // A graph can recover after the Today read failed. Do not let the
+      // retained maximum of a stale period overwrite that newer graph.
+      if (historyEnabled !== false && options.dailyHistoryArchiveEnabled && !captured?.deepTutorReadStatus) {
         try {
           // The scanner window owns the date, even if the OS timezone changes
           // while the runtime awaits its archive/presentation transform.

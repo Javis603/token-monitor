@@ -71,3 +71,49 @@ test('a failed range read is not an empty ledger and unrelated watch ticks prese
   });
   checkFailure(updated, 'unavailable');
 });
+
+test('a targeted refresh follows the same call between both tracked ledger partitions', async () => {
+  let captured;
+  let current = 'deeptutor-estimated';
+  const seen = [];
+  const scan = {
+    ...options,
+    runTokscale: async ({ clients }) => {
+      seen.push(clients.split(',').sort());
+      return { entries: [{ client: current, input: 10 }, { client: 'claude', input: 3 }]
+        .filter(row => clients.split(',').includes(row.client)).map(row => ({ ...row, modelId: 'test' })) };
+    },
+    onAnchorComputed(anchor) { captured = anchor; }
+  };
+  await collectUsageOnce(scan);
+  for (const client of ledger) {
+    current = client;
+    seen.length = 0;
+    const summary = await collectUsageOnce({
+      ...scan, targetClients: [client],
+      todayOnlyAnchor: { ...captured, ...captured.windowsPeriods, dateKey: '2026-01-04' }
+    });
+    for (const period of [summary.today, summary.month, summary.allTime]) {
+      assert.equal(period.totalTokens, 13);
+      assert.equal(period.clients.claude, 3);
+      assert.equal(period.clients[client], 10);
+    }
+    assert.deepEqual(seen, [ledger]);
+  }
+});
+
+test('refreshing the only tracked ledger partition does not opt in to the other', async () => {
+  let captured;
+  const seen = [];
+  const scan = {
+    ...options, clients: 'deeptutor,claude',
+    runTokscale: async ({ clients }) => { seen.push(clients); return { entries }; },
+    onAnchorComputed(anchor) { captured = anchor; }
+  };
+  await collectUsageOnce(scan);
+  await collectUsageOnce({
+    ...scan, targetClients: ['deeptutor'],
+    todayOnlyAnchor: { ...captured, ...captured.windowsPeriods, dateKey: '2026-01-04' }
+  });
+  assert.deepEqual(seen, ['deeptutor,claude', 'deeptutor,claude', 'deeptutor,claude', 'deeptutor']);
+});

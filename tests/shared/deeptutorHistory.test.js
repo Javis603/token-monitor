@@ -14,16 +14,16 @@ const { retainLiveDailyHistory, readDailyHistoryArchive } = require('../../src/s
 installSourceEnvGuard(test);
 installInProcessWatchHost(test);
 
-test('DeepTutor DB and WAL writes move prior-day usage between partitions without doubling history', async t => {
+const estimated = 'deeptutor-estimated';
+const reported = 'deeptutor';
+
+function ledgerWatchFixture(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-deeptutor-watch-')));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const database = path.join(home, 'usage.sqlite3');
   const wal = database + '-wal';
   const archivePath = path.join(home, 'history.json');
-  const date = '2026-01-03';
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const estimated = 'deeptutor-estimated';
-  const reported = 'deeptutor';
   fs.writeFileSync(database, '');
   fs.writeFileSync(wal, Buffer.alloc(64, 1));
   const claudeDir = path.join(home, '.claude', 'projects');
@@ -36,13 +36,6 @@ test('DeepTutor DB and WAL writes move prior-day usage between partitions withou
     if (previousSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
     else process.env.TOKEN_MONITOR_SHARED_DIR = previousSharedDir;
   });
-  retainLiveDailyHistory({
-    totalTokens: 23, costUsd: 0, outputTokens: 2, capabilities: { tokenComponents: true },
-    clients: { [estimated]: 10, claude: 13 }, clientOutputs: { [estimated]: 2 },
-    models: { fixture: 10, opus: 13 }, modelOutputs: { fixture: 2 },
-    clientModels: { [estimated]: { fixture: 10 }, claude: { opus: 13 } }
-  }, { path: archivePath, todayKey: date, timeZone });
-
   let onEvent;
   t.mock.method(require('../../src/shared/fileWatcher'), 'watch', () => {
     const watcher = {
@@ -51,18 +44,46 @@ test('DeepTutor DB and WAL writes move prior-day usage between partitions withou
     };
     return watcher;
   });
+  let runtime;
+  const start = async options => {
+    runtime = startCollector({
+      homeDir: home, allTimeSince: '2024-01-01',
+      env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: database }, now: new Date('2026-01-04T12:00:00'),
+      intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 10,
+      historyEnabled: true, dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: archivePath },
+      anchorPersistenceEnabled: false, projectsEnabled: false, wslScanEnabled: false, sessionActivityPolling: false,
+      ...options
+    });
+    t.after(async () => { runtime.stop(); await runtime.whenIdle(); });
+    await runtime.whenIdle();
+    return runtime;
+  };
+  const change = async file => {
+    onEvent('change', file);
+    await delay(40);
+    await runtime.whenIdle();
+  };
+  return { start, change, home, database, wal, archivePath, timeZone, claudeDir };
+}
+
+test('DeepTutor DB and WAL writes move prior-day usage between partitions without doubling history', async t => {
+  const { start, change, home, database, wal, archivePath, timeZone, claudeDir } = ledgerWatchFixture(t);
+  const date = '2026-01-03';
+  retainLiveDailyHistory({
+    totalTokens: 23, costUsd: 0, outputTokens: 2, capabilities: { tokenComponents: true },
+    clients: { [estimated]: 10, claude: 13 }, clientOutputs: { [estimated]: 2 },
+    models: { fixture: 10, opus: 13 }, modelOutputs: { fixture: 2 },
+    clientModels: { [estimated]: { fixture: 10 }, claude: { opus: 13 } }
+  }, { path: archivePath, todayKey: date, timeZone });
+
   let partition = estimated;
   let failGraph = false;
   let status;
   const graphs = [];
   const scans = [];
   let latest;
-  const runtime = startCollector({
-    clients: [estimated, reported, 'claude'].join(','), homeDir: home, allTimeSince: '2024-01-01',
-    env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: database }, now: new Date('2026-01-04T12:00:00'),
-    intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 10,
-    historyEnabled: true, dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: archivePath },
-    anchorPersistenceEnabled: false, projectsEnabled: false, wslScanEnabled: false, sessionActivityPolling: false,
+  const runtime = await start({
+    clients: [estimated, reported, 'claude'].join(','),
     async runTokscale(options) {
       scans.push(options);
       return { entries: [] };
@@ -77,13 +98,6 @@ test('DeepTutor DB and WAL writes move prior-day usage between partitions withou
     },
     onUpdate(summary) { if (summary.history) latest = summary.history; }
   });
-  t.after(async () => { runtime.stop(); await runtime.whenIdle(); });
-  await runtime.whenIdle();
-  const change = async file => {
-    onEvent('change', file);
-    await delay(40);
-    await runtime.whenIdle();
-  };
   const checkDay = client => {
     const day = latest.daily.find(row => row.date === date);
     assert.equal(day.perClient.claude.tokens, 13);
@@ -143,4 +157,60 @@ test('a full DeepTutor snapshot only replaces selected partitions on positively 
   assert.deepEqual(next.days['2026-01-03'], source.days['2026-01-03']);
   assert.deepEqual(Object.fromEntries(Object.values(next.days['2026-01-02'].observations)
     .map(item => [item.client, item.tokens])), { 'deeptutor-estimated': 7, deeptutor: 9 });
+});
+
+test('a stale Today scan cannot put a larger estimate back after a successful ledger graph', async t => {
+  const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);
+  const date = '2026-01-04';
+  let corrected = false;
+  let staleToday = false;
+  let scans = 0;
+  let latest;
+  const graphs = [];
+  const runtime = await start({
+    clients: [estimated, reported].join(','),
+    async runTokscale({ flags }) {
+      scans += 1;
+      const stale = staleToday && flags.includes('--today');
+      const fresh = corrected && !stale;
+      return {
+        entries: [{ client: fresh ? reported : estimated, model: 'fixture', input: fresh ? 8 : 10 }],
+        ...(stale ? { deepTutorReadStatus: 'stale' } : {})
+      };
+    },
+    async runGraph({ day }) {
+      graphs.push(day);
+      return { contributions: [{ date, clients: [{
+        client: corrected ? reported : estimated, modelId: 'fixture', tokens: { input: corrected ? 8 : 10 }, messages: 1
+      }] }] };
+    },
+    onUpdate(summary) { latest = summary; }
+  });
+  const checkArchive = (client, tokens) => {
+    const scope = readDailyHistoryArchive({ path: archivePath }).calendars[timeZone];
+    for (const key of ['days', 'liveDays']) {
+      const rows = Object.values(scope[key][date].observations).map(row => [row.client, row.tokens]);
+      assert.deepEqual(rows, [[client, tokens]], key);
+    }
+  };
+
+  checkArchive(estimated, 10);
+  corrected = true;
+  staleToday = true;
+  await change(wal);
+  assert.equal(latest.clientHealth.clients[estimated].collection.state, 'failed');
+  assert.equal(latest.history.daily.find(row => row.date === date).perClient[reported].tokens, 8);
+  checkArchive(reported, 8);
+
+  staleToday = false;
+  await runtime.refreshClient(reported);
+  assert.equal(scans, 9, 'the stale Today read leaves the full reconciliation due');
+  assert.deepEqual(graphs, [undefined, undefined, undefined]);
+  assert.equal(latest.clientHealth.clients[reported].collection.state, 'direct');
+  assert.equal(latest.today.totalTokens, 8);
+  checkArchive(reported, 8);
+  await runtime.refreshClient(reported);
+  assert.equal(scans, 10, 'healthy publication restores targeted Today updates');
+  assert.equal(latest.today.totalTokens, 8);
+  checkArchive(reported, 8);
 });
