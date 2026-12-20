@@ -3159,6 +3159,13 @@ test('Muse Settings prefers its live Web lane over an unconfigured Code lane', (
   assert.equal(presentation.limitProviderSettingsRecord([cli, web], 'muse'), web);
 });
 
+test('Muse Settings ignores a stale successful Code lane when Web is fresh', () => {
+  const web = { provider: 'muse', source: 'web', status: 'ok', stale: false };
+  const staleCode = { provider: 'muse', source: 'cli', status: 'ok', stale: true };
+  assert.equal(presentation.limitProviderSettingsRecord([web, staleCode], 'muse'), web);
+  assert.equal(presentation.limitProviderSettingsRecord([staleCode, web], 'muse'), web);
+});
+
 test('OpenRouter grouped plan policy separates profile identities, explicit plans, and recovery status', () => {
   const view = createLimitWindowsView({ presentation: require('../../src/electron/renderer/limits/providerPresentation') });
   for (const [status, recovery] of [['ok', ''], ['unauthorized', 'Sign in again'], ['unavailable', 'Unavailable']]) {

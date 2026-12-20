@@ -3495,6 +3495,22 @@ test('Muse account display names do not replace the provider title', () => {
   assert.equal(row.find('limit-name-title').textContent, 'Muse');
 });
 
+test('Muse keeps a group subscription when the empty Code lane is hidden', () => {
+  const subscription = {
+    id: 'muse-sub-hidden-code', provider: 'muse', kind: 'subscription', planName: 'Maximum',
+    amountMinor: 2000, currency: 'USD', intervalCount: 1, interval: 'month',
+    startDate: '2026-08-01', autoRenew: true, topUps: []
+  };
+  const providers = [
+    { provider: 'muse', source: 'cli', status: 'notConfigured', windows: [] },
+    { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }] }
+  ];
+  const group = dockView({ subscriptions: [subscription], accounts: providers })
+    .renderLimitProviderGroup('muse', 'Muse', providers, '#0866FF');
+  assert.ok(group.find('limit-account-list'));
+  assert.ok(group.find('subscription-plan-wrap'));
+});
+
 test('Muse duplicate product rows identify their devices with source display off', () => {
   const providers = ['cli', 'web'].flatMap((source) => ['a', 'b'].map((sourceDeviceId) => ({
     provider: 'muse', source, sourceDeviceId, status: 'ok', windows: []

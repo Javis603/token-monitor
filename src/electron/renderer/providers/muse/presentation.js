@@ -31,7 +31,9 @@
     // Muse has complementary Web and CLI rows. Prefer a live lane for the
     // provider summary so an unconfigured Code probe cannot hide Web's green
     // connected state in Settings.
-    settingsRecord: rows => rows.findLast(row => row.status === 'ok')
+    settingsRecord: rows => rows.findLast(row => row.status === 'ok' && row.stale !== true)
+      || rows.find(row => row.source === 'web' && row.stale !== true)
+      || rows.findLast(row => row.status === 'ok')
       || rows.find(row => row.source === 'web')
       || rows.at(-1),
     statusLabels: { unauthorized: source => source === 'web' ? 'Sign in again' : 'Run muse login', notConfigured: source => source === 'web' ? 'Add credential' : 'Install Muse Code' }
