@@ -891,6 +891,12 @@ test('Home Tools moves exact Ollama usage out of Codex while keeping the period 
   assert.equal(ollama.color, clientColors.ollama);
   assert.equal(period.clients.codex, 120);
   assert.equal(period.sessions.mixed.providers.ollama, 45);
+  assert.deepEqual(Array.from(sourceRows({ ...period, codexOllamaTokens: 54 }, 50), row => [row.key, row.value]), [
+    ['codex', 66], ['claude', 60], ['ollama', 54]
+  ]);
+  assert.deepEqual(Array.from(sourceRows({ ...period, codexOllamaTokens: 0 }, 50), row => [row.key, row.value]), [
+    ['codex', 120], ['claude', 60]
+  ]);
 
   const bounded = {
     totalTokens: 125,

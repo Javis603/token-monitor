@@ -7879,7 +7879,9 @@ function homeToolSourceRows(period, ollamaSummary) {
 
   // Periods can carry only part of their session detail. Move only the
   // tokens explicitly attributed to Ollama in the sessions we received.
-  const ollamaTokens = Math.min(codex.value, ollamaSummary ?? usageAttributionRowsApi.codexOllamaTokens(period.sessions));
+  const reported = period?.codexOllamaTokens;
+  const exact = Number.isSafeInteger(reported) && reported >= 0 ? reported : undefined;
+  const ollamaTokens = Math.min(codex.value, exact ?? ollamaSummary ?? usageAttributionRowsApi.codexOllamaTokens(period.sessions));
   if (!ollamaTokens) return rows;
 
   codex.value -= ollamaTokens;
