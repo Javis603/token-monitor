@@ -5,6 +5,7 @@ const { isSharedPeriod } = require('../shared/usage/deviceState');
 const { deviceHistoryRevision } = require('../shared/history');
 const { pickRecentUsageActivity } = require('../shared/trayText');
 const { grokBotSessionIdsForMaps } = require('./renderer/sessionRows');
+const { codexOllamaSessionTokens } = require('./renderer/usageAttributionRows');
 
 function hasOwn(object, key) {
   return Object.prototype.hasOwnProperty.call(object || {}, key);
@@ -47,6 +48,7 @@ function attachLocalNativeViews(stats, localDevice) {
   delete stats.nativeSessions;
   delete stats.nativeProjects;
   delete stats.localRecentUsageActivity;
+  delete stats.allTimeCodexOllamaTokens;
   // Electron-only identity evidence travels with this snapshot, not with the
   // device/Hub record. Look up only current DAY/MONTH ids in captured history;
   // completing the full summary here would defeat lazy all-time composition.
@@ -58,15 +60,23 @@ function attachLocalNativeViews(stats, localDevice) {
   // The tray's recent provider is a local-only presentation projection. Build
   // it here, before the renderer sees cross-device aggregate sessions, and
   // never add it to the device record or Hub payload.
+  const allTime = localDevice && rawAllTime(localDevice);
+  const codexTotal = allTime?.clients?.codex || 0;
+  let ollamaTokens = 0;
+  // The lifetime session list stays out of renderer pushes. Reuse the tray
+  // scan to capture the known local split without a second walk over it.
+  const visitAllTimeSession = codexTotal > 0
+    ? (session) => { ollamaTokens += codexOllamaSessionTokens(session); }
+    : undefined;
   const activity = pickRecentUsageActivity({
-    periods: localDevice?.periods || {
-      today: localDevice?.today,
-      month: localDevice?.month,
-      allTime: localDevice?.allTime
+    periods: {
+      ...(localDevice?.periods || { today: localDevice?.today, month: localDevice?.month }),
+      allTime
     },
     nativeSessions: localDevice?.nativeSessions
-  });
+  }, visitAllTimeSession);
   if (activity) stats.localRecentUsageActivity = activity;
+  if (ollamaTokens > 0) stats.allTimeCodexOllamaTokens = Math.min(ollamaTokens, codexTotal);
   return stats;
 }
 
@@ -106,6 +116,7 @@ function withoutRawAllTimeSessions(record) {
 function normalizeLocalPeriod(period, options) {
   return isSharedPeriod(period) ? cachedPeriod(period, options) : normalizePeriod(period, options);
 }
+
 
 function normalizedLocalSummary(localDevice) {
   let normalized = normalizedLocalSummaries.get(localDevice);
@@ -298,6 +309,7 @@ function composeLocalSyncSummary(hubStats, localDevice, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const summary = composeLocalSyncStats(hubStats, localDevice, { nowMs, allTimeSessions: false });
   if (summary && summary !== hubStats) {
+
     completions.set(summary, { compose: () => composeLocalSyncStats(hubStats, localDevice, { nowMs }), complete: null });
   }
   return summary;

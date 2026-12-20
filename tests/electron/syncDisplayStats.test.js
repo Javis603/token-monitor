@@ -8,6 +8,7 @@ const test = require('node:test');
 const { aggregateDevices } = require('../../src/shared/usage');
 const { pickRecentUsageProviderId } = require('../../src/shared/trayText');
 const {
+  attachLocalNativeViews,
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
   composeLocalOnlySummary,
@@ -368,6 +369,31 @@ test('a publish composes without all-time session detail and completes to the fu
 // Counts reads of the token totals of each local all-time session. Normalizing a
 // session reads them; the tray's recent-activity scan, which runs per publish
 // over the raw record, reads only its client and timestamps.
+test('lifetime summaries carry local Ollama attribution without sending session rows', () => {
+  const nowMs = Date.parse('2026-07-16T12:00:00.000Z');
+  const allTime = {
+    totalTokens: 120,
+    clients: { codex: 120 },
+    sessions: {
+      'codex:local': { client: 'codex', sessionId: 'local', totalTokens: 80, providers: { ollama: 45, openai: 35 } },
+      'codex:other': { client: 'codex', sessionId: 'other', totalTokens: 40 }
+    }
+  };
+  const local = device('local', 120, { allTime });
+  const remote = aggregateDevices([device('remote', 60)], 0, nowMs);
+  const { rendererStats } = require('../../src/electron/statsPublisher');
+  const synced = rendererStats(composeLocalSyncSummary(remote, local, { nowMs }));
+  const localOnly = rendererStats(composeLocalOnlySummary(local, (stats) => attachLocalNativeViews(stats, local), { nowMs }));
+
+  assert.equal(synced.allTimeCodexOllamaTokens, 45);
+  assert.equal(synced.periods.allTime.clients.codex, 180);
+  assert.equal(localOnly.allTimeCodexOllamaTokens, 45);
+  assert.equal(localOnly.periods.allTime.clients.codex, 120);
+  assert.equal(synced.periods.allTime.sessions, undefined);
+  assert.equal(localOnly.periods.allTime.sessions, undefined);
+  assert.equal(allTime.sessions['codex:local'].providers.ollama, 45);
+});
+
 function countingSessions(sessions) {
   const reads = { count: 0 };
   const counted = {};

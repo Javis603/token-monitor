@@ -866,6 +866,53 @@ test('homeToolRows returns top current-period tools with shares', () => {
   ]);
 });
 
+test('Home Tools moves exact Ollama usage out of Codex while keeping the period total', () => {
+  const usageAttributionRowsApi = require('../../src/electron/renderer/usageAttributionRows');
+  const { CLIENT_LABELS: clientLabels } = require('../../src/shared/clientCatalog');
+  const clientColors = require('../../src/shared/vendorPresentation').vendorColors();
+  const sourceRows = vm.runInNewContext(
+    `${appFunctions(['periodAttributionRows', 'homeToolSourceRows'])}\nhomeToolSourceRows;`,
+    { clientLabels, clientColors, usageAttributionRowsApi, t: (key) => key, formatCost: String }
+  );
+  const period = {
+    totalTokens: 180,
+    clients: { codex: 120, claude: 60 },
+    sessions: {
+      mixed: { client: 'codex', totalTokens: 60, providers: { ollama: 45, openai: 15 } },
+      legacy: { client: 'codex', totalTokens: 20, models: { muse: 20 } },
+      otherTool: { client: 'claude', totalTokens: 60, providers: { ollama: 60 } }
+    }
+  };
+
+  const rows = Array.from(homeToolRows(sourceRows(period), period.totalTokens), (row) => [row.key, row.value, row.share]);
+  assert.deepEqual(rows, [['codex', 75, 75 / 180], ['claude', 60, 60 / 180], ['ollama', 45, 45 / 180]]);
+  const ollama = sourceRows(period).find((row) => row.key === 'ollama');
+  assert.equal(ollama.name, 'Ollama');
+  assert.equal(ollama.color, clientColors.ollama);
+  assert.equal(period.clients.codex, 120);
+  assert.equal(period.sessions.mixed.providers.ollama, 45);
+
+  const bounded = {
+    totalTokens: 125,
+    clients: { codex: 120, ollama: 5 },
+    sessions: {
+      invalid: { client: 'codex', totalTokens: 90, providers: { ollama: Infinity } },
+      oversized: { client: 'codex', totalTokens: 90, providers: { ollama: 150 } }
+    }
+  };
+  assert.deepEqual(Array.from(sourceRows(bounded), (row) => [row.key, row.value]), [['codex', 30], ['ollama', 95]]);
+  bounded.sessions.extra = { client: 'codex', totalTokens: 40, providers: { ollama: 40 } };
+  assert.deepEqual(Array.from(homeToolRows(sourceRows(bounded), bounded.totalTokens), (row) => [row.key, row.value]), [['ollama', 125]]);
+
+  assert.deepEqual(Array.from(sourceRows({ ...period, sessions: undefined }, 50), (row) => [row.key, row.value]), [
+    ['codex', 70], ['claude', 60], ['ollama', 50]
+  ]);
+
+  assert.deepEqual(Array.from(sourceRows({ ...period, sessions: undefined }), (row) => [row.key, row.value]), [
+    ['codex', 120], ['claude', 60]
+  ]);
+});
+
 test('Home retains the source mark for fully attributed unknown usage', () => {
   const rows = homeModelRows([
     { key: 'unknown', name: 'unknown', value: 200, color: '#49a3b0', modelSource: 'codex' }

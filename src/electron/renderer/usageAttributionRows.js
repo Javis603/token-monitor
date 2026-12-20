@@ -12,6 +12,19 @@
     return Number.isFinite(number) ? number : 0;
   }
 
+  function codexOllamaSessionTokens(session) {
+    if (session?.client !== 'codex') return 0;
+    const reported = session.providers?.ollama;
+    if (!Number.isFinite(reported) || !Number.isFinite(session.totalTokens)) return 0;
+    return Math.max(0, Math.min(reported, session.totalTokens));
+  }
+
+  function codexOllamaTokens(sessions) {
+    let tokens = 0;
+    for (const session of Object.values(sessions || {})) tokens += codexOllamaSessionTokens(session);
+    return tokens;
+  }
+
   function usageCostLabel(cost, unpricedTokens, formatCost, formatTokens, unpricedLabel) {
     const amount = finiteNumber(cost);
     if (!(finiteNumber(unpricedTokens) > 0)) return formatCost(amount);
@@ -134,6 +147,8 @@
   }
 
   return {
+    codexOllamaSessionTokens,
+    codexOllamaTokens,
     usageCostLabel,
     compactUsageCostLabel,
     unknownModelSource,

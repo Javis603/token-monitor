@@ -7867,17 +7867,31 @@ function renderHomeModelModule(period) {
   return module;
 }
 
-function homeToolSourceRows(period) {
-  return periodAttributionRows(period, period?.clients, period?.clientCosts, period?.clientUnpricedTokens).map(({ key: client, value }) => ({
+function homeToolSourceRows(period, ollamaSummary) {
+  const rows = periodAttributionRows(period, period?.clients, period?.clientCosts, period?.clientUnpricedTokens).map(({ key: client, value }) => ({
     key: client,
     name: client === usageAttributionRowsApi.UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : clientLabels[client] || client,
     value: Number(value || 0),
     color: clientColors[client] || clientColors.default
   }));
+  const codex = rows.find((row) => row.key === 'codex');
+  if (!Number.isFinite(codex?.value) || codex.value <= 0) return rows;
+
+  // Periods can carry only part of their session detail. Move only the
+  // tokens explicitly attributed to Ollama in the sessions we received.
+  const ollamaTokens = Math.min(codex.value, ollamaSummary ?? usageAttributionRowsApi.codexOllamaTokens(period.sessions));
+  if (!ollamaTokens) return rows;
+
+  codex.value -= ollamaTokens;
+  const ollama = rows.find((row) => row.key === 'ollama');
+  if (ollama) ollama.value += ollamaTokens;
+  else rows.push({ key: 'ollama', name: clientLabels.ollama || 'Ollama', value: ollamaTokens, color: clientColors.ollama || clientColors.default });
+  return rows;
 }
 
 function renderHomeToolModule(period) {
-  const rows = homeOverviewApi.homeToolRows(homeToolSourceRows(period), period?.totalTokens, homeModulePreferencesApi.homeModuleCount(state.settings, 'tool'));
+  const ollamaSummary = state.period === 'allTime' ? state.stats?.allTimeCodexOllamaTokens : undefined;
+  const rows = homeOverviewApi.homeToolRows(homeToolSourceRows(period, ollamaSummary), period?.totalTokens, homeModulePreferencesApi.homeModuleCount(state.settings, 'tool'));
   if (rows.length === 0) return homeEmptyUsageModule('tool', t('home.tools'), 'home.noTools');
   const { module, body } = homeModuleShell('tool', t('home.tools'), 'tool');
   for (const row of rows) {

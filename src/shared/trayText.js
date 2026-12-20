@@ -114,11 +114,12 @@
     return Number.isFinite(timestamp) ? timestamp : 0;
   }
 
-  function pickRecentUsageActivity(stats) {
+  function pickRecentUsageActivity(stats, visitAllTimeSession) {
     let latest = null;
-    const considerSessions = (sessions, source) => {
+    const considerSessions = (sessions, source, visit) => {
       for (const key of Object.keys(sessions || {})) {
         const session = sessions[key];
+        visit?.(session);
         const client = normalizedProviderId(session?.client);
         if (!client || (source === 'native' && reasonixGuard.isReasonixSyntheticSession(session, key))) continue;
         const lastUsedMs = usageSessionActivityTimestampMs(session, source);
@@ -128,8 +129,8 @@
         )) latest = { client, lastUsedMs };
       }
     };
-    for (const period of Object.values(stats?.periods || {})) {
-      considerSessions(period?.sessions, 'period');
+    for (const [name, period] of Object.entries(stats?.periods || {})) {
+      considerSessions(period?.sessions, 'period', name === 'allTime' ? visitAllTimeSession : undefined);
     }
     for (const sessions of Object.values(stats?.nativeSessions || {})) considerSessions(sessions, 'native');
     return latest ? { provider: latest.client, timestampMs: latest.lastUsedMs } : null;
