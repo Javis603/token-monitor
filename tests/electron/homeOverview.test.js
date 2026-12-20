@@ -960,11 +960,24 @@ test('the full Tools view splits Ollama across periods and keeps model variants 
   const partial = source({ ...period, codexOllamaModels: { muse: 40 } });
   assert.equal(partial[0].modelRows.length, 0);
   assert.deepEqual(Array.from(partial[2].modelRows, (row) => [row.key, row.value]), [['muse', 40], ['__unattributed', 5]]);
-  const projected = source({
-    ...period, clientModels: { codex: { 'Muse display label': 40, 'muse-text-only': 5, hosted: 75 } }
-  });
+  const { projectModelAliasStats } = require('../../src/electron/modelAliasPresentation');
+  const withAliases = projectModelAliasStats({ periods: { month: period } }, {
+    muse: 'Muse display label', hosted: 'muse'
+  }).periods.month;
+  assert.equal(withAliases.clientModels.codex.muse, 75);
+  const projected = source(withAliases);
   assert.deepEqual(Array.from(projected[2].modelRows, (row) => [row.key, row.value]), [['muse', 40], ['muse-text-only', 5]]);
-  assert.equal(projected[0].modelRows.length, 0);
+  assert.deepEqual(Array.from(projected[0].modelRows, (row) => [row.key, row.value]), [['hosted', 75]]);
+
+  const existingOllama = source({
+    ...period, costUsd: 7, clientCosts: { ...period.clientCosts, ollama: 1 },
+    clientModelCosts: { ollama: { 'other-runtime-model': 1 } }
+  }).find((row) => row.key === 'ollama');
+  assert.equal(existingOllama.cost, 1);
+  assert.equal(existingOllama.costUnavailable, false);
+  assert.deepEqual(Array.from(existingOllama.modelRows, (row) => [row.key, row.value, row.cost]), [
+    ['muse', 40, 0], ['muse-text-only', 5, 0], ['other-runtime-model', 0, 1]
+  ]);
   assert.deepEqual(Array.from(source({ ...period, codexOllamaTokens: 0 }), (row) => row.key), ['codex', 'claude']);
   assert.deepEqual(Array.from(source({ ...period, codexOllamaTokens: undefined }), (row) => row.key), ['codex', 'claude']);
 });

@@ -52,8 +52,14 @@
   }
 
   function splitCodexOllamaModelRows(period, moved, formatCost) {
-    const codexModels = { ...period.clientModels?.codex };
-    const ollamaModels = Object.assign(Object.create(null), period.clientModels?.ollama);
+    const source = period.ollamaToolSource || {
+      codexModels: period.clientModels?.codex,
+      ollamaModels: period.clientModels?.ollama,
+      ollamaModelCosts: period.clientModelCosts?.ollama,
+      ollamaModelUnpricedTokens: period.clientModelUnpricedTokens?.ollama
+    };
+    const codexModels = { ...source.codexModels };
+    const ollamaModels = Object.assign(Object.create(null), source.ollamaModels);
     let remaining = moved;
     let codexBreakdownComplete = true;
     for (const [model, value] of Object.entries(period.codexOllamaModels || {})) {
@@ -72,7 +78,11 @@
 
     const display = {
       clients: { codex: amount(period.clients?.codex) - moved, ollama: amount(period.clients?.ollama) + moved },
-      clientModels: { codex: codexModels, ollama: ollamaModels }
+      clientModels: { codex: codexModels, ollama: ollamaModels },
+      clientCosts: { ollama: period.clientCosts?.ollama },
+      clientModelCosts: { ollama: source.ollamaModelCosts },
+      clientUnpricedTokens: { ollama: period.clientUnpricedTokens?.ollama },
+      clientModelUnpricedTokens: { ollama: source.ollamaModelUnpricedTokens }
     };
     return {
       codex: codexBreakdownComplete && remaining === 0 ? visibleModelRowsForTool(display, 'codex', formatCost) : [],

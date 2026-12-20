@@ -3571,7 +3571,7 @@ function toolRowsForPeriod(period) {
     });
     const ollama = {
       ...existingOllama, key: 'ollama', name: clientLabels.ollama || 'Ollama', color: clientColors.ollama || clientColors.default,
-      value: (existingOllama?.value || 0) + moved, costUnavailable: !(existingOllama?.value > 0),
+      value: (existingOllama?.value || 0) + moved, costUnavailable: !existingOllama,
       cacheReadTokens: undefined, cacheWriteTokens: undefined, outputTokens: undefined,
       unclassifiedTokens: undefined, modelRows: modelRows.ollama
     };

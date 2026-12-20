@@ -185,6 +185,21 @@ function projectUsage(value, resolve) {
     if (result === value) result = { ...value };
     result[field] = projected;
   }
+  // The widget splits the provider subtotal using accounting model IDs.
+  // Keep only the two affected tools' source maps when a display alias changes them.
+  if (value.codexOllamaTokens > 0 && (
+    result.clientModels?.codex !== value.clientModels?.codex
+    || result.clientModels?.ollama !== value.clientModels?.ollama
+    || result.clientModelCosts?.ollama !== value.clientModelCosts?.ollama
+    || result.clientModelUnpricedTokens?.ollama !== value.clientModelUnpricedTokens?.ollama
+  )) {
+    result.ollamaToolSource = value.ollamaToolSource || {
+      codexModels: value.clientModels?.codex,
+      ollamaModels: value.clientModels?.ollama,
+      ollamaModelCosts: value.clientModelCosts?.ollama,
+      ollamaModelUnpricedTokens: value.clientModelUnpricedTokens?.ollama
+    };
+  }
   // Keep source classification when a display alias erases the bot model id.
   // This flag belongs only to the Electron projection, never the wire record.
   if (isGrokBotSession(value) !== isGrokBotSession(result)) {
