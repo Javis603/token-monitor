@@ -82,6 +82,16 @@ test('duplicate rollout copies keep the primary home selection consistent with S
     entry('turn_context', { effort: 'high' })
   ].join('\n') + '\n');
   fs.utimesSync(profileFile, new Date(now), new Date(now));
+  f.catalog.exec('DELETE FROM threads');
+  const profileCatalog = new DatabaseSync(path.join(f.home, '.codex-work', 'state_5.sqlite'));
+  try {
+    withTransaction(profileCatalog, () => {
+      profileCatalog.exec('CREATE TABLE threads (id TEXT, rollout_path TEXT, updated_at INTEGER, title TEXT)');
+      profileCatalog.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(nativeId, profileFile, Math.floor(now / 1000), 'Profile title');
+    });
+  } finally {
+    profileCatalog.close();
+  }
   const result = await activity.readSessionActivity({}, f.options);
   assert.equal(result.sessions[f.key].reasoningEffort, 'low');
   assert.equal(resolveSessionFile('codex', f.id, f.home, { env: {} }), f.file);

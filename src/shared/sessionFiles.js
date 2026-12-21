@@ -109,7 +109,9 @@ function codexSessionHomes(options = {}) {
       ? entry.slice(separator + 1).trim() : '';
   });
   const extra = [...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir));
-  const profiles = discoverCodexProfileHomes({ ...options, env, codexHome: primary });
+  const profiles = options.includeProfiles === false
+    ? []
+    : discoverCodexProfileHomes({ ...options, env, codexHome: primary });
   return [...new Set([primary, ...extra, ...profiles].map((dir) => path.resolve(dir)))];
 }
 
@@ -212,8 +214,9 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
   }
   if (client === 'codex') {
     const homes = codexSessionHomes({
-      homeDir: home, env: options.env, useEnvRoot: options.useEnvRoots,
-      codexHome: options.codexHome, customScanPaths: options.customScanPaths
+      homeDir: home, env: options.env, useEnvRoots: options.useEnvRoots,
+      codexHome: options.codexHome, customScanPaths: options.customScanPaths,
+      includeProfiles: options.includeCodexProfiles
     });
     for (const codexHome of homes) {
       const file = codexSessionFile(home, id, { codexHome }) || findCodexSessionFiles(codexHome, [id]).get(id);

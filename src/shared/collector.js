@@ -3152,7 +3152,8 @@ function startCollector(options) {
       const archiveWriteEnabledForTick = () => {
         const configured = options.dailyHistoryArchiveWriteEnabled;
         if (configured === false || (typeof configured === 'function' && configured() === false)) return false;
-        return scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths) === tickSourceRevision;
+        return !sourceChangeObserved
+          && scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths) === tickSourceRevision;
       };
       const summary = await collectUsageOnce({
         ...options,

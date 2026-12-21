@@ -39,17 +39,32 @@ async function resolveSessionDetailForPlatform(args = {}, deps = {}) {
         ? { env: {}, useEnvRoots: false }
         : (deps.env === undefined ? {} : { env: deps.env }))
     });
-  const nativeDetail = await readDetail({ ...args, home: nativeHome }, false);
+  // A WSL rollout must keep winning over an unconfigured native Codex profile
+  // with the same id. Search configured/inherited native homes first, then WSL,
+  // and only fall back to auto-discovered native profiles if WSL misses too.
+  const deferNativeProfiles = args.client === 'codex' && platform === 'win32';
+  const readNative = (includeProfiles) => readDetail({
+    ...args,
+    home: nativeHome,
+    ...(includeProfiles ? {} : { includeCodexProfiles: false })
+  }, false);
+  const nativeDetail = await readNative(!deferNativeProfiles);
 
   if (nativeDetail.found || nativeDetail.error || platform !== 'win32' || !WSL_FALLBACK_CLIENTS.has(args.client)) {
     return nativeDetail;
   }
 
+  const finishWithNativeProfiles = async () => {
+    if (!deferNativeProfiles) return nativeDetail;
+    const profileDetail = await readNative(true);
+    return profileDetail.found || profileDetail.error ? profileDetail : nativeDetail;
+  };
+
   let wslHomes;
   try {
     wslHomes = (deps.wslUsageHomes || wslUsageHomes)();
   } catch (_) {
-    return nativeDetail;
+    return finishWithNativeProfiles();
   }
 
   const searched = new Set([nativeHome]);
@@ -59,7 +74,7 @@ async function resolveSessionDetailForPlatform(args = {}, deps = {}) {
     const detail = await readDetail({ ...args, home }, true);
     if (detail.found || detail.error) return detail;
   }
-  return nativeDetail;
+  return finishWithNativeProfiles();
 }
 
 function workerError(payload) {

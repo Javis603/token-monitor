@@ -178,6 +178,9 @@ function discoverCodexProfileHomes(options = {}) {
   const homes = [];
   for (const candidate of candidates) {
     if (!isDirectory(candidate)) continue;
+    // TOKSCALE_EXTRA_DIRS is comma-separated with no escaping. Do not report a
+    // profile as discoverable when tokscale can never receive its path.
+    if (/[,\0\r\n]/.test(candidate)) continue;
     const resolved = path.resolve(candidate);
     const key = canonicalHomeKey(resolved);
     if (seen.has(key)) continue;

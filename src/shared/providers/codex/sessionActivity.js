@@ -32,10 +32,17 @@ function isPathInside(root, file) {
 
 
 
-function sessionRoots(options) {
+function realPathOrResolved(dir) {
+  try { return fs.realpathSync(dir); } catch (_) { return path.resolve(dir); }
+}
+
+function sessionRoots(options, homes = codexSessionHomes(options)) {
   const custom = (clientSourceRoots('codex', options).codex || []).filter((root) => root.custom).map((root) => root.dir);
-  const homes = codexSessionHomes(options).map((home) => path.join(home, 'sessions'));
-  return [...new Set([path.join(codexHomeDir(options), 'sessions'), ...homes, ...custom].map((root) => path.resolve(root)))];
+  return [...new Set([
+    path.join(codexHomeDir(options), 'sessions'),
+    ...homes.map((home) => path.join(home, 'sessions')),
+    ...custom
+  ].map((root) => path.resolve(root)))];
 }
 
 function localDayParts(clock, offset = 0) {
@@ -46,21 +53,35 @@ function localDayParts(clock, offset = 0) {
 
 function discoverFilesUncached(options, activity, summary) {
   const files = new Map();
-  const roots = sessionRoots(options);
+  const homes = codexSessionHomes(options);
+  const roots = sessionRoots(options, homes);
   const realRoots = roots.flatMap((root) => {
     try { return [fs.realpathSync(root)]; } catch (_) { return []; }
   });
+  const homeRoots = homes.map((home, index) => ({
+    index,
+    sessions: realPathOrResolved(path.join(home, 'sessions')),
+    archived: realPathOrResolved(path.join(home, 'archived_sessions'))
+  }));
+  const rawRoots = roots.map((root, index) => ({ index, real: realPathOrResolved(root) }));
+  const selectionRank = (real, file) => {
+    const extensionRank = file.endsWith('.zst') ? 2 : 0;
+    for (const home of homeRoots) {
+      if (isPathInside(home.sessions, real)) return home.index * 4 + extensionRank;
+      if (isPathInside(home.archived, real)) return home.index * 4 + 1 + extensionRank;
+    }
+    const rawIndex = rawRoots.findIndex((root) => isPathInside(root.real, real));
+    return rawIndex === -1 ? Number.MAX_SAFE_INTEGER : homes.length * 4 + rawIndex;
+  };
+  const ranks = new Map();
   const accepted = new Set();
   const now = Number(new Date(options.now ?? Date.now()));
   const accept = (file, catalogActive = false) => {
-    if (files.size >= MAX_SESSIONS || !/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
+    if (!/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
     file = preferredCodexSessionFile(file);
     if (!file) return;
     const id = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, '');
-    // Session Details resolves the first Codex home that owns an id. Keep the
-    // same first-wins rule here so duplicate copies across discovered profile
-    // homes cannot make live activity and detail open different transcripts.
-    if (files.has(id)) return;
+    if (!files.has(id) && files.size >= MAX_SESSIONS) return;
     // Today's usage rows get native metadata through the normal collector.
     // A historical session resumed without new tokens still needs a Today row.
     if (!activity.size && hasKnownSession(summary, 'codex', id, 'today', false)) return;
@@ -69,6 +90,10 @@ function discoverFilesUncached(options, activity, summary) {
       if (!realRoots.some((root) => isPathInside(root, real))) return;
       if (accepted.has(real)) return;
       accepted.add(real);
+      // Match Session Details' home precedence regardless of whether a
+      // catalog row or date-folder discovery produced this candidate first.
+      const rank = selectionRank(real, file);
+      if (ranks.has(id) && ranks.get(id) <= rank) return;
       const stat = fs.statSync(real);
       if (!stat.isFile() || stat.mtimeMs > now + 1000) return;
       if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !catalogActive
@@ -79,6 +104,7 @@ function discoverFilesUncached(options, activity, summary) {
       files.set(id, { file: real, sourcePath: file,
         sourceSignature: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`,
         nativeId, lastUsedAt: new Date(stat.mtimeMs).toISOString() });
+      ranks.set(id, rank);
     } catch (_) { /* Removed, unreadable and out-of-scope files are ignored. */ }
   };
   const sqlite = resolveSqlite(options);

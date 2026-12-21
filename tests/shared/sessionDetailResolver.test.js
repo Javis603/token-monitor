@@ -236,6 +236,39 @@ test('reads a Codex transcript from its dated path in a discovered WSL home', as
   assert.equal(detail.totals.costUsd, 0.1);
 });
 
+test('WSL Codex detail outranks an unconfigured native profile copy', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-native-profile-wsl-detail-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const nativeHome = path.join(root, 'native');
+  const wslHome = path.join(root, 'wsl');
+  const sessionId = 'rollout-2026-07-31T12-34-56-profile-race';
+  const writeRollout = (codexHome, prompt) => {
+    const dir = path.join(codexHome, 'sessions', '2026', '07', '31');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), [
+      JSON.stringify({ type: 'event_msg', timestamp: '2026-07-31T00:00:00.000Z', payload: { type: 'user_message', message: prompt } }),
+      JSON.stringify({ type: 'event_msg', timestamp: '2026-07-31T00:00:01.000Z', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5, reasoning_output_tokens: 0, total_tokens: 15 } } } })
+    ].join('\n'));
+  };
+  writeRollout(path.join(wslHome, '.codex'), 'from Codex WSL');
+  writeRollout(path.join(nativeHome, '.codex-work'), 'from native profile');
+
+  const detail = await resolveSessionDetailForPlatform(
+    { client: 'codex', sessionId, period: 'total' },
+    { platform: 'win32', homedir: () => nativeHome, wslUsageHomes: () => [wslHome] }
+  );
+  assert.equal(detail.found, true);
+  assert.equal(detail.exchanges[0].promptPreview, 'from Codex WSL');
+
+  fs.rmSync(path.join(wslHome, '.codex'), { recursive: true, force: true });
+  const nativeProfile = await resolveSessionDetailForPlatform(
+    { client: 'codex', sessionId, period: 'total' },
+    { platform: 'win32', homedir: () => nativeHome, wslUsageHomes: () => [wslHome] }
+  );
+  assert.equal(nativeProfile.found, true);
+  assert.equal(nativeProfile.exchanges[0].promptPreview, 'from native profile');
+});
+
 test('returns a native Claude detail without enumerating WSL homes', async () => {
   let enumerated = false;
   const detail = await resolveSessionDetailForPlatform(

@@ -866,12 +866,17 @@ test('startCollector keeps rejected graph data out of the daily history archive'
     limitsEnabled: false,
     wslScanEnabled: false,
     anchorPersistenceEnabled: false,
-    runTokscale: async () => ({ entries: [] }),
-    runGraph: async () => {
-      graphCalls += 1;
+    runTokscale: async () => {
       if (!profileCreated) {
         profileCreated = true;
         fs.mkdirSync(path.join(homeDir, '.codex-work', 'sessions'), { recursive: true });
+      }
+      return { entries: [] };
+    },
+    runGraph: async () => {
+      graphCalls += 1;
+      if (graphCalls === 1) {
+        fs.rmSync(path.join(homeDir, '.codex-work'), { recursive: true, force: true });
         return { contributions: [{ date: todayKey, clients: [
           { client: 'codex', modelId: 'gpt', tokens: { input: 90, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }, cost: 0, messages: 1 }
         ] }] };

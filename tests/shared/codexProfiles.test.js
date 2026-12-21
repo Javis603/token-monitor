@@ -89,6 +89,13 @@ test('Codex profile fingerprints follow symlink target changes', (t) => {
   assert.notEqual(after, before);
 });
 
+test('Codex profile discovery excludes paths TOKSCALE_EXTRA_DIRS cannot encode', (t) => {
+  const { home } = fixture(t);
+  fs.mkdirSync(path.join(home, '.codex-bad,name'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.codex-valid'), { recursive: true });
+  assert.deepEqual(discoverCodexProfileHomes({ homeDir: home, env: {} }), [path.join(home, '.codex-valid')]);
+});
+
 test('Codex fingerprints follow a symlinked primary home', (t) => {
   const { root, home } = fixture(t);
   const targetA = path.join(root, 'default-a');
