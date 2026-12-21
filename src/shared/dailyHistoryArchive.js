@@ -108,7 +108,8 @@ function normalizeComponentValues(value, totalTokens, exact) {
     ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
     ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
     ...(outputTokens > 0 ? { outputTokens } : {}),
-    ...(unclassifiedTokens > 0 ? { unclassifiedTokens } : {})
+    // On a partial day, omitting a known zero would reclassify input as unknown on reload.
+    ...(unclassifiedTokens > 0 || (!exact && value?.unclassifiedTokens === 0) ? { unclassifiedTokens } : {})
   };
 }
 
@@ -496,6 +497,13 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     const reconcileLedger = ledgerClients?.length && Object.values(incoming.observations)
       .some(row => ledgerClients.includes(row.client));
     if (reconcileLedger) next = reconcileDeepTutorDay(next, incoming.observations, ledgerClients);
+    // After a restart the only trusted ledger rows may be in the live day.
+    // Include them before comparing day totals so a larger live snapshot
+    // can't hide new usage from healthy sources.
+    if (options.preserveDeepTutor && archive.liveDays?.[date]
+      && !Object.values(next.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) {
+      Object.assign(next.observations, retainedLedgerObservations(archive.liveDays[date]));
+    }
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;
     // When the collector rescans with current pricing, matching source usage
@@ -751,10 +759,14 @@ function retainedLedgerObservations(day) {
     const onlyModelOwner = !rows.some(other => other !== row && other.modelId === row.modelId);
     if (!onlyClientModel && !onlyModelOwner) continue;
     const components = onlyClientModel ? summary.perClient[row.client] : summary.perModel[row.modelId];
-    retained[key] = normalizeObservation({
-      ...row, ...components, unclassifiedTokens: components?.unclassifiedTokens ?? (summary.tokenComponentsAvailable ? 0 : undefined),
-      tokenComponentsAvailable: summary.tokenComponentsAvailable
-    });
+    // Another client's unclassified tokens do not make this ledger bucket incomplete.
+    if (!components && !summary.tokenComponentsAvailable) continue;
+    const unclassifiedTokens = num(components?.unclassifiedTokens);
+    // Reconcile partial components into the summary before normalizeDay drops
+    // them from observations that lack a complete breakdown.
+    retained[key] = {
+      ...row, ...components, unclassifiedTokens, tokenComponentsAvailable: unclassifiedTokens === 0
+    };
   }
   return retained;
 }

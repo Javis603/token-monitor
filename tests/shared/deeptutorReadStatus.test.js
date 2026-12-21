@@ -145,3 +145,36 @@ test('a failed targeted ledger read retains both partitions while a confirmed em
   }
   assert.equal(empty.clientHealth.clients.deeptutor.overall, 'waiting');
 });
+
+test('a full Today retry supersedes an inherited unavailable ledger on an unrelated refresh', async () => {
+  let captured;
+  const scan = { ...options, onAnchorComputed(anchor) { captured = anchor; } };
+  await collectUsageOnce({
+    ...scan,
+    runTokscale: async () => ({
+      entries: [{ client: 'deeptutor-estimated', modelId: 'test', input: 8 }],
+      deepTutorReadStatus: 'unavailable'
+    })
+  });
+  const anchor = { ...captured, ...captured.windowsPeriods, dateKey: '2026-01-04', preserveDeepTutor: true };
+  for (const fresh of [entries, []]) {
+    const seen = [];
+    const summary = await collectUsageOnce({
+      ...scan, targetClients: ['claude'], todayOnlyAnchor: anchor,
+      runTokscale: async ({ clients }) => {
+        seen.push(clients);
+        if (clients === 'claude') return { entries: [{ model: 'unknown-model', input: 4, output: 0, cost: 0 }] };
+        return { entries: [...fresh, { client: 'claude', modelId: 'test', input: 4 }] };
+      }
+    });
+    assert.deepEqual(seen, ['claude', options.clients]);
+    for (const period of [summary.today, summary.month, summary.allTime]) {
+      assert.equal(period.totalTokens, fresh.length ? 27 : 4);
+      assert.equal(period.clients['deeptutor-estimated'] || 0, 0);
+      assert.equal(period.clients.deeptutor || 0, fresh.length ? 23 : 0);
+    }
+    assert.equal(captured.deepTutorReadStatus, undefined);
+    assert.ok(!captured.preserveDeepTutor);
+    assert.equal(summary.clientHealth.clients.deeptutor.overall, fresh.length ? 'healthy' : 'waiting');
+  }
+});
