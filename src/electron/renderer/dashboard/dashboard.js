@@ -4715,13 +4715,11 @@ function renderNow() {
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
   const systemOpen = state.tab === 'system';
-  if (systemOpen && desktopLiveRates) {
-    for (const [deviceId, reading] of Object.entries(desktopLiveRates.devices)) {
-      if (reading.sample) cardRateSamples[deviceId] = reading.sample;
-    }
-  }
+  const systemRateSamples = systemOpen && desktopLiveRates
+    ? Object.fromEntries(Object.entries(desktopLiveRates.devices).map(([id, { sample }]) => [id, sample]))
+    : cardRateSamples;
   globalThis.SystemMonitor?.dashboard(systemOpen, state.selectedDeviceId, overview?.fleet?.machines || [],
-    cardRateSamples, effectiveCompactTokenUnits());
+    systemRateSamples, effectiveCompactTokenUnits());
   dashboardPlugins?.sync();
   if (els.periodSelect) {
     const periodOff = state.tab === 'subscriptions' || state.tab === 'system';

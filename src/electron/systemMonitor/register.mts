@@ -78,6 +78,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     }
     const needIo = request?.needIo !== false;
     const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0,needIo);
+    if (!snapshot.local) return {...snapshot,...prefs()};
     const field = request?.field;
     if (rank && source===dashboard) {
       // A sampler ranking is shared for three seconds. Only the local Dashboard

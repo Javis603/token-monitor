@@ -54,7 +54,7 @@
   let surfaceHidden = false, busy = false, enabled = false, paused = false;
   /** @type {Machine[]} */
   let machines = [];
-  /** @type {Record<string,LiveRateSample>} */
+  /** @type {Record<string,LiveRateSample|null>} */
   let rateSamples = {};
   let compactUnits = 'western';
   let scope = 'all', selected = '', detail = 'sysCpu', minutes = 1;
@@ -199,7 +199,7 @@
   function compactRanking(key,row) {
     const field=metrics[key][1];
     const box=el('div','sm-rank sm-rank-compact');
-    if (row.deviceId!==snapshot.local.deviceId || !['cpu','ram','read','write'].includes(field)) return box;
+    if (row.deviceId!==snapshot.localDeviceId || !['cpu','ram','read','write'].includes(field)) return box;
     const entries=snapshot.top[field] || [];
     // Windows ranks processes by all I/O, including cached reads.
     if (/^Win/.test(navigator.platform) && (field==='read' || field==='write')) {
@@ -220,7 +220,7 @@
     return machines.find(m=>m.deviceId===id)?.name || id;
   }
   function devices() {
-    return [snapshot.local,...snapshot.remote];
+    return snapshot.local ? [snapshot.local,...snapshot.remote] : snapshot.remote;
   }
   /** @param {HTMLElement} activity @param {ReturnType<typeof rateCard.describe>} details */
   function sessionDisclosure(activity,details) {
@@ -320,7 +320,7 @@
   function fleet(compact) {
     const box = el('div','sm-fleet');
     const readings = new Map(devices().map(row=>[row.deviceId,row]));
-    const known = new Set(readings.keys());
+    const known = new Set([snapshot.localDeviceId,...readings.keys()]);
     if (!compact) for (const m of machines) known.add(m.deviceId);
     const score=(/** @type {string} */ id)=>{
       if (compare==='ai') return machines.find(m=>m.deviceId===id)?.liveTokPerSec ?? -1;
@@ -335,14 +335,14 @@
     for (const id of ids) {
       const row = readings.get(id);
       const machine = machines.find(m=>m.deviceId===id);
-      const status = !row?t('unavailable'):id===snapshot.local.deviceId?t('local'):Math.max(0,Math.floor((Date.now()-row.at)/1000))+' s';
+      const status = !row?t('unavailable'):id===snapshot.localDeviceId?t('local'):Math.max(0,Math.floor((Date.now()-row.at)/1000))+' s';
       if (!compact) {
         box.append(peerCard(id,row,machine,status));
         continue;
       }
       const card=el('div','sm-peer');
       const head=el('div','sm-between');
-      head.append(el('b','',deviceName(id)),el('small','sm-online',status));
+      head.append(el('b','',deviceName(id)),el('small',row?'sm-online':'sm-dim',status));
       card.append(head,strip(row,true));
       box.append(card);
     }
@@ -366,7 +366,7 @@
   }
   /** @param {string} key @param {SystemReading} row */
   function tile(key,row) {
-    const active = detail===key && (panel.whole() || row.deviceId!==snapshot.local.deviceId);
+    const active = detail===key && (panel.whole() || row.deviceId!==snapshot.localDeviceId);
     const card = button('sm-card sm-tile'+(active?' on':''),'',()=>{
       panel.select(key);
       paint();refresh();
@@ -376,7 +376,7 @@
     card.style.setProperty('--ink',metrics[key][2]);
     const [,field,,,other='',a='',b=''] = metrics[key];
     const heading = title(key);
-    const sensors=row.deviceId===snapshot.local.deviceId && snapshot.sensors;
+    const sensors=row.deviceId===snapshot.localDeviceId && snapshot.sensors;
     const temp=sensors && sensors[field+'Temp'];
     if (Number.isFinite(temp)) {
       heading.append(el('small','sm-temp',Math.round(temp)+' °C'));
@@ -416,17 +416,18 @@
     const header = el('div','sm-toolbar');
     const body = el('div','sm-body');
     const name = el('div','sm-heading');
-    const all = scope==='all' && (machines.some(m=>m.deviceId!==snapshot.local.deviceId) || devices().length>1 || Boolean(selected && selected!==snapshot.local.deviceId));
-    if (!all && scope==='all' && selected===snapshot.local.deviceId) selected='';
-    const id = scope!=='all'?scope:selected || (!all?snapshot.local.deviceId:'');
+    const localId = snapshot.localDeviceId;
+    const all = scope==='all' && (machines.some(m=>m.deviceId!==localId) || snapshot.remote.length>0 || Boolean(selected && selected!==localId));
+    if (!all && scope==='all' && selected===localId) selected='';
+    const id = scope!=='all'?scope:selected || (!all?localId:'');
     const row = devices().find(p=>p.deviceId===id);
     if (all && selected) name.append(button('sm-option','‹ '+t('fleet'),()=>{
       selected=''; panel.reset(); paint(); refresh();
     }));
     name.append(icon('sysFleet'),el('b','',id?deviceName(id):t('fleet')));
     if (!id) name.append(el('small','sm-dim',devices().length+' / '+new Set([...machines,...devices()].map(m=>m.deviceId)).size+' '+t('reporting')));
-    if (row) name.append(el('small','sm-dim',id===snapshot.local.deviceId?t('local'):new Date(row.at).toLocaleTimeString()));
-    const machine=machines.find(m=>m.deviceId===id) || (id===snapshot.local.deviceId && machines.find(m=>m.isLocal));
+    if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
+    const machine=machines.find(m=>m.deviceId===id) || (id===localId && machines.find(m=>m.isLocal));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;
@@ -470,11 +471,11 @@
       const grid = el('div','sm-grid sm-side');
       for (const k of keys) grid.append(tile(k,row));
       body.append(grid);
-      if (id!==snapshot.local.deviceId) body.append(focus(detail,row));
+      if (id!==localId) body.append(focus(detail,row));
     }
     if (!id && snapshot.failed) header.insertBefore(el('small','sm-dim',t('syncError')),header.lastChild);
     if (pane.querySelector(':active:is(button,input)')) return;
-    const localPanel=row && id===snapshot.local.deviceId;
+    const localPanel=row && id===localId;
     const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
       row?.deviceId, snapshot.failed]);
     if (localPanel) {
@@ -630,7 +631,11 @@
   function paintMeter(node) {
     const key = /** @type {string} */ (node.dataset.key), mode = node.getAttribute('mode');
     const row = snapshot.local;
-    if (mode==='home') return paintHome(node,row);
+    if (mode==='home') {
+      if (row) paintHome(node,row);
+      else node.replaceChildren(el('span','sm-dim',t('unavailable')));
+      return;
+    }
     if (mode==='bubble') {
       if (key==='sysFleet') {
         const scroll = node.querySelector('.sm-fleet')?.scrollTop ?? 0;
@@ -638,7 +643,8 @@
         node.replaceChildren(title(key),list);
         list.scrollTop = scroll;
       }
-      else node.replaceChildren(focus(key,row,node));
+      else if (row) node.replaceChildren(focus(key,row,node));
+      else node.replaceChildren(title(key),el('span','sm-dim',t('unavailable')));
       return;
     }
     const value = /** @type {ChildNode} */ (node.lastChild);
@@ -649,8 +655,8 @@
       return;
     }
     const [,field,,,,a] = metrics[key];
-    const n = row[field];
-    const fraction = field==='ram'?n/row.total*100:a?n/Math.max(1,...history(row.deviceId).map(p=>p[field]))*100:n;
+    const n = row?.[field];
+    const fraction = row && (field==='ram'?n/row.total*100:a?n/Math.max(1,...history(row.deviceId).map(p=>p[field]))*100:n);
     node.ariaLabel = label(key)+(a?' · '+t(a):'');
     const arc = /** @type {SVGElement|null} */ (node.querySelector('.edge-dock-ring-fill'));
     if (arc) {
@@ -683,10 +689,11 @@
     try {
       const bubble = visible.find(n=>n.getAttribute('mode')==='bubble');
       const metric = bubble?.dataset.key;
-      const local = (!selected || selected===snapshot?.local.deviceId) && (scope==='all'||scope===snapshot?.local.deviceId);
+      const localId = snapshot?.localDeviceId;
+      const local = (!selected || selected===localId) && (scope==='all'||scope===localId);
       const field = enabled ? 'cpu' : metric && metrics[metric]?.[1];
       const fleetView = enabled && scope==='all' && !selected &&
-        (machines.some(m=>m.deviceId!==snapshot?.local.deviceId) || snapshot?.remote.length);
+        (machines.some(m=>m.deviceId!==localId) || snapshot?.remote.length);
       const rank = !fleetView && local && ['cpu','read','write','ram'].includes(String(field));
       const needIo = enabled || visible.some(n=>{
         const mode = n.getAttribute('mode');
@@ -695,18 +702,18 @@
           || ['sysGpu','sysNet','sysDisk'].includes(key || '');
       });
       /** @type {SystemSnapshot|null} */
-      const next = await api.systemRead({rank,field,needIo,...(enabled && rank?panel.request():{}),fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local.at});
+      const next = await api.systemRead({rank,field,needIo,...(enabled && rank?panel.request():{}),fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
       if (next) {
         if (snapshot && next.generation!==snapshot.generation) {
           histories.clear();
           panel?.reset();
           selected='';
         }
-        if (enabled && rank) panel.update(next);
+        if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
         prefs={share:next.share,connected:next.connected};
         for (const row of next.history) record(row);
-        record(next.local);
+        if (next.local) record(next.local);
         for (const row of next.remote) record(row);
         for (const [id,list] of histories) if (list[list.length-1].at<Date.now()-900000) histories.delete(id);
         if (!paused) paint();
@@ -759,7 +766,7 @@
     focus(key,id) {
       scope='all';
       if (keys.includes(key)) panel.select(key);
-      selected=key==='sysFleet'?'':id || snapshot?.local.deviceId || '';
+      selected=key==='sysFleet'?'':id || snapshot?.localDeviceId || '';
       paused=false;
       if (enabled) { paint(); refresh(); }
     },
@@ -783,7 +790,7 @@
       }
       return node;
     },
-    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample>} [samples] */
+    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] */
     dashboard(on,id,list,samples={},units='western') {
       if (!pane) return;
       pane.classList.toggle('hidden',!on);

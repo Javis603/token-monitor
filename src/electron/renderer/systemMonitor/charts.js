@@ -6,7 +6,7 @@
  * A reading arrives over IPC or from the Hub; any measured field may be missing.
  * @typedef {{deviceId:string, at:number, total:number, ram:number, [field:string]:any}} SystemReading
  * @typedef {{pid:number, name:string, icon?:string, value:number}} SystemTask
- * @typedef {{local:SystemReading, remote:SystemReading[], history:SystemReading[],
+ * @typedef {{local:SystemReading|null, localDeviceId:string, remote:SystemReading[], history:SystemReading[],
  *   top:Record<string,SystemTask[]>, sensors?:Record<string,any>|null, generation:number,
  *   failed:boolean, share:boolean, connected:boolean, processes?:any[], revision?:number,
  *   icons?:{pid:number, name:string, start?:number, icon?:string}[]}} SystemSnapshot
@@ -95,7 +95,7 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     const [,field,color,,second] = metrics[key];
     const {snapshot,minutes,paused} = state;
     const wrap = el('div',mini?'sm-plot sm-mini':'sm-plot');
-    const local = row.deviceId===snapshot.local.deviceId;
+    const local = row.deviceId===snapshot.localDeviceId;
     const range = minutes*60000;
     const gap = local?3500:18500;
     const age = Math.max(0,Date.now()-row.at);

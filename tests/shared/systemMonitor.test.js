@@ -359,6 +359,32 @@ test('Node Hub isolates authenticated live readings from stats',async(t)=>{
   assert.deepEqual(hub.getDevices(),[]);
 });
 
+test('fleet can refresh and return remote readings during a local sampler failure',async t=>{
+  let fail=false, now=0, gets=0;
+  t.mock.method(performance,'now',()=>now);
+  const monitor=createMonitor(()=>({deviceId:'local',url:'https://example.invalid',secret:'test',share:false}),
+    async()=>{
+      gets++;
+      return Response.json({devices:[{...data,deviceId:'remote',ageMs:0}]});
+    },()=>({sample(){
+      if (fail) throw Error('local sampler unavailable');
+      return data;
+    },rank(){return {};},stopRanking(){},close(){}}));
+  t.after(()=>monitor.close());
+  assert.ok((await monitor.snapshot()).local);
+  fail=true;
+  now=1000;
+  const failed=await monitor.snapshot(false,true);
+  assert.equal(failed.local,null);
+  assert.equal(failed.localDeviceId,'local');
+  assert.equal(gets,1,'the remote request still starts');
+  await new Promise(resolve=>setImmediate(resolve));
+  const fleet=await monitor.snapshot(false,true);
+  assert.equal(fleet.local,null);
+  assert.deepEqual(fleet.remote.map(row=>row.deviceId),['remote']);
+  await assert.rejects(monitor.snapshot(),/unavailable/);
+});
+
 test('a response from the previous Hub cannot populate the new device scope',async()=>{
   let url='https://first.invalid';
   let finish;

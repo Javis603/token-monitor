@@ -99,7 +99,7 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
   function update(next) {
     if (!selected && !whole && next.sensors?.gpuPower!==sensors?.gpuPower) dirty=true;
     sensors=next.sensors;
-    if (next.processes) {
+    if (next.processes && next.local) {
       revision=next.revision;
       processes=next.processes;
       /** @type {Map<number|undefined,Row[]>} */

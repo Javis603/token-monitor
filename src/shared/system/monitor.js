@@ -156,21 +156,23 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   return {configure,stopRanking,
     async snapshot(rank = false, fleet = false, since = 0, needIo = true) {
       const c = context();
+      const requestedAt = performance.now();
+      if (fleet && requestedAt-lastGet >= 4900 && c.secret && c.url) {
+        lastGet = requestedAt;
+        void exchange(c,'GET');
+      }
       const local = await sample(c, needIo);
-      if (!local) throw Error('system reading unavailable');
+      if (active !== c || (!local && !fleet)) throw Error('system reading unavailable');
       const now = performance.now();
-      if (rank && sampler && !ranked && now-lastRank >= 2850) {
+      if (rank && local && sampler && !ranked && now-lastRank >= 2850) {
         ranking = true; lastRank = now;
         ranked = rankNow().finally(() => { ranked = undefined; });
       }
       // A process table read after this matches the ranking it returns.
-      if (rank) await ranked;
-      if (fleet && now-lastGet >= 4900 && c.secret && c.url) {
-        lastGet = now;
-        void exchange(c,'GET');
-      }
-      return {local, history:history.filter(r=>r.at>since && r.at>Date.now()-900000),
-        remote:fleet ? remote.filter(r=>Date.now()-r.at<45000) : [], top:rank ? top : {},
+      if (rank && local) await ranked;
+      if (active !== c) throw Error('system reading unavailable');
+      return {local:local ?? null, localDeviceId:c.deviceId, history:history.filter(r=>r.at>since && r.at>Date.now()-900000),
+        remote:fleet ? remote.filter(r=>Date.now()-r.at<45000) : [], top:rank && local ? top : {},
         generation, failed:failures.size > 0, connected:Boolean(c.url && c.secret),share:c.share};
     },
     close(){ clearInterval(timer); active = undefined; sampler?.close(); sampler = undefined; }
