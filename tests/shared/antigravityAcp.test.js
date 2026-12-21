@@ -347,9 +347,19 @@ test('standalone antigravity-acp conversations follow GEMINI_CLI_HOME and avoid 
   fs.mkdirSync(customAcp, { recursive: true });
 
   assert.deepEqual(discoverAntigravityAcpPaths({ homeDir, env }), [defaultAcp]);
+  assert.deepEqual(discoverAntigravityAcpPaths({ homeDir, env: { ...env, GEMINI_CLI_HOME: '   ' } }), [defaultAcp]);
   const customOptions = { homeDir, env: { ...env, GEMINI_CLI_HOME: customGemini } };
   assert.deepEqual(discoverAntigravityAcpPaths(customOptions), [customAcp]);
   assert.deepEqual(discoverAntigravityAcpPaths({ ...customOptions, useEnvRoot: false }), [defaultAcp]);
+  if (process.platform !== 'win32') {
+    const trailingSpaceGemini = `${customGemini} `;
+    const trailingSpaceAcp = path.join(trailingSpaceGemini, 'antigravity-acp', 'conversations');
+    fs.mkdirSync(trailingSpaceAcp, { recursive: true });
+    assert.deepEqual(
+      discoverAntigravityAcpPaths({ homeDir, env: { ...env, GEMINI_CLI_HOME: trailingSpaceGemini } }),
+      [trailingSpaceAcp]
+    );
+  }
 
   const roots = watchClientRootsForClients('antigravity', customOptions);
   assert.ok(roots.antigravity.includes(customAcp));

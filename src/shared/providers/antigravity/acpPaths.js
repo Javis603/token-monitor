@@ -72,7 +72,7 @@ function directAcpDirs(options) {
   const mod = platform === 'win32' ? path.win32 : path;
   const env = options.useEnvRoot === false ? {} : options.env || process.env;
   const explicit = typeof env.GEMINI_CLI_HOME === 'string' && env.GEMINI_CLI_HOME.trim()
-    ? env.GEMINI_CLI_HOME.trim()
+    ? env.GEMINI_CLI_HOME
     : '';
   return [...new Set(acpHomes(options).map(home => {
     const geminiHome = explicit || mod.join(home, '.gemini');
