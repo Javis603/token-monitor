@@ -457,13 +457,38 @@ test('Home bars mark where an even pace through the window would be', () => {
     [{ ...fiveHour, boundaryKind: 'expiry' }, { homeLimitDisplayMode: 'rows' }],
     [{ ...fiveHour, windowMinutes: undefined }, { homeLimitDisplayMode: 'rows' }],
     [{ ...fiveHour, metric: 'credits', remaining: 4 }, { homeLimitDisplayMode: 'rows' }],
-    [{ ...fiveHour, value: '$4' }, { homeLimitDisplayMode: 'rows' }]
+    [{ ...fiveHour, value: '$4' }, { homeLimitDisplayMode: 'rows' }],
+    [{ ...fiveHour, remainingPercent: 0, usedPercent: 100, blockedByWeeklyQuota: true }, { homeLimitDisplayMode: 'rows' }]
   ]) {
     const metric = renderHomeWindows([window], settings, '', '', 'en', nowMs)[0];
     const { track } = homeRowParts(metric);
-    assert.ok(!track || !track.classList.contains('has-pace'), 'no notch without a meter, a rolling length, or for fixed amounts');
+    assert.ok(!track || !track.classList.contains('has-pace'), 'no notch without a meter, a rolling length, a measured reading or for fixed amounts');
     assert.equal(metric.legend, null);
   }
+});
+
+test('Home shows a weekly-blocked Antigravity five-hour lane as exhausted without a pace mark', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  const nowMs = Date.parse('2026-10-06T08:00:00Z');
+  const rows = resolveHomeRows([{
+    provider: 'antigravity',
+    status: 'ok',
+    windows: [
+      { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, windowMinutes: 300,
+        resetsAt: '2026-10-06T12:00:00Z', resetDescription: note },
+      { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, windowMinutes: 10080,
+        resetsAt: '2026-10-11T00:00:00Z' }
+    ]
+  }]);
+  const blocked = rows[0].windows.find((window) => window.label === 'Claude/GPT 5-hour');
+  assert.equal(blocked.remainingPercent, 0);
+  assert.equal(blocked.blockedByWeeklyQuota, true);
+  const { track, value } = homeRowParts(
+    renderHomeWindows([blocked], { homeLimitDisplayMode: 'rows' }, '', 'antigravity', 'en', nowMs)[0]
+  );
+  assert.equal(track.attributes['data-limit-fill'], '0', 'the blocked lane keeps its empty meter');
+  assert.equal(track.classList.contains('has-pace'), false, 'no pace notch against a reading the service never gave');
+  assert.ok(value, 'the exhausted reading stays visible');
 });
 
 test('Home shows spare Codex and Claude resets beside the account name', () => {

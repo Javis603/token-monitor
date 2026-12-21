@@ -5044,11 +5044,11 @@ test('Home shows an Antigravity 5-hour lane blocked by its spent weekly quota as
   const spent = { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, resetsAt: '2026-12-17T00:00:00.000Z' };
   const helpers = { formatCompact: String, windows: [blocked, spent] };
   assert.deepEqual(limitProviderHomeWindow('antigravity', blocked, helpers), {
-    ...blocked, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: ''
+    ...blocked, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: '', blockedByWeeklyQuota: true
   });
   const resetOwned = { ...blocked, resetsAt: '2026-12-16T21:00:00.000Z' };
   assert.deepEqual(limitProviderHomeWindow('antigravity', resetOwned, { ...helpers, windows: [resetOwned, spent] }), {
-    ...resetOwned, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: ''
+    ...resetOwned, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: '', blockedByWeeklyQuota: true
   }, 'a reset on the blocked bucket keeps its countdown; only the note is cleared');
   const otherGroup = { ...spent, label: 'Gemini weekly' };
   assert.equal(limitProviderHomeWindow('antigravity', blocked, { ...helpers, windows: [blocked, otherGroup] }), blocked,

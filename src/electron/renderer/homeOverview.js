@@ -142,6 +142,10 @@
   // window with a known length and a reset (not an expiry) has such a pace.
   function limitWindowPaceRemainingPercent(window, nowMs = Date.now()) {
     if (!window || window.showMeter === false || window.metric === 'credits') return null;
+    // A lane the service blocks reads as exhausted without a measured
+    // percentage, so an even-burn mark would compare against a reading the
+    // service never gave.
+    if (window.blockedByWeeklyQuota === true) return null;
     if (window.boundaryKind && window.boundaryKind !== 'reset') return null;
     const minutes = finiteNumber(window.windowMinutes);
     const resetMs = window.resetsAt ? new Date(window.resetsAt).getTime() : NaN;
@@ -183,6 +187,7 @@
               ...(window.boundaryKind ? { boundaryKind: window.boundaryKind } : {}),
               ...(finiteNumber(window.windowMinutes) != null ? { windowMinutes: finiteNumber(window.windowMinutes) } : {}),
               ...(window.additional === true ? { additional: true } : {}),
+              ...(window.blockedByWeeklyQuota === true ? { blockedByWeeklyQuota: true } : {}),
               resetDescription: window.resetDescription || '',
               value: window.value || (window.metric === 'spend' && window.showMeter === false && finiteNumber(window.used) !== null
                 ? balanceDisplay.formatMoney(window.used, window.currency) : ''),
