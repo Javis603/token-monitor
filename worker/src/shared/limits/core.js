@@ -853,19 +853,24 @@ function syncLimits(limits) {
 function projectLimitPlanLabels(snapshot, presentation, cliDeviceKey) {
   const labels = presentation?.antigravity?.planLabels;
   if (!snapshot || !labels) return snapshot;
+  return mapLimitRows(snapshot, (row, record) => {
+    if (!supportsManualPlanLabel(row)) return row;
+    // A device's existing manual label remains a presentation preference.
+    // Keep it out of identity aliases so it cannot adopt anonymous history.
+    const key = Object.hasOwn(labels, row.accountKey) ? row.accountKey
+      : row.source === 'cli' && row.accountEmail ? cliDeviceKey?.(row.sourceDeviceId || record.deviceId) : null;
+    if (!key || !Object.hasOwn(labels, key)) return row;
+    const planLabel = labels[key];
+    return planLabel === row.planLabel ? row : { ...row, planLabel };
+  });
+}
+
+// Apply the same projection to aggregate and per-device readings without mutating stored rows.
+function mapLimitRows(snapshot, transform) {
   const project = record => {
     const providers = record?.limits?.providers;
     if (!Array.isArray(providers)) return record;
-    const rows = providers.map(row => {
-      if (!supportsManualPlanLabel(row)) return row;
-      // A device's existing manual label remains a presentation preference.
-      // Keep it out of identity aliases so it cannot adopt anonymous history.
-      const key = Object.hasOwn(labels, row.accountKey) ? row.accountKey
-        : row.source === 'cli' && row.accountEmail ? cliDeviceKey?.(row.sourceDeviceId || record.deviceId) : null;
-      if (!key || !Object.hasOwn(labels, key)) return row;
-      const planLabel = labels[key];
-      return planLabel === row.planLabel ? row : { ...row, planLabel };
-    });
+    const rows = providers.map(row => transform(row, record));
     return rows.some((row, index) => row !== providers[index])
       ? { ...record, limits: { ...record.limits, providers: rows } } : record;
   };
@@ -879,6 +884,7 @@ module.exports = {
   DEFAULT_LIMITS_REFRESH_MS,
   aggregateLimits,
   isProviderStale,
+  mapLimitRows,
   mergeCodexTransientWindows,
   normalizeAccountDisplayName,
   normalizeLimitProvider,

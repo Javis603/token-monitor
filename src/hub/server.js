@@ -22,7 +22,7 @@ const {
   SHARED_SYNC_KINDS, emptySharedSyncDocument, nextSharedSyncDocument,
   syncContentCapability, syncSessionTitlesEnabled, normalizeTitlePolicy, nextTitlePolicy, suspendTitlePolicy, acceptsSessionTitles, parseTitlePolicyRequest, updateTitlePolicy
 } = require('../shared/syncContent');
-const { projectLimitPlanLabels } = require('../shared/limits/core');
+const { mapLimitRows, projectLimitPlanLabels } = require('../shared/limits/core');
 const { cliDeviceKey } = require('../shared/providers/antigravity/cliDeviceKey');
 const { DEFAULT_STALE_AFTER_MS } = require('../shared/syncUploadInterval');
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
@@ -245,6 +245,14 @@ function createHub({
     persistTimer.unref();
   }
 
+  function projectHubLimits(snapshot) {
+    const labeled = projectLimitPlanLabels(snapshot, getSyncSettings('limitAccountPresentation').value, cliDeviceKey);
+    // Loopback restricts the host, but does not authenticate local readers.
+    if (secret) return labeled;
+    return mapLimitRows(labeled, row => row.provider === 'antigravity' && row.source === 'cli' && row.accountEmail
+      ? { ...row, accountEmail: '' } : row);
+  }
+
   function getStats() {
     const stats = aggregateDevices(Object.values(store.devices), staleAfterMs);
     stats.staleAfterMs = staleAfterMs;
@@ -267,7 +275,7 @@ function createHub({
     // the steady state and does not put what the user pays into every frame.
     stats.subscriptionsUpdatedAt = store.subscriptions?.updatedAt || '';
     stats.syncSettingsRevisions = Object.fromEntries(SHARED_SYNC_KINDS.map((kind) => [kind, getSyncSettings(kind).revision]));
-    return projectLimitPlanLabels(stats, getSyncSettings('limitAccountPresentation').value, cliDeviceKey);
+    return projectHubLimits(stats);
   }
 
   function getHistory() {
@@ -679,7 +687,7 @@ function createHub({
 
     if (req.method === 'GET' && url.pathname === '/api/stats') return sendJson(res, 200, getStats());
     if (req.method === 'GET' && url.pathname === '/api/devices') {
-      return sendJson(res, 200, projectLimitPlanLabels({ devices: getDevices() }, getSyncSettings('limitAccountPresentation').value, cliDeviceKey));
+      return sendJson(res, 200, projectHubLimits({ devices: getDevices() }));
     }
     if (req.method === 'GET' && url.pathname === '/api/history') return sendJson(res, 200, getHistory());
 
