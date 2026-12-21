@@ -838,7 +838,7 @@
     const timeMetricsInScope = Boolean(rawTm && (!summaryTokens || totalTokens >= summaryTokens * 0.85));
     const maxConcurrentSessions = timeMetricsInScope ? Math.max(0, num(rawTm?.maxConcurrentSessions)) : 0;
     const longestContinuousMs = timeMetricsInScope ? Math.max(0, num(rawTm?.longestContinuousMs)) : 0;
-    const sessionCount = timeMetricsInScope ? Math.max(0, num(rawTm?.sessionCount)) : 0;
+    const measuredSessionCount = timeMetricsInScope ? Math.max(0, num(rawTm?.sessionCount)) : 0;
 
     let intensityMode = 'multitool';
     if (maxConcurrentSessions >= 2) intensityMode = 'concurrency';
@@ -882,6 +882,8 @@
       cost: costByModel.get(id) || 0
     }));
     const models = modelShowcase.slice(0, 5);
+    // Every model with usage, for the lineup scene.
+    const modelCloud = sortedModels.slice(0, 160).map(([id, tokens]) => ({ id, tokens }));
     const topModel = models[0] || null;
 
     let toolTakeover = null;
@@ -1117,6 +1119,11 @@
       const rawModel = String(s.latestModel || Object.keys(s.models || {})[0] || '').trim();
       const modelLabel = String(s.modelLabel || (rawModel ? shortModelLabel(rawModel) : '')).trim();
       topSessions.push({
+        // One row can stand for thousands of automated runs (background
+        // reviews, bot traffic). Those count toward usage, not as a session.
+        aggregate: s.backgroundReview === true || s.grokBot === true
+          || s.groupKind === 'background-review' || s.groupKind === 'grok-bot',
+        title: s.titled === false ? '' : String(s.title || '').trim(),
         tokens,
         costUsd: Math.max(0, num(s.costUsd ?? s.cost)),
         dayKey: timing.dayKey,
@@ -1266,19 +1273,25 @@
     const peakHourObj = hours.slice().sort((a, b) => b.tokens - a.tokens || b.sessions - a.sessions || a.h - b.h)[0];
     const peakHour = peakHourObj ? peakHourObj.h : 0;
     const sumHours = (/** @type {number[]} */ list) => list.reduce((acc, idx) => acc + hourTokens[idx], 0);
-    const nightTok = sumHours([22, 23, 0, 1, 2, 3]);
+    // Four equal quarters, matching the 00-06 / 06-12 / 12-18 / 18-24 labels and the clock wedge.
+    const nightTok = sumHours([0, 1, 2, 3, 4, 5]);
     const morningTok = sumHours([6, 7, 8, 9, 10, 11]);
     const afternoonTok = sumHours([12, 13, 14, 15, 16, 17]);
-    const eveningTok = sumHours([18, 19, 20, 21]);
-    const nightSharePct = hourlyTotalTokens > 0 ? Math.round((nightTok / hourlyTotalTokens) * 100) : 0;
-    const morningSharePct = hourlyTotalTokens > 0 ? Math.round((morningTok / hourlyTotalTokens) * 100) : 0;
-    const afternoonSharePct = hourlyTotalTokens > 0 ? Math.round((afternoonTok / hourlyTotalTokens) * 100) : 0;
-    const eveningSharePct = hourlyTotalTokens > 0 ? Math.round((eveningTok / hourlyTotalTokens) * 100) : 0;
+    const eveningTok = sumHours([18, 19, 20, 21, 22, 23]);
+    const [nightSharePct, morningSharePct, afternoonSharePct, eveningSharePct] =
+      largestRemainderPct([nightTok, morningTok, afternoonTok, eveningTok], 100);
     const nightVsMorningRatio = morningTok > 0 ? round1(nightTok / morningTok) : 0;
-    let chronotype = 'evening';
-    if (nightSharePct >= 30 || peakHour >= 22 || peakHour <= 3) chronotype = 'nightOwl';
-    else if (morningSharePct >= 32 || (peakHour >= 5 && peakHour <= 10)) chronotype = 'earlyBird';
-    else if (afternoonSharePct >= 38) chronotype = 'afternoon';
+    // The persona is the quarter that carries the most tokens; ties go to the quarter holding the peak hour.
+    const quarters = [
+      { id: 'nightOwl', tok: nightTok },
+      { id: 'earlyBird', tok: morningTok },
+      { id: 'afternoon', tok: afternoonTok },
+      { id: 'evening', tok: eveningTok }
+    ];
+    const peakQuarter = Math.floor(peakHour / 6);
+    const chronotype = quarters
+      .map((q, idx) => ({ ...q, idx }))
+      .sort((a, b) => b.tok - a.tok || Number(b.idx === peakQuarter) - Number(a.idx === peakQuarter))[0].id;
     const pickedNight = latestAfterMidnight || latestBeforeMidnight;
     const latestNightSession = pickedNight ? {
       hour: pickedNight.hour,
@@ -1290,8 +1303,27 @@
     } : null;
 
     // Ch 4 & 5: Boss Thread + Reasoning Tokens
-    const topSessionRow = topSessions.slice().sort((a, b) => b.tokens - a.tokens || b.dayKey.localeCompare(a.dayKey))[0] || null;
+    const workSessions = topSessions
+      .filter((s) => !s.aggregate)
+      .sort((a, b) => b.tokens - a.tokens || b.dayKey.localeCompare(a.dayKey));
+    // The collector's time metrics carry an exact count. Histories without
+    // them fall back to the sessions the dashboard has loaded for the window.
+    const sessionCount = measuredSessionCount || workSessions.length;
+    const sessionsWithSubagents = workSessions.filter((s) => s.subagentCount > 0).length;
+    const sessionShowcase = workSessions.slice(0, 5).map((s) => ({
+      title: s.title,
+      tokens: s.tokens,
+      date: s.dayKey,
+      client: s.client,
+      clientLabel: s.clientLabel,
+      color: s.client ? getClientColor(s.client) : '#6e7681',
+      modelLabel: s.modelLabel,
+      projectLabel: s.projectLabel,
+      subagentCount: s.subagentCount
+    }));
+    const topSessionRow = workSessions[0] || null;
     const bossThread = topSessionRow ? {
+      title: topSessionRow.title,
       tokens: topSessionRow.tokens,
       costUsd: topSessionRow.costUsd,
       date: topSessionRow.dayKey,
@@ -1324,6 +1356,13 @@
       };
     });
     const crossoverIndex = riverMonths.findIndex((m) => m.isCrossover);
+    // How often the month's most-used model changed hands over the period.
+    const monthTopModels = riverMonths.map((m) => m.topModelLabel).filter(Boolean);
+    const modelRelay = monthTopModels.length >= 2 ? {
+      switches: monthTopModels.filter((label, idx) => idx > 0 && label !== monthTopModels[idx - 1]).length,
+      firstLabel: monthTopModels[0],
+      lastLabel: monthTopModels[monthTopModels.length - 1]
+    } : null;
     const monthlyRiver = {
       hasRiver: riverMonths.length >= 2 && riverTools.length >= 1,
       tools: riverTools,
@@ -1461,6 +1500,7 @@
       chapterIds.push('prologue');
       if (hasActiveTime) chapterIds.push('agentTime');
       if (messages > 0) chapterIds.push('conversation');
+      if (sessionShowcase.length > 0) chapterIds.push('sessions');
       chapterIds.push('rhythm');
       if (journey && (activeClientCount >= 1 || activeMonths.length >= 2)) chapterIds.push('journey');
       if (modelCount >= 2) chapterIds.push('models');
@@ -1636,11 +1676,13 @@
       evolutionKind,
       models,
       modelShowcase,
+      modelCloud,
       modelCount,
       topModel,
       toolTakeover,
       breakoutTool,
       modelShift,
+      modelRelay,
       costVolumeSplit,
       stackAngle,
       weekdays,
@@ -1678,6 +1720,8 @@
       chronotype,
       latestNightSession,
       bossThread,
+      sessionShowcase,
+      sessionsWithSubagents,
       reasoningTokens,
       monthlyRiver,
       journey,

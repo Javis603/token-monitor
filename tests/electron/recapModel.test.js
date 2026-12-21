@@ -556,7 +556,10 @@ test('recapModel gates 24h local clock at 5 sessions, bounds bossThread duration
   const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions });
   assert.equal(snap.hasHourly, true);
   assert.equal(snap.chronotype, 'nightOwl');
-  assert.ok(snap.nightSharePct >= 80);
+  assert.deepEqual(
+    [snap.nightSharePct, snap.morningSharePct, snap.afternoonSharePct, snap.eveningSharePct],
+    [60, 5, 0, 35]
+  );
   assert.ok(snap.nightVsMorningRatio >= 10);
   assert.ok(snap.latestNightSession);
   assert.equal(snap.latestNightSession.timeText, '02:15');
@@ -711,7 +714,7 @@ test('recapModel computes telemetry, per-model costs, multi-device shares, dynam
   assert.equal(heavy.deviceShares[1].name, 'Linux Box');
   assert.deepEqual(
     heavy.chapterIds,
-    ['prologue', 'agentTime', 'conversation', 'rhythm', 'journey', 'models', 'clock', 'bossFight', 'engineRoom', 'territory', 'finale']
+    ['prologue', 'agentTime', 'conversation', 'sessions', 'rhythm', 'journey', 'models', 'clock', 'bossFight', 'engineRoom', 'territory', 'finale']
   );
   assert.ok(heavy.bestHighlight && typeof heavy.bestHighlight.kind === 'string');
   assert.ok(heavy.earnedStamps.length >= 1 && heavy.earnedStamps.length <= 4);
@@ -727,4 +730,77 @@ test('recapModel computes telemetry, per-model costs, multi-device shares, dynam
   const lightTiles = buildFinaleTileSlots(light);
   assert.equal(lightTiles.length, 6);
   assert.equal(new Set(lightTiles).size, 6);
+});
+
+test('recapModel counts sessions from the loaded list when time metrics are absent and keeps automated groups out of the showcase', () => {
+  const daily = [
+    { date: '2026-06-10', tokens: 50_000_000, perClient: { codex: { tokens: 50_000_000 } }, perModel: { 'gpt-5': { tokens: 50_000_000 } } },
+    { date: '2026-06-11', tokens: 30_000_000, perClient: { claude: { tokens: 30_000_000 } }, perModel: { 'claude-opus-5': { tokens: 30_000_000 } } }
+  ];
+  const at = (/** @type {number} */ d, /** @type {number} */ hh) => new Date(2026, 5, d, hh, 0, 0).toISOString();
+  const sessions = [
+    // Thousands of automated review runs folded into one row: usage, not a session.
+    { client: 'codex', title: 'Codex Auto Review', totalTokens: 40_000_000, lastUsedAt: at(10, 9), groupKind: 'background-review', backgroundReview: true, groupCount: 5775 },
+    { client: 'claude', title: 'Refactor the limits pipeline', totalTokens: 20_000_000, lastUsedAt: at(11, 14), subagentCount: 8, latestModel: 'claude-opus-5', projectLabel: 'Token Monitor' },
+    { client: 'codex', title: 'Fix flaky test', totalTokens: 6_000_000, lastUsedAt: at(10, 16), latestModel: 'gpt-5' },
+    { client: 'codex', title: 'codex:rollout-abc', titled: false, totalTokens: 3_000_000, lastUsedAt: at(10, 18), latestModel: 'gpt-5' },
+    { client: 'codex', title: 'A helper thread', totalTokens: 9_000_000, lastUsedAt: at(10, 17), isSubagent: true },
+    { client: 'codex', title: 'Last year', totalTokens: 9_000_000, lastUsedAt: new Date(2025, 5, 10, 9).toISOString() }
+  ];
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions });
+  assert.equal(snap.sessionCount, 3);
+  assert.equal(snap.sessionsWithSubagents, 1);
+  assert.deepEqual(snap.sessionShowcase.map((/** @type {any} */ row) => [row.title, row.tokens, row.date, row.client]), [
+    ['Refactor the limits pipeline', 20_000_000, '2026-06-11', 'claude'],
+    ['Fix flaky test', 6_000_000, '2026-06-10', 'codex'],
+    ['', 3_000_000, '2026-06-10', 'codex']
+  ]);
+  assert.equal(snap.bossThread?.title, 'Refactor the limits pipeline');
+  assert.equal(snap.bossThread?.subagentCount, 8);
+  assert.ok(snap.chapterIds.includes('sessions'));
+
+  // An exact count from the collector wins over the loaded list.
+  const measured = buildRecapSnapshot(
+    { daily, summary: { totalTokens: 80_000_000, timeMetrics: { sessionCount: 42, maxConcurrentSessions: 2, longestContinuousMs: 3_600_000 } } },
+    { todayKey: '2026-12-06', sessions }
+  );
+  assert.equal(measured.sessionCount, 42);
+
+  // No sessions loaded: no count, and no chapter to show it in.
+  const bare = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06' });
+  assert.equal(bare.sessionCount, 0);
+  assert.deepEqual(bare.sessionShowcase, []);
+  assert.ok(!bare.chapterIds.includes('sessions'));
+});
+
+test('recapModel counts how often the month\'s leading model changed hands', () => {
+  /** @param {string} date @param {string} model */
+  const day = (date, model) => ({ date, tokens: 10_000_000, perClient: { codex: { tokens: 10_000_000 } }, perModel: { [model]: { tokens: 10_000_000 } } });
+  const daily = [
+    day('2026-03-05', 'gpt-5.4'),
+    day('2026-04-05', 'gpt-5.4'),
+    day('2026-05-05', 'gpt-5.5'),
+    day('2026-06-05', 'claude-opus-5'),
+    day('2026-07-05', 'gpt-5.5')
+  ];
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06' });
+  assert.deepEqual(snap.modelRelay, { switches: 3, firstLabel: 'gpt-5.4', lastLabel: 'gpt-5.5' });
+  // A single month has nothing to hand over.
+  assert.equal(buildRecapSnapshot({ daily: daily.slice(0, 1) }, { todayKey: '2026-12-06' }).modelRelay, null);
+});
+
+test('recapModel names the chronotype after the busiest quarter of the day, not a late-night threshold', () => {
+  const daily = [{ date: '2026-06-10', tokens: 100_000_000, perClient: { claude: { tokens: 100_000_000 } }, perModel: { 'claude-sonnet-4-6': { tokens: 100_000_000 } } }];
+  /** @param {number} hh @param {number} tokens */
+  const at = (hh, tokens) => ({ totalTokens: tokens, lastUsedAt: new Date(2026, 5, 10, hh, 30, 0).toISOString(), client: 'claude' });
+  // A sizeable late-night share used to win outright; the afternoon still carries the most.
+  const sessions = [at(16, 20_000_000), at(15, 16_000_000), at(1, 25_000_000), at(22, 20_000_000), at(9, 19_000_000)];
+  const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions });
+  assert.equal(snap.hasHourly, true);
+  assert.deepEqual(
+    [snap.nightSharePct, snap.morningSharePct, snap.afternoonSharePct, snap.eveningSharePct],
+    [25, 19, 36, 20]
+  );
+  assert.equal(snap.chronotype, 'afternoon');
+  assert.ok(!snap.earnedStamps?.some((/** @type {any} */ s) => s.id === 'nightOwl'));
 });
