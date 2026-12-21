@@ -532,9 +532,16 @@ jobs:
           test "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" = "$EXPECTED_INTEGRITY"
           # GitHub Packages only accepts names scoped to the repository owner.
           name="@javis603/token-monitor-cli"
-          if npm view "$name@$version" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
-            echo "Skipping $version because $name@$version is already on GitHub Packages."
-            exit 0
+          # cli-publish exits 0 when a newer release won the race, so guard latest here too.
+          if latest=$(npm view "$name" dist-tags.latest --registry=https://npm.pkg.github.com 2>view.err); then
+            [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            if [[ "$latest" == "$version" || "$(printf '%s\n' "$latest" "$version" | sort -V | tail -1)" == "$latest" ]]; then
+              echo "Skipping $version because GitHub Packages latest is already $latest."
+              exit 0
+            fi
+          elif ! grep -q E404 view.err; then
+            cat view.err >&2
+            exit 1
           fi
           mkdir mirror
           tar -xzf "$file" -C mirror

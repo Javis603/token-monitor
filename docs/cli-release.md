@@ -33,7 +33,7 @@ In npm package settings, add a GitHub Actions trusted publisher with these exact
 
 Only the isolated `cli-publish` job has OIDC write permission for npm. It verifies the tarball's SHA-512 digest and publishes it with the `latest` tag. No npm token secret is needed. Check the package version and provenance on npm after the first automated release.
 
-After `cli-publish` succeeds, the `cli-publish-github` job mirrors the same verified tarball to GitHub Packages as `@javis603/token-monitor-cli`, so it appears under the repository's **Packages** sidebar. GitHub's npm registry only accepts names scoped to the repository owner, so the job renames the package before publishing. It uses the workflow's `GITHUB_TOKEN` with `packages: write` and skips a version that is already there. npmjs.com stays the install source; GitHub Packages requires authentication even for public packages.
+After `cli-publish` succeeds, the `cli-publish-github` job mirrors the same verified tarball to GitHub Packages as `@javis603/token-monitor-cli`, so it appears under the repository's **Packages** sidebar. GitHub's npm registry only accepts names scoped to the repository owner, so the job renames the package before publishing. It uses the workflow's `GITHUB_TOKEN` with `packages: write` and skips a version that is not newer than its GitHub Packages `latest`, so an older release can never move it backwards. npmjs.com stays the install source; GitHub Packages requires authentication even for public packages.
 
 ## Retries
 
