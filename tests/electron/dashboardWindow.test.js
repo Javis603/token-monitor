@@ -143,16 +143,22 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const app = new EventEmitter();
   let quits = 0;
   app.quit = () => { quits += 1; };
+  const immediates = [];
   Object.assign(context, {
     app, quitRequested: false, mainWindowHibernated: false,
     edgeDockController: null, notchController: null,
     BaseWindow: { getAllWindows: () => windows.filter(win => !win.isDestroyed()) },
     setTimeout(fn, delay) { const id = Symbol(); boundsTimers.set(id, { fn, delay }); return id; },
-    clearTimeout(id) { boundsTimers.delete(id); }
+    clearTimeout(id) { boundsTimers.delete(id); },
+    setImmediate(fn) { immediates.push(fn); }
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    context, windows, backdrops, displays, liveRateSends, pluginVisibility, shortcutCalls, quits: () => quits, open: () => context.createDashboardWindow(),
+    context, windows, backdrops, displays, liveRateSends, pluginVisibility, shortcutCalls, open: () => context.createDashboardWindow(),
+    quits() {
+      for (const fn of immediates.splice(0)) fn();
+      return quits;
+    },
     setLiveRate(speed) { context.dashboardLiveRates = { all: { sample: { speed }, history: [] }, devices: {} }; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),

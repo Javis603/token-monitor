@@ -824,14 +824,30 @@ test('closing main window quits on Windows when only auxiliary surfaces and a pa
   run.addWindow('dock');
   run.addWindow('parked-history');
   run.original.destroy();
+  assert.equal(run.quits(), 0, 'the check waits for the other closed listeners');
+  run.fire(0);
   assert.equal(run.quits(), 1);
 });
 
-test('closing main window waits while dashboard is open and does not quit on macOS or while hibernated', () => {
+test('closing main window quits once a history card it owned releases it in a later closed listener', () => {
+  const run = fixture('win32');
+  run.addWindow('dock');
+  const history = run.addWindow('limits-history');
+  let owned = true;
+  run.context.limitsHistoryController.isIdleWindow = win => win === history && !owned;
+  // The card attaches its owner listeners on open, after createWindow's own.
+  run.original.on('closed', () => { owned = false; });
+  run.original.destroy();
+  run.fire(0);
+  assert.equal(run.quits(), 1);
+});
+
+test('closing main window leaves quitting to the Dashboard while the Dashboard is open', () => {
   const win = fixture('win32');
   win.addWindow('dock');
   const dashboard = win.addWindow('dashboard');
   win.original.destroy();
+  win.fire(0);
   assert.equal(win.quits(), 0);
   dashboard.destroy();
   assert.equal(win.quits(), 0, 'dashboard cleanup itself is handled by dashboardWindow');

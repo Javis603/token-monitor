@@ -1170,16 +1170,26 @@ function hasDependentAppWindow() {
   return BaseWindow.getAllWindows().some(win => win !== mainWindow && !canOutliveMainWindow(win));
 }
 
+let auxiliaryQuitCheckPending = false;
+
+// Other 'closed' listeners on the same window, such as the quota-history card
+// releasing its owner, run after the caller's. Judge the remaining windows
+// once they have all run.
 function quitIfOnlyAuxiliaryWindowsRemain() {
-  if (shouldQuitOnWindowClosed({
-    quitRequested,
-    mainWindowHibernated,
-    platform: process.platform,
-    windows: BaseWindow.getAllWindows(),
-    isAuxiliary: canOutliveMainWindow
-  })) {
-    app.quit();
-  }
+  if (auxiliaryQuitCheckPending) return;
+  auxiliaryQuitCheckPending = true;
+  setImmediate(() => {
+    auxiliaryQuitCheckPending = false;
+    if (shouldQuitOnWindowClosed({
+      quitRequested,
+      mainWindowHibernated,
+      platform: process.platform,
+      windows: BaseWindow.getAllWindows(),
+      isAuxiliary: canOutliveMainWindow
+    })) {
+      app.quit();
+    }
+  });
 }
 
 // The widget is gone, but Chromium can retain its resources in the renderer
@@ -8725,10 +8735,9 @@ app.whenReady().then(() => {
           revealMainWindowAfterOnboarding();
         } else if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
           mainWindow.focus();
-        } else {
-          quitIfOnlyAuxiliaryWindowsRemain();
         }
-      }
+      },
+      onWindowClosed: quitIfOnlyAuxiliaryWindowsRemain
     });
     return onboardingController;
   }
