@@ -688,8 +688,12 @@
       const fleetView = enabled && scope==='all' && !selected &&
         (machines.some(m=>m.deviceId!==snapshot?.local.deviceId) || snapshot?.remote.length);
       const rank = !fleetView && local && ['cpu','read','write','ram'].includes(String(field));
-      const needIo = enabled || visible.some(n=>n.getAttribute('mode')==='home'
-        || ['sysGpu','sysNet','sysDisk'].includes(n.dataset.key || ''));
+      const needIo = enabled || visible.some(n=>{
+        const mode = n.getAttribute('mode');
+        const key = n.dataset.key;
+        return mode==='home' || (mode==='bubble' && key==='sysFleet')
+          || ['sysGpu','sysNet','sysDisk'].includes(key || '');
+      });
       /** @type {SystemSnapshot|null} */
       const next = await api.systemRead({rank,field,needIo,...(enabled && rank?panel.request():{}),fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local.at});
       if (next) {

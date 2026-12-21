@@ -11,12 +11,13 @@ const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer
 
 /** @param {{mode: string, key?: string, visible?: boolean}[]} surfaces */
 function requestsFor(surfaces) {
-  /** @type {{needIo: boolean}[]} */
+  /** @type {{needIo: boolean, fleet: boolean}[]} */
   const requests = [];
   class Meter {
     dataset = {};
     attributes = new Map();
     visible = true;
+    append() {}
     checkVisibility() { return this.visible; }
     closest() { return null; }
     /** @param {string} name @param {string} value */
@@ -37,12 +38,13 @@ function requestsFor(surfaces) {
       getElementById: () => null,
       querySelectorAll: () => [],
       createElement: () => new SystemMeter(),
+      createElementNS: () => new Meter(),
       addEventListener() {}
     },
     window: {
       createSystemCharts: () => ({}),
       tokenMonitor: {
-        /** @param {{prefs?: boolean, needIo: boolean}} request */
+        /** @param {{prefs?: boolean, needIo: boolean, fleet: boolean}} request */
         systemRead(request) {
           if (!request.prefs) requests.push(request);
           return Promise.resolve(null);
@@ -75,4 +77,11 @@ test('hidden Home does not add I/O demand to a CPU-only surface', () => {
     { mode: 'home', visible: false },
     { mode: 'bubble', key: 'sysCpu' }
   ]).map(request => request.needIo), [false]);
+});
+
+test('the Fleet bubble requests full readings while the count-only rail skips local I/O', () => {
+  const fleetDemand = (/** @type {string} */ mode) => requestsFor([{ mode, key: 'sysFleet' }])
+    .map(({ fleet, needIo }) => ({ fleet, needIo }));
+  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true }]);
+  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false }]);
 });
