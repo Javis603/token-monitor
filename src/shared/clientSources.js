@@ -290,6 +290,8 @@ function clientSourceRoots(clientsCsv, options = {}) {
   const xdgHome = xdgDataHome(tokscaleHome, env);
   add('junie', ...simpleHostSourceRoots('junie', tokscaleHome));
   add('opencodereview', ...simpleHostSourceRoots('opencodereview', tokscaleHome));
+  add('raven', ['raven-telemetry', path.join(nonBlankEnvPath('RAVEN_HOME', path.join(tokscaleHome, '.raven'), env), 'telemetry')]);
+  add('augment', ...simpleHostSourceRoots('augment', tokscaleHome));
   const gooseFiles = enabled.has('goose')
     ? gooseSessionFiles({ homeDir: home, platform, env, windowsFolders: options.windowsFolders }) : [];
   add('goose', ...gooseFiles.map((file) => ['goose-db', path.dirname(file), file]));

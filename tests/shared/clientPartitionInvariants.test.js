@@ -40,6 +40,12 @@ test('every tracked client id is a fixed point of normalizeClientName', () => {
   }
 });
 
+test('Augment Code label spellings normalize to the Augment scan partition', () => {
+  for (const name of ['Augment Code', 'augment-code', 'augment_code']) {
+    assert.equal(normalizeClientName(name), 'augment');
+  }
+});
+
 test('every watch-mapped client id is a tracked client id', () => {
   // A watch root that maps to an id outside the tracked set produces a target
   // canTargetTodayPartitions() can never satisfy, silently degrading every

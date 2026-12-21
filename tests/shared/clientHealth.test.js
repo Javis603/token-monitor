@@ -1351,6 +1351,33 @@ test('Junie and OpenCodeReview source checks and watches follow their separate s
   assert.equal(ignored(path.join(review, 'nested', 'session', 'config.json')), true);
 });
 
+test('Raven and Augment Code watches match their Tokscale source roots', (t) => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-raven-augment-')));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const clients = 'raven,augment';
+  const defaultRaven = path.join(homeDir, '.raven', 'telemetry');
+  const override = path.join(homeDir, 'raven data');
+  const raven = path.join(override, 'telemetry');
+  const augment = path.join(homeDir, '.augment', 'sessions');
+  const options = { homeDir, env: { RAVEN_HOME: override, XDG_DATA_HOME: path.join(homeDir, 'xdg') } };
+  for (const dir of [defaultRaven, raven, path.join(augment, 'nested')]) fs.mkdirSync(dir, { recursive: true });
+
+  assert.deepEqual(clientWatchCandidates(clients, options), { raven: [raven], augment: [augment] });
+  assert.deepEqual(clientWatchCandidates(clients, { ...options, env: { RAVEN_HOME: '   ' } }),
+    { raven: [defaultRaven], augment: [augment] });
+  assert.deepEqual(clientSourceChecks(clients, options), {
+    raven: [{ id: 'raven-telemetry', exists: true }],
+    augment: [{ id: 'augment-sessions', exists: true }]
+  });
+
+  const ignored = watchIgnoreMatcher(clients, options);
+  assert.equal(ignored(path.join(raven, 'usage-2026-10-10.jsonl')), false);
+  assert.equal(ignored(path.join(raven, 'usage-backup.jsonl')), true);
+  assert.equal(ignored(path.join(raven, 'nested', 'usage-2026-10-10.jsonl')), true);
+  assert.equal(ignored(path.join(augment, 'nested', 'session.json')), false);
+  assert.equal(ignored(path.join(augment, 'nested', 'session.json.bak')), true);
+});
+
 test('Grok source checks and watches follow GROK_HOME and keep legacy and agent-host session rules separate', (t) => {
   const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-sources-')));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
