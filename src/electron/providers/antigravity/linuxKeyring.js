@@ -3,7 +3,7 @@
 
 const { promisify } = require('node:util');
 const LOAD_COLLECTIONS = 4;
-const UNLOCK_AND_LOAD_SECRETS = 4 | 8;
+const UNLOCK = 4;
 
 /** @param {string} username */
 function createLinuxKeyring(username) {
@@ -28,6 +28,7 @@ function createLinuxKeyring(username) {
   const getCollections = secret.func('void *secret_service_get_collections(void *)');
   const getDefault = secret.func('void *secret_collection_for_alias_sync(void *, const char *, int, void *, _Out_ void **)');
   const search = secret.func('void *secret_collection_search_sync(void *, void *, void *, int, void *, _Out_ void **)');
+  const loadSecret = secret.func('int secret_item_load_secret_sync(void *, void *, _Out_ void **)');
   const getValue = secret.func('void *secret_item_get_secret(void *)');
   const text = secret.func('const char *secret_value_get_text(void *)');
   const freeValue = secret.func('void secret_value_unref(void *)');
@@ -79,10 +80,14 @@ function createLinuxKeyring(username) {
 
   return {
     read: () => withCollection(async (collection, attributes) => {
-      const matches = await call(search, collection, null, attributes, UNLOCK_AND_LOAD_SECRETS);
+      // libsecret's combined search can load secrets without forwarding the cancellable.
+      const matches = await call(search, collection, null, attributes, UNLOCK);
       if (!matches) return null;
-      const value = getValue(koffi.decode(matches, listNode).data);
+      let value;
       try {
+        const item = koffi.decode(matches, listNode).data;
+        if (!await call(loadSecret, item)) throw new Error('Secret Service item is locked');
+        value = getValue(item);
         if (!value) throw new Error('Secret Service item is locked');
         return text(value);
       } finally {
