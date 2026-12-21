@@ -185,6 +185,34 @@ test('unavailable windows combine only the last ledger history with the most rec
   assert.equal(serial.allTime.totalTokens, 30);
 });
 
+test('serial range recovery never classifies a later Today commit as past usage', async () => {
+  let anchor;
+  const read = async failed => collectUsageOnce({
+    ...options, allTimeSince: '2024-01', deepTutorAnchor: anchor,
+    onAnchorComputed(value) { anchor = { ...value, dateKey: '2026-01-04' }; },
+    runTokscale: async ({ flags }) => {
+      const today = flags.includes('--today');
+      const unavailable = failed && !today;
+      return {
+        entries: [
+          { client: 'claude', modelId: 'shared', input: failed ? 5 : 3 },
+          ...unavailable ? [] : [{ client: 'deeptutor', modelId: 'shared', input: today && !failed ? 10 : 12 }]
+        ],
+        ...(unavailable ? { deepTutorReadStatus: 'unavailable' } : {})
+      };
+    }
+  });
+  assert.equal((await read(false)).today.clients.deeptutor, 10);
+  for (let i = 0; i < 2; i++) {
+    const recovered = await read(true);
+    checkFailure(recovered, 'unavailable');
+    for (const key of ['today', 'month', 'allTime']) {
+      assert.equal(recovered[key].clients.deeptutor, 12, key);
+      assert.equal(recovered[key].totalTokens, 17, key);
+    }
+  }
+});
+
 test('a targeted refresh follows the same call between both tracked ledger partitions', async () => {
   let captured;
   let current = 'deeptutor-estimated';

@@ -15,6 +15,7 @@ const {
 
 const ARCHIVE_VERSION = 1;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const LEDGER_SOURCE_RE = /^[a-f0-9]{64}$/;
 
 function observationKey(value) {
   return JSON.stringify([
@@ -204,7 +205,7 @@ function normalizeDay(value, fallbackDate = '') {
   };
 }
 
-function normalizeDailyHistoryArchive(value, includeCalendars = true) {
+function normalizeDailyHistoryArchive(value, includeCalendars = true, ledgerSource = '') {
   const normalized = { version: ARCHIVE_VERSION, days: {} };
   if (typeof value?.pricingRevision === 'string') normalized.pricingRevision = value.pricingRevision;
   if (includeCalendars && typeof value?.activeCalendar === 'string') normalized.activeCalendar = value.activeCalendar;
@@ -227,13 +228,64 @@ function normalizeDailyHistoryArchive(value, includeCalendars = true) {
       since: scope.since
     }]));
   }
-  return normalized;
+  if (includeCalendars && value?.deepTutorSource) {
+    normalized.deepTutorSource = value.deepTutorSource;
+    if (value.deepTutorLedgers) normalized.deepTutorLedgers = value.deepTutorLedgers;
+  }
+  return selectLedgerSource(normalized, ledgerSource);
+}
+
+// Keep inactive ledgers out of every projection, including past calendars.
+// Store only their rows. Other clients continue to use the same live maxima.
+function selectLedgerSource(archive, source) {
+  if (!source || archive.deepTutorSource === source) return archive;
+  if (typeof source !== 'string' || !LEDGER_SOURCE_RE.test(source)) throw new Error('Invalid DeepTutor source digest');
+  const previous = archive.deepTutorSource;
+  archive.deepTutorSource = source;
+  if (!previous) return archive; // Adopt legacy observations on the first tagged capture.
+
+  const ledgers = { ...archive.deepTutorLedgers };
+  const saved = [];
+  for (const [zone, scope] of Object.entries({ '': archive, ...archive.calendars })) {
+    for (const key of ['days', 'liveDays']) {
+      for (const [date, day] of Object.entries(scope[key] || {})) {
+        const observations = retainedLedgerObservations(day);
+        if (!Object.keys(observations).length) continue;
+        const remaining = reconcileDeepTutorDay(day, {}, DEEPTUTOR_CLIENTS);
+        if (Object.keys(remaining.observations).length) {
+          scope[key][date] = remaining;
+          saved.push({ zone, key, day: { date, observations } });
+        } else {
+          delete scope[key][date];
+          saved.push({ zone, key, day });
+        }
+      }
+    }
+  }
+  if (saved.length) ledgers[previous] = saved;
+  for (const { zone, key, day } of ledgers[source] || []) {
+    const scope = zone === '' ? archive : Object.hasOwn(archive.calendars || {}, zone) && archive.calendars[zone];
+    const restored = normalizeDay(day);
+    if (!scope || !restored || (key !== 'days' && key !== 'liveDays')
+      || Object.values(restored.observations).some(row => !DEEPTUTOR_CLIENTS.includes(row.client))) {
+      throw new Error('Invalid saved DeepTutor history');
+    }
+    const days = scope[key] ||= {};
+    const current = days[restored.date];
+    days[restored.date] = current
+      ? reconcileDeepTutorDay(current, retainedLedgerObservations(restored), DEEPTUTOR_CLIENTS)
+      : restored;
+  }
+  delete ledgers[source];
+  if (Object.keys(ledgers).length) archive.deepTutorLedgers = ledgers;
+  else delete archive.deepTutorLedgers;
+  return archive;
 }
 
 // Keep unknown legacy data unchanged. New observations only compete with
 // captures from the same named calendar; a timezone switch is not usage growth.
 function captureCalendar(existing, options, capture) {
-  const archive = normalizeDailyHistoryArchive(existing);
+  const archive = normalizeDailyHistoryArchive(existing, true, options.deepTutorSource);
   const savedScope = archive.calendars?.[options.timeZone];
   // Upgrade continuity is a one-time handoff, not a timezone conversion. The
   // legacy archive has no calendar provenance, so keep its cutover-day maximum
@@ -479,10 +531,10 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
         contributions: (graph.contributions || []).filter(row => row.date >= since
           || scope.days[row.date] || scope.liveDays?.[row.date] || !retainedDates.has(row.date))
       }));
-      return captureDailyHistoryArchive(scope, incoming, { ...options, timeZone: undefined });
+      return captureDailyHistoryArchive(scope, incoming, { ...options, timeZone: undefined, deepTutorSource: undefined });
     });
   }
-  const archive = normalizeDailyHistoryArchive(existingArchive);
+  const archive = normalizeDailyHistoryArchive(existingArchive, true, options.deepTutorSource);
   const reprice = options.reprice === true;
   if (typeof options.pricingRevision === 'string') {
     // Stamp each retained observation before adopting the new revision. A
@@ -877,9 +929,11 @@ function captureLiveDays(liveDays, period, options = {}) {
 
 function captureLiveDailyHistory(existingArchive, period, options = {}) {
   if (options.timeZone) {
-    return captureCalendar(existingArchive, options, scope => captureLiveDailyHistory(scope, period, { ...options, timeZone: undefined }));
+    return captureCalendar(existingArchive, options, scope => captureLiveDailyHistory(scope, period, {
+      ...options, timeZone: undefined, deepTutorSource: undefined
+    }));
   }
-  const archive = normalizeDailyHistoryArchive(existingArchive);
+  const archive = normalizeDailyHistoryArchive(existingArchive, true, options.deepTutorSource);
   const date = String(options.todayKey || '').slice(0, 10);
   clearLiveLedger(archive.days, date, options.clearDeepTutorClients);
   clearLiveLedger(archive.liveDays, date, options.clearDeepTutorClients);
@@ -912,10 +966,10 @@ function graphTimeMetrics(graphs, activeTimeMs) {
 
 function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
   if (options.timeZone) {
-    const normalized = normalizeDailyHistoryArchive(archive);
+    const normalized = normalizeDailyHistoryArchive(archive, true, options.deepTutorSource);
     const scope = normalized.calendars?.[options.timeZone];
     const since = scope?.since || options.todayKey;
-    const plainOptions = { ...options, timeZone: undefined };
+    const plainOptions = { ...options, timeZone: undefined, deepTutorSource: undefined };
     const visible = graphFromDailyHistoryArchive(graphs, scope, plainOptions);
     const days = new Map(visible.contributions.map(row => [row.date, row]));
     // Past observations remain as recorded. Their selection belongs to the
@@ -933,7 +987,7 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
     const timeMetrics = graphTimeMetrics(graphs, activeTimeMs);
     return { ...visible, contributions, ...(timeMetrics ? { timeMetrics } : {}) };
   }
-  const normalizedArchive = normalizeDailyHistoryArchive(archive);
+  const normalizedArchive = normalizeDailyHistoryArchive(archive, true, options.deepTutorSource);
   const currentDays = observationsFromGraphs(graphs, { archive: normalizedArchive });
   const todayKey = String(options.todayKey || '').slice(0, 10);
   const hasTodayKey = DAY_KEY_RE.test(todayKey);
@@ -999,11 +1053,17 @@ function validateDailyHistoryArchiveDocument(value, filePath) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`Could not parse JSON in ${filePath}: archive root must be an object`);
   }
-  for (const key of ['days', 'liveDays', 'calendars', 'selectedCalendars']) {
+  for (const key of ['days', 'liveDays', 'calendars', 'selectedCalendars', 'deepTutorLedgers']) {
     if (Object.prototype.hasOwnProperty.call(value, key)
       && (!value[key] || typeof value[key] !== 'object' || Array.isArray(value[key]))) {
       throw new Error(`Could not parse JSON in ${filePath}: ${key} must be an object`);
     }
+  }
+  if ((value.deepTutorSource !== undefined
+      && (typeof value.deepTutorSource !== 'string' || !LEDGER_SOURCE_RE.test(value.deepTutorSource)))
+    || Object.entries(value.deepTutorLedgers || {}).some(([source, rows]) =>
+      !value.deepTutorSource || source === value.deepTutorSource || !LEDGER_SOURCE_RE.test(source) || !Array.isArray(rows))) {
+    throw new Error(`Could not parse JSON in ${filePath}: invalid DeepTutor ledger archive`);
   }
   if (value.activeCalendar !== undefined && (typeof value.activeCalendar !== 'string'
     || !Object.hasOwn(value.calendars || {}, value.activeCalendar))) {
@@ -1027,6 +1087,10 @@ function validateDailyHistoryArchiveDocument(value, filePath) {
 }
 
 function readDailyHistoryArchive(options = {}) {
+  return selectLedgerSource(readStoredArchive(options), options.deepTutorSource);
+}
+
+function readStoredArchive(options = {}) {
   const filePath = dailyHistoryArchivePath(options);
   if (typeof options.readJson === 'function') {
     return normalizeDailyHistoryArchive(
@@ -1041,7 +1105,7 @@ function readDailyHistoryArchive(options = {}) {
       // The legacy file stays untouched, including when an older agent owns it.
       // Import its observations verbatim on the first calendar-aware capture.
       return options.timeZone && !options.path
-        ? readDailyHistoryArchive({ ...options, timeZone: undefined })
+        ? readStoredArchive({ ...options, timeZone: undefined })
         : normalizeDailyHistoryArchive({});
     }
     throw error;
@@ -1082,8 +1146,8 @@ function clearDailyHistoryArchive(options = {}) {
   return removed;
 }
 
-function mergeLiveDaysIntoArchive(existingArchive, liveDays) {
-  const archive = normalizeDailyHistoryArchive(existingArchive);
+function mergeLiveDaysIntoArchive(existingArchive, liveDays, ledgerSource = '') {
+  const archive = normalizeDailyHistoryArchive(existingArchive, true, ledgerSource);
   const incoming = normalizeDailyHistoryArchive({ liveDays }).liveDays || {};
   for (const [date, liveDay] of Object.entries(incoming)) {
     const previous = archive.liveDays?.[date];
@@ -1101,9 +1165,9 @@ function archiveWriteEnabled(options = {}) {
 }
 
 function retainDailyHistory(graphs, options = {}) {
-  const previous = readDailyHistoryArchive(options);
+  const previous = readStoredArchive(options);
   const capture = (archive) => captureDailyHistoryArchive(
-    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays),
+    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays, options.deepTutorSource),
     graphs,
     options
   );
@@ -1113,7 +1177,7 @@ function retainDailyHistory(graphs, options = {}) {
     // The graph scan can take long enough for the other collector to update the
     // shared archive. Rebase on the latest file immediately before writing so
     // this scan cannot put that newer observation back on disk.
-    const latest = readDailyHistoryArchive(options);
+    const latest = readStoredArchive(options);
     next = capture(latest);
     if (archiveWriteEnabled(options) && !isDeepStrictEqual(latest, next)) {
       writeDailyHistoryArchive(next, options);
@@ -1129,6 +1193,7 @@ function retainDailyHistory(graphs, options = {}) {
     clearedDeepTutorDates: retained.clearedDates
   }) : next;
   const graph = graphFromDailyHistoryArchive(graphs, projection, options);
+  if (previous.deepTutorSource && previous.deepTutorSource !== next.deepTutorSource) options.onDeepTutorSourceChanged?.();
   if ((options.reconcileQoderHistory || options.reconcileDeepTutorClients?.length) && options.onReconciledLiveDays) {
     const scope = options.timeZone ? next.calendars?.[options.timeZone] : next;
     options.onReconciledLiveDays(scope?.liveDays || {});
@@ -1151,20 +1216,21 @@ function retainLiveDailyHistory(period, options = {}) {
       ? { calendars: { [options.timeZone]: { liveDays } } }
       : { liveDays };
   }
-  const previous = readDailyHistoryArchive(options);
+  const previous = readStoredArchive(options);
   const capture = (archive) => captureLiveDailyHistory(
-    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays),
+    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays, options.deepTutorSource),
     period,
     options
   );
   let next = capture(previous);
   if (archiveWriteEnabled(options) && !isDeepStrictEqual(previous, next)) {
-    const latest = readDailyHistoryArchive(options);
+    const latest = readStoredArchive(options);
     next = capture(latest);
     if (archiveWriteEnabled(options) && !isDeepStrictEqual(latest, next)) {
       writeDailyHistoryArchive(next, options);
     }
   }
+  if (previous.deepTutorSource && previous.deepTutorSource !== next.deepTutorSource) options.onDeepTutorSourceChanged?.();
   return next;
 }
 

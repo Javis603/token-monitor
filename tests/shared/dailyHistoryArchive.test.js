@@ -12,6 +12,7 @@ const {
   clearDailyHistoryArchive,
   graphFromDailyHistoryArchive,
   normalizeDailyHistoryArchive,
+  readDailyHistoryArchive,
   retainDailyHistory,
   retainLiveDailyHistory
 } = require('../../src/shared/dailyHistoryArchive');
@@ -874,6 +875,50 @@ test('clearing DeepTutor on two shared models retains healthy client and day com
     assert.equal(day.perModel.b.unclassifiedTokens, 7);
     assert.equal(day.perModel.solo.unclassifiedTokens, 0);
     assert.equal(day.perClient.codex.unclassifiedTokens, 0);
+  }
+});
+
+test('a changed DeepTutor source isolates saved graph and live data without losing other clients', () => {
+  for (const timeZone of [undefined, 'Asia/Shanghai']) {
+    const todayKey = '2026-07-18';
+    const previous = '2026-07-17';
+    let stored = {};
+    let switches = 0;
+    const options = {
+      todayKey, timeZone, readJson: () => stored,
+      writeJsonAtomic: (_path, value) => { stored = JSON.parse(JSON.stringify(value)); },
+      onDeepTutorSourceChanged: () => { switches++; }
+    };
+    const first = { ...options, deepTutorSource: 'a'.repeat(64) };
+    const second = { ...options, deepTutorSource: 'b'.repeat(64), preserveDeepTutor: true };
+    retainDailyHistory(graph(previous, [client('deeptutor', 'shared', 10, 1, 1)]), options);
+    retainLiveDailyHistory({
+      totalTokens: 12, clients: { 'deeptutor-estimated': 5, claude: 7 },
+      clientModels: { 'deeptutor-estimated': { shared: 5 }, claude: { shared: 7 } },
+      capabilities: { tokenComponents: true }, outputTokens: 4,
+      clientOutputs: { 'deeptutor-estimated': 1, claude: 3 },
+      models: { shared: 12 }, modelOutputs: { shared: 4 }
+    }, first);
+    assert.equal(switches, 0);
+    const snapshot = JSON.stringify(stored);
+    const preview = readDailyHistoryArchive(second);
+    assert.equal(historyFrom(graphFromDailyHistoryArchive([], preview, { todayKey, timeZone })).daily.length, 1);
+    assert.equal(JSON.stringify(stored), snapshot, 'a preview must not switch the selection on disk');
+    const [healthy] = historyFrom(retainDailyHistory([], second)).daily;
+    assert.equal(healthy.tokens, 7);
+    assert.equal(healthy.perClient.claude.outputTokens, 3);
+    assert.equal(switches, 1);
+    assert.equal(stored.deepTutorSource, second.deepTutorSource);
+    retainDailyHistory(graph(previous, [client('deeptutor', 'shared', 2, 0, 1)]), second);
+    assert.equal(switches, 1);
+    retainLiveDailyHistory({}, first);
+    assert.equal(switches, 2);
+    const restored = historyFrom(retainDailyHistory([], first)).daily;
+    assert.equal(restored.find(day => day.date === previous).perClient.deeptutor.tokens, 10);
+    assert.equal(restored.find(day => day.date === todayKey).perClient['deeptutor-estimated'].outputTokens, 1);
+    const again = historyFrom(retainDailyHistory([], second)).daily;
+    assert.equal(again.find(day => day.date === previous).perClient.deeptutor.tokens, 2);
+    assert.equal(again.find(day => day.date === todayKey).tokens, 7);
   }
 });
 

@@ -115,6 +115,7 @@ function deviceRecordFromAnchor(saved, options = {}) {
     try {
       history = archivedHistory({
         ...dailyHistoryArchiveOptions,
+        clients, env: options.env, platform: sourcePlatform || process.platform,
         timeZone: currentWindows.timeZone,
         todayKey: currentWindows.today.key
       });

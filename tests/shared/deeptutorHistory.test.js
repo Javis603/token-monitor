@@ -100,7 +100,7 @@ test('a first empty graph publishes the removal of the last archived DeepTutor d
     dailyHistoryArchiveOptions: { path: archivePath }
   };
   const empty = async () => ({ contributions: [] });
-  assert.equal(await collectHistoryOnce({ ...options, runGraph: empty }), null, 'nothing to clear');
+  assert.deepEqual((await collectHistoryOnce({ ...options, runGraph: empty })).daily, []);
   await collectHistoryOnce({ ...options, runGraph: async () => ({ contributions: [
     { date: todayKey, clients: [{ client: reported, modelId: 'fixture', tokens: { input: 8 } }] }
   ] }) });
@@ -111,7 +111,27 @@ test('a first empty graph publishes the removal of the last archived DeepTutor d
   const history = await collectHistoryOnce({ ...options, deepTutorHistory: {}, runGraph: empty });
   assert.deepEqual(history?.daily, []);
   assert.equal(history.summary.totalTokens, 0);
+  const replay = await collectHistoryOnce({ ...options, deepTutorHistory: {}, runGraph: empty });
+  assert.deepEqual(replay?.daily, [], 'restart after disk removal must still publish the empty graph');
   assert.equal(readDailyHistoryArchive({ path: archivePath }).calendars[timeZone].days[todayKey], undefined);
+});
+
+test('a different unavailable ledger never inherits the previous source on disk', async t => {
+  const { archivePath, timeZone, database, home } = ledgerWatchFixture(t);
+  const todayKey = '2026-01-04';
+  const read = (file, graph) => collectHistoryOnce({
+    clients: reported, todayKey, timeZone, dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveOptions: { path: archivePath }, deepTutorHistory: {},
+    env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: file }, runGraph: async () => graph
+  });
+  const original = await read(database, { contributions: [
+    { date: todayKey, clients: [{ client: reported, modelId: 'fixture', tokens: { input: 8 } }] }
+  ] });
+  assert.equal(original.daily[0].tokens, 8);
+  const unavailable = { contributions: [], deepTutorReadStatus: 'unavailable' };
+  assert.deepEqual((await read(path.join(home, 'other.sqlite3'), unavailable))?.daily, []);
+  assert.doesNotMatch(fs.readFileSync(archivePath, 'utf8'), /usage\.sqlite3|other\.sqlite3/);
+  assert.equal((await read(database, unavailable)).daily[0].tokens, 8);
 });
 
 test('a valid empty DeepTutor graph clears the live day even after a nonempty Today scan', async t => {
@@ -475,11 +495,12 @@ test('read-only corrections survive a failed graph and rollover until the ledger
 });
 
 test('read-only History keeps local corrections ahead of older archived ledger rows', async t => {
-  const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);
+  const { start, change, wal, archivePath, timeZone, database } = ledgerWatchFixture(t);
   const date = '2026-01-03';
   const row = (client, input) => ({ client, modelId: 'shared', tokens: { input } });
   await collectHistoryOnce({
     clients: [estimated, reported, 'claude'].join(','), todayKey: '2026-01-04', timeZone,
+    env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: database },
     dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: archivePath },
     runGraph: async () => ({ contributions: [
       { date, clients: [row(estimated, 10), row('claude', 5)] },
