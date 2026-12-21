@@ -1660,6 +1660,30 @@ test('native Vibe completions retain disjoint reasoning in sessions and daily hi
   }
 });
 
+test('a degraded graph replaces older ledger identities with retained live rows while refreshing healthy clients', () => {
+  const todayKey = '2026-07-18';
+  const options = { todayKey, preserveDeepTutor: true };
+  for (const liveTokens of [30, 6, 0]) {
+    let saved = captureDailyHistoryArchive({}, graph(todayKey, [
+      client('deeptutor-estimated', 'old', 10, 0, 1)
+    ]), { todayKey });
+    const period = {
+      totalTokens: 25 + liveTokens, clients: { claude: 25, deeptutor: liveTokens },
+      clientModels: { claude: { shared: 25 }, deeptutor: { shared: liveTokens } },
+      models: { shared: 25 + liveTokens }
+    };
+    saved = captureLiveDailyHistory(saved, period, { todayKey });
+    for (const fresh of [26, 28]) {
+      saved = captureDailyHistoryArchive(saved, graph(todayKey, [client('claude', 'shared', fresh, 0, 1)]), options);
+      const [day] = historyFrom(graphFromDailyHistoryArchive([], saved, options)).daily;
+      assert.equal(day.tokens, fresh + (liveTokens || 10));
+      assert.equal(day.perClient.claude.tokens, fresh);
+      assert.equal(day.perClient.deeptutor?.tokens || 0, liveTokens);
+      assert.equal(day.perClient['deeptutor-estimated']?.tokens || 0, liveTokens ? 0 : 10);
+    }
+  }
+});
+
 test('a DeepTutor source round trip keeps client totals when two models have ambiguous splits', () => {
   let stored = {};
   const options = {

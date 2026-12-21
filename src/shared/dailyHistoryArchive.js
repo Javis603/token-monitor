@@ -616,14 +616,13 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     const reconcileLedger = ledgerClients?.length && Object.values(incoming.observations)
       .some(row => ledgerClients.includes(row.client));
     if (reconcileLedger) next = reconcileDeepTutorDay(next, incoming.observations, ledgerClients);
-    // After a restart the only trusted ledger rows may be in the live day.
-    // Include them before comparing day totals so a larger live snapshot
-    // can't hide new usage from healthy sources.
-    if (options.preserveDeepTutor && archive.liveDays?.[date]
-      && !Object.values(next.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) {
-      const retained = archive.liveDays[date];
-      Object.assign(next.observations, retainedLedgerObservations(retained));
-      next = withLedgerClientTotals(next, retained.componentSummary);
+    // A retained live ledger can supersede an older graph, including a
+    // promotion from estimated to reported. A live day with no ledger rows
+    // is not evidence that the archived ledger was cleared.
+    const retained = options.preserveDeepTutor && archive.liveDays?.[date];
+    const ledgerRows = retained && retainedLedgerObservations(retained);
+    if (ledgerRows && Object.keys(ledgerRows).length) {
+      next = reconcileDeepTutorDay(next, ledgerRows, DEEPTUTOR_CLIENTS, retained.componentSummary);
     } else if (previous.componentSummary
       && !Object.values(incoming.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) {
       // A second graph can start from the retained day rather than liveDays.
