@@ -45,7 +45,7 @@ Stop the collector and back up the shared directory before a downgrade. Older re
 
 **Clearing retained data.** In a build with DeepTutor support, **Settings → Collection → Data retention → Clear retained data** removes both archive generations and all retained session usage. Older releases can only clear the earlier files. A clear during a downgrade leaves the tagged files intact, so history can reappear on upgrade. To clear both generations, use the control in the newer build before downgrading or again after upgrading. Backups are separate.
 
-This control leaves the collector's warm-start snapshot (`collector-anchor.json`) in place. If you restart on the same day with the same configuration and the ledger is unavailable, the collector can display retained Today counters again before a successful read. Clearing retained data also leaves the original DeepTutor database intact.
+The current desktop also removes the local collector snapshot (`collector-anchor.json`) before restarting collection. This invalidates cached Today, Month and All Time counters for all clients. Original sources, including the DeepTutor database, remain intact and a successful rescan can repopulate usage.
 
 Source reads are limited to 100,000 rows, 64 MiB of selected text and 64 KiB per usage JSON. Limits reject the scan, not just its tail. Cached JSON is read with a bounded stream; corrupt cache data is rebuilt from the ledger. Concurrent collectors may read, but only the holder of the nonblocking cache lock can publish an atomic cache replacement. Removing the source environment setting disables collection; temporary source disappearance alone preserves the last good cache.
 
