@@ -1140,8 +1140,9 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
   const scanTitleClears = new Set();
+  const scanProjectIdentityCache = new Map();
   const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
-    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled });
+    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled, projectIdentityCache: scanProjectIdentityCache });
     if (period === 'today') {
       for (const session of Array.isArray(json?.sessions) ? json.sessions : []) {
         if (session?.client === 'pi' && session.sessionId && session.title === '') {
@@ -2474,7 +2475,7 @@ function startCollector(options) {
       throwIfAborted(signal);
       if (reports) {
         const { periods, days } = readScanWindows(plan, reports);
-        const metadata = { resolveProjects: options.projectsEnabled !== false };
+        const metadata = { resolveProjects: options.projectsEnabled !== false, projectIdentityCache: new Map() };
         for (const report of Object.values(periods)) applyTokscaleSessionMetadata(report, metadata);
         Object.assign(next, periods);
         if (days.length) {
@@ -2485,10 +2486,11 @@ function startCollector(options) {
           }
         }
       } else {
+        const metadata = { resolveProjects: options.projectsEnabled !== false, projectIdentityCache: new Map() };
         for (const [period, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
           next[period] = await scan({ ...input, flags, commandTimeoutMs: period === 'allTime' ? allTimeScanTimeoutMs(options) : commandTimeoutMs });
           throwIfAborted(signal);
-          applyTokscaleSessionMetadata(next[period], { resolveProjects: options.projectsEnabled !== false });
+          applyTokscaleSessionMetadata(next[period], metadata);
         }
       }
       next.graph = null;
