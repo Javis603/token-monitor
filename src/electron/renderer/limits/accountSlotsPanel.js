@@ -274,8 +274,9 @@
       const permission = permissions(slot);
       if (isBusy() || (slot && permission[operation] === false)) return Promise.resolve({ ok: false });
       if (operation === 'planLabel') {
-        if (!slot || !supportsManualPlanLabel(accountReading(slot))) return Promise.resolve({ ok: false });
-        return enqueue(() => ipc.presentation(form.id, selectionKey(form.id, slot), operation, args[1]));
+        const reading = slot && accountReading(slot);
+        if (!supportsManualPlanLabel(reading)) return Promise.resolve({ ok: false });
+        return enqueue(() => ipc.presentation(form.id, selectionKey(form.id, reading), operation, args[1]));
       }
       if (operation === 'move') {
         if (presentationPending || (operationsPending > 0 && remoteAccounts().some(slot => slot.id === args[0])) || rowDrag.isDragging()) return;
@@ -940,8 +941,19 @@
         : localReading(slot);
     }
     function effectivePlanLabel(slot, reading) {
-      const custom = supportsManualPlanLabel(reading) ? presentation.planLabels?.[selectionKey(form.id, slot)] : undefined;
-      return custom ?? accountPlan(form.id, slot, reading);
+      if (supportsManualPlanLabel(reading)) {
+        const labels = presentation.planLabels || {};
+        // Antigravity CLI rows can move from their device key to the detected
+        // Google account key. Keep the legacy device-level preference visible
+        // until the user edits or clears the account-level label.
+        const keys = [...new Set([
+          selectionKey(form.id, reading),
+          selectionKey(form.id, slot),
+          slot.presentationKey
+        ].filter(Boolean))];
+        for (const key of keys) if (Object.hasOwn(labels, key)) return labels[key];
+      }
+      return accountPlan(form.id, slot, reading);
     }
     function render() {
       if (rowDrag.deferRender()) return;

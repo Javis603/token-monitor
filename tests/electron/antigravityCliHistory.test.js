@@ -1,0 +1,113 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { createLimitsHistoryStore } = require('../../src/electron/limits/historyStore');
+const { projectLimitStatsForDisplay } = require('../../src/electron/limits/statsPresentation');
+const { aggregateLimits } = require('../../src/shared/limits/core');
+const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
+const { cliDeviceKey } = require('../../src/shared/providers/antigravity/cliDeviceKey');
+
+test('one concurrent CLI identity check per refresh keeps A → B → A and anonymous history separate', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-history-'));
+  fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  const time = minute => new Date(2026, 10, 3, 9, minute).getTime();
+  let now = time(0);
+  const open = () => createLimitsHistoryStore(path.join(dir, 'history.sqlite'), { now: () => now });
+  let history = open();
+  const deviceId = 'test-device';
+  let email, remaining, completeUsage;
+  const calls = [];
+  const runtime = createLimitsRuntime({ deviceId, limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    now: () => now, autoStart: false, autoRetry: false, env: { PATH: dir },
+    execFile(_file, args, _options, callback) {
+      calls.push(args.join(' '));
+      queueMicrotask(() => {
+        if (args[0] === '--version') return callback(null, '1.5.28');
+        if (args[0] === 'help') return callback(null, '', '  --status   Check login');
+        if (args[0] === 'usage') {
+          completeUsage = () => callback(null, JSON.stringify({
+            status: 'SUCCESS', num_turns: 0, command: { data: { groups: [{
+              name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: remaining,
+                reset_time: new Date(2026, 10, 8, 12).toISOString() }]
+            }] } }
+          }));
+          return;
+        }
+        assert.equal(args.join(' '), 'login --status');
+        assert.equal(typeof completeUsage, 'function');
+        completeUsage();
+        completeUsage = null;
+        if (!email) return callback(new Error('status timeout'));
+        callback(null, `Signed in as ${email} (Google OAuth).`);
+      });
+      return { kill() {} };
+    }
+  });
+  t.after(async () => {
+    runtime.stop();
+    await history.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  async function observe(minute, login, fraction) {
+    now = time(minute);
+    email = login;
+    remaining = fraction;
+    calls.length = 0;
+    await runtime.refresh({ provider: 'antigravity' }, 'manual');
+    assert.deepEqual(calls, ['--version', 'usage --json', 'help login', 'login --status']);
+    const devices = [{ deviceId, limits: runtime.getSnapshot() }];
+    const limits = aggregateLimits(devices, 0, now);
+    const visible = projectLimitStatsForDisplay({ devices, limits }, { localDeviceId: deviceId });
+    assert.equal(visible.limits.providers.length, 1);
+    const [row] = visible.limits.providers;
+    assert.equal(row.accountKey, login ? accountKey(login) : cliDeviceKey(deviceId));
+    assert.equal(row.status, 'ok');
+    await history.record('local', visible.limits);
+    return row;
+  }
+  const a = await observe(0, 'a@example.test', 0.875);
+  const b = await observe(5, 'b@example.test', 0.375);
+  const anonymous = await observe(10, '', 0.5);
+  await history.close();
+  history = open();
+  const back = await observe(15, 'A@Example.test', 0.75);
+  assert.equal(a.accountKey, back.accountKey);
+  async function points(row) {
+    const result = await history.query('local', row);
+    assert.equal(result.persistent, true);
+    return result.windows[0].points.map(point => [point.at, point.value]);
+  }
+  assert.deepEqual(await points(back), [[time(0), 12.5], [time(15), 25]]);
+  assert.deepEqual(await points(b), [[time(5), 62.5]]);
+  assert.deepEqual(await points(anonymous), [[time(10), 50]]);
+});
+
+test('uses the CLI status flag only when advertised and accepts only an explicit Google login', async t => {
+  const { readAntigravityCliEmail } = require('../../src/shared/providers/antigravity/cliQuota');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-status-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  let help = 'Usage: agy login';
+  let status = 'Signed in as Alice@Example.test (Google OAuth).\n';
+  const commands = [];
+  const deps = {
+    env: { PATH: dir },
+    execFile(_command, args, _options, callback) {
+      commands.push(args);
+      queueMicrotask(() => args[0] === 'help' ? callback(null, '', help) : callback(null, status, ''));
+      return {};
+    }
+  };
+  assert.equal(await readAntigravityCliEmail(deps), null);
+  assert.deepEqual(commands, [['help', 'login']]);
+  help += '\n  --status    Check authentication status';
+  assert.equal(await readAntigravityCliEmail(deps), 'alice@example.test');
+  assert.deepEqual(commands.at(-1), ['login', '--status']);
+  status = 'Could not verify alice@example.test';
+  assert.equal(await readAntigravityCliEmail(deps), null);
+});

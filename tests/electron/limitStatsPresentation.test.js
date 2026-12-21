@@ -12,8 +12,10 @@ const {
 const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
 const { collectLimitsOnce: collectLimitsOnceRaw } = require('../../src/shared/limits/collector');
 const { aggregateLimits } = require('../../src/shared/limits/core');
+const { cliDeviceKey } = require('../../src/shared/providers/antigravity/cliDeviceKey');
 const { buildMacWidgetSnapshot } = require('../../src/shared/macWidgetSnapshot');
 const { formatTrayText } = require('../../src/shared/trayText');
+const { projectLimitPlanLabels } = require('../../src/shared/limits/core');
 
 const projectRoot = path.join(__dirname, '..', '..');
 const updatedAt = '2026-08-09T08:03:00.000Z';
@@ -97,6 +99,30 @@ test('a manual Antigravity CLI plan follows the reporting row to another device'
   assert.equal(cli.planLabel, undefined);
   options.accountPresentation.antigravity.planLabels['cli-a'] = '';
   assert.equal(projectLimitStatsForDisplay(result, options).limits.providers.find(row => row.accountKey === 'cli-a').planLabel, '');
+});
+
+test('identified local Antigravity CLI quota keeps its device plan preference until an account edit', () => {
+  const cli = { provider: 'antigravity', source: 'cli', status: 'ok',
+    accountKey: 'identified-account', accountEmail: 'fixture@example.com', accountLabel: 'Ultra',
+    windows: [{ kind: 'weekly', usedPercent: 25 }] };
+  const stats = { limits: { providers: [cli] } };
+  const planLabels = { [cliDeviceKey('this-mac')]: 'Manual plan' };
+  const options = { localDeviceId: 'this-mac', accountPresentation: { antigravity: { planLabels } } };
+  const reading = () => projectLimitStatsForDisplay(stats, options).limits.providers[0];
+  assert.equal(reading().accountKey, cli.accountKey);
+  assert.equal(reading().planLabel, 'Manual plan');
+  planLabels[cli.accountKey] = '';
+  assert.equal(reading().planLabel, '');
+  assert.equal(cli.planLabel, undefined);
+});
+
+test('Antigravity device plan labels do not leak onto identified OAuth rows', () => {
+  const oauth = { provider: 'antigravity', source: 'oauth', status: 'ok', accountKey: 'oauth-account', accountEmail: 'oauth@example.com',
+    windows: [{ kind: 'weekly', usedPercent: 25 }] };
+  const projected = projectLimitPlanLabels({ devices: [deviceWithProviders('this-mac', [oauth])] },
+    { antigravity: { planLabels: { [cliDeviceKey('this-mac')]: 'CLI plan' } } }, cliDeviceKey);
+  const row = projected.devices[0].limits.providers[0];
+  assert.ok(!row.planLabel);
 });
 
 test('disabling Antigravity local detection hides cached local CLI and RPC rows', () => {
