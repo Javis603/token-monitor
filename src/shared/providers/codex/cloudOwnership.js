@@ -32,17 +32,22 @@ function threadIdsCreatedHere(rows) {
 }
 
 /**
- * Reads the desktop app's global state read-only. Returns null when the file
- * exists but cannot be read, so callers keep their previous answer.
+ * Reads the desktop app's global state read-only. Only SQLite lock contention
+ * can retain the last successful answer.
  * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string }} [options]
  */
 function createCloudOwnershipReader(options = {}) {
   const file = path.join(codexHomeDir(options), '.codex-global-state.sqlite');
   /** @type {string | null} */
   let signature = null;
-  /** @type {Set<string>} */
-  let ids = new Set();
-  /** @returns {Set<string> | null} */
+  /** @type {{ ids: Set<string>, state: 'ok' | 'missing' | 'unreadable' | 'incompatible' | 'stale' }} */
+  let result = { ids: new Set(), state: 'missing' };
+  /** @param {'missing' | 'unreadable' | 'incompatible'} state */
+  function clear(state, next = /** @type {string | null} */ (null)) {
+    signature = next;
+    result = { ids: new Set(), state };
+    return result;
+  }
   return function read() {
     const parts = [];
     for (const name of [file, `${file}-wal`]) {
@@ -50,29 +55,28 @@ function createCloudOwnershipReader(options = {}) {
         const stat = fs.statSync(name);
         parts.push(`${stat.mtimeMs}:${stat.size}`);
       } catch (error) {
-        // Only confirmed absence is an answer; a transient access failure keeps
-        // the previous ownership so active cloud subscriptions survive it.
-        if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') return null;
+        if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') return clear('unreadable');
         parts.push('-');
       }
     }
     const next = parts.join('|');
-    if (next === signature) return ids;
-    if (next.startsWith('-|')) {
-      signature = next;
-      ids = new Set();
-      return ids;
-    }
+    if (next === signature) return result;
+    if (next.startsWith('-|')) return clear('missing', next);
     let database = null;
     try {
       database = new DatabaseSync(file, { readOnly: true });
       const rows = /** @type {Array<{ key: string, value: string }>} */ (/** @type {unknown} */ (database
         .prepare(`SELECT key, value FROM settings WHERE key LIKE '${KEY_PREFIX}%'`).all()));
-      ids = threadIdsCreatedHere(rows);
+      result = { ids: threadIdsCreatedHere(rows), state: 'ok' };
       signature = next;
-      return ids;
-    } catch (_) {
-      return null;
+      return result;
+    } catch (error) {
+      // Node exposes SQLite's numeric result code (including extended codes).
+      const sqliteError = /** @type {NodeJS.ErrnoException & { errcode?: number }} */ (error);
+      const code = sqliteError.code === 'ERR_SQLITE_ERROR' ? (sqliteError.errcode ?? 0) & 0xff : 0;
+      if (code === 5 || code === 6) return { ids: result.ids, state: /** @type {const} */ ('stale') };
+      if (sqliteError.code === 'ERR_SQLITE_ERROR' && (code === 1 || code === 17)) return clear('incompatible');
+      return clear('unreadable');
     } finally {
       try { database?.close(); } catch (_) { /* Already closed. */ }
     }

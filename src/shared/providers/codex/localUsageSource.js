@@ -59,6 +59,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
   const resumeRetries = new Map();
   let executorIds = new Set();
   let cloudThreadIds = new Set();
+  let cloudOwnershipState = cloudEnabled ? 'signed-out' : 'disabled';
   let connection = null;
   let context = null;
   let timer = null;
@@ -156,7 +157,12 @@ function createLocalUsageSource(options = {}, deps = {}) {
     }
     const { local, cloud } = match;
     const previous = threads.get(thread.id);
-    if (previous) {
+    if (previous?.retiring) return;
+    if (previous && previous.cloud !== cloud) {
+      await unsubscribe(thread.id, current);
+      if (stopped || connection !== current) return;
+      if (previous.resumed && !previous.disconnected) resumeRetries.delete(thread.id);
+    } else if (previous) {
       previous.thread = thread;
       previous.local = local;
       if (store.updateThread(hashAccountKey(context.accountId), thread.id, {
@@ -219,7 +225,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
         // block the worker pool. The notification ownership guard then rejects
         // even queued entries, while subscribe still releases each listener.
         const entry = threads.get(thread.id);
-        if (entry && !eligible(thread)) entry.thread = thread;
+        if (entry && eligible(thread)?.cloud !== entry.cloud) entry.thread = thread;
       }
       let index = 0;
       await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {
@@ -245,7 +251,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
       return;
     }
     const entry = threads.get(params.threadId);
-    if (!entry || entry.retiring || entry.disconnected || !eligible(entry.thread)) return;
+    if (!entry || entry.retiring || entry.disconnected || eligible(entry.thread)?.cloud !== entry.cloud) return;
     const accountKey = hashAccountKey(context.accountId);
     const turnId = params.turnId || params.turn?.id;
     // The desktop schema's Turn has no model. A turn-linked reroute names the
@@ -263,11 +269,9 @@ function createLocalUsageSource(options = {}, deps = {}) {
       // baseline; valid individual counters can still be inconsistent together.
       if (!turnId || !total || !last || Object.keys(last).some((key) => last[key] > total[key])) return;
       if (!store.claimObserver(owner)) { disconnect(); store.releaseObserver(owner); return; }
-      // Cloud tasks are short and only this device observes them, so their
-      // first notification is a request made after attaching: count `last` and
-      // leave only the unseen prefix out. Ledger checkpoints still reject a
-      // request already recorded before a reconnect.
-      const baselineOnly = entry.baselinePending && !entry.cloud;
+      // The hosted notification does not identify a restored snapshot. Treat
+      // the first valid update on every subscription as a baseline.
+      const baselineOnly = entry.baselinePending;
       if (store.observe({
         accountKey, thread: { ...entry.thread, model: entry.turnModels.get(turnId) || entry.thread.model }, ...entry.local, turnId,
         tokenUsage: params.tokenUsage, baselineOnly, now: now()
@@ -361,8 +365,11 @@ function createLocalUsageSource(options = {}, deps = {}) {
       const ids = probedIds ?? executorIds;
       const ownerChanged = [...executorIds].sort().join() !== [...ids].sort().join();
       executorIds = ids;
-      // Same rule for the desktop state: an unreadable file keeps the last answer.
-      if (cloudEnabled) cloudThreadIds = (signedIn ? readCloudOwnership() : new Set()) ?? cloudThreadIds;
+      if (cloudEnabled) {
+        const ownership = signedIn ? readCloudOwnership() : { ids: new Set(), state: 'signed-out' };
+        cloudThreadIds = ownership.ids;
+        cloudOwnershipState = ownership.state;
+      }
       const wanted = signedIn && (ids.size > 0 || cloudEnabled);
       if (!wanted) {
         disconnect();
@@ -405,7 +412,8 @@ function createLocalUsageSource(options = {}, deps = {}) {
     whenIdle: () => Promise.all([executorScan, discovery]).then(() => {}),
     getDiagnostics: () => ({
       state, work: workEnabled, cloud: cloudEnabled, subscriptions: threads.size,
-      localExecutors: executorIds.size, cloudThreadsCreatedHere: cloudThreadIds.size, lastFailureCode, lastUsageAt
+      localExecutors: executorIds.size, cloudThreadsCreatedHere: cloudThreadIds.size,
+      cloudOwnershipState, lastFailureCode, lastUsageAt
     })
   };
 }

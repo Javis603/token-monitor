@@ -437,11 +437,11 @@ test('desktop state identifies only threads this computer created', () => {
   assert.deepEqual([...ids], ['cloud-mine']);
 });
 
-test('desktop state reader caches by file signature and keeps its answer through access failures', (t) => {
+test('desktop state reader caches by file signature and clears ownership on unreadable or incompatible state', (t) => {
   const { home } = fixture(t);
   const codexHome = path.join(home, '.codex');
   const read = createCloudOwnershipReader({ env: { CODEX_HOME: codexHome } });
-  assert.deepEqual([...read()], [], 'a missing desktop state means no cloud task was created here');
+  assert.deepEqual(read(), { ids: new Set(), state: 'missing' });
   fs.mkdirSync(codexHome, { recursive: true });
   const { DatabaseSync } = require('node:sqlite');
   const database = new DatabaseSync(path.join(codexHome, '.codex-global-state.sqlite'));
@@ -450,23 +450,45 @@ test('desktop state reader caches by file signature and keeps its answer through
     .run('owner', `thread-client-id-v1:${encodeURIComponent('local:cloud-mine')}`, JSON.stringify('client-new-thread:abc'));
   database.close();
   const first = read();
-  assert.deepEqual([...first], ['cloud-mine']);
+  assert.deepEqual(first, { ids: new Set(['cloud-mine']), state: 'ok' });
   assert.equal(read(), first, 'an unchanged file is not reopened');
-  if (process.platform === 'win32' || process.getuid?.() === 0) return;
-  fs.chmodSync(codexHome, 0o000);
-  try {
-    assert.equal(read(), null, 'an access failure is inconclusive, not absence');
-  } finally {
-    fs.chmodSync(codexHome, 0o700);
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    fs.chmodSync(codexHome, 0o000);
+    try {
+      assert.deepEqual(read(), { ids: new Set(), state: 'unreadable' });
+    } finally {
+      fs.chmodSync(codexHome, 0o700);
+    }
+    assert.deepEqual(read(), first);
   }
-  assert.deepEqual([...read()], ['cloud-mine']);
+  const writer = new DatabaseSync(path.join(codexHome, '.codex-global-state.sqlite'));
+  t.after(() => writer.close());
+  writer.exec('PRAGMA journal_mode = WAL; ALTER TABLE settings RENAME TO previous_settings');
+  assert.deepEqual(read(), { ids: new Set(), state: 'incompatible' });
 });
 
-test('cloud collection counts only active cloud tasks created on this computer, including their first request', async (t) => {
+test('desktop state reader retains ownership while SQLite is locked and refreshes on retry', (t) => {
+  const { home } = fixture(t);
+  const file = path.join(home, '.codex-global-state.sqlite');
+  const read = createCloudOwnershipReader({ env: { CODEX_HOME: home } });
+  const writer = new (require('node:sqlite').DatabaseSync)(file);
+  t.after(() => writer.close());
+  writer.exec('CREATE TABLE settings (key TEXT, value TEXT)');
+  writer.prepare('INSERT INTO settings VALUES (?, ?)').run('thread-client-id-v1:local:cloud-mine', JSON.stringify('client-new-thread:abc'));
+  assert.deepEqual(read(), { ids: new Set(['cloud-mine']), state: 'ok' });
+  writer.exec('BEGIN EXCLUSIVE; DELETE FROM settings');
+  fs.utimesSync(file, new Date(), new Date(0));
+  assert.deepEqual(read(), { ids: new Set(['cloud-mine']), state: 'stale' });
+  writer.exec('COMMIT');
+  assert.deepEqual(read(), { ids: new Set(), state: 'ok' });
+});
+
+test('cloud collection uses a baseline and includes only eligible tasks in its visible totals', async (t) => {
   const cloud = {
     ...LOCAL, id: 'cloud-mine', name: 'Cloud task', originator: 'codex_cloud', threadSource: 'user',
     environments: [{ environmentId: 'cloud-env-1', environmentConfigId: 'config', cwd: '/workspace/repo' }]
   };
+  let ownership = { ids: new Set(['cloud-mine', 'cloud-resumed', 'cloud-native']), state: 'ok' };
   const f = subscriptionFixture(t, [
     LOCAL,
     cloud,
@@ -477,7 +499,7 @@ test('cloud collection counts only active cloud tasks created on this computer, 
     options: { workUsage: false, cloudUsage: true },
     deps: {
       localExecutorIds: () => { throw new Error('cloud-only collection must not probe local executors'); },
-      readCloudOwnership: () => new Set(['cloud-mine', 'cloud-resumed', 'cloud-native'])
+      readCloudOwnership: () => ownership
     }
   });
   f.source.start();
@@ -488,25 +510,83 @@ test('cloud collection counts only active cloud tasks created on this computer, 
   const notify = (threadId, turnId, last, total) => socket.notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last, total } });
   notify('cloud-mine', 'first', LAST, LAST);
   notify('cloud-mine', 'second', LAST, addCounters(LAST, LAST));
-  // Attaching mid-task counts the first observed request but not the unseen prefix.
+  // An attach snapshot and its duplicate both establish zero recorded usage.
   notify('cloud-resumed', 'midway', LAST, TOTAL);
   notify('cloud-resumed', 'midway', LAST, TOTAL);
+  notify('cloud-resumed', 'later', LAST, addCounters(TOTAL, LAST));
   notify('cloud-from-web', 'other-device', LAST, LAST);
   assert.deepEqual(
     f.store.rows().map((row) => [row.threadId, row.turnId, row.cwd, row.usage.total]),
     [
-      ['cloud-mine', 'first', '/workspace/repo', LAST.totalTokens],
       ['cloud-mine', 'second', '/workspace/repo', LAST.totalTokens],
-      ['cloud-resumed', 'midway', '/workspace/repo', LAST.totalTokens]
+      ['cloud-resumed', 'later', '/workspace/repo', LAST.totalTokens]
     ]
   );
   assert.equal(f.source.getDiagnostics().cloudThreadsCreatedHere, 3);
+  assert.equal(f.source.getDiagnostics().cloudOwnershipState, 'ok');
+  const { home, env } = fixture(t);
+  const options = {
+    clients: 'codex', homeDir: home, env, codexDotsEnabled: false, codexCloudEnabled: true,
+    codexLocalUsageStore: f.store, runTokscale: async () => ({ entries: [] }),
+    runGraph: async () => ({ contributions: [] }), lookupModelPricing: async () => ({})
+  };
+  const visible = await collectUsageOnce(options);
+  const hidden = await collectUsageOnce({ ...options, codexDotsVisible: false });
+  assert.equal(visible.today.totalTokens, LAST.totalTokens * 2);
+  assert.equal(hidden.today.totalTokens, 0);
+  assert.equal(f.store.rows().length, 2);
+  ownership = { ids: new Set(), state: 'incompatible' };
+  await f.tick();
+  assert.equal(f.source.getDiagnostics().cloudOwnershipState, 'incompatible');
+  assert.equal(f.source.getDiagnostics().subscriptions, 0);
+  notify('cloud-mine', 'after-schema-change', LAST, addCounters(TOTAL, LAST));
+  assert.equal(f.store.rows().length, 2);
+});
+
+test('cloud reconnect does not count a replayed first snapshot above the checkpoint', async (t) => {
+  const cloud = { ...LOCAL, originator: 'codex_cloud', threadSource: 'user' };
+  const f = subscriptionFixture(t, [cloud], {
+    options: { workUsage: false, cloudUsage: true },
+    deps: { readCloudOwnership: () => ({ ids: new Set([ID]), state: 'ok' }) }
+  });
+  f.source.start();
+  await f.settle();
+  const notify = (socket, total) => socket.notify('thread/tokenUsage/updated', {
+    threadId: ID, turnId: 'turn', tokenUsage: { last: LAST, total }
+  });
+  notify(f.sockets[0], LAST);
+  notify(f.sockets[0], addCounters(LAST, LAST));
+  f.sockets[0].close();
+  await f.tick(5000);
+  assert.equal(f.sockets.length, 2);
+  notify(f.sockets[1], TOTAL);
+  assert.equal(f.store.rows().length, 1);
+  notify(f.sockets[1], addCounters(TOTAL, LAST));
+  assert.deepEqual(f.store.rows().map((row) => row.usage.total), [LAST.totalTokens, LAST.totalTokens]);
+});
+
+test('an active thread that changes between cloud and Work unsubscribes before reattaching', async (t) => {
+  const cloud = { ...LOCAL, originator: 'codex_cloud', threadSource: 'user' };
+  const f = subscriptionFixture(t, [cloud], {
+    options: { cloudUsage: true },
+    deps: { readCloudOwnership: () => ({ ids: new Set([ID]), state: 'ok' }) }
+  });
+  f.source.start();
+  await f.settle();
+  const socket = f.sockets[0];
+  socket.threads = [LOCAL];
+  await f.tick();
+  socket.threads = [cloud];
+  await f.tick();
+  assert.deepEqual(socket.sent.map(({ method }) => method).filter((method) => /^thread\/(?:resume|unsubscribe)$/.test(method)), [
+    'thread/resume', 'thread/unsubscribe', 'thread/resume', 'thread/unsubscribe', 'thread/resume'
+  ]);
 });
 
 test('local Work keeps its first-notification baseline when cloud collection is also enabled', async (t) => {
   const f = subscriptionFixture(t, [LOCAL], {
     options: { cloudUsage: true },
-    deps: { readCloudOwnership: () => new Set() }
+    deps: { readCloudOwnership: () => ({ ids: new Set(), state: 'ok' }) }
   });
   f.source.start();
   await f.settle();
