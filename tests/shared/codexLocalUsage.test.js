@@ -438,17 +438,17 @@ test('desktop state identifies only threads this computer created', () => {
 });
 
 test('desktop state reader caches by file signature and clears ownership on unreadable or incompatible state', (t) => {
-  const { home } = fixture(t);
+  const { home, closeables } = fixture(t);
   const codexHome = path.join(home, '.codex');
   const read = createCloudOwnershipReader({ env: { CODEX_HOME: codexHome } });
   assert.deepEqual(read(), { ids: new Set(), state: 'missing' });
   fs.mkdirSync(codexHome, { recursive: true });
   const { DatabaseSync } = require('node:sqlite');
-  const database = new DatabaseSync(path.join(codexHome, '.codex-global-state.sqlite'));
-  database.exec('CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID');
-  database.prepare('INSERT INTO settings VALUES (?, ?, ?)')
+  const writer = new DatabaseSync(path.join(codexHome, '.codex-global-state.sqlite'));
+  closeables.push(writer);
+  writer.exec('CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID');
+  writer.prepare('INSERT INTO settings VALUES (?, ?, ?)')
     .run('owner', `thread-client-id-v1:${encodeURIComponent('local:cloud-mine')}`, JSON.stringify('client-new-thread:abc'));
-  database.close();
   const first = read();
   assert.deepEqual(first, { ids: new Set(['cloud-mine']), state: 'ok' });
   assert.equal(read(), first, 'an unchanged file is not reopened');
@@ -461,18 +461,16 @@ test('desktop state reader caches by file signature and clears ownership on unre
     }
     assert.deepEqual(read(), first);
   }
-  const writer = new DatabaseSync(path.join(codexHome, '.codex-global-state.sqlite'));
-  t.after(() => writer.close());
   writer.exec('PRAGMA journal_mode = WAL; ALTER TABLE settings RENAME TO previous_settings');
   assert.deepEqual(read(), { ids: new Set(), state: 'incompatible' });
 });
 
 test('desktop state reader retains ownership while SQLite is locked and refreshes on retry', (t) => {
-  const { home } = fixture(t);
+  const { home, closeables } = fixture(t);
   const file = path.join(home, '.codex-global-state.sqlite');
   const read = createCloudOwnershipReader({ env: { CODEX_HOME: home } });
   const writer = new (require('node:sqlite').DatabaseSync)(file);
-  t.after(() => writer.close());
+  closeables.push(writer);
   writer.exec('CREATE TABLE settings (key TEXT, value TEXT)');
   writer.prepare('INSERT INTO settings VALUES (?, ?)').run('thread-client-id-v1:local:cloud-mine', JSON.stringify('client-new-thread:abc'));
   assert.deepEqual(read(), { ids: new Set(['cloud-mine']), state: 'ok' });
