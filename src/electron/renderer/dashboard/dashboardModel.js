@@ -585,15 +585,11 @@
       const devSessions = sessionsByDevice.get(deviceId) || [];
       let runningCount = 0;
       let activeWorkspace = '';
-      const liveSessions = [];
       let newestTs = 0;
 
       for (const s of devSessions) {
         const state = s?.activityState || sessionLive?.sessionActivityState?.(s, nowMs) || 'idle';
-        if (state === 'running' || state === 'waiting') {
-          runningCount += 1;
-          liveSessions.push({tool:s.clientLabel || s.client, project:s.projectLabel || s.title, model:s.modelLabel || s.latestModel});
-        }
+        if (state === 'running' || state === 'waiting') runningCount += 1;
         const ts = n(s?.sortTime) || Date.parse(String(s?.lastUsedAt || s?.updatedAt || '')) || 0;
         const label = String(s?.projectLabel || s?.title || '').trim();
         if (label && (ts >= newestTs || !activeWorkspace)) {
@@ -639,7 +635,6 @@
         share: 0,
         liveTokPerSec: Math.max(0, n(liveRatesByDevice[deviceId])),
         activeSessionCount: runningCount,
-        liveSessions,
         sessionCount: devSessions.length,
         // Rows carried over from an earlier period prove nothing about this
         // period's session detail.

@@ -8,11 +8,12 @@
    * @typedef {import('./charts').SystemTask} SystemTask
    * @typedef {import('./charts').SystemMetric} SystemMetric
    * @typedef {import('./charts').SystemEl} SystemEl
+   * @typedef {Parameters<typeof import('../liveRateCard').describe>[0]} LiveRateOptions
+   * @typedef {NonNullable<LiveRateOptions['sample']>} LiveRateSample
    * @typedef {{share?:boolean, connected?:boolean, [key:string]:boolean|undefined}} Prefs
    * A device from the Dashboard's device list, with its live AI activity.
    * @typedef {{deviceId:string, name?:string, deviceKind?:string, platformLabel?:string, isLocal?:boolean,
-   *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number,
-   *   liveSessions?:{project?:string, tool?:string, model?:string}[]}} Machine
+   *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number}} Machine
    */
   /** @type {any} */
   const host = window;
@@ -21,8 +22,12 @@
   // The Notch shares the Edge Dock page but has no system bridge.
   if (!api?.systemRead) return;
   const pane = document.getElementById('systemPane');
-  /** @param {string} key @returns {string} */
-  const t = key => host.TokenMonitorI18n.translate(document.documentElement.lang,'system.'+key);
+  /** @type {LiveRateOptions['t']} */
+  const translate = (key, values) => host.TokenMonitorI18n.translate(document.documentElement.lang,key,values);
+  /** @param {string} key */
+  const t = key => translate('system.'+key);
+  /** @type {typeof import('../liveRateCard')} */
+  const rateCard = host.TokenMonitorLiveRateCard;
   // Phosphor Bold paths use a 256-unit viewBox. See icons/THIRD_PARTY_NOTICES.md.
   /** @type {Record<string,SystemMetric>} */
   const metrics = {
@@ -49,6 +54,9 @@
   let surfaceHidden = false, busy = false, enabled = false, paused = false;
   /** @type {Machine[]} */
   let machines = [];
+  /** @type {Record<string,LiveRateSample>} */
+  let rateSamples = {};
+  let compactUnits = 'western';
   let scope = 'all', selected = '', detail = 'sysCpu', minutes = 1;
   /** @type {SystemEl} */
   const el = (tag,cls,text) => {
@@ -214,26 +222,28 @@
   function devices() {
     return [snapshot.local,...snapshot.remote];
   }
-  /** @param {HTMLElement} activity @param {NonNullable<Machine['liveSessions']>} active */
-  function sessionDisclosure(activity,active) {
+  /** @param {HTMLElement} activity @param {ReturnType<typeof rateCard.describe>} details */
+  function sessionDisclosure(activity,details) {
     const disclosure=el('div','sm-sessions');
     const trigger=el('button','sm-session-trigger');
     trigger.type='button';
-    const panel=el('div','sm-session-list');
+    const panel=el('div','settings-help-popover sm-session-list');
     panel.id='systemSessionPopover';
     panel.setAttribute('popover','auto');
     panel.setAttribute('role','dialog');
-    panel.setAttribute('aria-label',t('sessions'));
+    panel.setAttribute('aria-label',translate('dashboard.hero.liveRate'));
     panel.tabIndex=-1;
     panel.autofocus=true;
     trigger.popoverTargetElement=panel;
     trigger.setAttribute('aria-haspopup','dialog');
-    trigger.append(activity);
-    for (const session of active) {
-      const line=el('div','sm-session');
-      line.append(el('b','sm-process-text',session.tool || 'AI'),el('span','sm-process-text',session.project || '—'),el('span','sm-dim sm-process-text',session.model));
-      panel.append(line);
+    const chevron=el('span','dash-device-trigger-chevron');
+    chevron.setAttribute('aria-hidden','true');
+    trigger.append(activity,chevron);
+    const models=el('div','live-rate-models');
+    for (const entry of details.entries) {
+      if (Array.isArray(entry)) models.append(rateCard.modelRow(document,entry[0],entry[1]));
     }
+    panel.append(models.childElementCount ? models : el('span','sm-dim',t(details.live?'unavailable':'waiting')));
     disclosure.append(trigger,panel);
     return disclosure;
   }
@@ -419,14 +429,19 @@
     const machine=machines.find(m=>m.deviceId===id) || (id===snapshot.local.deviceId && machines.find(m=>m.isLocal));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
-      const active=machine.liveSessions || [];
-      if (active[0]?.project) ai.append(el('span','sm-process-text',active[0].project));
-      if (Number.isFinite(machine.activeSessionCount)) ai.append(el('span','',t('sessions')+' '+machine.activeSessionCount));
-      const tokPerSec=machine.liveTokPerSec;
-      if (tokPerSec!=null && Number.isFinite(tokPerSec)) ai.append(el('b','',Math.round(tokPerSec)+' tok/s'));
-      if (active.length) {
-        name.append(sessionDisclosure(ai,active));
-      } else name.append(ai);
+      const count=machine.activeSessionCount || 0;
+      if (count>0) {
+        const sessions=el('span','sm-activity-count',count);
+        sessions.title=t('sessions')+' '+count;
+        sessions.setAttribute('role','img');
+        sessions.setAttribute('aria-label',sessions.title);
+        ai.append(sessions);
+      }
+      const sample=Object.hasOwn(rateSamples,machine.deviceId) ? rateSamples[machine.deviceId] : null;
+      const details=rateCard.describe({t:translate,locale:document.documentElement.lang,compactUnits,
+        sample:sample?.idle ? null : sample,mode:'speed'});
+      if (details.live) ai.append(el('b','',details.reading));
+      if (count>0 || details.live) name.append(sessionDisclosure(ai,details));
     }
     header.append(name);
     if (!id) header.append(fleetSort());
@@ -435,7 +450,16 @@
       for (const m of [1,5,15]) range.append(button('sm-option '+(m===minutes?'on':''),m+' min',()=>{minutes=m;paint();}));
       header.append(range);
     }
-    header.append(button('sm-option',paused?t('resume'):t('pause'),()=>{paused=!paused;paint();refresh();}));
+    const togglePause=button('icon-button sm-pause'+(paused?' is-paused':''),'',()=>{
+      const focused=document.activeElement===togglePause;
+      paused=!paused;
+      paint();
+      if (focused) /** @type {HTMLElement|null} */ (pane.querySelector('.sm-pause'))?.focus();
+      refresh();
+    });
+    togglePause.title=t(paused?'resume':'pause');
+    togglePause.setAttribute('aria-label',togglePause.title);
+    header.append(togglePause);
     if (!id) body.append(fleet(false));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
     else {
@@ -751,13 +775,13 @@
       }
       return node;
     },
-    /** @param {boolean} on @param {string} id @param {Machine[]} list */
-    dashboard(on,id,list) {
+    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample>} [samples] */
+    dashboard(on,id,list,samples={},units='western') {
       if (!pane) return;
       pane.classList.toggle('hidden',!on);
       const changed = enabled!==on || scope!==id;
       if (scope!==id) { selected=''; panel.reset(); }
-      scope=id; machines=list; enabled=on;
+      scope=id; machines=list; enabled=on; rateSamples=samples; compactUnits=units;
       if (!on) paused=false;
       if (!on) panel.reset();
       if (changed) { if (enabled) paint(); refresh(); }

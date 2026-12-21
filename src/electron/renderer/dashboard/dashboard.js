@@ -4714,7 +4714,14 @@ function renderNow() {
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
-  globalThis.SystemMonitor?.dashboard(state.tab === 'system', state.selectedDeviceId, overview?.fleet?.machines || []);
+  const systemOpen = state.tab === 'system';
+  if (systemOpen && desktopLiveRates) {
+    for (const [deviceId, reading] of Object.entries(desktopLiveRates.devices)) {
+      if (reading.sample) cardRateSamples[deviceId] = reading.sample;
+    }
+  }
+  globalThis.SystemMonitor?.dashboard(systemOpen, state.selectedDeviceId, overview?.fleet?.machines || [],
+    cardRateSamples, effectiveCompactTokenUnits());
   dashboardPlugins?.sync();
   if (els.periodSelect) {
     const periodOff = state.tab === 'subscriptions' || state.tab === 'system';
