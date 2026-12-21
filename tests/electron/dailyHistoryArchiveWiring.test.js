@@ -16,9 +16,14 @@ test('clearing retained session usage also clears retained daily history', () =>
 test('clear waits for outstanding anchor writes before removing the warm-start snapshot', () => {
   const start = main.indexOf("ipcMain.handle('sessionUsageArchive:clear'");
   const handler = main.slice(start, main.indexOf('\n  });', start));
-  const idle = handler.indexOf('await host?.whenIdle()');
+  const workerIdle = handler.indexOf('await whenUsageHostsIdle()');
+  const hostIdle = handler.indexOf('await host?.whenIdle()');
   const remove = handler.indexOf("fs.rmSync(path.join(sharedDataDir(), 'collector-anchor.json'), { force: true })");
-  assert.ok(idle >= 0 && idle < remove);
+  for (const stop of ['stopLocalCollector()', 'stopSyncCollector()']) {
+    const index = handler.indexOf(stop);
+    assert.ok(index >= 0 && index < workerIdle && index < hostIdle, `${stop} must precede both idle waits`);
+  }
+  assert.ok(workerIdle < remove && hostIdle < remove);
   assert.ok(remove < handler.indexOf('return { ok: true }'));
   assert.ok(remove < handler.indexOf('startMode()'));
 });
