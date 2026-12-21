@@ -428,6 +428,8 @@ const {
   normalizeInitialRendererViewState,
   moveFloatingBubbleBounds,
   applyWindowSizeLimits,
+  applyFloatingBubbleBounds,
+  floatingBubbleLayoutBounds,
   restoreFloatingBubbleWindow
 } = require('./floatingBubble.mts');
 const { applyWindowsChrome } = require('./windowsChrome');
@@ -1675,7 +1677,7 @@ function finishWindowsBubbleDrag(win, initialSize) {
   const target = moveFloatingBubbleBounds({ ...dropped, ...size }, area, {}, collapsedMargin());
   if (resized) applyCollapsedFloatingBubbleLimits(target);
   if (resized || target.x !== dropped.x || target.y !== dropped.y) win.setBounds(target, false);
-  const next = win.getBounds();
+  const next = floatingBubbleLayoutBounds(win.getBounds(), size, floatingBubbleState.collapsedBounds);
   updateBubblePosition(next, area);
   persistWindowBounds(next, 'floatingBubbleBounds');
   syncTaskbarZOrder();
@@ -1699,9 +1701,10 @@ function persistBoundsSoon() {
       if (prev.width === next.width && prev.height === next.height) return;
       settings.windowBounds = { ...prev, width: next.width, height: next.height };
     } else if (floatingBubbleState.collapsed && floatingBubbleState.expandedBounds) {
-      const display = displayForBounds(next);
-      if (display) updateBubblePosition(next, collapsedAreaForDisplay(display));
-      return persistWindowBounds(next, 'floatingBubbleBounds');
+      const bubbleBounds = floatingBubbleLayoutBounds(next, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
+      const display = displayForBounds(bubbleBounds);
+      if (display) updateBubblePosition(bubbleBounds, collapsedAreaForDisplay(display));
+      return persistWindowBounds(bubbleBounds, 'floatingBubbleBounds');
     } else {
       if (!canPositionWindow()) {
         next.x = prev.x;
@@ -8068,6 +8071,7 @@ app.whenReady().then(() => {
   ipcMain.handle('floatingBubble:move', (_event, delta) => {
     if (!mainWindow || mainWindow.isDestroyed() || !floatingBubbleState.collapsed) return false;
     const current = mainWindow.getBounds();
+    const layoutBounds = floatingBubbleLayoutBounds(current, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
     const hasDragOffset = delta && (
       Object.hasOwn(delta, 'offsetX') ||
       Object.hasOwn(delta, 'offsetY') ||
@@ -8083,15 +8087,11 @@ app.whenReady().then(() => {
     const collapsedArea = collapsedAreaForDisplay(display);
     const margin = collapsedMargin();
     const target = cursor
-      ? dragFloatingBubbleBounds(drop ? { ...current, ...floatingBubbleState.contentSize } : current, collapsedArea, cursor, delta, margin)
-      : moveFloatingBubbleBounds(current, collapsedArea, delta, margin);
+      ? dragFloatingBubbleBounds(layoutBounds, collapsedArea, cursor, delta, margin)
+      : moveFloatingBubbleBounds(layoutBounds, collapsedArea, delta, margin);
     if (!target) return false;
     updateBubblePosition(target, collapsedArea);
-    if (!drop && target.width === current.width && target.height === current.height && typeof mainWindow.setPosition === 'function') {
-      mainWindow.setPosition(target.x, target.y, false);
-    } else {
-      mainWindow.setBounds(target);
-    }
+    applyFloatingBubbleBounds(mainWindow, target);
     persistBoundsSoon();
     return true;
   });
