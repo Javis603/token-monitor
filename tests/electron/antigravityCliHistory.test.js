@@ -111,3 +111,23 @@ test('uses the CLI status flag only when advertised and accepts only an explicit
   status = 'Could not verify alice@example.test';
   assert.equal(await readAntigravityCliEmail(deps), null);
 });
+
+test('pausing or removing saved OAuth leaves the same account’s CLI reading available', async t => {
+  const provider = 'antigravity';
+  const email = 'a@example.test';
+  const runtime = createLimitsRuntime({ limitProviders: [provider], antigravityQuotaSource: 'cli' }, {
+    autoStart: false, autoRetry: false,
+    antigravityCliQuota: async () => ({
+      accountEmail: email, windows: [{ name: 'Gemini weekly', kind: 'weekly', remainingFraction: 0.75 }]
+    })
+  });
+  t.after(() => runtime.stop());
+  await runtime.refresh({ provider }, 'manual');
+  const scope = { provider, accountId: 'saved-a', accountKey: accountKey(email) };
+  for (const reason of ['account-state', 'account-removed', 'settings-change']) {
+    runtime.clear(scope, reason);
+    assert.equal(runtime.getSnapshot().providers[0]?.source, 'cli');
+  }
+  runtime.clear({ provider }, 'settings-change');
+  assert.deepEqual(runtime.getSnapshot().providers, []);
+});

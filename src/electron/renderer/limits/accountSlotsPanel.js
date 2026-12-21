@@ -697,7 +697,7 @@
         };
         const up = action('up', () => run('move', id, 'up'));
         const down = action('down', () => run('move', id, 'down'));
-        const pause = action('pause', () => run('setEnabled', id, !item.slot.enabled));
+        const pause = action('pause', () => run('setEnabled', id, !(item.slot.managedEnabled ?? item.slot.enabled)));
         let confirmingRemove = false;
         const updateRemove = () => {
           localized(remove, `settings.slots.${confirmingRemove ? 'confirmRemove' : 'remove'}`);
@@ -1071,7 +1071,7 @@
           const kind = credentialKind(slot, reading);
           localized(item.replace, `settings.slots.${kind ? `replace${kind}` : 'replaceTitle'}`);
           item.updateRemove();
-          item.pause.dataset.slotAction = slot.enabled ? 'pause' : 'resume';
+          item.pause.dataset.slotAction = (slot.managedEnabled ?? slot.enabled) ? 'pause' : 'resume';
           localized(item.pause, `settings.slots.${item.pause.dataset.slotAction}`);
           const pending = presentationPending > 0 || operationsPending > 0 || isBusy();
           item.pause.disabled = pending; item.replace.disabled = pending; item.remove.disabled = pending;

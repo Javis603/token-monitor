@@ -323,6 +323,43 @@ test('Antigravity cancel waits for the original add request before permitting a 
   finish({ ok: false, errorCode: 'cancelled' }); await pending;
   assert.equal(h.add().disabled, false);
 });
+test('Antigravity shows the live CLI once and keeps controls on the matching saved Google account', async () => {
+  const saved = { id: 'saved-a', accountKey: 'key-a', accountEmail: 'a@example.test', enabled: false };
+  const readings = [{ provider: 'antigravity', source: 'cli', status: 'ok', accountKey: saved.accountKey, accountEmail: saved.accountEmail }];
+  const calls = [];
+  const h = harness('antigravity', {
+    setAccountEnabled: async (id, enabled) => {
+      calls.push([id, enabled]);
+      return { ok: true, accounts: [{ ...saved, enabled }] };
+    },
+    removeAccount: async id => {
+      calls.push([id]);
+      return { ok: true, accounts: [] };
+    }
+  }, {}, readings);
+  h.settings.antigravityManagedAccounts = [saved];
+  const rows = () => h.document.root.querySelectorAll('.slot-row');
+  const action = key => [...rows()[0].walk()].find(node => node.dataset.slotAction === key);
+  await h.render();
+  assert.equal(headerStatus.antigravity(h), '1/1');
+  assert.equal(rows()[0].dataset.slotId, saved.id);
+  assert.equal(rows()[0].querySelector('.slot-status').textContent, 'settings.limits.sources.cli');
+  await action('resume').click();
+  assert.deepEqual(calls, [['saved-a', true]]);
+  assert.equal(headerStatus.antigravity(h), '1/1');
+  readings[0] = { ...readings[0], accountKey: 'key-b', accountEmail: 'b@example.test' };
+  h.owner.refreshReadings();
+  assert.equal(headerStatus.antigravity(h), '1/2');
+  readings[0] = { ...readings[0], accountKey: saved.accountKey, accountEmail: saved.accountEmail };
+  h.owner.refreshReadings();
+  assert.equal(headerStatus.antigravity(h), '1/1');
+  await action('remove').click();
+  await action('remove').click();
+  assert.deepEqual(calls.at(-1), ['saved-a']);
+  assert.equal(rows()[0].dataset.slotId, 'local-cli');
+  assert.equal(headerStatus.antigravity(h), '1/1');
+});
+
 test('Antigravity hides and guards the add-account action in CLI-only mode', async () => {
   const h = harness('antigravity');
   await h.render();

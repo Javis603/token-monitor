@@ -150,7 +150,13 @@ for (const runtime of ['Node', 'Worker']) {
     assert.equal(projected.accountEmail, identified.accountEmail);
     assert.equal(projected.planLabel, 'Google AI Pro');
     assert.equal((await readDevice(client)).limits.providers[0].planLabel, 'Google AI Pro');
-    if (runtime === 'Worker') assert.doesNotMatch(JSON.stringify(await (await client.send('/api/public/stats', 'GET', undefined, false)).json()), /Google AI Pro|syncSettingsRevisions|fixture@example\.com|fixture-google-account/);
+    if (runtime === 'Worker') {
+      const publicResponse = await client.send('/api/public/stats', 'GET', undefined, false);
+      assert.equal(publicResponse.status, 200);
+      const payload = await publicResponse.json();
+      assert.equal(payload.limits.providers[0].provider, 'antigravity');
+      assert.doesNotMatch(JSON.stringify(payload), /Google AI Pro|syncSettingsRevisions|fixture@example\.com|fixture-google-account/);
+    }
     await client.restart(false);
     assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
     const cleared = { antigravity: { ...value.antigravity, planLabels: {
