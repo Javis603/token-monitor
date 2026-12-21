@@ -19,6 +19,8 @@ const {
   moveFloatingBubbleBounds,
   normalizeInitialRendererViewState,
   applyWindowSizeLimits,
+  applyFloatingBubbleBounds,
+  floatingBubbleLayoutBounds,
   restoreFloatingBubbleWindow
 } = require('../../src/electron/floatingBubble.mts');
 
@@ -500,4 +502,83 @@ test('floatingBubbleCollapsePlan honors a custom handle size', () => {
   });
   assert.equal(plan.collapsedBounds.width, 80);
   assert.equal(plan.collapsedBounds.height, 32); // normalizeHandleSize floors height at 32
+});
+
+test('floatingBubbleLayoutBounds prefers authoritative contentSize, falls back to collapsedBounds, then bounds', () => {
+  const bounds = { x: 500, y: 100, width: 317, height: 36 };
+  assert.deepEqual(
+    floatingBubbleLayoutBounds(bounds, { width: 315, height: 34 }, { width: 18, height: 34 }),
+    { x: 500, y: 100, width: 315, height: 34 }
+  );
+  assert.deepEqual(
+    floatingBubbleLayoutBounds(bounds, null, { x: 10, y: 20, width: 18, height: 34 }),
+    { x: 500, y: 100, width: 18, height: 34 }
+  );
+  assert.deepEqual(
+    floatingBubbleLayoutBounds(bounds, { width: 0, height: -1 }, { width: Number.NaN, height: 34 }),
+    bounds
+  );
+  assert.deepEqual(floatingBubbleLayoutBounds(bounds, null, null), bounds);
+});
+
+test('applyFloatingBubbleBounds moves via setBounds(..., false) and keeps fractional-scale drags from growing', () => {
+  let actual = { x: 500, y: 100, width: 317, height: 36 };
+  const calls = [];
+  let setPositionCalls = 0;
+  const win = {
+    isDestroyed() { return false; },
+    getBounds() { return { ...actual }; },
+    setBounds(rect, animate) {
+      calls.push({ rect: { ...rect }, animate });
+      // Simulate Electron X11/Win32 fractional-scale enclosing DIP rounding.
+      actual = { x: rect.x, y: rect.y, width: rect.width + 2, height: rect.height + 2 };
+    },
+    setPosition(x, y) {
+      setPositionCalls += 1;
+      const cur = this.getBounds();
+      this.setBounds({ x, y, width: cur.width, height: cur.height }, false);
+    }
+  };
+  const contentSize = { width: 315, height: 34 };
+  const collapsedBounds = { x: 500, y: 100, width: 315, height: 34 };
+
+  for (let i = 1; i <= 15; i++) {
+    const layoutBounds = floatingBubbleLayoutBounds(win.getBounds(), contentSize, collapsedBounds);
+    const target = dragFloatingBubbleBounds(
+      layoutBounds,
+      workArea,
+      { x: 600 + i * 3, y: 200 + i * 2 },
+      { offsetX: 10, offsetY: 10 }
+    );
+    assert.ok(target);
+    assert.equal(applyFloatingBubbleBounds(win, target), true);
+  }
+
+  assert.equal(setPositionCalls, 0);
+  assert.equal(calls.length, 15);
+  for (const call of calls) {
+    assert.equal(call.animate, false);
+    assert.equal(call.rect.width, 315);
+    assert.equal(call.rect.height, 34);
+  }
+  assert.deepEqual(win.getBounds(), { x: 635, y: 220, width: 317, height: 36 });
+
+  const destroyedCalls = [];
+  assert.equal(applyFloatingBubbleBounds(null, collapsedBounds), false);
+  assert.equal(applyFloatingBubbleBounds({
+    isDestroyed() { return true; },
+    setBounds(rect) { destroyedCalls.push(rect); }
+  }, collapsedBounds), false);
+  assert.deepEqual(destroyedCalls, []);
+});
+
+test('main floatingBubble:move handler uses authoritative layout bounds and avoids setPosition', () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const start = mainSource.indexOf("ipcMain.handle('floatingBubble:move'");
+  const end = mainSource.indexOf("ipcMain.handle('tray:setIcons'", start);
+  assert.ok(start !== -1 && end > start);
+  const handler = mainSource.slice(start, end);
+  assert.match(handler, /floatingBubbleLayoutBounds\(/);
+  assert.match(handler, /applyFloatingBubbleBounds\(/);
+  assert.doesNotMatch(handler, /mainWindow\.setPosition\(/);
 });
