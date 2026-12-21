@@ -39,10 +39,11 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const {url,secret} = deps.hub();
     const deviceId = deps.device();
     const shareTarget = secret && url ? target(url,deviceId) : null;
-    return {url,secret,deviceId,shareTarget,share:shareTarget!==null && deps.settings().systemShareTarget===shareTarget};
+    const savedTarget = deps.settings().systemShareTarget;
+    return {url,secret,deviceId,shareTarget,hasSavedApproval:Boolean(savedTarget),share:shareTarget!==null && savedTarget===shareTarget};
   }
-  function prefs({share,shareTarget} = config()) {
-    return {share,shareTarget,connected:shareTarget!==null};
+  function prefs({share,shareTarget,hasSavedApproval} = config()) {
+    return {share,shareTarget,hasSavedApproval,connected:shareTarget!==null};
   }
   const service = monitor.createMonitor(config,deps.transport,() => sampler);
   service.configure();
@@ -51,8 +52,9 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const source = page(event.sender.getURL());
     if (source !== widget || typeof value !== 'boolean') return null;
     const current = config();
-    // Only the binding shown by the control can receive this consent.
-    if (current.shareTarget===null || expectedTarget!==current.shareTarget) return prefs(current);
+    // Grant consent only to the binding shown by the control. Revocation also
+    // works while the approved binding is disconnected.
+    if (value && (current.shareTarget===null || expectedTarget!==current.shareTarget)) return prefs(current);
     const settings = deps.settings();
     const previous = settings.systemShareTarget;
     settings.systemShareTarget = value ? current.shareTarget : null;

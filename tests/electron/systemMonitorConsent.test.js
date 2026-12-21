@@ -57,4 +57,17 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   persist = true;
   assert.equal(setShare(true, switchedDevice.shareTarget).share, true);
   assert.equal(settings.systemShareTarget, switchedDevice.shareTarget);
+
+  const previousUrl = hub.url;
+  hub.url = null;
+  const disconnected = await prefs();
+  assert.equal(disconnected.connected, false);
+  assert.equal(disconnected.share, false);
+  assert.equal(disconnected.hasSavedApproval, true);
+  const revoked = setShare(false, disconnected.shareTarget);
+  assert.equal(revoked.share, false);
+  assert.equal(revoked.hasSavedApproval, false);
+  assert.equal(settings.systemShareTarget, null, 'revocation clears approval while no Hub is configured');
+  hub.url = previousUrl;
+  assert.equal((await prefs()).share, false, 'reconnecting does not resume revoked sharing');
 });

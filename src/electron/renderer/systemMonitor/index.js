@@ -10,7 +10,7 @@
    * @typedef {import('./charts').SystemEl} SystemEl
    * @typedef {Parameters<typeof import('../liveRateCard').describe>[0]} LiveRateOptions
    * @typedef {NonNullable<LiveRateOptions['sample']>} LiveRateSample
-   * @typedef {{share?:boolean, connected?:boolean, shareTarget?:string|null}} Prefs
+   * @typedef {{share?:boolean, connected?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean}} Prefs
    * A device from the Dashboard's device list, with its live AI activity.
    * @typedef {{deviceId:string, name?:string, deviceKind?:string, platformLabel?:string, isLocal?:boolean,
    *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number}} Machine
@@ -719,7 +719,7 @@
         }
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
-        prefs={share:next.share,connected:next.connected,shareTarget:next.shareTarget};
+        prefs={share:next.share,connected:next.connected,shareTarget:next.shareTarget,hasSavedApproval:next.hasSavedApproval};
         for (const row of next.history) record(row);
         if (next.local) record(next.local);
         for (const row of next.remote) record(row);
@@ -731,25 +731,38 @@
     finally { busy=false; timer=setTimeout(refresh,1000); }
   }
   const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
+  const revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));
   /** @type {string|null} */
   let displayedShareTarget = null;
+  let savingShare = false;
   /** @param {Prefs} p */
   function syncControls(p) {
     if (!shareControl) return;
     displayedShareTarget = p.shareTarget ?? null;
     shareControl.checked = Boolean(p.share);
-    shareControl.disabled = !p.connected || displayedShareTarget===null;
+    shareControl.disabled = savingShare || !p.connected || displayedShareTarget===null;
+    if (revokeShare) {
+      revokeShare.parentElement?.classList.toggle('hidden',!p.hasSavedApproval || Boolean(p.share));
+      revokeShare.disabled = savingShare;
+    }
   }
-  if (shareControl) {
-    shareControl.addEventListener('change',async()=>{
-      shareControl.disabled = true;
-      try {
-        const saved = await api.systemSetShare(shareControl.checked,displayedShareTarget);
-        if (saved) prefs=saved;
-      } catch { /* Restore the last persisted state below. */ }
+  /** @param {boolean} value */
+  async function saveShare(value) {
+    if (savingShare) return;
+    savingShare=true;
+    if (shareControl) shareControl.disabled=true;
+    if (revokeShare) revokeShare.disabled=true;
+    try {
+      const saved = await api.systemSetShare(value,displayedShareTarget);
+      if (saved) prefs=saved;
+    } catch { /* Restore the last persisted state below. */ }
+    finally {
+      savingShare=false;
       syncControls(prefs);
-    });
+    }
   }
+  if (shareControl) shareControl.addEventListener('change',()=>void saveShare(shareControl.checked));
+  revokeShare?.addEventListener('click',()=>void saveShare(false));
   /** @param {Prefs|null} p */
   function preferences(p) {
     prefs=p||{};
