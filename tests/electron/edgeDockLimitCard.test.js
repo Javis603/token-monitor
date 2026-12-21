@@ -2781,6 +2781,7 @@ for (const state of ['available', 'blocked by weekly quota', 'unavailable']) for
       { kind: 'session', label: 'Gemini 5-hour', usedPercent: 2 },
       { kind: 'weekly', label: 'Gemini weekly', usedPercent: 1 },
       { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: disabled ? null : 0, showMeter: !disabled,
+        resetsAt: blocked ? new Date(Date.now() + 4 * 3_600_000).toISOString() : undefined,
         resetDescription: disabled ? description : '' },
       { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100 - weeklyRemaining,
         resetsAt: new Date(Date.now() + 20 * 3_600_000).toISOString() }
@@ -2823,7 +2824,8 @@ for (const state of ['available', 'blocked by weekly quota', 'unavailable']) for
       assert.equal(Number(fill.style['--bar-scale']), percent / 100);
     }
   });
-  assert.equal(rows[2].find('limit-reset').textContent, state === 'unavailable' ? description : '');
+  if (blocked) assert.match(rows[2].find('limit-reset').textContent, /^Reset /);
+  else assert.equal(rows[2].find('limit-reset').textContent, state === 'unavailable' ? description : '');
   assert.match(rows[3].find('limit-reset').textContent, /^Reset /);
   assert.deepEqual(record, before, 'display ordering does not mutate the normalized quota record');
 });
