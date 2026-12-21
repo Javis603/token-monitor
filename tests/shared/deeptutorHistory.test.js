@@ -8,7 +8,7 @@ const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { installSourceEnvGuard } = require('../helpers/sourceEnv');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
-const { collectHistoryOnce, startCollector } = require('../../src/shared/collector');
+const { collectHistoryOnce, collectUsageOnce, startCollector } = require('../../src/shared/collector');
 const { retainLiveDailyHistory, readDailyHistoryArchive } = require('../../src/shared/dailyHistoryArchive');
 
 installSourceEnvGuard(test);
@@ -65,6 +65,38 @@ function ledgerWatchFixture(t) {
   };
   return { start, change, home, database, wal, archivePath, timeZone, claudeDir };
 }
+
+for (const paired of [false, true]) test(`restart respects the last live scan's ledger coverage (paired=${paired})`, async t => {
+  const { archivePath, timeZone, database, home } = ledgerWatchFixture(t);
+  const todayKey = '2026-01-04';
+  const options = {
+    clients: [reported, estimated, 'claude'].join(','), todayKey, timeZone, homeDir: home,
+    env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: database },
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: archivePath }
+  };
+  const graph = clients => ({ contributions: [{ date: todayKey, clients }] });
+  // A confirmed correction can shrink the entire live day.
+  await collectHistoryOnce({
+    ...options, runGraph: async () => graph([{ client: estimated, modelId: 'old', tokens: { input: paired ? 40 : 10 } }])
+  });
+  await collectUsageOnce({
+    ...options, clients: paired ? options.clients : 'deeptutor,claude',
+    historyEnabled: true, includeHistory: false, wslScanEnabled: false, projectsEnabled: false,
+    now: new Date('2026-01-04T12:00:00'), allTimeSince: '2024-01-01',
+    runTokscale: async () => ({ entries: [
+      { client: reported, modelId: 'fixture', input: 8 }, { client: 'claude', modelId: 'shared', input: 25 }
+    ] })
+  });
+  const result = await collectHistoryOnce({
+    ...options, deepTutorHistory: {}, runGraph: async () => ({
+      ...graph([{ client: 'claude', modelId: 'shared', tokens: { input: 26 } }]),
+      deepTutorReadStatus: 'unavailable'
+    })
+  });
+  assert.equal(result.daily[0].tokens, paired ? 34 : 44);
+  assert.equal(result.daily[0].perClient[estimated]?.tokens || 0, paired ? 0 : 10);
+  assert.equal(result.daily[0].perClient[reported].tokens, 8);
+});
 
 test('a successful empty DeepTutor period scan clears the live ledger between graphs', async t => {
   const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);

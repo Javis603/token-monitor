@@ -1801,6 +1801,9 @@ async function collectUsageOnce(options) {
   // Between graph scans a successful Today read can itself confirm an empty
   // ledger. An unrelated targeted refresh only reuses the old partitions.
   const scannedLedger = DEEPTUTOR_CLIENTS.filter(client => scannedTodayClients.has(client));
+  const deepTutorPairRead = scannedLedger.length === DEEPTUTOR_CLIENTS.length && !deepTutorReadStatus
+    && !periodHasUsage(todayPartitions?.[UNATTRIBUTED_USAGE_CLIENT])
+    && scannedLedger.every(id => todayPartitions?.[id]);
   /** @type {import('./providers/deeptutor/history').DeepTutorArchiveOptions['clearDeepTutorClients']} */
   const clearDeepTutorClients = !options.includeHistory && !options.historyBaseline && !deepTutorReadStatus
     && scannedLedger.length && !periodHasUsage(todayPartitions?.[UNATTRIBUTED_USAGE_CLIENT])
@@ -1829,6 +1832,7 @@ async function collectUsageOnce(options) {
         onDeepTutorSourceChanged() { deepTutorSourceChanged = true; },
         preserveDeepTutor: preserveDeepTutor || Boolean(deepTutorReadStatus),
         clearDeepTutorClients,
+        deepTutorPairRead,
         timeZone: periodWindows.timeZone,
         todayKey: periodWindows.today.key,
         pricingRevision: options.pricingRevision,
@@ -2071,6 +2075,7 @@ async function collectUsageOnce(options) {
     if (deepTutorReadStatus) computedAnchor.deepTutorReadStatus = deepTutorReadStatus;
     if (preserveDeepTutor) computedAnchor.preserveDeepTutor = true;
     if (clearDeepTutorClients) computedAnchor.clearDeepTutorClients = clearDeepTutorClients;
+    if (deepTutorPairRead) computedAnchor.deepTutorPairRead = true;
     options.onAnchorComputed(computedAnchor);
   }
   // After history, so `lastActivityDay` can come from the daily buckets this
@@ -3457,6 +3462,7 @@ function startCollector(options) {
             deepTutorSource: tickDeepTutorSource,
             preserveDeepTutor: Boolean(captured?.deepTutorReadStatus || captured?.preserveDeepTutor),
             clearDeepTutorClients: captured?.clearDeepTutorClients,
+            deepTutorPairRead: captured?.deepTutorPairRead,
             timeZone: summary.periodWindows.timeZone,
             todayKey: visibleDateKey,
             pricingRevision: tickPricingRevision,

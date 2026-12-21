@@ -201,6 +201,7 @@ function normalizeDay(value, fallbackDate = '') {
       ? { clientIdentityGeneration: num(value.clientIdentityGeneration) }
       : {}),
     observations,
+    ...(value?.deepTutorPairRead === true ? { deepTutorPairRead: true } : {}),
     ...(componentSummary ? { componentSummary } : {})
   };
 }
@@ -254,7 +255,9 @@ function selectLedgerSource(archive, source) {
         const remaining = reconcileDeepTutorDay(day, {}, DEEPTUTOR_CLIENTS);
         if (Object.keys(remaining.observations).length) {
           scope[key][date] = remaining;
-          saved.push({ zone, key, day: withLedgerClientTotals({ date, observations }, day.componentSummary) });
+          saved.push({ zone, key, day: withLedgerClientTotals({
+            date, observations, ...(day.deepTutorPairRead ? { deepTutorPairRead: true } : {})
+          }, day.componentSummary) });
         } else {
           delete scope[key][date];
           saved.push({ zone, key, day });
@@ -275,6 +278,7 @@ function selectLedgerSource(archive, source) {
     days[restored.date] = current
       ? reconcileDeepTutorDay(current, retainedLedgerObservations(restored), DEEPTUTOR_CLIENTS, restored.componentSummary)
       : restored;
+    if (restored.deepTutorPairRead) days[restored.date].deepTutorPairRead = true;
   }
   delete ledgers[source];
   if (Object.keys(ledgers).length) archive.deepTutorLedgers = ledgers;
@@ -497,7 +501,7 @@ function replaceLiveClient(liveDay, client, previous, incoming) {
 
 // A ledger can share several models with another client. Its saved client
 // counters remain exact even when only the model allocation is unknown.
-function withLedgerClientTotals(day, ledgerSummary) {
+function withLedgerClientTotals(day, ledgerSummary, clients = DEEPTUTOR_CLIENTS) {
   if (!ledgerSummary || !Object.values(day.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) return day;
   const fields = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens'];
   const add = (total, row) => Object.fromEntries(fields.map(field => [field, num(total?.[field]) + num(row[field])]));
@@ -505,7 +509,7 @@ function withLedgerClientTotals(day, ledgerSummary) {
   const perModel = Object.create(null);
   for (const row of Object.values(day.observations)) {
     const { client, modelId } = row;
-    const source = DEEPTUTOR_CLIENTS.includes(client) ? ledgerSummary : day.componentSummary;
+    const source = clients.includes(client) ? ledgerSummary : day.componentSummary;
     perClient[client] = source
       ? { unclassifiedTokens: 0, ...source.perClient[client] }
       : add(perClient[client], row);
@@ -529,7 +533,12 @@ function reconcileDeepTutorDay(day, scanned, clients, ledgerSummary = undefined)
     if (!previous.length && !incoming.length) continue;
     day = replaceLiveClient(day, client, previous, incoming);
   }
-  return withLedgerClientTotals(day, ledgerSummary);
+  // Replacing one side invalidates any older evidence of a paired read.
+  if (day.deepTutorPairRead) {
+    day = { ...day };
+    delete day.deepTutorPairRead;
+  }
+  return withLedgerClientTotals(day, ledgerSummary, clients);
 }
 
 /** @param {import('./providers/deeptutor/history').DeepTutorArchiveOptions['clearDeepTutorClients']} clients */
@@ -621,13 +630,16 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     // is not evidence that the archived ledger was cleared.
     const retained = options.preserveDeepTutor && archive.liveDays?.[date];
     const ledgerRows = retained && retainedLedgerObservations(retained);
-    if (ledgerRows && Object.keys(ledgerRows).length) {
-      next = reconcileDeepTutorDay(next, ledgerRows, DEEPTUTOR_CLIENTS, retained.componentSummary);
-    } else if (previous.componentSummary
+    if (previous.componentSummary
       && !Object.values(incoming.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) {
-      // A second graph can start from the retained day rather than liveDays.
-      // Carry forward only its untouched ledger counters. Recompute the rest.
       next = withLedgerClientTotals(next, previous.componentSummary);
+    }
+    if (ledgerRows && Object.keys(ledgerRows).length) {
+      // Only a paired read proves the other partition was empty after a
+      // promotion. A partial or legacy snapshot covers just its own rows.
+      const covered = retained.deepTutorPairRead ? DEEPTUTOR_CLIENTS
+        : [...new Set(Object.values(ledgerRows).map(row => row.client))];
+      next = reconcileDeepTutorDay(next, ledgerRows, covered, retained.componentSummary);
     }
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;
@@ -641,6 +653,7 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
       archive.liveDays ||= {};
       const base = liveDay || { date, activeTimeMs: 0, clientIdentityGeneration: CLIENT_IDENTITY_GENERATION, observations: {} };
       liveDay = archive.liveDays[date] = reconcileDeepTutorDay(base, incoming.observations, ledgerClients);
+      if (DEEPTUTOR_CLIENTS.every(id => ledgerClients.includes(id))) liveDay.deepTutorPairRead = true;
     }
     if (liveDay && reconciledQoder) {
       liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, incoming.observations);
@@ -894,6 +907,16 @@ function retainedLedgerObservations(day) {
   return retained;
 }
 
+// A paired correction can shrink the ledger. Compare other clients' live
+// maxima only after putting the same confirmed ledger on both sides.
+function withPairedLedger(previous, incoming) {
+  if (!previous || !incoming.deepTutorPairRead || isDeepStrictEqual(previous, incoming)) return previous;
+  const rows = retainedLedgerObservations(incoming);
+  if (!Object.keys(rows).length) return previous;
+  const corrected = reconcileDeepTutorDay(previous, rows, DEEPTUTOR_CLIENTS, incoming.componentSummary);
+  return { ...corrected, deepTutorPairRead: true };
+}
+
 // The live-day half of captureLiveDailyHistory, without the archive read or
 // normalization. A watch tick that may not write only needs the in-memory live
 // maximum; keeping this pure lets that path avoid a synchronous read, parse and
@@ -914,7 +937,11 @@ function captureLiveDay(previous, period, options = {}) {
     incoming = normalizeDay(incoming, date);
     if (!incoming) return previous || null;
   }
+  if (options.preserveDeepTutor ? previous?.deepTutorPairRead : options.deepTutorPairRead) {
+    incoming.deepTutorPairRead = true;
+  }
   if (!previous) return incoming;
+  if (!options.preserveDeepTutor) previous = withPairedLedger(previous, incoming);
   const equalUsage = dayTokens(incoming) === dayTokens(previous);
   // Revision provenance comes from the retained rows, not a missing model key.
   // Equal totals can also be reattributed by a parser correction independently
@@ -1195,9 +1222,10 @@ function mergeLiveDaysIntoArchive(existingArchive, liveDays, ledgerSource = '') 
   const archive = normalizeDailyHistoryArchive(existingArchive, true, ledgerSource);
   const incoming = normalizeDailyHistoryArchive({ liveDays }).liveDays || {};
   for (const [date, liveDay] of Object.entries(incoming)) {
-    const previous = archive.liveDays?.[date];
-    if (!previous || liveDayIsGreater(liveDay, previous)) {
-      archive.liveDays = { ...(archive.liveDays || {}), [date]: liveDay };
+    const previous = withPairedLedger(archive.liveDays?.[date], liveDay);
+    const selected = !previous || liveDayIsGreater(liveDay, previous) ? liveDay : previous;
+    if (selected !== archive.liveDays?.[date]) {
+      archive.liveDays = { ...(archive.liveDays || {}), [date]: selected };
     }
   }
   return archive;

@@ -1672,7 +1672,7 @@ test('a degraded graph replaces older ledger identities with retained live rows 
       clientModels: { claude: { shared: 25 }, deeptutor: { shared: liveTokens } },
       models: { shared: 25 + liveTokens }
     };
-    saved = captureLiveDailyHistory(saved, period, { todayKey });
+    saved = captureLiveDailyHistory(saved, period, { todayKey, deepTutorPairRead: liveTokens > 0 });
     for (const fresh of [26, 28]) {
       saved = captureDailyHistoryArchive(saved, graph(todayKey, [client('claude', 'shared', fresh, 0, 1)]), options);
       const [day] = historyFrom(graphFromDailyHistoryArchive([], saved, options)).daily;
@@ -1680,6 +1680,31 @@ test('a degraded graph replaces older ledger identities with retained live rows 
       assert.equal(day.perClient.claude.tokens, fresh);
       assert.equal(day.perClient.deeptutor?.tokens || 0, liveTokens);
       assert.equal(day.perClient['deeptutor-estimated']?.tokens || 0, liveTokens ? 0 : 10);
+    }
+  }
+});
+
+test('a single-partition live read preserves the unobserved ledger and its components', () => {
+  const todayKey = '2026-07-18';
+  for (const [live, other] of [['deeptutor', 'deeptutor-estimated'], ['deeptutor-estimated', 'deeptutor']]) {
+    const kept = client(other, 'old', 7, 0, 1);
+    kept.tokens.output = 3;
+    let saved = captureDailyHistoryArchive({}, graph(todayKey, [kept, client(live, 'superseded', 6, 0, 1)]), { todayKey });
+    saved = captureLiveDailyHistory(saved, {
+      totalTokens: 30, clients: { [live]: 30 }, clientModels: { [live]: { shared: 30 } },
+      models: { shared: 30 }, clientOutputs: { [live]: 4 }, outputTokens: 4, modelOutputs: { shared: 4 },
+      capabilities: { tokenComponents: true }
+    }, { todayKey });
+    for (const fresh of [26, 28]) {
+      saved = captureDailyHistoryArchive(saved, graph(todayKey, [client('claude', 'shared', fresh, 0, 1)]),
+        { todayKey, preserveDeepTutor: true });
+      const [day] = historyFrom(graphFromDailyHistoryArchive([], saved, { todayKey })).daily;
+      assert.equal(day.tokens, fresh + 40);
+      assert.equal(day.perClient[other].tokens, 10);
+      assert.equal(day.perClient[other].outputTokens, 3);
+      assert.equal(day.perClient[live].tokens, 30);
+      assert.equal(day.perClient[live].outputTokens, 4);
+      assert.equal(day.outputTokens, 7);
     }
   }
 });
