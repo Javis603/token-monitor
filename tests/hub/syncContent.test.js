@@ -96,7 +96,7 @@ async function readDevice(client) {
   return (await (await client.send('/api/devices')).json()).devices[0];
 }
 
-test('secretless Node Hub hides Antigravity CLI email on every snapshot without losing account quota', async t => {
+test('loopback Node Hub preserves CLI account identity for quota history without a secret', async t => {
   const client = await fixture(t, 'Node', false, '');
   const reading = { provider: 'antigravity', source: 'cli', accountKey: 'fixture-google-account',
     accountEmail: 'fixture@example.test', status: 'ok', updatedAt: new Date().toISOString(),
@@ -112,10 +112,10 @@ test('secretless Node Hub hides Antigravity CLI email on every snapshot without 
     snapshots.push(await result.json());
   }
   for (const snapshot of snapshots) {
-    assert.doesNotMatch(JSON.stringify(snapshot), /fixture@example\.test/);
     for (const record of [...snapshot.devices, ...(snapshot.limits ? [snapshot] : [])]) {
       const [row] = record.limits.providers;
       assert.equal(row.accountKey, reading.accountKey);
+      assert.equal(row.accountEmail, reading.accountEmail);
       assert.equal(row.windows[0].usedPercent, 25);
     }
   }
@@ -150,7 +150,7 @@ for (const runtime of ['Node', 'Worker']) {
     assert.equal(projected.accountEmail, identified.accountEmail);
     assert.equal(projected.planLabel, 'Google AI Pro');
     assert.equal((await readDevice(client)).limits.providers[0].planLabel, 'Google AI Pro');
-    if (runtime === 'Worker') assert.doesNotMatch(JSON.stringify(await (await client.send('/api/public/stats', 'GET', undefined, false)).json()), /Google AI Pro|syncSettingsRevisions/);
+    if (runtime === 'Worker') assert.doesNotMatch(JSON.stringify(await (await client.send('/api/public/stats', 'GET', undefined, false)).json()), /Google AI Pro|syncSettingsRevisions|fixture@example\.com|fixture-google-account/);
     await client.restart(false);
     assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
     const cleared = { antigravity: { ...value.antigravity, planLabels: {

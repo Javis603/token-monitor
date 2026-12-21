@@ -169,7 +169,7 @@ In Edge Dock settings, the Antigravity quota picker can follow a whole model gro
 
 ### Identity and aggregation
 
-Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. Identified CLI and RPC readings use the same key. Returning to an account resumes its quota history. When sync is enabled, identified readings include the email on the authenticated Hub path. A Node Hub without a shared secret omits the CLI email from its responses while retaining the account key and quota. Earlier anonymous history remains separate.
+Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. Identified CLI and RPC readings use the same key. Returning to an account resumes its quota history. Synced readings retain the email even on a [loopback Node Hub without a secret](../API.md#authentication), so changing the Hub authentication setting does not split account history. Earlier anonymous history remains separate.
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
 

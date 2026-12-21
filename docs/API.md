@@ -6,7 +6,7 @@ The hub exposes a small JSON HTTP API.
 
 Authentication requirements differ between the Node hub and the Cloudflare Worker. `/api/health` is always unauthenticated, and the Worker can also serve `GET /api/public/stats` without a secret when `PUBLIC_STATS_ENABLED=1` (see [the Worker README](../worker/README.md)); every other data endpoint requires the shared secret when the runtime has one configured.
 
-A Node hub with no secret configured (neither `TOKEN_MONITOR_SECRET` nor the `secret` CLI argument) authorizes every request but binds to loopback only, so it is not reachable from other devices. A Worker without a secret refuses every other data route with `503`.
+A Node hub with no secret configured (neither `TOKEN_MONITOR_SECRET` nor the `secret` CLI argument) authorizes every request but binds to loopback only, so it is not directly reachable from other devices. Local processes that can reach the listener can read synced account data, including email addresses, without authentication. Set a shared secret to require authentication on that listener. A Worker without a secret refuses every other data route with `503`.
 
 Prefer a header (first-party clients already do this):
 

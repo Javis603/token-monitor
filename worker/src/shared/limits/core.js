@@ -833,11 +833,9 @@ function publicLimits(limits) {
   };
 }
 
-// Sync to the authenticated hub carries the full account identity (key, email,
-// display name, legacy label, and explicit plan label) so other devices can show
-// which managed account each limit belongs to. Hub ingest is Secret-protected;
-// the PUBLIC surface is still scrubbed by publicLimits() above, which drops all
-// account and plan labels together with the account identifiers.
+// Sync keeps account identity for display and history, including on a loopback
+// Node Hub without a secret. The Worker's public route uses publicLimits() to
+// strip account identifiers and labels.
 function syncLimits(limits) {
   const normalized = normalizeLimitsSummary(limits);
   return {
@@ -853,24 +851,19 @@ function syncLimits(limits) {
 function projectLimitPlanLabels(snapshot, presentation, cliDeviceKey) {
   const labels = presentation?.antigravity?.planLabels;
   if (!snapshot || !labels) return snapshot;
-  return mapLimitRows(snapshot, (row, record) => {
-    if (!supportsManualPlanLabel(row)) return row;
-    // A device's existing manual label remains a presentation preference.
-    // Keep it out of identity aliases so it cannot adopt anonymous history.
-    const key = Object.hasOwn(labels, row.accountKey) ? row.accountKey
-      : row.source === 'cli' && row.accountEmail ? cliDeviceKey?.(row.sourceDeviceId || record.deviceId) : null;
-    if (!key || !Object.hasOwn(labels, key)) return row;
-    const planLabel = labels[key];
-    return planLabel === row.planLabel ? row : { ...row, planLabel };
-  });
-}
-
-// Apply the same projection to aggregate and per-device readings without mutating stored rows.
-function mapLimitRows(snapshot, transform) {
   const project = record => {
     const providers = record?.limits?.providers;
     if (!Array.isArray(providers)) return record;
-    const rows = providers.map(row => transform(row, record));
+    const rows = providers.map(row => {
+      if (!supportsManualPlanLabel(row)) return row;
+      // A device's existing manual label remains a presentation preference.
+      // Keep it out of identity aliases so it cannot adopt anonymous history.
+      const key = Object.hasOwn(labels, row.accountKey) ? row.accountKey
+        : row.source === 'cli' && row.accountEmail ? cliDeviceKey?.(row.sourceDeviceId || record.deviceId) : null;
+      if (!key || !Object.hasOwn(labels, key)) return row;
+      const planLabel = labels[key];
+      return planLabel === row.planLabel ? row : { ...row, planLabel };
+    });
     return rows.some((row, index) => row !== providers[index])
       ? { ...record, limits: { ...record.limits, providers: rows } } : record;
   };
@@ -884,7 +877,6 @@ module.exports = {
   DEFAULT_LIMITS_REFRESH_MS,
   aggregateLimits,
   isProviderStale,
-  mapLimitRows,
   mergeCodexTransientWindows,
   normalizeAccountDisplayName,
   normalizeLimitProvider,
