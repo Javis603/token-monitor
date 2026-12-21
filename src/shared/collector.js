@@ -971,15 +971,9 @@ async function collectHistoryOnce(options) {
   // Keep a collector-local copy of just the ledger rows for installations
   // without writable history. Never replay these rows into the shared archive.
   const ledgerHistory = options.deepTutorHistory;
-  const parseHistoryGraph = graph => {
-    const parsed = parseGraphResult(graph);
-    if (!ledgerDegraded || !ledgerHistory?.days?.length) return parsed;
-    const saved = new Set(parsed.contributions.filter(day =>
-      deepTutorClients.some(id => day.perClient[id])).map(day => day.date));
-    const missing = ledgerHistory.days.filter(day => (!baseline || day.date === todayKey) && !saved.has(day.date));
-    if (missing.length) parsed.contributions = mergeDailyMaps([{ daily: parsed.contributions }, { daily: missing }]);
-    return parsed;
-  };
+  const hadLiveLedger = ledgerHistory?.clearedLiveDate === todayKey
+    || ledgerHistory?.contributions?.some(day => day.date === todayKey);
+  let retainedLedger = null;
   if (clients) {
     try {
       const graphJson = await runGraph({
@@ -998,6 +992,7 @@ async function collectHistoryOnce(options) {
         // Do not promote a stale partition or block unrelated clients. A
         // whole-day breakdown no longer describes the filtered client rows.
         ledgerDegraded = true;
+        if (ledgerHistory?.contributions) retainedLedger = scopeGraph(ledgerHistory);
         const contributions = scopedGraph.contributions.flatMap(day => {
           if (!Array.isArray(day?.clients)) return [];
           const clients = day.clients.filter(row => row && !DEEPTUTOR_CLIENTS.includes(normalizeTokscaleClientName(row.client)));
@@ -1012,13 +1007,18 @@ async function collectHistoryOnce(options) {
           const clients = day.clients.filter(row => deepTutorClients.includes(normalizeTokscaleClientName(row?.client)));
           return clients.length ? [{ date: day.date, clients }] : [];
         });
-        const days = parseGraphResult({ contributions }).contributions;
-        ledgerHistory.days = baseline
-          ? [...(ledgerHistory.days || []).filter(day => day.date !== todayKey), ...days]
-          : days;
+        delete ledgerHistory.clearedLiveDate;
+        ledgerHistory.contributions = baseline
+          ? [...(ledgerHistory.contributions || []).filter(day => day.date !== todayKey), ...contributions]
+          : contributions;
       }
       rawGraphs.push(scopedGraph);
-      liveGraph = parseHistoryGraph(scopedGraph);
+      liveGraph = parseGraphResult(scopedGraph);
+      if (retainedLedger) {
+        liveGraph.contributions = mergeDailyMaps([
+          { daily: liveGraph.contributions }, { daily: parseGraphResult(retainedLedger).contributions }
+        ]);
+      }
       liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
     } catch (error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
@@ -1072,6 +1072,11 @@ async function collectHistoryOnce(options) {
     return result;
   };
   const finishHistory = (history, graph) => {
+    // Omitting History keeps the device's old snapshot. Publish an explicit
+    // empty result when the live ledger was its last remaining source.
+    if (!history && !baseline && !failureCode && !ledgerDegraded && deepTutorClients.length && hadLiveLedger) {
+      history = normalizeHistory(graph, { capDays, todayKey });
+    }
     const result = withLocalHistory(history, graph);
     if (ledgerDegraded && result) result.summary.activeDaysComplete = false;
     reportStatus(failureCode === null);
@@ -1094,10 +1099,11 @@ async function collectHistoryOnce(options) {
         // day supersedes both client partitions just as a full scan does.
         reconcileDeepTutorClients: !failureCode && !ledgerDegraded ? deepTutorClients : [],
         preserveDeepTutor: ledgerDegraded,
+        retainedDeepTutor: retainedLedger && { graph: retainedLedger, clients: deepTutorClients },
         onReconciledLiveDays: options.onReconciledLiveDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
-      const parsed = parseHistoryGraph(scopeGraph(retainedGraph));
+      const parsed = parseGraphResult(scopeGraph(retainedGraph));
       const history = normalizeHistory(parsed, { capDays, todayKey });
       if (failureCode) history.summary.activeDaysComplete = false;
       const result = history.daily.length || history.monthly.length ? history : null;
@@ -1278,14 +1284,9 @@ async function collectUsageOnce(options) {
     assertCollectionCalendar();
     observeLedgerRead(graph);
     // Graph runs after the period scan and may see a newer SQLite commit.
-    // Its ledger rows must survive the deferred capture of an older Today.
-    if (Array.isArray(graph?.contributions) && graph.contributions.some(day =>
-      day?.date === periodWindows.today.key && Array.isArray(day.clients)
-      && day.clients.some(row => {
-        const client = normalizeTokscaleClientName(row?.client);
-        return DEEPTUTOR_CLIENTS.includes(client) && trackedClientSet.has(client);
-      })
-    )) preserveDeepTutor = true;
+    // Even an empty ledger must survive the deferred capture of an older Today.
+    if (Array.isArray(graph?.contributions) && !graph.deepTutorReadStatus
+      && DEEPTUTOR_CLIENTS.some(client => trackedClientSet.has(client))) preserveDeepTutor = true;
     return graph;
   };
   const collectWsl = options.collectWslUsage || collectWslUsageImpl;
@@ -1345,6 +1346,7 @@ async function collectUsageOnce(options) {
   let retainedAntigravityTurns;
   let dailyHistoryLiveDays = options.dailyHistoryLiveDays;
   let todayPartitions = null;
+  let scannedTodayClients = trackedClientSet;
   let scannedAntigravityToday;
   const anchor = options.todayOnlyAnchor;
   const anchorUsed = Boolean(
@@ -1483,6 +1485,7 @@ async function collectUsageOnce(options) {
           if (trackedClientSet.has(id) && anchor.todayPartitions[id]) freshPartitions[id] = anchor.todayPartitions[id];
         }
       }
+      if (useTargetedPartitions) scannedTodayClients = targetClientSet;
       todayPartitions = useTargetedPartitions
         ? replaceTodayPartitions(anchor.todayPartitions, freshPartitions, targetClients)
         : completeTodayPartitions(freshPartitions, normalizedClients);
@@ -1733,6 +1736,20 @@ async function collectUsageOnce(options) {
   allTime = mergeNormalizedPeriods(windowsPeriods.allTime, wslBundle.allTime);
   throwIfAborted(options.signal);
 
+  // Between graph scans a successful Today read can itself confirm an empty
+  // ledger. An unrelated targeted refresh only reuses the old partitions.
+  const scannedLedger = DEEPTUTOR_CLIENTS.filter(client => scannedTodayClients.has(client));
+  const clearDeepTutorClients = !options.includeHistory && !options.historyBaseline && !deepTutorReadStatus
+    && scannedLedger.length && !periodHasUsage(todayPartitions?.[UNATTRIBUTED_USAGE_CLIENT])
+    && scannedLedger.every(client => todayPartitions?.[client] && !periodHasUsage(todayPartitions[client]))
+    ? scannedLedger : undefined;
+  if (clearDeepTutorClients && options.deepTutorHistory?.contributions?.some(day => day.date === todayKey)) {
+    // The next graph must still replace the published History after a
+    // period-only tick has cleared the live rows.
+    options.deepTutorHistory.clearedLiveDate = todayKey;
+    options.deepTutorHistory.contributions = options.deepTutorHistory.contributions.filter(day => day.date !== todayKey);
+  }
+
   // The renderer intentionally uses the live today period while a day is in
   // progress. Callers that do not defer capture persist the largest complete
   // live snapshot here; startCollector defers it until after transformUsage so
@@ -1747,6 +1764,7 @@ async function collectUsageOnce(options) {
         ...(options.dailyHistoryArchiveOptions || {}),
         liveDays: dailyHistoryLiveDays,
         preserveDeepTutor: preserveDeepTutor || Boolean(deepTutorReadStatus),
+        clearDeepTutorClients,
         timeZone: periodWindows.timeZone,
         todayKey: periodWindows.today.key,
         pricingRevision: options.pricingRevision,
@@ -1985,6 +2003,7 @@ async function collectUsageOnce(options) {
   if (computedAnchor) {
     if (deepTutorReadStatus) computedAnchor.deepTutorReadStatus = deepTutorReadStatus;
     if (preserveDeepTutor) computedAnchor.preserveDeepTutor = true;
+    if (clearDeepTutorClients) computedAnchor.clearDeepTutorClients = clearDeepTutorClients;
     options.onAnchorComputed(computedAnchor);
   }
   // After history, so `lastActivityDay` can come from the daily buckets this
@@ -3344,6 +3363,7 @@ function startCollector(options) {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,
             preserveDeepTutor: Boolean(captured?.deepTutorReadStatus || captured?.preserveDeepTutor),
+            clearDeepTutorClients: captured?.clearDeepTutorClients,
             timeZone: summary.periodWindows.timeZone,
             todayKey: visibleDateKey,
             pricingRevision: tickPricingRevision,

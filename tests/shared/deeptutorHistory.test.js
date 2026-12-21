@@ -66,6 +66,94 @@ function ledgerWatchFixture(t) {
   return { start, change, home, database, wal, archivePath, timeZone, claudeDir };
 }
 
+test('a successful empty DeepTutor period scan clears the live ledger between graphs', async t => {
+  const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);
+  const date = '2026-01-04';
+  let empty = false;
+  let latest;
+  let graphs = 0;
+  const runtime = await start({
+    clients: reported,
+    async runTokscale() { return { entries: empty ? [] : [{ client: reported, model: 'fixture', input: 8 }] }; },
+    async runGraph() {
+      graphs += 1;
+      return { contributions: empty ? [] : [{ date, clients: [{ client: reported, modelId: 'fixture', tokens: { input: 8 } }] }] };
+    },
+    onUpdate(summary) { if (summary.history) latest = summary.history; }
+  });
+  assert.equal(latest.daily[0].tokens, 8);
+  empty = true;
+  await runtime.tick();
+  assert.equal(graphs, 1);
+  const scope = readDailyHistoryArchive({ path: archivePath }).calendars[timeZone];
+  assert.equal(scope.liveDays?.[date], undefined);
+  assert.equal(scope.days[date], undefined);
+  await change(wal);
+  assert.deepEqual(latest.daily, [], 'the next graph must also clear the published history');
+});
+
+test('a valid empty DeepTutor graph clears the live day even after a nonempty Today scan', async t => {
+  const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);
+  const date = '2026-01-04';
+  let empty = false;
+  let latest;
+  await start({
+    clients: [reported, estimated].join(','),
+    async runTokscale() { return { entries: [{ client: estimated, model: 'fixture', input: 10 }] }; },
+    async runGraph() {
+      return { contributions: empty ? [] : [
+        { date, clients: [{ client: reported, modelId: 'fixture', tokens: { input: 8 } }] }
+      ] };
+    },
+    onUpdate(summary) { if (summary.history) latest = summary.history; }
+  });
+  assert.equal(latest.daily[0].perClient[reported].tokens, 8);
+  empty = true;
+  await change(wal);
+  const scope = readDailyHistoryArchive({ path: archivePath }).calendars[timeZone];
+  assert.equal(scope.days[date], undefined);
+  assert.equal(scope.liveDays?.[date], undefined);
+  assert.deepEqual(latest.daily, [], 'an empty history replaces the previous device snapshot');
+});
+
+test('empty DeepTutor reads clear only selected live partitions and preserve closed dates', async t => {
+  const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);
+  const date = '2026-01-04';
+  const past = '2026-01-03';
+  const row = (client, input) => ({ client, modelId: 'shared', tokens: { input } });
+  const claude = row('claude', 5);
+  let state = 'initial';
+  let latest;
+  await start({
+    clients: [reported, 'claude'].join(','),
+    async runTokscale() {
+      return { entries: [{ client: 'claude', model: 'shared', input: 5 }],
+        ...(state === 'failed' ? { deepTutorReadStatus: 'unavailable' } : {}) };
+    },
+    async runGraph() {
+      const contributions = state === 'initial'
+        ? [{ date: past, clients: [row(reported, 7)] }, { date, clients: [row(reported, 8), claude] }]
+        : [{ date, clients: [claude] }];
+      return { contributions, ...(state === 'failed' ? { deepTutorReadStatus: 'unavailable' } : {}) };
+    },
+    onUpdate(summary) { if (summary.history) latest = summary.history; }
+  });
+  const check = expected => {
+    const scope = readDailyHistoryArchive({ path: archivePath }).calendars[timeZone];
+    for (const days of [scope.days, scope.liveDays]) {
+      assert.deepEqual(Object.fromEntries(Object.values(days[date].observations).map(row => [row.client, row.tokens])), expected);
+    }
+    assert.equal(latest.daily.find(day => day.date === past).perClient[reported].tokens, 7);
+    assert.equal(latest.daily.find(day => day.date === date).perClient[reported]?.tokens, expected[reported]);
+  };
+  state = 'failed';
+  await change(wal);
+  check({ [reported]: 8, claude: 5 });
+  state = 'empty';
+  await change(wal);
+  check({ claude: 5 });
+});
+
 test('switching DeepTutor ledgers in one directory replaces the watched DB and WAL', async t => {
   const { start, change, home, database, wal } = ledgerWatchFixture(t);
   const next = path.join(home, 'other.sqlite3');
@@ -265,6 +353,34 @@ test('a partial graph on startup combines valid rows with a live-only ledger day
   assert.equal(lastStatus.failureCode, 'history-graph-failed');
 });
 
+test('a live-only partial ledger keeps known components when a larger graph replaces the day', () => {
+  const {
+    captureLiveDailyHistory, captureDailyHistoryArchive, graphFromDailyHistoryArchive
+  } = require('../../src/shared/dailyHistoryArchive');
+  const { parseGraphResult } = require('../../src/shared/history');
+  const date = '2026-01-03';
+  const saved = captureLiveDailyHistory(null, {
+    totalTokens: 8, outputTokens: 2, cacheReadTokens: 1, cacheWriteTokens: 2, unclassifiedTokens: 1,
+    capabilities: { tokenComponents: false },
+    clients: { [reported]: 8 }, clientModels: { [reported]: { shared: 8 } },
+    clientOutputs: { [reported]: 2 }, clientUnclassifiedTokens: { [reported]: 1 },
+    clientCacheReads: { [reported]: 1 }, clientCacheWrites: { [reported]: 2 }
+  }, { todayKey: date });
+  const options = { todayKey: '2026-01-04', preserveDeepTutor: true };
+  const graph = { contributions: [{ date, clients: [
+    { client: 'claude', modelId: 'shared', tokens: { input: 9 } }
+  ] }] };
+  const archive = captureDailyHistoryArchive(saved, graph, options);
+  const [day] = parseGraphResult(graphFromDailyHistoryArchive(graph, archive, options)).contributions;
+  const ledger = day.perClient[reported];
+  assert.equal(ledger.outputTokens, 2);
+  assert.equal(ledger.cacheReadTokens, 1);
+  assert.equal(ledger.cacheWriteTokens, 2);
+  assert.equal(ledger.unclassifiedTokens, 1);
+  assert.equal(day.tokens, 17);
+  assert.equal(day.tokenComponentsAvailable, false);
+});
+
 test('a stale Today graph keeps unrelated rows, Cursor and the closed-day baseline', async () => {
   const today = '2026-01-04';
   const previous = '2026-01-03';
@@ -285,6 +401,45 @@ test('a stale Today graph keeps unrelated rows, Cursor and the closed-day baseli
   assert.equal(day.perModel.shared.tokens, 10);
   assert.equal(history.daily.find(item => item.date === previous).tokens, 8);
   assert.equal(history.summary.activeDaysComplete, false);
+});
+
+test('read-only History keeps local corrections ahead of older archived ledger rows', async t => {
+  const { start, change, wal, archivePath, timeZone } = ledgerWatchFixture(t);
+  const date = '2026-01-03';
+  const row = (client, input) => ({ client, modelId: 'shared', tokens: { input } });
+  await collectHistoryOnce({
+    clients: [estimated, reported, 'claude'].join(','), todayKey: '2026-01-04', timeZone,
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: archivePath },
+    runGraph: async () => ({ contributions: [
+      { date, clients: [row(estimated, 10), row('claude', 5)] },
+      { date: '2026-01-02', clients: [row(estimated, 17)] }
+    ] })
+  });
+  const original = fs.readFileSync(archivePath);
+  let status;
+  let history;
+  await start({
+    clients: [reported, estimated, 'claude'].join(','), dailyHistoryArchiveWriteEnabled: false,
+    async runTokscale() { return { entries: [] }; },
+    async runGraph() {
+      const ledger = status ? [row(estimated, 90)] : [row(reported, 8)];
+      return { deepTutorReadStatus: status, contributions: [
+        { date, clients: [...ledger, row('claude', status ? 9 : 5)] }
+      ] };
+    },
+    onUpdate(summary) { if (summary.history) history = summary.history; }
+  });
+  assert.equal(history.daily.find(day => day.date === date).perClient[reported].tokens, 8);
+  for (status of ['stale', 'unavailable']) {
+    await change(wal);
+    const day = history.daily.find(item => item.date === date);
+    assert.equal(day.perClient[estimated], undefined);
+    assert.equal(day.perClient[reported].tokens, 8);
+    assert.equal(day.perClient.claude.tokens, 9);
+    assert.equal(day.perModel.shared.tokens, 17);
+    assert.equal(history.daily.find(item => item.date === '2026-01-02').perClient[estimated].tokens, 17);
+    assert.deepEqual(fs.readFileSync(archivePath), original);
+  }
 });
 
 for (const archive of [true, false]) {
