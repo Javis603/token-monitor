@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const projectRoot = path.join(__dirname, '..', '..');
 const fontSettings = require('../../src/shared/fontSettings');
@@ -225,6 +226,26 @@ test('font settings wiring keeps renderer defaults concrete and technical monosp
   assert.match(styles, /font-family: var\(--mono-font, ui-monospace/);
 });
 
+
+test('Dashboard applies the text scale variable to its fixed-pixel typography', () => {
+  const dashboard = readProjectFile('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const dashboardStyles = readProjectFile('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
+  const properties = {};
+  const context = vm.createContext({
+    document: { documentElement: { style: { setProperty: (key, value) => { properties[key] = value; } } } },
+    fontSettingsApi: fontSettings
+  });
+  const start = dashboard.indexOf('function applyFontSettings(');
+  const end = dashboard.indexOf('function applyThemeColors(', start);
+  assert.ok(start >= 0 && end > start);
+  const applyFontSettings = new vm.Script(`${dashboard.slice(start, end)}\napplyFontSettings;`).runInNewContext(context);
+  applyFontSettings({ textSize: 'largest', interfaceFontFamily: '', displayFontFamily: '' });
+  assert.equal(properties['--ui-text-scale'], '1.2');
+  assert.match(dashboardStyles, /font-size:\s*calc\(11px \* var\(--ui-text-scale, 1\)\)/);
+  assert.match(dashboardStyles, /\.dash-hero-tokens\s*\{[^}]*font-size:\s*clamp\(30px, 3\.6vw, 46px\);/);
+  assert.match(dashboardStyles, /\.icon-button\s*\{[^}]*font-size:\s*14px;/);
+  assert.doesNotMatch(dashboardStyles, /font-size:\s*(?:8|9\.5|10|10\.5|11|11\.5|12|12\.5|13|13\.5|15|16|17|30)px;/);
+});
 
 test('text size defaults remain compact across missing and invalid saved preferences', () => {
   for (const value of [undefined, null, '', 1.2, {}, '__proto__', 'unknown']) {

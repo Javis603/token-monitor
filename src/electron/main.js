@@ -1725,6 +1725,7 @@ function setZoomFactor(value) {
   settings.zoomFactor = next;
   saveSettings();
   applyZoomFactor();
+  applyZoomFactor(dashboardWindow);
   if (notchController?.isRunning()) {
     const stats = edgeDockStats();
     const projectedAt = Date.now();
@@ -6967,10 +6968,10 @@ function createWindow(boundsOverride, options = {}) {
   if (settings?.trayMode) scheduleMainWindowHibernate(win);
 }
 
-function handleZoomShortcut(event, input) {
+function handleZoomShortcut(event, input, sourceWindow = mainWindow) {
   if (input.type !== 'keyDown') return;
   const key = input.key;
-  if (key === 'Escape' && mainWindow && !mainWindow.isDestroyed()
+  if (key === 'Escape' && sourceWindow === mainWindow && mainWindow && !mainWindow.isDestroyed()
     && !input.control && !input.meta && !input.alt && !input.shift && canUseFloatingBubble(settings)) {
     event.preventDefault();
     maybeCollapseFloatingBubble(mainWindow.getBounds());
@@ -7153,12 +7154,15 @@ function createDashboardWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      zoomFactor: clampZoom(settings.zoomFactor)
     }
   };
   const win = new BrowserWindow(windowOptions);
   dashboardWindow = win;
   dashboardWindowReady = false;
+  win.webContents.once('did-finish-load', () => applyZoomFactor(win));
+  win.webContents.on('before-input-event', (event, input) => handleZoomShortcut(event, input, win));
   updateDesktopLiveRate();
   applyWindowsChrome(win, { round: true });
   suppressLinuxSystemContextMenu(win);
@@ -7905,7 +7909,10 @@ app.whenReady().then(() => {
     if (settings.automaticAppUpdates && !previousAutomaticAppUpdates) {
       runAppUpdateCheck({ bypassCooldown: true }).catch(() => {});
     }
-    if (patch.zoomFactor !== undefined) applyZoomFactor();
+    if (patch.zoomFactor !== undefined) {
+      applyZoomFactor();
+      applyZoomFactor(dashboardWindow);
+    }
     const publication = planSettingsPublication(previousRuntimeSettings, settings, patch);
     if (publication.ratesTouched) {
       if (rateCache === null) rateCache = readRateCache();
@@ -7973,8 +7980,11 @@ app.whenReady().then(() => {
     const win = BrowserWindow.fromWebContents(event.sender);
     syncNativeMaterialVisibility(win, nativeMaterialOptions({ ...settings, ...patch }, win === dashboardWindow));
     if (win === mainWindow || win === dashboardWindow) previewDockAppearance(patch);
-    if (patch && patch.zoomFactor !== undefined && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.setZoomFactor(clampZoom(patch.zoomFactor));
+    if (patch && patch.zoomFactor !== undefined) {
+      const zoomFactor = clampZoom(patch.zoomFactor);
+      for (const target of [mainWindow, dashboardWindow]) {
+        if (target && !target.isDestroyed()) target.webContents.setZoomFactor(zoomFactor);
+      }
     }
     if (patch && patch.edgeDockCustomScale !== undefined && edgeDockController?.isRunning()) {
       edgeDockController.previewScale(patch.edgeDockCustomScale);
