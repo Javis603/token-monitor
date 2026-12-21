@@ -214,6 +214,29 @@
   function devices() {
     return [snapshot.local,...snapshot.remote];
   }
+  /** @param {HTMLElement} activity @param {NonNullable<Machine['liveSessions']>} active */
+  function sessionDisclosure(activity,active) {
+    const disclosure=el('div','sm-sessions');
+    const trigger=el('button','sm-session-trigger');
+    trigger.type='button';
+    const panel=el('div','sm-session-list');
+    panel.id='systemSessionPopover';
+    panel.setAttribute('popover','auto');
+    panel.setAttribute('role','dialog');
+    panel.setAttribute('aria-label',t('sessions'));
+    panel.tabIndex=-1;
+    panel.autofocus=true;
+    trigger.popoverTargetElement=panel;
+    trigger.setAttribute('aria-haspopup','dialog');
+    trigger.append(activity);
+    for (const session of active) {
+      const line=el('div','sm-session');
+      line.append(el('b','sm-process-text',session.tool || 'AI'),el('span','sm-process-text',session.project || '—'),el('span','sm-dim sm-process-text',session.model));
+      panel.append(line);
+    }
+    disclosure.append(trigger,panel);
+    return disclosure;
+  }
   function fleetSort() {
     const sort=el('div','sm-range sm-fleet-sort');
     for (const key of [...keys,'ai']) {
@@ -395,25 +418,14 @@
     if (row) name.append(el('small','sm-dim',id===snapshot.local.deviceId?t('local'):new Date(row.at).toLocaleTimeString()));
     const machine=machines.find(m=>m.deviceId===id) || (id===snapshot.local.deviceId && machines.find(m=>m.isLocal));
     if (machine && !machine.stale) {
-      const ai=el('div','sm-activity');
+      const ai=el('span','sm-activity');
       const active=machine.liveSessions || [];
       if (active[0]?.project) ai.append(el('span','sm-process-text',active[0].project));
       if (Number.isFinite(machine.activeSessionCount)) ai.append(el('span','',t('sessions')+' '+machine.activeSessionCount));
       const tokPerSec=machine.liveTokPerSec;
       if (tokPerSec!=null && Number.isFinite(tokPerSec)) ai.append(el('b','',Math.round(tokPerSec)+' tok/s'));
       if (active.length) {
-        const disclosure=el('details','sm-sessions');
-        const summary=el('summary','');
-        summary.append(ai);
-        const panel=el('div','sm-session-list');
-        for (const session of active) {
-          const line=el('div','sm-session');
-          line.append(el('b','sm-process-text',session.tool || 'AI'),el('span','sm-process-text',session.project || '—'),el('span','sm-dim sm-process-text',session.model));
-          panel.append(line);
-        }
-        disclosure.append(summary,panel);
-        disclosure.open=Boolean(pane.querySelector('.sm-sessions[open]'));
-        name.append(disclosure);
+        name.append(sessionDisclosure(ai,active));
       } else name.append(ai);
     }
     header.append(name);
@@ -433,7 +445,7 @@
       if (id!==snapshot.local.deviceId) body.append(focus(detail,row));
     }
     if (!id && snapshot.failed) header.insertBefore(el('small','sm-dim',t('syncError')),header.lastChild);
-    if (pane.querySelector(':active:is(button,input,summary)')) return;
+    if (pane.querySelector(':active:is(button,input)')) return;
     const localPanel=row && id===snapshot.local.deviceId;
     const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
       row?.deviceId, snapshot.failed]);
@@ -449,10 +461,18 @@
       if (!previous) { pane.replaceChildren(header,body); return; }
       const oldName = pane.querySelector('.sm-heading');
       if (oldName?.textContent!==name.textContent) {
-        // The session disclosure keeps keyboard focus across a new token rate.
-        const refocus = Boolean(oldName?.querySelector('summary:focus'));
-        oldName?.replaceWith(name);
-        if (refocus) name.querySelector('summary')?.focus();
+        const openSessions = oldName?.querySelector('.sm-session-list:popover-open');
+        const nextSessions = name.querySelector('.sm-session-list');
+        if (openSessions && nextSessions) {
+          // Keep the popover mounted so a new sample cannot dismiss it.
+          const activity = name.querySelector('.sm-activity');
+          if (activity) oldName?.querySelector('.sm-activity')?.replaceWith(activity);
+          if (openSessions.textContent!==nextSessions.textContent) openSessions.replaceChildren(...nextSessions.childNodes);
+        } else {
+          const refocus = Boolean(oldName?.querySelector('.sm-session-trigger:focus'));
+          oldName?.replaceWith(name);
+          if (refocus) /** @type {HTMLElement|null} */ (name.querySelector('.sm-session-trigger'))?.focus();
+        }
       }
       // Keep the toolbar and card buttons mounted across samples. Pointer and
       // keyboard activation must survive a new reading during a press.
@@ -752,14 +772,6 @@
       }
     }
     refresh();
-  }
-  if (pane) {
-    document.addEventListener('click',event=>{
-      if (!/** @type {Element} */ (event.target).closest('.sm-sessions')) pane.querySelector('.sm-sessions[open]')?.removeAttribute('open');
-    });
-    pane.addEventListener('keydown',event=>{
-      if (event.key==='Escape') pane.querySelector('.sm-sessions[open]')?.removeAttribute('open');
-    });
   }
   document.addEventListener('visibilitychange',syncVisibility);
   api.onSystemPrefs(preferences);
