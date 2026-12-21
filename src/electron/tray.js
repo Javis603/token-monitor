@@ -288,8 +288,7 @@ const OPEN_VIEW_MENU_ITEMS = [
   ['session', 'views.session'],
   ['limits', 'views.limits'],
   ['trends', 'views.trends'],
-  ['status', 'views.status'],
-  ['dashboard', 'dashboard.menuLabel']
+  ['status', 'views.status']
 ];
 
 function buildTrayMenuTemplate(options = {}) {
@@ -396,6 +395,10 @@ function buildTrayMenuTemplate(options = {}) {
         click: () => callback('onOpenView')(value)
       }))
     },
+    {
+      label: t('dashboard.menuLabel'),
+      click: callback('onOpenDashboard')
+    },
     ...(codexItem ? [codexItem] : []),
     { type: 'separator' },
     {
@@ -462,6 +465,7 @@ function createTray({
   onRestartPluginsSafe,
   onPluginMenu,
   onOpenView,
+  onOpenDashboard,
   onQuit,
   onRefresh,
   onSetTrayContent,
@@ -488,6 +492,7 @@ function createTray({
     onRestartPluginsSafe,
     onPluginMenu,
     onOpenView,
+    onOpenDashboard,
     onQuit,
     onRefresh,
     onSetTrayContent,

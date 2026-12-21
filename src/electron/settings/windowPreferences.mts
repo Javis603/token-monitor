@@ -1,12 +1,12 @@
 import helpers from '../../shared/limits/providerHelpers.js';
 import trayLayout from '../../shared/trayLayout.js';
-import { normalizeTrayClickAction, normalizeTrayModeSettings } from '../trayModeSettings.mts';
+import { normalizeTrayModeSettings } from '../trayModeSettings.mts';
 import { windowBehaviorSelection, normalizeWindowBehaviorSettings } from '../windowBehavior.mts';
 import shortcuts from '../windowShortcut.js';
 
 type Input = Partial<Record<
   | 'windowBehavior' | 'alwaysOnTop' | 'keepAboveTaskbar' | 'windowMaximized' | 'zoomFactor'
-  | 'showTrayIcon' | 'trayMode' | 'hideAppIcon' | 'trayClickAction' | 'trayContent' | 'trayCustomLayout' | 'showTrayProviderBadge'
+  | 'showTrayIcon' | 'trayMode' | 'hideAppIcon' | 'trayContent' | 'trayCustomLayout' | 'showTrayProviderBadge'
   | 'floatingBubbleEnabled' | 'floatingBubbleTrigger' | 'floatingBubbleContent' | 'floatingBubbleCustomLayout'
   | 'windowToggleShortcut', unknown>>;
 
@@ -39,7 +39,6 @@ function sharedPreferences(current: Input, patch: Input) {
     // Maximization belongs to the native window, never to a renderer edit.
     windowMaximized: parseBoolean(current.windowMaximized, false),
     keepAboveTaskbar: parseBoolean(patch.keepAboveTaskbar ?? current.keepAboveTaskbar, false),
-    trayClickAction: normalizeTrayClickAction(patch.trayClickAction ?? current.trayClickAction),
     trayCustomLayout: trayLayout.normalizeTrayLayout(patch.trayCustomLayout ?? current.trayCustomLayout),
     showTrayProviderBadge: parseBoolean(patch.showTrayProviderBadge ?? current.showTrayProviderBadge, false),
     floatingBubbleContent: normalizeTrayContent(patch.floatingBubbleContent ?? current.floatingBubbleContent, 'icon'),

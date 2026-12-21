@@ -532,7 +532,7 @@ const DEFAULT_DASHBOARD_WINDOW = { width: 1180, height: 760 };
 const DASHBOARD_WINDOW_LIMITS = { minWidth: 720, minHeight: 520 };
 const HUB_MODE_VALUES = new Set(['local', 'client', 'host', 'icloud']);
 const LANGUAGE_VALUES = new Set(LANGUAGE_OPTIONS.map((option) => option.value));
-const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'trends', 'status', 'dashboard']);
+const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'trends', 'status']);
 
 let mainWindow = null;
 let dashboardWindow = null;
@@ -5372,10 +5372,6 @@ function handleWindowToggleShortcut() {
 
 function handleTrayToggle(_tray, clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false, pointerActivation = false) {
   const action = trayToggleAction(settings);
-  if (action === 'openDashboard') {
-    if (!screenUiSuspended) createDashboardWindow();
-    return;
-  }
   if (action === 'togglePopover') return togglePopover(clickPoint, wasVisibleAtMouseDown, blurMatchedAtMouseDown, pointerActivation);
   if (action === 'focusWindow') focusExistingWindow();
   // Explicit summons share one focus policy. OS app switching and accessibility
@@ -5537,14 +5533,15 @@ function openSettingsFromTray(section) {
 function openViewFromTray(viewId) {
   const normalized = String(viewId || '').trim().toLowerCase();
   if (!TRAY_OPEN_VIEW_IDS.has(normalized)) return;
-  if (normalized === 'dashboard') {
-    if (!screenUiSuspended) createDashboardWindow();
-    return;
-  }
   focusExistingWindow();
   // Same first-paint protection as openSettingsFromTray.
   sendStatsPresentationToRenderer({ force: true });
   sendMainWindowEvent('view:open', normalized);
+}
+
+function openDashboardFromTray() {
+  if (screenUiSuspended) return;
+  createDashboardWindow();
 }
 
 function enabledTrayCodexAccounts() {
@@ -5664,8 +5661,7 @@ function ensureTray() {
           session: true,
           limits: settings?.limitsEnabled !== false && migrateLimitProviders(settings?.limitProviders).length > 0,
           trends: settings?.historyEnabled !== false,
-          status: true,
-          dashboard: true
+          status: true
         }
       };
     },
@@ -5678,6 +5674,7 @@ function ensureTray() {
     },
     onCancelMouseDown: () => { recentPopoverBlur = null; },
     onOpenView: openViewFromTray,
+    onOpenDashboard: openDashboardFromTray,
     onRefresh: () => { void refreshFromTray(); },
     onSetTrayContent: setTrayContentFromMenu,
     onSetWindowPresentation: setWindowPresentationFromMenu,

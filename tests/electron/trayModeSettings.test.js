@@ -6,7 +6,6 @@ const test = require('node:test');
 const {
   macActivationPolicyMode,
   mainWindowCloseAction,
-  normalizeTrayClickAction,
   normalizeTrayModeSettings,
   popoverBlurMatchesPress,
   popoverToggleAction,
@@ -68,19 +67,6 @@ test('uses the tray icon as a window toggle unless tray-only mode is active', ()
   assert.equal(trayToggleAction({ showTrayIcon: true, trayMode: false }), 'focusWindow');
   assert.equal(trayToggleAction({ showTrayIcon: true, trayMode: true }), 'togglePopover');
   assert.equal(trayToggleAction({ showTrayIcon: false, trayMode: true }), 'none');
-});
-
-test('opens the Dashboard on tray click when configured, including in tray-only mode', () => {
-  assert.equal(normalizeTrayClickAction('dashboard'), 'dashboard');
-  assert.equal(normalizeTrayClickAction(' Dashboard '), 'dashboard');
-  assert.equal(normalizeTrayClickAction('main'), 'main');
-  assert.equal(normalizeTrayClickAction('unknown'), 'main');
-  assert.equal(normalizeTrayClickAction(undefined), 'main');
-
-  assert.equal(trayToggleAction({ showTrayIcon: true, trayMode: false, trayClickAction: 'dashboard' }), 'openDashboard');
-  assert.equal(trayToggleAction({ showTrayIcon: true, trayMode: true, trayClickAction: 'dashboard' }), 'openDashboard');
-  assert.equal(trayToggleAction({ showTrayIcon: false, trayMode: false, trayClickAction: 'dashboard' }), 'none');
-  assert.equal(trayToggleAction({ showTrayIcon: true, trayMode: false, trayClickAction: 'main' }), 'focusWindow');
 });
 
 test('popover click uses the press-time state after a menu-bar blur hides it', () => {
