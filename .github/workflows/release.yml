@@ -500,3 +500,44 @@ jobs:
             exit 0
           fi
           npm publish "./$file" --registry=https://registry.npmjs.org --access public --tag latest --ignore-scripts
+
+  cli-publish-github:
+    concurrency:
+      group: token-monitor-cli-github-packages
+      cancel-in-progress: false
+    needs: [cli-package, cli-publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '^24.24.0'
+          package-manager-cache: false
+          registry-url: https://npm.pkg.github.com
+          scope: '@javis603'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-npm
+      - name: Mirror verified CLI to GitHub Packages
+        env:
+          EXPECTED_INTEGRITY: ${{ needs.cli-package.outputs.integrity }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          file="token-monitor-cli-$version.tgz"
+          test "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" = "$EXPECTED_INTEGRITY"
+          # GitHub Packages only accepts names scoped to the repository owner.
+          name="@javis603/token-monitor-cli"
+          if npm view "$name@$version" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
+            echo "Skipping $version because $name@$version is already on GitHub Packages."
+            exit 0
+          fi
+          mkdir mirror
+          tar -xzf "$file" -C mirror
+          cd mirror/package
+          npm pkg set name="$name"
+          npm publish --registry=https://npm.pkg.github.com --tag latest --ignore-scripts
