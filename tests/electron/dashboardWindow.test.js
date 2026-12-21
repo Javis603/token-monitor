@@ -91,10 +91,11 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     idleHeapCollector: null, latestStats: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     pendingDashboardWindowBounds: null,
+    previewZoomFactor: null,
     clampZoom,
-    applyZoomFactor(target = context.mainWindow) {
+    applyZoomFactor(target = context.mainWindow, zoomFactor = settings.zoomFactor) {
       if (!target || target.isDestroyed()) return;
-      target.webContents.setZoomFactor(clampZoom(settings.zoomFactor));
+      target.webContents.setZoomFactor(clampZoom(zoomFactor));
     },
     handleZoomShortcut(event, input, sourceWindow) { shortcutCalls.push([event, input, sourceWindow]); },
     BrowserWindow: Window, process: { platform }, path, __dirname: path.join(rootDir, 'src', 'electron'),
@@ -198,17 +199,32 @@ test('Dashboard applies the saved zoom factor and routes zoom shortcuts to its w
   assert.equal(fixture.shortcutCalls[0][2], win);
 });
 
+test('Dashboard applies an active zoom preview while loading', () => {
+  const settings = { zoomFactor: 1 };
+  const fixture = dashboardWindowFixture('linux', settings);
+  fixture.context.previewZoomFactor = 1.4;
+  const win = fixture.open();
+  assert.equal(win.options.webPreferences.zoomFactor, 1.4);
+  win.webContents.emit('did-finish-load');
+  assert.equal(win.zoomFactor, 1.4);
+});
+
 test('main applies zoom changes and previews to an open Dashboard window', () => {
   const main = read('src', 'electron', 'main.js');
   const setZoom = main.slice(main.indexOf('function setZoomFactor('), main.indexOf('function adjustZoom('));
+  assert.match(setZoom, /previewZoomFactor = null/);
   assert.match(setZoom, /applyZoomFactor\(dashboardWindow\)/);
+  assert.match(setZoom, /pushSettingsToRenderer\(\)/);
   const settingsStart = main.indexOf("ipcMain.handle('settings:update'");
   const previewStart = main.indexOf("ipcMain.handle('appearance:preview'", settingsStart);
   assert.ok(settingsStart >= 0 && previewStart > settingsStart);
-  assert.match(main.slice(settingsStart, previewStart), /if \(patch\.zoomFactor !== undefined\) \{\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);/);
+  const settingsUpdate = main.slice(settingsStart, previewStart);
+  assert.match(settingsUpdate, /if \(patch\.zoomFactor !== undefined\) \{\s*previewZoomFactor = null;\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);/);
   const previewEnd = main.indexOf("ipcMain.on('window:viewState'", previewStart);
   assert.ok(previewEnd > previewStart);
-  assert.match(main.slice(previewStart, previewEnd), /for \(const target of \[mainWindow, dashboardWindow\]\)/);
+  const preview = main.slice(previewStart, previewEnd);
+  assert.match(preview, /previewZoomFactor = zoomFactor;/);
+  assert.match(preview, /for \(const target of \[mainWindow, dashboardWindow\]\)/);
 });
 
 test('Dashboard delivers its cached live rate on ready, show and restore', () => {

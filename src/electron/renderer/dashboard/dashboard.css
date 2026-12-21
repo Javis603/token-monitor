@@ -892,7 +892,7 @@ html.native-high-contrast .dash-stage {
 }
 
 .dash-velocity-swap {
-  font-size: calc(11px * var(--ui-text-scale, 1));
+  font-size: 11px;
   color: var(--readable-muted, var(--muted));
   opacity: 0;
   transition: opacity 140ms ease;
@@ -1879,7 +1879,7 @@ html.native-high-contrast .dash-stage {
   border: 1px solid rgba(var(--line-rgb), 0.085);
   background: rgba(var(--overlay-rgb), 0.045);
   color: var(--readable-muted, var(--muted));
-  font-size: calc(11px * var(--ui-text-scale, 1));
+  font-size: 11px;
   line-height: 1;
   font-family: inherit;
   cursor: pointer;
@@ -3679,7 +3679,7 @@ body.flat .dash-drawer {
 .dash-header-center.has-plugin-tabs { justify-content: center; }
 .dash-plugin-tab { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 .dash-plugin-tab.is-overflow { position: absolute; visibility: hidden; }
-#dashPluginMore { anchor-name: --dash-plugin-more; padding-inline: 8px; }
+#dashPluginMore { anchor-name: --dash-plugin-more; padding-inline: 8px; font-size: 11px; }
 #dashPluginMenu {
   top: calc(anchor(--dash-plugin-more bottom) + 6px);
   right: anchor(--dash-plugin-more right);

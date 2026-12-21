@@ -244,7 +244,12 @@ test('Dashboard applies the text scale variable to its fixed-pixel typography', 
   assert.match(dashboardStyles, /font-size:\s*calc\(11px \* var\(--ui-text-scale, 1\)\)/);
   assert.match(dashboardStyles, /\.dash-hero-tokens\s*\{[^}]*font-size:\s*clamp\(30px, 3\.6vw, 46px\);/);
   assert.match(dashboardStyles, /\.icon-button\s*\{[^}]*font-size:\s*14px;/);
-  assert.doesNotMatch(dashboardStyles, /font-size:\s*(?:8|9\.5|10|10\.5|11|11\.5|12|12\.5|13|13\.5|15|16|17|30)px;/);
+  assert.match(dashboardStyles, /\.dash-skyline-reset-btn\s*\{[^}]*font-size:\s*11px;/);
+  assert.match(dashboardStyles, /\.dash-velocity-swap\s*\{[^}]*font-size:\s*11px;/);
+  assert.match(dashboardStyles, /#dashPluginMore\s*\{[^}]*font-size:\s*11px;/);
+  const unscaledPixelSizes = [...dashboardStyles.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px;/g)]
+    .map((match) => Number(match[1])).sort((a, b) => a - b);
+  assert.deepEqual(unscaledPixelSizes, [11, 11, 11, 14, 14]);
 });
 
 test('text size defaults remain compact across missing and invalid saved preferences', () => {

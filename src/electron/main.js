@@ -538,6 +538,7 @@ let mainWindow = null;
 let dashboardWindow = null;
 let dashboardWindowReady = false;
 let pendingDashboardWindowBounds = null;
+let previewZoomFactor = null;
 let settingsPath = null;
 let settings = null;
 let initialLimitProvidersPending = false;
@@ -1714,18 +1715,26 @@ function persistBoundsSoon() {
   }, 400);
 }
 
-function applyZoomFactor(target = mainWindow) {
+function applyZoomFactor(target = mainWindow, zoomFactor = settings.zoomFactor) {
   if (!target || target.isDestroyed()) return;
-  target.webContents.setZoomFactor(clampZoom(settings.zoomFactor));
+  target.webContents.setZoomFactor(clampZoom(zoomFactor));
 }
 
 function setZoomFactor(value) {
   const next = clampZoom(value);
-  if (next === clampZoom(settings.zoomFactor)) return;
+  if (next === clampZoom(settings.zoomFactor)) {
+    if (previewZoomFactor === null) return;
+    previewZoomFactor = null;
+    applyZoomFactor();
+    applyZoomFactor(dashboardWindow);
+    return;
+  }
   settings.zoomFactor = next;
+  previewZoomFactor = null;
   saveSettings();
   applyZoomFactor();
   applyZoomFactor(dashboardWindow);
+  pushSettingsToRenderer();
   if (notchController?.isRunning()) {
     const stats = edgeDockStats();
     const projectedAt = Date.now();
@@ -7155,13 +7164,13 @@ function createDashboardWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      zoomFactor: clampZoom(settings.zoomFactor)
+      zoomFactor: clampZoom(previewZoomFactor ?? settings.zoomFactor)
     }
   };
   const win = new BrowserWindow(windowOptions);
   dashboardWindow = win;
   dashboardWindowReady = false;
-  win.webContents.once('did-finish-load', () => applyZoomFactor(win));
+  win.webContents.once('did-finish-load', () => applyZoomFactor(win, previewZoomFactor ?? settings.zoomFactor));
   win.webContents.on('before-input-event', (event, input) => handleZoomShortcut(event, input, win));
   updateDesktopLiveRate();
   applyWindowsChrome(win, { round: true });
@@ -7910,6 +7919,7 @@ app.whenReady().then(() => {
       runAppUpdateCheck({ bypassCooldown: true }).catch(() => {});
     }
     if (patch.zoomFactor !== undefined) {
+      previewZoomFactor = null;
       applyZoomFactor();
       applyZoomFactor(dashboardWindow);
     }
@@ -7982,6 +7992,7 @@ app.whenReady().then(() => {
     if (win === mainWindow || win === dashboardWindow) previewDockAppearance(patch);
     if (patch && patch.zoomFactor !== undefined) {
       const zoomFactor = clampZoom(patch.zoomFactor);
+      previewZoomFactor = zoomFactor;
       for (const target of [mainWindow, dashboardWindow]) {
         if (target && !target.isDestroyed()) target.webContents.setZoomFactor(zoomFactor);
       }
