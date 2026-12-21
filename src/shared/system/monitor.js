@@ -26,6 +26,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   /** @type {Array<Record<string,any>>} */
   let remote = [];
   let lastSample = -Infinity, lastRank = -Infinity, lastGet = -Infinity, lastPut = -Infinity;
+  let lastIoDemand = -Infinity, lastSampleHadIo = false;
   let ranking = false, fresh = false, generation = 0;
   // Hubs without the watched field keep the 10 s cadence.
   let unwatched = false;
@@ -42,7 +43,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
       active = {...c};
       generation++;
       remote = []; history = []; failures.clear();
-      lastGet = lastPut = lastSample = -Infinity;
+      lastGet = lastPut = lastSample = lastIoDemand = -Infinity;
       unwatched = false;
     } else if (c.share !== active.share) {
       // Consent covers publication only. The scope keeps its identity, so
@@ -105,9 +106,22 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   }
   // Concurrent surfaces share one reading in flight.
   async function sample(c = context(), needIo = true) {
-    if (!sampling && performance.now()-lastSample >= 850) sampling = take(c, needIo).finally(() => { sampling = undefined; });
+    if (needIo) lastIoDemand = performance.now();
+    // Wait for a compact reading in flight before deciding whether to upgrade it.
+    const inFlight = sampling;
+    if (inFlight) await inFlight;
+    if (active !== c) return;
+    const now = performance.now();
+    const due = !inFlight && now-lastSample >= 850;
+    const upgrade = needIo && fresh && !lastSampleHadIo;
+    if (!sampling && (due || upgrade)) {
+      // Carry demand across staggered one-second polls so a CPU-only surface
+      // can take the next shared sample without skipping a full reader's I/O.
+      lastSampleHadIo = needIo || now-lastIoDemand < 2000;
+      sampling = take(c, lastSampleHadIo).finally(() => { sampling = undefined; });
+    }
     await sampling;
-    return fresh ? history.at(-1) : undefined;
+    return active === c && fresh ? history.at(-1) : undefined;
   }
   async function rankNow() {
     // A ranking that fails or returns after stopRanking() leaves no ranking,

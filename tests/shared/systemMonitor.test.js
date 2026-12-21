@@ -148,6 +148,67 @@ test('several surfaces share a sample, rankings are on demand and publication re
   assert.equal(requests[0].redirect,'error');
   monitor.close();
 });
+test('a full reader refreshes a cached compact sample and keeps I/O active across staggered polls',async t=>{
+  let now=0, ioReads=0;
+  const demand=[];
+  t.mock.method(performance,'now',()=>now);
+  const sampler=createSampler({counters:()=>({ram:30}),io:()=>({gpu:30,read:++ioReads*100,write:0})});
+  const monitor=createMonitor(()=>({deviceId:'local',share:false}),fetch,
+    ()=>({...sampler,sample(at,needIo){demand.push(needIo);return sampler.sample(at,needIo);}}));
+  t.after(()=>monitor.close());
+  assert.equal((await monitor.snapshot(false,false,0,false)).local.gpu,null);
+  for (let tick=0;tick<5;tick++) {
+    now=tick*1000;
+    await monitor.snapshot(false,false,0,false);
+    now+=100;
+    const {local}=await monitor.snapshot();
+    assert.equal(local.gpu,30);
+    if (tick>=2) assert.ok(local.read>0);
+  }
+  assert.deepEqual(demand,[false,true,true,true,true,true]);
+  now+=3000;
+  await monitor.snapshot(false,false,0,false);
+  assert.equal(demand.at(-1),false,'I/O stops once full readers stop polling');
+});
+test('concurrent full readers and publication upgrade an in-flight compact sample once',async t=>{
+  const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
+  const demand=[];
+  const published=[];
+  let finish;
+  const compact=new Promise(resolve=>{finish=resolve;});
+  const monitor=createMonitor(()=>({...config}),async(_url,options)=>{
+    published.push(JSON.parse(options.body));
+    return Response.json({ok:true});
+  },()=>({sample(_at,needIo){
+    demand.push(needIo);
+    return needIo ? {...data,gpu:42} : compact;
+  },rank(){return {};},stopRanking(){},close(){}}));
+  t.after(()=>monitor.close());
+  const first=monitor.snapshot(false,false,0,false);
+  const full=Promise.all([monitor.snapshot(),monitor.snapshot()]);
+  config.share=true;
+  monitor.configure();
+  assert.deepEqual(demand,[false]);
+  finish(data);
+  await first;
+  assert.deepEqual((await full).map(result=>result.local.gpu),[42,42]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(demand,[false,true]);
+  assert.deepEqual(published,[{...data,gpu:42}]);
+});
+test('full readers share an in-flight full sample even when it takes longer than the poll interval',async t=>{
+  let now=0, reads=0, finish;
+  t.mock.method(performance,'now',()=>now);
+  const full=new Promise(resolve=>{finish=resolve;});
+  const monitor=createMonitor(()=>({deviceId:data.deviceId,share:false}),fetch,
+    ()=>({sample(){reads++;return full;},rank(){return {};},stopRanking(){},close(){}}));
+  t.after(()=>monitor.close());
+  const pending=Promise.all([monitor.snapshot(),monitor.snapshot()]);
+  now+=1000;
+  finish(data);
+  await pending;
+  assert.equal(reads,1);
+});
 test('changing sharing consent keeps local history, samples in flight and clears its own failure',async t=>{
   let now=0;
   t.mock.method(performance,'now',()=>now);
