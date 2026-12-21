@@ -274,7 +274,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
       const baselineOnly = entry.baselinePending;
       if (store.observe({
         accountKey, thread: { ...entry.thread, model: entry.turnModels.get(turnId) || entry.thread.model }, ...entry.local, turnId,
-        tokenUsage: params.tokenUsage, baselineOnly, now: now()
+        tokenUsage: params.tokenUsage, cloud: entry.cloud, baselineOnly, now: now()
       })) {
         resumeRetries.delete(params.threadId);
         lastUsageAt = now().toISOString();

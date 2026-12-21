@@ -6,12 +6,14 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { EventEmitter } = require('node:events');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { executorIdsFromProcesses, localExecutorIds, localThreadEnvironment } = require('../../src/shared/providers/codex/localExecutor');
 const { createLocalUsageStore, usageCounters } = require('../../src/shared/providers/codex/localUsageStore');
 const { createLocalUsageSource } = require('../../src/shared/providers/codex/localUsageSource');
 const { createCloudOwnershipReader, threadIdsCreatedHere } = require('../../src/shared/providers/codex/cloudOwnership');
 const { collectUsageOnce, projectIdentity, localTodayKey } = require('../../src/shared/collector');
+const { createProjectRootResolver } = require('../../src/shared/projectRoot');
+const { projectIdentityFromPath } = require('../../src/shared/sessionMetadata');
 const { createSessionUsageArchiveStore } = require('../../src/shared/usage/sessionUsageArchiveStore');
 const { captureArchivedClientUsage, normalizeArchivedClientUsage } = require('../../src/shared/usage/clientUsageArchive');
 const { createUsageTransform } = require('../../src/shared/usage/usageTransform');
@@ -214,6 +216,46 @@ test('dates, model changes and project changes preserve request attribution; pro
   assert.equal(view.month.sessions[`codex:${ID}`].models['gpt-other'], 150179);
   const disabled = buildLocalUsageView(rows, { now: AT, projectIdentity, projectsEnabled: false });
   assert.equal(disabled.allTime.sessions[`codex:${ID}`].projectLabel, '');
+});
+
+test('a cloud cwd matching a host worktree bypasses local project resolution and its cache', (t) => {
+  const { home, store } = fixture(t);
+  const root = fs.realpathSync.native(home);
+  const repo = path.join(root, 'host-repo');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args
+  ], { cwd: repo, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+  git('worktree', 'add', '-q', '-b', 'test-worktree', worktree);
+
+  const cacheFile = path.join(root, 'project-roots.json');
+  const resolve = createProjectRootResolver({ cacheFile: () => cacheFile });
+  const resolverCalls = [];
+  const options = {
+    now: AT,
+    projectIdentity(cwd) {
+      resolverCalls.push(cwd);
+      return projectIdentityFromPath(resolve(cwd));
+    }
+  };
+  const cloudId = 'cloud-thread';
+  store.observe(event({ thread: { ...LOCAL, id: cloudId }, cwd: worktree, cloud: true }));
+  const cloud = buildLocalUsageView(store.rows(), options).today.sessions[`codex:${cloudId}`];
+  assert.deepEqual([cloud.projectId, cloud.projectLabel, cloud.usageSource], [
+    projectIdentityFromPath(worktree).projectId, 'worktree', 'codex-dots-local'
+  ]);
+  assert.deepEqual(resolverCalls, []);
+  assert.equal(fs.existsSync(cacheFile), false);
+
+  store.observe(event({ cwd: worktree }));
+  const both = buildLocalUsageView(store.rows(), options).today.sessions;
+  assert.deepEqual(resolverCalls, [worktree]);
+  assert.equal(both[`codex:${ID}`].projectLabel, 'host-repo');
+  assert.equal(both[`codex:${cloudId}`].projectLabel, 'worktree');
+  assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8'))[worktree], repo);
 });
 
 test('hiding Dots excludes its periods and history without deleting the ledger or retaining archive copies', async (t) => {
@@ -521,6 +563,7 @@ test('cloud collection uses a baseline and includes only eligible tasks in its v
     ]
   );
   assert.equal(f.source.getDiagnostics().cloudThreadsCreatedHere, 3);
+  assert.ok(f.store.rows().every(row => row.cloud));
   assert.equal(f.source.getDiagnostics().cloudOwnershipState, 'ok');
   const { home, env } = fixture(t);
   const options = {

@@ -209,7 +209,12 @@ function spellProjectPath(value) {
 function projectIdentity(value) {
   const typed = spellProjectPath(value);
   if (!typed.normalized) return {};
-  const { spelled, normalized, root } = spellProjectPath(resolveProjectRoot(typed.spelled, typed.normalized));
+  return projectIdentityFromPath(resolveProjectRoot(typed.spelled, typed.normalized));
+}
+
+function projectIdentityFromPath(value) {
+  const { spelled, normalized, root } = spellProjectPath(value);
+  if (!normalized) return {};
   const label = root ? (normalized === '/' ? '/' : `${normalized[0].toUpperCase()}:\\`) : spelled.split('/').pop();
   return { projectId: hashKey('project', normalized), projectLabel: label };
 }
@@ -605,6 +610,7 @@ module.exports = {
   // projects, and session kind in addition to timestamps.
   applySessionTimestamps: applySessionMetadata,
   projectIdentity,
+  projectIdentityFromPath,
   projectPathFromJsonl,
   sessionMetadataMap,
   sessionTimestampMap: sessionMetadataMap
