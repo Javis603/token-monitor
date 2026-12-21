@@ -1704,6 +1704,26 @@ test('a DeepTutor source round trip keeps client totals when two models have amb
   // Subsequent successful reads of another client must not erase the
   // restored client totals while the ledger is still unavailable.
   const recovered = { ...first, preserveDeepTutor: true };
+  const initial = structuredClone(stored);
+  for (const output of [5, 9]) {
+    const healthy = client('claude', 'a', 17, 0, 1);
+    healthy.tokens.output = output;
+    healthy.tokens.cacheRead = 2;
+    healthy.tokens.cacheWrite = 1;
+    const [rebuilt] = historyFrom(retainDailyHistory(graph(options.todayKey, [healthy]), recovered)).daily;
+    assert.equal(rebuilt.tokens, 28 + output);
+    assert.equal(rebuilt.perClient.deeptutor.outputTokens, 2);
+    assert.equal(rebuilt.perClient.deeptutor.cacheReadTokens, 1);
+    assert.equal(rebuilt.perClient.deeptutor.cacheWriteTokens, 1);
+    assert.equal(rebuilt.perClient.claude.outputTokens, output);
+    assert.equal(rebuilt.outputTokens, output + 2);
+    assert.equal(rebuilt.cacheReadTokens, 3);
+    assert.equal(rebuilt.cacheWriteTokens, 2);
+    assert.equal(rebuilt.perModel.a.unclassifiedTokens, 4);
+    assert.equal(rebuilt.perModel.b.unclassifiedTokens, 4);
+  }
+
+  stored = initial;
   retainLiveDailyHistory(livePeriod(25), recovered);
   const [updated] = historyFrom(retainDailyHistory([], recovered)).daily;
   assert.equal(updated.tokens, 33);

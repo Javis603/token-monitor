@@ -621,7 +621,14 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     // can't hide new usage from healthy sources.
     if (options.preserveDeepTutor && archive.liveDays?.[date]
       && !Object.values(next.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) {
-      Object.assign(next.observations, retainedLedgerObservations(archive.liveDays[date]));
+      const retained = archive.liveDays[date];
+      Object.assign(next.observations, retainedLedgerObservations(retained));
+      next = withLedgerClientTotals(next, retained.componentSummary);
+    } else if (previous.componentSummary
+      && !Object.values(incoming.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) {
+      // A second graph can start from the retained day rather than liveDays.
+      // Carry forward only its untouched ledger counters. Recompute the rest.
+      next = withLedgerClientTotals(next, previous.componentSummary);
     }
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;

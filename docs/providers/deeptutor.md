@@ -41,7 +41,9 @@ The first tagged capture adopts existing rows and identifies the ledger by a dig
 
 On the first write with DeepTutor enabled, the collector imports the existing archive into `daily-history-calendars-ledgers.json` (or `daily-history-archive-ledgers.json` without a calendar). New builds keep using that file for all clients. The earlier file stays in place for older releases. An explicitly supplied archive path stays literal.
 
-Stop the collector and back up the shared directory before a downgrade. Older releases see only the earlier file. On upgrade, rescan the original sources for usage collected during the rollback. Changes made to the earlier file are not merged into the tagged archive. Clear History removes both generations.
+Stop the collector and back up the shared directory before a downgrade. Older releases see only the earlier file. On upgrade, rescan the original sources for usage collected during the rollback. Changes made to the earlier file are not merged into the tagged archive.
+
+**Clearing retained data.** In a build with DeepTutor support, **Settings → Collection → Data retention → Clear retained data** removes both archive generations and all retained session usage. Older releases can only clear the earlier files. A clear during a downgrade leaves the tagged files intact, so history can reappear on upgrade. To clear both generations, use the control in the newer build before downgrading or again after upgrading. Backups are separate.
 
 Source reads are limited to 100,000 rows, 64 MiB of selected text and 64 KiB per usage JSON. Limits reject the scan, not just its tail. Cached JSON is read with a bounded stream; corrupt cache data is rebuilt from the ledger. Concurrent collectors may read, but only the holder of the nonblocking cache lock can publish an atomic cache replacement. Removing the source environment setting disables collection; temporary source disappearance alone preserves the last good cache.
 
