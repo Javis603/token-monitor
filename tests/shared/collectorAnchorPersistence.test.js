@@ -313,7 +313,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
   }
 });
 
-test('a restart keeps both DeepTutor partitions until Today confirms an empty ledger', async t => {
+for (const full of [false, true]) test(`a restart keeps both DeepTutor partitions until Today confirms an empty ledger (failed full scan=${full})`, async t => {
   const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-ledger-anchor-'));
   const prior = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = shared;
@@ -337,7 +337,7 @@ test('a restart keeps both DeepTutor partitions until Today confirms an empty le
     async runTokscale({ clients, flags }) {
       scans.push(flags[0]);
       const past = flags.includes('--today') ? 0 : flags.includes('--month') ? 10 : 20;
-      const row = (client, input) => ({ client, modelId: 'shared', input: input + past });
+      const row = (client, input) => ({ client, model: 'shared', input: input + past });
       const entries = clients.split(',').includes('claude') ? [row('claude', state === 'initial' ? 3 : 9)] : [];
       if (state === 'initial') entries.push(row('deeptutor', 8), row('deeptutor-estimated', 2));
       return { entries, ...(state === 'failed' ? { deepTutorReadStatus: 'unavailable' } : {}) };
@@ -367,6 +367,14 @@ test('a restart keeps both DeepTutor partitions until Today confirms an empty le
   assert.deepEqual(Object.keys(initial.deepTutorPartitions).sort(), ['deeptutor', 'deeptutor-estimated']);
   assert.equal(initial.todayPartitions, undefined);
   state = 'failed';
+  if (full) {
+    assert.deepEqual(scans.splice(0), ['--today', '--month', '--since']);
+    await handle.tick('manual', { todayOnly: false });
+    await handle.whenIdle();
+    assert.deepEqual(scans, ['--today', '--month', '--since']);
+    check(8, 2);
+  }
+  const baseline = full ? saved() : initial;
   await restart();
   assert.deepEqual(scans, ['--today', '--month', '--since', '--today']);
   check(8, 2);
@@ -375,8 +383,8 @@ test('a restart keeps both DeepTutor partitions until Today confirms an empty le
   check(0, 0);
   await handle.whenIdle();
   const updated = saved();
-  assert.equal(updated.fullScanAt, initial.fullScanAt);
-  assert.deepEqual(updated.today, initial.today, 'restart fallback must not move the full-scan baseline');
+  assert.equal(updated.fullScanAt, baseline.fullScanAt);
+  assert.deepEqual(updated.today, baseline.today, 'restart fallback must not move the full-scan baseline');
   state = 'failed';
   await restart();
   assert.deepEqual(scans.slice(4), ['--today', '--today']);

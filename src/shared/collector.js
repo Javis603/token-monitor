@@ -1228,6 +1228,8 @@ async function collectUsageOnce(options) {
   // Both DeepTutor partitions share a ledger. Keep the most severe read
   // failure across the period scans and the independent history scan.
   let deepTutorReadStatus;
+  // In serial mode a missing Month must not invalidate a clean Today.
+  const unavailablePeriods = new Set();
   let preserveDeepTutor = false;
   function observeLedgerRead(result) {
     const status = result?.deepTutorReadStatus;
@@ -1245,6 +1247,7 @@ async function collectUsageOnce(options) {
     assertCollectionCalendar();
     const period = input.flags.includes('--today') ? 'today' : input.flags.includes('--month') ? 'month' : 'allTime';
     observeLedgerRead(json);
+    if (json?.deepTutorReadStatus === 'unavailable') unavailablePeriods.add(period);
     return finishScanJson(json, period, includesCursor);
   };
   // A caller that injects the per-range scanner keeps the serial scans unless it
@@ -1273,6 +1276,9 @@ async function collectUsageOnce(options) {
       : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
     if (!reports) return null;
     observeLedgerRead(reports);
+    if (reports.deepTutorReadStatus === 'unavailable') {
+      for (const key of ['today', 'month', 'allTime']) unavailablePeriods.add(key);
+    }
     assertCollectionCalendar();
     const { periods, days, daysComplete } = readScanWindows(plan, reports, includesCursor ? cursorSnapshot : null);
     const result = {
@@ -1365,6 +1371,19 @@ async function collectUsageOnce(options) {
   let scannedTodayClients = trackedClientSet;
   let scannedAntigravityToday;
   const anchor = options.todayOnlyAnchor;
+  const ledgerIds = new Set(DEEPTUTOR_CLIENTS.filter(id => trackedClientSet.has(id)));
+  const deepTutorPast = {};
+  const ledgerAnchor = options.deepTutorAnchor || anchor;
+  const sameDayLedger = ledgerAnchor?.dateKey === periodWindows.today.key
+    && (!ledgerAnchor.calendarKey || ledgerAnchor.calendarKey === calendarKey) ? ledgerAnchor : null;
+  const restoreLedgerToday = partitions => {
+    const previous = sameDayLedger?.todayPartitions || sameDayLedger?.restoredDeepTutor;
+    if (!previous) return false;
+    for (const id of ledgerIds) {
+      if (previous[id]) partitions[id] = previous[id];
+    }
+    return true;
+  };
   const anchorUsed = Boolean(
     anchor
     && anchor.dateKey === localTodayKey(collectedAt)
@@ -1496,12 +1515,7 @@ async function collectUsageOnce(options) {
       }
       // An unavailable reader has no snapshot to replace this anchor.
       // A successful empty ledger still clears the selected partitions.
-      if (deepTutorReadStatus === 'unavailable') {
-        const previous = anchor.todayPartitions || anchor.restoredDeepTutor;
-        for (const id of DEEPTUTOR_CLIENTS) {
-          if (trackedClientSet.has(id) && previous?.[id]) freshPartitions[id] = previous[id];
-        }
-      }
+      if (deepTutorReadStatus === 'unavailable') restoreLedgerToday(freshPartitions);
       if (useTargetedPartitions) scannedTodayClients = targetClientSet;
       todayPartitions = useTargetedPartitions
         ? replaceTodayPartitions(anchor.todayPartitions, freshPartitions, targetClients)
@@ -1522,38 +1536,46 @@ async function collectUsageOnce(options) {
       // pays the same full load.
       const windowed = await runFullWindowsFn(normalizedClients);
       throwIfAborted(options.signal);
-      if (windowed) {
-        const todayBundle = extractScanBundle(windowed.today);
-        today = todayBundle.period;
-        todayPartitions = todayBundle.byClient;
-        month = extractScanBundle(windowed.month, { partitions: false }).period;
-        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
-        emitProgress({ today, month });
-        allTime = extractScanBundle(windowed.allTime, { partitions: false }).period;
-        if (windowed.daysComplete) {
-          nativeDays = {};
-          for (const [key, json] of Object.entries(windowed.days)) {
-            nativeDays[key] = extractScanBundle(json, { partitions: false }).period;
-          }
-        }
-      } else {
-        // Serial on purpose: concurrent scans triple the peak CPU/IO load, which
-        // is what let the issue #15 self-trigger loop spike tokscale past 500% CPU.
-        const todayJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
+      // Older parsers scan serially. Both paths use the same per-window
+      // recovery and publish only after the relevant snapshot is restored.
+      const readPeriod = async (flags, timeout) => {
+        const json = await runTokscaleFn({ clients: normalizedClients, flags, commandTimeoutMs: timeout, signal: options.signal });
         throwIfAborted(options.signal);
-        const todayBundle = extractScanBundle(todayJson);
-        today = todayBundle.period;
-        todayPartitions = todayBundle.byClient;
+        return json;
+      };
+      const todayBundle = extractScanBundle(windowed ? windowed.today : await readPeriod(['--today'], commandTimeoutMs));
+      todayPartitions = todayBundle.byClient;
+      today = unavailablePeriods.has('today') && restoreLedgerToday(todayPartitions)
+        ? mergeTodayPartitions(todayPartitions) : todayBundle.period;
+      if (!windowed) {
         if (typeof options.onProgress === 'function') decorateLocalPeriods({ today });
         emitProgress({ today });
-        const monthJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--month'], commandTimeoutMs, signal: options.signal });
-        throwIfAborted(options.signal);
-        month = extractScanBundle(monthJson, { partitions: false }).period;
-        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
-        emitProgress({ today, month });
-        const allTimeJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--since', allTimeSince], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
-        throwIfAborted(options.signal);
-        allTime = extractScanBundle(allTimeJson, { partitions: false }).period;
+      }
+      // The rolling Today can differ from the full-scan baseline. Save only
+      // the ledger's past share so replacing Today never counts it twice.
+      const ledgerPart = rows => mergePeriods(...[...ledgerIds].map(id => rows[id]).filter(Boolean));
+      const ledgerToday = ledgerIds.size ? ledgerPart(todayPartitions) : null;
+      const fullRange = (key, report) => {
+        if (!ledgerToday) return extractScanBundle(report, { partitions: false }).period;
+        if (unavailablePeriods.has(key)) {
+          const { byClient } = extractScanBundle(report);
+          for (const id of ledgerIds) delete byClient[id];
+          deepTutorPast[key] = sameDayLedger?.deepTutorPast?.[key] || emptyPeriod();
+          return mergePeriods(...Object.values(byClient), deepTutorPast[key], ledgerToday);
+        }
+        const bundle = extractScanBundle(report, { partitions: ledgerIds });
+        deepTutorPast[key] = applyPeriodDelta(ledgerPart(bundle.byClient), emptyPeriod(), ledgerToday);
+        return bundle.period;
+      };
+      month = fullRange('month', windowed ? windowed.month : await readPeriod(['--month'], commandTimeoutMs));
+      if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
+      emitProgress({ today, month });
+      allTime = fullRange('allTime', windowed ? windowed.allTime : await readPeriod(['--since', allTimeSince], allTimeTimeoutMs));
+      if (windowed?.daysComplete) {
+        nativeDays = {};
+        for (const [key, json] of Object.entries(windowed.days)) {
+          nativeDays[key] = extractScanBundle(json, { partitions: false }).period;
+        }
       }
     }
     if (antigravityScanned && trackedClientSet.has('antigravity') && options.onAnchorComputed) {
@@ -1957,6 +1979,7 @@ async function collectUsageOnce(options) {
       sessionIdentityVersion: sessionIdentitiesComplete ? SESSION_IDENTITY_VERSION : (anchor?.sessionIdentityVersion || 1),
       windowsPeriods,
       todayPartitions,
+      ...(deepTutorPast.month ? { deepTutorPast } : {}),
       ...(scannedAntigravityToday ? { scannedAntigravityToday } : {}),
       t3Titles,
       catalogTitleSources,
@@ -2783,6 +2806,10 @@ function startCollector(options) {
             ? { dailySessionPastDays: saved.dailySessionPastDays } : {}),
           // Still rebuild every client on the first tick. These two partitions
           // can only fill an unavailable read, never enable targeted scans.
+          deepTutorPast: ledgerClients.length && saved.deepTutorPast ? {
+            month: normalizePeriod(saved.deepTutorPast.month, { projectsEnabled: options.projectsEnabled }),
+            allTime: normalizePeriod(saved.deepTutorPast.allTime, { projectsEnabled: options.projectsEnabled })
+          } : undefined,
           restoredDeepTutor: Object.fromEntries(ledgerClients.filter(id => saved.deepTutorPartitions?.[id])
             .map(id => [id, normalizePeriod(saved.deepTutorPartitions[id], { projectsEnabled: options.projectsEnabled })])),
           todayPartitions: null
@@ -2844,6 +2871,7 @@ function startCollector(options) {
         today: anchor.today,
         // Shared models cannot be split back into exact client components
         // from the frozen aggregate. Store just the selected ledger rows.
+        deepTutorPast: anchor.deepTutorPast,
         deepTutorPartitions: ledgerClients.length && anchor.todayPartitions
           ? Object.fromEntries(ledgerClients.map(id => [id, anchor.todayPartitions[id]])) : undefined,
         month: anchor.month,
@@ -3108,6 +3136,7 @@ function startCollector(options) {
         cachedAntigravityToday: catalogOnly ? cachedAntigravityToday : undefined,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
+        deepTutorAnchor: anchor,
         watchEvent,
         wslAnchor: anchored ? wslAnchor : null,
         wslStatus: anchored ? wslStatusAnchor : null,
@@ -3222,6 +3251,7 @@ function startCollector(options) {
           month: captured.windowsPeriods.month,
           allTime: captured.windowsPeriods.allTime,
           todayPartitions: captured.todayPartitions,
+          deepTutorPast: captured.deepTutorPast,
           deepTutorReadStatus: captured.deepTutorReadStatus,
           preserveDeepTutor: captured.preserveDeepTutor,
           t3Titles: captured.t3Titles,

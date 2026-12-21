@@ -142,6 +142,49 @@ test('a failed range read is not an empty ledger and unrelated watch ticks prese
   checkFailure(updated, 'unavailable');
 });
 
+test('unavailable windows combine only the last ledger history with the most recent Today', async () => {
+  let captured;
+  const remember = anchor => { captured = { ...anchor, ...anchor.windowsPeriods, dateKey: '2026-01-04' }; };
+  const row = (client, output) => ({ client, model: 'shared', output });
+  const windows = failed => {
+    const report = past => ({ entries: [
+      row('claude', failed ? 9 : 3), row('deeptutor', failed ? 99 : 8 + past)
+    ] });
+    return { today: report(0), month: report(10), allTime: report(20),
+      ...(failed ? { deepTutorReadStatus: 'unavailable' } : {}) };
+  };
+  await collectUsageOnce({ ...options, runTokscaleWindows: async () => windows(false), onAnchorComputed: remember });
+  const base = captured;
+  await collectUsageOnce({
+    ...options, todayOnlyAnchor: base, targetClients: ledger,
+    runTokscale: async () => ({ entries: [row('deeptutor-estimated', 2)] }),
+    onAnchorComputed: anchor => { base.todayPartitions = anchor.todayPartitions; }
+  });
+  const full = await collectUsageOnce({
+    ...options, deepTutorAnchor: base, runTokscaleWindows: async () => windows(true), onAnchorComputed: remember
+  });
+  checkFailure(full, 'unavailable');
+  for (const [key, past] of [['today', 0], ['month', 10], ['allTime', 20]]) {
+    const period = full[key];
+    assert.equal(period.clients.claude, 9);
+    assert.equal(period.clients.deeptutor || 0, past);
+    assert.equal(period.clients['deeptutor-estimated'], 2);
+    assert.equal(period.modelOutputs.shared, 11 + past);
+    assert.equal(period.totalTokens, 11 + past);
+  }
+  // One failed serial window cannot override a later successful one, or
+  // resurrect today's usage after a confirmed empty read.
+  const serial = await collectUsageOnce({
+    ...options, deepTutorAnchor: captured,
+    runTokscale: async ({ flags }) => flags.includes('--month')
+      ? { entries: [row('claude', 12)], deepTutorReadStatus: 'unavailable' }
+      : { entries: flags.includes('--today') ? [] : [row('deeptutor', 30)] }
+  });
+  assert.equal(serial.today.totalTokens, 0);
+  assert.equal(serial.month.totalTokens, 22);
+  assert.equal(serial.allTime.totalTokens, 30);
+});
+
 test('a targeted refresh follows the same call between both tracked ledger partitions', async () => {
   let captured;
   let current = 'deeptutor-estimated';
