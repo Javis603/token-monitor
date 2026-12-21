@@ -525,6 +525,39 @@ test('Antigravity Settings can sort a remote CLI row before its local peer', () 
   assert.deepEqual(rows.map(row => row.dataset.slotId), ['remote:mac-b:cli-mac-b', 'local-cli']);
 });
 
+for (const action of ['rename', 'editPlanLabel']) {
+  test(`Antigravity ${action} draft belongs to the CLI account that opened it`, async () => {
+    const h = harness();
+    const panel = createPanel({ form: { id: 'antigravity', fields: [] }, label: 'Antigravity',
+      document: h.document, t, ipc: h.ipc, preserveScroll: fn => fn(), onChanged() {} });
+    h.document.root.append(panel.element);
+    const update = accountKey => panel.update(
+      [{ id: 'local-cli', source: 'local-cli', accountKey, enabled: true }],
+      [{ provider: 'antigravity', source: 'cli', accountKey, status: 'ok', accountEmail: `${accountKey}@example.test` }]
+    );
+    update('a');
+    const row = [...panel.element.walk()].find(node => node.dataset.slotId === 'local-cli');
+    const open = () => {
+      [...row.walk()].find(node => node.dataset.slotAction === action).click();
+      return row.querySelector('.slot-rename');
+    };
+    const draft = open();
+    draft.value = 'Draft A';
+    update('b');
+    assert.equal(draft.isConnected, false);
+    await draft.listeners.blur();
+    assert.deepEqual(h.calls, []);
+    const next = open();
+    next.value = 'Draft B';
+    update('b');
+    assert.equal(row.querySelector('.slot-rename'), next);
+    const saving = next.listeners.blur();
+    update('c');
+    await saving;
+    assert.deepEqual(h.calls, [['presentation', 'antigravity', 'b', action === 'rename' ? 'rename' : 'planLabel', 'Draft B']]);
+  });
+}
+
 test('Antigravity CLI plan labels fall back to the legacy device key after identity detection', () => {
   const h = harness();
   const panel = createPanel({ form: { id: 'antigravity', fields: [] }, label: 'Antigravity',
