@@ -640,3 +640,163 @@ maybe('current metadata preserves session fields when message type is absent', (
     projectPath: 'D:/repo'
   });
 });
+
+maybe('readSessionMeta caches unchanged DB stamps and returns isolated copies', () => {
+  const file = currentFixture();
+  const metaCache = new Map();
+  let openCount = 0;
+  class CountingDatabase extends sqlite.DatabaseSync {
+    constructor(...args) {
+      openCount += 1;
+      super(...args);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: CountingDatabase }, metaCache };
+
+  const first = ocs.readSessionMeta(['s1', 'missing'], deps);
+  assert.equal(openCount, 1);
+  assert.equal(first.get('s1').title, 'Greeting');
+
+  // Mutating the returned map/object must not corrupt cached metadata.
+  first.get('s1').title = 'Mutated';
+  first.delete('s1');
+
+  // Reordered, duplicate, and subset session IDs all hit the per-DB cache.
+  const second = ocs.readSessionMeta(['missing', 's1', 's1'], deps);
+  assert.equal(openCount, 1, 'cache hit must not reopen SQLite');
+  assert.equal(second.get('s1').title, 'Greeting');
+
+  // Anchored Today watch ticks query a subset of the allTime IDs; they must
+  // reuse cached per-DB rows without reopening SQLite.
+  const subset = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(openCount, 1, 'subset lookup must hit per-DB cache without reopening SQLite');
+  assert.equal(subset.get('s1').title, 'Greeting');
+
+  // Requesting an uncached ID queries SQLite for only the new ID and retains prior entries.
+  const expanded = ocs.readSessionMeta(['s1', 'never-seen'], deps);
+  assert.equal(openCount, 2, 'uncached ID queries SQLite once');
+  assert.equal(expanded.get('s1').title, 'Greeting');
+  assert.equal(expanded.has('never-seen'), false);
+  ocs.readSessionMeta(['never-seen'], deps);
+  assert.equal(openCount, 2, 'confirmed miss stays cached for the same DB stamp');
+});
+
+maybe('readSessionMeta invalidates cached metadata on main DB writes and WAL updates', () => {
+  const file = currentFixture();
+  const metaCache = new Map();
+  let openCount = 0;
+  class CountingDatabase extends sqlite.DatabaseSync {
+    constructor(...args) {
+      openCount += 1;
+      super(...args);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: CountingDatabase }, metaCache };
+
+  const initial = ocs.readSessionMeta(['s1'], deps).get('s1');
+  assert.equal(openCount, 1);
+  assert.equal(initial.turnEnded, true);
+
+  // Main-DB write (DELETE journal mode): SQLite file change counter invalidates cache.
+  const writer = new sqlite.DatabaseSync(file);
+  writer.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run(
+    'm5', 's1', 'user', 5, T4 + 1000, T4 + 1000,
+    JSON.stringify({ time: { created: T4 + 1000 }, text: 'Follow up' })
+  );
+  writer.close();
+
+  const afterMainWrite = ocs.readSessionMeta(['s1'], deps).get('s1');
+  assert.equal(openCount, 2, 'main DB write must invalidate cache');
+  assert.equal(afterMainWrite.turnEnded, false);
+  assert.equal(afterMainWrite.lastUsedAt, new Date(T4 + 1000).toISOString());
+
+  // Switch to WAL mode and keep a writer connection open so writes live in -wal.
+  const walWriter = new sqlite.DatabaseSync(file);
+  try {
+    walWriter.exec('PRAGMA journal_mode = WAL');
+    const afterWalEnable = ocs.readSessionMeta(['s1'], deps).get('s1');
+    const opensAfterWalEnable = openCount;
+    assert.equal(afterWalEnable.turnEnded, false);
+
+    // Cached hit while WAL is unchanged.
+    ocs.readSessionMeta(['s1'], deps);
+    assert.equal(openCount, opensAfterWalEnable, 'unchanged WAL must hit cache');
+
+    // Appending a frame to -wal must invalidate immediately.
+    walWriter.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run(
+      'm6', 's1', 'idle', 6, T4 + 2000, T4 + 2000,
+      JSON.stringify({ time: { created: T4 + 2000 }, outcome: 'succeeded' })
+    );
+    const afterWalWrite = ocs.readSessionMeta(['s1'], deps).get('s1');
+    assert.equal(openCount, opensAfterWalEnable + 1, 'WAL append must invalidate cache');
+    assert.equal(afterWalWrite.turnEnded, true);
+    assert.equal(afterWalWrite.lastUsedAt, new Date(T4 + 2000).toISOString());
+    assert.equal(metaCache.size, 1, 'stamp updates replace the per-DB entry instead of accumulating dead snapshots');
+  } finally {
+    walWriter.close();
+  }
+});
+
+maybe('readSessionMeta bounds its per-DB metadata cache to 64 databases', () => {
+  const source = currentFixture();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-cache-bound-'));
+  try {
+    const metaCache = new Map();
+    const files = [];
+    for (let i = 0; i < 70; i += 1) {
+      const copy = path.join(dir, `opencode-${i}.db`);
+      fs.copyFileSync(source, copy);
+      files.push(copy);
+      ocs.readSessionMeta(['s1'], { dbPaths: [copy], sqlite, metaCache });
+    }
+    assert.equal(metaCache.size, 64);
+    assert.equal(metaCache.has(files[0]), false, 'oldest database entry must be evicted');
+    assert.equal(metaCache.has(files[69]), true, 'newest database entry must remain cached');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+maybe('readSessionMeta does not cache partial or empty metadata after transient SQLite failures', () => {
+  const file = currentFixture();
+  // Add legacy v1 tables alongside v2 so a transient PRAGMA failure on session_v2
+  // would previously fall through to the frozen v1 table and poison the cache.
+  const seed = new sqlite.DatabaseSync(file);
+  seed.exec(`
+    CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER);
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER);
+    INSERT INTO session VALUES ('s1', 'Stale Legacy Title', '/legacy', ${T0});
+  `);
+  seed.close();
+
+  const metaCache = new Map();
+  let opens = 0;
+  let failV2PragmaOnce = true;
+  class FlakyDatabase extends sqlite.DatabaseSync {
+    constructor(...args) {
+      opens += 1;
+      if (opens === 1) throw new Error('transient open failure');
+      super(...args);
+    }
+    prepare(sql) {
+      if (failV2PragmaOnce && sql.includes('PRAGMA table_info(session_v2)')) {
+        failV2PragmaOnce = false;
+        throw new Error('SQLITE_BUSY');
+      }
+      return super.prepare(sql);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: FlakyDatabase }, metaCache };
+  const first = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(first.size, 0);
+  assert.equal(metaCache.size, 0, 'transient open failure must not cache an empty result');
+
+  const second = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(second.size, 0, 'transient v2 PRAGMA failure must not fall through to legacy schema');
+  assert.equal(metaCache.size, 0, 'transient schema failure must not poison the cache');
+
+  const third = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(opens, 3, 'healthy retry must reopen SQLite');
+  assert.equal(third.get('s1').title, 'Greeting');
+  assert.equal(metaCache.size, 1);
+});

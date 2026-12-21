@@ -40,6 +40,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     hubProfiles: [],
     activeHubProfileId: '',
     hubHostPort: Math.max(1, Math.min(65535, Number(env.TOKEN_MONITOR_PORT) || HUB_DEFAULT_PORT)),
+    hubHostHttpsUrl: '',
     // Default to TOKEN_MONITOR_SECRET so agents that already trust this env
     // value (matching what the CLI hub uses) can connect to the widget's
     // embedded hub without a fresh round of credential sharing. Falls back

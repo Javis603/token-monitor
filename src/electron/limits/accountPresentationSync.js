@@ -40,8 +40,15 @@ function createAccountPresentationSync({ getContext, identity, getSeed, getLocal
   // A journal left by an earlier run starts as queued edits for its destination.
   /** @type {any[]} */
   let queued = [];
-  try { queued = (loadJournal() || []).filter((/** @type {any} */ item) => item?.destination && item.operation); } catch (_) { queued = []; }
-  /** @param {any} value */
+  /** @type {string | null} */
+  let lastSavedJournal = null;
+  try {
+    const raw = loadJournal();
+    if (Array.isArray(raw)) {
+      queued = raw.filter((/** @type {any} */ item) => item?.destination && item.operation);
+      if (queued.length === raw.length && raw.length <= 200) lastSavedJournal = JSON.stringify(queued);
+    }
+  } catch (_) { queued = []; }
   /** @param {any} value @param {string} destination */
   const withQueued = (value, destination) => {
     const own = queued.filter(item => item.destination === destination).map(item => item.operation);
@@ -50,9 +57,13 @@ function createAccountPresentationSync({ getContext, identity, getSeed, getLocal
   // Edits not yet acknowledged by their Hub survive a restart: a device that
   // edits offline and quits publishes them on its next connection.
   const persist = () => {
+    const entries = [...pending.map(operation => ({ destination: binding, operation })), ...queued].slice(-200);
+    const serialized = JSON.stringify(entries);
+    if (serialized === lastSavedJournal) return;
     try {
-      saveJournal([...pending.map(operation => ({ destination: binding, operation })), ...queued].slice(-200));
-    } catch (_) { /* The local edit is saved; only its later publication is at risk. */ }
+      saveJournal(entries);
+      lastSavedJournal = serialized;
+    } catch (_) { lastSavedJournal = null; /* The local edit is saved; only its later publication is at risk. */ }
   };
   const connected = () => ['client', 'host'].includes(getContext()?.mode) && getContext()?.url;
   /** @param {any[]} operations */

@@ -5,7 +5,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { simpleHostSourceRoots } = require('./clientSourceRegistration');
 const { additionalAntigravityExtensionDirs, normalizeCustomScanPaths } = require('./customScanPaths');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths } = require('./providers/antigravity/acpPaths');
+const {
+  ANTIGRAVITY_ACP_SOURCE_ID,
+  discoverAntigravityAcpPaths,
+  discoverOrcaOpenCodeDataDirs
+} = require('./providers/antigravity/acpPaths');
 const { tokscaleConfigDir, tokscaleHomeDir } = require('./tokscaleConfig');
 const { claudeSessionRoots } = require('./providers/claude/paths');
 const { hermesProfileWatchDirs, resolveHermesHome } = require('./providers/hermes/profiles');
@@ -136,8 +140,10 @@ function tokscaleHeadlessRoots(home) {
   ];
 }
 
-function copilotExporterPath() {
-  const configured = process.env.COPILOT_OTEL_FILE_EXPORTER_PATH;
+function copilotExporterPath(env = process.env) {
+  const configured = Object.hasOwn(env, 'COPILOT_OTEL_FILE_EXPORTER_PATH')
+    ? env.COPILOT_OTEL_FILE_EXPORTER_PATH
+    : process.env.COPILOT_OTEL_FILE_EXPORTER_PATH;
   if (typeof configured !== 'string') return null;
   const trimmed = configured.trim();
   return trimmed ? path.resolve(trimmed) : null;
@@ -156,11 +162,13 @@ function hasWatchableParent(file) {
 //
 // tokscale reads exactly the file this env var names (`path.is_file()`, no glob,
 // no directory walk), so the watch is pinned to that one file. Anything under
-// ~/.copilot/otel is already covered recursively and returns null here.
-function copilotExporterWatch(home) {
-  const file = copilotExporterPath();
+// `$COPILOT_HOME/otel` (default `~/.copilot/otel`) is already covered recursively
+// and returns null here.
+function copilotExporterWatch(home, env = process.env, platform = process.platform) {
+  const file = copilotExporterPath(env);
   if (!file || !hasWatchableParent(file)) return null;
-  const otelRoot = path.resolve(canonicalWatchPath(path.join(home, '.copilot', 'otel')));
+  const copilotHome = nonBlankEnvPath('COPILOT_HOME', path.join(tokscaleHomeDir({ env, platform, homeDir: home }), '.copilot'), env);
+  const otelRoot = path.resolve(canonicalWatchPath(path.join(copilotHome, 'otel')));
   const canonicalFile = canonicalWatchFilePath(file);
   if (canonicalFile.startsWith(otelRoot + path.sep)) return null;
   const parent = path.dirname(canonicalFile);
@@ -286,7 +294,14 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ? gooseSessionFiles({ homeDir: home, platform, env, windowsFolders: options.windowsFolders }) : [];
   add('goose', ...gooseFiles.map((file) => ['goose-db', path.dirname(file), file]));
   add('mistral', ['mistral-sessions', path.join(nonBlankEnvPath('VIBE_HOME', path.join(tokscaleHome, '.vibe'), env), 'logs', 'session')]);
-  add('opencode', ['opencode-data', path.join(xdgHome, 'opencode')]);
+  const orcaOpenCodeDirs = enabled.has('opencode')
+    ? discoverOrcaOpenCodeDataDirs({ ...options, homeDir: home, env, platform })
+    : [];
+  add(
+    'opencode',
+    ['opencode-data', path.join(xdgHome, 'opencode')],
+    ...orcaOpenCodeDirs.map((dir) => ['opencode-data', dir, null, true])
+  );
   add('openclaw', ['openclaw-agents', path.join(home, '.openclaw', 'agents')]);
   // The sync cache is config-derived; legacy local threads stay XDG-data
   // derived. Token Monitor reads both, but only watches the legacy source.
@@ -327,10 +342,11 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ...kimiWorkRoots.map((root) => ['kimi-code-sessions', root, null, true])
   );
   add('qwen', ...simpleHostSourceRoots('qwen', home));
-  const grokHome = nonBlankEnvPath('GROK_HOME', path.join(home, '.grok'));
+  const grokHome = nonBlankEnvPath('GROK_HOME', path.join(tokscaleHome, '.grok'), env);
   add(
     'grok',
     ['grok-sessions', path.join(grokHome, 'sessions')],
+    ['grok-sessions', path.join(grokHome, 'agent-host', 'sessions'), null, true],
     ['grok-unified-log', path.join(grokHome, 'logs'), path.join(grokHome, 'logs', 'unified.jsonl')]
   );
   // Tokscale 4.5.2 also parses VS Code Copilot Chat JSONL under each
@@ -345,12 +361,13 @@ function clientSourceRoots(clientsCsv, options = {}) {
       : []),
     path.join(home, 'AppData', 'Roaming', 'Code', 'User', 'workspaceStorage')
   ];
-  const copilotOtelRoot = path.join(home, '.copilot', 'otel');
+  const copilotHome = nonBlankEnvPath('COPILOT_HOME', path.join(tokscaleHome, '.copilot'), env);
+  const copilotOtelRoot = path.join(copilotHome, 'otel');
   const copilotRoots = [
     ['copilot-otel', copilotOtelRoot],
-    ['copilot-session-state', path.join(home, '.copilot', 'session-state')],
-    ['copilot-data', path.join(home, '.copilot'), path.join(home, '.copilot', 'data.db')],
-    ['copilot-session-store', path.join(home, '.copilot'), path.join(home, '.copilot', 'session-store.db')],
+    ['copilot-session-state', path.join(copilotHome, 'session-state')],
+    ['copilot-data', copilotHome, path.join(copilotHome, 'data.db')],
+    ['copilot-session-store', copilotHome, path.join(copilotHome, 'session-store.db')],
     ...[...new Set(copilotWorkspaceRoots)].map((dir) => ['vscode-workspace-storage', dir]),
     ...[...new Set(copilotWorkspaceRoots)].map((dir) => [
       'vscode-empty-window-sessions', path.join(path.dirname(dir), 'globalStorage', 'emptyWindowChatSessions')
@@ -360,7 +377,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   // the exact file is the source. watchAttributionRootsForClients() keeps that
   // parent from becoming a copilot attribution prefix — it is an arbitrary
   // user-chosen directory and can be $HOME.
-  const exporter = copilotExporterWatch(home);
+  const exporter = copilotExporterWatch(home, env, platform);
   if (exporter) copilotRoots.push(['copilot-otel-exporter', exporter.dir, exporter.file]);
   add('copilot', ...copilotRoots);
   // Pi and Oh My Pi are two products with two fixed roots. Oh My Pi reads

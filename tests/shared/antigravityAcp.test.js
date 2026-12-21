@@ -8,7 +8,11 @@ const test = require('node:test');
 const { EventEmitter, once } = require('node:events');
 const { clientSourceRoots } = require('../../src/shared/clientSources');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
-const { discoverAntigravityAcpPaths, ANTIGRAVITY_ACP_SOURCE_ID } = require('../../src/shared/providers/antigravity/acpPaths');
+const {
+  discoverAntigravityAcpPaths,
+  discoverOrcaOpenCodeDataDirs,
+  ANTIGRAVITY_ACP_SOURCE_ID
+} = require('../../src/shared/providers/antigravity/acpPaths');
 const { clientSourceChecks, visibleDiagnosticRoots } = require('../../src/shared/clientSourceObservations');
 const { tokscaleExtraDirsEnv } = require('../../src/shared/customScanPaths');
 const { deriveClientHealth, startCollector } = require('../../src/shared/collector');
@@ -43,7 +47,7 @@ test('a Gemini home alias does not duplicate the extension roots', t => {
   for (const value of [base + path.sep, link]) {
     const options = { homeDir, env: { GEMINI_CLI_HOME: value } };
     const roots = clientSourceRoots('antigravity', options).antigravity;
-    assert.equal(roots.filter(root => root.id === 'antigravity-extension-data').length, 2);
+    assert.equal(roots.filter(root => root.id === 'antigravity-extension-data').length, 3);
   }
 });
 
@@ -54,6 +58,7 @@ test('Insiders and relocated extension databases refresh local usage without tri
   const dirs = [
     path.join(homeDir, '.gemini', 'antigravity-insiders', 'conversations'),
     path.join(custom, 'antigravity', 'conversations'),
+    path.join(custom, 'antigravity-ide', 'conversations'),
     path.join(custom, 'antigravity-insiders', 'conversations')
   ];
   for (const dir of dirs) fs.mkdirSync(dir, { recursive: true });
@@ -75,6 +80,7 @@ test('extension conversations created after startup are attributed without admit
   const parents = [
     path.join(homeDir, '.gemini', 'antigravity-insiders'),
     path.join(custom, 'antigravity'),
+    path.join(custom, 'antigravity-ide'),
     path.join(custom, 'antigravity-insiders')
   ];
   for (const parent of parents) fs.mkdirSync(parent, { recursive: true });
@@ -300,18 +306,128 @@ test('redirected Windows HOME keeps scanner roots distinct from profile-only ACP
   const { additionalAntigravityExtensionDirs } = require('../../src/shared/customScanPaths');
   const extension = (base, name) => path.win32.join(base, '.gemini', name, 'conversations');
   const stable = extension(env.HOME, 'antigravity');
+  const ide = extension(env.HOME, 'antigravity-ide');
   const insiders = extension(env.HOME, 'antigravity-insiders');
-  assert.deepEqual(additionalAntigravityExtensionDirs(options), [stable, insiders]);
+  assert.deepEqual(additionalAntigravityExtensionDirs(options), [stable, ide, insiders]);
   assert.deepEqual(additionalAntigravityExtensionDirs({ ...options, useEnvRoot: false }),
-    [extension(home, 'antigravity-insiders')]);
+    [extension(home, 'antigravity-ide'), extension(home, 'antigravity-insiders')]);
   const t3 = base => path.win32.join(base, '.t3', 'userdata', 'providers', 'antigravity', 'one', 'antigravity-acp', 'conversations');
   const orca = base => path.win32.join(base, 'orca', 'agy-sessions', 'one', 'conversations');
+  const orcaChat = base => path.win32.join(base, 'orca', 'antigravity-chat', 'one', 'conversations');
+  const directAcp = base => path.win32.join(base, '.gemini', 'antigravity-acp', 'conversations');
   const profile = t3(home);
-  const antigravityAcpPaths = [t3(env.HOME), orca(env.APPDATA), profile, orca(home + '\\.config')];
+  const profileDirectAcp = directAcp(home);
+  const antigravityAcpPaths = [
+    directAcp(env.HOME),
+    t3(env.HOME),
+    orca(env.APPDATA),
+    orcaChat(env.APPDATA),
+    profile,
+    profileDirectAcp,
+    orca(home + '\\.config')
+  ];
   const args = { ...options, home, antigravityAcpPaths };
   const parent = path.win32.dirname(profile);
   assert.equal(tokscaleExtraDirsEnv({ antigravity: [parent] }, '', { ...args, antigravityAcpPaths: [profile] }),
     `antigravity:${parent},antigravity-cli:${parent}`);
-  assert.equal(tokscaleExtraDirsEnv({ antigravity: [insiders, profile] }, '', args),
-    [`antigravity:${insiders}`, `antigravity:${profile}`, `antigravity-cli:${profile}`, `antigravity-cli:${orca(home + '\\.config')}`].join(','));
+  assert.equal(tokscaleExtraDirsEnv({ antigravity: [insiders, ide, profile] }, '', args),
+    [
+      `antigravity:${insiders}`,
+      `antigravity:${ide}`,
+      `antigravity:${profile}`,
+      `antigravity-cli:${profile}`,
+      `antigravity-cli:${profileDirectAcp}`,
+      `antigravity-cli:${orca(home + '\\.config')}`
+    ].join(','));
+});
+
+test('standalone antigravity-acp conversations follow GEMINI_CLI_HOME and avoid duplicate CLI legs', t => {
+  const { homeDir, env } = fixture(t);
+  const defaultAcp = path.join(homeDir, '.gemini', 'antigravity-acp', 'conversations');
+  const customGemini = path.join(homeDir, 'custom-gemini');
+  const customAcp = path.join(customGemini, 'antigravity-acp', 'conversations');
+  fs.mkdirSync(defaultAcp, { recursive: true });
+  fs.mkdirSync(customAcp, { recursive: true });
+
+  assert.deepEqual(discoverAntigravityAcpPaths({ homeDir, env }), [defaultAcp]);
+  assert.deepEqual(discoverAntigravityAcpPaths({ homeDir, env: { ...env, GEMINI_CLI_HOME: '   ' } }), [defaultAcp]);
+  const customOptions = { homeDir, env: { ...env, GEMINI_CLI_HOME: customGemini } };
+  assert.deepEqual(discoverAntigravityAcpPaths(customOptions), [customAcp]);
+  assert.deepEqual(discoverAntigravityAcpPaths({ ...customOptions, useEnvRoot: false }), [defaultAcp]);
+  if (process.platform !== 'win32') {
+    const trailingSpaceGemini = `${customGemini} `;
+    const trailingSpaceAcp = path.join(trailingSpaceGemini, 'antigravity-acp', 'conversations');
+    fs.mkdirSync(trailingSpaceAcp, { recursive: true });
+    assert.deepEqual(
+      discoverAntigravityAcpPaths({ homeDir, env: { ...env, GEMINI_CLI_HOME: trailingSpaceGemini } }),
+      [trailingSpaceAcp]
+    );
+  }
+
+  const roots = watchClientRootsForClients('antigravity', customOptions);
+  assert.ok(roots.antigravity.includes(customAcp));
+  const attribution = watchAttributionRootsForClients('antigravity', roots, customOptions);
+  const ignore = watchIgnoreMatcher('antigravity', customOptions);
+  assert.deepEqual(clientsForWatchPath(path.join(customAcp, 'chat.db-wal'), attribution, { antigravity: ignore }), ['antigravity']);
+  assert.deepEqual(
+    clientsForWatchPath(path.join(path.dirname(customAcp), 'conversation_summaries.db-wal'), attribution, { antigravity: ignore }),
+    ['antigravity']
+  );
+  assert.equal(ignore(path.join(customAcp, 'chat.db-shm')), true);
+  assert.equal(tokscaleExtraDirsEnv({ antigravity: [customAcp] }, '', {
+    home: homeDir, env: customOptions.env, antigravityAcpPaths: [customAcp]
+  }), `antigravity:${customAcp}`);
+});
+
+test('Orca antigravity-chat and managed OpenCode accounts discover and attribute cleanly without overlap', t => {
+  const { homeDir } = fixture(t);
+  const orcaRoot = path.join(homeDir, 'custom-orca');
+  const chatDir = path.join(orcaRoot, 'antigravity-chat', 'slot-1', 'conversations');
+  const openCodeDir = path.join(orcaRoot, 'managed-data-accounts', 'opencode', 'acct-1', 'data', 'opencode');
+  fs.mkdirSync(chatDir, { recursive: true });
+  fs.mkdirSync(openCodeDir, { recursive: true });
+  const options = { homeDir, env: { ORCA_USER_DATA_PATH: orcaRoot } };
+
+  assert.deepEqual(discoverAntigravityAcpPaths(options), [chatDir]);
+  assert.deepEqual(discoverOrcaOpenCodeDataDirs(options), [openCodeDir]);
+  assert.ok(clientSourceChecks('opencode', options).opencode.some(check => check.id === 'opencode-data' && check.exists));
+
+  const roots = watchClientRootsForClients('antigravity,opencode', options);
+  assert.ok(roots.antigravity.includes(orcaRoot));
+  assert.ok(!roots.antigravity.includes(chatDir), 'Orca-covered antigravity-chat slot is not duplicated as a separate watch root');
+  assert.ok(roots.opencode.includes(orcaRoot));
+  assert.ok(roots.opencode.includes(openCodeDir));
+
+  const attribution = watchAttributionRootsForClients('antigravity,opencode', roots, options);
+  const ignoreByClient = {
+    antigravity: watchIgnoreMatcher('antigravity', options),
+    opencode: watchIgnoreMatcher('opencode', options)
+  };
+  const sharedIgnore = watchIgnoreMatcher('antigravity,opencode', options);
+
+  const newChatWal = path.join(orcaRoot, 'antigravity-chat', 'slot-2', 'conversations', 'chat.db-wal');
+  const newChatSummaryWal = path.join(orcaRoot, 'antigravity-chat', 'slot-2', 'conversation_summaries.db-wal');
+  const newOpenCodeDb = path.join(orcaRoot, 'managed-data-accounts', 'opencode', 'acct-2', 'data', 'opencode', 'opencode.db-wal');
+  const newOpenCodeLegacy = path.join(orcaRoot, 'managed-data-accounts', 'opencode', 'acct-2', 'data', 'opencode', 'storage', 'message', 'sess', 'msg.json');
+
+  for (const file of [newChatWal, newChatSummaryWal, newOpenCodeDb, newOpenCodeLegacy]) {
+    assert.equal(sharedIgnore(file), false, `shared watcher admits ${file}`);
+  }
+  assert.deepEqual(clientsForWatchPath(newChatWal, attribution, ignoreByClient), ['antigravity']);
+  assert.deepEqual(clientsForWatchPath(newChatSummaryWal, attribution, ignoreByClient), ['antigravity']);
+  assert.deepEqual(clientsForWatchPath(newOpenCodeDb, attribution, ignoreByClient), ['opencode']);
+  assert.deepEqual(clientsForWatchPath(newOpenCodeLegacy, attribution, ignoreByClient), ['opencode']);
+
+  // Pruned files never trigger either client.
+  for (const ignoredPath of [
+    path.join(orcaRoot, 'antigravity-chat', 'slot-2', 'conversations', 'chat.db-shm'),
+    path.join(orcaRoot, 'antigravity-chat', 'slot-2', 'brain', 'attachment.db'),
+    path.join(orcaRoot, 'managed-data-accounts', 'opencode', 'acct-2', 'data', 'opencode', 'opencode.db-shm'),
+    path.join(orcaRoot, 'managed-data-accounts', 'opencode', 'acct-2', 'config', 'settings.json'),
+    path.join(orcaRoot, 'managed-data-accounts', 'claude', 'acct-1', 'data', 'opencode', 'opencode.db'),
+    path.join(orcaRoot, 'unrelated.db')
+  ]) {
+    assert.equal(sharedIgnore(ignoredPath), true, `shared watcher prunes ${ignoredPath}`);
+    assert.deepEqual(clientsForWatchPath(ignoredPath, attribution, ignoreByClient), []);
+  }
 });

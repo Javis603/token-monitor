@@ -132,7 +132,7 @@ function createAgentTitleSync({ dataDir, fetchFn, logger = console, timeoutMs = 
       try { acknowledged = await revoke(row); } catch (_) {}
       const remaining = operation.state.pending.filter(item => item.id !== row.id);
       // Keep the credential until acknowledged OFF and row removal are durable.
-      save({ ...operation.state, pending: acknowledged ? remaining : [...remaining, row] });
+      if (acknowledged || remaining.length) save({ ...operation.state, pending: acknowledged ? remaining : [...remaining, row] });
     }
     if (operation.state.pending.length) logger.warn?.(`[title-sync] ${operation.state.pending.length} cleanup request(s) pending; retrying on later uploads.`);
   }

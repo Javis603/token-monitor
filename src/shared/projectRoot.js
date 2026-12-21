@@ -18,12 +18,14 @@ const { readJson, sharedDataDir, writeJsonAtomic } = require('./config');
 // in a small file beside the other shared state, so history recorded from a
 // worktree that is gone still groups with its repository.
 const MAX_REMEMBERED = 2000;
+const AUTOFS_MISSING_TTL_MS = 60_000;
+const AUTOFS_CACHE_MAX = 512;
 
-function linkedWorktreeRoot(dir) {
+function linkedWorktreeRoot(dir, stat) {
   let gitFile;
   try {
     gitFile = path.join(dir, '.git');
-    if (!fs.lstatSync(gitFile).isFile()) return { known: true, root: dir };
+    if (!stat(gitFile).isFile()) return { known: true, root: dir };
   } catch (_) { return { known: false }; }
   try {
     const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(gitFile, 'utf8'));
@@ -37,9 +39,48 @@ function linkedWorktreeRoot(dir) {
   }
 }
 
-function createProjectRootResolver({ cacheFile = () => path.join(sharedDataDir(), 'project-roots.json') } = {}) {
+function createProjectRootResolver({
+  cacheFile = () => path.join(sharedDataDir(), 'project-roots.json'),
+  platform = process.platform,
+  now = Date.now,
+  lstatSync = null
+} = {}) {
   let remembered = null;
   let unsaved = false;
+  const missingAutofsRoots = new Map();
+  const stat = (target) => (lstatSync || fs.lstatSync)(target);
+
+  // On macOS, /home and /net are autofs mount points (auto_home / -hosts).
+  // Probing foreign Linux/SSH paths such as /home/<user>/.../.git via lstatSync
+  // triggers a 7-15ms automountd IPC timeout per call. Probe the top-level
+  // mount entry (/home/<segment>) once and cache misses briefly so missing
+  // remote paths do not stall multi-window scans while real mounts keep working.
+  function isMissingMacAutofsRoot(dir) {
+    if (platform !== 'darwin') return false;
+    const match = /^(\/(?:home|net)\/[^/]+)(?:\/|$)/.exec(dir);
+    if (!match) return false;
+    const root = match[1];
+    const currentTime = now();
+    const cachedUntil = missingAutofsRoots.get(root);
+    if (cachedUntil !== undefined && currentTime < cachedUntil) {
+      // Refresh recency on a hit so a hot missing mount does not evict newer roots.
+      missingAutofsRoots.delete(root);
+      missingAutofsRoots.set(root, cachedUntil);
+      return true;
+    }
+    try {
+      stat(root);
+      missingAutofsRoots.delete(root);
+      return false;
+    } catch (_) {
+      missingAutofsRoots.delete(root);
+      missingAutofsRoots.set(root, currentTime + AUTOFS_MISSING_TTL_MS);
+      while (missingAutofsRoots.size > AUTOFS_CACHE_MAX) {
+        missingAutofsRoots.delete(missingAutofsRoots.keys().next().value);
+      }
+      return true;
+    }
+  }
 
   function loadRemembered() {
     if (remembered) return remembered;
@@ -72,7 +113,7 @@ function createProjectRootResolver({ cacheFile = () => path.join(sharedDataDir()
   // path itself; a caller whose filesystem ignores case passes a folded one.
   return function resolveProjectRoot(dir, key = dir) {
     if (!dir) return dir;
-    const live = linkedWorktreeRoot(dir);
+    const live = isMissingMacAutofsRoot(dir) ? { known: false } : linkedWorktreeRoot(dir, stat);
     if (!live.known) return loadRemembered().get(key) || dir;
     if (live.root !== dir) remember(key, live.root);
     return live.root;

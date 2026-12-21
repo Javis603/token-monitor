@@ -42,18 +42,19 @@ function text(value) {
   return String(value ?? '').trim();
 }
 
-// Mirrors the provider key in resetBoundary.js rather than the runtime's
-// lane identity: this key only has to be stable and unique per account within
-// this module, and matching the other snapshot-driven scheduler keeps the two
-// reading the same way. A label rename restarts that window's history, which
-// self-heals on the next two samples.
+// This key only has to be stable and unique per quota lane within this module.
+// A source separates complementary lanes such as Muse Web and Muse Code, while
+// a label rename restarts that window's history and self-heals on the next two
+// samples.
 function providerIdentityKey(provider) {
-  return [
-    provider?.provider,
+  const providerId = text(provider?.provider);
+  const identity = [
     provider?.accountKey,
     provider?.accountEmail,
     provider?.accountLabel
-  ].map(text).join(':');
+  ].map(text);
+  const source = providerId.toLowerCase() === 'muse' ? text(provider?.source) : '';
+  return [providerId, ...(source ? [source] : []), ...identity].join(':');
 }
 
 // Same triple the OpenCode window merge keys on, so a provider that reorders or

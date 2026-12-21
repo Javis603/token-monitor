@@ -59,7 +59,7 @@ function parseMuseWebSubscription(text) {
 const chunkPaths = (text) => [...new Set((text.match(/static\/(?:immutable\/)?chunks\/[\w~.-]+\.js/gu) || []).map((path) => `/_next/${path}`))];
 
 async function fetchMuseWebLimits(options = {}, deps = {}) {
-  const base = { provider: 'muse', source: 'web', accountLabel: 'Muse (Meta)', updatedAt: new Date((deps.now || Date.now)()).toISOString(), windows: [] };
+  const base = { provider: 'muse', source: 'web', updatedAt: new Date((deps.now || Date.now)()).toISOString(), windows: [] };
   const cookie = museWebCookie(deps.env || process.env, options);
   if (!cookie) return normalizeLimitProvider({ ...base, status: 'notConfigured' });
   // No portable account identity is present in this response; leave it unknown.
