@@ -379,13 +379,12 @@ function replaceLiveClient(liveDay, client, previous, incoming) {
     .filter(row => row.client !== client && row.tokens > 0).map(row => row.modelId));
   const perModel = { ...summary.perModel };
   let remainder = savedClient || {};
-  let sharedModel;
+  const unresolved = new Map();
   for (const [, row] of previous) {
     if (row.tokens === 0) continue;
     const shared = otherModels.has(row.modelId);
     if (shared && !row.tokenComponentsAvailable) {
-      if (sharedModel) return liveDay;
-      sharedModel = row;
+      unresolved.set(row.modelId, row.tokens);
       continue;
     }
     const removed = shared ? row : perModel[row.modelId];
@@ -395,14 +394,28 @@ function replaceLiveClient(liveDay, client, previous, incoming) {
   }
   // After accounting for known models, one shared model owns the remaining
   // client components. Two unresolved shared models cannot be split safely.
-  if (sharedModel) {
+  if (unresolved.size === 1) {
+    const [[modelId, tokens]] = unresolved;
     const values = Object.values(remainder);
-    if (values.some(value => value < 0) || values.reduce((sum, value) => sum + value, 0) > sharedModel.tokens) {
-      return liveDay;
+    if (values.every(value => value >= 0) && values.reduce((sum, value) => sum + value, 0) <= tokens) {
+      perModel[modelId] = adjust(perModel[modelId], remainder);
+      unresolved.clear();
     }
-    perModel[sharedModel.modelId] = adjust(perModel[sharedModel.modelId], remainder);
   }
-  if (Object.values(perModel).some(model => Object.values(model).some(value => value < 0))) return liveDay;
+  for (const [modelId, model] of Object.entries(perModel)) {
+    if (Object.values(model).some(value => value < 0)) unresolved.set(modelId, 0);
+  }
+  if (unresolved.size) {
+    if (!DEEPTUTOR_CLIENTS.includes(client)) return liveDay;
+    // Only the split between shared models is uncertain. Rebuild those buckets
+    // from surviving rows, keeping the independent client and day counters.
+    for (const modelId of unresolved.keys()) delete perModel[modelId];
+    for (const row of Object.values(liveDay.observations)) {
+      if (row.client !== client && unresolved.has(row.modelId)) {
+        perModel[row.modelId] = adjust(perModel[row.modelId], undefined, row);
+      }
+    }
+  }
   let current = {};
   for (const [, row] of incoming) {
     perModel[row.modelId] = adjust(perModel[row.modelId], undefined, row);
@@ -412,10 +425,21 @@ function replaceLiveClient(liveDay, client, previous, incoming) {
   const perClient = { ...summary.perClient };
   if (incoming.length) perClient[client] = current;
   else delete perClient[client];
+  if (unresolved.size && summary.tokenComponentsAvailable) {
+    // Exact summaries omit zeros. On a partial day they must be explicit or
+    // the next archive read will treat known input as unclassified.
+    for (const row of Object.values(observations)) {
+      perClient[row.client] = { unclassifiedTokens: 0, ...perClient[row.client] };
+      perModel[row.modelId] = { unclassifiedTokens: 0, ...perModel[row.modelId] };
+    }
+  }
   return {
     ...liveDay,
     observations,
-    componentSummary: { ...summary, ...totals, perClient, perModel }
+    componentSummary: {
+      ...summary, ...totals, perClient, perModel,
+      tokenComponentsAvailable: summary.tokenComponentsAvailable && unresolved.size === 0
+    }
   };
 }
 
@@ -427,21 +451,20 @@ function reconcileDeepTutorDay(day, scanned, clients) {
     const previous = Object.entries(day.observations).filter(([, row]) => row.client === client);
     const incoming = Object.entries(scanned).filter(([, row]) => row.client === client);
     if (!previous.length && !incoming.length) continue;
-    const updated = replaceLiveClient(day, client, previous, incoming);
-    // A whole-day summary cannot be redistributed if multiple shared models
-    // lack component data. Preserve the observations without that summary.
-    day = updated !== day ? updated : replaceLiveClient({ ...day, componentSummary: undefined }, client, previous, incoming);
+    day = replaceLiveClient(day, client, previous, incoming);
   }
   return day;
 }
 
+/** @param {import('./providers/deeptutor/history').DeepTutorArchiveOptions['clearDeepTutorClients']} clients */
 function clearLiveLedger(days, date, clients) {
   const day = days?.[date];
   if (!day || !clients?.length) return;
   const next = reconcileDeepTutorDay(day, {}, clients);
-  if (next === day) return;
+  if (next === day) return false;
   if (next.activeTimeMs || Object.keys(next.observations).length) days[date] = next;
   else delete days[date];
+  return true;
 }
 
 function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
@@ -477,10 +500,15 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
   // A successful scan covers Today even when the entire ledger is empty.
   // Drop only the selected partitions before comparing live/graph maxima.
   const ledgerClients = options.reconcileDeepTutorClients;
-  if (hasTodayKey && ledgerClients?.length && !Object.values(incomingDays.get(todayKey)?.observations || {})
-    .some(row => ledgerClients.includes(row.client))) {
-    clearLiveLedger(archive.days, todayKey, ledgerClients);
-    clearLiveLedger(archive.liveDays, todayKey, ledgerClients);
+  if (hasTodayKey && ledgerClients?.length) {
+    // Local corrections overlay only the dates they actually cleared. A
+    // fresh graph covers Today, including when no client has rows today.
+    for (const date of options.clearedDeepTutorDates ?? [todayKey]) {
+      if (Object.values(incomingDays.get(date)?.observations || {}).some(row => ledgerClients.includes(row.client))) continue;
+      const clearedDay = clearLiveLedger(archive.days, date, ledgerClients);
+      const clearedLive = clearLiveLedger(archive.liveDays, date, ledgerClients);
+      if (clearedDay || clearedLive) options.onDeepTutorCleared?.();
+    }
   }
   // A failed/empty graph did not confirm any current prices. Keep the old
   // revision so a later successful scan still reconciles retained live costs.
@@ -1094,9 +1122,11 @@ function retainDailyHistory(graphs, options = {}) {
   // A read-only collector may have seen a correction newer than the file.
   // Apply it only to the projected history, after all writes are complete.
   // Reconcile before comparing live and graph totals, including shared models.
+  /** @type {import('./providers/deeptutor/history').DeepTutorArchiveOptions['retainedDeepTutor']} */
   const retained = options.retainedDeepTutor;
   const projection = retained ? captureDailyHistoryArchive(next, retained.graph, {
-    timeZone: options.timeZone, todayKey: options.todayKey, reconcileDeepTutorClients: retained.clients
+    timeZone: options.timeZone, todayKey: options.todayKey, reconcileDeepTutorClients: retained.clients,
+    clearedDeepTutorDates: retained.clearedDates
   }) : next;
   const graph = graphFromDailyHistoryArchive(graphs, projection, options);
   if ((options.reconcileQoderHistory || options.reconcileDeepTutorClients?.length) && options.onReconciledLiveDays) {

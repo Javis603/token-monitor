@@ -3,13 +3,13 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
-const { collectUsageOnce } = require('../../src/shared/collector');
+const { collectHistoryOnce, collectUsageOnce, resetTokscaleCapabilityCache } = require('../../src/shared/collector');
 const { normalizeClientHealth } = require('../../src/shared/clientHealth');
 const { clientHealthDetail } = require('../../src/electron/renderer/clientHealthPresentation');
 
 const ledger = ['deeptutor', 'deeptutor-estimated'];
 const options = {
-  clients: [...ledger, 'claude'].join(','), allTimeSince: '2024-01-01',
+  clients: [...ledger, 'claude'].join(','), allTimeSince: '2024-01-01', commandTimeoutMs: 2000,
   env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: __filename },
   deviceId: 'test-device', agentVersion: 'test', limitsEnabled: false, projectsEnabled: false,
   wslScanEnabled: false, historyEnabled: false, now: new Date('2026-01-04T12:00:00')
@@ -50,6 +50,76 @@ test('windowed scans preserve a split ledger warning beyond the stderr cap and c
   assert.equal(fresh.clientHealth.clients.deeptutor.overall, 'healthy');
   assert.equal(fresh.clientHealth.clients['deeptutor-estimated'].overall, 'waiting');
 });
+
+for (const missing of [ledger, ['deeptutor-estimated']]) {
+  test('capability fallback keeps ledger data when the binary rejects ' + missing.join(','), async t => {
+    resetTokscaleCapabilityCache();
+    t.after(resetTokscaleCapabilityCache);
+    const date = '2026-01-04';
+    const old = [...entries, { client: 'deeptutor-estimated', modelId: 'test', input: 7 }];
+    let anchor;
+    await collectUsageOnce({
+      ...options, runTokscale: async () => ({ entries: old }),
+      onAnchorComputed(value) { anchor = { ...value, ...value.windowsPeriods, dateKey: date }; }
+    });
+    const claude = { client: 'claude', modelId: 'shared', input: 9 };
+    t.mock.method(require('node:child_process'), 'spawn', (_bin, args) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      const clients = args[args.indexOf('--client') + 1].split(',');
+      const rejected = clients.find(id => missing.includes(id));
+      const rows = clients.includes('claude') ? [claude] : [];
+      setImmediate(() => {
+        if (args.includes('--help')) {
+          child.stdout.emit('data', Buffer.from('--client [possible values: claude]'));
+        } else if (rejected) {
+          child.stderr.emit('data', Buffer.from("error: invalid value '" + rejected + "' for --client"));
+          child.emit('close', 2);
+          return;
+        } else if (args.includes('--window')) {
+          const windows = { today: { entries: rows }, month: { entries: rows }, allTime: { entries: rows } };
+          child.stdout.emit('data', Buffer.from(JSON.stringify({ schemaVersion: 1, windows })));
+        } else {
+          if (clients.includes('deeptutor') && !args.includes('--home')) {
+            child.stderr.emit('data', Buffer.from('TOKSCALE_DEEPTUTOR_STATUS=stale\n'));
+          }
+          const payload = args.includes('graph')
+            ? { contributions: rows.map(row => ({ date, clients: [{ ...row, tokens: { input: row.input } }] })) }
+            : { entries: rows };
+          child.stdout.emit('data', Buffer.from(JSON.stringify(payload)));
+        }
+        child.emit('close', 0);
+      });
+      return child;
+    });
+
+    for (const targetClients of [['deeptutor'], ledger, [...ledger, 'claude']]) {
+      const summary = await collectUsageOnce({ ...options, targetClients, todayOnlyAnchor: anchor });
+      checkFailure(summary, 'unavailable');
+      assert.equal(summary.today.clients.deeptutor, 23);
+      assert.equal(summary.today.clients['deeptutor-estimated'], 7);
+      if (targetClients.includes('claude')) assert.equal(summary.today.clients.claude, 9);
+    }
+    const windows = await collectUsageOnce(options);
+    checkFailure(windows, 'unavailable');
+    assert.equal(windows.month.clients.claude, 9);
+    resetTokscaleCapabilityCache();
+    const deepTutorHistory = { contributions: [{ date, clients: old.map(row => ({
+      client: row.client, modelId: row.modelId, tokens: { input: row.input }
+    })) }] };
+    for (const clients of [options.clients, ledger.join(','), options.clients]) {
+      let status;
+      const history = await collectHistoryOnce({
+        clients, todayKey: date, deepTutorHistory, onHistoryStatus(value) { status = value; }
+      });
+      assert.equal(status.failureCode, 'history-graph-failed');
+      assert.equal(history.daily[0].perClient.deeptutor.tokens, 23);
+      assert.equal(history.daily[0].perClient['deeptutor-estimated'].tokens, 7);
+      if (clients === options.clients) assert.equal(history.daily[0].perClient.claude.tokens, 9);
+    }
+  });
+}
 
 test('a failed range read is not an empty ledger and unrelated watch ticks preserve the warning', async () => {
   let captured;

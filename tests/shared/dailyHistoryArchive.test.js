@@ -844,6 +844,39 @@ test('Qoder import reconciliation updates a matching live snapshot and shared mo
   }
 });
 
+test('clearing DeepTutor on two shared models retains healthy client and day components', () => {
+  const todayKey = '2026-07-18';
+  const saved = captureLiveDailyHistory({}, {
+    totalTokens: 26, capabilities: { tokenComponents: true },
+    outputTokens: 6, cacheReadTokens: 3, cacheWriteTokens: 2,
+    clients: { deeptutor: 8, claude: 15, codex: 3 },
+    clientModels: { deeptutor: { a: 4, b: 4 }, claude: { a: 8, b: 7 }, codex: { solo: 3 } },
+    clientOutputs: { deeptutor: 2, claude: 4 },
+    clientCacheReads: { deeptutor: 1, claude: 2 },
+    clientCacheWrites: { deeptutor: 1, claude: 1 },
+    models: { a: 12, b: 11, solo: 3 }, modelOutputs: { a: 3, b: 3 },
+    modelCacheReads: { a: 2, b: 1 }, modelCacheWrites: { a: 1, b: 1 }
+  }, { todayKey });
+  const cleared = captureDailyHistoryArchive(saved, [], { todayKey, reconcileDeepTutorClients: ['deeptutor'] });
+  const reloaded = normalizeDailyHistoryArchive(JSON.parse(JSON.stringify(cleared)));
+  for (const archive of [cleared, reloaded]) {
+    const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey }), todayKey).daily;
+    assert.equal(day.tokens, 18);
+    assert.equal(day.perClient.deeptutor, undefined);
+    for (const scope of [day, day.perClient.claude]) {
+      assert.equal(scope.outputTokens, 4);
+      assert.equal(scope.cacheReadTokens, 2);
+      assert.equal(scope.cacheWriteTokens, 1);
+      assert.equal(scope.unclassifiedTokens, 0);
+    }
+    assert.equal(day.tokenComponentsAvailable, false);
+    assert.equal(day.perModel.a.unclassifiedTokens, 8);
+    assert.equal(day.perModel.b.unclassifiedTokens, 7);
+    assert.equal(day.perModel.solo.unclassifiedTokens, 0);
+    assert.equal(day.perClient.codex.unclassifiedTokens, 0);
+  }
+});
+
 test('retainDailyHistory persists only changes and can serve the archive when a scan is empty', async () => {
   let stored = {};
   let writes = 0;

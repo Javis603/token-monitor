@@ -100,6 +100,8 @@ const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionI
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { DEEPTUTOR_CLIENTS, deeptutorSourceFingerprint } = require('./providers/deeptutor/paths');
+const { rememberDeepTutorClear, rememberDeepTutorDays } = require('./providers/deeptutor/history');
+/** @typedef {import('./providers/deeptutor/history').DeepTutorHistory} DeepTutorHistory */
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
@@ -432,14 +434,29 @@ function retryWithKnownCapabilities(error, requested, command, emptyResult, retr
     if (!supported) return Promise.reject(error);
     const filtered = filterSupportedClients(requested, supported);
     if (filtered === requested) return Promise.reject(error);
-    if (!filtered) return emptyResult;
-    return retry(filtered);
+    return scanSupportedClients(requested, filtered, emptyResult, retry);
   });
 }
 
 function applyKnownCapabilityFilter(clientFilter, identity) {
   const supported = tokscaleCapabilityResolver.known(identity);
   return supported ? filterSupportedClients(clientFilter, supported) : clientFilter;
+}
+
+function scanSupportedClients(requested, filtered, emptyResult, scan) {
+  const result = filtered ? scan(filtered) : Promise.resolve(emptyResult);
+  if (requested === filtered) return result;
+  // Both partitions share a ledger. Missing even one requested partition
+  // leaves the scan incomplete, not evidence that the ledger is empty.
+  const wanted = requested.split(',');
+  const covered = filtered.split(',');
+  if (!DEEPTUTOR_CLIENTS.some(id => wanted.includes(id) && !covered.includes(id))) return result;
+  return result.then(json => {
+    // The subprocess may already have attached a non-configurable stale
+    // warning. Keep this stronger diagnostic off the serialized report too.
+    const report = Array.isArray(json) ? [...json] : { ...json };
+    return Object.defineProperty(report, 'deepTutorReadStatus', { value: 'unavailable' });
+  });
 }
 
 function runCursorAwareTokscale(clientFilter, operation, signal, lifecycleHeld = false) {
@@ -475,7 +492,6 @@ function runTokscale({
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve(emptyResult);
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
-  if (!clientFilter) return Promise.resolve(emptyResult);
   // Asking for the join is what makes the scan resolve and label workspaces, so
   // the Projects opt-out has to be applied here rather than on the way out: a
   // scan that still resolved them and had its answer discarded would keep
@@ -512,10 +528,8 @@ function runTokscale({
     );
   });
   return runCursorAwareTokscale(clientFilter, () => (
-    scan(clientFilter).catch((error) => (
-      retryWithKnownCapabilities(error, requested, command, emptyResult, (filtered) => (
-        scan(filtered)
-      ), signal, {
+    scanSupportedClients(requested, clientFilter, emptyResult, scan).catch((error) => (
+      retryWithKnownCapabilities(error, requested, command, emptyResult, scan, signal, {
         terminationOptions,
         onTerminationUnconfirmed
       })
@@ -602,18 +616,17 @@ function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationO
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve({ contributions: [] });
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
-  if (!clientFilter) return Promise.resolve({ contributions: [] });
   const runArgs = (filter) => [...(offline || offlinePricing ? ['--offline'] : []), 'graph', ...(day ? ['--since', day, '--until', day] : []), '--bucket-timezone', timeZone, '--client', filter, '--no-spinner'];
   const subprocessOptions = {
     operation: 'tokscale graph',
     terminationOptions,
     onTerminationUnconfirmed
   };
+  const scan = filter => spawnTokscaleJson(runArgs(filter), commandTimeoutMs, command, signal, subprocessOptions);
+  const emptyResult = { contributions: [] };
   return runCursorAwareTokscale(clientFilter, () => (
-    spawnTokscaleJson(runArgs(clientFilter), commandTimeoutMs, command, signal, subprocessOptions).catch((error) => (
-      retryWithKnownCapabilities(error, requested, command, { contributions: [] }, (filtered) => (
-        spawnTokscaleJson(runArgs(filtered), commandTimeoutMs, command, signal, subprocessOptions)
-      ), signal, {
+    scanSupportedClients(requested, clientFilter, emptyResult, scan).catch((error) => (
+      retryWithKnownCapabilities(error, requested, command, emptyResult, scan, signal, {
         terminationOptions,
         onTerminationUnconfirmed
       })
@@ -970,8 +983,9 @@ async function collectHistoryOnce(options) {
     : graph;
   // Keep a collector-local copy of just the ledger rows for installations
   // without writable history. Never replay these rows into the shared archive.
+  /** @type {DeepTutorHistory | undefined} */
   const ledgerHistory = options.deepTutorHistory;
-  const hadLiveLedger = ledgerHistory?.clearedLiveDate === todayKey
+  let hadLiveLedger = ledgerHistory?.clearedDates?.includes(todayKey)
     || ledgerHistory?.contributions?.some(day => day.date === todayKey);
   let retainedLedger = null;
   if (clients) {
@@ -1001,16 +1015,9 @@ async function collectHistoryOnce(options) {
         });
         scopedGraph = { ...scopedGraph, contributions };
       } else if (deepTutorClients.length && ledgerHistory) {
-        // Split before aggregation: two clients can use the same model.
-        const contributions = scopedGraph.contributions.flatMap(day => {
-          if (!Array.isArray(day?.clients)) return [];
-          const clients = day.clients.filter(row => deepTutorClients.includes(normalizeTokscaleClientName(row?.client)));
-          return clients.length ? [{ date: day.date, clients }] : [];
-        });
-        delete ledgerHistory.clearedLiveDate;
-        ledgerHistory.contributions = baseline
-          ? [...(ledgerHistory.contributions || []).filter(day => day.date !== todayKey), ...contributions]
-          : contributions;
+        retainedLedger = rememberDeepTutorDays(
+          ledgerHistory, scopedGraph.contributions, deepTutorClients, todayKey, Boolean(baseline)
+        );
       }
       rawGraphs.push(scopedGraph);
       liveGraph = parseGraphResult(scopedGraph);
@@ -1023,6 +1030,7 @@ async function collectHistoryOnce(options) {
     } catch (error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
       failureCode = 'history-graph-failed';
+      if (deepTutorClients.length && ledgerHistory?.contributions) retainedLedger = scopeGraph(ledgerHistory);
       if (typeof options.logger === 'function') options.logger(`tokscale graph failed: ${error.message}`);
     }
   }
@@ -1099,7 +1107,14 @@ async function collectHistoryOnce(options) {
         // day supersedes both client partitions just as a full scan does.
         reconcileDeepTutorClients: !failureCode && !ledgerDegraded ? deepTutorClients : [],
         preserveDeepTutor: ledgerDegraded,
-        retainedDeepTutor: retainedLedger && { graph: retainedLedger, clients: deepTutorClients },
+        retainedDeepTutor: retainedLedger || ledgerHistory?.clearedDates?.length ? {
+          graph: retainedLedger || { contributions: [] }, clients: deepTutorClients,
+          clearedDates: ledgerHistory?.clearedDates || []
+        } : null,
+        onDeepTutorCleared() {
+          hadLiveLedger = true;
+          if (ledgerHistory) rememberDeepTutorClear(ledgerHistory, todayKey);
+        },
         onReconciledLiveDays: options.onReconciledLiveDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
@@ -1739,6 +1754,7 @@ async function collectUsageOnce(options) {
   // Between graph scans a successful Today read can itself confirm an empty
   // ledger. An unrelated targeted refresh only reuses the old partitions.
   const scannedLedger = DEEPTUTOR_CLIENTS.filter(client => scannedTodayClients.has(client));
+  /** @type {import('./providers/deeptutor/history').DeepTutorArchiveOptions['clearDeepTutorClients']} */
   const clearDeepTutorClients = !options.includeHistory && !options.historyBaseline && !deepTutorReadStatus
     && scannedLedger.length && !periodHasUsage(todayPartitions?.[UNATTRIBUTED_USAGE_CLIENT])
     && scannedLedger.every(client => todayPartitions?.[client] && !periodHasUsage(todayPartitions[client]))
@@ -1746,8 +1762,7 @@ async function collectUsageOnce(options) {
   if (clearDeepTutorClients && options.deepTutorHistory?.contributions?.some(day => day.date === todayKey)) {
     // The next graph must still replace the published History after a
     // period-only tick has cleared the live rows.
-    options.deepTutorHistory.clearedLiveDate = todayKey;
-    options.deepTutorHistory.contributions = options.deepTutorHistory.contributions.filter(day => day.date !== todayKey);
+    rememberDeepTutorClear(options.deepTutorHistory, todayKey);
   }
 
   // The renderer intentionally uses the live today period while a day is in
@@ -2484,6 +2499,7 @@ function startCollector(options) {
   let lastHistoryAt = 0;
   let lastTodayHistoryAt = 0;
   let historyBaseline = null;
+  /** @type {DeepTutorHistory} */
   let deepTutorHistory = {};
   let lastHistoryAttemptAt = 0;
   let lastHistorySuccessAt = 0;
