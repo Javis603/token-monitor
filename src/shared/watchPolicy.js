@@ -824,6 +824,9 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('mimo', candidates.mimo || [], directChildOnly((name) => MIMO_DB_WATCH_PATTERN.test(name)));
   bound('junie', sourceRoots('junie', 'junie-sessions'), recursiveSourceFiles(name => name === 'events.jsonl'));
   bound('opencodereview', sourceRoots('opencodereview', 'opencodereview-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
+  bound('raven', sourceRoots('raven', 'raven-telemetry'),
+    directChildOnly(name => /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)));
+  bound('augment', sourceRoots('augment', 'augment-sessions'), recursiveSourceFiles(name => name.endsWith('.json')));
   bound('omp', sourceRoots('omp', 'omp-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
   bound('pi', sourceRoots('pi', 'pi-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
   bound('goose', candidates.goose || [], directChildOnly((name) => GOOSE_DB_WATCH_PATTERN.test(name)));
