@@ -107,12 +107,13 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   // Concurrent surfaces share one reading in flight.
   async function sample(c = context(), needIo = true) {
     if (needIo) lastIoDemand = performance.now();
-    // Wait for a compact reading in flight before deciding whether to upgrade it.
+    // Wait for the in-flight reading before deciding if it serves this request.
     const inFlight = sampling;
     if (inFlight) await inFlight;
     if (active !== c) return;
     const now = performance.now();
-    const due = !inFlight && now-lastSample >= 850;
+    // A scope change clears lastSample while the old reading is in flight.
+    const due = lastSample === -Infinity || (!inFlight && now-lastSample >= 850);
     const upgrade = needIo && fresh && !lastSampleHadIo;
     if (!sampling && (due || upgrade)) {
       // Carry demand across staggered one-second polls so a CPU-only surface

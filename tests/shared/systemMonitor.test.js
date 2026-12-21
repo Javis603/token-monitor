@@ -209,6 +209,25 @@ test('full readers share an in-flight full sample even when it takes longer than
   await pending;
   assert.equal(reads,1);
 });
+test('concurrent snapshots replace an in-flight sample from the previous scope',async t=>{
+  let deviceId='old', reads=0, finish;
+  const previous=new Promise(resolve=>{finish=resolve;});
+  const monitor=createMonitor(()=>({deviceId,share:false}),fetch,
+    ()=>({sample:()=>++reads===1 ? previous : {...data,cpu:42},rank(){return {};},stopRanking(){},close(){}}));
+  t.after(()=>monitor.close());
+  const old=assert.rejects(monitor.snapshot(),/unavailable/);
+  deviceId='new';
+  const current=Promise.all([monitor.snapshot(),monitor.snapshot()]);
+  assert.equal(reads,1,'the old sampler call is still running');
+  finish(data);
+  await old;
+  const [first,second]=await current;
+  assert.equal(reads,2,'both current callers share one replacement');
+  assert.equal(first.local.deviceId,'new');
+  assert.equal(first.local.cpu,42);
+  assert.deepEqual(first.history,[first.local]);
+  assert.deepEqual(second,first);
+});
 test('changing sharing consent keeps local history, samples in flight and clears its own failure',async t=>{
   let now=0;
   t.mock.method(performance,'now',()=>now);
