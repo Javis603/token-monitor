@@ -31,14 +31,17 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const liveRateSends = [];
   const pluginVisibility = [];
   class Window extends EventEmitter {
-    constructor({ x = 40, y = 50, width, height }) {
+    constructor(options) {
       super();
+      this.options = options;
+      const { x = 40, y = 50, width, height } = options;
       this.bounds = { x, y, width, height };
       this.calls = [];
       this.webContents = new EventEmitter();
       this.webContents.setWindowOpenHandler = () => {};
       this.webContents.reload = () => this.calls.push('reload');
       this.webContents.isDestroyed = () => this.isDestroyed();
+      this.webContents.setZoomFactor = value => { this.zoomFactor = value; this.calls.push(['zoom', value]); };
       this.webContents.id = windows.length + 1;
       this.webContents.draft = { tab: 'activity', range: 'month' };
       this.webContents.send = (channel, readings) => {
@@ -77,11 +80,24 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     destroy() { this.destroyed = true; this.emit('closed'); }
     static fromWebContents(sender) { return windows.find(win => win.webContents === sender); }
   }
+  const clampZoom = value => {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return Math.min(1.6, Math.max(0.7, Number(n.toFixed(2))));
+  };
+  const shortcutCalls = [];
   const context = vm.createContext({
     dashboardWindow: null, dashboardWindowReady: false, mainWindow: null, lastRendererStatsFingerprint: null,
     idleHeapCollector: null, latestStats: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     pendingDashboardWindowBounds: null,
+    previewZoomFactor: null,
+    clampZoom,
+    applyZoomFactor(target = context.mainWindow, zoomFactor = settings.zoomFactor) {
+      if (!target || target.isDestroyed()) return;
+      target.webContents.setZoomFactor(clampZoom(zoomFactor));
+    },
+    handleZoomShortcut(event, input, sourceWindow) { shortcutCalls.push([event, input, sourceWindow]); },
     BrowserWindow: Window, process: { platform }, path, __dirname: path.join(rootDir, 'src', 'electron'),
     screen: {
       getDisplayMatching: ({ x }) => displays.findLast(({ workArea }) => x >= workArea.x) || displays[0],
@@ -130,7 +146,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    context, windows, backdrops, displays, liveRateSends, pluginVisibility, open: () => context.createDashboardWindow(),
+    context, windows, backdrops, displays, liveRateSends, pluginVisibility, shortcutCalls, open: () => context.createDashboardWindow(),
     setLiveRate(speed) { context.dashboardLiveRates = { all: { sample: { speed }, history: [] }, devices: {} }; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
@@ -168,6 +184,48 @@ test('Dashboard only retires the shared snapshot history when it closes as the l
   assert.equal(context.rendererSnapshots.get(id, 1), stats);
   last.close();
   assert.equal(context.rendererSnapshots.get(id, 1), null);
+});
+
+test('Dashboard applies the saved zoom factor and routes zoom shortcuts to its window', () => {
+  const settings = { zoomFactor: 1.3 };
+  const fixture = dashboardWindowFixture('linux', settings);
+  const win = fixture.open();
+  assert.equal(win.options.webPreferences.zoomFactor, 1.3);
+  win.webContents.emit('did-finish-load');
+  assert.equal(win.zoomFactor, 1.3);
+  const event = { prevented: false };
+  win.webContents.emit('before-input-event', event, { type: 'keyDown', key: '=', control: true });
+  assert.equal(fixture.shortcutCalls.length, 1);
+  assert.equal(fixture.shortcutCalls[0][2], win);
+});
+
+test('Dashboard applies an active zoom preview while loading', () => {
+  const settings = { zoomFactor: 1 };
+  const fixture = dashboardWindowFixture('linux', settings);
+  fixture.context.previewZoomFactor = 1.4;
+  const win = fixture.open();
+  assert.equal(win.options.webPreferences.zoomFactor, 1.4);
+  win.webContents.emit('did-finish-load');
+  assert.equal(win.zoomFactor, 1.4);
+});
+
+test('main applies zoom changes and previews to an open Dashboard window', () => {
+  const main = read('src', 'electron', 'main.js');
+  const setZoom = main.slice(main.indexOf('function setZoomFactor('), main.indexOf('function adjustZoom('));
+  assert.match(setZoom, /previewZoomFactor = null/);
+  assert.match(setZoom, /applyZoomFactor\(dashboardWindow\)/);
+  assert.match(setZoom, /pushSettingsToRenderer\(\)/);
+  assert.match(main, /target\.webContents\.once\('did-finish-load', \(\) => applyZoomFactor\(target, previewZoomFactor \?\? settings\.zoomFactor\)\)/);
+  const settingsStart = main.indexOf("ipcMain.handle('settings:update'");
+  const previewStart = main.indexOf("ipcMain.handle('appearance:preview'", settingsStart);
+  assert.ok(settingsStart >= 0 && previewStart > settingsStart);
+  const settingsUpdate = main.slice(settingsStart, previewStart);
+  assert.match(settingsUpdate, /if \(patch\.zoomFactor !== undefined\) \{\s*previewZoomFactor = null;\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);/);
+  const previewEnd = main.indexOf("ipcMain.on('window:viewState'", previewStart);
+  assert.ok(previewEnd > previewStart);
+  const preview = main.slice(previewStart, previewEnd);
+  assert.match(preview, /previewZoomFactor = zoomFactor;/);
+  assert.match(preview, /for \(const target of \[mainWindow, dashboardWindow\]\)/);
 });
 
 test('Dashboard delivers its cached live rate on ready, show and restore', () => {
