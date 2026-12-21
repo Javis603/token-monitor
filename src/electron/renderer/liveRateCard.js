@@ -64,7 +64,6 @@
     const name = document.createElement('span');
     name.className = 'live-rate-model-name';
     name.textContent = model;
-    name.title = model;
     const value = document.createElement('span');
     value.className = 'live-rate-model-value';
     value.textContent = reading;

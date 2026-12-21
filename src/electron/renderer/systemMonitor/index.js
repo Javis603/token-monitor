@@ -432,9 +432,8 @@
       const count=machine.activeSessionCount || 0;
       if (count>0) {
         const sessions=el('span','sm-activity-count',count);
-        sessions.title=t('sessions')+' '+count;
         sessions.setAttribute('role','img');
-        sessions.setAttribute('aria-label',sessions.title);
+        sessions.setAttribute('aria-label',t('sessions')+' '+count);
         ai.append(sessions);
       }
       const sample=Object.hasOwn(rateSamples,machine.deviceId) ? rateSamples[machine.deviceId] : null;
@@ -457,9 +456,14 @@
       if (focused) /** @type {HTMLElement|null} */ (pane.querySelector('.sm-pause'))?.focus();
       refresh();
     });
-    togglePause.title=t(paused?'resume':'pause');
-    togglePause.setAttribute('aria-label',togglePause.title);
-    header.append(togglePause);
+    const pauseLabel=t(paused?'resume':'pause');
+    togglePause.setAttribute('aria-label',pauseLabel);
+    const pauseTip=el('div','tm-ui tm-ui-tooltip',pauseLabel);
+    pauseTip.id='systemPauseTip';
+    pauseTip.popover='hint';
+    pauseTip.setAttribute('role','tooltip');
+    togglePause.setAttribute('interestfor',pauseTip.id);
+    header.append(togglePause,pauseTip);
     if (!id) body.append(fleet(false));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
     else {

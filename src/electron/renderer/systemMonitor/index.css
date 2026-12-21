@@ -179,6 +179,7 @@ system-meter .sm-tip { visibility:hidden; }
   padding:8px 10px;
   font-size:12px;
 }
+.sm-session-list .live-rate-model-name { white-space:normal; overflow-wrap:anywhere; }
 .sm-temp {color:var(--ink);font-size:12px;font-weight:550;padding:2px 6px;border-radius:6px;background:color-mix(in srgb,var(--ink) 10%,transparent)}
 @media(min-width:1080px) {
   .sm-side .sm-value strong:first-child + small:last-child {display:inline;white-space:nowrap}
