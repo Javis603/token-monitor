@@ -483,12 +483,14 @@ test('Home shows a weekly-blocked Antigravity five-hour lane as exhausted withou
   const blocked = rows[0].windows.find((window) => window.label === 'Claude/GPT 5-hour');
   assert.equal(blocked.remainingPercent, 0);
   assert.equal(blocked.blockedByWeeklyQuota, true);
-  const { track, value } = homeRowParts(
-    renderHomeWindows([blocked], { homeLimitDisplayMode: 'rows' }, '', 'antigravity', 'en', nowMs)[0]
+  const { track, reset, value } = homeRowParts(
+    renderHomeWindows([{ ...blocked, percentReading: true }], { homeLimitDisplayMode: 'rows' }, '', 'antigravity', 'en', nowMs)[0]
   );
   assert.equal(track.attributes['data-limit-fill'], '0', 'the blocked lane keeps its empty meter');
   assert.equal(track.classList.contains('has-pace'), false, 'no pace notch against a reading the service never gave');
-  assert.ok(value, 'the exhausted reading stays visible');
+  assert.equal(value.textContent, '0%', 'the exhausted reading stays visible');
+  assert.equal(reset.textContent, '4h 0m', 'the blocked lane keeps its own reset countdown');
+  assert.equal(reset.attributes['aria-label'], 'Reset 4h');
 });
 
 test('Home shows spare Codex and Claude resets beside the account name', () => {
