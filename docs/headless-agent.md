@@ -30,7 +30,7 @@ Run `tm setup` and select **Hub** for a standalone server or **Agent + Hub** if 
 Before starting `tm`, check the port and access settings under **Hub connection** in `tm settings`. Setup offers **This machine only** (`127.0.0.1`) or **Other devices** (all IPv4 interfaces). Remote Agents need the original shared secret.
 
 - **Specific network address** · For a standalone Hub bound to one network interface, set `TOKEN_MONITOR_HOST` to the original address on every start. **Agent + Hub** requires a loopback or wildcard address.
-- **Local Hub with a shared secret** · **This machine only** saves an empty secret. To keep authentication on loopback, supply the original `TOKEN_MONITOR_SECRET` on every start.
+- **Local Hub with a shared secret** · Choose **This machine only**, then enter the original secret at the optional prompt (stored in plain text in `cli-config.json`), or leave it blank and supply `TOKEN_MONITOR_SECRET` on every start.
 - **SQLite** · In `tm settings`, set **Hub database** to the absolute path of the original `.sqlite` file. Save before starting `tm`.
 - **Legacy JSON** · **Hub database** only accepts SQLite paths. Set `TOKEN_MONITOR_DATA_FILE` to the absolute path of the original `.json` file on every start.
 
@@ -44,6 +44,22 @@ For a standalone Hub service, set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST
 A machine that already runs the widget does not need the agent: the widget contributes its own usage once multi-device sync is on. iCloud Drive sync is widget-only and does not accept agents.
 
 Run **one collector at a time** per user environment. Quit the desktop app before running the agent and stop any agent service or scheduled jobs before opening the app. This includes `once`, `preview` and `--dry-run`, which all start a scan. You can still run `setup`, `doctor` and a standalone Hub. Switching collectors keeps the archives if you use the same data directory. Stop older versions before upgrading both components. Older releases cannot enforce this rule.
+
+### Connect the desktop app over SSH
+
+On a remote server, you can run a local Hub and connect the desktop app over a manual SSH tunnel (use a trusted desktop and server; the desktop app also uploads its own usage).
+
+1. On the server, stop any existing collector. As the user running the AI tools, run `tm setup`, choose **Agent + Hub** → **This machine only**, keep port `17321` and set a shared secret.
+2. Unset any conflicting `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` or `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides (and check the checkout’s `.env` if running from source), then run `tm` and confirm the Hub listens on `127.0.0.1:17321`.
+3. On your computer, forward the port to the server (`dev-host`):
+
+   ```sh
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17322:127.0.0.1:17321 dev-host
+   ```
+
+4. In the desktop app, open **Settings → Multi-device Sync → Connect to a hub** (or **Add Hub…** from the Hub menu if a Hub is already configured). Enter `http://127.0.0.1:17322` in **Hub URL** and the shared secret in **Secret**, then click **Save**.
+
+Before stopping the Hub or closing SSH, quit the desktop app (**Quit Token Monitor**) and stop any clients using the tunnel, then close the SSH forward before stopping the Hub.
 
 ## Requirements
 

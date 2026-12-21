@@ -1703,7 +1703,7 @@ test('Muse anonymous source reset refreshes stay provider-wide without duplicate
         calls.push(context);
         return sources.map((source) => source === 'web' && !hasWeb
           ? { provider: 'muse', source, removed: true }
-          : { provider: 'muse', source, status: 'ok', accountLabel: source === 'web' ? 'Muse (Meta)' : '',
+          : { provider: 'muse', source, status: 'ok', accountLabel: '',
             updatedAt: new Date(clock.now()).toISOString(), windows: [{ kind: 'weekly', usedPercent: calls.length, resetsAt: reset }] });
       }
     }));
@@ -1715,7 +1715,7 @@ test('Muse anonymous source reset refreshes stay provider-wide without duplicate
       assert.equal(runtime.getSnapshot().providers.length, sources.length);
       assert.deepEqual(calls[1].scope, { provider: 'muse' });
       assert.equal(calls.length, 2, 'simultaneous anonymous boundaries need one full-provider refresh');
-      await runtime.refresh({ provider: 'muse', accountLabel: 'Muse (Meta)' }, 'manual');
+      await runtime.refresh({ provider: 'muse' }, 'manual');
       assert.equal(runtime.getSnapshot().providers.length, sources.length);
       hasWeb = false;
       await runtime.refresh({ provider: 'muse' }, 'credential-save');

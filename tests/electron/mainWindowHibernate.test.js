@@ -91,6 +91,7 @@ function fixture(platform = 'linux', configure = null) {
   const context = vm.createContext({
     app, powerMonitor, path, console, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
+    previewZoomFactor: null,
     idleHeapCollector: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     settings: { trayMode: true, showTrayIcon: true, notchEnabled: true, zoomFactor: 1.25 },

@@ -58,21 +58,23 @@ test('the native-only Kimi fixture has no request anchor or default-model shortc
   }
 });
 
-test('an inherited Kimi home cannot redirect the binary contract scan', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-kimi-env-'));
-  const previous = process.env.KIMI_CODE_HOME;
-  try {
-    process.env.KIMI_CODE_HOME = path.join(home, 'host-override');
-    const env = hermeticEnv(home);
-    assert.equal(Object.hasOwn(env, 'KIMI_CODE_HOME'), false);
-    assert.equal(env.HOME, home);
-    assert.equal(env.USERPROFILE, home);
-  } finally {
-    if (previous === undefined) delete process.env.KIMI_CODE_HOME;
-    else process.env.KIMI_CODE_HOME = previous;
-    fs.rmSync(home, { recursive: true, force: true });
-  }
-});
+for (const key of ['KIMI_CODE_HOME', 'RAVEN_HOME']) {
+  test(`an inherited ${key} cannot redirect the binary contract scan`, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-contract-env-'));
+    const previous = process.env[key];
+    try {
+      process.env[key] = path.join(home, 'host-override');
+      const env = hermeticEnv(home);
+      assert.equal(Object.hasOwn(env, key), false);
+      assert.equal(env.HOME, home);
+      assert.equal(env.USERPROFILE, home);
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
 
 for (const contract of KIMI_UNTIMED_CONTRACT_CASES) {
   test(`${contract.expectedSession.id} rejects invented timing while preserving usage`, () => {

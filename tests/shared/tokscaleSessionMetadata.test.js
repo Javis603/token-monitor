@@ -271,3 +271,79 @@ test('the headless agent and the widget agree on the Projects default', () => {
   assert.equal(desktopSettings().projectsEnabled, true);
   assert.equal(desktopSettings({ TOKEN_MONITOR_PROJECTS_ENABLED: '0' }).projectsEnabled, false);
 });
+
+test('applyTokscaleSessionMetadata reuses a shared projectIdentityCache across windows', () => {
+  const cache = new Map();
+  const first = scan();
+  const second = scan();
+
+  // Disabled project resolution must not populate or touch the workspace cache.
+  applyTokscaleSessionMetadata(scan(), { resolveProjects: false, projectIdentityCache: cache });
+  assert.equal(cache.size, 0);
+
+  applyTokscaleSessionMetadata(first, { resolveProjects: true, projectIdentityCache: cache });
+  assert.equal(cache.size, 1);
+  const expected = projectIdentity('/Users/someone/repo-a');
+  assert.deepEqual(cache.get('/Users/someone/repo-a'), expected);
+
+  // Overriding the cache proves subsequent windows read from the shared cache.
+  cache.set('/Users/someone/repo-a', { projectId: 'cached-id', projectLabel: 'cached-label' });
+  applyTokscaleSessionMetadata(second, { resolveProjects: true, projectIdentityCache: cache });
+  assert.equal(second.entries[0].projectId, 'cached-id');
+  assert.equal(second.entries[0].projectLabel, 'cached-label');
+  assert.equal(second.entries[1].projectId, 'cached-id');
+});
+
+test('collectUsageOnce shares one projectIdentityCache across multi-window scans', async () => {
+  const { collectUsageOnce } = require('../../src/shared/collector');
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-multi-window-cache-')));
+  const workspacePath = path.join(home, 'workspace-shared');
+  const gitProbeTarget = path.join(workspacePath, '.git');
+  const originalLstatSync = fs.lstatSync;
+  let gitProbes = 0;
+  try {
+    fs.lstatSync = function patchedLstatSync(target, ...args) {
+      if (target === gitProbeTarget) gitProbes += 1;
+      return originalLstatSync.call(fs, target, ...args);
+    };
+    const windowReport = () => ({
+      entries: [
+        { client: 'claude', sessionId: 'session-1', workspaceKey: workspacePath, model: 'claude-sonnet-4-5', input: 10, output: 5, cost: 1 }
+      ],
+      sessions: [
+        { client: 'claude', sessionId: 'session-1', firstActiveMs: 1789119106979, lastActiveMs: 1789119106979 }
+      ],
+      workspaces: [
+        { workspaceKey: workspacePath, label: 'workspace-shared', path: workspacePath }
+      ]
+    });
+
+    let windowsRequested = 0;
+    const summary = await collectUsageOnce({
+      clients: 'claude',
+      allTimeSince: '2026-01-01',
+      deviceId: 'multi-window-cache-test',
+      historyEnabled: false,
+      wslScanEnabled: false,
+      limitsEnabled: false,
+      projectsEnabled: true,
+      nativeRangesEnabled: true,
+      homeDir: home,
+      now: () => new Date('2026-06-15T12:00:00Z'),
+      runTokscaleWindows: async ({ windows }) => {
+        windowsRequested = windows.length;
+        return Object.fromEntries(windows.map((w) => [w.name, windowReport()]));
+      }
+    });
+
+    assert.equal(windowsRequested, 32, `expected 32 scan windows, got ${windowsRequested}`);
+    assert.equal(gitProbes, 1, '32 windows sharing one workspace must resolve projectRoot once');
+    const expected = projectIdentity(workspacePath);
+    assert.equal(summary.today.sessions['claude:session-1'].projectId, expected.projectId);
+    assert.equal(summary.month.sessions['claude:session-1'].projectId, expected.projectId);
+    assert.equal(summary.allTime.sessions['claude:session-1'].projectId, expected.projectId);
+  } finally {
+    fs.lstatSync = originalLstatSync;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

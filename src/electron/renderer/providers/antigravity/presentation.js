@@ -25,11 +25,12 @@
   }
   const WEEKLY_BLOCK_NOTE = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
   // While a group's weekly quota is spent, the service disables its 5-hour
-  // lane and explains why instead of giving a reading or a reset. That lane
-  // is blocked, so it reads as exhausted rather than as a reset sentence.
+  // lane and explains why instead of giving a reading. That lane is blocked,
+  // so it reads as exhausted rather than as a note; its own reset time, when
+  // the service supplies one, stays on the row beside the weekly reset.
   /** @param {any} window @param {any[]} windows */
   function antigravityWeeklyBlockedWindow(window, windows = []) {
-    if (window?.kind !== 'session' || window.showMeter !== false || window.resetsAt
+    if (window?.kind !== 'session' || window.showMeter !== false
       || !window.resetDescription?.startsWith(WEEKLY_BLOCK_NOTE)) return window;
     const groupLabel = antigravityQuotaWindow(window)?.groupLabel;
     const weeklyExhausted = Boolean(groupLabel) && (windows || []).some((candidate) => candidate?.kind === 'weekly'

@@ -19,7 +19,12 @@ const {
 } = require('./clientSources');
 const { dirExists } = require('./clientSourceObservations');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
+const {
+  ANTIGRAVITY_ACP_SOURCE_ID,
+  ORCA_ANTIGRAVITY_SESSION_CONTAINERS,
+  discoverAntigravityAcpPaths,
+  orcaUserDataDirs
+} = require('./providers/antigravity/acpPaths');
 const { activityWatchIgnored, comparablePath } = require('./sessionActivityWatch');
 const { tokscaleHomeDir } = require('./tokscaleConfig');
 const { antigravityDataRoots } = require('./providers/antigravity/selfSync');
@@ -173,12 +178,35 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
   if (enabled.has('antigravity')) {
     // Watch the parent so a summary DB or WAL created after startup is seen.
     // Its policy below admits only those exact files, never the surrounding tree.
-    const summaryDirs = antigravityMetadataWatchSources(options).map(({ dir }) => dir).filter(dirExists);
-    const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
-    const acpRoots = [...acpDirs, ...summaryDirs, ...additionalAntigravityExtensionDirs(options).filter(dirExists)];
-    for (const dir of orcaRoots) if (dirExists(dir)) acpRoots.push(dir);
+    const orcaRoots = (options.orcaUserDataDirs ?? orcaUserDataDirs(options)).filter(dirExists);
+    const orcaSessions = orcaRoots.flatMap((dir) => ORCA_ANTIGRAVITY_SESSION_CONTAINERS.map((container) => (
+      descendantPrefix(path.resolve(canonicalWatchPath(path.join(canonicalWatchPath(dir), container))))
+    )));
+    const coveredByOrca = (dir) => {
+      const canon = path.resolve(canonicalWatchPath(dir));
+      return orcaSessions.some((prefix) => canon.startsWith(prefix));
+    };
+    const summaryDirs = antigravityMetadataWatchSources(options)
+      .map(({ dir }) => dir)
+      .filter((dir) => dirExists(dir) && !coveredByOrca(dir));
+    const nonOrcaAcpDirs = acpDirs.filter((dir) => !coveredByOrca(dir));
+    const watchedAntigravityRoots = new Set((rootsByClient.antigravity || []).map((dir) => path.resolve(dir)));
+    const extraExtensionDirs = additionalAntigravityExtensionDirs(options)
+      .filter((dir) => dirExists(dir) && !watchedAntigravityRoots.has(path.resolve(path.dirname(dir))));
+    const acpRoots = [...nonOrcaAcpDirs, ...summaryDirs, ...extraExtensionDirs, ...orcaRoots];
+    const orcaSessionExact = new Set(orcaRoots.flatMap((dir) => ORCA_ANTIGRAVITY_SESSION_CONTAINERS.map((container) => (
+      path.resolve(canonicalWatchPath(path.join(canonicalWatchPath(dir), container)))
+    ))));
     if (acpRoots.length > 0) {
-      rootsByClient.antigravity = [...new Set([...(rootsByClient.antigravity || []), ...acpRoots])];
+      const merged = [...new Set([...(rootsByClient.antigravity || []), ...acpRoots])]
+        .filter((dir) => !orcaSessionExact.has(path.resolve(canonicalWatchPath(dir))));
+      rootsByClient.antigravity = merged;
+    }
+  }
+  if (enabled.has('opencode')) {
+    const orcaRoots = (options.orcaUserDataDirs ?? orcaUserDataDirs(options)).filter(dirExists);
+    if (orcaRoots.length > 0) {
+      rootsByClient.opencode = [...new Set([...(rootsByClient.opencode || []), ...orcaRoots])];
     }
   }
   if (enabled.has('qoder')) {
@@ -220,7 +248,7 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
       ...migrationSources.filter(({ dir }) => watched.has(comparablePath(dir))).flatMap(({ file }) => [file, `${file}-wal`])
     ])];
   }
-  const exporter = options.copilotExporter ?? copilotExporterWatch(os.homedir());
+  const exporter = options.copilotExporter ?? copilotExporterWatch(options.homeDir || os.homedir(), options.env, options.platform);
   if (exporter && rootsByClient.copilot) {
     const exporterDir = path.resolve(exporter.dir);
     const ownedByOtherSource = new Set(
@@ -406,7 +434,11 @@ function isCodexHome(dir) {
     } catch (_) { return false; }
   });
 }
-const pruneCodexHome = (parts) => !CODEX_HOME_TRANSCRIPT_DIRS.has(parts[0]) || pruneDependencyTrees(parts);
+const pruneCodexHome = (parts) => (
+  !CODEX_HOME_TRANSCRIPT_DIRS.has(parts[0])
+  || pruneDependencyTrees(parts)
+  || parts[parts.length - 1].endsWith('.jsonl.zst')
+);
 
 function isClaudeTranscript(name) {
   return name.endsWith('.jsonl') || name.endsWith('.jsonl.zst');
@@ -504,13 +536,15 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // which is why `claimed` is keyed per client — an identical path under two
   // clients would otherwise let the bounded one swallow the recursive one, the
   // very failure this table replaced.
-  const bound = (client, dirs, policy) => {
+  const bound = (client, dirs, policy, { keepOverCustom = false } = {}) => {
     if (!claimed.has(client)) claimed.set(client, new Set());
     const seen = claimed.get(client);
     // Built-in policies describe each client's default directory shape. A
     // custom root follows Tokscale's recursive extra-root contract instead,
     // even when it belongs to a client whose default root is tightly pruned.
-    const boundedDirs = dirs.filter((dir) => !customRoots.get(client)?.has(canonicalRoot(dir)));
+    const boundedDirs = keepOverCustom
+      ? dirs
+      : dirs.filter((dir) => !customRoots.get(client)?.has(canonicalRoot(dir)));
     const effectivePolicy = withSqliteShmPruned(client, policy);
     for (const dir of boundedDirs) seen.add(dir);
     for (const root of new Set(boundedDirs.map(canonicalRoot))) {
@@ -526,7 +560,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // Watch the parent for late creation of COPILOT_OTEL_FILE_EXPORTER_PATH.
   // Check it before other policies can accept an overlapping path, so even
   // discovery with ignoreInitial can record the alias for a later unlink.
-  const exporter = options.copilotExporter ?? copilotExporterWatch(os.homedir());
+  const exporter = options.copilotExporter ?? copilotExporterWatch(options.homeDir || os.homedir(), options.env, options.platform);
   if (candidates.copilot && exporter) bound('copilot', [exporter.dir], (_parts, resolved) => !exporter.matches(resolved));
   const qoderMigrationNames = new Map();
   const qoderMigrations = candidates.qoder ? options.qoderMigrationSources ?? qoderMigrationWatchSources(options) : [];
@@ -564,8 +598,17 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('cline', sourceRoots('cline', 'cline-cli-sessions'), recursiveSourceFiles((name) => name.endsWith('.json')));
   bound('dsh', candidates.dsh || [], recursiveSourceFiles(isDshSessionLogName));
   // Rollups and model/session metadata can change without updates.jsonl growing.
-  bound('grok', sourceRoots('grok', 'grok-sessions'),
+  // Agent-host sessions live under `<grokHome>/agent-host/sessions/<id>/` with
+  // `usage.json` plus `meta.json` / `grok-session-model` sidecars; keep legacy
+  // `sessions/` separate so companion legacy `usage.json` files do not trigger
+  // spurious refreshes.
+  const grokSessionRoots = (rootsByClient.grok || []).filter((root) => root.id === 'grok-sessions');
+  const grokAgentHostRoots = grokSessionRoots.filter((root) => root.optional).map((root) => root.dir);
+  const grokLegacyRoots = grokSessionRoots.filter((root) => !root.optional).map((root) => root.dir);
+  bound('grok', grokLegacyRoots,
     recursiveSourceFiles((name) => ['updates.jsonl', 'summary.json', 'signals.json', 'events.jsonl'].includes(name)));
+  bound('grok', grokAgentHostRoots,
+    recursiveSourceFiles((name) => ['usage.json', 'meta.json', 'grok-session-model'].includes(name)));
   // Tokscale accepts session.json in sess_* directories at any depth and
   // reads messages.jsonl beside it. Keep the same discovery/link boundary.
   const kiroSessionFiles = recursiveSourceFiles((name, parts) => parts[0] === 'cli'
@@ -678,18 +721,21 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   });
   if (antigravityEnabled) {
     const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
-    const orcaSessions = orcaRoots.map(dir => descendantPrefix(path.join(dir, 'agy-sessions')));
+    const orcaSessions = orcaRoots.flatMap(dir =>
+      ORCA_ANTIGRAVITY_SESSION_CONTAINERS.map(container => descendantPrefix(path.join(dir, container)))
+    );
     const ignoreConversation = recursiveSourceFiles(name => /\.db(?:-wal)?$/.test(name));
     bound('antigravity', additionalAntigravityExtensionDirs(options), ignoreConversation);
     // Orca creates a new slot for an isolated chat. Keep the directory chain
-    // live while pruning the rest of Orca's state and each slot's side files.
+    // live while pruning the rest of Orca's state and each slot's side files,
+    // even if the user also persisted the Orca data root as a custom path.
     for (const dir of orcaRoots) {
       bound('antigravity', [dir], (parts, resolved) => {
-        if (parts[0] !== 'agy-sessions') return true;
+        if (!ORCA_ANTIGRAVITY_SESSION_CONTAINERS.includes(parts[0])) return true;
         if (parts.length <= 2) return false;
         if (parts[2] === 'conversations') return parts.length > 3 && ignoreConversation(parts, resolved);
         return parts.length !== 3 || !/^conversation_summaries\.db(?:-wal)?$/.test(parts[2]);
-      });
+      }, { keepOverCustom: true });
     }
     bound('antigravity', sourceRoots('antigravity', ANTIGRAVITY_ACP_SOURCE_ID)
       .filter(dir => orcaSessions.some(prefix => dir.startsWith(prefix))), ignoreConversation);
@@ -737,7 +783,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     return true;
   });
 
-  bound('opencode', candidates.opencode || [], (parts) => {
+  const ignoreOpenCodeDataPath = (parts) => {
     if (parts.length === 1) {
       // Keep the root's readdir visible for newly created channel DBs, but
       // do not descend into unrelated app files or directories.
@@ -752,13 +798,37 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     if (parts.length === 3) return false;
     if (parts.length === 4) return !parts[3].endsWith('.json');
     return true;
-  });
+  };
+  bound('opencode', candidates.opencode || [], ignoreOpenCodeDataPath);
+  if (candidates.opencode) {
+    const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
+    // Orca managed OpenCode accounts live under
+    // `<orca>/managed-data-accounts/opencode/<account-id>/data/opencode`.
+    for (const dir of orcaRoots) {
+      bound('opencode', [dir], (parts) => {
+        if (parts[0] !== 'managed-data-accounts') return true;
+        if (parts.length === 1) return false;
+        if (parts[1] !== 'opencode') return true;
+        if (parts.length <= 3) return false;
+        if (parts[3] !== 'data') return true;
+        if (parts.length === 4) return false;
+        if (parts[4] !== 'opencode') return true;
+        if (parts.length === 5) return false;
+        return ignoreOpenCodeDataPath(parts.slice(5));
+      });
+    }
+  }
 
   // Tokscale reads only direct children of each MiMo root, so log/* and every
   // other recursive subtree is pruned before chokidar descends into it.
   bound('mimo', candidates.mimo || [], directChildOnly((name) => MIMO_DB_WATCH_PATTERN.test(name)));
   bound('junie', sourceRoots('junie', 'junie-sessions'), recursiveSourceFiles(name => name === 'events.jsonl'));
   bound('opencodereview', sourceRoots('opencodereview', 'opencodereview-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
+  bound('raven', sourceRoots('raven', 'raven-telemetry'),
+    directChildOnly(name => /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)));
+  bound('augment', sourceRoots('augment', 'augment-sessions'), recursiveSourceFiles(name => name.endsWith('.json')));
+  bound('omp', sourceRoots('omp', 'omp-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
+  bound('pi', sourceRoots('pi', 'pi-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
   bound('goose', candidates.goose || [], directChildOnly((name) => GOOSE_DB_WATCH_PATTERN.test(name)));
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-wal$/, ''))));
@@ -847,9 +917,19 @@ function watchPolicyEntries(clientsCsv, options = {}) {
       return pruneDependencyTrees(parts);
     };
   };
+  const orcaCustomCovered = antigravityEnabled
+    ? new Set((options.orcaUserDataDirs ?? orcaUserDataDirs(options)).flatMap((dir) => [
+      canonicalRoot(dir),
+      ...ORCA_ANTIGRAVITY_SESSION_CONTAINERS.map((container) => canonicalRoot(path.join(dir, container)))
+    ]))
+    : EMPTY_SET;
   const customPolicies = new Map();
   for (const { client, root, custom } of recursive) {
     if (!custom || builtInRoots.get(root)) continue;
+    // Built-in orcaRoots already bounds <orcaUserDataDir>/agy-sessions to
+    // conversations/*.db(-wal) and conversation_summaries.db(-wal). Adding an
+    // unbounded custom policy here would override that pruning via union semantics.
+    if (client === 'antigravity' && orcaCustomCovered.has(root)) continue;
     const policy = withSqliteShmPruned(client, client === 'codex' ? codexCustomPolicy(root) : pruneDependencyTrees);
     if (!customPolicies.has(root)) customPolicies.set(root, new Set());
     customPolicies.get(root).add(policy);
@@ -864,17 +944,37 @@ function watchPolicyEntries(clientsCsv, options = {}) {
 function watchIgnoreMatcher(clientsCsv, options = {}) {
   const { entries, boundedCount } = watchPolicyEntries(clientsCsv, options);
   if (boundedCount === 0) return undefined;
+  const policiesByRoot = new Map();
+  for (const { root, policy } of entries) {
+    let list = policiesByRoot.get(root);
+    if (!list) {
+      list = [];
+      policiesByRoot.set(root, list);
+    }
+    list.push(policy);
+  }
   return (target) => {
     const resolved = path.resolve(target);
+    // A watch root is a source in its own right — a Hermes profile dir inside
+    // the Hermes home, the parent of a database created later — so it survives
+    // whatever the roots around it would say about a path at that depth.
+    if (policiesByRoot.has(resolved)) return false;
     let contained = false;
-    for (const { root, prefix, policy } of entries) {
-      // A watch root is a source in its own right — a Hermes profile dir inside
-      // the Hermes home, the parent of a database created later — so it survives
-      // whatever the roots around it would say about a path at that depth.
-      if (resolved === root) return false;
-      if (!resolved.startsWith(prefix)) continue;
-      contained = true;
-      if (!policy(path.relative(root, resolved).split(path.sep), resolved)) return false;
+    let cursor = path.dirname(resolved);
+    if (cursor !== resolved) {
+      for (;;) {
+        const policies = policiesByRoot.get(cursor);
+        if (policies) {
+          contained = true;
+          const parts = path.relative(cursor, resolved).split(path.sep);
+          for (let i = 0; i < policies.length; i += 1) {
+            if (!policies[i](parts, resolved)) return false;
+          }
+        }
+        const parent = path.dirname(cursor);
+        if (parent === cursor) break;
+        cursor = parent;
+      }
     }
     return contained; // a path under no source root at all is never ignored
   };
@@ -1015,7 +1115,9 @@ const WATCH_REFUSAL_CODES = new Set([WATCH_POLLING_LIMIT_CODE, WATCH_POLLING_UNA
 // confirmed its exit), and a check the host can route around bounds nothing.
 function openWatch(chokidar, config = {}, onEvent) {
   const copilotEnabled = String(config.clients || '').split(',').some(client => client.trim().toLowerCase() === 'copilot');
-  const copilotExporter = copilotEnabled ? copilotExporterWatch(os.homedir()) : null;
+  const copilotExporter = copilotEnabled
+    ? copilotExporterWatch(config.homeDir || os.homedir(), config.env, config.platform)
+    : null;
   const ignored = activityWatchIgnored(watchIgnoreMatcher(config.clients, {
     customScanPaths: config.customScanPaths,
     antigravityAcpPaths: config.antigravityAcpPaths,

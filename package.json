@@ -1,7 +1,7 @@
 {
   "name": "token-monitor",
   "productName": "Token Monitor",
-  "version": "0.110.0",
+  "version": "0.111.0",
   "description": "Live token & cost widget for Claude Code, Codex & Hermes — local-first, optional multi-device sync.",
   "main": "src/electron/launch.js",
   "scripts": {
@@ -84,7 +84,8 @@
       "node_modules/@koromix/koffi-*/**/*.node"
     ],
     "dmg": {
-      "format": "ULFO"
+      "format": "ULFO",
+      "writeUpdateInfo": false
     },
     "mac": {
       "artifactName": "Token-Monitor-${version}-${arch}.${ext}",
@@ -197,7 +198,7 @@
     "koffi": "^3.5.0",
     "markdown-it": "^15.0.3",
     "semver": "^7.8.5",
-    "tokscale": "^4.26.0",
+    "tokscale": "^4.26.1",
     "undici": "^7.30.4"
   },
   "devDependencies": {

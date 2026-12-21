@@ -33,6 +33,22 @@ npm 版不会自动复制 Hub 数据库。首次启动前，请先备份数据�
 
 **同一用户环境一次只能运行一个采集器。** 启动 Agent 前请完全退出桌面小工具。要改用小工具，请先停止 Agent 服务和定时任务。`once`、`preview` 和 `--dry-run` 都会启动扫描，也受此限制。`setup`、`doctor` 和独立 Hub 可以同时运行。使用相同的数据目录即可保留历史数据。旧版无法保证互斥，请先停止旧版并更新两端。
 
+### 通过 SSH 连接桌面应用
+
+在远程服务器上，可以运行仅监听本机的 Hub，再通过手动 SSH 隧道连接桌面应用（请在可信的电脑与服务器之间使用；桌面应用也会上传本机用量）。
+
+1. 在服务器上停止现有采集器，以运行 AI 工具的用户身份执行 `tm setup`，选择 **Agent + Hub** → **This machine only**，保留端口 `17321` 并设置共享密钥。
+2. 取消可能冲突的 `TOKEN_MONITOR_HOST`、`TOKEN_MONITOR_PORT`、`TOKEN_MONITOR_SECRET` 或 `TOKEN_MONITOR_SYNC_SESSION_TITLES` 环境变量覆盖（源码运行同时检查根目录 `.env`），然后运行 `tm`，确认 Hub 只监听 `127.0.0.1:17321`。
+3. 在电脑上建立端口转发（将 `dev-host` 换成你的 SSH 目标）：
+
+   ```sh
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17322:127.0.0.1:17321 dev-host
+   ```
+
+4. 在桌面应用打开 **设置 → 多设备同步 → 连接到 Hub**（若已配置其他 Hub，从 Hub 菜单选 **添加 Hub…**）。在 **Hub URL** 填入 `http://127.0.0.1:17322`，在 **密钥** 填入共享密钥，再点 **保存**。
+
+停止 Hub 或关闭 SSH 前，请先完全退出桌面应用（**退出 Token Monitor**）并停止所有经隧道连接的客户端，先关闭 SSH 转发再停止 Hub。
+
 ## 前置条件
 
 - Node.js 22.22.0 或更高版本及 npm。只有从源码安装才需要 Git。

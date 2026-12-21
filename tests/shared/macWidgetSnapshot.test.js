@@ -940,6 +940,17 @@ test('MiMo widget rows of several accounts keep the account and product distingu
   ]);
 });
 
+test('Muse widget rows keep Web and Code sources distinguishable', () => {
+  const snapshot = buildSnapshot({
+    limits: { providers: [
+      { provider: 'muse', source: 'web', status: 'ok', windows: [] },
+      { provider: 'muse', source: 'cli', status: 'unavailable', windows: [] }
+    ] }
+  }, { now: NOW });
+  const labelByStatus = Object.fromEntries(snapshot.quota.map((row) => [row.status, row.accountLabel]));
+  assert.deepEqual(labelByStatus, { ok: 'Web', unavailable: 'Code' });
+});
+
 test('Cursor widget quota labels follow the included period without renaming stored data', () => {
   for (const [kind, label] of [['weekly', 'Weekly'], ['billing', 'Monthly']]) {
     const window = Object.freeze({ kind, label: 'Included usage', remainingPercent: 80 });
