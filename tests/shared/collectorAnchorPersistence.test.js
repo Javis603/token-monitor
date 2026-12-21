@@ -313,6 +313,76 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
   }
 });
 
+test('a restart keeps both DeepTutor partitions until Today confirms an empty ledger', async t => {
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-ledger-anchor-'));
+  const prior = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = shared;
+  let handle;
+  t.after(async () => {
+    handle?.stop();
+    await handle?.whenIdle();
+    if (prior === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = prior;
+    delete require.cache[collectorPath];
+    fs.rmSync(shared, { recursive: true, force: true });
+  });
+
+  let state = 'initial';
+  let latest;
+  const scans = [];
+  const options = {
+    ...baseOptions, clients: 'deeptutor,deeptutor-estimated,claude', homeDir: shared,
+    env: { TOKEN_MONITOR_DEEPTUTOR_DB_PATH: path.join(shared, 'usage.sqlite3') },
+    intervalMs: 3600000, watchEnabled: false, wslScanEnabled: false, projectsEnabled: false,
+    async runTokscale({ clients, flags }) {
+      scans.push(flags[0]);
+      const past = flags.includes('--today') ? 0 : flags.includes('--month') ? 10 : 20;
+      const row = (client, input) => ({ client, modelId: 'shared', input: input + past });
+      const entries = clients.split(',').includes('claude') ? [row('claude', state === 'initial' ? 3 : 9)] : [];
+      if (state === 'initial') entries.push(row('deeptutor', 8), row('deeptutor-estimated', 2));
+      return { entries, ...(state === 'failed' ? { deepTutorReadStatus: 'unavailable' } : {}) };
+    },
+    onUpdate(summary) { latest = summary; }
+  };
+  const restart = async () => {
+    handle?.stop();
+    await handle?.whenIdle();
+    latest = null;
+    handle = freshCollector().startCollector(options);
+    await waitForCondition(() => latest);
+    await handle.whenIdle();
+  };
+  const check = (reported, estimated) => {
+    for (const [period, past] of [['today', 0], ['month', 10], ['allTime', 20]]) {
+      const { clients, totalTokens } = latest[period];
+      assert.equal(clients.deeptutor || 0, reported + past, period);
+      assert.equal(clients['deeptutor-estimated'] || 0, estimated + past, period);
+      assert.equal(clients.claude, 9 + past, period);
+      assert.equal(totalTokens, reported + estimated + 9 + 3 * past, period);
+    }
+  };
+  const saved = () => JSON.parse(fs.readFileSync(path.join(shared, 'collector-anchor.json'), 'utf8'));
+  await restart();
+  const initial = saved();
+  assert.deepEqual(Object.keys(initial.deepTutorPartitions).sort(), ['deeptutor', 'deeptutor-estimated']);
+  assert.equal(initial.todayPartitions, undefined);
+  state = 'failed';
+  await restart();
+  assert.deepEqual(scans, ['--today', '--month', '--since', '--today']);
+  check(8, 2);
+  state = 'empty';
+  await handle.refreshClient('deeptutor');
+  check(0, 0);
+  await handle.whenIdle();
+  const updated = saved();
+  assert.equal(updated.fullScanAt, initial.fullScanAt);
+  assert.deepEqual(updated.today, initial.today, 'restart fallback must not move the full-scan baseline');
+  state = 'failed';
+  await restart();
+  assert.deepEqual(scans.slice(4), ['--today', '--today']);
+  check(0, 0);
+});
+
 test('restart restores local T3 title provenance and clears deleted titles on the first watch scan', async () => {
   const tmpShared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-t3-anchor-'));
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;

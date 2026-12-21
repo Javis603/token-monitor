@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 const { customPricingPath, tokscaleConfigDir } = require('./tokscaleConfig');
 const { catalogRevision, createPricingCatalogRefresher } = require('./pricingCatalog');
@@ -1495,9 +1496,10 @@ async function collectUsageOnce(options) {
       }
       // An unavailable reader has no snapshot to replace this anchor.
       // A successful empty ledger still clears the selected partitions.
-      if (deepTutorReadStatus === 'unavailable' && anchor.todayPartitions) {
+      if (deepTutorReadStatus === 'unavailable') {
+        const previous = anchor.todayPartitions || anchor.restoredDeepTutor;
         for (const id of DEEPTUTOR_CLIENTS) {
-          if (trackedClientSet.has(id) && anchor.todayPartitions[id]) freshPartitions[id] = anchor.todayPartitions[id];
+          if (trackedClientSet.has(id) && previous?.[id]) freshPartitions[id] = previous[id];
         }
       }
       if (useTargetedPartitions) scannedTodayClients = targetClientSet;
@@ -2453,6 +2455,7 @@ function startCollector(options) {
   let publishedAmpCacheRevision = 0;
   let cursorRestartRead = null;
   const trackedClients = new Set(normalizeClientsCsv(clients).split(',').filter(Boolean));
+  const ledgerClients = DEEPTUTOR_CLIENTS.filter(id => trackedClients.has(id));
   const ampCacheDir = trackedClients.has('amp')
     ? path.join(tokscaleConfigDir(), 'amp-cache', 'threads') : null;
   let publishedAmpCacheMarker = null;
@@ -2778,9 +2781,10 @@ function startCollector(options) {
           ...(options.dailySessionSyncEnabled === true && saved.dailySessionPastDays
             && typeof saved.dailySessionPastDays === 'object' && !Array.isArray(saved.dailySessionPastDays)
             ? { dailySessionPastDays: saved.dailySessionPastDays } : {}),
-          // Per-client partitions are deliberately rebuilt by the first
-          // anchored all-client tick after restart. Persisted partitions
-          // could be stale for clients that changed while the app was down.
+          // Still rebuild every client on the first tick. These two partitions
+          // can only fill an unavailable read, never enable targeted scans.
+          restoredDeepTutor: Object.fromEntries(ledgerClients.filter(id => saved.deepTutorPartitions?.[id])
+            .map(id => [id, normalizePeriod(saved.deepTutorPartitions[id], { projectsEnabled: options.projectsEnabled })])),
           todayPartitions: null
         };
         // Don't restore a persisted WSL snapshot when WSL scanning is now off —
@@ -2838,6 +2842,10 @@ function startCollector(options) {
         sessionIdentityVersion: anchor.sessionIdentityVersion,
         cursorAutoModelVersion: 1,
         today: anchor.today,
+        // Shared models cannot be split back into exact client components
+        // from the frozen aggregate. Store just the selected ledger rows.
+        deepTutorPartitions: ledgerClients.length && anchor.todayPartitions
+          ? Object.fromEntries(ledgerClients.map(id => [id, anchor.todayPartitions[id]])) : undefined,
         month: anchor.month,
         allTime: anchor.allTime,
         t3Titles: anchor.t3Titles,
@@ -3262,7 +3270,13 @@ function startCollector(options) {
         }
         // Keep the rolling per-client today partitions fresh for targeted
         // watch ticks. WSL stays independently frozen between interval ticks.
-        if (captured.todayPartitions) anchor.todayPartitions = captured.todayPartitions;
+        const previousPartitions = anchor.todayPartitions || anchor.restoredDeepTutor;
+        const ledgerChanged = captured.todayPartitions && ledgerClients.some(id =>
+          !isDeepStrictEqual(previousPartitions?.[id], captured.todayPartitions[id]));
+        if (captured.todayPartitions) {
+          anchor.todayPartitions = captured.todayPartitions;
+          delete anchor.restoredDeepTutor;
+        }
         anchor.deepTutorReadStatus = captured.deepTutorReadStatus;
         anchor.preserveDeepTutor = captured.preserveDeepTutor;
         const titlesChanged = JSON.stringify(anchor.todayT3Titles || anchor.t3Titles || {}) !== JSON.stringify(captured.t3Titles);
@@ -3312,7 +3326,7 @@ function startCollector(options) {
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
         }
-        anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
+        anchorChanged = ledgerChanged || titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
           || revokedLinks.length > 0 || changedLinks.length > 0;
       }
       if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) {
