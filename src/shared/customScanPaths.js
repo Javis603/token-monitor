@@ -179,10 +179,12 @@ function antigravityExtensionDirs(options, includeProfileStable) {
   const base = mod.join(home, '.gemini');
   const dirs = [];
   if (includeProfileStable || mod.relative(profile, home)) dirs.push(mod.join(base, 'antigravity', 'conversations'));
-  dirs.push(mod.join(base, 'antigravity-insiders', 'conversations'));
+  for (const app of ['antigravity-ide', 'antigravity-insiders']) dirs.push(mod.join(base, app, 'conversations'));
   const configured = (options.env || process.env).GEMINI_CLI_HOME;
   if (options.useEnvRoot !== false && configured?.trim() && canonicalDir(configured, options) !== canonicalDir(base, options)) {
-    for (const app of ['antigravity', 'antigravity-insiders']) dirs.push(mod.join(configured, app, 'conversations'));
+    for (const app of ['antigravity', 'antigravity-ide', 'antigravity-insiders']) {
+      dirs.push(mod.join(configured, app, 'conversations'));
+    }
   }
   return dirs;
 }

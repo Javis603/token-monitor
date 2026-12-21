@@ -358,13 +358,13 @@ test('Linux tray exports current menu state and skips unchanged D-Bus rebuilds',
   state = { ...state, codexSwitching: true };
   tray.refreshContextMenu();
   assert.equal(calls.contextMenus.length, 4);
-  assert.equal(calls.contextMenus[3].template[2].submenu.every((item) => item.enabled === false), true);
+  assert.equal(calls.contextMenus[3].template[3].submenu.every((item) => item.enabled === false), true);
 
   state = { ...state, activeCodexAccountId: 'two', codexSwitching: false };
   tray.refreshContextMenu();
   assert.equal(calls.contextMenus.length, 5);
   assert.deepEqual(
-    calls.contextMenus[4].template[2].submenu.map((item) => item.checked),
+    calls.contextMenus[4].template[3].submenu.map((item) => item.checked),
     [false, true]
   );
 
@@ -385,8 +385,8 @@ test('Linux tray exports current menu state and skips unchanged D-Bus rebuilds',
     settingsMenu[1].submenu.find((item) => item.label === 'Projects').enabled,
     false
   );
-  assert.doesNotMatch(JSON.stringify(settingsMenu[2]), /one@example\.com|three@example\.com|two@example\.com/);
-  assert.deepEqual(settingsMenu[2].submenu.map((item) => item.checked), [false, true]);
+  assert.doesNotMatch(JSON.stringify(settingsMenu[3]), /one@example\.com|three@example\.com|two@example\.com/);
+  assert.deepEqual(settingsMenu[3].submenu.map((item) => item.checked), [false, true]);
 
   tray.destroyed = true;
   state = { ...state, refreshing: true };
@@ -488,6 +488,7 @@ test('tray context menu complements the primary click with useful commands', () 
     state: { appVersion: '0.27.0', trayContent: 'both', trayMode: true, windowBehavior: 'floating' },
     onRefresh: () => calls.push(['refresh']),
     onOpenView: (value) => calls.push(['view', value]),
+    onOpenDashboard: () => calls.push(['dashboard']),
     onSetTrayContent: (value) => calls.push(['content', value]),
     onSetWindowPresentation: (value) => calls.push(['presentation', value]),
     onOpenSettings: () => calls.push(['settings']),
@@ -495,22 +496,24 @@ test('tray context menu complements the primary click with useful commands', () 
   });
 
   assert.deepEqual(template.map((item) => item.label || item.type), [
-    'Refresh Now', 'Open View', 'separator', 'Tray Display', 'Window Presentation', 'separator', 'Version 0.27.0', 'Settings…', 'Restart without plugins', 'Quit Token Monitor'
+    'Refresh Now', 'Open View', 'Dashboard', 'separator', 'Tray Display', 'Window Presentation', 'separator', 'Version 0.27.0', 'Settings…', 'Restart without plugins', 'Quit Token Monitor'
   ]);
+  assert.equal(template[2].label, 'Dashboard');
   assert.equal(template.some((item) => item.label === 'Show / Hide'), false);
-  assert.equal(template[3].submenu.find((item) => item.label === 'Today Tokens + Cost').checked, true);
-  assert.equal(template[3].submenu.find((item) => item.label === 'Live rate (tok/s)').checked, false);
-  assert.equal(template[4].submenu.find((item) => item.label === 'Tray Popover').checked, true);
+  assert.equal(template[4].submenu.find((item) => item.label === 'Today Tokens + Cost').checked, true);
+  assert.equal(template[4].submenu.find((item) => item.label === 'Live rate (tok/s)').checked, false);
+  assert.equal(template[5].submenu.find((item) => item.label === 'Tray Popover').checked, true);
 
   template[0].click();
   template[1].submenu.find((item) => item.label === 'Projects').click();
-  template[3].submenu.find((item) => item.label === 'App Icon Only').click();
-  template[4].submenu.find((item) => item.label === 'Desktop Pinned').click();
-  assert.equal(template[6].enabled, false);
-  template[7].click();
-  template[9].click();
+  template[2].click();
+  template[4].submenu.find((item) => item.label === 'App Icon Only').click();
+  template[5].submenu.find((item) => item.label === 'Desktop Pinned').click();
+  assert.equal(template[7].enabled, false);
+  template[8].click();
+  template[10].click();
   assert.deepEqual(calls, [
-    ['refresh'], ['view', 'project'], ['content', 'icon'], ['presentation', 'desktop'], ['settings'], ['quit']
+    ['refresh'], ['view', 'project'], ['dashboard'], ['content', 'icon'], ['presentation', 'desktop'], ['settings'], ['quit']
   ]);
 });
 
@@ -596,8 +599,8 @@ test('tray context menu exposes refresh progress and current window mode', () =>
 
   assert.equal(template[0].label, 'Refreshing…');
   assert.equal(template[0].enabled, false);
-  assert.equal(template[4].submenu.find((item) => item.label === 'Desktop Pinned').checked, true);
-  assert.equal(template[4].submenu.find((item) => item.label === 'Tray Popover').checked, false);
+  assert.equal(template[5].submenu.find((item) => item.label === 'Desktop Pinned').checked, true);
+  assert.equal(template[5].submenu.find((item) => item.label === 'Tray Popover').checked, false);
 });
 
 test('tray context menu uses the selected locale for every visible level', () => {
@@ -607,18 +610,29 @@ test('tray context menu uses the selected locale for every visible level', () =>
   });
 
   assert.deepEqual(template.map((item) => item.label || item.type), [
-    '立即重新整理', '開啟頁面', 'separator', '托盤顯示', '視窗呈現方式', 'separator', '版本 0.27.0', '設定…', '不載入外掛並重新啟動', '結束 Token Monitor'
+    '立即重新整理', '開啟頁面', '儀表板', 'separator', '托盤顯示', '視窗呈現方式', 'separator', '版本 0.27.0', '設定…', '不載入外掛並重新啟動', '結束 Token Monitor'
   ]);
   assert.equal(template[1].submenu[0].label, '主頁');
-  assert.equal(template[3].submenu[0].label, '今日 Tokens');
-  assert.equal(template[3].submenu.find((item) => item.label === '即時速度（tok/s）').checked, false);
-  assert.deepEqual(template[3].submenu.slice(-3).map((item) => item.label), [
+  assert.equal(template[4].submenu[0].label, '今日 Tokens');
+  assert.equal(template[4].submenu.find((item) => item.label === '即時速度（tok/s）').checked, false);
+  assert.deepEqual(template[4].submenu.slice(-3).map((item) => item.label), [
     '最低剩餘額度條',
     '僅顯示 App 圖示',
     '自訂'
   ]);
-  assert.equal(template[4].submenu[0].label, '托盤彈出視窗');
-  assert.equal(template[4].submenu.at(-1).label, '固定於桌面');
+  assert.equal(template[5].submenu[0].label, '托盤彈出視窗');
+  assert.equal(template[5].submenu.at(-1).label, '固定於桌面');
+});
+
+test('tray Dashboard label is localized in every supported language', () => {
+  for (const { value: locale } of LANGUAGE_OPTIONS.filter((option) => option.value !== 'auto')) {
+    const key = 'dashboard.menuLabel';
+    assert.equal(typeof MESSAGES[locale][key], 'string', `${locale}: missing ${key}`);
+    const template = buildTrayMenuTemplate({
+      translate: (messageKey, params) => translate(locale, messageKey, params)
+    });
+    assert.equal(template[2].label, MESSAGES[locale][key], locale);
+  }
 });
 
 test('tray context menu shows the macOS Quit shortcut on macOS only', () => {
@@ -670,13 +684,13 @@ test('tray context menu switches between enabled Codex accounts', () => {
     onSwitchCodexAccount: (id) => calls.push(id)
   });
 
-  assert.equal(template[2].label, 'Codex · p***r@example.com · Personal');
-  assert.deepEqual(template[2].submenu.map((item) => [item.label, item.checked]), [
+  assert.equal(template[3].label, 'Codex · p***r@example.com · Personal');
+  assert.deepEqual(template[3].submenu.map((item) => [item.label, item.checked]), [
     ['p***r@example.com · Personal', true],
     ['p***r@example.com · Team', false]
   ]);
-  template[2].submenu[0].click();
-  template[2].submenu[1].click();
+  template[3].submenu[0].click();
+  template[3].submenu[1].click();
   assert.deepEqual(calls, ['two']);
 });
 
@@ -692,7 +706,7 @@ test('tray Codex account labels keep unique emails compact and disambiguate dupl
       activeCodexAccountId: 'one'
     }
   });
-  assert.deepEqual(unique[2].submenu.map((item) => item.label), [
+  assert.deepEqual(unique[3].submenu.map((item) => item.label), [
     'one@example.com',
     'two@example.com'
   ]);
@@ -709,7 +723,7 @@ test('tray Codex account labels keep unique emails compact and disambiguate dupl
     },
     translate: (key, params) => translate('zh-TW', key, params)
   });
-  assert.deepEqual(duplicate[2].submenu.map((item) => item.label), [
+  assert.deepEqual(duplicate[3].submenu.map((item) => item.label), [
     'member@example.com · 個人',
     'member@example.com · Team'
   ]);
@@ -735,7 +749,7 @@ test('tray Codex account labels keep unique emails compact and disambiguate dupl
       activeCodexAccountId: 'team-one'
     }
   });
-  assert.deepEqual(duplicateWorkspaceNames[2].submenu.map((item) => item.label), [
+  assert.deepEqual(duplicateWorkspaceNames[3].submenu.map((item) => item.label), [
     'member@example.com · Acme Team · #abcdef1',
     'member@example.com · Acme Team · #abcdef6'
   ]);

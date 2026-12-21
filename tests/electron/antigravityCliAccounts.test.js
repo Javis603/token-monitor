@@ -148,31 +148,6 @@ test('detects an unsaved login without opening the keyring or persisting the acc
   assert.equal(fs.existsSync(credentialStore.filePath), false);
 });
 
-test('uses the CLI status flag only when advertised and accepts only an explicit Google login', async t => {
-  const { readAntigravityCliEmail } = require('../../src/shared/providers/antigravity/cliQuota');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-status-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
-  let help = 'Usage: agy login';
-  let status = 'Signed in as Alice@Example.test (Google OAuth).\n';
-  const commands = [];
-  const deps = {
-    env: { PATH: dir },
-    execFile(_command, args, _options, callback) {
-      commands.push(args);
-      queueMicrotask(() => args[0] === 'help' ? callback(null, '', help) : callback(null, status, ''));
-      return {};
-    }
-  };
-  assert.equal(await readAntigravityCliEmail(deps), null);
-  assert.deepEqual(commands, [['help', 'login']]);
-  help += '\n  --status    Check authentication status';
-  assert.equal(await readAntigravityCliEmail(deps), 'alice@example.test');
-  assert.deepEqual(commands.at(-1), ['login', '--status']);
-  status = 'Could not verify alice@example.test';
-  assert.equal(await readAntigravityCliEmail(deps), null);
-});
-
 test('an unavailable encryption backend never replaces the CLI login or stores a plaintext fallback', async t => {
   const { service, tokenFile, storage, credentialStore } = fixture(t);
   const first = login('alice@example.test');

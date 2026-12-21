@@ -42,11 +42,14 @@ const SOURCE_MARKERS = [
   { marker: '.kimi-code/sessions', client: 'kimi' },
   { marker: '.qwen/projects', client: 'qwen', hostCheckId: 'qwen-projects' },
   { marker: '.grok/sessions', client: 'grok' },
+  { marker: '.grok/agent-host/sessions', client: 'grok' },
   { marker: '.copilot/otel', client: 'copilot' },
   { marker: '.copilot/session-state', client: 'copilot' },
   // The CLI parse-local root belongs to the tracked Antigravity umbrella id.
   { marker: '.gemini/antigravity-cli/conversations', client: 'antigravity' },
+  { marker: '.gemini/antigravity-acp/conversations', client: 'antigravity' },
   { marker: '.gemini/antigravity/conversations', client: 'antigravity' },
+  { marker: '.gemini/antigravity-ide/conversations', client: 'antigravity' },
   { marker: '.gemini/antigravity-insiders/conversations', client: 'antigravity' },
   // Default Linux home only. Host paths resolve GEMINI_CLI_HOME in clientSources.js.
   { marker: '.gemini/tmp', client: 'gemini' },

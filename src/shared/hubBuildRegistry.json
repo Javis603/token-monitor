@@ -708,10 +708,6 @@
       },
       {
         "revision": 177,
-        "buildId": "sha256:4d27f782fa7352cc146b81159d2fed3b3d5271816ba615bbf69a44bf7841894e"
-      },
-      {
-        "revision": 178,
         "buildId": "sha256:d7381b1f3361a43b8ffd5a35be6bca5acd70864fd079f9d8579dbaf3eeafcdcf"
       }
     ],

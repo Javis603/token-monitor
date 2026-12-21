@@ -6,7 +6,7 @@
   if (typeof module === 'object' && module.exports) module.exports = factory;
   if (root) (root.TokenMonitorProviderWindows ||= {}).muse = factory;
 })(/** @type {any} */ (typeof window !== 'undefined' ? window : globalThis), /** @param {Record<string, any>} deps */ function createWindows(deps) {
-  const { tagUsageItem, limitNoteRowNode, formatCompact, usageItems, renderGenericWindows, limitAccountDefaultTitle, presentationApi, provenanceContext, limitAccountTitle, subscriptionsForProviderGroup, t } = deps;
+  const { tagUsageItem, limitNoteRowNode, formatCompact, usageItems, renderGenericWindows, limitAccountDefaultTitle, presentationApi, provenanceContext, subscriptionsForProviderGroup, t } = deps;
 
   /** @param {any} provider @param {any} creditsWindow @param {any} windows @returns {any} */ function appendCredits(provider, creditsWindow, windows) {
     // Muse supplies the token balance as display text; keep it ahead of the
@@ -41,12 +41,28 @@
   }
 
   const rowPolicy = /** @param {any} provider @param {any} color @param {any} options2 @returns {any} */ (provider, color, { grouped }) => ({
-    options: grouped ? { showIcon: false } : provider?.source ? { title: limitAccountTitle('muse', provider, 0) } : {}
+    options: grouped ? { showIcon: false } : provider?.source ? { title: provider.source === 'cli' ? 'Muse Code' : 'Muse' } : {}
   });
 
   const accountTitle = museSourceTitle;
 
+  // Muse Code and Muse Web are complementary products, but an unconfigured
+  // Code lane is only an empty probe placeholder when the Web lane already has
+  // a live reading. Keep a real stale/last-good Code row visible, while avoiding
+  // a misleading "Not signed in" account row for users who only use Muse Web.
+  /** @param {any[]} providers */ function filterGroupProviders(providers) {
+    const hasLiveWeb = providers.some((provider) => provider?.source === 'web'
+      && (provider.status === 'ok' || provider.stale === true));
+    if (!hasLiveWeb) return providers;
+    return providers.filter((provider) => !(
+      provider?.source === 'cli'
+      && provider.status === 'notConfigured'
+      && provider.stale !== true
+      && !(provider.windows || []).length
+    ));
+  }
+
   /** @param {any} providers @returns {any} */ function groupPlanText(providers) { return subscriptionsForProviderGroup('muse', providers).length ? t('settings.subscriptions.title') : ''; }
 
-  return { renderWindows, museSourceTitle, rowPolicy, accountTitle, hideGroupCount: true, groupPlanText };
+  return { renderWindows, museSourceTitle, rowPolicy, accountTitle, filterGroupProviders, hideGroupCount: true, groupPlanText };
 });
