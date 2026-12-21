@@ -395,6 +395,10 @@ function buildTrayMenuTemplate(options = {}) {
         click: () => callback('onOpenView')(value)
       }))
     },
+    {
+      label: t('dashboard.menuLabel'),
+      click: callback('onOpenDashboard')
+    },
     ...(codexItem ? [codexItem] : []),
     { type: 'separator' },
     {
@@ -461,6 +465,7 @@ function createTray({
   onRestartPluginsSafe,
   onPluginMenu,
   onOpenView,
+  onOpenDashboard,
   onQuit,
   onRefresh,
   onSetTrayContent,
@@ -487,6 +492,7 @@ function createTray({
     onRestartPluginsSafe,
     onPluginMenu,
     onOpenView,
+    onOpenDashboard,
     onQuit,
     onRefresh,
     onSetTrayContent,

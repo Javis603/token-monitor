@@ -5561,6 +5561,11 @@ function openViewFromTray(viewId) {
   sendMainWindowEvent('view:open', normalized);
 }
 
+function openDashboardFromTray() {
+  if (screenUiSuspended) return;
+  createDashboardWindow();
+}
+
 function enabledTrayCodexAccounts() {
   return sortCodexAccountsForDisplay(
     codexAccountsForRenderer().filter((account) => account.enabled !== false)
@@ -5691,6 +5696,7 @@ function ensureTray() {
     },
     onCancelMouseDown: () => { recentPopoverBlur = null; },
     onOpenView: openViewFromTray,
+    onOpenDashboard: openDashboardFromTray,
     onRefresh: () => { void refreshFromTray(); },
     onSetTrayContent: setTrayContentFromMenu,
     onSetWindowPresentation: setWindowPresentationFromMenu,
