@@ -38,23 +38,28 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   function config() {
     const {url,secret} = deps.hub();
     const deviceId = deps.device();
-    return {url,secret,deviceId,share:Boolean(secret && url && deps.settings().systemShareTarget === target(url,deviceId))};
+    const shareTarget = secret && url ? target(url,deviceId) : null;
+    return {url,secret,deviceId,shareTarget,share:shareTarget!==null && deps.settings().systemShareTarget===shareTarget};
   }
-  function prefs() {
-    const {share,url,secret} = config();
-    return {share,connected:Boolean(url && secret)};
+  function prefs({share,shareTarget} = config()) {
+    return {share,shareTarget,connected:shareTarget!==null};
   }
   const service = monitor.createMonitor(config,deps.transport,() => sampler);
   service.configure();
   let rankTimeout: NodeJS.Timeout | undefined;
-  const setShare = (event: Electron.IpcMainInvokeEvent, value: unknown) => {
+  const setShare = (event: Electron.IpcMainInvokeEvent, value: unknown, expectedTarget: unknown) => {
     const source = page(event.sender.getURL());
     if (source !== widget || typeof value !== 'boolean') return null;
+    const current = config();
+    // Only the binding shown by the control can receive this consent.
+    if (current.shareTarget===null || expectedTarget!==current.shareTarget) return prefs(current);
     const settings = deps.settings();
-    const {url,secret} = deps.hub();
-    if (value && (!url || !secret)) return null;
-    settings.systemShareTarget = value && url ? target(url,deps.device()) : null;
-    if (!deps.save()) return null;
+    const previous = settings.systemShareTarget;
+    settings.systemShareTarget = value ? current.shareTarget : null;
+    if (!deps.save()) {
+      settings.systemShareTarget = previous;
+      return prefs(current);
+    }
     service.configure();
     const saved = prefs();
     for (const wc of webContents.getAllWebContents()) {
@@ -62,15 +67,23 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     }
     return saved;
   };
-  ipcMain.handle('system:set-share',(event,value) => {
+  ipcMain.handle('system:set-share',(event,value,expectedTarget) => {
     if (event.senderFrame !== event.sender.mainFrame) return null;
-    return setShare(event,value);
+    return setShare(event,value,expectedTarget);
   });
   ipcMain.handle('system:read',async (event,request) => {
     const source = page(event.sender.getURL());
     if (!allowed.has(source) || event.senderFrame !== event.sender.mainFrame) return null;
     if (request?.deviceInfo) return source === dashboard ? readDevice() : null;
     if (request?.prefs) return prefs();
+    const requested = config();
+    function currentPrefs() {
+      const current = config();
+      if (current.url!==requested.url || current.deviceId!==requested.deviceId || current.secret!==requested.secret) {
+        throw Error('system binding changed');
+      }
+      return prefs(current);
+    }
     const rank = request?.rank === true;
     if (rank) {
       clearTimeout(rankTimeout);
@@ -78,7 +91,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     }
     const needIo = request?.needIo !== false;
     const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0,needIo);
-    if (!snapshot.local) return {...snapshot,...prefs()};
+    if (!snapshot.local) return {...snapshot,...currentPrefs()};
     const field = request?.field;
     if (rank && source===dashboard) {
       // A sampler ranking is shared for three seconds. Only the local Dashboard
@@ -93,12 +106,12 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       }
       const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
       const icons = table ? decorate(table.rows.filter(r=>ids.has(r.pid))) : [];
-      return {...snapshot,sensors:await sensors(),top:{},...prefs(),icons,revision:table?.revision,
+      return {...snapshot,sensors:await sensors(),top:{},...currentPrefs(),icons,revision:table?.revision,
         processes:!table || request.revision===table.revision ? undefined : table.rows};
     }
     const top = rank && ['cpu','ram','read','write'].includes(field)
       ? {[field]:decorate((snapshot.top[field] || []).slice(0,2))} : {};
-    return {...snapshot,top,...prefs()};
+    return {...snapshot,top,...currentPrefs()};
   });
   app.once('will-quit',()=>{clearTimeout(rankTimeout);service.close();});
 }

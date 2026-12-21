@@ -10,14 +10,14 @@
    * @typedef {import('./charts').SystemEl} SystemEl
    * @typedef {Parameters<typeof import('../liveRateCard').describe>[0]} LiveRateOptions
    * @typedef {NonNullable<LiveRateOptions['sample']>} LiveRateSample
-   * @typedef {{share?:boolean, connected?:boolean, [key:string]:boolean|undefined}} Prefs
+   * @typedef {{share?:boolean, connected?:boolean, shareTarget?:string|null}} Prefs
    * A device from the Dashboard's device list, with its live AI activity.
    * @typedef {{deviceId:string, name?:string, deviceKind?:string, platformLabel?:string, isLocal?:boolean,
    *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number}} Machine
    */
   /** @type {any} */
   const host = window;
-  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean): Promise<any>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
+  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
   const api = host.tokenMonitorEdgeDock || host.tokenMonitor;
   // The Notch shares the Edge Dock page but has no system bridge.
   if (!api?.systemRead) return;
@@ -222,6 +222,12 @@
   function devices() {
     return snapshot.local ? [snapshot.local,...snapshot.remote] : snapshot.remote;
   }
+  /** @param {Iterable<string>} reportingIds @param {boolean} includeMachines */
+  function fleetIds(reportingIds,includeMachines) {
+    const known = new Set([snapshot.localDeviceId,...reportingIds]);
+    if (includeMachines) for (const machine of machines) known.add(machine.deviceId);
+    return known;
+  }
   /** @param {HTMLElement} activity @param {ReturnType<typeof rateCard.describe>} details */
   function sessionDisclosure(activity,details) {
     const disclosure=el('div','sm-sessions');
@@ -320,8 +326,7 @@
   function fleet(compact) {
     const box = el('div','sm-fleet');
     const readings = new Map(devices().map(row=>[row.deviceId,row]));
-    const known = new Set([snapshot.localDeviceId,...readings.keys()]);
-    if (!compact) for (const m of machines) known.add(m.deviceId);
+    const known = fleetIds(readings.keys(),!compact);
     const score=(/** @type {string} */ id)=>{
       if (compare==='ai') return machines.find(m=>m.deviceId===id)?.liveTokPerSec ?? -1;
       const r=readings.get(id);
@@ -425,7 +430,10 @@
       selected=''; panel.reset(); paint(); refresh();
     }));
     name.append(icon('sysFleet'),el('b','',id?deviceName(id):t('fleet')));
-    if (!id) name.append(el('small','sm-dim',devices().length+' / '+new Set([...machines,...devices()].map(m=>m.deviceId)).size+' '+t('reporting')));
+    if (!id) {
+      const reporting = devices();
+      name.append(el('small','sm-dim',reporting.length+' / '+fleetIds(reporting.map(m=>m.deviceId),true).size+' '+t('reporting')));
+    }
     if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
     const machine=machines.find(m=>m.deviceId===id) || (id===localId && machines.find(m=>m.isLocal));
     if (machine && !machine.stale) {
@@ -711,7 +719,7 @@
         }
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
-        prefs={share:next.share,connected:next.connected};
+        prefs={share:next.share,connected:next.connected,shareTarget:next.shareTarget};
         for (const row of next.history) record(row);
         if (next.local) record(next.local);
         for (const row of next.remote) record(row);
@@ -722,21 +730,22 @@
     } catch { if (enabled && !paused) pane?.replaceChildren(el('p','sm-dim',t('unavailable'))); }
     finally { busy=false; timer=setTimeout(refresh,1000); }
   }
-  const controls = /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('input[data-monitor-pref]'));
+  const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
+  /** @type {string|null} */
+  let displayedShareTarget = null;
   /** @param {Prefs} p */
   function syncControls(p) {
-    for (const control of controls) {
-      const key = /** @type {string} */ (control.dataset.monitorPref);
-      control.checked = Boolean(p[key]);
-      control.disabled = key==='share' && !p.connected;
-    }
+    if (!shareControl) return;
+    displayedShareTarget = p.shareTarget ?? null;
+    shareControl.checked = Boolean(p.share);
+    shareControl.disabled = !p.connected || displayedShareTarget===null;
   }
-  for (const control of controls) {
-    control.addEventListener('change',async()=>{
-      control.disabled = true;
+  if (shareControl) {
+    shareControl.addEventListener('change',async()=>{
+      shareControl.disabled = true;
       try {
-        const saved = await api.systemSetShare(control.checked);
-        if (saved) return syncControls(saved);
+        const saved = await api.systemSetShare(shareControl.checked,displayedShareTarget);
+        if (saved) prefs=saved;
       } catch { /* Restore the last persisted state below. */ }
       syncControls(prefs);
     });
@@ -771,7 +780,7 @@
       if (enabled) { paint(); refresh(); }
     },
     syncControls() {
-      if (controls.length) api.systemRead({prefs:true}).then(p=>{ if (p) { prefs=p; syncControls(p); } }).catch(()=>{});
+      if (shareControl) api.systemRead({prefs:true}).then(p=>{ if (p) { prefs=p; syncControls(p); } }).catch(()=>{});
     },
     /** @param {boolean} hidden */
     visibility(hidden) { surfaceHidden=hidden; syncVisibility(); },
