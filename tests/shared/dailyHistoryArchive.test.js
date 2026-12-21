@@ -1101,7 +1101,7 @@ test('durable reconstruction preserves client-specific reasoning output without 
 test('clearDailyHistoryArchive removes persisted data and accepts a missing file', async () => {
   let calls = 0;
   assert.equal(await clearDailyHistoryArchive(inMemoryArchiveOptions({ unlinkSync: () => { calls += 1; } })), true);
-  assert.equal(calls, 2);
+  assert.equal(calls, 4);
   assert.equal(await clearDailyHistoryArchive(inMemoryArchiveOptions({ unlinkSync: () => {
     const error = new Error('missing');
     error.code = 'ENOENT';
@@ -1512,6 +1512,44 @@ test('calendar archives survive persistence, rebase on concurrent captures and c
   assert.equal(historyFrom(retainDailyHistory([], { ...common, timeZone: 'Asia/Taipei' }), common.todayKey).daily[0].tokens, 550);
 });
 
+test('older collectors cannot discard tagged history when a user rolls back', t => {
+  for (const timeZone of [undefined, 'Asia/Taipei']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-ledger-archive-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const todayKey = '2026-07-18';
+    const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir }, timeZone, todayKey };
+    const first = { ...options, deepTutorSource: 'a'.repeat(64) };
+    const second = { ...options, deepTutorSource: 'b'.repeat(64) };
+    const name = timeZone ? 'daily-history-calendars' : 'daily-history-archive';
+    const oldFile = path.join(dir, name + '.json');
+    const taggedFile = path.join(dir, name + '-ledgers.json');
+    retainLiveDailyHistory(livePeriod(7), options);
+    const legacy = fs.readFileSync(oldFile, 'utf8');
+    assert.equal(fs.existsSync(taggedFile), false);
+    retainDailyHistory(graph(todayKey, [client('deeptutor', 'test', 8, 0, 1)]), first);
+    retainDailyHistory(graph(todayKey, [client('deeptutor', 'test', 3, 0, 1)]), second);
+    assert.equal(fs.readFileSync(oldFile, 'utf8'), legacy);
+    // A previous release writes only to its own file. A new collector that
+    // is not tracking DeepTutor must still retain both tagged histories.
+    fs.writeFileSync(oldFile, '{}');
+    const otherDay = '2026-07-19';
+    retainLiveDailyHistory(livePeriod(15), { ...options, todayKey: otherDay });
+    for (const [config, expected] of [[first, 8], [second, 3]]) {
+      const archive = readDailyHistoryArchive(config);
+      const scope = timeZone ? archive.calendars[timeZone] : archive;
+      assert.equal(Object.values(scope.days[todayKey].observations).find(row => row.client === 'deeptutor').tokens, expected);
+      assert.equal(Object.values(scope.liveDays[todayKey].observations).find(row => row.client === 'claude').tokens, 7);
+      assert.equal(Object.values(scope.liveDays[otherDay].observations)[0].tokens, 15);
+    }
+    assert.equal(fs.existsSync(taggedFile), true);
+    fs.writeFileSync(taggedFile, '{');
+    assert.throws(() => retainDailyHistory([], first), /Could not parse JSON/);
+    assert.equal(clearDailyHistoryArchive(options), true);
+    assert.equal(fs.existsSync(oldFile), false);
+    assert.equal(fs.existsSync(taggedFile), false);
+  }
+});
+
 test('calendar-aware persistence never overwrites the legacy archive file', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-calendar-archive-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -1620,4 +1658,56 @@ test('native Vibe completions retain disjoint reasoning in sessions and daily hi
     assert.equal(Object.values(archive.days[date].observations)[0].tokens, 1400);
     assert.equal(historyFrom(raw, dates[1]).daily.find(day => day.date === date).tokens, 1400);
   }
+});
+
+test('a DeepTutor source round trip keeps client totals when two models have ambiguous splits', () => {
+  let stored = {};
+  const options = {
+    todayKey: '2026-07-18', timeZone: 'Asia/Shanghai',
+    readJson: () => stored,
+    writeJsonAtomic: (_path, value) => { stored = JSON.parse(JSON.stringify(value)); }
+  };
+  const first = { ...options, deepTutorSource: 'a'.repeat(64) };
+  const second = { ...options, deepTutorSource: 'b'.repeat(64), preserveDeepTutor: true };
+  retainLiveDailyHistory({
+    totalTokens: 23, capabilities: { tokenComponents: true },
+    outputTokens: 6, cacheReadTokens: 3, cacheWriteTokens: 2,
+    clients: { deeptutor: 8, claude: 15 },
+    clientModels: { deeptutor: { a: 4, b: 4 }, claude: { a: 8, b: 7 } },
+    clientOutputs: { deeptutor: 2, claude: 4 },
+    clientCacheReads: { deeptutor: 1, claude: 2 },
+    clientCacheWrites: { deeptutor: 1, claude: 1 },
+    models: { a: 12, b: 11 }, modelOutputs: { a: 3, b: 3 },
+    modelCacheReads: { a: 2, b: 1 }, modelCacheWrites: { a: 1, b: 1 }
+  }, first);
+  for (let i = 0; i < 2; i++) {
+    const [other] = historyFrom(retainDailyHistory([], second)).daily;
+    assert.equal(other.tokens, 15);
+    assert.equal(other.outputTokens, 4);
+    assert.equal(other.perClient.deeptutor, undefined);
+    const [day] = historyFrom(retainDailyHistory([], { ...first, preserveDeepTutor: true })).daily;
+    const ledger = day.perClient.deeptutor;
+    assert.equal(ledger.tokens, 8);
+    assert.equal(ledger.outputTokens, 2);
+    assert.equal(ledger.cacheReadTokens, 1);
+    assert.equal(ledger.cacheWriteTokens, 1);
+    assert.equal(day.perClient.claude.outputTokens, 4);
+    assert.equal(day.outputTokens, 6);
+    assert.equal(day.cacheReadTokens, 3);
+    assert.equal(day.cacheWriteTokens, 2);
+    assert.equal(day.unclassifiedTokens, 0);
+    assert.equal(day.tokenComponentsAvailable, false);
+    assert.equal(day.perModel.a.unclassifiedTokens, 12);
+    assert.equal(day.perModel.b.unclassifiedTokens, 11);
+  }
+
+  // Subsequent successful reads of another client must not erase the
+  // restored client totals while the ledger is still unavailable.
+  const recovered = { ...first, preserveDeepTutor: true };
+  retainLiveDailyHistory(livePeriod(25), recovered);
+  const [updated] = historyFrom(retainDailyHistory([], recovered)).daily;
+  assert.equal(updated.tokens, 33);
+  assert.equal(updated.perClient.deeptutor.outputTokens, 2);
+  assert.equal(updated.perClient.deeptutor.cacheReadTokens, 1);
+  assert.equal(updated.perClient.deeptutor.cacheWriteTokens, 1);
 });
