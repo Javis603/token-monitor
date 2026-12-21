@@ -864,26 +864,37 @@ test('mid-scan Orca slot replays original targets plus Antigravity and preserves
   const slot2 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-2', 'conversations');
   const slot3 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-3', 'conversations');
   const slot4 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-4', 'conversations');
+  const slot5 = path.join(tmpHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'slot-5', 'conversations');
+  const allSlots = [slot1, slot2, slot3, slot4, slot5];
   fs.mkdirSync(slot1, { recursive: true });
 
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
+  const antigravitySlotSnapshots = [];
   let claudeTokens = 1;
   let createSlot2OnNextClaudeScan = false;
   let createSlot3OnNextAntigravityScan = false;
+  let createSlot5OnNextFullScan = false;
   let failNextPublish = false;
   childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const todayScan = args.includes('--today');
     const hasClaude = !todayScan || args.some((arg) => arg.includes('claude'));
     const hasAntigravity = !todayScan || args.some((arg) => arg.includes('antigravity'));
+    // Snapshot the slot directories present when the scan starts, before any
+    // mid-scan filesystem addition occurs.
+    const slotsAtSpawn = allSlots.filter((dir) => fs.existsSync(dir));
+    if (hasAntigravity) antigravitySlotSnapshots.push(slotsAtSpawn);
     if (createSlot2OnNextClaudeScan && todayScan && hasClaude && !hasAntigravity) {
       createSlot2OnNextClaudeScan = false;
       fs.mkdirSync(slot2, { recursive: true });
     } else if (createSlot3OnNextAntigravityScan && todayScan && hasAntigravity) {
       createSlot3OnNextAntigravityScan = false;
       fs.mkdirSync(slot3, { recursive: true });
+    } else if (createSlot5OnNextFullScan && !todayScan) {
+      createSlot5OnNextFullScan = false;
+      fs.mkdirSync(slot5, { recursive: true });
     }
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -896,8 +907,7 @@ test('mid-scan Orca slot replays original targets plus Antigravity and preserves
         entries.push({ client: 'claude', sessionId: 's1', model: 'fixture', input: claudeTokens, output: 0, cost: 0 });
       }
       if (hasAntigravity) {
-        const slotCount = [slot1, slot2, slot3, slot4].filter((dir) => fs.existsSync(dir)).length;
-        entries.push({ client: 'antigravity', sessionId: 'agy-s1', model: 'fixture', input: slotCount * 10, output: 0, cost: 0 });
+        entries.push({ client: 'antigravity', sessionId: 'agy-s1', model: 'fixture', input: slotsAtSpawn.length * 10, output: 0, cost: 0 });
       }
       const report = { entries };
       const windows = args.flatMap((arg, index) => (args[index - 1] === '--window' ? [arg.split(':')[0]] : []));
@@ -949,26 +959,43 @@ test('mid-scan Orca slot replays original targets plus Antigravity and preserves
     assert.equal(updates.length, 2);
     assert.equal(updates[1].today.clients.claude, 2, 'replay must preserve the initiating Claude refresh');
     assert.equal(updates[1].today.clients.antigravity, 20, 'replay must include the newly added Orca slot');
+    assert.deepEqual(antigravitySlotSnapshots.at(-1), [slot1, slot2]);
     assert.equal(calls.filter((args) => args.includes('--window')).length, fullCallsBefore);
 
-    // 2. Simultaneous pre-tick addition (already failing publish once) + mid-scan slot3
-    //    during an Antigravity scan must replay slot3 and keep anchor + revision aligned.
+    // 2. Simultaneous pre-tick addition (slot4) + mid-scan slot3 during an Antigravity scan
+    //    must replay with both slots, and a failed publication must not commit revision.
     failNextPublish = true;
     createSlot3OnNextAntigravityScan = true;
     fs.mkdirSync(slot4, { recursive: true });
     const failedPub = await handle.tick('watch:change:antigravity.db', { todayOnly: true, targetClients: ['antigravity'] });
     assert.equal(failedPub, false, 'failed publication must not report success or commit revision');
     assert.equal(updates.length, 2);
+    assert.deepEqual(antigravitySlotSnapshots.at(-1), [slot1, slot2, slot3, slot4], 'replay scan must see both pre-tick and mid-scan slots');
 
     // Next tick sees the uncommitted additive slots and publishes them on targeted Today without a full scan.
     const ok2 = await handle.tick('watch:change:claude.jsonl', { todayOnly: true, targetClients: ['claude'] });
     assert.equal(ok2, true);
     assert.equal(updates.length, 3);
     assert.equal(updates[2].today.clients.antigravity, 40, 'reconciled tick must cover all added Orca slots');
+    assert.deepEqual(antigravitySlotSnapshots.at(-1), [slot1, slot2, slot3, slot4]);
     assert.equal(
       calls.filter((args) => args.includes('--window')).length,
       fullCallsBefore,
       'pre-tick + mid-scan additive Orca slots must never desync revision and force a full scan'
+    );
+
+    // 3. A manual full scan (todayOnly: false) encountering a mid-scan Orca slot
+    //    must replay as a full windowed scan rather than downgrading to Today-only.
+    createSlot5OnNextFullScan = true;
+    const okFull = await handle.tick('manual-full', { todayOnly: false, forceHistory: true });
+    assert.equal(okFull, true);
+    assert.equal(updates.length, 4);
+    assert.equal(updates[3].today.clients.antigravity, 50);
+    assert.deepEqual(antigravitySlotSnapshots.at(-1), [slot1, slot2, slot3, slot4, slot5]);
+    assert.equal(
+      calls.filter((args) => args.includes('--window')).length,
+      fullCallsBefore + 2,
+      'manual full scan with a mid-scan Orca slot must replay as a full windowed scan'
     );
   } finally {
     if (handle) handle.stop();

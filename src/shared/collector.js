@@ -2554,6 +2554,12 @@ function startCollector(options) {
     ? (normalizeCustomScanPaths(sourceOptions.customScanPaths, { platform: sourceOptions.platform || process.platform }).codex || [])
       .map((dir) => path.resolve(canonicalWatchPath(dir))).filter(isCodexHome)
     : []);
+  let watchedOrcaRoots = '';
+  const existingOrcaRoots = () => (trackedClients.has('antigravity')
+    ? orcaUserDataDirs(sourceOptions).filter((dir) => {
+      try { return fs.statSync(dir).isDirectory(); } catch (_) { return false; }
+    }).map((dir) => path.resolve(canonicalWatchPath(dir)))
+    : []);
   // Sticky: once the kernel has refused us watch descriptors, every later
   // rebuild (a client gaining or losing a data directory) stays on polling for
   // the rest of the process. Retrying native events on each rebuild would just
@@ -2790,7 +2796,6 @@ function startCollector(options) {
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
     const pricingChanged = tickPricingRevision !== pricingRevision;
-    const hadAcpPaths = antigravityAcpPaths.length > 0;
     const tickAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
     const tickCatpawRevision = catpawSourcesFingerprint(normalizedClients, sourceOptions);
     const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, tickAcpPaths);
@@ -3304,7 +3309,7 @@ function startCollector(options) {
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
       if (!anchored
-        || (additiveOrcaOnly && !hadAcpPaths)
+        || (additiveOrcaOnly && JSON.stringify(existingOrcaRoots()) !== watchedOrcaRoots)
         || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi')))
         || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
@@ -3451,14 +3456,14 @@ function startCollector(options) {
       const result = await performTick(tickReason, scanOptions);
       if (result === antigravitySourceChangedDuringScan && !inputReplayUsed && !stopped) {
         inputReplayUsed = true;
-        const todayOnly = Boolean(anchor && anchor.dateKey === localTodayKey(collectionDate(options.now)));
+        const todayOnly = Boolean(scanOptions.todayOnly && anchor && anchor.dateKey === localTodayKey(collectionDate(options.now)));
         const priorTargets = [...new Set(normalizeClientsCsv(scanOptions.targetClients).split(',').filter(Boolean))];
         const replayTargets = !todayOnly || priorTargets.length === 0
           ? []
           : (priorTargets.includes('antigravity') ? priorTargets : [...priorTargets, 'antigravity']);
         return performTick('antigravity-source-reconcile', {
           ...scanOptions,
-          forceHistory: !todayOnly,
+          forceHistory: Boolean(scanOptions.forceHistory) || !todayOnly,
           todayOnly,
           targetClients: replayTargets,
           forceSelfSync: null,
@@ -3713,6 +3718,9 @@ function startCollector(options) {
       ...(source.runtimeFile ? { runtimeFile: path.resolve(canonicalWatchPath(source.dir), path.relative(source.dir, source.runtimeFile)) } : {}) }));
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
+    watchedOrcaRoots = JSON.stringify((watchOptions.orcaUserDataDirs || []).filter((dir) => {
+      try { return fs.statSync(dir).isDirectory(); } catch (_) { return false; }
+    }).map((dir) => path.resolve(canonicalWatchPath(dir))));
     const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
     if (directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
