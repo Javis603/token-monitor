@@ -66,9 +66,23 @@ function activateWindowAction(state = {}) {
   return windows.every((win) => isDockOwned(win)) ? 'createWindow' : 'none';
 }
 
+// Windows and Linux rely on window-all-closed to exit when the last real
+// window closes, but auxiliary surfaces (Edge Dock, Notch, parked history
+// cards) keep BaseWindow.getAllWindows() non-empty. Mirror that exit check
+// whenever a real window finishes closing and only auxiliary windows remain.
+function shouldQuitOnWindowClosed(state = {}) {
+  if (state.quitRequested === true || state.mainWindowHibernated === true || state.platform === 'darwin') {
+    return false;
+  }
+  const windows = Array.isArray(state.windows) ? state.windows : [];
+  const isAuxiliary = typeof state.isAuxiliary === 'function' ? state.isAuxiliary : () => false;
+  return windows.every((win) => isAuxiliary(win));
+}
+
 module.exports = {
   actionWindowForEvent,
   activateWindowAction,
   handoffWindow,
+  shouldQuitOnWindowClosed,
   showWindow
 };

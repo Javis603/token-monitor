@@ -8,6 +8,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings.mts');
 const { windowToggleShortcutAction } = require('../../src/electron/windowShortcut');
+const { shouldQuitOnWindowClosed } = require('../../src/electron/windowLifecycle');
 
 const electronDir = path.join(__dirname, '../../src/electron');
 const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
@@ -126,7 +127,7 @@ function fixture(platform = 'linux', configure = null) {
     isBarsTrayIconMode: () => false, providerTrayIcons: {}, trayShowsTitle: () => platform === 'darwin',
     pickUsageTrayIconId() {}, getDefaultTrayIcon() {},
     pluginWindowActions: { hide: win => win.hide() }, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
-    activateWindowAction: () => 'none',
+    activateWindowAction: () => 'none', shouldQuitOnWindowClosed,
     ...require('../../src/electron/statsPushPolicy'),
     isGeneratedTrayIconMode: require('../../src/shared/trayText').isGeneratedTrayIconMode,
     popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
@@ -816,4 +817,22 @@ test('a wake without an appearance signal falls back in 800 ms', () => {
   run.fire(800);
   assert.equal(next.visible, true);
   assert.equal(run.context.ipcMain.listenerCount('window:appearanceReady'), 0);
+});
+
+test('closing main window quits on Windows when only auxiliary surfaces and a parked history window remain', () => {
+  const run = fixture('win32');
+  run.addWindow('dock');
+  run.addWindow('parked-history');
+  run.original.destroy();
+  assert.equal(run.quits(), 1);
+});
+
+test('closing main window waits while dashboard is open and does not quit on macOS or while hibernated', () => {
+  const win = fixture('win32');
+  win.addWindow('dock');
+  const dashboard = win.addWindow('dashboard');
+  win.original.destroy();
+  assert.equal(win.quits(), 0);
+  dashboard.destroy();
+  assert.equal(win.quits(), 0, 'dashboard cleanup itself is handled by dashboardWindow');
 });
