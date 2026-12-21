@@ -3580,7 +3580,9 @@ function startCollector(options) {
     const watchOptions = {
       ...sourceOptions,
       antigravityAcpPaths,
-      ...(trackedClients.has('antigravity') ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) } : {}),
+      ...(trackedClients.has('antigravity') || trackedClients.has('opencode')
+        ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) }
+        : {}),
       codexHomes: customCodexHomes(),
       qoderMigrationSources: trackedClients.has('qoder') ? qoderMigrationWatchSources(sourceOptions) : [],
       ...(trackedClients.has('senpi') ? { senpiSources: senpiWatchSources(sourceOptions) } : {})
@@ -3596,7 +3598,9 @@ function startCollector(options) {
       Object.entries(watchRoots)
         .map(([client, dirs]) => [client, dirs.map(canonicalWatchPath)])
     );
-    const copilotExporter = rootsByClient.copilot ? copilotExporterWatch(os.homedir()) : null;
+    const copilotExporter = rootsByClient.copilot
+      ? copilotExporterWatch(sourceOptions.homeDir || os.homedir(), sourceOptions.env, sourceOptions.platform)
+      : null;
     const attributionOptions = { ...watchOptions, copilotExporter };
     // Watch targets and attribution prefixes are the same list everywhere except
     // a custom Copilot exporter, whose parent must be watched without becoming a

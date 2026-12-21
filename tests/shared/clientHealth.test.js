@@ -522,6 +522,10 @@ test('the default Cursor cache stays home-relative while Antigravity follows the
     dir: path.join(homeDir, '.gemini', 'antigravity', 'conversations')
   }, {
     id: 'antigravity-extension-data',
+    dir: path.win32.join(homeDir, '.gemini', 'antigravity-ide', 'conversations'),
+    optional: true
+  }, {
+    id: 'antigravity-extension-data',
     dir: path.win32.join(homeDir, '.gemini', 'antigravity-insiders', 'conversations'),
     optional: true
   }]);
@@ -550,6 +554,10 @@ test('TOKSCALE_CONFIG_DIR moves both self-synced caches', () => {
   }, {
     id: 'antigravity-extension-data',
     dir: path.join(homeDir, '.gemini', 'antigravity', 'conversations')
+  }, {
+    id: 'antigravity-extension-data',
+    dir: path.win32.join(homeDir, '.gemini', 'antigravity-ide', 'conversations'),
+    optional: true
   }, {
     id: 'antigravity-extension-data',
     dir: path.win32.join(homeDir, '.gemini', 'antigravity-insiders', 'conversations'),
@@ -832,6 +840,7 @@ test('diagnostic roots expose antigravity native sources without treating them a
     'antigravity-ide-source',
     'antigravity-cli-data',
     'tokscale-antigravity-cache',
+    'antigravity-extension-data',
     'antigravity-extension-data',
     'antigravity-extension-data'
   ]);
@@ -1340,4 +1349,76 @@ test('Junie and OpenCodeReview source checks and watches follow their separate s
   assert.equal(ignored(path.join(junie, 'session', 'other.jsonl')), true);
   assert.equal(ignored(path.join(review, 'nested', 'session', 'run.jsonl')), false);
   assert.equal(ignored(path.join(review, 'nested', 'session', 'config.json')), true);
+});
+
+test('Grok source checks and watches follow GROK_HOME and keep legacy and agent-host session rules separate', (t) => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-grok-sources-')));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  // Name GROK_HOME `agent-host` to ensure legacy `sessions/` is never
+  // misclassified by parent directory basename.
+  const grokHome = path.join(homeDir, 'agent-host');
+  const legacySessions = path.join(grokHome, 'sessions');
+  const agentHostSessions = path.join(grokHome, 'agent-host', 'sessions');
+  fs.mkdirSync(path.join(agentHostSessions, 'sess-1'), { recursive: true });
+  const options = { homeDir, env: { GROK_HOME: grokHome } };
+
+  const checks = clientSourceChecks('grok', options).grok;
+  assert.deepEqual(checks, [
+    { id: 'grok-sessions', exists: true },
+    { id: 'grok-unified-log', exists: false }
+  ]);
+  // Absent optional agent-host root stays hidden from visible diagnostics until created.
+  const blankHomeOptions = { homeDir, env: {} };
+  assert.ok(!visibleDiagnosticRoots('grok', blankHomeOptions).grok.some(({ dir }) => dir.includes('agent-host')));
+  assert.ok(visibleDiagnosticRoots('grok', options).grok.some(({ dir }) => dir === agentHostSessions));
+
+  fs.mkdirSync(path.join(legacySessions, 'proj', 'sess-legacy'), { recursive: true });
+  const ignored = watchIgnoreMatcher('grok', options);
+  assert.equal(ignored(path.join(agentHostSessions, 'sess-1', 'usage.json')), false);
+  assert.equal(ignored(path.join(agentHostSessions, 'sess-1', 'meta.json')), false);
+  assert.equal(ignored(path.join(agentHostSessions, 'sess-1', 'grok-session-model')), false);
+  assert.equal(ignored(path.join(agentHostSessions, 'sess-1', 'updates.jsonl')), true);
+  assert.equal(ignored(path.join(legacySessions, 'proj', 'sess-legacy', 'updates.jsonl')), false);
+  assert.equal(ignored(path.join(legacySessions, 'proj', 'sess-legacy', 'usage.json')), true);
+});
+
+test('Copilot source roots, watch policy, and OTel exporter follow COPILOT_HOME with blank fallback', (t) => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-copilot-home-')));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const customHome = path.join(homeDir, 'custom-copilot');
+  const insideOtel = path.join(customHome, 'otel', 'spans.jsonl');
+  const outsideExporter = path.join(homeDir, 'external', 'otel.jsonl');
+  fs.mkdirSync(path.join(customHome, 'otel'), { recursive: true });
+  fs.mkdirSync(path.join(customHome, 'session-state', 'sess-1'), { recursive: true });
+  fs.mkdirSync(path.dirname(outsideExporter), { recursive: true });
+
+  const { copilotExporterWatch } = require('../../src/shared/clientSources');
+  const { watchClientRootsForClients, watchAttributionRootsForClients, clientsForWatchPath } = require('../../src/shared/watchPolicy');
+
+  const customEnv = { COPILOT_HOME: customHome, COPILOT_OTEL_FILE_EXPORTER_PATH: insideOtel };
+  const customOptions = { homeDir, env: customEnv };
+  const customRoots = clientSourceRoots('copilot', customOptions).copilot;
+  assert.equal(customRoots.find(({ id }) => id === 'copilot-otel').dir, path.join(customHome, 'otel'));
+  assert.equal(customRoots.find(({ id }) => id === 'copilot-session-state').dir, path.join(customHome, 'session-state'));
+  assert.equal(customRoots.find(({ id }) => id === 'copilot-data').dir, customHome);
+  assert.equal(customRoots.find(({ id }) => id === 'copilot-session-store').sourcePath, path.join(customHome, 'session-store.db'));
+  // An exporter inside $COPILOT_HOME/otel is already covered recursively.
+  assert.equal(copilotExporterWatch(homeDir, customEnv), null);
+  assert.equal(customRoots.some(({ id }) => id === 'copilot-otel-exporter'), false);
+
+  const externalEnv = { COPILOT_HOME: customHome, COPILOT_OTEL_FILE_EXPORTER_PATH: outsideExporter };
+  assert.equal(copilotExporterWatch(homeDir, externalEnv)?.file, outsideExporter);
+
+  const watchRoots = watchClientRootsForClients('copilot', customOptions);
+  assert.ok(watchRoots.copilot.includes(customHome));
+  const attribution = watchAttributionRootsForClients('copilot', watchRoots, customOptions);
+  const ignored = watchIgnoreMatcher('copilot', customOptions);
+  assert.deepEqual(clientsForWatchPath(insideOtel, attribution, { copilot: ignored }), ['copilot']);
+  assert.deepEqual(clientsForWatchPath(path.join(customHome, 'session-state', 'sess-1', 'events.jsonl'), attribution, { copilot: ignored }), ['copilot']);
+  assert.deepEqual(clientsForWatchPath(path.join(customHome, 'data.db-wal'), attribution, { copilot: ignored }), ['copilot']);
+  assert.deepEqual(clientsForWatchPath(path.join(customHome, 'unrelated.txt'), attribution, { copilot: ignored }), []);
+
+  // Blank/whitespace COPILOT_HOME falls back to ~/.copilot.
+  const blankRoots = clientSourceRoots('copilot', { homeDir, env: { COPILOT_HOME: '   ' } }).copilot;
+  assert.equal(blankRoots.find(({ id }) => id === 'copilot-data').dir, path.join(homeDir, '.copilot'));
 });
