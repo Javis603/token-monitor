@@ -215,6 +215,7 @@ test('main applies zoom changes and previews to an open Dashboard window', () =>
   assert.match(setZoom, /previewZoomFactor = null/);
   assert.match(setZoom, /applyZoomFactor\(dashboardWindow\)/);
   assert.match(setZoom, /pushSettingsToRenderer\(\)/);
+  assert.match(main, /target\.webContents\.once\('did-finish-load', \(\) => applyZoomFactor\(target, previewZoomFactor \?\? settings\.zoomFactor\)\)/);
   const settingsStart = main.indexOf("ipcMain.handle('settings:update'");
   const previewStart = main.indexOf("ipcMain.handle('appearance:preview'", settingsStart);
   assert.ok(settingsStart >= 0 && previewStart > settingsStart);

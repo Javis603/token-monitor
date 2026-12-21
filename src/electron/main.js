@@ -1727,6 +1727,7 @@ function setZoomFactor(value) {
     previewZoomFactor = null;
     applyZoomFactor();
     applyZoomFactor(dashboardWindow);
+    pushSettingsToRenderer();
     return;
   }
   settings.zoomFactor = next;
@@ -6772,7 +6773,7 @@ function loadWindowFile(target, options = {}) {
   // Startup needs the saved appearance, not stats or provider/network work.
   // Window replacements can still wait for real content to avoid empty flashes.
   ipcMain.on(readyChannel, onContentReady);
-  target.webContents.once('did-finish-load', () => applyZoomFactor(target));
+  target.webContents.once('did-finish-load', () => applyZoomFactor(target, previewZoomFactor ?? settings.zoomFactor));
   target.webContents.once('did-fail-load', (_event, code, description) => {
     console.log(`[window] renderer load failed: ${code} ${description}`);
     reveal();

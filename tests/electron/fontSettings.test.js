@@ -247,7 +247,7 @@ test('Dashboard applies the text scale variable to its fixed-pixel typography', 
   assert.match(dashboardStyles, /\.dash-skyline-reset-btn\s*\{[^}]*font-size:\s*11px;/);
   assert.match(dashboardStyles, /\.dash-velocity-swap\s*\{[^}]*font-size:\s*11px;/);
   assert.match(dashboardStyles, /#dashPluginMore\s*\{[^}]*font-size:\s*11px;/);
-  const unscaledPixelSizes = [...dashboardStyles.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px;/g)]
+  const unscaledPixelSizes = [...dashboardStyles.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px(?:\s*!important)?\s*(?:;|(?=\s*}))/g)]
     .map((match) => Number(match[1])).sort((a, b) => a - b);
   assert.deepEqual(unscaledPixelSizes, [11, 11, 11, 14, 14]);
 });
