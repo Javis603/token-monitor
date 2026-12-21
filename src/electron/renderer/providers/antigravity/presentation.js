@@ -27,8 +27,7 @@
   // While a group's weekly quota is spent, the service disables its 5-hour
   // lane and explains why instead of giving a reading. That lane is blocked,
   // so it reads as exhausted rather than as a note; its own reset time, when
-  // the service supplies one, stays on the row beside the weekly reset. The
-  // reading is not measured, so Home omits its consumption pace.
+  // the service supplies one, stays on the row beside the weekly reset.
   /** @param {any} window @param {any[]} windows */
   function antigravityWeeklyBlockedWindow(window, windows = []) {
     if (window?.kind !== 'session' || window.showMeter !== false
@@ -38,7 +37,7 @@
       && candidate.showMeter !== false && candidate.usedPercent === 100
       && antigravityQuotaWindow(candidate)?.groupLabel === groupLabel);
     return weeklyExhausted
-      ? { ...window, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: '', blockedByWeeklyQuota: true }
+      ? { ...window, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: '' }
       : window;
   }
   /** @param {any} window */

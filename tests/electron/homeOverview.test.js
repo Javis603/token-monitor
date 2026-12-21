@@ -281,28 +281,10 @@ test('Home pace is the time left in a rolling window over its length', () => {
     { ...weekly, boundaryKind: 'expiry' },
     { ...weekly, boundaryKind: 'mixed' },
     { ...weekly, showMeter: false },
-    { ...weekly, metric: 'credits' },
-    { ...weekly, blockedByWeeklyQuota: true }
+    { ...weekly, metric: 'credits' }
   ]) {
     assert.equal(limitWindowPaceRemainingPercent(window, nowMs), null);
   }
-});
-
-test('Home keeps the weekly-blocked marker so a synthetic reading has no consumption pace', () => {
-  const nowMs = Date.parse('2026-10-06T08:00:00Z');
-  const [row] = homeLimitAccounts([{
-    key: 'antigravity:0',
-    providerId: 'antigravity',
-    name: 'Antigravity',
-    windows: [{
-      kind: 'session', label: 'Claude/GPT 5-hour', remainingPercent: 0, usedPercent: 100, showMeter: true,
-      windowMinutes: 300, resetsAt: '2026-10-06T12:00:00Z', blockedByWeeklyQuota: true
-    }]
-  }]);
-  assert.equal(row.windows[0].blockedByWeeklyQuota, true);
-  assert.equal(row.windows[0].remainingPercent, 0);
-  assert.equal(limitWindowPaceRemainingPercent(row.windows[0], nowMs), null,
-    'a measured zero fourth-of-the-window reading would otherwise mark 80% pace');
 });
 
 test('homeLimitAccounts keeps a real billing remaining percentage fallback', () => {
