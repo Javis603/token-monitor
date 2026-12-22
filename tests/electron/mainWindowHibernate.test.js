@@ -38,12 +38,14 @@ function fixture(platform = 'linux', configure = null) {
       this.crashed = false;
       const events = new EventEmitter();
       const loadQueries = [];
+      let pageDestroyed = false;
       this.webContents = Object.assign(events, {
         loadQueries,
         getProcessId: () => this.rendererId,
         getURL: () => this.url,
         isLoadingMainFrame: () => this.loading,
-        isDestroyed: () => this.isDestroyed(),
+        isDestroyed: () => pageDestroyed,
+        close: () => { pageDestroyed = true; },
         isCrashed: () => this.crashed,
         /** @param {string} channel */
         send: channel => events.emit(channel, {}),
@@ -68,6 +70,7 @@ function fixture(platform = 'linux', configure = null) {
     setBackgroundColor(color) { this.backgroundColors = [...(this.backgroundColors || []), color]; }
     destroy() {
       windows.delete(this);
+      if (![...windows].some(win => win.webContents === this.webContents)) this.webContents.close();
       this.emit('closed');
       if (!windows.size) app.emit('window-all-closed');
     }
@@ -233,6 +236,7 @@ test('switching Windows tray mode changes hosts without reloading the page', asy
   assert.equal(trayHost.getBounds().x, 75);
   assert.deepEqual(summons, ['window:summoned']);
   assert.equal(original.isDestroyed(), true);
+  assert.equal(page.isDestroyed(), false);
 
   context.settings.trayMode = false;
   context.exitTrayMode();
@@ -245,7 +249,10 @@ test('switching Windows tray mode changes hosts without reloading the page', asy
   assert.equal(next.isVisible(), true);
   assert.equal(next.getBounds().width, 420);
   assert.equal(trayHost.isDestroyed(), true);
+  assert.equal(page.isDestroyed(), false);
   assert.equal(windows.size, 1);
+  next.destroy();
+  assert.equal(page.isDestroyed(), true);
 });
 
 test('leaving Windows tray mode during its initial load opens the regular host', async () => {
@@ -262,6 +269,7 @@ test('leaving Windows tray mode during its initial load opens the regular host',
   await context.mainWindowReplacementTask;
   assert.equal(context.mainWindow.options.transparent, true);
   assert.equal(context.mainWindow.webContents, loading.webContents);
+  assert.equal(loading.webContents.isDestroyed(), false);
   assert.equal(loading.webContents.loadQueries.length, 1, 'initial-load replacement must not reload the page');
   assert.equal(context.mainWindow.isVisible(), true);
   assert.equal(windows.size, 1);
