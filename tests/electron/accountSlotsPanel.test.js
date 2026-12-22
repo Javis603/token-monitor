@@ -558,7 +558,7 @@ for (const action of ['rename', 'editPlanLabel']) {
   });
 }
 
-test('Antigravity CLI plan labels fall back to the legacy device key after identity detection', () => {
+test('Antigravity Settings ignores a device label once the CLI identifies an account', () => {
   const h = harness();
   const panel = createPanel({ form: { id: 'antigravity', fields: [] }, label: 'Antigravity',
     document: h.document, t, ipc: h.ipc, preserveScroll: fn => fn(), onChanged() {} });
@@ -570,7 +570,7 @@ test('Antigravity CLI plan labels fall back to the legacy device key after ident
     { presentation: { planLabels: { 'cli-device': 'Google AI Pro' } } }
   );
   const row = [...panel.element.walk()].find(node => node.dataset.slotId === 'local-cli');
-  assert.match(row.textContent, /Google AI Pro/);
+  assert.doesNotMatch(row.textContent, /Google AI Pro/);
 });
 
 test('stale translations describe data rather than expired credentials', () => {

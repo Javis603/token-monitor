@@ -2,11 +2,10 @@
 'use strict';
 
 const { hashKey } = require('../../hashKey');
-const { cliDeviceKeyParts } = require('./corePolicy');
 
 /** @param {string} [deviceId] */
 function cliDeviceKey(deviceId) {
-  return deviceId ? hashKey(...cliDeviceKeyParts(deviceId)) : '';
+  return deviceId ? hashKey('antigravity', 'agy-cli', deviceId) : '';
 }
 
 module.exports = { cliDeviceKey };

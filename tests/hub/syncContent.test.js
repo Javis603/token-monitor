@@ -172,21 +172,26 @@ for (const runtime of ['Node', 'Worker']) {
     const projected = (await readStats()).limits.providers[0];
     assert.equal(projected.accountKey, identified.accountKey);
     assert.equal(projected.accountEmail, identified.accountEmail);
-    assert.equal(projected.planLabel, 'Google AI Pro');
-    assert.equal((await readDevice(client)).limits.providers[0].planLabel, 'Google AI Pro');
+    assert.equal(projected.planLabel, '');
+    assert.equal((await readDevice(client)).limits.providers[0].planLabel, '');
+    const labeled = { antigravity: { ...value.antigravity, planLabels: {
+      [deviceKey]: 'Google AI Pro', [identified.accountKey]: 'Ultra'
+    } } };
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 1, value: labeled })).status, 200);
+    assert.equal((await readStats()).limits.providers[0].planLabel, 'Ultra');
     if (runtime === 'Worker') {
       const publicResponse = await client.send('/api/public/stats', 'GET', undefined, false);
       assert.equal(publicResponse.status, 200);
       const payload = await publicResponse.json();
       assert.equal(payload.limits.providers[0].provider, 'antigravity');
-      assert.doesNotMatch(JSON.stringify(payload), /Google AI Pro|syncSettingsRevisions|fixture@example\.com|fixture-google-account/);
+      assert.doesNotMatch(JSON.stringify(payload), /Ultra|Google AI Pro|syncSettingsRevisions|fixture@example\.com|fixture-google-account/);
     }
     await client.restart(false);
-    assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
+    assert.deepEqual((await (await client.send(endpoint)).json()).value, labeled);
     const cleared = { antigravity: { ...value.antigravity, planLabels: {
       [deviceKey]: 'Google AI Pro', [identified.accountKey]: ''
     } } };
-    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 1, value: cleared })).status, 200);
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 2, value: cleared })).status, 200);
     assert.deepEqual((await (await client.send(endpoint)).json()).value, cleared);
     assert.equal((await readStats()).limits.providers[0].planLabel, '');
   });

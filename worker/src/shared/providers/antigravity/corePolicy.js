@@ -4,13 +4,10 @@
 // @ts-check
 'use strict';
 
+const { supportsManualPlanLabel } = require('../../limits/providers');
+
 const GROUPED_QUOTA_LABEL = /^(.+) (?:5-hour|weekly)$/i;
 const QUOTA_GROUP_ORDER = ['gemini', 'gemini 4 argon', 'claude/gpt'];
-
-/** @param {string} deviceId */
-function cliDeviceKeyParts(deviceId) {
-  return ['antigravity', 'agy-cli', deviceId];
-}
 
 /** @param {string} name */
 function quotaGroupRank(name) {
@@ -57,9 +54,16 @@ function withAccountPlan(winner, candidates) {
   return plan ? { ...winner, accountLabel: plan.accountLabel, planLabel: '' } : winner;
 }
 
+// Synced accounts can use a saved label when the official plan is missing or stale.
+/** @param {any} row @param {boolean} aggregate */
+function canApplyPlanLabel(row, aggregate) {
+  if (aggregate && row.accountEmail && row.accountKey) return Boolean(row.stale || !row.accountLabel);
+  return supportsManualPlanLabel(row);
+}
+
 module.exports = {
+  canApplyPlanLabel,
   withAccountPlan,
-  cliDeviceKeyParts,
   windowRank,
   aggregateKey,
   collapseKey,

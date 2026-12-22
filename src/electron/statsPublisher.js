@@ -1,7 +1,6 @@
 'use strict';
 
 const { projectLimitPlanLabels } = require('../shared/limits/core');
-const { cliDeviceKey } = require('../shared/providers/antigravity/cliDeviceKey');
 const providerPresentationPolicies = require('./renderer/limits/presentationPolicies');
 
 // A published stats snapshot is read by every surface the main process feeds —
@@ -92,7 +91,7 @@ function withoutSessionDetail(period, keepProjects = false) {
 
 function projectDesktopPlanLabels(record, accountPresentation) {
   // Settings can receive a local reading before the published stats reach it.
-  record = projectLimitPlanLabels(record, accountPresentation, cliDeviceKey);
+  record = projectLimitPlanLabels(record, accountPresentation);
   const providers = record?.limits?.providers;
   if (!Array.isArray(providers)) return record;
   const projectedProviders = providers.map(provider => {

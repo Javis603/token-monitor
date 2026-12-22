@@ -5,9 +5,8 @@
 
 const { normalizeLimitProductId } = require('./products');
 const { staleAfterMsForSyncUpload } = require('../syncUploadInterval');
-const { LIMIT_PROVIDER_CATALOG, LIMIT_PROVIDER_IDS, VALID_LIMIT_WINDOW_METRICS, supportsManualPlanLabel } = require('./providers');
+const { LIMIT_PROVIDER_CATALOG, LIMIT_PROVIDER_IDS, VALID_LIMIT_WINDOW_METRICS } = require('./providers');
 const { providerPolicies } = require('./providerPolicies');
-const { withAccountPlan: withAntigravityPlan } = require('../providers/antigravity/corePolicy');
 const { mergeCodexTransientWindows } = require('../providers/codex/corePolicy').createRetentionPolicy({ normalizeLimitsSummary, timestampMs });
 const { openCodeWindowKey, groupOpenCodeCandidates, mergeOpenCodeProviderComponents } = require('../providers/opencode/corePolicy').createComponentPolicy({
   normalizeLimitWindow, normalizeAccountKeyAliases, statusRank, timestampMs, providerWindowRank, windowOrder: ['session', 'daily', 'weekly', 'billing']
@@ -753,7 +752,7 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
   for (const [key, candidates] of candidatesByKey) {
     const winner = candidates.reduce((current, candidate) =>
       pickBetterProvider(current, candidate, multiAccountProviders.has(candidate.provider)), null);
-    byKey.set(key, winner.provider === 'antigravity' ? withAntigravityPlan(winner, candidates) : winner);
+    byKey.set(key, providerPolicies[winner.provider]?.withAccountPlan?.(winner, candidates) ?? winner);
   }
   for (const candidates of groupOpenCodeCandidates(openCodeCandidates)) {
     const provider = mergeOpenCodeProviderComponents(candidates);
@@ -848,47 +847,19 @@ function syncLimits(limits) {
   };
 }
 
-// A planless OAuth/RPC winner can use the matching CLI device's old label.
-function latestCliDevice(devices, accountKey) {
-  let latest = -1;
-  let deviceId;
-  for (const device of devices) {
-    for (const row of device.limits?.providers || []) {
-      if (!supportsManualPlanLabel(row) || row.accountKey !== accountKey) continue;
-      const time = timestampMs(row.updatedAt);
-      if (time <= latest) continue;
-      latest = time;
-      deviceId = device.deviceId;
-    }
-  }
-  return deviceId;
-}
-
 // Compose the existing wire field on read. The collector's stored quota record
 // retains its own fields and can be replaced by the next reading independently.
-function projectLimitPlanLabels(snapshot, presentation, cliDeviceKey) {
-  const labels = presentation?.antigravity?.planLabels;
-  if (!snapshot || !labels) return snapshot;
+function projectLimitPlanLabels(snapshot, presentation) {
+  if (!snapshot || !presentation || !Object.values(presentation).some(group => group?.planLabels)) return snapshot;
   const project = record => {
     const providers = record?.limits?.providers;
     if (!Array.isArray(providers)) return record;
+    const aggregate = record === snapshot && Array.isArray(snapshot.devices);
     const rows = providers.map(row => {
-      const syncedAccount = record === snapshot && Array.isArray(snapshot.devices)
-        && row.provider === 'antigravity' && row.accountEmail && row.accountKey;
-      // Aggregation sets stale on the winning observation. Its original plan
-      // can remain on a stale winner when no fresh account plan was available.
-      if (syncedAccount && !row.stale && row.accountLabel) return row;
-      const cli = supportsManualPlanLabel(row);
-      if (!cli && !syncedAccount) return row;
-      let key = row.accountKey;
-      // An explicit clear also overrides the legacy device preference.
-      if (!Object.hasOwn(labels, key) && row.accountEmail) {
-        const deviceId = cli ? row.sourceDeviceId || record.deviceId : latestCliDevice(snapshot.devices, key);
-        if (!cli && !deviceId) return row;
-        key = cliDeviceKey?.(deviceId);
-      }
-      if (!key || !Object.hasOwn(labels, key)) return row;
-      const planLabel = labels[key];
+      const labels = presentation[row.provider]?.planLabels;
+      if (!labels || !Object.hasOwn(labels, row.accountKey)
+        || !providerPolicies[row.provider]?.canApplyPlanLabel?.(row, aggregate)) return row;
+      const planLabel = labels[row.accountKey];
       return planLabel === row.planLabel ? row : { ...row, planLabel };
     });
     return rows.some((row, index) => row !== providers[index])

@@ -947,19 +947,8 @@
         : localReading(slot);
     }
     function effectivePlanLabel(slot, reading) {
-      if (supportsManualPlanLabel(reading)) {
-        const labels = presentation.planLabels || {};
-        // Antigravity CLI rows can move from their device key to the detected
-        // Google account key. Keep the legacy device-level preference visible
-        // until the user edits or clears the account-level label.
-        const keys = [...new Set([
-          selectionKey(form.id, reading),
-          selectionKey(form.id, slot),
-          slot.presentationKey
-        ].filter(Boolean))];
-        for (const key of keys) if (Object.hasOwn(labels, key)) return labels[key];
-      }
-      return accountPlan(form.id, slot, reading);
+      const custom = supportsManualPlanLabel(reading) ? presentation.planLabels?.[selectionKey(form.id, reading)] : undefined;
+      return custom ?? accountPlan(form.id, slot, reading);
     }
     function render() {
       if (rowDrag.deferRender()) return;

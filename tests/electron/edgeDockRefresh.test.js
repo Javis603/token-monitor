@@ -751,7 +751,7 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
     const microtasks = [];
     const mainContext = vm.createContext({
       settings: { deviceId: 'here', hubMode, limitAccountPresentation: {
-        antigravity: { planLabels: { [cliDeviceKey('here')]: 'Google AI Pro' } }
+        antigravity: { planLabels: { [cliDeviceKey('here')]: 'Legacy', [reading.accountKey]: 'Google AI Pro' } }
       } }, edgeDockController: null,
       projectDesktopPlanLabels,
       mainWindow: { isDestroyed: () => false, webContents: {
