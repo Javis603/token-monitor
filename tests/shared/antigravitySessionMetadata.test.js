@@ -35,12 +35,16 @@ function summaryStore(t, source = '.gemini/antigravity') {
   const dbPath = path.join(dir, 'conversation_summaries.db');
   const db = new sqlite.DatabaseSync(dbPath);
   let closed = false;
+  // Hooks run in registration order, so databases opened later in a test are
+  // closed here before Windows is asked to remove the directory holding them.
+  const handles = [];
   const close = () => {
     if (closed) return;
     db.close();
     closed = true;
   };
   t.after(() => {
+    for (const handle of handles.splice(0)) handle.close();
     close();
     assert.ok(path.resolve(home).startsWith(path.resolve(temp) + path.sep));
     fs.rmSync(home, { recursive: true, force: true });
@@ -51,7 +55,7 @@ function summaryStore(t, source = '.gemini/antigravity') {
     workspace_uris TEXT, last_modified_time TEXT
   )`);
   const put = db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?, ?, ?)');
-  return { home, dir, db, dbPath, put, close, deps: { sqlite, env: {}, antigravityTitleCache: new Map() } };
+  return { home, dir, db, dbPath, put, close, handles, deps: { sqlite, env: {}, antigravityTitleCache: new Map() } };
 }
 
 test('cleanTitle strips whitespace and limits code points', () => {
@@ -1614,12 +1618,12 @@ test('Antigravity reads and watches T3 Code ACP conversation_summaries.db withou
 
 // Side questions (`/btw`) record usage and their own conversation database but
 // no conversation_summaries row, so only the conversation's newest step can end them.
-function uncataloguedConversation(t, store, id = '6a1f8c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b') {
+function uncataloguedConversation(store, id = '6a1f8c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b') {
   const dir = path.join(store.dir, 'conversations');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${id}.db`);
   const db = new sqlite.DatabaseSync(file);
-  t.after(() => db.close());
+  store.handles.push(db);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec(`CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
     CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER);
@@ -1645,7 +1649,7 @@ function sideQuestionPeriods(key, id, lastUsedAt) {
 
 test('Antigravity ends an uncatalogued side question only on a finished planner response', { skip: !sqlite }, (t) => {
   const store = summaryStore(t);
-  const conversation = uncataloguedConversation(t, store);
+  const conversation = uncataloguedConversation(store);
   const now = Date.now();
   const lastUsedAt = new Date(now - 5_000).toISOString();
   conversation.step.run(0, 14, 3);
@@ -1668,7 +1672,7 @@ test('Antigravity ends an uncatalogued side question only on a finished planner 
 
 test('Antigravity reads a conversation database only for a recent uncatalogued today session', { skip: !sqlite }, (t) => {
   const store = summaryStore(t);
-  const conversation = uncataloguedConversation(t, store);
+  const conversation = uncataloguedConversation(store);
   conversation.step.run(0, 15, 3);
   const now = Date.now();
   const run = (periods, catalogued = false) => {
@@ -1690,7 +1694,7 @@ test('Antigravity reads a conversation database only for a recent uncatalogued t
 
 test('Antigravity caches uncatalogued turn readings per database fingerprint and fails open', { skip: !sqlite }, (t) => {
   const store = summaryStore(t);
-  const conversation = uncataloguedConversation(t, store);
+  const conversation = uncataloguedConversation(store);
   conversation.step.run(0, 15, 2);
   const now = Date.now();
   const periods = sideQuestionPeriods(conversation.key, conversation.id, new Date(now - 5_000).toISOString());
@@ -1729,7 +1733,7 @@ test('Antigravity caches uncatalogued turn readings per database fingerprint and
 
 test('Antigravity side question finishes on a watch tick before the running window expires', { skip: !sqlite }, async (t) => {
   const store = summaryStore(t);
-  const conversation = uncataloguedConversation(t, store);
+  const conversation = uncataloguedConversation(store);
   conversation.step.run(0, 14, 3);
   conversation.step.run(1, 15, 2);
   const now = Date.now();
