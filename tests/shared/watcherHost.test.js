@@ -508,14 +508,19 @@ for (const inProcess of [false, true]) {
     try {
       assert.equal(host.kind, inProcess ? 'in-process' : 'worker');
       assert.ok(await until(() => ready), 'watcher never reported ready');
-      assert.deepEqual(seen, [], 'initial discovery must suppress add events');
+      // Discovery must not emit add events. A change is allowed: chokidar-macos
+      // reports files written in the same tick the watcher started (FSEvents
+      // catch-up on the directory watch), which awaitWriteFinish used to hold for
+      // 500 ms until the unlinks below cancelled it.
+      assert.deepEqual(seen.filter(entry => entry.event !== 'change'), [], 'initial discovery must suppress add events');
       fs.unlinkSync(file);
       fs.unlinkSync(sibling);
-      assert.ok(await until(() => seen.length >= 2), 'watcher did not deliver both unlinks');
-      assert.deepEqual(seen.find(entry => entry.filePath === file), {
+      const unlinks = () => seen.filter(entry => entry.event === 'unlink');
+      assert.ok(await until(() => unlinks().length >= 2), 'watcher did not deliver both unlinks');
+      assert.deepEqual(unlinks().find(entry => entry.filePath === file), {
         event: 'unlink', filePath: file, clients: isAlias ? ['claude', 'copilot'] : ['claude']
       });
-      assert.deepEqual(seen.find(entry => entry.filePath === sibling), {
+      assert.deepEqual(unlinks().find(entry => entry.filePath === sibling), {
         event: 'unlink', filePath: sibling, clients: ['claude']
       });
     } finally {

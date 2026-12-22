@@ -1209,7 +1209,14 @@ function watcherOptions(usePolling, ignored) {
       ? { usePolling: true, interval: 2000, binaryInterval: 5000 }
       : { usePolling: false }),
     ...(ignored ? { ignored } : {}),
-    awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 200 }
+    // chokidar-macos (the darwin watcher, see fileWatcher.js) re-arms a 200 ms
+    // timer with a callback fs.stat on every poll for as long as a file keeps
+    // growing, which is indefinitely for an append-only .db-wal or Codex
+    // rollout-*.jsonl: a steady 6–10% CPU in the watch child (#2220). The
+    // collector already debounces watch events, so the stability wait there
+    // only costs CPU and delays each event by its 500 ms threshold. Chokidar 6
+    // elsewhere is unchanged; the report and repro are macOS-only.
+    ...(process.platform === 'darwin' ? {} : { awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 200 } })
   };
 }
 
