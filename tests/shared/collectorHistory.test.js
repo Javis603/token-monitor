@@ -1170,3 +1170,99 @@ test('archive read or write failures keep live History incomplete without losing
   assert.equal(recovered.summary.activeDaysComplete, true);
   assert.equal(recovered.summary.activeDays, 2);
 });
+
+test('a DeepTutor tool rescan moves usage between both selected partitions together', async (t) => {
+  const snapshot = createDeviceState();
+  const calls = [];
+  let ledgerClient = 'deeptutor-estimated';
+  const runtime = startCollector({
+    clients: 'claude,deeptutor,deeptutor-estimated', allTimeSince: '2026-01-01',
+    now: () => new Date(2026, 5, 7, 12), intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    historyEnabled: false,
+    runTokscale: async ({ clients }) => {
+      const selected = clients.split(',');
+      calls.push(selected);
+      return { entries: [
+        ...usageSnapshot(10).entries.filter(row => selected.includes(row.client)),
+        ...(selected.includes(ledgerClient) ? [{ client: ledgerClient, modelId: 'model', input: 150 }] : [])
+      ] };
+    },
+    onUpdate(summary) { snapshot.updateUsage(summary); }
+  });
+  t.after(async () => { runtime.stop(); await runtime.whenIdle(); });
+  await waitForCondition(() => snapshot.getSnapshot()?.allTime?.totalTokens === 160);
+
+  for (const reclassifiedAs of ['deeptutor', 'deeptutor-estimated']) {
+    ledgerClient = reclassifiedAs;
+    const firstRequest = calls.length;
+    assert.equal(await runtime.refreshClient('deeptutor'), true);
+    assert.deepEqual(calls[firstRequest], ['deeptutor', 'deeptutor-estimated']);
+    const result = snapshot.getSnapshot();
+    for (const period of ['today', 'month', 'allTime']) {
+      assert.equal(result[period].totalTokens, 160);
+      assert.equal(result[period].clients[reclassifiedAs], 150);
+    }
+  }
+});
+
+test('a failed full graph keeps published DeepTutor History and a successful graph can clear it', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deeptutor-history-failure-'));
+  const snapshot = createDeviceState();
+  const usage = { client: 'deeptutor', modelId: 'model', input: 150 };
+  let graphFailed = false;
+  let ledgerEmpty = false;
+  const runtime = startCollector({
+    clients: 'claude,deeptutor', allTimeSince: '2026-01-01', homeDir: dir,
+    env: { DEEPTUTOR_HOME: dir },
+    now: () => new Date(2026, 5, 7, 12), intervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: true,
+    dailyHistoryArchiveOptions: { path: path.join(dir, 'history.json') },
+    runTokscale: async () => ({ entries: [
+      ...usageSnapshot(graphFailed ? 20 : 10).entries,
+      ...(ledgerEmpty ? [] : [usage])
+    ] }),
+    runGraph: async () => {
+      if (graphFailed) throw new Error('temporary graph timeout');
+      return { contributions: [{
+        ...SAMPLE_GRAPH.contributions[0],
+        clients: [
+          ...SAMPLE_GRAPH.contributions[0].clients,
+          ...(ledgerEmpty ? [] : [{ ...usage, tokens: { input: usage.input } }])
+        ]
+      }] };
+    },
+    onUpdate(summary) { snapshot.updateUsage(summary); }
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await waitForCondition(() => snapshot.getSnapshot()?.history);
+  assert.equal(snapshot.getSnapshot().history.summary.totalTokens, 180);
+
+  graphFailed = true;
+  assert.equal(await runtime.tick('manual', { forceHistory: true }), true);
+  assert.equal(snapshot.getSnapshot().today.totalTokens, 170, 'healthy usage still updates');
+  assert.equal(snapshot.getSnapshot().history.summary.totalTokens, 180);
+  assert.equal(runtime.getDiagnostics().lastHistoryFailureCode, 'history-graph-failed');
+
+  graphFailed = false;
+  ledgerEmpty = true;
+  assert.equal(await runtime.tick('manual', { forceHistory: true }), true);
+  assert.equal(snapshot.getSnapshot().history.summary.totalTokens, 30);
+});
+
+test('a successful empty DeepTutor graph clears its last History snapshot', async () => {
+  for (const dailyHistoryArchiveEnabled of [false, true]) {
+    const history = await collectHistoryOnce({
+      clients: 'deeptutor', todayKey: '2026-06-07', dailyHistoryArchiveEnabled,
+      dailyHistoryArchiveOptions: { readJson: () => ({}) }, dailyHistoryArchiveWriteEnabled: false,
+      runGraph: async () => ({ contributions: [] })
+    });
+    assert.deepEqual(history.daily, []);
+    assert.equal(history.summary.totalTokens, 0);
+  }
+});
