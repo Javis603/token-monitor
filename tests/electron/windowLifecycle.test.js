@@ -8,6 +8,7 @@ const {
   actionWindowForEvent,
   activateWindowAction,
   handoffWindow,
+  shouldQuitOnWindowClosed,
   showWindow
 } = require('../../src/electron/windowLifecycle');
 
@@ -195,4 +196,33 @@ test('activate only creates a window when the live set is empty or dock-owned', 
     activateWindowAction({ windows: [dockOwned, dashboard], isDockOwned: (win) => win === dockOwned }),
     'none'
   );
+});
+
+test('shouldQuitOnWindowClosed quits on Windows and Linux when only auxiliary windows remain', () => {
+  const dock = new FakeWindow({ visible: true });
+  const notch = new FakeWindow({ visible: true });
+  const blur = new FakeWindow({ visible: true });
+  const parkedHistory = new FakeWindow();
+  const auxiliary = new Set([dock, notch, blur, parkedHistory]);
+  const isAuxiliary = (win) => auxiliary.has(win);
+
+  for (const platform of ['win32', 'linux']) {
+    assert.equal(shouldQuitOnWindowClosed({ platform, windows: [], isAuxiliary }), true);
+    assert.equal(shouldQuitOnWindowClosed({ platform, windows: [dock, notch, blur, parkedHistory], isAuxiliary }), true);
+  }
+});
+
+test('shouldQuitOnWindowClosed stays alive when a real window remains or quitting is suppressed', () => {
+  const dock = new FakeWindow({ visible: true });
+  const main = new FakeWindow();
+  const dashboard = new FakeWindow({ visible: true });
+  const pluginPage = new FakeWindow({ visible: true });
+  const isAuxiliary = (win) => win === dock;
+
+  for (const other of [main, dashboard, pluginPage]) {
+    assert.equal(shouldQuitOnWindowClosed({ platform: 'win32', windows: [dock, other], isAuxiliary }), false);
+  }
+  assert.equal(shouldQuitOnWindowClosed({ platform: 'darwin', windows: [dock], isAuxiliary }), false);
+  assert.equal(shouldQuitOnWindowClosed({ platform: 'win32', quitRequested: true, windows: [dock], isAuxiliary }), false);
+  assert.equal(shouldQuitOnWindowClosed({ platform: 'linux', mainWindowHibernated: true, windows: [dock], isAuxiliary }), false);
 });

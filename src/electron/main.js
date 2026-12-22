@@ -156,7 +156,7 @@ const {
 } = require('../shared/providers/antigravity/selfSync');
 const { deviceRecordFromAnchor, seedWithColdPreview } = require('../shared/anchorSeed');
 const { sendWhenRendererReady } = require('./deferredWindowSend');
-const { actionWindowForEvent, activateWindowAction, handoffWindow, showWindow } = require('./windowLifecycle');
+const { actionWindowForEvent, activateWindowAction, handoffWindow, shouldQuitOnWindowClosed, showWindow } = require('./windowLifecycle');
 const { applyInitialLimitProviderSeed } = require('./initialLimitProviderSeed');
 const { applyCodexAdditionalLimitsMigration } = require('./codexAdditionalLimitsMigration');
 const {
@@ -1168,6 +1168,28 @@ function canOutliveMainWindow(win) {
 
 function hasDependentAppWindow() {
   return BaseWindow.getAllWindows().some(win => win !== mainWindow && !canOutliveMainWindow(win));
+}
+
+let auxiliaryQuitCheckPending = false;
+
+// Other 'closed' listeners on the same window, such as the quota-history card
+// releasing its owner, run after the caller's. Judge the remaining windows
+// once they have all run.
+function quitIfOnlyAuxiliaryWindowsRemain() {
+  if (auxiliaryQuitCheckPending) return;
+  auxiliaryQuitCheckPending = true;
+  setImmediate(() => {
+    auxiliaryQuitCheckPending = false;
+    if (shouldQuitOnWindowClosed({
+      quitRequested,
+      mainWindowHibernated,
+      platform: process.platform,
+      windows: BaseWindow.getAllWindows(),
+      isAuxiliary: canOutliveMainWindow
+    })) {
+      app.quit();
+    }
+  });
 }
 
 // The widget is gone, but Chromium can retain its resources in the renderer
@@ -6917,11 +6939,10 @@ function createWindow(boundsOverride, options = {}) {
     }
   });
   if (!options.previousWindow) win.webContents.on('before-input-event', handleZoomShortcut);
-  // The dock's own windows would otherwise keep the process alive after the
-  // last real window closes, which window-all-closed relies on for quitting.
+  // Auxiliary windows would otherwise keep the process alive after the last
+  // real window closes, which window-all-closed relies on for quitting.
   win.on('closed', () => {
-    if (quitRequested || mainWindowHibernated || process.platform === 'darwin') return;
-    if (BaseWindow.getAllWindows().every((other) => (edgeDockController?.owns(other) || notchController?.owns(other)))) app.quit();
+    quitIfOnlyAuxiliaryWindowsRemain();
   });
   win.on('show', () => syncPluginWindowVisibility(win));
   win.on('hide', () => syncPluginWindowVisibility(win));
@@ -7244,6 +7265,7 @@ function createDashboardWindow() {
       pendingDashboardWindowBounds = null;
       updateDesktopLiveRate();
     }
+    quitIfOnlyAuxiliaryWindowsRemain();
   });
   win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'))
     .catch((error) => discardFailedDashboardWindow(win, `load failed: ${error.message}`));
@@ -8716,7 +8738,8 @@ app.whenReady().then(() => {
         } else if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
           mainWindow.focus();
         }
-      }
+      },
+      onWindowClosed: quitIfOnlyAuxiliaryWindowsRemain
     });
     return onboardingController;
   }
@@ -8776,6 +8799,7 @@ app.whenReady().then(() => {
       pluginRuntime = createPluginRuntime({
         fetchImpl: electronLimitsFetch(),
         onLimitsChanged: pluginQuotaChanged,
+        onPageWindowClosed: quitIfOnlyAuxiliaryWindowsRemain,
         getAppSettings: settingsForRenderer,
         electron: { app, BrowserWindow, utilityProcess: require('electron').utilityProcess, Notification, ipcMain, nativeImage, nativeTheme, session, shell, dialog },
         userDataDir: app.getPath('userData'),

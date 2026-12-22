@@ -447,6 +447,7 @@ test('createOnboardingController manages 680x520 frameless glass lifecycle and r
   const previewPresenceCalls = [];
   const previewAppearanceCalls = [];
   let cancelCount = 0;
+  const cancelsAtWindowClose = [];
 
   class FakeBrowserWindow {
     constructor(opts) {
@@ -529,7 +530,8 @@ test('createOnboardingController manages 680x520 frameless glass lifecycle and r
     onPreviewPresence: (presence) => { previewPresenceCalls.push(presence); },
     onPreviewAppearance: (appearance) => { previewAppearanceCalls.push(appearance); return { patch: {} }; },
     onComplete: () => ({ ok: true }),
-    onCancel: () => { cancelCount += 1; }
+    onCancel: () => { cancelCount += 1; },
+    onWindowClosed: () => { cancelsAtWindowClose.push(cancelCount); }
   });
 
   controller.open({ mode: 'replay' });
@@ -561,6 +563,7 @@ test('createOnboardingController manages 680x520 frameless glass lifecycle and r
   await handlers.get('onboarding:skip')(fromWin, { language: 'zh-TW' });
   assert.equal(cancelCount, 1);
   assert.equal(win.destroyed, true);
+  assert.deepEqual(cancelsAtWindowClose, [1], 'Skip reports the closed window after its cancel');
 });
 
 test('onboarding/index.html satisfies strict CSP, zero native title tooltips, and full 7-locale i18n coverage', () => {
