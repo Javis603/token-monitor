@@ -2277,10 +2277,12 @@ const WATCH_MAX_WAIT_MS = 5000;
 // Rest after a watch tick, as a multiple of how long that tick ran, so that
 // continuous writes cannot keep the scanner running back to back. A fixed rest
 // would either break the 3-5s refresh for small histories or do little for
-// large ones: at 10x a tick of up to 500ms still fits that refresh, and a
-// slower one keeps scanning below about a tenth of the time. The cap keeps the
-// numbers moving when a tick takes several seconds. It is counted in debounces
-// (30s at the default) so that one setting still governs how eager the watcher is.
+// large ones. At 10x and the default debounce, a tick of up to 150ms rests no
+// longer than the debounce, one of up to about 450ms still allows an update
+// every 5s, and a slower one keeps scanning below about a tenth of the time.
+// The cap keeps the numbers moving when a tick takes several seconds. It is
+// counted in debounces (30s at the default) so that one setting still governs
+// how eager the watcher is.
 const WATCH_REST_RATIO = 10;
 const WATCH_MAX_REST_DEBOUNCES = 20;
 
