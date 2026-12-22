@@ -4460,7 +4460,7 @@ function syncWindowsTrayHost({ requested = false, clickPoint = null, summon = fa
     if (quitRequested || screenUiSuspended || !mainWindow || mainWindow.isDestroyed()) return;
     if (Boolean(settings?.trayMode) !== trayMode && syncWindowsTrayHost(pending)) return;
     if (!settings?.trayMode) {
-      if (!mainWindow.isVisible() || !mainWindow.isFocused()) focusMainWindowHost();
+      if (pending.requested && (!mainWindow.isVisible() || !mainWindow.isFocused())) focusMainWindowHost();
     } else if (pending.requested) revealPopover(pending.clickPoint, pending.summon);
     else scheduleMainWindowHibernate(mainWindow);
   });
@@ -4489,6 +4489,11 @@ function revealPopover(clickPoint, summon) {
 
 function hidePopover() {
   recentPopoverBlur = null;
+  if (process.platform === 'win32' && mainWindowPopoverReveal) {
+    mainWindowPopoverReveal.requested = false;
+    mainWindowPopoverReveal.clickPoint = null;
+    mainWindowPopoverReveal.summon = false;
+  }
   const win = mainWindow;
   if (!win || win.isDestroyed() || !win.isVisible()) return;
   pluginWindowActions.hide(win);
@@ -4497,14 +4502,9 @@ function hidePopover() {
 }
 
 function togglePopover(clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false, summon = false) {
-  const pending = process.platform === 'win32' ? mainWindowPopoverReveal : null;
-  if (pending?.requested) {
+  if (process.platform === 'win32' && mainWindowPopoverReveal?.requested) {
     // The host is still hidden, but the previous toggle already queued an open.
-    pending.requested = false;
-    pending.clickPoint = null;
-    pending.summon = false;
-    hidePopover();
-    return;
+    return hidePopover();
   }
   const liveWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
   const action = popoverToggleAction({
@@ -4533,8 +4533,11 @@ function focusExistingWindow() {
     createWindow();
     return;
   }
-  if (mainWindowPopoverReveal) return;
-  if (!settings?.trayMode && syncWindowsTrayHost()) return;
+  if (mainWindowPopoverReveal) {
+    if (process.platform === 'win32') mainWindowPopoverReveal.requested = true;
+    return;
+  }
+  if (!settings?.trayMode && syncWindowsTrayHost({ requested: true })) return;
   focusMainWindowHost();
 }
 
@@ -5456,6 +5459,11 @@ function handleWindowToggleShortcut() {
     else if (mainWindowHibernated) focusExistingWindow();
     return;
   }
+  if (process.platform === 'win32' && !settings?.trayMode && mainWindowPopoverReveal) {
+    if (mainWindowPopoverReveal.requested) hidePopover();
+    else focusExistingWindow();
+    return;
+  }
   const action = windowToggleShortcutAction({
     trayMode: Boolean(settings?.trayMode),
     floatingBubbleCollapsed: Boolean(floatingBubbleState.collapsed),
@@ -5816,7 +5824,7 @@ function enterTrayMode() {
     suspendWindowMaximized(mainWindow);
     setWindowMaximizable(mainWindow, false);
     applyMacSpaceBehavior(true);
-    if (mainWindow.isVisible()) hidePopover();
+    if (mainWindow.isVisible() || (process.platform === 'win32' && mainWindowPopoverReveal)) hidePopover();
     else {
       pluginWindowActions.hide(mainWindow);
       // Hiding an already-hidden window emits no native hide event, so the
@@ -5844,7 +5852,9 @@ function exitTrayMode() {
       ...(typeof restore.x === 'number' ? { x: restore.x, y: restore.y } : {})
     });
     applyWindowSettings();
-    if (!mainWindowPopoverReveal && !syncWindowsTrayHost()) {
+    if (mainWindowPopoverReveal) {
+      if (process.platform === 'win32') mainWindowPopoverReveal.requested = true;
+    } else if (!syncWindowsTrayHost({ requested: true })) {
       mainWindow.show();
       restoreWindowMaximized(mainWindow, settings);
     }
@@ -7034,8 +7044,10 @@ function createWindow(boundsOverride, options = {}) {
     onAppearanceReady: popoverReveal ? () => {
       if (win !== mainWindow || win.isDestroyed() || quitRequested) return;
       mainWindowPopoverReveal = null;
-      if (!settings?.trayMode) focusExistingWindow();
-      else if (popoverReveal.requested) showPopover(popoverReveal.clickPoint, popoverReveal.summon);
+      if (!settings?.trayMode) {
+        if (process.platform !== 'win32' || popoverReveal.requested) focusExistingWindow();
+        else syncWindowsTrayHost();
+      } else if (popoverReveal.requested) showPopover(popoverReveal.clickPoint, popoverReveal.summon);
     } : undefined,
     query: {
       ...floatingBubbleInitialRendererQuery(floatingBubbleState, {

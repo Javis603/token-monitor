@@ -278,25 +278,51 @@ test('a second Windows tray click cancels an open queued during host replacement
   assert.equal(trayHost.getBounds().x, 90);
 });
 
-test('leaving Windows tray mode during its initial load opens the regular host', async () => {
-  const { context, original, windows } = fixture('win32');
-  original.destroy();
-  context.mainWindow = null;
-  context.showPopover();
-  const loading = context.mainWindow;
-  assert.equal(loading.options.transparent, false);
+test('the Windows shortcut can hide a regular window before its host replacement completes', async () => {
+  const { context, original } = fixture('win32');
+  let finishCapture;
+  context.captureRetainedWindowState = () => new Promise(resolve => { finishCapture = resolve; });
+
   context.settings.trayMode = false;
   context.exitTrayMode();
-  assert.equal(loading.isVisible(), false);
-  context.ipcMain.emit('window:appearanceReady', { sender: loading.webContents });
+  await Promise.resolve();
+  context.handleWindowToggleShortcut();
+  finishCapture();
   await context.mainWindowReplacementTask;
-  assert.equal(context.mainWindow.options.transparent, true);
-  assert.equal(context.mainWindow.webContents, loading.webContents);
-  assert.equal(loading.webContents.isDestroyed(), false);
-  assert.equal(loading.webContents.loadQueries.length, 1, 'initial-load replacement must not reload the page');
-  assert.equal(context.mainWindow.isVisible(), true);
-  assert.equal(windows.size, 1);
+
+  const desktopHost = context.mainWindow;
+  assert.equal(desktopHost.options.transparent, true);
+  assert.equal(desktopHost.webContents, original.webContents);
+  assert.equal(desktopHost.isVisible(), false);
+  context.handleWindowToggleShortcut();
+  assert.equal(desktopHost.isVisible(), true);
 });
+
+for (const [description, hideWithShortcut] of [
+  ['opens the regular host', false],
+  ['keeps the regular host hidden if the shortcut cancels its reveal', true]
+]) {
+  test(`leaving Windows tray mode during its initial load ${description}`, async () => {
+    const { context, original, windows } = fixture('win32');
+    original.destroy();
+    context.mainWindow = null;
+    context.showPopover();
+    const loading = context.mainWindow;
+    assert.equal(loading.options.transparent, false);
+    context.settings.trayMode = false;
+    context.exitTrayMode();
+    assert.equal(loading.isVisible(), false);
+    if (hideWithShortcut) context.handleWindowToggleShortcut();
+    context.ipcMain.emit('window:appearanceReady', { sender: loading.webContents });
+    await context.mainWindowReplacementTask;
+    assert.equal(context.mainWindow.options.transparent, true);
+    assert.equal(context.mainWindow.webContents, loading.webContents);
+    assert.equal(loading.webContents.isDestroyed(), false);
+    assert.equal(loading.webContents.loadQueries.length, 1, 'initial-load replacement must not reload the page');
+    assert.equal(context.mainWindow.isVisible(), !hideWithShortcut);
+    assert.equal(windows.size, 1);
+  });
+}
 
 test('screen lock destroys the tray UI and unlock rebuilds the dock and notch while keeping main hibernated', () => {
   const run = fixture('darwin');
