@@ -238,11 +238,12 @@ function readSummaries(dbPath, sqlite, wantedIds) {
 
 // Side questions (`/btw`) and other trajectories without a catalog row still
 // write their own conversation database. Its newest step can prove that the
-// turn finished. Every other reading stays unknown, so the activity estimate
-// remains in charge rather than an inferred open turn.
+// turn finished. Every other step stays unknown, so the activity estimate
+// remains in charge rather than an inferred open turn. Returns null when the
+// database gave no reading at all.
 function readConversationTurnEnded(dbPath, sqlite, cache) {
   const stamp = databaseStamp(dbPath);
-  if (!stamp) return false;
+  if (!stamp) return null;
   const cached = cache.get(dbPath);
   if (cached?.stamp === stamp) return cached.ended;
   let db;
@@ -254,15 +255,15 @@ function readConversationTurnEnded(dbPath, sqlite, cache) {
     return ended;
   } catch (_) {
     // A busy, partial or foreign database has no reading; retry next tick.
-    return false;
+    return null;
   } finally {
     try { db?.close(); } catch (_) { /* A failed read must not fail collection. */ }
   }
 }
 
 function readUncataloguedTurns(sessionIds, context, sqlite, home, env) {
-  const ended = new Set();
-  if (typeof sqlite?.DatabaseSync !== 'function') return ended;
+  const readings = new Map();
+  if (typeof sqlite?.DatabaseSync !== 'function') return readings;
   const today = context.periods?.today?.sessions;
   const now = context.now ?? Date.now();
   const cache = context.deps?.antigravityConversationTurnCache || conversationTurnCache;
@@ -272,9 +273,10 @@ function readUncataloguedTurns(sessionIds, context, sqlite, home, env) {
     // Configured recursive scan roots are left to Session Details: walking
     // them on every watch tick would cost far more than the estimate saves.
     const dbPath = resolveConversationDb(sessionId, home, env, [], context.deps?.antigravityAcpPaths);
-    if (dbPath && readConversationTurnEnded(dbPath, sqlite, cache)) ended.add(sessionId);
+    const ended = dbPath ? readConversationTurnEnded(dbPath, sqlite, cache) : null;
+    if (ended !== null) readings.set(sessionId, ended);
   }
-  return ended;
+  return readings;
 }
 
 function resolveSessionMetadata(sessionIds, context = {}) {
@@ -379,8 +381,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   }
 
   // Only sessions without any catalog row reach the conversation database.
-  for (const sessionId of readUncataloguedTurns([...sessionIds].filter(id => !result.has(id)), context, sqlite, home, env)) {
-    turns.set(sessionId, { turnEnded: true, inputAt: 0 });
+  // A later step revokes an earlier completion on rows decorated again in the
+  // same scan, so a readable unfinished step is an explicit unknown (null).
+  for (const [sessionId, ended] of readUncataloguedTurns([...sessionIds].filter(id => !result.has(id)), context, sqlite, home, env)) {
+    turns.set(sessionId, { turnEnded: ended || null, inputAt: 0 });
   }
 
   const { facts: t3Relations, status: t3Status, completedStores, ambiguous, ownershipComplete } = readT3SessionRelationResult(sessionIds, {

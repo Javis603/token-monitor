@@ -1653,8 +1653,9 @@ test('Antigravity ends an uncatalogued side question only on a finished planner 
   const now = Date.now();
   const lastUsedAt = new Date(now - 5_000).toISOString();
   conversation.step.run(0, 14, 3);
+  // The collector decorates the same Today rows again within one scan.
+  const periods = sideQuestionPeriods(conversation.key, conversation.id, lastUsedAt);
   const read = () => {
-    const periods = sideQuestionPeriods(conversation.key, conversation.id, lastUsedAt);
     applySessionMetadata(periods, store.home, { ...store.deps, now, antigravityConversationTurnCache: new Map() });
     const session = periods.today.sessions[conversation.key];
     return [session.turnEnded, sessionActivityState(session, now)];
@@ -1668,6 +1669,39 @@ test('Antigravity ends an uncatalogued side question only on a finished planner 
   assert.deepEqual(read(), [true, 'ended']);
   conversation.step.run(2, 14, 3);
   assert.deepEqual(read(), [undefined, 'running'], 'a follow-up prompt reopens the turn');
+  conversation.step.run(3, 15, 3);
+  assert.deepEqual(read(), [true, 'ended']);
+  conversation.step.run(4, 15, 2);
+  assert.deepEqual(read(), [undefined, 'running'], 'an in-progress reply revokes the completion');
+});
+
+test('Antigravity side question follow-up during a full scan does not publish a stale completion', { skip: !sqlite }, async (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(store);
+  conversation.step.run(0, 14, 3);
+  conversation.step.run(1, 15, 3);
+  const now = Date.now();
+  const lastUsedAt = new Date(now - 5_000).toISOString();
+  const progress = [];
+  const summary = await collectUsageOnce({
+    clients: 'antigravity', homeDir: store.home, projectsEnabled: false,
+    historyEnabled: false, dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false,
+    wslScanEnabled: false, osInfo: {}, allTimeSince: '2024-01-01',
+    deviceId: 'fixture-device', agentVersion: 'fixture', commandTimeoutMs: 1000,
+    sessionMetadataDeps: { ...store.deps, antigravityConversationTurnCache: new Map() }, runAntigravitySync: async () => {},
+    // Progress decorates Today after its scan; the final pass decorates the same rows.
+    onProgress: (partial) => progress.push(partial.today.sessions[conversation.key].turnEnded),
+    runTokscale: async ({ flags }) => {
+      if (flags.includes('--month')) conversation.step.run(2, 14, 3);
+      return { entries: [{ client: 'antigravity', sessionId: conversation.id, input: 10, output: 2, cost: 0.5, lastUsedAt }] };
+    }
+  });
+  assert.equal(progress[0], true);
+  for (const period of ['today', 'month', 'allTime']) {
+    const session = summary[period].sessions[conversation.key];
+    assert.equal(session.turnEnded, undefined, period);
+    assert.equal(sessionActivityState(session, now), 'running', period);
+  }
 });
 
 test('Antigravity reads a conversation database only for a recent uncatalogued today session', { skip: !sqlite }, (t) => {
@@ -1702,8 +1736,9 @@ test('Antigravity caches uncatalogued turn readings per database fingerprint and
   const cache = new Map();
   const deps = { ...store.deps, sqlite: counter.sqlite, now, antigravityConversationTurnCache: cache };
   const turnEnded = () => resolveSessionMetadata(new Set([conversation.id]), { deps, home: store.home, now, periods }).get(conversation.id)?.turnEnded;
-  assert.equal(turnEnded(), undefined);
-  assert.equal(turnEnded(), undefined);
+  // A readable unfinished step is an explicit unknown that revokes a completion.
+  assert.equal(turnEnded(), null);
+  assert.equal(turnEnded(), null);
   assert.equal(counter.opens, 1, 'an unchanged fingerprint reuses the reading');
   conversation.step.run(1, 15, 3);
   assert.equal(turnEnded(), true);
