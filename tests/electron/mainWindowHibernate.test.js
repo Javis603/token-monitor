@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings.mts');
+const { popoverBlurMatchesPress, popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings.mts');
 const { windowToggleShortcutAction } = require('../../src/electron/windowShortcut');
 const { shouldQuitOnWindowClosed } = require('../../src/electron/windowLifecycle');
 
@@ -97,7 +97,7 @@ function fixture(platform = 'linux', configure = null) {
     setLocked: value => surfaceEvents.push(`notch:locked:${value}`)
   };
   const context = vm.createContext({
-    app, powerMonitor, path, console, __dirname: electronDir, process: { platform },
+    app, powerMonitor, path, console, performance, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
     previewZoomFactor: null,
     idleHeapCollector: null,
@@ -133,7 +133,7 @@ function fixture(platform = 'linux', configure = null) {
     trayLayoutApi: require('../../src/shared/trayLayout'), trayIconSources: new WeakMap(),
     isBarsTrayIconMode: () => false, providerTrayIcons: {}, trayShowsTitle: () => platform === 'darwin',
     pickUsageTrayIconId() {}, getDefaultTrayIcon() {},
-    pluginWindowActions: { hide: win => win.hide() }, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
+    pluginWindowActions: { hide: win => win.hide() }, popoverBlurMatchesPress, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
     activateWindowAction: () => 'none', shouldQuitOnWindowClosed,
     ...require('../../src/electron/statsPushPolicy'),
     isGeneratedTrayIconMode: require('../../src/shared/trayText').isGeneratedTrayIconMode,
@@ -253,6 +253,29 @@ test('switching Windows tray mode changes hosts without reloading the page', asy
   assert.equal(windows.size, 1);
   next.destroy();
   assert.equal(page.isDestroyed(), true);
+});
+
+test('a second Windows tray click cancels an open queued during host replacement', async () => {
+  const { context, original } = fixture('win32', ctx => { ctx.settings.trayMode = false; });
+  original.show();
+  context.tray.isPointerOverIcon = () => true;
+  let finishCapture;
+  context.captureRetainedWindowState = () => new Promise(resolve => { finishCapture = resolve; });
+
+  context.settings.trayMode = true;
+  context.enterTrayMode();
+  context.handleTrayToggle(context.tray, { x: 50 });
+  await Promise.resolve();
+  context.handleTrayToggle(context.tray, { x: 75 });
+  finishCapture();
+  await context.mainWindowReplacementTask;
+  const trayHost = context.mainWindow;
+  assert.equal(trayHost.options.transparent, false);
+  assert.equal(trayHost.isVisible(), false);
+
+  context.handleTrayToggle(context.tray, { x: 90 });
+  assert.equal(trayHost.isVisible(), true);
+  assert.equal(trayHost.getBounds().x, 90);
 });
 
 test('leaving Windows tray mode during its initial load opens the regular host', async () => {

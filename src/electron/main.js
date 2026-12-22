@@ -4497,6 +4497,15 @@ function hidePopover() {
 }
 
 function togglePopover(clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false, summon = false) {
+  const pending = process.platform === 'win32' ? mainWindowPopoverReveal : null;
+  if (pending?.requested) {
+    // The host is still hidden, but the previous toggle already queued an open.
+    pending.requested = false;
+    pending.clickPoint = null;
+    pending.summon = false;
+    hidePopover();
+    return;
+  }
   const liveWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
   const action = popoverToggleAction({
     visible: liveWindow?.isVisible(),
