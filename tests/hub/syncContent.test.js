@@ -10,6 +10,7 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createHub } = require('../../src/hub/server');
+const { cliDeviceKey } = require('../../src/shared/providers/antigravity/cliDeviceKey');
 
 function workerState() {
   const map = new Map();
@@ -37,13 +38,12 @@ function workerState() {
   return state;
 }
 
-async function fixture(t, runtime, enabled = false) {
+async function fixture(t, runtime, enabled = false, secret = 'secret') {
   let hub;
   let origin = 'https://hub.example';
   let state;
   let dataFile;
   let WorkerHub;
-  const secret = 'secret';
   if (runtime === 'Node') {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-sync-content-'));
     dataFile = path.join(directory, 'devices.json');
@@ -96,17 +96,67 @@ async function readDevice(client) {
   return (await (await client.send('/api/devices')).json()).devices[0];
 }
 
+test('loopback Node Hub preserves CLI account identity for quota history without a secret', async t => {
+  const client = await fixture(t, 'Node', false, '');
+  const reading = { provider: 'antigravity', source: 'cli', accountKey: 'fixture-google-account',
+    accountEmail: 'fixture@example.test', status: 'ok', updatedAt: new Date().toISOString(),
+    windows: [{ kind: 'weekly', usedPercent: 25 }] };
+  const response = await client.send('/api/ingest', 'POST', {
+    deviceId: 'a', limitsOnly: true, limits: { providers: [reading] }
+  }, false);
+  assert.equal(response.status, 200);
+  const snapshots = [(await response.json()).stats];
+  for (const path of ['/api/stats', '/api/devices']) {
+    const result = await client.send(path, 'GET', undefined, false);
+    assert.equal(result.status, 200);
+    snapshots.push(await result.json());
+  }
+  for (const snapshot of snapshots) {
+    for (const record of [...snapshot.devices, ...(snapshot.limits ? [snapshot] : [])]) {
+      const [row] = record.limits.providers;
+      assert.equal(row.accountKey, reading.accountKey);
+      assert.equal(row.accountEmail, reading.accountEmail);
+      assert.equal(row.windows[0].usedPercent, 25);
+    }
+  }
+});
+
 for (const runtime of ['Node', 'Worker']) {
+  test(`${runtime}: synced Antigravity uses the official plan with newer CLI quota`, async t => {
+    const client = await fixture(t, runtime);
+    const accountKey = require('../../src/shared/providers/antigravity/oauth').accountKey('a@example.test');
+    const value = { antigravity: { labels: {}, order: [], planLabels: { [accountKey]: 'Ultra' } } };
+    assert.equal((await client.send('/api/sync/settings/limitAccountPresentation', 'PUT', { baseRevision: 0, value })).status, 200);
+    const now = Date.now();
+    for (const source of ['cli', 'oauth']) {
+      const cli = source === 'cli';
+      const reading = { provider: 'antigravity', source, accountKey, accountEmail: 'a@example.test', status: 'ok',
+        accountLabel: cli ? '' : 'Pro', updatedAt: new Date(now - (cli ? 0 : 10000)).toISOString(),
+        windows: [{ kind: 'weekly', usedPercent: cli ? 25 : 75 }] };
+      const payload = { deviceId: source, limitsOnly: true, limits: { providers: [reading] } };
+      assert.equal((await client.send('/api/ingest', 'POST', payload)).status, 200);
+    }
+    const stats = await (await client.send('/api/stats')).json();
+    const [row] = stats.limits.providers;
+    assert.equal(stats.limits.providers.length, 1);
+    assert.equal(row.source, 'cli');
+    assert.equal(row.windows[0].usedPercent, 25);
+    assert.equal(row.accountLabel, 'Pro');
+    assert.equal(row.planLabel, '');
+    assert.equal(stats.devices.find(device => device.deviceId === 'cli').limits.providers[0].planLabel, 'Ultra');
+  });
+
   test(`${runtime}: shared account presentation fills the existing planLabel field without another ingest`, async (t) => {
     const client = await fixture(t, runtime);
     const endpoint = '/api/sync/settings/limitAccountPresentation';
-    const reading = { provider: 'antigravity', source: 'cli', accountKey: 'cli-device-a', status: 'ok',
+    const deviceKey = cliDeviceKey('a');
+    const reading = { provider: 'antigravity', source: 'cli', accountKey: deviceKey, status: 'ok',
       updatedAt: new Date().toISOString(), windows: [{ kind: 'weekly', usedPercent: 25 }] };
     const ingest = { deviceId: 'a', limitsOnly: true, limits: { providers: [reading] } };
     assert.equal((await client.send('/api/ingest', 'POST', ingest)).status, 200);
     const readStats = async () => (await client.send('/api/stats')).json();
     assert.equal((await readStats()).limits.providers[0].planLabel, '');
-    const value = { antigravity: { labels: { 'cli-device-a': 'Work Mac' }, order: ['cli-device-a'], planLabels: { 'cli-device-a': 'Google AI Pro' } } };
+    const value = { antigravity: { labels: { [deviceKey]: 'Work Mac' }, order: [deviceKey], planLabels: { [deviceKey]: 'Google AI Pro' } } };
     assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value }, false)).status, 401);
     assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value })).status, 200);
     assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 0, value })).status, 409);
@@ -117,11 +167,31 @@ for (const runtime of ['Node', 'Worker']) {
     assert.equal((await readDevice(client)).limits.providers[0].planLabel, 'Google AI Pro');
     assert.equal((await client.send('/api/ingest', 'POST', ingest)).status, 200);
     assert.equal((await readStats()).limits.providers[0].planLabel, 'Google AI Pro');
-    if (runtime === 'Worker') assert.doesNotMatch(JSON.stringify(await (await client.send('/api/public/stats', 'GET', undefined, false)).json()), /Google AI Pro|syncSettingsRevisions/);
+    const identified = { ...reading, accountKey: 'fixture-google-account', accountEmail: 'fixture@example.com' };
+    assert.equal((await client.send('/api/ingest', 'POST', { ...ingest, limits: { providers: [identified] } })).status, 200);
+    const projected = (await readStats()).limits.providers[0];
+    assert.equal(projected.accountKey, identified.accountKey);
+    assert.equal(projected.accountEmail, identified.accountEmail);
+    assert.equal(projected.planLabel, '');
+    assert.equal((await readDevice(client)).limits.providers[0].planLabel, '');
+    const labeled = { antigravity: { ...value.antigravity, planLabels: {
+      [deviceKey]: 'Google AI Pro', [identified.accountKey]: 'Ultra'
+    } } };
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 1, value: labeled })).status, 200);
+    assert.equal((await readStats()).limits.providers[0].planLabel, 'Ultra');
+    if (runtime === 'Worker') {
+      const publicResponse = await client.send('/api/public/stats', 'GET', undefined, false);
+      assert.equal(publicResponse.status, 200);
+      const payload = await publicResponse.json();
+      assert.equal(payload.limits.providers[0].provider, 'antigravity');
+      assert.doesNotMatch(JSON.stringify(payload), /Ultra|Google AI Pro|syncSettingsRevisions|fixture@example\.com|fixture-google-account/);
+    }
     await client.restart(false);
-    assert.deepEqual((await (await client.send(endpoint)).json()).value, value);
-    const cleared = { antigravity: { ...value.antigravity, planLabels: { 'cli-device-a': '' } } };
-    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 1, value: cleared })).status, 200);
+    assert.deepEqual((await (await client.send(endpoint)).json()).value, labeled);
+    const cleared = { antigravity: { ...value.antigravity, planLabels: {
+      [deviceKey]: 'Google AI Pro', [identified.accountKey]: ''
+    } } };
+    assert.equal((await client.send(endpoint, 'PUT', { baseRevision: 2, value: cleared })).status, 200);
     assert.deepEqual((await (await client.send(endpoint)).json()).value, cleared);
     assert.equal((await readStats()).limits.providers[0].planLabel, '');
   });

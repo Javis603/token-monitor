@@ -436,13 +436,13 @@ test('Antigravity settings use the device-specific key to rename and reorder the
   const settings = {};
   const cli = { source: 'cli', accountKey: 'cli-key', status: 'ok' };
   let local = [];
-  let list;
+  let list, rows;
   const owner = create({
     initial: {}, document: { getElementById: () => node },
     window: { tokenMonitor: {}, TokenMonitorLegacyAccountList: {
       create(options) {
         list = options;
-        return { update() {} };
+        return { update(accounts) { rows = accounts; } };
       }
     } },
     getSettings: () => settings, isSettingsSurfaceVisible: () => true,
@@ -452,9 +452,11 @@ test('Antigravity settings use the device-specific key to rename and reorder the
     t: key => key
   });
   owner.renderAntigravityStatus();
-  assert.deepEqual(list.localAccounts(), []);
+  owner.refreshReadings();
+  assert.deepEqual(rows, []);
   local = [cli];
-  const [row] = list.localAccounts();
+  owner.refreshReadings();
+  const [row] = rows;
   assert.equal(row.accountKey, cli.accountKey);
   assert.equal(row.canPause, false);
   assert.equal(list.sourceLabel(row), 'settings.limits.sources.cli');
@@ -476,5 +478,6 @@ test('Antigravity settings use the device-specific key to rename and reorder the
   }
 
   settings.antigravityQuotaSource = 'oauth';
-  assert.deepEqual(list.localAccounts(), []);
+  owner.refreshReadings();
+  assert.deepEqual(rows, []);
 });

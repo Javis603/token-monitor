@@ -4053,11 +4053,17 @@ function startCollector(options) {
     }, options.sessionActivityTimers);
     activityScheduler.start();
   }
-  if (trackedClients.has('codex') && options.codexLocalUsageEnabled !== false
-    && (options.codexDotsEnabled === true || (options.codexDotsEnabled === undefined
-      && (options.env || process.env).TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1'))) {
+  const collectorEnv = options.env || process.env;
+  // Saved widget selections win; the headless agent has only its environment.
+  const codexWorkUsage = options.codexDotsEnabled === true
+    || (options.codexDotsEnabled === undefined && collectorEnv.TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1');
+  const codexCloudUsage = options.codexCloudEnabled === true
+    || (options.codexCloudEnabled === undefined && collectorEnv.TOKEN_MONITOR_CODEX_CLOUD_USAGE === '1');
+  if (trackedClients.has('codex') && options.codexLocalUsageEnabled !== false && (codexWorkUsage || codexCloudUsage)) {
     codexLocalSource = createLocalUsageSource({
       ...sourceOptions,
+      workUsage: codexWorkUsage,
+      cloudUsage: codexCloudUsage,
       agentRuntime: options.agentRuntime,
       store: options.codexLocalUsageStore,
       onChange() {

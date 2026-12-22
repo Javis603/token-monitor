@@ -12,7 +12,7 @@ read_when:
 
 Codex combines a tokscale-backed usage client, local rollout enrichment, supplementary local-executor observations and a multi-account limits provider. Keep usage and limits separate even though they share the `codex` id.
 
-- Usage: [OpenCodex](#opencodex-model-attribution), [Dots](#dots-local-execution), [output timing](#output-rate-timing)
+- Usage: [OpenCodex](#opencodex-model-attribution), [Dots](#dots-local-execution), [cloud tasks](#cloud-tasks), [output timing](#output-rate-timing)
 - Sessions: [waiting](#waiting-and-pre-token-rows), [titles](#titles-and-relationship-evidence), [context](#rollouts-and-occupancy), [model and effort](#model-and-effort)
 - Quota: [sources](#limits-sources), [login](#login-and-account-switching), [reset forecast](#reset-forecast)
 
@@ -27,7 +27,7 @@ Tokscale can resolve an OpenCodex Responses combo selector to the physical model
 ### Collection and visibility
 
 - Collection → Codex controls `codexDotsEnabled` (experimental, off) and `codexDotsVisible` (on). Saved selection wins over the initial `TOKEN_MONITOR_CODEX_LOCAL_USAGE=1` default. Packaged widgets ignore project `.env`. Headless agents use their own environment at startup. One-shot scans read the ledger without starting an observer.
-- Changing collection rebuilds the runtime. While off, keep the ledger without probing, connecting or scheduling discovery. Changing visibility only reprojects this device's supplemental usage, including outgoing totals and History. Keep the observer, lease and baseline. Reject old in-flight projections and clear old History if a hidden refresh fails. Other devices' contributions remain independent.
+- Changing collection rebuilds the runtime. When both Work and cloud collection are off, keep the ledger without probing, connecting or scheduling discovery. Changing visibility only reprojects this device's supplemental usage, including outgoing totals and History. Keep the observer, lease and baseline. Reject old in-flight projections and clear old History if a hidden refresh fails. Other devices' contributions remain independent.
 
 ### Executor ownership
 
@@ -35,13 +35,13 @@ Authenticate with the live `CODEX_HOME/auth.json`. Require exactly one execution
 
 The executor command can include assignment-valued global `-c` / `--config` overrides before `exec-server` (the desktop adds `forced_login_method`). Windows process command lines can retain backslash-escaped quotes in those values. Match those options explicitly; searching for `exec-server` anywhere in a command line would admit wrappers or unrelated commands. Allow for PowerShell/CIM cold start during Windows discovery; the probe requests termination after 15 seconds on Windows and two seconds elsewhere, retaining bounded termination escalation and cancellation. Process arguments and environment IDs are never logged.
 
-Use the renewable 30-second ledger lease during replacement. Release it on stop and fence late events. A standby process retries the lease every five seconds without probing or connecting. Only the owner discovers executors, every five seconds or every 30 seconds when none are running. Without a local executor make no remote connection. The worker WebSocket uses undici and proxy environment variables including `NO_PROXY`, independently of Electron routing. Never start turns, change configuration, answer approvals or request quotas.
+Use the renewable 30-second ledger lease during replacement. Release it on stop and fence late events. A standby process retries the lease every five seconds without probing or connecting. Only the owner discovers executors. For Work-only collection, check every five seconds with an executor and every 30 seconds without one. Work-only collection opens a remote connection only when a local executor is running. The worker WebSocket uses undici and proxy environment variables including `NO_PROXY`, independently of Electron routing. Never start turns, change configuration, answer approvals or request quotas.
 
 Resume only explicitly active threads. Even with `excludeTurns: true`, resume can initialize resources. Unsubscribe on inactivity, disappearance, lost eligibility or disconnect. Close the connection if unsubscribe fails. Preserve bounded per-thread backoff across reconnects, resetting on recorded usage or normal idle completion after a successful resume. A failed resume keeps its backoff even if the turn completed while it was pending. A matching `thread/environment/disconnected` event delays that thread's next resume by at least 30 seconds. A socket close alone does not impose this delay. Use ordinary watch debounce and respect interval mode.
 
 ### Ledger and overlap
 
-`codex-local-usage.sqlite` stores counters, request identities and session/project metadata only. The first valid notification after subscribe or reconnect establishes a baseline and records no usage, even if it contains a last request. Deduplicate transactionally with cumulative checkpoints. Never backfill offline gaps or attribute them to the current model. Short tasks and initial requests can be missed. Preserve `usageSource: "codex-dots-local"` and `usageCoverage: "observed-only"` through sync.
+`codex-local-usage.sqlite` stores counters, request identities and session/project metadata only. For local Work, the first valid notification after subscribe or reconnect establishes a baseline and records no usage, even if it contains a last request. Deduplicate transactionally with cumulative checkpoints. Never backfill offline gaps or attribute them to the current model. Short tasks and initial requests can be missed. Preserve `usageSource: "codex-dots-local"` and `usageCoverage: "observed-only"` through sync.
 
 Use the actual thread id, stored task name, `projectIdentity(cwd)` and local observation day. A turn-specific `model/rerouted` destination overrides the latest listed `Thread.model`. That fallback is configuration, so earlier reroutes can be missed. Never rewrite historical models. RPC input includes cached input and output includes reasoning. Convert to exclusive input and inclusive output before producing disjoint decoder buckets.
 
@@ -56,6 +56,14 @@ Keep request models and buckets through the detail worker. Only known model ids 
 1. Enable Codex tracking, project tracking and Show session titles in the widget. Turn on Dots collection and visibility. Connect the desktop local executor and start or continue a local Dots project task.
 2. Use a task that makes multiple requests. The first valid usage notification sets the baseline. Keep the same subscription active for at least one more request, then check the title and tokens in Sessions and the directory label in Projects.
 3. Restart Token Monitor and confirm the totals persist. Continue the task and repeat step 2 after each new subscription. Only usage observed after the new baseline should increase the totals.
+
+## Cloud tasks
+
+Cloud tasks (`codex_cloud` / `user`) run on OpenAI's servers, write no local rollout and are listed for every device signed in to the account. `thread/read` and `thread/turns/list` carry no token counters, so their usage can only be observed live, through the same `thread/resume` subscription as local Work. The separate “Collect Codex cloud usage” switch (`codexCloudEnabled`, default off; `TOKEN_MONITOR_CODEX_CLOUD_USAGE=1` for the headless agent or as the widget's first-run default) adds `codex_cloud` to discovery without requiring a local executor.
+
+Device ownership comes from the ChatGPT desktop app's `CODEX_HOME/.codex-global-state.sqlite`: creating a thread records `thread-client-id-v1:local:<threadId>` with a `client-new-thread:` value, and opening a thread created elsewhere does not. `cloudOwnership.js` reads that table read-only and caches by the database and WAL signatures. Only SQLite lock contention retains the last successful answer. Missing, unreadable or incompatible state clears eligibility. This ownership rule assumes each device uses its own desktop database. Tasks started on the web or a phone do not have this desktop ownership record.
+
+On every cloud or local Work subscription, including reconnect, the first valid usage notification sets a baseline without adding tokens. A resumed thread can report a restored snapshot in the same shape as a live update. A task with only one observed notification contributes no usage. Later updates count the observed request or its non-overlapping increment. Checkpoints reject replays, and unobserved usage is never backfilled. Cloud usage shares the Work ledger, `usageSource`, visibility switch and native-replacement rules. Its project uses the cloud environment's working-directory string without resolving local Git worktrees or consulting the local project cache.
 
 ## Session metadata and context
 
