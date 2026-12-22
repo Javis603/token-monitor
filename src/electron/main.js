@@ -1938,6 +1938,7 @@ function readSettings() {
       merged.wslScanEnabled = parseBoolean(saved.wslScanEnabled, false);
     }
     merged.codexDotsEnabled = parseBoolean(merged.codexDotsEnabled, false);
+    merged.codexCloudEnabled = parseBoolean(merged.codexCloudEnabled, false);
     merged.codexDotsVisible = parseBoolean(merged.codexDotsVisible, true);
     Object.assign(merged, normalizeCollectionPreferences(merged));
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
@@ -7808,6 +7809,7 @@ app.whenReady().then(() => {
       deviceId: (patch.deviceId !== undefined ? String(patch.deviceId).trim() : settings.deviceId) || defaultDeviceId(),
       clients: patch.clients !== undefined ? clientsCsvForSetting(patch.clients, '') : clientsCsvForSetting(settings.clients, DEFAULT_CLIENTS),
       codexDotsEnabled: parseBoolean(patch.codexDotsEnabled ?? settings.codexDotsEnabled, false),
+      codexCloudEnabled: parseBoolean(patch.codexCloudEnabled ?? settings.codexCloudEnabled, false),
       codexDotsVisible: parseBoolean(patch.codexDotsVisible ?? settings.codexDotsVisible, true),
       customScanPaths: normalizeCustomScanPaths(patch.customScanPaths ?? settings.customScanPaths),
       refreshMs: Math.max(5000, Number(patch.refreshMs ?? settings.refreshMs ?? 15000)),

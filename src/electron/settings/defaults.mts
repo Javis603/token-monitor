@@ -175,6 +175,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     lastPostedDeviceId: '',
     clients: clientTracking.clientsCsvForSetting(env.TOKEN_MONITOR_CLIENTS),
     codexDotsEnabled: env.TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1',
+    codexCloudEnabled: env.TOKEN_MONITOR_CODEX_CLOUD_USAGE === '1',
     codexDotsVisible: true,
     customScanPaths: {},
     clientDisplayOrder: '',
