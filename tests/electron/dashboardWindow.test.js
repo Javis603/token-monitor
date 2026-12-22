@@ -31,14 +31,17 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const liveRateSends = [];
   const pluginVisibility = [];
   class Window extends EventEmitter {
-    constructor({ x = 40, y = 50, width, height }) {
+    constructor(options) {
       super();
+      this.options = options;
+      const { x = 40, y = 50, width, height } = options;
       this.bounds = { x, y, width, height };
       this.calls = [];
       this.webContents = new EventEmitter();
       this.webContents.setWindowOpenHandler = () => {};
       this.webContents.reload = () => this.calls.push('reload');
       this.webContents.isDestroyed = () => this.isDestroyed();
+      this.webContents.setZoomFactor = value => { this.zoomFactor = value; this.calls.push(['zoom', value]); };
       this.webContents.id = windows.length + 1;
       this.webContents.draft = { tab: 'activity', range: 'month' };
       this.webContents.send = (channel, readings) => {
@@ -77,11 +80,24 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     destroy() { this.destroyed = true; this.emit('closed'); }
     static fromWebContents(sender) { return windows.find(win => win.webContents === sender); }
   }
+  const clampZoom = value => {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return Math.min(1.6, Math.max(0.7, Number(n.toFixed(2))));
+  };
+  const shortcutCalls = [];
   const context = vm.createContext({
     dashboardWindow: null, dashboardWindowReady: false, mainWindow: null, lastRendererStatsFingerprint: null,
     idleHeapCollector: null, latestStats: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     pendingDashboardWindowBounds: null,
+    previewZoomFactor: null,
+    clampZoom,
+    applyZoomFactor(target = context.mainWindow, zoomFactor = settings.zoomFactor) {
+      if (!target || target.isDestroyed()) return;
+      target.webContents.setZoomFactor(clampZoom(zoomFactor));
+    },
+    handleZoomShortcut(event, input, sourceWindow) { shortcutCalls.push([event, input, sourceWindow]); },
     BrowserWindow: Window, process: { platform }, path, __dirname: path.join(rootDir, 'src', 'electron'),
     screen: {
       getDisplayMatching: ({ x }) => displays.findLast(({ workArea }) => x >= workArea.x) || displays[0],
@@ -108,6 +124,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     ...require('../../src/electron/renderer/themePresets'),
     pluginRuntime: { refreshWindowVisibility: win => pluginVisibility.push(win.isVisible() && !win.isMinimized()) },
     limitsHistoryController: null, settings,
+    shouldQuitOnWindowClosed: require('../../src/electron/windowLifecycle').shouldQuitOnWindowClosed,
     isAllowedExternalUrl: () => false, console: { log() {} },
     ipcMain: { on: (name, handler) => handlers.set(name, handler) }
   });
@@ -117,20 +134,31 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
   vm.runInContext(main.slice(main.indexOf('function dashboardMaterialSettings('), main.indexOf('function withHistoryPreview(')), context);
-  vm.runInContext(main.slice(main.indexOf('function releaseRendererSnapshots('), main.indexOf('function hibernateMainWindow('))
+  vm.runInContext(main.slice(main.indexOf('function canOutliveMainWindow('), main.indexOf('function trimHibernatedRenderer('))
+    + main.slice(main.indexOf('function releaseRendererSnapshots('), main.indexOf('function hibernateMainWindow('))
     + main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('))
     + main.slice(main.indexOf('function sendDesktopLiveRatesToDashboard()'), main.indexOf('function updateDesktopLiveRate('))
     + main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
   vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:minimize'")), context);
   const app = new EventEmitter();
+  let quits = 0;
+  app.quit = () => { quits += 1; };
+  const immediates = [];
   Object.assign(context, {
-    app, quitRequested: false,
+    app, quitRequested: false, mainWindowHibernated: false,
+    edgeDockController: null, notchController: null,
+    BaseWindow: { getAllWindows: () => windows.filter(win => !win.isDestroyed()) },
     setTimeout(fn, delay) { const id = Symbol(); boundsTimers.set(id, { fn, delay }); return id; },
-    clearTimeout(id) { boundsTimers.delete(id); }
+    clearTimeout(id) { boundsTimers.delete(id); },
+    setImmediate(fn) { immediates.push(fn); }
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    context, windows, backdrops, displays, liveRateSends, pluginVisibility, open: () => context.createDashboardWindow(),
+    context, windows, backdrops, displays, liveRateSends, pluginVisibility, shortcutCalls, open: () => context.createDashboardWindow(),
+    quits() {
+      for (const fn of immediates.splice(0)) fn();
+      return quits;
+    },
     setLiveRate(speed) { context.dashboardLiveRates = { all: { sample: { speed }, history: [] }, devices: {} }; },
     applyNativeMaterial: () => context.applyNativeMaterial(),
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
@@ -168,6 +196,82 @@ test('Dashboard only retires the shared snapshot history when it closes as the l
   assert.equal(context.rendererSnapshots.get(id, 1), stats);
   last.close();
   assert.equal(context.rendererSnapshots.get(id, 1), null);
+});
+
+test('Dashboard closing as the last real window quits when only auxiliary surfaces remain', () => {
+  const dock = { isDestroyed: () => false, kind: 'dock' };
+  const f = dashboardWindowFixture('win32');
+  f.context.edgeDockController = { owns: win => win === dock };
+  f.context.BaseWindow = { getAllWindows: () => [dock, ...f.windows.filter(win => !win.isDestroyed())] };
+  f.open().close();
+  assert.equal(f.quits(), 1);
+});
+
+test('Dashboard closing keeps the app alive when main exists, is hibernated, or on macOS', () => {
+  const dock = { isDestroyed: () => false, kind: 'dock' };
+
+  const withMain = dashboardWindowFixture('win32');
+  const mainWin = { isDestroyed: () => false, kind: 'main' };
+  withMain.context.mainWindow = mainWin;
+  withMain.context.edgeDockController = { owns: win => win === dock };
+  withMain.context.BaseWindow = { getAllWindows: () => [dock, mainWin, ...withMain.windows.filter(win => !win.isDestroyed())] };
+  withMain.open().close();
+  assert.equal(withMain.quits(), 0);
+
+  const hibernated = dashboardWindowFixture('linux');
+  hibernated.context.mainWindowHibernated = true;
+  hibernated.context.edgeDockController = { owns: win => win === dock };
+  hibernated.context.BaseWindow = { getAllWindows: () => [dock, ...hibernated.windows.filter(win => !win.isDestroyed())] };
+  hibernated.open().close();
+  assert.equal(hibernated.quits(), 0);
+
+  const mac = dashboardWindowFixture('darwin');
+  mac.context.edgeDockController = { owns: win => win === dock };
+  mac.context.BaseWindow = { getAllWindows: () => [dock, ...mac.windows.filter(win => !win.isDestroyed())] };
+  mac.open().close();
+  assert.equal(mac.quits(), 0);
+});
+
+test('Dashboard applies the saved zoom factor and routes zoom shortcuts to its window', () => {
+  const settings = { zoomFactor: 1.3 };
+  const fixture = dashboardWindowFixture('linux', settings);
+  const win = fixture.open();
+  assert.equal(win.options.webPreferences.zoomFactor, 1.3);
+  win.webContents.emit('did-finish-load');
+  assert.equal(win.zoomFactor, 1.3);
+  const event = { prevented: false };
+  win.webContents.emit('before-input-event', event, { type: 'keyDown', key: '=', control: true });
+  assert.equal(fixture.shortcutCalls.length, 1);
+  assert.equal(fixture.shortcutCalls[0][2], win);
+});
+
+test('Dashboard applies an active zoom preview while loading', () => {
+  const settings = { zoomFactor: 1 };
+  const fixture = dashboardWindowFixture('linux', settings);
+  fixture.context.previewZoomFactor = 1.4;
+  const win = fixture.open();
+  assert.equal(win.options.webPreferences.zoomFactor, 1.4);
+  win.webContents.emit('did-finish-load');
+  assert.equal(win.zoomFactor, 1.4);
+});
+
+test('main applies zoom changes and previews to an open Dashboard window', () => {
+  const main = read('src', 'electron', 'main.js');
+  const setZoom = main.slice(main.indexOf('function setZoomFactor('), main.indexOf('function adjustZoom('));
+  assert.match(setZoom, /previewZoomFactor = null/);
+  assert.match(setZoom, /applyZoomFactor\(dashboardWindow\)/);
+  assert.match(setZoom, /pushSettingsToRenderer\(\)/);
+  assert.match(main, /target\.webContents\.once\('did-finish-load', \(\) => applyZoomFactor\(target, previewZoomFactor \?\? settings\.zoomFactor\)\)/);
+  const settingsStart = main.indexOf("ipcMain.handle('settings:update'");
+  const previewStart = main.indexOf("ipcMain.handle('appearance:preview'", settingsStart);
+  assert.ok(settingsStart >= 0 && previewStart > settingsStart);
+  const settingsUpdate = main.slice(settingsStart, previewStart);
+  assert.match(settingsUpdate, /if \(patch\.zoomFactor !== undefined\) \{\s*previewZoomFactor = null;\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);/);
+  const previewEnd = main.indexOf("ipcMain.on('window:viewState'", previewStart);
+  assert.ok(previewEnd > previewStart);
+  const preview = main.slice(previewStart, previewEnd);
+  assert.match(preview, /previewZoomFactor = zoomFactor;/);
+  assert.match(preview, /for \(const target of \[mainWindow, dashboardWindow\]\)/);
 });
 
 test('Dashboard delivers its cached live rate on ready, show and restore', () => {

@@ -1,13 +1,10 @@
 // @ts-check
 'use strict';
 
+const { supportsManualPlanLabel } = require('../../limits/providers');
+
 const GROUPED_QUOTA_LABEL = /^(.+) (?:5-hour|weekly)$/i;
 const QUOTA_GROUP_ORDER = ['gemini', 'gemini 4 argon', 'claude/gpt'];
-
-/** @param {string} deviceId */
-function cliDeviceKeyParts(deviceId) {
-  return ['antigravity', 'agy-cli', deviceId];
-}
 
 /** @param {string} name */
 function quotaGroupRank(name) {
@@ -42,8 +39,28 @@ function aggregateKey(row, key, configured) {
 }
 /** @param {any} row @param {string} key */
 function collapseKey(row, key) { return key; }
+// The freshest quota can come from the CLI, which reports no plan.
+/** @param {any} winner @param {any[]} candidates */
+function withAccountPlan(winner, candidates) {
+  if (!winner.accountEmail || !winner.accountKey) return winner;
+  let plan;
+  for (const row of candidates) {
+    if (row.stale || !row.accountLabel || (row.source !== 'oauth' && row.source !== 'rpc')) continue;
+    if (!plan || row.updatedAt > plan.updatedAt) plan = row;
+  }
+  return plan ? { ...winner, accountLabel: plan.accountLabel, planLabel: '' } : winner;
+}
+
+// Synced accounts can use a saved label when the official plan is missing or stale.
+/** @param {any} row @param {boolean} aggregate */
+function canApplyPlanLabel(row, aggregate) {
+  if (aggregate && row.accountEmail && row.accountKey) return Boolean(row.stale || !row.accountLabel);
+  return supportsManualPlanLabel(row);
+}
+
 module.exports = {
-  cliDeviceKeyParts,
+  canApplyPlanLabel,
+  withAccountPlan,
   windowRank,
   aggregateKey,
   collapseKey,

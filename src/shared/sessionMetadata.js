@@ -220,7 +220,12 @@ function spellProjectPath(value) {
 function projectIdentity(value) {
   const typed = spellProjectPath(value);
   if (!typed.normalized) return {};
-  const { spelled, normalized, root } = spellProjectPath(resolveProjectRoot(typed.spelled, typed.normalized));
+  return projectIdentityFromPath(resolveProjectRoot(typed.spelled, typed.normalized));
+}
+
+function projectIdentityFromPath(value) {
+  const { spelled, normalized, root } = spellProjectPath(value);
+  if (!normalized) return {};
   const label = root ? (normalized === '/' ? '/' : `${normalized[0].toUpperCase()}:\\`) : spelled.split('/').pop();
   return { projectId: hashKey('project', normalized), projectLabel: label };
 }
@@ -555,8 +560,10 @@ function applySessionMetadata(periods, home, deps = {}) {
       }
       if (meta.catalogOnly === true) {
         // Antigravity supplies a turn reading independently of its title and
-        // workspace fields. Older catalogs may supply only the latter.
+        // workspace fields. Older catalogs may supply only the latter. A null
+        // reading is explicitly unknown and revokes an earlier completion.
         if (typeof meta.turnEnded === 'boolean') session.turnEnded = meta.turnEnded;
+        else if (meta.turnEnded === null) delete session.turnEnded;
         // A summary may supply a missing workspace, but a decoded scan path
         // remains authoritative.
         const sources = deps.catalogProjects?.[periodName];
@@ -616,6 +623,7 @@ module.exports = {
   // projects, and session kind in addition to timestamps.
   applySessionTimestamps: applySessionMetadata,
   projectIdentity,
+  projectIdentityFromPath,
   projectPathFromJsonl,
   sessionMetadataMap,
   sessionTimestampMap: sessionMetadataMap

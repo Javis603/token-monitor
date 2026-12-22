@@ -108,6 +108,8 @@ const SOURCE_MARKERS = [
   { marker: '.jcode/sessions', client: 'jcode' },
   { marker: '.junie/sessions', client: 'junie', hostCheckId: 'junie-sessions' },
   { marker: '.opencodereview/sessions', client: 'opencodereview', hostCheckId: 'opencodereview-sessions' },
+  { marker: '.raven/telemetry', client: 'raven' },
+  { marker: '.augment/sessions', client: 'augment', hostCheckId: 'augment-sessions' },
   ...CLAUDE_DESKTOP_SOURCES
 ];
 

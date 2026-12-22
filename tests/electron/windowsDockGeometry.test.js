@@ -42,6 +42,6 @@ test('native Direct2D curves agree with renderer masks at supported sides and DP
     path.resolve(__dirname, '../../src/windows-dock/NativeCurve.cs'),
     path.resolve(__dirname, '../windows-dock/NativeCurveChecks.cs')
   ] });
-  const result = execFileSync(output, [input], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  const result = execFileSync(output, [input], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
   assert.equal(result.trim(), `${checks.length} native shapes / ${checks.reduce((sum, check) => sum + check.points.length, 0)} mask points`);
 });

@@ -291,12 +291,14 @@
           return ipc.presentation(form.id, key, 'order', keys);
         }).finally(() => { presentationPending--; preserveScroll(render); });
       }
-      const remote = remoteAccounts().find(slot => slot.id === args[0])
-        || (operation === 'rename' && slots.find(slot => slot.id === args[0] && slot.source === 'environment'));
+      // A local CLI row can change owners before a queued rename runs.
+      const presentationSlot = remoteAccounts().find(row => row.id === args[0])
+        || (operation === 'rename' && ['environment', 'local-cli'].includes(slot?.source) && slot);
+      const renameKey = presentationSlot && selectionKey(form.id, presentationSlot);
       operationsPending++;
       preserveScroll(render);
-      return enqueue(() => remote
-        ? ipc.presentation(form.id, selectionKey(form.id, remote), 'rename', args[1])
+      return enqueue(() => presentationSlot
+        ? ipc.presentation(form.id, renameKey, 'rename', args[1])
         : ipc[operation](form.id, ...args)).finally(() => { operationsPending--; preserveScroll(render); });
     };
     const rowDrag = dragController.createRowDragController({
@@ -312,6 +314,8 @@
         const group = activeAccounts().filter(account => account.accountKey && !account.credentialFor);
         const previous = group.map(slot => slot.id);
         if (previous.length !== order.length || previous.some(key => !order.includes(key))) return { changed: false };
+        // Rendering is frozen during a drag, but a stable slot can change owners.
+        if (group.some(slot => rows.get(slot.id)?.renderedKey !== selectionKey(form.id, slot))) return { changed: false };
         const previousOrder = presentation.order;
         const next = [...new Set(order.map(id => selectionKey(form.id, group.find(slot => slot.id === id))))];
         const changed = order.some((key, index) => key !== previous[index]);
@@ -583,6 +587,11 @@
       const fits = declared.filter(source => !['apiKey', 'web'].includes(source.kind));
       return fits.length === 1 ? fits[0] : null;
     }
+    function cancelInlineEdit(item) {
+      const edit = item.editing;
+      item.editing = null;
+      edit?.input.remove();
+    }
     function rowFor({ id, source }) {
       if (rows.has(id)) return rows.get(id);
       const el = make('div', 'slot-row');
@@ -607,14 +616,13 @@
         rowDrag.startRowDrag(event, id);
       });
       // Each row owns its inline editor, so one row cannot invalidate another's.
-      const item = { el, name, status, sourceIcon, actions, editing: false, renameRevision: 0, slot: null };
+      const item = { el, name, status, sourceIcon, actions, editing: null, slot: null, renderedKey: null };
       const editLabel = (plan) => {
         const allowed = plan ? supportsManualPlanLabel(accountReading(item.slot)) : permissions(item.slot).rename !== false;
         if (item.editing || isBusy() || !allowed) return;
-        item.editing = true;
-        const revision = ++item.renameRevision;
         const input = make('input', 'slot-rename');
         const key = selectionKey(form.id, item.slot);
+        item.editing = { input, key };
         const initialValue = plan ? effectivePlanLabel(item.slot, accountReading(item.slot)) : presentationLabel(item.slot, key, presentation);
         input.value = initialValue;
         if (plan) input.maxLength = 256;
@@ -628,14 +636,12 @@
         item.renameButton.classList.add('hidden');
         let saving = false;
         let composing = false;
-        const current = () => item.editing && revision === item.renameRevision;
+        const current = () => item.editing?.input === input;
         const finish = () => {
           if (!current()) return;
           const restoreFocus = document.activeElement === input;
           // Invalidate before removing the input: its resulting blur must not save.
-          item.renameRevision++;
-          item.editing = false;
-          if (plan) input.remove();
+          cancelInlineEdit(item);
           preserveScroll(render);
           if (restoreFocus) (plan ? item.menuTrigger : item.renameButton).focus({ preventScroll: true });
         };
@@ -693,7 +699,7 @@
         };
         const up = action('up', () => run('move', id, 'up'));
         const down = action('down', () => run('move', id, 'down'));
-        const pause = action('pause', () => run('setEnabled', id, !item.slot.enabled));
+        const pause = action('pause', () => run('setEnabled', id, !(item.slot.managedEnabled ?? item.slot.enabled)));
         let confirmingRemove = false;
         const updateRemove = () => {
           localized(remove, `settings.slots.${confirmingRemove ? 'confirmRemove' : 'remove'}`);
@@ -941,19 +947,8 @@
         : localReading(slot);
     }
     function effectivePlanLabel(slot, reading) {
-      if (supportsManualPlanLabel(reading)) {
-        const labels = presentation.planLabels || {};
-        // Antigravity CLI rows can move from their device key to the detected
-        // Google account key. Keep the legacy device-level preference visible
-        // until the user edits or clears the account-level label.
-        const keys = [...new Set([
-          selectionKey(form.id, reading),
-          selectionKey(form.id, slot),
-          slot.presentationKey
-        ].filter(Boolean))];
-        for (const key of keys) if (Object.hasOwn(labels, key)) return labels[key];
-      }
-      return accountPlan(form.id, slot, reading);
+      const custom = supportsManualPlanLabel(reading) ? presentation.planLabels?.[selectionKey(form.id, reading)] : undefined;
+      return custom ?? accountPlan(form.id, slot, reading);
     }
     function render() {
       if (rowDrag.deferRender()) return;
@@ -963,7 +958,11 @@
       const addHidden = isAddHidden();
       add.classList.toggle('hidden', addHidden);
       add.disabled = addHidden || Boolean(addBlocked()) || (editorOwner === undefined && !addCanToggle() && Boolean(isBusy()));
-      for (const [id, item] of rows) if (!active.some(slot => slot.id === id)) { item.el.remove(); rows.delete(id); }
+      for (const [id, item] of rows) if (!active.some(slot => slot.id === id)) {
+        cancelInlineEdit(item);
+        item.el.remove();
+        rows.delete(id);
+      }
       const displayed = active.map(slot => {
         const reading = accountReading(slot);
         // Pick the name from raw fields and mask it once: a chosen name may
@@ -983,6 +982,8 @@
       displayed.forEach((account, index) => {
         const { slot, reading, status } = account;
         const item = rowFor(slot);
+        if (item.editing && item.editing.key !== account.accountKey) cancelInlineEdit(item);
+        item.renderedKey = account.accountKey;
         item.slot = slot;
         item.el.dataset.slotDraggable = 'true';
         if (!item.editing) {
@@ -1039,8 +1040,8 @@
           && ['rename', 'move', 'replace', 'setEnabled', 'remove'].every(operation => permission[operation] === false));
         item.renameButton.disabled = isBusy();
         item.renameAction?.classList.toggle('hidden', permission.rename === false);
-        item.renameButton.classList.toggle('hidden', item.editing || permission.rename === false);
-        item.name.parentElement.classList.toggle('is-editing', item.editing);
+        item.renameButton.classList.toggle('hidden', Boolean(item.editing) || permission.rename === false);
+        item.name.parentElement.classList.toggle('is-editing', Boolean(item.editing));
         item.el.classList.toggle('slot-paused', !slot.enabled);
         item.status.className = sharesStatus ? 'slot-status' : `slot-status slot-${status}`;
         item.status.hidden = slot.hideStatus === true;
@@ -1063,7 +1064,7 @@
           const kind = credentialKind(slot, reading);
           localized(item.replace, `settings.slots.${kind ? `replace${kind}` : 'replaceTitle'}`);
           item.updateRemove();
-          item.pause.dataset.slotAction = slot.enabled ? 'pause' : 'resume';
+          item.pause.dataset.slotAction = (slot.managedEnabled ?? slot.enabled) ? 'pause' : 'resume';
           localized(item.pause, `settings.slots.${item.pause.dataset.slotAction}`);
           const pending = presentationPending > 0 || operationsPending > 0 || isBusy();
           item.pause.disabled = pending; item.replace.disabled = pending; item.remove.disabled = pending;

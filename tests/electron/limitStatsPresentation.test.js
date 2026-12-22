@@ -101,16 +101,69 @@ test('a manual Antigravity CLI plan follows the reporting row to another device'
   assert.equal(projectLimitStatsForDisplay(result, options).limits.providers.find(row => row.accountKey === 'cli-a').planLabel, '');
 });
 
-test('identified local Antigravity CLI quota keeps its device plan preference until an account edit', () => {
+test('Antigravity chooses the synced plan independently of the winning quota', () => {
+  const cli = { provider: 'antigravity', source: 'cli', accountKey: 'a', accountEmail: 'a@example.com',
+    status: 'ok', updatedAt, windows: [{ kind: 'weekly', usedPercent: 25 }] };
+  const remote = { ...cli, source: 'oauth', accountLabel: 'Pro', updatedAt: '2026-08-09T08:02:59.000Z',
+    windows: [{ kind: 'weekly', usedPercent: 75 }] };
+  const labels = { a: 'Ultra', [cliDeviceKey('mac')]: 'Legacy' };
+  const options = { localDeviceId: 'mac', syncActive: true, antigravityQuotaSource: 'cli',
+    accountPresentation: { antigravity: { planLabels: labels } } };
+  function read(other, reverse = false) {
+    const devices = [deviceWithProviders('mac', [cli]), deviceWithProviders('pc', [other])];
+    const stats = statsWithDevices(reverse ? devices.reverse() : devices);
+    return projectLimitStatsForDisplay(stats, options).limits.providers.filter(row => row.accountKey === 'a');
+  }
+  for (const source of ['oauth', 'rpc']) {
+    for (const reverse of [true, false]) {
+      const rows = read({ ...remote, source }, reverse);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].source, 'cli');
+      assert.equal(rows[0].windows[0].usedPercent, 25);
+      assert.equal(rows[0].planLabel || rows[0].accountLabel, 'Pro');
+    }
+  }
+  assert.equal(read({ ...remote, updatedAt: '2026-08-08T08:00:00.000Z' })[0].planLabel, 'Ultra');
+  const newer = { ...remote, updatedAt: '2026-08-09T08:03:01.000Z', accountLabel: '' };
+  assert.equal(read(newer)[0].planLabel, 'Ultra');
+  assert.equal(read({ ...remote, accountKey: 'b', accountEmail: 'b@example.com' })[0].planLabel, 'Ultra');
+  delete labels.a;
+  assert.equal(read(newer)[0].planLabel, '');
+  labels.a = '';
+  assert.equal(read(newer)[0].planLabel, '');
+  assert.equal(read(remote)[0].accountLabel, 'Pro');
+});
+
+test('a stale Antigravity quota winner yields to the saved plan without changing device data', () => {
+  for (const source of ['oauth', 'rpc']) {
+    const row = { provider: 'antigravity', source, accountKey: 'a', accountEmail: 'a@example.com',
+      accountLabel: 'Pro', updatedAt: '2026-08-08T08:00:00.000Z', status: 'ok',
+      windows: [{ kind: 'weekly', usedPercent: 25 }] };
+    const stats = statsWithDevices([deviceWithProviders('pc', [row])]);
+    const result = projectLimitPlanLabels(stats, { antigravity: { planLabels: { a: 'Ultra' } } });
+    const [winner] = result.limits.providers;
+    assert.equal(winner.stale, true);
+    assert.equal(winner.planLabel || winner.accountLabel, 'Ultra');
+    assert.equal(winner.windows[0].usedPercent, 25);
+    assert.equal(result.devices[0].limits.providers[0], row);
+  }
+});
+
+test('identified Antigravity CLI accounts never inherit the device or another account’s plan', () => {
   const cli = { provider: 'antigravity', source: 'cli', status: 'ok',
-    accountKey: 'identified-account', accountEmail: 'fixture@example.com', accountLabel: 'Ultra',
+    accountKey: 'identified-account', accountEmail: 'fixture@example.com',
     windows: [{ kind: 'weekly', usedPercent: 25 }] };
   const stats = { limits: { providers: [cli] } };
   const planLabels = { [cliDeviceKey('this-mac')]: 'Manual plan' };
   const options = { localDeviceId: 'this-mac', accountPresentation: { antigravity: { planLabels } } };
   const reading = () => projectLimitStatsForDisplay(stats, options).limits.providers[0];
   assert.equal(reading().accountKey, cli.accountKey);
-  assert.equal(reading().planLabel, 'Manual plan');
+  assert.ok(!reading().planLabel);
+  planLabels[cli.accountKey] = 'Pro';
+  assert.equal(reading().planLabel, 'Pro');
+  stats.limits.providers = [{ ...cli, accountKey: 'other', accountEmail: 'other@example.com' }];
+  assert.ok(!reading().planLabel);
+  stats.limits.providers = [cli];
   planLabels[cli.accountKey] = '';
   assert.equal(reading().planLabel, '');
   assert.equal(cli.planLabel, undefined);
@@ -120,7 +173,7 @@ test('Antigravity device plan labels do not leak onto identified OAuth rows', ()
   const oauth = { provider: 'antigravity', source: 'oauth', status: 'ok', accountKey: 'oauth-account', accountEmail: 'oauth@example.com',
     windows: [{ kind: 'weekly', usedPercent: 25 }] };
   const projected = projectLimitPlanLabels({ devices: [deviceWithProviders('this-mac', [oauth])] },
-    { antigravity: { planLabels: { [cliDeviceKey('this-mac')]: 'CLI plan' } } }, cliDeviceKey);
+    { antigravity: { planLabels: { [cliDeviceKey('this-mac')]: 'CLI plan' } } });
   const row = projected.devices[0].limits.providers[0];
   assert.ok(!row.planLabel);
 });

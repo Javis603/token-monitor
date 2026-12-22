@@ -274,11 +274,12 @@ function runTokscaleSubcommand(args, {
       if (settled) return;
       if (terminalError) return finish(terminalError);
       if (code !== 0) {
-        return finish(annotateSyncError(
+        const error = annotateSyncError(
           new Error(`tokscale cursor ${args[0]} exited ${code}: ${(stderr || stdout).trim()}`),
           'process-exit',
           code
-        ));
+        );
+        return finish(code === null ? error : Object.assign(error, { tokscaleStdout: stdout }));
       }
       finish(null, stdout);
     });
@@ -497,10 +498,19 @@ async function syncSavedAccounts(options) {
   // launch. Tokscale skips covered history per account and resumes gaps.
   const since = backfill ? '2022-01-01' : '2026-10-01';
   return withCursorLifecycle(async () => {
-    const stdout = await runSubcommand(
-      ['sync', '--json', '--stored-only', '--billing-since', since],
-      { ...subprocessOptions, timeoutMs: remainingSyncBudget(options) }
-    );
+    let stdout;
+    try {
+      stdout = await runSubcommand(
+        ['sync', '--json', '--stored-only', '--billing-since', since],
+        { ...subprocessOptions, timeoutMs: remainingSyncBudget(options) }
+      );
+    } catch (error) {
+      // Tokscale 4.27 prints its result, then exits non-zero unless every
+      // requested window is covered. Saved progress and a signed-out store are
+      // outcomes the result already describes; anything else stays a failure.
+      if (error?.tokscaleStdout === undefined) throw error;
+      try { return parseCursorSyncResult(error.tokscaleStdout); } catch { throw error; }
+    }
     return parseCursorSyncResult(stdout);
   }, { signal: options.signal });
 }

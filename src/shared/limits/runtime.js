@@ -1129,6 +1129,10 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         if (provider === 'alibaba' && reason === 'settings-change' && state?.alibabaCliLastGood) {
           state.lastGood = state.alibabaCliLastGood;
           state.lastAttempt = state.alibabaCliLastAttempt;
+        } else if (provider === 'antigravity' && ['account-state', 'account-removed', 'settings-change'].includes(reason)
+          && (state?.lastGood || state?.lastAttempt?.row)?.source === 'cli') {
+          // A saved OAuth credential can share the current CLI account key.
+          delete state.antigravityOAuthLastGood;
         } else lane.identities.delete(identityKey);
         const pending = lane.pending.get(identityKey);
         finishIntent(pending, { superseded: true, reason });

@@ -15,11 +15,12 @@ const { parseRef } = require('../../shared/plugins/placements');
  * @param {{
  *   BrowserWindow: typeof Electron.BrowserWindow, ipcMain: Electron.IpcMain, nativeTheme?: Electron.NativeTheme,
  *   manager: Manager, getSettings: () => Record<string, unknown>, getLocale: () => string,
- *   getFontContext?: (locale: string) => unknown, onDemand?: (refs: string[]) => void
+ *   getFontContext?: (locale: string) => unknown, onDemand?: (refs: string[]) => void,
+ *   onWindowClosed?: () => void
  * }} options
  */
 function createPluginPages({ BrowserWindow, ipcMain, nativeTheme, manager, getSettings, getLocale, getFontContext,
-  onDemand = refs => manager.setSurfaceDemand('page', refs) }) {
+  onDemand = refs => manager.setSurfaceDemand('page', refs), onWindowClosed }) {
   /** @type {Map<string, Page>} */
   const windows = new Map();
   let disposed = false;
@@ -121,7 +122,11 @@ function createPluginPages({ BrowserWindow, ipcMain, nativeTheme, manager, getSe
       win.on('hide', syncVisibility);
       win.on('minimize', syncVisibility);
       win.on('restore', syncVisibility);
-      win.on('closed', () => { if (windows.get(record.id) === record) windows.delete(record.id); syncDemand(); });
+      win.on('closed', () => {
+        if (windows.get(record.id) === record) windows.delete(record.id);
+        syncDemand();
+        onWindowClosed?.();
+      });
       win.loadFile(path.join(__dirname, '../renderer/plugins/page.html')).catch(() => { if (!win.isDestroyed()) win.close(); });
     },
     reloadHosts() { for (const record of windows.values()) if (!record.win.isDestroyed()) record.win.webContents.reload(); },

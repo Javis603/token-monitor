@@ -156,7 +156,7 @@ const {
 } = require('../shared/providers/antigravity/selfSync');
 const { deviceRecordFromAnchor, seedWithColdPreview } = require('../shared/anchorSeed');
 const { sendWhenRendererReady } = require('./deferredWindowSend');
-const { actionWindowForEvent, activateWindowAction, handoffWindow, showWindow } = require('./windowLifecycle');
+const { actionWindowForEvent, activateWindowAction, handoffWindow, shouldQuitOnWindowClosed, showWindow } = require('./windowLifecycle');
 const { applyInitialLimitProviderSeed } = require('./initialLimitProviderSeed');
 const { applyCodexAdditionalLimitsMigration } = require('./codexAdditionalLimitsMigration');
 const {
@@ -428,6 +428,8 @@ const {
   normalizeInitialRendererViewState,
   moveFloatingBubbleBounds,
   applyWindowSizeLimits,
+  applyFloatingBubbleBounds,
+  floatingBubbleLayoutBounds,
   restoreFloatingBubbleWindow
 } = require('./floatingBubble.mts');
 const { applyWindowsChrome } = require('./windowsChrome');
@@ -538,6 +540,7 @@ let mainWindow = null;
 let dashboardWindow = null;
 let dashboardWindowReady = false;
 let pendingDashboardWindowBounds = null;
+let previewZoomFactor = null;
 let settingsPath = null;
 let settings = null;
 let initialLimitProvidersPending = false;
@@ -939,7 +942,7 @@ let settingsLocalLimits = null;
 let settingsLimitsRevision = 0;
 let settingsLimitsPushQueued = false;
 function updateSettingsLocalLimits(limits) {
-  settingsLocalLimits = projectDesktopPlanLabels({ deviceId: settings.deviceId, limits, revision: ++settingsLimitsRevision });
+  settingsLocalLimits = projectDesktopPlanLabels({ deviceId: settings.deviceId, limits, revision: ++settingsLimitsRevision }, settings.limitAccountPresentation);
   if (settingsLimitsPushQueued) return;
   settingsLimitsPushQueued = true;
   // Limit rows commit before probe-finish. Send the result and the final probe
@@ -1186,6 +1189,28 @@ function canOutliveMainWindow(win) {
 
 function hasDependentAppWindow() {
   return BaseWindow.getAllWindows().some(win => win !== mainWindow && !canOutliveMainWindow(win));
+}
+
+let auxiliaryQuitCheckPending = false;
+
+// Other 'closed' listeners on the same window, such as the quota-history card
+// releasing its owner, run after the caller's. Judge the remaining windows
+// once they have all run.
+function quitIfOnlyAuxiliaryWindowsRemain() {
+  if (auxiliaryQuitCheckPending) return;
+  auxiliaryQuitCheckPending = true;
+  setImmediate(() => {
+    auxiliaryQuitCheckPending = false;
+    if (shouldQuitOnWindowClosed({
+      quitRequested,
+      mainWindowHibernated,
+      platform: process.platform,
+      windows: BaseWindow.getAllWindows(),
+      isAuxiliary: canOutliveMainWindow
+    })) {
+      app.quit();
+    }
+  });
 }
 
 // The widget is gone, but Chromium can retain its resources in the renderer
@@ -1696,7 +1721,7 @@ function finishWindowsBubbleDrag(win, initialSize) {
   const target = moveFloatingBubbleBounds({ ...dropped, ...size }, area, {}, collapsedMargin());
   if (resized) applyCollapsedFloatingBubbleLimits(target);
   if (resized || target.x !== dropped.x || target.y !== dropped.y) win.setBounds(target, false);
-  const next = win.getBounds();
+  const next = floatingBubbleLayoutBounds(win.getBounds(), size, floatingBubbleState.collapsedBounds);
   updateBubblePosition(next, area);
   persistWindowBounds(next, 'floatingBubbleBounds');
   syncTaskbarZOrder();
@@ -1720,9 +1745,10 @@ function persistBoundsSoon() {
       if (prev.width === next.width && prev.height === next.height) return;
       settings.windowBounds = { ...prev, width: next.width, height: next.height };
     } else if (floatingBubbleState.collapsed && floatingBubbleState.expandedBounds) {
-      const display = displayForBounds(next);
-      if (display) updateBubblePosition(next, collapsedAreaForDisplay(display));
-      return persistWindowBounds(next, 'floatingBubbleBounds');
+      const bubbleBounds = floatingBubbleLayoutBounds(next, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
+      const display = displayForBounds(bubbleBounds);
+      if (display) updateBubblePosition(bubbleBounds, collapsedAreaForDisplay(display));
+      return persistWindowBounds(bubbleBounds, 'floatingBubbleBounds');
     } else {
       if (!canPositionWindow()) {
         next.x = prev.x;
@@ -1735,17 +1761,27 @@ function persistBoundsSoon() {
   }, 400);
 }
 
-function applyZoomFactor(target = mainWindow) {
+function applyZoomFactor(target = mainWindow, zoomFactor = settings.zoomFactor) {
   if (!target || target.isDestroyed()) return;
-  target.webContents.setZoomFactor(clampZoom(settings.zoomFactor));
+  target.webContents.setZoomFactor(clampZoom(zoomFactor));
 }
 
 function setZoomFactor(value) {
   const next = clampZoom(value);
-  if (next === clampZoom(settings.zoomFactor)) return;
+  if (next === clampZoom(settings.zoomFactor)) {
+    if (previewZoomFactor === null) return;
+    previewZoomFactor = null;
+    applyZoomFactor();
+    applyZoomFactor(dashboardWindow);
+    pushSettingsToRenderer();
+    return;
+  }
   settings.zoomFactor = next;
+  previewZoomFactor = null;
   saveSettings();
   applyZoomFactor();
+  applyZoomFactor(dashboardWindow);
+  pushSettingsToRenderer();
   if (notchController?.isRunning()) {
     const stats = edgeDockStats();
     const projectedAt = Date.now();
@@ -1945,6 +1981,7 @@ function readSettings() {
       merged.wslScanEnabled = parseBoolean(saved.wslScanEnabled, false);
     }
     merged.codexDotsEnabled = parseBoolean(merged.codexDotsEnabled, false);
+    merged.codexCloudEnabled = parseBoolean(merged.codexCloudEnabled, false);
     merged.codexDotsVisible = parseBoolean(merged.codexDotsVisible, true);
     Object.assign(merged, normalizeCollectionPreferences(merged));
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
@@ -6784,7 +6821,7 @@ function loadWindowFile(target, options = {}) {
   // Startup needs the saved appearance, not stats or provider/network work.
   // Window replacements can still wait for real content to avoid empty flashes.
   ipcMain.on(readyChannel, onContentReady);
-  target.webContents.once('did-finish-load', () => applyZoomFactor(target));
+  target.webContents.once('did-finish-load', () => applyZoomFactor(target, previewZoomFactor ?? settings.zoomFactor));
   target.webContents.once('did-fail-load', (_event, code, description) => {
     console.log(`[window] renderer load failed: ${code} ${description}`);
     reveal();
@@ -6924,11 +6961,10 @@ function createWindow(boundsOverride, options = {}) {
     }
   });
   if (!options.previousWindow) win.webContents.on('before-input-event', handleZoomShortcut);
-  // The dock's own windows would otherwise keep the process alive after the
-  // last real window closes, which window-all-closed relies on for quitting.
+  // Auxiliary windows would otherwise keep the process alive after the last
+  // real window closes, which window-all-closed relies on for quitting.
   win.on('closed', () => {
-    if (quitRequested || mainWindowHibernated || process.platform === 'darwin') return;
-    if (BaseWindow.getAllWindows().every((other) => (edgeDockController?.owns(other) || notchController?.owns(other)))) app.quit();
+    quitIfOnlyAuxiliaryWindowsRemain();
   });
   win.on('show', () => syncPluginWindowVisibility(win));
   win.on('hide', () => syncPluginWindowVisibility(win));
@@ -6989,10 +7025,10 @@ function createWindow(boundsOverride, options = {}) {
   if (settings?.trayMode) scheduleMainWindowHibernate(win);
 }
 
-function handleZoomShortcut(event, input) {
+function handleZoomShortcut(event, input, sourceWindow = mainWindow) {
   if (input.type !== 'keyDown') return;
   const key = input.key;
-  if (key === 'Escape' && mainWindow && !mainWindow.isDestroyed()
+  if (key === 'Escape' && sourceWindow === mainWindow && mainWindow && !mainWindow.isDestroyed()
     && !input.control && !input.meta && !input.alt && !input.shift && canUseFloatingBubble(settings)) {
     event.preventDefault();
     maybeCollapseFloatingBubble(mainWindow.getBounds());
@@ -7175,12 +7211,15 @@ function createDashboardWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      zoomFactor: clampZoom(previewZoomFactor ?? settings.zoomFactor)
     }
   };
   const win = new BrowserWindow(windowOptions);
   dashboardWindow = win;
   dashboardWindowReady = false;
+  win.webContents.once('did-finish-load', () => applyZoomFactor(win, previewZoomFactor ?? settings.zoomFactor));
+  win.webContents.on('before-input-event', (event, input) => handleZoomShortcut(event, input, win));
   updateDesktopLiveRate();
   applyWindowsChrome(win, { round: true });
   suppressLinuxSystemContextMenu(win);
@@ -7248,6 +7287,7 @@ function createDashboardWindow() {
       pendingDashboardWindowBounds = null;
       updateDesktopLiveRate();
     }
+    quitIfOnlyAuxiliaryWindowsRemain();
   });
   win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'))
     .catch((error) => discardFailedDashboardWindow(win, `load failed: ${error.message}`));
@@ -7813,6 +7853,7 @@ app.whenReady().then(() => {
       deviceId: (patch.deviceId !== undefined ? String(patch.deviceId).trim() : settings.deviceId) || defaultDeviceId(),
       clients: patch.clients !== undefined ? clientsCsvForSetting(patch.clients, '') : clientsCsvForSetting(settings.clients, DEFAULT_CLIENTS),
       codexDotsEnabled: parseBoolean(patch.codexDotsEnabled ?? settings.codexDotsEnabled, false),
+      codexCloudEnabled: parseBoolean(patch.codexCloudEnabled ?? settings.codexCloudEnabled, false),
       codexDotsVisible: parseBoolean(patch.codexDotsVisible ?? settings.codexDotsVisible, true),
       customScanPaths: normalizeCustomScanPaths(patch.customScanPaths ?? settings.customScanPaths),
       refreshMs: Math.max(5000, Number(patch.refreshMs ?? settings.refreshMs ?? 15000)),
@@ -7927,7 +7968,11 @@ app.whenReady().then(() => {
     if (settings.automaticAppUpdates && !previousAutomaticAppUpdates) {
       runAppUpdateCheck({ bypassCooldown: true }).catch(() => {});
     }
-    if (patch.zoomFactor !== undefined) applyZoomFactor();
+    if (patch.zoomFactor !== undefined) {
+      previewZoomFactor = null;
+      applyZoomFactor();
+      applyZoomFactor(dashboardWindow);
+    }
     const publication = planSettingsPublication(previousRuntimeSettings, settings, patch);
     if (publication.ratesTouched) {
       if (rateCache === null) rateCache = readRateCache();
@@ -7995,8 +8040,12 @@ app.whenReady().then(() => {
     const win = BrowserWindow.fromWebContents(event.sender);
     syncNativeMaterialVisibility(win, nativeMaterialOptions({ ...settings, ...patch }, win === dashboardWindow));
     if (win === mainWindow || win === dashboardWindow) previewDockAppearance(patch);
-    if (patch && patch.zoomFactor !== undefined && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.setZoomFactor(clampZoom(patch.zoomFactor));
+    if (patch && patch.zoomFactor !== undefined) {
+      const zoomFactor = clampZoom(patch.zoomFactor);
+      previewZoomFactor = zoomFactor;
+      for (const target of [mainWindow, dashboardWindow]) {
+        if (target && !target.isDestroyed()) target.webContents.setZoomFactor(zoomFactor);
+      }
     }
     if (patch && patch.edgeDockCustomScale !== undefined && edgeDockController?.isRunning()) {
       edgeDockController.previewScale(patch.edgeDockCustomScale);
@@ -8090,6 +8139,7 @@ app.whenReady().then(() => {
   ipcMain.handle('floatingBubble:move', (_event, delta) => {
     if (!mainWindow || mainWindow.isDestroyed() || !floatingBubbleState.collapsed) return false;
     const current = mainWindow.getBounds();
+    const layoutBounds = floatingBubbleLayoutBounds(current, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
     const hasDragOffset = delta && (
       Object.hasOwn(delta, 'offsetX') ||
       Object.hasOwn(delta, 'offsetY') ||
@@ -8105,15 +8155,11 @@ app.whenReady().then(() => {
     const collapsedArea = collapsedAreaForDisplay(display);
     const margin = collapsedMargin();
     const target = cursor
-      ? dragFloatingBubbleBounds(drop ? { ...current, ...floatingBubbleState.contentSize } : current, collapsedArea, cursor, delta, margin)
-      : moveFloatingBubbleBounds(current, collapsedArea, delta, margin);
+      ? dragFloatingBubbleBounds(layoutBounds, collapsedArea, cursor, delta, margin)
+      : moveFloatingBubbleBounds(layoutBounds, collapsedArea, delta, margin);
     if (!target) return false;
     updateBubblePosition(target, collapsedArea);
-    if (!drop && target.width === current.width && target.height === current.height && typeof mainWindow.setPosition === 'function') {
-      mainWindow.setPosition(target.x, target.y, false);
-    } else {
-      mainWindow.setBounds(target);
-    }
+    applyFloatingBubbleBounds(mainWindow, target);
     persistBoundsSoon();
     return true;
   });
@@ -8719,7 +8765,8 @@ app.whenReady().then(() => {
         } else if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
           mainWindow.focus();
         }
-      }
+      },
+      onWindowClosed: quitIfOnlyAuxiliaryWindowsRemain
     });
     return onboardingController;
   }
@@ -8779,6 +8826,7 @@ app.whenReady().then(() => {
       pluginRuntime = createPluginRuntime({
         fetchImpl: electronLimitsFetch(),
         onLimitsChanged: pluginQuotaChanged,
+        onPageWindowClosed: quitIfOnlyAuxiliaryWindowsRemain,
         getAppSettings: settingsForRenderer,
         electron: { app, BrowserWindow, utilityProcess: require('electron').utilityProcess, Notification, ipcMain, nativeImage, nativeTheme, session, shell, dialog },
         userDataDir: app.getPath('userData'),
