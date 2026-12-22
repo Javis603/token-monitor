@@ -560,8 +560,10 @@ function applySessionMetadata(periods, home, deps = {}) {
       }
       if (meta.catalogOnly === true) {
         // Antigravity supplies a turn reading independently of its title and
-        // workspace fields. Older catalogs may supply only the latter.
+        // workspace fields. Older catalogs may supply only the latter. A null
+        // reading is explicitly unknown and revokes an earlier completion.
         if (typeof meta.turnEnded === 'boolean') session.turnEnded = meta.turnEnded;
+        else if (meta.turnEnded === null) delete session.turnEnded;
         // A summary may supply a missing workspace, but a decoded scan path
         // remains authoritative.
         const sources = deps.catalogProjects?.[periodName];
