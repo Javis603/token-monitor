@@ -2178,3 +2178,13 @@ test('MiniMax sync retains stale accounts independently of refreshed sources and
     }
   }
 });
+
+test('public limits carry no third-party account name or rename', () => {
+  const published = publicLimits({ providers: [{
+    provider: 'thirdparty', adapterId: 'custom', accountKey: 'sha256:a', accountName: 'Kimi', accountLabel: 'Kimi',
+    accountDisplayName: 'Moonshot', planLabel: 'Custom', status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY' }]
+  }] });
+  assert.equal(published.providers.length, 1);
+  assert.doesNotMatch(JSON.stringify(published), /Kimi|Moonshot/);
+});

@@ -51,7 +51,7 @@ const { historyRowKey } = require('./limits/historyIdentity');
 const { createLimitsHistoryController } = require('./limits/historyController');
 const { LIMIT_PROVIDER_CATALOG: historyProviderCatalog } = require('../shared/limits/providers');
 const { isLimitWindowHidden: historyWindowHidden } = require('../shared/limits/usageItems');
-const { maskEmailAddress: historyMaskEmail } = require('./renderer/accountIdentity');
+const { maskEmailAddress: historyMaskEmail, withAccountDisplayNames } = require('./renderer/accountIdentity');
 const { vendorColors: historyVendorColors } = require('../shared/vendorPresentation');
 const {
   createDesktopHubFetch,
@@ -3758,7 +3758,10 @@ function captureMacWidgetWork({ stats, owner }) {
   const resolverConfig = Object.freeze({ ...historyResolverOptions() });
   const sourceKey = macWidgetHistorySourceKey(resolverConfig);
   return {
-    stats,
+    // The snapshot has no settings of its own, so the user's renames go with the rows.
+    stats: stats?.limits?.providers
+      ? { ...stats, limits: { ...stats.limits, providers: withAccountDisplayNames(stats.limits.providers, settings) } }
+      : stats,
     owner: Object.freeze({
       epoch: owner.epoch,
       sourceKey

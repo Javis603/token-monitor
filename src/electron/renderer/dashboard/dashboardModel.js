@@ -23,11 +23,12 @@
     isNode ? require('../tokenRatePresentation') : win?.TokenMonitorTokenRate,
     isNode ? require('../accountIdentity') : win?.TokenMonitorAccountIdentity,
     isNode ? require('../sessionRows') : win?.TokenMonitorSessionRows,
-    isNode ? require('../../../shared/providers/reasonix/sessionGuard') : win?.TokenMonitorReasonixSessionGuard
+    isNode ? require('../../../shared/providers/reasonix/sessionGuard') : win?.TokenMonitorReasonixSessionGuard,
+    isNode ? require('../../../shared/limits/accountScope') : win?.TokenMonitorLimitAccountScope
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorDashboardModel = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard */ function createDashboardModelApi(
+})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard @param {typeof import('../../../shared/limits/accountScope')} accountScope */ function createDashboardModelApi(
   dashboardUsage,
   usageCharts,
   vendorPresentation,
@@ -45,7 +46,8 @@
   tokenRateApi,
   accountIdentityApi,
   sessionRowsApi,
-  reasonixSessionGuard
+  reasonixSessionGuard,
+  accountScope
 ) {
   const { summarizeHeroActivity, computeTokenAnatomy } = dashboardUsage;
 
@@ -1048,7 +1050,13 @@
             const id = String(provider?.provider || '').trim().toLowerCase();
             const option = providerOptions.find(entry => entry.id === id);
             const label = option?.label || String(provider?.provider || id);
-            if (!Array.isArray(providerEntries) || providerEntries.length <= 1) return label;
+            if (!Array.isArray(providerEntries) || providerEntries.length <= 1) {
+              // Stats reach this page without the user's renames, which the settings hold.
+              const [named] = accountIdentityApi.withAccountDisplayNames([provider], settings);
+              const soleTitle = accountScope.soleAccountTitle(named);
+              if (!soleTitle) return label;
+              return showProviderTitle ? `${label} · ${soleTitle}` : soleTitle;
+            }
             const source = String(provider?.source || '').trim().toLowerCase();
             const museSource = id === 'muse'
               ? (source === 'cli' ? 'Code' : source === 'web' ? 'Web' : '')
