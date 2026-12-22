@@ -2288,7 +2288,6 @@ button.settings-help-trigger:focus-visible { outline: 1px solid var(--accent); o
 .settings-help-popover dd { margin: 5px 0 0; color: var(--muted); }
 .settings-help-popover code { display: block; margin-top: 7px; padding: 6px 8px; border: 1px solid rgba(var(--line-rgb), 0.12); border-radius: 4px; background: rgba(var(--overlay-rgb), 0.04); color: var(--text); font-size: 0.59375rem; line-height: 1.5; overflow-wrap: anywhere; white-space: normal; user-select: text; }
 .settings-help-popover > p { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid rgba(var(--line-rgb), 0.14); color: var(--muted); font-size: 0.59375rem; line-height: 1.6; }
-.sync-content-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
 .sync-content-dialog > strong { display: block; font-size: 0.75rem; }
 .sync-content-dialog p { overflow-wrap: anywhere; }
 .sync-content-dialog .settings-actions { flex-wrap: wrap; gap: 6px; }
@@ -8280,9 +8279,25 @@ html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip) {
    it. Top-layer children stay outside their ancestor's content filter. */
 .content-blur-source { filter: var(--content-blur-filter) !important; }
 .content-blur-surface {
-  background: linear-gradient(180deg, rgba(var(--overlay-rgb), 0.075), rgba(var(--overlay-rgb), 0.025)), rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.46)) !important;
+  --blur-top: rgba(var(--overlay-rgb), 0.075);
+  --blur-bottom: rgba(var(--overlay-rgb), 0.025);
+  --blur-fill: rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.46));
+  background: linear-gradient(180deg, var(--blur-top), var(--blur-bottom)), var(--blur-fill) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+/* Keep the dimmed page from turning light modals grey, including nested image previews. */
+.sync-content-dialog::backdrop,
+.plugin-catalog-dialog::backdrop {
+  background: light-dark(rgba(0, 0, 0, 0.22), rgba(0, 0, 0, var(--dark-backdrop-alpha, 0.5)));
+}
+.plugin-catalog-dialog::backdrop { --dark-backdrop-alpha: 0.48; }
+dialog.content-blur-surface:modal {
+  background:
+    linear-gradient(180deg,
+      light-dark(rgba(var(--overlay-rgb), 0.02), var(--blur-top)),
+      light-dark(transparent, var(--blur-bottom))),
+    light-dark(rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.88)), var(--blur-fill)) !important;
 }
 html.native-reduced-transparency .content-blur-source,
 html.native-material-opaque .content-blur-source { filter: none !important; }
@@ -11477,7 +11492,6 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-stars { margin-inline-start: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .plugin-catalog-dialog { width: min(620px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; margin: auto; border-radius: 12px; color: var(--text); overflow: hidden; -webkit-app-region: no-drag; }
 .plugin-catalog-dialog[open] { display: flex; flex-direction: column; }
-.plugin-catalog-dialog::backdrop { background: rgba(0, 0, 0, .48); }
 .plugin-catalog-dialog-head, .plugin-catalog-dialog-footer { display: flex; align-items: center; gap: 12px; padding: 12px 16px; flex: 0 0 auto; }
 .plugin-catalog-dialog-head { border-bottom: 1px solid var(--line); }
 .plugin-catalog-dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; }
