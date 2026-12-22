@@ -15,7 +15,7 @@ Set an absolute `TOKEN_MONITOR_DEEPTUTOR_DB_PATH` in the collector's environment
 
 Tokscale reads the [DeepTutor v1.6.14 usage ledger](https://github.com/HKUDS/DeepTutor/blob/6cf793bd868ba5ecbe64722936d4be8fab5a01df/deeptutor/services/llm/usage_ledger.py) in a read-only SQLite snapshot. Historical usage must be present in the ledger to be collected. Rows require consistent prompt and completion counters. The parser splits cache and reasoning out of inclusive counts, and Token Monitor restores inclusive display output. Estimates and identifiable subscription usage remain unpriced. Coding Plan calls stored as `OpenAICompatProvider` may show an estimated API cost because they share a ledger identity with ordinary API calls.
 
-Tokscale reuses its last complete snapshot on a read failure. When there is no cached snapshot, the report contains usage from the sources it could read. History uses the existing Token Monitor archive policy.
+Tokscale reuses its last complete snapshot on a read failure. With neither a readable ledger nor a cached snapshot, DeepTutor usage is absent and other clients continue reporting. Token Monitor displays DeepTutor History and sessions from that snapshot and skips usage archiving for both DeepTutor clients. If you delete records from the ledger, their usage disappears when Token Monitor next successfully scans the affected period.
 
 ## Verification
 

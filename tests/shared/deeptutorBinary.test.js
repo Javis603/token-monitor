@@ -12,6 +12,10 @@ const { DatabaseSync } = require('node:sqlite');
 const {
   TOKEN_CONTRACT_CASES, runAgainstFixture, assertTokenContract, hermeticEnv
 } = require('../../scripts/verify-vendored-tokscale');
+const { collectHistoryOnce, collectUsageOnce } = require('../../src/shared/collector');
+const { readDailyHistoryArchive } = require('../../src/shared/dailyHistoryArchive');
+const { captureArchivedClientUsage } = require('../../src/shared/usage/clientUsageArchive');
+const { captureSessionUsageArchive } = require('../../src/shared/usage/sessionUsageArchive');
 const { extractUsageFromTokscale } = require('../../src/shared/usage');
 const { spawnTokscaleJson } = require('../../src/shared/tokscaleProcess');
 const { writeDeepTutorLedger } = require('../fixtures/deeptutor');
@@ -134,4 +138,58 @@ test('reports and graphs retain Raven usage throughout a DeepTutor read failure'
   const writer = new DatabaseSync(dbPath);
   try { writer.exec('DELETE FROM llm_calls;'); } finally { writer.close(); }
   await verify(0);
+});
+
+test('History follows the ledger after reattribution while Raven usage stays archived', binaryOptions, async t => {
+  const { home, dbPath } = fixture(t);
+  TOKEN_CONTRACT_CASES.find(contract => contract.client === 'raven').writeFixture(home);
+  const now = new Date(2026, 9, 10, 12);
+  const ravenFile = path.join(home, '.raven', 'telemetry', 'usage-2026-10-10.jsonl');
+  fs.writeFileSync(ravenFile, fs.readFileSync(ravenFile, 'utf8').replaceAll('2026-10-10T08:00:01Z', now.toISOString()));
+  const day = '2026-10-10';
+  const clients = `raven,${bothClients}`;
+  const archiveOptions = { path: path.join(home, 'daily-history.json') };
+  const command = { bin, env: hermeticEnv(home), prefixArgs: ['--offline'] };
+  const run = args => spawnTokscaleJson([...args, '--client', clients, '--no-spinner'], 15_000, command);
+  const runGraph = ({ timeZone }) => run(['graph', '--bucket-timezone', timeZone]);
+
+  // Put both clients on one day to exercise the mixed live and graph captures.
+  const writer = new DatabaseSync(dbPath);
+  t.after(() => writer.close());
+  writer.prepare('UPDATE llm_calls SET started_at = ?').run(now.getTime() / 1000);
+  const snapshot = await collectUsageOnce({
+    clients, homeDir: home, projectsEnabled: false, now: () => now, includeHistory: true,
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: archiveOptions,
+    runTokscale: () => run(['--json', '--group-by', 'client,session,model']),
+    runGraph
+  });
+  assert.equal(snapshot.today.totalTokens, 480);
+  assert.equal(snapshot.history.daily[0].perClient['deeptutor-estimated'].tokens, 150);
+
+  writer.prepare("UPDATE llm_calls SET usage_json = json_set(usage_json, '$.estimated', json('false')) WHERE call_id = ?")
+    .run('fixture-true');
+  fs.rmSync(path.join(home, '.raven'), { recursive: true });
+  const corrected = await collectHistoryOnce({
+    clients, runGraph, timeZone: snapshot.periodWindows.timeZone, todayKey: day,
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: archiveOptions
+  });
+  assert.equal(corrected.summary.totalTokens, 480);
+  const correctedDay = corrected.daily[0];
+  assert.equal(correctedDay.perClient.deeptutor.tokens, 300);
+  assert.equal(correctedDay.perClient['deeptutor-estimated'], undefined);
+  assert.equal(correctedDay.perClient.raven.tokens, 180);
+
+  const calendar = readDailyHistoryArchive(archiveOptions).calendars[snapshot.periodWindows.timeZone];
+  for (const rows of [calendar.days, calendar.liveDays]) {
+    assert.deepEqual(Object.values(rows[day].observations).map(row => row.client), ['raven']);
+  }
+  const pastDay = '2026-10-09';
+  const sessionArchive = captureSessionUsageArchive({}, {
+    ...snapshot,
+    nativeRangeDays: { [pastDay]: { sessions: snapshot.today.sessions } }
+  }, now);
+  assert.deepEqual(Object.keys(sessionArchive.sessions), ['raven:raven-contract']);
+  assert.equal(sessionArchive.sessions['raven:raven-contract'].days[pastDay].session.totalTokens, 180);
+  const clientArchive = captureArchivedClientUsage({}, snapshot, clients, now);
+  assert.deepEqual(Object.keys(clientArchive.clients), ['raven']);
 });

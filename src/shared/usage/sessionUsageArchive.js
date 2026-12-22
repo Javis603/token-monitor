@@ -18,6 +18,7 @@ const {
 } = require('../archiveHelpers');
 const { readJson, sharedDataDir, writeJsonAtomic } = require('../config');
 const { filterReasonixSyntheticSessions, isReasonixSyntheticSession } = require('../providers/reasonix/sessionGuard');
+const { DEEPTUTOR_CLIENTS } = require('../providers/deeptutor/paths');
 const { isForkEraPromaSession } = require('../providers/proma/sessionGuard');
 const { CLIENT_IDENTITY_GENERATION, isPreSplitEntry, splitClientIdFor } = require('../clientIdentitySplits');
 const { resolveOmpForkParents } = require('../providers/omp/archiveReconciliation');
@@ -342,7 +343,8 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
     }
     for (const observation of observations) {
       const hasUsage = hasSessionUsage(observation);
-      if (isReasonixSyntheticSession(observation) || !hasUsage && observation.totalTokens !== 0) continue;
+      if (DEEPTUTOR_CLIENTS.includes(observation.client)
+        || isReasonixSyntheticSession(observation) || !hasUsage && observation.totalTokens !== 0) continue;
       const archiveKey = sessionKey(observation.client, observation.sessionId);
       if (!archiveKey) continue;
       if (sourceArchivedKeys.has(archiveKey)) continue;
@@ -439,7 +441,8 @@ function captureSessionDays(archive, deviceRecord, captureDate, { liveKeys, sour
   const seen = new Map(scannedDays.map((day) => [day, new Set()]));
   for (const day of scannedDays) {
     for (const observation of Object.values(days[day]?.sessions || {})) {
-      if (isReasonixSyntheticSession(observation) || !hasSessionUsage(observation)) continue;
+      if (DEEPTUTOR_CLIENTS.includes(observation.client)
+        || isReasonixSyntheticSession(observation) || !hasSessionUsage(observation)) continue;
       const key = sessionKey(observation.client, observation.sessionId);
       if (!key) continue;
       // The source's own ledger owns its rows; a reported day is still seen.

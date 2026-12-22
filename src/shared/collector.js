@@ -99,7 +99,7 @@ const { readT3Activities } = require('./t3/sessionActivity');
 const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
-const { deeptutorSourceFingerprint } = require('./providers/deeptutor/paths');
+const { DEEPTUTOR_CLIENTS, deeptutorSourceFingerprint } = require('./providers/deeptutor/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
@@ -1031,7 +1031,28 @@ async function collectHistoryOnce(options) {
     try {
       const reconcileQoderHistory = !failureCode && (options.qoderHistoryChanged
         || (clients.split(',').includes('qoder') && qoderMigrationWatchSources(options).some(({ file }) => fs.existsSync(file))));
-      const retainedGraph = retainDailyHistory(rawGraphs, {
+      // A ledger call can move from estimated to reported. Keep both partitions
+      // out of the archive's per-client maxima and use this scan's rows directly.
+      const deepTutorDays = [];
+      const archiveGraphs = clients.split(',').some(client => DEEPTUTOR_CLIENTS.includes(client))
+        ? rawGraphs.map(graph => Array.isArray(graph?.contributions) ? {
+          ...graph,
+          contributions: graph.contributions.flatMap(day => {
+            if (!Array.isArray(day?.clients)) return [day];
+            const ledgerRows = day.clients.filter(row => DEEPTUTOR_CLIENTS.includes(row?.client));
+            if (!ledgerRows.length) return [day];
+            const retainedRows = day.clients.filter(row => !DEEPTUTOR_CLIENTS.includes(row?.client));
+            // Activity time is a day total. Carry it on just one side.
+            deepTutorDays.push({
+              date: day.date,
+              clients: ledgerRows,
+              activeTimeMs: retainedRows.length ? 0 : day.activeTimeMs ?? day.active_time_ms
+            });
+            return retainedRows.length ? [{ ...day, clients: retainedRows }] : [];
+          })
+        } : graph)
+        : rawGraphs;
+      const retainedGraph = retainDailyHistory(archiveGraphs, {
         ...(options.dailyHistoryArchiveOptions || {}),
         liveDays: options.dailyHistoryLiveDays,
         timeZone: options.timeZone,
@@ -1044,6 +1065,10 @@ async function collectHistoryOnce(options) {
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
       const parsed = parseGraphResult(scopeGraph(retainedGraph));
+      if (deepTutorDays.length) {
+        const ledgerGraph = parseGraphResult({ contributions: deepTutorDays });
+        parsed.contributions = mergeDailyMaps([parsed, ledgerGraph].map(graph => ({ daily: graph.contributions })));
+      }
       const history = normalizeHistory(parsed, { capDays, todayKey });
       if (failureCode) history.summary.activeDaysComplete = false;
       const result = history.daily.length || history.monthly.length ? history : null;
@@ -1653,7 +1678,7 @@ async function collectUsageOnce(options) {
     && options.deferLiveHistoryCapture !== true
   ) {
     try {
-      const retainedLive = retainLiveDailyHistory(today, {
+      const retainedLive = retainLiveDailyHistory(withoutDeepTutorUsage(today, todayPartitions), {
         ...(options.dailyHistoryArchiveOptions || {}),
         liveDays: dailyHistoryLiveDays,
         timeZone: periodWindows.timeZone,
@@ -2146,6 +2171,16 @@ function periodHasUsage(period) {
   return Number(period.totalTokens || 0) > 0
     || Number(period.costUsd || 0) > 0
     || Object.keys(period.sessions || {}).length > 0;
+}
+
+// Remove the same scanner partitions that went into Today, including shared
+// model totals. This projection is only used for the live archive capture.
+function withoutDeepTutorUsage(period, partitions) {
+  const entries = DEEPTUTOR_CLIENTS.map(client => partitions?.[client]).filter(periodHasUsage);
+  if (!entries.length) return period;
+  const retained = applyPeriodDelta(period, emptyPeriod(), mergePeriods(...entries));
+  // Subtracting exact ledger counters preserves the remaining component quality.
+  return { ...retained, capabilities: period.capabilities };
 }
 
 function canTargetTodayPartitions(anchor, targetClients) {
@@ -3213,7 +3248,8 @@ function startCollector(options) {
           const retainedToday = tickLocalView?.sessionKeys?.length
             ? applyPeriodDelta(visibleSummary.today, emptyPeriod(), tickLocalView.today)
             : visibleSummary.today;
-          const retainedLive = retainLiveDailyHistory(retainedToday, {
+          const archiveToday = withoutDeepTutorUsage(retainedToday, captured?.todayPartitions);
+          const retainedLive = retainLiveDailyHistory(archiveToday, {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,
             timeZone: summary.periodWindows.timeZone,
