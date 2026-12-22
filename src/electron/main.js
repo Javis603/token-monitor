@@ -7577,15 +7577,12 @@ app.whenReady().then(() => {
   desktopSubscriptions.registerIpc(ipcMain);
 
   ipcMain.handle('sessionUsageArchive:clear', async () => {
-    // The worker must exit and an in-process collector must finish any
-    // pending anchor rename before we clear retained counts.
-    const host = latestUsageHost;
+    // A worker-hosted collector writes both archives from its own thread, so it
+    // has to be gone before they are deleted or its next tick writes them back.
     stopLocalCollector();
     stopSyncCollector();
+    await whenUsageHostsIdle();
     try {
-      await whenUsageHostsIdle();
-      await host?.whenIdle();
-      fs.rmSync(path.join(sharedDataDir(), 'collector-anchor.json'), { force: true });
       sessionUsageArchiveStore.clear();
       clearDailyHistoryArchive();
       usageTransform.reset();

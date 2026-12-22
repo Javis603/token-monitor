@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { sharedDataDir, writeJsonAtomic } = require('./config');
-const { DEEPTUTOR_CLIENTS } = require('./providers/deeptutor/paths');
 const {
   normalizeTokscaleClientName, normalizeTokscaleModelNameForClient,
   normalizeTokscaleModelComponentSummary, num, sumOutputTokens, sumTokens
@@ -15,7 +14,6 @@ const {
 
 const ARCHIVE_VERSION = 1;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const LEDGER_SOURCE_RE = /^[a-f0-9]{64}$/;
 
 function observationKey(value) {
   return JSON.stringify([
@@ -67,11 +65,12 @@ function normalizeObservation(value) {
     messages,
     ...(typeof value.pricingRevision === 'string' ? { pricingRevision: value.pricingRevision } : {}),
     ...(unclassifiedTokens > 0 ? { unclassifiedTokens } : {}),
-    // A partial breakdown can still have known output and cache counts.
-    ...(tokenComponentsAvailable ? { tokenComponentsAvailable: true } : {}),
-    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
-    ...(outputTokens > 0 ? { outputTokens } : {}),
+    ...(tokenComponentsAvailable ? {
+      tokenComponentsAvailable: true,
+      ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+      ...(outputTokens > 0 ? { outputTokens } : {})
+    } : {}),
     ...(reasoningTokens > 0 ? { reasoningTokens } : {})
   };
 }
@@ -108,8 +107,7 @@ function normalizeComponentValues(value, totalTokens, exact) {
     ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
     ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
     ...(outputTokens > 0 ? { outputTokens } : {}),
-    // On a partial day, omitting a known zero would reclassify input as unknown on reload.
-    ...(unclassifiedTokens > 0 || (!exact && value?.unclassifiedTokens === 0) ? { unclassifiedTokens } : {})
+    ...(unclassifiedTokens > 0 ? { unclassifiedTokens } : {})
   };
 }
 
@@ -201,12 +199,11 @@ function normalizeDay(value, fallbackDate = '') {
       ? { clientIdentityGeneration: num(value.clientIdentityGeneration) }
       : {}),
     observations,
-    ...(value?.deepTutorPairRead === true ? { deepTutorPairRead: true } : {}),
     ...(componentSummary ? { componentSummary } : {})
   };
 }
 
-function normalizeDailyHistoryArchive(value, includeCalendars = true, ledgerSource = '') {
+function normalizeDailyHistoryArchive(value, includeCalendars = true) {
   const normalized = { version: ARCHIVE_VERSION, days: {} };
   if (typeof value?.pricingRevision === 'string') normalized.pricingRevision = value.pricingRevision;
   if (includeCalendars && typeof value?.activeCalendar === 'string') normalized.activeCalendar = value.activeCalendar;
@@ -229,67 +226,13 @@ function normalizeDailyHistoryArchive(value, includeCalendars = true, ledgerSour
       since: scope.since
     }]));
   }
-  if (includeCalendars && value?.deepTutorSource) {
-    normalized.deepTutorSource = value.deepTutorSource;
-    if (value.deepTutorLedgers) normalized.deepTutorLedgers = value.deepTutorLedgers;
-  }
-  return selectLedgerSource(normalized, ledgerSource);
-}
-
-// Keep inactive ledgers out of every projection, including past calendars.
-// Store only their rows. Other clients continue to use the same live maxima.
-function selectLedgerSource(archive, source) {
-  if (!source || archive.deepTutorSource === source) return archive;
-  if (typeof source !== 'string' || !LEDGER_SOURCE_RE.test(source)) throw new Error('Invalid DeepTutor source digest');
-  const previous = archive.deepTutorSource;
-  archive.deepTutorSource = source;
-  if (!previous) return archive; // Adopt legacy observations on the first tagged capture.
-
-  const ledgers = { ...archive.deepTutorLedgers };
-  const saved = [];
-  for (const [zone, scope] of Object.entries({ '': archive, ...archive.calendars })) {
-    for (const key of ['days', 'liveDays']) {
-      for (const [date, day] of Object.entries(scope[key] || {})) {
-        const observations = retainedLedgerObservations(day);
-        if (!Object.keys(observations).length) continue;
-        const remaining = reconcileDeepTutorDay(day, {}, DEEPTUTOR_CLIENTS);
-        if (Object.keys(remaining.observations).length) {
-          scope[key][date] = remaining;
-          saved.push({ zone, key, day: withLedgerClientTotals({
-            date, observations, ...(day.deepTutorPairRead ? { deepTutorPairRead: true } : {})
-          }, day.componentSummary) });
-        } else {
-          delete scope[key][date];
-          saved.push({ zone, key, day });
-        }
-      }
-    }
-  }
-  if (saved.length) ledgers[previous] = saved;
-  for (const { zone, key, day } of ledgers[source] || []) {
-    const scope = zone === '' ? archive : Object.hasOwn(archive.calendars || {}, zone) && archive.calendars[zone];
-    const restored = normalizeDay(day);
-    if (!scope || !restored || (key !== 'days' && key !== 'liveDays')
-      || Object.values(restored.observations).some(row => !DEEPTUTOR_CLIENTS.includes(row.client))) {
-      throw new Error('Invalid saved DeepTutor history');
-    }
-    const days = scope[key] ||= {};
-    const current = days[restored.date];
-    days[restored.date] = current
-      ? reconcileDeepTutorDay(current, retainedLedgerObservations(restored), DEEPTUTOR_CLIENTS, restored.componentSummary)
-      : restored;
-    if (restored.deepTutorPairRead) days[restored.date].deepTutorPairRead = true;
-  }
-  delete ledgers[source];
-  if (Object.keys(ledgers).length) archive.deepTutorLedgers = ledgers;
-  else delete archive.deepTutorLedgers;
-  return archive;
+  return normalized;
 }
 
 // Keep unknown legacy data unchanged. New observations only compete with
 // captures from the same named calendar; a timezone switch is not usage growth.
 function captureCalendar(existing, options, capture) {
-  const archive = normalizeDailyHistoryArchive(existing, true, options.deepTutorSource);
+  const archive = normalizeDailyHistoryArchive(existing);
   const savedScope = archive.calendars?.[options.timeZone];
   // Upgrade continuity is a one-time handoff, not a timezone conversion. The
   // legacy archive has no calendar provenance, so keep its cutover-day maximum
@@ -413,10 +356,6 @@ function reconcileQoderLiveDay(liveDay, scanned) {
     || (previous.length === incoming.length && incoming.every(([key, row]) => liveDay.observations[key]?.tokens === row.tokens))) {
     return liveDay;
   }
-  return replaceLiveClient(liveDay, 'qoder', previous, incoming);
-}
-
-function replaceLiveClient(liveDay, client, previous, incoming) {
   const observations = { ...liveDay.observations };
   for (const [key] of previous) delete observations[key];
   for (const [key, row] of incoming) observations[key] = row;
@@ -424,23 +363,24 @@ function replaceLiveClient(liveDay, client, previous, incoming) {
   const summary = liveDay.componentSummary;
   if (!summary) return { ...liveDay, observations };
 
-  // Move this client's contribution between the saved model buckets. A later scan
+  // Move Qoder's contribution between the saved model buckets. A later scan
   // can have different component counts for other clients with the same usage.
   const fields = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens'];
   const adjust = (saved, removed, added) => Object.fromEntries(fields.map(field => [
     field, num(saved?.[field]) - num(removed?.[field]) + num(added?.[field])
   ]));
-  const savedClient = summary.perClient[client];
+  const savedQoder = summary.perClient.qoder;
   const otherModels = new Set(Object.values(liveDay.observations)
-    .filter(row => row.client !== client && row.tokens > 0).map(row => row.modelId));
+    .filter(row => row.client !== 'qoder' && row.tokens > 0).map(row => row.modelId));
   const perModel = { ...summary.perModel };
-  let remainder = savedClient || {};
-  const unresolved = new Map();
+  let remainder = savedQoder || {};
+  let sharedModel;
   for (const [, row] of previous) {
     if (row.tokens === 0) continue;
     const shared = otherModels.has(row.modelId);
     if (shared && !row.tokenComponentsAvailable) {
-      unresolved.set(row.modelId, row.tokens);
+      if (sharedModel) return liveDay;
+      sharedModel = row;
       continue;
     }
     const removed = shared ? row : perModel[row.modelId];
@@ -449,107 +389,26 @@ function replaceLiveClient(liveDay, client, previous, incoming) {
     else delete perModel[row.modelId];
   }
   // After accounting for known models, one shared model owns the remaining
-  // client components. Two unresolved shared models cannot be split safely.
-  if (unresolved.size === 1) {
-    const [[modelId, tokens]] = unresolved;
+  // Qoder components. Two unresolved shared models cannot be split safely.
+  if (sharedModel) {
     const values = Object.values(remainder);
-    if (values.every(value => value >= 0) && values.reduce((sum, value) => sum + value, 0) <= tokens) {
-      perModel[modelId] = adjust(perModel[modelId], remainder);
-      unresolved.clear();
+    if (values.some(value => value < 0) || values.reduce((sum, value) => sum + value, 0) > sharedModel.tokens) {
+      return liveDay;
     }
+    perModel[sharedModel.modelId] = adjust(perModel[sharedModel.modelId], remainder);
   }
-  for (const [modelId, model] of Object.entries(perModel)) {
-    if (Object.values(model).some(value => value < 0)) unresolved.set(modelId, 0);
-  }
-  if (unresolved.size) {
-    if (!DEEPTUTOR_CLIENTS.includes(client)) return liveDay;
-    // Only the split between shared models is uncertain. Rebuild those buckets
-    // from surviving rows, keeping the independent client and day counters.
-    for (const modelId of unresolved.keys()) delete perModel[modelId];
-    for (const row of Object.values(liveDay.observations)) {
-      if (row.client !== client && unresolved.has(row.modelId)) {
-        perModel[row.modelId] = adjust(perModel[row.modelId], undefined, row);
-      }
-    }
-  }
-  let current = {};
+  if (Object.values(perModel).some(model => Object.values(model).some(value => value < 0))) return liveDay;
+  let qoder = {};
   for (const [, row] of incoming) {
     perModel[row.modelId] = adjust(perModel[row.modelId], undefined, row);
-    current = adjust(current, undefined, row);
+    qoder = adjust(qoder, undefined, row);
   }
-  const totals = adjust(summary, savedClient, current);
-  const perClient = { ...summary.perClient };
-  if (incoming.length) perClient[client] = current;
-  else delete perClient[client];
-  if (unresolved.size && summary.tokenComponentsAvailable) {
-    // Exact summaries omit zeros. On a partial day they must be explicit or
-    // the next archive read will treat known input as unclassified.
-    for (const row of Object.values(observations)) {
-      perClient[row.client] = { unclassifiedTokens: 0, ...perClient[row.client] };
-      perModel[row.modelId] = { unclassifiedTokens: 0, ...perModel[row.modelId] };
-    }
-  }
+  const totals = adjust(summary, savedQoder, qoder);
   return {
     ...liveDay,
     observations,
-    componentSummary: {
-      ...summary, ...totals, perClient, perModel,
-      tokenComponentsAvailable: summary.tokenComponentsAvailable && unresolved.size === 0
-    }
+    componentSummary: { ...summary, ...totals, perClient: { ...summary.perClient, qoder }, perModel }
   };
-}
-
-// A ledger can share several models with another client. Its saved client
-// counters remain exact even when only the model allocation is unknown.
-function withLedgerClientTotals(day, ledgerSummary, clients = DEEPTUTOR_CLIENTS) {
-  if (!ledgerSummary || !Object.values(day.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) return day;
-  const fields = ['cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'unclassifiedTokens'];
-  const add = (total, row) => Object.fromEntries(fields.map(field => [field, num(total?.[field]) + num(row[field])]));
-  const perClient = Object.create(null);
-  const perModel = Object.create(null);
-  for (const row of Object.values(day.observations)) {
-    const { client, modelId } = row;
-    const source = clients.includes(client) ? ledgerSummary : day.componentSummary;
-    perClient[client] = source
-      ? { unclassifiedTokens: 0, ...source.perClient[client] }
-      : add(perClient[client], row);
-    perModel[modelId] = day.componentSummary
-      ? { unclassifiedTokens: 0, ...day.componentSummary.perModel[modelId] }
-      : add(perModel[modelId], row);
-  }
-  const totals = Object.values(perClient).reduce(add, {});
-  const tokenComponentsAvailable = !totals.unclassifiedTokens
-    && Object.values(perModel).every(model => !model.unclassifiedTokens);
-  return { ...day, componentSummary: { ...totals, perClient, perModel, tokenComponentsAvailable } };
-}
-
-// The two DeepTutor partitions share one mutable ledger. A full graph with
-// ledger rows for a date supersedes both selected distributions on that date.
-// Missing closed dates are not evidence that archived usage has been deleted.
-function reconcileDeepTutorDay(day, scanned, clients, ledgerSummary = undefined) {
-  for (const client of clients) {
-    const previous = Object.entries(day.observations).filter(([, row]) => row.client === client);
-    const incoming = Object.entries(scanned).filter(([, row]) => row.client === client);
-    if (!previous.length && !incoming.length) continue;
-    day = replaceLiveClient(day, client, previous, incoming);
-  }
-  // Replacing one side invalidates any older evidence of a paired read.
-  if (day.deepTutorPairRead) {
-    day = { ...day };
-    delete day.deepTutorPairRead;
-  }
-  return withLedgerClientTotals(day, ledgerSummary, clients);
-}
-
-/** @param {import('./providers/deeptutor/history').DeepTutorArchiveOptions['clearDeepTutorClients']} clients */
-function clearLiveLedger(days, date, clients) {
-  const day = days?.[date];
-  if (!day || !clients?.length) return;
-  const next = reconcileDeepTutorDay(day, {}, clients);
-  if (next === day) return false;
-  if (next.activeTimeMs || Object.keys(next.observations).length) days[date] = next;
-  else delete days[date];
-  return true;
 }
 
 function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
@@ -564,10 +423,10 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
         contributions: (graph.contributions || []).filter(row => row.date >= since
           || scope.days[row.date] || scope.liveDays?.[row.date] || !retainedDates.has(row.date))
       }));
-      return captureDailyHistoryArchive(scope, incoming, { ...options, timeZone: undefined, deepTutorSource: undefined });
+      return captureDailyHistoryArchive(scope, incoming, { ...options, timeZone: undefined });
     });
   }
-  const archive = normalizeDailyHistoryArchive(existingArchive, true, options.deepTutorSource);
+  const archive = normalizeDailyHistoryArchive(existingArchive);
   const reprice = options.reprice === true;
   if (typeof options.pricingRevision === 'string') {
     // Stamp each retained observation before adopting the new revision. A
@@ -582,19 +441,6 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
   const todayKey = String(options.todayKey || '').slice(0, 10);
   const hasTodayKey = DAY_KEY_RE.test(todayKey);
   const incomingDays = observationsFromGraphs(graphs, { archive });
-  // A successful scan covers Today even when the entire ledger is empty.
-  // Drop only the selected partitions before comparing live/graph maxima.
-  const ledgerClients = options.reconcileDeepTutorClients;
-  if (hasTodayKey && ledgerClients?.length) {
-    // Local corrections overlay only the dates they actually cleared. A
-    // fresh graph covers Today, including when no client has rows today.
-    for (const date of options.clearedDeepTutorDates ?? [todayKey]) {
-      if (Object.values(incomingDays.get(date)?.observations || {}).some(row => ledgerClients.includes(row.client))) continue;
-      const clearedDay = clearLiveLedger(archive.days, date, ledgerClients);
-      const clearedLive = clearLiveLedger(archive.liveDays, date, ledgerClients);
-      if (clearedDay || clearedLive) options.onDeepTutorCleared?.();
-    }
-  }
   // A failed/empty graph did not confirm any current prices. Keep the old
   // revision so a later successful scan still reconciles retained live costs.
   if (incomingDays.size > 0 && typeof options.pricingRevision === 'string') archive.pricingRevision = options.pricingRevision;
@@ -609,7 +455,7 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     // post-split day from being absorbed into the merged id when Pi happens to be
     // scanned first.
     const legacy = existing !== null && isPreSplitEntry(existing);
-    let next = {
+    const next = {
       date,
       activeTimeMs: Math.max(previous.activeTimeMs, incoming.activeTimeMs),
       ...(legacy ? {} : { clientIdentityGeneration: CLIENT_IDENTITY_GENERATION }),
@@ -622,39 +468,12 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
       }
     }
     const reconciledQoder = options.reconcileQoderHistory && reconcileQoderObservations(next.observations, incoming.observations);
-    const reconcileLedger = ledgerClients?.length && Object.values(incoming.observations)
-      .some(row => ledgerClients.includes(row.client));
-    if (reconcileLedger) next = reconcileDeepTutorDay(next, incoming.observations, ledgerClients);
-    // A retained live ledger can supersede an older graph, including a
-    // promotion from estimated to reported. A live day with no ledger rows
-    // is not evidence that the archived ledger was cleared.
-    const retained = options.preserveDeepTutor && archive.liveDays?.[date];
-    const ledgerRows = retained && retainedLedgerObservations(retained);
-    if (previous.componentSummary
-      && !Object.values(incoming.observations).some(row => DEEPTUTOR_CLIENTS.includes(row.client))) {
-      next = withLedgerClientTotals(next, previous.componentSummary);
-    }
-    if (ledgerRows && Object.keys(ledgerRows).length) {
-      // Only a paired read proves the other partition was empty after a
-      // promotion. A partial or legacy snapshot covers just its own rows.
-      const covered = retained.deepTutorPairRead ? DEEPTUTOR_CLIENTS
-        : [...new Set(Object.values(ledgerRows).map(row => row.client))];
-      next = reconcileDeepTutorDay(next, ledgerRows, covered, retained.componentSummary);
-    }
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;
     // When the collector rescans with current pricing, matching source usage
     // owns its price (including explicit zero). Keep archive-only usage and
     // richer live metadata, but do not let an older live cost undo repricing.
     let liveDay = archive.liveDays?.[date];
-    if (reconcileLedger && (liveDay || date === todayKey)) {
-      // A first full graph may precede the first live capture. Seed only the
-      // ledger rows so that an earlier Today scan cannot undo this snapshot.
-      archive.liveDays ||= {};
-      const base = liveDay || { date, activeTimeMs: 0, clientIdentityGeneration: CLIENT_IDENTITY_GENERATION, observations: {} };
-      liveDay = archive.liveDays[date] = reconcileDeepTutorDay(base, incoming.observations, ledgerClients);
-      if (DEEPTUTOR_CLIENTS.every(id => ledgerClients.includes(id))) liveDay.deepTutorPairRead = true;
-    }
     if (liveDay && reconciledQoder) {
       liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, incoming.observations);
     }
@@ -881,67 +700,20 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
   };
 }
 
-// Graph rows already carry exact components. An older live-only snapshot can
-// instead keep them in the day summary. Reuse a bucket only when it belongs to
-// one row; a shared model cannot identify a particular client's components.
-function retainedLedgerObservations(day) {
-  const rows = Object.values(day?.observations || {});
-  const summary = day?.componentSummary;
-  const retained = {};
-  for (const row of rows) {
-    if (!DEEPTUTOR_CLIENTS.includes(row.client)) continue;
-    const key = observationKey(row);
-    retained[key] = row;
-    if (!summary || row.tokenComponentsAvailable) continue;
-    const onlyClientModel = !rows.some(other => other !== row && other.client === row.client);
-    const onlyModelOwner = !rows.some(other => other !== row && other.modelId === row.modelId);
-    if (!onlyClientModel && !onlyModelOwner) continue;
-    const components = onlyClientModel ? summary.perClient[row.client] : summary.perModel[row.modelId];
-    // Another client's unclassified tokens do not make this ledger bucket incomplete.
-    if (!components && !summary.tokenComponentsAvailable) continue;
-    const unclassifiedTokens = num(components?.unclassifiedTokens);
-    retained[key] = {
-      ...row, ...components, unclassifiedTokens, tokenComponentsAvailable: unclassifiedTokens === 0
-    };
-  }
-  return retained;
-}
-
-// A paired correction can shrink the ledger. Compare other clients' live
-// maxima only after putting the same confirmed ledger on both sides.
-function withPairedLedger(previous, incoming) {
-  if (!previous || !incoming.deepTutorPairRead || isDeepStrictEqual(previous, incoming)) return previous;
-  const rows = retainedLedgerObservations(incoming);
-  if (!Object.keys(rows).length) return previous;
-  const corrected = reconcileDeepTutorDay(previous, rows, DEEPTUTOR_CLIENTS, incoming.componentSummary);
-  return { ...corrected, deepTutorPairRead: true };
-}
-
 // The live-day half of captureLiveDailyHistory, without the archive read or
 // normalization. A watch tick that may not write only needs the in-memory live
 // maximum; keeping this pure lets that path avoid a synchronous read, parse and
 // two normalizations every few seconds.
 function captureLiveDay(previous, period, options = {}) {
   const date = String(options.todayKey || '').slice(0, 10);
-  let incoming = periodLiveDay(period, date);
+  const incoming = periodLiveDay(period, date);
   if (!incoming) return previous || null;
   if (typeof options.pricingRevision === 'string') {
     for (const observation of Object.values(incoming.observations)) {
       observation.pricingRevision = options.pricingRevision;
     }
   }
-  if (options.preserveDeepTutor) {
-    // Compare live maxima with the same ledger on both sides. A stale or
-    // earlier Today read must not freeze healthy clients or inflate the total.
-    incoming = reconcileDeepTutorDay(incoming, retainedLedgerObservations(previous), DEEPTUTOR_CLIENTS, previous?.componentSummary);
-    incoming = normalizeDay(incoming, date);
-    if (!incoming) return previous || null;
-  }
-  if (options.preserveDeepTutor ? previous?.deepTutorPairRead : options.deepTutorPairRead) {
-    incoming.deepTutorPairRead = true;
-  }
   if (!previous) return incoming;
-  if (!options.preserveDeepTutor) previous = withPairedLedger(previous, incoming);
   const equalUsage = dayTokens(incoming) === dayTokens(previous);
   // Revision provenance comes from the retained rows, not a missing model key.
   // Equal totals can also be reattributed by a parser correction independently
@@ -974,7 +746,6 @@ function captureLiveDays(liveDays, period, options = {}) {
   const date = String(options.todayKey || '').slice(0, 10);
   const next = { ...(liveDays || {}) };
   if (DAY_KEY_RE.test(date)) {
-    clearLiveLedger(next, date, options.clearDeepTutorClients);
     for (const liveDate of Object.keys(next)) {
       if (liveDate > date) delete next[liveDate];
     }
@@ -986,14 +757,10 @@ function captureLiveDays(liveDays, period, options = {}) {
 
 function captureLiveDailyHistory(existingArchive, period, options = {}) {
   if (options.timeZone) {
-    return captureCalendar(existingArchive, options, scope => captureLiveDailyHistory(scope, period, {
-      ...options, timeZone: undefined, deepTutorSource: undefined
-    }));
+    return captureCalendar(existingArchive, options, scope => captureLiveDailyHistory(scope, period, { ...options, timeZone: undefined }));
   }
-  const archive = normalizeDailyHistoryArchive(existingArchive, true, options.deepTutorSource);
+  const archive = normalizeDailyHistoryArchive(existingArchive);
   const date = String(options.todayKey || '').slice(0, 10);
-  clearLiveLedger(archive.days, date, options.clearDeepTutorClients);
-  clearLiveLedger(archive.liveDays, date, options.clearDeepTutorClients);
   if (DAY_KEY_RE.test(date) && archive.liveDays) {
     for (const liveDate of Object.keys(archive.liveDays)) {
       if (liveDate > date) delete archive.liveDays[liveDate];
@@ -1023,10 +790,10 @@ function graphTimeMetrics(graphs, activeTimeMs) {
 
 function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
   if (options.timeZone) {
-    const normalized = normalizeDailyHistoryArchive(archive, true, options.deepTutorSource);
+    const normalized = normalizeDailyHistoryArchive(archive);
     const scope = normalized.calendars?.[options.timeZone];
     const since = scope?.since || options.todayKey;
-    const plainOptions = { ...options, timeZone: undefined, deepTutorSource: undefined };
+    const plainOptions = { ...options, timeZone: undefined };
     const visible = graphFromDailyHistoryArchive(graphs, scope, plainOptions);
     const days = new Map(visible.contributions.map(row => [row.date, row]));
     // Past observations remain as recorded. Their selection belongs to the
@@ -1044,7 +811,7 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
     const timeMetrics = graphTimeMetrics(graphs, activeTimeMs);
     return { ...visible, contributions, ...(timeMetrics ? { timeMetrics } : {}) };
   }
-  const normalizedArchive = normalizeDailyHistoryArchive(archive, true, options.deepTutorSource);
+  const normalizedArchive = normalizeDailyHistoryArchive(archive);
   const currentDays = observationsFromGraphs(graphs, { archive: normalizedArchive });
   const todayKey = String(options.todayKey || '').slice(0, 10);
   const hasTodayKey = DAY_KEY_RE.test(todayKey);
@@ -1101,35 +868,20 @@ function graphFromDailyHistoryArchive(graphs, archive, options = {}) {
   return { contributions, ...(timeMetrics ? { timeMetrics } : {}) };
 }
 
-// Older collectors rewrite only the fields they understand. Hand off once
-// to a separate file so a downgrade cannot strip the ledger identities.
-function archiveFiles(options) {
-  if (options.path) return [options.path];
-  const root = sharedDataDir(options);
-  const name = options.timeZone ? 'daily-history-calendars' : 'daily-history-archive';
-  return [path.join(root, name + '-ledgers.json'), path.join(root, name + '.json')];
-}
-
 function dailyHistoryArchivePath(options = {}) {
-  const [tagged, legacy] = archiveFiles(options);
-  return !legacy || options.deepTutorSource || fs.statSync(tagged, { throwIfNoEntry: false }) ? tagged : legacy;
+  return options.path || path.join(sharedDataDir(options), options.timeZone
+    ? 'daily-history-calendars.json' : 'daily-history-archive.json');
 }
 
 function validateDailyHistoryArchiveDocument(value, filePath) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`Could not parse JSON in ${filePath}: archive root must be an object`);
   }
-  for (const key of ['days', 'liveDays', 'calendars', 'selectedCalendars', 'deepTutorLedgers']) {
+  for (const key of ['days', 'liveDays', 'calendars', 'selectedCalendars']) {
     if (Object.prototype.hasOwnProperty.call(value, key)
       && (!value[key] || typeof value[key] !== 'object' || Array.isArray(value[key]))) {
       throw new Error(`Could not parse JSON in ${filePath}: ${key} must be an object`);
     }
-  }
-  if ((value.deepTutorSource !== undefined
-      && (typeof value.deepTutorSource !== 'string' || !LEDGER_SOURCE_RE.test(value.deepTutorSource)))
-    || Object.entries(value.deepTutorLedgers || {}).some(([source, rows]) =>
-      !value.deepTutorSource || source === value.deepTutorSource || !LEDGER_SOURCE_RE.test(source) || !Array.isArray(rows))) {
-    throw new Error(`Could not parse JSON in ${filePath}: invalid DeepTutor ledger archive`);
   }
   if (value.activeCalendar !== undefined && (typeof value.activeCalendar !== 'string'
     || !Object.hasOwn(value.calendars || {}, value.activeCalendar))) {
@@ -1153,34 +905,25 @@ function validateDailyHistoryArchiveDocument(value, filePath) {
 }
 
 function readDailyHistoryArchive(options = {}) {
-  return selectLedgerSource(readStoredArchive(options), options.deepTutorSource);
-}
-
-function readStoredArchive(options = {}) {
-  // Always prefer an existing tagged archive, even on a tick that tracks
-  // only other clients. Only a missing file permits importing the old one.
-  for (const filePath of archiveFiles(options)) {
-    if (typeof options.readJson === 'function') {
-      const missing = Symbol('missing archive');
-      const value = options.readJson(filePath, missing);
-      if (value === missing) continue;
-      return normalizeDailyHistoryArchive(validateDailyHistoryArchiveDocument(value, filePath));
-    }
-    let content;
-    try {
-      content = fs.readFileSync(filePath, 'utf8');
-    } catch (error) {
-      if (error?.code === 'ENOENT') continue;
-      throw error;
-    }
-    return parseStoredArchive(content, filePath);
+  const filePath = dailyHistoryArchivePath(options);
+  if (typeof options.readJson === 'function') {
+    return normalizeDailyHistoryArchive(
+      validateDailyHistoryArchiveDocument(options.readJson(filePath, {}), filePath)
+    );
   }
-  return options.timeZone && !options.path
-    ? readStoredArchive({ ...options, timeZone: undefined })
-    : normalizeDailyHistoryArchive({});
-}
-
-function parseStoredArchive(content, filePath) {
+  let content;
+  try {
+    content = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      // The legacy file stays untouched, including when an older agent owns it.
+      // Import its observations verbatim on the first calendar-aware capture.
+      return options.timeZone && !options.path
+        ? readDailyHistoryArchive({ ...options, timeZone: undefined })
+        : normalizeDailyHistoryArchive({});
+    }
+    throw error;
+  }
   if (!content.trim()) {
     throw new Error(`Could not parse JSON in ${filePath}: archive is empty`);
   }
@@ -1197,15 +940,14 @@ function parseStoredArchive(content, filePath) {
 
 function writeDailyHistoryArchive(archive, options = {}) {
   const write = options.writeJsonAtomic || writeJsonAtomic;
-  const file = dailyHistoryArchivePath({ ...options, deepTutorSource: archive.deepTutorSource });
-  write(file, normalizeDailyHistoryArchive(archive));
+  write(dailyHistoryArchivePath(options), normalizeDailyHistoryArchive(archive));
 }
 
 function clearDailyHistoryArchive(options = {}) {
   const unlink = options.unlinkSync || fs.unlinkSync;
   const paths = options.path
     ? [options.path]
-    : [undefined, 'UTC'].flatMap(timeZone => archiveFiles({ ...options, timeZone }).reverse());
+    : [dailyHistoryArchivePath({ ...options, timeZone: undefined }), dailyHistoryArchivePath({ ...options, timeZone: 'UTC' })];
   let removed = false;
   for (const file of paths) {
     try {
@@ -1218,14 +960,13 @@ function clearDailyHistoryArchive(options = {}) {
   return removed;
 }
 
-function mergeLiveDaysIntoArchive(existingArchive, liveDays, ledgerSource = '') {
-  const archive = normalizeDailyHistoryArchive(existingArchive, true, ledgerSource);
+function mergeLiveDaysIntoArchive(existingArchive, liveDays) {
+  const archive = normalizeDailyHistoryArchive(existingArchive);
   const incoming = normalizeDailyHistoryArchive({ liveDays }).liveDays || {};
   for (const [date, liveDay] of Object.entries(incoming)) {
-    const previous = withPairedLedger(archive.liveDays?.[date], liveDay);
-    const selected = !previous || liveDayIsGreater(liveDay, previous) ? liveDay : previous;
-    if (selected !== archive.liveDays?.[date]) {
-      archive.liveDays = { ...(archive.liveDays || {}), [date]: selected };
+    const previous = archive.liveDays?.[date];
+    if (!previous || liveDayIsGreater(liveDay, previous)) {
+      archive.liveDays = { ...(archive.liveDays || {}), [date]: liveDay };
     }
   }
   return archive;
@@ -1238,9 +979,9 @@ function archiveWriteEnabled(options = {}) {
 }
 
 function retainDailyHistory(graphs, options = {}) {
-  const previous = readStoredArchive(options);
+  const previous = readDailyHistoryArchive(options);
   const capture = (archive) => captureDailyHistoryArchive(
-    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays, options.deepTutorSource),
+    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays),
     graphs,
     options
   );
@@ -1250,26 +991,16 @@ function retainDailyHistory(graphs, options = {}) {
     // The graph scan can take long enough for the other collector to update the
     // shared archive. Rebase on the latest file immediately before writing so
     // this scan cannot put that newer observation back on disk.
-    const latest = readStoredArchive(options);
+    const latest = readDailyHistoryArchive(options);
     next = capture(latest);
     if (archiveWriteEnabled(options) && !isDeepStrictEqual(latest, next)) {
       writeDailyHistoryArchive(next, options);
     }
   }
-  // A read-only collector may have seen a correction newer than the file.
-  // Apply it only to the projected history, after all writes are complete.
-  // Reconcile before comparing live and graph totals, including shared models.
-  /** @type {import('./providers/deeptutor/history').DeepTutorArchiveOptions['retainedDeepTutor']} */
-  const retained = options.retainedDeepTutor;
-  const projection = retained ? captureDailyHistoryArchive(next, retained.graph, {
-    timeZone: options.timeZone, todayKey: options.todayKey, reconcileDeepTutorClients: retained.clients,
-    clearedDeepTutorDates: retained.clearedDates
-  }) : next;
-  const graph = graphFromDailyHistoryArchive(graphs, projection, options);
-  if (previous.deepTutorSource && previous.deepTutorSource !== next.deepTutorSource) options.onDeepTutorSourceChanged?.();
-  if ((options.reconcileQoderHistory || options.reconcileDeepTutorClients?.length) && options.onReconciledLiveDays) {
+  const graph = graphFromDailyHistoryArchive(graphs, next, options);
+  if (options.reconcileQoderHistory && options.onQoderLiveDays) {
     const scope = options.timeZone ? next.calendars?.[options.timeZone] : next;
-    options.onReconciledLiveDays(scope?.liveDays || {});
+    options.onQoderLiveDays(scope?.liveDays || {});
   }
   return graph;
 }
@@ -1289,21 +1020,20 @@ function retainLiveDailyHistory(period, options = {}) {
       ? { calendars: { [options.timeZone]: { liveDays } } }
       : { liveDays };
   }
-  const previous = readStoredArchive(options);
+  const previous = readDailyHistoryArchive(options);
   const capture = (archive) => captureLiveDailyHistory(
-    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays, options.deepTutorSource),
+    options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays),
     period,
     options
   );
   let next = capture(previous);
   if (archiveWriteEnabled(options) && !isDeepStrictEqual(previous, next)) {
-    const latest = readStoredArchive(options);
+    const latest = readDailyHistoryArchive(options);
     next = capture(latest);
     if (archiveWriteEnabled(options) && !isDeepStrictEqual(latest, next)) {
       writeDailyHistoryArchive(next, options);
     }
   }
-  if (previous.deepTutorSource && previous.deepTutorSource !== next.deepTutorSource) options.onDeepTutorSourceChanged?.();
   return next;
 }
 

@@ -458,14 +458,21 @@ test('an older fork missing CatPaw retains its supported Qoder CN client', async
 });
 
 test('a pre-DeepTutor fork retains Qoder CN when the ledger clients are rejected', async () => {
-  const calls = await collectWithFallback('claude,qodercn,deeptutor,deeptutor-estimated', false,
+  const calls = await collectWithFallback('claude,amp,qodercn', false,
     ['deeptutor', 'deeptutor-estimated']);
   assert.deepEqual(calls, [
-    'claude,qodercn,deeptutor,deeptutor-estimated',
+    'claude,amp,qodercn',
     'claude,qodercn',
     'claude,qodercn',
     'claude,qodercn'
   ]);
+});
+
+test('a binary missing a selected DeepTutor partition fails the scan', async () => {
+  await assert.rejects(
+    collectWithFallback('claude,deeptutor,deeptutor-estimated', false, ['deeptutor-estimated']),
+    /cannot read all requested DeepTutor usage/
+  );
 });
 
 test('an unsupported Qoder CN is removed even when the DeepTutor clients are supported', async () => {

@@ -1381,8 +1381,6 @@ function fallbackUsagePeriod(json) {
 // attribution from the already-aggregated public period. Callers that only keep
 // the public period (month/allTime scans) pass `partitions: false` so they do not
 // allocate a second full set of session rows that is dropped immediately.
-// A Set requests exact partitions for only those clients, without filtering
-// the public aggregate.
 function extractUsageBundleFromTokscale(json, options = {}) {
   if (options.partitions === false) return { period: extractUsageFromTokscale(json) };
   const rows = [];
@@ -1396,10 +1394,8 @@ function extractUsageBundleFromTokscale(json, options = {}) {
   for (const row of rows) {
     const client = detectClient(row);
     const partitionKey = client || UNATTRIBUTED_USAGE_CLIENT;
-    if (!(options.partitions instanceof Set) || options.partitions.has(partitionKey)) {
-      if (!byClient[partitionKey]) byClient[partitionKey] = emptyPeriod();
-      addUsageRowToPeriod(byClient[partitionKey], row, client);
-    }
+    if (!byClient[partitionKey]) byClient[partitionKey] = emptyPeriod();
+    addUsageRowToPeriod(byClient[partitionKey], row, client);
     addUsageRowToPeriod(period, row, client);
   }
   return { period, byClient };

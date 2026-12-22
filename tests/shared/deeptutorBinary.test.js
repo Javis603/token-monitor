@@ -33,13 +33,6 @@ function hash(file) {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function entriesByIdentity(entries) {
-  // The CLI sorts by cost, so these equally unpriced rows have no stable order.
-  // Preserve every row and field; only normalize their order for equality.
-  const key = row => JSON.stringify([row.client, row.sessionId, row.model, row.provider]);
-  return [...entries].sort((left, right) => key(left).localeCompare(key(right)));
-}
-
 test('built DeepTutor parser preserves precision and disjoint token buckets through the collector', binaryOptions, t => {
   const { dbPath, read } = fixture(t);
   const before = hash(dbPath);
@@ -81,32 +74,6 @@ test('committed WAL changes move a call from estimated to reported without doubl
   } finally { writer.close(); }
 });
 
-test('source failure retains the last complete result but a valid empty ledger clears it', binaryOptions, t => {
-  const { dbPath, read } = fixture(t);
-  const complete = read();
-  const offline = `${dbPath}.offline`;
-  fs.renameSync(dbPath, offline);
-  assert.deepEqual(entriesByIdentity(read().entries), entriesByIdentity(complete.entries));
-  fs.renameSync(offline, dbPath);
-  const writer = new DatabaseSync(dbPath);
-  try { writer.exec('DELETE FROM llm_calls;'); } finally { writer.close(); }
-  assert.equal(extractUsageFromTokscale(read()).totalTokens, 0);
-  assert.equal(read().entries.length, 0);
-});
-
-test('unknown precision is excluded rather than converted to reported usage', binaryOptions, t => {
-  const { dbPath, read } = fixture(t);
-  const writer = new DatabaseSync(dbPath);
-  try {
-    const { usage_json: json } = writer.prepare('SELECT usage_json FROM llm_calls LIMIT 1').get();
-    const usage = JSON.parse(json);
-    delete usage.estimated;
-    writer.prepare('UPDATE llm_calls SET usage_json=?').run(JSON.stringify(usage));
-  } finally { writer.close(); }
-  assert.equal(read().entries.length, 0);
-  assert.equal(extractUsageFromTokscale(read()).totalTokens, 0);
-});
-
 test('DeepTutor totals require matching prompt and completion counters', binaryOptions, t => {
   const { dbPath, read } = fixture(t);
   const writer = new DatabaseSync(dbPath);
@@ -137,35 +104,30 @@ test('DeepTutor totals require matching prompt and completion counters', binaryO
   assert.equal(totalTokens, 300);
 });
 
-test('DeepTutor report and graph expose bounded read status without leaking ledger diagnostics', binaryOptions, async t => {
+test('DeepTutor report and graph distinguish unavailable, cached and empty usage', binaryOptions, async t => {
   const { home, dbPath } = fixture(t);
   const command = { bin, env: hermeticEnv(home), prefixArgs: ['--offline'] };
-  const verify = async (expectedStatus, tokens) => {
-    const run = args => spawnTokscaleJson([...args, '--client', bothClients, '--no-spinner'], 15_000, command);
-    const report = await run(['--json', '--group-by', 'client,session,model']);
-    const graph = await run(['graph', '--bucket-timezone', 'UTC']);
-    for (const result of [report, graph]) {
-      assert.equal(result.deepTutorReadStatus ?? null, expectedStatus);
-      assert.equal(Object.keys(result).includes('deepTutorReadStatus'), false);
-      const published = JSON.stringify(result);
-      for (const privateText of [path.basename(home), 'private-ledger-content', 'TOKSCALE_DEEPTUTOR_STATUS=', 'usage.sqlite3']) {
-        assert.equal(published.includes(privateText), false, 'raw ledger diagnostics must not reach consumers');
-      }
-    }
+  const run = args => spawnTokscaleJson([...args, '--client', bothClients, '--no-spinner'], 15_000, command);
+  const reportArgs = ['--json', '--group-by', 'client,session,model'];
+  const graphArgs = ['graph', '--bucket-timezone', 'UTC'];
+  const verify = async tokens => {
+    const report = await run(reportArgs);
+    const graph = await run(graphArgs);
     assert.equal(extractUsageFromTokscale(report).totalTokens, tokens);
-    assert.equal(graph.summary.totalTokens, tokens);
+    assert.equal(graph.summary?.totalTokens ?? 0, tokens);
   };
   // Keep the source present so file existence alone cannot distinguish a
   // failed read from a valid empty ledger. Restore the same path each time.
   const original = fs.readFileSync(dbPath);
   fs.writeFileSync(dbPath, 'private-ledger-content');
-  await verify('unavailable', 0);
+  await assert.rejects(run(reportArgs), /^Error: DeepTutor usage is unavailable and no cached snapshot can be read\.$/);
+  await assert.rejects(run(graphArgs), /DeepTutor usage is unavailable/);
   fs.writeFileSync(dbPath, original);
-  await verify(null, 300);
+  await verify(300);
   fs.writeFileSync(dbPath, 'private-ledger-content');
-  await verify('stale', 300);
+  await verify(300);
   fs.writeFileSync(dbPath, original);
   const writer = new DatabaseSync(dbPath);
   try { writer.exec('DELETE FROM llm_calls;'); } finally { writer.close(); }
-  await verify(null, 0);
+  await verify(0);
 });

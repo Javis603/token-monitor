@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { isDeepStrictEqual } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 const { customPricingPath, tokscaleConfigDir } = require('./tokscaleConfig');
 const { catalogRevision, createPricingCatalogRefresher } = require('./pricingCatalog');
@@ -14,7 +13,7 @@ const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
 const { normalizeClientsCsv } = require('./clientTracking');
 const { FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
-const { canonicalWatchFilePath, canonicalWatchPath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch } = require('./clientSources');
+const { canonicalWatchPath, cherryStudioTranscriptRoots, clientSourceRoots, copilotExporterWatch } = require('./clientSources');
 const { clientDiagnosticRoots, clientSourceChecks, visibleDiagnosticRoots } = require('./clientSourceObservations');
 const {
   CLIENT_HEALTH_VERSION,
@@ -69,7 +68,7 @@ const { readT3AntigravityContextStamp } = require('./t3/sessionMetadata');
 const {
   NATIVE_RANGE_NAMES, nativeRangeStart, nativeRangePastDays, planScanWindows, readScanWindows
 } = require('./usage/scanWindows');
-const { localDayKey, normalizeTokscaleClientName, parseGraphResult, normalizeHistory, mergeHistories, mergeDailyMaps } = require('./history');
+const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDailyMaps } = require('./history');
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
@@ -101,8 +100,6 @@ const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionI
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { DEEPTUTOR_CLIENTS, deeptutorSourceFingerprint } = require('./providers/deeptutor/paths');
-const { rememberDeepTutorClear, rememberDeepTutorDays } = require('./providers/deeptutor/history');
-/** @typedef {import('./providers/deeptutor/history').DeepTutorHistory} DeepTutorHistory */
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
@@ -329,8 +326,7 @@ async function probeTokscaleCapabilities(command, options, rejectedScanStderr) {
   if (await forkOnlyClientsAccepted(command, options)) {
     for (const client of FORK_ONLY_CLIENT_IDS) supported.add(client);
   } else {
-    // Fork clients shipped in different releases. Rejection of the batch
-    // says nothing about which individual clients this binary can read.
+    // Fork clients shipped in different releases. Probe each independently.
     for (const client of FORK_ONLY_CLIENT_IDS) {
       if (await forkOnlyClientsAccepted(command, options, [client])) supported.add(client);
     }
@@ -433,31 +429,25 @@ function retryWithKnownCapabilities(error, requested, command, emptyResult, retr
   return waitForSharedCapabilityProbe(sharedProbe, signal).then((supported) => {
     throwIfAborted(signal);
     if (!supported) return Promise.reject(error);
-    const filtered = filterSupportedClients(requested, supported);
+    const filtered = filterAvailableScanClients(requested, supported);
     if (filtered === requested) return Promise.reject(error);
-    return scanSupportedClients(requested, filtered, emptyResult, retry);
+    if (!filtered) return emptyResult;
+    return retry(filtered);
   });
+}
+
+function filterAvailableScanClients(requested, supported) {
+  const filtered = filterSupportedClients(requested, supported);
+  const available = filtered.split(',');
+  if (requested.split(',').some(id => DEEPTUTOR_CLIENTS.includes(id) && !available.includes(id))) {
+    throw new Error('The selected Tokscale binary cannot read all requested DeepTutor usage.');
+  }
+  return filtered;
 }
 
 function applyKnownCapabilityFilter(clientFilter, identity) {
   const supported = tokscaleCapabilityResolver.known(identity);
-  return supported ? filterSupportedClients(clientFilter, supported) : clientFilter;
-}
-
-function scanSupportedClients(requested, filtered, emptyResult, scan) {
-  const result = filtered ? scan(filtered) : Promise.resolve(emptyResult);
-  if (requested === filtered) return result;
-  // Both partitions share a ledger. Missing even one requested partition
-  // leaves the scan incomplete, not evidence that the ledger is empty.
-  const wanted = requested.split(',');
-  const covered = filtered.split(',');
-  if (!DEEPTUTOR_CLIENTS.some(id => wanted.includes(id) && !covered.includes(id))) return result;
-  return result.then(json => {
-    // The subprocess may already have attached a non-configurable stale
-    // warning. Keep this stronger diagnostic off the serialized report too.
-    const report = Array.isArray(json) ? [...json] : { ...json };
-    return Object.defineProperty(report, 'deepTutorReadStatus', { value: 'unavailable' });
-  });
+  return supported ? filterAvailableScanClients(clientFilter, supported) : clientFilter;
 }
 
 function runCursorAwareTokscale(clientFilter, operation, signal, lifecycleHeld = false) {
@@ -493,6 +483,7 @@ function runTokscale({
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve(emptyResult);
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
+  if (!clientFilter) return Promise.resolve(emptyResult);
   // Asking for the join is what makes the scan resolve and label workspaces, so
   // the Projects opt-out has to be applied here rather than on the way out: a
   // scan that still resolved them and had its answer discarded would keep
@@ -529,8 +520,10 @@ function runTokscale({
     );
   });
   return runCursorAwareTokscale(clientFilter, () => (
-    scanSupportedClients(requested, clientFilter, emptyResult, scan).catch((error) => (
-      retryWithKnownCapabilities(error, requested, command, emptyResult, scan, signal, {
+    scan(clientFilter).catch((error) => (
+      retryWithKnownCapabilities(error, requested, command, emptyResult, (filtered) => (
+        scan(filtered)
+      ), signal, {
         terminationOptions,
         onTerminationUnconfirmed
       })
@@ -605,9 +598,6 @@ async function runTokscaleWindows({ windows, ...input }) {
   if (json?.schemaVersion !== TOKSCALE_WINDOW_SCHEMA_VERSION || !json.windows) {
     throw new Error('tokscale --window output has an unsupported shape');
   }
-  if (json.deepTutorReadStatus) {
-    Object.defineProperty(json.windows, 'deepTutorReadStatus', { value: json.deepTutorReadStatus });
-  }
   return json.windows;
 }
 
@@ -617,17 +607,18 @@ function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationO
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve({ contributions: [] });
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
+  if (!clientFilter) return Promise.resolve({ contributions: [] });
   const runArgs = (filter) => [...(offline || offlinePricing ? ['--offline'] : []), 'graph', ...(day ? ['--since', day, '--until', day] : []), '--bucket-timezone', timeZone, '--client', filter, '--no-spinner'];
   const subprocessOptions = {
     operation: 'tokscale graph',
     terminationOptions,
     onTerminationUnconfirmed
   };
-  const scan = filter => spawnTokscaleJson(runArgs(filter), commandTimeoutMs, command, signal, subprocessOptions);
-  const emptyResult = { contributions: [] };
   return runCursorAwareTokscale(clientFilter, () => (
-    scanSupportedClients(requested, clientFilter, emptyResult, scan).catch((error) => (
-      retryWithKnownCapabilities(error, requested, command, emptyResult, scan, signal, {
+    spawnTokscaleJson(runArgs(clientFilter), commandTimeoutMs, command, signal, subprocessOptions).catch((error) => (
+      retryWithKnownCapabilities(error, requested, command, { contributions: [] }, (filtered) => (
+        spawnTokscaleJson(runArgs(filtered), commandTimeoutMs, command, signal, subprocessOptions)
+      ), signal, {
         terminationOptions,
         onTerminationUnconfirmed
       })
@@ -933,23 +924,10 @@ function historyFromArchiveGraph(graph, { capDays, todayKey, complete }) {
   return history.daily.length || history.monthly.length ? history : null;
 }
 
-// Keep account paths out of the shared daily archive. A missing path must
-// not silently select the last successfully configured database.
-function deepTutorArchiveSource(clients, options) {
-  const selected = String(clients || '').split(',');
-  if (!DEEPTUTOR_CLIENTS.some(id => selected.includes(id))) return undefined;
-  const ledgerPath = deeptutorSourceFingerprint(clients, {
-    env: options.env || options.sessionMetadataDeps?.env, platform: options.platform
-  });
-  return createHash('sha256').update(ledgerPath || 'unconfigured').digest('hex');
-}
-
 // The archive alone, read-only, for a cold start to show until the first graph
 // lands. Capturing is the collector's job: a read here is not an observation.
 function archivedHistory({ timeZone, todayKey, capDays = HISTORY_CAP_DAYS, ...archiveOptions } = {}) {
-  const archive = readDailyHistoryArchive({
-    ...archiveOptions, timeZone, deepTutorSource: deepTutorArchiveSource(normalizeClientsCsv(archiveOptions.clients), archiveOptions)
-  });
+  const archive = readDailyHistoryArchive({ ...archiveOptions, timeZone });
   const graph = graphFromDailyHistoryArchive([], archive, { timeZone, todayKey });
   return historyFromArchiveGraph(graph, { capDays, todayKey, complete: false });
 }
@@ -959,13 +937,12 @@ async function collectHistoryOnce(options) {
   const startedAt = Date.now();
   const attemptedAt = new Date(startedAt).toISOString();
   let failureCode = null;
-  let ledgerDegraded = false;
   const reportStatus = (success) => {
     try {
       options.onHistoryStatus?.({
         attemptedAt,
-        successAt: success && !ledgerDegraded ? new Date().toISOString() : null,
-        failureCode: failureCode || (ledgerDegraded ? 'history-graph-failed' : null),
+        successAt: success ? new Date().toISOString() : null,
+        failureCode,
         durationMs: Math.max(0, Date.now() - startedAt)
       });
     } catch (_) {
@@ -991,17 +968,9 @@ async function collectHistoryOnce(options) {
   const capDays = Number.isFinite(options.capDays) ? options.capDays : HISTORY_CAP_DAYS;
   const todayKey = options.todayKey || localTodayKey();
   const baseline = options.historyBaseline;
-  const deepTutorClients = clients.split(',').filter(client => DEEPTUTOR_CLIENTS.includes(client));
   const scopeGraph = graph => baseline && graph
     ? { ...graph, contributions: graph.contributions.filter(row => row.date === todayKey) }
     : graph;
-  // Keep a collector-local copy of just the ledger rows for installations
-  // without writable history. Never replay these rows into the shared archive.
-  /** @type {DeepTutorHistory | undefined} */
-  const ledgerHistory = options.deepTutorHistory;
-  const deepTutorSource = options.deepTutorSource || deepTutorArchiveSource(clients, options);
-  let ledgerChanged = options.deepTutorSourceChanged === true;
-  let retainedLedger = null;
   if (clients) {
     try {
       const graphJson = await runGraph({
@@ -1012,39 +981,14 @@ async function collectHistoryOnce(options) {
         signal: options.signal
       });
       throwIfAborted(options.signal);
-      if ((baseline || deepTutorClients.length) && !Array.isArray(graphJson?.contributions)) {
-        throw new Error('Tokscale graph is missing contributions');
-      }
-      let scopedGraph = scopeGraph(graphJson);
-      if (deepTutorClients.length && graphJson.deepTutorReadStatus) {
-        // Do not promote a stale partition or block unrelated clients. A
-        // whole-day breakdown no longer describes the filtered client rows.
-        ledgerDegraded = true;
-        if (ledgerHistory?.contributions) retainedLedger = scopeGraph(ledgerHistory);
-        const contributions = scopedGraph.contributions.flatMap(day => {
-          if (!Array.isArray(day?.clients)) return [];
-          const clients = day.clients.filter(row => row && !DEEPTUTOR_CLIENTS.includes(normalizeTokscaleClientName(row.client)));
-          if (clients.length === day.clients.length) return [day];
-          return clients.length ? [{ ...day, clients, tokenComponentSummary: undefined }] : [];
-        });
-        scopedGraph = { ...scopedGraph, contributions };
-      } else if (deepTutorClients.length && ledgerHistory) {
-        retainedLedger = rememberDeepTutorDays(
-          ledgerHistory, scopedGraph.contributions, deepTutorClients, todayKey, Boolean(baseline)
-        );
-      }
+      if (baseline && !Array.isArray(graphJson?.contributions)) throw new Error('Tokscale graph is missing contributions');
+      const scopedGraph = scopeGraph(graphJson);
       rawGraphs.push(scopedGraph);
       liveGraph = parseGraphResult(scopedGraph);
-      if (retainedLedger) {
-        liveGraph.contributions = mergeDailyMaps([
-          { daily: liveGraph.contributions }, { daily: parseGraphResult(retainedLedger).contributions }
-        ]);
-      }
       liveHistory = normalizeHistory(liveGraph, { capDays, todayKey });
     } catch (error) {
       if (options.signal?.aborted) throw abortReason(options.signal);
       failureCode = 'history-graph-failed';
-      if (deepTutorClients.length && ledgerHistory?.contributions) retainedLedger = scopeGraph(ledgerHistory);
       if (typeof options.logger === 'function') options.logger(`tokscale graph failed: ${error.message}`);
     }
   }
@@ -1053,9 +997,8 @@ async function collectHistoryOnce(options) {
     return null;
   }
   if (options.cursorGraph && !failureCode) {
-    const cursorGraph = scopeGraph(options.cursorGraph);
-    rawGraphs.push(cursorGraph);
-    const graphs = [liveGraph, parseGraphResult(cursorGraph)].filter(Boolean);
+    rawGraphs.push(scopeGraph(options.cursorGraph));
+    const graphs = rawGraphs.map(parseGraphResult);
     // Merge uncapped parsed days, then derive lifetime statistics once. Each
     // graph's component summary remains scoped to its own client rows. Cursor
     // events have no activity spans; preserve the native graph's time metrics.
@@ -1083,7 +1026,7 @@ async function collectHistoryOnce(options) {
     const result = localGraph
       ? mergeHistories([history, normalizeHistory(localGraph, { capDays, todayKey })].filter(Boolean), { capDays, todayKey })
       : history;
-    if (!failureCode && !ledgerDegraded && result && graph && options.onHistoryBaseline) {
+    if (!failureCode && result && graph && options.onHistoryBaseline) {
       options.onHistoryBaseline({
         contributions: localGraph
           ? mergeDailyMaps([graph, localGraph].map(item => ({ daily: item.contributions })))
@@ -1091,17 +1034,6 @@ async function collectHistoryOnce(options) {
         timeMetrics: result.summary.timeMetrics
       });
     }
-    return result;
-  };
-  const finishHistory = (history, graph) => {
-    // The previous collector may have removed the final row on disk but
-    // stopped before publishing. A successful empty graph must be replayable.
-    if (!history && !baseline && deepTutorClients.length && (ledgerChanged || (!failureCode && !ledgerDegraded))) {
-      history = normalizeHistory(graph, { capDays, todayKey });
-    }
-    const result = withLocalHistory(history, graph);
-    if (ledgerDegraded && result) result.summary.activeDaysComplete = false;
-    reportStatus(failureCode === null);
     return result;
   };
   if (options.dailyHistoryArchiveEnabled) {
@@ -1117,27 +1049,15 @@ async function collectHistoryOnce(options) {
         todayKey,
         capDays,
         reconcileQoderHistory,
-        deepTutorSource,
-        onDeepTutorSourceChanged() { ledgerChanged = true; },
-        // A baseline scan is already scoped to Today. A promotion on that
-        // day supersedes both client partitions just as a full scan does.
-        reconcileDeepTutorClients: !failureCode && !ledgerDegraded ? deepTutorClients : [],
-        preserveDeepTutor: ledgerDegraded,
-        retainedDeepTutor: retainedLedger || ledgerHistory?.clearedDates?.length ? {
-          graph: retainedLedger || { contributions: [] }, clients: deepTutorClients,
-          clearedDates: ledgerHistory?.clearedDates || []
-        } : null,
-        onDeepTutorCleared() {
-          if (ledgerHistory) rememberDeepTutorClear(ledgerHistory, todayKey);
-        },
-        onReconciledLiveDays: options.onReconciledLiveDays,
+        onQoderLiveDays: options.onQoderLiveDays,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
       const parsed = parseGraphResult(scopeGraph(retainedGraph));
       const history = normalizeHistory(parsed, { capDays, todayKey });
       if (failureCode) history.summary.activeDaysComplete = false;
       const result = history.daily.length || history.monthly.length ? history : null;
-      return finishHistory(result, parsed);
+      reportStatus(failureCode === null);
+      return withLocalHistory(result, parsed);
     } catch (error) {
       failureCode = failureCode || 'daily-history-archive-failed';
       if (liveHistory) liveHistory.summary.activeDaysComplete = false;
@@ -1149,7 +1069,8 @@ async function collectHistoryOnce(options) {
     return withLocalHistory(null);
   }
   const result = liveHistory.daily.length || liveHistory.monthly.length ? liveHistory : null;
-  return finishHistory(result, liveGraph);
+  reportStatus(failureCode === null);
+  return withLocalHistory(result, liveGraph);
 }
 
 function shouldIncludeHistory(nowMs, lastHistoryAtMs, historyIntervalMs, force, enabled = true) {
@@ -1240,16 +1161,6 @@ async function collectUsageOnce(options) {
     cursorReports.set(combined, cursorReport);
     return combined;
   };
-  // Both DeepTutor partitions share a ledger. Keep the most severe read
-  // failure across the period scans and the independent history scan.
-  let deepTutorReadStatus;
-  // In serial mode a missing Month must not invalidate a clean Today.
-  const unavailablePeriods = new Set();
-  let preserveDeepTutor = false;
-  function observeLedgerRead(result) {
-    const status = result?.deepTutorReadStatus;
-    if (status === 'unavailable' || (status === 'stale' && !deepTutorReadStatus)) deepTutorReadStatus = status;
-  }
   const runTokscaleFn = async (input) => {
     const includesCursor = cursorSnapshot && !input.flags.includes('--home')
       && normalizeClientsCsv(input.clients).split(',').includes('cursor');
@@ -1261,8 +1172,6 @@ async function collectUsageOnce(options) {
       : { entries: [] };
     assertCollectionCalendar();
     const period = input.flags.includes('--today') ? 'today' : input.flags.includes('--month') ? 'month' : 'allTime';
-    observeLedgerRead(json);
-    if (json?.deepTutorReadStatus === 'unavailable') unavailablePeriods.add(period);
     return finishScanJson(json, period, includesCursor);
   };
   // A caller that injects the per-range scanner keeps the serial scans unless it
@@ -1290,10 +1199,6 @@ async function collectUsageOnce(options) {
       ? await runTokscaleWindowsScan({ clients: scanClients, windows, antigravityAcpPaths, commandTimeoutMs: allTimeTimeoutMs, signal: options.signal, timeZone: periodWindows.timeZone })
       : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
     if (!reports) return null;
-    observeLedgerRead(reports);
-    if (reports.deepTutorReadStatus === 'unavailable') {
-      for (const key of ['today', 'month', 'allTime']) unavailablePeriods.add(key);
-    }
     assertCollectionCalendar();
     const { periods, days, daysComplete } = readScanWindows(plan, reports, includesCursor ? cursorSnapshot : null);
     const result = {
@@ -1319,11 +1224,6 @@ async function collectUsageOnce(options) {
   const runGraphFn = async (input) => {
     const graph = await runGraphScan({ ...input, antigravityAcpPaths, timeZone: periodWindows.timeZone });
     assertCollectionCalendar();
-    observeLedgerRead(graph);
-    // Graph runs after the period scan and may see a newer SQLite commit.
-    // Even an empty ledger must survive the deferred capture of an older Today.
-    if (Array.isArray(graph?.contributions) && !graph.deepTutorReadStatus
-      && DEEPTUTOR_CLIENTS.some(client => trackedClientSet.has(client))) preserveDeepTutor = true;
     return graph;
   };
   const collectWsl = options.collectWslUsage || collectWslUsageImpl;
@@ -1366,10 +1266,7 @@ async function collectUsageOnce(options) {
     { ...localSessionMetadataDeps, retryMisses, deferT3SessionParents, resolveProjects: projectsEnabled }
   );
   const trackedClientSet = new Set(normalizedClients.split(',').filter(Boolean));
-  const deepTutorSource = options.deepTutorSource || deepTutorArchiveSource(normalizedClients, options);
-  const targetClients = expandLedgerTargets(
-    normalizeClientsCsv(options.targetClients).split(',').filter(client => trackedClientSet.has(client)), trackedClientSet
-  );
+  const targetClients = [...new Set(normalizeClientsCsv(options.targetClients).split(',').filter((client) => trackedClientSet.has(client)))];
   const targetRequested = targetClients.length > 0;
   const targetClientSet = new Set(targetClients);
   const targetClientsCsv = targetClients.join(',');
@@ -1383,34 +1280,15 @@ async function collectUsageOnce(options) {
   let nativePastRanges = null;
   let retainedAntigravityTurns;
   let dailyHistoryLiveDays = options.dailyHistoryLiveDays;
-  let deepTutorSourceChanged = false;
   let todayPartitions = null;
-  let scannedTodayClients = trackedClientSet;
   let scannedAntigravityToday;
   const anchor = options.todayOnlyAnchor;
-  const ledgerIds = new Set(DEEPTUTOR_CLIENTS.filter(id => trackedClientSet.has(id)));
-  const deepTutorRanges = {};
-  const ledgerAnchor = options.deepTutorAnchor || anchor;
-  const sameDayLedger = ledgerAnchor?.dateKey === periodWindows.today.key
-    && (!ledgerAnchor.calendarKey || ledgerAnchor.calendarKey === calendarKey) ? ledgerAnchor : null;
-  const restoreLedgerToday = partitions => {
-    const previous = sameDayLedger?.todayPartitions || sameDayLedger?.restoredDeepTutor;
-    if (!previous) return false;
-    for (const id of ledgerIds) {
-      if (previous[id]) partitions[id] = previous[id];
-    }
-    return true;
-  };
   const anchorUsed = Boolean(
     anchor
     && anchor.dateKey === localTodayKey(collectedAt)
     && (!anchor.calendarKey || anchor.calendarKey === calendarKey)
     && canTargetTodayPartitions(anchor, targetClients)
   );
-  if (anchorUsed && targetRequested && !DEEPTUTOR_CLIENTS.some(client => targetClientSet.has(client))) {
-    observeLedgerRead(anchor);
-    preserveDeepTutor = anchor.preserveDeepTutor === true;
-  }
   // Full-scan rows are native, even when their title matches an old override.
   // Retain their fallback through the progressive metadata passes this tick.
   if (!anchorUsed) localSessionMetadataDeps.scanTitleFallbacks = new WeakMap();
@@ -1484,10 +1362,7 @@ async function collectUsageOnce(options) {
         freshPartitions = bundle.byClient;
         const unattributed = freshPartitions[UNATTRIBUTED_USAGE_CLIENT];
         const attributedClients = Object.keys(freshPartitions).filter((client) => client !== UNATTRIBUTED_USAGE_CLIENT);
-        // A ledger-only scan always reads both partitions in one SQLite
-        // snapshot. An omitted side is empty, including after a promotion.
-        const ledgerOnly = targetClients.every(client => DEEPTUTOR_CLIENTS.includes(client));
-        const missingTargets = targetClients.length > 1 && !ledgerOnly
+        const missingTargets = targetClients.length > 1
           ? targetClients.filter((client) => !Object.prototype.hasOwnProperty.call(freshPartitions, client))
           : [];
         // If every target is missing, a targeted retry would repeat the same
@@ -1517,9 +1392,6 @@ async function collectUsageOnce(options) {
         if (targetRequested && hasUnsafeTargetedResult) {
           // Rebuild all Today partitions when attribution is unsafe or the
           // union omitted usage. Merging a retry into the union could double count.
-          // This scan replaces the partial scan and any inherited ledger warning.
-          deepTutorReadStatus = undefined;
-          preserveDeepTutor = false;
           const fullTodayJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
           throwIfAborted(options.signal);
           freshPartitions = extractScanBundle(fullTodayJson).byClient;
@@ -1530,10 +1402,6 @@ async function collectUsageOnce(options) {
           delete freshPartitions[UNATTRIBUTED_USAGE_CLIENT];
         }
       }
-      // An unavailable reader has no snapshot to replace this anchor.
-      // A successful empty ledger still clears the selected partitions.
-      if (deepTutorReadStatus === 'unavailable') restoreLedgerToday(freshPartitions);
-      if (useTargetedPartitions) scannedTodayClients = targetClientSet;
       todayPartitions = useTargetedPartitions
         ? replaceTodayPartitions(anchor.todayPartitions, freshPartitions, targetClients)
         : completeTodayPartitions(freshPartitions, normalizedClients);
@@ -1553,53 +1421,38 @@ async function collectUsageOnce(options) {
       // pays the same full load.
       const windowed = await runFullWindowsFn(normalizedClients);
       throwIfAborted(options.signal);
-      // Older parsers scan serially. Both paths use the same per-window
-      // recovery and publish only after the relevant snapshot is restored.
-      const readPeriod = async (flags, timeout) => {
-        const json = await runTokscaleFn({ clients: normalizedClients, flags, commandTimeoutMs: timeout, signal: options.signal });
+      if (windowed) {
+        const todayBundle = extractScanBundle(windowed.today);
+        today = todayBundle.period;
+        todayPartitions = todayBundle.byClient;
+        month = extractScanBundle(windowed.month, { partitions: false }).period;
+        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
+        emitProgress({ today, month });
+        allTime = extractScanBundle(windowed.allTime, { partitions: false }).period;
+        if (windowed.daysComplete) {
+          nativeDays = {};
+          for (const [key, json] of Object.entries(windowed.days)) {
+            nativeDays[key] = extractScanBundle(json, { partitions: false }).period;
+          }
+        }
+      } else {
+        // Serial on purpose: concurrent scans triple the peak CPU/IO load, which
+        // is what let the issue #15 self-trigger loop spike tokscale past 500% CPU.
+        const todayJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal);
-        return json;
-      };
-      const todayBundle = extractScanBundle(windowed ? windowed.today : await readPeriod(['--today'], commandTimeoutMs));
-      todayPartitions = todayBundle.byClient;
-      today = unavailablePeriods.has('today') && restoreLedgerToday(todayPartitions)
-        ? mergeTodayPartitions(todayPartitions) : todayBundle.period;
-      if (!windowed) {
+        const todayBundle = extractScanBundle(todayJson);
+        today = todayBundle.period;
+        todayPartitions = todayBundle.byClient;
         if (typeof options.onProgress === 'function') decorateLocalPeriods({ today });
         emitProgress({ today });
-      }
-      // The rolling Today can differ from the full-scan baseline. Save only
-      // the ledger's past share so replacing Today never counts it twice.
-      const ledgerPart = rows => mergePeriods(...[...ledgerIds].map(id => rows[id]).filter(Boolean));
-      const ledgerToday = ledgerIds.size ? ledgerPart(todayPartitions) : null;
-      const fullRange = (key, report) => {
-        if (!ledgerToday) return extractScanBundle(report, { partitions: false }).period;
-        if (unavailablePeriods.has(key)) {
-          const { byClient } = extractScanBundle(report);
-          for (const id of ledgerIds) delete byClient[id];
-          const prior = sameDayLedger?.deepTutorRanges?.[key];
-          if (prior) deepTutorRanges[key] = prior;
-          const retained = prior?.snapshot || (prior?.past ? mergePeriods(prior.past, ledgerToday) : ledgerToday);
-          return mergePeriods(...Object.values(byClient), retained);
-        }
-        const bundle = extractScanBundle(report, { partitions: ledgerIds });
-        // Only windowed reads share a ledger snapshot with Today. A later
-        // serial read may already include new calls from the same day.
-        const snapshot = ledgerPart(bundle.byClient);
-        deepTutorRanges[key] = windowed
-          ? { past: applyPeriodDelta(snapshot, emptyPeriod(), ledgerToday) }
-          : { snapshot };
-        return bundle.period;
-      };
-      month = fullRange('month', windowed ? windowed.month : await readPeriod(['--month'], commandTimeoutMs));
-      if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
-      emitProgress({ today, month });
-      allTime = fullRange('allTime', windowed ? windowed.allTime : await readPeriod(['--since', allTimeSince], allTimeTimeoutMs));
-      if (windowed?.daysComplete) {
-        nativeDays = {};
-        for (const [key, json] of Object.entries(windowed.days)) {
-          nativeDays[key] = extractScanBundle(json, { partitions: false }).period;
-        }
+        const monthJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--month'], commandTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal);
+        month = extractScanBundle(monthJson, { partitions: false }).period;
+        if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
+        emitProgress({ today, month });
+        const allTimeJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--since', allTimeSince], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal);
+        allTime = extractScanBundle(allTimeJson, { partitions: false }).period;
       }
     }
     if (antigravityScanned && trackedClientSet.has('antigravity') && options.onAnchorComputed) {
@@ -1799,23 +1652,6 @@ async function collectUsageOnce(options) {
   allTime = mergeNormalizedPeriods(windowsPeriods.allTime, wslBundle.allTime);
   throwIfAborted(options.signal);
 
-  // Between graph scans a successful Today read can itself confirm an empty
-  // ledger. An unrelated targeted refresh only reuses the old partitions.
-  const scannedLedger = DEEPTUTOR_CLIENTS.filter(client => scannedTodayClients.has(client));
-  const deepTutorPairRead = scannedLedger.length === DEEPTUTOR_CLIENTS.length && !deepTutorReadStatus
-    && !periodHasUsage(todayPartitions?.[UNATTRIBUTED_USAGE_CLIENT])
-    && scannedLedger.every(id => todayPartitions?.[id]);
-  /** @type {import('./providers/deeptutor/history').DeepTutorArchiveOptions['clearDeepTutorClients']} */
-  const clearDeepTutorClients = !options.includeHistory && !options.historyBaseline && !deepTutorReadStatus
-    && scannedLedger.length && !periodHasUsage(todayPartitions?.[UNATTRIBUTED_USAGE_CLIENT])
-    && scannedLedger.every(client => todayPartitions?.[client] && !periodHasUsage(todayPartitions[client]))
-    ? scannedLedger : undefined;
-  if (clearDeepTutorClients && options.deepTutorHistory?.contributions?.some(day => day.date === todayKey)) {
-    // The next graph must still replace the published History after a
-    // period-only tick has cleared the live rows.
-    rememberDeepTutorClear(options.deepTutorHistory, todayKey);
-  }
-
   // The renderer intentionally uses the live today period while a day is in
   // progress. Callers that do not defer capture persist the largest complete
   // live snapshot here; startCollector defers it until after transformUsage so
@@ -1829,11 +1665,6 @@ async function collectUsageOnce(options) {
       const retainedLive = retainLiveDailyHistory(today, {
         ...(options.dailyHistoryArchiveOptions || {}),
         liveDays: dailyHistoryLiveDays,
-        deepTutorSource,
-        onDeepTutorSourceChanged() { deepTutorSourceChanged = true; },
-        preserveDeepTutor: preserveDeepTutor || Boolean(deepTutorReadStatus),
-        clearDeepTutorClients,
-        deepTutorPairRead,
         timeZone: periodWindows.timeZone,
         todayKey: periodWindows.today.key,
         pricingRevision: options.pricingRevision,
@@ -1985,7 +1816,6 @@ async function collectUsageOnce(options) {
   // The request ledger is this source's archive. A second per-session archive
   // would resurrect its contribution after a native rollout takes precedence.
   if (codexLocalView) summary.codexLocalSessionKeys = codexLocalView.sessionKeys;
-  let computedAnchor;
   if (typeof options.onAnchorComputed === 'function') {
     // Reuse the existing catalog-title ledger (historically named t3Titles)
     // for summary overrides too. Provenance never enters published rows.
@@ -2005,11 +1835,10 @@ async function collectUsageOnce(options) {
         if (label) catalogProjects.labels[id] = label;
       }
     }
-    computedAnchor = {
+    options.onAnchorComputed({
       sessionIdentityVersion: sessionIdentitiesComplete ? SESSION_IDENTITY_VERSION : (anchor?.sessionIdentityVersion || 1),
       windowsPeriods,
       todayPartitions,
-      ...(Object.keys(deepTutorRanges).length ? { deepTutorRanges } : {}),
       ...(scannedAntigravityToday ? { scannedAntigravityToday } : {}),
       t3Titles,
       catalogTitleSources,
@@ -2027,7 +1856,7 @@ async function collectUsageOnce(options) {
       ...(summary.nativeSessions ? { nativeSessions: summary.nativeSessions } : {}),
       ...(summary.nativeProjects ? { nativeProjects: summary.nativeProjects } : {}),
       ...(options.dailySessionSyncEnabled === true && nativeDays ? { dailySessionPastDays: nativeDays } : {})
-    };
+    });
   }
   assertCollectionCalendar();
   if (options.historyEnabled === false) {
@@ -2043,9 +1872,6 @@ async function collectUsageOnce(options) {
       codexLocalGraph: codexLocalView?.graph || null,
       codexLocalHistoryReadFailed,
       historyBaseline: options.historyBaseline,
-      deepTutorHistory: options.deepTutorHistory,
-      deepTutorSource,
-      deepTutorSourceChanged,
       historyEnabled: options.historyEnabled,
       commandTimeoutMs: options.historyTimeoutMs,
       capDays: options.historyCapDays,
@@ -2061,7 +1887,7 @@ async function collectUsageOnce(options) {
       env: options.env || options.sessionMetadataDeps?.env,
       platform: options.platform,
       qoderHistoryChanged: options.qoderHistoryChanged,
-      onReconciledLiveDays: options.onReconciledLiveDays,
+      onQoderLiveDays: options.onQoderLiveDays,
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
       onHistoryStatus: options.onHistoryStatus,
@@ -2072,18 +1898,10 @@ async function collectUsageOnce(options) {
     assertCollectionCalendar();
     if (history) summary.history = history;
   }
-  if (computedAnchor) {
-    if (deepTutorReadStatus) computedAnchor.deepTutorReadStatus = deepTutorReadStatus;
-    if (preserveDeepTutor) computedAnchor.preserveDeepTutor = true;
-    if (clearDeepTutorClients) computedAnchor.clearDeepTutorClients = clearDeepTutorClients;
-    if (deepTutorPairRead) computedAnchor.deepTutorPairRead = true;
-    options.onAnchorComputed(computedAnchor);
-  }
   // After history, so `lastActivityDay` can come from the daily buckets this
   // scan already produced rather than from a second source of truth.
   const clientHealth = deriveClientHealth(normalizedClients, allTime, {
     sourceChecks,
-    deepTutorReadStatus,
     wslStatus,
     observedAt: collectedAt,
     lastActivityDays: mergeClientActivityDays(
@@ -2227,15 +2045,13 @@ function deriveClientHealth(clientsCsv, allTimePeriod, options = {}) {
     const detected = checks.filter((check) => check.exists);
     const liveTokens = Number(usageClients[client] || 0);
     const sync = SELF_SYNCED_CLIENTS.has(client) ? throttle.syncStatus(client) : null;
-    const readFailure = DEEPTUTOR_CLIENTS.includes(client) && ['stale', 'unavailable'].includes(options.deepTutorReadStatus)
-      ? options.deepTutorReadStatus : null;
     const entry = {
       source: {
         state: checks.length === 0 ? 'unknown' : (detected.length > 0 ? 'detected' : 'missing'),
         detectedCount: detected.length,
         checkedCount: checks.length
       },
-      collection: { state: readFailure ? 'failed' : (sync ? sync.state : 'direct') },
+      collection: { state: sync ? sync.state : 'direct' },
       data: { liveTokens: liveTokens > 0 ? liveTokens : 0 }
     };
     // Kept even for a healthy self-synced client: "last synced two minutes ago"
@@ -2266,8 +2082,7 @@ function deriveClientHealth(clientsCsv, allTimePeriod, options = {}) {
       if (checks.length > 0 && detected.length === 0) codes.push('source-missing');
       if (sync?.detailCode === 'sync-lock-present') codes.push('sync-lock-present');
       else if (sync?.failureCode) codes.push(sync.failureCode);
-      if (readFailure) codes.push(readFailure === 'stale' ? 'source-read-stale' : 'source-read-unavailable');
-      else if (detected.length > 0 && liveTokens <= 0) codes.push('no-usage-observed');
+      if (detected.length > 0 && liveTokens <= 0) codes.push('no-usage-observed');
       // States a fact, not a cause: a marker without usage can equally mean the
       // tool is installed in that distro and simply unused.
       if (wslDetected.has(client) && !wslWithData.has(client)) codes.push('wsl-detected-no-data');
@@ -2340,16 +2155,6 @@ function periodHasUsage(period) {
   return Number(period.totalTokens || 0) > 0
     || Number(period.costUsd || 0) > 0
     || Object.keys(period.sessions || {}).length > 0;
-}
-
-// A correction can move the same call between the reported and estimated
-// partitions. Replace them from one read without opting in to a new client.
-function expandLedgerTargets(requested, tracked) {
-  const targets = new Set(requested);
-  if (DEEPTUTOR_CLIENTS.some(id => targets.has(id))) {
-    for (const id of DEEPTUTOR_CLIENTS) if (tracked.has(id)) targets.add(id);
-  }
-  return [...targets];
 }
 
 function canTargetTodayPartitions(anchor, targetClients) {
@@ -2511,7 +2316,6 @@ function startCollector(options) {
   let publishedAmpCacheRevision = 0;
   let cursorRestartRead = null;
   const trackedClients = new Set(normalizeClientsCsv(clients).split(',').filter(Boolean));
-  const ledgerClients = DEEPTUTOR_CLIENTS.filter(id => trackedClients.has(id));
   const ampCacheDir = trackedClients.has('amp')
     ? path.join(tokscaleConfigDir(), 'amp-cache', 'threads') : null;
   let publishedAmpCacheMarker = null;
@@ -2558,8 +2362,6 @@ function startCollector(options) {
   let lastHistoryAt = 0;
   let lastTodayHistoryAt = 0;
   let historyBaseline = null;
-  /** @type {DeepTutorHistory} */
-  let deepTutorHistory = {};
   let lastHistoryAttemptAt = 0;
   let lastHistorySuccessAt = 0;
   let lastHistoryFailureCode = null;
@@ -2627,8 +2429,6 @@ function startCollector(options) {
   let scheduledUsageWatch = false;
   let qoderMigrationRevision = 0;
   let publishedQoderMigrationRevision = 0;
-  let deepTutorLedgerRevision = 0;
-  let publishedDeepTutorLedgerRevision = 0;
   // Source events waiting on the shared throttle, and the timer that comes back
   // for them. Built here rather than at module scope because its timer has to
   // die with this collector; the throttle it reads deadlines from is shared, so
@@ -2838,17 +2638,9 @@ function startCollector(options) {
           ...(options.dailySessionSyncEnabled === true && saved.dailySessionPastDays
             && typeof saved.dailySessionPastDays === 'object' && !Array.isArray(saved.dailySessionPastDays)
             ? { dailySessionPastDays: saved.dailySessionPastDays } : {}),
-          // Still rebuild every client on the first tick. These two partitions
-          // can only fill an unavailable read, never enable targeted scans.
-          deepTutorRanges: ledgerClients.length && saved.deepTutorRanges
-            ? Object.fromEntries(['month', 'allTime'].flatMap(key => {
-              const range = saved.deepTutorRanges[key];
-              const field = range?.past ? 'past' : 'snapshot';
-              if (!range?.[field]) return [];
-              return [[key, { [field]: normalizePeriod(range[field], { projectsEnabled: options.projectsEnabled }) }]];
-            })) : undefined,
-          restoredDeepTutor: Object.fromEntries(ledgerClients.filter(id => saved.deepTutorPartitions?.[id])
-            .map(id => [id, normalizePeriod(saved.deepTutorPartitions[id], { projectsEnabled: options.projectsEnabled })])),
+          // Per-client partitions are deliberately rebuilt by the first
+          // anchored all-client tick after restart. Persisted partitions
+          // could be stale for clients that changed while the app was down.
           todayPartitions: null
         };
         // Don't restore a persisted WSL snapshot when WSL scanning is now off —
@@ -2906,11 +2698,6 @@ function startCollector(options) {
         sessionIdentityVersion: anchor.sessionIdentityVersion,
         cursorAutoModelVersion: 1,
         today: anchor.today,
-        // Shared models cannot be split back into exact client components
-        // from the frozen aggregate. Store just the selected ledger rows.
-        deepTutorRanges: anchor.deepTutorRanges,
-        deepTutorPartitions: ledgerClients.length && anchor.todayPartitions
-          ? Object.fromEntries(ledgerClients.map(id => [id, anchor.todayPartitions[id]])) : undefined,
         month: anchor.month,
         allTime: anchor.allTime,
         t3Titles: anchor.t3Titles,
@@ -2975,9 +2762,7 @@ function startCollector(options) {
       && (tickAmpCacheRevision !== publishedAmpCacheRevision || tickAmpCacheMarker !== publishedAmpCacheMarker);
     const tickQoderMigrationRevision = qoderMigrationRevision;
     const qoderHistoryChanged = tickQoderMigrationRevision !== publishedQoderMigrationRevision;
-    const tickDeepTutorLedgerRevision = deepTutorLedgerRevision;
-    const deepTutorHistoryChanged = tickDeepTutorLedgerRevision !== publishedDeepTutorLedgerRevision;
-    if (ampHistoryChanged || qoderHistoryChanged || deepTutorHistoryChanged) {
+    if (ampHistoryChanged || qoderHistoryChanged) {
       // A source import can change older usage. Keep the full scan due until
       // those changes have been published, including after a failed scan.
       tickOptions = { ...tickOptions, todayOnly: false, targetClients: [], forceHistory: true };
@@ -3002,7 +2787,6 @@ function startCollector(options) {
     const pricingChanged = tickPricingRevision !== pricingRevision;
     antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
     const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
-    const tickDeepTutorSource = deepTutorArchiveSource(normalizedClients, sourceOptions);
     const sourcesChanged = tickSourceRevision !== sourceRevision;
     if (pricingChanged || sourcesChanged || timezoneChanged) {
       deferredAnchorWrite = null;
@@ -3011,7 +2795,6 @@ function startCollector(options) {
       wslAnchor = null;
       wslStatusAnchor = null;
       liveDailyHistoryDays = {};
-      deepTutorHistory = {};
       lastFullScanAt = 0;
       lastHistoryAt = 0;
       pricingRevision = tickPricingRevision;
@@ -3023,7 +2806,7 @@ function startCollector(options) {
     const previousDay = anchor?.dateKey || historyBaseline?.dateKey;
     const localDayRolledOver = Boolean(previousDay && previousDay !== todayKey);
     if (localDayRolledOver && historyEnabled) rolloverHistoryPending = true;
-    const requestedTargetClients = expandLedgerTargets(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean), trackedClients);
+    const requestedTargetClients = [...new Set(normalizeClientsCsv(tickOptions.targetClients).split(',').filter(Boolean))];
     const targetAnchorReady = canTargetTodayPartitions(anchor, requestedTargetClients);
     const targeted = tickOptions.todayOnly && anchor?.dateKey === todayKey && targetAnchorReady;
     const coversStartupSync = !targeted || requestedTargetClients.length === 0 || requestedTargetClients.includes('antigravity');
@@ -3040,7 +2823,7 @@ function startCollector(options) {
     const forceHistory = Boolean(tickOptions.forceHistory) || reconcileAntigravityStartup || localDayRolledOver
       || pricingChanged || sourcesChanged || timezoneChanged;
     if (localDayRolledOver || pricingChanged || sourcesChanged || timezoneChanged
-      || ampHistoryChanged || qoderHistoryChanged || deepTutorHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
+      || ampHistoryChanged || qoderHistoryChanged || visibilityRevision !== publishedCodexVisibilityRevision) historyBaseline = null;
     const historyNeedsReconciliation = !historyBaseline || lastHistoryFailureCode
       || collectedAt.getTime() - historyBaseline.reconciledAt >= FULL_HISTORY_INTERVAL_MS;
     // Leave scheduled reconciliation due when a manual refresh has a usable baseline.
@@ -3090,7 +2873,6 @@ function startCollector(options) {
       if (refreshTodayHistory) lastTodayHistoryAt = collectedAt.getTime();
       let captured = null;
       let nextHistoryBaseline = null;
-      const nextDeepTutorHistory = { ...deepTutorHistory };
       let tickLocalView = null;
       let sourceChangeObserved = false;
       const targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
@@ -3135,8 +2917,6 @@ function startCollector(options) {
         includeHistory,
         qoderHistoryChanged,
         historyBaseline: refreshTodayHistory ? baseline : null,
-        deepTutorHistory: nextDeepTutorHistory,
-        deepTutorSource: tickDeepTutorSource,
         onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,
         pricingRevision: tickPricingRevision,
         customPricingActive: Object.keys(readJson(options.pricingPath || customPricingPath({ env: tokscaleEnvWithBlanksDropped(process.env) }), {})?.models || {}).length > 0,
@@ -3145,7 +2925,7 @@ function startCollector(options) {
         // liveDays overlay is passed into any graph scan that happens first.
         deferLiveHistoryCapture: true,
         dailyHistoryLiveDays: liveDailyHistoryDays,
-        onReconciledLiveDays: (days) => { liveDailyHistoryDays = days; },
+        onQoderLiveDays: (days) => { liveDailyHistoryDays = days; },
         onHistoryStatus: includeHistory ? (status) => {
           lastHistoryAttemptAt = Date.parse(status.attemptedAt) || lastHistoryAttemptAt;
           const successAt = Date.parse(status.successAt);
@@ -3175,7 +2955,6 @@ function startCollector(options) {
         cachedAntigravityToday: catalogOnly ? cachedAntigravityToday : undefined,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
-        deepTutorAnchor: anchor,
         watchEvent,
         wslAnchor: anchored ? wslAnchor : null,
         wslStatus: anchored ? wslStatusAnchor : null,
@@ -3290,9 +3069,6 @@ function startCollector(options) {
           month: captured.windowsPeriods.month,
           allTime: captured.windowsPeriods.allTime,
           todayPartitions: captured.todayPartitions,
-          deepTutorRanges: captured.deepTutorRanges,
-          deepTutorReadStatus: captured.deepTutorReadStatus,
-          preserveDeepTutor: captured.preserveDeepTutor,
           t3Titles: captured.t3Titles,
           todayT3Titles: captured.t3Titles,
           catalogTitleSources: captured.catalogTitleSources,
@@ -3339,15 +3115,7 @@ function startCollector(options) {
         }
         // Keep the rolling per-client today partitions fresh for targeted
         // watch ticks. WSL stays independently frozen between interval ticks.
-        const previousPartitions = anchor.todayPartitions || anchor.restoredDeepTutor;
-        const ledgerChanged = captured.todayPartitions && ledgerClients.some(id =>
-          !isDeepStrictEqual(previousPartitions?.[id], captured.todayPartitions[id]));
-        if (captured.todayPartitions) {
-          anchor.todayPartitions = captured.todayPartitions;
-          delete anchor.restoredDeepTutor;
-        }
-        anchor.deepTutorReadStatus = captured.deepTutorReadStatus;
-        anchor.preserveDeepTutor = captured.preserveDeepTutor;
+        if (captured.todayPartitions) anchor.todayPartitions = captured.todayPartitions;
         const titlesChanged = JSON.stringify(anchor.todayT3Titles || anchor.t3Titles || {}) !== JSON.stringify(captured.t3Titles);
         const projectsChanged = JSON.stringify(anchor.catalogProjects || {}) !== JSON.stringify(captured.catalogProjects || {});
         const sourcesChanged = JSON.stringify(anchor.catalogTitleSources || {}) !== JSON.stringify(captured.catalogTitleSources || {});
@@ -3395,7 +3163,7 @@ function startCollector(options) {
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
         }
-        anchorChanged = ledgerChanged || titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
+        anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
           || revokedLinks.length > 0 || changedLinks.length > 0;
       }
       if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) {
@@ -3427,17 +3195,13 @@ function startCollector(options) {
           ? { ...reconciled, dateKey: todayKey, reconciledAt: collectedAt.getTime() }
           : reconciled;
       }
-      deepTutorHistory = nextDeepTutorHistory;
       if (nextHistoryBaseline) lastTodayHistoryAt = collectedAt.getTime();
       if (tickCursorSnapshot) publishedCursorRevision = tickCursorSnapshot.revision;
       if (historyScanSucceeded && !ampImportInProgress) {
         publishedAmpCacheRevision = tickAmpCacheRevision;
         publishedAmpCacheMarker = tickAmpCacheMarker;
       }
-      if (historyScanSucceeded) {
-        publishedQoderMigrationRevision = tickQoderMigrationRevision;
-        if (!captured?.deepTutorReadStatus) publishedDeepTutorLedgerRevision = tickDeepTutorLedgerRevision;
-      }
+      if (historyScanSucceeded) publishedQoderMigrationRevision = tickQoderMigrationRevision;
       publishedCodexVisibilityRevision = visibilityRevision;
       const visibleSummary = transformedSummary && typeof transformedSummary === 'object'
         ? transformedSummary
@@ -3461,10 +3225,6 @@ function startCollector(options) {
           const retainedLive = retainLiveDailyHistory(retainedToday, {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,
-            deepTutorSource: tickDeepTutorSource,
-            preserveDeepTutor: Boolean(captured?.deepTutorReadStatus || captured?.preserveDeepTutor),
-            clearDeepTutorClients: captured?.clearDeepTutorClients,
-            deepTutorPairRead: captured?.deepTutorPairRead,
             timeZone: summary.periodWindows.timeZone,
             todayKey: visibleDateKey,
             pricingRevision: tickPricingRevision,
@@ -3873,8 +3633,6 @@ function startCollector(options) {
     );
     const antigravityMetadataFiles = new Set(antigravityMetadataWatchSources(sourceOptions)
       .flatMap(({ file }) => [file, `${file}-wal`]));
-    const ledger = deeptutorSourceFingerprint(normalizedClients, sourceOptions);
-    const deepTutorDb = ledger && comparablePath(canonicalWatchFilePath(ledger));
     const qoderMigrationFiles = new Set(watchOptions.qoderMigrationSources
       .flatMap(({ file }) => [file, `${file}-wal`].map(comparablePath)));
     const usageDirs = [...new Set(Object.values(rootsByClient).flat())];
@@ -3885,8 +3643,7 @@ function startCollector(options) {
       ...(source.runtimeFile ? { runtimeFile: path.resolve(canonicalWatchPath(source.dir), path.relative(source.dir, source.runtimeFile)) } : {}) }));
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
-    // The DeepTutor matcher captures the ledger filename even when its directory stays the same.
-    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles], deepTutorDb]);
+    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
     if (directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
     const t3ContextStamps = new Map();
@@ -3924,10 +3681,6 @@ function startCollector(options) {
       if (isSelfWatchSqliteSidecarEvent(filePath, rootsByClient, event, emptyWals)) return;
       eventClients ??= clientsForWatchPath(filePath, attributionRootsByClient, attributionIgnores, copilotExporter, unlinkedExporter);
       const eventPath = comparablePath(path.resolve(filePath || '.'));
-      // A same-path ledger commit can promote an estimate on a closed day.
-      if (deepTutorDb && (eventPath === deepTutorDb || eventPath === deepTutorDb + '-wal')) {
-        deepTutorLedgerRevision += 1;
-      }
       if (qoderMigrationFiles.has(eventPath)) {
         // An imported prefix can change the attribution of an old turn.
         qoderMigrationRevision += 1;
@@ -4070,15 +3823,14 @@ function startCollector(options) {
     // is plain interval collection, or it would scan nothing but the hourly
     // reconciliation.
     const activityGated = intervalRequiresActivity && !watchIntervalFallback;
-    const ledgerHistoryChanged = qoderMigrationRevision !== publishedQoderMigrationRevision
-      || deepTutorLedgerRevision !== publishedDeepTutorLedgerRevision;
+    const qoderHistoryChanged = qoderMigrationRevision !== publishedQoderMigrationRevision;
     if (
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
       !antigravitySourceScanDue &&
       antigravityStartupSync !== 'synced' &&
-      !ledgerHistoryChanged &&
+      !qoderHistoryChanged &&
       (ampImport || (ampCacheRevision === publishedAmpCacheRevision && ampCacheMarker() === publishedAmpCacheMarker)) &&
       !intervalActivity.hasActivity()
     ) {
@@ -4089,7 +3841,7 @@ function startCollector(options) {
     // does not drift from reality over a long-running session.
     // lastFullScanAt === 0 means no valid timestamp exists (cold start,
     // unparseable, or future timestamp) — force a full scan immediately.
-    const anchorToday = Boolean(!ledgerHistoryChanged && !fullScanDue && anchor && anchor.dateKey === localTodayKey());
+    const anchorToday = Boolean(!qoderHistoryChanged && !fullScanDue && anchor && anchor.dateKey === localTodayKey());
     // Smart mode carries the clients its watch events named since the last tick
     // and unions the self-synced ones on top regardless. Their tokscale cache
     // dirs are deliberately unwatched to avoid a self-triggering loop, so a sync

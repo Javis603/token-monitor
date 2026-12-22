@@ -12,6 +12,7 @@ const { parseSupportedClients } = require('./tokscaleCapabilities');
 
 const TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS = 10_000;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
+const DEEPTUTOR_UNAVAILABLE_LINE = /\nTOKSCALE_DEEPTUTOR_STATUS=unavailable\r?\n/;
 
 // Repeated targeted Today scans use less CPU time with a smaller Rayon pool.
 /** @param {NodeJS.ProcessEnv} env */
@@ -34,7 +35,7 @@ function liveScanEnvironment(env, platform = process.platform, arch = process.ar
  *   terminationOptions?: Parameters<typeof createSubprocessTermination>[1],
  *   onTerminationUnconfirmed?: (error: Error) => void
  * }} TerminationOptions
- * @typedef {{ code: number | null, stdout: string, stderr: string, deepTutorReadStatus?: 'stale' | 'unavailable' }} Output
+ * @typedef {{ code: number | null, stdout: string, stderr: string, deepTutorUnavailable: boolean }} Output
  */
 
 /**
@@ -58,25 +59,11 @@ function captureTokscale(command, args, options) {
     const errDecoder = new StringDecoder('utf8');
     let stdout = '';
     let stderr = '';
-    // A partial ledger read exits successfully. Only accept the fork's exact
-    // status line, including across pipe chunks and beyond the stderr log cap.
-    const selected = args.includes('--client') ? args[args.indexOf('--client') + 1]?.split(',') : [];
-    const watchLedger = !args.includes('--home') && DEEPTUTOR_CLIENTS.some(id => selected?.includes(id));
-    /** @type {Output['deepTutorReadStatus']} */
-    let deepTutorReadStatus;
-    let pendingLine = '';
-    /** @param {string} text */
-    function drainDiagnostics(text, final = false) {
-      stderr += text.slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
-      if (!watchLedger) return;
-      const lines = (pendingLine + text).split('\n');
-      if (!final) pendingLine = (lines.pop() || '').slice(0, 64);
-      for (const line of lines) {
-        const marker = line.replace(/\r$/, '');
-        if (marker === 'TOKSCALE_DEEPTUTOR_STATUS=unavailable') deepTutorReadStatus = 'unavailable';
-        if (marker === 'TOKSCALE_DEEPTUTOR_STATUS=stale' && !deepTutorReadStatus) deepTutorReadStatus = 'stale';
-      }
-    }
+    const clientFlag = args.indexOf('--client');
+    const checksDeepTutor = clientFlag >= 0 && !args.includes('--home')
+      && args[clientFlag + 1]?.split(',').some(id => DEEPTUTOR_CLIENTS.includes(id));
+    let diagnosticTail = '\n';
+    let deepTutorUnavailable = false;
     let settled = false;
     /** @type {Error | null} */
     let terminalError = null;
@@ -96,13 +83,12 @@ function captureTokscale(command, args, options) {
       settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener('abort', onAbort);
-      drainDiagnostics(errDecoder.end(), true);
       if (error) reject(error);
       else resolve({
         code,
         stdout: stdout + outDecoder.end(),
-        stderr,
-        ...(deepTutorReadStatus ? { deepTutorReadStatus } : {})
+        stderr: stderr + errDecoder.end().slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length),
+        deepTutorUnavailable
       });
     }
 
@@ -122,8 +108,15 @@ function captureTokscale(command, args, options) {
     // Continue draining both pipes after cancellation without retaining more data.
     child.stdout.on('data', chunk => { if (!settled && !terminalError) stdout += outDecoder.write(chunk); });
     child.stderr.on('data', chunk => {
-      if (settled || terminalError || (!watchLedger && stderr.length >= MAX_TOKSCALE_STDERR_LENGTH)) return;
-      drainDiagnostics(errDecoder.write(chunk));
+      if (settled || terminalError || (!checksDeepTutor && stderr.length >= MAX_TOKSCALE_STDERR_LENGTH)) return;
+      const text = errDecoder.write(chunk);
+      stderr += text.slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
+      if (checksDeepTutor && !deepTutorUnavailable) {
+        // Match only the fork's complete marker, even beyond the stderr log cap.
+        const diagnostics = diagnosticTail + text;
+        deepTutorUnavailable = DEEPTUTOR_UNAVAILABLE_LINE.test(diagnostics);
+        diagnosticTail = diagnostics.slice(-64);
+      }
     });
     child.on('error', error => {
       if (!terminalError) finish(error);
@@ -158,16 +151,13 @@ function parseJsonOutput(stdout) {
  * @param {TerminationOptions & { operation?: string, killTree?: boolean, readErrorJson?: boolean }} [options]
  */
 async function spawnTokscaleJson(args, timeoutMs, command, signal, options = {}) {
-  const { code, stdout, stderr, deepTutorReadStatus } = await captureTokscale(command, args, {
+  const { code, stdout, stderr, deepTutorUnavailable } = await captureTokscale(command, args, {
     timeoutMs, signal, operation: options.operation || 'tokscale', killTree: options.killTree,
     terminationOptions: options.terminationOptions, onTerminationUnconfirmed: options.onTerminationUnconfirmed
   });
   if (code === 0) {
-    const json = parseJsonOutput(stdout);
-    if (deepTutorReadStatus && json && typeof json === 'object') {
-      Object.defineProperty(json, 'deepTutorReadStatus', { value: deepTutorReadStatus });
-    }
-    return json;
+    if (deepTutorUnavailable) throw new Error('DeepTutor usage is unavailable and no cached snapshot can be read.');
+    return parseJsonOutput(stdout);
   }
   /** @type {Error & { tokscaleExitCode: number | null, tokscaleStderr: string, tokscaleJson?: unknown }} */
   const error = Object.assign(new Error(`tokscale exited with code ${code}: ${stderr.trim() || stdout.trim()}`), {

@@ -14,8 +14,6 @@
   const DIAGNOSTIC_TONES = {
     'source-missing': 'muted',
     'no-usage-observed': 'muted',
-    'source-read-stale': 'warn',
-    'source-read-unavailable': 'warn',
     'wsl-detected-no-data': 'neutral',
     'sync-failed': 'warn',
     'sync-timeout': 'warn',
@@ -31,8 +29,6 @@
     'sync-exit-error': 'collection',
     'sync-lock-present': 'collection',
     'no-usage-observed': 'data',
-    'source-read-stale': 'collection',
-    'source-read-unavailable': 'collection',
     'wsl-detected-no-data': 'data'
   };
   const QUIET_WHEN_UNAVAILABLE = new Set(['source-missing', 'no-usage-observed']);

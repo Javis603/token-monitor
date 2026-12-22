@@ -12,7 +12,6 @@ const {
   clearDailyHistoryArchive,
   graphFromDailyHistoryArchive,
   normalizeDailyHistoryArchive,
-  readDailyHistoryArchive,
   retainDailyHistory,
   retainLiveDailyHistory
 } = require('../../src/shared/dailyHistoryArchive');
@@ -845,83 +844,6 @@ test('Qoder import reconciliation updates a matching live snapshot and shared mo
   }
 });
 
-test('clearing DeepTutor on two shared models retains healthy client and day components', () => {
-  const todayKey = '2026-07-18';
-  const saved = captureLiveDailyHistory({}, {
-    totalTokens: 26, capabilities: { tokenComponents: true },
-    outputTokens: 6, cacheReadTokens: 3, cacheWriteTokens: 2,
-    clients: { deeptutor: 8, claude: 15, codex: 3 },
-    clientModels: { deeptutor: { a: 4, b: 4 }, claude: { a: 8, b: 7 }, codex: { solo: 3 } },
-    clientOutputs: { deeptutor: 2, claude: 4 },
-    clientCacheReads: { deeptutor: 1, claude: 2 },
-    clientCacheWrites: { deeptutor: 1, claude: 1 },
-    models: { a: 12, b: 11, solo: 3 }, modelOutputs: { a: 3, b: 3 },
-    modelCacheReads: { a: 2, b: 1 }, modelCacheWrites: { a: 1, b: 1 }
-  }, { todayKey });
-  const cleared = captureDailyHistoryArchive(saved, [], { todayKey, reconcileDeepTutorClients: ['deeptutor'] });
-  const reloaded = normalizeDailyHistoryArchive(JSON.parse(JSON.stringify(cleared)));
-  for (const archive of [cleared, reloaded]) {
-    const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey }), todayKey).daily;
-    assert.equal(day.tokens, 18);
-    assert.equal(day.perClient.deeptutor, undefined);
-    for (const scope of [day, day.perClient.claude]) {
-      assert.equal(scope.outputTokens, 4);
-      assert.equal(scope.cacheReadTokens, 2);
-      assert.equal(scope.cacheWriteTokens, 1);
-      assert.equal(scope.unclassifiedTokens, 0);
-    }
-    assert.equal(day.tokenComponentsAvailable, false);
-    assert.equal(day.perModel.a.unclassifiedTokens, 8);
-    assert.equal(day.perModel.b.unclassifiedTokens, 7);
-    assert.equal(day.perModel.solo.unclassifiedTokens, 0);
-    assert.equal(day.perClient.codex.unclassifiedTokens, 0);
-  }
-});
-
-test('a changed DeepTutor source isolates saved graph and live data without losing other clients', () => {
-  for (const timeZone of [undefined, 'Asia/Shanghai']) {
-    const todayKey = '2026-07-18';
-    const previous = '2026-07-17';
-    let stored = {};
-    let switches = 0;
-    const options = {
-      todayKey, timeZone, readJson: () => stored,
-      writeJsonAtomic: (_path, value) => { stored = JSON.parse(JSON.stringify(value)); },
-      onDeepTutorSourceChanged: () => { switches++; }
-    };
-    const first = { ...options, deepTutorSource: 'a'.repeat(64) };
-    const second = { ...options, deepTutorSource: 'b'.repeat(64), preserveDeepTutor: true };
-    retainDailyHistory(graph(previous, [client('deeptutor', 'shared', 10, 1, 1)]), options);
-    retainLiveDailyHistory({
-      totalTokens: 12, clients: { 'deeptutor-estimated': 5, claude: 7 },
-      clientModels: { 'deeptutor-estimated': { shared: 5 }, claude: { shared: 7 } },
-      capabilities: { tokenComponents: true }, outputTokens: 4,
-      clientOutputs: { 'deeptutor-estimated': 1, claude: 3 },
-      models: { shared: 12 }, modelOutputs: { shared: 4 }
-    }, first);
-    assert.equal(switches, 0);
-    const snapshot = JSON.stringify(stored);
-    const preview = readDailyHistoryArchive(second);
-    assert.equal(historyFrom(graphFromDailyHistoryArchive([], preview, { todayKey, timeZone })).daily.length, 1);
-    assert.equal(JSON.stringify(stored), snapshot, 'a preview must not switch the selection on disk');
-    const [healthy] = historyFrom(retainDailyHistory([], second)).daily;
-    assert.equal(healthy.tokens, 7);
-    assert.equal(healthy.perClient.claude.outputTokens, 3);
-    assert.equal(switches, 1);
-    assert.equal(stored.deepTutorSource, second.deepTutorSource);
-    retainDailyHistory(graph(previous, [client('deeptutor', 'shared', 2, 0, 1)]), second);
-    assert.equal(switches, 1);
-    retainLiveDailyHistory({}, first);
-    assert.equal(switches, 2);
-    const restored = historyFrom(retainDailyHistory([], first)).daily;
-    assert.equal(restored.find(day => day.date === previous).perClient.deeptutor.tokens, 10);
-    assert.equal(restored.find(day => day.date === todayKey).perClient['deeptutor-estimated'].outputTokens, 1);
-    const again = historyFrom(retainDailyHistory([], second)).daily;
-    assert.equal(again.find(day => day.date === previous).perClient.deeptutor.tokens, 2);
-    assert.equal(again.find(day => day.date === todayKey).tokens, 7);
-  }
-});
-
 test('retainDailyHistory persists only changes and can serve the archive when a scan is empty', async () => {
   let stored = {};
   let writes = 0;
@@ -1101,7 +1023,7 @@ test('durable reconstruction preserves client-specific reasoning output without 
 test('clearDailyHistoryArchive removes persisted data and accepts a missing file', async () => {
   let calls = 0;
   assert.equal(await clearDailyHistoryArchive(inMemoryArchiveOptions({ unlinkSync: () => { calls += 1; } })), true);
-  assert.equal(calls, 4);
+  assert.equal(calls, 2);
   assert.equal(await clearDailyHistoryArchive(inMemoryArchiveOptions({ unlinkSync: () => {
     const error = new Error('missing');
     error.code = 'ENOENT';
@@ -1512,44 +1434,6 @@ test('calendar archives survive persistence, rebase on concurrent captures and c
   assert.equal(historyFrom(retainDailyHistory([], { ...common, timeZone: 'Asia/Taipei' }), common.todayKey).daily[0].tokens, 550);
 });
 
-test('older collectors cannot discard tagged history when a user rolls back', t => {
-  for (const timeZone of [undefined, 'Asia/Taipei']) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-ledger-archive-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const todayKey = '2026-07-18';
-    const options = { env: { TOKEN_MONITOR_SHARED_DIR: dir }, timeZone, todayKey };
-    const first = { ...options, deepTutorSource: 'a'.repeat(64) };
-    const second = { ...options, deepTutorSource: 'b'.repeat(64) };
-    const name = timeZone ? 'daily-history-calendars' : 'daily-history-archive';
-    const oldFile = path.join(dir, name + '.json');
-    const taggedFile = path.join(dir, name + '-ledgers.json');
-    retainLiveDailyHistory(livePeriod(7), options);
-    const legacy = fs.readFileSync(oldFile, 'utf8');
-    assert.equal(fs.existsSync(taggedFile), false);
-    retainDailyHistory(graph(todayKey, [client('deeptutor', 'test', 8, 0, 1)]), first);
-    retainDailyHistory(graph(todayKey, [client('deeptutor', 'test', 3, 0, 1)]), second);
-    assert.equal(fs.readFileSync(oldFile, 'utf8'), legacy);
-    // A previous release writes only to its own file. A new collector that
-    // is not tracking DeepTutor must still retain both tagged histories.
-    fs.writeFileSync(oldFile, '{}');
-    const otherDay = '2026-07-19';
-    retainLiveDailyHistory(livePeriod(15), { ...options, todayKey: otherDay });
-    for (const [config, expected] of [[first, 8], [second, 3]]) {
-      const archive = readDailyHistoryArchive(config);
-      const scope = timeZone ? archive.calendars[timeZone] : archive;
-      assert.equal(Object.values(scope.days[todayKey].observations).find(row => row.client === 'deeptutor').tokens, expected);
-      assert.equal(Object.values(scope.liveDays[todayKey].observations).find(row => row.client === 'claude').tokens, 7);
-      assert.equal(Object.values(scope.liveDays[otherDay].observations)[0].tokens, 15);
-    }
-    assert.equal(fs.existsSync(taggedFile), true);
-    fs.writeFileSync(taggedFile, '{');
-    assert.throws(() => retainDailyHistory([], first), /Could not parse JSON/);
-    assert.equal(clearDailyHistoryArchive(options), true);
-    assert.equal(fs.existsSync(oldFile), false);
-    assert.equal(fs.existsSync(taggedFile), false);
-  }
-});
-
 test('calendar-aware persistence never overwrites the legacy archive file', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-calendar-archive-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -1658,125 +1542,4 @@ test('native Vibe completions retain disjoint reasoning in sessions and daily hi
     assert.equal(Object.values(archive.days[date].observations)[0].tokens, 1400);
     assert.equal(historyFrom(raw, dates[1]).daily.find(day => day.date === date).tokens, 1400);
   }
-});
-
-test('a degraded graph replaces older ledger identities with retained live rows while refreshing healthy clients', () => {
-  const todayKey = '2026-07-18';
-  const options = { todayKey, preserveDeepTutor: true };
-  for (const liveTokens of [30, 6, 0]) {
-    let saved = captureDailyHistoryArchive({}, graph(todayKey, [
-      client('deeptutor-estimated', 'old', 10, 0, 1)
-    ]), { todayKey });
-    const period = {
-      totalTokens: 25 + liveTokens, clients: { claude: 25, deeptutor: liveTokens },
-      clientModels: { claude: { shared: 25 }, deeptutor: { shared: liveTokens } },
-      models: { shared: 25 + liveTokens }
-    };
-    saved = captureLiveDailyHistory(saved, period, { todayKey, deepTutorPairRead: liveTokens > 0 });
-    for (const fresh of [26, 28]) {
-      saved = captureDailyHistoryArchive(saved, graph(todayKey, [client('claude', 'shared', fresh, 0, 1)]), options);
-      const [day] = historyFrom(graphFromDailyHistoryArchive([], saved, options)).daily;
-      assert.equal(day.tokens, fresh + (liveTokens || 10));
-      assert.equal(day.perClient.claude.tokens, fresh);
-      assert.equal(day.perClient.deeptutor?.tokens || 0, liveTokens);
-      assert.equal(day.perClient['deeptutor-estimated']?.tokens || 0, liveTokens ? 0 : 10);
-    }
-  }
-});
-
-test('a single-partition live read preserves the unobserved ledger and its components', () => {
-  const todayKey = '2026-07-18';
-  for (const [live, other] of [['deeptutor', 'deeptutor-estimated'], ['deeptutor-estimated', 'deeptutor']]) {
-    const kept = client(other, 'old', 7, 0, 1);
-    kept.tokens.output = 3;
-    let saved = captureDailyHistoryArchive({}, graph(todayKey, [kept, client(live, 'superseded', 6, 0, 1)]), { todayKey });
-    saved = captureLiveDailyHistory(saved, {
-      totalTokens: 30, clients: { [live]: 30 }, clientModels: { [live]: { shared: 30 } },
-      models: { shared: 30 }, clientOutputs: { [live]: 4 }, outputTokens: 4, modelOutputs: { shared: 4 },
-      capabilities: { tokenComponents: true }
-    }, { todayKey });
-    for (const fresh of [26, 28]) {
-      saved = captureDailyHistoryArchive(saved, graph(todayKey, [client('claude', 'shared', fresh, 0, 1)]),
-        { todayKey, preserveDeepTutor: true });
-      const [day] = historyFrom(graphFromDailyHistoryArchive([], saved, { todayKey })).daily;
-      assert.equal(day.tokens, fresh + 40);
-      assert.equal(day.perClient[other].tokens, 10);
-      assert.equal(day.perClient[other].outputTokens, 3);
-      assert.equal(day.perClient[live].tokens, 30);
-      assert.equal(day.perClient[live].outputTokens, 4);
-      assert.equal(day.outputTokens, 7);
-    }
-  }
-});
-
-test('a DeepTutor source round trip keeps client totals when two models have ambiguous splits', () => {
-  let stored = {};
-  const options = {
-    todayKey: '2026-07-18', timeZone: 'Asia/Shanghai',
-    readJson: () => stored,
-    writeJsonAtomic: (_path, value) => { stored = JSON.parse(JSON.stringify(value)); }
-  };
-  const first = { ...options, deepTutorSource: 'a'.repeat(64) };
-  const second = { ...options, deepTutorSource: 'b'.repeat(64), preserveDeepTutor: true };
-  retainLiveDailyHistory({
-    totalTokens: 23, capabilities: { tokenComponents: true },
-    outputTokens: 6, cacheReadTokens: 3, cacheWriteTokens: 2,
-    clients: { deeptutor: 8, claude: 15 },
-    clientModels: { deeptutor: { a: 4, b: 4 }, claude: { a: 8, b: 7 } },
-    clientOutputs: { deeptutor: 2, claude: 4 },
-    clientCacheReads: { deeptutor: 1, claude: 2 },
-    clientCacheWrites: { deeptutor: 1, claude: 1 },
-    models: { a: 12, b: 11 }, modelOutputs: { a: 3, b: 3 },
-    modelCacheReads: { a: 2, b: 1 }, modelCacheWrites: { a: 1, b: 1 }
-  }, first);
-  for (let i = 0; i < 2; i++) {
-    const [other] = historyFrom(retainDailyHistory([], second)).daily;
-    assert.equal(other.tokens, 15);
-    assert.equal(other.outputTokens, 4);
-    assert.equal(other.perClient.deeptutor, undefined);
-    const [day] = historyFrom(retainDailyHistory([], { ...first, preserveDeepTutor: true })).daily;
-    const ledger = day.perClient.deeptutor;
-    assert.equal(ledger.tokens, 8);
-    assert.equal(ledger.outputTokens, 2);
-    assert.equal(ledger.cacheReadTokens, 1);
-    assert.equal(ledger.cacheWriteTokens, 1);
-    assert.equal(day.perClient.claude.outputTokens, 4);
-    assert.equal(day.outputTokens, 6);
-    assert.equal(day.cacheReadTokens, 3);
-    assert.equal(day.cacheWriteTokens, 2);
-    assert.equal(day.unclassifiedTokens, 0);
-    assert.equal(day.tokenComponentsAvailable, false);
-    assert.equal(day.perModel.a.unclassifiedTokens, 12);
-    assert.equal(day.perModel.b.unclassifiedTokens, 11);
-  }
-
-  // Subsequent successful reads of another client must not erase the
-  // restored client totals while the ledger is still unavailable.
-  const recovered = { ...first, preserveDeepTutor: true };
-  const initial = structuredClone(stored);
-  for (const output of [5, 9]) {
-    const healthy = client('claude', 'a', 17, 0, 1);
-    healthy.tokens.output = output;
-    healthy.tokens.cacheRead = 2;
-    healthy.tokens.cacheWrite = 1;
-    const [rebuilt] = historyFrom(retainDailyHistory(graph(options.todayKey, [healthy]), recovered)).daily;
-    assert.equal(rebuilt.tokens, 28 + output);
-    assert.equal(rebuilt.perClient.deeptutor.outputTokens, 2);
-    assert.equal(rebuilt.perClient.deeptutor.cacheReadTokens, 1);
-    assert.equal(rebuilt.perClient.deeptutor.cacheWriteTokens, 1);
-    assert.equal(rebuilt.perClient.claude.outputTokens, output);
-    assert.equal(rebuilt.outputTokens, output + 2);
-    assert.equal(rebuilt.cacheReadTokens, 3);
-    assert.equal(rebuilt.cacheWriteTokens, 2);
-    assert.equal(rebuilt.perModel.a.unclassifiedTokens, 4);
-    assert.equal(rebuilt.perModel.b.unclassifiedTokens, 4);
-  }
-
-  stored = initial;
-  retainLiveDailyHistory(livePeriod(25), recovered);
-  const [updated] = historyFrom(retainDailyHistory([], recovered)).daily;
-  assert.equal(updated.tokens, 33);
-  assert.equal(updated.perClient.deeptutor.outputTokens, 2);
-  assert.equal(updated.perClient.deeptutor.cacheReadTokens, 1);
-  assert.equal(updated.perClient.deeptutor.cacheWriteTokens, 1);
 });
