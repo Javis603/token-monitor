@@ -267,7 +267,7 @@ test('main applies zoom changes and previews to an open Dashboard window', () =>
   const previewStart = main.indexOf("ipcMain.handle('appearance:preview'", settingsStart);
   assert.ok(settingsStart >= 0 && previewStart > settingsStart);
   const settingsUpdate = main.slice(settingsStart, previewStart);
-  assert.match(settingsUpdate, /catch \(error\) \{[\s\S]*?if \(patch\?\.zoomFactor !== undefined\) \{\s*previewZoomFactor = null;\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);\s*\}\s*throw error;/);
+  assert.match(settingsUpdate, /try \{\s*applySettingsPatch\(patch, \(refresh\) => \{ dotsVisibilityApplied = refresh; \}\);\s*\} catch \(error\) \{\s*if \(patch\?\.zoomFactor !== undefined\) \{\s*previewZoomFactor = null;\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);\s*\}\s*throw error;\s*\}/);
   assert.match(settingsUpdate, /if \(patch\.zoomFactor !== undefined\) \{\s*previewZoomFactor = null;\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);/);
   const previewEnd = main.indexOf("ipcMain.on('window:viewState'", previewStart);
   assert.ok(previewEnd > previewStart);

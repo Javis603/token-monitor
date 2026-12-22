@@ -247,15 +247,41 @@ test('Dashboard applies the text scale variable to its fixed-pixel typography', 
   assert.match(dashboardStyles, /\.dash-skyline-reset-btn\s*\{[^}]*font-size:\s*11px;/);
   assert.match(dashboardStyles, /\.dash-velocity-swap\s*\{[^}]*font-size:\s*11px;/);
   assert.match(dashboardStyles, /#dashPluginMore\s*\{[^}]*font-size:\s*11px;/);
+  const hasUnscaledPx = (expr) => /\d(?:\.\d+)?px\b/i.test(expr) && !/\bvar\(\s*--ui-text-scale\s*[,)]/.test(expr);
+  const shorthandFontSize = (value) => {
+    const tokens = [];
+    let depth = 0;
+    let quote = '';
+    let token = '';
+    for (let i = 0; i < value.length; i += 1) {
+      const ch = value[i];
+      if (quote) {
+        token += ch;
+        if (ch === '\\' && i + 1 < value.length) { token += value[++i]; continue; }
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; token += ch; continue; }
+      if (ch === '(') { depth += 1; token += ch; continue; }
+      if (ch === ')') { depth = Math.max(0, depth - 1); token += ch; continue; }
+      if (depth === 0 && (ch === '/' || /\s/.test(ch))) {
+        if (token) { tokens.push(token); token = ''; }
+        if (ch === '/') break;
+        continue;
+      }
+      token += ch;
+    }
+    if (token) tokens.push(token);
+    return tokens.find((part) => /^(?:calc|clamp|min|max|var)\(/i.test(part) || /\d(?:\.\d+)?[a-z%]+$/i.test(part)) || '';
+  };
   const unscaledDeclarations = (css) => {
     const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
     const found = [];
     for (const match of stripped.matchAll(/(?:^|[;{\s])(font(?:-size)?)\s*:\s*([^;}]+)/gi)) {
       const prop = match[1].toLowerCase();
       const value = match[2].replace(/\s+/g, ' ').trim();
-      if (/\d(?:\.\d+)?px\b/i.test(value) && !/\bvar\(--ui-text-scale\b/.test(value)) {
-        found.push(`${prop}: ${value}`);
-      }
+      const sizeExpr = prop === 'font' ? shorthandFontSize(value) : value;
+      if (hasUnscaledPx(sizeExpr)) found.push(`${prop}: ${value}`);
     }
     return found.sort();
   };
@@ -268,8 +294,20 @@ test('Dashboard applies the text scale variable to its fixed-pixel typography', 
     'font-size: clamp(30px, 3.6vw, 46px)'
   ]);
   assert.deepEqual(
-    unscaledDeclarations('.a { font-size: calc(11px); font-size: clamp(11px, 1vw, 14px); font: 11px sans-serif }'),
-    ['font-size: calc(11px)', 'font-size: clamp(11px, 1vw, 14px)', 'font: 11px sans-serif']
+    unscaledDeclarations(
+      '.a { font-size: calc(11px); font-size: clamp(11px, 1vw, 14px); font-size: calc(11px * var(--ui-text-scale-other, 1)); ' +
+      'font: 11px sans-serif; font: 11px/var(--ui-text-scale) sans-serif; ' +
+      'font: bold calc(12px / 2)/var(--ui-text-scale) sans-serif; ' +
+      'font: calc(12px * var(--ui-text-scale, 1))/1.4 sans-serif }'
+    ),
+    [
+      'font-size: calc(11px * var(--ui-text-scale-other, 1))',
+      'font-size: calc(11px)',
+      'font-size: clamp(11px, 1vw, 14px)',
+      'font: 11px sans-serif',
+      'font: 11px/var(--ui-text-scale) sans-serif',
+      'font: bold calc(12px / 2)/var(--ui-text-scale) sans-serif'
+    ]
   );
 });
 

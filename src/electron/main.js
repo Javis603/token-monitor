@@ -7719,7 +7719,16 @@ app.whenReady().then(() => {
     if (sharedEdit && settingsIdentity !== contentRuntime.status().identity) throw new Error('hub_changed');
     assertPluginSkinRequest(event, patch);
     let dotsVisibilityApplied = Promise.resolve();
-    applySettingsPatch(patch, (refresh) => { dotsVisibilityApplied = refresh; });
+    try {
+      applySettingsPatch(patch, (refresh) => { dotsVisibilityApplied = refresh; });
+    } catch (error) {
+      if (patch?.zoomFactor !== undefined) {
+        previewZoomFactor = null;
+        applyZoomFactor();
+        applyZoomFactor(dashboardWindow);
+      }
+      throw error;
+    }
     await latestUsageHost?.transformSettingsApplied?.();
     await dotsVisibilityApplied;
     await finishPluginChange?.();
@@ -7919,11 +7928,6 @@ app.whenReady().then(() => {
       // Keep any OFF/cleanup journal already committed by the preflight.
       settings = { ...previousSettingsState,
         syncContentState: normalizeSyncContentState(persistedSettingsSnapshot?.syncContentState || settings.syncContentState) };
-      if (patch?.zoomFactor !== undefined) {
-        previewZoomFactor = null;
-        applyZoomFactor();
-        applyZoomFactor(dashboardWindow);
-      }
       throw error;
     }
     const windowChange = queueWindowChange(previousRuntimeSettings);
