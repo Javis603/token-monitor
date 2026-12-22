@@ -39,6 +39,7 @@ const { shapeRectsFromPolygons } = require('./mask');
 const { createSpendTooltip } = require('./spendTooltip');
 const { historyRowKey } = require('../limits/historyIdentity');
 const { normalizeWindowsDockBackdropMode } = require('../windowsBackdropMode');
+const { setWindowsWindowCloaked } = require('../windowsChrome');
 const { normalizeEdgeDockBackdropMode } = require('../macBackdropMode');
 const { bubbleCommands, peekCommands, railCommands, refreshCommands, toPolygons, toSvgPath } = require('../renderer/edgeDock/shapes');
 
@@ -254,6 +255,7 @@ function createDisplayDock(deps, fixedDisplay) {
     liquidGlass = () => null,
     createGlass,
     windowsBackdrop,
+    setWindowCloaked = setWindowsWindowCloaked,
     prefersReducedMotion = () => false,
     cardSpring = CARD_SPRING,
     onPlacementChange,
@@ -293,6 +295,7 @@ function createDisplayDock(deps, fixedDisplay) {
   // the bounds the layout wants while a surface is parked.
   const parked = { rail: false, bubble: false };
   const placed = { rail: null, bubble: null };
+  const cloakedBubbles = new WeakSet();
   const backdrops = new Map();
   const backdropShapes = new WeakMap();
   const intent = createEdgeDockIntent();
@@ -567,9 +570,22 @@ function createDisplayDock(deps, fixedDisplay) {
   // Surfaces are shown once and then only faded and made click-through, never
   // hidden. A hidden window keeps its last frame and presents it for a moment
   // when shown again, which read as a flash of stale content on every reveal.
+  // The Windows detail card is instead cloaked once its fade reaches zero: the
+  // compositor keeps painting it, but capture pickers that honour cloaking no
+  // longer see the transparent work-area-height host as a selectable window.
   function setVisible(surface, visible, duration) {
     const win = windows[surface];
     if (!alive(win)) return;
+    if (platform === 'win32' && surface === 'bubble' && visible && cloakedBubbles.has(win)
+      && !setWindowCloaked(win, false)) {
+      // A failed uncloak must not fade an invisible window up. Fall back to the
+      // old hidden-window path and retain the cloak marker for a later retry.
+      setOpacity(win, 0);
+      win.hide?.();
+      visibleTargets[surface] = false;
+      setSurfaceHidden(surface, true);
+      return false;
+    }
     const revealing = visible && !visibleTargets[surface];
     visibleTargets[surface] = visible;
     onWebSurfaceChanged();
@@ -592,14 +608,26 @@ function createDisplayDock(deps, fixedDisplay) {
         windows.peek?.moveTop?.();
       }
       if (visible) {
+        if (platform === 'win32' && surface === 'bubble' && cloakedBubbles.has(win)) cloakedBubbles.delete(win);
         unpark(surface);
         setSurfaceHidden(surface, false);
       }
     }, afterFade: visible ? undefined : () => {
       park(surface);
       if (!visibleTargets[surface]) setSurfaceHidden(surface, true);
+      if (platform === 'win32' && surface === 'bubble' && !visibleTargets[surface]
+        && win === windows.bubble && alive(win) && !cloakedBubbles.has(win)
+        && setWindowCloaked(win, true)) cloakedBubbles.add(win);
+      else if (platform === 'win32' && surface === 'bubble' && !visibleTargets[surface]
+        && win === windows.bubble && alive(win) && !cloakedBubbles.has(win)) {
+        // DWM may be unavailable on older or degraded hosts. Hide only this
+        // fallback path so a failed cloak never leaves a selectable host.
+        setOpacity(win, 0);
+        win.hide?.();
+      }
     } });
     if (platform === 'win32') reorderBackdrops();
+    return true;
   }
 
   function parks(surface) {
@@ -1848,8 +1876,7 @@ function createDisplayDock(deps, fixedDisplay) {
       if (surfaceFor(event.sender) !== 'bubble' || bubbleVisible || !railVisible || bubbleCell === null
         || payload?.reveal !== bubbleReveal || payload.cellId !== cells[bubbleCell]?.id
         || bubblePlaced?.cellId !== payload.cellId) return;
-      bubbleVisible = true;
-      setVisible('bubble', true, FADE_IN_MS);
+      if (setVisible('bubble', true, FADE_IN_MS) !== false) bubbleVisible = true;
     });
     ipc.on('edgeDock:peekPainted', (event, payload) => {
       if (surfaceFor(event.sender) !== 'peek' || !peekPaintPending

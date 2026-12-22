@@ -51,6 +51,7 @@ class FakeBrowserWindow extends EventEmitter {
     this.opacity = 1;
     this.opacityChanges = [];
     this.visible = false;
+    this.hideCalls = 0;
     this.destroyed = false;
     this.shapeCalls = [];
     this.backgroundMaterials = [];
@@ -81,6 +82,7 @@ class FakeBrowserWindow extends EventEmitter {
   setBackgroundColor(value) { this.backgroundColor = value; }
   setIgnoreMouseEvents(value, options) { this.ignoreMouse = value; this.forwardMouse = value === true && options?.forward === true; }
   showInactive() { this.visible = true; this.zOrderCalls.push('showInactive'); this.orderFront(); }
+  hide() { this.visible = false; this.hideCalls += 1; this.zOrderCalls.push('hide'); }
   moveTop() { this.zOrderCalls.push('moveTop'); this.orderFront(); }
   orderFront() {
     FakeBrowserWindow.zOrder = FakeBrowserWindow.zOrder.filter((win) => win !== this);
@@ -206,6 +208,10 @@ function createFixture(options = {}) {
     liquidGlass: () => (typeof options.liquidGlass === 'function' ? options.liquidGlass() : options.liquidGlass || null),
     createGlass: options.createGlass,
     windowsBackdrop: options.windowsBackdrop,
+    setWindowCloaked: options.setWindowCloaked || ((win, cloaked) => {
+      win.cloaked = cloaked;
+      return true;
+    }),
     canRefreshLimits: options.canRefreshLimits,
     onRefreshLimits: options.onRefreshLimits,
     onRefreshLimitAccount: options.onRefreshLimitAccount,
@@ -3754,11 +3760,48 @@ test('reopening a dismissed card starts a new reveal without moving from the old
   fixture.ipcMain.emit('edgeDock:dismiss', { sender: card.webContents });
   advance(200);
   assert.equal(card.opacity, 0);
+  assert.equal(card.visible, true, 'the closed Windows card stays composed instead of being hidden');
+  assert.equal(card.cloaked, true, 'the closed Windows card is cloaked from window pickers');
   const oldBounds = paintedCardBounds(card);
-  assert.notEqual(open(2, 'cursor', 300), first, 'a transparent native window is still a new opening');
+  const reopenedReveal = open(2, 'cursor', 300);
+  assert.notEqual(reopenedReveal, first, 'a cloaked native window is still a new opening');
+  assert.equal(card.visible, true, 'the painted reopen never hides the native window');
+  assert.equal(card.cloaked, false, 'the painted reopen uncloaks the window');
   const reopened = paintedCardBounds(card);
   assert.notEqual(reopened.y, oldBounds.y);
   assert.equal(reopened.height, 300, 'new geometry is placed directly before fading in');
+});
+
+test('Windows hides a dismissed card when DWM cloaking is unavailable', (t) => {
+  const fixture = createFixture({ setWindowCloaked: (_win, cloaked) => cloaked === false });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'claude', height: 220 });
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: card.webContents });
+  assert.equal(card.visible, false, 'the failed cloak uses the hidden-window fallback');
+  assert.equal(card.opacity, 0, 'the failed cloak leaves the fallback hidden');
+  assert.ok(card.hideCalls >= 1, 'the failed cloak uses the hidden-window fallback');
+});
+
+test('Windows does not fade a card in when uncloaking fails', (t) => {
+  let uncloakAttempts = 0;
+  const fixture = createFixture({ setWindowCloaked: (win, cloaked) => {
+    if (cloaked) win.cloaked = true;
+    return cloaked || uncloakAttempts++ === 0;
+  } });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 0 });
+  fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'claude', height: 220 });
+  fixture.ipcMain.emit('edgeDock:dismiss', { sender: card.webContents });
+  assert.equal(card.cloaked, true);
+  assert.equal(card.hideCalls, 0);
+  fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 1 });
+  fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: card.webContents }, { cellId: 'codex', height: 240 });
+  assert.equal(card.visible, false, 'the failed uncloak uses the hidden-window fallback');
+  assert.equal(card.opacity, 0, 'the failed uncloak never fades the cloaked window in');
+  assert.equal(card.hideCalls, 1);
 });
 
 test('an opening card stays transparent until the page reports its placed reading painted', (t) => {
