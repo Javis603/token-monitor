@@ -13775,10 +13775,7 @@ function restoreSettingsListFocus(focusedId) {
     || (focusedId.endsWith('-trigger') ? document.getElementById(focusedId.slice(0, -'-trigger'.length)) : null);
   const group = target?.closest('.settings-list-group');
   const toggle = group?.inert ? document.getElementById(`${group.id}Toggle`) : null;
-  const control = target?.hidden && target.matches('.settings-reset-button')
-    ? settingResetControl(target.closest('.settings-item'))
-    : target;
-  (toggle || control)?.focus({ preventScroll: true });
+  (toggle || target)?.focus({ preventScroll: true });
   // The toggle can sit below the fold of a long list. Reveal it after the
   // repaint's scroll preservation, by id since a later repaint may replace it,
   // and as an interaction so a pending restore does not scroll it away again.
@@ -14971,8 +14968,7 @@ function limitProviderSettingsList(providerId, settings, reusableInputs = null) 
     // not part of the title cell, so the switch stays on the title's line and
     // the note wraps full-width underneath instead of squeezing it onto its own
     // row.
-    const canReset = setting.key === 'workbuddyQuotaTotalEnabled';
-    const item = document.createElement(canReset ? 'div' : 'label');
+    const item = document.createElement('label');
     item.className = 'checkbox-label settings-item';
     const copy = document.createElement('span');
     copy.className = 'settings-item-text';
@@ -15005,14 +15001,6 @@ function limitProviderSettingsList(providerId, settings, reusableInputs = null) 
     desc.className = 'settings-note settings-item-desc';
     desc.textContent = t(setting.descKey);
     item.append(copy, input, desc);
-    if (canReset) {
-      desc.id = 'workbuddyQuotaTotalNote';
-      input.setAttribute('aria-describedby', desc.id);
-      input.setAttribute('aria-label', title.textContent);
-      addRenderedSettingReset(item, copy, title, setting.key);
-      const reset = copy.querySelector('.settings-reset-button');
-      if (reset) reset.id = 'resetWorkbuddyQuotaTotalButton';
-    }
     list.append(item);
   }
   return list;

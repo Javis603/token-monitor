@@ -913,7 +913,8 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   align-items: center;
   gap: 2px;
 }
-.settings-panel :is([data-reset-setting], [data-inspector-reset]) > label.settings-item-title { color: var(--text); }
+.settings-panel :is([data-reset-setting], [data-inspector-reset]) > label.settings-item-title,
+.settings-panel label.settings-item-title.is-prominent { color: var(--text); }
 .settings-panel .settings-reset-button {
   display: grid;
   place-items: center;
