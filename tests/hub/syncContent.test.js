@@ -122,6 +122,30 @@ test('loopback Node Hub preserves CLI account identity for quota history without
 });
 
 for (const runtime of ['Node', 'Worker']) {
+  test(`${runtime}: synced Antigravity uses the official plan with newer CLI quota`, async t => {
+    const client = await fixture(t, runtime);
+    const accountKey = require('../../src/shared/providers/antigravity/oauth').accountKey('a@example.test');
+    const value = { antigravity: { labels: {}, order: [], planLabels: { [accountKey]: 'Ultra' } } };
+    assert.equal((await client.send('/api/sync/settings/limitAccountPresentation', 'PUT', { baseRevision: 0, value })).status, 200);
+    const now = Date.now();
+    for (const source of ['cli', 'oauth']) {
+      const cli = source === 'cli';
+      const reading = { provider: 'antigravity', source, accountKey, accountEmail: 'a@example.test', status: 'ok',
+        accountLabel: cli ? '' : 'Pro', updatedAt: new Date(now - (cli ? 0 : 10000)).toISOString(),
+        windows: [{ kind: 'weekly', usedPercent: cli ? 25 : 75 }] };
+      const payload = { deviceId: source, limitsOnly: true, limits: { providers: [reading] } };
+      assert.equal((await client.send('/api/ingest', 'POST', payload)).status, 200);
+    }
+    const stats = await (await client.send('/api/stats')).json();
+    const [row] = stats.limits.providers;
+    assert.equal(stats.limits.providers.length, 1);
+    assert.equal(row.source, 'cli');
+    assert.equal(row.windows[0].usedPercent, 25);
+    assert.equal(row.accountLabel, 'Pro');
+    assert.equal(row.planLabel, '');
+    assert.equal(stats.devices.find(device => device.deviceId === 'cli').limits.providers[0].planLabel, 'Ultra');
+  });
+
   test(`${runtime}: shared account presentation fills the existing planLabel field without another ingest`, async (t) => {
     const client = await fixture(t, runtime);
     const endpoint = '/api/sync/settings/limitAccountPresentation';

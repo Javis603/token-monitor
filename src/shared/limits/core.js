@@ -4,6 +4,7 @@ const { normalizeLimitProductId } = require('./products');
 const { staleAfterMsForSyncUpload } = require('../syncUploadInterval');
 const { LIMIT_PROVIDER_CATALOG, LIMIT_PROVIDER_IDS, VALID_LIMIT_WINDOW_METRICS, supportsManualPlanLabel } = require('./providers');
 const { providerPolicies } = require('./providerPolicies');
+const { withAccountPlan: withAntigravityPlan } = require('../providers/antigravity/corePolicy');
 const { mergeCodexTransientWindows } = require('../providers/codex/corePolicy').createRetentionPolicy({ normalizeLimitsSummary, timestampMs });
 const { openCodeWindowKey, groupOpenCodeCandidates, mergeOpenCodeProviderComponents } = require('../providers/opencode/corePolicy').createComponentPolicy({
   normalizeLimitWindow, normalizeAccountKeyAliases, statusRank, timestampMs, providerWindowRank, windowOrder: ['session', 'daily', 'weekly', 'billing']
@@ -747,8 +748,9 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
   }
 
   for (const [key, candidates] of candidatesByKey) {
-    byKey.set(key, candidates.reduce((current, candidate) =>
-      pickBetterProvider(current, candidate, multiAccountProviders.has(candidate.provider)), null));
+    const winner = candidates.reduce((current, candidate) =>
+      pickBetterProvider(current, candidate, multiAccountProviders.has(candidate.provider)), null);
+    byKey.set(key, winner.provider === 'antigravity' ? withAntigravityPlan(winner, candidates) : winner);
   }
   for (const candidates of groupOpenCodeCandidates(openCodeCandidates)) {
     const provider = mergeOpenCodeProviderComponents(candidates);
@@ -843,6 +845,22 @@ function syncLimits(limits) {
   };
 }
 
+// A planless OAuth/RPC winner can use the matching CLI device's old label.
+function latestCliDevice(devices, accountKey) {
+  let latest = -1;
+  let deviceId;
+  for (const device of devices) {
+    for (const row of device.limits?.providers || []) {
+      if (!supportsManualPlanLabel(row) || row.accountKey !== accountKey) continue;
+      const time = timestampMs(row.updatedAt);
+      if (time <= latest) continue;
+      latest = time;
+      deviceId = device.deviceId;
+    }
+  }
+  return deviceId;
+}
+
 // Compose the existing wire field on read. The collector's stored quota record
 // retains its own fields and can be replaced by the next reading independently.
 function projectLimitPlanLabels(snapshot, presentation, cliDeviceKey) {
@@ -852,11 +870,18 @@ function projectLimitPlanLabels(snapshot, presentation, cliDeviceKey) {
     const providers = record?.limits?.providers;
     if (!Array.isArray(providers)) return record;
     const rows = providers.map(row => {
-      if (!supportsManualPlanLabel(row)) return row;
-      // A device's existing manual label remains a presentation preference.
-      // Keep it out of identity aliases so it cannot adopt anonymous history.
-      const key = Object.hasOwn(labels, row.accountKey) ? row.accountKey
-        : row.source === 'cli' && row.accountEmail ? cliDeviceKey?.(row.sourceDeviceId || record.deviceId) : null;
+      const syncedAccount = record === snapshot && Array.isArray(snapshot.devices)
+        && row.provider === 'antigravity' && row.accountEmail && row.accountKey;
+      if (syncedAccount && row.accountLabel) return row;
+      const cli = supportsManualPlanLabel(row);
+      if (!cli && !syncedAccount) return row;
+      let key = row.accountKey;
+      // An explicit clear also overrides the legacy device preference.
+      if (!Object.hasOwn(labels, key) && row.accountEmail) {
+        const deviceId = cli ? row.sourceDeviceId || record.deviceId : latestCliDevice(snapshot.devices, key);
+        if (!cli && !deviceId) return row;
+        key = cliDeviceKey?.(deviceId);
+      }
       if (!key || !Object.hasOwn(labels, key)) return row;
       const planLabel = labels[key];
       return planLabel === row.planLabel ? row : { ...row, planLabel };

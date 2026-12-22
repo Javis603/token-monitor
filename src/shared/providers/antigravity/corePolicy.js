@@ -42,7 +42,20 @@ function aggregateKey(row, key, configured) {
 }
 /** @param {any} row @param {string} key */
 function collapseKey(row, key) { return key; }
+// The freshest quota can come from the CLI, which reports no plan.
+/** @param {any} winner @param {any[]} candidates */
+function withAccountPlan(winner, candidates) {
+  if (!winner.accountEmail || !winner.accountKey) return winner;
+  let plan;
+  for (const row of candidates) {
+    if (row.stale || !row.accountLabel || (row.source !== 'oauth' && row.source !== 'rpc')) continue;
+    if (!plan || row.updatedAt > plan.updatedAt) plan = row;
+  }
+  return plan ? { ...winner, accountLabel: plan.accountLabel, planLabel: '' } : winner;
+}
+
 module.exports = {
+  withAccountPlan,
   cliDeviceKeyParts,
   windowRank,
   aggregateKey,
