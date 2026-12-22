@@ -1611,3 +1611,152 @@ test('Antigravity reads and watches T3 Code ACP conversation_summaries.db withou
   assert.deepEqual(clientsForWatchPath(path.join(convDir, 'acp-parent.db-wal'), attribution, { antigravity: ignore }), ['antigravity']);
   assert.deepEqual(clientsForWatchPath(path.join(acpRoot, 'jetski_state.pbtxt'), attribution, { antigravity: ignore }), []);
 });
+
+// Side questions (`/btw`) record usage and their own conversation database but
+// no conversation_summaries row, so only the conversation's newest step can end them.
+function uncataloguedConversation(t, store, id = '6a1f8c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b') {
+  const dir = path.join(store.dir, 'conversations');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${id}.db`);
+  const db = new sqlite.DatabaseSync(file);
+  t.after(() => db.close());
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec(`CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER);
+    INSERT INTO trajectory_meta VALUES ('${id}', '${id}', 22, 1);`);
+  const step = db.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?)');
+  return { id, file, key: `antigravity:${id}`, step };
+}
+
+function countingSqlite(file) {
+  const counter = { opens: 0 };
+  counter.sqlite = { DatabaseSync: class {
+    constructor(target, options) {
+      if (target === file) counter.opens += 1;
+      return new sqlite.DatabaseSync(target, options);
+    }
+  } };
+  return counter;
+}
+
+function sideQuestionPeriods(key, id, lastUsedAt) {
+  return { today: { sessions: { [key]: { client: 'antigravity', sessionId: id, lastUsedAt } } } };
+}
+
+test('Antigravity ends an uncatalogued side question only on a finished planner response', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(t, store);
+  const now = Date.now();
+  const lastUsedAt = new Date(now - 5_000).toISOString();
+  conversation.step.run(0, 14, 3);
+  const read = () => {
+    const periods = sideQuestionPeriods(conversation.key, conversation.id, lastUsedAt);
+    applySessionMetadata(periods, store.home, { ...store.deps, now, antigravityConversationTurnCache: new Map() });
+    const session = periods.today.sessions[conversation.key];
+    return [session.turnEnded, sessionActivityState(session, now)];
+  };
+  // In progress, tool or trailing system steps, and a reply that failed stay on the estimate.
+  for (const [type, status] of [[15, 2], [15, 6], [23, 3], [17, 3], [14, 3]]) {
+    conversation.step.run(1, type, status);
+    assert.deepEqual(read(), [undefined, 'running'], `${type}/${status}`);
+  }
+  conversation.step.run(1, 15, 3);
+  assert.deepEqual(read(), [true, 'ended']);
+  conversation.step.run(2, 14, 3);
+  assert.deepEqual(read(), [undefined, 'running'], 'a follow-up prompt reopens the turn');
+});
+
+test('Antigravity reads a conversation database only for a recent uncatalogued today session', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(t, store);
+  conversation.step.run(0, 15, 3);
+  const now = Date.now();
+  const run = (periods, catalogued = false) => {
+    const counter = countingSqlite(conversation.file);
+    const deps = { ...store.deps, sqlite: counter.sqlite, now, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() };
+    if (catalogued) store.put.run(conversation.id, 'Main', '', null, null);
+    const meta = resolveSessionMetadata(new Set([conversation.id]), { deps, home: store.home, now, periods });
+    store.db.prepare('DELETE FROM conversation_summaries').run();
+    return [counter.opens, meta.get(conversation.id)?.turnEnded];
+  };
+  const recent = new Date(now - 60_000).toISOString();
+  assert.deepEqual(run(sideQuestionPeriods(conversation.key, conversation.id, recent)), [1, true]);
+  assert.deepEqual(run(sideQuestionPeriods(conversation.key, conversation.id, recent), true), [0, undefined], 'catalog rows keep their own reading');
+  const stale = new Date(now - 11 * 60_000).toISOString();
+  assert.deepEqual(run(sideQuestionPeriods(conversation.key, conversation.id, stale)), [0, undefined], 'outside the running window');
+  const month = { month: sideQuestionPeriods(conversation.key, conversation.id, recent).today };
+  assert.deepEqual(run(month), [0, undefined], 'not in today');
+});
+
+test('Antigravity caches uncatalogued turn readings per database fingerprint and fails open', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(t, store);
+  conversation.step.run(0, 15, 2);
+  const now = Date.now();
+  const periods = sideQuestionPeriods(conversation.key, conversation.id, new Date(now - 5_000).toISOString());
+  const counter = countingSqlite(conversation.file);
+  const cache = new Map();
+  const deps = { ...store.deps, sqlite: counter.sqlite, now, antigravityConversationTurnCache: cache };
+  const turnEnded = () => resolveSessionMetadata(new Set([conversation.id]), { deps, home: store.home, now, periods }).get(conversation.id)?.turnEnded;
+  assert.equal(turnEnded(), undefined);
+  assert.equal(turnEnded(), undefined);
+  assert.equal(counter.opens, 1, 'an unchanged fingerprint reuses the reading');
+  conversation.step.run(1, 15, 3);
+  assert.equal(turnEnded(), true);
+  assert.equal(counter.opens, 2, 'a WAL write revalidates the reading');
+
+  const failing = { ...deps, antigravityConversationTurnCache: new Map(), sqlite: { DatabaseSync: class {
+    constructor(target, options) {
+      if (target === conversation.file) throw new Error('SQLITE_BUSY');
+      return new sqlite.DatabaseSync(target, options);
+    }
+  } } };
+  assert.equal(resolveSessionMetadata(new Set([conversation.id]), { deps: failing, home: store.home, now, periods }).get(conversation.id)?.turnEnded, undefined);
+
+  const other = '7b2e9d3f-4c5e-4f60-9bac-1d2e3f4a5b6c';
+  const otherPeriods = sideQuestionPeriods(`antigravity:${other}`, other, new Date(now - 5_000).toISOString());
+  const otherFile = path.join(store.dir, 'conversations', `${other}.db`);
+  const read = () => resolveSessionMetadata(new Set([other]), { deps: { ...deps, sqlite, antigravityConversationTurnCache: new Map() }, home: store.home, now, periods: otherPeriods }).get(other)?.turnEnded;
+  assert.equal(read(), undefined, 'missing database');
+  fs.writeFileSync(otherFile, 'not a database');
+  assert.equal(read(), undefined, 'corrupt database');
+  fs.rmSync(otherFile);
+  const empty = new sqlite.DatabaseSync(otherFile);
+  empty.exec('CREATE TABLE trajectory_meta (trajectory_type INTEGER)');
+  empty.close();
+  assert.equal(read(), undefined, 'no steps table');
+});
+
+test('Antigravity side question finishes on a watch tick before the running window expires', { skip: !sqlite }, async (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(t, store);
+  conversation.step.run(0, 14, 3);
+  conversation.step.run(1, 15, 2);
+  const now = Date.now();
+  const lastUsedAt = new Date(now - 5_000).toISOString();
+  let captured;
+  const options = {
+    clients: 'antigravity', homeDir: store.home, projectsEnabled: false,
+    historyEnabled: false, dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false,
+    wslScanEnabled: false, osInfo: {}, allTimeSince: '2024-01-01',
+    deviceId: 'fixture-device', agentVersion: 'fixture', commandTimeoutMs: 1000,
+    sessionMetadataDeps: { ...store.deps, antigravityConversationTurnCache: new Map() }, runAntigravitySync: async () => {},
+    runTokscale: async () => ({ entries: [{ client: 'antigravity', sessionId: conversation.id, input: 10, output: 2, cost: 0.5, lastUsedAt }] }),
+    onAnchorComputed: (value) => { captured = value; }
+  };
+  const initial = await collectUsageOnce(options);
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(sessionActivityState(initial[period].sessions[conversation.key], now), 'running', period);
+  }
+  conversation.step.run(1, 15, 3);
+  const anchor = { dateKey: localTodayKey(), today: initial.today, month: initial.month, allTime: initial.allTime,
+    todayPartitions: captured.todayPartitions };
+  const finished = await collectUsageOnce({ ...options, todayOnlyAnchor: anchor, targetClients: ['antigravity'] });
+  for (const period of ['today', 'month', 'allTime']) {
+    const session = finished[period].sessions[conversation.key];
+    assert.equal(session.turnEnded, true, period);
+    assert.equal(session.lastUsedAt, lastUsedAt, period);
+    assert.equal(sessionActivityState(session, now), 'ended', period);
+    assert.equal(finished[period].totalTokens, 12, period);
+  }
+});

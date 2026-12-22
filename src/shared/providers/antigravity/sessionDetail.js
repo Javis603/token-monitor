@@ -28,8 +28,9 @@ const NO_TOKENS = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite:
  * @param {string} home
  * @param {NodeJS.ProcessEnv} env
  * @param {string[]} customRoots
+ * @param {string[]} [acpPaths] ACP conversation directories already discovered by the caller.
  */
-function resolveConversationDb(sessionId, home, env, customRoots) {
+function resolveConversationDb(sessionId, home, env, customRoots, acpPaths) {
   // Native conversation IDs are single UUID path segments.
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return '';
   const filename = sessionId + '.db';
@@ -37,7 +38,7 @@ function resolveConversationDb(sessionId, home, env, customRoots) {
     antigravityCliDataDir({ homeDir: home, env }),
     ...antigravityDataRoots(home).map(root => path.join(root, 'conversations')),
     ...additionalAntigravityExtensionDirs({ homeDir: home, env }),
-    ...discoverAntigravityAcpPaths({ homeDir: home, env })
+    ...(acpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env }))
   ];
   for (const root of roots) {
     try {
@@ -320,4 +321,4 @@ function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = pr
   }
 }
 
-module.exports = { readAntigravitySessionEvents };
+module.exports = { PLANNER_RESPONSE, readAntigravitySessionEvents, resolveConversationDb };
