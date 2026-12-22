@@ -3010,3 +3010,25 @@ test('linked sessions use just the model portion of mixed sessions and exclude o
   assert.deepEqual(model.attributionSessions(overview, 'model', 'A').map(r => [r.key, r.tokens]), [['b', 50], ['a', 5]]);
   assert.deepEqual(model.attributionSessions(overview, 'client', 'codex').map(r => r.tokens), [100, 50]);
 });
+
+test('buildQuotaAccounts titles a sole third-party account by name and leaves groups unchanged', () => {
+  const row = (accountName, adapterId = 'custom') => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, accountLabel: accountName,
+    planLabel: adapterId === 'custom' ? 'Custom' : 'Account', status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY', showMeter: false }]
+  });
+  const names = (providers, settings = {}, labels = {}) => model.buildQuotaAccounts({ limits: { providers } }, {
+    limitProviders: 'thirdparty', limitAccountPresentation: { thirdparty: { labels } }, ...settings
+  }).map((account) => account.name);
+  assert.deepEqual(names([row('Kimi')]), ['Kimi']);
+  assert.equal(model.buildQuotaAccounts({ limits: { providers: [row('Kimi')] } }, { limitProviders: 'thirdparty' })[0].plan, 'Custom');
+  assert.deepEqual(names([row('Kimi')], {}, { 'key-Kimi': 'Moonshot' }), ['Moonshot']);
+  assert.deepEqual(names([row('Kimi')], {}, { 'key-Kimi': '' }), ['Kimi']);
+  assert.deepEqual(names([row('Kimi')], { maskLimitAccountEmails: true }, { 'key-Kimi': 'someone@example.com' }), ['s***e@example.com']);
+  assert.deepEqual(names([row('work', 'newapi-account')]), ['Third-party APIs']);
+  assert.deepEqual(names([row('work', 'newapi-account')], {}, { 'key-work': 'Relay' }), ['Relay']);
+  assert.deepEqual(names([row('environment', 'newapi-token')]), ['Third-party APIs']);
+  assert.deepEqual(names([row('Kimi')], { showHomeLimitProviderNames: true }), ['Third-party APIs · Kimi']);
+  assert.deepEqual(names([row('Kimi')], { showToolIcons: false }), ['Third-party APIs · Kimi']);
+  assert.deepEqual(names([row('Kimi'), row('DeepSeek')]), ['Kimi', 'DeepSeek']);
+});
