@@ -106,6 +106,7 @@ export interface OnboardingControllerDeps {
     context: { mode: OnboardingMode; platform: string; liquidGlassSupported: boolean; systemDark: boolean }
   ) => unknown;
   onCancel?: (context: { mode: OnboardingMode; language: string | null; nativeClose?: boolean }) => unknown;
+  onWindowClosed?: () => void;
 }
 
 export function createOnboardingController(deps: OnboardingControllerDeps) {
@@ -132,7 +133,8 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
     onPreviewPresence = () => {},
     onPreviewAppearance = () => {},
     onComplete = () => {},
-    onCancel = () => {}
+    onCancel = () => {},
+    onWindowClosed = () => {}
   } = deps;
 
   let win: BrowserWindowLike | null = null;
@@ -439,6 +441,7 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
           console.warn(`[onboarding] cancel rollback failed: ${message}`);
         });
       }
+      onWindowClosed();
     });
 
     // Kick off real background scan at t = 0ms.

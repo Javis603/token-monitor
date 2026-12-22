@@ -370,7 +370,8 @@ const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
 const CODEBUDDY_EXTENSION_SOURCE_DIRS = new Set(['CodeBuddyIDE', 'VSCode']);
 // Which parts of an Antigravity IDE home are worth an event. Not "what tokscale
 // parses" — tokscale gets the token data over RPC from the running language
-// server and only reads `brain/`+`conversations/` to enumerate session ids.
+// server or from `conversations/*.db`, and falls back to the transcript under
+// `brain/<id>/` only for a conversation neither of those covers.
 // These are the paths the IDE touches while a turn is in progress, so they are
 // what tells us the synced cache went stale. Everything else — runtime dirs and
 // summary mirrors like `agyhub_summaries_proto.pb` — stays pruned; session
@@ -383,7 +384,8 @@ const ANTIGRAVITY_SOURCE_DIRS = new Set(['annotations', 'brain', 'conversations'
 // descriptor per directory on Linux, which is what makes the ENOSPC fallback to
 // polling (sticky for the process) more likely, and once polling that whole tree
 // gets stat'd every interval — the Hermes runaway of issue #38 in miniature.
-// Watching `brain/` itself still catches a new session directory appearing.
+// Watching `brain/` itself still catches a new session directory appearing;
+// later growth of a transcript-only conversation waits for the next full scan.
 const ANTIGRAVITY_SHALLOW_SOURCE_DIRS = new Set(['brain']);
 
 // A watch policy answers one question about one source root: given a path
