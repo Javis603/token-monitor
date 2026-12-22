@@ -133,7 +133,8 @@ test('an overlapping Copilot exporter does not request an unrelated Kiro scan', 
     deviceId: 'kiro-overlap-test', agentVersion: 'test', intervalMs: 3600000,
     // Pin the collection day; a real local-midnight crossing correctly forces a full scan.
     now: new Date(2026, 0, 15, 12, 0, 0),
-    watchEnabled: true, watchDebounceMs: 10, historyEnabled: false,
+    // The longest rest between watch ticks (20 debounces) must fit the 40ms waits below.
+    watchEnabled: true, watchDebounceMs: 1, historyEnabled: false,
     dailyHistoryArchiveEnabled: false, anchorPersistenceEnabled: false,
     projectsEnabled: false, wslScanEnabled: false, sessionActivityPolling: false,
     async runTokscale(input) {
