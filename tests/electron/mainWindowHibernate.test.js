@@ -262,6 +262,7 @@ test('leaving Windows tray mode during its initial load opens the regular host',
   await context.mainWindowReplacementTask;
   assert.equal(context.mainWindow.options.transparent, true);
   assert.equal(context.mainWindow.webContents, loading.webContents);
+  assert.equal(loading.webContents.loadQueries.length, 1, 'initial-load replacement must not reload the page');
   assert.equal(context.mainWindow.isVisible(), true);
   assert.equal(windows.size, 1);
 });
