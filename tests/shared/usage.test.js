@@ -9,6 +9,7 @@ const {
   extractUsageFromTokscale,
   mergeDeviceRecord,
   mergePeriods,
+  mergeSyncDeviceRecord,
   normalizeClientName,
   normalizePeriod,
   stripSessionTextFromDeviceRecord,
@@ -702,6 +703,30 @@ test('mergeDeviceRecord preserves usage for clients omitted by the active tracke
     clients: { codex: 75, hermes: 100 },
     models: { 'gpt-5': 75, 'claude-3-5-sonnet': 100 }
   });
+});
+
+test('Hub ingest does not restore an untracked DeepTutor partition after reattribution', () => {
+  const snapshot = (client, trackClaude) => ({
+    deviceId: 'deep-tutor-test',
+    updatedAt: '2026-06-07T12:00:00.000Z',
+    trackedClients: trackClaude ? [client, 'claude'] : [client],
+    allTime: {
+      totalTokens: trackClaude ? 180 : 150,
+      clients: trackClaude ? { [client]: 150, claude: 30 } : { [client]: 150 }
+    }
+  });
+
+  for (const [previous, current] of [
+    ['deeptutor-estimated', 'deeptutor'],
+    ['deeptutor', 'deeptutor-estimated']
+  ]) {
+    let stored = mergeSyncDeviceRecord(null, snapshot(previous, true));
+    for (let sync = 0; sync < 2; sync += 1) {
+      stored = mergeSyncDeviceRecord(stored, snapshot(current, false));
+      assert.equal(stored.periods.allTime.totalTokens, 180);
+      assert.deepEqual(stored.periods.allTime.clients, { [current]: 150, claude: 30 });
+    }
+  }
 });
 
 test('preserved missing-price maps cannot exceed the untracked client token contribution', () => {
