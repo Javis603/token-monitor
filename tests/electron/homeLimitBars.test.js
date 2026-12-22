@@ -757,3 +757,34 @@ test('Home rows carry the identity and readings their change motion needs', () =
   const classic = renderHomeWindows([{ kind: 'weekly', remainingPercent: 42 }], { homeLimitDisplayMode: 'bars' })[0];
   assert.equal(classic.attributes['data-limit-motion-key'], undefined, 'the classic layouts stay static');
 });
+
+test('Home titles a sole third-party account by its own name and leaves groups unchanged', () => {
+  const { applyAccountOrder } = require('../../src/electron/renderer/limits/accountSlotsPanel');
+  const row = (accountName, adapterId = 'custom') => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, accountLabel: accountName,
+    planLabel: adapterId === 'custom' ? 'Custom' : 'Account', status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY', showMeter: false }]
+  });
+  const titles = (rows, settings = {}, labels = {}) => resolveHomeRows(
+    applyAccountOrder(rows, {}, '', { thirdparty: { labels } }, settings.maskLimitAccountEmails === true), settings
+  ).map(({ name, plan }) => [name, plan]);
+
+  assert.deepEqual(titles([row('Kimi')]), [['Kimi', 'Custom']]);
+  assert.deepEqual(titles([row('Kimi')], {}, { 'key-Kimi': 'Moonshot' }), [['Moonshot', 'Custom']]);
+  assert.deepEqual(titles([row('Kimi')], {}, { 'key-Kimi': '' }), [['Kimi', 'Custom']], 'a cleared rename returns to the profile name');
+  assert.deepEqual(titles([row('work', 'newapi-account')]), [['thirdparty', 'New API · Account']]);
+  assert.deepEqual(titles([row('work', 'newapi-account')], {}, { 'key-work': 'Relay' }), [['Relay', 'New API · Account']]);
+  assert.deepEqual(titles([row('environment', 'newapi-account')]), [['thirdparty', 'New API · Account']]);
+
+  const email = { 'key-Kimi': 'someone@example.com' };
+  assert.equal(titles([row('Kimi')], {}, email)[0][0], 'someone@example.com');
+  assert.equal(titles([row('Kimi')], { maskLimitAccountEmails: true }, email)[0][0], 's***e@example.com');
+
+  // The provider name joins a sole account the way it joins several.
+  for (const settings of [{ showHomeLimitProviderNames: true }, { showToolIcons: false }]) {
+    assert.deepEqual(titles([row('Kimi')], settings), [['thirdparty · Kimi', 'Custom']]);
+    assert.deepEqual(titles([row('work', 'newapi-account')], settings), [['thirdparty', 'New API · Account']]);
+  }
+  assert.deepEqual(titles([row('Kimi'), row('DeepSeek')]), [['Kimi', 'Custom'], ['DeepSeek', 'Custom']]);
+  assert.deepEqual(titles([row('Kimi'), row('work', 'newapi-account')]), [['Kimi', 'Custom'], ['work', 'New API · Account']]);
+});

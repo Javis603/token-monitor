@@ -3965,3 +3965,29 @@ test('Codex credits render as a note row, appear on the visible usage items chec
     'credits'
   ]);
 });
+
+test('Limits and the dock card title a sole third-party account by name, including after hiding its siblings', () => {
+  const row = (accountName, adapterId = 'custom', extra = {}) => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, accountLabel: accountName,
+    planLabel: 'Custom', status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY', showMeter: false }], ...extra
+  });
+  const view = dockView();
+  const solo = (provider) => view.renderLimitProviderSolo('thirdparty', 'Third-party APIs', provider, '#8090A6');
+  assert.deepEqual(solo(row('Kimi')).textOf('limit-name-title'), ['Kimi']);
+  assert.deepEqual(solo(row('Kimi')).textOf('limit-plan'), ['Custom']);
+  assert.deepEqual(solo(row('work', 'newapi-account')).textOf('limit-name-title'), ['Third-party APIs']);
+  assert.deepEqual(solo(row('work', 'newapi-account', { accountDisplayName: 'Relay' })).textOf('limit-name-title'), ['Relay']);
+  assert.deepEqual(solo({ provider: 'thirdparty', status: 'unavailable', windows: [] }).textOf('limit-name-title'), ['Third-party APIs']);
+
+  const card = (hiddenAccounts) => {
+    const [cell] = buildEdgeDockCells({ limits: { providers: [row('Kimi'), row('DeepSeek')] } },
+      { items: [{ type: 'limit', provider: 'thirdparty', hiddenAccounts }] });
+    const records = cell.accounts.map((account) => account.record);
+    return (records.length > 1
+      ? view.renderLimitProviderGroup('thirdparty', 'Third-party APIs', records, '#8090A6')
+      : solo(records[0])).textOf('limit-name-title');
+  };
+  assert.deepEqual(card([]), ['Third-party APIs', 'Kimi', 'DeepSeek']);
+  assert.deepEqual(card(['key-Kimi']), ['DeepSeek']);
+});

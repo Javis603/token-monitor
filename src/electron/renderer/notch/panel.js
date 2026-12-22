@@ -867,7 +867,8 @@
       // The plan sits beside the name, as on the Limits view; fitLimitPlans()
       // moves it to the line below only where it would cut the name short.
       const head = el('div', 'notch-limit-head');
-      const name = text('notch-limit-name', providerLabel(entry.provider));
+      const title = records.length > 1 ? '' : limitWindowsView.soleAccountTitle(record);
+      const name = text('notch-limit-name', title || providerLabel(entry.provider));
       name.dataset.key = JSON.stringify(['notch', 'limits', key, 'name']);
       overflowText.bind(name);
       head.append(markNode(entry.provider, null, false, { limit: true }), name);

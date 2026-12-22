@@ -4,6 +4,7 @@ const { CURRENCY_RATES } = require('./currency');
 const { CLIENT_LABELS } = require('./clientCatalog');
 const { KNOWN_CLIENTS } = require('./clientTracking');
 const { LIMIT_PROVIDER_IDS, LIMIT_PROVIDER_LABELS, VALID_LIMIT_WINDOW_METRICS } = require('./limits/providers');
+const { soleAccountTitle } = require('./limits/accountScope');
 const { limitWindowKindLabel, limitWindowLabel, mimoAccountGroups, mimoProductLabel } = require('./limits/windowLabels');
 const { widgetVendorPalette } = require('./vendorPresentation');
 
@@ -290,8 +291,10 @@ function buildQuota(limits, activeCodexAccount) {
       balance,
       windows
     };
+    const soleTitle = soleAccountTitle({ ...provider, provider: providerId });
     candidates.push({
       accountKey,
+      soleTitle: maskedWidgetEmail(soleTitle) || safeDisplayName(soleTitle),
       identitySortKey: accountKey
         ? `key:${accountKey}`
         : `anonymous:${source}|${sourceDetail}`,
@@ -340,12 +343,10 @@ function buildQuota(limits, activeCodexAccount) {
     return {
       ...candidate.record,
       instanceId,
-      _providerOrdinal: providerOrdinal
+      _providerOrdinal: providerOrdinal,
+      displayName: (providerTotals.get(providerId) === 1 && candidate.soleTitle) || providerLabel(providerId)
     };
-  }).map((provider) => ({
-    ...provider,
-    displayName: providerLabel(provider.provider)
-  }));
+  });
   return output.sort((left, right) => {
     const leftReady = left.status === 'ok' && (left.balance || left.windows.length) ? 0 : 1;
     const rightReady = right.status === 'ok' && (right.balance || right.windows.length) ? 0 : 1;
