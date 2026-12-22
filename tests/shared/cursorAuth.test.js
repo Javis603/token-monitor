@@ -468,6 +468,57 @@ test('runCursorSync rejects when the tokscale stdin pipe breaks', async () => {
   assert.equal(killed, true);
 });
 
+function exitedSync(code, result, stderr = '') {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = new EventEmitter();
+  child.stdin.end = () => {};
+  child.kill = () => true;
+  return runCursorSync({
+    spawn: () => {
+      setImmediate(() => {
+        child.stdout.emit('data', typeof result === 'string' ? result : JSON.stringify(result, null, 2));
+        child.stderr.emit('data', stderr);
+        child.emit('close', code);
+      });
+      return child;
+    },
+    tokscaleCommand: () => ({ bin: 'tokscale', prefixArgs: [], env: {} }),
+    timeoutMs: 60_000
+  });
+}
+
+test('runCursorSync keeps saved progress when tokscale exits non-zero for incomplete coverage', async () => {
+  const warning = 'Cursor Billing V2 backfill incomplete; checked coverage ...; still pending ...';
+  assert.deepEqual(
+    await exitedSync(1, { synced: true, rows: 42, error: warning }, `Error: Cursor sync incomplete: ${warning}`),
+    { synced: true, rows: 42, error: warning, notAuthenticated: false }
+  );
+});
+
+test('runCursorSync treats a non-zero signed-out result as signed out, not a failure', async () => {
+  assert.deepEqual(
+    await exitedSync(1, { synced: false, rows: 0, error: 'Not authenticated' }, 'Error: Cursor sync failed: Not authenticated'),
+    { synced: false, rows: 0, error: 'Not authenticated', notAuthenticated: true }
+  );
+});
+
+test('runCursorSync still reports the process exit for real failures', async () => {
+  for (const [code, stdout, stderr] of [
+    [1, { synced: false, rows: 0, error: 'request timed out' }, 'Error: Cursor sync failed: request timed out'],
+    [2, '', "error: unexpected argument '--stored-only'"],
+    [101, '{"synced": tr', 'thread panicked'],
+    [null, { synced: true, rows: 42, error: null }, 'terminated']
+  ]) {
+    await assert.rejects(exitedSync(code, stdout, stderr), error => {
+      assert.equal(error.syncFailureStage, 'process-exit');
+      assert.ok(error.message.includes(stderr), error.message);
+      return true;
+    });
+  }
+});
+
 test('runCursorSync timeout requests termination and waits for child close', async () => {
   const child = new EventEmitter();
   child.stdout = new EventEmitter();

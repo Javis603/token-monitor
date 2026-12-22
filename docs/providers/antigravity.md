@@ -45,6 +45,8 @@ Normal scans include both database identities. A custom Antigravity root is pass
 
 The native roots are watched so that a change there triggers an Antigravity-targeted refresh. Read-only SQLite scans can rewrite `*.db-shm` wal-indexes and create and remove empty `*.db-wal` sidecars for quiescent conversations. The collector ignores SHM events and empty WAL additions and changes. It also ignores removal of a conversation WAL last observed at 0 bytes. Database writes, non-empty WAL changes and WAL removals without a prior empty observation still trigger a refresh. Runtime and summary-mirror files such as `agyhub_summaries_proto.pb` stay ignored. Summary updates use `conversation_summaries.db(-wal)` without requesting RPC self-sync.
 
+For a conversation with neither usable database rows nor synced usage, Tokscale falls back to `brain/<id>/.system_generated/logs/transcript.jsonl`. Those transcripts are not watched, so their usage updates on the next full scan and carries no project.
+
 The generated `antigravity-cache` directory is deliberately not watched. Token Monitor's own sync writes it, so watching it would create a refresh loop.
 
 ### Session titles, projects and turn state
