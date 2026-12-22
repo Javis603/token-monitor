@@ -1392,6 +1392,18 @@ for (const mode of ['rename', 'editor', 'menu']) test(`drag is suppressed while 
   assert.equal(h.listeners.has('pointermove'), false);
 }));
 
+test('a replacement account in the same slot invalidates a frozen drag', () => withDrag(async h => {
+  const slots = h.service.list('qoder').accounts;
+  h.panel.update(slots, []);
+  h.layout();
+  h.press('b'); h.emit('pointermove', 10);
+  h.panel.update(slots.map(slot => slot.id === 'b' ? { ...slot, accountKey: 'successor' } : slot), []);
+  h.emit('pointerup', 10); await h.flush();
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.panel.element.querySelector('.slot-list').children.filter(node => node.dataset.slotId)
+    .map(node => node.dataset.slotId), ['a', 'b']);
+}));
+
 test('a changed account set invalidates a frozen drag', () => withDrag(async h => {
   h.press('b'); h.emit('pointermove', 10);
   h.panel.update(h.slots.filter(slot => slot.id !== 'a'), []);

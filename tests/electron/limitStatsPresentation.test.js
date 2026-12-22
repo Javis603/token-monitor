@@ -134,6 +134,21 @@ test('Antigravity chooses the synced plan independently of the winning quota', (
   assert.equal(read(remote)[0].accountLabel, 'Pro');
 });
 
+test('a stale Antigravity quota winner yields to the saved plan without changing device data', () => {
+  for (const source of ['oauth', 'rpc']) {
+    const row = { provider: 'antigravity', source, accountKey: 'a', accountEmail: 'a@example.com',
+      accountLabel: 'Pro', updatedAt: '2026-08-08T08:00:00.000Z', status: 'ok',
+      windows: [{ kind: 'weekly', usedPercent: 25 }] };
+    const stats = statsWithDevices([deviceWithProviders('pc', [row])]);
+    const result = projectLimitPlanLabels(stats, { antigravity: { planLabels: { a: 'Ultra' } } }, cliDeviceKey);
+    const [winner] = result.limits.providers;
+    assert.equal(winner.stale, true);
+    assert.equal(winner.planLabel || winner.accountLabel, 'Ultra');
+    assert.equal(winner.windows[0].usedPercent, 25);
+    assert.equal(result.devices[0].limits.providers[0], row);
+  }
+});
+
 test('identified local Antigravity CLI quota keeps its device plan preference until an account edit', () => {
   const cli = { provider: 'antigravity', source: 'cli', status: 'ok',
     accountKey: 'identified-account', accountEmail: 'fixture@example.com', accountLabel: 'Ultra',

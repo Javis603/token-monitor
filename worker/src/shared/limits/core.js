@@ -875,7 +875,9 @@ function projectLimitPlanLabels(snapshot, presentation, cliDeviceKey) {
     const rows = providers.map(row => {
       const syncedAccount = record === snapshot && Array.isArray(snapshot.devices)
         && row.provider === 'antigravity' && row.accountEmail && row.accountKey;
-      if (syncedAccount && row.accountLabel) return row;
+      // Aggregation sets stale on the winning observation. Its original plan
+      // can remain on a stale winner when no fresh account plan was available.
+      if (syncedAccount && !row.stale && row.accountLabel) return row;
       const cli = supportsManualPlanLabel(row);
       if (!cli && !syncedAccount) return row;
       let key = row.accountKey;

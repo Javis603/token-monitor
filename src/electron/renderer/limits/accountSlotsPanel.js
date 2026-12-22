@@ -314,6 +314,8 @@
         const group = activeAccounts().filter(account => account.accountKey && !account.credentialFor);
         const previous = group.map(slot => slot.id);
         if (previous.length !== order.length || previous.some(key => !order.includes(key))) return { changed: false };
+        // Rendering is frozen during a drag, but a stable slot can change owners.
+        if (group.some(slot => rows.get(slot.id)?.renderedKey !== selectionKey(form.id, slot))) return { changed: false };
         const previousOrder = presentation.order;
         const next = [...new Set(order.map(id => selectionKey(form.id, group.find(slot => slot.id === id))))];
         const changed = order.some((key, index) => key !== previous[index]);
@@ -614,7 +616,7 @@
         rowDrag.startRowDrag(event, id);
       });
       // Each row owns its inline editor, so one row cannot invalidate another's.
-      const item = { el, name, status, sourceIcon, actions, editing: null, slot: null };
+      const item = { el, name, status, sourceIcon, actions, editing: null, slot: null, renderedKey: null };
       const editLabel = (plan) => {
         const allowed = plan ? supportsManualPlanLabel(accountReading(item.slot)) : permissions(item.slot).rename !== false;
         if (item.editing || isBusy() || !allowed) return;
@@ -992,6 +994,7 @@
         const { slot, reading, status } = account;
         const item = rowFor(slot);
         if (item.editing && item.editing.key !== account.accountKey) cancelInlineEdit(item);
+        item.renderedKey = account.accountKey;
         item.slot = slot;
         item.el.dataset.slotDraggable = 'true';
         if (!item.editing) {
