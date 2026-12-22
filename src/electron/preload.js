@@ -108,6 +108,12 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('window:summonCancelled', listener);
     return () => ipcRenderer.removeListener('window:summonCancelled', listener);
   },
+  onZoomFactorPush: (callback) => {
+    const listener = (_event, zoomFactor) => { try { callback(zoomFactor); } catch (_) {} };
+    ipcRenderer.on('appearance:zoom', listener);
+    return () => ipcRenderer.removeListener('appearance:zoom', listener);
+  },
+
   onSettingsPush: (callback) => {
     const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
     ipcRenderer.on('settings:push', listener);

@@ -260,18 +260,63 @@ test('main applies zoom changes and previews to an open Dashboard window', () =>
   const setZoom = main.slice(main.indexOf('function setZoomFactor('), main.indexOf('function adjustZoom('));
   assert.match(setZoom, /previewZoomFactor = null/);
   assert.match(setZoom, /applyZoomFactor\(dashboardWindow\)/);
-  assert.match(setZoom, /pushSettingsToRenderer\(\)/);
+  assert.equal([...setZoom.matchAll(/pushZoomFactorToRenderer\(\)/g)].length, 2);
+  assert.doesNotMatch(setZoom, /pushSettingsToRenderer\(\)/);
   assert.match(main, /target\.webContents\.once\('did-finish-load', \(\) => applyZoomFactor\(target, previewZoomFactor \?\? settings\.zoomFactor\)\)/);
   const settingsStart = main.indexOf("ipcMain.handle('settings:update'");
   const previewStart = main.indexOf("ipcMain.handle('appearance:preview'", settingsStart);
   assert.ok(settingsStart >= 0 && previewStart > settingsStart);
   const settingsUpdate = main.slice(settingsStart, previewStart);
+  assert.match(settingsUpdate, /catch \(error\) \{[\s\S]*?if \(patch\?\.zoomFactor !== undefined\) \{\s*previewZoomFactor = null;\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);\s*\}\s*throw error;/);
   assert.match(settingsUpdate, /if \(patch\.zoomFactor !== undefined\) \{\s*previewZoomFactor = null;\s*applyZoomFactor\(\);\s*applyZoomFactor\(dashboardWindow\);/);
   const previewEnd = main.indexOf("ipcMain.on('window:viewState'", previewStart);
   assert.ok(previewEnd > previewStart);
   const preview = main.slice(previewStart, previewEnd);
   assert.match(preview, /previewZoomFactor = zoomFactor;/);
   assert.match(preview, /for \(const target of \[mainWindow, dashboardWindow\]\)/);
+});
+
+test('renderer zoom pushes update zoom state while keeping unsaved glass drafts', () => {
+  const preload = read('src', 'electron', 'preload.js');
+  assert.match(preload, /onZoomFactorPush: \(callback\) => \{[\s\S]*?ipcRenderer\.on\('appearance:zoom', listener\)/);
+  const app = read('src', 'electron', 'renderer', 'app.js');
+  const start = app.indexOf('window.tokenMonitor.onZoomFactorPush?.(');
+  const end = app.indexOf('\nwindow.tokenMonitor.onSettingsPush?.(', start);
+  assert.ok(start >= 0 && end > start);
+  let handler = null;
+  const synced = [];
+  const resetStates = [];
+  const context = vm.createContext({
+    window: { tokenMonitor: { onZoomFactorPush: (fn) => { handler = fn; } } },
+    appearancePreview: { glassOpacity: 72, zoomFactor: 1.4 },
+    state: { settings: { glassOpacity: 35, zoomFactor: 1 } },
+    defaultAppearance: { zoomFactor: 1 },
+    els: {
+      glassInput: { value: '72' },
+      zoomInput: { value: '140' },
+      resetZoomButton: { hidden: false }
+    },
+    syncSliderRow: (input) => synced.push([input, input.value]),
+    syncSettingResetVisibility: (button, control, hide) => {
+      button.hidden = hide;
+      resetStates.push([control, hide]);
+    }
+  });
+  vm.runInContext(app.slice(start, end), context);
+  assert.equal(typeof handler, 'function');
+  handler(1.1);
+  assert.equal(context.state.settings.zoomFactor, 1.1);
+  assert.equal(context.els.zoomInput.value, '110');
+  assert.equal('zoomFactor' in context.appearancePreview, false);
+  assert.equal(context.appearancePreview.glassOpacity, 72);
+  assert.equal(context.els.glassInput.value, '72');
+  assert.deepEqual(synced, [[context.els.zoomInput, '110']]);
+  assert.deepEqual(resetStates, [[context.els.zoomInput, false]]);
+  handler(1);
+  assert.equal(context.els.zoomInput.value, '100');
+  assert.equal(context.els.resetZoomButton.hidden, true);
+  assert.equal(context.appearancePreview.glassOpacity, 72);
+  assert.equal(context.els.glassInput.value, '72');
 });
 
 test('Dashboard delivers its cached live rate on ready, show and restore', () => {

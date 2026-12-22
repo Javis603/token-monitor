@@ -17327,6 +17327,23 @@ els.appUpdateViewReleaseButton.addEventListener('click', async () => {
   await runAppUpdateAction();
 });
 
+window.tokenMonitor.onZoomFactorPush?.((zoomFactor) => {
+  const nextZoom = Number(zoomFactor);
+  if (!Number.isFinite(nextZoom) || nextZoom <= 0) return;
+  delete appearancePreview.zoomFactor;
+  if (state.settings) state.settings = { ...state.settings, zoomFactor: nextZoom };
+  if (els.zoomInput) {
+    const percent = Math.round(nextZoom * 100);
+    els.zoomInput.value = String(percent);
+    syncSliderRow(els.zoomInput);
+    syncSettingResetVisibility(
+      els.resetZoomButton,
+      els.zoomInput,
+      percent === Math.round(defaultAppearance.zoomFactor * 100)
+    );
+  }
+});
+
 window.tokenMonitor.onSettingsPush?.((next) => {
   if (!next) return;
   state.settingsPushRevision += 1;

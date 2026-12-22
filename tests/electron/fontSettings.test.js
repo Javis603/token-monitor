@@ -247,9 +247,30 @@ test('Dashboard applies the text scale variable to its fixed-pixel typography', 
   assert.match(dashboardStyles, /\.dash-skyline-reset-btn\s*\{[^}]*font-size:\s*11px;/);
   assert.match(dashboardStyles, /\.dash-velocity-swap\s*\{[^}]*font-size:\s*11px;/);
   assert.match(dashboardStyles, /#dashPluginMore\s*\{[^}]*font-size:\s*11px;/);
-  const unscaledPixelSizes = [...dashboardStyles.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px(?:\s*!important)?\s*(?:;|(?=\s*}))/g)]
-    .map((match) => Number(match[1])).sort((a, b) => a - b);
-  assert.deepEqual(unscaledPixelSizes, [11, 11, 11, 14, 14]);
+  const unscaledDeclarations = (css) => {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const found = [];
+    for (const match of stripped.matchAll(/(?:^|[;{\s])(font(?:-size)?)\s*:\s*([^;}]+)/gi)) {
+      const prop = match[1].toLowerCase();
+      const value = match[2].replace(/\s+/g, ' ').trim();
+      if (/\d(?:\.\d+)?px\b/i.test(value) && !/\bvar\(--ui-text-scale\b/.test(value)) {
+        found.push(`${prop}: ${value}`);
+      }
+    }
+    return found.sort();
+  };
+  assert.deepEqual(unscaledDeclarations(dashboardStyles), [
+    'font-size: 11px',
+    'font-size: 11px',
+    'font-size: 11px',
+    'font-size: 14px',
+    'font-size: 14px',
+    'font-size: clamp(30px, 3.6vw, 46px)'
+  ]);
+  assert.deepEqual(
+    unscaledDeclarations('.a { font-size: calc(11px); font-size: clamp(11px, 1vw, 14px); font: 11px sans-serif }'),
+    ['font-size: calc(11px)', 'font-size: clamp(11px, 1vw, 14px)', 'font: 11px sans-serif']
+  );
 });
 
 test('text size defaults remain compact across missing and invalid saved preferences', () => {

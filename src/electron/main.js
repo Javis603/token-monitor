@@ -1745,6 +1745,11 @@ function applyZoomFactor(target = mainWindow, zoomFactor = settings.zoomFactor) 
   target.webContents.setZoomFactor(clampZoom(zoomFactor));
 }
 
+function pushZoomFactorToRenderer() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try { mainWindow.webContents.send('appearance:zoom', clampZoom(settings.zoomFactor)); } catch (_) {}
+}
+
 function setZoomFactor(value) {
   const next = clampZoom(value);
   if (next === clampZoom(settings.zoomFactor)) {
@@ -1752,7 +1757,7 @@ function setZoomFactor(value) {
     previewZoomFactor = null;
     applyZoomFactor();
     applyZoomFactor(dashboardWindow);
-    pushSettingsToRenderer();
+    pushZoomFactorToRenderer();
     return;
   }
   settings.zoomFactor = next;
@@ -1760,7 +1765,7 @@ function setZoomFactor(value) {
   saveSettings();
   applyZoomFactor();
   applyZoomFactor(dashboardWindow);
-  pushSettingsToRenderer();
+  pushZoomFactorToRenderer();
   if (notchController?.isRunning()) {
     const stats = edgeDockStats();
     const projectedAt = Date.now();
@@ -7914,6 +7919,11 @@ app.whenReady().then(() => {
       // Keep any OFF/cleanup journal already committed by the preflight.
       settings = { ...previousSettingsState,
         syncContentState: normalizeSyncContentState(persistedSettingsSnapshot?.syncContentState || settings.syncContentState) };
+      if (patch?.zoomFactor !== undefined) {
+        previewZoomFactor = null;
+        applyZoomFactor();
+        applyZoomFactor(dashboardWindow);
+      }
       throw error;
     }
     const windowChange = queueWindowChange(previousRuntimeSettings);
