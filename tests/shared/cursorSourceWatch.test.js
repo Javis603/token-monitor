@@ -441,7 +441,8 @@ test('a failed Cursor source sync keeps its event on the failure backoff', async
   f.at(SYNC_SOURCE_EVENT_MIN_INTERVAL_MS * 3);
   const before = f.updates.length;
   f.event('change', 'state.vscdb-wal');
-  t.mock.timers.tick(10);
+  // Past the longest rest the first watch tick can leave behind (20 debounces).
+  t.mock.timers.tick(200);
   await waitFor(() => f.updates.length > before);
   assert.equal(f.syncCalls, 2, 'new source activity cannot bypass failure backoff');
   f.at(SYNC_MIN_INTERVAL_MS * 2);
