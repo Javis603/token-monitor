@@ -4442,6 +4442,32 @@ function showPopover(clickPoint = null, summon = false) {
     mainWindowPopoverReveal.summon ||= summon;
     return;
   }
+  if (syncWindowsTrayHost({ requested: true, clickPoint, summon })) return;
+  revealPopover(clickPoint, summon);
+}
+
+function syncWindowsTrayHost({ requested = false, clickPoint = null, summon = false } = {}) {
+  if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed() || mainWindowPopoverReveal) return false;
+  const trayMode = Boolean(settings?.trayMode);
+  if (Boolean(mainWindowChrome.windowsTrayPopover) === trayMode) return false;
+  const pending = { requested, clickPoint, summon };
+  mainWindowPopoverReveal = pending;
+  // A bubble expansion already queued for tray mode builds the right host.
+  const replacement = mainWindowChrome.collapsedFloatingBubble ? mainWindowReplacementTask : replaceMainWindow();
+  void replacement.then(() => {
+    if (mainWindowPopoverReveal !== pending) return;
+    mainWindowPopoverReveal = null;
+    if (quitRequested || screenUiSuspended || !mainWindow || mainWindow.isDestroyed()) return;
+    if (Boolean(settings?.trayMode) !== trayMode && syncWindowsTrayHost(pending)) return;
+    if (!settings?.trayMode) {
+      if (pending.requested && (!mainWindow.isVisible() || !mainWindow.isFocused())) focusMainWindowHost();
+    } else if (pending.requested) revealPopover(pending.clickPoint, pending.summon);
+    else scheduleMainWindowHibernate(mainWindow);
+  });
+  return true;
+}
+
+function revealPopover(clickPoint, summon) {
   cancelMainWindowHibernate();
   recentPopoverBlur = null;
   applyMacActivationPolicy();
@@ -4463,6 +4489,11 @@ function showPopover(clickPoint = null, summon = false) {
 
 function hidePopover() {
   recentPopoverBlur = null;
+  if (process.platform === 'win32' && mainWindowPopoverReveal) {
+    mainWindowPopoverReveal.requested = false;
+    mainWindowPopoverReveal.clickPoint = null;
+    mainWindowPopoverReveal.summon = false;
+  }
   const win = mainWindow;
   if (!win || win.isDestroyed() || !win.isVisible()) return;
   pluginWindowActions.hide(win);
@@ -4471,6 +4502,10 @@ function hidePopover() {
 }
 
 function togglePopover(clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false, summon = false) {
+  if (process.platform === 'win32' && mainWindowPopoverReveal?.requested) {
+    // The host is still hidden, but the previous toggle already queued an open.
+    return hidePopover();
+  }
   const liveWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
   const action = popoverToggleAction({
     visible: liveWindow?.isVisible(),
@@ -4498,7 +4533,15 @@ function focusExistingWindow() {
     createWindow();
     return;
   }
-  if (mainWindowPopoverReveal) return;
+  if (mainWindowPopoverReveal) {
+    if (process.platform === 'win32') mainWindowPopoverReveal.requested = true;
+    return;
+  }
+  if (!settings?.trayMode && syncWindowsTrayHost({ requested: true })) return;
+  focusMainWindowHost();
+}
+
+function focusMainWindowHost() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (settings?.trayMode) showPopover();
   else {
@@ -5416,6 +5459,11 @@ function handleWindowToggleShortcut() {
     else if (mainWindowHibernated) focusExistingWindow();
     return;
   }
+  if (process.platform === 'win32' && !settings?.trayMode && mainWindowPopoverReveal) {
+    if (mainWindowPopoverReveal.requested) hidePopover();
+    else focusExistingWindow();
+    return;
+  }
   const action = windowToggleShortcutAction({
     trayMode: Boolean(settings?.trayMode),
     floatingBubbleCollapsed: Boolean(floatingBubbleState.collapsed),
@@ -5429,9 +5477,18 @@ function handleWindowToggleShortcut() {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) sendMainWindowEvent('window:summoned');
 }
 
-function handleTrayToggle(_tray, clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false, pointerActivation = false) {
+function handleTrayToggle(clickedTray, clickPoint = null, wasVisibleAtMouseDown = null, blurMatchedAtMouseDown = false, pointerActivation = false) {
   const action = trayToggleAction(settings);
-  if (action === 'togglePopover') return togglePopover(clickPoint, wasVisibleAtMouseDown, blurMatchedAtMouseDown, pointerActivation);
+  if (action === 'togglePopover') {
+    if (process.platform === 'win32') {
+      const matchedBlur = popoverBlurMatchesPress({ recentBlur: recentPopoverBlur, pressPoint: clickPoint, now: performance.now() });
+      if (matchedBlur || clickedTray?.isPointerOverIcon?.(clickPoint)) {
+        const visible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+        return togglePopover(clickPoint, visible, matchedBlur, pointerActivation);
+      }
+    }
+    return togglePopover(clickPoint, wasVisibleAtMouseDown, blurMatchedAtMouseDown, pointerActivation);
+  }
   if (action === 'focusWindow') focusExistingWindow();
   // Explicit summons share one focus policy. OS app switching and accessibility
   // activation preserve their existing focus without requesting a reset.
@@ -5767,13 +5824,14 @@ function enterTrayMode() {
     suspendWindowMaximized(mainWindow);
     setWindowMaximizable(mainWindow, false);
     applyMacSpaceBehavior(true);
-    if (mainWindow.isVisible()) hidePopover();
+    if (mainWindow.isVisible() || (process.platform === 'win32' && mainWindowPopoverReveal)) hidePopover();
     else {
       pluginWindowActions.hide(mainWindow);
       // Hiding an already-hidden window emits no native hide event, so the
       // quiet-period timer the show/hide cycle would arm never starts here.
       scheduleMainWindowHibernate(mainWindow);
     }
+    syncWindowsTrayHost();
   }
 }
 
@@ -5794,7 +5852,9 @@ function exitTrayMode() {
       ...(typeof restore.x === 'number' ? { x: restore.x, y: restore.y } : {})
     });
     applyWindowSettings();
-    if (!mainWindowPopoverReveal) {
+    if (mainWindowPopoverReveal) {
+      if (process.platform === 'win32') mainWindowPopoverReveal.requested = true;
+    } else if (!syncWindowsTrayHost({ requested: true })) {
       mainWindow.show();
       restoreWindowMaximized(mainWindow, settings);
     }
@@ -6817,6 +6877,7 @@ function createWindow(boundsOverride, options = {}) {
   cancelMainWindowHibernate();
   ensureSettingsLoaded();
   const collapsedFloatingBubble = options.collapsedFloatingBubble === true;
+  const windowsTrayPopover = process.platform === 'win32' && Boolean(settings?.trayMode) && !collapsedFloatingBubble;
   const bounds = boundsOverride || restoredBounds(settings?.windowBounds) || DEFAULT_WINDOW;
   const collapsedSizeLimits = {
     minWidth: bounds.width,
@@ -6830,7 +6891,7 @@ function createWindow(boundsOverride, options = {}) {
     ...(typeof bounds.x === 'number' ? { x: bounds.x, y: bounds.y } : {}),
     ...(collapsedFloatingBubble ? collapsedSizeLimits : WINDOW_LIMITS),
     frame: false,
-    transparent: true,
+    transparent: !windowsTrayPopover,
     resizable: !collapsedFloatingBubble,
     show: false,
     // A tray-mode widget can stay closed for a whole session. Electron paints a
@@ -6863,10 +6924,10 @@ function createWindow(boundsOverride, options = {}) {
   mainWindow = win;
   mainWindowHibernated = false;
   const popoverReveal = options.popoverReveal;
-  mainWindowPopoverReveal = popoverReveal || null;
-  mainWindowChrome = { collapsedFloatingBubble };
+  if (!options.previousWindow) mainWindowPopoverReveal = popoverReveal || null;
+  mainWindowChrome = { collapsedFloatingBubble, windowsTrayPopover };
   applyMacSpaceBehavior();
-  applyWindowsChrome(win, { round: true });
+  applyWindowsChrome(win, { round: true, disableTransitions: windowsTrayPopover });
   suppressLinuxSystemContextMenu(win);
   win.on('maximize', () => {
     if (!shouldTrackWindowMaximized(settings, floatingBubbleState)) {
@@ -6905,13 +6966,13 @@ function createWindow(boundsOverride, options = {}) {
     nudgeTaskbarZOrder();
     if (!suppressNextBlurHide) sendMainWindowEvent('window:summonCancelled');
     if (settings?.trayMode && !suppressNextBlurHide && !quitRequested) {
-      const wasVisible = win.isVisible();
-      const point = wasVisible && process.platform === 'darwin' ? screen.getCursorScreenPoint() : null;
-      if (wasVisible) {
+      if (win.isVisible()) {
+        // A tray press can move focus away before Electron delivers the click.
+        // Sample the icon before hiding, in case the shell's overflow closes.
+        const point = tray?.isPointerOverIcon ? screen.getCursorScreenPoint() : null;
+        const trayBlur = point && tray.isPointerOverIcon(point) ? { at: performance.now(), point } : null;
         hidePopover();
-        // Cocoa can send this blur before Tray.mouse-down for the same click.
-        // Retain its cursor point for that later tray press.
-        if (point && tray?.isPointerOverIcon?.(point)) recentPopoverBlur = { at: performance.now(), point };
+        recentPopoverBlur = trayBlur;
       }
     }
     else if (!quitRequested) scheduleFloatingBubbleAutoCollapse();
@@ -6983,8 +7044,10 @@ function createWindow(boundsOverride, options = {}) {
     onAppearanceReady: popoverReveal ? () => {
       if (win !== mainWindow || win.isDestroyed() || quitRequested) return;
       mainWindowPopoverReveal = null;
-      if (!settings?.trayMode) focusExistingWindow();
-      else if (popoverReveal.requested) showPopover(popoverReveal.clickPoint, popoverReveal.summon);
+      if (!settings?.trayMode) {
+        if (process.platform !== 'win32' || popoverReveal.requested) focusExistingWindow();
+        else syncWindowsTrayHost();
+      } else if (popoverReveal.requested) showPopover(popoverReveal.clickPoint, popoverReveal.summon);
     } : undefined,
     query: {
       ...floatingBubbleInitialRendererQuery(floatingBubbleState, {
@@ -7024,6 +7087,7 @@ function replaceMainWindow(bounds, options = {}) {
   mainWindowReplacementTask = mainWindowReplacementTask.then(async () => {
     if (epoch !== mainWindowReplacementEpoch || screenUiSuspended) return;
     const old = mainWindow;
+    if (!old || old.isDestroyed()) return;
     if (process.platform === 'win32') {
       if (!mainWindowChrome.collapsedFloatingBubble) {
         await captureRetainedWindowState(old)
@@ -7043,7 +7107,7 @@ function replaceMainWindow(bounds, options = {}) {
     const wasFocused = old && !old.isDestroyed() ? old.isFocused() : false;
     // Build the new window first so total window count never drops to 0
     // (otherwise window-all-closed fires and quits the app on Windows).
-    createWindow(bounds, {
+    createWindow(bounds ?? old.getBounds(), {
       previousWindow: process.platform === 'win32' ? old : undefined,
       collapsedFloatingBubble: options.collapsedFloatingBubble === true,
       suppressInitialNumberAnimation: options.suppressInitialNumberAnimation === true,
