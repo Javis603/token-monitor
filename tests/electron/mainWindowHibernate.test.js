@@ -37,7 +37,9 @@ function fixture(platform = 'linux', configure = null) {
       this.loading = false;
       this.crashed = false;
       const events = new EventEmitter();
+      const loadQueries = [];
       this.webContents = Object.assign(events, {
+        loadQueries,
         getProcessId: () => this.rendererId,
         getURL: () => this.url,
         isLoadingMainFrame: () => this.loading,
@@ -48,11 +50,12 @@ function fixture(platform = 'linux', configure = null) {
         setWindowOpenHandler() {},
         /** @param {string} _file @param {{ query: Record<string, string> }} loadOptions */
         loadFile: (_file, loadOptions) => {
-          this.query = loadOptions.query;
+          loadQueries.push(loadOptions.query);
           return Promise.resolve();
         }
       });
     }
+    get query() { return this.webContents.loadQueries.at(-1); }
     isDestroyed() { return !windows.has(this); }
     isVisible() { return this.visible; }
     isFocused() { return this.visible; }
@@ -210,6 +213,8 @@ const RETRY_MS = 60_000;
 test('switching Windows tray mode changes hosts without reloading the page', async () => {
   const { context, original, summons, windows } = fixture('win32', ctx => { ctx.settings.trayMode = false; });
   original.show();
+  const page = original.webContents;
+  assert.equal(page.loadQueries.length, 1);
   assert.equal(original.options.transparent, true);
   assert.equal(original.windowsChrome.disableTransitions, false);
 
@@ -222,8 +227,8 @@ test('switching Windows tray mode changes hosts without reloading the page', asy
   assert.equal(trayHost.options.transparent, false);
   assert.equal(trayHost.options.backgroundColor, '#00000000');
   assert.equal(trayHost.windowsChrome.disableTransitions, true);
-  assert.equal(trayHost.webContents, original.webContents);
-  assert.equal(trayHost.query, undefined, 'the retained page is not loaded again');
+  assert.equal(trayHost.webContents, page);
+  assert.equal(page.loadQueries.length, 1, 'entering tray mode must keep the page loaded');
   assert.equal(trayHost.isVisible(), true);
   assert.equal(trayHost.getBounds().x, 75);
   assert.deepEqual(summons, ['window:summoned']);
@@ -235,7 +240,8 @@ test('switching Windows tray mode changes hosts without reloading the page', asy
   const next = context.mainWindow;
   assert.equal(next.options.transparent, true);
   assert.equal(next.windowsChrome.disableTransitions, false);
-  assert.equal(next.webContents, original.webContents);
+  assert.equal(next.webContents, page);
+  assert.equal(page.loadQueries.length, 1, 'leaving tray mode must keep the page loaded');
   assert.equal(next.isVisible(), true);
   assert.equal(next.getBounds().width, 420);
   assert.equal(trayHost.isDestroyed(), true);
