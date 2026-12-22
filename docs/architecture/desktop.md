@@ -18,7 +18,9 @@ Sidebar and quota-history windows fit their painted card bounds, including durin
 
 ## Windows document windows
 
-Create transparent hosts even for system glass. `windowsBackdrop.js` clears Accent policy on exit and restores transparency after removing system material. `setBackgroundMaterial('none')` alone cannot undo an opaque background. Keep a hidden host transparent until paint, handle paused frames and reapply system material just before reveal to avoid an opaque flash.
+Use a transparent background for Windows document windows. `windowsBackdrop.js` clears Accent policy on exit and restores transparency after removing system material. `setBackgroundMaterial('none')` alone cannot undo an opaque background. Keep a hidden host transparent until paint, handle paused frames and reapply system material just before reveal to avoid an opaque flash.
+
+The tray popover uses a standard Windows host with a transparent background and native DWM transitions disabled. Electron's transparent host can still scale the popover content with that flag. Switching modes transfers the retained page to the appropriate host, so the popover can appear at full size as soon as the page paints.
 
 The Windows widget transfers a retained `WebContentsView` between `BaseWindow` hosts when the floating bubble changes frame. Dashboard and other platforms retain `BrowserWindow`.
 

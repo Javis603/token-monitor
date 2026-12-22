@@ -575,6 +575,8 @@ function createTray({
       if (releasedPress) releasedPress.canceled = true;
       onCancelMouseDown?.();
     });
+  } else if (platform === 'win32') {
+    tray.isPointerOverIcon = (point) => pointInside(point, tray.getBounds());
   }
   tray.on('click', (_event, _bounds, position) => {
     // VoiceOver emits click then mouse-down, without mouse-up. Its activation

@@ -56,6 +56,7 @@ function fixture(platform = 'linux', configure = null) {
     isDestroyed() { return !windows.has(this); }
     isVisible() { return this.visible; }
     isFocused() { return this.visible; }
+    focus() {}
     getBounds() { return this.bounds; }
     setBounds(bounds) { this.bounds = bounds; }
     show() { this.visible = true; if (!this.silentVisibility) this.emit('show'); }
@@ -108,7 +109,7 @@ function fixture(platform = 'linux', configure = null) {
         for (const win of windows) if (this.isIdleWindow(win)) win.destroy();
       }
     },
-    ensureTray: () => true, updateTrayDisplay() {},
+    ensureTray: () => true, updateTrayDisplay() {}, destroyTray() {},
     suspendWindowMaximized() {}, setWindowMaximizable() {},
     ensureEdgeDockController: () => edgeDockController,
     ensureNotchController: () => notchController,
@@ -133,11 +134,22 @@ function fixture(platform = 'linux', configure = null) {
     popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
     restoredBounds: () => ({ width: 420, height: 660 }),
     clampZoom: value => value, applyZoomFactor() {}, ensureSettingsLoaded() {}, skipTaskbarForSettings: () => true,
-    createRetainedWindow: (_electron, options) => new Window(options), WebContentsView: {},
+    createRetainedWindow: (_electron, options, previous) => {
+      const win = new Window(options);
+      if (previous) win.webContents = previous.webContents;
+      return win;
+    },
+    WebContentsView: {},
+    mainWindowReplacementTask: Promise.resolve(), mainWindowReplacementEpoch: 0,
+    captureRetainedWindowState: async () => {}, restoreRetainedWindowState: async () => {},
+    windowsBackdropFallback: () => false, windowsAppliedBackdrop: () => 'acrylic',
+    handoffWindow: require('../../src/electron/windowLifecycle').handoffWindow,
+    restoreWindowMaximized() {},
     refreshWindowsBackdrop() {}, stopFloatingBubbleAutoCollapseTimer() {},
     appWindowIcon: () => ({}), floatingBubbleWindowChrome: () => ({}),
     floatingBubbleInitialRendererQuery: (_state, { viewState }) => ({ breakdown: viewState.breakdown }),
-    applyMacActivationPolicy() {}, applyMacSpaceBehavior() {}, applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
+    applyMacActivationPolicy() {}, applyMacSpaceBehavior() {}, suppressLinuxSystemContextMenu() {},
+    applyWindowsChrome(win, options) { win.windowsChrome = options; },
     applyWindowSettings() {}, attachNativeMaterialVisibility() {}, applyNativeMaterial() {},
     syncTaskbarZOrder() {}, stopTaskbarZOrderKeeper() {}, syncPluginWindowVisibility() {}, handleZoomShortcut() {},
     scheduleMainWindowShowSync() {}, sendFloatingBubbleState() {}, sendMainWindowVisibility() {},
@@ -161,8 +173,9 @@ function fixture(platform = 'linux', configure = null) {
     section('function canUseNotch(', '// The dock renderer'),
     section('function syncDockSurfaces(', 'function sendStatsPresentationToRenderer('),
     section('function handleWindowToggleShortcut(', 'function trayMenuLocale('),
-    section('function enterTrayMode(', 'function exitTrayMode()'),
+    section('function enterTrayMode(', 'const sourceLifecycle'),
     section('function loadWindowFile(', 'function handleZoomShortcut('),
+    section('function replaceMainWindow(', 'function discardFailedDashboardWindow('),
     section("app.on('activate',", '  startPluginRuntime();'),
     section('function suspendScreenUi(', 'app.whenReady().then('),
     section("powerMonitor.on('lock-screen', suspendScreenUi)", 'void sessionProxy.apply()'),
@@ -193,6 +206,59 @@ function fixture(platform = 'linux', configure = null) {
 
 const HIBERNATE_MS = 600_000;
 const RETRY_MS = 60_000;
+
+test('switching Windows tray mode changes hosts without reloading the page', async () => {
+  const { context, original, summons, windows } = fixture('win32', ctx => { ctx.settings.trayMode = false; });
+  original.show();
+  assert.equal(original.options.transparent, true);
+  assert.equal(original.windowsChrome.disableTransitions, false);
+
+  context.settings.trayMode = true;
+  context.enterTrayMode();
+  context.showPopover({ x: 50 }, true);
+  context.showPopover({ x: 75 });
+  await context.mainWindowReplacementTask;
+  const trayHost = context.mainWindow;
+  assert.equal(trayHost.options.transparent, false);
+  assert.equal(trayHost.options.backgroundColor, '#00000000');
+  assert.equal(trayHost.windowsChrome.disableTransitions, true);
+  assert.equal(trayHost.webContents, original.webContents);
+  assert.equal(trayHost.query, undefined, 'the retained page is not loaded again');
+  assert.equal(trayHost.isVisible(), true);
+  assert.equal(trayHost.getBounds().x, 75);
+  assert.deepEqual(summons, ['window:summoned']);
+  assert.equal(original.isDestroyed(), true);
+
+  context.settings.trayMode = false;
+  context.exitTrayMode();
+  await context.mainWindowReplacementTask;
+  const next = context.mainWindow;
+  assert.equal(next.options.transparent, true);
+  assert.equal(next.windowsChrome.disableTransitions, false);
+  assert.equal(next.webContents, original.webContents);
+  assert.equal(next.isVisible(), true);
+  assert.equal(next.getBounds().width, 420);
+  assert.equal(trayHost.isDestroyed(), true);
+  assert.equal(windows.size, 1);
+});
+
+test('leaving Windows tray mode during its initial load opens the regular host', async () => {
+  const { context, original, windows } = fixture('win32');
+  original.destroy();
+  context.mainWindow = null;
+  context.showPopover();
+  const loading = context.mainWindow;
+  assert.equal(loading.options.transparent, false);
+  context.settings.trayMode = false;
+  context.exitTrayMode();
+  assert.equal(loading.isVisible(), false);
+  context.ipcMain.emit('window:appearanceReady', { sender: loading.webContents });
+  await context.mainWindowReplacementTask;
+  assert.equal(context.mainWindow.options.transparent, true);
+  assert.equal(context.mainWindow.webContents, loading.webContents);
+  assert.equal(context.mainWindow.isVisible(), true);
+  assert.equal(windows.size, 1);
+});
 
 test('screen lock destroys the tray UI and unlock rebuilds the dock and notch while keeping main hibernated', () => {
   const run = fixture('darwin');
