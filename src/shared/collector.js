@@ -1225,8 +1225,9 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
   const scanTitleClears = new Set();
+  const scanProjectIdentityCache = new Map();
   const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
-    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled });
+    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled, projectIdentityCache: scanProjectIdentityCache });
     if (period === 'today') {
       for (const session of Array.isArray(json?.sessions) ? json.sessions : []) {
         if (session?.client === 'pi' && session.sessionId && session.title === '') {
@@ -2682,7 +2683,7 @@ function startCollector(options) {
       throwIfAborted(signal);
       if (reports) {
         const { periods, days } = readScanWindows(plan, reports);
-        const metadata = { resolveProjects: options.projectsEnabled !== false };
+        const metadata = { resolveProjects: options.projectsEnabled !== false, projectIdentityCache: new Map() };
         for (const report of Object.values(periods)) applyTokscaleSessionMetadata(report, metadata);
         Object.assign(next, periods);
         if (days.length) {
@@ -2693,10 +2694,11 @@ function startCollector(options) {
           }
         }
       } else {
+        const metadata = { resolveProjects: options.projectsEnabled !== false, projectIdentityCache: new Map() };
         for (const [period, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
           next[period] = await scan({ ...input, flags, commandTimeoutMs: period === 'allTime' ? allTimeScanTimeoutMs(options) : commandTimeoutMs });
           throwIfAborted(signal);
-          applyTokscaleSessionMetadata(next[period], { resolveProjects: options.projectsEnabled !== false });
+          applyTokscaleSessionMetadata(next[period], metadata);
         }
       }
       next.graph = null;
@@ -3498,7 +3500,7 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || trackedClients.has('senpi') || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
+      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {
@@ -3828,7 +3830,9 @@ function startCollector(options) {
     const watchOptions = {
       ...sourceOptions,
       antigravityAcpPaths,
-      ...(trackedClients.has('antigravity') ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) } : {}),
+      ...(trackedClients.has('antigravity') || trackedClients.has('opencode')
+        ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) }
+        : {}),
       codexHomes: customCodexHomes(),
       qoderMigrationSources: trackedClients.has('qoder') ? qoderMigrationWatchSources(sourceOptions) : [],
       ...(trackedClients.has('senpi') ? { senpiSources: senpiWatchSources(sourceOptions) } : {})
@@ -3844,7 +3848,9 @@ function startCollector(options) {
       Object.entries(watchRoots)
         .map(([client, dirs]) => [client, dirs.map(canonicalWatchPath)])
     );
-    const copilotExporter = rootsByClient.copilot ? copilotExporterWatch(os.homedir()) : null;
+    const copilotExporter = rootsByClient.copilot
+      ? copilotExporterWatch(sourceOptions.homeDir || os.homedir(), sourceOptions.env, sourceOptions.platform)
+      : null;
     const attributionOptions = { ...watchOptions, copilotExporter };
     // Watch targets and attribution prefixes are the same list everywhere except
     // a custom Copilot exporter, whose parent must be watched without becoming a
@@ -4243,11 +4249,17 @@ function startCollector(options) {
     }, options.sessionActivityTimers);
     activityScheduler.start();
   }
-  if (trackedClients.has('codex') && options.codexLocalUsageEnabled !== false
-    && (options.codexDotsEnabled === true || (options.codexDotsEnabled === undefined
-      && (options.env || process.env).TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1'))) {
+  const collectorEnv = options.env || process.env;
+  // Saved widget selections win; the headless agent has only its environment.
+  const codexWorkUsage = options.codexDotsEnabled === true
+    || (options.codexDotsEnabled === undefined && collectorEnv.TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1');
+  const codexCloudUsage = options.codexCloudEnabled === true
+    || (options.codexCloudEnabled === undefined && collectorEnv.TOKEN_MONITOR_CODEX_CLOUD_USAGE === '1');
+  if (trackedClients.has('codex') && options.codexLocalUsageEnabled !== false && (codexWorkUsage || codexCloudUsage)) {
     codexLocalSource = createLocalUsageSource({
       ...sourceOptions,
+      workUsage: codexWorkUsage,
+      cloudUsage: codexCloudUsage,
       agentRuntime: options.agentRuntime,
       store: options.codexLocalUsageStore,
       onChange() {

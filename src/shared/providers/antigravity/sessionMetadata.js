@@ -11,6 +11,8 @@ const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const { normalizeSessionContext } = require('../../sessionContext');
 const { cliContextPath, readCliContext } = require('./cliContext');
+const { PLANNER_RESPONSE, resolveConversationDbs } = require('./sessionDetail');
+const { openDb } = require('../../sqliteReadOnly');
 
 // Deferred like cursor: importing this resolver must not emit Node's
 // experimental node:sqlite warning for collectors that never see an Antigravity row.
@@ -25,6 +27,8 @@ function resolveSqlite(deps = {}) {
 
 const titleCache = new Map();
 const recentTurnCache = new Map();
+const conversationTurnCache = new Map();
+const STEP_DONE = 3;
 
 function fileStamp(filePath) {
   try {
@@ -232,6 +236,52 @@ function readSummaries(dbPath, sqlite, wantedIds) {
   }
 }
 
+// Side questions (`/btw`) and other trajectories without a catalog row still
+// write their own conversation database. Its newest step can prove that the
+// turn finished. Every other step stays unknown, so the activity estimate
+// remains in charge rather than an inferred open turn. Returns null when the
+// database gave no reading at all.
+function readConversationTurnEnded(dbPath, sqlite, cache) {
+  const stamp = databaseStamp(dbPath);
+  if (!stamp) return null;
+  const cached = cache.get(dbPath);
+  if (cached?.stamp === stamp) return cached.ended;
+  let db;
+  try {
+    db = openDb(dbPath, sqlite);
+    const step = db.prepare('SELECT step_type, status FROM steps ORDER BY idx DESC LIMIT 1').get();
+    const ended = step?.step_type === PLANNER_RESPONSE && step?.status === STEP_DONE;
+    cache.set(dbPath, { stamp, ended });
+    return ended;
+  } catch (_) {
+    // A busy, partial or foreign database has no reading; retry next tick.
+    return null;
+  } finally {
+    try { db?.close(); } catch (_) { /* A failed read must not fail collection. */ }
+  }
+}
+
+function readUncataloguedTurns(sessionIds, context, sqlite, home, env) {
+  const readings = new Map();
+  if (typeof sqlite?.DatabaseSync !== 'function') return readings;
+  const today = context.periods?.today?.sessions;
+  const now = context.now ?? Date.now();
+  const cache = context.deps?.antigravityConversationTurnCache || conversationTurnCache;
+  for (const sessionId of sessionIds) {
+    const lastUsedAt = Date.parse(today?.[`antigravity:${sessionId}`]?.lastUsedAt);
+    if (!(now - lastUsedAt <= RUNNING_WINDOW_MS)) continue;
+    // Configured recursive scan roots are left to Session Details: walking
+    // them on every watch tick would cost far more than the estimate saves.
+    // A conversation copied between stores can continue in either copy. Any
+    // unfinished copy keeps it open; an unreadable copy cannot vouch for an end.
+    const copies = resolveConversationDbs(sessionId, home, env, context.deps?.antigravityAcpPaths)
+      .map(dbPath => readConversationTurnEnded(dbPath, sqlite, cache));
+    if (copies.includes(false)) readings.set(sessionId, false);
+    else if (copies.length > 0 && !copies.includes(null)) readings.set(sessionId, true);
+  }
+  return readings;
+}
+
 function resolveSessionMetadata(sessionIds, context = {}) {
   const result = new Map();
   const sqlite = resolveSqlite(context.deps);
@@ -333,6 +383,13 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     }
   }
 
+  // Only sessions without any catalog row reach the conversation database.
+  // A later step revokes an earlier completion on rows decorated again in the
+  // same scan, so a readable unfinished step is an explicit unknown (null).
+  for (const [sessionId, ended] of readUncataloguedTurns([...sessionIds].filter(id => !result.has(id)), context, sqlite, home, env)) {
+    turns.set(sessionId, { turnEnded: ended || null, inputAt: 0 });
+  }
+
   const { facts: t3Relations, status: t3Status, completedStores, ambiguous, ownershipComplete } = readT3SessionRelationResult(sessionIds, {
     ...context.deps,
     includeAntigravityTitles: true,
@@ -414,8 +471,9 @@ function resolveSessionMetadata(sessionIds, context = {}) {
         ...(contextReading || { contextTokens: 0, contextWindow: 0 })
       });
     }
-    const meta = result.get(sessionId);
     const turn = turns.get(sessionId);
+    if (turn && !result.has(sessionId)) result.set(sessionId, { catalogOnly: true });
+    const meta = result.get(sessionId);
     if (meta && turn) {
       meta.turnEnded = turn.turnEnded;
       if (turn.inputAt) meta.lastUsedAt = new Date(turn.inputAt).toISOString();

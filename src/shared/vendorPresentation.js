@@ -78,6 +78,8 @@
     { id: 'jcode', color: '#000000', widgetInk: true },
     { id: 'junie', color: '#47E054' },
     { id: 'opencodereview', color: '#2BDE5E' },
+    { id: 'raven', color: '#D99400' },
+    { id: 'augment', color: '#1AA049' },
     { id: 'deeptutor', color: '#247BA0' },
     { id: 'deeptutor-estimated', color: '#8471A3', icon: 'deeptutor' },
     // Not tracked clients: model vendors and limits providers. A vendor shares

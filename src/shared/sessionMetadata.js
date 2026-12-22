@@ -83,7 +83,7 @@ function timestampFromJsonLine(line) {
 // aliases it already understands, so nothing downstream needs to know the scan
 // supplied them. A binary that does not emit the arrays leaves every row
 // untouched and the file-reading resolvers below still answer.
-function applyTokscaleSessionMetadata(json, { resolveProjects = true } = {}) {
+function applyTokscaleSessionMetadata(json, { resolveProjects = true, projectIdentityCache = null } = {}) {
   const rows = Array.isArray(json?.entries) ? json.entries : [];
   const result = { sessions: 0, projects: 0 };
   if (rows.length === 0) return result;
@@ -95,23 +95,34 @@ function applyTokscaleSessionMetadata(json, { resolveProjects = true } = {}) {
     if (client && sessionId) sessionMeta.set(`${client}:${sessionId}`, entry);
   }
   // Identity is resolved per workspace, not per row: a scan has far more rows
-  // than workspaces, and projectIdentity hashes.
+  // than workspaces, and projectIdentity hashes. When a multi-window scan passes
+  // a shared projectIdentityCache, each unique workspace path resolves once.
   const identities = new Map();
-  for (const entry of Array.isArray(json?.workspaces) ? json.workspaces : []) {
-    const key = String(entry?.workspaceKey ?? entry?.workspace_key ?? '').trim();
-    if (!key || identities.has(key)) continue;
-    // Only a decoded path is an answer. It is what makes Claude Code's
-    // dash-mangled slug and Codex's plain path name one project, and tokscale
-    // returns none when the key is opaque or its directory is gone — exactly
-    // the cases where a transcript still records the real `cwd`, so hashing the
-    // raw key here would both lose that answer and mint a second identity for a
-    // directory that already has one. Leaving it unattributed hands the session
-    // back to the file-reading resolvers.
-    const path = String(entry?.path || '').trim();
-    const identity = path ? projectIdentity(path) : {};
-    identities.set(key, identity.projectId
-      ? { projectId: identity.projectId, projectLabel: identity.projectLabel || String(entry?.label || '').trim() }
-      : null);
+  if (resolveProjects) {
+    for (const entry of Array.isArray(json?.workspaces) ? json.workspaces : []) {
+      const key = String(entry?.workspaceKey ?? entry?.workspace_key ?? '').trim();
+      if (!key || identities.has(key)) continue;
+      // Only a decoded path is an answer. It is what makes Claude Code's
+      // dash-mangled slug and Codex's plain path name one project, and tokscale
+      // returns none when the key is opaque or its directory is gone — exactly
+      // the cases where a transcript still records the real `cwd`, so hashing the
+      // raw key here would both lose that answer and mint a second identity for a
+      // directory that already has one. Leaving it unattributed hands the session
+      // back to the file-reading resolvers.
+      const workspacePath = String(entry?.path || '').trim();
+      let identity;
+      if (!workspacePath) {
+        identity = {};
+      } else if (projectIdentityCache && projectIdentityCache.has(workspacePath)) {
+        identity = projectIdentityCache.get(workspacePath);
+      } else {
+        identity = projectIdentity(workspacePath);
+        if (projectIdentityCache) projectIdentityCache.set(workspacePath, identity);
+      }
+      identities.set(key, identity.projectId
+        ? { projectId: identity.projectId, projectLabel: identity.projectLabel || String(entry?.label || '').trim() }
+        : null);
+    }
   }
   if (sessionMeta.size === 0 && identities.size === 0) return result;
 
@@ -209,7 +220,12 @@ function spellProjectPath(value) {
 function projectIdentity(value) {
   const typed = spellProjectPath(value);
   if (!typed.normalized) return {};
-  const { spelled, normalized, root } = spellProjectPath(resolveProjectRoot(typed.spelled, typed.normalized));
+  return projectIdentityFromPath(resolveProjectRoot(typed.spelled, typed.normalized));
+}
+
+function projectIdentityFromPath(value) {
+  const { spelled, normalized, root } = spellProjectPath(value);
+  if (!normalized) return {};
   const label = root ? (normalized === '/' ? '/' : `${normalized[0].toUpperCase()}:\\`) : spelled.split('/').pop();
   return { projectId: hashKey('project', normalized), projectLabel: label };
 }
@@ -544,8 +560,10 @@ function applySessionMetadata(periods, home, deps = {}) {
       }
       if (meta.catalogOnly === true) {
         // Antigravity supplies a turn reading independently of its title and
-        // workspace fields. Older catalogs may supply only the latter.
+        // workspace fields. Older catalogs may supply only the latter. A null
+        // reading is explicitly unknown and revokes an earlier completion.
         if (typeof meta.turnEnded === 'boolean') session.turnEnded = meta.turnEnded;
+        else if (meta.turnEnded === null) delete session.turnEnded;
         // A summary may supply a missing workspace, but a decoded scan path
         // remains authoritative.
         const sources = deps.catalogProjects?.[periodName];
@@ -605,6 +623,7 @@ module.exports = {
   // projects, and session kind in addition to timestamps.
   applySessionTimestamps: applySessionMetadata,
   projectIdentity,
+  projectIdentityFromPath,
   projectPathFromJsonl,
   sessionMetadataMap,
   sessionTimestampMap: sessionMetadataMap

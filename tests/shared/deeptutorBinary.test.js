@@ -107,6 +107,36 @@ test('unknown precision is excluded rather than converted to reported usage', bi
   assert.equal(extractUsageFromTokscale(read()).totalTokens, 0);
 });
 
+test('DeepTutor totals require matching prompt and completion counters', binaryOptions, t => {
+  const { dbPath, read } = fixture(t);
+  const writer = new DatabaseSync(dbPath);
+  try {
+    const { usage_json: json } = writer.prepare(
+      'SELECT usage_json FROM llm_calls WHERE call_id = ?'
+    ).get('fixture-false');
+    const usage = JSON.parse(json);
+    const insert = writer.prepare(`
+      INSERT INTO llm_calls
+      SELECT ?, started_at, session_id, turn_id, source, ?
+      FROM llm_calls WHERE call_id = 'fixture-false'
+    `);
+    insert.run('total-only', JSON.stringify({
+      ...usage,
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      reasoning_tokens: 0
+    }));
+    insert.run('mismatched-total', JSON.stringify({ ...usage, total_tokens: 151 }));
+  } finally { writer.close(); }
+
+  const { clients, totalTokens } = extractUsageFromTokscale(read());
+  assert.equal(clients.deeptutor, 150);
+  assert.equal(clients['deeptutor-estimated'], 150);
+  assert.equal(totalTokens, 300);
+});
+
 test('DeepTutor report and graph expose bounded read status without leaking ledger diagnostics', binaryOptions, async t => {
   const { home, dbPath } = fixture(t);
   const command = { bin, env: hermeticEnv(home), prefixArgs: ['--offline'] };

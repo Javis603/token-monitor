@@ -65,6 +65,7 @@ function createPluginRuntime({
   surfaceContext = () => null,
   placementContext = () => ({}),
   onLimitsChanged = () => {},
+  onPageWindowClosed,
   log = (message) => console.log(message),
   hostActions = {},
   fetchImpl,
@@ -244,7 +245,7 @@ function createPluginRuntime({
   const demand = createSurfaceDemand((surface, refs) => manager.setSurfaceDemand(surface, refs));
   const detachedPageOwner = Symbol('detached-pages');
   pages = createPluginPages({ BrowserWindow, ipcMain, nativeTheme: electron.nativeTheme, manager, getSettings, getLocale, getFontContext,
-    onDemand: refs => demand.set(detachedPageOwner, 'page', refs) });
+    onDemand: refs => demand.set(detachedPageOwner, 'page', refs), onWindowClosed: onPageWindowClosed });
 
   // Each window that draws plugin views registers which refs it shows on
   // which surface; a surface's demand is the union across its windows.

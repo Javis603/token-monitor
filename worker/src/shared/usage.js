@@ -300,6 +300,7 @@ function normalizeClientName(value) {
   if (raw.includes('cursor')) return 'cursor';
   if (raw.includes('antigravity')) return 'antigravity';
   if (raw === 'amp') return 'amp';
+  if (/^augment(?:[\s_-]*code)?$/.test(raw)) return 'augment';
   if (raw.includes('kimi')) return 'kimi';
   if (raw.includes('qwen')) return 'qwen';
   if (raw.includes('grok')) return 'grok';

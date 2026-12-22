@@ -1049,8 +1049,13 @@
             const option = providerOptions.find(entry => entry.id === id);
             const label = option?.label || String(provider?.provider || id);
             if (!Array.isArray(providerEntries) || providerEntries.length <= 1) return label;
+            const source = String(provider?.source || '').trim().toLowerCase();
+            const museSource = id === 'muse'
+              ? (source === 'cli' ? 'Code' : source === 'web' ? 'Web' : '')
+              : '';
             const accountTitle = accountIdentityApi?.accountTitleLabel?.(provider, providerEntries, { maskEmail, index })
-              || String(provider?.accountLabel || provider?.accountName || provider?.label || provider?.region || '').trim();
+              || String(provider?.accountLabel || provider?.accountName || provider?.label || provider?.region || '').trim()
+              || museSource;
             if (!accountTitle) return label;
             return showProviderTitle ? `${label} · ${accountTitle}` : accountTitle;
           }

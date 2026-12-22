@@ -234,6 +234,8 @@ function renderHomeWindows(windows, settings = {}, plan = '', providerId = '', l
   const app = read('src/electron/renderer/app.js');
   const start = app.indexOf('function homeLimitWindowLabel(');
   const end = app.indexOf('function renderHomeModelModule(', start);
+  // The production reading formatter, so a test can verify its output.
+  const formatter = app.match(/function formatHomeLimitWindowValue\([\s\S]*?\n}\n/)?.[0] || '';
   const context = {
     document,
     state: { settings },
@@ -242,8 +244,6 @@ function renderHomeWindows(windows, settings = {}, plan = '', providerId = '', l
     homeLimitRows: () => [{ name: providerId || 'Claude', providerId, plan, color: '#d97757', windows, ...rowExtra }],
     applyHomeListMark() {},
     iconKindFor: () => 'claude',
-    formatHomeLimitWindowValue: (window, showUsed) => window.percentReading
-      ? `${limitFillPercent(window.remainingPercent, window.usedPercent, showUsed)}%` : 'value',
     isCreditsWindow: (window) => window.metric === 'credits',
     limitFillPercent,
     optionalFiniteNumber: (value) => value == null || !Number.isFinite(Number(value)) ? null : Number(value),
@@ -255,11 +255,13 @@ function renderHomeWindows(windows, settings = {}, plan = '', providerId = '', l
     t: (key, params) => require('../../src/electron/renderer/i18n').translate(locale, key, params),
     formatLimitBoundary: () => 'Reset 4h',
     formatPercent: (value) => `${value}%`,
+    formatCompactMoney: (value) => `$${value}`,
+    currentLocale: () => locale,
     homeOverviewApi: require('../../src/electron/renderer/homeOverview'),
     limitProviderPresentationApi: require('../../src/electron/renderer/limits/providerPresentation'),
     Date: { now: () => nowMs }
   };
-  vm.runInNewContext(`${app.slice(start, end)}; renderHomeLimitModule();`, context);
+  vm.runInNewContext(`${formatter}; ${app.slice(start, end)}; renderHomeLimitModule();`, context);
   return body.children[0].children[1].children.map((metric) => {
     metric.accountHead = body.children[0].children[0];
     metric.legend = body.children.find((child) => child.className === 'home-limit-pace-legend') || null;
@@ -464,6 +466,33 @@ test('Home bars mark where an even pace through the window would be', () => {
     assert.ok(!track || !track.classList.contains('has-pace'), 'no notch without a meter, a rolling length, or for fixed amounts');
     assert.equal(metric.legend, null);
   }
+});
+
+test('Home shows a weekly-blocked Antigravity five-hour lane as exhausted with its reset and pace', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  const nowMs = Date.parse('2026-10-06T08:00:00Z');
+  const rows = resolveHomeRows([{
+    provider: 'antigravity',
+    status: 'ok',
+    windows: [
+      { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, windowMinutes: 300,
+        resetsAt: '2026-10-06T12:00:00Z', resetDescription: note },
+      { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, windowMinutes: 10080,
+        resetsAt: '2026-10-11T00:00:00Z' }
+    ]
+  }]);
+  const blocked = rows[0].windows.find((window) => window.label === 'Claude/GPT 5-hour');
+  assert.equal(blocked.remainingPercent, 0);
+  const { track, reset, value } = homeRowParts(
+    renderHomeWindows([blocked], { homeLimitDisplayMode: 'rows' }, '', 'antigravity', 'en', nowMs)[0]
+  );
+  assert.equal(track.attributes['data-limit-fill'], '0', 'the blocked lane keeps its empty meter');
+  assert.equal(track.classList.contains('has-pace'), true, 'a timed lane keeps its even-pace mark');
+  assert.equal(track.style['--home-limit-pace'], '80%');
+  assert.equal(track.children[2].className, 'home-limit-pace');
+  assert.equal(value.textContent, '0%', 'the exhausted reading stays visible');
+  assert.equal(reset.textContent, '4h 0m', 'the blocked lane keeps its own reset countdown');
+  assert.equal(reset.attributes['aria-label'], 'Reset 4h');
 });
 
 test('Home shows spare Codex and Claude resets beside the account name', () => {
@@ -713,9 +742,9 @@ test('Home keeps Cursor period labels localized in Spanish and Portuguese', () =
 
 test('Home rows carry the identity and readings their change motion needs', () => {
   const [percent, state, money] = renderHomeWindows([
-    { kind: 'weekly', remainingPercent: 42, resetsAt: '2026-10-07T00:00:00Z', percentReading: true },
-    { kind: 'session', remainingPercent: 42 },
-    { kind: 'billing', metric: 'credits', remaining: 4, remainingPercent: 40, percentReading: true }
+    { kind: 'weekly', remainingPercent: 42, resetsAt: '2026-10-07T00:00:00Z' },
+    { kind: 'session', detail: 'unlimited' },
+    { kind: 'billing', metric: 'credits', remaining: 4, remainingPercent: 40 }
   ], { homeLimitDisplayMode: 'rows', showLimitUsed: true }, '', 'claude');
   assert.equal(percent.attributes['data-limit-motion-key'], 'undefined\0claude\0Weekly');
   assert.equal(percent.attributes['data-limit-remaining-percent'], '42');
@@ -725,6 +754,6 @@ test('Home rows carry the identity and readings their change motion needs', () =
   assert.equal(value.attributes['data-limit-motion-text'], '58%');
   assert.equal(homeRowParts(state).value.attributes['data-limit-motion-value'], undefined, 'a non-percentage reading stays put');
   assert.equal(homeRowParts(money).value.attributes['data-limit-motion-value'], undefined, 'amounts stay put');
-  const classic = renderHomeWindows([{ kind: 'weekly', remainingPercent: 42, percentReading: true }], { homeLimitDisplayMode: 'bars' })[0];
+  const classic = renderHomeWindows([{ kind: 'weekly', remainingPercent: 42 }], { homeLimitDisplayMode: 'bars' })[0];
   assert.equal(classic.attributes['data-limit-motion-key'], undefined, 'the classic layouts stay static');
 });

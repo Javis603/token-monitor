@@ -7,7 +7,8 @@ const { resolveProxyConfig } = require('../../outboundFetch');
 const { appVersion } = require('../../appVersion');
 const { codexOAuthRequestContext, hashAccountKey } = require('./auth');
 const { codexHomeDir } = require('./sessionMetadata');
-const { DOTS_ORIGINATORS, localExecutorIds, localThreadEnvironment } = require('./localExecutor');
+const { CLOUD_ORIGINATOR, DOTS_ORIGINATORS, cloudThreadEnvironment, localExecutorIds, localThreadEnvironment } = require('./localExecutor');
+const { createCloudOwnershipReader } = require('./cloudOwnership');
 const { createLocalUsageStore, usageCounters } = require('./localUsageStore');
 
 const APP_SERVER_URL = 'wss://codex-cloud-backend.chatgpt.com/';
@@ -40,7 +41,12 @@ function createLocalUsageSource(options = {}, deps = {}) {
     });
     return { socket, destroy: () => dispatcher.destroy().catch(() => {}) };
   });
+  // Local Work and cloud tasks are separate opt-ins sharing one connection.
+  const workEnabled = options.workUsage !== false;
+  const cloudEnabled = options.cloudUsage === true;
+  const originators = [...(workEnabled ? DOTS_ORIGINATORS : []), ...(cloudEnabled ? [CLOUD_ORIGINATOR] : [])];
   const findExecutors = deps.localExecutorIds || (() => localExecutorIds({ ...options, signal: abortController.signal }));
+  const readCloudOwnership = deps.readCloudOwnership || createCloudOwnershipReader(options);
   const authContext = deps.readAuth || (() => readAuth(options));
   const now = deps.now || (() => new Date());
   const pollMs = deps.pollMs || 5000;
@@ -52,6 +58,8 @@ function createLocalUsageSource(options = {}, deps = {}) {
   // per-thread retry deadlines across socket reconnects to avoid recovery loops.
   const resumeRetries = new Map();
   let executorIds = new Set();
+  let cloudThreadIds = new Set();
+  let cloudOwnershipState = cloudEnabled ? 'signed-out' : 'disabled';
   let connection = null;
   let context = null;
   let timer = null;
@@ -70,6 +78,18 @@ function createLocalUsageSource(options = {}, deps = {}) {
 
   function changed() {
     if (!stopped) options.onChange?.();
+  }
+
+  function eligible(thread) {
+    if (workEnabled) {
+      const local = localThreadEnvironment(thread, executorIds);
+      if (local) return { local, cloud: false };
+    }
+    if (cloudEnabled) {
+      const local = cloudThreadEnvironment(thread, cloudThreadIds);
+      if (local) return { local, cloud: true };
+    }
+    return null;
   }
 
   function disconnect(code = null) {
@@ -127,16 +147,22 @@ function createLocalUsageSource(options = {}, deps = {}) {
 
   async function subscribe(thread, current) {
     if (stopped || connection !== current) return;
-    const local = localThreadEnvironment(thread, executorIds);
-    if (!local) {
+    const match = eligible(thread);
+    if (!match) {
       if (thread?.id && threads.has(thread.id)) {
         if (store.updateThread(hashAccountKey(context.accountId), thread.id, { nativeBacked: Boolean(thread.path) })) changed();
         await unsubscribe(thread.id, current);
       }
       return;
     }
+    const { local, cloud } = match;
     const previous = threads.get(thread.id);
-    if (previous) {
+    if (previous?.retiring) return;
+    if (previous && previous.cloud !== cloud) {
+      await unsubscribe(thread.id, current);
+      if (stopped || connection !== current) return;
+      if (previous.resumed && !previous.disconnected) resumeRetries.delete(thread.id);
+    } else if (previous) {
       previous.thread = thread;
       previous.local = local;
       if (store.updateThread(hashAccountKey(context.accountId), thread.id, {
@@ -160,7 +186,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
     subscribing.add(thread.id);
     // Install metadata before resume: the server can notify while its reply
     // is in flight. No turn/configuration/approval request is ever sent.
-    threads.set(thread.id, { thread, local, baselinePending: true, turnModels: new Map() });
+    threads.set(thread.id, { thread, local, cloud, baselinePending: true, turnModels: new Map() });
     try {
       await request('thread/resume', { threadId: thread.id, excludeTurns: true });
       if (connection === current) {
@@ -188,7 +214,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
     do {
       const page = await request('thread/list', {
         archived: false, limit: 100, sortKey: 'updated_at', sortDirection: 'desc',
-        originators: DOTS_ORIGINATORS, ...(cursor ? { cursor } : {})
+        originators, ...(cursor ? { cursor } : {})
       });
       if (stopped || connection !== current) return;
       const candidates = Array.isArray(page.data) ? page.data : [];
@@ -199,7 +225,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
         // block the worker pool. The notification ownership guard then rejects
         // even queued entries, while subscribe still releases each listener.
         const entry = threads.get(thread.id);
-        if (entry && !localThreadEnvironment(thread, executorIds)) entry.thread = thread;
+        if (entry && eligible(thread)?.cloud !== entry.cloud) entry.thread = thread;
       }
       let index = 0;
       await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {
@@ -225,7 +251,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
       return;
     }
     const entry = threads.get(params.threadId);
-    if (!entry || entry.retiring || entry.disconnected || !localThreadEnvironment(entry.thread, executorIds)) return;
+    if (!entry || entry.retiring || entry.disconnected || eligible(entry.thread)?.cloud !== entry.cloud) return;
     const accountKey = hashAccountKey(context.accountId);
     const turnId = params.turnId || params.turn?.id;
     // The desktop schema's Turn has no model. A turn-linked reroute names the
@@ -243,9 +269,12 @@ function createLocalUsageSource(options = {}, deps = {}) {
       // baseline; valid individual counters can still be inconsistent together.
       if (!turnId || !total || !last || Object.keys(last).some((key) => last[key] > total[key])) return;
       if (!store.claimObserver(owner)) { disconnect(); store.releaseObserver(owner); return; }
+      // The hosted notification does not identify a restored snapshot. Treat
+      // the first valid update on every subscription as a baseline.
+      const baselineOnly = entry.baselinePending;
       if (store.observe({
         accountKey, thread: { ...entry.thread, model: entry.turnModels.get(turnId) || entry.thread.model }, ...entry.local, turnId,
-        tokenUsage: params.tokenUsage, baselineOnly: entry.baselinePending, now: now()
+        tokenUsage: params.tokenUsage, cloud: entry.cloud, baselineOnly, now: now()
       })) {
         resumeRetries.delete(params.threadId);
         lastUsageAt = now().toISOString();
@@ -328,21 +357,26 @@ function createLocalUsageSource(options = {}, deps = {}) {
         return;
       }
       const next = authContext();
-      const probedIds = next?.accessToken && next.accountId && !next.isFedrampAccount
-        ? await findExecutors()
-        : new Set();
+      const signedIn = Boolean(next?.accessToken && next.accountId && !next.isFedrampAccount);
+      const probedIds = signedIn && workEnabled ? await findExecutors() : new Set();
       if (stopped) return;
       // A failed OS process probe is inconclusive. Keep the last observed owner
       // set so one slow `ps`/PowerShell call cannot tear down healthy usage capture.
       const ids = probedIds ?? executorIds;
       const ownerChanged = [...executorIds].sort().join() !== [...ids].sort().join();
       executorIds = ids;
-      if (!next?.accessToken || !next.accountId || !ids.size || next.isFedrampAccount) {
+      if (cloudEnabled) {
+        const ownership = signedIn ? readCloudOwnership() : { ids: new Set(), state: 'signed-out' };
+        cloudThreadIds = ownership.ids;
+        cloudOwnershipState = ownership.state;
+      }
+      const wanted = signedIn && (ids.size > 0 || cloudEnabled);
+      if (!wanted) {
         disconnect();
       } else if (connection && (ownerChanged || context.accessToken !== next.accessToken || context.accountId !== next.accountId)) {
         disconnect();
       }
-      if (next?.accessToken && next.accountId && ids.size && !next.isFedrampAccount) {
+      if (wanted) {
         if (!connection && Date.now() >= retryAt) connect(next);
         else if (state === 'connected' && !busy) {
           busy = true;
@@ -357,7 +391,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
     finally {
       // Waiting for ownership is not evidence that no executor exists. Retry
       // the lease promptly so a yielding observer does not leave a slow gap.
-      const interval = state === 'standby' || executorIds.size
+      const interval = state === 'standby' || executorIds.size || cloudEnabled
         ? pollMs : Math.max(pollMs, deps.idlePollMs ?? 30000);
       if (!stopped) timer = setTimeout(() => { executorScan = poll(); }, interval);
     }
@@ -376,7 +410,11 @@ function createLocalUsageSource(options = {}, deps = {}) {
       if (!options.store) store.close();
     },
     whenIdle: () => Promise.all([executorScan, discovery]).then(() => {}),
-    getDiagnostics: () => ({ state, subscriptions: threads.size, localExecutors: executorIds.size, lastFailureCode, lastUsageAt })
+    getDiagnostics: () => ({
+      state, work: workEnabled, cloud: cloudEnabled, subscriptions: threads.size,
+      localExecutors: executorIds.size, cloudThreadsCreatedHere: cloudThreadIds.size,
+      cloudOwnershipState, lastFailureCode, lastUsageAt
+    })
   };
 }
 

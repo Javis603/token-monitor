@@ -965,7 +965,8 @@
 
       const hoveredMonthPrefix = hoveredTower ? String(hoveredTower.date).slice(0, 7) : '';
       const rawFont = doc.defaultView?.getComputedStyle?.(hostEl)?.fontFamily || 'sans-serif';
-      ctx.font = `500 10px ${rawFont}`;
+      const textScale = Number.parseFloat(doc.defaultView?.getComputedStyle?.(doc.documentElement)?.getPropertyValue?.('--ui-text-scale') || '') || 1;
+      ctx.font = `500 ${10 * textScale}px ${rawFont}`;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'center';
 

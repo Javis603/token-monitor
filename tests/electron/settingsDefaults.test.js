@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createDefaultSettings } = require('../../src/electron/settings/defaults.mts');
+const { createDefaultSettings, resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
 test('fresh desktop settings use the supplied platform, device and environment', () => {
@@ -38,6 +38,14 @@ test('fresh desktop settings use the supplied platform, device and environment',
   assert.equal(settings.windowBehavior, 'normal');
   assert.equal(settings.codexDotsEnabled, true);
   assert.equal(settings.currency, 'HKD');
+});
+
+test('the default tray content is icon-only where the tray cannot show text', () => {
+  for (const [platform, content] of [['darwin', 'tokens'], ['win32', 'icon'], ['linux', 'icon']]) {
+    const defaults = desktopSettings({}, platform);
+    assert.equal(defaults.trayContent, content);
+    assert.equal(resettableSettingsDefaults(defaults).trayContent, content);
+  }
 });
 
 test('empty client and provider selections stay empty without changing the display order', () => {

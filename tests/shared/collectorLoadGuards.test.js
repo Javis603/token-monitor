@@ -5731,3 +5731,229 @@ test('a single watch event still waits out the debounce and does not fire early'
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('watchIgnoreMatcher bounds omp and pi sessions to .jsonl transcripts', () => {
+  const tmp = withTmpHome([
+    path.join('.omp', 'agent', 'sessions', 'proj-a'),
+    path.join('.pi', 'agent', 'sessions', 'proj-b')
+  ]);
+  try {
+    const { watchIgnoreMatcher } = require('../../src/shared/watchPolicy');
+    const ompDir = path.join(tmp, '.omp', 'agent', 'sessions', 'proj-a');
+    const piDir = path.join(tmp, '.pi', 'agent', 'sessions', 'proj-b');
+    fs.writeFileSync(path.join(ompDir, 'session.jsonl'), '{}\n');
+    fs.writeFileSync(path.join(ompDir, 'blob.png'), 'png');
+    fs.writeFileSync(path.join(piDir, 'session.jsonl'), '{}\n');
+    fs.writeFileSync(path.join(piDir, 'cache.bin'), 'bin');
+
+    const ignored = watchIgnoreMatcher('omp,pi', { homeDir: tmp, env: {} });
+    assert.equal(typeof ignored, 'function');
+    assert.equal(ignored(ompDir), false);
+    assert.equal(ignored(path.join(ompDir, 'session.jsonl')), false);
+    assert.equal(ignored(path.join(ompDir, 'blob.png')), true);
+    assert.equal(ignored(piDir), false);
+    assert.equal(ignored(path.join(piDir, 'session.jsonl')), false);
+    assert.equal(ignored(path.join(piDir, 'cache.bin')), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('custom Codex home prunes compressed .jsonl.zst archives while keeping live rollouts', () => {
+  const tmp = withTmpHome([
+    path.join('custom-codex', 'sessions', '2026', '10', '12'),
+    path.join('custom-codex', 'archived_sessions')
+  ]);
+  try {
+    const customCodex = path.join(tmp, 'custom-codex');
+    fs.writeFileSync(path.join(customCodex, 'state_1.sqlite'), '');
+    const liveFile = path.join(customCodex, 'sessions', '2026', '10', '12', 'rollout-live.jsonl');
+    const zstFile = path.join(customCodex, 'sessions', '2026', '10', '12', 'rollout-old.jsonl.zst');
+    const archivedZst = path.join(customCodex, 'archived_sessions', 'rollout-legacy.jsonl.zst');
+    fs.writeFileSync(liveFile, '{}\n');
+    fs.writeFileSync(zstFile, '');
+    fs.writeFileSync(archivedZst, '');
+
+    const { watchIgnoreMatcher } = require('../../src/shared/watchPolicy');
+    const ignored = watchIgnoreMatcher('codex', {
+      homeDir: tmp,
+      env: {},
+      customScanPaths: { codex: [customCodex] }
+    });
+    assert.equal(typeof ignored, 'function');
+    assert.equal(ignored(liveFile), false);
+    assert.equal(ignored(zstFile), true);
+    assert.equal(ignored(archivedZst), true);
+    assert.equal(ignored(path.join(customCodex, 'history.jsonl')), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('watchIgnoreMatcher ancestor lookup matches linear prefix semantics across nested and sibling roots', () => {
+  const tmp = withTmpHome([
+    path.join('.opencode-data', 'storage', 'message', 'ses-1'),
+    path.join('.omp', 'agent', 'sessions', 'ws'),
+    path.join('custom-parent', 'node_modules', 'pkg'),
+    path.join('custom-parent', 'sub', 'keep')
+  ]);
+  try {
+    const { watchIgnoreMatcher } = require('../../src/shared/watchPolicy');
+    const opencodeDir = path.join(tmp, '.opencode-data');
+    const customParent = path.join(tmp, 'custom-parent');
+    const ignored = watchIgnoreMatcher('opencode,omp,claude', {
+      homeDir: tmp,
+      env: { XDG_DATA_HOME: tmp },
+      customScanPaths: { claude: [customParent] }
+    });
+    assert.equal(typeof ignored, 'function');
+    // Watch roots themselves are never ignored; unrelated paths outside roots are never ignored.
+    assert.equal(ignored(customParent), false);
+    assert.equal(ignored(path.join(tmp, '.omp', 'agent', 'sessions')), false);
+    assert.equal(ignored(path.parse(tmp).root), false);
+    assert.equal(ignored(path.join(tmp, 'outside-everything.txt')), false);
+    // Pruned vs accepted descendants under distinct roots.
+    assert.equal(ignored(path.join(customParent, 'node_modules', 'pkg', 'index.js')), true);
+    assert.equal(ignored(path.join(customParent, 'sub', 'keep', 'trace.jsonl')), false);
+    assert.equal(ignored(path.join(tmp, '.omp', 'agent', 'sessions', 'ws', 'trace.jsonl')), false);
+    assert.equal(ignored(path.join(tmp, '.omp', 'agent', 'sessions', 'ws', 'noise.tmp')), true);
+    assert.equal(ignored(path.join(opencodeDir, 'unrelated.txt')), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('custom Antigravity agy-sessions path does not break built-in Orca watch pruning or duplicate watch roots', () => {
+  const orcaBase = path.join('Library', 'Application Support', 'orca');
+  const slotDir = path.join(orcaBase, 'agy-sessions', 'slot-1');
+  const tmp = withTmpHome([
+    path.join(slotDir, 'conversations'),
+    path.join(slotDir, 'brain'),
+    path.join(slotDir, 'logs')
+  ]);
+  try {
+    const orcaDir = path.join(tmp, orcaBase);
+    const agySessionsDir = path.join(orcaDir, 'agy-sessions');
+    const convDb = path.join(tmp, slotDir, 'conversations', 'c1.db');
+    const summaryDb = path.join(tmp, slotDir, 'conversation_summaries.db');
+    const brainNote = path.join(tmp, slotDir, 'brain', 'scratch.md');
+    const logFile = path.join(tmp, slotDir, 'logs', 'app.log');
+    fs.writeFileSync(convDb, '');
+    fs.writeFileSync(summaryDb, '');
+    fs.writeFileSync(brainNote, 'note');
+    fs.writeFileSync(logFile, 'log');
+
+    const { watchClientRootsForClients, watchIgnoreMatcher } = require('../../src/shared/watchPolicy');
+    const opts = {
+      homeDir: tmp,
+      env: {},
+      orcaUserDataDirs: [orcaDir],
+      customScanPaths: { antigravity: [agySessionsDir] }
+    };
+    const roots = watchClientRootsForClients('antigravity', opts).antigravity || [];
+    assert.equal(roots.includes(orcaDir), true, 'parent Orca root stays watched');
+    assert.equal(roots.includes(agySessionsDir), false, 'redundant agy-sessions custom root is deduplicated');
+    assert.equal(roots.includes(path.join(tmp, slotDir, 'conversations')), false, 'Orca-covered conversations subroot is deduplicated');
+    assert.equal(roots.includes(path.join(tmp, slotDir)), false, 'Orca-covered summary subroot is deduplicated');
+
+    const ignored = watchIgnoreMatcher('antigravity', opts);
+    assert.equal(typeof ignored, 'function');
+    assert.equal(ignored(convDb), false, 'conversation DB remains watched');
+    assert.equal(ignored(summaryDb), false, 'summary DB remains watched');
+    assert.equal(ignored(brainNote), true, 'brain artifacts remain pruned despite custom agy-sessions entry');
+    assert.equal(ignored(logFile), true, 'slot logs remain pruned despite custom agy-sessions entry');
+
+    // Persisting the parent Orca data directory itself as a custom scan path
+    // must likewise keep built-in Orca pruning intact rather than dropping both
+    // the built-in and custom policies.
+    const parentIgnored = watchIgnoreMatcher('antigravity', {
+      ...opts,
+      customScanPaths: { antigravity: [orcaDir] }
+    });
+    assert.equal(typeof parentIgnored, 'function');
+    assert.equal(parentIgnored(convDb), false, 'conversation DB stays watched with parent Orca custom path');
+    assert.equal(parentIgnored(summaryDb), false, 'summary DB stays watched with parent Orca custom path');
+    assert.equal(parentIgnored(brainNote), true, 'brain artifacts remain pruned with parent Orca custom path');
+    assert.equal(parentIgnored(logFile), true, 'slot logs remain pruned with parent Orca custom path');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('non-senpi watch ticks do not rebuild watchers when senpi is tracked', async () => {
+  const tmp = withTmpHome([
+    path.join('.claude', 'projects'),
+    path.join('.senpi', 'agent', 'sessions')
+  ]);
+  const originalHomedir = os.homedir;
+  const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
+  os.homedir = () => tmp;
+  process.env.TOKEN_MONITOR_SHARED_DIR = tmp;
+
+  const chokidar = require('../../src/shared/fileWatcher');
+  const originalWatch = chokidar.watch;
+  let watchCount = 0;
+  chokidar.watch = () => {
+    watchCount += 1;
+    return { on() { return this; }, close() {} };
+  };
+
+  const childProcess = require('node:child_process');
+  const originalSpawn = childProcess.spawn;
+  const calls = [];
+  childProcess.spawn = recordingSpawn(calls);
+
+  let handle = null;
+  try {
+    const { startCollector } = freshCollector();
+    const updates = [];
+    handle = startCollector({
+      clients: 'claude,senpi',
+      allTimeSince: '2024-01-01',
+      commandTimeoutMs: 5000,
+      deviceId: 'test-device',
+      agentVersion: 'test',
+      intervalMs: 60 * 60 * 1000,
+      watchEnabled: true,
+      watchDebounceMs: 10,
+      limitsEnabled: false,
+      historyEnabled: false,
+      onUpdate: (_summary, reason) => updates.push(reason)
+    });
+
+    await waitForCondition(() => updates.length === 1);
+    const afterInitial = watchCount;
+    assert.ok(afterInitial >= 1, 'initial full tick sets up watchers');
+
+    // A new Senpi child tree appears on disk; a targeted claude watch tick must
+    // not pay for setupWatchers() / senpiWatchSources() just because senpi is enabled.
+    fs.mkdirSync(path.join(tmp, '.omo', 'agent', 'projects', 'p1', 'senpi-task', 'children'), { recursive: true });
+    await handle.tick('watch:change:claude.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    await waitForCondition(() => updates.length === 2);
+    assert.equal(watchCount, afterInitial, 'non-senpi watch tick must not trigger setupWatchers');
+
+    // A targeted watch tick that includes senpi still refreshes watchers and picks up the new tree.
+    await handle.tick('watch:change:senpi.jsonl', { todayOnly: true, targetClients: ['senpi'] });
+    await waitForCondition(() => updates.length === 3);
+    assert.equal(watchCount, afterInitial + 1, 'senpi watch tick still refreshes watchers');
+
+    // An empty target set means the watch tick scans every tracked client. It
+    // must refresh Senpi sources as well, even though no explicit target is listed.
+    fs.mkdirSync(path.join(tmp, '.omo', 'agent', 'projects', 'p2', 'senpi-task', 'children'), { recursive: true });
+    await handle.tick('watch:change:all.jsonl', { todayOnly: true, targetClients: [] });
+    await waitForCondition(() => updates.length === 4);
+    assert.equal(watchCount, afterInitial + 2, 'all-client watch tick must refresh Senpi watchers');
+  } finally {
+    if (handle) {
+      handle.stop();
+      await handle.whenIdle();
+    }
+    childProcess.spawn = originalSpawn;
+    chokidar.watch = originalWatch;
+    os.homedir = originalHomedir;
+    if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
+    delete require.cache[collectorPath];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

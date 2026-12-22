@@ -56,6 +56,7 @@ function startupWindow(options = {}, settings = {}) {
   let fallback;
   const context = vm.createContext({
     ipcMain, settings, target, options, path, __dirname: electronDir, console,
+    previewZoomFactor: null,
     setTimeout: (callback) => { fallback = callback; return 1; },
     clearTimeout: () => { fallback = null; },
     applyZoomFactor: () => {},

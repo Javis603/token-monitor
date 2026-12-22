@@ -59,16 +59,19 @@ Under **Multi-device Sync → Additional sync**, Node Hub and Worker connections
 
 When first enabling aliases or prices, choose the current server settings or publish this device's settings if they differ. Future edits share a server revision; a conflict asks you to reload instead of silently overwriting another device. Devices that leave an option off keep their own local settings. An older server without these endpoints continues basic sync and disables optional controls. See [privacy](privacy.md) and the [sync API](API.md#get-apisynccontent).
 
+Under **Host hub on this device → HTTPS reverse proxy**, saving the HTTPS origin of a same-machine reverse proxy (forwarding requests and `/api/stats/stream` to `http://127.0.0.1:<Hub port>`) restarts the embedded Hub on loopback and lists only that HTTPS address for pairing. Keep proxy access restricted to the host during setup; if the Hub secret was previously used over LAN HTTP, regenerate it once the Hub is on loopback and verify locally that the old secret is rejected and the new secret works before allowing other devices through the proxy. Before downgrading to a version without HTTPS pairing, switch out of Host mode or block inbound traffic to the Hub port with your firewall, because older versions listen on all IPv4 interfaces in Host mode even when an HTTPS address is saved.
+
 In the **Projects** view, expand a project to reveal the **Tools / Models** toggle at the bottom right. It changes both the project bars and expanded breakdown, and hides when all projects are collapsed. **Tools** is the default; the choice is saved locally as `projectBreakdownMode` (`tool` or `model`) and is independent of the Tools view’s **Tokens / Models** choice. Model display aliases are respected; usage without model attribution appears as **Unknown model**. Project token and cost totals stay the same.
 
 The `⇧` button in the title bar cycles the window behavior.
 
 ### Why can my Codex quota drop while usage stays at zero?
 
-Token Monitor checks account limits separately from local token counts. Cloud Work can use quota without leaving a session log on this device. For local Work tasks without a session log, expand **Settings → Collection → Codex** and check both switches.
+Token Monitor checks account limits separately from local token counts. Cloud tasks can use quota without leaving a session log on this device. For local Work tasks without a session log, expand **Settings → Collection → Codex** and check both switches.
 
 - **Collect local Codex Work usage** is off by default. It records usage from eligible active tasks while Token Monitor is connected. It cannot recover earlier usage or fill gaps after a disconnect.
-- **Show local Codex Work usage** is on by default. It includes this device’s recorded Work usage in totals. It never starts collection or deletes saved usage.
+- **Show local Codex Work usage** is on by default. It includes this device’s recorded Work and cloud usage in totals. It never starts collection or deletes saved usage.
+- **Collect Codex cloud usage** is off by default. It records cloud tasks started from this computer’s ChatGPT app while they run. Tasks started on the web or another device are not counted on any device.
 
 Token Monitor still counts regular Codex session logs as usual. Even with both switches on, the first reading sets a baseline, so a short task can finish before any usage is recorded. See [local Work coverage](providers/codex.md#dots-local-execution) for details.
 
