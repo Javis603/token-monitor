@@ -11,7 +11,7 @@ const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const { normalizeSessionContext } = require('../../sessionContext');
 const { cliContextPath, readCliContext } = require('./cliContext');
-const { PLANNER_RESPONSE, resolveConversationDb } = require('./sessionDetail');
+const { PLANNER_RESPONSE, resolveConversationDbs } = require('./sessionDetail');
 const { openDb } = require('../../sqliteReadOnly');
 
 // Deferred like cursor: importing this resolver must not emit Node's
@@ -272,9 +272,12 @@ function readUncataloguedTurns(sessionIds, context, sqlite, home, env) {
     if (!(now - lastUsedAt <= RUNNING_WINDOW_MS)) continue;
     // Configured recursive scan roots are left to Session Details: walking
     // them on every watch tick would cost far more than the estimate saves.
-    const dbPath = resolveConversationDb(sessionId, home, env, [], context.deps?.antigravityAcpPaths);
-    const ended = dbPath ? readConversationTurnEnded(dbPath, sqlite, cache) : null;
-    if (ended !== null) readings.set(sessionId, ended);
+    // A conversation copied between stores can continue in either copy. Any
+    // unfinished copy keeps it open; an unreadable copy cannot vouch for an end.
+    const copies = resolveConversationDbs(sessionId, home, env, context.deps?.antigravityAcpPaths)
+      .map(dbPath => readConversationTurnEnded(dbPath, sqlite, cache));
+    if (copies.includes(false)) readings.set(sessionId, false);
+    else if (copies.length > 0 && !copies.includes(null)) readings.set(sessionId, true);
   }
   return readings;
 }

@@ -23,16 +23,20 @@ const NO_TOKENS = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite:
  *   { kind: 'turn', timestamp: string, replyText: string, type?: 'usage', tokens: Tokens, tokensAvailable: boolean, tools: string[] }} SessionEvent
  */
 
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /**
+ * Every copy of a conversation in the fixed source roots, in priority order.
+ * Orca can copy a CLI conversation, and either copy can take new turns.
  * @param {string} sessionId
  * @param {string} home
  * @param {NodeJS.ProcessEnv} env
- * @param {string[]} customRoots
  * @param {string[]} [acpPaths] ACP conversation directories already discovered by the caller.
+ * @returns {string[]}
  */
-function resolveConversationDb(sessionId, home, env, customRoots, acpPaths) {
+function resolveConversationDbs(sessionId, home, env, acpPaths) {
   // Native conversation IDs are single UUID path segments.
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return '';
+  if (!SESSION_ID.test(sessionId)) return [];
   const filename = sessionId + '.db';
   const roots = [
     antigravityCliDataDir({ homeDir: home, env }),
@@ -40,16 +44,31 @@ function resolveConversationDb(sessionId, home, env, customRoots, acpPaths) {
     ...additionalAntigravityExtensionDirs({ homeDir: home, env }),
     ...(acpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env }))
   ];
+  const files = new Set();
   for (const root of roots) {
     try {
       const canonicalRoot = fs.realpathSync(root);
       const file = fs.realpathSync(path.join(canonicalRoot, filename));
       const relative = path.relative(canonicalRoot, file);
-      if (relative.toLowerCase() === filename.toLowerCase() && fs.statSync(file).isFile()) return file;
+      if (relative.toLowerCase() === filename.toLowerCase() && fs.statSync(file).isFile()) files.add(file);
     } catch (_) {
       // A source directory or conversation may be absent.
     }
   }
+  return [...files];
+}
+
+/**
+ * @param {string} sessionId
+ * @param {string} home
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string[]} customRoots
+ */
+function resolveConversationDb(sessionId, home, env, customRoots) {
+  if (!SESSION_ID.test(sessionId)) return '';
+  const filename = sessionId + '.db';
+  const [first] = resolveConversationDbs(sessionId, home, env);
+  if (first) return first;
 
   // Tokscale searches additional user-configured source directories recursively.
   // Keep discovery bounded and do not traverse directory symlinks.
@@ -321,4 +340,4 @@ function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = pr
   }
 }
 
-module.exports = { PLANNER_RESPONSE, readAntigravitySessionEvents, resolveConversationDb };
+module.exports = { PLANNER_RESPONSE, readAntigravitySessionEvents, resolveConversationDbs };

@@ -1799,3 +1799,39 @@ test('Antigravity side question finishes on a watch tick before the running wind
     assert.equal(finished[period].totalTokens, 12, period);
   }
 });
+
+test('Antigravity ends an uncatalogued conversation only when every copied store has finished', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t, '.gemini/antigravity-cli');
+  const cli = uncataloguedConversation(store);
+  // Orca keeps a copy of the CLI conversation and either copy can take new turns.
+  const orca = uncataloguedConversation({ dir: path.join(store.home, 'orca-profile'), handles: store.handles }, cli.id);
+  cli.step.run(0, 14, 3);
+  cli.step.run(1, 15, 3);
+  orca.step.run(0, 14, 3);
+  orca.step.run(1, 15, 3);
+  orca.step.run(2, 14, 3);
+  const now = Date.now();
+  const periods = sideQuestionPeriods(cli.key, cli.id, new Date(now - 5_000).toISOString());
+  const read = (deps = store.deps) => {
+    applySessionMetadata(periods, store.home, {
+      ...deps, now, antigravityConversationTurnCache: new Map(),
+      antigravityAcpPaths: [path.join(store.home, 'orca-profile', 'conversations')]
+    });
+    return periods.today.sessions[cli.key].turnEnded;
+  };
+  assert.equal(read(), undefined, 'the copy taking the follow-up keeps the turn open');
+  orca.step.run(3, 15, 3);
+  assert.equal(read(), true);
+  orca.step.run(4, 14, 3);
+  assert.equal(read(), undefined, 'a follow-up in either copy revokes the completion');
+  orca.step.run(5, 15, 3);
+  assert.equal(read(), true);
+  const busy = { ...store.deps, sqlite: { DatabaseSync: class {
+    constructor(target, options) {
+      if (target === orca.file) throw new Error('SQLITE_BUSY');
+      return new sqlite.DatabaseSync(target, options);
+    }
+  } } };
+  delete periods.today.sessions[cli.key].turnEnded;
+  assert.equal(read(busy), undefined, 'an unreadable copy cannot vouch for a finished turn');
+});
