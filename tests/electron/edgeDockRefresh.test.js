@@ -720,7 +720,9 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
   const { projectDesktopPlanLabels, rendererStats } = require('../../src/electron/statsPublisher');
   const app = fs.readFileSync(require.resolve('../../src/electron/renderer/app.js'), 'utf8');
   const scope = { provider: 'antigravity', account: null };
-  const reading = { provider: 'antigravity', status: 'ok' };
+  const { cliDeviceKey } = require('../../src/shared/providers/antigravity/cliDeviceKey');
+  const reading = { provider: 'antigravity', status: 'ok', source: 'cli', accountKey: 'google-a', accountEmail: 'a@example.test' };
+  const presented = { ...reading, planLabel: 'Google AI Pro' };
   const muse = { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Muse Power' };
   const result = { updatedAt: '2026-11-19T10:01:00.000Z', providers: [reading, muse] };
   const oldLimits = { updatedAt: result.updatedAt, providers: [] };
@@ -748,7 +750,9 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
     /** @type {Timer[]} */
     const microtasks = [];
     const mainContext = vm.createContext({
-      settings: { deviceId: 'here', hubMode }, edgeDockController: null,
+      settings: { deviceId: 'here', hubMode, limitAccountPresentation: {
+        antigravity: { planLabels: { [cliDeviceKey('here')]: 'Legacy', [reading.accountKey]: 'Google AI Pro' } }
+      } }, edgeDockController: null,
       projectDesktopPlanLabels,
       mainWindow: { isDestroyed: () => false, webContents: {
         /** @param {string} _channel @param {{probes: object[], local: object}} data */
@@ -764,11 +768,11 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
     assert.ok(task);
     task();
     assert.deepEqual(trace, ['checking', 'connected'], hubMode);
-    assert.deepEqual(renderer.localProviderStatuses('antigravity'), [reading], hubMode);
+    assert.deepEqual(renderer.localProviderStatuses('antigravity'), [presented], hubMode);
     assert.equal(renderer.localProviderStatuses('muse')[0].planLabel, 'Power', hubMode);
     assert.equal(state.stats, previousStats, 'the usage/sync snapshot has not arrived');
 
-    state.stats = rendererStats({ devices: [{ deviceId: 'here', limits: { ...result, providers: [{ ...reading, stale: true }, muse] } }] });
+    state.stats = rendererStats({ devices: [{ deviceId: 'here', limits: { ...result, providers: [{ ...presented, stale: true }, muse] } }] });
     assert.equal(renderer.localProviderStatuses('antigravity')[0].stale, true, 'return to published presentation once it catches up');
     mainContext.clearSettingsLimitState();
     state.stats = previousStats;

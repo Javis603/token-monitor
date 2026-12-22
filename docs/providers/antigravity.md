@@ -111,7 +111,7 @@ Settings → AI Tool Limits → Antigravity → Connection controls which source
 - **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
 - **Linked accounts only** refreshes enabled OAuth accounts.
 
-The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The CLI report has no Google account identity, so the quota is shown as a local reading. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
+The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The CLI quota report omits identity. On builds advertising the status flag, Token Monitor runs one `agy login --status` alongside the quota command. Changing accounts externally during a refresh can misattribute that sample because the commands run independently. If the status check fails or cannot identify a personal Google account, the quota stays device-scoped. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.
 
@@ -172,11 +172,11 @@ In Edge Dock settings, the Antigravity quota picker can follow a whole model gro
 
 ### Identity and aggregation
 
-Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. An identified local RPC row uses the same derivation, allowing RPC/OAuth deduplication and cross-device collapse for the same account.
+Managed OAuth accounts use a normalized Google email to derive their stable `accountKey`. Identified CLI and RPC readings use the same key. Returning to an account resumes its quota history. Synced readings retain the email even on a [loopback Node Hub without a secret](../API.md#authentication), so changing the Hub authentication setting does not split account history. Earlier anonymous history remains separate.
 
 The anonymous CLI reading uses a hash of the reporting device ID as its account key. Names and order use that key, and changing the signed-in Google account on the device keeps the same CLI row. Refreshes read the currently signed-in CLI.
 
-The CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Clear the field to remove the label. The label follows that reporting device's CLI row, including when viewed from another desktop connected to the same Hub. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order. If the device switches Google accounts, update the label to match its new plan.
+The CLI usage report has no plan name. In **Settings → AI Tool Limits → Antigravity**, choose **Edit plan label** in the CLI row's menu to give it a display name for the plan. Clear the field to remove the label. In the synced Limits view, the latest non-stale OAuth or RPC plan for the same account takes precedence even when the CLI supplies the quota. Identified accounts use only their own manual label when no fresh plan is available. Existing device labels remain available for unidentified CLI readings. After upgrading, set a label for each identified account that needs one. Update the Hub or Worker and all connected desktops before saving a label. Older desktops that receive the shared setting with a plan label cannot sync account names or order.
 
 Anonymous local RPC readings are scoped to their source device, even when their fallback account hashes match. A `Not signed in` status without an account key or any quota windows is shared across devices and appears as a single row in Limits.
 

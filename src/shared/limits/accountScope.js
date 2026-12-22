@@ -51,7 +51,7 @@
 
   function scheduledRefreshScope(row) {
     const provider = clean(row?.provider);
-    // The Antigravity CLI row has a display key without a Google account identity.
+    // The CLI can only probe the currently signed-in account, even after a switch.
     if (provider === 'antigravity' && row.source === 'cli') return { provider };
     return {
       provider,
