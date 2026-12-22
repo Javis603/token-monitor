@@ -156,10 +156,13 @@ test('watch ticks without past days leave the retained days alone', () => {
   assert.equal(watched.sessions['claude:s'].days[dayKey(1)].session.totalTokens, 30);
 });
 
-test('the SQLite store keeps the days and the transform publishes no past-day input', () => {
+test('the SQLite store keeps the days and the transform publishes no past-day input', t => {
+  // Reopening the store prunes against its wall clock.
+  t.mock.timers.enable({ apis: ['Date'], now: NOW.getTime() });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-session-days-'));
+  const store = createSessionUsageArchiveStore({ databasePath: path.join(dir, 'archive.sqlite'), path: path.join(dir, 'archive.json') });
+  let reopened;
   try {
-    const store = createSessionUsageArchiveStore({ databasePath: path.join(dir, 'archive.sqlite'), path: path.join(dir, 'archive.json') });
     const transform = createUsageTransform({ store, getSettings: () => ({ clients: 'claude' }) });
     const record = fullTick({
       allTime: period(row('gone', 40, { title: 'Gone' })),
@@ -171,14 +174,15 @@ test('the SQLite store keeps the days and the transform publishes no past-day in
     store.close();
 
     // A restart reads the days back and fills the range the scan no longer can.
-    const reopened = createSessionUsageArchiveStore({ databasePath: path.join(dir, 'archive.sqlite'), path: path.join(dir, 'archive.json') });
+    reopened = createSessionUsageArchiveStore({ databasePath: path.join(dir, 'archive.sqlite'), path: path.join(dir, 'archive.json') });
     const later = createUsageTransform({ store: reopened, getSettings: () => ({ clients: 'claude' }) });
     const projected = later.project({ updatedAt: NOW.toISOString(), today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod(), ...last7() },
       later.ensureLoaded(), NOW);
     assert.equal(projected.nativeRanges.last7.sessions['claude:gone'].totalTokens, 40);
     assert.equal(projected.nativeRanges.last7.sessions['claude:gone'].title, 'Gone');
-    reopened.close();
   } finally {
+    reopened?.close();
+    store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
