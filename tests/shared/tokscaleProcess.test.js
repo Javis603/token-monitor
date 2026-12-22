@@ -74,16 +74,6 @@ test('Tokscale rejection preserves the exit code and raw stderr for the capabili
   });
 });
 
-test('DeepTutor unavailability rejects even after the stderr cap and across chunks', async t => {
-  const { child } = mockProcess(t);
-  const result = spawnTokscaleJson(['--client', 'claude,deeptutor'], 5000, command);
-  child.stdout.emit('data', Buffer.from('{"entries":[]}'));
-  child.stderr.emit('data', Buffer.from('x'.repeat(64 * 1024) + '\nTOKSCALE_DEEP'));
-  child.stderr.emit('data', Buffer.from('TUTOR_STATUS=unavailable\r\n'));
-  child.emit('close', 0);
-  await assert.rejects(result, /DeepTutor usage is unavailable/);
-});
-
 test('cancelled scans skip spawning or drain until close without decoding late output', async t => {
   const { child, spawn } = mockProcess(t);
   const reason = new Error('collector replaced');

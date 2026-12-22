@@ -104,24 +104,28 @@ test('DeepTutor totals require matching prompt and completion counters', binaryO
   assert.equal(totalTokens, 300);
 });
 
-test('DeepTutor report and graph distinguish unavailable, cached and empty usage', binaryOptions, async t => {
+test('reports and graphs retain Raven usage throughout a DeepTutor read failure', binaryOptions, async t => {
   const { home, dbPath } = fixture(t);
+  const raven = TOKEN_CONTRACT_CASES.find(contract => contract.client === 'raven');
+  raven.writeFixture(home);
   const command = { bin, env: hermeticEnv(home), prefixArgs: ['--offline'] };
-  const run = args => spawnTokscaleJson([...args, '--client', bothClients, '--no-spinner'], 15_000, command);
+  const run = args => spawnTokscaleJson([...args, '--client', `raven,${bothClients}`, '--no-spinner'], 15_000, command);
   const reportArgs = ['--json', '--group-by', 'client,session,model'];
   const graphArgs = ['graph', '--bucket-timezone', 'UTC'];
-  const verify = async tokens => {
+  const verify = async deepTutorTokens => {
     const report = await run(reportArgs);
     const graph = await run(graphArgs);
-    assert.equal(extractUsageFromTokscale(report).totalTokens, tokens);
-    assert.equal(graph.summary?.totalTokens ?? 0, tokens);
+    const { clients, totalTokens } = extractUsageFromTokscale(report);
+    const ravenTokens = raven.expectedPeriod.clientTokens;
+    assert.equal(clients.raven, ravenTokens);
+    assert.equal(totalTokens, ravenTokens + deepTutorTokens);
+    assert.equal(graph.summary.totalTokens, ravenTokens + deepTutorTokens);
   };
   // Keep the source present so file existence alone cannot distinguish a
   // failed read from a valid empty ledger. Restore the same path each time.
   const original = fs.readFileSync(dbPath);
   fs.writeFileSync(dbPath, 'private-ledger-content');
-  await assert.rejects(run(reportArgs), /^Error: DeepTutor usage is unavailable and no cached snapshot can be read\.$/);
-  await assert.rejects(run(graphArgs), /DeepTutor usage is unavailable/);
+  await verify(0);
   fs.writeFileSync(dbPath, original);
   await verify(300);
   fs.writeFileSync(dbPath, 'private-ledger-content');

@@ -7,12 +7,10 @@ const { StringDecoder } = require('node:string_decoder');
 const { abortReason } = require('./abortSignal');
 const { lowerSubprocessPriority } = require('./subprocessPriority');
 const { createSubprocessTermination, terminationUnconfirmedError } = require('./subprocessTermination');
-const { DEEPTUTOR_CLIENTS } = require('./providers/deeptutor/paths');
 const { parseSupportedClients } = require('./tokscaleCapabilities');
 
 const TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS = 10_000;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
-const DEEPTUTOR_UNAVAILABLE_LINE = /\nTOKSCALE_DEEPTUTOR_STATUS=unavailable\r?\n/;
 
 // Repeated targeted Today scans use less CPU time with a smaller Rayon pool.
 /** @param {NodeJS.ProcessEnv} env */
@@ -35,7 +33,7 @@ function liveScanEnvironment(env, platform = process.platform, arch = process.ar
  *   terminationOptions?: Parameters<typeof createSubprocessTermination>[1],
  *   onTerminationUnconfirmed?: (error: Error) => void
  * }} TerminationOptions
- * @typedef {{ code: number | null, stdout: string, stderr: string, deepTutorUnavailable: boolean }} Output
+ * @typedef {{ code: number | null, stdout: string, stderr: string }} Output
  */
 
 /**
@@ -59,11 +57,6 @@ function captureTokscale(command, args, options) {
     const errDecoder = new StringDecoder('utf8');
     let stdout = '';
     let stderr = '';
-    const clientFlag = args.indexOf('--client');
-    const checksDeepTutor = clientFlag >= 0 && !args.includes('--home')
-      && args[clientFlag + 1]?.split(',').some(id => DEEPTUTOR_CLIENTS.includes(id));
-    let diagnosticTail = '\n';
-    let deepTutorUnavailable = false;
     let settled = false;
     /** @type {Error | null} */
     let terminalError = null;
@@ -87,8 +80,7 @@ function captureTokscale(command, args, options) {
       else resolve({
         code,
         stdout: stdout + outDecoder.end(),
-        stderr: stderr + errDecoder.end().slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length),
-        deepTutorUnavailable
+        stderr: stderr + errDecoder.end().slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length)
       });
     }
 
@@ -108,15 +100,8 @@ function captureTokscale(command, args, options) {
     // Continue draining both pipes after cancellation without retaining more data.
     child.stdout.on('data', chunk => { if (!settled && !terminalError) stdout += outDecoder.write(chunk); });
     child.stderr.on('data', chunk => {
-      if (settled || terminalError || (!checksDeepTutor && stderr.length >= MAX_TOKSCALE_STDERR_LENGTH)) return;
-      const text = errDecoder.write(chunk);
-      stderr += text.slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
-      if (checksDeepTutor && !deepTutorUnavailable) {
-        // Match only the fork's complete marker, even beyond the stderr log cap.
-        const diagnostics = diagnosticTail + text;
-        deepTutorUnavailable = DEEPTUTOR_UNAVAILABLE_LINE.test(diagnostics);
-        diagnosticTail = diagnostics.slice(-64);
-      }
+      if (settled || terminalError || stderr.length >= MAX_TOKSCALE_STDERR_LENGTH) return;
+      stderr += errDecoder.write(chunk).slice(0, MAX_TOKSCALE_STDERR_LENGTH - stderr.length);
     });
     child.on('error', error => {
       if (!terminalError) finish(error);
@@ -151,14 +136,11 @@ function parseJsonOutput(stdout) {
  * @param {TerminationOptions & { operation?: string, killTree?: boolean, readErrorJson?: boolean }} [options]
  */
 async function spawnTokscaleJson(args, timeoutMs, command, signal, options = {}) {
-  const { code, stdout, stderr, deepTutorUnavailable } = await captureTokscale(command, args, {
+  const { code, stdout, stderr } = await captureTokscale(command, args, {
     timeoutMs, signal, operation: options.operation || 'tokscale', killTree: options.killTree,
     terminationOptions: options.terminationOptions, onTerminationUnconfirmed: options.onTerminationUnconfirmed
   });
-  if (code === 0) {
-    if (deepTutorUnavailable) throw new Error('DeepTutor usage is unavailable and no cached snapshot can be read.');
-    return parseJsonOutput(stdout);
-  }
+  if (code === 0) return parseJsonOutput(stdout);
   /** @type {Error & { tokscaleExitCode: number | null, tokscaleStderr: string, tokscaleJson?: unknown }} */
   const error = Object.assign(new Error(`tokscale exited with code ${code}: ${stderr.trim() || stdout.trim()}`), {
     tokscaleExitCode: code, tokscaleStderr: stderr

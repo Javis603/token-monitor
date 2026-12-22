@@ -99,7 +99,7 @@ const { readT3Activities } = require('./t3/sessionActivity');
 const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
-const { DEEPTUTOR_CLIENTS, deeptutorSourceFingerprint } = require('./providers/deeptutor/paths');
+const { deeptutorSourceFingerprint } = require('./providers/deeptutor/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
@@ -429,25 +429,16 @@ function retryWithKnownCapabilities(error, requested, command, emptyResult, retr
   return waitForSharedCapabilityProbe(sharedProbe, signal).then((supported) => {
     throwIfAborted(signal);
     if (!supported) return Promise.reject(error);
-    const filtered = filterAvailableScanClients(requested, supported);
+    const filtered = filterSupportedClients(requested, supported);
     if (filtered === requested) return Promise.reject(error);
     if (!filtered) return emptyResult;
     return retry(filtered);
   });
 }
 
-function filterAvailableScanClients(requested, supported) {
-  const filtered = filterSupportedClients(requested, supported);
-  const available = filtered.split(',');
-  if (requested.split(',').some(id => DEEPTUTOR_CLIENTS.includes(id) && !available.includes(id))) {
-    throw new Error('The selected Tokscale binary cannot read all requested DeepTutor usage.');
-  }
-  return filtered;
-}
-
 function applyKnownCapabilityFilter(clientFilter, identity) {
   const supported = tokscaleCapabilityResolver.known(identity);
-  return supported ? filterAvailableScanClients(clientFilter, supported) : clientFilter;
+  return supported ? filterSupportedClients(clientFilter, supported) : clientFilter;
 }
 
 function runCursorAwareTokscale(clientFilter, operation, signal, lifecycleHeld = false) {
