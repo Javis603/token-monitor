@@ -122,6 +122,8 @@ span.lb-mix { display: flex; gap: 2px; padding: 0 6px; }
 .lb-row.is-pending i:nth-child(3) { width: 55%; }
 .lb-empty { display: grid; justify-items: center; gap: 16px; padding: 72px 0; color: var(--ink-mute); text-align: center; }
 .lb-note { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; padding-top: 22px; color: var(--ink-mute); font-size: 13px; }
+.lb-note a { text-decoration: underline; text-underline-offset: 3px; }
+.lb-note a:hover { color: var(--ink); }
 .lb-note .lb-live { display: inline-block; margin-right: 9px; }
 #lbPin { position: sticky; z-index: 4; bottom: 14px; margin: 14px -14px 0; padding: 0 13px; border-radius: 16px; transition: opacity 0.18s, visibility 0.18s; }
 #lbPin.is-away { opacity: 0; visibility: hidden; }

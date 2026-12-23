@@ -16,6 +16,7 @@ const VIEWS = ["people", "tools", "models"];
 const SCOPES = ["all", "near", "following"];
 const SORTS = ["tokens", "cost", "output"];
 const PAGE_SIZE = 50;
+const PRIVACY_URL = "https://github.com/Javis603/token-monitor/blob/main/docs/privacy.md#community-leaderboard";
 // The service rebuilds its boards every five minutes.
 const FRESH_MS = 5 * 60_000;
 const YEAR_DAYS = 369;
@@ -216,7 +217,7 @@ function paintBoard() {
   periodChoices("period");
   choices("view", [["people", say("developers")], ["tools", app("leaderboard.tools")], ["models", app("leaderboard.models")]], state.view, next => go({ view: next, scope: "all" }));
   choices("scope", state.view !== "people" ? [] : SCOPES.filter(id => id !== "near" || me()).map(id => [id, app(`leaderboard.scope.${id}`)]), state.scope, scope => go({ scope }));
-  byId("lbNote").replaceChildren(h("span", {}, say("note")), h("span", {}, h("i", { class: "lb-live" }), say("live")));
+  byId("lbNote").replaceChildren(h("span", {}, say("note"), " ", h("a", { href: PRIVACY_URL }, say("privacy"))), h("span", {}, h("i", { class: "lb-live" }), say("live")));
   const input = byId("lbSearch").querySelector("input");
   input.placeholder = say("search");
   input.setAttribute("aria-label", say("search"));

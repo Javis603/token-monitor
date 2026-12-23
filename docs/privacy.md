@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Token Monitor is local-first. It processes AI-tool usage logs on the device and does not send analytics or telemetry to the project maintainer. The project does not operate a hosted data-collection service.
+Token Monitor is local-first. It processes AI-tool usage logs on the device and does not send analytics or telemetry to the project maintainer. The project operates one hosted service, the optional [community leaderboard](#community-leaderboard), which receives usage only from people who join it.
 
 ## Network features
 
@@ -12,6 +12,7 @@ Token Monitor makes network requests only for documented or user-enabled feature
 - The optional Codex reset forecast fetches codex-resets.com, a third-party source that is not OpenAI.
 - Discord Rich Presence sends the selected activity details to Discord when explicitly enabled.
 - Multi-device sync sends data to the hub URL configured by the operator, or (when explicitly selected on macOS) writes sync snapshots to the user's iCloud Drive.
+- Opening the community leaderboard requests the ranking from its service and profile pictures from GitHub. Joining it uploads the usage described below.
 
 These requests are processed under the privacy policy of the service receiving them, including the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) for update checks and the [Discord Privacy Policy](https://discord.com/privacy) for Rich Presence. Review the applicable provider's privacy policy before enabling a provider-backed integration.
 
@@ -36,3 +37,21 @@ Data retention and access on a synchronized deployment are controlled by the ope
 iCloud Drive sync is an opt-in macOS feature and does not use a Token Monitor-operated server, CloudKit, or Apple Developer service. Token Monitor writes usage summaries, limits, retained history, device metadata, and manually entered subscription metadata to `iCloud Drive/Token Monitor/sync-v1/` so other Macs using the same Apple ID can aggregate them. The files are per-device/per-writer snapshots and iCloud Drive may propagate them with a delay.
 
 Credentials are excluded: provider API keys, cookies, OAuth access or refresh tokens, authorization headers, and raw provider responses are not written to iCloud by this feature. iCloud storage, access, retention, and deletion are governed by Apple's iCloud terms and the user's Apple ID/device permissions.
+
+## Community leaderboard
+
+The community leaderboard is a public ranking run by the Token Monitor maintainer on Cloudflare Workers and D1. Nothing is uploaded until you choose to join and sign in with GitHub. Builds without the leaderboard page never contact it.
+
+**What is sent.** For each day: tokens by type, message count and the cost the App shows for each tool, and tokens by type for each model. A model name without a public price is replaced with `other` before it leaves your computer. An upload also carries your UTC offset and a one-way hash that tells your devices apart, never the device name. If your devices sync, one signed-in device sends the days of all devices you include. Before you join, the App lists the devices and has a page with the exact contents for the latest day. You can leave out past usage or a device.
+
+**What is never sent.** Conversations, prompts, source code, session titles, project names, file paths, provider accounts and credentials.
+
+**What GitHub shares.** Sign-in asks for no GitHub permissions. The service keeps your numeric account ID, username and display name, and discards the GitHub token after reading them. It does not ask for your email address.
+
+**What is public.** Your GitHub username, display name and picture; your rank and its history; and your daily tokens, cost, tools and models. Whether you are using a tool right now is shown only if you turn that on. Your UTC offset, devices and upload times are not published. Public cost uses public list prices. Anyone can read or copy public data.
+
+**What else is stored.** A hash of each device's upload key, the time and size of recent uploads, and the result of the checks for unusual usage. An account those checks flag is hidden from the ranking until the maintainer has looked at it. The maintainer can see its stored usage to do so.
+
+**Reading the ranking.** No sign-in is needed. Requests are counted by IP address for a minute to stop floods, and the service does not store the address. Search text and the names of people you follow are sent to answer the request. Cloudflare may keep the answer in its cache for a few minutes; the service does not store who asked. The website keeps "This is me" and followed people in your browser. Cloudflare processes requests as the hosting provider, and profile pictures load from GitHub.
+
+**Pausing and leaving.** You can pause uploads at any time. **Leave and delete data** in the App, or the service's `/account` page if you no longer have the computer, deletes your account, usage, keys and past ranks at once. Totals by tool and model follow within an hour. Cloudflare's database recovery history expires after at most 30 days. If the maintainer had hidden the account, its numeric GitHub ID stays so that rejoining does not undo that. Records on your own computers are not affected.
