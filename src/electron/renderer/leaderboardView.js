@@ -25,7 +25,7 @@
    * @typedef {{ name: string, tokens: number, cost: number }} Share
    * @typedef {{
    *   source: string, local: boolean, name: string, included: boolean, days: number, firstDate: string, tokens: number,
-   *   month: { tokens: number, cost: number }, latest: { date: string, tools: Share[], models: Share[] } | null
+   *   month: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
    * }} Device
    */
 
@@ -115,8 +115,10 @@
 
     /** @type {any} */
     let status = { available: false, phase: 'out', error: '', status: 'ok' };
-    /** @type {'board' | 'person' | 'join' | 'manage'} */
+    /** @type {'board' | 'person' | 'join' | 'manage' | 'sent'} */
     let page = 'board';
+    /** @type {'join' | 'manage'} Where the page about uploaded data goes back to. */
+    let sentFrom = 'join';
     let shown = false;
     let period = 'month';
     let sort = 'tokens';
@@ -133,7 +135,7 @@
     let floatPeriod = period;
     /** @type {Device[] | null} */
     let devices = null;
-    const choices = { includePast: true, showLive: false };
+    const choices = { includePast: true };
     let failure = '';
     let confirming = false;
     let busy = false;
@@ -611,9 +613,9 @@
 
     // ---- Joining and managing --------------------------------------------------
 
-    /** @param {string} back @param {Node | string} [action] */
-    function head(back, action = '') {
-      return h('div', 'leaderboard-head', button('back-home-button', back, () => open('board'), h('span', 'back-home-icon'), back), action);
+    /** @param {string} back @param {Node | string} [action] @param {'board' | 'join' | 'manage'} [to] */
+    function head(back, action = '', to = 'board') {
+      return h('div', 'leaderboard-head', button('back-home-button', back, () => open(to), h('span', 'back-home-icon'), back), action);
     }
 
     /** @param {string} key @param {boolean} checked @param {(checked: boolean) => void} change */
@@ -687,6 +689,35 @@
       });
     }
 
+    /** What becomes public and what never leaves, as marked lines. @param {'sent' | 'kept'} kind @param {string[]} keys */
+    const marked = (kind, ...keys) => h('ul', `leaderboard-marks is-${kind}`, ...keys.map(key => h('li', '', h('span', '', t(`leaderboard.${kind}${key}`)))));
+
+    function sentLink() {
+      const link = button('leaderboard-option leaderboard-more', t('leaderboard.sentExact'), () => open('sent'), h('span', '', t('leaderboard.sentExact')), h('span', 'cursor-disclosure-icon'));
+      link.dataset.focus = 'sent';
+      return link;
+    }
+
+    /** Everything an upload holds: in words, as the latest day reads, and as the request carries it. */
+    function paintSent() {
+      const day = latestDay(devices || []);
+      els.panel.replaceChildren(head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact')),
+        h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names'))));
+      if (!day) return;
+      const line = (/** @type {Share} */ row, /** @type {string} */ name, /** @type {Node[]} */ ...icon) => h('div', 'leaderboard-sent-row', ...icon, h('span', 'leaderboard-name', name),
+        h('b', '', formatTokens(row.tokens)), h('span', '', formatCost(row.cost)));
+      const body = { offset: -new Date().getTimezoneOffset(), sources: (devices || []).flatMap(device =>
+        (device.included && device.latest?.date === day.date ? [{ id: device.source, days: [device.latest.exact] }] : [])) };
+      const json = JSON.stringify(body, null, 2).replace(/\[[\d,\s]+\]/g, numbers => numbers.replace(/\s+/g, '').replaceAll(',', ', '));
+      // The order of the numbers in each row (leaderboard/src/usage.js).
+      const fields = ['leaderboard.sort.tokens', 'leaderboard.sort.output', 'dashboard.anatomy.cacheRead', 'dashboard.anatomy.cacheWrite', 'dashboard.tooltip.unclassified', 'dashboard.stat.messages'].map(key => t(key));
+      fields.push(`${t('leaderboard.sort.cost')} (US$ / 1,000,000)`);
+      els.panel.append(
+        section(t('leaderboard.sent', { date: shortDate(day.date) }), `${t('leaderboard.sort.tokens')} / ${t('leaderboard.sort.cost')}`,
+          ...day.tools.map(row => line(row, options.toolLabel(row.name), toolIcon(row.name))), h('hr'), ...day.models.map(row => line(row, modelName(row.name)))),
+        section('JSON', '', h('pre', 'leaderboard-json', json), h('p', 'leaderboard-line', `[${fields.join(', ')}]`)));
+    }
+
     function paintJoin() {
       if (status.phase === 'joining') {
         els.panel.replaceChildren(head(t('views.leaderboard')), h('div', 'leaderboard-waiting', h('h2', '', t('leaderboard.waiting')), h('p', 'leaderboard-line', t('leaderboard.waitingNote')),
@@ -695,9 +726,6 @@
       }
       const counted = (devices || []).filter(device => device.included);
       const sum = (/** @type {'tokens' | 'cost'} */ field) => counted.reduce((total, device) => total + device.month[field], 0);
-      const day = latestDay(devices || []);
-      const line = (/** @type {Share} */ row, /** @type {Node | null} */ icon, /** @type {string} */ name) => h('div', 'leaderboard-sent-row', icon || h('span'), h('span', 'leaderboard-name', name),
-        h('b', '', formatTokens(row.tokens)), h('span', '', formatCost(row.cost)));
       const join = button('leaderboard-primary', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join'), () => void run(async () => {
         if (!devices?.length) await loadDevices();
         if (!devices?.length) return;
@@ -705,15 +733,11 @@
       }), h('span', 'about-settings-github-mark'), t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join'));
       join.disabled = busy;
       els.panel.replaceChildren(head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')),
+        h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', t('periodRange.month'))),
           h('span', 'leaderboard-figures', h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—'))),
-        ...[message()].filter(node => node !== null),
+        ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
         ...(devices && devices.length > 1 ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : []),
-        ...(day ? [h('div', 'leaderboard-sent', h('div', 'leaderboard-sent-head', h('span', '', t('leaderboard.sent', { date: shortDate(day.date) })), h('span', '', `${t('leaderboard.sort.tokens')} / ${t('leaderboard.sort.cost')}`)),
-          ...day.tools.map(row => line(row, toolIcon(row.name), options.toolLabel(row.name))), h('hr'), ...day.models.map(row => line(row, null, modelName(row.name))))] : []),
-        h('p', 'leaderboard-line', t('leaderboard.neverSent')),
-        toggle('includePast', choices.includePast, checked => { choices.includePast = checked; }),
-        toggle('showLive', choices.showLive, checked => { choices.showLive = checked; }), join);
+        toggle('includePast', choices.includePast, checked => { choices.includePast = checked; }), join);
     }
 
     function paintManage() {
@@ -725,6 +749,7 @@
         ...(status.paused ? [] : [pace()]),
         toggle('showLive', status.showLive, checked => void run(() => api.leaderboard('setShowLive', checked))),
         section(t('leaderboard.devices'), t('leaderboard.onlyYou'), ...deviceRows(false), h('p', 'leaderboard-line', t('leaderboard.devicesNote'))),
+        sentLink(),
         confirming ? h('div', 'leaderboard-confirm', h('p', 'leaderboard-line', t('leaderboard.leaveNote')), h('div', '',
           button('leaderboard-retry', t('leaderboard.cancel'), () => { confirming = false; paint(); }),
           button('leaderboard-retry is-danger', t('leaderboard.leaveConfirm'), () => void run(async () => {
@@ -758,7 +783,7 @@
         tab.setAttribute('aria-pressed', String(selected));
       }
       els.tabs.style.setProperty('--period-index', String(['day', 'month', 'all'].indexOf(period)));
-      ({ board: paintBoard, person: paintPerson, join: paintJoin, manage: paintManage })[page]();
+      ({ board: paintBoard, person: paintPerson, join: paintJoin, manage: paintManage, sent: paintSent })[page]();
       scroller.scrollTop = scroll;
       if (focusKey) focus(`[data-focus="${focusKey}"]`);
       kept?.focus({ preventScroll: true });
@@ -769,8 +794,10 @@
     /** @param {string} selector */
     const focus = selector => /** @type {HTMLElement | null} */ (els.panel.querySelector(selector))?.focus({ preventScroll: true });
 
-    /** @param {'board' | 'person' | 'join' | 'manage'} next */
+    /** @param {'board' | 'person' | 'join' | 'manage' | 'sent'} next */
     function open(next) {
+      const back = page === 'sent' && next === sentFrom;
+      if (next === 'sent') sentFrom = page === 'manage' ? 'manage' : 'join';
       if (page === 'board') boardScroll = scroller.scrollTop;
       const from = page === 'person' ? person?.row.login : '';
       page = next;
@@ -781,9 +808,15 @@
       if (next === 'board') {
         void loadBoard();
         if (from) focus(`[data-login="${from}"]`);
+      } else if (back) {
+        // The choices made on that page are still there, so it is not loaded again.
+        const link = /** @type {HTMLElement | null} */ (els.panel.querySelector('[data-focus="sent"]'));
+        link?.focus({ preventScroll: true });
+        link?.scrollIntoView({ block: 'nearest' });
+        return;
       } else focus('.back-home-button');
       if (next === 'join' || next === 'manage') {
-        void loadDevices().catch(() => { failure = 'leaderboard.errorUnavailable'; }).then(() => { if (page === next) paint(); });
+        void loadDevices().catch(() => { failure = 'leaderboard.errorUnavailable'; }).then(() => { if (page === next || page === 'sent') paint(); });
       }
       if (next === 'manage') void api.leaderboard('refresh').then(accept, () => {});
     }
@@ -797,7 +830,8 @@
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
       status = next;
       onStatus(status);
-      if (changed && ((joined && page === 'join') || (!joined && page === 'manage'))) {
+      const from = page === 'sent' ? sentFrom : page;
+      if (changed && ((joined && from === 'join') || (!joined && from === 'manage'))) {
         if (!joined && scope === 'near') scope = 'all';
         open('board');
       }

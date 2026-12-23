@@ -122,8 +122,8 @@ export async function loginPage(request, env, now) {
   if (!user || url.searchParams.has('switch')) return toGitHub(request, env, login.path, now, Boolean(user));
   if (request.method === 'GET') {
     return page(request, text => ({
-      title: text.confirmTitle, body: [text.signedInAs.replace('{login}', user.login), text.shares],
-      actions: [{ path: login.path, label: text.confirm }], link: { path: `${login.path}&switch=1`, label: text.switchAccount }
+      title: text.confirmTitle, user, lists: true,
+      actions: [{ path: login.path, label: text.confirm, kind: 'primary' }], link: { path: `${login.path}&switch=1`, label: text.switchAccount }
     }), { formTarget: `http://127.0.0.1:${login.port}` });
   }
   requireSameOrigin(request);
@@ -163,7 +163,7 @@ export async function accountPage(request, env, ctx, action, now) {
     throw new HttpError(404, 'not_found');
   }
   return page(request, text => ({
-    title: text.manageTitle, body: [text.signedInAs.replace('{login}', user.login), text.manageBody],
-    actions: [{ path: '/account/sign-out', label: text.signOut }, { path: '/account/delete', label: text.delete, danger: true }]
+    title: text.manageTitle, user, body: [text.manageBody],
+    actions: [{ path: '/account/sign-out', label: text.signOut }, { path: '/account/delete', label: text.delete, kind: 'danger' }]
   }));
 }

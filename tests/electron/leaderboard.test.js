@@ -5,7 +5,7 @@ const http = require('node:http');
 const test = require('node:test');
 const { deviceSource, planUpload } = require('../../src/electron/leaderboard/payload');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service');
-const { ORIGIN, createService } = require('../helpers/leaderboard');
+const { ORIGIN, createService, load } = require('../helpers/leaderboard');
 
 const PARTS = { outputTokens: 10, cacheReadTokens: 50, unclassifiedTokens: 0 };
 const historyDay = (date, tokens, model = 'gpt-6.1-sol') => ({
@@ -87,6 +87,17 @@ test('joining signs in through the browser and uploads exactly what the preview 
   assert.equal(JSON.stringify([store.state, status]).includes(store.key), false, 'the key stays in the credential store');
   await runTimer();
   assert.equal((await board())[0].tokens, preview.reduce((sum, row) => sum + row.tokens, 0));
+  const { sources } = store.requests.find(request => request.path === '/v1/usage').body;
+  for (const row of preview) assert.deepEqual(sources.find(source => source.id === row.source).days.find(day => day.date === row.latest.date), JSON.parse(JSON.stringify(row.latest.exact)));
+});
+
+test('the browser page and the App promise the same things in every language', async () => {
+  const [{ TEXT }, { MESSAGES }] = [await load('pages.js'), require('../../src/electron/renderer/i18n.js')];
+  assert.deepEqual(Object.keys(TEXT).sort(), Object.keys(MESSAGES).sort());
+  for (const [language, text] of Object.entries(TEXT)) {
+    const app = MESSAGES[language];
+    assert.deepEqual([text.sent, text.kept], [app['leaderboard.sentShort'], app['leaderboard.keptShort']], language);
+  }
 });
 
 test('nothing that names a device, a project or a private model is sent', async (t) => {

@@ -300,7 +300,7 @@ function createLeaderboardService(options) {
           tokens: built.reduce((sum, day) => sum + dayTokens(day), 0),
           month: { tokens: inMonth.reduce((sum, day) => sum + dayTokens(day), 0),
             cost: days.filter(day => String(day.date).startsWith(month)).reduce((sum, day) => sum + cost(day), 0) },
-          latest: latest ? { date: latest.date,
+          latest: latest ? { date: latest.date, exact: latest,
             tools: Object.entries(latest.tools).map(([tool, row]) => ({ name: tool, tokens: row[0], cost: row[6] / 1e6 })),
             models: Object.entries(latest.models).map(([model, row]) => ({ name: names.get(model) || model, tokens: row[0], cost: modelCosts[model] || 0 })) } : null
         };
