@@ -1,7 +1,7 @@
 import { handleAdmin, handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, loginPage } from './auth.js';
-import { PUBLIC_TAG, rebuildWhenDue } from './boards.js';
-import { HttpError, errorResponse, json } from './http.js';
+import { PUBLIC_TAG, rebuildBoards } from './boards.js';
+import { HttpError, errorResponse, json, networkOf } from './http.js';
 import { MODEL_NAMES } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
 import { handleUpload } from './upload.js';
@@ -54,7 +54,7 @@ async function route(request, env, ctx, now) {
 // Slows floods before they reach the database. Absent in tests.
 async function withinLimit(request, env) {
   if (!env.LIMITER) return true;
-  const { success } = await env.LIMITER.limit({ key: request.headers.get('cf-connecting-ip') || 'unknown' });
+  const { success } = await env.LIMITER.limit({ key: networkOf(request) });
   return success;
 }
 
@@ -68,6 +68,6 @@ export default {
     }
   },
   scheduled(controller, env, ctx) {
-    ctx.waitUntil(rebuildWhenDue(env, ctx, Date.now()));
+    ctx.waitUntil(rebuildBoards(env, ctx, Date.now()));
   }
 };

@@ -127,7 +127,7 @@ test('only changed days are sent, at the pace the service asks for', async (t) =
   assert.deepEqual(waits(), [], 'idle until usage changes');
 
   app.usageChanged();
-  assert.deepEqual(waits(), [900_000]);
+  assert.deepEqual(waits(), [300_000]);
   await runTimer();
   assert.equal(uploads().length, 1, 'unchanged usage is not sent');
 
@@ -151,15 +151,15 @@ test('opening the board uploads early, but never within a minute of the last upl
 
 test('a long history goes out in several requests, newest first', async (t) => {
   const start = Date.parse('2026-12-23');
-  const days = Array.from({ length: 300 }, (_, index) => historyDay(new Date(start - index * 86_400_000).toISOString().slice(0, 10), 100));
+  const days = Array.from({ length: 1200 }, (_, index) => historyDay(new Date(start - index * 86_400_000).toISOString().slice(0, 10), 100));
   const { app, store, waits, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', ...days.reverse())] });
   await app.join();
   await runTimer();
   assert.deepEqual(waits(), [61_000]);
   while (waits().length) await runTimer();
   const uploads = store.requests.filter(request => request.path === '/v1/usage').map(request => request.body.sources[0].days);
-  assert.equal(uploads.flat().length, 300);
-  assert.ok(uploads.length > 1 && uploads.every(list => list.length <= 120));
+  assert.equal(uploads.flat().length, 1200);
+  assert.ok(uploads.length > 1 && uploads.every(list => list.length <= 1000));
   assert.equal(uploads[0][0].date, '2026-12-23');
   assert.equal((await board()).length, 1);
 });

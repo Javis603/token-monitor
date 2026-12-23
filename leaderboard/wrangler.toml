@@ -22,13 +22,19 @@ database_name = "token-monitor-leaderboard"
 database_id = "86bf8a4f-ec7e-4917-a5c6-e8f7d175e5da"
 migrations_dir = "migrations"
 
+# Needs the Workers Paid plan. A rebuild for 10,000 people takes about 0.3 s, so this
+# only stops a run that went wrong.
+[limits]
+cpu_ms = 5000
+
 [triggers]
-# Rebuilds every five minutes, or at the next minute after someone joins.
 crons = ["* * * * *"]
 
 [vars]
-# Rows the plan may write per day. The upload interval stretches near 70% of it.
-DAILY_WRITE_BUDGET = "100000"
+# Database rows to write per day. The upload interval stretches near 70% of it, which
+# also keeps requests near half of the 10 million a month that the whole account shares.
+# Every App follows a change here without an update.
+DAILY_WRITE_BUDGET = "600000"
 
 # Secrets, set with `wrangler secret put <NAME>`:
 #   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  GitHub OAuth App
@@ -39,3 +45,8 @@ DAILY_WRITE_BUDGET = "100000"
 name = "LIMITER"
 namespace_id = "1001"
 simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "ACCOUNT_LIMITER"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }

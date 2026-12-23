@@ -9,7 +9,8 @@ const WHY = {
   limit: 'more tokens or output in a day than anyone should reach',
   output: 'more than half of a large day is output',
   surge: 'a day far above what is usual for this account',
-  rewrite: 'old days grew a lot after the fact'
+  rewrite: 'old days grew a lot after the fact',
+  total: 'a lifetime total only a handful of people reach'
 };
 
 const stop = (message) => { console.error(message); process.exit(1); };
@@ -20,7 +21,7 @@ const largest = (rows) => Object.entries(rows).sort((a, b) => b[1] - a[1]).slice
   .map(([name, tokens]) => `${name} ${count(tokens)}`).join(', ');
 const explain = (reasons) => reasons.map(reason => {
   const [kind, date] = reason.split(':');
-  return `  ${date}  ${WHY[kind] || kind}`;
+  return `  ${kind === 'total' ? 'all time  ' : date}  ${WHY[kind] || kind}`;
 });
 
 async function ask(path, body) {
@@ -48,7 +49,7 @@ if (!login) {
   const account = await ask(`/accounts/${encodeURIComponent(login)}`);
   if (action) {
     await ask(`/accounts/${account.id}`, { action });
-    console.log(action === 'hide' ? `${account.login} is hidden now.` : `${account.login} returns to the ranking within five minutes.`);
+    console.log(action === 'hide' ? `${account.login} is hidden now.` : `${account.login} returns to the ranking within a minute.`);
   } else {
     console.log([
       `${account.login}  ${account.status}  https://github.com/${account.login}`,

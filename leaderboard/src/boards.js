@@ -1,6 +1,6 @@
-// The rebuild job: one scan of the accounts table becomes ready-made boards, so
+// The job that runs every minute: one scan of the accounts table becomes ready-made boards, so
 // a page view reads a board row and the 50 people on it instead of ranking anyone.
-import { DEFAULT_INTERVAL, accountFigures, parseRows, putMeta, updateAccount } from './upload.js';
+import { DEFAULT_INTERVAL, accountFigures, parseRows, updateAccount } from './upload.js';
 import { PRICE_REV } from './prices.js';
 import { addDays, addSummaries, localDay, mergeRows, weekStart } from './usage.js';
 
@@ -10,16 +10,15 @@ export const PERIODS = ['day', 'week', 'month', 'all'];
 export const SORTS = ['tokens', 'cost', 'output'];
 const SCAN_PAGE = 5000;
 const MIX_PAGE = 500;
-const REPRICE_PER_RUN = 20;
+const REPRICE_PER_RUN = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 // The last time zone ends its month 12 hours after UTC; allow 48 more for late uploads.
 const MONTH_CLOSE_MS = 60 * HOUR_MS;
 const TREND_CHARS = 5000;
-// A run may start a little early or late.
-const REBUILD_MS = 5 * 60_000 - 30_000;
 const ROWS_PER_UPLOAD = 3;
-const INTERVALS = [DEFAULT_INTERVAL, 1800, 3600, 7200];
+// Doubling keeps a stretched interval above the point where it would relax again.
+const INTERVALS = [DEFAULT_INTERVAL, 600, 1200, 2400, 4800];
 
 // Figures of a period, or zeros when the account's last upload belongs to an earlier one.
 function figuresFor(row, period, now) {
@@ -46,6 +45,9 @@ function buildBoard(entries, sort) {
 const putBoard = (db, key, sort, now, data) => db.prepare(`INSERT INTO boards (key, sort, built_at, data) VALUES (?, ?, ?, ?)
   ON CONFLICT (key, sort) DO UPDATE SET built_at = excluded.built_at, data = excluded.data`)
   .bind(key, sort, now, JSON.stringify(data));
+
+const putMeta = (db, key, value) => db.prepare(`INSERT INTO meta (key, value) VALUES (?, ?)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(key, String(value));
 
 async function scan(db, columns, pageSize, visit) {
   for (let after = 0; ;) {
@@ -115,17 +117,7 @@ async function reprice(db, ids, now) {
   }
 }
 
-// Runs every minute, so a new member is ranked within one. Otherwise the boards are
-// rebuilt every five minutes and the run costs a single read.
-export async function rebuildWhenDue(env, ctx, now) {
-  const { built, joined } = await env.LEADERBOARD.prepare(`SELECT
-    (SELECT built_at FROM boards WHERE key = 'all' AND sort = 'tokens') AS built,
-    (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'joined_at') AS joined`).first();
-  const newMember = joined >= built;
-  if (newMember || now - built >= REBUILD_MS) await rebuildBoards(env, ctx, now, newMember);
-}
-
-export async function rebuildBoards(env, ctx, now, newMember = false) {
+export async function rebuildBoards(env, ctx, now) {
   const db = env.LEADERBOARD;
   const meta = Object.fromEntries((await db.prepare('SELECT key, value FROM meta').all()).results
     .map(row => [row.key, row.value]));
@@ -154,7 +146,7 @@ export async function rebuildBoards(env, ctx, now, newMember = false) {
   if (closing) writes.push(...SORTS.map(sort => putBoard(db, previousMonth, sort, now, buildBoard(entries.closing, sort))));
 
   const interval = chooseInterval(Number(meta.interval) || DEFAULT_INTERVAL, uploadsToday,
-    (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 100_000);
+    (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
   // Step at most hourly so one busy moment does not jump to the longest interval.
   const hourly = now - (Number(meta.hourly_at) || 0) >= HOUR_MS;
   if (hourly) writes.push(...await buildMixes(db, now), putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now));
@@ -171,9 +163,8 @@ export async function rebuildBoards(env, ctx, now, newMember = false) {
     db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now));
   }
   await db.batch(writes);
-  // Visitors keep getting the old copy while the first of them refreshes it. A new
-  // member is likely that first visitor, so then the old copy goes at once.
-  await ctx.cache?.[newMember ? 'purge' : 'invalidate']({ tags: [PUBLIC_TAG] });
+  // Visitors keep getting the old copy while the first of them refreshes it.
+  await ctx.cache?.invalidate({ tags: [PUBLIC_TAG] });
   await reprice(db, outdated, now);
 }
 

@@ -11,8 +11,8 @@ const { resolveModelKey } = require('../../shared/leaderboardModel');
 
 const OTHER = 'other';
 const TOOLS = new Set(CLIENT_IDS);
-// Keeps one request inside the service's CPU allowance (leaderboard/README.md).
-const MAX_DAYS_PER_UPLOAD = 120;
+// The most days the service takes at once (MAX_DAYS in leaderboard/src/usage.js).
+const MAX_DAYS_PER_UPLOAD = 1000;
 
 /** @param {string} deviceId */
 function deviceSource(deviceId) {

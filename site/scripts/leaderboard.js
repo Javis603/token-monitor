@@ -17,8 +17,8 @@ const SCOPES = ["all", "near", "following"];
 const SORTS = ["tokens", "cost", "output"];
 const PAGE_SIZE = 50;
 const PRIVACY_URL = "https://github.com/Javis603/token-monitor/blob/main/docs/privacy.md#community-leaderboard";
-// The service rebuilds its boards every five minutes.
-const FRESH_MS = 5 * 60_000;
+// The service rebuilds its boards every minute.
+const FRESH_MS = 60_000;
 const YEAR_DAYS = 369;
 const DAILY_DAYS = 30;
 const ME_KEY = "token-monitor-leaderboard-me";

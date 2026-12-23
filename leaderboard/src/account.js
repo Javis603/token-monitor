@@ -1,7 +1,7 @@
 // What the signed-in person, and the maintainer, can do with an account.
 import { HttpError, bearer, readJson, sameSecret } from './http.js';
 import { PUBLIC_TAG, removeFromBoards } from './boards.js';
-import { announceMember, parseRows, requireKey, uploadInterval } from './upload.js';
+import { parseRows, requireKey, uploadInterval } from './upload.js';
 import { mergeRows, summarize } from './usage.js';
 
 async function unpublish(db, ctx, id) {
@@ -103,7 +103,7 @@ export async function handleAdmin(request, env, ctx, path) {
     }[action];
     if (!sql) throw new HttpError(400, 'invalid_action');
     const statements = [db.prepare(sql).bind(id)];
-    if (action === 'approve') statements.push(db.prepare('DELETE FROM bans WHERE id = ?').bind(id), announceMember(db, Date.now()));
+    if (action === 'approve') statements.push(db.prepare('DELETE FROM bans WHERE id = ?').bind(id));
     const [result] = await db.batch(statements);
     if (!result.meta.changes) throw new HttpError(404, 'not_found');
     if (action === 'hide') await unpublish(db, ctx, id);

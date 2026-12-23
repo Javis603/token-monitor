@@ -8,6 +8,10 @@ import { deleteAccount } from './account.js';
 import { TEXT, page } from './pages.js';
 
 const CODE_MS = 60_000;
+// Signing in again replaces the oldest device beyond these.
+const MAX_KEYS = 30;
+// Control and text-direction characters, which could disguise a name or its neighbours.
+const DISGUISE = /[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 const SESSION_MS = 10 * 60_000;
 const STATE_COOKIE = 'tm_state';
 const SESSION_COOKIE = 'tm_session';
@@ -58,7 +62,9 @@ export async function exchangeCode(request, env, now) {
   await db.batch([
     db.prepare('DELETE FROM keys WHERE account_id = ? AND source = ?').bind(login.account_id, login.source),
     db.prepare('INSERT INTO keys (hash, account_id, source, created_at) SELECT ?, id, ?, ? FROM accounts WHERE id = ?')
-      .bind(await sha256(key), login.source, now, login.account_id)
+      .bind(await sha256(key), login.source, now, login.account_id),
+    db.prepare('DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE account_id = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?)')
+      .bind(login.account_id, MAX_KEYS)
   ]);
   return { key };
 }
@@ -104,7 +110,7 @@ async function gitHubUser(env, code, verifier, redirect) {
     console.error('GitHub profile request failed:', response.status);
     return null;
   }
-  return { id: user.id, login: user.login, name: String(user.name || '').slice(0, 80) };
+  return { id: user.id, login: user.login, name: String(user.name || '').replace(DISGUISE, '').trim().slice(0, 80) };
 }
 
 export async function gitHubCallback(request, env, now) {
@@ -140,6 +146,10 @@ export async function loginPage(request, env, now) {
     }), { formTarget: `http://127.0.0.1:${login.port}` });
   }
   requireSameOrigin(request);
+  // Absent in tests. By account, so changing address does not help.
+  if (env.ACCOUNT_LIMITER && !(await env.ACCOUNT_LIMITER.limit({ key: String(user.id) })).success) {
+    throw new HttpError(429, 'too_often', { retryAfter: 60 });
+  }
   const code = randomToken();
   const db = env.LEADERBOARD;
   await db.batch([

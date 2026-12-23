@@ -5,7 +5,7 @@ const { signIn } = require('./login');
 const { resolveModelKey } = require('../../shared/leaderboardModel');
 const { buildDay, deviceSource, markSent, planUpload } = require('./payload');
 
-const DEFAULT_INTERVAL_S = 900;
+const DEFAULT_INTERVAL_S = 300;
 const MIN_SPACING_MS = 61_000;
 /** Seconds between uploads a person can choose. 0 follows the service. */
 const PACES = [0, 3600, 6 * 3600, 24 * 3600];

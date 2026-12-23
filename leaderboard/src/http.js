@@ -30,6 +30,15 @@ export function errorResponse(error) {
   return json(error.status, { error: error.code, ...error.extra }, retryAfter ? { 'retry-after': String(retryAfter) } : {});
 }
 
+// One home or office owns a whole IPv6 /64, so its addresses count as one visitor.
+export function networkOf(request) {
+  const address = request.headers.get('cf-connecting-ip') || 'unknown';
+  if (!address.includes(':')) return address;
+  const [head, tail] = address.split('::').map(part => part.split(':').filter(Boolean));
+  const groups = tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, '')).join(':');
+}
+
 // Stops reading as soon as the limit is passed, whatever content-length claims.
 export async function readJson(request, maxBytes) {
   const chunks = [];

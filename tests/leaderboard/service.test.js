@@ -22,7 +22,7 @@ test('sending the same day again replaces it and an unchanged upload writes noth
 
   const before = service.db.written.rows;
   const repeat = await service.upload(key, [source(A, usage(1000))]);
-  assert.deepEqual(repeat.body, { changedDays: 0, status: 'ok', nextUploadAfter: 900 });
+  assert.deepEqual(repeat.body, { changedDays: 0, status: 'ok', nextUploadAfter: 300 });
   assert.equal(service.db.written.rows, before);
 
   service.advance(900);
@@ -199,28 +199,64 @@ test('boards sort three ways, page by 50, and find neighbours, names and followe
   assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
 });
 
-test('a new member is ranked at the next minute, everyone else every five', async (t) => {
+test('the scheduled job ranks people without anyone asking', async (t) => {
   const service = await createService(t);
-  const ranking = async () => (await service.call('GET', '/v1/board?period=month')).body;
-  await service.tick();
-  const first = (await ranking()).builtAt;
-  service.advance(60);
-  await service.tick();
-  assert.equal((await ranking()).builtAt, first, 'nothing new, nothing rebuilt');
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(100))]);
-  service.advance(60);
   await service.tick();
-  assert.deepEqual((await ranking()).rows.map(row => row.login), ['ann']);
-  assert.equal(service.cacheCalls.at(-1)[0], 'purge', 'the member does not get the copy from before');
-  await service.upload(key, [source(A, usage(300))]);
-  service.advance(60);
-  await service.tick();
-  assert.equal((await ranking()).rows[0].tokens, 100, 'later uploads wait');
-  service.advance(240);
-  await service.tick();
-  assert.equal((await ranking()).rows[0].tokens, 300);
-  assert.equal(service.cacheCalls.at(-1)[0], 'invalidate');
+  assert.deepEqual((await service.call('GET', '/v1/board')).body.rows.map(row => row.login), ['ann']);
+});
+
+test('one account cannot fill the database', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const others = (from, count) => Array.from({ length: count }, (_, index) => source((from + index).toString(16).padStart(32, '0'), usage(100 * (from + index))));
+  for (const from of [1, 11]) {
+    assert.equal((await service.upload(key, others(from, 10))).status, 200);
+    service.advance(300);
+  }
+  const full = await service.upload(key, others(21, 11));
+  assert.deepEqual([full.status, full.body], [413, { error: 'account_full' }]);
+  assert.equal((await service.upload(key, others(11, 10).map(({ id }) => source(id, usage(9000))))).status, 200, 'known devices go on');
+
+  // Real days are small; this fills the stored size with ones that are not.
+  service.db.sqlite.prepare("UPDATE usage SET data = json_set(data, '$.pad', ?) WHERE source = ?").run('x'.repeat(20_000_000), others(1, 1)[0].id);
+  service.advance(300);
+  assert.equal((await service.upload(key, [source(A, usage(10, '2026-11-01'))])).body.error, 'account_full');
+});
+
+test('an account has an hourly limit however many devices it signs in, and keeps the newest 30', async (t) => {
+  const service = await createService(t);
+  const devices = [];
+  for (let index = 0; index < 31; index += 1) {
+    const id = (index + 16).toString(16).repeat(16);
+    devices.push([id, await service.join(1, 'ann', id)]);
+    service.advance(1);
+  }
+  assert.equal((await service.call('GET', '/v1/me', { key: devices[0][1] })).status, 401);
+  let accepted = 0;
+  for (let round = 0; round < 3; round += 1) {
+    for (const [id, key] of devices.slice(1)) accepted += (await service.upload(key, [source(id, usage(100 * (round + 1)))])).status === 200;
+    service.advance(300);
+  }
+  assert.equal(accepted, 60);
+});
+
+test('floods are counted by network and by account, not by address', async (t) => {
+  const service = await createService(t);
+  const counter = (limit, seen = new Map()) => ({ seen, async limit({ key }) { seen.set(key, (seen.get(key) || 0) + 1); return { success: seen.get(key) <= limit }; } });
+  service.env.LIMITER = counter(3);
+  const from = async (address) => (await service.call('GET', '/v1/model-names', { headers: { 'cf-connecting-ip': address } })).status;
+  assert.deepEqual([await from('2001:db8:1:2::1'), await from('2001:db8:1:2:ffff::9'), await from('2001:0db8:0001:0002:1:2:3:4'), await from('2001:db8:1:2:5::')], [200, 200, 200, 429]);
+  assert.deepEqual([await from('2001:db8:1:3::1'), await from('2001:db8::1'), await from('192.0.2.1')], [200, 200, 200]);
+
+  service.env.LIMITER = undefined;
+  service.env.ACCOUNT_LIMITER = counter(1);
+  const { path } = service.startLogin(A);
+  const { cookie } = await service.signIn(path, { id: 1, login: 'ann', name: 'A\u202enn' });
+  const press = async () => (await service.call('POST', path, { headers: { cookie, origin: ORIGIN } })).status;
+  assert.deepEqual([await press(), await press()], [303, 429]);
+  assert.equal(service.db.sqlite.prepare('SELECT name FROM accounts').get().name, 'Ann');
 });
 
 test('a personal page has streaks, a daily series and rank history', async (t) => {
@@ -259,11 +295,21 @@ test('suspicious usage waits for review, and approval brings it back', async (t)
   assert.deepEqual([detail.id, detail.status, detail.devices, detail.days.length], [1, 'review', 1, 1]);
   assert.deepEqual([detail.days[0].flagged, detail.days[0].tokens, detail.days[0].output], [true, 600e9, 60e9]);
   await service.call('POST', '/v1/admin/accounts/1', { key: 'admin', body: { action: 'approve' } });
-  service.advance(60);
-  await service.tick();
-  assert.equal((await service.call('GET', '/v1/board')).body.people, 1, 'approval does not wait either');
+  assert.equal((await board(service)).people, 1);
   service.advance(900);
   assert.equal((await service.upload(key, [source(A, usage(610e9))])).body.status, 'ok');
+});
+
+test('a lifetime total above nearly everyone is looked at, once per doubling', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const history = (tokens, month) => source(A, ...Array.from({ length: 25 }, (_, index) => usage(tokens, `2026-${month}-${String(index + 1).padStart(2, '0')}`)));
+  const send = async (...args) => { service.advance(300); return (await service.upload(key, [history(...args)])).body.status; };
+  assert.equal(await send(70e9, '10'), 'ok');
+  assert.equal(await send(70e9, '09'), 'review');
+  await service.call('POST', '/v1/admin/accounts/1', { key: 'admin', body: { action: 'approve' } });
+  assert.equal(await send(10e9, '08'), 'ok');
+  assert.equal(await send(70e9, '07'), 'review');
 });
 
 test('a sudden jump and rewritten old days are both held for review', async (t) => {
@@ -435,9 +481,9 @@ test('a new price list reaches accounts that no longer upload', async (t) => {
 
 test('the upload interval stretches near the write budget and relaxes again', async () => {
   const { chooseInterval } = await load('boards.js');
-  assert.equal(chooseInterval(900, 1000, 0.5, 100_000), 900);
-  assert.equal(chooseInterval(900, 12_000, 0.5, 100_000), 1800);
-  assert.equal(chooseInterval(1800, 8000, 0.5, 100_000), 1800);
-  assert.equal(chooseInterval(1800, 1000, 0.5, 100_000), 900);
-  assert.equal(chooseInterval(7200, 90_000, 0.5, 100_000), 7200);
+  assert.equal(chooseInterval(300, 1000, 0.5, 100_000), 300);
+  assert.equal(chooseInterval(300, 12_000, 0.5, 100_000), 600);
+  assert.equal(chooseInterval(600, 8000, 0.5, 100_000), 600);
+  assert.equal(chooseInterval(600, 1000, 0.5, 100_000), 300);
+  assert.equal(chooseInterval(4800, 90_000, 0.5, 100_000), 4800);
 });

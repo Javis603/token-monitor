@@ -49,18 +49,19 @@ const figures = (board, index) => ({
   ...(board.prev[index] ? { move: board.prev[index] - index - 1 } : {})
 });
 
-async function hydrate(db, board, from, to, period, now) {
-  const ids = board.ids.slice(from, to);
-  if (!ids.length) return [];
+// positions: where on the board the wanted people are, best first.
+async function hydrate(db, board, positions, period, now) {
+  if (!positions.length) return [];
+  const ids = positions.map(position => board.ids[position]);
   const { results } = await db.prepare(`SELECT ${PERSON}, trend FROM accounts WHERE status = 'ok' AND id IN (${ids.map(() => '?').join(',')})`)
     .bind(...ids).all();
   const people = new Map(results.map(row => [row.id, row]));
-  return ids.flatMap((id, position) => {
-    const account = people.get(id);
+  return positions.flatMap((position) => {
+    const account = people.get(board.ids[position]);
     if (!account) return [];
     const mix = summaryFor(account, period, now) || summarize([]);
     return [{
-      ...identity(account, now), ...figures(board, from + position),
+      ...identity(account, now), ...figures(board, position),
       tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
       model: byTokens(mix.m)[0]?.[0] || OTHER,
       ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, period).slice(-14).map(([, rank]) => rank) } : {})
@@ -97,7 +98,7 @@ export async function getBoard(url, db, now) {
   return {
     period, sort, builtAt: board.builtAt, people: board.ids.length,
     tokens: sum(board.t), cost: dollars(sum(board.c)), output: sum(board.o),
-    rows: await hydrate(db, board, from, to, period, now)
+    rows: await hydrate(db, board, board.ids.slice(from, to).map((_, index) => from + index), period, now)
   };
 }
 
@@ -112,8 +113,7 @@ export async function getPeople(url, db, now) {
     .bind(...logins).all();
   const wanted = new Set(results.map(row => row.id));
   const pick = board.ids.flatMap((id, index) => wanted.has(id) ? [index] : []);
-  const rows = await Promise.all(pick.map(index => hydrate(db, board, index, index + 1, period, now)));
-  return { period, sort, rows: rows.flat() };
+  return { period, sort, rows: await hydrate(db, board, pick, period, now) };
 }
 
 export async function search(url, db) {

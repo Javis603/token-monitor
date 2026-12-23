@@ -14,7 +14,7 @@ const ACCOUNT_WIDE_TOOLS = new Set(['cursor']);
 const TOOL_FIELDS = 7;
 const MODEL_FIELDS = 5;
 const MAX_SOURCES = 20;
-const MAX_DAYS = 8000;
+const MAX_DAYS = 1000;
 const MAX_ENTRIES = 60;
 const DAY_MS = 86_400_000;
 

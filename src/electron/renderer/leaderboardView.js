@@ -11,11 +11,10 @@
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
   const PAGE_SIZE = 50;
-  // The service rebuilds its boards every five minutes.
-  const STALE_MS = 5 * 60_000;
-  // A new member is ranked by the next rebuild, so look again sooner.
-  const UNRANKED_STALE_MS = 60_000;
+  // The service rebuilds its boards every minute.
+  const STALE_MS = 60_000;
   // Right after an upload the ranking on screen is older than it; the next one follows within a minute.
+  const RANKING_WAIT_MS = 5 * 60_000;
   const RANKING_SOON_MS = 15_000;
   const HEATMAP_DAYS = 182;
   // As far back as the service lists single days.
@@ -265,8 +264,7 @@
     async function loadBoard({ more = false, force = false } = {}) {
       const key = boardKey();
       const held = boards.get(key);
-      const freshFor = status.phase === 'joined' && !ownRow() ? UNRANKED_STALE_MS : STALE_MS;
-      if (held?.loading || (!more && !force && held && now() - held.at < freshFor)) return;
+      if (held?.loading || (!more && !force && held && now() - held.at < STALE_MS)) return;
       const place = `${period}|${sort}`;
       if (held) held.loading = true;
       else boards.set(key, { loading: true, rows: null });
@@ -297,7 +295,7 @@
       clearTimeout(rankingSoon);
       const builtAt = boards.get(boardKey())?.builtAt || 0;
       if (!shown || page !== 'board' || status.phase !== 'joined' || status.status !== 'ok' || ownRow()
-        || builtAt >= status.lastUploadAt || now() - status.lastUploadAt > STALE_MS) return;
+        || builtAt >= status.lastUploadAt || now() - status.lastUploadAt > RANKING_WAIT_MS) return;
       rankingSoon = setTimeout(() => { if (shown && page === 'board') void loadBoard({ force: true }); }, RANKING_SOON_MS);
     }
 
