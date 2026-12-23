@@ -32,8 +32,8 @@ function createCursorAccountService(deps) {
   /** @type {NodeJS.Timeout | null} */
   let renewalTimer = null;
   let renewing = false;
-  /** @type {Map<string, number>} */
-  const renewalRetryAt = new Map();
+  /** Sessions Cursor has ended, which only a new sign-in can replace. @type {Set<string>} */
+  const endedSessions = new Set();
   const CURSOR_STATUS_TTL_MS = 30 * 1000;
   const normalizeManualCookie = auth.normalizeCursorSessionToken;
   /** @param {{id: string, userId?: string | null}} account */
@@ -207,11 +207,9 @@ function createCursorAccountService(deps) {
   async function renewSessions(clock = Date.now) {
     const now = clock();
     const manual = new Set(normalizeCursorAccountIds(getCursorManualAccountIds()));
-    const accounts = auth.listAccounts().filter(account => manual.has(account.id));
-    const current = new Set(accounts.map(account => account.sessionToken));
-    for (const token of renewalRetryAt.keys()) if (!current.has(token)) renewalRetryAt.delete(token);
-    const due = accounts.filter(account => browserSession.isCursorSessionRenewalDue(account.sessionToken, now)
-      && now >= (renewalRetryAt.get(account.sessionToken) ?? 0));
+    const due = auth.listAccounts().filter(account => manual.has(account.id)
+      && !endedSessions.has(account.sessionToken)
+      && browserSession.isCursorSessionRenewalDue(account.sessionToken, now));
     if (!due.length) return;
     let desktopToken = '';
     try { desktopToken = normalizeManualCookie(auth.readCursorDesktopAccessToken()); } catch { /* No readable desktop login. */ }
@@ -220,8 +218,8 @@ function createCursorAccountService(deps) {
       const expiresAt = Number(auth.cursorSessionClaims(sessionToken)?.expiresAt);
       const result = await browserSession.renewCursorSession(sessionToken, { fetch });
       if (result.status !== 'renewed') {
-        renewalRetryAt.set(sessionToken, result.status === 'ended' ? Infinity
-          : now + Math.min(6 * 60 * 60_000, Math.max(RENEWAL_CHECK_MS, (expiresAt - now) / 4)));
+        // Anything else is retried on the next check.
+        if (result.status === 'ended') endedSessions.add(sessionToken);
         console.log(`[cursor] session renewal ${result.status}`);
         continue;
       }

@@ -142,7 +142,7 @@ test('browser sign-in runs once, cancels, and saves nothing Cursor rejects', asy
   assert.deepEqual(rejected.accounts, []);
 });
 
-test('session renewal covers only due accounts Token Monitor owns and backs off after failure', async () => {
+test('session renewal covers only due accounts Token Monitor owns, retries failures and stops once ended', async () => {
   const expiring = (/** @type {string} */ user) => stored(jwt({ user, issued: NOW - 59 * DAY, expires: NOW + DAY }));
   const accounts = ['user_01A', 'user_01B', 'user_01C'].map(id => ({ id, sessionToken: expiring(id) }));
   /** @type {string[]} */
@@ -153,14 +153,19 @@ test('session renewal covers only due accounts Token Monitor owns and backs off 
     browserSession: { renewCursorSession: async (/** @type {string} */ token) => { renewed.push(token); return result; } }
   });
   await h.owner.renewSessions(() => NOW);
-  await h.owner.renewSessions(() => NOW + HOUR);
-  assert.deepEqual(renewed, [expiring('user_01A')], 'desktop-owned sessions stay untouched and a failure backs off');
+  assert.deepEqual(renewed, [expiring('user_01A')], 'desktop-owned sessions stay untouched');
   result = { status: 'renewed', accessToken: jwt() };
-  await h.owner.renewSessions(() => NOW + 7 * HOUR);
+  await h.owner.renewSessions(() => NOW);
   assert.equal(accounts[0].sessionToken, stored(jwt()));
   assert.deepEqual(h.events, [], 'a renewal before expiry needs no refresh');
-  await h.owner.renewSessions(() => NOW + 8 * HOUR);
-  assert.equal(renewed.length, 2);
+  await h.owner.renewSessions(() => NOW);
+  assert.equal(renewed.length, 2, 'a renewed session is no longer due');
+
+  accounts[0].sessionToken = expiring('user_01A');
+  result = { status: 'ended' };
+  await h.owner.renewSessions(() => NOW);
+  await h.owner.renewSessions(() => NOW);
+  assert.equal(renewed.length, 3, 'an ended session is not retried');
 });
 
 test('a session that expires while it is being renewed refreshes quota and usage', async () => {
