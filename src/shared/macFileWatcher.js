@@ -22,6 +22,9 @@ const { EventEmitter } = require('node:events');
 const FSEVENTS_LIMIT_CODE = 'FSEVENTS_LIMIT';
 // Replacing a file by rename can expose a moment in which it does not exist.
 const UNLINK_GRACE_MS = 100;
+// A root missing at discovery has no stream to announce it. Watching its parent
+// instead could mean receiving every event in the home directory.
+const MISSING_ROOT_RETRY_MS = 1000;
 // The in-process fallback shares this thread with the UI, so discovery and
 // teardown of a large tree yield between slices.
 const SLICE_MS = 12;
@@ -29,8 +32,9 @@ const GONE_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']);
 const UNREADABLE_CODES = new Set(['EACCES', 'EPERM']);
 
 /**
- * @typedef {{ kind: 'dir', stats: fs.Stats, children: Set<string> }} DirEntry
- * @typedef {{ kind: 'file', stats: fs.Stats, watcher: fs.FSWatcher | null }} FileEntry
+ * `stats` describes a link's target and `link` the path itself.
+ * @typedef {{ kind: 'dir', stats: fs.Stats, link: fs.Stats, children: Set<string> }} DirEntry
+ * @typedef {{ kind: 'file', stats: fs.Stats, link: fs.Stats, watcher: fs.FSWatcher | null }} FileEntry
  * @typedef {{ path: string, real: string, watcher: fs.FSWatcher | null }} Tree
  * @typedef {{ event: 'add' | 'change', lastChange: number, timer: NodeJS.Timeout }} PendingWrite
  * @typedef {{
@@ -65,6 +69,8 @@ class MacFileWatcher extends EventEmitter {
     this.pendingWrites = new Map();
     /** @type {Map<string, NodeJS.Timeout>} */
     this.pendingUnlinks = new Map();
+    /** @type {Map<string, NodeJS.Timeout>} */
+    this.missingRoots = new Map();
     this.fileWatches = 0;
     /** @type {Set<string>} */
     this.reportedCodes = new Set();
@@ -118,30 +124,47 @@ class MacFileWatcher extends EventEmitter {
       link = fs.lstatSync(file);
       stats = link.isSymbolicLink() ? fs.statSync(file) : link;
     } catch (error) {
-      if (GONE_CODES.has(errorCode(error))) this.remove(file);
+      if (!GONE_CODES.has(errorCode(error))) return;
+      this.remove(file);
+      // The stream of a link whose target is missing reports the target's return.
+      if (!link) this.unwatchTrees(file);
+      this.retryRoot(file);
       return;
     }
     const kind = stats.isDirectory() ? 'dir' : stats.isFile() ? 'file' : null;
-    if (entry && entry.kind !== kind) {
+    // A replacement can be a link that the policy would not have followed.
+    if (entry && (entry.kind !== kind || (!sameFile(entry.link, link) && this.options.ignored?.(file, link)))) {
       this.remove(file, true);
+      this.unwatchTrees(file);
       entry = undefined;
     }
     if (!kind || (!entry && this.options.ignored?.(file, link))) return;
+    const linkedDirectory = kind === 'dir' && (link.isSymbolicLink() || this.roots.has(file));
+    if (!linkedDirectory) this.unwatchTree(file);
+    else if (!this.watchTree(file)) return this.retryRoot(file);
     if (kind === 'dir') {
-      const linked = link.isSymbolicLink() || this.roots.has(file);
-      if (linked && !this.watchTree(file)) return;
       // A link with a new target was removed above, so read its entry again.
-      this.updateDirectory(file, /** @type {DirEntry | undefined} */ (this.entries.get(file)), stats);
-    } else this.updateFile(file, /** @type {FileEntry | undefined} */ (entry), stats);
+      this.updateDirectory(file, /** @type {DirEntry | undefined} */ (this.entries.get(file)), stats, link);
+    } else this.updateFile(file, /** @type {FileEntry | undefined} */ (entry), stats, link);
   }
 
-  /** @param {string} dir @param {DirEntry | undefined} entry @param {fs.Stats} stats */
-  updateDirectory(dir, entry, stats) {
+  /** @param {string} root */
+  retryRoot(root) {
+    if (!this.roots.has(root) || this.trees.has(root) || this.missingRoots.has(root)) return;
+    this.missingRoots.set(root, setTimeout(() => {
+      this.missingRoots.delete(root);
+      this.enqueue(root);
+    }, MISSING_ROOT_RETRY_MS));
+  }
+
+  /** @param {string} dir @param {DirEntry | undefined} entry @param {fs.Stats} stats @param {fs.Stats} link */
+  updateDirectory(dir, entry, stats, link) {
     let names;
     try { names = fs.readdirSync(dir); } catch (_) { return; }
     const replaced = Boolean(entry) && !sameFile(/** @type {DirEntry} */ (entry).stats, stats);
-    const current = entry || { kind: /** @type {const} */ ('dir'), stats, children: new Set() };
+    const current = entry || { kind: /** @type {const} */ ('dir'), stats, link, children: new Set() };
     current.stats = stats;
+    current.link = link;
     this.track(dir, current);
     if (!entry && this.isReady) this.publish('addDir', dir, stats);
     const present = new Set(names);
@@ -149,22 +172,30 @@ class MacFileWatcher extends EventEmitter {
     for (const name of current.children) if (!present.has(name)) this.enqueue(path.join(dir, name));
   }
 
-  /** @param {string} file @param {FileEntry | undefined} entry @param {fs.Stats} stats */
-  updateFile(file, entry, stats) {
-    const current = entry || { kind: /** @type {const} */ ('file'), stats, watcher: null };
+  /** @param {string} file @param {FileEntry | undefined} entry @param {fs.Stats} stats @param {fs.Stats} link */
+  updateFile(file, entry, stats, link) {
+    const current = entry || { kind: /** @type {const} */ ('file'), stats, link, watcher: null };
     // No watcher means the file was missing a moment ago.
     const replaced = !current.watcher || !sameFile(current.stats, stats);
     if (replaced) {
       this.watchFile(file, current);
       // A write between the first stat and the watch would otherwise go unseen.
-      try { stats = fs.statSync(file); } catch (_) {
+      let attached;
+      try { attached = fs.statSync(file); } catch (_) {
         if (entry) this.remove(file);
         else this.unwatchFile(current);
         return;
       }
+      // Replaced around the attach, so the watch may hold the previous file.
+      if (!sameFile(stats, attached)) {
+        this.unwatchFile(current);
+        this.enqueue(file);
+      }
+      stats = attached;
     }
     const changed = replaced || !sameContent(current.stats, stats);
     current.stats = stats;
+    current.link = link;
     this.track(file, current);
     clearTimeout(this.pendingUnlinks.get(file));
     this.pendingUnlinks.delete(file);
@@ -193,8 +224,6 @@ class MacFileWatcher extends EventEmitter {
     if (!entry) return;
     if (entry.kind === 'dir') {
       for (const name of entry.children) this.remove(path.join(file, name), confirmed);
-      // FSEvents watches a path, so a root's stream also reports its return.
-      if (!this.roots.has(file)) this.unwatchTree(file);
       this.untrack(file);
       this.publish('unlinkDir', file);
       return;
@@ -307,8 +336,22 @@ class MacFileWatcher extends EventEmitter {
       tree.watcher = fs.watch(real, { recursive: true, persistent: this.options.persistent !== false },
         (event, name) => this.onTreeEvent(tree, event, name));
       tree.watcher.on('error', (error) => this.report(error, true));
-    } catch (error) { this.report(error); }
+    } catch (error) {
+      if (GONE_CODES.has(errorCode(error))) {
+        this.trees.delete(dir);
+        return false;
+      }
+      this.report(error);
+    }
     return true;
+  }
+
+  /** Release linked directories at or below a path that is gone. @param {string} file */
+  unwatchTrees(file) {
+    for (const dir of [...this.trees.keys()]) {
+      // FSEvents watches a path, so a root's stream also reports its return.
+      if (inside(file, dir) && !this.roots.has(dir)) this.unwatchTree(dir);
+    }
   }
 
   /** @param {string} dir */
@@ -379,6 +422,8 @@ class MacFileWatcher extends EventEmitter {
     this.queue.clear();
     for (const { timer } of this.pendingWrites.values()) clearTimeout(timer);
     for (const timer of this.pendingUnlinks.values()) clearTimeout(timer);
+    for (const timer of this.missingRoots.values()) clearTimeout(timer);
+    this.missingRoots.clear();
     this.pendingWrites.clear();
     this.pendingUnlinks.clear();
     for (const dir of [...this.trees.keys()]) this.unwatchTree(dir);

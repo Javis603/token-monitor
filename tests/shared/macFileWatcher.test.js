@@ -10,9 +10,9 @@ const { setTimeout: delay } = require('node:timers/promises');
 const fileWatcher = require('../../src/shared/fileWatcher');
 const { openWatch, watcherOptions, WATCH_DESCRIPTOR_ERROR_CODES } = require('../../src/shared/watchPolicy');
 const { createWatcherCoordinator } = require('../../src/shared/watcherHost');
-const { installSourceEnvGuard } = require('../helpers/sourceEnv');
+const { installSourceEnvGuard, SOURCE_ENV_KEYS } = require('../helpers/sourceEnv');
 
-installSourceEnvGuard(test);
+installSourceEnvGuard(test, [...SOURCE_ENV_KEYS, 'CHOKIDAR_USEPOLLING', 'TOKEN_MONITOR_WATCH_POLLING']);
 
 const macOnly = { skip: process.platform === 'darwin' ? false : 'macOS native watcher', timeout: 60_000 };
 
@@ -192,11 +192,90 @@ test('linked directories are followed, retargeted and never looped', macOnly, as
   await saw('add', path.join(link, 'nested', 'b.jsonl'));
   assert.equal(watcher.trees.size, 2);
 
-  // The link stays in place while its target disappears.
+  // The link stays in place while its target disappears and returns.
   events.length = 0;
   fs.rmSync(path.join(outside, 'two'), { recursive: true });
   await saw('unlinkDir', link);
+  fs.mkdirSync(path.join(outside, 'two', 'nested'), { recursive: true });
+  fs.writeFileSync(path.join(outside, 'two', 'nested', 'c.jsonl'), 'x');
+  await saw('add', path.join(link, 'nested', 'c.jsonl'));
+  assert.equal(watcher.trees.size, 2);
+
+  // Removing the link while its target is missing releases the target's watch.
+  events.length = 0;
+  fs.rmSync(path.join(outside, 'two'), { recursive: true });
+  await saw('unlinkDir', link);
+  fs.unlinkSync(link);
+  await until(() => watcher.trees.size === 1, 'the release of the target');
+});
+
+test('a removed directory releases links below it whose target is missing', macOnly, async (t) => {
+  const root = tempDir(t);
+  const target = path.join(tempDir(t), 'target');
+  const project = path.join(root, 'project');
+  const link = path.join(project, 'link');
+  fs.mkdirSync(target);
+  fs.mkdirSync(project);
+  fs.symlinkSync(target, link);
+  const { watcher, saw } = await live(t, () => fileWatcher.watch(root, watcherOptions(false)), [root, link]);
+  fs.rmSync(target, { recursive: true });
+  await saw('unlinkDir', link);
+  fs.rmSync(project, { recursive: true });
+  await saw('unlinkDir', project);
   assert.equal(watcher.trees.size, 1);
+});
+
+test('a directory replaced by an excluded link is dropped', macOnly, async (t) => {
+  const root = tempDir(t);
+  const outside = tempDir(t);
+  const excludesLinks = (/** @type {string} */ file) => path.basename(file) === 'discovery'
+    && fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  const linked = path.join(root, 'discovery');
+  const permitted = path.join(root, 'lane');
+  for (const dir of [linked, permitted]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'a.jsonl'), 'x');
+  }
+  const { watcher, events, saw } = await live(t, () => fileWatcher.watch(root, watcherOptions(false, excludesLinks)), [root]);
+  // Linking to the moved directory keeps the inode that stat() reports.
+  for (const dir of [linked, permitted]) {
+    const moved = path.join(outside, path.basename(dir));
+    fs.renameSync(dir, moved);
+    fs.symlinkSync(moved, dir);
+  }
+  await saw('unlinkDir', linked);
+  await until(() => watcher.trees.size === 2, 'the permitted link');
+  fs.writeFileSync(path.join(outside, 'discovery', 'b.jsonl'), 'x');
+  fs.writeFileSync(path.join(outside, 'lane', 'b.jsonl'), 'x');
+  let next = 0;
+  await until(() => {
+    if (performance.now() > next) { fs.appendFileSync(path.join(outside, 'lane', 'b.jsonl'), 'x'); next = performance.now() + 1500; }
+    return events.some((entry) => entry.endsWith(path.join(permitted, 'b.jsonl')));
+  }, 'an event through the permitted link');
+  await delay(700);
+  assert.equal(events.some((entry) => entry.endsWith(path.join(linked, 'b.jsonl'))), false);
+  assert.equal(watcher.getWatched()[linked], undefined);
+});
+
+test('a file replaced while its watch is attached still reports open writes', macOnly, async (t) => {
+  const root = tempDir(t);
+  const file = path.join(root, 'session.jsonl');
+  const staged = path.join(tempDir(t), 'staged');
+  fs.writeFileSync(file, 'x');
+  fs.writeFileSync(staged, 'replacement');
+  const nativeWatch = fs.watch;
+  t.mock.method(fs, 'watch', (/** @type {any[]} */ ...args) => {
+    const watcher = Reflect.apply(nativeWatch, fs, args);
+    if (args[0] === file && fs.existsSync(staged)) fs.renameSync(staged, file);
+    return watcher;
+  });
+  const { events, saw } = await live(t, () => fileWatcher.watch(root, watcherOptions(false)), [root]);
+  await delay(1000);
+  events.length = 0;
+  const fd = fs.openSync(file, 'a');
+  t.after(() => fs.closeSync(fd));
+  fs.writeSync(fd, 'more');
+  await saw('change', file);
 });
 
 test('a root that is removed and recreated keeps reporting', macOnly, async (t) => {
@@ -210,6 +289,29 @@ test('a root that is removed and recreated keeps reporting', macOnly, async (t) 
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, 'x');
   await saw('add', file);
+});
+
+test('a root that disappears before discovery is picked up when it returns', macOnly, async (t) => {
+  const base = tempDir(t);
+  const missing = path.join(base, 'sessions');
+  const dangling = path.join(base, 'linked');
+  const target = path.join(base, 'target');
+  fs.mkdirSync(missing);
+  fs.symlinkSync(target, dangling);
+  const watcher = fileWatcher.watch([missing, dangling], watcherOptions(false));
+  t.after(() => watcher.close());
+  fs.rmdirSync(missing);
+  /** @type {string[]} */
+  const events = [];
+  watcher.on('all', (/** @type {string} */ event, /** @type {string} */ file) => events.push(`${event} ${file}`));
+  await new Promise((resolve) => { watcher.once('ready', () => resolve(undefined)); });
+  for (const dir of [missing, target]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'new.jsonl'), 'x');
+  }
+  for (const root of [missing, dangling]) {
+    await until(() => events.includes(`add ${path.join(root, 'new.jsonl')}`), `the return of ${path.basename(root)}`);
+  }
 });
 
 test('closing releases every watch and silences pending events', macOnly, async (t) => {
@@ -240,6 +342,15 @@ test('closing releases every watch and silences pending events', macOnly, async 
 
   // Closed before discovery starts.
   await fileWatcher.watch(root, watcherOptions(false)).close();
+  assert.equal(open.size, 0);
+
+  // Closed while waiting for a missing root.
+  const missing = path.join(root, 'missing');
+  const waiting = fileWatcher.watch(missing, watcherOptions(false));
+  await new Promise((resolve) => { waiting.once('ready', () => resolve(undefined)); });
+  await waiting.close();
+  fs.mkdirSync(missing);
+  await delay(1200);
   assert.equal(open.size, 0);
 });
 
