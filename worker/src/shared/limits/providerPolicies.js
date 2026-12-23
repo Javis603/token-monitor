@@ -28,6 +28,7 @@ const providerPolicies = Object.freeze({
   opencode: require('../providers/opencode/corePolicy'),
   opendesign: require('../providers/opendesign/corePolicy'),
   qoder: require('../providers/qoder/corePolicy'),
+  vercel: require('../providers/vercel/corePolicy'),
   workbuddy: require('../providers/workbuddy/corePolicy')
 });
 module.exports = { providerPolicies };

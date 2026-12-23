@@ -128,6 +128,33 @@ for (const id of ['opendesign', 'commandcode', 'notion']) {
   });
 }
 
+test('Vercel rejects replacing a saved key with a different key before adopting its history', async () => {
+  const { createAccountSlotService } = require('../../src/electron/limits/accountSlotService');
+  let settings = {};
+  let available = true;
+  const fetchCredits = transport('vercel');
+  const service = createAccountSlotService({
+    getSettings: () => settings,
+    env: {},
+    write: async patch => { settings = { ...settings, ...patch }; },
+    probeDeps: () => ({
+      fetch: (url, init) => available ? fetchCredits(url, init) : { ok: false, status: 503 }
+    })
+  });
+  assert.equal((await service.add('vercel', fixtures.vercel.values('a'))).saved, true);
+  const [slot] = settings.vercelAccountSlots;
+  for (const online of [true, false]) {
+    available = online;
+    const result = await service.replace('vercel', slot.id, fixtures.vercel.values('b'));
+    assert.equal(result.verdict, 'differentAccount');
+    assert.deepEqual(settings.vercelAccountSlots, [slot]);
+  }
+  available = true;
+  assert.equal((await service.add('vercel', fixtures.vercel.values('b'))).saved, true);
+  assert.deepEqual(settings.vercelAccountSlots.map(account => account.accountKey), ['a', 'b'].map(fixtures.vercel.key));
+  assert.ok(settings.vercelAccountSlots.every(account => account.accountKeyAliases.length === 0));
+});
+
 for (const id of ['notion', 'zaiteam']) {
   test(`${id}: migration preserves environment companions and successful slot fetch without persisting environment secrets`, async t => {
     const fixture = fixtures[id], values = fixture.values('a');

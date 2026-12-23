@@ -31,6 +31,15 @@
     return window?.metric === 'credits';
   }
 
+  function isTokenPassWindow(window) {
+    return window?.limitId === 'vercel-token-pass';
+  }
+
+  // The Pass keeps its own quota identity even when only a dollar reading is available.
+  function isAmountOnlyQuota(window) {
+    return isTokenPassWindow(window) && window.showMeter === false && finiteNumber(window.remaining) !== null;
+  }
+
   // The spend meter: money already consumed, the mirror of a `credits` window.
   // A hub older than the `spend` metric drops it during normalization while
   // keeping the window itself, so a metric-less billing window carrying the
@@ -67,7 +76,9 @@
     if (used !== null) return clampPercent(100 - used);
     const remaining = finiteNumber(window?.remainingPercent);
     if (remaining !== null) return clampPercent(remaining);
-    if (!inferBalance) return null;
+    // Gateway funds and Token Pass quotas are separate. The wallet has no
+    // denominator even when the account also reports a metered Pass.
+    if (!inferBalance || window?.limitId === 'vercel-gateway-balance') return null;
     const amount = creditsAmount(provider, window);
     if (amount === null) return null;
     const funds = Math.max(0, amount);
@@ -116,7 +127,9 @@
     creditsMeterPercent,
     formatCompactMoney,
     formatMoney,
+    isAmountOnlyQuota,
     isCreditsWindow,
+    isTokenPassWindow,
     spendWindow
   };
 });

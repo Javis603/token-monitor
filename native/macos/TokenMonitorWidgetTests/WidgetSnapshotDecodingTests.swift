@@ -634,6 +634,35 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         XCTAssertEqual(thirdPartyWindows.map(WidgetFormat.windowValue), ["$39.50", "$140.52"])
     }
 
+    func testVercelQuotaPresentationKeepsPassAndWalletIndependent() {
+        let vercel = WidgetQuotaProvider(
+            instanceId: "vercel-abc123",
+            provider: "vercel",
+            status: "ok",
+            updatedAt: nil,
+            windows: [
+                WidgetLimitWindow(kind: "session", remainingPercent: 75, resetsAt: nil, windowMinutes: 300, remaining: 0.75, used: 0.25, currency: "USD", label: "5-hour"),
+                WidgetLimitWindow(kind: "billing", remainingPercent: 91, resetsAt: nil, remaining: 4.55, used: 0.45, currency: "USD", label: "Token Pass"),
+                WidgetLimitWindow(kind: "billing", remainingPercent: nil, resetsAt: nil, metric: "credits", showMeter: false, remaining: 5, currency: "USD", label: "Gateway balance")
+            ]
+        )
+
+        let full = WidgetQuotaPresentation.windows(for: vercel, limit: 3)
+        let dashboard = WidgetQuotaPresentation.windows(for: vercel, limit: 2, reserveBalanceSlot: false)
+        let compact = WidgetQuotaPresentation.windows(for: vercel, limit: 2)
+
+        XCTAssertEqual(full.map(\.label), ["5-hour", "Token Pass", "Gateway balance"])
+        XCTAssertEqual(full.map(WidgetFormat.windowValue), ["75% left", "91% left", "$5.00"])
+        XCTAssertEqual(dashboard.map(\.label), ["5-hour", "Token Pass"])
+        XCTAssertEqual(compact.map(\.label), ["5-hour", "Gateway balance"])
+
+        let amountOnly = WidgetLimitWindow(
+            kind: "billing", remainingPercent: nil, resetsAt: nil,
+            showMeter: false, remaining: 4.25, currency: "USD", label: "Token Pass"
+        )
+        XCTAssertEqual(WidgetFormat.windowValue(amountOnly), "$4.25")
+    }
+
     func testQuotaWindowDecodesTypedLifecycleBoundaries() throws {
         let snapshot = try decode("""
         {"schemaVersion":10,"generatedAt":"2026-07-17T09:00:00.000Z","periods":{"day":{}},"quota":[{"provider":"kiro","instanceId":"kiro-a","status":"ok","windows":[{"kind":"billing","showMeter":true,"remainingPercent":50,"resetsAt":"2026-07-24T09:00:00.000Z","boundaryKind":"expiry"},{"kind":"billing","showMeter":true,"remainingPercent":40,"resetsAt":"2026-07-24T09:00:00.000Z","boundaryKind":"mixed"}]}],"status":{"noData":false}}

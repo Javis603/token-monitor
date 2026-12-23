@@ -257,7 +257,8 @@ function buildQuota(limits, activeCodexAccount) {
         .filter((window) => isCanonicalCodexWindow(providerId, window))
         .map((window) => buildLimitWindow(window, providerId))
         .filter(Boolean)
-        .slice(0, 2)
+        // Vercel shows both Token Pass limits and the Gateway wallet in the widget.
+        .slice(0, providerId === 'vercel' ? 3 : 2)
       : [];
     const balance = buildProviderBalance(provider);
     const windows = rawWindows.map((window) => (

@@ -4728,6 +4728,7 @@ const {
   formatCompactMoney,
   formatMoney,
   isCreditsWindow,
+  isAmountOnlyQuota,
   spendWindow
 } = window.TokenMonitorLimitBalanceDisplay;
 
@@ -4826,6 +4827,7 @@ const limitWindowsView = window.TokenMonitorLimitWindowsView.createLimitWindowsV
   creditsCurrency,
   creditsMeterPercent,
   isCreditsWindow,
+  isAmountOnlyQuota,
   spendWindow,
   limitWindowLabel,
   limitWindowText,
@@ -7294,7 +7296,7 @@ function homeLimitRows() {
     state.settings?.limitProviderHiddenItems, providerId, window
   );
   // The row layout lists every window the user still shows; the classic Text /
-  // Progress bars layouts keep their compact pick of at most two per account.
+  // Progress bars layouts use a compact pick, with wallet-reshaped rows extra.
   // Hidden rows go first either way, so each pick sees only the shown ones.
   const compact = homeModulePreferencesApi.resolveHomeLimitDisplayMode(state.settings?.homeLimitDisplayMode) !== 'rows';
   return homeOverviewApi.homeLimitAccountsForProviders({
@@ -7373,6 +7375,7 @@ function homeLimitRows() {
 }
 
 function homeLimitWindowLabel(window, providerId = '', visibleWindows = []) {
+  if (providerId === 'vercel' && window?.kind === 'session') return limitWindowLabel(providerId, window);
   const providerLabel = limitProviderPresentationApi.limitProviderHomeWindowLabel(providerId, window);
   if (providerLabel) return providerLabel;
   if (providerId === 'codex' && window?.additional === true) {
@@ -7607,6 +7610,7 @@ function renderHomeLimitModule() {
 
 // The classic layouts' label, for their compact pick.
 function classicHomeLimitWindowLabel(window, providerId = '', visibleWindows = []) {
+  if (providerId === 'vercel' && window?.kind === 'session') return limitWindowLabel(providerId, window);
   const compactLabel = limitProviderPresentationApi.limitProviderCompactWindowLabel(providerId, window, visibleWindows);
   if (compactLabel) return compactLabel;
   if (window?.kind === 'billing') {

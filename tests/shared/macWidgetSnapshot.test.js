@@ -191,6 +191,27 @@ test('native widget keeps Volcengine 5-hour and Daily as its two compact windows
   assert.deepEqual(snapshot.quota[0].windows.map((window) => window.kind), ['session', 'daily']);
 });
 
+test('native widget keeps all three Vercel pools: 5-hour, Token Pass, and gateway wallet', () => {
+  const snapshot = buildSnapshot({
+    limits: { providers: [{
+      provider: 'vercel',
+      status: 'ok',
+      accountKey: 'vercel-abc123',
+      windows: [
+        { kind: 'session', label: '5-hour', limitId: 'vercel-token-pass-5h', remainingPercent: 75, windowMinutes: 300, remaining: 0.75, used: 0.25, currency: 'USD' },
+        { kind: 'billing', label: 'Token Pass', limitId: 'vercel-token-pass', remainingPercent: 91, remaining: 4.55, used: 0.45, currency: 'USD' },
+        { kind: 'billing', label: 'Gateway balance', limitId: 'vercel-gateway-balance', metric: 'credits', remaining: 5, currency: 'USD', showMeter: false }
+      ]
+    }] }
+  }, { now: NOW });
+
+  assert.deepEqual(snapshot.quota[0].windows.map((window) => window.label), ['5-hour', 'Token Pass', 'Gateway balance']);
+  assert.deepEqual(snapshot.quota[0].windows.map((window) => window.metric), [null, null, 'credits']);
+  assert.deepEqual(snapshot.quota[0].windows.map((window) => window.remainingPercent), [75, 91, null]);
+  assert.deepEqual(snapshot.quota[0].windows.map((window) => window.remaining), [0.75, 4.55, 5]);
+  assert.equal(snapshot.quota[0].windows[2].showMeter, false);
+});
+
 test('native widget exports only canonical Codex quota windows', () => {
   const cases = [
     {

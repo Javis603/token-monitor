@@ -21,11 +21,12 @@
     node ? require('../../../shared/limits/providers') : root?.TokenMonitorLimitProviders,
     node ? require('../../../shared/limits/usageItems') : root?.TokenMonitorLimitUsageItems,
     node ? require('../../../shared/plugins/placements') : root?.TokenMonitorPluginPlacements,
-    node ? require('../providers/antigravity/presentation') : root?.TokenMonitorProviderPresentationPolicies?.antigravity
+    node ? require('../providers/antigravity/presentation') : root?.TokenMonitorProviderPresentationPolicies?.antigravity,
+    node ? require('../../../shared/limits/balanceDisplay') : root?.TokenMonitorLimitBalanceDisplay
   );
   if (node) module.exports = api;
   if (root) root.TokenMonitorEdgeDockItems = api;
-})(typeof window !== 'undefined' ? window : null, function createEdgeDockItems(limitProviders, usageItems, pluginPlacements, antigravity) {
+})(typeof window !== 'undefined' ? window : null, function createEdgeDockItems(limitProviders, usageItems, pluginPlacements, antigravity, balanceDisplay) {
   // Usage readouts follow the widget's own period choices; each shows tokens
   // with its cost beneath, so tokens and cost are no longer separate items.
   const USAGE_PERIODS = Object.freeze(['today', 'yesterday', 'week', 'last7', 'last30', 'month', 'allTime']);
@@ -75,7 +76,7 @@
 
   function selectableLimitWindows(provider, options = {}) {
     return (provider?.windows || []).filter((window) => (
-      window && window.showMeter !== false
+      window && (window.showMeter !== false || balanceDisplay.isAmountOnlyQuota(window))
       && !(provider.provider === 'codex' && window.additional === true
         && options.showCodexAdditionalLimits === false)
     ));

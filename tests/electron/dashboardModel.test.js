@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { vercelLimitsFixture } = require('../fixtures/vercelLimits');
 const test = require('node:test');
 
 const model = require('../../src/electron/renderer/dashboard/dashboardModel');
@@ -730,6 +731,19 @@ test('buildQuotaAccounts keys credits formatting off metric === credits across a
   assert.equal(ags[0].plan, 'Ultra');
   assert.equal(ags[1].name, 'j***3@gmail.com');
   assert.equal(ags[1].plan, 'Pro');
+});
+
+test('buildQuotaAccounts keeps the Vercel amount-only Token Pass instead of showing a dash', async () => {
+  const provider = await vercelLimitsFixture({ balance: '5', token_pass: { remaining: '4.25', resets_at: '2030-02-01T00:00:00.000Z' } });
+  const accounts = model.buildQuotaAccounts({ limits: { providers: [provider] } }, { limitProviders: 'vercel' }, Date.now());
+  const windows = accounts[0].windows;
+  assert.deepEqual(windows.map((window) => window.label), ['Token Pass', 'Gateway balance']);
+  assert.equal(windows[0].remainingPercent, null);
+  assert.equal(windows[0].value, '$4.25');
+  assert.equal(windows[0].showMeter, false);
+  assert.equal(windows[1].value, '');
+  assert.equal(windows[1].isCredits, true);
+  assert.equal(windows[1].creditsText, '$5.00');
 });
 
 test('buildLiveVelocityModel projects Edge Dock speed/burn telemetry and scopes to selected machine', () => {

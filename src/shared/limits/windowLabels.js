@@ -30,6 +30,7 @@
     'commandcode',
     'kimi',
     'volcengine',
+    'vercel',
     'zai',
     'zaiteam'
   ]);

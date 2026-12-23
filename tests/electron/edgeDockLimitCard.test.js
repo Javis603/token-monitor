@@ -10,6 +10,7 @@
 // actually there.
 
 const assert = require('node:assert/strict');
+const { vercelLimitsFixture } = require('../fixtures/vercelLimits');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -190,6 +191,7 @@ function dockView(appearance = {}, overrides = {}) {
     creditsCurrency: balanceDisplay.creditsCurrency,
     creditsMeterPercent: balanceDisplay.creditsMeterPercent,
     isCreditsWindow: balanceDisplay.isCreditsWindow,
+    isAmountOnlyQuota: balanceDisplay.isAmountOnlyQuota,
     spendWindow: balanceDisplay.spendWindow,
     limitWindowLabel: limitWindowLabels.limitWindowLabel,
     mimoProductLabel: limitWindowLabels.mimoProductLabel,
@@ -3990,4 +3992,89 @@ test('Limits and the dock card title a sole third-party account by name, includi
   };
   assert.deepEqual(card([]), ['Third-party APIs', 'Kimi', 'DeepSeek']);
   assert.deepEqual(card(['key-Kimi']), ['DeepSeek']);
+});
+
+test('Vercel keeps the 5-hour limit, monthly Token Pass and ordinary Gateway wallet as separate rows', async () => {
+  const { limitWindowText } = limitWindowTextApi;
+  const provider = await vercelLimitsFixture({
+    balance: '5', total_used: '0.0038765433',
+    token_pass: {
+      granted: '5', remaining: '4.9961234567', resets_at: '2030-02-01T00:00:00.000Z',
+      window: { limit: '1', used: '0.0038765433', started_at: '2030-01-15T12:00:00.000Z', resets_at: '2030-01-15T17:00:00.000Z' }
+    }
+  });
+  const card = dockView().renderProviderWindows(provider, '#000');
+  const rows = [...card.children];
+  assert.deepEqual(rows.map((row) => row.children[0].children[0].textContent), ['5-hour', 'Token Pass', 'Gateway balance']);
+  assert.equal(rows[0].find('limit-meter') !== null, true);
+  assert.equal(rows[1].find('limit-meter') !== null, true);
+  assert.equal(rows[2].find('limit-meter'), null);
+  assert.equal(rows[2].children[0].children[1].textContent, '$5.00');
+  assert.match(rows[1].text, /\$5\.00 \/ \$5\.00/);
+  assert.equal(limitWindowText(provider, provider.windows[0], { showLimitUsed: false }).detail, '$1.00 / $1.00');
+  assert.equal(limitWindowText(provider, provider.windows[1], { showLimitUsed: true }).detail, '$0.00 / $5.00');
+
+  const items = dockView().limitProviderUsageItems([provider]);
+  assert.deepEqual(items.map((item) => item.label), ['5-hour', 'Token Pass', 'Gateway balance']);
+  assert.equal(new Set(items.map((item) => item.id)).size, 3);
+  for (const item of items) {
+    const hidden = dockView({ limitProviderHiddenItems: { vercel: [item.id] } }).renderProviderWindows(provider, '#000');
+    assert.equal(hidden.children.length, 2, item.id);
+  }
+});
+
+test('Vercel shows an unreadable Token Pass as unknown rather than a zero or the wallet', async () => {
+  const provider = await vercelLimitsFixture({
+    balance: '-1.5', total_used: '6.5',
+    token_pass: { granted: '5', remaining: null, resets_at: '2030-02-01T00:00:00.000Z', window: null }
+  });
+  const rows = [...dockView().renderProviderWindows(provider, '#000').children];
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].children[0].children[1].textContent, 'Unavailable');
+  assert.equal(rows[0].find('limit-meter'), null);
+  assert.match(rows[1].text, /-\$?1\.50|-1\.50/);
+  assert.equal(rows[1].find('limit-meter'), null);
+
+  const noGrant = await vercelLimitsFixture({ balance: '5', token_pass: { remaining: '4.25', resets_at: '2030-02-01T00:00:00.000Z', window: null } });
+  const passRow = [...dockView().renderProviderWindows(noGrant, '#000').children][0];
+  assert.equal(passRow.children[0].children[1].textContent, '$4.25');
+  assert.equal(passRow.find('limit-meter'), null);
+});
+
+test('Edge Dock uses a visible amount-only Pass as its headline when the wallet is unavailable', async () => {
+  const provider = await vercelLimitsFixture({
+    balance: null, token_pass: { remaining: '4.25', window: { limit: '1', used: '0.15' } }
+  });
+  const windowKey = require('../../src/shared/limits/usageItems').limitWindowKey(provider.windows[0]);
+  const [cell] = buildEdgeDockCells({ limits: { providers: [provider] } }, {
+    items: [{ type: 'limit', provider: 'vercel' }],
+    limitProviderHiddenItems: { vercel: [windowKey] }
+  });
+  assert.equal(cell.status, 'ok');
+  assert.equal(cell.remainingPercent, null);
+  assert.equal(cell.severityPercent, null);
+  assert.equal(cell.accounts[0].headlineWindow.limitId, 'vercel-token-pass');
+  assert.deepEqual(cell.credits, { amount: 4.25, currency: 'USD' });
+  const row = dockView({ limitProviderHiddenItems: { vercel: [windowKey] } }, {
+    history: { key: account => account.accountKey }
+  }).renderLimitProviderRow('vercel', 'Vercel AI Gateway', provider, '#000');
+  assert.equal(row.dataset.limitHistory, provider.accountKey);
+});
+
+test('hiding the Vercel Gateway balance also removes its wallet-only Edge Dock headline', async () => {
+  const provider = await vercelLimitsFixture({ balance: '5', token_pass: null });
+  const cellFor = (hidden) => buildEdgeDockCells({ limits: { providers: [provider] } }, {
+    items: [{ type: 'limit', provider: 'vercel' }],
+    ...(hidden ? { limitProviderHiddenItems: { vercel: ['credits'] } } : {})
+  })[0];
+
+  const shown = cellFor(false);
+  assert.equal(shown.status, 'ok');
+  assert.equal(shown.remainingPercent, null, 'the wallet balances have no percentage denomination');
+  assert.deepEqual(shown.credits, { amount: 5, currency: 'USD' });
+  const hidden = cellFor(true);
+  assert.equal(hidden.status, 'error');
+  assert.equal(hidden.credits, null);
+  assert.equal(hidden.remainingPercent, null);
+  assert.equal(hidden.accounts[0].headlineWindow, null);
 });

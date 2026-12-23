@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { vercelLimitsFixture } = require('../fixtures/vercelLimits');
 const test = require('node:test');
 const { panelFixture } = require('../helpers/notchPanel');
 const { buildNotchData, notchSummaryMode } = require('../../src/electron/notch/data');
@@ -1700,4 +1701,26 @@ test('a sole third-party column is titled by its account while several keep the 
   assert.deepEqual(names([row('Kimi'), row('DeepSeek')]), [provider, provider]);
   assert.deepEqual(f.all('notch-limit-account').map(node => node.textContent), ['Kimi', 'DeepSeek']);
   assert.deepEqual(names([row('Kimi'), row('DeepSeek')], ['key-Kimi']), ['DeepSeek']);
+});
+
+test('Notch shows a Vercel Pass amount without a denominator in both quota views', async t => {
+  const { projectLimitStatsForDisplay } = require('../../src/electron/limits/statsPresentation');
+  const f = panelFixture(t, { notchWarnColors: true });
+  const provider = await vercelLimitsFixture({ balance: '0', token_pass: { remaining: '4.25', resets_at: '2030-02-01T00:00:00.000Z' } });
+  const cells = buildEdgeDockCells({ limits: { providers: [provider] } }, { items: [{ type: 'limit', provider: 'vercel' }] });
+  f.panel.render({ ...payload(), cells });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['$4.25', '$0.00']);
+  assert.equal(f.all('notch-fuel-value')[1].dataset.tone, undefined);
+  f.panel.selectPage('limits');
+  assert.deepEqual(f.all('notch-limit-detail').map(node => node.textContent), ['$4.25']);
+  assert.equal(f.find('notch-limit-money').textContent, '$0.00');
+  assert.equal(f.all('notch-limit-window')[1].dataset.tone, undefined);
+  assert.equal(f.all('notch-limit-number').length, 0);
+
+  const retained = projectLimitStatsForDisplay({ limits: { providers: [{ ...provider, status: 'unavailable' }] } });
+  const staleCells = buildEdgeDockCells(retained, { items: [{ type: 'limit', provider: 'vercel' }] });
+  assert.equal(staleCells[0].status, 'stale');
+  f.panel.render({ ...payload(), cells: staleCells });
+  assert.deepEqual(f.all('notch-limit-detail').map(node => node.textContent), ['$4.25']);
+  assert.equal(f.find('notch-limit').dataset.tone, 'stale');
 });

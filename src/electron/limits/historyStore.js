@@ -87,7 +87,7 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
           const { primary, raw } = historyReadings(window);
           const readings = [primary, raw].filter(Boolean);
           // Adopt the same percentage stream that record() will interrupt.
-          if (primary && ['credits', 'spend'].includes(window.metric) && primary.unit !== 'pp') readings.push({ unit: 'pp' });
+          if (primary && primary.unit !== 'pp') readings.push({ unit: 'pp' });
           for (const reading of readings) {
             mappings.push({ id: windowId(scope, provider, window, reading), account: accountId(scope, provider),
               legacy: [
@@ -129,7 +129,7 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
       for (const window of provider.windows || []) {
         const { primary, raw } = historyReadings(window);
         // A raw-only reading ends any previously observed percentage interval.
-        if (primary && ['credits', 'spend'].includes(window.metric) && primary.unit !== 'pp') {
+        if (primary && primary.unit !== 'pp') {
           windows.push({ id: windowId(scope, provider, window, { unit: 'pp' }), point: { at, interval, missing: true } });
         }
         for (const reading of [primary, raw].filter(Boolean)) {
