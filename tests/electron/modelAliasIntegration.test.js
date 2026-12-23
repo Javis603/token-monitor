@@ -104,3 +104,19 @@ test('native widget work freezes the alias choice and projects independently res
   assert.deepEqual(prepared.history.daily[0].perModel, { 'claude-opus-5': { tokens: 20, cost: 8, unclassifiedTokens: 0 } });
   assert.equal(history.daily[0].perModel['anthropic/claude-opus-5'].cost, 8);
 });
+
+test('native widget work carries account renames without changing the source stats', () => {
+  const { withAccountDisplayNames } = require('../../src/electron/renderer/accountIdentity');
+  const settings = { limitAccountPresentation: { thirdparty: { labels: { key: 'Relay' } } } };
+  const capture = mainFunction('captureMacWidgetWork', {
+    settings, withAccountDisplayNames, macWidgetConfiguration: () => ({ snapshotPath: '/fixture/snapshot.json', widgetKind: 'fixture' }),
+    macWidgetDemand: null, historyResolverOptions: () => ({}), macWidgetHistorySourceKey: () => 'local',
+    completeHistorySource: () => 'local', macWidgetActiveCodexAccount: () => null, macWidgetPresentation: () => ({})
+  });
+  const row = { provider: 'thirdparty', accountKey: 'key', accountName: 'work' };
+  const stats = { historyRevision: 'r1', limits: { providers: [row] } };
+  const work = capture({ stats, owner: { epoch: 1 } });
+  assert.equal(work.stats.limits.providers[0].accountDisplayName, 'Relay');
+  assert.equal(work.stats.historyRevision, 'r1');
+  assert.deepEqual(row, { provider: 'thirdparty', accountKey: 'key', accountName: 'work' });
+});

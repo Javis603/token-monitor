@@ -38,6 +38,19 @@
     return key && provider === 'alibaba' ? `${key}:${clean(region) || 'cn'}` : key;
   }
 
+  // The title of a Third-party APIs row that is the provider's only visible one,
+  // or '' to keep the provider's own name. A Custom profile is named after the
+  // service it reads, so its name stands alone. New API and Sub2API profiles are
+  // usually "work" or "personal", which say nothing without the provider, so
+  // those need a name the user chose for display.
+  function soleAccountTitle(row) {
+    if (row?.provider !== 'thirdparty') return '';
+    const chosen = clean(row.accountDisplayName);
+    if (chosen) return chosen;
+    const name = clean(row.accountName);
+    return row.adapterId === 'custom' && name.toLowerCase() !== 'environment' ? name : '';
+  }
+
   function accountIdentityField(value, name) {
     return IDENTITY_FIELD.get(name)?.(value) ?? '';
   }
@@ -88,6 +101,7 @@
     probeAccount,
     probeCoversRow,
     rowMatchesScope,
-    scheduledRefreshScope
+    scheduledRefreshScope,
+    soleAccountTitle
   };
 });

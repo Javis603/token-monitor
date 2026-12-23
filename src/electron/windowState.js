@@ -104,6 +104,23 @@ function persistWindowState(settings, saveSettings, bounds, maximized) {
   return true;
 }
 
+// At fractional display scales Electron rounds a window outward to whole pixels
+// and getBounds() rounds it outward again, so a size it was just given can read
+// back up to 2 DIP larger on each axis. Creating a centered window makes that
+// round trip twice before anyone has touched it.
+const BOUNDS_ROUNDING_DIP = 4;
+
+// A tray popover is sized again on every open. Feeding getBounds() back would
+// keep that rounding each time and grow the window, so the saved size stays
+// authoritative until an axis differs by more than rounding explains. Reading
+// the live size first keeps a resize whose debounced save is still pending.
+function popoverSize(current, saved) {
+  const axis = (key) => (
+    Math.abs(current[key] - saved[key]) <= BOUNDS_ROUNDING_DIP ? saved[key] : current[key]
+  );
+  return { width: axis('width'), height: axis('height') };
+}
+
 function rebuildWindowBounds(window, state = {}) {
   if (state.collapsed === true && state.expandedBounds) return state.expandedBounds;
   const bounds = normalWindowBounds(window);
@@ -117,6 +134,7 @@ module.exports = {
   isWindowMaximized,
   normalWindowBounds,
   persistWindowState,
+  popoverSize,
   rebuildWindowBounds,
   restoreWindowMaximized,
   restoreWindowMaximizedForReveal,
