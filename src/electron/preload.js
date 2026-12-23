@@ -18,6 +18,15 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     const { workbuddyManagedAccounts: _managedAccounts, ...safePatch } = patch || {};
     return ipcRenderer.invoke('settings:update', safePatch);
   },
+  leaderboard: async (action, ...args) => {
+    const result = await ipcRenderer.invoke('leaderboard:call', action, ...args);
+    return result.ok ? result.value : Promise.reject({ code: result.code, message: result.code });
+  },
+  onLeaderboardPush: (callback) => {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on('leaderboard:push', listener);
+    return () => ipcRenderer.removeListener('leaderboard:push', listener);
+  },
   // Subscriptions are shared across devices when a hub is configured, so they
   // have their own channel: the write is a network round trip main.js has to
   // await, and it can fail in ways a settings write cannot.

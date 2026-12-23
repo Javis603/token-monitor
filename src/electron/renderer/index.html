@@ -36,6 +36,12 @@
             <button class="tab" type="button" data-scope="year" aria-label="This year" data-i18n-aria-label="subscriptions.hero.scopeYear">YEAR</button>
             <button class="tab" type="button" data-scope="all" aria-label="All time" data-i18n-aria-label="subscriptions.hero.scopeAll">TOTAL</button>
           </nav>
+          <nav id="leaderboardScopeTabs" class="tabs leaderboard-scope-tabs" aria-label="Ranking period" data-i18n-aria-label="periodRange.tabsTitle">
+            <span class="tab-indicator" aria-hidden="true"></span>
+            <button class="tab" type="button" data-scope="day">DAY</button>
+            <button class="tab" type="button" data-scope="month">MONTH</button>
+            <button class="tab" type="button" data-scope="all">TOTAL</button>
+          </nav>
           <div id="monthPeriodMenu" class="view-switcher-menu period-menu hidden" popover="manual" role="menu" aria-labelledby="monthPeriodTab">
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="month"><span class="view-switcher-menu-label" data-i18n="periodRange.month">This month</span></button>
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="yesterday"><span class="view-switcher-menu-label" data-i18n="periodRange.yesterday">Yesterday</span></button>
@@ -125,6 +131,11 @@
                 <input id="discordRpcInput" type="checkbox" aria-describedby="discordRpcDescription" />
                 <span id="discordRpcDescription" class="settings-item-desc" data-i18n="settings.integrations.discordDescription">Show today's tokens, cost, and most-used AI tool in your Discord activity.</span>
               </div>
+              <button id="leaderboardSettingsRow" class="settings-item leaderboard-settings-row hidden" type="button">
+                <span class="settings-item-text settings-item-title is-prominent" data-i18n="leaderboard.title">Community leaderboard</span>
+                <span id="leaderboardSettingsValue" class="settings-item-value"></span>
+                <span class="settings-section-disclosure" aria-hidden="true"></span>
+              </button>
             </div>
             <div id="advancedSettingsGroup" class="settings-subgroup settings-page-card advanced-settings">
               <button id="advancedSettingsToggle" class="settings-group-header advanced-settings-toggle" type="button" aria-expanded="false" aria-controls="advancedSettingsDetails">
@@ -1652,6 +1663,8 @@
         </div>
       </section>
 
+      <section id="leaderboardTotalPanel" class="total-panel leaderboard-total-panel"></section>
+
       <section class="total-panel">
         <div class="label-row"><span>TOTAL TOKENS</span></div>
         <div class="total-number-row"><div id="totalTokens" class="total-number">0</div><div id="totalTokensCompact" class="total-compact hidden" aria-hidden="true"></div></div>
@@ -1704,6 +1717,7 @@
       <section id="limitsPanel" class="limits-panel hidden"></section>
       <section id="trendsPanel" class="trends-panel hidden"></section>
       <section id="subscriptionsPanel" class="subscriptions-panel hidden"></section>
+      <section id="leaderboardPanel" class="leaderboard-panel hidden"></section>
       <div id="sessionToolFilter" class="session-tool-filter hidden" role="group">
         <button id="sessionToolPrevious" class="session-tool-scroll" type="button" disabled><span class="session-page-icon" aria-hidden="true"></span></button>
         <div id="sessionToolFilterItems" class="session-tool-filter-items"></div>
@@ -1977,6 +1991,7 @@
     <script src="trayTypography.js"></script>
     <script src="trayComposer.js"></script>
     <script src="diagnosticsPanel.js"></script>
+    <script src="leaderboardView.js"></script>
     <script src="notch/pageSettings.js"></script>
     <script src="displaySettings.js"></script>
     <script src="contentBlur.js"></script>

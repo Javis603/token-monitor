@@ -78,6 +78,9 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     return { status: response.status, headers: response.headers, text, body: isJson ? JSON.parse(text) : null };
   }
 
+  // The same service as a fetch function, for the App side to talk to.
+  const appFetch = (url, init) => worker.fetch(new Request(url, init), env, ctx);
+
   // Browser side: signs in with GitHub starting from `pathname`, returns the cookies.
   async function signIn(pathname, user) {
     gitHubUser = user;
@@ -105,7 +108,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   }
 
   return {
-    db, env, cacheCalls, call, signIn, startLogin, join,
+    db, env, cacheCalls, appFetch, call, signIn, startLogin, join,
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
     rebuild: () => rebuildBoards(env, ctx, Date.now()),
     advance: (seconds) => t.mock.timers.setTime(Date.now() + seconds * 1000)

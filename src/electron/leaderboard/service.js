@@ -1,0 +1,384 @@
+// @ts-check
+'use strict';
+
+const { signIn } = require('./login');
+const { resolveModelKey } = require('../../shared/leaderboardModel');
+const { buildDay, deviceSource, markSent, planUpload } = require('./payload');
+
+const DEFAULT_INTERVAL_S = 900;
+const MIN_SPACING_MS = 61_000;
+const JITTER = 0.1;
+const STARTUP_SPREAD_MS = 2 * 60_000;
+const RETRY_BASE_MS = 60_000;
+const RETRY_MAX_MS = 6 * 60 * 60_000;
+const MODEL_NAMES_MS = 24 * 60 * 60_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * @typedef {{
+ *   source: string, login: string, name: string, since: string,
+ *   excluded: string[], paused: boolean, sent: Record<string, Record<string, string>>, lastUploadAt: number
+ * }} Membership
+ * @typedef {{ deviceId: string, displayName: string, historyAvailable: boolean, history: { daily?: any[] } | null }} DeviceHistory
+ */
+
+/** @param {number} time */
+function localDate(time) {
+  const date = new Date(time);
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+}
+
+/** @param {{ tools: Record<string, number[]> }} day */
+const dayTokens = (day) => Object.values(day.tools).reduce((sum, row) => sum + row[0], 0);
+
+/**
+ * Owns this computer's place on the community leaderboard: signing in, deciding when
+ * to upload, and leaving. The upload key stays in the credential store; everything
+ * else it remembers is in its own state file.
+ *
+ * @param {{
+ *   url: string,
+ *   fetch: typeof fetch,
+ *   openExternal: (url: string) => Promise<unknown> | void,
+ *   pageText: () => { title: string, body: string },
+ *   credentials: { read: () => string, write: (key: string) => void, remove: () => void },
+ *   readState: () => Membership | null,
+ *   writeState: (state: Membership | null) => void,
+ *   localDeviceId: () => string,
+ *   loadDevices: () => Promise<DeviceHistory[]>,
+ *   onChange?: () => void,
+ *   now?: () => number, random?: () => number,
+ *   setTimer?: (run: () => void, ms: number) => any, clearTimer?: (timer: any) => void
+ * }} options
+ */
+function createLeaderboardService(options) {
+  const { url, credentials, onChange = () => {}, now = Date.now, random = Math.random } = options;
+  const setTimer = options.setTimer || ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer; });
+  const clearTimer = options.clearTimer || clearTimeout;
+
+  /** @type {Membership | null} */
+  let member = options.readState();
+  let key = credentials.read();
+  /** @type {AbortController | null} */
+  let joining = null;
+  /** @type {{ status: string, reasons: string[], showLive: boolean } | null} */
+  let account = null;
+  let error = '';
+  let dirty = true;
+  let failures = 0;
+  let nextAt = 0;
+  /** @type {any} */
+  let timer = null;
+  /** @type {Promise<void> | null} */
+  let running = null;
+  let stopped = false;
+  // Changes with every join and leave, so an answer meant for an earlier one is dropped.
+  let session = 0;
+  /** @type {{ at: number, names: Map<string, string> }} */
+  let models = { at: 0, names: new Map() };
+
+  /** @param {string} path @param {{ method?: string, body?: object, authorized?: boolean }} [request] */
+  async function call(path, { method = 'GET', body, authorized = true } = {}) {
+    const response = await options.fetch(url + path, {
+      // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
+      method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      headers: {
+        ...(authorized ? { authorization: `Bearer ${key}` } : {}),
+        ...(body ? { 'content-type': 'application/json' } : {})
+      },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    /** @type {any} */
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok) return payload;
+    throw Object.assign(new Error(`Leaderboard ${response.status}`), {
+      code: payload.error || 'unavailable', status: response.status, retryAfter: Number(response.headers.get('retry-after')) || 0
+    });
+  }
+
+  async function modelNames() {
+    if (now() - models.at > MODEL_NAMES_MS || !models.names.size) {
+      const names = new Map(Object.entries((await call('/v1/model-names', { authorized: false })).names || {}));
+      if (!names.size) throw Object.assign(new Error('Leaderboard model list'), { code: 'unavailable' });
+      models = { at: now(), names };
+    }
+    return models.names;
+  }
+
+  async function devices() {
+    const localId = options.localDeviceId();
+    const rows = await options.loadDevices();
+    return rows.filter(row => row.historyAvailable).map(row => {
+      const local = row.deviceId === localId;
+      // The key belongs to the id this computer signed in with, even if it is renamed.
+      const source = local && member ? member.source : deviceSource(row.deviceId);
+      return { source, local, name: row.displayName || row.deviceId, days: row.history?.daily || [] };
+    });
+  }
+
+  function forget() {
+    key = '';
+    account = null;
+    credentials.remove();
+  }
+
+  function schedule() {
+    clearTimer(timer);
+    timer = null;
+    if (stopped || !key || !member || member.paused || !dirty) return;
+    timer = setTimer(() => { void upload(); }, Math.max(0, nextAt - now()));
+  }
+
+  async function uploadOnce() {
+    const current = /** @type {Membership} */ (member);
+    const startedIn = session;
+    dirty = false;
+    try {
+      const [names, rows] = [await modelNames(), await devices()];
+      const plan = planUpload({
+        devices: [
+          ...rows.map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
+          // A device left out after it disappeared from the list still has data to withdraw.
+          ...current.excluded.filter(source => !rows.some(row => row.source === source))
+            .map(source => ({ source, included: false, days: [] }))
+        ],
+        sent: current.sent, since: current.since, isListed: name => names.has(name)
+      });
+      let waitMs = DEFAULT_INTERVAL_S * 1000;
+      if (plan.sources.length) {
+        const result = await call('/v1/usage', { method: 'POST', body: { offset: -new Date(now()).getTimezoneOffset(), sources: plan.sources } });
+        if (session !== startedIn || !member) return;
+        member = { ...member, sent: markSent(member.sent, plan.batch), lastUploadAt: now() };
+        options.writeState(member);
+        waitMs = Math.max(MIN_SPACING_MS, (Number(result.nextUploadAfter) || DEFAULT_INTERVAL_S) * 1000);
+        if (account) account = { ...account, status: result.status };
+        // The service takes a long history in several requests.
+        if (plan.remaining) {
+          dirty = true;
+          waitMs = MIN_SPACING_MS;
+        }
+      }
+      failures = 0;
+      error = '';
+      nextAt = now() + waitMs * (1 + random() * JITTER);
+    } catch (cause) {
+      const failure = /** @type {any} */ (cause);
+      if (session !== startedIn) return;
+      dirty = true;
+      if (failure.status === 401) {
+        forget();
+        error = 'signed_out';
+        return;
+      }
+      failures += 1;
+      const backoff = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (failures - 1));
+      nextAt = now() + Math.max((failure.retryAfter || 0) * 1000, backoff * (0.5 + random() / 2));
+      // Being asked to wait is normal and needs no message.
+      if (failure.status !== 429) error = failure.code || 'unavailable';
+    }
+  }
+
+  async function upload() {
+    if (stopped || !key || !member || member.paused) return;
+    running ||= uploadOnce().finally(() => {
+      running = null;
+      schedule();
+      onChange();
+    });
+    await running;
+  }
+
+  function status() {
+    return {
+      phase: joining ? 'joining' : !member ? 'out' : key ? 'joined' : 'signed_out',
+      error, login: member?.login || '', name: member?.name || '', includesPast: member ? !member.since : true,
+      lastUploadAt: member?.lastUploadAt || 0, status: account?.status || 'ok', reasons: account?.reasons || [],
+      showLive: Boolean(account?.showLive), paused: Boolean(member?.paused)
+    };
+  }
+
+  async function refreshAccount() {
+    if (!key || !member) return status();
+    try {
+      const me = await call('/v1/me');
+      account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
+      if (member && (me.login !== member.login || me.name !== member.name)) {
+        member = { ...member, login: me.login, name: me.name };
+        options.writeState(member);
+      }
+    } catch (cause) {
+      const failure = /** @type {any} */ (cause);
+      if (failure.status === 401) {
+        forget();
+        error = 'signed_out';
+      } else error = failure.code || 'unavailable';
+    }
+    onChange();
+    return status();
+  }
+
+  return {
+    status,
+    refreshAccount,
+
+    /** Usage changed somewhere. Uploads now when the interval allows, else later. */
+    usageChanged() {
+      if (dirty && timer) return;
+      dirty = true;
+      schedule();
+    },
+
+    /** The person is about to look at the board, so do not make them wait. */
+    async uploadSoon() {
+      if (!member || member.paused || failures) return;
+      nextAt = Math.min(nextAt, member.lastUploadAt + MIN_SPACING_MS);
+      dirty = true;
+      if (nextAt <= now()) await upload();
+      else schedule();
+    },
+
+    start() {
+      nextAt = now() + random() * STARTUP_SPREAD_MS;
+      schedule();
+    },
+
+    stop() {
+      stopped = true;
+      joining?.abort();
+      clearTimer(timer);
+    },
+
+    /**
+     * One page of the public board. The first page also carries this person's own
+     * row with its neighbours, once they are ranked.
+     * @param {{ period: string, sort: string, scope?: string, offset?: number, logins?: string[] }} query
+     */
+    async board({ period, sort, scope = 'all', offset = 0, logins = [] }) {
+      const base = { period: String(period), sort: String(sort) };
+      const read = (/** @type {string} */ path, /** @type {Record<string, string>} */ query) =>
+        call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
+      const login = key && member?.login;
+      const near = login && !offset ? read('/v1/board', { near: login })
+        .catch(error => { if (error.status === 404) return null; throw error; }) : null;
+      const [page, mine] = await Promise.all([
+        scope === 'near' ? near : scope === 'following' ? read('/v1/people', { logins: logins.join(',') }) : read('/v1/board', { offset: String(offset) }),
+        near
+      ]);
+      return { rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
+    },
+
+    /** @param {string} login */
+    person: (login) => call(`/v1/people/${encodeURIComponent(login)}`, { authorized: false }),
+
+    /** Exactly what joining would send for each device, for the person to check first. */
+    async preview() {
+      const names = await modelNames();
+      const month = localDate(now()).slice(0, 7);
+      return (await devices()).map(({ source, local, name, days }) => {
+        const built = days.map(day => buildDay(day, model => names.has(model))).filter(day => Object.keys(day.tools).length);
+        const latest = built.at(-1);
+        // The App's own figures. The board prices the same tokens from the public list.
+        const cost = (/** @type {any} */ day) => Object.values(day?.perClient || {}).reduce((sum, row) => sum + (Number(/** @type {any} */ (row).cost) || 0), 0);
+        const inMonth = built.filter(day => day.date.startsWith(month));
+        /** @type {Record<string, number>} */
+        const modelCosts = Object.create(null);
+        for (const [model, row] of Object.entries(days.find(day => day.date === latest?.date)?.perModel || {})) {
+          const key = resolveModelKey(model, id => names.has(id)) || 'other';
+          modelCosts[key] = (modelCosts[key] || 0) + (Number(/** @type {any} */ (row).cost) || 0);
+        }
+        return {
+          source, local, name, included: local || !member?.excluded.includes(source),
+          days: built.length, firstDate: built[0]?.date || '',
+          tokens: built.reduce((sum, day) => sum + dayTokens(day), 0),
+          month: { tokens: inMonth.reduce((sum, day) => sum + dayTokens(day), 0),
+            cost: days.filter(day => String(day.date).startsWith(month)).reduce((sum, day) => sum + cost(day), 0) },
+          latest: latest ? { date: latest.date,
+            tools: Object.entries(latest.tools).map(([tool, row]) => ({ name: tool, tokens: row[0], cost: row[6] / 1e6 })),
+            models: Object.entries(latest.models).map(([model, row]) => ({ name: names.get(model) || model, tokens: row[0], cost: modelCosts[model] || 0 })) } : null
+        };
+      });
+    },
+
+    /** @param {{ includePast?: boolean, showLive?: boolean, excluded?: string[] }} choice */
+    async join({ includePast = true, showLive = false, excluded = [] } = {}) {
+      if (joining || (key && member)) return status();
+      joining = new AbortController();
+      error = '';
+      onChange();
+      const source = member?.source || deviceSource(options.localDeviceId());
+      try {
+        const next = await signIn({ url, source, fetch: options.fetch, openExternal: options.openExternal, pageText: options.pageText(), signal: joining.signal });
+        session += 1;
+        credentials.write(next);
+        key = next;
+        // A different GitHub account starts from nothing, so forget what was sent.
+        member = { source, login: '', name: '', since: includePast ? '' : member?.since || localDate(now()), excluded, paused: false, sent: {}, lastUploadAt: 0 };
+        options.writeState(member);
+        failures = 0;
+        nextAt = 0;
+        dirty = true;
+      } catch (cause) {
+        const code = /** @type {any} */ (cause).code;
+        if (code !== 'cancelled') error = ['timeout', 'rejected'].includes(code) ? code : 'unavailable';
+      } finally {
+        joining = null;
+      }
+      if (key) await refreshAccount();
+      // The account keeps this choice, so an earlier device may have set it already.
+      if (account && showLive && !account.showLive) await this.setShowLive(true).catch(() => {});
+      onChange();
+      schedule();
+      return status();
+    },
+
+    cancelJoin() { joining?.abort(); },
+
+    /** @param {string} source @param {boolean} included */
+    setDeviceIncluded(source, included) {
+      if (!member) return status();
+      const excluded = member.excluded.filter(id => id !== source);
+      member = { ...member, excluded: included ? excluded : [...excluded, source] };
+      options.writeState(member);
+      dirty = true;
+      schedule();
+      return status();
+    },
+
+    /** @param {boolean} paused */
+    setPaused(paused) {
+      if (!member) return status();
+      member = { ...member, paused };
+      options.writeState(member);
+      dirty = true;
+      schedule();
+      return status();
+    },
+
+    /** @param {boolean} showLive */
+    async setShowLive(showLive) {
+      await call('/v1/me', { method: 'PATCH', body: { showLive } });
+      if (account) account = { ...account, showLive };
+      onChange();
+      return status();
+    },
+
+    /** Deletes everything the service holds. Local state goes only once that worked. */
+    async leave() {
+      try {
+        await call('/v1/me', { method: 'DELETE' });
+      } catch (cause) {
+        if (/** @type {any} */ (cause).status !== 401) throw cause;
+      }
+      session += 1;
+      forget();
+      member = null;
+      error = '';
+      options.writeState(null);
+      schedule();
+      onChange();
+      return status();
+    }
+  };
+}
+
+module.exports = { createLeaderboardService };
