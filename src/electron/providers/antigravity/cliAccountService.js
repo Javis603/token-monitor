@@ -139,13 +139,14 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
         // Browser sign-in must not stall quota refreshes for the active login.
         const credential = await login(controller.signal);
         return await run(async () => {
-          const live = await loginStore.read().catch(() => null);
+          // An unreadable login may be an older one for this same account.
+          const live = await loginStore.read();
           if (controller.signal.aborted) throw credentialError('cancelled');
           const accounts = readAccounts();
-          const current = parseCliCredential(live?.contents);
+          const current = parseCliCredential(live.contents);
           // Signing in again renews the active login too. Otherwise the next
           // switch would save the old login over the new one.
-          if (live && current?.email === credential.email && live.contents !== credential.contents) await loginStore.replace(live, credential.contents);
+          if (current?.email === credential.email && live.contents !== credential.contents) await loginStore.replace(live, credential.contents);
           save(accounts, credential);
           return stateFor(accounts, current);
         });

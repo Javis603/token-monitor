@@ -238,6 +238,16 @@ test('signing in again renews the active login so leaving it cannot restore the 
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewed);
 });
 
+test('does not save a sign-in while the active login cannot be read', async t => {
+  const keyring = { read: () => { throw credentialError('cliStoreUnavailable'); }, write: () => assert.fail('unexpected write') };
+  const { service, credentialStore } = fixture(t, {
+    env: {}, platform: 'darwin', keyring,
+    login: async () => parseCliCredential(JSON.stringify(login('alice@example.test', 'new')))
+  });
+  assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'cliStoreUnavailable' });
+  assert.equal(fs.existsSync(credentialStore.filePath), false);
+});
+
 test('cancelling an isolated login rejects a duplicate and discards even a late success', async t => {
   let finish;
   const { service, credentialStore } = fixture(t, {
