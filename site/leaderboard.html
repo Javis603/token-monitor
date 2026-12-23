@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Leaderboard · Token Monitor</title>
+    <meta name="description" content="A public ranking of AI coding token usage and cost by Token Monitor users.">
+    <meta property="og:site_name" content="Token Monitor">
+    <meta property="og:title" content="Token Monitor Leaderboard">
+    <meta property="og:description" content="A public ranking of AI coding token usage and cost by Token Monitor users.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://javis-ai.com/token-monitor/leaderboard/">
+    <meta property="og:image" content="https://javis-ai.com/token-monitor/assets/og-card.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="theme-color" content="#06070a">
+    <link rel="canonical" href="https://javis-ai.com/token-monitor/leaderboard/">
+    <link rel="icon" href="../favicon.ico" sizes="32x32">
+    <link rel="icon" href="../assets/icon-192.png" type="image/png" sizes="192x192">
+    <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png" sizes="180x180">
+    <!-- build:head -->
+  </head>
+  <body class="ranking">
+    <a class="skip-link" href="#main" data-i18n="nav.skip">Skip to content</a>
+    <!-- build:header -->
+    <main id="main" class="shell">
+      <div class="lb-rays" aria-hidden="true"></div>
+      <noscript><p class="noscript-note">The leaderboard needs JavaScript.</p></noscript>
+      <div id="lbBoard">
+        <div class="lb-top">
+          <div><h1 id="lbTitle">Leaderboard</h1><p id="lbLede" class="lb-lede">&nbsp;</p></div>
+          <div class="lb-periods" data-group="period"></div>
+        </div>
+        <div class="lb-controls">
+          <div class="lb-kinds" data-group="view"></div>
+          <div class="lb-tabs" data-group="scope"></div>
+          <div class="lb-search" id="lbSearch" role="search"><input type="search" autocomplete="off" spellcheck="false" enterkeyhint="go"><div class="lb-found lb-glass" hidden></div></div>
+        </div>
+        <div id="lbHead" class="lb-row lb-head"></div>
+        <div id="lbRows" aria-live="off"></div>
+        <div id="lbPin"></div>
+        <p id="lbNote" class="lb-note"></p>
+      </div>
+    </main>
+    <dialog id="lbPerson" class="lb-glass"><div></div></dialog>
+    <dialog id="lbShare" class="lb-glass"></dialog>
+    <div id="lbTip" class="lb-tip lb-glass" role="tooltip" popover="manual"></div>
+    <!-- build:footer -->
+  </body>
+</html>

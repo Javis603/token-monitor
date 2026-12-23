@@ -1,0 +1,591 @@
+/* The public leaderboard page. build.mjs bundles it only when a service address
+   is configured, and fills in LEADERBOARD_API and APP_MESSAGES. The ranking
+   itself, one person and sharing live here; the numbers, colours, icons, heatmap
+   and most wording are the App's own modules. */
+import charts from "../../src/electron/renderer/usageCharts.js";
+import view from "../../src/electron/renderer/leaderboardView.js";
+import catalog from "../../src/shared/clientCatalog.js";
+import compactTokens from "../../src/shared/compactTokens.js";
+import currency from "../../src/shared/currency.js";
+import vendors from "../../src/shared/vendorPresentation.js";
+import { TEXT } from "./leaderboardText.js";
+
+/* global LEADERBOARD_API, APP_MESSAGES */
+const PERIODS = ["day", "week", "month", "all"];
+const VIEWS = ["people", "tools", "models"];
+const SCOPES = ["all", "near", "following"];
+const SORTS = ["tokens", "cost", "output"];
+const PAGE_SIZE = 50;
+// The service rebuilds its boards every five minutes.
+const FRESH_MS = 5 * 60_000;
+const YEAR_DAYS = 369;
+const DAILY_DAYS = 30;
+const ME_KEY = "token-monitor-leaderboard-me";
+const FOLLOWING_KEY = "token-monitor-leaderboard-following";
+const PERIOD_LABELS = { day: "dashboard.period.today", week: "dashboard.period.week", month: "dashboard.period.month", all: "dashboard.period.allTime" };
+
+const byId = (id) => document.getElementById(id);
+const locale = () => (TEXT[document.documentElement.lang] ? document.documentElement.lang : "en");
+const fill = (text, params) => text.replace(/\{(\w+)\}/g, (_, key) => params[key] ?? "");
+const say = (key, params = {}) => fill(TEXT[locale()][key], params);
+const app = (key, params = {}) => fill(APP_MESSAGES[locale()][key], params);
+const tokens = (value) => compactTokens.formatCompactTokens(value);
+const cost = view.costFormatter(currency, () => "USD");
+const amount = (row, id) => (id === "cost" ? cost(row.cost) : tokens(row[id]));
+const count = (value) => Number(value).toLocaleString("en-US");
+const nameOf = (person) => person.name || person.login;
+const avatarUrl = (id, size) => `https://avatars.githubusercontent.com/u/${id}?s=${size}&v=4`;
+const toolColor = (id) => charts.clientColors[id] || charts.clientColors.default;
+const modelName = (name) => (name === "other" ? app("leaderboard.other") : name);
+
+function readSaved(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+}
+function save(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* the page works without storage */ }
+}
+const me = () => { const login = readSaved(ME_KEY, ""); return typeof login === "string" ? login : ""; };
+const following = () => { const list = readSaved(FOLLOWING_KEY, []); return Array.isArray(list) ? list.filter(login => typeof login === "string") : []; };
+const sameLogin = (a, b) => a.toLowerCase() === b.toLowerCase();
+const isMe = (row) => Boolean(me()) && sameLogin(row.login, me());
+
+/** @returns {any} An element; strings become text, never markup. */
+function h(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name === "on") for (const [type, run] of Object.entries(value)) node.addEventListener(type, run);
+    else if (name === "style") for (const [property, amount_] of Object.entries(value)) node.style.setProperty(property, amount_);
+    else if (value !== false && value !== null && value !== undefined) node.setAttribute(name, value === true ? "" : value);
+  }
+  return put(node, ...children);
+}
+/** Replaces what a node holds; lists are flattened and null leaves nothing. */
+function put(node, ...children) {
+  node.replaceChildren(...children.flat().filter(child => child !== null && child !== undefined));
+  return node;
+}
+const button = (className, label, run, attributes = {}) => h("button", { type: "button", class: className, on: { click: run }, ...attributes }, label);
+
+function icon(id) {
+  const file = id === "gemini" ? "gemini" : vendors.ROW_ICON_MASKS[id];
+  return file ? h("span", { class: "lb-icon", style: { "--icon": `url("${new URL(`../app/assets/icons/${file}.svg`, location.href)}")` } }) : h("span", { class: "lb-icon is-dot" });
+}
+const modelIcon = (name) => icon(vendors.modelVendorFor(name));
+
+function avatar(person, size) {
+  const node = h("span", { class: "lb-avatar", style: { "--size": `${size}px` }, "aria-hidden": "true" }, nameOf(person).slice(0, 1).toUpperCase());
+  const image = h("img", { src: avatarUrl(person.id, size * 2), alt: "", width: size, height: size, loading: size > 40 ? "eager" : "lazy", decoding: "async", on: { error: () => image.remove() } });
+  node.append(image);
+  if (person.live) node.append(h("i", { class: "lb-live" }));
+  return node;
+}
+
+function rankChart(ranks, width, height) {
+  const holder = h("span", { class: "lb-trend", "aria-hidden": "true" });
+  const path = view.rankLine(ranks, width, height);
+  const [x, y] = path.match(/([\d.]+),([\d.]+)$/)?.slice(1) || [];
+  if (path) holder.innerHTML = `<svg viewBox="0 0 ${width} ${height}"><path d="${path}"/><circle cx="${x}" cy="${y}" r="2.2"/></svg>`;
+  return holder;
+}
+
+const move = (places) => h("span", { class: `lb-move${places > 0 ? " is-up" : ""}` }, places ? `${places > 0 ? "▲" : "▼"}${Math.abs(places)}` : "");
+
+// ---- Address and data --------------------------------------------------------
+
+/** What the address asks for. Defaults stay out of it. */
+function readAddress() {
+  const query = new URLSearchParams(location.search);
+  const pick = (name, allowed, fallback) => (allowed.includes(query.get(name)) ? query.get(name) : fallback);
+  const user = query.get("u") || "";
+  return { user: /^[a-z\d][a-z\d_-]{0,49}$/i.test(user) ? user : "", view: pick("view", VIEWS, "people"), period: pick("period", PERIODS, "month"), sort: pick("sort", SORTS, "tokens"), scope: pick("scope", SCOPES, "all") };
+}
+function addressOf(state_) {
+  const url = new URL(location.href);
+  const defaults = { user: "", view: "people", period: "month", sort: "tokens", scope: "all" };
+  for (const [name, fallback] of Object.entries(defaults)) {
+    const key = name === "user" ? "u" : name;
+    if (state_[name] === fallback) url.searchParams.delete(key);
+    else url.searchParams.set(key, state_[name]);
+  }
+  return url.pathname + url.search;
+}
+
+let state = readAddress();
+/** Lists by address, so going back shows them at once. */
+const lists = new Map();
+const people = new Map();
+/** This visitor's own row and neighbours, by period and sort. */
+const nearby = new Map();
+
+async function get(path) {
+  const response = await fetch(LEADERBOARD_API + path);
+  if (!response.ok) throw Object.assign(new Error(`Leaderboard returned ${response.status}`), { status: response.status });
+  return response.json();
+}
+
+const listKey = () => (state.view === "people" ? `${state.period}|${state.sort}|${state.scope}` : `${state.period}|${state.view}`);
+const placeKey = () => `${state.period}|${state.sort}`;
+
+async function fetchList(offset) {
+  const { period, sort, scope } = state;
+  if (state.view !== "people") return { ...await get(`/v1/${state.view}?period=${period}`), done: true };
+  const place = `period=${period}&sort=${sort}`;
+  if (scope === "following") {
+    const logins = following();
+    return { rows: logins.length ? (await get(`/v1/people?${place}&logins=${encodeURIComponent(logins.join(","))}`)).rows : [], done: true };
+  }
+  if (scope === "near") return { ...await fetchNearby(), done: true };
+  const board = await get(`/v1/board?${place}&offset=${offset}`);
+  return { ...board, done: board.rows.length < PAGE_SIZE };
+}
+
+/** Not being ranked in this period is an answer, not a failure. */
+async function fetchNearby() {
+  const key = placeKey();
+  const held = nearby.get(key);
+  if (held && Date.now() - held.at < FRESH_MS) return held;
+  const board = await get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}`)
+    .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; });
+  nearby.set(key, { ...board, at: Date.now() });
+  return nearby.get(key);
+}
+
+async function loadList({ more = false } = {}) {
+  const key = listKey();
+  const held = lists.get(key);
+  if (held?.loading || (more ? held?.done : held?.rows && Date.now() - held.at < FRESH_MS)) return;
+  const entry = held || { rows: null };
+  lists.set(key, Object.assign(entry, { loading: true, failed: false }));
+  try {
+    const next = await fetchList(more ? entry.rows.length : 0);
+    const rows = more ? [...entry.rows, ...next.rows.filter(row => !entry.rows.some(old => old.id === row.id))] : next.rows;
+    Object.assign(entry, more ? { rows, done: next.done } : { ...next, at: Date.now() });
+  } catch {
+    entry.failed = true;
+  }
+  entry.loading = false;
+  if (key === listKey()) paintRows();
+}
+
+async function loadPerson(login) {
+  const key = login.toLowerCase();
+  const held = people.get(key);
+  if (held?.detail && Date.now() - held.at < FRESH_MS) return;
+  try {
+    people.set(key, { detail: await get(`/v1/people/${login}`), at: Date.now() });
+  } catch (error) {
+    if (!held?.detail) people.set(key, { missing: error.status === 404, failed: true });
+  }
+  if (sameLogin(state.user, login)) paintPerson();
+}
+
+/** A person floats over the ranking: opening one is a step in the history, changes inside replace it. */
+function go(change, { replace = false } = {}) {
+  const inside = Boolean(state.user);
+  const next = { ...state, ...change };
+  if (inside || replace) history.replaceState(history.state, "", addressOf(next));
+  else history.pushState({ opened: Boolean(next.user) }, "", addressOf(next));
+  state = next;
+  if (inside && next.user) showPerson();
+  else show();
+}
+/** Closing goes back to the ranking as it was, or to it from a shared link. */
+function leavePerson() {
+  if (history.state?.opened) history.back();
+  else go({ user: "" });
+}
+
+// ---- Ranking -----------------------------------------------------------------
+
+function choices(group, entries, current, pick) {
+  const holder = document.querySelector(`[data-group="${group}"]`);
+  const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.id : "";
+  holder.replaceChildren(...entries.map(([id, label]) => button("", label, () => { if (id !== current) pick(id); }, { "aria-pressed": String(id === current), "data-id": id })));
+  if (focused) holder.querySelector(`[data-id="${focused}"]`)?.focus({ preventScroll: true });
+}
+const periodChoices = (group) => choices(group, PERIODS.map(id => [id, app(PERIOD_LABELS[id])]), state.period, period => go({ period }));
+
+function title() {
+  const month = new Date().toLocaleDateString(locale(), { month: "long" });
+  return say(state.period, { month });
+}
+
+function paintBoard() {
+  byId("lbTitle").textContent = title();
+  document.title = `${title()} · Token Monitor`;
+  periodChoices("period");
+  choices("view", [["people", say("developers")], ["tools", app("leaderboard.tools")], ["models", app("leaderboard.models")]], state.view, next => go({ view: next, scope: "all" }));
+  choices("scope", state.view !== "people" ? [] : SCOPES.filter(id => id !== "near" || me()).map(id => [id, app(`leaderboard.scope.${id}`)]), state.scope, scope => go({ scope }));
+  byId("lbNote").replaceChildren(h("span", {}, say("note")), h("span", {}, h("i", { class: "lb-live" }), say("live")));
+  const input = byId("lbSearch").querySelector("input");
+  input.placeholder = say("search");
+  input.setAttribute("aria-label", say("search"));
+  paintRows();
+  void loadList();
+  if (me() && state.view === "people") void fetchNearby().then(paintPin, () => {});
+}
+
+function paintHead() {
+  const head = byId("lbHead");
+  const isPeople = state.view === "people";
+  const focused = head.contains(document.activeElement) ? document.activeElement.dataset.id : "";
+  head.className = `lb-row lb-head${isPeople ? "" : " is-mix"}`;
+  put(head, h("span"), isPeople ? h("span") : null, h("span", {}, isPeople ? say("developers") : app(`leaderboard.${state.view}`)),
+    isPeople ? h("span", { class: "lb-trend" }, app("leaderboard.rankTrend")) : null, h("span", { class: "lb-mix" }, say(isPeople ? "mix" : "people")),
+    ...(isPeople ? SORTS : ["tokens", "cost"]).map(id => (isPeople
+      ? button(figureClass(id), app(`leaderboard.sort.${id}`), () => { if (state.sort !== id) go({ sort: id }); }, { "data-id": id, "aria-label": `${app("leaderboard.sort")}: ${app(`leaderboard.sort.${id}`)}`, "aria-pressed": String(state.sort === id) })
+      : h("span", { class: figureClass(id) }, app(`leaderboard.sort.${id}`)))));
+  if (focused) head.querySelector(`[data-id="${focused}"]`)?.focus({ preventScroll: true });
+}
+const figureClass = (id) => `lb-figure is-${id}${id === (state.view === "people" ? state.sort : "tokens") ? " is-sorted" : ""}`;
+const figure = (row, id) => h("span", { class: figureClass(id) }, amount(row, id));
+
+function personRow(row, note = `@${row.login}`) {
+  const mix = h("span", { class: "lb-mix" }, row.tools.map(tool => h("i", { style: { "flex-grow": tool.tokens, "--c": toolColor(tool.name) } })));
+  mix.dataset.tip = row.tools.map(tool => `${catalog.CLIENT_LABELS[tool.name] || tool.name}\t${tokens(tool.tokens)}`).join("\n");
+  return h("a", { class: `lb-row${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.login }), "data-person": row.login, style: { "--c": toolColor(row.tools[0]?.name) } },
+    h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), move(row.move),
+    h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row)), h("small", {}, note))),
+    rankChart(row.trend || [], 130, 24), mix, SORTS.map(id => figure(row, id)));
+}
+
+function mixRow(row, index, most) {
+  const isTool = state.view === "tools";
+  return h("div", { class: "lb-row is-mix", style: { "--c": isTool ? toolColor(row.name) : charts.modelColor(row.name) } },
+    h("span", { class: `lb-rank${index < 3 ? ` is-top-${index + 1}` : ""}` }, String(index + 1)),
+    h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? catalog.CLIENT_LABELS[row.name] || row.name : modelName(row.name)), h("small", {}, say("users", { count: count(row.people) })))),
+    h("span", { class: "lb-mix is-share" }, h("i", { style: { width: `${row.people / most * 100}%` } })), figure(row, "tokens"), figure(row, "cost"));
+}
+
+const unavailable = (retry) => h("div", { class: "lb-empty" }, h("p", {}, app("leaderboard.errorUnavailable")), button("lb-button", app("leaderboard.retry"), retry));
+
+let moreObserver;
+let ownObserver;
+/** Rows already on the page stay there; only a new list replaces them. */
+let painted = { key: "", rows: 0, at: 0 };
+
+function paintRows() {
+  const list = lists.get(listKey());
+  const holder = byId("lbRows");
+  moreObserver?.disconnect();
+  ownObserver?.disconnect();
+  paintHead();
+  if (state.view === "people" && state.scope === "all" && list?.rows) byId("lbLede").textContent = say("lede", { people: count(list.people), tokens: tokens(list.tokens), cost: cost(list.cost) });
+  const signature = `${listKey()}|${locale()}|${me()}`;
+  holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
+  if (!list?.rows) {
+    if (list?.failed) holder.replaceChildren(unavailable(() => void loadList()));
+    else if (!holder.childElementCount) holder.replaceChildren(...Array.from({ length: 12 }, () => h("div", { class: "lb-row is-pending" }, h("i"), h("i"), h("i"))));
+    painted = { key: "", rows: 0, at: 0 };
+  } else {
+    const appending = painted.key === signature && painted.at === list.at;
+    const most = Math.max(1, ...list.rows.map(row => row.people || 0));
+    const fresh = list.rows.slice(appending ? painted.rows : 0).map((row, index) => (state.view === "people" ? personRow(row) : mixRow(row, index, most)));
+    if (!appending) holder.replaceChildren();
+    holder.querySelector(".lb-empty")?.remove();
+    holder.append(...fresh);
+    if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
+    painted = { key: signature, rows: list.rows.length, at: list.at };
+    // Watching again right after a failure would ask the service without pause.
+    if (list.failed && !list.done) holder.append(unavailable(() => void loadList({ more: true })));
+    else if (!list.done) {
+      // One callback can carry both "out of view" and "in view".
+      moreObserver = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadList({ more: true }); }, { rootMargin: "1200px" });
+      if (holder.lastElementChild) moreObserver.observe(holder.lastElementChild);
+    }
+  }
+  paintPin();
+}
+
+/** The bottom bar: this visitor's place while their row is off screen, or how to join. */
+function paintPin() {
+  const pin = byId("lbPin");
+  const rows = nearby.get(placeKey())?.rows || [];
+  const mine = me() ? rows.find(isMe) : null;
+  pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && !mine);
+  if (pin.hidden) return;
+  if (!mine) {
+    pin.className = "lb-glass is-invite";
+    pin.replaceChildren(h("span", {}, say("invite")), h("a", { class: "lb-button is-primary", href: "../#download" }, say("get")));
+    return;
+  }
+  const above = rows.find(row => row.rank === mine.rank - 1);
+  const gap = above ? app("leaderboard.gap", { value: amount({ ...mine, [state.sort]: above[state.sort] - mine[state.sort] }, state.sort), name: nameOf(above) }) : app("leaderboard.first");
+  pin.className = "lb-glass";
+  pin.replaceChildren(personRow(mine, gap));
+  const inList = byId("lbRows").querySelector(".is-me");
+  if (!inList) return;
+  ownObserver?.disconnect();
+  ownObserver = new IntersectionObserver(entries => { pin.classList.toggle("is-away", entries.at(-1).isIntersecting); });
+  ownObserver.observe(inList);
+}
+
+// ---- Search ------------------------------------------------------------------
+
+function setupSearch() {
+  const box = byId("lbSearch");
+  const input = box.querySelector("input");
+  const found = box.querySelector("div");
+  let timer;
+  const close = () => { found.hidden = true; };
+  const run = async () => {
+    const query = input.value.trim();
+    if (!query) return close();
+    const rows = await get(`/v1/search?q=${encodeURIComponent(query)}`).then(answer => answer.rows, () => null);
+    if (query !== input.value.trim()) return;
+    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.login }), "data-person": row.login }, avatar(row, 26), h("b", {}, nameOf(row)), h("small", {}, `@${row.login}`)))
+      : [h("p", {}, rows ? say("noMatch") : app("leaderboard.errorUnavailable"))]));
+    found.hidden = false;
+  };
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 200); });
+  input.addEventListener("focus", () => { if (input.value.trim()) found.hidden = false; });
+  box.addEventListener("keydown", event => {
+    const links = [...found.querySelectorAll("a")];
+    const at = links.indexOf(document.activeElement);
+    if (event.key === "Escape") { close(); input.focus(); }
+    else if (event.key === "Enter" && document.activeElement === input) links[0]?.click();
+    else if (event.key === "ArrowDown" && links.length) links[Math.min(at + 1, links.length - 1)].focus();
+    else if (event.key === "ArrowUp" && at >= 0) (links[at - 1] || input).focus();
+    else return;
+    event.preventDefault();
+  });
+  document.addEventListener("pointerdown", event => { if (!box.contains(event.target)) close(); });
+  box.addEventListener("click", event => { if (event.target.closest("a")) { close(); input.value = ""; } });
+}
+
+// ---- One person --------------------------------------------------------------
+
+let heatMetric = "tokens";
+
+function heatmap(detail, cell, gap) {
+  const rows = charts.computeHeatmapIntensities(detail.days.map(([date, tokens_, cost_]) => ({ date, tokens: tokens_, cost: cost_ })));
+  const start = new Date(`${detail.today}T00:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - YEAR_DAYS);
+  return charts.contribHeatmap(rows, { cell, gap, intensityKey: heatMetric === "cost" ? "costIntensity" : "tokenIntensity", startDate: start.toISOString().slice(0, 10), endDate: detail.today });
+}
+
+function dayLabel(date) {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString(locale(), { month: "short", day: "numeric", timeZone: "UTC" });
+}
+function monthLabel({ label }) {
+  return new Date(`${label.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString(locale(), { month: "short", timeZone: "UTC" });
+}
+
+function dailyBars(detail) {
+  const byDate = new Map(detail.days.map(([date, ...rest]) => [date, rest]));
+  const days = Array.from({ length: DAILY_DAYS }, (_, index) => {
+    const at = new Date(`${detail.today}T00:00:00Z`);
+    at.setUTCDate(at.getUTCDate() - (DAILY_DAYS - 1 - index));
+    const date = at.toISOString().slice(0, 10);
+    return [date, ...(byDate.get(date) || [0, 0])];
+  });
+  const most = Math.max(1, ...days.map(day => day[1]));
+  return h("div", { class: "lb-daily" }, h("div", {}, days.map(([date, value, spent]) => h("span", { "data-tip": `${dayLabel(date)}\n${app("leaderboard.sort.tokens")}\t${tokens(value)}\n${app("leaderboard.sort.cost")}\t${cost(spent)}` }, h("i", { style: { height: `${value / most * 100}%` } })))),
+    h("p", {}, h("span", {}, dayLabel(days[0][0])), h("span", {}, dayLabel(days.at(-1)[0]))));
+}
+
+function shareRow(mark, name, value, note, width, color) {
+  return h("div", { class: "lb-share-row", style: { "--c": color } }, mark, h("span", {}, name), h("b", {}, value), h("small", {}, note), h("u", {}, h("i", { style: { width: `${width}%` } })));
+}
+
+const section = (heading, note, ...content) => h("section", {}, h("h3", {}, heading, h("small", {}, note)), ...content);
+
+function paintPerson() {
+  const holder = byId("lbPerson").firstElementChild;
+  const { detail, missing, failed } = people.get(state.user.toLowerCase()) || {};
+  const close = h("div", { class: "lb-close" }, button("", "", () => byId("lbPerson").close(), { "aria-label": say("close"), "data-focus": "close" }));
+  if (!detail) {
+    document.title = `@${state.user} · Token Monitor`;
+    const text = missing ? say("notFound") : app("leaderboard.errorUnavailable");
+    holder.replaceChildren(close, failed ? h("div", { class: "lb-empty" }, h("p", {}, text), missing ? null : button("lb-button", app("leaderboard.retry"), () => void loadPerson(state.user))) : h("div", { class: "lb-pending" }));
+    return;
+  }
+  const { totals, periods, streak, peak, activeDays, login } = detail;
+  const standing = periods[state.period];
+  const mine = isMe(detail);
+  const followed = following().some(other => sameLogin(other, login));
+  const ranks = detail.trend[state.period === "all" ? "all" : "month"].map(entry => entry[1]);
+  document.title = `${nameOf(detail)} · Token Monitor`;
+
+  // Kept across repaints, so the picture does not blink.
+  const shown = holder.querySelector(".lb-profile > .lb-avatar");
+  const face = shown?.dataset.of === `${detail.id}` ? shown : avatar(detail, 76);
+  face.dataset.of = detail.id;
+  const actions = h("div", { class: "lb-actions" },
+    mine ? null : button("lb-button", app(followed ? "leaderboard.unfollow" : "leaderboard.follow"), () => {
+      save(FOLLOWING_KEY, followed ? following().filter(other => !sameLogin(other, login)) : [...following(), login]);
+      for (const key of lists.keys()) if (key.endsWith("|following")) lists.delete(key);
+      paintPerson();
+    }, { "aria-pressed": String(followed), "data-focus": "follow" }),
+    button("lb-button", say(mine ? "notMe" : "me"), () => {
+      save(ME_KEY, mine ? "" : login);
+      nearby.clear();
+      for (const key of lists.keys()) if (key.endsWith("|near")) lists.delete(key);
+      if (mine && state.scope === "near") go({ scope: "all" }, { replace: true });
+      else show();
+    }, { "data-focus": "me" }),
+    button("lb-button is-primary", say("share"), () => void openShare(detail), { "data-focus": "share" }));
+
+  const stats = [["dashboard.stat.totalTokens", tokens(totals.tokens)], ["dashboard.stat.totalCost", cost(totals.cost)], ["trends.activeDays", count(activeDays)], ["trends.currentStreak", count(streak.current)],
+    ["trends.longestStreak", count(streak.longest)], ["trends.peakDay", tokens(peak.tokens)], ["dashboard.stat.favoriteModel", modelName(detail.models[0]?.name || "—")], ["dashboard.stat.messages", tokens(totals.messages)]];
+  const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
+  const parts = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.sort.output"], ["unclassified", "dashboard.tooltip.unclassified"]].filter(([key]) => totals[key] > 0);
+  const largest = (rows) => rows[0]?.tokens || 1;
+  const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
+
+  const rise = view.rankLine(ranks, 560, 120);
+  const [x, y] = rise.match(/([\d.]+),([\d.]+)$/)?.slice(1) || [];
+  const trend = h("div", { class: "lb-rise" });
+  if (rise) trend.innerHTML = `${charts.areaLineSvg({ width: 560, height: 120, linePath: rise, areaPath: `${rise}V120H2Z` })}<i style="left:${x / 5.6}%;top:${y / 1.2}%"></i>`;
+
+  const canvas = h("div", { class: "lb-heat" });
+  canvas.innerHTML = charts.heatmapSvg(heatmap(detail, 16, 4), { radius: 3.5, monthLabel });
+  const metric = h("div", { class: "lb-tabs" }, ["tokens", "cost"].map(id => button("", app(`leaderboard.sort.${id}`), () => { heatMetric = id; paintPerson(); }, { "aria-pressed": String(heatMetric === id), "data-focus": `heat-${id}` })));
+  const legend = h("div", { class: "lb-legend" }, app("home.less"), [0, 1, 2, 3, 4].map(level => h("i", { class: `lvl-${level}` })), app("home.more"));
+
+  const own = nearby.get(placeKey())?.rows.find(isMe);
+  const difference = own && standing && !mine ? standing.tokens - own.tokens : 0;
+  const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
+  put(holder, close,
+    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail)), h("a", { href: `https://github.com/${login}`, rel: "noopener" }, `github.com/${login}`)), actions),
+    h("div", { class: "lb-standing" },
+      h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
+      SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
+      h("div", { class: "lb-periods", "data-group": "person-period" })),
+    difference ? h("p", { class: "lb-gap" }, app(difference > 0 ? "leaderboard.more" : "leaderboard.less", { value: tokens(Math.abs(difference)) })) : null,
+    h("div", { class: "lb-pair" }, section(app("leaderboard.rankTrend"), ranks.length > 1 ? app("leaderboard.best", { rank: Math.min(...ranks) }) : "", trend), section(say("daily"), "", dailyBars(detail))),
+    h("dl", { class: "lb-stats" }, stats.map(([label, value]) => h("div", {}, h("dd", {}, value), h("dt", {}, app(label))))),
+    h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title"), metric), canvas, legend),
+    h("div", { class: "lb-shares" },
+      section(app("leaderboard.tools"), app("leaderboard.allTime"), detail.tools.slice(0, 8).map(row => shareRow(icon(row.name), catalog.CLIENT_LABELS[row.name] || row.name, tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),
+      section(app("leaderboard.models"), app("leaderboard.allTime"), detail.models.slice(0, 8).map(row => shareRow(modelIcon(row.name), modelName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.models) * 100, charts.modelColor(row.name)))),
+      section(app("dashboard.anatomy.title"), prompt ? `${say("hitRate")} ${share(totals.cacheRead, prompt)}` : "", parts.map(([key, label]) => shareRow(null, app(label), tokens(totals[key]), share(totals[key], totals.tokens), totals[key] / totals.tokens * 100, "var(--sky)")))));
+  periodChoices("person-period");
+  if (focused) holder.querySelector(`[data-focus="${focused}"], [data-id="${focused}"]`)?.focus({ preventScroll: true });
+  // The newest weeks matter most on a narrow screen.
+  canvas.scrollLeft = canvas.scrollWidth;
+}
+
+// ---- Sharing -----------------------------------------------------------------
+
+const escapeXml = (text) => String(text).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
+
+function asDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** A 1200 × 630 picture of this period. An image inside an SVG cannot load anything, so the avatar goes in as data. */
+async function shareCard(detail) {
+  const standing = detail.periods[state.period];
+  const face = await fetch(avatarUrl(detail.id, 160)).then(response => (response.ok ? response.blob() : Promise.reject())).then(asDataUrl).catch(() => "");
+  const map = heatmap(detail, 16, 4.6);
+  const levels = ["#ffffff0d", "#5aaaff2e", "#78beff73", "#96d2ffcc", "#b4e6ff"];
+  const scale = 1056 / map.width;
+  const cells = map.cells.map(cell => `<rect x="${cell.x}" y="${cell.y}" width="${cell.size}" height="${cell.size}" rx="3.5" fill="${levels[cell.intensity]}"/>`).join("");
+  const text = (x, y, size, color, value, more = "") => `<text x="${x}" y="${y}" font-size="${size}" fill="${color}" ${more}>${escapeXml(value)}</text>`;
+  const end = 'text-anchor="end"';
+  const name = nameOf(detail).length > 26 ? `${nameOf(detail).slice(0, 25)}…` : nameOf(detail);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang TC','Microsoft JhengHei',sans-serif">
+<defs><radialGradient id="g" cx="1" cy="0" r="1.1"><stop offset="0" stop-color="#1d3a63"/><stop offset=".55" stop-color="#0c1420"/><stop offset="1" stop-color="#080b10"/></radialGradient><clipPath id="c"><circle cx="112" cy="104" r="40"/></clipPath></defs>
+<rect width="1200" height="630" fill="url(#g)"/><circle cx="112" cy="104" r="40" fill="#ffffff14"/>${face ? `<image href="${face}" x="72" y="64" width="80" height="80" clip-path="url(#c)"/>` : ""}
+${text(174, 100, 34, "#f7faff", name, 'font-weight="600"')}${text(174, 133, 21, "#9aa7b8", `@${detail.login}`)}${text(1128, 112, 23, "#b4c0cf", `Token Monitor · ${title()}`, end)}
+${text(68, 338, 148, "#f7faff", standing ? count(standing.rank) : "—", 'font-weight="600" letter-spacing="-5" id="rank"')}${text(72, 386, 24, "#9aa7b8", standing ? `/ ${count(standing.people)}` : "")}
+${text(1128, 274, 56, "#f7faff", standing ? tokens(standing.tokens) : "—", `${end} font-weight="600"`)}${text(1128, 306, 21, "#9aa7b8", app("leaderboard.sort.tokens"), end)}
+${text(1128, 364, 38, "#c3d6f2", standing ? cost(standing.cost) : "—", `${end} font-weight="600"`)}${text(1128, 393, 21, "#9aa7b8", app("leaderboard.sort.cost"), end)}
+<g transform="translate(72 438) scale(${scale})">${cells}</g></svg>`;
+}
+
+async function asPng(svg) {
+  const image = new Image();
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  await image.decode();
+  const canvas = Object.assign(document.createElement("canvas"), { width: 1200, height: 630 });
+  canvas.getContext("2d").drawImage(image, 0, 0);
+  return new Promise((resolve, reject) => canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error("No image"))), "image/png"));
+}
+
+async function openShare(detail) {
+  const dialog = byId("lbShare");
+  hideTip();
+  const png = await asPng(await shareCard(detail));
+  const file = new File([png], `${detail.login}-token-monitor.png`, { type: "image/png" });
+  const link = new URL(addressOf(state), location.href);
+  link.searchParams.delete("lang");
+  const picture = URL.createObjectURL(png);
+  const copy = button("lb-button", say("copy"), () => navigator.clipboard.writeText(link.href).then(() => { copy.textContent = say("copied"); }, () => prompt(say("copy"), link.href)));
+  // Phones hand the picture and the link to another app; elsewhere it is saved.
+  const canSend = matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] });
+  const send = canSend ? button("lb-button is-primary", say("share"), () => navigator.share({ files: [file], url: link.href }).catch(() => {}))
+    : h("a", { class: "lb-button is-primary", href: picture, download: file.name }, say("save"));
+  dialog.setAttribute("aria-label", say("share"));
+  dialog.replaceChildren(h("img", { src: picture, alt: "", width: 1200, height: 630 }), h("div", {}, send, copy, button("lb-button is-plain", say("close"), () => dialog.close())));
+  dialog.addEventListener("close", () => URL.revokeObjectURL(picture), { once: true });
+  dialog.showModal();
+}
+
+// ---- Page --------------------------------------------------------------------
+
+function show() {
+  paintBoard();
+  if (state.user) showPerson();
+  else byId("lbPerson").close();
+}
+
+function showPerson() {
+  const dialog = byId("lbPerson");
+  hideTip();
+  if (me() && !nearby.has(placeKey())) void fetchNearby().then(() => { if (state.user) paintPerson(); }, () => {});
+  paintPerson();
+  dialog.setAttribute("aria-label", `@${state.user}`);
+  if (!dialog.open) {
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+  void loadPerson(state.user);
+}
+
+const tip = byId("lbTip");
+const hideTip = () => tip.hidePopover();
+function setupTips() {
+  document.addEventListener("pointerover", event => {
+    const target = event.target.closest?.("[data-tip], rect.heat");
+    if (!target) return hideTip();
+    const text = target.dataset.tip ?? `${dayLabel(target.dataset.d)}\n${app("leaderboard.sort.tokens")}\t${tokens(target.dataset.t)}\n${app("leaderboard.sort.cost")}\t${cost(Number(target.dataset.cost))}`;
+    if (!text) return hideTip();
+    tip.replaceChildren(...text.split("\n").map(line => h("div", {}, line.split("\t").map(part => h("span", {}, part)))));
+    // Shown last, it lies above an open dialog.
+    tip.hidePopover();
+    tip.showPopover();
+    const box = target.getBoundingClientRect();
+    const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.offsetWidth / 2), document.documentElement.clientWidth - tip.offsetWidth - 8);
+    const above = box.top - tip.offsetHeight - 8;
+    tip.style.left = `${left}px`;
+    tip.style.top = `${above > 70 ? above : box.bottom + 8}px`;
+  });
+  addEventListener("scroll", hideTip, { passive: true, capture: true });
+}
+
+document.addEventListener("click", event => {
+  const link = event.target.closest?.("a[data-person]");
+  if (!link || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  go({ user: link.dataset.person });
+});
+// Only the area around a dialog's content is the dialog itself. A press that starts inside stays inside.
+for (const dialog of [byId("lbPerson"), byId("lbShare")]) {
+  let outside = false;
+  dialog.addEventListener("pointerdown", event => { outside = event.target === dialog; });
+  dialog.addEventListener("click", event => { if (outside && event.target === dialog) dialog.close(); });
+}
+byId("lbPerson").addEventListener("close", () => { hideTip(); if (state.user) leavePerson(); });
+addEventListener("popstate", () => { state = readAddress(); show(); });
+history.scrollRestoration = "manual";
+// The shared site script sets the language, then announces it; it also names the page.
+addEventListener("token-monitor-languagechange", show);
+setupSearch();
+setupTips();

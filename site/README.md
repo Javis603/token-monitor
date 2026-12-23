@@ -16,6 +16,12 @@ Use a CSS viewport of 1180 × 760 for `dashboard/dashboard.html?embed=hero&lang=
 
 The full desktop demo keeps its wallpaper visible while the menu bar, tray widget, Notch and Edge Dock prepare. It reveals them together after their first populated renders. The menu bar reserves room for its quota image and clock so their updates do not reposition the tray widget.
 
+## Leaderboard
+
+`leaderboard.html`, `scripts/leaderboard.js` and `styles/leaderboard.css` are the public community ranking. `build-leaderboard.mjs` adds the page, its sitemap entry and the header links only when `TOKEN_MONITOR_LEADERBOARD_URL` names the [service](../leaderboard/README.md), so an ordinary build publishes none of them. The header and footer come from `index.html` and most wording from the App's translations. `scripts/leaderboardText.js` holds what only the page needs.
+
+The page has no sign-in. "This is me" and the followed people stay in the visitor's browser.
+
 ## Reading routes
 
 App usage, plugin usage and plugin development are separate topics. The author guide at `docs/plugin-quickstart.html` introduces manifest, UI, data/settings and distribution in one continuous article, with detailed contracts and catalog-authoring steps in the linked canonical references. The left navigation shows chapter links and expands subsection links for the chapter being read; scrolling updates the active section without hiding a focused link. The six-language agent prompt is static, selectable HTML so it remains useful without JavaScript; JavaScript adds a copy button with a selection fallback. The App’s Build a plugin page reuses the same localized prompt in renderer i18n; `tests/electron/pluginAuthorPrompt.test.js` enforces exact parity with both website entry points. Update all three copies together when changing the prompt. The older UI/data/share routes retain language and section redirects for existing bookmarks. Keep these compatibility mappings aligned when renaming guide anchors.
