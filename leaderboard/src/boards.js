@@ -4,6 +4,8 @@ import { DEFAULT_INTERVAL, accountFigures, parseRows, updateAccount } from './up
 import { PRICE_REV } from './prices.js';
 import { addDays, addSummaries, localDay, mergeRows, weekStart } from './usage.js';
 
+// Cache tag on every public answer.
+export const PUBLIC_TAG = 'public';
 export const PERIODS = ['day', 'week', 'month', 'all'];
 export const SORTS = ['tokens', 'cost', 'output'];
 const SCAN_PAGE = 5000;
@@ -114,7 +116,7 @@ async function reprice(db, ids, now) {
   }
 }
 
-export async function rebuildBoards(env, now) {
+export async function rebuildBoards(env, ctx, now) {
   const db = env.LEADERBOARD;
   const meta = Object.fromEntries((await db.prepare('SELECT key, value FROM meta').all()).results
     .map(row => [row.key, row.value]));
@@ -157,9 +159,11 @@ export async function rebuildBoards(env, now) {
         trend = substr(trend || ?1 || ',' || json_extract(j.value, '$[0]') || ',' || json_extract(j.value, '$[1]') || ';', -${TREND_CHARS})
       FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(utcDay, JSON.stringify(ranks)),
     putMeta(db, 'trend_day', utcDay),
-    db.prepare('DELETE FROM pairings WHERE expires_at < ?').bind(now));
+    db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now));
   }
   await db.batch(writes);
+  // Visitors keep getting the old copy while the first of them refreshes it.
+  await ctx.cache?.invalidate({ tags: [PUBLIC_TAG] });
   await reprice(db, outdated, now);
 }
 

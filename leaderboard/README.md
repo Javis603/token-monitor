@@ -21,8 +21,8 @@ Tests are in `tests/leaderboard/` and run with the repository's `npm test`. They
 
 | Route | Caller | Purpose |
 |---|---|---|
-| `POST /v1/pair`, `POST /v1/pair/:id/claim` | App | Start sign-in, then collect the upload key |
-| `GET, POST /pair/:id`, `GET /auth/callback` | Browser | GitHub sign-in and code confirmation |
+| `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code |
+| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key |
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me`, `DELETE /v1/me/devices/:id` | App, upload key | Status, live setting, leave, sign a device out |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
@@ -39,8 +39,9 @@ An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `
 - **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
 - **Cost is always the public list price.** The App allows custom prices. The reported cost only splits a day's cost between tools.
-- **Model names without a public price are never published.** They appear as `other`, their tokens count and their cost is marked as missing.
+- **Model names without a public price are never published.** They appear as `other`, their tokens count and their cost is marked as missing. `STANDS_FOR` in `src/prices.js` estimates routing names such as `codex-auto-review`.
 - **`accounts.rev` guards every usage write.** A concurrent upload makes the batch fail and retry from fresh data.
+- **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. Each rebuild invalidates the `public` tag and leaving purges it. Its key ignores headers, so a public answer must never depend on who asks.
 - **Unchanged uploads write nothing.** The free D1 plan allows 100,000 written rows a day. `chooseInterval()` stretches the upload interval as that limit gets close.
 - **Leaving edits closed boards too.** They store account ids. A maintainer-hidden account leaves only its numeric id, so it cannot rejoin to reset the decision.
 

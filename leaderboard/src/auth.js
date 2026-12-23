@@ -1,12 +1,14 @@
-// GitHub sign-in. The App never sees a GitHub token: it opens a browser, the person
-// confirms the code both sides show, and the App then collects an upload-only key.
-import { HttpError, bearer, hmac, json, randomToken, readJson, sameSecret, sha256 } from './http.js';
+// Browser sign-in for the App, the way RFC 8252 describes for desktop programs: the
+// App listens on a loopback port and opens /login, the person signs in with GitHub
+// and continues, and the browser hands the App a one-time code. The code only works
+// together with the PKCE verifier the App kept, and buys an upload-only key. The App
+// never sees a GitHub token.
+import { HttpError, hmac, randomToken, readJson, sameSecret, sha256 } from './http.js';
 import { deleteAccount } from './account.js';
 import { page } from './pages.js';
 
-const PAIR_MS = 10 * 60_000;
+const CODE_MS = 60_000;
 const SESSION_MS = 10 * 60_000;
-const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const STATE_COOKIE = 'tm_state';
 const SESSION_COOKIE = 'tm_session';
 
@@ -33,42 +35,45 @@ const cookie = (name, value, seconds) => `${name}=${value}; Path=/; Max-Age=${se
 
 const expired = (request) => page(request, text => ({ title: text.expired, body: [text.expiredBody] }), { status: 410 });
 
-export async function startPairing(request, env, now) {
-  const { source } = await readJson(request, 1024);
-  if (!/^[a-f0-9]{32}$/.test(source || '')) throw new HttpError(400, 'invalid_source');
-  const id = randomToken(16);
-  const pollToken = randomToken();
-  const letters = [...crypto.getRandomValues(new Uint8Array(6))].map(byte => CODE_LETTERS[byte % CODE_LETTERS.length]).join('');
-  const code = `${letters.slice(0, 3)}-${letters.slice(3)}`;
-  await env.LEADERBOARD.prepare('INSERT INTO pairings (id, poll_hash, code, source, expires_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(id, await sha256(pollToken), code, source, now + PAIR_MS).run();
-  return { id, code, pollToken, url: `${new URL(request.url).origin}/pair/${id}`, expiresIn: PAIR_MS / 1000, pollEvery: 3 };
+// The App's request, rebuilt from checked values so nothing else can ride along.
+function parseLogin(url) {
+  const value = (name) => url.searchParams.get(name) || '';
+  const port = Number(value('port'));
+  if (!Number.isInteger(port) || port < 1024 || port > 65_535 || !/^[\w-]{16,128}$/.test(value('state'))
+    || !/^[\w-]{43}$/.test(value('challenge')) || !/^[a-f0-9]{32}$/.test(value('source'))) return null;
+  const login = { port, state: value('state'), challenge: value('challenge'), source: value('source') };
+  return { ...login, path: `/login?${new URLSearchParams(login)}` };
 }
 
-export async function claimPairing(request, env, id, now) {
+export async function exchangeCode(request, env, now) {
+  const { code, verifier } = await readJson(request, 1024);
+  if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
   const db = env.LEADERBOARD;
-  const pairing = await db.prepare('SELECT poll_hash, source, account_id FROM pairings WHERE id = ? AND expires_at > ?').bind(id, now).first();
-  if (!pairing || await sha256(bearer(request)) !== pairing.poll_hash) throw new HttpError(404, 'expired');
-  if (!pairing.account_id) return json(202, { pending: true });
+  // Deleting first makes the code single-use, whether or not the verifier fits.
+  const { results: [login] } = await db.prepare('DELETE FROM logins WHERE code_hash = ? RETURNING account_id, source, challenge, expires_at')
+    .bind(await sha256(code)).all();
+  if (!login || login.expires_at < now || login.challenge !== await challengeFor(verifier)) throw new HttpError(400, 'invalid_code');
   const key = randomToken();
-  const hash = await sha256(key);
-  // Deleting the pairing decides which of two simultaneous claims gets the key.
-  const { meta } = await db.prepare('DELETE FROM pairings WHERE id = ?').bind(id).run();
-  if (!meta.changes) throw new HttpError(404, 'expired');
   await db.batch([
-    db.prepare('DELETE FROM keys WHERE account_id = ? AND source = ?').bind(pairing.account_id, pairing.source),
+    db.prepare('DELETE FROM keys WHERE account_id = ? AND source = ?').bind(login.account_id, login.source),
     db.prepare('INSERT INTO keys (hash, account_id, source, created_at) SELECT ?, id, ?, ? FROM accounts WHERE id = ?')
-      .bind(hash, pairing.source, now, pairing.account_id)
+      .bind(await sha256(key), login.source, now, login.account_id)
   ]);
-  return json(200, { key });
+  return { key };
 }
 
-async function toGitHub(request, env, next, now) {
+async function challengeFor(verifier) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function toGitHub(request, env, next, now, chooseAccount = false) {
   const nonce = randomToken(16);
   const state = await seal(env, 'state', { next, nonce, expires: now + SESSION_MS });
   const target = new URL('https://github.com/login/oauth/authorize');
   target.search = new URLSearchParams({
-    client_id: env.GITHUB_CLIENT_ID, redirect_uri: `${new URL(request.url).origin}/auth/callback`, state
+    client_id: env.GITHUB_CLIENT_ID, redirect_uri: `${new URL(request.url).origin}/auth/callback`, state,
+    ...(chooseAccount ? { prompt: 'select_account' } : {})
   });
   return new Response(null, { status: 302, headers: { location: String(target), 'cache-control': 'no-store', 'set-cookie': cookie(STATE_COOKIE, nonce, SESSION_MS / 1000) } });
 }
@@ -109,46 +114,46 @@ function requireSameOrigin(request) {
   if (request.headers.get('origin') !== new URL(request.url).origin) throw new HttpError(403, 'cross_site');
 }
 
-async function join(db, id, user, now) {
-  const [updated] = await db.batch([
-    db.prepare('UPDATE pairings SET account_id = ? WHERE id = ? AND account_id IS NULL AND expires_at > ?').bind(user.id, id, now),
+export async function loginPage(request, env, now) {
+  const url = new URL(request.url);
+  const login = parseLogin(url);
+  if (!login) return expired(request);
+  const user = await signedInUser(request, env, now);
+  if (!user || url.searchParams.has('switch')) return toGitHub(request, env, login.path, now, Boolean(user));
+  if (request.method === 'GET') {
+    return page(request, text => ({
+      title: text.confirmTitle, body: [text.signedInAs.replace('{login}', user.login), text.shares],
+      actions: [{ path: login.path, label: text.confirm }], link: { path: `${login.path}&switch=1`, label: text.switchAccount }
+    }), { formTarget: `http://127.0.0.1:${login.port}` });
+  }
+  requireSameOrigin(request);
+  const code = randomToken();
+  const db = env.LEADERBOARD;
+  await db.batch([
     db.prepare(`INSERT INTO accounts (id, login, login_key, name, name_key, created_at, signed_in_at, status)
       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, CASE WHEN EXISTS (SELECT 1 FROM bans WHERE id = ?1) THEN 'hidden' ELSE 'ok' END
-      WHERE EXISTS (SELECT 1 FROM pairings WHERE id = ?7 AND account_id = ?1)
+      WHERE true
       ON CONFLICT (id) DO UPDATE SET login = excluded.login, login_key = excluded.login_key,
         name = excluded.name, name_key = excluded.name_key, signed_in_at = excluded.signed_in_at`)
-      .bind(user.id, user.login, user.login.toLowerCase(), user.name, user.name.toLowerCase(), now, id)
+      .bind(user.id, user.login, user.login.toLowerCase(), user.name, user.name.toLowerCase(), now),
+    db.prepare('INSERT INTO logins (code_hash, account_id, source, challenge, expires_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(await sha256(code), user.id, login.source, login.challenge, now + CODE_MS)
   ]);
-  return updated.meta.changes > 0;
-}
-
-export async function pairPage(request, env, id, now) {
-  const db = env.LEADERBOARD;
-  const pairing = await db.prepare('SELECT code FROM pairings WHERE id = ? AND account_id IS NULL AND expires_at > ?').bind(id, now).first();
-  if (!pairing) return expired(request);
-  const user = await signedInUser(request, env, now);
-  if (!user) return toGitHub(request, env, `/pair/${id}`, now);
-  if (request.method === 'POST') {
-    requireSameOrigin(request);
-    if (!await join(db, id, user, now)) return expired(request);
-    return page(request, text => ({ title: text.done, body: [text.doneBody] }));
-  }
-  return page(request, text => ({
-    title: text.confirmTitle, code: pairing.code,
-    body: [text.sameCode, text.shares, text.signedInAs.replace('{login}', user.login)],
-    actions: [{ path: `/pair/${id}`, label: text.confirm }]
-  }));
+  return new Response(null, { status: 303, headers: {
+    location: `http://127.0.0.1:${login.port}/callback?${new URLSearchParams({ code, state: login.state })}`,
+    'cache-control': 'no-store', 'referrer-policy': 'no-referrer'
+  } });
 }
 
 // Lets someone who no longer has the computer remove their data.
-export async function accountPage(request, env, action, now) {
+export async function accountPage(request, env, ctx, action, now) {
   const db = env.LEADERBOARD;
   const user = await signedInUser(request, env, now);
   if (!user) return toGitHub(request, env, '/account', now);
   if (request.method === 'POST') {
     requireSameOrigin(request);
     if (action === 'delete') {
-      await deleteAccount(db, user.id);
+      await deleteAccount(db, ctx, user.id);
       return page(request, text => ({ title: text.deleted }), { headers: { 'set-cookie': cookie(SESSION_COOKIE, '', 0) } });
     }
     if (action === 'sign-out') {

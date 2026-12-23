@@ -1,22 +1,27 @@
 // What the signed-in person, and the maintainer, can do with an account.
 import { HttpError, bearer, readJson, sameSecret } from './http.js';
-import { removeFromBoards } from './boards.js';
+import { PUBLIC_TAG, removeFromBoards } from './boards.js';
 import { requireKey, uploadInterval } from './upload.js';
 
-export async function deleteAccount(db, id) {
+async function unpublish(db, ctx, id) {
+  await removeFromBoards(db, id);
+  await ctx.cache?.purge({ tags: [PUBLIC_TAG] });
+}
+
+export async function deleteAccount(db, ctx, id) {
   await db.batch([
     db.prepare("INSERT OR IGNORE INTO bans (id, created_at) SELECT id, ? FROM accounts WHERE id = ? AND status = 'hidden'").bind(Date.now(), id),
     db.prepare('DELETE FROM keys WHERE account_id = ?').bind(id),
-    db.prepare('DELETE FROM pairings WHERE account_id = ?').bind(id),
+    db.prepare('DELETE FROM logins WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM usage WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM accounts WHERE id = ?').bind(id)
   ]);
-  await removeFromBoards(db, id);
+  await unpublish(db, ctx, id);
 }
 
 const deviceId = (hash) => hash.slice(0, 16);
 
-export async function handleMe(request, env, path) {
+export async function handleMe(request, env, ctx, path) {
   const db = env.LEADERBOARD;
   const key = await requireKey(request, db);
   const id = key.account_id;
@@ -41,7 +46,7 @@ export async function handleMe(request, env, path) {
     return { showLive };
   }
   if (path === '' && request.method === 'DELETE') {
-    await deleteAccount(db, id);
+    await deleteAccount(db, ctx, id);
     return { deleted: true };
   }
   const device = /^\/devices\/([a-f0-9]{16})$/.exec(path)?.[1];
@@ -52,7 +57,7 @@ export async function handleMe(request, env, path) {
   throw new HttpError(404, 'not_found');
 }
 
-export async function handleAdmin(request, env, path) {
+export async function handleAdmin(request, env, ctx, path) {
   if (!await sameSecret(bearer(request), env.ADMIN_TOKEN)) throw new HttpError(401, 'unauthorized');
   const db = env.LEADERBOARD;
   if (path === '/review' && request.method === 'GET') {
@@ -75,7 +80,7 @@ export async function handleAdmin(request, env, path) {
     if (action === 'approve') statements.push(db.prepare('DELETE FROM bans WHERE id = ?').bind(id));
     const [result] = await db.batch(statements);
     if (!result.meta.changes) throw new HttpError(404, 'not_found');
-    if (action === 'hide') await removeFromBoards(db, id);
+    if (action === 'hide') await unpublish(db, ctx, id);
     return { id, action };
   }
   throw new HttpError(404, 'not_found');

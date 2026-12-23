@@ -3,6 +3,10 @@ main = "src/index.js"
 compatibility_date = "2025-05-01"
 keep_vars = true
 
+# Workers Cache: https://developers.cloudflare.com/workers/cache/
+[cache]
+enabled = true
+
 [[d1_databases]]
 binding = "LEADERBOARD"
 database_name = "token-monitor-leaderboard"

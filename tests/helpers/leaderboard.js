@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -17,7 +18,7 @@ function createD1() {
   const statement = (sql, values = []) => {
     const run = () => {
       const prepared = sqlite.prepare(sql);
-      if (/^\s*SELECT/i.test(sql)) return { results: prepared.all(...values).map(row => ({ ...row })), meta: { changes: 0 } };
+      if (/^\s*SELECT|\bRETURNING\b/i.test(sql)) return { results: prepared.all(...values).map(row => ({ ...row })), meta: { changes: 0 } };
       const { changes } = prepared.run(...values);
       written.rows += Number(changes);
       return { results: [], meta: { changes: Number(changes) } };
@@ -56,6 +57,11 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
   const db = createD1();
   const env = { LEADERBOARD: db, SESSION_SECRET: 'session', ADMIN_TOKEN: 'admin', GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'secret' };
+  const cacheCalls = [];
+  const ctx = { waitUntil() {}, cache: {
+    async purge(options) { cacheCalls.push(['purge', options]); },
+    async invalidate(options) { cacheCalls.push(['invalidate', options]); }
+  } };
   let gitHubUser = null;
   t.mock.method(globalThis, 'fetch', async (url) => Response.json(
     String(url).includes('access_token') ? { access_token: 'gh' } : gitHubUser
@@ -66,7 +72,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
       method,
       headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), ...headers },
       ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) })
-    }), env, { waitUntil() {} });
+    }), env, ctx);
     const text = await response.text();
     const isJson = (response.headers.get('content-type') || '').includes('json');
     return { status: response.status, headers: response.headers, text, body: isJson ? JSON.parse(text) : null };
@@ -82,19 +88,26 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     return { back, cookie: back.headers.getSetCookie().find(value => value.startsWith('tm_session=')).split(';')[0] };
   }
 
+  // App side: what the App puts in the browser, and the secret it keeps.
+  function startLogin(source) {
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const query = new URLSearchParams({ port: '51004', state: 'app-state-0123456789',
+      challenge: crypto.createHash('sha256').update(verifier).digest('base64url'), source });
+    return { verifier, path: `/login?${query}` };
+  }
+
   async function join(id, login, source, name = '') {
-    const { body: pairing } = await call('POST', '/v1/pair', { body: { source } });
-    const pathname = `/pair/${pairing.id}`;
-    const { cookie } = await signIn(pathname, { id, login, name });
-    await call('POST', pathname, { headers: { cookie, origin: ORIGIN } });
-    const claim = await call('POST', `/v1/pair/${pairing.id}/claim`, { key: pairing.pollToken });
-    return claim.body.key;
+    const { verifier, path: loginPath } = startLogin(source);
+    const { cookie } = await signIn(loginPath, { id, login, name });
+    const done = await call('POST', loginPath, { headers: { cookie, origin: ORIGIN } });
+    const code = new URL(done.headers.get('location')).searchParams.get('code');
+    return (await call('POST', '/v1/token', { body: { code, verifier } })).body.key;
   }
 
   return {
-    db, env, call, signIn, join,
+    db, env, cacheCalls, call, signIn, startLogin, join,
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
-    rebuild: () => rebuildBoards(env, Date.now()),
+    rebuild: () => rebuildBoards(env, ctx, Date.now()),
     advance: (seconds) => t.mock.timers.setTime(Date.now() + seconds * 1000)
   };
 }

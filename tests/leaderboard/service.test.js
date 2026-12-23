@@ -97,7 +97,9 @@ test('model names resolve across provider paths, dates and effort suffixes', asy
     ['command-code/deepseek-deepseek-v4.1-flash', 'deepseek-v4.1-flash'],
     ['gpt-5-mini-2025-08-07', 'gpt-5-mini'],
     ['gpt-oss-120b-medium', 'gpt-oss-120b'],
-    ['Claude-Opus-5-5', 'claude-opus-5-5']
+    ['Claude-Opus-5-5', 'claude-opus-5-5'],
+    ['deepseek-3.2', 'deepseek-v3.2'],
+    ['codex-auto-review', 'codex-auto-review']
   ]) assert.equal(priceFor(name)?.[0], expected, name);
   assert.equal(priceFor('constructor'), null);
 });
@@ -278,31 +280,58 @@ test('hiding an account survives deleting and joining again', async (t) => {
   assert.equal((await board(service)).people, 0);
 });
 
-test('sign-in needs the matching browser, a same-site click and the App\'s own token', async (t) => {
+test('sign-in returns to the App on this computer, and the code is useless to anyone else', async (t) => {
   const service = await createService(t);
-  const { body: pairing } = await service.call('POST', '/v1/pair', { body: { source: A } });
-  assert.match(pairing.code, /^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
-  const page = `/pair/${pairing.id}`;
-  const claim = (key) => service.call('POST', `/v1${page}/claim`, { key });
-  assert.equal((await claim(pairing.pollToken)).status, 202);
-  assert.equal((await claim('guess')).status, 404);
-
-  const start = await service.call('GET', page);
+  const { path, verifier } = service.startLogin(A);
+  const start = await service.call('GET', path);
   const location = new URL(start.headers.get('location'));
   assert.equal(location.searchParams.get('scope'), null);
   const callback = `/auth/callback?code=x&state=${encodeURIComponent(location.searchParams.get('state'))}`;
   assert.equal((await service.call('GET', callback)).status, 410, 'state from another browser');
 
-  const { cookie } = await service.signIn(page, { id: 1, login: 'ann', name: '<b>Ann</b>' });
-  const confirm = await service.call('GET', page, { headers: { cookie, 'accept-language': 'zh-HK' } });
-  assert.match(confirm.text, new RegExp(pairing.code));
+  const { cookie, back } = await service.signIn(path, { id: 1, login: 'ann', name: '<b>Ann</b>' });
+  assert.equal(back.headers.get('location'), path);
+  const confirm = await service.call('GET', path, { headers: { cookie, 'accept-language': 'zh-HK' } });
   assert.match(confirm.text, /加入排行榜/);
-  assert.equal((await service.call('POST', page, { headers: { cookie, origin: 'https://evil.example' } })).status, 403);
-  assert.equal((await claim(pairing.pollToken)).status, 202);
-  assert.equal((await service.call('POST', page, { headers: { cookie: `${cookie}0`, origin: ORIGIN } })).status, 302);
-  assert.equal((await service.call('POST', page, { headers: { cookie, origin: ORIGIN } })).status, 200);
-  assert.equal((await claim(pairing.pollToken)).status, 200);
-  assert.equal((await claim(pairing.pollToken)).status, 404, 'a key is handed out once');
+  assert.match(confirm.headers.get('content-security-policy'), /form-action 'self' http:\/\/127\.0\.0\.1:51004;/);
+  const post = (headers, target = path) => service.call('POST', target, { headers });
+  assert.equal((await post({ cookie, origin: 'https://evil.example' })).status, 403);
+  assert.match((await post({ cookie: `${cookie}0`, origin: ORIGIN })).headers.get('location'), /^https:\/\/github\.com/);
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM accounts').get().n, 0, 'nothing is stored before Continue');
+
+  const redirect = async () => new URL((await post({ cookie, origin: ORIGIN })).headers.get('location'));
+  const exchange = (code, secret) => service.call('POST', '/v1/token', { body: { code, verifier: secret } });
+  const first = await redirect();
+  assert.deepEqual([first.origin, first.pathname, first.searchParams.get('state')], ['http://127.0.0.1:51004', '/callback', 'app-state-0123456789']);
+  assert.equal((await exchange(first.searchParams.get('code'), 'stolen')).status, 400);
+  assert.equal((await exchange(first.searchParams.get('code'), verifier)).status, 400, 'one attempt per code');
+  const second = await redirect();
+  assert.match((await exchange(second.searchParams.get('code'), verifier)).body.key, /^[a-f0-9]{64}$/);
+  const late = await redirect();
+  service.advance(61);
+  assert.equal((await exchange(late.searchParams.get('code'), verifier)).status, 400);
+});
+
+test('a malformed sign-in link cannot redirect elsewhere', async (t) => {
+  const service = await createService(t);
+  const { path } = service.startLogin(A);
+  for (const [from, to] of [['port=51004', 'port=80'], ['port=51004', 'port=51004@evil.example'], [A, 'my-laptop'], ['challenge=', 'x=']]) {
+    assert.equal((await service.call('GET', path.replace(from, to))).status, 410, to);
+  }
+});
+
+test('public answers are cached at the edge, refreshed by a rebuild and cleared when someone leaves', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  const answer = await service.call('GET', '/v1/board');
+  assert.match(answer.headers.get('cloudflare-cdn-cache-control'), /stale-while-revalidate/);
+  assert.equal((await service.call('GET', '/v1/me', { key })).headers.get('cache-control'), 'no-store');
+  assert.equal((await service.call('GET', '/v1/people/nobody')).headers.get('cache-control'), 'no-store');
+  await service.call('DELETE', '/v1/me', { key });
+  const tags = [answer.headers.get('cache-tag')];
+  assert.deepEqual(service.cacheCalls, [['invalidate', { tags }], ['purge', { tags }]]);
 });
 
 test('a rename keeps the account, and a lost computer can be signed out or erased from the web', async (t) => {

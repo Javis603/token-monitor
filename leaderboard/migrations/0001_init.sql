@@ -60,13 +60,13 @@ CREATE TABLE keys (
 ) WITHOUT ROWID;
 CREATE INDEX keys_account ON keys (account_id);
 
-CREATE TABLE pairings (
-  id TEXT PRIMARY KEY,
-  poll_hash TEXT NOT NULL,
-  code TEXT NOT NULL,
+-- One-time codes that carry a finished browser sign-in back to the App.
+CREATE TABLE logins (
+  code_hash TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL,
   source TEXT NOT NULL,
-  expires_at INTEGER NOT NULL,
-  account_id INTEGER
+  challenge TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
 CREATE TABLE boards (
