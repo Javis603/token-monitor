@@ -13010,6 +13010,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-panel .leaderboard-github { display: inline-flex; align-self: flex-start; align-items: center; gap: 7px; margin: 14px 0 6px; }
 .leaderboard-option { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-top: 1px solid var(--row-divider); color: var(--text); font-size: 0.75rem; }
 .leaderboard-option > span { min-width: 0; overflow-wrap: anywhere; }
+.leaderboard-option > :is(select, .select-control-trigger) { flex: none; width: auto; }
 .leaderboard-option small { display: block; color: var(--muted); font-size: 0.6875rem; line-height: 1.5; }
 .leaderboard-identity + .leaderboard-option,
 .leaderboard-section > h3 + .leaderboard-option { border-top: 0; }

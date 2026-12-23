@@ -7,6 +7,8 @@ const { buildDay, deviceSource, markSent, planUpload } = require('./payload');
 
 const DEFAULT_INTERVAL_S = 900;
 const MIN_SPACING_MS = 61_000;
+/** Seconds between uploads a person can choose. 0 follows the service. */
+const PACES = [0, 3600, 6 * 3600, 24 * 3600];
 const JITTER = 0.1;
 const STARTUP_SPREAD_MS = 2 * 60_000;
 const RETRY_BASE_MS = 60_000;
@@ -17,7 +19,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 /**
  * @typedef {{
  *   source: string, login: string, name: string, since: string,
- *   excluded: string[], paused: boolean, sent: Record<string, Record<string, string>>, lastUploadAt: number
+ *   excluded: string[], paused: boolean, sent: Record<string, Record<string, string>>, lastUploadAt: number, every?: number
  * }} Membership
  * @typedef {{ deviceId: string, displayName: string, historyAvailable: boolean, history: { daily?: any[] } | null }} DeviceHistory
  */
@@ -67,6 +69,8 @@ function createLeaderboardService(options) {
   let dirty = true;
   let failures = 0;
   let nextAt = 0;
+  // The rest of a long history and a change of devices do not wait for the chosen pace.
+  let pressing = false;
   /** @type {any} */
   let timer = null;
   /** @type {Promise<void> | null} */
@@ -122,11 +126,14 @@ function createLeaderboardService(options) {
     credentials.remove();
   }
 
+  /** When the pace this person chose allows the next upload. */
+  const paceAt = () => (member?.every && !pressing ? member.lastUploadAt + member.every * 1000 : 0);
+
   function schedule() {
     clearTimer(timer);
     timer = null;
     if (stopped || !key || !member || member.paused || !dirty) return;
-    timer = setTimer(() => { void upload(); }, Math.max(0, nextAt - now()));
+    timer = setTimer(() => { void upload(); }, Math.max(0, nextAt - now(), paceAt() - now()));
   }
 
   async function uploadOnce() {
@@ -158,6 +165,7 @@ function createLeaderboardService(options) {
           waitMs = MIN_SPACING_MS;
         }
       }
+      pressing = Boolean(plan.remaining);
       failures = 0;
       error = '';
       nextAt = now() + waitMs * (1 + random() * JITTER);
@@ -191,7 +199,7 @@ function createLeaderboardService(options) {
   function status() {
     return {
       phase: joining ? 'joining' : !member ? 'out' : key ? 'joined' : 'signed_out',
-      error, login: member?.login || '', name: member?.name || '', includesPast: member ? !member.since : true,
+      error, login: member?.login || '', name: member?.name || '', includesPast: member ? !member.since : true, every: member?.every || 0,
       lastUploadAt: member?.lastUploadAt || 0, status: account?.status || 'ok', reasons: account?.reasons || [],
       showLive: Boolean(account?.showLive), paused: Boolean(member?.paused)
     };
@@ -223,14 +231,14 @@ function createLeaderboardService(options) {
 
     /** Usage changed somewhere. Uploads now when the interval allows, else later. */
     usageChanged() {
-      if (dirty && timer) return;
+      // Always measured again: a timer stands still while the computer sleeps.
       dirty = true;
       schedule();
     },
 
     /** The person is about to look at the board, so do not make them wait. */
     async uploadSoon() {
-      if (!member || member.paused || failures) return;
+      if (!member || member.paused || member.every || failures) return;
       nextAt = Math.min(nextAt, member.lastUploadAt + MIN_SPACING_MS);
       dirty = true;
       if (nextAt <= now()) await upload();
@@ -312,7 +320,7 @@ function createLeaderboardService(options) {
         credentials.write(next);
         key = next;
         // A different GitHub account starts from nothing, so forget what was sent.
-        member = { source, login: '', name: '', since: includePast ? '' : member?.since || localDate(now()), excluded, paused: false, sent: {}, lastUploadAt: 0 };
+        member = { source, login: '', name: '', since: includePast ? '' : member?.since || localDate(now()), excluded, paused: false, sent: {}, lastUploadAt: 0, every: member?.every || 0 };
         options.writeState(member);
         failures = 0;
         nextAt = 0;
@@ -340,6 +348,7 @@ function createLeaderboardService(options) {
       member = { ...member, excluded: included ? excluded : [...excluded, source] };
       options.writeState(member);
       dirty = true;
+      pressing = true;
       schedule();
       return status();
     },
@@ -350,6 +359,15 @@ function createLeaderboardService(options) {
       member = { ...member, paused };
       options.writeState(member);
       dirty = true;
+      schedule();
+      return status();
+    },
+
+    /** @param {number} every One of PACES. */
+    setPace(every) {
+      if (!member || !PACES.includes(every)) return status();
+      member = { ...member, every };
+      options.writeState(member);
       schedule();
       return status();
     },

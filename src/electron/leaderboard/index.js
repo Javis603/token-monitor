@@ -90,6 +90,7 @@ function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExtern
     cancelJoin: () => service?.cancelJoin(),
     setDeviceIncluded: (source, included) => { service?.setDeviceIncluded(String(source), included === true); return currentStatus(); },
     setPaused: (paused) => { service?.setPaused(paused === true); return currentStatus(); },
+    setPace: (every) => { service?.setPace(Number(every)); return currentStatus(); },
     setShowLive: async (showLive) => { await service?.setShowLive(showLive === true); return currentStatus(); },
     leave: async () => { await service?.leave(); return currentStatus(); }
   };

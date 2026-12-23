@@ -7,6 +7,8 @@
   if (root) /** @type {any} */ (root).TokenMonitorLeaderboardView = api;
 })(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi() {
   const SORTS = ['tokens', 'cost', 'output'];
+  /** @type {[number, string][]} */
+  const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
   const PAGE_SIZE = 50;
   // The service rebuilds its boards every five minutes.
@@ -575,6 +577,22 @@
       return h('label', 'leaderboard-option', h('span', '', t(`leaderboard.${key}`), h('small', '', t(`leaderboard.${key}Note`))), input);
     }
 
+    /** Uploads by hour, or as often as the service allows. */
+    function pace() {
+      const select = document.createElement('select');
+      select.disabled = busy;
+      select.setAttribute('aria-label', t('leaderboard.pace'));
+      select.append(...PACES.map(([seconds, key]) => {
+        const option = document.createElement('option');
+        option.value = String(seconds);
+        option.textContent = t(`leaderboard.pace.${key}`);
+        option.selected = seconds === (status.every || 0);
+        return option;
+      }));
+      select.addEventListener('change', () => void run(() => api.leaderboard('setPace', Number(select.value))));
+      return h('div', 'leaderboard-option', h('span', '', t('leaderboard.pace'), h('small', '', t('leaderboard.paceNote'))), select);
+    }
+
     /**
      * Runs one request; the switches fall back to the last known status if it fails.
      * @param {() => Promise<any>} request
@@ -653,6 +671,7 @@
       els.panel.replaceChildren(head(t('views.leaderboard'), h('span', 'leaderboard-updated', updated)), identity(mine, status.login),
         ...[message()].filter(node => node !== null),
         toggle('keepUploading', !status.paused, checked => void run(() => api.leaderboard('setPaused', !checked))),
+        ...(status.paused ? [] : [pace()]),
         toggle('showLive', status.showLive, checked => void run(() => api.leaderboard('setShowLive', checked))),
         section(t('leaderboard.devices'), t('leaderboard.onlyYou'), ...deviceRows(false), h('p', 'leaderboard-line', t('leaderboard.devicesNote'))),
         confirming ? h('div', 'leaderboard-confirm', h('p', 'leaderboard-line', t('leaderboard.leaveNote')), h('div', '',

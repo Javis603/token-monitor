@@ -4642,6 +4642,8 @@ let dashboardLeaderboard = null;
 function connectDashboardLeaderboard() {
   const tabs = document.getElementById('leaderboardPeriods');
   document.getElementById('leaderboardTab').classList.remove('hidden');
+  const selects = window.TokenMonitorAppSelects.mount({ document, t, fonts: fontSettingsApi, root: document.getElementById('leaderboardBody') });
+  window.addEventListener('unload', () => selects.destroy(), { once: true });
   dashboardLeaderboard = window.TokenMonitorLeaderboardView.createLeaderboardView({
     document, api: window.tokenMonitor, storage: localStorage, charts,
     els: { panel: document.getElementById('leaderboardBody'), headline: document.getElementById('leaderboardHeadline'), tabs, shell: els.leaderboardPane, scroller: els.stage },

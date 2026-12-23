@@ -228,6 +228,39 @@ test('sign-in ignores callbacks with another state and can be cancelled', async 
   await assert.rejects(get(`http://127.0.0.1:${store.port}/callback`), 'the port is closed again');
 });
 
+test('a chosen pace holds uploads back, but not a withdrawn device or missed usage', async (t) => {
+  const laptop = (tokens) => deviceHistory('laptop', historyDay('2026-12-23', tokens));
+  const desktop = deviceHistory('desktop', historyDay('2026-12-23', 100));
+  const { app, server, store, waits, runTimer } = await createApp(t, { devices: [laptop(200), desktop] });
+  await app.join();
+  await runTimer();
+  const uploads = () => store.requests.filter(request => request.path === '/v1/usage').length;
+  assert.equal(app.setPace(5).every, 0, 'only the offered paces');
+  assert.equal(app.setPace(21_600).every, 21_600);
+  assert.deepEqual(waits(), [], 'no new usage, no upload');
+
+  store.devices = [laptop(500), desktop];
+  app.usageChanged();
+  server.advance(3600);
+  await app.uploadSoon();
+  app.usageChanged();
+  assert.deepEqual(waits(), [18_000_000], 'opening the board does not skip the pace');
+  assert.equal(uploads(), 1);
+
+  app.setDeviceIncluded(deviceSource('desktop'), false);
+  assert.deepEqual(waits(), [0]);
+  await runTimer();
+  assert.equal(uploads(), 2);
+
+  // The computer slept past the time: the next change goes out at once.
+  store.devices = [laptop(900), desktop];
+  app.usageChanged();
+  assert.deepEqual(waits(), [21_600_000]);
+  server.advance(30_000);
+  app.usageChanged();
+  assert.deepEqual(waits(), [0]);
+});
+
 test('pausing stops uploads and resuming sends what changed meanwhile', async (t) => {
   const { app, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
   await app.join();
