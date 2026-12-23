@@ -62,7 +62,7 @@ function renderCursorStatus() {
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
       sourceLabel: /** @param {{sourceName: string}} account */ account => account.sourceName,
-      editor: { submit: 'cursorManualSubmit', nodes: ['cursorManualDetails'], visibility: 'cursorManualDetails', cancel: () => {
+      editor: { allowBusyCancel: true, submit: 'cursorManualSubmit', nodes: ['cursorManualDetails'], visibility: 'cursorManualDetails', cancel: () => {
         if (browserLoginBusy) void window.tokenMonitor.cursor.cancelBrowserLogin();
         setCursorManualExpanded(false);
       } },
@@ -71,7 +71,7 @@ function renderCursorStatus() {
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
     enabled: /** @param {Account} account @param {boolean} value */ (account, value) => window.tokenMonitor.cursor.setAccountEnabled(account.id, value),
     remove: /** @param {Account} account */ account => window.tokenMonitor.cursor.logout(account.id),
-    changed: /** @param {{status?: CursorStatus}} result */ result => { if (result.status) { statusRevision++; state.cursorAccount = { status: result.status, error: "", busy: false }; } }, refresh: refreshCursorStatus, busy: () => state.cursorAccount.busy,
+    changed: /** @param {{status?: CursorStatus}} result */ result => { if (result.status) { statusRevision++; state.cursorAccount = { status: result.status, error: "", busy: false }; } }, refresh: refreshCursorStatus, busy: () => state.cursorAccount.busy || browserLoginBusy,
     readings: () => host.localProviderStatuses('cursor'),
     // A failed or pending status check says so in place of the count.
     status: { element: () => document.getElementById('cursorAccountStatus'), empty: () => t('settings.cursor.notLoggedIn'),
@@ -155,6 +155,8 @@ function setBrowserLoginBusy(busy) {
     const button = /** @type {HTMLButtonElement | null} */ (document.getElementById(id));
     if (button) button.disabled = busy;
   }
+  // Account rows stay locked until the sign-in settles.
+  renderCursorStatus();
 }
 async function startBrowserLogin() {
   if (browserLoginBusy) return;

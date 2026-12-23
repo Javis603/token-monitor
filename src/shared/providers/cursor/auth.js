@@ -12,6 +12,7 @@ const {
 } = require('../../subprocessTermination');
 const { classifyClientSyncDetailCode } = require('../../clientHealth');
 const { withCursorLifecycle } = require('./lifecycle');
+const { writePrivateJsonAtomic } = require('../../credentialStore');
 const { cursorDesktopStateCandidates } = require('./desktopState');
 
 const MAX_SYNC_EXIT_CODE = 2 ** 31 - 1;
@@ -164,16 +165,6 @@ function readCredentialsStore({ home = os.homedir() } = {}) {
   return parsed;
 }
 
-function writeCredentialsStoreAtomic(file, store) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmpPath = file + '.tmp';
-  fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2));
-  fs.renameSync(tmpPath, file);
-  if (process.platform !== 'win32') {
-    try { fs.chmodSync(file, 0o600); } catch (_) { /* best-effort */ }
-  }
-}
-
 /**
  * @param {string} id
  * @returns {{id: string, sessionToken: string, userId: string | null, label: string | null, createdAt: string | null, expiresAt: string | null} | null}
@@ -314,11 +305,12 @@ function runTokscaleSubcommand(args, {
   });
 }
 
-/** @param {unknown} token @param {{label?: string, home?: string, activate?: boolean, signal?: AbortSignal}} [options] */
+/** @param {unknown} token @param {{label?: string, home?: string, activate?: boolean, keepWorkingSession?: boolean, signal?: AbortSignal}} [options] */
 async function runCursorLogin(token, {
   label = '',
   home = os.homedir(),
   activate = true,
+  keepWorkingSession = false,
   signal
 } = {}) {
   token = normalizeCursorSessionToken(token);
@@ -350,6 +342,12 @@ async function runCursorLogin(token, {
     }
 
     const existing = store.accounts[accountId];
+    // An unused desktop app keeps its expired token. Decide here, at commit, so
+    // a sign-in or renewal that was queued first is not replaced by it.
+    const now = Date.now();
+    const expiresAt = cursorSessionClaims(token)?.expiresAt;
+    if (keepWorkingSession && expiresAt && expiresAt <= now
+      && Number(cursorSessionClaims(existing?.sessionToken)?.expiresAt) > now) return accountId;
     const activeIsValid = Boolean(normalizeAccount(
       store.activeAccountId,
       store.accounts[store.activeAccountId]
@@ -367,7 +365,7 @@ async function runCursorLogin(token, {
     if (activate || !activeIsValid) store.activeAccountId = accountId;
     if (!store.version) store.version = 1;
 
-    writeCredentialsStoreAtomic(file, store);
+    writePrivateJsonAtomic(file, store);
     return accountId;
   }, { signal });
 }
@@ -380,7 +378,7 @@ function replaceCursorSession(accountId, previousToken, accessToken, { home = os
     const account = store?.accounts?.[accountId];
     if (!account || account.sessionToken !== previousToken) return false;
     account.sessionToken = normalizeCursorSessionToken(accessToken);
-    writeCredentialsStoreAtomic(credentialsPath(home), store);
+    writePrivateJsonAtomic(credentialsPath(home), store);
     return true;
   });
 }
@@ -454,21 +452,12 @@ async function runCursorDiscover(options = {}) {
     error.code = 'CURSOR_DESKTOP_TOKEN_INVALID';
     throw error;
   }
-  const accounts = listAccounts(options);
-  const saved = accounts.find(account => account.sessionToken === sessionToken);
+  const saved = listAccounts(options).find(account => account.sessionToken === sessionToken);
   if (saved) return { discovered: true, accountId: saved.id };
-  // An unused desktop app keeps its expired token. Do not let it replace a
-  // browser sign-in for the same account that still works.
-  const now = Date.now();
-  const expiresAt = cursorSessionClaims(sessionToken)?.expiresAt;
-  if (expiresAt && expiresAt <= now) {
-    const usable = accounts.find(account => account.id === deriveAccountId(sessionToken)
-      && Number(cursorSessionClaims(account.sessionToken)?.expiresAt) > now);
-    if (usable) return { discovered: true, accountId: usable.id };
-  }
   const accountId = await (options.runLogin || runCursorLogin)(sessionToken, {
     home: options.home,
     activate: false,
+    keepWorkingSession: true,
     signal: options.signal
   });
   return { discovered: true, accountId };

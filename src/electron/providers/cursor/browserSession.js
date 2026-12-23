@@ -55,7 +55,15 @@ async function runCursorBrowserLogin({ fetch, openExternal, signal, timeoutMs = 
     challenge: crypto.createHash('sha256').update(verifier).digest('base64url'),
     uuid, mode: 'login', redirectTarget: 'cli'
   }).toString();
-  try { await openExternal(loginUrl.toString()); } catch { throw loginError('BROWSER_UNAVAILABLE'); }
+  // Windows can keep this pending while it asks which app opens links.
+  /** @type {() => void} */
+  let stop = () => {};
+  const stopped = new Promise(resolve => { stop = () => resolve(undefined); });
+  active.addEventListener('abort', stop, { once: true });
+  try { await Promise.race([openExternal(loginUrl.toString()), stopped]); }
+  catch { throw loginError('BROWSER_UNAVAILABLE'); }
+  finally { active.removeEventListener('abort', stop); }
+  throwIfStopped();
 
   const pollUrl = `${POLL_URL}?${new URLSearchParams({ uuid, verifier })}`;
   let failures = 0;

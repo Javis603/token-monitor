@@ -780,3 +780,27 @@ test('replaceCursorSession updates only the session renewal started from', async
     assert.deepEqual(read(), { sessionToken: `${accountId}%3A%3A${jwt}`, label: 'work' });
   } finally { cleanup(); }
 });
+
+test('a renewal queued before desktop discovery is not replaced by the expired desktop token', async t => {
+  const { replaceCursorSession } = require('../../src/shared/providers/cursor/auth');
+  const { withCursorLifecycle } = require('../../src/shared/providers/cursor/lifecycle');
+  const accountId = 'user_01QUEUED';
+  const jwt = (offset, id) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}`, exp: Math.floor(Date.now() / 1000) + offset, id })).toString('base64url')}.signature`;
+  const saved = `${accountId}%3A%3A${jwt(-10, 'saved')}`;
+  const { home, credPath, cleanup } = withTempHome({
+    version: 1, activeAccountId: accountId, accounts: { [accountId]: { sessionToken: saved, userId: accountId } }
+  });
+  t.after(cleanup);
+  const dbPath = path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  fs.writeFileSync(dbPath, 'fixture');
+  const gate = Promise.withResolvers();
+  const busy = withCursorLifecycle(() => gate.promise);
+  const renewed = jwt(3600, 'renewed');
+  const renewal = replaceCursorSession(accountId, saved, renewed, { home });
+  const discovery = runCursorDiscover({ home, platform: 'linux', sqlite: sqliteReturning(jwt(-60, 'desktop')) });
+  gate.resolve();
+  await Promise.all([busy, renewal, discovery]);
+  assert.equal(JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts[accountId].sessionToken, `${accountId}%3A%3A${renewed}`);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
+});

@@ -54,7 +54,8 @@ test('browser sign-in reports fixed codes without exposing the poll URL', async 
     ['LOGIN_FAILED', { fetch: fetchWith(() => reply(200, { accessToken: 'opaque' })), openExternal: open }],
     ['NETWORK', { fetch: fetchWith(url => { throw new Error(url.toString()); }), openExternal: open }],
     ['TIMEOUT', { fetch: pending, openExternal: open, timeoutMs: 30 }],
-    ['CANCELLED', { fetch: pending, openExternal: () => { cancelled.abort(); }, signal: cancelled.signal }]
+    ['CANCELLED', { fetch: pending, openExternal: () => { cancelled.abort(); }, signal: cancelled.signal }],
+    ['TIMEOUT', { fetch: pending, openExternal: () => new Promise(() => {}), timeoutMs: 30 }]
   ];
   for (const [code, options] of cases) {
     await assert.rejects(runCursorBrowserLogin({ pollIntervalMs: 1, .../** @type {any} */ (options) }),
@@ -86,18 +87,19 @@ test('renewal accepts only a longer session for the same user', async () => {
   }
 });
 
-/** @param {{accounts?: {id: string, sessionToken: string}[], manual?: string[], desktopToken?: string, browserSession?: object, probe?: object}} options */
-function service({ accounts = [], manual = [], desktopToken = '', browserSession = {}, probe }) {
+/** @param {{accounts?: {id: string, sessionToken: string}[], manual?: string[], desktopToken?: string, browserSession?: object, probe?: object, logout?: () => Promise<void>}} options */
+function service({ accounts = [], manual = [], desktopToken = '', browserSession = {}, probe, logout }) {
   /** @type {string[]} */
   const events = [];
   const owner = createCursorAccountService({
     getCursorDisabledAccountIds: () => [], getCursorManualAccountIds: () => manual,
     setCursorDisabledAccountIds() {}, setCursorManualAccountIds: ids => { manual = ids; },
     saveSettings() {}, reconfigureLimits() {}, queueLimitInvalidation: () => events.push('limits'), refreshUsage: () => { events.push('usage'); },
-    keychain: /** @type {any} */ ({ enabled: () => false, available: false }),
+    keychain: /** @type {any} */ ({ enabled: () => false, available: false, disable() {} }),
     browserSession: /** @type {any} */ ({ isCursorSessionRenewalDue, ...browserSession }),
     auth: /** @type {any} */ ({ ...cursorAuth, listAccounts: () => accounts,
       readCursorDesktopAccessToken: () => desktopToken, readCursorDesktopSignIn: () => ({ state: 'unknown' }),
+      runCursorLogout: logout,
       runCursorLogin: async (/** @type {string} */ sessionToken) => { accounts.push({ id: 'user_01A', sessionToken }); return 'user_01A'; },
       replaceCursorSession: async (/** @type {string} */ id, /** @type {string} */ previous, /** @type {string} */ next) => {
         const account = accounts.find(row => row.id === id && row.sessionToken === previous);
@@ -147,13 +149,32 @@ test('session renewal covers only due accounts Token Monitor owns and backs off 
     accounts, manual: ['user_01A', 'user_01B'], desktopToken: jwt({ user: 'user_01B', issued: NOW - 59 * DAY, expires: NOW + DAY }),
     browserSession: { renewCursorSession: async (/** @type {string} */ token) => { renewed.push(token); return result; } }
   });
-  await h.owner.renewSessions(NOW);
-  await h.owner.renewSessions(NOW + HOUR);
+  await h.owner.renewSessions(() => NOW);
+  await h.owner.renewSessions(() => NOW + HOUR);
   assert.deepEqual(renewed, [expiring('user_01A')], 'desktop-owned sessions stay untouched and a failure backs off');
   result = { status: 'renewed', accessToken: jwt() };
-  await h.owner.renewSessions(NOW + 7 * HOUR);
+  await h.owner.renewSessions(() => NOW + 7 * HOUR);
   assert.equal(accounts[0].sessionToken, stored(jwt()));
   assert.deepEqual(h.events, [], 'a renewal before expiry needs no refresh');
-  await h.owner.renewSessions(NOW + 8 * HOUR);
+  await h.owner.renewSessions(() => NOW + 8 * HOUR);
   assert.equal(renewed.length, 2);
+});
+
+test('a session that expires while it is being renewed refreshes quota and usage', async () => {
+  let now = NOW;
+  const accounts = [{ id: 'user_01A', sessionToken: stored(jwt({ issued: NOW - 60 * DAY, expires: NOW + 1000 })) }];
+  const h = service({ accounts, manual: ['user_01A'], browserSession: { renewCursorSession: async () => {
+    now = NOW + 2000;
+    return { status: 'renewed', accessToken: jwt() };
+  } } });
+  await h.owner.renewSessions(() => now);
+  assert.deepEqual(h.events, ['limits', 'usage']);
+});
+
+test('removing an account keeps one that signs in during the removal', async () => {
+  const accounts = [{ id: 'user_01B', sessionToken: stored(jwt({ user: 'user_01B' })) }];
+  const h = service({ accounts, manual: ['user_01B'], browserSession: { runCursorBrowserLogin: async () => jwt() },
+    logout: async () => { assert.equal((await h.owner.loginBrowser()).ok, true); accounts.shift(); } });
+  assert.equal((await h.owner.logout('user_01B')).ok, true);
+  assert.deepEqual(h.manual(), ['user_01A']);
 });

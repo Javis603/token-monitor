@@ -745,6 +745,9 @@ test('Cursor browser sign-in shows progress, cancels from the shared shell, and 
   assert.equal(signIn.disabled, true);
   assert.equal(status.classList.contains('hidden'), false);
   assert.equal(details.classList.contains('hidden'), true);
+  await h.render();
+  const cancel = h.document.root.querySelectorAll('button').find(button => button.dataset.i18n === 'settings.common.cancel');
+  assert.equal(cancel.disabled, false, 'a pending sign-in stays cancellable');
   await h.document.root.querySelectorAll('button').find(button => button.dataset.i18n === 'settings.common.cancel').click();
   assert.deepEqual(calls, ['login', 'cancel']);
   finish({ ok: false, errorCode: 'CANCELLED' });

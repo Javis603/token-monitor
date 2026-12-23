@@ -204,7 +204,8 @@ function createCursorAccountService(deps) {
    * Renew the sessions Token Monitor owns before they expire. The desktop app
    * renews its own token, including one shared with a saved account.
    */
-  async function renewSessions(now = Date.now()) {
+  async function renewSessions(clock = Date.now) {
+    const now = clock();
     const manual = new Set(normalizeCursorAccountIds(getCursorManualAccountIds()));
     const accounts = auth.listAccounts().filter(account => manual.has(account.id));
     const current = new Set(accounts.map(account => account.sessionToken));
@@ -226,7 +227,8 @@ function createCursorAccountService(deps) {
       }
       if (!await auth.replaceCursorSession(id, sessionToken, result.accessToken)) continue;
       cursorStatusCache = { value: null, at: 0 };
-      if (expiresAt <= now) {
+      // The session may have expired while the request was running.
+      if (expiresAt <= clock()) {
         void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
         refreshUsage();
       }
@@ -279,7 +281,8 @@ function createCursorAccountService(deps) {
         const disabled = normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds())
           .filter((id) => id !== removeId);
         setCursorDisabledAccountIds(disabled);
-        setCursorManualAccountIds([...manual].filter((id) => id !== removeId));
+        // Another account may have signed in while Tokscale removed this one.
+        setCursorManualAccountIds(normalizeCursorAccountIds(getCursorManualAccountIds()).filter((id) => id !== removeId));
         saveSettings({ throwOnError: true });
         reconfigureLimits();
         cursorStatusCache = { value: null, at: 0 };
