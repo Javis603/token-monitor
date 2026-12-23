@@ -63,7 +63,7 @@ for (const [id, fixture] of Object.entries(fixtures)) {
   });
 }
 test('slot dispatch distinguishes generic slots from provider-owned account lifecycles', () => {
-  const special = ['alibaba', 'kimi', 'stepfun', 'mistral', 'muse', 'volcengine'];
+  const special = ['alibaba', 'kimi', 'stepfun', 'longcat', 'mistral', 'muse', 'volcengine'];
   for (const id of special) assert.equal(limitProviderEntry(id).accountSlots, true, id);
   for (const id of ['claude', 'antigravity', 'minimax', 'workbuddy']) {
     const entry = limitProviderEntry(id);
