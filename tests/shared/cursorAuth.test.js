@@ -738,17 +738,19 @@ test('aborting desktop import also stops its Keychain helper', { skip: process.p
   }
 });
 
-test('runCursorDiscover keeps a working session that outlasts the desktop token for the same account', async () => {
+test('runCursorDiscover keeps a working session unless the desktop token for the same account is newer', async () => {
   const accountId = 'user_01DESKTOP';
-  const jwt = (exp, id) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}`, exp, id })).toString('base64url')}.signature`;
+  const jwt = ([time, exp], id) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}`, time: String(time), exp, id })).toString('base64url')}.signature`;
   const seconds = Math.floor(Date.now() / 1000);
-  for (const [savedExp, desktopExp, kept] of [
-    [seconds + 3600, seconds - 60, true],
-    [seconds - 3600, seconds - 60, false],
-    [seconds + 3600, seconds + 60, true],
-    [seconds + 60, seconds + 3600, false]
+  for (const [savedTimes, desktopTimes, kept] of [
+    // [issued, expires] of the saved session, then of the desktop token.
+    [[seconds - 100, seconds + 3600], [seconds - 200, seconds - 60], true],
+    [[seconds - 7200, seconds - 3600], [seconds - 200, seconds - 60], false],
+    [[seconds - 100, seconds + 3600], [seconds - 200, seconds + 60], true],
+    [[seconds - 200, seconds + 3600], [seconds - 100, seconds + 60], false],
+    [[seconds - 200, seconds + 3600], [seconds - 100, seconds - 60], true]
   ]) {
-    const saved = `${accountId}%3A%3A${jwt(savedExp, 'saved')}`;
+    const saved = `${accountId}%3A%3A${jwt(savedTimes, 'saved')}`;
     const { home, credPath, cleanup } = withTempHome({
       version: 1, activeAccountId: accountId, accounts: { [accountId]: { sessionToken: saved, userId: accountId } }
     });
@@ -756,7 +758,7 @@ test('runCursorDiscover keeps a working session that outlasts the desktop token 
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     fs.writeFileSync(dbPath, 'fixture');
     try {
-      const desktop = jwt(desktopExp, 'desktop');
+      const desktop = jwt(desktopTimes, 'desktop');
       const result = await runCursorDiscover({ home, platform: 'linux', sqlite: sqliteReturning(desktop) });
       assert.equal(result.accountId, accountId);
       assert.equal(JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts[accountId].sessionToken,

@@ -350,10 +350,13 @@ async function runCursorLogin(token, {
 
     const existing = store.accounts[accountId];
     // An unused desktop app keeps its old token. Decide here, at commit, so a
-    // longer sign-in or renewal that was queued first is not replaced by it.
-    const expiresAt = cursorSessionClaims(token)?.expiresAt;
-    const savedExpiresAt = Number(cursorSessionClaims(existing?.sessionToken)?.expiresAt);
-    if (keepWorkingSession && expiresAt && savedExpiresAt > Math.max(expiresAt, Date.now())) return accountId;
+    // sign-in or renewal that was queued first is not replaced by it. A newer
+    // desktop sign-in still wins, as the saved session may have been revoked.
+    const incoming = cursorSessionClaims(token);
+    const saved = cursorSessionClaims(existing?.sessionToken);
+    const now = Date.now();
+    if (keepWorkingSession && Number(saved?.expiresAt) > now
+      && (Number(incoming?.expiresAt ?? Infinity) <= now || Number(saved?.issuedAt) > Number(incoming?.issuedAt ?? Infinity))) return accountId;
     const activeIsValid = Boolean(normalizeAccount(
       store.activeAccountId,
       store.accounts[store.activeAccountId]
