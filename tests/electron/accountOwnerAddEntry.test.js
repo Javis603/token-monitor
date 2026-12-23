@@ -586,19 +586,17 @@ test('Codex settings switch the chosen workspace and preserve the active account
   assert.equal(h.nodes.codexAccountSwitchError.classList.contains('hidden'), true);
 });
 
-test('Cursor shows the cookie hint instead of automatic detection only while storage is encrypted', async () => {
+test('Cursor shows the encrypted-storage hint instead of the desktop fallback only while storage is encrypted', async () => {
   let discoveryNotice = 'encrypted-storage';
   const h = harness('cursor', { status: async () => ({ accounts: [], discoveryNotice }) });
   h.owner.setup();
   await flush();
-  const { cursorDiscoveryNotice: hint, cursorAccountsNote: automatic, cursorCookieMissing: fallback } = h.nodes;
+  const { cursorDiscoveryNotice: hint, cursorCookieMissing: fallback } = h.nodes;
   assert.equal(hint.classList.contains('hidden'), false);
-  assert.equal(automatic.classList.contains('hidden'), true);
   assert.equal(fallback.classList.contains('hidden'), true);
   discoveryNotice = '';
   await h.owner.refreshCursorStatus({ force: true });
   assert.equal(hint.classList.contains('hidden'), true);
-  assert.equal(automatic.classList.contains('hidden'), false);
   assert.equal(fallback.classList.contains('hidden'), false);
 });
 
@@ -623,7 +621,6 @@ test('Cursor shows Keychain opt-in only for macOS and a cookie hint elsewhere', 
     await input.listeners.change({ target: input });
     assert.equal(input.checked, value);
     assert.equal(h.nodes.cursorCookieMissing.classList.contains('hidden'), true);
-    assert.equal(h.nodes.cursorAccountsNote.classList.contains('hidden'), true);
     assert.equal(input.disabled, false);
   }
   assert.deepEqual(changes, [true, false]);
@@ -721,4 +718,43 @@ test('Cursor refreshes the switch after a worker-triggered denial without redisc
   assert.deepEqual(requests.at(-1), { force: true, discover: false });
   assert.equal(input.checked, false);
   assert.equal(input.disabled, false);
+});
+
+test('Cursor browser sign-in shows progress, cancels from the shared shell, and keeps the cookie path', async () => {
+  let finish;
+  const calls = [];
+  const h = harness('cursor', {
+    loginBrowser: () => { calls.push('login'); return new Promise(resolve => { finish = resolve; }); },
+    cancelBrowserLogin: async () => { calls.push('cancel'); return { ok: true }; }
+  });
+  await h.render();
+  h.owner.setup();
+  await flush();
+  const { cursorBrowserLoginButton: signIn, cursorBrowserLoginStatus: status, cursorCookieToggle: cookie,
+    cursorCookieDetails: details, cursorManualSubmit: save, cursorManualDetails: panel } = h.nodes;
+  assert.equal(details.classList.contains('hidden'), true);
+  await cookie.click();
+  assert.equal(details.classList.contains('hidden'), false);
+  assert.equal(save.classList.contains('hidden'), false);
+
+  await h.add().click();
+  signIn.click();
+  assert.equal(signIn.disabled, true);
+  assert.equal(status.classList.contains('hidden'), false);
+  assert.equal(details.classList.contains('hidden'), true);
+  await h.render();
+  const cancel = h.document.root.querySelectorAll('button').find(button => button.dataset.i18n === 'settings.common.cancel');
+  assert.equal(cancel.disabled, false, 'a pending sign-in stays cancellable');
+  await h.document.root.querySelectorAll('button').find(button => button.dataset.i18n === 'settings.common.cancel').click();
+  assert.deepEqual(calls, ['login', 'cancel']);
+  finish({ ok: false, errorCode: 'CANCELLED' });
+  await flush();
+  assert.equal(signIn.disabled, false);
+
+  await h.add().click();
+  signIn.click();
+  finish({ ok: true, status: { accounts: [{ id: 'fresh', accountKey: 'fresh' }] } });
+  await flush();
+  assert.equal(h.owner.state.cursorAccount.status.accounts[0].id, 'fresh');
+  assert.equal(panel.classList.contains('hidden'), true);
 });

@@ -12,6 +12,7 @@ const {
 } = require('../../subprocessTermination');
 const { classifyClientSyncDetailCode } = require('../../clientHealth');
 const { withCursorLifecycle } = require('./lifecycle');
+const { writePrivateJsonAtomic } = require('../../credentialStore');
 const { cursorDesktopStateCandidates } = require('./desktopState');
 
 const MAX_SYNC_EXIT_CODE = 2 ** 31 - 1;
@@ -116,6 +117,24 @@ function userIdFromAccessToken(token) {
   }
 }
 
+/**
+ * Decoded, unverified claims of a stored session or bare access token.
+ * Cursor puts the issue time in `time` as a string of seconds.
+ * @param {unknown} token
+ */
+function cursorSessionClaims(token) {
+  if (typeof token !== 'string') return null;
+  const accessToken = token.split(/::|%3A%3A/i).pop() || '';
+  const userId = userIdFromAccessToken(accessToken);
+  if (!userId) return null;
+  const payload = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString('utf8'));
+  const toMs = (/** @type {unknown} */ seconds) => Number(seconds) > 0 ? Number(seconds) * 1000 : null;
+  return {
+    accessToken, userId, type: typeof payload.type === 'string' ? payload.type : '',
+    issuedAt: toMs(payload.iat ?? payload.time), expiresAt: toMs(payload.exp)
+  };
+}
+
 function normalizeCursorSessionToken(input) {
   let token = String(input || '').trim();
   if (!token || token.length > 16 * 1024) return '';
@@ -146,14 +165,11 @@ function readCredentialsStore({ home = os.homedir() } = {}) {
   return parsed;
 }
 
-function writeCredentialsStoreAtomic(file, store) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmpPath = file + '.tmp';
-  fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2));
-  fs.renameSync(tmpPath, file);
-  if (process.platform !== 'win32') {
-    try { fs.chmodSync(file, 0o600); } catch (_) { /* best-effort */ }
-  }
+// Some filesystems reject the directory sync that follows the rename. The new
+// store is already in place then, so callers must treat it as saved.
+function writeCredentialsStore(file, store) {
+  try { writePrivateJsonAtomic(file, store); }
+  catch (error) { if (error?.atomicWriteCommitted !== true) throw error; }
 }
 
 /**
@@ -296,10 +312,12 @@ function runTokscaleSubcommand(args, {
   });
 }
 
+/** @param {unknown} token @param {{label?: string, home?: string, activate?: boolean, keepWorkingSession?: boolean, signal?: AbortSignal}} [options] */
 async function runCursorLogin(token, {
   label = '',
   home = os.homedir(),
   activate = true,
+  keepWorkingSession = false,
   signal
 } = {}) {
   token = normalizeCursorSessionToken(token);
@@ -331,6 +349,14 @@ async function runCursorLogin(token, {
     }
 
     const existing = store.accounts[accountId];
+    // An unused desktop app keeps its old token. Decide here, at commit, so a
+    // sign-in or renewal that was queued first is not replaced by it. A newer
+    // desktop sign-in still wins, as the saved session may have been revoked.
+    const incoming = cursorSessionClaims(token);
+    const saved = cursorSessionClaims(existing?.sessionToken);
+    const now = Date.now();
+    if (keepWorkingSession && Number(saved?.expiresAt) > now
+      && (Number(incoming?.expiresAt ?? Infinity) <= now || Number(saved?.issuedAt) > Number(incoming?.issuedAt ?? Infinity))) return accountId;
     const activeIsValid = Boolean(normalizeAccount(
       store.activeAccountId,
       store.accounts[store.activeAccountId]
@@ -348,9 +374,22 @@ async function runCursorLogin(token, {
     if (activate || !activeIsValid) store.activeAccountId = accountId;
     if (!store.version) store.version = 1;
 
-    writeCredentialsStoreAtomic(file, store);
+    writeCredentialsStore(file, store);
     return accountId;
   }, { signal });
+}
+
+// Renewal happens outside the lifecycle lane. Replace only the token it started
+// from, so a login, logout or desktop import that landed meanwhile wins.
+function replaceCursorSession(accountId, previousToken, accessToken, { home = os.homedir() } = {}) {
+  return withCursorLifecycle(() => {
+    const store = readCredentialsStore({ home });
+    const account = store?.accounts?.[accountId];
+    if (!account || account.sessionToken !== previousToken) return false;
+    account.sessionToken = normalizeCursorSessionToken(accessToken);
+    writeCredentialsStore(credentialsPath(home), store);
+    return true;
+  });
 }
 
 // The Cursor desktop sign-in, for deciding which desktop-detected accounts are
@@ -427,6 +466,7 @@ async function runCursorDiscover(options = {}) {
   const accountId = await (options.runLogin || runCursorLogin)(sessionToken, {
     home: options.home,
     activate: false,
+    keepWorkingSession: true,
     signal: options.signal
   });
   return { discovered: true, accountId };
@@ -524,6 +564,7 @@ module.exports = {
   CURSOR_BACKGROUND_SYNC_TIMEOUT_MS,
   canonicalCursorUserId,
   credentialsPath,
+  cursorSessionClaims,
   cursorDesktopStateCandidates,
   isEncryptedCursorDesktopToken,
   keychainConsent,
@@ -535,6 +576,7 @@ module.exports = {
   readActiveAccount,
   readCursorDesktopAccessToken,
   readCursorDesktopSignIn,
+  replaceCursorSession,
   runCursorDiscover,
   runCursorLogin,
   runCursorLogout,

@@ -747,6 +747,7 @@ let cursorAccountsOwner;
 function cursorAccountService() {
   return cursorAccountsOwner ||= createCursorAccountService({
     fetch: electronLimitsFetch(),
+    openExternal: (url) => shell.openExternal(url),
     getCursorDisabledAccountIds: () => settings?.cursorDisabledAccountIds,
     getCursorManualAccountIds: () => settings?.cursorManualAccountIds,
     setCursorDisabledAccountIds: value => { settings.cursorDisabledAccountIds = value; },
@@ -7619,6 +7620,7 @@ app.whenReady().then(() => {
     }
   });
   void hydrateCodexManagedWorkspaceLabels();
+  cursorAccountService().startSessionRenewal();
   if (settings.discordRpcEnabled) startDiscordRpc();
   rateCache = readRateCache();
   applyEffectiveRates();                 // use cache/defaults immediately, avoid first-paint gap
@@ -9000,6 +9002,7 @@ app.on('before-quit', () => {
   limitsHistoryStore = null;
   cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
+  void cursorAccountsOwner?.cancelBrowserLogin();
   resetMacWidgetReloadThrottle();
   if (rateRefreshTimer) clearInterval(rateRefreshTimer);
   if (appUpdateBackgroundTimer) clearInterval(appUpdateBackgroundTimer);

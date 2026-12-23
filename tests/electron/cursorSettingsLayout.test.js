@@ -226,8 +226,6 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.match(details, /id="cursorAccountList" class="managed-account-list"/);
   assert.match(details, /<div id="cursorManualPanel" class="opencode-add-form">/);
   assert.match(details, /<div id="cursorManualDetails" class="opencode-add-details accordion-animated-container hidden">/);
-  assert.doesNotMatch(details.split('id="cursorManualDetails"')[0], /settings\.cursor\.accountsNote/);
-  assert.match(details, /id="cursorManualDetails"[^>]*>\s*<div[^>]*>\s*<p[^>]*data-i18n="settings\.cursor\.accountsNote"/);
   assert.match(details, /data-i18n="settings\.cursor\.addManual">Add account<\/span>/);
   assert.match(details, /using “Open Cursor dashboard”, then sign in/);
   assert.match(details, /<code>cursor\.com<\/code>/);
