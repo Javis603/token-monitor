@@ -14479,6 +14479,9 @@ function renderLimitProviderCheckboxesNow() {
     if (usageItems.length) optionsInner?.append(limitProviderUsageItemsList(id, usageItems, reusableSettingInputs));
     const settingsList = settings ? limitProviderSettingsList(id, settings, reusableSettingInputs) : null;
     if (settingsList) optionsInner.append(settingsList);
+    // An account owner's own switch sits with the provider's other settings, not
+    // inside its account list. Its listeners live on the node, so it is moved.
+    moveLimitProviderLiveNode(optionsInner, document.querySelector(`[data-live-provider-settings="${id}"]`));
     if (pluginModule) {
       const authorSettings = pluginLimitSettings?.node(pluginModule);
       if (authorSettings?.isConnected) moveLimitProviderLiveNode(optionsInner, authorSettings);

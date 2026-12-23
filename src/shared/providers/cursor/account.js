@@ -27,6 +27,7 @@ module.exports = /** @satisfies {import('../../limits/accounts').AccountDeclarat
   id: 'cursor',
   sources: [
     { id: 'desktop', kind: 'desktop', relation: 'complement', products: ['cursor'], labelKey: 'settings.limits.sources.desktop', descriptionKey: 'settings.cursor.sources.desktopDescription' },
+    { id: 'oauth', kind: 'oauth', relation: 'complement', products: ['cursor'], labelKey: 'settings.limits.sources.oauth', descriptionKey: 'settings.limits.sources.oauthDescription' },
     { id: 'manual', kind: 'web', relation: 'complement', products: ['cursor'], labelKey: 'settings.limits.sources.web', descriptionKey: 'settings.limits.sources.webDescription' }
   ],
   fetch: 'fetchCursorLimits',

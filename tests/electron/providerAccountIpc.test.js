@@ -63,7 +63,7 @@ test('account commands connect the preload to the matching lazy owner without fo
   assert.equal(requests.length, 0);
   const cases = {
     cursor: {
-      isKeychainEnabled: [], setKeychainEnabled: [true], loginManual: ['token'], setAccountEnabled: ['id', false], logout: ['id'], status: [{ discover: true }]
+      isKeychainEnabled: [], setKeychainEnabled: [true], loginManual: ['token'], loginBrowser: [], cancelBrowserLogin: [], setAccountEnabled: ['id', false], logout: ['id'], status: [{ discover: true }]
     },
     opencode: {
       saveCookie: ['cookie'], logout: [], status: [], getProfiles: [],
