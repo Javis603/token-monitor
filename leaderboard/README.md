@@ -19,6 +19,36 @@ Tests are in `tests/leaderboard/` and `tests/electron/leaderboard*.test.js` and 
 
 `npm run update:prices` refreshes `src/prices.json` from LiteLLM's public list. After a deploy the five-minute job re-prices existing accounts a few at a time.
 
+## Deploy
+
+Once, from a computer signed in with `npx wrangler login`:
+
+1. `npx wrangler d1 create token-monitor-leaderboard`, then put the printed id in `wrangler.toml` as `database_id`. The id is not a secret.
+2. `npx wrangler d1 migrations apply LEADERBOARD --remote` and `npx wrangler deploy`. The second prints the service address.
+3. Create a GitHub OAuth App at <https://github.com/settings/applications/new>. The callback is `<service address>/auth/callback`; it needs no permissions.
+4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SESSION_SECRET` and `ADMIN_TOKEN`. Use `openssl rand -hex 32` for the last two.
+5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
+
+After that, run the **Deploy leaderboard** workflow from the Actions tab. It tests, migrates, deploys and checks that the service answers. Migrations run before the new code, so they must keep the running version working. `npx wrangler rollback` returns to the previous version but does not undo a migration.
+
+The website shows the ranking once the repository itself, not only that environment, has the variable `TOKEN_MONITOR_LEADERBOARD_URL` and the Pages workflow runs again. Leave it unset during a private trial.
+
+### Private trial
+
+Testers run a build that contains the leaderboard with the address in its environment, for example `open --env TOKEN_MONITOR_LEADERBOARD_URL=<address> -a "Token Monitor"` on macOS, or `setx TOKEN_MONITOR_LEADERBOARD_URL <address>` and a restart on Windows. Everyone else sees nothing. Anyone who knows the address can still read the ranking and sign in, so do not post it.
+
+## Review
+
+The checks in `src/review.js` hold back accounts with unusual usage. With `LEADERBOARD_URL` and `LEADERBOARD_ADMIN_TOKEN` set:
+
+```bash
+npm run review                      # who is waiting, and why
+npm run review -- <login>           # latest and flagged days
+npm run review -- <login> approve   # or hide
+```
+
+Approving clears the reasons seen so far. A new unusual day can hold the account again.
+
 ## API
 
 | Route | Caller | Purpose |
@@ -32,7 +62,7 @@ Tests are in `tests/leaderboard/` and `tests/electron/leaderboard*.test.js` and 
 | `GET /v1/people/:login`, `GET /v1/people?logins=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Model names with a public price. The App replaces every other name before it uploads |
-| `GET /v1/admin/review`, `POST /v1/admin/accounts/:id` | Maintainer, `ADMIN_TOKEN` | Review queue; `approve` or `hide` |
+| `GET /v1/admin/review`, `GET /v1/admin/accounts/:login`, `POST /v1/admin/accounts/:id` | Maintainer, `ADMIN_TOKEN` | Review queue, one account's days, `approve` or `hide` |
 
 An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 

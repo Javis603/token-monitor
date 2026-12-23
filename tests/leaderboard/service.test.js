@@ -230,6 +230,10 @@ test('suspicious usage waits for review, and approval brings it back', async (t)
   assert.equal((await service.call('GET', '/v1/admin/review', { key: 'wrong' })).status, 401);
   const queue = await service.call('GET', '/v1/admin/review', { key: 'admin' });
   assert.deepEqual(queue.body.rows.map(row => row.login), ['ann']);
+  assert.equal((await service.call('GET', '/v1/admin/accounts/ann', { key })).status, 401);
+  const detail = (await service.call('GET', '/v1/admin/accounts/Ann', { key: 'admin' })).body;
+  assert.deepEqual([detail.id, detail.status, detail.devices, detail.days.length], [1, 'review', 1, 1]);
+  assert.deepEqual([detail.days[0].flagged, detail.days[0].tokens, detail.days[0].output], [true, 600e9, 60e9]);
   await service.call('POST', '/v1/admin/accounts/1', { key: 'admin', body: { action: 'approve' } });
   assert.equal((await board(service)).people, 1);
   service.advance(900);
