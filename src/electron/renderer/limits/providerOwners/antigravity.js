@@ -144,7 +144,7 @@ function refreshReadings() {
       accounts.push(row);
       continue;
     }
-    // When both sign-ins are saved, Remove targets the same source as Add.
+    // In CLI only, Remove never reaches the linked OAuth account behind a shared row.
     if (row.source === 'saved-cli' && isCliOnly()) {
       accounts[index] = row;
       continue;
@@ -153,6 +153,7 @@ function refreshReadings() {
     const active = row.id === cli.activeId || row.source === 'local-cli';
     accounts[index] = {
       ...saved, cliId: row.id, savedCli: row.source === 'saved-cli',
+      ...(isCliOnly() && { removable: false }),
       ...(active && reading && { source: 'local-cli', enabled: true, managedEnabled: saved.enabled !== false,
         accountKeyAliases: row.accountKeyAliases, hideStatus: row.hideStatus })
     };
@@ -185,6 +186,7 @@ async function startAntigravityLogin() {
       cliMissing: 'settings.antigravity.cliMissing',
       cliAccountCapacity: 'settings.antigravity.cliAccountCapacity',
       cliStoreUnavailable: 'settings.antigravity.cliStoreUnavailable',
+      cliLoginChanged: 'settings.antigravity.cliLoginChanged',
       OAUTH_CLIENT_NOT_FOUND: 'settings.antigravity.oauthClientMissing',
       TIMEOUT: 'settings.antigravity.loginTimeout',
       STATE_MISMATCH: 'settings.antigravity.loginStateMismatch',

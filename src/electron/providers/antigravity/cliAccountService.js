@@ -142,8 +142,12 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
           const live = await loginStore.read().catch(() => null);
           if (controller.signal.aborted) throw credentialError('cancelled');
           const accounts = readAccounts();
+          const current = parseCliCredential(live?.contents);
+          // Signing in again renews the active login too. Otherwise the next
+          // switch would save the old login over the new one.
+          if (live && current?.email === credential.email && live.contents !== credential.contents) await loginStore.replace(live, credential.contents);
           save(accounts, credential);
-          return stateFor(accounts, parseCliCredential(live?.contents));
+          return stateFor(accounts, current);
         });
       } catch (error) {
         const code = /** @type {NodeJS.ErrnoException} */ (error).code;

@@ -7,7 +7,7 @@ const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 const antigravityOAuth = require('./oauth');
 const { readAntigravityCliQuota } = require('./cliQuota');
 const { cliDeviceKey } = require('./cliDeviceKey');
-const { normalizeAntigravityQuotaSource } = require('./quotaSource');
+const { antigravityReadsCli, normalizeAntigravityQuotaSource } = require('./quotaSource');
 const antigravityProbe = require('./probe');
 const { quotaGroupFromLabel } = require('./corePolicy');
 const {
@@ -189,7 +189,7 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
 
   if (quotaSource === 'cli' && scope) return [];
 
-  if (quotaSource === 'cli' || (quotaSource === 'auto' && accounts.length === 0 && !scope)) {
+  if (!scope && antigravityReadsCli(quotaSource, accounts)) {
     const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
     let cliStatus = 'notConfigured';
     try {

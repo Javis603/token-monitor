@@ -677,13 +677,16 @@ test('Claude CLI fallback defaults on and toggling it reconfigures only Claude l
 });
 
 test('Antigravity source selection defaults to CLI and refreshes only Antigravity limits', () => {
-  const { normalizeAntigravityQuotaSource } = require('../../src/shared/providers/antigravity/quotaSource');
+  const { antigravityReadsCli, normalizeAntigravityQuotaSource } = require('../../src/shared/providers/antigravity/quotaSource');
   for (const unset of [undefined, null, 'invalid', 'cli']) {
     assert.equal(normalizeAntigravityQuotaSource(unset), 'cli');
   }
   assert.equal(normalizeAntigravityQuotaSource('auto'), 'auto');
   assert.equal(normalizeAntigravityQuotaSource('oauth'), 'oauth');
   assert.equal(limitsConfigFromSettings({}).antigravityQuotaSource, 'cli');
+  const linked = [{ enabled: false }, { enabled: true }];
+  assert.deepEqual(['cli', 'auto', 'oauth'].map(mode => [antigravityReadsCli(mode, linked), antigravityReadsCli(mode, linked.slice(0, 1))]),
+    [[true, true], [false, true], [false, false]]);
   for (const mode of ['auto', 'cli', 'oauth']) {
     const settings = { antigravityQuotaSource: mode };
     assert.equal(limitsConfigFromSettings(settings).antigravityQuotaSource, mode);

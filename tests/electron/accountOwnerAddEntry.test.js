@@ -353,6 +353,9 @@ test('Antigravity shows the live CLI once and keeps controls on the matching sav
   readings[0] = { ...readings[0], accountKey: saved.accountKey, accountEmail: saved.accountEmail };
   h.owner.refreshReadings();
   assert.equal(headerStatus.antigravity(h), '1/1');
+  assert.equal(action('remove').classList.contains('hidden'), true);
+  h.settings.antigravityQuotaSource = 'auto';
+  await h.render();
   await action('remove').click();
   await action('remove').click();
   assert.deepEqual(calls.at(-1), ['saved-a']);

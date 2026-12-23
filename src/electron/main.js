@@ -320,7 +320,7 @@ const {
 } = require('./macWidget/historyStore');
 const { createMacWidgetLaunchServicesRecovery } = require('./macWidget/launchServicesRecovery');
 const { projectLimitStatsForDisplay } = require('./limits/statsPresentation');
-const { normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
+const { antigravityReadsCli, normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
 const { DEFAULT_WIDGET_KIND, requestMacWidgetReload, resetMacWidgetReloadThrottle } = require('./macWidget/reloader');
 const { WIDGET_DEMAND_MARKER, WIDGET_DEMAND_PROVISIONAL_MARKER, createMacWidgetDemandState } = require('./macWidget/demand');
 const linuxAutostart = require('./linuxAutostart');
@@ -659,6 +659,8 @@ const { createAntigravityCliAccountService } = require('./providers/antigravity/
 let antigravityAccountsOwner;
 let antigravityCliAccountsOwner;
 function antigravityCliAccountService() {
+  // Switching must not interrupt linked-account refreshes that never read the CLI.
+  const readsCli = () => antigravityReadsCli(normalizeAntigravityQuotaSource(settings?.antigravityQuotaSource), antigravityAccountsForRenderer());
   return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
     getCredentialStore: ensureCredentialStore,
     storage: require('electron').safeStorage,
@@ -667,11 +669,11 @@ function antigravityCliAccountService() {
     }),
     readEmail: () => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv }),
     onSwitching: () => {
-      if (settings?.antigravityQuotaSource === 'oauth') return;
+      if (!readsCli()) return;
       deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', source: 'cli' }, 'system-account-switch');
     },
     onSwitched: () => {
-      if (settings?.antigravityQuotaSource === 'oauth') return;
+      if (!readsCli()) return;
       void queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch').catch(() => {});
     }
   });

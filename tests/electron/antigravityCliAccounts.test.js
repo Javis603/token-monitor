@@ -221,6 +221,23 @@ test('browser login isolates the agy home, saves the new account and leaves the 
   assert.equal((await service.switchTo(result.activeId)).activeEmail, a.id_token_email);
 });
 
+test('signing in again renews the active login so leaving it cannot restore the old one', async t => {
+  let next;
+  const { service, tokenFile } = fixture(t, { login: async () => parseCliCredential(JSON.stringify(next)) });
+  writePrivateJsonAtomic(tokenFile, login('alice@example.test', 'old'));
+  next = login('alice@example.test', 'new');
+  const alice = await service.addAccount();
+  assert.equal(alice.activeId, alice.accounts[0].id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), next);
+  const renewed = next;
+  next = login('bob@example.test');
+  const bob = await service.addAccount();
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewed);
+  assert.equal((await service.switchTo(bob.accounts[1].id)).ok, true);
+  assert.equal((await service.switchTo(alice.activeId)).ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewed);
+});
+
 test('cancelling an isolated login rejects a duplicate and discards even a late success', async t => {
   let finish;
   const { service, credentialStore } = fixture(t, {

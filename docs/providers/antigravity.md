@@ -127,13 +127,13 @@ When linked-account collection is enabled, an account-scoped manual refresh fetc
 
 Open **Settings → AI Tool Limits → Antigravity** to see the current personal Google sign-in. Before any accounts are saved, Token Monitor asks the CLI for its email if `agy help login` advertises `--status`. This can require an online check. After the first save, the panel checks the CLI’s native credential store or token file when opened and when the window regains focus.
 
-In **CLI only**, choose **Add account** and complete Google sign-in in your browser. Token Monitor runs `agy login` in a temporary home with file storage forced. The CLI handles the browser callback. Token Monitor saves the new sign-in automatically and removes the temporary home. Adding an account leaves the live CLI unchanged until you choose **Switch**. In **Auto** and **Linked accounts only**, **Add account** still adds a standalone OAuth account. If both sign-ins share an email, they appear on one row. **Remove** targets the saved CLI copy in **CLI only** and the linked OAuth account in the other modes.
+In **CLI only**, choose **Add account** and complete Google sign-in in your browser. Token Monitor runs `agy login` in a temporary home with file storage forced. The CLI handles the browser callback. Token Monitor saves the new sign-in automatically and removes the temporary home. Adding another account leaves the live CLI unchanged until you choose **Switch**. Signing in again to the active account also renews the live CLI login. In **Auto** and **Linked accounts only**, **Add account** still adds a standalone OAuth account. If both sign-ins share an email, they appear on one row. **Remove** targets the saved CLI copy in **CLI only** and the linked OAuth account in the other modes. When only the linked account is saved, **CLI only** offers no **Remove** on the shared row.
 
 On CLI versions with unified sessions, the session marker selects the unified credential instead of the legacy one. A change of slot during a switch invalidates the operation.
 
 **Switch** saves the departing login, restores the selected login and checks the stored identity. Reopen running CLI sessions to use the new account. Saved sign-ins are encrypted with Electron’s system-backed safe storage in the local credential store. Removing a saved copy leaves the active CLI login intact.
 
-Switching in Token Monitor cancels outstanding quota probes before replacing the login. New CLI probes wait for the switch to finish. A fresh reading then replaces the previous CLI quota. Standalone OAuth account settings and saved sign-ins are independent of the CLI switcher.
+When the CLI supplies quota (**CLI only**, or **Auto** without enabled linked accounts), switching in Token Monitor cancels outstanding quota probes before replacing the login. New CLI probes wait for the switch to finish. A fresh reading then replaces the previous CLI quota. Otherwise switching leaves linked-account refreshes alone. Standalone OAuth account settings and saved sign-ins are independent of the CLI switcher.
 
 ### Local RPC
 
