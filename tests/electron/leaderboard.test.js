@@ -81,6 +81,7 @@ test('joining signs in through the browser and uploads exactly what the preview 
   ] });
   const preview = await app.preview();
   assert.deepEqual(preview.map(row => [row.name, row.local, row.days, row.tokens]), [['laptop name', true, 2, 1200], ['desktop name', false, 1, 300]]);
+  assert.deepEqual(preview.map(row => row.today.tokens), [200, 300], 'what counts when past usage is left out');
   const status = await app.join();
   assert.deepEqual([status.phase, status.login, store.page.status], ['joined', 'ann', 200]);
   assert.match(store.key, /^[a-f0-9]{64}$/);

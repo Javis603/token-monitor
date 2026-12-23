@@ -281,13 +281,12 @@ function createLeaderboardService(options) {
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
       const names = await modelNames();
-      const month = localDate(now()).slice(0, 7);
+      const today = localDate(now());
       return (await devices()).map(({ source, local, name, days }) => {
         const built = days.map(day => buildDay(day, model => names.has(model))).filter(day => Object.keys(day.tools).length);
         const latest = built.at(-1);
         // The App's own figures. The board prices the same tokens from the public list.
         const cost = (/** @type {any} */ day) => Object.values(day?.perClient || {}).reduce((sum, row) => sum + (Number(/** @type {any} */ (row).cost) || 0), 0);
-        const inMonth = built.filter(day => day.date.startsWith(month));
         /** @type {Record<string, number>} */
         const modelCosts = Object.create(null);
         for (const [model, row] of Object.entries(days.find(day => day.date === latest?.date)?.perModel || {})) {
@@ -298,8 +297,8 @@ function createLeaderboardService(options) {
           source, local, name, included: local || !member?.excluded.includes(source),
           days: built.length, firstDate: built[0]?.date || '',
           tokens: built.reduce((sum, day) => sum + dayTokens(day), 0),
-          month: { tokens: inMonth.reduce((sum, day) => sum + dayTokens(day), 0),
-            cost: days.filter(day => String(day.date).startsWith(month)).reduce((sum, day) => sum + cost(day), 0) },
+          cost: days.reduce((sum, day) => sum + cost(day), 0),
+          today: { tokens: dayTokens(built.find(day => day.date === today) || { tools: {} }), cost: cost(days.find(day => day.date === today)) },
           latest: latest ? { date: latest.date, exact: latest,
             tools: Object.entries(latest.tools).map(([tool, row]) => ({ name: tool, tokens: row[0], cost: row[6] / 1e6 })),
             models: Object.entries(latest.models).map(([model, row]) => ({ name: names.get(model) || model, tokens: row[0], cost: modelCosts[model] || 0 })) } : null

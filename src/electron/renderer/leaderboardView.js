@@ -24,8 +24,8 @@
   /**
    * @typedef {{ name: string, tokens: number, cost: number }} Share
    * @typedef {{
-   *   source: string, local: boolean, name: string, included: boolean, days: number, firstDate: string, tokens: number,
-   *   month: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
+   *   source: string, local: boolean, name: string, included: boolean, days: number, firstDate: string, tokens: number, cost: number,
+   *   today: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
    * }} Device
    */
 
@@ -626,6 +626,7 @@
       input.setAttribute('role', 'switch');
       input.checked = checked;
       input.disabled = busy;
+      input.dataset.focus = key;
       input.addEventListener('change', () => change(input.checked));
       return h('label', 'leaderboard-option', h('span', '', t(`leaderboard.${key}`), h('small', '', t(`leaderboard.${key}Note`))), input);
     }
@@ -673,13 +674,16 @@
     /** The devices, with a switch for each one this computer only relays. @param {boolean} plain */
     function deviceRows(plain) {
       return (devices || []).map(device => {
-        const text = h('span', '', device.name, h('small', '', t('leaderboard.deviceDays', { days: device.days, tokens: formatTokens(device.tokens) })));
+        const text = h('span', '', device.name, h('small', '', plain && !choices.includePast
+          ? `${t('trayComposer.period.today')} · ${formatTokens(device.today.tokens)}`
+          : t('leaderboard.deviceDays', { days: device.days, tokens: formatTokens(device.tokens) })));
         if (device.local) return h('div', 'leaderboard-option', text, h('small', '', t('leaderboard.thisDevice')));
         const input = document.createElement('input');
         input.type = 'checkbox';
         input.className = 'tm-ui-checkbox settings-switch';
         input.setAttribute('role', 'switch');
         input.checked = device.included;
+        input.dataset.focus = device.source;
         input.addEventListener('change', () => {
           device.included = input.checked;
           if (plain) paint();
@@ -724,8 +728,9 @@
           button('leaderboard-retry', t('leaderboard.cancel'), () => void api.leaderboard('cancelJoin'))));
         return;
       }
+      // The same days as the devices below, so the figures add up.
       const counted = (devices || []).filter(device => device.included);
-      const sum = (/** @type {'tokens' | 'cost'} */ field) => counted.reduce((total, device) => total + device.month[field], 0);
+      const sum = (/** @type {'tokens' | 'cost'} */ field) => counted.reduce((total, device) => total + (choices.includePast ? device : device.today)[field], 0);
       const join = button('leaderboard-primary', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join'), () => void run(async () => {
         if (!devices?.length) await loadDevices();
         if (!devices?.length) return;
@@ -733,11 +738,11 @@
       }), h('span', 'about-settings-github-mark'), t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join'));
       join.disabled = busy;
       els.panel.replaceChildren(head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', t('periodRange.month'))),
+        h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', t(choices.includePast ? 'leaderboard.allTime' : 'trayComposer.period.today'))),
           h('span', 'leaderboard-figures', h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—'))),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
         ...(devices && devices.length > 1 ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : []),
-        toggle('includePast', choices.includePast, checked => { choices.includePast = checked; }), join);
+        toggle('includePast', choices.includePast, checked => { choices.includePast = checked; paint(); }), join);
     }
 
     function paintManage() {
