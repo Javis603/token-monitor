@@ -1682,17 +1682,19 @@ test('Notch renders Codex numeric and unlimited credits and hides them when unch
   assert.deepEqual(f.all('notch-limit-number').map(node => node.textContent), ['80']);
 });
 
-test('Notch shows Token Pass amount even without its monthly denominator', async t => {
+test('Notch shows Token Pass percentages with a denominator and amounts without one', async t => {
   const f = panelFixture(t);
   const { fetchVercelLimits } = require('../../src/shared/providers/vercel/limits');
-  const row = await fetchVercelLimits({ vercelApiKey: 'fixture' }, {
+  const row = async window => fetchVercelLimits({ vercelApiKey: 'fixture' }, {
     env: {}, fetch: async () => Response.json({ balance: '95.50', token_pass: {
-      remaining: '12.34', window: { used: '1.25', limit: '4' }
+      remaining: '12.34', window
     } })
   });
-  const cells = buildEdgeDockCells({ limits: { providers: [row] } }, { items: [{ type: 'limit', provider: 'vercel' }] });
-  f.panel.render({ ...payload(), cells });
-  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['69%', '$12.34']);
+  const cells = row => buildEdgeDockCells({ limits: { providers: [row] } }, { items: [{ type: 'limit', provider: 'vercel' }] });
+  f.panel.render({ ...payload(), cells: cells(await row({ used: '1.25', limit: '4' })) });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['69%', '62%']);
+  f.panel.render({ ...payload(), cells: cells(await row(null)) });
+  assert.equal(f.all('notch-fuel-value')[0].textContent, '$12.34');
   f.panel.selectPage('limits');
   assert.equal(f.find('notch-limit-detail').textContent, '$12.34');
   assert.equal(f.find('notch-limit-money').textContent, '$95.50');

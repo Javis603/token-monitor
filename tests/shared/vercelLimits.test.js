@@ -20,7 +20,19 @@ test('keeps wallet, monthly allowance and five-hour cap separate, scoped to the 
     ['5-hour', 0.79, 79], ['Token Pass', 3.6, 72], ['Gateway Credits', 7.25, null]]);
   assert.equal(a.windows[2].showMeter, false);
 });
-test('absent grant is amount-only; explicit zero is exhausted, not unknown', async () => {
+test('standard monthly allowance derives from the five-hour cap when the explicit grant is absent', async () => {
+  for (const [pass, expected] of [
+    [{ remaining: '12.34', window: { used: '1.25', limit: '4' } }, [20, 61.7]],
+    [{ remaining: '0.45', window: { used: '0', limit: '0.09' } }, [0.45, 100]],
+    [{ remaining: '3.6', granted: '6', window: { used: '0.21', limit: '1' } }, [6, 60]],
+    [{ remaining: '3.6', granted: '3', window: { used: '0.21', limit: '1' } }, [null, null]]
+  ]) {
+    const row = await get({ balance: '7.25', token_pass: pass });
+    const monthly = row.windows.find(w => w.label === 'Token Pass');
+    assert.deepEqual([monthly.limit, monthly.remainingPercent], expected);
+  }
+});
+test('absent grant and five-hour cap stay amount-only; explicit zero is exhausted, not unknown', async () => {
   const row = await get({ balance: 10, token_pass: { remaining: '0' } });
   assert.deepEqual([row.windows[0].remaining, row.windows[0].remainingPercent, row.windows[0].showMeter], [0, null, false]);
 });

@@ -27,12 +27,15 @@ function parseWindows(body) {
   if (pass !== null) {
     const remaining = numberOrNull(pass?.remaining);
     if (remaining === null || remaining < 0) throw errorWithStatus('unavailable', 'Unreadable Token Pass');
-    const granted = numberOrNull(pass.granted);
-    const metered = granted !== null && granted > 0 && remaining <= granted;
+    const used = numberOrNull(pass.window?.used), limit = numberOrNull(pass.window?.limit);
+    const explicitGrant = numberOrNull(pass.granted);
+    // Standard’s five-hour cap is 20% of its prorated monthly grant; trim roundoff at full allowance.
+    const granted = explicitGrant !== null && explicitGrant > 0 ? explicitGrant
+      : limit !== null && limit > 0 ? Number((limit * 5).toPrecision(15)) : null;
+    const metered = granted !== null && Number.isFinite(granted) && granted > 0 && remaining <= granted;
     windows.push({ kind: 'billing', limitId: 'vercel-token-pass', label: 'Token Pass', remaining, currency: 'USD',
       ...(metered ? { used: granted - remaining, limit: granted } : { showMeter: false }),
       resetsAt: toIso(pass.resets_at) });
-    const used = numberOrNull(pass.window?.used), limit = numberOrNull(pass.window?.limit);
     if (used !== null && used >= 0 && limit !== null && limit > 0) {
       windows.push({ kind: 'session', limitId: 'vercel-token-pass-5h', label: '5-hour', windowMinutes: 300,
         used, limit, remaining: Math.max(0, limit - used), currency: 'USD', resetsAt: toIso(pass.window.resets_at) });
