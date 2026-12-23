@@ -27,6 +27,11 @@ const MAX_METADATA_LINE_BYTES = 64 * 1024;
 // `MAX_METADATA_LINE_BYTES`, which used to drop the boundary riding the same pass.
 const LONG_LINE_HEAD_BYTES = 64 * 1024;
 const LONG_LINE_TAIL_BYTES = 8 * 1024;
+const LARGE_TRANSCRIPT_BYTES = 2 * 1024 * 1024;
+const TAIL_SCAN_BUDGETS = [1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024];
+const BUF_CUSTOM_TITLE = Buffer.from('custom-title');
+const BUF_AI_TITLE = Buffer.from('ai-title');
+const TITLE_MARKER_OVERLAP_BYTES = BUF_CUSTOM_TITLE.length;
 const titleCache = new Map();
 // Provenance of the winning title in the shared catalog-title ledger.
 const DESKTOP_TITLE_SOURCE = 'claude-desktop';
@@ -266,6 +271,7 @@ function applyReasoningEffort(state, entry) {
   const stopReason = entry.message?.stop_reason;
   if (!hasConfiguration && !(typeof stopReason === 'string' && stopReason)) return;
   state.reasoningEffort = normalizeReasoningEffort(entry.perTurnEffort ?? entry.effort);
+  if (state._tailTrack) state._tailTrack.effortResolved = true;
 }
 
 function assistantMetadataFromTail(tail) {
@@ -283,16 +289,49 @@ function assistantMetadataFromTail(tail) {
   return null;
 }
 
+function observePromptCacheTransition(state, prevMessage, prevObservation, isCompaction) {
+  const track = state._tailTrack;
+  if (!track) return;
+  const nextMessage = state.promptCacheState.previousMessage;
+  const nextObservation = state.promptCacheState.observation;
+  if (isCompaction && nextObservation === null && nextMessage === '') {
+    track.promptCacheResolved = true;
+    return;
+  }
+  if (nextObservation !== prevObservation || nextMessage !== prevMessage) {
+    if (nextMessage === '') {
+      track.promptCacheResolved = true;
+    } else if (track.seenPromptCacheMessage && track.seenPromptCacheMessage !== nextMessage) {
+      track.promptCacheResolved = true;
+    } else if (!track.seenPromptCacheMessage) {
+      track.seenPromptCacheMessage = nextMessage;
+    }
+  }
+}
+
 function applyMetadataLine(state, line) {
   if (!line.length) return;
   try {
     const entry = JSON.parse(line.toString('utf8'));
+    const track = state._tailTrack;
+    const prevCacheMsg = track ? state.promptCacheState.previousMessage : '';
+    const prevCacheObs = track ? state.promptCacheState.observation : undefined;
     applyPromptCacheEntry(state.promptCacheState, entry, 'claude');
+    if (track) {
+      observePromptCacheTransition(
+        state,
+        prevCacheMsg,
+        prevCacheObs,
+        entry?.subtype === 'compact_boundary' || entry?.isCompactSummary === true
+      );
+    }
     // A caveat covers only the next message record: the command it introduces.
     const localCommand = state.localCommandCaveat === true;
+    const hadCaveatBoundary = track ? track.seenCaveatBoundary : false;
     if (entry?.type === 'user' || entry?.type === 'assistant') {
       state.localCommandCaveat = entry.isMeta === true && typeof entry.message?.content === 'string'
         && LOCAL_COMMAND_CAVEAT.test(entry.message.content);
+      if (track) track.seenCaveatBoundary = true;
     }
     if (entry?.type === 'custom-title') {
       const candidate = cleanTitle(entry.customTitle);
@@ -334,7 +373,10 @@ function applyMetadataLine(state, line) {
       // latch, and the session would read as finished while the new turn is
       // still being generated. The next assistant record restores the reading.
       state.userSinceStop = true;
-      if (entry.type === 'user' && entry.isSidechain !== true) state.reasoningEffort = null;
+      if (entry.type === 'user' && entry.isSidechain !== true) {
+        state.reasoningEffort = null;
+        if (track && hadCaveatBoundary) track.effortResolved = true;
+      }
     }
   } catch (_) { /* skip partial or unrelated lines */ }
 }
@@ -344,8 +386,8 @@ function consumeMetadataBytes(state, chunk) {
     ? Buffer.concat([state.trailing, chunk])
     : chunk;
   let lineStart = 0;
-  for (let index = 0; index < bytes.length; index += 1) {
-    if (bytes[index] !== 0x0a) continue;
+  let newline;
+  while ((newline = bytes.indexOf(0x0a, lineStart)) !== -1) {
     if (state.droppingLongLine) {
       // The bytes between the last cut and this newline belong to the record
       // that is ending, so they are folded into the tail before it is read.
@@ -353,15 +395,15 @@ function consumeMetadataBytes(state, chunk) {
       // with the field that matters: a 300 KiB assistant record puts its
       // `stop_reason` in the next read chunk, so the previous reading
       // survived and the row kept a turn state the transcript had replaced.
-      keepLongLineTail(state, bytes.subarray(lineStart, index));
+      keepLongLineTail(state, bytes.subarray(lineStart, newline));
       applyLongLineFragments(state, true);
       state.droppingLongLine = false;
     } else {
-      let lineEnd = index;
+      let lineEnd = newline;
       if (lineEnd > lineStart && bytes[lineEnd - 1] === 0x0d) lineEnd -= 1;
       applyMetadataLine(state, bytes.subarray(lineStart, lineEnd));
     }
-    lineStart = index + 1;
+    lineStart = newline + 1;
   }
 
   const remainder = bytes.subarray(lineStart);
@@ -445,6 +487,10 @@ function emptyIndex() {
 // ones the next newline will close, so only the newest window is worth keeping.
 function keepLongLineTail(state, remainder) {
   if (!remainder.length) return;
+  if (remainder.length >= LONG_LINE_TAIL_BYTES) {
+    state.longLineTail = Buffer.from(remainder.subarray(remainder.length - LONG_LINE_TAIL_BYTES));
+    return;
+  }
   const previous = state.longLineTail || Buffer.alloc(0);
   const combined = previous.length > 0 ? Buffer.concat([previous, remainder]) : remainder;
   state.longLineTail = combined.length > LONG_LINE_TAIL_BYTES
@@ -480,9 +526,14 @@ function applyLongLineFragments(state, lineTerminated = false) {
   state.longLineHead = Buffer.alloc(0);
   state.longLineTail = Buffer.alloc(0);
   const kind = oversizedRecordKind(head, tail);
+  const track = state._tailTrack;
+  const hadCaveatBoundary = track ? track.seenCaveatBoundary : false;
   // A caveat is never this large, but like any message record this consumes one.
   const localCommand = state.localCommandCaveat === true;
-  if (kind) state.localCommandCaveat = false;
+  if (kind) {
+    state.localCommandCaveat = false;
+    if (track) track.seenCaveatBoundary = true;
+  }
   if (kind === 'assistant') {
     // Effort only uses terminated JSONL records on this bounded path. Keep
     // prior effort at EOF rather than scanning discarded content for closure.
@@ -524,12 +575,15 @@ function applyLongLineFragments(state, lineTerminated = false) {
       const timestamp = /"timestamp"\s*:\s*"([^"]+)"/.exec(tail)?.[1]
         || /"timestamp"\s*:\s*"([^"]+)"/.exec(head)?.[1];
       const id = /"id"\s*:\s*"([^"]+)"/.exec(head)?.[1];
+      const prevCacheMsg = track ? state.promptCacheState.previousMessage : '';
+      const prevCacheObs = track ? state.promptCacheState.observation : undefined;
       applyPromptCacheEntry(state.promptCacheState, {
         timestamp, type: 'assistant',
         isSidechain: /"isSidechain"\s*:\s*true/.test(fragments),
         isApiErrorMessage: /"isApiErrorMessage"\s*:\s*true/.test(fragments),
         message: { id, usage: contextUsage.usage }
       }, 'claude');
+      if (track) observePromptCacheTransition(state, prevCacheMsg, prevCacheObs, false);
     }
     // stop_reason is the last occurrence, and it trails the assistant text.
     const matches = [...tail.matchAll(/"stop_reason"\s*:\s*"([^"]*)"/g)];
@@ -554,6 +608,7 @@ function applyLongLineFragments(state, lineTerminated = false) {
     clearContextUsage(state);
     state.promptCacheState.observation = null;
     state.promptCacheState.previousMessage = '';
+    if (track) track.promptCacheResolved = true;
     return;
   }
   if (localCommand) return;
@@ -572,15 +627,155 @@ function applyLongLineFragments(state, lineTerminated = false) {
   if (asString) {
     if (asString[1].trim().length > 0 && !LOCAL_COMMAND_OUTPUT.test(asString[1])) {
       state.userSinceStop = true;
-      if (lineTerminated && !/"isSidechain"\s*:\s*true/.test(flags)) state.reasoningEffort = null;
+      if (lineTerminated && !/"isSidechain"\s*:\s*true/.test(flags)) {
+        state.reasoningEffort = null;
+        if (track && hadCaveatBoundary) track.effortResolved = true;
+      }
     }
     return;
   }
   if (/"type"\s*:\s*"tool_result"/.test(after.slice(0, 400))) return;
   if (/"type"\s*:\s*"(text|image)"/.test(after.slice(0, 400))) {
     state.userSinceStop = true;
-    if (lineTerminated && !/"isSidechain"\s*:\s*true/.test(flags)) state.reasoningEffort = null;
+    if (lineTerminated && !/"isSidechain"\s*:\s*true/.test(flags)) {
+      state.reasoningEffort = null;
+      if (track && hadCaveatBoundary) track.effortResolved = true;
+    }
   }
+}
+
+function findFirstNewline(fd, start, limit, fsApi) {
+  let position = start;
+  while (position < limit) {
+    const chunkLength = Math.min(TITLE_READ_CHUNK_BYTES, limit - position);
+    const bytesRead = fsApi.readSync(fd, TITLE_READ_BUFFER, 0, chunkLength, position);
+    if (bytesRead <= 0) return -1;
+    const nl = TITLE_READ_BUFFER.subarray(0, bytesRead).indexOf(0x0a);
+    if (nl !== -1) return position + nl;
+    position += bytesRead;
+  }
+  return -1;
+}
+
+function readTitleLineAround(fd, matchOffset, endOffset, fsApi) {
+  const winStart = Math.max(0, matchOffset - MAX_METADATA_LINE_BYTES - 1);
+  const winEnd = Math.min(endOffset, matchOffset + MAX_METADATA_LINE_BYTES + 1);
+  const length = winEnd - winStart;
+  if (length <= 0) return { entry: null, lineStart: matchOffset };
+  const buf = Buffer.allocUnsafe(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const count = fsApi.readSync(fd, buf, totalRead, length - totalRead, winStart + totalRead);
+    if (count <= 0) break;
+    totalRead += count;
+  }
+  const view = buf.subarray(0, totalRead);
+  const relMatch = matchOffset - winStart;
+  if (relMatch >= view.length) return { entry: null, lineStart: matchOffset };
+  const prevNl = relMatch > 0 ? view.lastIndexOf(0x0a, relMatch - 1) : -1;
+  if (prevNl === -1 && winStart > 0) {
+    // No newline within MAX_METADATA_LINE_BYTES before match: oversized line.
+    return { entry: null, lineStart: winStart };
+  }
+  const relStart = prevNl === -1 ? 0 : prevNl + 1;
+  const nextNl = view.indexOf(0x0a, relMatch);
+  if (nextNl === -1 && winEnd < endOffset) {
+    return { entry: null, lineStart: winStart + relStart };
+  }
+  let relEnd = nextNl === -1 ? view.length : nextNl;
+  if (relEnd > relStart && view[relEnd - 1] === 0x0d) relEnd -= 1;
+  if (relEnd - relStart > MAX_METADATA_LINE_BYTES) {
+    return { entry: null, lineStart: winStart + relStart };
+  }
+  try {
+    return {
+      entry: JSON.parse(view.subarray(relStart, relEnd).toString('utf8')),
+      lineStart: winStart + relStart
+    };
+  } catch (_) {
+    return { entry: null, lineStart: winStart + relStart };
+  }
+}
+
+function scanMarkerInChunk(fd, view, chunkStart, endOffset, marker, expectedType, fieldName, fsApi) {
+  let searchFrom = view.length - 1;
+  while (searchFrom >= 0) {
+    const idx = view.lastIndexOf(marker, searchFrom);
+    if (idx === -1) return '';
+    const matchOffset = chunkStart + idx;
+    const { entry, lineStart } = readTitleLineAround(fd, matchOffset, endOffset, fsApi);
+    if (entry?.type === expectedType) {
+      const candidate = cleanTitle(entry[fieldName]);
+      if (candidate) return candidate;
+    }
+    searchFrom = lineStart - chunkStart - 1;
+  }
+  return '';
+}
+
+function scanTitlesBackward(fd, endOffset, state, fsApi) {
+  if (endOffset <= 0 || state.customTitle) return;
+  const step = TITLE_READ_CHUNK_BYTES - TITLE_MARKER_OVERLAP_BYTES;
+  let chunkEnd = endOffset;
+  while (chunkEnd > 0 && !state.customTitle) {
+    const chunkStart = Math.max(0, chunkEnd - step);
+    const readEnd = Math.min(endOffset, chunkEnd + TITLE_MARKER_OVERLAP_BYTES);
+    const readLen = readEnd - chunkStart;
+    const bytesRead = fsApi.readSync(fd, TITLE_READ_BUFFER, 0, readLen, chunkStart);
+    if (bytesRead <= 0) break;
+    const view = TITLE_READ_BUFFER.subarray(0, bytesRead);
+    const custom = scanMarkerInChunk(fd, view, chunkStart, endOffset, BUF_CUSTOM_TITLE, 'custom-title', 'customTitle', fsApi);
+    if (custom) {
+      state.customTitle = custom;
+      return;
+    }
+    if (!state.aiTitle) {
+      const ai = scanMarkerInChunk(fd, view, chunkStart, endOffset, BUF_AI_TITLE, 'ai-title', 'aiTitle', fsApi);
+      if (ai) state.aiTitle = ai;
+    }
+    chunkEnd = chunkStart;
+  }
+}
+
+function tailStateIsComplete(state) {
+  const track = state._tailTrack;
+  return Boolean(
+    track
+    && state.stopReason !== ''
+    && Object.hasOwn(state, 'latestModel')
+    && state.contextObserved === true
+    && track.effortResolved === true
+    && track.promptCacheResolved === true
+  );
+}
+
+// On cold reads of multi-megabyte transcripts, every live field (turn state,
+// model, effort, context, prompt-cache) is determined by the recent tail once
+// each field has been proven independent of earlier lines; only `custom-title`
+// / `ai-title` can live earlier and are located via backward Buffer.lastIndexOf
+// without JSON-parsing hundreds of megabytes of unrelated records.
+function scanLargeCold(fd, fileSize, fsApi) {
+  for (const budget of TAIL_SCAN_BUDGETS) {
+    if (budget >= fileSize) return null;
+    const rawStart = fileSize - budget;
+    const newlineAt = findFirstNewline(fd, rawStart, fileSize, fsApi);
+    if (newlineAt < 0 || newlineAt + 1 >= fileSize) continue;
+    const alignedStart = newlineAt + 1;
+    const state = emptyIndex();
+    state._tailTrack = {
+      seenCaveatBoundary: false,
+      effortResolved: false,
+      promptCacheResolved: false,
+      seenPromptCacheMessage: ''
+    };
+    scanRange(fd, alignedStart, fileSize - alignedStart, state, fsApi);
+    if (tailStateIsComplete(state)) {
+      delete state._tailTrack;
+      scanTitlesBackward(fd, alignedStart, state, fsApi);
+      return state;
+    }
+  }
+  return null;
 }
 
 function readSessionTitle(filePath, deps = {}) {
@@ -628,10 +823,14 @@ function readSessionTitle(filePath, deps = {}) {
     const start = appendOnly ? cached.size : 0;
 
     fd = fsApi.openSync(file, 'r');
-    scanRange(fd, start, stat.size - start, index, fsApi);
-    const title = index.customTitle || index.aiTitle;
+    const resolved = (!appendOnly && stat.size > LARGE_TRANSCRIPT_BYTES)
+      ? scanLargeCold(fd, stat.size, fsApi)
+      : null;
+    const finalIndex = resolved || index;
+    if (!resolved) scanRange(fd, start, stat.size - start, finalIndex, fsApi);
+    const title = finalIndex.customTitle || finalIndex.aiTitle;
     cache.set(file, {
-      ...index,
+      ...finalIndex,
       identity,
       size: stat.size,
       mtimeMs: stat.mtimeMs,

@@ -2075,3 +2075,95 @@ test('Claude metadata and detail select the same extra-root transcript in a batc
   assert.equal(titles.get(id).title, path.basename(path.dirname(detailFile)));
   assert.equal(titles.has('missing-id'), false);
 });
+
+test('large cold Claude transcripts resolve metadata from the tail and backward title scan', (t) => {
+  const { readSessionPromptCache, readSessionTurnEnded } = require('../../src/shared/providers/claude/sessionMetadata');
+  const noiseLine = JSON.stringify({ type: 'progress', payload: 'p'.repeat(16 * 1024) });
+  const padBlock = `${Array.from({ length: 160 }, () => noiseLine).join('\n')}\n`; // ~2.6 MiB
+  const assistant = (id, ts, stopReason, model, effort, inputTokens) => JSON.stringify({
+    type: 'assistant',
+    timestamp: ts,
+    effort,
+    message: {
+      id,
+      model,
+      stop_reason: stopReason,
+      usage: {
+        input_tokens: inputTokens,
+        cache_creation_input_tokens: 1000,
+        cache_read_input_tokens: 5000,
+        cache_creation: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 }
+      }
+    }
+  });
+
+  // 1) custom-title in the tail skips scanning the 2.6 MiB prefix completely.
+  const tailCustom = fixture([]);
+  t.after(() => fs.rmSync(tailCustom.dir, { recursive: true, force: true }));
+  fs.writeFileSync(tailCustom.file, [
+    JSON.stringify({ type: 'custom-title', customTitle: 'Earlier title' }),
+    padBlock.trimEnd(),
+    assistant('msg_1', '2026-07-01T10:00:00.000Z', 'tool_use', 'claude-sonnet-4-5', 'medium', 1000),
+    JSON.stringify({ type: 'custom-title', customTitle: 'Newest tail title' }),
+    assistant('msg_2', '2026-07-01T10:01:00.000Z', 'end_turn', 'claude-opus-5', 'high', 2500)
+  ].join('\n') + '\n');
+  let bytesRead = 0;
+  const measuredFs = {
+    ...fs,
+    readSync(...args) {
+      const count = fs.readSync(...args);
+      bytesRead += count;
+      return count;
+    }
+  };
+  const cache1 = new Map();
+  assert.equal(readSessionTitle(tailCustom.file, { cache: cache1, fs: measuredFs }), 'Newest tail title');
+  assert.ok(bytesRead < fs.statSync(tailCustom.file).size * 0.6, `expected tail-only read, read ${bytesRead} bytes`);
+  assert.equal(readSessionTurnEnded(tailCustom.file, { cache: cache1 }), true);
+  assert.deepEqual(readSessionContext(tailCustom.file, { cache: cache1 }), { contextTokens: 8500, contextWindow: 1_000_000 });
+  assert.deepEqual(readSessionPromptCache(tailCustom.file, { cache: cache1 }), { observedAt: '2026-07-01T10:01:00.000Z', ttlSeconds: 300 });
+  assert.equal(cache1.get(tailCustom.file).latestModel, 'claude-opus-5');
+  assert.equal(cache1.get(tailCustom.file).reasoningEffort, 'high');
+
+  // Append-only resume after a large cold scan reads only appended bytes.
+  const followUp = `${JSON.stringify({ type: 'user', message: { content: 'continue' } })}\n`;
+  fs.appendFileSync(tailCustom.file, followUp);
+  bytesRead = 0;
+  assert.equal(readSessionTurnEnded(tailCustom.file, { cache: cache1, fs: measuredFs }), false);
+  assert.equal(bytesRead, Buffer.byteLength(followUp));
+
+  // 2) custom-title in the prefix still overrides a newer ai-title in the tail,
+  // even when custom-title straddles a TITLE_READ_CHUNK_BYTES boundary.
+  const prefixCustom = fixture([]);
+  t.after(() => fs.rmSync(prefixCustom.dir, { recursive: true, force: true }));
+  const customLine = `${JSON.stringify({ type: 'custom-title', customTitle: 'Prefix custom wins' })}\n`;
+  const boundaryPad = 'a'.repeat(Math.max(0, TITLE_READ_CHUNK_BYTES - 60));
+  fs.writeFileSync(prefixCustom.file, [
+    JSON.stringify({ type: 'progress', pad: boundaryPad }),
+    customLine.trimEnd(),
+    JSON.stringify({ type: 'progress', note: 'mentions custom-title in unrelated text' }),
+    padBlock.trimEnd(),
+    JSON.stringify({ type: 'ai-title', aiTitle: 'Tail AI title' }),
+    assistant('msg_a', '2026-07-01T11:00:00.000Z', 'tool_use', 'claude-opus-5', 'low', 100),
+    assistant('msg_b', '2026-07-01T11:01:00.000Z', 'end_turn', 'claude-opus-5', 'medium', 200)
+  ].join('\n') + '\n');
+  const cache2 = new Map();
+  assert.equal(readSessionTitle(prefixCustom.file, { cache: cache2 }), 'Prefix custom wins');
+  assert.equal(cache2.get(prefixCustom.file).aiTitle, 'Tail AI title');
+  assert.equal(cache2.get(prefixCustom.file).reasoningEffort, 'medium');
+
+  // 3) When the tail has no assistant evidence (e.g. >1 MiB of trailing noise),
+  // widening/fallback still recovers earlier metadata accurately.
+  const fallback = fixture([]);
+  t.after(() => fs.rmSync(fallback.dir, { recursive: true, force: true }));
+  fs.writeFileSync(fallback.file, [
+    JSON.stringify({ type: 'ai-title', aiTitle: 'Early AI title' }),
+    assistant('msg_old', '2026-07-01T09:00:00.000Z', 'end_turn', 'claude-sonnet-4-5', 'high', 500),
+    padBlock.trimEnd()
+  ].join('\n') + '\n');
+  const cache3 = new Map();
+  assert.equal(readSessionTitle(fallback.file, { cache: cache3 }), 'Early AI title');
+  assert.equal(readSessionTurnEnded(fallback.file, { cache: cache3 }), true);
+  assert.equal(cache3.get(fallback.file).latestModel, 'claude-sonnet-4-5');
+  assert.equal(cache3.get(fallback.file).reasoningEffort, 'high');
+});
