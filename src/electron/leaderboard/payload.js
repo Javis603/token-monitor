@@ -2,6 +2,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { CLIENT_IDS } = require('../../shared/clientCatalog');
 const { resolveModelKey } = require('../../shared/leaderboardModel');
 
 // Turns the History the App already keeps for each device into the numbers the
@@ -9,6 +10,7 @@ const { resolveModelKey } = require('../../shared/leaderboardModel');
 // day holds counts per tool and model, and a device is only a hash.
 
 const OTHER = 'other';
+const TOOLS = new Set(CLIENT_IDS);
 // Keeps one request inside the service's CPU allowance (leaderboard/README.md).
 const MAX_DAYS_PER_UPLOAD = 120;
 
@@ -52,7 +54,7 @@ function buildDay(day, isListed) {
   for (const [tool, value] of Object.entries(day.perClient || {})) {
     const row = parts(value);
     const messages = count(/** @type {any} */ (value).messages);
-    if (row[0] || messages) add(tools, tool, [...row, messages, count(/** @type {any} */ (value).cost * 1e6)]);
+    if (row[0] || messages) add(tools, TOOLS.has(tool) ? tool : OTHER, [...row, messages, count(/** @type {any} */ (value).cost * 1e6)]);
   }
   for (const [model, value] of Object.entries(day.perModel || {})) {
     const row = parts(value);

@@ -107,7 +107,8 @@ test('the browser page and the App promise the same things in every language', a
 test('nothing that names a device, a project or a private model is sent', async (t) => {
   const day = { ...historyDay('2026-12-23', 100, 'acme/internal-llm'), projects: { secret: 1 } };
   day.perModel['my-company/gpt-5.5'] = { tokens: 50, ...PARTS, outputTokens: 0 };
-  day.perClient.codex.tokens = 150;
+  day.perClient.codex.tokens = 100;
+  day.perClient['my-company-cli'] = { tokens: 50, cost: 1, messages: 1, ...PARTS, outputTokens: 0 };
   const { app, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', day)] });
   await app.join();
   await runTimer();
