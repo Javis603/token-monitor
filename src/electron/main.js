@@ -7657,7 +7657,10 @@ app.whenReady().then(() => {
     pageText: () => ({ title: translate(trayMenuLocale(), 'leaderboard.browserDone'), body: translate(trayMenuLocale(), 'leaderboard.browserDoneBody') }),
     localDeviceId: () => settings.deviceId,
     loadDevices: async () => (await resolveCompleteHistoryWithDevices(historyResolverOptions())).deviceHistories,
-    push: (status) => sendMainWindowEvent('leaderboard:push', status)
+    push: (status) => {
+      sendMainWindowEvent('leaderboard:push', status);
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) sendWhenRendererReady(dashboardWindow.webContents, 'leaderboard:push', status);
+    }
   });
 
   ipcMain.handle('sessionUsageArchive:clear', async () => {

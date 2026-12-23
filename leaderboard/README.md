@@ -38,7 +38,7 @@ An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `
 
 ## App side
 
-`src/electron/leaderboard/` signs in, decides when to upload and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned.
+`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned.
 
 ## Rules worth keeping
 

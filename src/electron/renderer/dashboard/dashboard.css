@@ -3711,3 +3711,54 @@ body.flat .dash-drawer {
 @media (max-width: 840px) {
   .dash-plugin-cards { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Community leaderboard: the shared page (styles.css) as a table */
+.dash-leaderboard .leaderboard-panel { flex: none; gap: var(--dash-card-gap); margin: 0; padding: 0; overflow: visible; }
+.dash-leaderboard.leaderboard-subpage > .dash-leaderboard-hero { display: none; }
+.dash-leaderboard .leaderboard-tools { position: static; padding: 0; }
+.dash-leaderboard .leaderboard-scopes { margin-left: 0; }
+.dash-leaderboard .leaderboard-rise { max-width: none; height: 62px; margin-left: 28px; }
+.dash-leaderboard .leaderboard-label .leaderboard-link { margin-left: auto; border: 0; background: transparent; font: inherit; cursor: pointer; }
+.dash-leaderboard .leaderboard-list { margin-inline: -10px; border: 0; }
+.dash-leaderboard .leaderboard-row.is-wide {
+  grid-template-columns: 30px 28px 32px minmax(150px, 1.3fr) minmax(90px, 0.8fr) minmax(170px, 1.7fr) repeat(3, minmax(74px, 0.5fr));
+  column-gap: 12px;
+  min-height: 52px;
+  padding-inline: 10px;
+  border-radius: 0;
+}
+.dash-leaderboard .leaderboard-row.is-head { min-height: 32px; border-bottom: 1px solid var(--row-divider); color: var(--muted); font-size: calc(11px * var(--ui-text-scale, 1)); }
+.dash-leaderboard .leaderboard-row.is-head:hover { background: transparent; }
+.dash-leaderboard .leaderboard-column { padding: 4px 0; color: inherit; font-size: inherit; text-align: right; }
+.dash-leaderboard .leaderboard-column:hover,
+.dash-leaderboard .leaderboard-column[aria-pressed="true"] { color: var(--text); }
+.dash-leaderboard .leaderboard-row.is-wide.is-me { position: sticky; z-index: 1; bottom: 14px; margin: 0; width: 100%; border-radius: 10px; background: rgba(var(--overlay-rgb), 0.085); }
+/* Solid while rows pass beneath: the window is transparent, so a blur leaves their text readable. */
+.dash-leaderboard .leaderboard-row.is-wide.is-me.is-stuck { background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
+.dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
+.dash-leaderboard .leaderboard-row .leaderboard-move { font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
+.dash-leaderboard .leaderboard-row .leaderboard-who { font-size: 0.6875rem; line-height: 1.4; }
+.dash-leaderboard .leaderboard-row .leaderboard-who b { font-size: 0.8125rem; }
+.dash-leaderboard .leaderboard-row .leaderboard-trend { max-width: 130px; }
+.leaderboard-figure { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; text-align: right; }
+.leaderboard-figure.is-sorted { color: var(--text); font-weight: 600; }
+.leaderboard-mix { display: flex; align-items: center; gap: 10px; padding-right: 12px; }
+.leaderboard-mix-icons { display: flex; flex: 0 0 51px; gap: 6px; }
+.leaderboard-mix-icons .row-icon { width: 13px; height: 13px; }
+.leaderboard-mix-bar { display: flex; flex: 1; gap: 2px; height: 5px; text-decoration: none; }
+.leaderboard-mix-bar i { flex: 1 1 0; min-width: 2px; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
+.leaderboard-panel > .dash-cards { grid-template-columns: repeat(8, minmax(max-content, 1fr)); }
+.leaderboard-profile { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: var(--dash-card-gap); }
+.leaderboard-profile .leaderboard-identity { padding: 0 0 13px; }
+.leaderboard-profile .leaderboard-identity > .leaderboard-link { margin-left: auto; }
+.leaderboard-profile .leaderboard-facts { padding: 13px 0 0; border: 0; }
+.leaderboard-shares { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--dash-card-gap); }
+.leaderboard-shares .leaderboard-section { margin: 0; }
+.dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
+@media (max-width: 960px) {
+  .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 30px 30px 32px minmax(130px, 1.3fr) 90px repeat(3, minmax(66px, 0.5fr)); }
+  .dash-leaderboard .leaderboard-row.is-wide > :nth-child(6) { display: none; }
+  .leaderboard-panel > .dash-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 14px; }
+  .leaderboard-panel > .dash-cards > :nth-child(4n)::after { display: none; }
+  .leaderboard-shares { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

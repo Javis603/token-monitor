@@ -52,6 +52,7 @@ const els = {
   trendsPane: document.getElementById('trendsPane'),
   activityPane: document.getElementById('activityPane'),
   subscriptionsPane: document.getElementById('subscriptionsPane'),
+  leaderboardPane: document.getElementById('leaderboardPane'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
   heroApprox: document.getElementById('dashHeroApprox'),
@@ -4637,6 +4638,23 @@ function getDashboardSubscriptions() {
   return dashboardSubscriptionsInstance;
 }
 
+let dashboardLeaderboard = null;
+function connectDashboardLeaderboard() {
+  const tabs = document.getElementById('leaderboardPeriods');
+  document.getElementById('leaderboardTab').classList.remove('hidden');
+  dashboardLeaderboard = window.TokenMonitorLeaderboardView.createLeaderboardView({
+    document, api: window.tokenMonitor, storage: localStorage, charts,
+    els: { panel: document.getElementById('leaderboardBody'), headline: document.getElementById('leaderboardHeadline'), tabs, shell: els.leaderboardPane, scroller: els.stage },
+    translate: t, getLocale: () => state.locale, formatTokens: formatCompact, formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, () => state.currency),
+    toolLabel: id => window.TokenMonitorClientCatalog.CLIENT_LABELS[id] || id, toolColor: id => charts.clientColors[id] || charts.clientColors.default,
+    hasToolIcon: id => window.TokenMonitorVendorPresentation.VENDOR_IDS.includes(id), monthLabel,
+    counters: window.TokenMonitorRowNumberMotion.create({
+      numbers: window.TokenMonitorTokenNumberAnimation, mode: () => state.settings?.tokenNumberAnimation, reducedMotion: prefersReducedMotion, format: formatExactTokens, clock: window
+    }),
+    wide: { onPaint: () => syncSegIndicator(tabs) }
+  });
+}
+
 function renderNow() {
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = rateHistory ? deviceRateTracker?.getSample?.() || null : null;
@@ -4715,9 +4733,11 @@ function renderNow() {
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
+  els.leaderboardPane?.classList.toggle('hidden', state.tab !== 'leaderboard');
+  if (state.tab !== 'leaderboard') dashboardLeaderboard?.hide();
   dashboardPlugins?.sync();
   if (els.periodSelect) {
-    const periodOff = state.tab === 'subscriptions';
+    const periodOff = state.tab === 'subscriptions' || state.tab === 'leaderboard';
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
   }
@@ -4752,12 +4772,14 @@ function renderNow() {
     renderDailyLedger({ dailyLedger }, state.stackBy, selection);
   } else if (state.tab === 'activity') {
     renderActivity(overview, cardRateSamples);
+  } else if (state.tab === 'leaderboard') {
+    dashboardLeaderboard?.show();
   }
 
   syncAllSegIndicators({ animate: !prefersReducedMotion() });
   if (lastRenderedTab !== state.tab) {
     lastRenderedTab = state.tab;
-    const targets = state.tab === 'subscriptions'
+    const targets = state.tab === 'leaderboard' ? els.leaderboardPane.children : state.tab === 'subscriptions'
       ? (els.subscriptionsPane?.querySelectorAll('.dash-subs-top > *, .dash-subs-catalog') || [])
       : state.tab === 'trends'
         ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
@@ -5373,6 +5395,7 @@ async function boot() {
   syncDashboardSettings(settings);
   populatePeriodSelect();
   populateRangeSelect();
+  if (appInfo?.leaderboardAvailable) connectDashboardLeaderboard();
   const streamSourceGeneration = statsSourceGeneration;
   try {
     const streamStatus = await window.tokenMonitor.getStreamStatus?.();
@@ -6264,7 +6287,10 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
-els.refreshBtn.addEventListener('click', () => { void manualRefresh(); });
+els.refreshBtn.addEventListener('click', () => {
+  if (state.tab === 'leaderboard') void dashboardLeaderboard?.refresh();
+  void manualRefresh();
+});
 els.minBtn.addEventListener('click', () => window.tokenMonitor.dashboard.minimize());
 els.closeBtn.addEventListener('click', () => window.tokenMonitor.dashboard.close());
 

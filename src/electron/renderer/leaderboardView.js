@@ -14,6 +14,8 @@
   // A new member is ranked by the next rebuild, so look again sooner.
   const UNRANKED_STALE_MS = 60_000;
   const HEATMAP_DAYS = 182;
+  // As far back as the service lists single days.
+  const WIDE_HEATMAP_DAYS = 369;
   const RISE = { width: 200, height: 48 };
   const FOLLOWING_KEY = 'token-monitor:leaderboard-following';
 
@@ -64,6 +66,15 @@
   }
 
   /**
+   * Board amounts sit in narrow columns, so larger ones drop the fraction.
+   * @param {any} currencyApi @param {() => string} getCurrency
+   */
+  const costFormatter = (currencyApi, getCurrency) => (/** @type {number} */ usd) => {
+    const currency = currencyApi.normalizeCurrency(getCurrency());
+    return currencyApi.formatCurrencyAmount(currencyApi.convertUsd(usd, currency), currency, usd >= 100 ? 0 : undefined);
+  };
+
+  /**
    * A smooth line through ranks, best rank on top. '' when there is nothing to connect.
    * @param {number[]} ranks @param {number} width @param {number} height
    */
@@ -84,19 +95,21 @@
   }
 
   /**
-   * The leaderboard page: the ranking, one person, joining and managing.
+   * The leaderboard page: the ranking, one person, joining and managing. `wide` is the
+   * Dashboard's version: a table instead of rows, and the period tabs inside the page.
    * @param {{
    *   document: Document, api: any, storage: Storage, charts: any,
-   *   els: { panel: HTMLElement, headline: HTMLElement, tabs: HTMLElement, shell: HTMLElement },
+   *   els: { panel: HTMLElement, headline: HTMLElement, tabs: HTMLElement, shell: HTMLElement, scroller?: HTMLElement },
    *   translate: (key: string, params?: object) => string, getLocale: () => string,
    *   counters: { animate: (el: HTMLElement, from: number, to: number) => void, cancel: (el: HTMLElement) => void },
    *   formatTokens: (value: number) => string, formatCost: (value: number) => string,
    *   toolLabel: (id: string) => string, toolColor: (id: string) => string, hasToolIcon: (id: string) => boolean,
-   *   monthLabel: (label: string) => string, onStatus?: (status: any) => void, now?: () => number
+   *   monthLabel: (label: string) => string, wide?: { onPaint: () => void }, onStatus?: (status: any) => void, now?: () => number
    * }} options
    */
   function createLeaderboardView(options) {
-    const { document, api, storage, charts, els, translate: t, getLocale, formatTokens, formatCost, onStatus = () => {}, now = Date.now } = options;
+    const { document, api, storage, charts, els, translate: t, getLocale, formatTokens, formatCost, wide, onStatus = () => {}, now = Date.now } = options;
+    const scroller = els.scroller || els.panel;
 
     /** @type {any} */
     let status = { available: false, phase: 'out', error: '', status: 'ok' };
@@ -123,6 +136,8 @@
     const pictures = new Map();
     /** @type {IntersectionObserver | null} */
     let moreObserver = null;
+    /** @type {IntersectionObserver | null} */
+    let stuckObserver = null;
     let boardScroll = 0;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
     let standing = null;
@@ -282,7 +297,7 @@
       if (!standing) {
         const parts = { move: h('span'), rank: h('strong', 'total-number'), people: h('span', 'leaderboard-people'), chart: h('span', 'leaderboard-rise'), foot: h('div', 'leaderboard-foot') };
         standing = { parts, line: '', rank: 0 };
-        els.headline.replaceChildren(h('div', 'label-row leaderboard-label', h('span', '', 'MY RANK'), parts.move),
+        els.headline.replaceChildren(h('div', 'label-row leaderboard-label', h('span', '', 'MY RANK'), parts.move, wide ? button('leaderboard-link', t('leaderboard.manage'), () => open('manage')) : ''),
           h('div', 'leaderboard-mine', parts.rank, parts.people, parts.chart), parts.foot);
       }
       const { parts } = standing;
@@ -341,6 +356,38 @@
       return node;
     }
 
+    /** The same person as a table row. @param {any} row */
+    function wideRow(row) {
+      const node = button(`leaderboard-row is-wide${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${figures(row).join(', ')}`, () => openPerson(row),
+        h('span', `leaderboard-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ''}`, String(row.rank)), move(row.move) || h('span'), avatar(row),
+        h('span', 'leaderboard-who', h('b', '', nameOf(row)), h('span', '', `@${row.login}`)), rankChart(120, 22, row.trend || []), toolMix(row.tools),
+        ...SORTS.map(id => h('span', `leaderboard-figure${id === sort ? ' is-sorted' : ''}`, id === 'cost' ? formatCost(row.cost) : formatTokens(row[id]))));
+      node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
+      node.dataset.login = row.login;
+      return node;
+    }
+
+    /** @param {{ name: string, tokens: number }[]} tools */
+    function toolMix(tools) {
+      const bar = h('u', 'leaderboard-mix-bar', ...tools.map(({ name, tokens }) => {
+        const part = h('i');
+        part.style.flexGrow = String(tokens);
+        part.style.setProperty('--leaderboard-tool', options.toolColor(name));
+        return part;
+      }));
+      return h('span', 'leaderboard-mix', h('span', 'leaderboard-mix-icons', ...tools.slice(0, 3).map(({ name }) => toolIcon(name))), bar);
+    }
+
+    function columnHeads() {
+      return h('div', 'leaderboard-row is-wide is-head', h('span'), h('span'), h('span'), h('span'), h('span', '', t('leaderboard.rankTrend')), h('span', '', t('leaderboard.tools')),
+        ...SORTS.map(id => {
+          const head_ = button('leaderboard-column', `${t('leaderboard.sort')}: ${t(`leaderboard.sort.${id}`)}`, () => { if (sort !== id) choose(() => { sort = id; }); }, t(`leaderboard.sort.${id}`));
+          head_.setAttribute('aria-pressed', String(sort === id));
+          head_.dataset.focus = id;
+          return head_;
+        }));
+    }
+
     function paintBoard() {
       headline();
       const board = boards.get(boardKey());
@@ -349,23 +396,36 @@
         if (id === 'near' && status.phase !== 'joined') continue;
         const tab = button('', t(`leaderboard.scope.${id}`), () => choose(() => { scope = id; }));
         tab.setAttribute('aria-pressed', String(scope === id));
+        tab.dataset.focus = id;
         scopes.append(tab);
       }
       const order = button('session-sort-toggle leaderboard-sort', `${t('leaderboard.sort')}: ${t(`leaderboard.sort.${sort}`)}`,
         () => choose(() => { sort = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length]; }), t(`leaderboard.sort.${sort}`));
+      order.dataset.focus = 'sort';
       const list = h('div', 'leaderboard-list');
-      if (board?.rows?.length) list.append(...board.rows.map(boardRow));
+      const row = wide ? wideRow : boardRow;
+      if (wide && board?.rows?.length) list.append(columnHeads());
+      if (board?.rows?.length) list.append(...board.rows.map(row));
       else if (board?.rows) list.append(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : scope === 'near' ? 'leaderboard.notRanked' : 'leaderboard.empty')));
       else if (boardError) list.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')), button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard({ force: true })));
       else list.append(...Array.from({ length: 9 }, () => h('div', 'leaderboard-row is-pending', h('i'), h('i'), h('i'))));
-      els.panel.replaceChildren(h('div', 'leaderboard-tools', scopes, order), list);
+      els.panel.replaceChildren(h('div', 'leaderboard-tools', scopes, wide ? els.tabs : order), list);
       if (board?.rows?.length && !board.done) {
         const end = h('div', 'leaderboard-more');
         list.append(end);
         moreObserver = new IntersectionObserver(entries => {
           if (entries.some(entry => entry.isIntersecting)) void loadBoard({ more: true });
-        }, { root: els.panel, rootMargin: '400px' });
+        }, { root: scroller, rootMargin: '400px' });
         moreObserver.observe(end);
+      }
+      // Below the rows loaded so far, this person's own row waits at the bottom edge.
+      const mine = ownRow();
+      if (wide && scope === 'all' && mine && board?.rows?.length && !board.rows.some(isMe)) list.append(wideRow(mine));
+      const pinned = wide && list.querySelector('.is-me');
+      if (pinned) {
+        // Stuck 14px above the edge (dashboard.css), it reaches one pixel past this root.
+        stuckObserver = new IntersectionObserver(([entry]) => pinned.classList.toggle('is-stuck', entry.isIntersecting && entry.intersectionRatio < 1), { root: scroller, rootMargin: '0px 0px -15px', threshold: [0, 0.9, 1] });
+        stuckObserver.observe(pinned);
       }
     }
 
@@ -375,7 +435,7 @@
       boardScroll = 0;
       boardError = false;
       paint();
-      els.panel.scrollTop = 0;
+      if (!wide) scroller.scrollTop = 0;
       void loadBoard();
     }
 
@@ -399,17 +459,17 @@
     /** @param {string} title @param {string} detail @param {...Node} content */
     const section = (title, detail, ...content) => h('section', 'leaderboard-section', h('h3', '', h('span', '', title), h('span', '', detail)), ...content);
 
-    /** @param {Share[]} rows @param {(row: Share) => [Node | null, string, string]} describe */
-    function bars(rows, describe) {
-      const top = rows.slice(0, 5);
+    /** @param {Share[]} rows @param {(row: Share) => [Node | null, string, string, string?]} describe @param {number} [limit] */
+    function bars(rows, describe, limit = 5) {
+      const top = rows.slice(0, limit);
       const most = Math.max(1, ...top.map(row => row.tokens));
       return h('div', 'leaderboard-bars', ...top.map(row => {
-        const [icon, name, color] = describe(row);
+        const [icon, name, color, note = formatCost(row.cost)] = describe(row);
         const bar = h('i');
         bar.style.width = `${row.tokens / most * 100}%`;
         bar.style.setProperty('--leaderboard-tool', color);
         return h('div', 'leaderboard-bar', icon, h('span', 'leaderboard-name', name), h('u', '', bar),
-          h('b', '', formatTokens(row.tokens)), h('span', '', formatCost(row.cost)));
+          h('b', '', formatTokens(row.tokens)), h('span', '', note));
       }));
     }
 
@@ -424,6 +484,7 @@
           paint();
         });
       const now_ = detail?.periods?.[period] || row;
+      if (wide) return paintWidePerson(action, now_);
       const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail, rank: now_.rank }, row.login),
         h('div', 'leaderboard-facts', ...[[formatTokens(now_.tokens), 'tokens'], [formatCost(now_.cost), 'cost'], [formatTokens(now_.output), 'output']]
           .map(([value, id]) => h('span', '', h('b', '', value), t(`leaderboard.sort.${id}`))))];
@@ -436,19 +497,60 @@
       if (detail) {
         const ranks = detail.trend[period === 'all' ? 'all' : 'month'].map((/** @type {any} */ entry) => entry[1]);
         if (ranks.length > 1) content.push(section(t('leaderboard.rankTrend'), t('leaderboard.best', { rank: Math.min(...ranks) }), rankChart(310, 46, ranks)));
-        const daily = detail.days.map((/** @type {any} */ [date, tokens, cost]) => ({ date, tokens, cost }));
-        const start = new Date(`${detail.today}T00:00:00Z`);
-        start.setUTCDate(start.getUTCDate() - HEATMAP_DAYS);
-        const map = charts.contribHeatmap(charts.computeHeatmapIntensities(daily), { cell: 9, gap: 3, startDate: start.toISOString().slice(0, 10), endDate: detail.today });
-        const canvas = h('div', 'home-activity-canvas leaderboard-heatmap');
-        canvas.innerHTML = charts.heatmapSvg(map, { radius: 2, monthLabel: (/** @type {any} */ month) => options.monthLabel(month.label),
-          titleOf: (/** @type {any} */ cell) => `${shortDate(cell.date)} · ${formatTokens(cell.tokens)}` });
-        content.push(section(t('leaderboard.halfYear'), t('leaderboard.streak', { days: detail.streak.current }), canvas));
+        content.push(section(t('leaderboard.halfYear'), t('leaderboard.streak', { days: detail.streak.current }), heatmap(detail, HEATMAP_DAYS)));
         content.push(section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)])));
         content.push(section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [null, modelName(name), 'var(--muted)'])));
       } else if (!failed) content.push(h('div', 'leaderboard-pending'));
       content.push(button('leaderboard-link leaderboard-github', 'GitHub', () => void api.leaderboard('openProfile', row.login), h('span', 'about-settings-github-mark'), `github.com/${row.login}`));
       els.panel.replaceChildren(...content);
+    }
+
+    /** @param {any} detail @param {number} back @param {number} [cell] @param {number} [gap] */
+    function heatmap(detail, back, cell = 9, gap = 3) {
+      const daily = detail.days.map((/** @type {any} */ [date, tokens, cost]) => ({ date, tokens, cost }));
+      const start = new Date(`${detail.today}T00:00:00Z`);
+      start.setUTCDate(start.getUTCDate() - back);
+      const map = charts.contribHeatmap(charts.computeHeatmapIntensities(daily), { cell, gap, startDate: start.toISOString().slice(0, 10), endDate: detail.today });
+      const canvas = h('div', 'home-activity-canvas leaderboard-heatmap');
+      canvas.innerHTML = charts.heatmapSvg(map, { radius: cell / 5, monthLabel: (/** @type {any} */ month) => options.monthLabel(month.label),
+        titleOf: (/** @type {any} */ cell) => `${shortDate(cell.date)} · ${formatTokens(cell.tokens)}` });
+      return canvas;
+    }
+
+    /** The Dashboard has room for the whole year and every figure at once. @param {Node} action @param {any} standing_ This period's figures. */
+    function paintWidePerson(action, standing_) {
+      const { row, detail, failed } = person;
+      const card = (/** @type {string} */ className, /** @type {Node[]} */ ...content) => h('section', `dash-glass-card ${className}`, ...content);
+      const who = identity({ ...row, ...detail, rank: 0 }, row.login);
+      who.append(action);
+      const ranks = (detail?.trend[period === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
+      const line = rankLine(ranks, RISE.width, RISE.height);
+      const place = h('div', 'leaderboard-mine', h('strong', 'total-number', standing_.rank ? Number(standing_.rank).toLocaleString('en-US') : '—'),
+        h('span', 'leaderboard-people', standing_.people ? `/ ${Number(standing_.people).toLocaleString('en-US')}` : ''), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
+      const facts = h('div', 'leaderboard-facts', ...SORTS.map(id => h('span', '', h('b', '', id === 'cost' ? formatCost(standing_.cost) : formatTokens(standing_[id])), t(`leaderboard.sort.${id}`))));
+      els.panel.replaceChildren(h('div', 'leaderboard-tools', head(t('views.leaderboard')), els.tabs), h('div', 'leaderboard-profile', card('', who, facts),
+        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('leaderboard.rankTrend')), h('span', 'dash-surface-sub', ranks.length ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '')), place)));
+      if (failed) return els.panel.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
+      if (!detail) return els.panel.append(h('div', 'leaderboard-pending'));
+
+      const { totals, streak, peak, activeDays } = detail;
+      const stats = [['dashboard.stat.totalTokens', formatTokens(totals.tokens)], ['dashboard.stat.totalCost', formatCost(totals.cost)], ['trends.activeDays', activeDays],
+        ['trends.currentStreak', streak.current], ['trends.longestStreak', streak.longest], ['trends.peakDay', formatTokens(peak.tokens)],
+        ['dashboard.stat.favoriteModel', modelName(detail.models[0]?.name || '—')], ['dashboard.stat.messages', formatTokens(totals.messages)]];
+      const legend = h('span', 'dash-heat-legend', h('span', 'dash-heat-legend-label', t('home.less')), ...[0, 1, 2, 3, 4].map(level => h('span', `dash-heat-legend-swatch lvl-${level}`)), h('span', 'dash-heat-legend-label', t('home.more')));
+      const parts = [['input', 'dashboard.anatomy.input'], ['cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'leaderboard.sort.output'], ['unclassified', 'dashboard.tooltip.unclassified']]
+        .map(([key, label]) => ({ name: t(label), tokens: totals[key], cost: 0 })).filter(part => part.tokens > 0).sort((a, b) => b.tokens - a.tokens);
+      const share = (/** @type {number} */ tokens) => new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(tokens / (totals.tokens || 1));
+      const modelIcon = (/** @type {string} */ name) => {
+        const vendor = charts.modelVendorFor(name);
+        return vendor && options.hasToolIcon(vendor) ? h('span', `row-icon row-icon-${vendor}`) : h('span');
+      };
+      els.panel.append(h('div', 'dash-cards', ...stats.map(([label, value]) => h('div', 'dash-card', h('span', 'dash-card-v', String(value)), h('span', 'dash-card-k', t(String(label)))))),
+        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('dashboard.heatmap.title')), legend), heatmap(detail, WIDE_HEATMAP_DAYS, Math.max(8, (els.panel.clientWidth - 36) / 54 - 4), 4)),
+        h('div', 'leaderboard-shares',
+          card('', section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)], 8))),
+          card('', section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [modelIcon(name), modelName(name), 'var(--muted)'], 8))),
+          card('', section(t('dashboard.anatomy.title'), t('leaderboard.allTime'), bars(parts, ({ name, tokens }) => [null, name, 'var(--chart-color)', share(tokens)])))));
     }
 
     /** @param {string} name */
@@ -562,7 +664,7 @@
             devices = null;
             return next;
           }))))
-          : button('leaderboard-link leaderboard-leave', t('leaderboard.leave'), () => { confirming = true; paint(); els.panel.scrollTop = els.panel.scrollHeight; }));
+          : button('leaderboard-link leaderboard-leave', t('leaderboard.leave'), () => { confirming = true; paint(); scroller.scrollTop = scroller.scrollHeight; }));
     }
 
     // ---- Page ------------------------------------------------------------------
@@ -571,16 +673,26 @@
       if (!shown) return;
       moreObserver?.disconnect();
       moreObserver = null;
-      const scroll = els.panel.scrollTop;
+      stuckObserver?.disconnect();
+      stuckObserver = null;
+      const scroll = scroller.scrollTop;
+      // Repainting replaces the pressed control, so the keyboard is put back on its successor.
+      const active = /** @type {HTMLElement | null} */ (document.activeElement);
+      const kept = els.tabs.contains(active) ? active : null;
+      const focusKey = els.panel.contains(active) && !kept ? active?.dataset.focus : '';
+      els.panel.dataset.page = page;
       els.shell.classList.toggle('leaderboard-subpage', page !== 'board');
-      for (const tab of els.tabs.querySelectorAll('.tab')) {
-        const active = /** @type {HTMLElement} */ (tab).dataset.scope === period;
-        tab.classList.toggle('active', active);
-        tab.setAttribute('aria-pressed', String(active));
+      for (const tab of els.tabs.querySelectorAll('[data-scope]')) {
+        const selected = /** @type {HTMLElement} */ (tab).dataset.scope === period;
+        tab.classList.toggle('active', selected);
+        tab.setAttribute('aria-pressed', String(selected));
       }
       els.tabs.style.setProperty('--period-index', String(['day', 'month', 'all'].indexOf(period)));
       ({ board: paintBoard, person: paintPerson, join: paintJoin, manage: paintManage })[page]();
-      els.panel.scrollTop = scroll;
+      scroller.scrollTop = scroll;
+      if (focusKey) focus(`[data-focus="${focusKey}"]`);
+      kept?.focus({ preventScroll: true });
+      wide?.onPaint();
     }
 
     /** @param {string} selector */
@@ -588,13 +700,13 @@
 
     /** @param {'board' | 'person' | 'join' | 'manage'} next */
     function open(next) {
-      if (page === 'board') boardScroll = els.panel.scrollTop;
+      if (page === 'board') boardScroll = scroller.scrollTop;
       const from = page === 'person' ? person?.row.login : '';
       page = next;
       confirming = false;
       failure = '';
       paint();
-      els.panel.scrollTop = next === 'board' ? boardScroll : 0;
+      scroller.scrollTop = next === 'board' ? boardScroll : 0;
       if (next === 'board') {
         void loadBoard();
         if (from) focus(`[data-login="${from}"]`);
@@ -623,7 +735,7 @@
     }
 
     els.tabs.addEventListener('click', event => {
-      const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('.tab[data-scope]'));
+      const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
     api.onLeaderboardPush(accept);
@@ -646,15 +758,17 @@
         page = 'board';
         boardScroll = 0;
         moreObserver?.disconnect();
+        stuckObserver?.disconnect();
         els.shell.classList.remove('leaderboard-subpage');
         closeHeadline();
         els.panel.replaceChildren();
       },
       render: paint,
+      refresh: () => loadBoard({ force: true }),
       /** From Settings: straight to joining or managing. */
       openAccount() { open(status.phase === 'joined' ? 'manage' : 'join'); }
     };
   }
 
-  return { createLeaderboardView, latestDay, noticeKey, rankLine };
+  return { costFormatter, createLeaderboardView, latestDay, noticeKey, rankLine };
 });

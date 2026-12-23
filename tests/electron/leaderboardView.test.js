@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard');
-const { latestDay, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const { costFormatter, latestDay, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 
 test('only https, or http on this computer, turns the leaderboard on', () => {
@@ -68,6 +68,11 @@ test('each standing has one message, and every message exists', () => {
     assert.equal(noticeKey(status), key);
     if (key) assert.notEqual(translate('zh-TW', key), key);
   }
+});
+
+test('board costs keep cents only while they are small', () => {
+  const format = costFormatter(require('../../src/shared/currency'), () => 'USD');
+  assert.deepEqual([3171.54, 100, 64.877, 0].map(format), ['$3,172', '$100', '$64.88', '$0.00']);
 });
 
 test('the rank line puts the best rank on top and needs two points', () => {

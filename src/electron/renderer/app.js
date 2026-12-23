@@ -863,8 +863,7 @@ const leaderboardView = window.TokenMonitorLeaderboardView?.createLeaderboardVie
   document, api: window.tokenMonitor, storage: localStorage, charts: window.TokenMonitorUsageCharts,
   els: { panel: els.leaderboardPanel, headline: els.leaderboardTotalPanel, tabs: els.leaderboardScopeTabs, shell: els.shell },
   translate: t, getLocale: currentLocale, formatTokens: value => formatCompact(value),
-  // Board amounts sit in narrow columns, so larger ones drop the fraction.
-  formatCost: value => value >= 100 ? currencyApi.formatCurrencyAmount(currencyApi.convertUsd(value, currentCurrency()), currentCurrency(), 0) : formatCost(value),
+  formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, currentCurrency),
   toolLabel: id => clientLabels[id] || id, toolColor: id => clientColors[id] || clientColors.default,
   hasToolIcon: id => clientsWithIcon.has(id), monthLabel: compactMonthLabel,
   counters: window.TokenMonitorRowNumberMotion.create({
