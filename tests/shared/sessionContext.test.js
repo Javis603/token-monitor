@@ -334,3 +334,39 @@ test('applySessionMetadata stamps Claude context from its default transcript', (
   assert.equal(session.contextTokens, 217_456);
   assert.equal(session.contextWindow, 1_000_000);
 });
+
+test('readCodexSessionState backward cold scan preserves input order, unicode escapes, and append continuity', () => {
+  const { readCodexSessionState } = require('../../src/shared/providers/codex/sessionContext');
+  const dir = tmpDir('codex-backward-');
+  const file = path.join(dir, 'rollout.jsonl');
+  const filler = responseLine('x'.repeat(4096));
+  const escapedTokenCount = tokenCountLine({ total: 12_345, window: 200_000 }).replace('"token_count"', '"\\u0074oken_count"');
+  const lines = [
+    JSON.stringify({ type: 'event_msg', payload: { type: 'task_started' } }),
+    ...Array(300).fill(filler), // > 1 MiB after task_started so task_started sits outside contextStart
+    escapedTokenCount,
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'request_user_input', call_id: 'c1', arguments: '{}' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'request_user_input', call_id: 'c2', arguments: '{}' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'ok' } })
+  ];
+  const partialTurnContext = JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5.4', effort: 'high' } });
+  fs.writeFileSync(file, `${lines.join('\n')}\n${partialTurnContext.slice(0, -10)}`);
+
+  const cache = new Map();
+  const cold = readCodexSessionState(file, { cache });
+  assert.deepEqual(cold.context, { contextTokens: 12_345, contextWindow: 200_000 });
+  assert.equal(cold.turnEnded, false);
+  assert.equal(cold.waitingForInput, true);
+  assert.equal(cold.reasoningEffort, null);
+  assert.equal(cold.latestModel, null);
+
+  // Append the rest of the partial line plus answer for c2 and task_complete.
+  fs.appendFileSync(file, `${partialTurnContext.slice(-10)}\n${JSON.stringify({
+    type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: 'done' }
+  })}\n`);
+  const mid = readCodexSessionState(file, { cache });
+  assert.equal(mid.latestModel, 'gpt-5.4');
+  assert.equal(mid.reasoningEffort, 'high');
+  assert.equal(mid.waitingForInput, false);
+  assert.equal(mid.turnEnded, false);
+});
