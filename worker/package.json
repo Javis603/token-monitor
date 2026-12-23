@@ -14,6 +14,15 @@
     "bindings": {
       "TOKEN_MONITOR_SECRET": {
         "description": "Required. Shared secret for protected hub routes. Agents, widgets, and API clients must present it when posting or reading private stats. Generate a long random string, e.g. `openssl rand -hex 32`."
+      },
+      "TOKEN_MONITOR_APNS_KEY_ID": {
+        "description": "Optional ActivityKit APNs key id used to update iOS Live Activities."
+      },
+      "TOKEN_MONITOR_APNS_TEAM_ID": {
+        "description": "Optional Apple Developer team id used for ActivityKit APNs authentication."
+      },
+      "TOKEN_MONITOR_APNS_PRIVATE_KEY": {
+        "description": "Optional ActivityKit APNs .p8 private key. Store it as a Worker secret."
       }
     }
   },
