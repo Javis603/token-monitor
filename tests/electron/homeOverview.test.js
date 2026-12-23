@@ -1596,7 +1596,6 @@ test('Home lists Antigravity disabled grouped lanes without a meter, like the Li
 });
 
 test('Vercel shows an unmetered Pass amount without ranking a funded Pass by its empty wallet', () => {
-  const presentation = require('../../src/electron/renderer/limits/providerPresentation');
   const { buildQuotaAccounts } = require('../../src/electron/renderer/dashboard/dashboardModel');
   const wallet = { kind: 'billing', metric: 'credits', label: 'Gateway Credits', currency: 'USD', remaining: 0, showMeter: false };
   const pass = { kind: 'billing', limitId: 'vercel-token-pass', label: 'Token Pass', currency: 'USD', remaining: 12.34, showMeter: false };
@@ -1605,8 +1604,7 @@ test('Vercel shows an unmetered Pass amount without ranking a funded Pass by its
     [[{ ...pass, remaining: 0 }, wallet], 0], [[wallet], 0]
   ]) {
     const row = { provider: 'vercel', status: 'ok', windows };
-    const shaped = windows.map(w => presentation.limitProviderHomeWindow(row, w, { windows }));
-    const [home] = homeLimitAccountsForProviders({ providers: [{ ...row, windows: shaped }], providerOptions: [{ id: 'vercel' }] });
+    const [home] = homeLimitAccountsForProviders({ providers: [row], providerOptions: [{ id: 'vercel' }] });
     const [dashboard] = buildQuotaAccounts({ limits: { providers: [row] } }, { limitProviders: 'vercel' });
     for (const account of [home, dashboard]) {
       if (score !== null) assert.equal(account.lowestRemaining, score);
@@ -1614,4 +1612,9 @@ test('Vercel shows an unmetered Pass amount without ranking a funded Pass by its
       if (windows[0] === pass) assert.equal(account.windows[0].value, '$12.34');
     }
   }
+  const [filtered] = homeLimitAccountsForProviders({
+    providers: [{ provider: 'vercel', windows: [wallet], sourceWindows: [pass, wallet] }],
+    providerOptions: [{ id: 'vercel' }]
+  });
+  assert.equal(filtered.windows[0].remainingPercent, null);
 });

@@ -1,26 +1,16 @@
 ---
-summary: "Vercel AI Gateway wallet and Token Pass quotas from the credits endpoint."
+summary: "Vercel AI Gateway wallet and Token Pass quotas."
 ids: [vercel]
 read_when:
-  - Configuring a Vercel AI Gateway limits account or interpreting its readings
+  - Configuring Vercel limits or interpreting its readings
 ---
 
 # Vercel AI Gateway
 
 Add a standard Gateway API key (not a Token Pass-only key) in AI Tool Limits.
-Each key makes one read-only request to
-[`/v1/credits`](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#check-credit-balance) per refresh.
-Keys on one team share the same allowances. Different keys appear as separate
-account views because the API does not identify their team. This provider does
-not send inference requests, query reporting, or read browser cookies.
+Each refresh reads [`/v1/credits`](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#check-credit-balance) once.
+Keys on one team share allowances but are separate account views because the API returns no team ID.
 
-The Limits card shows separate Gateway Credits in USD, the monthly Token Pass
-remainder, and its optional five-hour cap. An absent window does not identify
-the plan tier. A monthly percentage requires a valid positive
-`granted`; without it, Limits, Home and Dashboard show the monthly amount in USD.
-With credit remaining on a Pass, the separate wallet does not rank the account as exhausted.
-Compact views follow their normal window caps. History is the standard window
-history, not a separate raw-dollar ledger for Token Pass. If the monthly remaining
-amount is unreadable (including `null`), the whole account keeps its last reading
-and original timestamp until a retry succeeds. On first use with no prior reading,
-the account shows as unavailable.
+Gateway Credits and Token Pass are separate USD amounts; the optional five-hour cap is a meter, not a plan identifier. Monthly percentages require a usable `granted`; otherwise show remaining USD. A funded Pass is not exhausted merely because the ordinary wallet is empty. An unreadable Pass remainder retains the last observation until retry, whereas explicit `token_pass: null` ends Pass tracking.
+
+Vercel, the Vercel design, Next.js and related marks, designs and logos are trademarks or registered trademarks of Vercel, Inc. or its affiliates in the US and other countries.

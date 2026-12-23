@@ -675,7 +675,8 @@
             ? (unlimitedCredits ? t('settings.thirdparty.unlimited') : balance.formatCompactMoney(
                 balance.creditsAmount(reading.record, reading.window),
                 balance.creditsCurrency(reading.record, reading.window), appearance().compactTokenUnits, locale()))
-            : percentText(reading.remaining);
+            : (entry.provider === 'vercel' && windowText.limitWindowText(reading.record, reading.window).value)
+              || percentText(reading.remaining);
           const value = text('notch-fuel-value', readingText);
           const tone = appearance().notchWarnColors === true ? severity(reading.remaining) : '';
           if (tone) value.dataset.tone = tone;

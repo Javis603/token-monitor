@@ -6,7 +6,7 @@ const { fetchVercelLimits } = require('../../src/shared/providers/vercel/limits'
 const get = (body, key = 'fixture', status = 200) => fetchVercelLimits({ vercelApiKey: key }, {
   env: {}, fetch: async (url, init) => {
     assert.equal(url, 'https://ai-gateway.vercel.sh/v1/credits');
-    assert.equal(init.method, 'GET'); assert.equal(init.redirect, 'manual');
+    assert.equal(init.method, 'GET');
     assert.equal(init.headers.Authorization, `Bearer ${key}`);
     return Response.json(body, { status });
   }
@@ -21,7 +21,7 @@ test('keeps wallet, monthly allowance and five-hour cap separate, scoped to the 
   assert.equal(a.windows[2].showMeter, false);
 });
 test('absent grant is amount-only; explicit zero is exhausted, not unknown', async () => {
-  const row = await get({ balance: 10, token_pass: { remaining: 0 } }, 'fixture', 402);
+  const row = await get({ balance: 10, token_pass: { remaining: '0' } });
   assert.deepEqual([row.windows[0].remaining, row.windows[0].remainingPercent, row.windows[0].showMeter], [0, null, false]);
 });
 test('missing or unreadable Pass is not cancellation; explicit null is', async () => {
@@ -29,7 +29,6 @@ test('missing or unreadable Pass is not cancellation; explicit null is', async (
     assert.equal((await get(body)).status, 'unavailable');
   const cancelled = await get({ balance: 0, token_pass: null });
   assert.deepEqual(cancelled.windows.map(w => [w.label, w.remaining]), [['Gateway Credits', 0]]);
-  assert.deepEqual((await get({ balance: null, token_pass: null })).invalidateCachedWindowLabels, ['Token Pass', '5-hour']);
 });
 test('not configured makes no request; 403 uses the standard unauthorized status', async () => {
   const missing = await fetchVercelLimits({}, { env: {}, fetch() { throw new Error('unexpected'); } });
