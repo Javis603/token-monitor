@@ -23,7 +23,8 @@ database_id = "86bf8a4f-ec7e-4917-a5c6-e8f7d175e5da"
 migrations_dir = "migrations"
 
 [triggers]
-crons = ["*/5 * * * *"]
+# Rebuilds every five minutes, or at the next minute after someone joins.
+crons = ["* * * * *"]
 
 [vars]
 # Rows the plan may write per day. The upload interval stretches near 70% of it.

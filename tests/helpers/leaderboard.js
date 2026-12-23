@@ -58,7 +58,8 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   const db = createD1();
   const env = { LEADERBOARD: db, SESSION_SECRET: 'session', ADMIN_TOKEN: 'admin', GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'secret' };
   const cacheCalls = [];
-  const ctx = { waitUntil() {}, cache: {
+  const background = [];
+  const ctx = { waitUntil(work) { background.push(work); }, cache: {
     async purge(options) { cacheCalls.push(['purge', options]); },
     async invalidate(options) { cacheCalls.push(['invalidate', options]); }
   } };
@@ -116,6 +117,8 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   return {
     db, env, cacheCalls, appFetch, call, signIn, startLogin, join,
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
+    // One run of the scheduled job; `rebuild` skips its check of whether one is due.
+    async tick() { worker.scheduled({}, env, ctx); await Promise.all(background.splice(0)); },
     rebuild: () => rebuildBoards(env, ctx, Date.now()),
     advance: (seconds) => t.mock.timers.setTime(Date.now() + seconds * 1000)
   };

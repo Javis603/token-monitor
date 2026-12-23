@@ -24,6 +24,12 @@ export async function uploadInterval(db) {
   return Number(row?.value) || DEFAULT_INTERVAL;
 }
 
+export const putMeta = (db, key, value) => db.prepare(`INSERT INTO meta (key, value) VALUES (?, ?)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(key, String(value));
+
+// Asks the next run of the rebuild job to rank someone new without delay.
+export const announceMember = (db, now) => putMeta(db, 'joined_at', now);
+
 function checkSpacing(log, tag, now) {
   const own = log.filter(entry => entry[1] === tag);
   const last = own.at(-1)?.[0] || 0;
@@ -71,7 +77,7 @@ const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum +
 
 async function store(db, key, upload, now) {
   const [accounts, keys] = await db.batch([
-    db.prepare(`SELECT id, rev, status, reasons, cleared, by_month, upload_log, uploads_day, uploads_n, show_live, day_key, utc_offset
+    db.prepare(`SELECT id, rev, status, reasons, cleared, by_month, upload_log, uploads_day, uploads_n, show_live, day_key, utc_offset, updated_at
       FROM accounts WHERE id = ?`).bind(key.account_id),
     db.prepare('SELECT source FROM keys WHERE account_id = ?').bind(key.account_id)
   ]);
@@ -144,6 +150,7 @@ async function store(db, key, upload, now) {
       upload_log: JSON.stringify(log.slice(-LOG_ENTRIES)),
       uploads_day: utcDay, uploads_n: account.uploads_day === utcDay ? account.uploads_n + 1 : 1
     }),
+    ...(!account.updated_at && status === 'ok' ? [announceMember(db, now)] : []),
     // The account may have been deleted since it was read; leave nothing behind.
     ...[...changedRows].map(({ source, month, data }) => db.prepare(`INSERT INTO usage (account_id, source, month, data)
       SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?1)

@@ -15,6 +15,8 @@
   const STALE_MS = 5 * 60_000;
   // A new member is ranked by the next rebuild, so look again sooner.
   const UNRANKED_STALE_MS = 60_000;
+  // Right after an upload the ranking on screen is older than it; the next one follows within a minute.
+  const RANKING_SOON_MS = 15_000;
   const HEATMAP_DAYS = 182;
   // As far back as the service lists single days.
   const WIDE_HEATMAP_DAYS = 369;
@@ -147,6 +149,8 @@
     /** @type {IntersectionObserver | null} */
     let stuckObserver = null;
     let boardScroll = 0;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let rankingSoon;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
     let standing = null;
     let lastRank = 0;
@@ -285,6 +289,16 @@
         boardError = true;
       }
       if (key === boardKey() && page === 'board') paint();
+      lookAgainSoon();
+    }
+
+    /** Waits for the first ranking that includes this person, so joining ends with a rank on screen. */
+    function lookAgainSoon() {
+      clearTimeout(rankingSoon);
+      const builtAt = boards.get(boardKey())?.builtAt || 0;
+      if (!shown || page !== 'board' || status.phase !== 'joined' || status.status !== 'ok' || ownRow()
+        || builtAt >= status.lastUploadAt || now() - status.lastUploadAt > STALE_MS) return;
+      rankingSoon = setTimeout(() => { if (shown && page === 'board') void loadBoard({ force: true }); }, RANKING_SOON_MS);
     }
 
     function headline() {
@@ -894,6 +908,7 @@
       hide() {
         if (!shown) return;
         shown = false;
+        clearTimeout(rankingSoon);
         float?.close();
         page = 'board';
         boardScroll = 0;

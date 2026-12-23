@@ -1,6 +1,6 @@
 import { handleAdmin, handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, loginPage } from './auth.js';
-import { PUBLIC_TAG, rebuildBoards } from './boards.js';
+import { PUBLIC_TAG, rebuildWhenDue } from './boards.js';
 import { HttpError, errorResponse, json } from './http.js';
 import { MODEL_NAMES } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
@@ -68,6 +68,6 @@ export default {
     }
   },
   scheduled(controller, env, ctx) {
-    ctx.waitUntil(rebuildBoards(env, ctx, Date.now()));
+    ctx.waitUntil(rebuildWhenDue(env, ctx, Date.now()));
   }
 };

@@ -199,6 +199,30 @@ test('boards sort three ways, page by 50, and find neighbours, names and followe
   assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
 });
 
+test('a new member is ranked at the next minute, everyone else every five', async (t) => {
+  const service = await createService(t);
+  const ranking = async () => (await service.call('GET', '/v1/board?period=month')).body;
+  await service.tick();
+  const first = (await ranking()).builtAt;
+  service.advance(60);
+  await service.tick();
+  assert.equal((await ranking()).builtAt, first, 'nothing new, nothing rebuilt');
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  service.advance(60);
+  await service.tick();
+  assert.deepEqual((await ranking()).rows.map(row => row.login), ['ann']);
+  assert.equal(service.cacheCalls.at(-1)[0], 'purge', 'the member does not get the copy from before');
+  await service.upload(key, [source(A, usage(300))]);
+  service.advance(60);
+  await service.tick();
+  assert.equal((await ranking()).rows[0].tokens, 100, 'later uploads wait');
+  service.advance(240);
+  await service.tick();
+  assert.equal((await ranking()).rows[0].tokens, 300);
+  assert.equal(service.cacheCalls.at(-1)[0], 'invalidate');
+});
+
 test('a personal page has streaks, a daily series and rank history', async (t) => {
   const service = await createService(t);
   const ann = await service.join(1, 'ann', A);
@@ -235,7 +259,9 @@ test('suspicious usage waits for review, and approval brings it back', async (t)
   assert.deepEqual([detail.id, detail.status, detail.devices, detail.days.length], [1, 'review', 1, 1]);
   assert.deepEqual([detail.days[0].flagged, detail.days[0].tokens, detail.days[0].output], [true, 600e9, 60e9]);
   await service.call('POST', '/v1/admin/accounts/1', { key: 'admin', body: { action: 'approve' } });
-  assert.equal((await board(service)).people, 1);
+  service.advance(60);
+  await service.tick();
+  assert.equal((await service.call('GET', '/v1/board')).body.people, 1, 'approval does not wait either');
   service.advance(900);
   assert.equal((await service.upload(key, [source(A, usage(610e9))])).body.status, 'ok');
 });

@@ -17,7 +17,7 @@ To try the App against it, start the App with `TOKEN_MONITOR_LEADERBOARD_URL=htt
 
 Tests are in `tests/leaderboard/` and `tests/electron/leaderboard*.test.js` and run with the repository's `npm test`. They use an in-memory SQLite database and a fake GitHub.
 
-`npm run update:prices` refreshes `src/prices.json` from LiteLLM's public list. After a deploy the five-minute job re-prices existing accounts a few at a time.
+`npm run update:prices` refreshes `src/prices.json` from LiteLLM's public list. After a deploy the rebuild job re-prices existing accounts a few at a time.
 
 ## Deploy
 
@@ -79,6 +79,7 @@ An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `
 - **Model names without a public price are never published.** They appear as `other`, their tokens count and their cost is marked as missing. `STANDS_FOR` in `src/prices.js` prices routing names such as `codex-auto-review` as the model tokscale picks for them, so the board agrees with the App.
 - **`accounts.rev` guards every usage write.** A concurrent upload makes the batch fail and retry from fresh data.
 - **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. Each rebuild invalidates the `public` tag and leaving purges it. Its key ignores headers, so a public answer must never depend on who asks.
+- **New members do not wait.** The job runs every minute and rebuilds when five minutes have passed or when someone's first upload or approval set `joined_at`. It is a separate run because an upload has no CPU time left for a rebuild.
 - **Unchanged uploads write nothing.** The free D1 plan allows 100,000 written rows a day. `chooseInterval()` stretches the upload interval as that limit gets close.
 - **Leaving edits closed boards too.** They store account ids. A maintainer-hidden account leaves only its numeric id, so it cannot rejoin to reset the decision.
 
