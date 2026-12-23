@@ -1,11 +1,20 @@
 name = "token-monitor-leaderboard"
 main = "src/index.js"
-compatibility_date = "2025-05-01"
+compatibility_date = "2026-12-17"
 keep_vars = true
 
 # Workers Cache: https://developers.cloudflare.com/workers/cache/
 [cache]
 enabled = true
+
+# Keeps errors for a few days. Invocation logs stay off: they hold each request's
+# address, visitor IP and the one-time sign-in codes.
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
 
 [[d1_databases]]
 binding = "LEADERBOARD"
