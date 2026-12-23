@@ -1,0 +1,279 @@
+// @ts-check
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const fileWatcher = require('../../src/shared/fileWatcher');
+const { openWatch, watcherOptions, WATCH_DESCRIPTOR_ERROR_CODES } = require('../../src/shared/watchPolicy');
+const { createWatcherCoordinator } = require('../../src/shared/watcherHost');
+const { installSourceEnvGuard } = require('../helpers/sourceEnv');
+
+installSourceEnvGuard(test);
+
+const macOnly = { skip: process.platform === 'darwin' ? false : 'macOS native watcher', timeout: 60_000 };
+
+/** @param {() => unknown} condition @param {string} label */
+async function until(condition, label, timeoutMs = 20_000) {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition()) {
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await delay(20);
+  }
+}
+
+/** @param {import('node:test').TestContext} t */
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-mac-watch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/**
+ * Opens a watcher and proves that each root's stream delivers, since `ready`
+ * only means that discovery finished.
+ * @param {import('node:test').TestContext} t
+ * @param {() => any} open
+ * @param {string[]} probeDirs
+ */
+async function live(t, open, probeDirs) {
+  /** @type {string[]} */
+  const events = [];
+  const watcher = open();
+  t.after(() => watcher.close());
+  watcher.on('all', (/** @type {string} */ event, /** @type {string} */ file) => events.push(`${event} ${file}`));
+  await new Promise((resolve, reject) => { watcher.once('ready', resolve); watcher.once('error', reject); });
+  for (const dir of probeDirs) {
+    const probe = path.join(dir, 'probe.db');
+    let next = 0;
+    await until(() => {
+      if (events.some((entry) => entry.endsWith(probe))) return true;
+      if (performance.now() > next) { fs.appendFileSync(probe, 'x'); next = performance.now() + 1500; }
+      return false;
+    }, `the stream of ${dir}`);
+    fs.rmSync(probe);
+    await until(() => events.includes(`unlink ${probe}`), 'the probe removal');
+  }
+  events.length = 0;
+  const saw = (/** @type {string} */ event, /** @type {string} */ file) =>
+    until(() => events.includes(`${event} ${file}`), `${event} ${path.basename(file)}; saw ${events.join(', ')}`);
+  return { watcher, events, saw };
+}
+
+test('a tree over the FSEvents directory limit stays on native events', macOnly, async (t) => {
+  const root = tempDir(t);
+  for (let index = 0; index < 4200; index += 1) fs.mkdirSync(path.join(root, `d${index}`));
+  const target = path.join(root, 'd4199', 'session.jsonl');
+  fs.writeFileSync(target, '{}\n');
+
+  // The real watch process: it is killed on failure, while closing thousands
+  // of refused streams in this process would take minutes.
+  /** @type {string[]} */
+  const seen = [];
+  /** @type {any[]} */
+  const errors = [];
+  let ready = false;
+  const handle = createWatcherCoordinator().acquire({ dirs: [root], clients: '', usePolling: false }, {
+    onReady: () => { ready = true; },
+    onError: (/** @type {Error} */ error) => errors.push(error),
+    onEvent: (/** @type {string} */ _event, /** @type {string} */ file) => seen.push(file)
+  });
+  t.after(() => handle.close({ skipClose: true }));
+  await until(() => ready || errors.length, 'discovery');
+  let next = 0;
+  await until(() => {
+    if (seen.includes(target) || errors.length) return true;
+    if (performance.now() > next) { fs.appendFileSync(target, '{}\n'); next = performance.now() + 1500; }
+    return false;
+  }, 'an event in the last directory');
+  assert.deepEqual(errors, []);
+});
+
+test('one directory watch per root finds new Orca slots and prunes the rest', macOnly, async (t) => {
+  const home = tempDir(t);
+  const orca = path.join(home, 'Library', 'Application Support', 'orca');
+  const sessions = path.join(orca, 'agy-sessions');
+  fs.mkdirSync(path.join(sessions, 'old', 'conversations'), { recursive: true });
+  fs.mkdirSync(path.join(sessions, 'old', 'brain'));
+  const { watcher, events, saw } = await live(t, () => openWatch(fileWatcher, {
+    dirs: [orca], usageDirs: [orca], clients: 'antigravity', homeDir: home, env: { HOME: home },
+    orcaUserDataDirs: [orca], usePolling: false
+  }), [path.join(sessions, 'old', 'conversations')]);
+  assert.equal(watcher.trees.size, 1);
+
+  const slot = path.join(sessions, 'new');
+  const database = path.join(slot, 'conversations', 'chat.db');
+  fs.mkdirSync(path.dirname(database), { recursive: true });
+  fs.mkdirSync(path.join(slot, 'brain'));
+  fs.writeFileSync(path.join(slot, 'brain', 'noise.db'), 'x');
+  fs.writeFileSync(database, 'x');
+  await saw('addDir', slot);
+  await saw('add', database);
+  fs.appendFileSync(database, 'y');
+  await saw('change', database);
+
+  // A finished slot can also arrive in one move.
+  const staged = path.join(home, 'staged');
+  fs.mkdirSync(path.join(staged, 'conversations'), { recursive: true });
+  fs.writeFileSync(path.join(staged, 'conversations', 'moved.db'), 'x');
+  fs.renameSync(staged, path.join(sessions, 'moved'));
+  await saw('add', path.join(sessions, 'moved', 'conversations', 'moved.db'));
+
+  fs.rmSync(slot, { recursive: true });
+  await saw('unlink', database);
+  await saw('unlinkDir', slot);
+  assert.equal(events.some((entry) => entry.includes('brain')), false);
+  assert.equal(watcher.trees.size, 1);
+});
+
+test('writes through an open handle are reported before the writer closes', macOnly, async (t) => {
+  const root = tempDir(t);
+  const files = ['chat.db-wal', 'rollout.jsonl'].map((name) => path.join(root, name));
+  for (const file of files) fs.writeFileSync(file, 'x');
+  const { saw } = await live(t, () => fileWatcher.watch(root, watcherOptions(false)), [root]);
+  const created = path.join(root, 'created.db-wal');
+  const handles = [...files, created].map((file) => fs.openSync(file, 'a'));
+  t.after(() => { for (const fd of handles) fs.closeSync(fd); });
+  await saw('add', created);
+  for (const fd of handles) fs.writeSync(fd, 'more');
+  for (const file of [...files, created]) await saw('change', file);
+});
+
+test('an atomically replaced file is one change and keeps reporting open writes', macOnly, async (t) => {
+  const root = tempDir(t);
+  const file = path.join(root, 'session.jsonl');
+  fs.writeFileSync(file, 'x');
+  const staged = path.join(tempDir(t), 'staged');
+  const { events, saw } = await live(t, () => fileWatcher.watch(root, watcherOptions(false)), [root]);
+  fs.writeFileSync(staged, 'replacement');
+  fs.renameSync(staged, file);
+  await saw('change', file);
+  // Late directory-stream reports of the same write must not count again.
+  await delay(1000);
+  assert.deepEqual(events, [`change ${file}`]);
+
+  events.length = 0;
+  const fd = fs.openSync(file, 'a');
+  t.after(() => fs.closeSync(fd));
+  fs.writeSync(fd, 'more');
+  await saw('change', file);
+
+  // Renamed away and back within the grace period is a change, not a removal.
+  events.length = 0;
+  fs.renameSync(file, staged);
+  await delay(60);
+  fs.renameSync(staged, file);
+  await saw('change', file);
+  assert.equal(events.includes(`unlink ${file}`), false);
+});
+
+test('linked directories are followed, retargeted and never looped', macOnly, async (t) => {
+  const root = tempDir(t);
+  const outside = tempDir(t);
+  const link = path.join(root, 'link');
+  for (const name of ['one', 'two']) fs.mkdirSync(path.join(outside, name, 'nested'), { recursive: true });
+  fs.symlinkSync(path.join(outside, 'one'), link);
+  fs.symlinkSync(root, path.join(root, 'loop'));
+  fs.symlinkSync(path.join(root, 'loop'), path.join(outside, 'one', 'back'));
+  const { watcher, events, saw } = await live(t, () => fileWatcher.watch(root, watcherOptions(false)),
+    [root, path.join(link, 'nested')]);
+  assert.equal(watcher.trees.size, 2, 'the root and the one link that is not a loop');
+
+  fs.writeFileSync(path.join(outside, 'one', 'nested', 'a.jsonl'), 'x');
+  await saw('add', path.join(link, 'nested', 'a.jsonl'));
+
+  fs.writeFileSync(path.join(outside, 'two', 'nested', 'b.jsonl'), 'x');
+  fs.unlinkSync(link);
+  fs.symlinkSync(path.join(outside, 'two'), link);
+  await saw('unlink', path.join(link, 'nested', 'a.jsonl'));
+  await saw('add', path.join(link, 'nested', 'b.jsonl'));
+  assert.equal(watcher.trees.size, 2);
+
+  // The link stays in place while its target disappears.
+  events.length = 0;
+  fs.rmSync(path.join(outside, 'two'), { recursive: true });
+  await saw('unlinkDir', link);
+  assert.equal(watcher.trees.size, 1);
+});
+
+test('a root that is removed and recreated keeps reporting', macOnly, async (t) => {
+  const base = tempDir(t);
+  const root = path.join(base, 'sessions');
+  fs.mkdirSync(root);
+  const { saw } = await live(t, () => fileWatcher.watch(root, watcherOptions(false)), [root]);
+  fs.rmSync(root, { recursive: true });
+  await saw('unlinkDir', root);
+  const file = path.join(root, 'day', 'new.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'x');
+  await saw('add', file);
+});
+
+test('closing releases every watch and silences pending events', macOnly, async (t) => {
+  const root = tempDir(t);
+  const outside = tempDir(t);
+  fs.symlinkSync(outside, path.join(root, 'link'));
+  for (let index = 0; index < 50; index += 1) fs.writeFileSync(path.join(outside, `${index}.jsonl`), 'x');
+  /** @type {Set<fs.FSWatcher>} */
+  const open = new Set();
+  const nativeWatch = fs.watch;
+  t.mock.method(fs, 'watch', (/** @type {any[]} */ ...args) => {
+    const watcher = Reflect.apply(nativeWatch, fs, args);
+    open.add(watcher);
+    watcher.on('close', () => open.delete(watcher));
+    return watcher;
+  });
+  const { watcher, events } = await live(t, () => fileWatcher.watch(root, watcherOptions(false)), [root]);
+  assert.equal(open.size, 52);
+  fs.appendFileSync(path.join(outside, '1.jsonl'), 'y');
+  fs.rmSync(path.join(outside, '2.jsonl'));
+  await until(() => watcher.pendingWrites.size && watcher.pendingUnlinks.size, 'pending events');
+  const closing = watcher.close();
+  assert.equal(watcher.close(), closing);
+  await closing;
+  await delay(700);
+  assert.deepEqual(events, []);
+  assert.equal(open.size, 0);
+
+  // Closed before discovery starts.
+  await fileWatcher.watch(root, watcherOptions(false)).close();
+  assert.equal(open.size, 0);
+});
+
+test('a refused directory stream is not reported as descriptor exhaustion', macOnly, async (t) => {
+  const root = tempDir(t);
+  for (const name of ['a', 'b', 'c']) fs.writeFileSync(path.join(root, name), 'x');
+  const nativeWatch = fs.watch;
+  const emfile = () => Object.assign(new Error('EMFILE: too many open files, watch'), { code: 'EMFILE' });
+  for (const refused of ['stream', 'file']) {
+    const mock = t.mock.method(fs, 'watch', (/** @type {any[]} */ ...args) => {
+      const recursive = Boolean(args[1]?.recursive);
+      if (refused === 'file' && !recursive) throw emfile();
+      const watcher = Reflect.apply(nativeWatch, fs, args);
+      if (refused === 'stream' && recursive) setTimeout(() => watcher.emit('error', emfile()), 100);
+      return watcher;
+    });
+    /** @type {any[]} */
+    const errors = [];
+    const watcher = fileWatcher.watch(root, watcherOptions(false));
+    watcher.on('error', (/** @type {any} */ error) => errors.push(error));
+    await until(() => errors.length, 'the refusal');
+    await delay(50);
+    await watcher.close();
+    mock.mock.restore();
+    assert.deepEqual(errors.map(({ code, directoryWatches, fileWatches }) => ({ code, directoryWatches, fileWatches })),
+      [refused === 'stream'
+        ? { code: 'FSEVENTS_LIMIT', directoryWatches: 1, fileWatches: 3 }
+        : { code: 'EMFILE', directoryWatches: 1, fileWatches: 0 }]);
+    assert.ok(WATCH_DESCRIPTOR_ERROR_CODES.has(errors[0].code), 'both still select polling');
+  }
+});
+
+test('polling on macOS stays on chokidar', macOnly, async (t) => {
+  const watcher = fileWatcher.watch(tempDir(t), watcherOptions(true));
+  t.after(() => watcher.close());
+  assert.ok(watcher instanceof require('chokidar-macos').FSWatcher);
+});

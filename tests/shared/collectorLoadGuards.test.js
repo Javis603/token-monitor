@@ -3866,7 +3866,10 @@ test('TOKEN_MONITOR_WATCH_POLLING overrides the native watch default', () => {
   assert.equal(resolveWatchUsePolling(true, { TOKEN_MONITOR_WATCH_POLLING: '' }), true);
 });
 
-test('watch-descriptor exhaustion degrades to polling and stays there', async () => {
+for (const { code, counts } of [
+  { code: 'ENOSPC', counts: {} },
+  { code: 'FSEVENTS_LIMIT', counts: { directoryWatches: 4097, fileWatches: 12 } }
+]) test(`${code} degrades to polling and stays there`, async () => {
   const tmp = withTmpHome([path.join('.claude', 'projects')]);
   const originalHomedir = os.homedir;
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
@@ -3914,15 +3917,17 @@ test('watch-descriptor exhaustion degrades to polling and stays there', async ()
 
     // inotify exhaustion is reported asynchronously on the watcher; without the
     // fallback the watch simply stops delivering events.
-    const enospc = new Error('ENOSPC: System limit for number of file watchers reached');
-    enospc.code = 'ENOSPC';
-    errorHandlers[0](enospc);
+    errorHandlers[0](Object.assign(new Error('native watch refused'), { code, ...counts }));
 
     await waitForCondition(() => watchOptions.length === 2);
+    const diagnostics = handle.getDiagnostics();
+    assert.equal(diagnostics.watchFallbackCode, code);
+    assert.equal(diagnostics.watchFallbackDirectoryWatches, counts.directoryWatches);
+    assert.equal(diagnostics.watchFallbackFileWatches, counts.fileWatches);
     assert.equal(watchOptions[1].usePolling, true, 'rebuilds the watcher with polling');
     assert.equal(watchOptions[1].interval, 2000);
     assert.equal(closed, 1, 'the exhausted native watcher is closed');
-    assert.ok(logs.some((line) => line.includes('ENOSPC')));
+    assert.ok(logs.some((line) => line.includes(code)));
 
     // A later rebuild (a client gaining a data directory) must not retry native
     // events — the budget that failed is machine-wide, not ours to reclaim.
