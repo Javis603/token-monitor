@@ -1598,7 +1598,7 @@ test('Home lists Antigravity disabled grouped lanes without a meter, like the Li
 test('Vercel shows an unmetered Pass amount without ranking a funded Pass by its empty wallet', () => {
   const presentation = require('../../src/electron/renderer/limits/providerPresentation');
   const { buildQuotaAccounts } = require('../../src/electron/renderer/dashboard/dashboardModel');
-  const wallet = { kind: 'billing', metric: 'credits', label: 'Gateway balance', currency: 'USD', remaining: 0, showMeter: false };
+  const wallet = { kind: 'billing', metric: 'credits', label: 'Gateway Credits', currency: 'USD', remaining: 0, showMeter: false };
   const pass = { kind: 'billing', limitId: 'vercel-token-pass', label: 'Token Pass', currency: 'USD', remaining: 12.34, showMeter: false };
   for (const [windows, score] of [
     [[pass, wallet], null], [[{ ...pass, showMeter: true, remainingPercent: 72 }, wallet], 72],

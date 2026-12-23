@@ -17,7 +17,7 @@ test('keeps wallet, monthly allowance and five-hour cap separate, scoped to the 
   const a = await get(standard), b = await get(standard, 'another-fixture');
   assert.notEqual(a.accountKey, b.accountKey);
   assert.deepEqual(a.windows.map(w => [w.label, w.remaining, w.remainingPercent]), [
-    ['5-hour', 0.79, 79], ['Token Pass', 3.6, 72], ['Gateway balance', 7.25, null]]);
+    ['5-hour', 0.79, 79], ['Token Pass', 3.6, 72], ['Gateway Credits', 7.25, null]]);
   assert.equal(a.windows[2].showMeter, false);
 });
 test('absent grant is amount-only; explicit zero is exhausted, not unknown', async () => {
@@ -28,7 +28,7 @@ test('missing or unreadable Pass is not cancellation; explicit null is', async (
   for (const body of [{ balance: 99 }, { balance: 99, token_pass: { remaining: null } }])
     assert.equal((await get(body)).status, 'unavailable');
   const cancelled = await get({ balance: 0, token_pass: null });
-  assert.deepEqual(cancelled.windows.map(w => [w.label, w.remaining]), [['Gateway balance', 0]]);
+  assert.deepEqual(cancelled.windows.map(w => [w.label, w.remaining]), [['Gateway Credits', 0]]);
   assert.deepEqual((await get({ balance: null, token_pass: null })).invalidateCachedWindowLabels, ['Token Pass', '5-hour']);
 });
 test('not configured makes no request; 403 uses the standard unauthorized status', async () => {

@@ -40,7 +40,7 @@ function parseWindows(body) {
   }
   const wallet = numberOrNull(body.balance);
   if (wallet !== null) windows.push({ kind: 'billing', metric: 'credits', limitId: 'vercel-gateway-balance',
-    label: 'Gateway balance', currency: 'USD', remaining: wallet, showMeter: false });
+    label: 'Gateway Credits', currency: 'USD', remaining: wallet, showMeter: false });
   return windows;
 }
 

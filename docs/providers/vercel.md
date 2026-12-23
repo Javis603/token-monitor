@@ -10,11 +10,13 @@ read_when:
 Add a standard Gateway API key (not a Token Pass-only key) in AI Tool Limits.
 Each key makes one read-only request to
 [`/v1/credits`](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#check-credit-balance) per refresh.
-Different keys are separate accounts; the API does not identify their team. This
-provider does not send inference requests, query reporting, or read browser cookies.
+Keys on one team share the same allowances. Different keys appear as separate
+account views because the API does not identify their team. This provider does
+not send inference requests, query reporting, or read browser cookies.
 
-The Limits card shows the Gateway wallet in USD, the monthly Token Pass remainder,
-and its optional five-hour cap. A monthly percentage requires a valid positive
+The Limits card shows separate Gateway Credits in USD, the monthly Token Pass
+remainder, and its optional five-hour cap. An absent window does not identify
+the plan tier. A monthly percentage requires a valid positive
 `granted`; without it, Limits, Home and Dashboard show the monthly amount in USD.
 With credit remaining on a Pass, the separate wallet does not rank the account as exhausted.
 Compact views follow their normal window caps. History is the standard window
