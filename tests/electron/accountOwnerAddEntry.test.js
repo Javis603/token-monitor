@@ -586,19 +586,17 @@ test('Codex settings switch the chosen workspace and preserve the active account
   assert.equal(h.nodes.codexAccountSwitchError.classList.contains('hidden'), true);
 });
 
-test('Cursor shows the cookie hint instead of automatic detection only while storage is encrypted', async () => {
+test('Cursor shows the encrypted-storage hint instead of the desktop fallback only while storage is encrypted', async () => {
   let discoveryNotice = 'encrypted-storage';
   const h = harness('cursor', { status: async () => ({ accounts: [], discoveryNotice }) });
   h.owner.setup();
   await flush();
-  const { cursorDiscoveryNotice: hint, cursorAccountsNote: automatic, cursorCookieMissing: fallback } = h.nodes;
+  const { cursorDiscoveryNotice: hint, cursorCookieMissing: fallback } = h.nodes;
   assert.equal(hint.classList.contains('hidden'), false);
-  assert.equal(automatic.classList.contains('hidden'), true);
   assert.equal(fallback.classList.contains('hidden'), true);
   discoveryNotice = '';
   await h.owner.refreshCursorStatus({ force: true });
   assert.equal(hint.classList.contains('hidden'), true);
-  assert.equal(automatic.classList.contains('hidden'), false);
   assert.equal(fallback.classList.contains('hidden'), false);
 });
 
@@ -623,7 +621,6 @@ test('Cursor shows Keychain opt-in only for macOS and a cookie hint elsewhere', 
     await input.listeners.change({ target: input });
     assert.equal(input.checked, value);
     assert.equal(h.nodes.cursorCookieMissing.classList.contains('hidden'), true);
-    assert.equal(h.nodes.cursorAccountsNote.classList.contains('hidden'), true);
     assert.equal(input.disabled, false);
   }
   assert.deepEqual(changes, [true, false]);

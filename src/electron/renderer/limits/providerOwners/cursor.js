@@ -49,7 +49,6 @@ function renderCursorStatus() {
   const enabled = status?.keychainEnabled ?? initialKeychainEnabled;
   const showKeychain = enabled || Boolean(status?.keychainAvailable && encrypted);
   const hideDesktopFallback = encrypted || showKeychain;
-  document.getElementById('cursorAccountsNote')?.classList.toggle('hidden', hideDesktopFallback);
   document.getElementById('cursorCookieMissing')?.classList.toggle('hidden', hideDesktopFallback);
   document.getElementById('cursorDiscoveryNotice')?.classList.toggle('hidden', !encrypted || status.keychainAvailable);
   const input = /** @type {HTMLInputElement | null} */ (document.getElementById('cursorKeychainInput'));
