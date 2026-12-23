@@ -36,18 +36,17 @@ struct LimitProviderOrderEditor: View {
                 }
             }
 
-            Section {
-                Button("Reset to default order") {
-                    preferences.limitProviderOrder = []
+            if !preferences.limitProviderOrder.isEmpty || !preferences.hiddenLimitProviders.isEmpty {
+                Section {
+                    if !preferences.limitProviderOrder.isEmpty {
+                        Button("Reset to default order") { preferences.limitProviderOrder = [] }
+                    }
+                    if !preferences.hiddenLimitProviders.isEmpty {
+                        Button("Show all providers") { preferences.hiddenLimitProviders = [] }
+                    }
+                } footer: {
+                    if !preferences.limitProviderOrder.isEmpty { Text("Default order matches the desktop app.") }
                 }
-                .disabled(preferences.limitProviderOrder.isEmpty)
-
-                Button("Show all providers") {
-                    preferences.hiddenLimitProviders = []
-                }
-                .disabled(preferences.hiddenLimitProviders.isEmpty)
-            } footer: {
-                Text("Default order matches the desktop app.")
             }
         }
         .navigationTitle("AI Limits")

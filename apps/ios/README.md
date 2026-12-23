@@ -26,7 +26,7 @@ The app does not collect usage by itself: run Token Monitor Desktop or the headl
 Debug sample data on an iPhone Simulator; the readings are illustrative. These are repository previews, not App Store screenshots or physical-device acceptance evidence.
 
 <p>
-  <img src="docs/screenshots/overview.png" width="280" alt="Overview with sample token usage, quota cards and recent sessions">
+  <img src="docs/screenshots/overview.png" width="280" alt="Overview with sample token usage by tool and quota summary">
   <img src="docs/screenshots/limits.png" width="280" alt="AI Limits showing sample provider quota windows and plan labels">
 </p>
 
@@ -69,7 +69,7 @@ Insights leads to Projects, Tools, Models, Devices and Subscriptions. Open a pro
 
 ## Quota presentation
 
-Each provider group has one card, on Limits and on Overview, with dividers between accounts. Fixed quota labels (Session, Weekly, Monthly, Reset), percentages, countdown units and freshness follow the desktop English presentation; navigation, settings and explanations are localized. Window relationships follow desktop too: primary Session and Weekly lanes sit side by side, lone lanes and Monthly or additional pools use a full row, Cursor windows each use a full row, and Antigravity groups pair their own rolling and weekly windows. Accessibility text sizes stack paired lanes. Supplied windows with unknown usage remain visible.
+Limits gives each provider group one card with dividers between accounts. Overview summarizes the same accounts with a line per window, up to four per account, choosing the tightest when there are more. Window names (Session, Weekly, Monthly) stay in English as on desktop Home; readings, countdowns and explanations are localized. Widgets and Live Activity keep the short English units because their slots are fixed. A tick on a meter marks what an even pace would have left, using the same rule as desktop Home. An account shows its age only when its reading is stale or more than 15 minutes old; the page footer has the latest update. Window relationships follow desktop too: primary Session and Weekly lanes sit side by side, lone lanes and Monthly or additional pools use a full row, Cursor windows each use a full row, and Antigravity groups pair their own rolling and weekly windows. Accessibility text sizes stack paired lanes. Supplied windows with unknown usage remain visible.
 
 Authenticated `resetCredits` data adds the available reset count and sorted expiry countdowns beneath each account. An anchored popover shows exact dates and Claude grant coverage/restrictions without opening a full-page sheet. Missing or zero available counts do not create a reset row. Quota countdowns retain days/hours or hours/minutes and refresh every minute.
 
@@ -89,7 +89,7 @@ Codex and Claude rows show the recorded reasoning effort beside the model, inclu
 
 The app requests SSE stream v3 and applies session observation clocks to existing aggregate and device sessions without replacing their state, usage or transcript timestamps. Older Hubs retain their full-snapshot fallback. Ollama wallet balances stay monetary without an inferred quota meter, while included credits retain their reported percentage.
 
-Untitled session rows put the tool and model on the same first line, matching the desktop fallback. The optional live speed in the Overview toolbar uses differences in each device's timed output and timed duration between Hub frames. It is separate from the period's average speed: without consecutive timed samples it shows a dash, and an idle reading dims before clearing.
+Untitled session rows put the tool and model on the same first line, matching the desktop fallback. The optional live speed beside the Overview total uses differences in each device's timed output and timed duration between Hub frames. It is separate from the period's average speed: it stays hidden without consecutive timed samples, and an idle reading dims before clearing.
 
 ## Distribution preparation
 
@@ -134,7 +134,7 @@ Settings → Customize → Overview controls how many Tools, Models, Sessions an
 
 AI Limits shows source-currency Today/Month spending beneath account windows when the Hub supplies balance spend metadata. The details popover includes the other reported periods; unknown periods stay absent and zero stays visible.
 
-Tap the live-speed reading in the Overview toolbar, or open Models, to inspect model timing grouped by device. Each device retains concurrent model samples for eight seconds, uses their matched duration for its headline, and falls back to the device delta when attribution is missing or inconsistent. Device rates add across the fleet; model aliases combine matching counters for display. Missing timing has an explicit empty state.
+Tap the live-speed reading on Overview, or open Models, to inspect model timing grouped by device. Each device retains concurrent model samples for eight seconds, uses their matched duration for its headline, and falls back to the device delta when attribution is missing or inconsistent. Device rates add across the fleet; model aliases combine matching counters for display. Missing timing has an explicit empty state.
 
 Insights → Subscriptions reads the selected Hub's shared subscription document, versions 1 and 2. Records retain their original currency and billing cadence, account email masking, plan history, anchored and moved renewal dates, cancellation boundaries and top-up history. The monthly equivalent uses the Desktop display rates and billing rules, including this calendar month's top-ups. Edit records in Desktop. The app refreshes after authenticated subscription-version changes, keeps failures distinct from an empty list, and clears records on Hub changes. No subscription write endpoint is exposed by iOS.
 

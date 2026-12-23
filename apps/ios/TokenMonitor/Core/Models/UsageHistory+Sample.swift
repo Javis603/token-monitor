@@ -24,7 +24,8 @@ extension UsageHistory {
                 tokens: tokens,
                 cost: tokens / 1_000_000 * (0.75 + Double(offset % 5) * 0.03),
                 messages: 120 + Double(offset * 4),
-                activeTimeMs: tokens / 1_000_000 * 240_000
+                activeTimeMs: tokens / 1_000_000 * 240_000,
+                perClient: sampleClients(tokens: tokens, cost: tokens / 1_000_000 * (0.75 + Double(offset % 5) * 0.03), phase: phase)
             )
         }
         let monthly = (0..<6).map { offset in
@@ -34,7 +35,9 @@ extension UsageHistory {
                 month: date.formatted(.iso8601.year().month()),
                 tokens: 240_000_000 + scale * 73_000_000,
                 cost: 190 + scale * 58,
-                activeTimeMs: 155_000_000 + scale * 21_000_000
+                activeTimeMs: 155_000_000 + scale * 21_000_000,
+                perClient: sampleClients(tokens: 240_000_000 + scale * 73_000_000, cost: 190 + scale * 58, phase: scale)
+                    .mapValues { .init(messages: 400, tokens: $0.tokens, cost: $0.cost) }
             )
         }
         return UsageHistory(
@@ -53,5 +56,13 @@ extension UsageHistory {
                 activeTimeMs: 1_953_600_000
             )
         )
+    }
+
+    /// The sample tools, with a mix that drifts from day to day.
+    private static func sampleClients(tokens: Double, cost: Double, phase: Double) -> [String: HistoryDay.Attribution] {
+        let weights = ["codex": 5 + 2 * sin(phase * 0.6), "claude": 3.4 + 2 * cos(phase * 0.45),
+                       "hermes": 0.9 + 0.5 * sin(phase * 0.9), "opencode": 0.6 + 0.3 * cos(phase)]
+        let total = weights.values.reduce(0, +)
+        return weights.mapValues { .init(tokens: tokens * $0 / total, cost: cost * $0 / total) }
     }
 }

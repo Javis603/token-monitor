@@ -12,7 +12,7 @@ struct ProviderLimitCard: View {
         VStack(alignment: .leading, spacing: 14) {
             if let first = providers.first {
                 if providers.count == 1 {
-                    HeadingRow { name(of: first) } trailing: { LimitPlanLabel(provider: first) }
+                    HeadingRow { name(of: first) } trailing: { LimitPlanLabel(provider: first).font(.footnote) }
                     LimitAccountBody(provider: first, title: first.presentationLabel)
                 } else {
                     HeadingRow { name(of: first) } trailing: {
@@ -22,7 +22,7 @@ struct ProviderLimitCard: View {
                     if preferences.workbuddyQuotaTotalEnabled, let total = WorkBuddyQuotaTotal.window(for: providers) {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Combined quota").font(.footnote.weight(.semibold))
-                            LimitWindowRow(provider: first, window: total)
+                            LimitWindowRow(provider: first, window: total, now: .now)
                         }
                         Divider()
                     }
@@ -34,7 +34,7 @@ struct ProviderLimitCard: View {
                                     .lineLimit(2)
                                     .privacySensitive()
                             } trailing: {
-                                LimitPlanLabel(provider: provider)
+                                LimitPlanLabel(provider: provider).font(.footnote)
                             }
                             LimitAccountBody(provider: provider, title: nil)
                         }
@@ -73,52 +73,29 @@ private struct HeadingRow<Leading: View, Trailing: View>: View {
     }
 }
 
-private struct LimitPlanLabel: View {
-    let provider: LimitProvider
-
-    var body: some View {
-        Group {
-            switch provider.planCell {
-            case let .plan(plan): Text(plan)
-            case let .status(key): Text(LocalizedStringKey(key))
-            case nil: EmptyView()
-            }
-        }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-    }
-}
-
 /// An account's windows and the balances that go with them.
 private struct LimitAccountBody: View {
+    @Environment(\.locale) private var locale
     let provider: LimitProvider
     let title: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let title { Text(verbatim: title).font(.footnote.weight(.semibold)) }
-            if provider.displayWindows.isEmpty {
-                Text("No quota windows available").font(.footnote).foregroundStyle(.secondary)
-            } else {
-                LimitWindowGrid(provider: provider, windows: provider.displayWindows)
-            }
-            ProviderSpendRow(provider: provider)
-            if let credits = provider.resetCredits { ResetCreditsRow(credits: credits) }
-            if provider.showsFreshnessLine, let text = provider.freshnessText(locale: MetricFormatter.desktopQuotaLocale) {
-                Text(verbatim: text).font(.caption2).foregroundStyle(.tertiary)
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            VStack(alignment: .leading, spacing: 12) {
+                if let title { Text(verbatim: title).font(.footnote.weight(.semibold)) }
+                if provider.displayWindows.isEmpty {
+                    Text("No quota windows available").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    LimitWindowGrid(provider: provider, windows: provider.displayWindows, now: timeline.date)
+                }
+                ProviderSpendRow(provider: provider)
+                if let credits = provider.resetCredits { ResetCreditsRow(credits: credits, now: timeline.date) }
+                if let staleness = provider.staleness(now: timeline.date, locale: locale) {
+                    Label { Text(verbatim: staleness) } icon: { Image(systemName: "clock.badge.exclamationmark") }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
-    }
-}
-
-extension LimitProvider {
-    /// Freshness line under a provider name: "Updated …", or "Stale · …" once
-    /// the report is stale; nil when the Hub sent no timestamp.
-    func freshnessText(locale: Locale) -> String? {
-        let isStale = stale == true
-        if let date = Date.hubTimestamp(from: updatedAt) {
-            return date.limitFreshnessDescription(stale: isStale, locale: locale)
-        }
-        return isStale ? Date.staleWord(for: locale) : nil
     }
 }

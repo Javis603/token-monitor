@@ -41,6 +41,10 @@ nonisolated enum TrendRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    func averageLabel(_ reading: String) -> LocalizedStringKey {
+        unit == .day ? "Daily avg \(reading)" : "Weekly avg \(reading)"
+    }
+
     func dateWindow(endingAt date: Date, calendar: Calendar = .current) -> ClosedRange<Date> {
         let end = calendar.startOfDay(for: date)
         let start = calendar.date(byAdding: .day, value: 1 - dayCount, to: end) ?? end
@@ -53,7 +57,8 @@ nonisolated enum TrendRange: String, CaseIterable, Identifiable, Sendable {
         let days = (history.daily ?? []).filter { $0.localDateValue.map(window.contains) ?? false }
         let buckets = unit == .day ? days : UsageHistory.weeklyBuckets(days)
         return buckets.compactMap { day in
-            day.localDateValue.map { UsageBar(start: $0, tokens: day.tokens, cost: day.cost, unpricedTokens: day.unpricedTokens) }
+            day.localDateValue.map { UsageBar(start: $0, tokens: day.tokens, cost: day.cost, unpricedTokens: day.unpricedTokens,
+                                                           clients: day.perClient ?? [:]) }
         }.sorted { $0.start < $1.start }
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The page's one headline: the period's total, what it cost, how it compares
-/// with the days around it, and three rates. It sits on the canvas so the
+/// with the days around it, and which tools it came from. It sits on the canvas so the
 /// number, not a box, carries the weight.
 struct OverviewSummary: View {
     @Environment(AppPreferences.self) private var preferences
@@ -10,7 +10,7 @@ struct OverviewSummary: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .largeTitle) private var totalSize = 46.0
-    @ScaledMetric(relativeTo: .body) private var chartHeight = 104.0
+    @ScaledMetric(relativeTo: .body) private var chartHeight = 120.0
     @State private var selectedBar: UsageBar?
     @State private var showsCacheNote = false
 
@@ -26,6 +26,10 @@ struct OverviewSummary: View {
                 total
                 HStack(spacing: 8) {
                     cost
+                    if preferences.showsLiveTokenRate {
+                        Spacer(minLength: 0)
+                        LiveSpeedLabel()
+                    }
                     if store.stats?.allSourcesStale == true {
                         Label("Usage data is stale", systemImage: "clock.badge.exclamationmark")
                             .font(.caption)
@@ -73,7 +77,8 @@ struct OverviewSummary: View {
         let live = store.selectedPeriod == .allTime ? store.displayPeriod(.month) : store.displayPeriod(.today)
         let series = UsageBars.make(history: store.currentHistory, period: store.selectedPeriod, live: live)
         if !series.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
+            let composition = UsageComposition.make(bars: series.bars, metric: .tokens, period: period.clients)
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
                     if let selectedBar {
                         Text(UsageBarChart.label(for: selectedBar, unit: series.unit, locale: locale))
@@ -82,16 +87,34 @@ struct OverviewSummary: View {
                     } else {
                         Text(series.title)
                         Spacer(minLength: 8)
-                        Text("Peak \(MetricFormatter.tokens(series.bars.compactMap(\.tokens).max() ?? 0))")
+                        if let average = series.bars.average(.tokens) {
+                            Text(series.averageLabel(MetricFormatter.tokens(average)))
+                        }
                     }
                 }
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                UsageBarChart(bars: series.bars, unit: series.unit, selection: $selectedBar)
+                UsageBarChart(bars: series.bars, unit: series.unit, composition: composition, selection: $selectedBar)
                     .frame(height: chartHeight)
+                if !composition.isEmpty {
+                    UsageLegend(
+                        composition: composition,
+                        shares: selectedBar.map { composition.shares(of: $0, metric: .tokens) }
+                            ?? periodShares(composition, bars: series.bars),
+                        format: MetricFormatter.tokens
+                    )
+                }
             }
         }
+    }
+
+    /// The charted days stand in until a fixed range has loaded.
+    private func periodShares(_ composition: UsageComposition, bars: [UsageBar]) -> [UsageComposition.Share] {
+        if let clients = period.clients, period.totalTokens != nil {
+            return composition.shares(of: clients, total: period.totalTokens)
+        }
+        return composition.shares(of: bars.filter(\.inPeriod), metric: .tokens)
     }
 
     private func reading(of bar: UsageBar) -> String {
@@ -102,19 +125,26 @@ struct OverviewSummary: View {
         return MetricFormatter.tokens(tokens) + (cost ?? "")
     }
 
-    private var metrics: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return layout {
-            cacheHitRate
-            let messages = store.currentHistory.messageCount(for: store.selectedPeriod)
-            MetricCell(title: "Messages", value: messages.map(MetricFormatter.tokens),
-                       accessibleValue: messages.map(MetricFormatter.exactTokens))
-            MetricCell(title: "Average speed", value: period.averageOutputTokensPerSecond.map {
-                $0.formatted(.number.precision(.fractionLength(0...1))) + " tok/s"
-            })
-            .accessibilityHint("Average output speed for requests with reported timing in the selected period.")
+    /// Rates the period does not have are left out rather than dashed.
+    @ViewBuilder private var metrics: some View {
+        let messages = store.currentHistory.messageCount(for: store.selectedPeriod)
+        let speed = period.averageOutputTokensPerSecond
+        if period.cacheHitPercent != nil || messages != nil || speed != nil {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+            Divider()
+            layout {
+                if period.cacheHitPercent != nil { cacheHitRate }
+                if let messages {
+                    MetricCell(title: "Messages", value: MetricFormatter.tokens(messages),
+                               accessibleValue: MetricFormatter.exactTokens(messages))
+                }
+                if let speed {
+                    MetricCell(title: "Average speed", value: speed.formatted(.number.precision(.fractionLength(0...1))) + " tok/s")
+                        .accessibilityHint("Average output speed for requests with reported timing in the selected period.")
+                }
+            }
         }
     }
 

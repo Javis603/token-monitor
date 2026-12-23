@@ -8,8 +8,8 @@ nonisolated struct HistoryDay: Decodable, Identifiable, Sendable {
     let activeTimeMs: Double?
     var unpricedTokens: Double? = nil
 
-    struct Attribution: Decodable, Sendable {
-        let tokens, cost, unpricedTokens: Double?
+    struct Attribution: Decodable, Equatable, Sendable {
+        var tokens, cost, unpricedTokens: Double?
     }
     var perModel: [String: Attribution]? = nil
     var perClient: [String: Attribution]? = nil

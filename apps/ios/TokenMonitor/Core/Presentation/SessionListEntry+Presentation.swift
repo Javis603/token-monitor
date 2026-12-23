@@ -42,9 +42,9 @@ nonisolated extension SessionUsage {
         return date.formatted(Calendar.current.isDate(date, inSameDayAs: now) ? time : time.month(.twoDigits).day(.twoDigits))
     }
 
-    var callCount: String? {
+    func callCount(locale: Locale) -> String? {
         guard let count = messageCount, count > 0 else { return nil }
-        return "\(MetricFormatter.exactTokens(Double(count))) \(count == 1 ? "call" : "calls")"
+        return String(localized: "\(count) calls", locale: locale)
     }
 
     var cacheHitReading: String? {
@@ -60,7 +60,7 @@ nonisolated extension SessionUsage {
     func activitySummary(now: Date, locale: Locale) -> String {
         [isArchived ? String(localized: "Archived", locale: locale) : nil,
          isSubagent ? String(localized: "Subagent", locale: locale) : nil,
-         activityTime(now: now), callCount, cacheHitReading, outputSpeedReading]
+         activityTime(now: now), callCount(locale: locale), cacheHitReading, outputSpeedReading]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

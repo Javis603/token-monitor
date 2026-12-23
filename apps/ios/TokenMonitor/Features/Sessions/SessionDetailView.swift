@@ -23,14 +23,12 @@ struct SessionDetailView: View {
 
     private func page(_ entry: SessionListEntry, now: Date) -> some View {
         List {
-            Section {
+            Section {} header: {
                 header(entry, now: now)
             }
             if let session = entry.session {
-                if entry.isSessionGroup { groupUsage(entry) } else { usage(of: session) }
+                if !entry.isSessionGroup { usage(of: session) }
                 context(of: session, now: now)
-            } else {
-                groupUsage(entry)
             }
             models(of: entry)
             members(of: entry, now: now)
@@ -39,45 +37,55 @@ struct SessionDetailView: View {
         .refreshable { await store.refresh() }
     }
 
+    /// What ran and what it used, on the canvas like the Overview's headline.
     private func header(_ entry: SessionListEntry, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label {
-                Text(entry.identity(locale: locale))
-            } icon: {
-                ProviderMark(provider: entry.client, size: 16, isClient: true)
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            if entry.title(locale: locale) != entry.identity(locale: locale) {
-                Text(entry.title(locale: locale))
-                    .font(.headline)
+        let title = entry.title(locale: locale), identity = entry.identity(locale: locale)
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.title2.weight(.semibold))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    ProviderMark(provider: entry.client, size: 16, isClient: true)
+                    if title != identity { Text(identity) }
+                    Spacer(minLength: 8)
+                    SessionStatusLabel(state: entry.activityState(at: now), session: nil, now: now)
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
-            SessionStatusLabel(state: entry.activityState(at: now), session: nil, now: now)
-                .font(.footnote)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.tokens.map(MetricFormatter.exactTokens) ?? "—")
+                    .font(.largeTitle.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .contentTransition(.numericText())
+                    .accessibilityLabel("Total tokens")
+                    .accessibilityValue(entry.tokens.map(MetricFormatter.exactTokens) ?? "—")
+                if let cost = entry.cost {
+                    Text(MetricFormatter.compactUsageCost(cost, unpricedTokens: entry.unpricedTokens, currency: preferences.currency))
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Total cost")
+                        .accessibilityValue(MetricFormatter.compactUsageCost(cost, unpricedTokens: entry.unpricedTokens, currency: preferences.currency))
+                }
+            }
+            .monospacedDigit()
         }
-        .padding(.vertical, 4)
+        .foregroundStyle(.primary)
+        .textCase(nil)
+        .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 4))
     }
 
-    private func usage(of session: SessionUsage) -> some View {
-        Section("Usage") {
-            reading("Total tokens", session.measuredTokens.map(MetricFormatter.exactTokens) ?? "—")
-            reading("Total cost", session.costUsd.map {
-                MetricFormatter.compactUsageCost($0, unpricedTokens: session.unpricedTokens ?? 0, currency: preferences.currency)
-            })
-            reading("Cache hit rate", session.cacheHitReading)
-            reading("Average speed", session.outputSpeedReading)
-            reading("Calls", session.messageCount.flatMap { $0 > 0 ? MetricFormatter.exactTokens(Double($0)) : nil })
-        }
-    }
-
-    private func groupUsage(_ entry: SessionListEntry) -> some View {
-        Section("Usage") {
-            reading("Total tokens", entry.tokens.map(MetricFormatter.exactTokens) ?? "—")
-            reading("Total cost", entry.cost.map {
-                MetricFormatter.compactUsageCost($0, unpricedTokens: entry.unpricedTokens, currency: preferences.currency)
-            })
+    @ViewBuilder private func usage(of session: SessionUsage) -> some View {
+        let calls = session.messageCount.flatMap { $0 > 0 ? MetricFormatter.exactTokens(Double($0)) : nil }
+        if session.cacheHitReading != nil || session.outputSpeedReading != nil || calls != nil {
+            Section("Usage") {
+                reading("Cache hit rate", session.cacheHitReading)
+                reading("Average speed", session.outputSpeedReading)
+                reading("Calls", calls)
+            }
         }
     }
 

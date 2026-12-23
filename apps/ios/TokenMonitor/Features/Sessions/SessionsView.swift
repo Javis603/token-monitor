@@ -66,16 +66,21 @@ struct SessionsView: View {
                     .listRowInsets(EdgeInsets())
             }
             if !entries.isEmpty {
+                let days = groupsByDay ? SessionDay.grouped(entries) : []
                 Section {
-                    ForEach(entries) { entry in
-                        NavigationLink(value: AppRoute.session(id: entry.id)) {
-                            SessionRow(entry: entry, maximum: maximum, now: now)
-                        }
-                        .navigationLinkIndicatorVisibility(.hidden)
-                    }
+                    if days.isEmpty { rows(entries, maximum: maximum, now: now) }
                 } header: {
                     PeriodSectionHeader(period: sessionsPeriod, reading: reading)
-                } footer: {
+                }
+                .listSectionSpacing(days.isEmpty ? .default : .compact)
+                ForEach(days) { day in
+                    Section {
+                        rows(day.entries, maximum: maximum, now: now)
+                    } header: {
+                        dayTitle(day.start, now: now)
+                    }
+                }
+                Section {} footer: {
                     if (usage.sessionDetailsOmitted ?? 0) > 0 {
                         Text("Some session details were omitted by the sending device. Usage totals still include them.")
                     } else if usage.historyOnlyDetails == true {
@@ -87,6 +92,26 @@ struct SessionsView: View {
         .overlay {
             if entries.isEmpty { emptyState }
         }
+    }
+
+    /// Longer periods read as a log. A ranking by tokens has no days to follow.
+    private var groupsByDay: Bool { store.sessionsPeriod.scope != .day && !filter.sortsByTokens }
+
+    private func rows(_ entries: [SessionListEntry], maximum: Double, now: Date) -> some View {
+        ForEach(entries) { entry in
+            NavigationLink(value: AppRoute.session(id: entry.id)) {
+                SessionRow(entry: entry, maximum: maximum, now: now)
+            }
+            .navigationLinkIndicatorVisibility(.hidden)
+        }
+    }
+
+    private func dayTitle(_ day: Date?, now: Date) -> Text {
+        guard let day else { return Text("Unknown") }
+        let calendar = Calendar.autoupdatingCurrent
+        if calendar.isDate(day, inSameDayAs: now) { return Text("Today") }
+        if calendar.date(byAdding: .day, value: 1, to: day).map({ calendar.isDate($0, inSameDayAs: now) }) == true { return Text("Yesterday") }
+        return Text(day, format: .dateTime.month().day().weekday())
     }
 
     private var emptyState: some View {

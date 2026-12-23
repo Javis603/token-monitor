@@ -153,8 +153,46 @@ struct LimitsPresentationTests {
         #expect(MetricFormatter.limitCountdown(to: now.addingTimeInterval(3 * 3600 + 34 * 60), now: now, locale: en) == "3h 34m")
         #expect(MetricFormatter.limitCountdown(to: now.addingTimeInterval(10), now: now, locale: en) == "<1m")
         #expect(MetricFormatter.limitCountdown(to: now, now: now, locale: en) == "Now")
+        // A zero second unit says nothing.
+        #expect(MetricFormatter.limitCountdown(to: now.addingTimeInterval(2 * 3600), now: now, locale: en) == "2h")
+        #expect(MetricFormatter.limitCountdown(to: now.addingTimeInterval(14 * 86400), now: now, locale: en) == "14d")
+        #expect(MetricFormatter.shortCountdown(to: now.addingTimeInterval(5 * 86400 + 14 * 3600), now: now, locale: en) == "5d")
+        #expect(MetricFormatter.shortCountdown(to: now.addingTimeInterval(54 * 60), now: now, locale: en) == "54m")
         #expect(MetricFormatter.resetCount(1, locale: en) == "1 reset")
         #expect(MetricFormatter.resetCount(3, locale: Locale(identifier: "zh-Hant")) == "3 次重設")
+    }
+
+    /// Expected values from desktop's `limitWindowPaceRemainingPercent`.
+    @Test func paceNeedsALengthAndAReset() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-10-08T00:00:00Z"))
+        func pace(_ fields: String) throws -> Double? {
+            let json = #"{"kind":"session","remainingPercent":80,"resetsAt":"2026-10-08T01:00:00Z","windowMinutes":300\#(fields)}"#
+            return try JSONDecoder().decode(LimitWindow.self, from: Data(json.utf8)).paceRemainingPercent(now: now)
+        }
+        #expect(try pace("") == 20)
+        #expect(try pace(#","boundaryKind":"reset""#) == 20)
+        #expect(try pace(#","boundaryKind":"expiry""#) == nil)
+        #expect(try pace(#","metric":"credits""#) == nil)
+        #expect(try pace(#","showMeter":false"#) == nil)
+        // The reset is further away than the window is long, or already past.
+        #expect(try JSONDecoder().decode(LimitWindow.self, from: Data(#"{"resetsAt":"2026-10-08T06:00:00Z","windowMinutes":300}"#.utf8)).paceRemainingPercent(now: now) == nil)
+        #expect(try JSONDecoder().decode(LimitWindow.self, from: Data(#"{"resetsAt":"2026-10-07T23:00:00Z","windowMinutes":300}"#.utf8)).paceRemainingPercent(now: now) == nil)
+    }
+
+    @Test func onlyOldReadingsAreCaptioned() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-10-08T01:00:00Z"))
+        let en = Locale(identifier: "en")
+        #expect(try provider(#"{"updatedAt":"2026-10-08T00:50:00Z"}"#).staleness(now: now, locale: en) == nil)
+        #expect(try provider(#"{"updatedAt":"2026-10-08T00:30:00Z"}"#).staleness(now: now, locale: en)?.hasPrefix("Updated") == true)
+        #expect(try provider(#"{"updatedAt":"2026-10-08T00:50:00Z","stale":true}"#).staleness(now: now, locale: en)?.hasPrefix("Stale") == true)
+        #expect(try provider(#"{"updatedAt":"2026-10-08T00:30:00Z","status":"unauthorized"}"#).staleness(now: now, locale: en) == nil)
+    }
+
+    @Test func summaryKeepsTheTightestWindowsInOrder() throws {
+        let windows = [90, 5, 70, 40, 60].enumerated().map { #"{"kind":"weekly","label":"w\#($0.offset)","remainingPercent":\#($0.element)}"# }
+        let account = try provider(#"{"provider":"cursor","windows":[\#(windows.joined(separator: ","))]}"#)
+        #expect(account.summaryWindows(limit: 5).count == 5)
+        #expect(account.summaryWindows(limit: 3).map(\.label) == ["w1", "w3", "w4"])
     }
 
     @Test func widgetQuotaCopyStaysEnglish() throws {

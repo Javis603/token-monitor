@@ -1,10 +1,6 @@
 import Foundation
 
 nonisolated enum MetricFormatter {
-    /// Quota cards keep the desktop app's English window vocabulary
-    /// (`100% left`, `Reset 3d 15h`) even when the rest of the UI is localized.
-    static let desktopQuotaLocale = Locale(identifier: "en")
-
     static func tokens(_ value: Double) -> String {
         guard value.isFinite else { return "—" }
         return value.formatted(
@@ -116,16 +112,29 @@ nonisolated enum MetricFormatter {
         let days = totalMinutes / 1440
         let hours = (totalMinutes % 1440) / 60
         let minutes = totalMinutes % 60
-        let units: (String, String, String) = switch language(for: locale) {
+        let units = countdownUnits(for: locale)
+        if days > 0 { return "\(days)\(units.0)" + (hours > 0 ? " \(hours)\(units.1)" : "") }
+        if hours > 0 { return "\(hours)\(units.1)" + (minutes > 0 ? " \(minutes)\(units.2)" : "") }
+        return minutes > 0 ? "\(minutes)\(units.2)" : "<1\(units.2)"
+    }
+
+    /// The leading unit alone, for a column of countdowns.
+    static func shortCountdown(to date: Date, now: Date, locale: Locale) -> String {
+        let minutes = Int((date.timeIntervalSince(now) / 60).rounded())
+        let units = countdownUnits(for: locale)
+        if minutes >= 1440 { return "\(minutes / 1440)\(units.0)" }
+        if minutes >= 60 { return "\(minutes / 60)\(units.1)" }
+        return limitCountdown(to: date, now: now, locale: locale)
+    }
+
+    private static func countdownUnits(for locale: Locale) -> (String, String, String) {
+        switch language(for: locale) {
         case "zh-Hant": ("日", "小時", "分鐘")
         case "zh-Hans": ("天", "小时", "分钟")
         case "ja": ("日", "時間", "分")
         case "ko": ("일", "시간", "분")
         default: ("d", "h", "m")
         }
-        if days > 0 { return "\(days)\(units.0) \(hours)\(units.1)" }
-        if hours > 0 { return "\(hours)\(units.1) \(minutes)\(units.2)" }
-        return minutes > 0 ? "\(minutes)\(units.2)" : "<1\(units.2)"
     }
 
     static func accountCount(_ count: Int, locale: Locale) -> String {

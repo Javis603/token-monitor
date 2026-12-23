@@ -14,13 +14,18 @@ struct TrendCard: View {
 
     var body: some View {
         let bars = range.bars(in: history)
+        let composition = UsageComposition.make(bars: bars, metric: metric)
         SurfaceCard {
             VStack(alignment: .leading, spacing: 16) {
                 pickers
                 if bars.contains(where: { $0.value(metric) != nil }) {
                     headline(bars)
-                    UsageBarChart(bars: bars, unit: range.unit, metric: metric, selection: $selection)
+                    UsageBarChart(bars: bars, unit: range.unit, metric: metric, composition: composition, selection: $selection)
                         .frame(height: chartHeight)
+                    if !composition.isEmpty {
+                        UsageLegend(composition: composition, shares: selection.map { composition.shares(of: $0, metric: metric) }
+                                        ?? composition.shares(of: bars, metric: metric)) { reading($0, unpriced: nil) }
+                    }
                 } else {
                     Label("No Usage Yet", systemImage: "chart.bar")
                         .font(.subheadline)
@@ -66,10 +71,11 @@ struct TrendCard: View {
                 .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            // Any unpriced bucket could exceed the largest known subtotal.
-            Text("Peak \(reading(bars.compactMap { $0.value(metric) }.max(), unpriced: unpriced(bars)))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let average = bars.average(metric) {
+                Text(range.averageLabel(reading(average, unpriced: unpriced(bars))))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .monospacedDigit()
     }

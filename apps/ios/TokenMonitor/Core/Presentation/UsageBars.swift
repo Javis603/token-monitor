@@ -23,12 +23,29 @@ nonisolated struct UsageBar: Identifiable, Equatable, Sendable {
     var unpricedTokens: Double?
     /// Inside the period the page is showing.
     var inPeriod = true
+    var clients: [String: HistoryDay.Attribution] = [:]
 
     var id: Date { start }
 
     func value(_ metric: UsageMetric) -> Double? {
         let value = metric == .tokens ? tokens : cost
         return value.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+    }
+
+    /// The metric split by tool, without tools that have none.
+    func values(_ metric: UsageMetric) -> [String: Double] {
+        clients.compactMapValues { usage in
+            (metric == .tokens ? usage.tokens : usage.cost).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        }
+    }
+}
+
+nonisolated extension [UsageBar] {
+    /// The mean of the finished buckets. The newest is still filling, and a
+    /// missing one is unknown rather than zero.
+    func average(_ metric: UsageMetric) -> Double? {
+        let values = dropLast().compactMap { $0.value(metric) }
+        return values.count > 1 ? values.reduce(0, +) / Double(values.count) : nil
     }
 }
 
@@ -41,6 +58,10 @@ nonisolated struct UsageBars: Equatable, Sendable {
     var title: LocalizedStringKey {
         if unit == .month { return "Last 12 months" }
         return bars.count == 30 ? "Last 30 days" : "Last 14 days"
+    }
+
+    func averageLabel(_ reading: String) -> LocalizedStringKey {
+        unit == .month ? "Monthly avg \(reading)" : "Daily avg \(reading)"
     }
 
     var isEmpty: Bool { bars.allSatisfy { ($0.tokens ?? 0) == 0 } }
@@ -66,7 +87,8 @@ nonisolated struct UsageBars: Equatable, Sendable {
             let key = BillingDay.string(from: start, in: timeZone)
             let day = days[key]
             var bar = UsageBar(start: start, tokens: day?.tokens, cost: day?.cost, unpricedTokens: day?.unpricedTokens,
-                               inPeriod: window.map { $0.start <= key && key <= $0.end } ?? false)
+                               inPeriod: window.map { $0.start <= key && key <= $0.end } ?? false,
+                               clients: day?.perClient ?? [:])
             if offset == 0 { bar.apply(live) }
             return bar
         }
@@ -79,7 +101,8 @@ nonisolated struct UsageBars: Equatable, Sendable {
         let bars = (0..<12).reversed().compactMap { offset -> UsageBar? in
             guard let start = calendar.date(byAdding: .month, value: -offset, to: current) else { return nil }
             let month = months[String(BillingDay.string(from: start, in: calendar.timeZone).prefix(7))]
-            var bar = UsageBar(start: start, tokens: month?.tokens, cost: month?.cost, unpricedTokens: month?.unpricedTokens)
+            var bar = UsageBar(start: start, tokens: month?.tokens, cost: month?.cost, unpricedTokens: month?.unpricedTokens,
+                               clients: month?.perClient?.mapValues { .init(tokens: $0.tokens, cost: $0.cost) } ?? [:])
             if offset == 0 { bar.apply(live) }
             return bar
         }
@@ -93,5 +116,7 @@ nonisolated private extension UsageBar {
         tokens = total
         cost = live.costUsd
         unpricedTokens = live.unpricedTokens
+        guard let tools = live.clients else { return }
+        clients = tools.reduce(into: [:]) { $0[$1.key] = .init(tokens: $1.value, cost: live.clientCosts?[$1.key]) }
     }
 }

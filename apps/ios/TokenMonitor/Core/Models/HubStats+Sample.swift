@@ -43,10 +43,10 @@ extension HubStats {
             cacheReadTokens: 1_650_000_000,
             cacheWriteTokens: 73_000_000,
             outputTokens: 186_000_000,
-            clients: today.clients,
-            clientCosts: today.clientCosts,
-            models: today.models,
-            modelCosts: today.modelCosts
+            clients: today.clients?.mapValues { $0 * 13 },
+            clientCosts: today.clientCosts?.mapValues { $0 * 13.2 },
+            models: today.models?.mapValues { $0 * 13 },
+            modelCosts: today.modelCosts?.mapValues { $0 * 13.2 }
         )
 
         today.projects = [

@@ -23,6 +23,7 @@ enum SampleEnvironment {
             store.selectedPeriod = period
         }
         store.subscriptions.show(subscriptions(now: .now))
+        if LaunchOptions.has("sample-live-speed") { store.showSampleSpeed() }
         return store
     }
 

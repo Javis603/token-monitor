@@ -29,8 +29,22 @@ nonisolated struct UsageHistory: Decodable, Sendable {
                 tokens: days.allSatisfy { $0.tokens == nil } ? nil : days.compactMap(\.tokens).reduce(0, +),
                 cost: days.allSatisfy { $0.cost == nil } ? nil : days.compactMap(\.cost).reduce(0, +),
                 messages: nil, activeTimeMs: nil,
-                unpricedTokens: prices.isEmpty ? nil : prices.reduce(0, +))
+                unpricedTokens: prices.isEmpty ? nil : prices.reduce(0, +),
+                perClient: mergedClients(days))
         }.sorted { ($0.date ?? "") < ($1.date ?? "") }
+    }
+
+    private static func mergedClients(_ days: [HistoryDay]) -> [String: HistoryDay.Attribution]? {
+        guard days.contains(where: { $0.perClient != nil }) else { return nil }
+        return days.reduce(into: [:]) { merged, day in
+            for (client, usage) in day.perClient ?? [:] {
+                var total = merged[client] ?? .init()
+                if let tokens = usage.tokens { total.tokens = (total.tokens ?? 0) + tokens }
+                if let cost = usage.cost { total.cost = (total.cost ?? 0) + cost }
+                if let unpriced = usage.unpricedTokens { total.unpricedTokens = (total.unpricedTokens ?? 0) + unpriced }
+                merged[client] = total
+            }
+        }
     }
 
     /// History supplies user-message totals; session calls may be bounded or omitted.

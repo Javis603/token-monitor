@@ -1,137 +1,66 @@
 import SwiftUI
 
+/// One quota window: its name, what is left, the meter and when it resets.
 struct LimitWindowRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
+    @Environment(\.locale) private var locale
     let provider: LimitProvider
     let window: LimitWindow
-    var stacksHeadline = false
+    let now: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if dynamicTypeSize.isAccessibilitySize || stacksHeadline {
-                VStack(alignment: .leading, spacing: 4) {
-                    title
-                    value
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    title.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 4)
-                    value.fixedSize(horizontal: true, vertical: false)
-                }
-            }
-
-            if window.showMeter != false, let remainingPercent {
-                UsageMeter(value: remainingPercent, maximum: 100, color: ProviderPresentation.color(for: provider.provider), height: 5)
-            }
-
-            if Date.hubTimestamp(from: window.resetsAt) != nil
-                || nonEmpty(window.resetDescription) != nil
-                || monetaryDetail != nil {
-                let detailLayout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-                detailLayout {
-                    if let resetDate = Date.hubTimestamp(from: window.resetsAt) {
-                        HStack(spacing: 4) {
-                            Text(verbatim: "Reset")
-                            TimelineView(.periodic(from: .now, by: 60)) { context in
-                                Text(MetricFormatter.limitCountdown(to: resetDate, now: context.date, locale: MetricFormatter.desktopQuotaLocale))
-                                    .monospacedDigit()
-                            }
-                        }
-                    } else if let description = nonEmpty(window.resetDescription) {
-                        Text(description)
-                    }
-                    if let monetaryDetail {
-                        if !dynamicTypeSize.isAccessibilitySize {
-                            Spacer(minLength: 4)
-                        }
-                        Text(verbatim: monetaryDetail)
-                            .monospacedDigit()
-                    }
-                }
-                .font(dynamicTypeSize.isAccessibilitySize ? .footnote : .caption)
-                .foregroundStyle(.secondary)
-            }
-
-            if let detail = nonEmpty(window.detail) {
-                Text(detail)
-                    .font(dynamicTypeSize.isAccessibilitySize ? .footnote : .caption)
+        VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: window.displayLabel(providerID: provider.provider))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
+                Text(reading)
+                    .foregroundStyle(LimitMeter.tone(provider: provider, window: window))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
             }
+            LimitMeter(provider: provider, window: window, now: now)
+            detail
         }
         .accessibilityElement(children: .combine)
     }
 
-    private var windowTitle: String {
-        window.displayLabel(providerID: provider.provider)
+    /// The number leads; words around it, such as "left", stay small.
+    private var reading: AttributedString {
+        let text = provider.headline(for: window, locale: locale) ?? "—"
+        var reading = AttributedString(text)
+        reading.font = .footnote.weight(.medium)
+        let number = provider.remainingPercent(for: window).map(MetricFormatter.percent)
+        let range = number.flatMap { reading.range(of: $0) } ?? reading.startIndex..<reading.endIndex
+        reading[range].font = .title3.weight(.semibold)
+        return reading
     }
 
-    private var remainingPercent: Double? {
-        provider.remainingPercent(for: window)
-    }
-
-    private var headline: String? {
-        if (provider.normalizedProviderID == "commandcode" || provider.normalizedProviderID == "zed"),
-           window.kind == "billing", window.showMeter != false,
-           let remainingPercent {
-            return MetricFormatter.remaining(remainingPercent, locale: MetricFormatter.desktopQuotaLocale)
-        }
-        if window.isCredits {
-            guard let amount = window.remaining ?? provider.balance?.amount else {
-                return nil
+    @ViewBuilder private var detail: some View {
+        let reset = Date.hubTimestamp(from: window.resetsAt).map { date in
+            Text("Reset \(MetricFormatter.limitCountdown(to: date, now: now, locale: locale))")
+        } ?? nonEmpty(window.resetDescription).map { Text(verbatim: $0) }
+        let money = provider.windowDetail(for: window)
+        Group {
+            if reset != nil || money != nil {
+                let stacked = dynamicTypeSize.isAccessibilitySize
+                let layout = stacked
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+                layout {
+                    reset
+                    if !stacked { Spacer(minLength: 4) }
+                    if let money { Text(verbatim: money) }
+                }
+                .monospacedDigit()
             }
-            return MetricFormatter.currency(amount, code: sourceCurrency)
+            if let detail = nonEmpty(window.detail) { Text(verbatim: detail) }
         }
-        if window.metric == "spend", let used = window.used {
-            return MetricFormatter.currency(used, code: sourceCurrency)
-        }
-        if let remainingPercent {
-            return MetricFormatter.remaining(remainingPercent, locale: MetricFormatter.desktopQuotaLocale)
-        }
-        if let remaining = window.remaining {
-            return remaining.formatted(.number.precision(.fractionLength(0...2)))
-        }
-        if let used = window.used {
-            return used.formatted(.number.precision(.fractionLength(0...2)))
-        }
-        return nil
-    }
-
-    private var sourceCurrency: String {
-        window.currency ?? provider.balance?.currency ?? "USD"
-    }
-
-    private var monetaryDetail: String? {
-        provider.windowDetail(for: window)
-    }
-
-    private var title: some View {
-        Text(verbatim: windowTitle)
-            .font(dynamicTypeSize.isAccessibilitySize ? .body : .footnote)
-            .foregroundStyle(.secondary)
-    }
-
-    private var value: some View {
-        Text(headline ?? "—")
-            .font(dynamicTypeSize.isAccessibilitySize ? .body.weight(.semibold) : .footnote.weight(.semibold))
-            .monospacedDigit()
-            .foregroundStyle(valueTone)
-            .contentTransition(.numericText())
-    }
-
-    /// A quota that is running out says so; red is kept for one that has.
-    private var valueTone: Color {
-        guard window.showMeter != false, !window.isCredits, let remainingPercent else { return .primary }
-        return remainingPercent <= 0 ? DesignTokens.critical : remainingPercent <= 15 ? DesignTokens.warning : .primary
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 
     private func nonEmpty(_ value: String?) -> String? {
-        guard let value, !value.isEmpty else {
-            return nil
-        }
-        return value
+        value.flatMap { $0.isEmpty ? nil : $0 }
     }
 }

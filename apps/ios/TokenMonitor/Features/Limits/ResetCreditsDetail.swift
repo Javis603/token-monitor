@@ -3,6 +3,7 @@ import SwiftUI
 /// A compact explanation attached to the reset indicator, rather than a settings page.
 struct ResetCreditsDetail: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.locale) private var locale
     let credits: ProviderResetCredits
 
     var body: some View {
@@ -20,7 +21,7 @@ struct ResetCreditsDetail: View {
             VStack(alignment: .leading, spacing: 3) {
                 PopoverHeader("Reset details")
                 if let count = credits.visibleCount {
-                    Text(verbatim: MetricFormatter.resetCount(count, locale: MetricFormatter.desktopQuotaLocale))
+                    Text(verbatim: MetricFormatter.resetCount(count, locale: locale))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.trailing, 32)
@@ -50,7 +51,7 @@ struct ResetCreditsDetail: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if showsCount, let count = grant.resetsLeft {
-                Text(verbatim: MetricFormatter.resetCount(count, locale: MetricFormatter.desktopQuotaLocale))
+                Text(verbatim: MetricFormatter.resetCount(count, locale: locale))
                     .foregroundStyle(.secondary)
             }
             if let start = Date.hubTimestamp(from: grant.startsAt) {

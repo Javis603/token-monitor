@@ -5,7 +5,7 @@ struct HubUnavailableView: View {
     let phase: ConnectionPhase
     let isRefreshing: Bool
     let refresh: () -> Void
-    var openSettings: (() -> Void)?
+    @State private var showsConnection = false
 
     var body: some View {
         ContentUnavailableView {
@@ -13,14 +13,30 @@ struct HubUnavailableView: View {
         } description: {
             Text(message)
         } actions: {
-            if canRefresh {
-                Button("Refresh", action: refresh)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isRefreshing)
+            VStack(spacing: 12) {
+                if canRefresh {
+                    Button("Refresh", action: refresh)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isRefreshing)
+                    Button("Hub Connection") { showsConnection = true }
+                        .buttonStyle(.bordered)
+                } else if phase == .idle {
+                    Button("Connect Hub") { showsConnection = true }
+                        .buttonStyle(.borderedProminent)
+                }
             }
-            if let openSettings {
-                Button("Open Settings", action: openSettings)
-                    .buttonStyle(.bordered)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+        }
+        // Readings replace this view, and the sheet with it, once a Hub answers.
+        .sheet(isPresented: $showsConnection) {
+            NavigationStack {
+                HubConnectionView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close", systemImage: "xmark", role: .close) { showsConnection = false }
+                        }
+                    }
             }
         }
     }

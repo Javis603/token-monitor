@@ -6,6 +6,7 @@ struct LimitWindowGrid: View {
 
     let provider: LimitProvider
     let windows: [LimitWindow]
+    let now: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -18,31 +19,18 @@ struct LimitWindowGrid: View {
                     }
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
-                            if dynamicTypeSize.isAccessibilitySize {
-                                VStack(alignment: .leading, spacing: 16) {
-                                    ForEach(row) { window in
-                                        LimitWindowRow(provider: provider, window: window)
-                                    }
-                                }
-                            } else {
-                                // Fit the pair together, keeping both meters on one baseline.
-                                ViewThatFits(in: .horizontal) {
-                                    windowPair(row, stacksHeadline: false)
-                                    windowPair(row, stacksHeadline: true)
+                            let layout = dynamicTypeSize.isAccessibilitySize
+                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                                : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                            layout {
+                                ForEach(row) { window in
+                                    LimitWindowRow(provider: provider, window: window, now: now)
+                                        .frame(maxWidth: .infinity, alignment: .topLeading)
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-
-    private func windowPair(_ row: [LimitWindow], stacksHeadline: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            ForEach(row) { window in
-                LimitWindowRow(provider: provider, window: window, stacksHeadline: stacksHeadline)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
     }

@@ -580,4 +580,18 @@ extension TokenMonitorStore {
         store.phase = .live
         return store
     }
+
+    #if DEBUG
+    /// Two readings a moment apart, as a device generating output would send.
+    func showSampleSpeed() {
+        for (elapsed, output) in [(-1.0, 0.0), (0, 1_440)] {
+            var today = UsagePeriod.unknown
+            today.timedTokens = output
+            today.timedOutputTokens = output
+            today.timedDurationMs = output / 0.24
+            liveRateTracker.observe(HubStats(updatedAt: nil, periods: ["today": today], devices: nil, limits: nil, historyPreview: nil,
+                                             historyRevision: nil, staleAfterMs: nil, projectsIncomplete: nil), at: .now.addingTimeInterval(elapsed))
+        }
+    }
+    #endif
 }

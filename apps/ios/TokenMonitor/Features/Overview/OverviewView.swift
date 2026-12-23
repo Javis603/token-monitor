@@ -23,21 +23,17 @@ struct OverviewView: View {
                 .refreshable { await store.refresh() }
                 .periodBar(selection: $store.selectedPeriod)
             } else {
-                HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh) {
-                    selectedTab = .settings
-                }
+                HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
         .background(DesignTokens.canvas)
         .navigationTitle("Overview")
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
-            if preferences.showsLiveTokenRate, store.stats != nil {
-                ToolbarItem { LiveSpeedButton() }
-                ToolbarSpacer(.fixed)
-            }
-            ToolbarItem {
-                Button("Customize Overview", systemImage: "slider.horizontal.3") { showsSectionEditor = true }
+            if store.stats != nil {
+                ToolbarItem {
+                    Button("Customize Overview", systemImage: "slider.horizontal.3") { showsSectionEditor = true }
+                }
             }
         }
         .task { await surfaces.refresh() }

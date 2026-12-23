@@ -55,4 +55,52 @@ struct UsagePeriodPresentationTests {
         #expect(series.bars[11].tokens == nil)
         #expect(!series.isEmpty)
     }
+
+    private func bar(_ day: Int, _ clients: [String: Double], total: Double? = nil) -> UsageBar {
+        UsageBar(start: now.addingTimeInterval(Double(day) * 86_400), tokens: total ?? clients.values.reduce(0, +),
+                 clients: clients.mapValues { .init(tokens: $0) })
+    }
+
+    @Test func aChartNamesFourToolsOrThreeAndTheRest() {
+        let few = UsageComposition.make(bars: [bar(0, ["a": 4, "b": 3]), bar(1, ["c": 2, "d": 1])], metric: .tokens)
+        #expect(few.leaders == ["a", "b", "c", "d"])
+        #expect(!few.hasOther)
+        let many = UsageComposition.make(bars: [bar(0, ["a": 5, "b": 4, "c": 3, "d": 2, "e": 1]), bar(1, [:])], metric: .tokens)
+        #expect(many.leaders == ["a", "b", "c"])
+        #expect(many.hasOther)
+        #expect(many.shares(of: bar(0, ["b": 4, "e": 1]), metric: .tokens) == [.init(client: "b", value: 4), .init(client: nil, value: 1)])
+        // The shown period leads even when another tool dominates the chart.
+        #expect(UsageComposition.make(bars: [bar(0, ["a": 9, "b": 1])], metric: .tokens, period: ["b": 1]).leaders == ["b", "a"])
+        // A Hub without a split by tool still charts its totals.
+        #expect(UsageComposition.make(bars: [bar(0, [:], total: 7)], metric: .tokens).isEmpty)
+    }
+
+    @Test func averageSkipsTheOpenAndTheMissing() {
+        var bars = [bar(0, ["a": 10]), bar(1, ["a": 20]), bar(2, [:]), bar(3, ["a": 900])]
+        bars[2].tokens = nil
+        #expect(bars.average(.tokens) == 15)
+        #expect(Array(bars.prefix(2)).average(.tokens) == nil)
+    }
+
+    @Test func weeksKeepTheSplitByTool() throws {
+        let json = #"{"daily":[{"date":"2026-12-21","tokens":3,"perClient":{"a":{"tokens":3,"cost":1}}},{"date":"2026-12-22","tokens":5,"perClient":{"a":{"tokens":1},"b":{"tokens":4}}}]}"#
+        let history = try JSONDecoder().decode(UsageHistory.self, from: Data(json.utf8))
+        let week = try #require(UsageHistory.weeklyBuckets(history.daily ?? [], timeZone: zone).first)
+        #expect(week.perClient?["a"] == .init(tokens: 4, cost: 1))
+        #expect(week.perClient?["b"] == .init(tokens: 4))
+    }
+
+    @Test func sessionsGroupByTheirLastDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        func entry(_ id: String, _ hoursAgo: Double?) -> SessionListEntry {
+            let last = hoursAgo.map { now.addingTimeInterval(-$0 * 3_600).formatted(.iso8601) }
+            let session = SessionUsage(client: "codex", sessionId: id, lastUsedAt: last, turnEnded: true)
+            return SessionListEntry(id: id, session: session, reviews: [])
+        }
+        // Noon in Hong Kong: thirteen hours ago is already yesterday.
+        let days = SessionDay.grouped([entry("a", 1), entry("b", 11), entry("c", 13), entry("d", nil)], calendar: calendar)
+        #expect(days.map { $0.entries.map(\.id) } == [["a", "b"], ["c"], ["d"]])
+        #expect(days.last?.start == nil)
+    }
 }

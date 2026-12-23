@@ -6,10 +6,11 @@ nonisolated struct HistoryMonth: Decodable, Identifiable, Sendable {
     let cost: Double?
     let activeTimeMs: Double?
     var unpricedTokens: Double? = nil
-    var perClient: [String: ClientMessages]? = nil
+    var perClient: [String: ClientUsage]? = nil
 
-    nonisolated struct ClientMessages: Decodable, Sendable {
+    nonisolated struct ClientUsage: Decodable, Sendable {
         let messages: Double?
+        var tokens, cost: Double?
     }
 
     var messageCount: Double? {
