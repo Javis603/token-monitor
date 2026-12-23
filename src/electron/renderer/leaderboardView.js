@@ -293,7 +293,7 @@
       if (status.phase === 'joined') return ownHeadline(board);
       closeHeadline();
       els.headline.replaceChildren(label('DEVELOPERS'),
-        h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString(getLocale()) : boardError ? '—' : ghost('is-total')),
+        h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString(getLocale()) : boardError ? '—' : h('span', 'leaderboard-ghost-total ghost-fill')),
           status.phase === 'joining' ? button('leaderboard-join', t('leaderboard.waiting'), () => open('join'))
             : button('leaderboard-join', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.joinShort'), () => open('join'))),
         message() || h('p', 'leaderboard-line', !board?.rows ? '\u00a0' : board.people ? t('leaderboard.total', { tokens: formatTokens(board.tokens), cost: formatCost(board.cost) }) : t('leaderboard.empty')));
@@ -396,31 +396,22 @@
         }));
     }
 
-    /** A bar where text or a figure will be. @param {string} [kind] @param {string} [width] */
-    function ghost(kind = '', width = '') {
-      const bar = h('i', `leaderboard-ghost ${kind}`);
-      bar.style.width = width;
-      return bar;
-    }
+    // The App's shared ghosts (styles.css): still when there is nothing, breathing while it loads.
+    const ghost = (/** @type {string} */ kind) => h('span', `ghost-bar is-${kind}`);
 
-    /** Share rows that are still on their way. */
-    const ghostBars = () => h('div', 'leaderboard-ghosts', ...['34%', '26%', '30%', '20%'].map(width => h('div', '', ghost('', width), ghost('', '42px'))));
+    const ghostBars = () => h('div', 'ghost-list is-pending', ...Array.from({ length: 4 }, () => h('div', 'leaderboard-ghost-share is-ghost', ghost('name'), ghost('num'))));
 
-    /** The places of a list that is loading or has nobody yet. @param {boolean} offered whether first place is offered to a visitor */
-    function places(offered) {
-      return Array.from({ length: 9 }, (_, index) => {
-        const rank = h('span', `leaderboard-rank${index < 3 ? ` is-top-${index + 1}` : ''}`, String(index + 1));
-        const shape = `leaderboard-row${wide ? ' is-wide' : ''}`;
-        const lead = wide ? [rank, h('span')] : [rank];
-        if (offered && !index) {
-          return button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead,
-            h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'));
-        }
-        const row = h('div', `${shape} is-pending`, ...lead, ghost('is-face'), ghost('', '60%'), ...(wide ? [ghost('', '80%'), ghost('', '100%'), ...SORTS.map(() => ghost('is-end'))] : [h('span'), ghost('is-end')]));
-        row.setAttribute('aria-hidden', 'true');
-        row.style.opacity = String(1 - index / 10);
-        return row;
-      });
+    /** The places of a list that is loading or has nobody yet. @param {boolean} pending @param {boolean} [offered] whether first place is offered to a visitor */
+    function places(pending, offered = false) {
+      const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide ? [h('span')] : [])];
+      const shape = `leaderboard-row${wide ? ' is-wide' : ''}`;
+      const first = offered ? [button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead(1),
+        h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
+      const rows = Array.from({ length: 9 - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
+        ...(wide ? [h('span', '', ghost('name')), h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span'), h('span', 'leaderboard-figures', ghost('num'))])));
+      const list = h('div', `ghost-list${pending ? ' is-pending' : ''}`, ...rows);
+      list.setAttribute('aria-hidden', 'true');
+      return [...first, list];
     }
 
     function paintBoard() {
@@ -441,10 +432,10 @@
       const row = wide ? wideRow : boardRow;
       if (wide && (board?.rows ? board.rows.length || scope === 'all' : !boardError)) list.append(columnHeads());
       if (board?.rows?.length) list.append(...board.rows.map(row));
-      else if (board?.rows && scope === 'all') list.append(...places(status.phase !== 'joined'));
+      else if (board?.rows && scope === 'all') list.append(...places(false, status.phase !== 'joined'));
       else if (board?.rows) list.append(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : 'leaderboard.notRanked')));
       else if (boardError) list.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')), button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard({ force: true })));
-      else list.append(...places(false));
+      else list.append(...places(true));
       els.panel.replaceChildren(h('div', 'leaderboard-tools', scopes, wide ? els.tabs : order), list);
       if (board?.rows?.length && !board.done && boardError) {
         // Watching again right after a failure would ask the service without pause.
@@ -560,7 +551,7 @@
       }
       if (failed) content.push(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
       else if (!detail) {
-        content.push(section(t('leaderboard.rankTrend'), '', ghost('is-chart')), section(t('leaderboard.halfYear'), '', heatmap(unread(), HEATMAP_DAYS)),
+        content.push(section(t('leaderboard.rankTrend'), '', h('div', 'home-ghost-plot leaderboard-ghost-plot')), section(t('leaderboard.halfYear'), '', heatmap(unread(), HEATMAP_DAYS)),
           section(t('leaderboard.tools'), t('leaderboard.allTime'), ghostBars()), section(t('leaderboard.models'), t('leaderboard.allTime'), ghostBars()));
       } else {
         const ranks = detail.trend[period === 'all' ? 'all' : 'month'].map((/** @type {any} */ entry) => entry[1]);
@@ -625,7 +616,7 @@
       const statCards = (/** @type {[string, string | Node][]} */ entries) => h('div', 'dash-cards', ...entries.map(([label, value]) => h('div', 'dash-card', h('span', 'dash-card-v', value), h('span', 'dash-card-k', t(label)))));
       const calendar = (/** @type {any} */ days) => card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('dashboard.heatmap.title')), legend), heatmap(days, WIDE_HEATMAP_DAYS, Math.max(8, (body.clientWidth - 92) / 54 - 4), 4));
       if (!detail) {
-        return body.append(statCards(STATS.map(label => [label, ghost('is-figure')])), calendar(unread()),
+        return body.append(statCards(STATS.map(label => [label, ghost('num')])), calendar(unread()),
           h('div', 'leaderboard-shares', ...['leaderboard.tools', 'leaderboard.models', 'dashboard.anatomy.title'].map(label => card('', section(t(label), t('leaderboard.allTime'), ghostBars())))));
       }
 
@@ -710,7 +701,7 @@
 
     /** The devices, with a switch for each one this computer only relays. @param {boolean} plain */
     function deviceRows(plain) {
-      if (!devices) return failure ? [] : [h('div', 'leaderboard-option is-pending', h('span', '', ghost('', '96px'), ghost('', '132px')), ghost('', '42px'))];
+      if (!devices) return failure ? [] : [h('div', 'ghost-list is-pending', h('div', 'leaderboard-option is-ghost', h('span', 'leaderboard-ghost-lines', ghost('name'), ghost('sub')), ghost('num')))];
       return devices.map(device => {
         const text = h('span', '', device.name, h('small', '', plain && !choices.includePast
           ? `${t('trayComposer.period.today')} · ${formatTokens(device.today.tokens)}`
@@ -777,7 +768,7 @@
       join.disabled = busy;
       els.panel.replaceChildren(head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
         h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', t(choices.includePast ? 'leaderboard.allTime' : 'trayComposer.period.today'))),
-          h('span', 'leaderboard-figures', ...(devices || failure ? [h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—')] : [ghost('is-end'), ghost('is-end')]))),
+          h('span', 'leaderboard-figures', ...(devices || failure ? [h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—')] : [ghost('num'), ghost('num-sm')]))),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
         ...(devices ? devices.length : !failure) ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : [],
         toggle('includePast', choices.includePast, checked => { choices.includePast = checked; paint(); }), join);

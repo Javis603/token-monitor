@@ -3738,7 +3738,7 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-row.is-wide.is-me { position: sticky; z-index: 1; bottom: 14px; margin: 0; width: 100%; border-radius: 10px; background: rgba(var(--overlay-rgb), 0.085); }
 /* Solid while rows pass beneath: the window is transparent, so a blur leaves their text readable. */
 .dash-leaderboard .leaderboard-row.is-wide.is-me.is-stuck { background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
-.dash-leaderboard .is-wide :is(.leaderboard-avatar, .leaderboard-ghost.is-face) { width: 32px; height: 32px; }
+.dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
 .dash-leaderboard .leaderboard-row .leaderboard-move { font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
 .dash-leaderboard .leaderboard-row .leaderboard-who { font-size: 0.6875rem; line-height: 1.4; }
 .dash-leaderboard .leaderboard-row .leaderboard-who b { font-size: 0.8125rem; }

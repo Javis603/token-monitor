@@ -119,6 +119,9 @@ span.lb-mix { display: flex; gap: 2px; padding: 0 6px; }
 .lb-figure.is-cost { color: var(--ink-soft); }
 .lb-figure.is-sorted { color: var(--ink); font-size: 15.5px; font-weight: 600; }
 .lb-row .lb-ghost, .lb-ghost { display: block; max-width: 180px; height: 10px; border-radius: 5px; background: var(--row); }
+/* As in the App: data on its way breathes, an empty list stays still. */
+:is(#lbRows.is-loading, #lbPerson) .lb-ghost { animation: lb-ghost 1.4s ease-in-out infinite alternate; }
+@keyframes lb-ghost { to { opacity: 0.45; } }
 .lb-ghost.is-face { flex: none; width: 36px; height: 36px; border-radius: 50%; }
 .lb-ghost.is-end { width: 48px; margin-left: auto; }
 .lb-ghost.is-figure { width: 72px; height: 0.7em; margin-block: 0.3em; }
@@ -314,5 +317,5 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .heat-month { font-size: 13px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ranking *, .ranking *::before { transition: none !important; }
+  .ranking *, .ranking *::before { transition: none !important; animation: none !important; }
 }
