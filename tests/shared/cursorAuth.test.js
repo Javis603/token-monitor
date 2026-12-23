@@ -738,14 +738,15 @@ test('aborting desktop import also stops its Keychain helper', { skip: process.p
   }
 });
 
-test('runCursorDiscover keeps a working session over an expired desktop token for the same account', async () => {
+test('runCursorDiscover keeps a working session that outlasts the desktop token for the same account', async () => {
   const accountId = 'user_01DESKTOP';
   const jwt = (exp, id) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}`, exp, id })).toString('base64url')}.signature`;
   const seconds = Math.floor(Date.now() / 1000);
   for (const [savedExp, desktopExp, kept] of [
     [seconds + 3600, seconds - 60, true],
     [seconds - 3600, seconds - 60, false],
-    [seconds + 3600, seconds + 60, false]
+    [seconds + 3600, seconds + 60, true],
+    [seconds + 60, seconds + 3600, false]
   ]) {
     const saved = `${accountId}%3A%3A${jwt(savedExp, 'saved')}`;
     const { home, credPath, cleanup } = withTempHome({
@@ -803,4 +804,16 @@ test('a renewal queued before desktop discovery is not replaced by the expired d
   await Promise.all([busy, renewal, discovery]);
   assert.equal(JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts[accountId].sessionToken, `${accountId}%3A%3A${renewed}`);
   if (process.platform !== 'win32') assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
+});
+
+test('a failed directory sync after the credential rename still counts as saved', { skip: process.platform === 'win32' }, async t => {
+  const { home, credPath, cleanup } = withTempHome();
+  t.after(cleanup);
+  const fsync = fs.fsyncSync;
+  t.mock.method(fs, 'fsyncSync', descriptor => {
+    if (fs.fstatSync(descriptor).isDirectory()) throw Object.assign(new Error('unsupported'), { code: 'EINVAL' });
+    return fsync(descriptor);
+  });
+  assert.equal(await runCursorLogin('user_01SAVED::token', { home }), 'user_01SAVED');
+  assert.ok(JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts.user_01SAVED);
 });

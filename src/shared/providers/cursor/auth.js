@@ -165,6 +165,13 @@ function readCredentialsStore({ home = os.homedir() } = {}) {
   return parsed;
 }
 
+// Some filesystems reject the directory sync that follows the rename. The new
+// store is already in place then, so callers must treat it as saved.
+function writeCredentialsStore(file, store) {
+  try { writePrivateJsonAtomic(file, store); }
+  catch (error) { if (error?.atomicWriteCommitted !== true) throw error; }
+}
+
 /**
  * @param {string} id
  * @returns {{id: string, sessionToken: string, userId: string | null, label: string | null, createdAt: string | null, expiresAt: string | null} | null}
@@ -342,12 +349,11 @@ async function runCursorLogin(token, {
     }
 
     const existing = store.accounts[accountId];
-    // An unused desktop app keeps its expired token. Decide here, at commit, so
-    // a sign-in or renewal that was queued first is not replaced by it.
-    const now = Date.now();
+    // An unused desktop app keeps its old token. Decide here, at commit, so a
+    // longer sign-in or renewal that was queued first is not replaced by it.
     const expiresAt = cursorSessionClaims(token)?.expiresAt;
-    if (keepWorkingSession && expiresAt && expiresAt <= now
-      && Number(cursorSessionClaims(existing?.sessionToken)?.expiresAt) > now) return accountId;
+    const savedExpiresAt = Number(cursorSessionClaims(existing?.sessionToken)?.expiresAt);
+    if (keepWorkingSession && expiresAt && savedExpiresAt > Math.max(expiresAt, Date.now())) return accountId;
     const activeIsValid = Boolean(normalizeAccount(
       store.activeAccountId,
       store.accounts[store.activeAccountId]
@@ -365,7 +371,7 @@ async function runCursorLogin(token, {
     if (activate || !activeIsValid) store.activeAccountId = accountId;
     if (!store.version) store.version = 1;
 
-    writePrivateJsonAtomic(file, store);
+    writeCredentialsStore(file, store);
     return accountId;
   }, { signal });
 }
@@ -378,7 +384,7 @@ function replaceCursorSession(accountId, previousToken, accessToken, { home = os
     const account = store?.accounts?.[accountId];
     if (!account || account.sessionToken !== previousToken) return false;
     account.sessionToken = normalizeCursorSessionToken(accessToken);
-    writePrivateJsonAtomic(credentialsPath(home), store);
+    writeCredentialsStore(credentialsPath(home), store);
     return true;
   });
 }
