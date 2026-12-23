@@ -28,12 +28,12 @@ Why use this instead of the Node hub:
 ```bash
 cd worker
 npm install
-npx wrangler login          # one-time browser auth
-npx wrangler secret put TOKEN_MONITOR_SECRET   # paste a long random string
-npx wrangler deploy
+npx cf auth login           # one-time browser auth
+npx cf workers secrets update TOKEN_MONITOR_SECRET --worker token-monitor-hub
+npx cf deploy
 ```
 
-Wrangler prints the deployed URL, for example:
+`cf deploy` prints the deployed URL, for example:
 
 ```
 https://token-monitor-hub.<your-subdomain>.workers.dev
@@ -56,13 +56,13 @@ intermittently unreliable, in two ways:
 
 Both are CF-side. The failure tends to be sticky within a browser session, so
 first retry the deploy link in a private/incognito window (or a fresh browser).
-If it persists, skip the button — the manual `cd worker && npx wrangler deploy`
+If it persists, skip the button — the manual `cd worker && npx cf deploy`
 above always works: same code, without CF's flaky import step.
 
 ## Local development
 
 ```bash
-npm run dev   # wrangler dev — local Worker with a real Durable Object
+npm run dev   # cf dev — local Worker with a real Durable Object
 ```
 
 Endpoints work the same as in production. Use a separate dev secret with
@@ -73,7 +73,7 @@ Endpoints work the same as in production. Use a separate dev secret with
 Settings → Multi-device Sync:
 
 - Hub URL: `https://token-monitor-hub.<your-subdomain>.workers.dev`
-- Secret: the value you set with `wrangler secret put`
+- Secret: the value you set with `cf workers secrets update`
 
 Save. The status pill should switch from `Local` to `Live` once the SSE stream
 connects.

@@ -404,9 +404,9 @@ One-click deploy — Cloudflare will prompt for the `TOKEN_MONITOR_SECRET` durin
 ```bash
 cd worker
 npm install
-npx wrangler login
-npx wrangler secret put TOKEN_MONITOR_SECRET
-npx wrangler deploy
+npx cf auth login
+npx cf workers secrets update TOKEN_MONITOR_SECRET --worker token-monitor-hub
+npx cf deploy
 ```
 
 Paste the deployed URL into each device's widget at Settings → Multi-device Sync. See [worker/README.md](worker/README.md) for the iOS widget recipe and endpoint reference, or [docs/API.md](docs/API.md) for the hub HTTP API.

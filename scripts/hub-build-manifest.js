@@ -66,7 +66,7 @@ const NODE_RUNTIME_SOURCE_FILES = Object.freeze([
 ]);
 const WORKER_RUNTIME_SOURCE_FILES = Object.freeze([
   'worker/src/index.js',
-  'worker/wrangler.toml'
+  'worker/cloudflare.config.ts'
 ]);
 
 function hashInputs(inputs) {
