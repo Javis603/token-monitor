@@ -137,6 +137,7 @@ function fixture(platform = 'linux', configure = null) {
     activateWindowAction: () => 'none', shouldQuitOnWindowClosed,
     ...require('../../src/electron/statsPushPolicy'),
     isGeneratedTrayIconMode: require('../../src/shared/trayText').isGeneratedTrayIconMode,
+    popoverSize: require('../../src/electron/windowState').popoverSize,
     popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
     restoredBounds: () => ({ width: 420, height: 660 }),
     clampZoom: value => value, applyZoomFactor() {}, ensureSettingsLoaded() {}, skipTaskbarForSettings: () => true,

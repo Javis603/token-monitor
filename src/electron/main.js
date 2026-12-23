@@ -69,6 +69,7 @@ const {
   expandedBoundsForCollapse,
   normalWindowBounds,
   persistWindowState,
+  popoverSize,
   restoreWindowMaximized,
   restoreWindowMaximizedForReveal,
   setWindowMaximizable,
@@ -1721,8 +1722,9 @@ function persistBoundsSoon() {
     const prev = settings.windowBounds || {};
     if (settings?.trayMode) {
       // Popover x/y is anchored to the tray icon each open; only the size carries over.
-      if (prev.width === next.width && prev.height === next.height) return;
-      settings.windowBounds = { ...prev, width: next.width, height: next.height };
+      const size = popoverSize(next, restoredBounds(prev) || DEFAULT_WINDOW);
+      if (prev.width === size.width && prev.height === size.height) return;
+      settings.windowBounds = { ...prev, ...size };
     } else if (floatingBubbleState.collapsed && floatingBubbleState.expandedBounds) {
       const bubbleBounds = floatingBubbleLayoutBounds(next, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
       const display = displayForBounds(bubbleBounds);
@@ -4476,8 +4478,8 @@ function revealPopover(clickPoint, summon) {
   applyMacActivationPolicy();
   applyMacSpaceBehavior(true);
   applyWindowSettings();
-  const current = mainWindow.getBounds();
-  const target = popoverBounds(tray, current.width, current.height, { clickPoint });
+  const size = popoverSize(mainWindow.getBounds(), restoredBounds(settings.windowBounds) || DEFAULT_WINDOW);
+  const target = popoverBounds(tray, size.width, size.height, { clickPoint });
   mainWindow.setBounds(target);
   suppressNextBlurHide = true;
   const showSyncAt = Date.now();
