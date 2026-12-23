@@ -3103,6 +3103,7 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 }
 
 body.flat .dash-device-menu,
+body.flat .leaderboard-float,
 body.flat .dash-drawer {
   background: rgb(var(--glass-rgb)) !important;
   -webkit-backdrop-filter: none !important;
@@ -3749,11 +3750,48 @@ body.flat .dash-drawer {
 .leaderboard-mix-bar i { flex: 1 1 0; min-width: 2px; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
 .leaderboard-panel > .dash-cards { grid-template-columns: repeat(8, minmax(max-content, 1fr)); }
 .leaderboard-profile { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: var(--dash-card-gap); }
-.leaderboard-profile .leaderboard-identity { padding: 0 0 13px; }
-.leaderboard-profile .leaderboard-identity > .leaderboard-link { margin-left: auto; }
-.leaderboard-profile .leaderboard-facts { padding: 13px 0 0; border: 0; }
+.leaderboard-profile .leaderboard-facts { align-content: center; height: 100%; padding: 0; border: 0; }
 .leaderboard-shares { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--dash-card-gap); }
 .leaderboard-shares .leaderboard-section { margin: 0; }
+/* One person floats over the ranking, on the menus' surface. */
+.leaderboard-float {
+  width: min(960px, calc(100vw - 72px));
+  max-height: calc(100vh - 56px);
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid rgba(var(--line-rgb), 0.18);
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, rgba(var(--overlay-rgb), 0.08), rgba(var(--overlay-rgb), 0.025)),
+    rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.78));
+  -webkit-backdrop-filter: blur(28px) saturate(125%);
+  backdrop-filter: blur(28px) saturate(125%);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.4), inset 0 1px 0 var(--surface-top-rim);
+  color: var(--text);
+  -webkit-app-region: no-drag;
+}
+.leaderboard-float::backdrop { background: none; }
+.leaderboard-float { opacity: 0; transition: opacity 170ms, transform 240ms cubic-bezier(0.22, 1, 0.36, 1), display 190ms allow-discrete, overlay 190ms allow-discrete; }
+.leaderboard-float { transform: translateY(8px) scale(0.985); }
+.leaderboard-float[open] { opacity: 1; }
+.leaderboard-float[open] { transform: none; }
+@starting-style {
+  .leaderboard-float[open] { opacity: 0; }
+  .leaderboard-float[open] { transform: translateY(8px) scale(0.985); }
+}
+.dash-leaderboard .leaderboard-float > .leaderboard-panel { padding: 16px 22px 22px; }
+/* On a light theme the dark bars behind would read as days in the calendar. */
+.leaderboard-float .leaderboard-panel > :has(> .leaderboard-heatmap) { background-color: light-dark(rgba(var(--glass-rgb), 0.5), transparent); }
+/* Takes no height, so it stays in the corner while the rest scrolls. */
+.leaderboard-close-row { position: sticky; z-index: 2; top: 14px; display: flex; justify-content: flex-end; height: 0; margin: 0 -8px calc(var(--dash-card-gap) * -1) 0; }
+.leaderboard-float .leaderboard-close { display: grid; flex: none; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: linear-gradient(rgba(var(--overlay-rgb), 0.1) 0 0), rgb(var(--glass-rgb)); color: var(--muted); }
+.leaderboard-float .leaderboard-close:hover { color: var(--text); }
+.leaderboard-close span { width: 12px; height: 12px; background: linear-gradient(currentColor 0 0) center / 100% 1.5px no-repeat, linear-gradient(currentColor 0 0) center / 1.5px 100% no-repeat; transform: rotate(45deg); }
+.leaderboard-float-head { display: flex; align-items: center; gap: 16px; padding-right: 42px; }
+.leaderboard-float-head > .leaderboard-identity { flex: 1; min-width: 0; padding: 0; border: 0; }
+.leaderboard-float-head .leaderboard-who { flex: 0 1 auto; }
+.leaderboard-float-head > .seg { flex: none; }
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
 @media (max-width: 960px) {
   .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 30px 30px 32px minmax(130px, 1.3fr) 90px repeat(3, minmax(66px, 0.5fr)); }

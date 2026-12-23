@@ -106,7 +106,7 @@
    *   counters: { animate: (el: HTMLElement, from: number, to: number) => void, cancel: (el: HTMLElement) => void },
    *   formatTokens: (value: number) => string, formatCost: (value: number) => string,
    *   toolLabel: (id: string) => string, toolColor: (id: string) => string, hasToolIcon: (id: string) => boolean,
-   *   monthLabel: (label: string) => string, wide?: { onPaint: () => void }, onStatus?: (status: any) => void, now?: () => number
+   *   monthLabel: (label: string) => string, wide?: { onPaint: (tabs: HTMLElement) => void }, onStatus?: (status: any) => void, now?: () => number
    * }} options
    */
   function createLeaderboardView(options) {
@@ -128,6 +128,9 @@
     let boardError = false;
     /** @type {any} */
     let person = null;
+    /** @type {HTMLDialogElement | null} In the Dashboard a person floats over the ranking instead of replacing it. */
+    let float = null;
+    let floatPeriod = period;
     /** @type {Device[] | null} */
     let devices = null;
     const choices = { includePast: true, showLive: false };
@@ -452,10 +455,33 @@
     /** @param {any} row */
     function openPerson(row) {
       person = { row, detail: null, failed: false };
-      open('person');
       const asked = person;
+      if (wide) openFloat();
+      else open('person');
       api.leaderboard('person', row.login).then((/** @type {any} */ detail) => { asked.detail = detail; }, () => { asked.failed = true; })
-        .then(() => { if (page === 'person' && person === asked) paint(); });
+        .then(() => {
+          if (person !== asked) return;
+          if (float?.open) paintPerson();
+          else if (page === 'person') paint();
+        });
+    }
+
+    function openFloat() {
+      floatPeriod = period;
+      if (!float) {
+        const dialog = /** @type {HTMLDialogElement} */ (h('dialog', 'leaderboard-float', h('div', 'leaderboard-panel')));
+        // Only the area around the content is the dialog itself. A press that starts inside stays inside.
+        let outside = false;
+        dialog.addEventListener('pointerdown', event => { outside = event.target === dialog; });
+        dialog.addEventListener('click', event => { if (outside && event.target === dialog) dialog.close(); });
+        dialog.addEventListener('close', () => { if (shown) focus(`[data-login="${person.row.login}"]`); });
+        els.shell.append(dialog);
+        float = dialog;
+      }
+      float.setAttribute('aria-label', nameOf(person.row));
+      float.showModal();
+      paintPerson();
+      float.scrollTop = 0;
     }
 
     /** @param {any} row @param {string} login */
@@ -485,14 +511,14 @@
       const { row, detail, failed } = person;
       const mine = isMe(row);
       const followed = following().includes(row.login);
-      const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => open('manage'))
+      const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => { float?.close(); open('manage'); })
         : button('leaderboard-link', t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
           storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(login => login !== row.login) : [...following(), row.login]));
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });
+      if (wide) return paintWidePerson(action);
       const now_ = detail?.periods?.[period] || row;
-      if (wide) return paintWidePerson(action, now_);
       const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail, rank: now_.rank }, row.login),
         h('div', 'leaderboard-facts', ...[[formatTokens(now_.tokens), 'tokens'], [formatCost(now_.cost), 'cost'], [formatTokens(now_.output), 'output']]
           .map(([value, id]) => h('span', '', h('b', '', value), t(`leaderboard.sort.${id}`))))];
@@ -525,21 +551,40 @@
       return canvas;
     }
 
-    /** The Dashboard has room for the whole year and every figure at once. @param {Node} action @param {any} standing_ This period's figures. */
-    function paintWidePerson(action, standing_) {
+    /** The Dashboard has room for the whole year and every figure at once. @param {HTMLElement} action */
+    function paintWidePerson(action) {
       const { row, detail, failed } = person;
+      const dialog = /** @type {HTMLDialogElement} */ (float);
+      const body = /** @type {HTMLElement} */ (dialog.firstElementChild);
+      /** @type {any} The row is from the period the ranking shows. */
+      const standing_ = detail?.periods?.[floatPeriod] || (floatPeriod === period ? row : {});
+      const active = /** @type {HTMLElement | null} */ (document.activeElement);
+      const focusKey = body.contains(active) ? active?.dataset.focus : '';
+      const close = button('leaderboard-close', t('settings.appUpdate.close'), () => dialog.close(), h('span'));
+      const tabs = h('div', 'seg', ...[...els.tabs.querySelectorAll('[data-scope]')].map(source => {
+        const id = /** @type {HTMLElement} */ (source).dataset.scope || '';
+        const tab = button(`seg-btn${id === floatPeriod ? ' active' : ''}`, source.textContent || '', () => { floatPeriod = id; paintPerson(); });
+        tab.setAttribute('aria-pressed', String(id === floatPeriod));
+        tab.dataset.focus = id;
+        return tab;
+      }));
+      close.dataset.focus = 'close';
+      action.dataset.focus = 'action';
+      const amount = (/** @type {string} */ id) => (standing_.tokens === undefined ? '—' : id === 'cost' ? formatCost(standing_.cost) : formatTokens(standing_[id]));
       const card = (/** @type {string} */ className, /** @type {Node[]} */ ...content) => h('section', `dash-glass-card ${className}`, ...content);
       const who = identity({ ...row, ...detail, rank: 0 }, row.login);
       who.append(action);
-      const ranks = (detail?.trend[period === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
+      const ranks = (detail?.trend[floatPeriod === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
       const line = rankLine(ranks, RISE.width, RISE.height);
       const place = h('div', 'leaderboard-mine', h('strong', 'total-number', standing_.rank ? Number(standing_.rank).toLocaleString('en-US') : '—'),
         h('span', 'leaderboard-people', standing_.people ? `/ ${Number(standing_.people).toLocaleString('en-US')}` : ''), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
-      const facts = h('div', 'leaderboard-facts', ...SORTS.map(id => h('span', '', h('b', '', id === 'cost' ? formatCost(standing_.cost) : formatTokens(standing_[id])), t(`leaderboard.sort.${id}`))));
-      els.panel.replaceChildren(h('div', 'leaderboard-tools', head(t('views.leaderboard')), els.tabs), h('div', 'leaderboard-profile', card('', who, facts),
+      const facts = h('div', 'leaderboard-facts', ...SORTS.map(id => h('span', '', h('b', '', amount(id)), t(`leaderboard.sort.${id}`))));
+      body.replaceChildren(h('div', 'leaderboard-close-row', close), h('div', 'leaderboard-float-head', who, tabs), h('div', 'leaderboard-profile', card('', facts),
         card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('leaderboard.rankTrend')), h('span', 'dash-surface-sub', ranks.length ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '')), place)));
-      if (failed) return els.panel.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
-      if (!detail) return els.panel.append(h('div', 'leaderboard-pending'));
+      wide?.onPaint(tabs);
+      if (focusKey) /** @type {HTMLElement | null} */ (body.querySelector(`[data-focus="${focusKey}"]`))?.focus({ preventScroll: true });
+      if (failed) return body.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
+      if (!detail) return body.append(h('div', 'leaderboard-pending'));
 
       const { totals, streak, peak, activeDays } = detail;
       const stats = [['dashboard.stat.totalTokens', formatTokens(totals.tokens)], ['dashboard.stat.totalCost', formatCost(totals.cost)], ['trends.activeDays', activeDays],
@@ -553,8 +598,8 @@
         const vendor = charts.modelVendorFor(name);
         return vendor && options.hasToolIcon(vendor) ? h('span', `row-icon row-icon-${vendor}`) : h('span');
       };
-      els.panel.append(h('div', 'dash-cards', ...stats.map(([label, value]) => h('div', 'dash-card', h('span', 'dash-card-v', String(value)), h('span', 'dash-card-k', t(String(label)))))),
-        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('dashboard.heatmap.title')), legend), heatmap(detail, WIDE_HEATMAP_DAYS, Math.max(8, (els.panel.clientWidth - 36) / 54 - 4), 4)),
+      body.append(h('div', 'dash-cards', ...stats.map(([label, value]) => h('div', 'dash-card', h('span', 'dash-card-v', String(value)), h('span', 'dash-card-k', t(String(label)))))),
+        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('dashboard.heatmap.title')), legend), heatmap(detail, WIDE_HEATMAP_DAYS, Math.max(8, (body.clientWidth - 92) / 54 - 4), 4)),
         h('div', 'leaderboard-shares',
           card('', section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)], 8))),
           card('', section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [modelIcon(name), modelName(name), 'var(--muted)'], 8))),
@@ -717,7 +762,8 @@
       scroller.scrollTop = scroll;
       if (focusKey) focus(`[data-focus="${focusKey}"]`);
       kept?.focus({ preventScroll: true });
-      wide?.onPaint();
+      wide?.onPaint(els.tabs);
+      if (float?.open) paintPerson();
     }
 
     /** @param {string} selector */
@@ -780,6 +826,7 @@
       hide() {
         if (!shown) return;
         shown = false;
+        float?.close();
         page = 'board';
         boardScroll = 0;
         moreObserver?.disconnect();

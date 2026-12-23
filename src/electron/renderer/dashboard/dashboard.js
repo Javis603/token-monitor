@@ -4653,7 +4653,7 @@ function connectDashboardLeaderboard() {
     counters: window.TokenMonitorRowNumberMotion.create({
       numbers: window.TokenMonitorTokenNumberAnimation, mode: () => state.settings?.tokenNumberAnimation, reducedMotion: prefersReducedMotion, format: formatExactTokens, clock: window
     }),
-    wide: { onPaint: () => syncSegIndicator(tabs) }
+    wide: { onPaint: syncSegIndicator }
   });
 }
 
