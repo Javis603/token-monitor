@@ -116,6 +116,24 @@ function userIdFromAccessToken(token) {
   }
 }
 
+/**
+ * Decoded, unverified claims of a stored session or bare access token.
+ * Cursor puts the issue time in `time` as a string of seconds.
+ * @param {unknown} token
+ */
+function cursorSessionClaims(token) {
+  if (typeof token !== 'string') return null;
+  const accessToken = token.replace('%3A%3A', '::').split('::').pop() || '';
+  const userId = userIdFromAccessToken(accessToken);
+  if (!userId) return null;
+  const payload = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString('utf8'));
+  const toMs = (/** @type {unknown} */ seconds) => Number(seconds) > 0 ? Number(seconds) * 1000 : null;
+  return {
+    accessToken, userId, type: typeof payload.type === 'string' ? payload.type : '',
+    issuedAt: toMs(payload.iat ?? payload.time), expiresAt: toMs(payload.exp)
+  };
+}
+
 function normalizeCursorSessionToken(input) {
   let token = String(input || '').trim();
   if (!token || token.length > 16 * 1024) return '';
@@ -296,6 +314,7 @@ function runTokscaleSubcommand(args, {
   });
 }
 
+/** @param {unknown} token @param {{label?: string, home?: string, activate?: boolean, signal?: AbortSignal}} [options] */
 async function runCursorLogin(token, {
   label = '',
   home = os.homedir(),
@@ -351,6 +370,19 @@ async function runCursorLogin(token, {
     writeCredentialsStoreAtomic(file, store);
     return accountId;
   }, { signal });
+}
+
+// Renewal happens outside the lifecycle lane. Replace only the token it started
+// from, so a login, logout or desktop import that landed meanwhile wins.
+function replaceCursorSession(accountId, previousToken, accessToken, { home = os.homedir() } = {}) {
+  return withCursorLifecycle(() => {
+    const store = readCredentialsStore({ home });
+    const account = store?.accounts?.[accountId];
+    if (!account || account.sessionToken !== previousToken) return false;
+    account.sessionToken = normalizeCursorSessionToken(accessToken);
+    writeCredentialsStoreAtomic(credentialsPath(home), store);
+    return true;
+  });
 }
 
 // The Cursor desktop sign-in, for deciding which desktop-detected accounts are
@@ -422,8 +454,18 @@ async function runCursorDiscover(options = {}) {
     error.code = 'CURSOR_DESKTOP_TOKEN_INVALID';
     throw error;
   }
-  const saved = listAccounts(options).find(account => account.sessionToken === sessionToken);
+  const accounts = listAccounts(options);
+  const saved = accounts.find(account => account.sessionToken === sessionToken);
   if (saved) return { discovered: true, accountId: saved.id };
+  // An unused desktop app keeps its expired token. Do not let it replace a
+  // browser sign-in for the same account that still works.
+  const now = Date.now();
+  const expiresAt = cursorSessionClaims(sessionToken)?.expiresAt;
+  if (expiresAt && expiresAt <= now) {
+    const usable = accounts.find(account => account.id === deriveAccountId(sessionToken)
+      && Number(cursorSessionClaims(account.sessionToken)?.expiresAt) > now);
+    if (usable) return { discovered: true, accountId: usable.id };
+  }
   const accountId = await (options.runLogin || runCursorLogin)(sessionToken, {
     home: options.home,
     activate: false,
@@ -524,6 +566,7 @@ module.exports = {
   CURSOR_BACKGROUND_SYNC_TIMEOUT_MS,
   canonicalCursorUserId,
   credentialsPath,
+  cursorSessionClaims,
   cursorDesktopStateCandidates,
   isEncryptedCursorDesktopToken,
   keychainConsent,
@@ -535,6 +578,7 @@ module.exports = {
   readActiveAccount,
   readCursorDesktopAccessToken,
   readCursorDesktopSignIn,
+  replaceCursorSession,
   runCursorDiscover,
   runCursorLogin,
   runCursorLogout,

@@ -737,3 +737,46 @@ test('aborting desktop import also stops its Keychain helper', { skip: process.p
     if (helper) try { process.kill(helper, 'SIGTERM'); } catch { /* already stopped */ }
   }
 });
+
+test('runCursorDiscover keeps a working session over an expired desktop token for the same account', async () => {
+  const accountId = 'user_01DESKTOP';
+  const jwt = (exp, id) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}`, exp, id })).toString('base64url')}.signature`;
+  const seconds = Math.floor(Date.now() / 1000);
+  for (const [savedExp, desktopExp, kept] of [
+    [seconds + 3600, seconds - 60, true],
+    [seconds - 3600, seconds - 60, false],
+    [seconds + 3600, seconds + 60, false]
+  ]) {
+    const saved = `${accountId}%3A%3A${jwt(savedExp, 'saved')}`;
+    const { home, credPath, cleanup } = withTempHome({
+      version: 1, activeAccountId: accountId, accounts: { [accountId]: { sessionToken: saved, userId: accountId } }
+    });
+    const dbPath = path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    fs.writeFileSync(dbPath, 'fixture');
+    try {
+      const desktop = jwt(desktopExp, 'desktop');
+      const result = await runCursorDiscover({ home, platform: 'linux', sqlite: sqliteReturning(desktop) });
+      assert.equal(result.accountId, accountId);
+      assert.equal(JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts[accountId].sessionToken,
+        kept ? saved : `${accountId}%3A%3A${desktop}`);
+    } finally { cleanup(); }
+  }
+});
+
+test('replaceCursorSession updates only the session renewal started from', async () => {
+  const { replaceCursorSession } = require('../../src/shared/providers/cursor/auth');
+  const accountId = 'user_01RENEW';
+  const jwt = `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}` })).toString('base64url')}.next`;
+  const { home, credPath, cleanup } = withTempHome({
+    version: 1, activeAccountId: accountId, accounts: { [accountId]: { sessionToken: 'current', label: 'work' } }
+  });
+  const read = () => JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts[accountId];
+  try {
+    assert.equal(await replaceCursorSession(accountId, 'stale', jwt, { home }), false);
+    assert.equal(await replaceCursorSession('user_removed', 'current', jwt, { home }), false);
+    assert.equal(read().sessionToken, 'current');
+    assert.equal(await replaceCursorSession(accountId, 'current', jwt, { home }), true);
+    assert.deepEqual(read(), { sessionToken: `${accountId}%3A%3A${jwt}`, label: 'work' });
+  } finally { cleanup(); }
+});

@@ -5,8 +5,12 @@ const { createCursorKeychain } = require('./keychain');
 const cursorAuth = require('../../../shared/providers/cursor/auth');
 const { normalizeCursorDisabledAccountIds, normalizeCursorAccountIds } = require('../../runtimeConfig');
 const cursorProbe = require('../../../shared/providers/cursor/probe');
+const cursorBrowserSession = require('./browserSession');
 const { hashKey } = require('../../../shared/hashKey');
 const { isCursorDetectedAccountCurrent } = require('../../../shared/providers/cursor/account');
+
+// Checking is a local file read; only a session that is due makes a request.
+const RENEWAL_CHECK_MS = 10 * 60_000;
 
 /**
  * Owns cursor account workflows and process-local state.
@@ -14,14 +18,22 @@ const { isCursorDetectedAccountCurrent } = require('../../../shared/providers/cu
  * setCursorDisabledAccountIds: (ids: string[]) => void, setCursorManualAccountIds: (ids: string[]) => void,
  * saveSettings: (opts: {throwOnError: boolean}) => void, reconfigureLimits: () => void,
  * queueLimitInvalidation: Function, refreshUsage: () => void, fetch?: typeof globalThis.fetch,
- * keychain?: ReturnType<typeof createCursorKeychain>, auth?: typeof cursorAuth, probe?: typeof cursorProbe}} deps
+ * keychain?: ReturnType<typeof createCursorKeychain>, auth?: typeof cursorAuth, probe?: typeof cursorProbe,
+ * openExternal?: (url: string) => Promise<unknown> | unknown, browserSession?: typeof cursorBrowserSession}} deps
  */
 function createCursorAccountService(deps) {
-  const { getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch, auth = cursorAuth, probe = cursorProbe } = deps;
+  const { getCursorDisabledAccountIds, getCursorManualAccountIds, setCursorDisabledAccountIds, setCursorManualAccountIds, saveSettings, reconfigureLimits, queueLimitInvalidation, refreshUsage, fetch = globalThis.fetch, openExternal = () => { throw new Error('Browser unavailable'); }, auth = cursorAuth, probe = cursorProbe, browserSession = cursorBrowserSession } = deps;
   /** @type {{value: Awaited<ReturnType<typeof cursorStatusValue>> | null, at: number}} */
   let cursorStatusCache = { value: null, at: 0 };
   const keychain = deps.keychain ?? createCursorKeychain();
   const knownAccountMetadata = new Map();
+  /** @type {AbortController | null} */
+  let browserLogin = null;
+  /** @type {NodeJS.Timeout | null} */
+  let renewalTimer = null;
+  let renewing = false;
+  /** @type {Map<string, number>} */
+  const renewalRetryAt = new Map();
   const CURSOR_STATUS_TTL_MS = 30 * 1000;
   const normalizeManualCookie = auth.normalizeCursorSessionToken;
   /** @param {{id: string, userId?: string | null}} account */
@@ -58,7 +70,10 @@ function createCursorAccountService(deps) {
     const accountIds = new Set(accounts.map(account => account.id));
     for (const id of knownAccountMetadata.keys()) if (!accountIds.has(id)) knownAccountMetadata.delete(id);
     const listedAccounts = await Promise.all(accounts.map(async (account) => {
-      const source = manual.has(account.id) ? 'web' : 'desktop';
+      // Only browser cookies carry a `web` session; every other manual token is
+      // a renewable client sign-in.
+      const claims = auth.cursorSessionClaims(account.sessionToken);
+      const source = !manual.has(account.id) ? 'desktop' : claims && claims.type !== 'web' ? 'oauth' : 'web';
       const probeResult = await probe.probe(account.sessionToken, { fetch });
       const expired = !probeResult.ok && probeResult.error?.kind === 'unauthorized';
       // Desktop-detected accounts follow the desktop sign-in; manual ones stay
@@ -132,26 +147,103 @@ function createCursorAccountService(deps) {
       const token = normalizeManualCookie(raw);
       if (!token) return { ok: false, error: 'Empty or malformed token' };
       try {
-        const probeResult = await probe.probe(token, { fetch });
-        if (!probeResult.ok) return { ok: false, error: probeResult.error?.message || 'Cursor rejected the token' };
-        const accountId = await auth.runCursorLogin(token);
-        const disabled = normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds())
-          .filter((id) => id !== accountId);
-        setCursorDisabledAccountIds(disabled);
-        setCursorManualAccountIds(normalizeCursorAccountIds([
-          ...getCursorManualAccountIds(),
-          accountId
-        ]));
-        saveSettings({ throwOnError: true });
-        reconfigureLimits();
-        cursorStatusCache = { value: null, at: 0 };
-        void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
-        refreshUsage();
-        return { ok: true, email: probeResult.user.email, status: await cursorStatusValue() };
+        return await saveSession(token);
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
+
+  /**
+   * @param {string} token @param {AbortSignal} [signal]
+   * @returns {Promise<{ok: false, error: string} | {ok: true, email: string, status: Awaited<ReturnType<typeof cursorStatusValue>>}>}
+   */
+  async function saveSession(token, signal) {
+    const probeResult = await probe.probe(token, { fetch, signal });
+    if (!probeResult.ok) return { ok: false, error: probeResult.error?.message || 'Cursor rejected the token' };
+    const accountId = await auth.runCursorLogin(token, { signal });
+    const disabled = normalizeCursorDisabledAccountIds(getCursorDisabledAccountIds())
+      .filter((id) => id !== accountId);
+    setCursorDisabledAccountIds(disabled);
+    setCursorManualAccountIds(normalizeCursorAccountIds([
+      ...getCursorManualAccountIds(),
+      accountId
+    ]));
+    saveSettings({ throwOnError: true });
+    reconfigureLimits();
+    cursorStatusCache = { value: null, at: 0 };
+    void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
+    refreshUsage();
+    return { ok: true, email: probeResult.user.email, status: await cursorStatusValue() };
+  }
+
+  /** Sign in on cursor.com in the user's browser. No cookie or Keychain is read. */
+  async function loginBrowser() {
+    if (browserLogin) return { ok: false, errorCode: 'IN_PROGRESS' };
+    const controller = new AbortController();
+    browserLogin = controller;
+    const { signal } = controller;
+    try {
+      const token = normalizeManualCookie(await browserSession.runCursorBrowserLogin({ fetch, openExternal, signal }));
+      const result = await saveSession(token, signal);
+      if (result.ok) return result;
+      return { ok: false, errorCode: signal.aborted ? 'CANCELLED' : 'LOGIN_FAILED' };
+    } catch (err) {
+      const code = signal.aborted ? 'CANCELLED' : /** @type {{code?: string}} */ (err)?.code;
+      return { ok: false, errorCode: code && ['CANCELLED', 'TIMEOUT', 'BROWSER_UNAVAILABLE', 'NETWORK'].includes(code) ? code : 'LOGIN_FAILED' };
+    } finally {
+      if (browserLogin === controller) browserLogin = null;
+    }
+  }
+
+  async function cancelBrowserLogin() {
+    browserLogin?.abort();
+    return { ok: true };
+  }
+
+  /**
+   * Renew the sessions Token Monitor owns before they expire. The desktop app
+   * renews its own token, including one shared with a saved account.
+   */
+  async function renewSessions(now = Date.now()) {
+    const manual = new Set(normalizeCursorAccountIds(getCursorManualAccountIds()));
+    const accounts = auth.listAccounts().filter(account => manual.has(account.id));
+    const current = new Set(accounts.map(account => account.sessionToken));
+    for (const token of renewalRetryAt.keys()) if (!current.has(token)) renewalRetryAt.delete(token);
+    const due = accounts.filter(account => browserSession.isCursorSessionRenewalDue(account.sessionToken, now)
+      && now >= (renewalRetryAt.get(account.sessionToken) ?? 0));
+    if (!due.length) return;
+    let desktopToken = '';
+    try { desktopToken = normalizeManualCookie(auth.readCursorDesktopAccessToken()); } catch { /* No readable desktop login. */ }
+    for (const { id, sessionToken } of due) {
+      if (sessionToken === desktopToken) continue;
+      const expiresAt = Number(auth.cursorSessionClaims(sessionToken)?.expiresAt);
+      const result = await browserSession.renewCursorSession(sessionToken, { fetch });
+      if (result.status !== 'renewed') {
+        renewalRetryAt.set(sessionToken, result.status === 'ended' ? Infinity
+          : now + Math.min(6 * 60 * 60_000, Math.max(RENEWAL_CHECK_MS, (expiresAt - now) / 4)));
+        console.log(`[cursor] session renewal ${result.status}`);
+        continue;
+      }
+      if (!await auth.replaceCursorSession(id, sessionToken, result.accessToken)) continue;
+      cursorStatusCache = { value: null, at: 0 };
+      if (expiresAt <= now) {
+        void queueLimitInvalidation({ provider: 'cursor' }, 'login', { clear: true });
+        refreshUsage();
+      }
+    }
+  }
+
+  function startSessionRenewal() {
+    if (renewalTimer) return;
+    const run = async () => {
+      if (renewing) return;
+      renewing = true;
+      try { await renewSessions(); } catch { console.log('[cursor] session renewal failed'); } finally { renewing = false; }
+    };
+    renewalTimer = setInterval(run, RENEWAL_CHECK_MS);
+    renewalTimer.unref();
+    void run();
+  }
 
   /** @param {string} accountId @param {boolean} enabled */
   async function setAccountEnabled(accountId, enabled) {
@@ -213,6 +305,6 @@ function createCursorAccountService(deps) {
     return keychain.enabled();
   }
 
-  return { cursorStatusValue, refreshKeychain, isKeychainEnabled, setKeychainEnabled, loginManual, setAccountEnabled, logout, status, presentationAccounts };
+  return { cursorStatusValue, refreshKeychain, isKeychainEnabled, setKeychainEnabled, loginManual, loginBrowser, cancelBrowserLogin, renewSessions, startSessionRenewal, setAccountEnabled, logout, status, presentationAccounts };
 }
 module.exports = { createCursorAccountService };

@@ -722,3 +722,39 @@ test('Cursor refreshes the switch after a worker-triggered denial without redisc
   assert.equal(input.checked, false);
   assert.equal(input.disabled, false);
 });
+
+test('Cursor browser sign-in shows progress, cancels from the shared shell, and keeps the cookie path', async () => {
+  let finish;
+  const calls = [];
+  const h = harness('cursor', {
+    loginBrowser: () => { calls.push('login'); return new Promise(resolve => { finish = resolve; }); },
+    cancelBrowserLogin: async () => { calls.push('cancel'); return { ok: true }; }
+  });
+  await h.render();
+  h.owner.setup();
+  await flush();
+  const { cursorBrowserLoginButton: signIn, cursorBrowserLoginStatus: status, cursorCookieToggle: cookie,
+    cursorCookieDetails: details, cursorManualSubmit: save, cursorManualDetails: panel } = h.nodes;
+  assert.equal(details.classList.contains('hidden'), true);
+  await cookie.click();
+  assert.equal(details.classList.contains('hidden'), false);
+  assert.equal(save.classList.contains('hidden'), false);
+
+  await h.add().click();
+  signIn.click();
+  assert.equal(signIn.disabled, true);
+  assert.equal(status.classList.contains('hidden'), false);
+  assert.equal(details.classList.contains('hidden'), true);
+  await h.document.root.querySelectorAll('button').find(button => button.dataset.i18n === 'settings.common.cancel').click();
+  assert.deepEqual(calls, ['login', 'cancel']);
+  finish({ ok: false, errorCode: 'CANCELLED' });
+  await flush();
+  assert.equal(signIn.disabled, false);
+
+  await h.add().click();
+  signIn.click();
+  finish({ ok: true, status: { accounts: [{ id: 'fresh', accountKey: 'fresh' }] } });
+  await flush();
+  assert.equal(h.owner.state.cursorAccount.status.accounts[0].id, 'fresh');
+  assert.equal(panel.classList.contains('hidden'), true);
+});

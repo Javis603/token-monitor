@@ -108,7 +108,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     limitsHistoryController: { dispose() { events.push('preview-close'); }, refresh() {} },
     app: { getPath: () => directory, on: (_event, callback) => { beforeQuit = callback; } },
     console, quitRequested: false, skipForcedQuit: false, idleHeapCollector: null, cancelMainWindowHibernate() {},
-    cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null,
+    cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null, cursorAccountsOwner: null,
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
     dockSessionExpiry: { cancel() { events.push('session-expiry-cancel'); } },

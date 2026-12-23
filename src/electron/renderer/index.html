@@ -1116,11 +1116,11 @@
                 <div id="cursorKeychainRow" class="checkbox-label settings-item hidden">
                   <span class="settings-item-text">
                     <label for="cursorKeychainInput" class="settings-item-title" data-i18n="settings.cursor.keychain">Use macOS Keychain for Cursor</label>
-                    <span id="cursorKeychainNote" class="settings-note" data-i18n="settings.cursor.keychainNote">macOS may ask for permission when your Cursor sign-in changes. You can also add a browser cookie below.</span>
+                    <span id="cursorKeychainNote" class="settings-note" data-i18n="settings.cursor.keychainNote">macOS may ask for permission when your Cursor sign-in changes. You can also sign in with your browser below.</span>
                   </span>
                   <input id="cursorKeychainInput" type="checkbox" aria-describedby="cursorKeychainNote" />
                 </div>
-                <p id="cursorDiscoveryNotice" class="settings-note hidden" data-i18n="settings.cursor.encryptedStorageNote">Cursor desktop sign-in uses encrypted storage and cannot be detected automatically. Use Add account below with your browser cookie instead.</p>
+                <p id="cursorDiscoveryNotice" class="settings-note hidden" data-i18n="settings.cursor.encryptedStorageNote">Cursor desktop sign-in uses encrypted storage and cannot be detected automatically. Use Add account below to sign in with your browser.</p>
                 <div id="cursorAccountList" class="managed-account-list"></div>
                 <div id="cursorManualPanel" class="opencode-add-form">
                   <button id="cursorAddAccountButton" class="opencode-add-summary" type="button" aria-expanded="false" aria-controls="cursorManualDetails">
@@ -1132,20 +1132,25 @@
                   <div id="cursorManualDetails" class="opencode-add-details accordion-animated-container hidden">
                     <div class="accordion-animation-inner opencode-add-body">
                       <p id="cursorAccountsNote" class="settings-note" data-i18n="settings.cursor.accountsNote">Token Monitor automatically detects accounts signed in to the Cursor desktop app.</p>
-                      <div class="settings-actions">
-                        <button id="cursorLoginButton" data-i18n="settings.cursor.openBrowser">Open Cursor dashboard</button>
+                      <p id="cursorBrowserLoginStatus" class="settings-note hidden" role="status" aria-live="polite" data-i18n="settings.cursor.browserLoginStatus">Complete sign-in in your browser. Token Monitor will continue automatically.</p>
+                      <div id="cursorCookieDetails" class="opencode-add-body hidden">
+                        <div class="settings-actions">
+                          <button id="cursorLoginButton" data-i18n="settings.cursor.openBrowser">Open Cursor dashboard</button>
+                        </div>
+                        <p class="settings-note">
+                          <strong>1.</strong> <span data-i18n="settings.cursor.step1Before">Open</span> <code>cursor.com</code> <span data-i18n="settings.cursor.step1After">in your browser using “Open Cursor dashboard”, then sign in.</span><br>
+                          <strong>2.</strong> <span data-i18n="settings.cursor.cookiePage">If sign-in redirects to grok.com/dashboard, click “Open Cursor dashboard” again to return to cursor.com in the same browser. Copy the Cursor cookie, not a Grok cookie.</span><br>
+                          <strong>3.</strong> <span data-i18n="settings.cursor.step2Before">Open DevTools (F12) -> Application/Storage -> Cookies -></span> cursor.com.<br>
+                          <strong>4.</strong> <span data-i18n="settings.cursor.step3Before">Copy the</span> <code>WorkosCursorSessionToken</code> <span data-i18n="settings.cursor.step3After">value.</span><br>
+                          <strong>5.</strong> <span data-i18n="settings.cursor.step4">Paste it below and click Save.</span>
+                        </p>
+                        <p id="cursorCookieMissing" class="settings-note" data-i18n="settings.cursor.cookieMissing">If the cookie is missing, sign in to the Cursor desktop app, then reopen this account section to detect the account.</p>
+                        <textarea id="cursorManualInput" rows="3" spellcheck="false" placeholder="WorkosCursorSessionToken=..." data-i18n-placeholder="settings.cursor.manualPlaceholder" aria-label="Cursor token" data-i18n-aria-label="settings.cursor.tokenLabel"></textarea>
                       </div>
-                      <p class="settings-note">
-                        <strong>1.</strong> <span data-i18n="settings.cursor.step1Before">Open</span> <code>cursor.com</code> <span data-i18n="settings.cursor.step1After">in your browser using “Open Cursor dashboard”, then sign in.</span><br>
-                        <strong>2.</strong> <span data-i18n="settings.cursor.cookiePage">If sign-in redirects to grok.com/dashboard, click “Open Cursor dashboard” again to return to cursor.com in the same browser. Copy the Cursor cookie, not a Grok cookie.</span><br>
-                        <strong>3.</strong> <span data-i18n="settings.cursor.step2Before">Open DevTools (F12) -> Application/Storage -> Cookies -></span> cursor.com.<br>
-                        <strong>4.</strong> <span data-i18n="settings.cursor.step3Before">Copy the</span> <code>WorkosCursorSessionToken</code> <span data-i18n="settings.cursor.step3After">value.</span><br>
-                        <strong>5.</strong> <span data-i18n="settings.cursor.step4">Paste it below and click Save.</span>
-                      </p>
-                      <p id="cursorCookieMissing" class="settings-note" data-i18n="settings.cursor.cookieMissing">If the cookie is missing, sign in to the Cursor desktop app, then reopen this account section to detect the account.</p>
-                      <textarea id="cursorManualInput" rows="3" spellcheck="false" placeholder="WorkosCursorSessionToken=..." data-i18n-placeholder="settings.cursor.manualPlaceholder" aria-label="Cursor token" data-i18n-aria-label="settings.cursor.tokenLabel"></textarea>
                       <div class="settings-actions">
-                        <button id="cursorManualSubmit" data-i18n="settings.cursor.saveToken">Save token</button>
+                        <button id="cursorBrowserLoginButton" type="button" data-i18n="settings.cursor.browserLogin">Sign in with browser</button>
+                        <button id="cursorCookieToggle" type="button" aria-expanded="false" aria-controls="cursorCookieDetails" data-i18n="settings.cursor.useCookie">Use browser cookie</button>
+                        <button id="cursorManualSubmit" class="hidden" data-i18n="settings.cursor.saveToken">Save token</button>
                       </div>
                     </div>
                   </div>
