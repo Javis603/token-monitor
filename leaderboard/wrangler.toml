@@ -1,0 +1,28 @@
+name = "token-monitor-leaderboard"
+main = "src/index.js"
+compatibility_date = "2025-05-01"
+keep_vars = true
+
+[[d1_databases]]
+binding = "LEADERBOARD"
+database_name = "token-monitor-leaderboard"
+# Local placeholder. Replace it with the real id when the database is created.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+# Rows the plan may write per day. The upload interval stretches near 70% of it.
+DAILY_WRITE_BUDGET = "100000"
+
+# Secrets, set with `wrangler secret put <NAME>`:
+#   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  GitHub OAuth App
+#   SESSION_SECRET                          signs the browser login cookie
+#   ADMIN_TOKEN                             review endpoints
+
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "1001"
+simple = { limit = 120, period = 60 }

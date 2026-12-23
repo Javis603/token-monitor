@@ -1,0 +1,166 @@
+// Everything a visitor can read without signing in. Rows are built field by field:
+// never spread an account row into a response.
+import { HttpError } from './http.js';
+import { PERIODS, SORTS } from './boards.js';
+import { parseRows } from './upload.js';
+import { OTHER, addDays, addSummaries, localDay, mergeRows, streaks, summarize } from './usage.js';
+
+const PAGE = 50;
+const NEAR = 3;
+const LIVE_MS = 30 * 60_000;
+const HEATMAP_DAYS = 370;
+const USD = 1e6;
+const dollars = (micro) => Math.round(micro / USD * 100) / 100;
+const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live, live_at, live_tool, day_key, week_key';
+
+async function readBoard(db, key, sort) {
+  const row = await db.prepare('SELECT built_at, data FROM boards WHERE key = ? AND sort = ?').bind(key, sort).first();
+  return row && { builtAt: row.built_at, ...JSON.parse(row.data) };
+}
+
+function checkPeriod(value, allowPast = true) {
+  if (PERIODS.includes(value) || (allowPast && /^20\d{2}-(0[1-9]|1[0-2])$/.test(value))) return value;
+  throw new HttpError(400, 'invalid_period');
+}
+
+function checkSort(value) {
+  if (SORTS.includes(value)) return value;
+  throw new HttpError(400, 'invalid_sort');
+}
+
+const byTokens = (rows) => Object.entries(rows).sort((a, b) => b[1][0] - a[1][0]);
+
+function identity(account, now) {
+  const live = Boolean(account.show_live) && now - account.live_at < LIVE_MS;
+  return { id: account.id, login: account.login, name: account.name, ...(live ? { live: account.live_tool } : {}) };
+}
+
+function summaryFor(account, period, now) {
+  const today = localDay(now, account.utc_offset);
+  const byMonth = JSON.parse(account.by_month);
+  if (period === 'all') return addSummaries(Object.values(byMonth));
+  if (period === 'day' || period === 'week') return JSON.parse(account.recent)[period];
+  return byMonth[period === 'month' ? today.slice(0, 7) : period];
+}
+
+const figures = (board, index) => ({
+  rank: index + 1, tokens: board.t[index], cost: dollars(board.c[index]), output: board.o[index],
+  unpricedTokens: board.u[index],
+  ...(board.prev[index] ? { move: board.prev[index] - index - 1 } : {})
+});
+
+async function hydrate(db, board, from, to, period, now) {
+  const ids = board.ids.slice(from, to);
+  if (!ids.length) return [];
+  const { results } = await db.prepare(`SELECT ${PERSON}, trend FROM accounts WHERE status = 'ok' AND id IN (${ids.map(() => '?').join(',')})`)
+    .bind(...ids).all();
+  const people = new Map(results.map(row => [row.id, row]));
+  return ids.flatMap((id, position) => {
+    const account = people.get(id);
+    if (!account) return [];
+    const mix = summaryFor(account, period, now) || summarize([]);
+    return [{
+      ...identity(account, now), ...figures(board, from + position),
+      tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
+      model: byTokens(mix.m)[0]?.[0] || OTHER,
+      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, period).slice(-14).map(([, rank]) => rank) } : {})
+    }];
+  });
+}
+
+function trendOf(text, period) {
+  const position = period === 'all' ? 2 : 1;
+  return text.split(';').map(entry => entry.split(','))
+    .filter(entry => entry.length === 3 && entry[0].length === 10 && Number(entry[position]) > 0)
+    .map(entry => [entry[0], Number(entry[position])]);
+}
+
+const accountByLogin = (db, login, columns) => db.prepare(`SELECT ${columns} FROM accounts
+  WHERE login_key = ? AND status = 'ok' ORDER BY signed_in_at DESC LIMIT 1`).bind(login.toLowerCase()).first();
+
+export async function getBoard(url, db, now) {
+  const period = checkPeriod(url.searchParams.get('period') || 'month');
+  const sort = checkSort(url.searchParams.get('sort') || 'tokens');
+  const board = await readBoard(db, period, sort);
+  if (!board) return { period, sort, builtAt: null, people: 0, rows: [] };
+  let from = Number(url.searchParams.get('offset') || 0);
+  if (!Number.isInteger(from) || from < 0) throw new HttpError(400, 'invalid_offset');
+  let to = from + PAGE;
+  const near = url.searchParams.get('near');
+  if (near) {
+    const account = await accountByLogin(db, near, 'id');
+    const index = account ? board.ids.indexOf(account.id) : -1;
+    if (index < 0) throw new HttpError(404, 'not_ranked');
+    [from, to] = [Math.max(0, index - NEAR), index + NEAR + 1];
+  }
+  const sum = (column) => column.reduce((total, value) => total + value, 0);
+  return {
+    period, sort, builtAt: board.builtAt, people: board.ids.length,
+    tokens: sum(board.t), cost: dollars(sum(board.c)), output: sum(board.o),
+    rows: await hydrate(db, board, from, to, period, now)
+  };
+}
+
+// Following is kept on the reader's side, so it asks for a list of names.
+export async function getPeople(url, db, now) {
+  const period = checkPeriod(url.searchParams.get('period') || 'month');
+  const sort = checkSort(url.searchParams.get('sort') || 'tokens');
+  const logins = [...new Set((url.searchParams.get('logins') || '').toLowerCase().split(',').filter(Boolean))].slice(0, PAGE);
+  const board = await readBoard(db, period, sort);
+  if (!board || !logins.length) return { period, sort, rows: [] };
+  const { results } = await db.prepare(`SELECT id FROM accounts WHERE status = 'ok' AND login_key IN (${logins.map(() => '?').join(',')})`)
+    .bind(...logins).all();
+  const wanted = new Set(results.map(row => row.id));
+  const pick = board.ids.flatMap((id, index) => wanted.has(id) ? [index] : []);
+  const rows = await Promise.all(pick.map(index => hydrate(db, board, index, index + 1, period, now)));
+  return { period, sort, rows: rows.flat() };
+}
+
+export async function search(url, db) {
+  const query = (url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 40);
+  if (!query) return { rows: [] };
+  // A range on the indexed key: LIKE with a bound value would scan the table.
+  const end = `${query}\u{10ffff}`;
+  const { results } = await db.prepare(`SELECT id, login, name FROM accounts WHERE status = 'ok' AND all_t > 0
+    AND (login_key >= ?1 AND login_key < ?2 OR name_key >= ?1 AND name_key < ?2) LIMIT 20`).bind(query, end).all();
+  return { rows: results.map(({ id, login, name }) => ({ id, login, name })) };
+}
+
+export async function getMix(url, db, kind) {
+  const period = checkPeriod(url.searchParams.get('period') || 'month', false);
+  const row = await db.prepare('SELECT built_at, data FROM boards WHERE key = ? AND sort = ?').bind(period, kind).first();
+  return { period, builtAt: row?.built_at ?? null,
+    rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: dollars(item.cost) })) : [] };
+}
+
+export async function getPerson(login, db, now) {
+  const account = await accountByLogin(db, login, `${PERSON}, trend`);
+  if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
+  const [usage, ...boards] = await db.batch([
+    db.prepare('SELECT source, month, data FROM usage WHERE account_id = ?').bind(account.id),
+    ...PERIODS.map(period => db.prepare("SELECT built_at, data FROM boards WHERE key = ? AND sort = 'tokens'").bind(period))
+  ]);
+  const today = localDay(now, account.utc_offset);
+  const merged = mergeRows(parseRows(usage.results));
+  const days = [...merged].map(([date, day]) => [date, summarize([day]).t]).filter(([, t]) => t[0] > 0);
+  const all = summaryFor(account, 'all', now);
+  const [tokens, cost, output, unpricedTokens, cacheRead, cacheWrite, unclassified, messages] = all.t;
+  const peak = days.reduce((best, [date, [value]]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
+  const periods = Object.fromEntries(PERIODS.flatMap((period, index) => {
+    const row = boards[index].results[0];
+    const board = row && JSON.parse(row.data);
+    const position = board ? board.ids.indexOf(account.id) : -1;
+    return position < 0 ? [] : [[period, { ...figures(board, position), people: board.ids.length }]];
+  }));
+  const since = addDays(today, -HEATMAP_DAYS);
+  const list = (rows) => byTokens(rows).map(([name, [value, micro]]) => ({ name, tokens: value, cost: dollars(micro) }));
+  return {
+    ...identity(account, now), today, periods,
+    totals: { tokens, cost: dollars(cost), output, unpricedTokens, cacheRead, cacheWrite, unclassified,
+      input: tokens - output - cacheRead - cacheWrite - unclassified, messages },
+    activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
+    tools: list(all.c), models: list(all.m),
+    days: days.filter(([date]) => date > since).map(([date, t]) => [date, t[0], dollars(t[1]), t[2]]),
+    trend: { month: trendOf(account.trend, 'month'), all: trendOf(account.trend, 'all') }
+  };
+}

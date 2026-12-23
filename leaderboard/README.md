@@ -1,0 +1,47 @@
+# Leaderboard service
+
+Public community ranking for Token Monitor: a Cloudflare Worker with a D1 database. Only the maintainer deploys it. It shares nothing with the self-hosted Hub in `worker/`, and it may import dependency-free modules from `src/shared/`.
+
+## Run locally
+
+```bash
+cd leaderboard
+npm install
+printf 'GITHUB_CLIENT_ID=x\nGITHUB_CLIENT_SECRET=x\nSESSION_SECRET=x\nADMIN_TOKEN=x\n' > .dev.vars
+npm run migrate:local
+npm run dev
+curl "http://localhost:8787/__scheduled"   # rebuild the boards now
+```
+
+Tests are in `tests/leaderboard/` and run with the repository's `npm test`. They use an in-memory SQLite database and a fake GitHub.
+
+`npm run update:prices` refreshes `src/prices.json` from LiteLLM's public list. After a deploy the five-minute job re-prices existing accounts a few at a time.
+
+## API
+
+| Route | Caller | Purpose |
+|---|---|---|
+| `POST /v1/pair`, `POST /v1/pair/:id/claim` | App | Start sign-in, then collect the upload key |
+| `GET, POST /pair/:id`, `GET /auth/callback` | Browser | GitHub sign-in and code confirmation |
+| `POST /v1/usage` | App, upload key | Send changed days |
+| `GET, PATCH, DELETE /v1/me`, `DELETE /v1/me/devices/:id` | App, upload key | Status, live setting, leave, sign a device out |
+| `GET /account` | Browser | Sign out devices or erase data without the App |
+| `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month`, `all` or `YYYY-MM` |
+| `GET /v1/people/:login`, `GET /v1/people?logins=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
+| `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
+| `GET /v1/admin/review`, `POST /v1/admin/accounts/:id` | Maintainer, `ADMIN_TOKEN` | Review queue; `approve` or `hide` |
+
+An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
+
+## Rules worth keeping
+
+- **Uploads replace, never add.** A day belongs to one account, source device and date. Totals are recomputed from stored days, so a repeated or late upload cannot drift.
+- **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
+- **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
+- **Cost is always the public list price.** The App allows custom prices. The reported cost only splits a day's cost between tools.
+- **Model names without a public price are never published.** They appear as `other`, their tokens count and their cost is marked as missing.
+- **`accounts.rev` guards every usage write.** A concurrent upload makes the batch fail and retry from fresh data.
+- **Unchanged uploads write nothing.** The free D1 plan allows 100,000 written rows a day. `chooseInterval()` stretches the upload interval as that limit gets close.
+- **Leaving edits closed boards too.** They store account ids. A maintainer-hidden account leaves only its numeric id, so it cannot rejoin to reset the decision.
+
+The Workers free plan allows 10 ms of CPU per request. A year of history from two devices takes about 15–25 ms, so clients must send history in pieces of 60 days or fewer, split at month boundaries and at least 60 seconds apart, unless the service runs on the paid plan.

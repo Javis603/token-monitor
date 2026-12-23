@@ -21,6 +21,8 @@ The [installed CLI](cli-npm.md) ([release process](cli-release.md), `npm run pac
 
 `tm hub` selects the standalone Hub before agent setup, scanner preparation or collector locking. The installed CLI defaults to `hub/devices.sqlite` under the per-user Token Monitor directory, separate from the embedded Hub and checkout's `data/devices.sqlite`. Stop the previous owner before reusing its database via `TOKEN_MONITOR_DATA_FILE`. See [headless deployment](headless-agent.md).
 
+The public community leaderboard is a separate service that only the maintainer deploys. It never reads a Hub; see [leaderboard/README.md](../leaderboard/README.md).
+
 Cloudflare deployment isolates `worker/` into its own repository. Its portable closure, `WORKER_SHARED_MODULES` in `scripts/hub-build-manifest.js`, must not import Node built-ins or anything above `worker/`. Edit the originals in `src/shared/`, then run `npm run sync:worker`; the mirrored `worker/src/shared/` files are generated and CI rejects drift.
 
 ## Generated and registered state

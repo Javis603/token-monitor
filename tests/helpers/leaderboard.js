@@ -1,0 +1,110 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { DatabaseSync } = require('node:sqlite');
+
+const ROOT = path.resolve(__dirname, '../../leaderboard');
+const load = (file) => import(pathToFileURL(path.join(ROOT, 'src', file)).href);
+
+// The part of the D1 API the service uses, over an in-memory SQLite database.
+function createD1() {
+  const sqlite = new DatabaseSync(':memory:');
+  const migrations = path.join(ROOT, 'migrations');
+  for (const file of fs.readdirSync(migrations).sort()) sqlite.exec(fs.readFileSync(path.join(migrations, file), 'utf8'));
+  const written = { rows: 0 };
+  const statement = (sql, values = []) => {
+    const run = () => {
+      const prepared = sqlite.prepare(sql);
+      if (/^\s*SELECT/i.test(sql)) return { results: prepared.all(...values).map(row => ({ ...row })), meta: { changes: 0 } };
+      const { changes } = prepared.run(...values);
+      written.rows += Number(changes);
+      return { results: [], meta: { changes: Number(changes) } };
+    };
+    return {
+      bind: (...next) => statement(sql, next),
+      runSync: run,
+      run: async () => run(),
+      all: async () => run(),
+      first: async () => run().results[0] ?? null
+    };
+  };
+  return {
+    sqlite, written,
+    prepare: (sql) => statement(sql),
+    async batch(statements) {
+      sqlite.exec('BEGIN');
+      try {
+        const results = statements.map(item => item.runSync());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    }
+  };
+}
+
+const ORIGIN = 'https://board.example';
+const device = (letter) => letter.repeat(32);
+
+// A running service with a fake GitHub. `t` restores fetch and the clock.
+async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
+  const [{ default: worker }, { rebuildBoards }] = await Promise.all([load('index.js'), load('boards.js')]);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
+  const db = createD1();
+  const env = { LEADERBOARD: db, SESSION_SECRET: 'session', ADMIN_TOKEN: 'admin', GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'secret' };
+  let gitHubUser = null;
+  t.mock.method(globalThis, 'fetch', async (url) => Response.json(
+    String(url).includes('access_token') ? { access_token: 'gh' } : gitHubUser
+  ));
+
+  async function call(method, pathname, { key, body, headers = {} } = {}) {
+    const response = await worker.fetch(new Request(ORIGIN + pathname, {
+      method,
+      headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), ...headers },
+      ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) })
+    }), env, { waitUntil() {} });
+    const text = await response.text();
+    const isJson = (response.headers.get('content-type') || '').includes('json');
+    return { status: response.status, headers: response.headers, text, body: isJson ? JSON.parse(text) : null };
+  }
+
+  // Browser side: signs in with GitHub starting from `pathname`, returns the cookies.
+  async function signIn(pathname, user) {
+    gitHubUser = user;
+    const start = await call('GET', pathname);
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    const stateCookie = start.headers.get('set-cookie').split(';')[0];
+    const back = await call('GET', `/auth/callback?code=x&state=${encodeURIComponent(state)}`, { headers: { cookie: stateCookie } });
+    return { back, cookie: back.headers.getSetCookie().find(value => value.startsWith('tm_session=')).split(';')[0] };
+  }
+
+  async function join(id, login, source, name = '') {
+    const { body: pairing } = await call('POST', '/v1/pair', { body: { source } });
+    const pathname = `/pair/${pairing.id}`;
+    const { cookie } = await signIn(pathname, { id, login, name });
+    await call('POST', pathname, { headers: { cookie, origin: ORIGIN } });
+    const claim = await call('POST', `/v1/pair/${pairing.id}/claim`, { key: pairing.pollToken });
+    return claim.body.key;
+  }
+
+  return {
+    db, env, call, signIn, join,
+    upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
+    rebuild: () => rebuildBoards(env, Date.now()),
+    advance: (seconds) => t.mock.timers.setTime(Date.now() + seconds * 1000)
+  };
+}
+
+// One day in the upload format. tools: { id: tokens }, models: { id: tokens }.
+// A tenth of the tokens is output and half is cache reads.
+function day(date, tools, models) {
+  const parts = (tokens) => [tokens, tokens / 10, tokens / 2, 0, 0];
+  const rows = (source, tail) => Object.fromEntries(Object.entries(source).map(([name, tokens]) => [name, [...parts(tokens), ...tail]]));
+  return { date, tools: rows(tools, [3, 100]), models: rows(models, []) };
+}
+
+module.exports = { ORIGIN, createService, day, device, load };
