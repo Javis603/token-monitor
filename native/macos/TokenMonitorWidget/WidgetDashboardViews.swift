@@ -666,6 +666,7 @@ enum WidgetVendorIdentity {
         if matches("mimo|xiaomi") { return "xiaomi" }
         if matches("minimax|\\babab") { return "minimax" }
         if matches("doubao|\\bseed(?:-|$)") { return "doubao" }
+        if matches("longcat") { return "longcat" }
         if matches("stepfun|step-") { return "stepfun" }
         if matches("hy\\d|hunyuan") { return "hunyuan" }
         if matches("^swe[-_]|devin|cognition") { return "devin" }

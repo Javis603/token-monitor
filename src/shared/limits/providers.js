@@ -72,6 +72,7 @@
     // Keys are console-issued account UIDs; distinct keys mean distinct accounts.
     { id: 'alibaba', portableAccountKey: true, label: 'Alibaba Cloud' },
     { id: 'stepfun', label: 'StepFun' },
+    { id: 'longcat', label: 'LongCat' },
     // Allowances are per user AND workspace; the verified composite key is portable.
     { id: 'notion', portableAccountKey: true, label: 'Notion AI' },
     // Keys hash the session account user id, identically on every device.
