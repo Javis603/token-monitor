@@ -97,25 +97,16 @@
   // takes off the headline window.
   function balanceOnlyHeadline(provider, hiddenItems) {
     if (!provider || provider.status !== 'ok' || provider.stale) return null;
-    let amountOnlyPass = null;
     for (const window of Array.isArray(provider.windows) ? provider.windows : []) {
-      if (!window) continue;
+      if (!window || !balanceDisplay.isCreditsWindow(window)) continue;
       if (window.showMeter !== false) continue;
       const codex = provider.provider === 'codex';
-      // This fallback is the only path by which an unmetered wallet becomes
-      // the rail headline. Like the card row, it must stay hidden when the
-      // user hides its credits item (Vercel's Gateway balance, Codex top-up).
-      if ((codex || provider.provider === 'vercel')
-        && usageItems.isLimitWindowHidden(hiddenItems, provider.provider, window)) continue;
-      if (balanceDisplay.isAmountOnlyQuota(window)) {
-        amountOnlyPass = { window, remaining: null };
-      }
-      if (!balanceDisplay.isCreditsWindow(window)) continue;
+      if (codex && usageItems.isLimitWindowHidden(hiddenItems, provider.provider, window)) continue;
       const unlimited = codex && String(window.detail || '').toLowerCase() === 'unlimited';
       if (!unlimited && balanceDisplay.creditsAmount(provider, window) === null) continue;
       return { window, remaining: null };
     }
-    return amountOnlyPass;
+    return null;
   }
 
   // Two money-only accounts still leave one cell, so one of them has to win.
@@ -137,26 +128,20 @@
 
   function accountSummary(provider, options, groupKey) {
     const pinnedWindowKey = groupKey ? '' : options.windowKey || '';
-    const visibleProvider = provider?.provider === 'vercel' ? {
-      ...provider,
-      windows: (provider.windows || []).filter((window) =>
-        !usageItems.isLimitWindowHidden(options.limitProviderHiddenItems, provider.provider, window))
-    } : provider;
     const selection = trayText.compactLimitSelection(groupKey ? {
       ...provider,
       windows: (provider.windows || []).filter((window) => dockItems.antigravityGroupKey(window) === groupKey)
-    } : visibleProvider);
+    } : provider);
     const chosenWindow = pinnedWindowKey && provider?.status === 'ok' && !provider?.stale
-      ? dockItems.selectedLimitWindow(visibleProvider, pinnedWindowKey, options)
+      ? dockItems.selectedLimitWindow(provider, pinnedWindowKey, options)
       : null;
     // A weekly cap at zero blocks the selected group even if its 5-hour
     // window still has room. The account-wide selection leaves groups independent.
     const exhaustedGroupWindow = groupKey && selection?.secondaryPercent === 0 && selection.primaryPercent !== 0
       ? selection.secondaryWindow : undefined;
-    const chosenPercent = chosenWindow ? trayText.remainingPercent(chosenWindow, provider) : null;
     const headline = pinnedWindowKey
-      ? (chosenPercent !== null || balanceDisplay.isAmountOnlyQuota(chosenWindow)
-        ? { window: chosenWindow, remaining: chosenPercent } : null)
+      ? (chosenWindow && trayText.remainingPercent(chosenWindow, provider) !== null
+        ? { window: chosenWindow, remaining: trayText.remainingPercent(chosenWindow, provider) } : null)
       : headlinePick(selection, exhaustedGroupWindow) || (groupKey ? null : balanceOnlyHeadline(provider, options.limitProviderHiddenItems));
     return {
       status: provider?.status === 'ok' && !provider?.stale ? 'ok' : (provider?.stale ? 'stale' : 'error'),
@@ -655,7 +640,7 @@
         || specificAccount.summary.headlineIsMoney) ? specificAccount : null)
       : activeHeadline || tightest || moneyOnly;
     const headlineWindow = headline?.summary.headlineWindow || null;
-    const headlineCredits = (balanceDisplay.isCreditsWindow(headlineWindow) || balanceDisplay.isAmountOnlyQuota(headlineWindow))
+    const headlineCredits = headlineWindow && balanceDisplay.isCreditsWindow(headlineWindow)
       ? {
         amount: balanceDisplay.creditsAmount(headline.record, headlineWindow),
         currency: balanceDisplay.creditsCurrency(headline.record, headlineWindow)

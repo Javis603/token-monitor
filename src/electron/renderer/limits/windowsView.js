@@ -114,7 +114,6 @@
       creditsCurrency,
       creditsMeterPercent,
       isCreditsWindow,
-      isAmountOnlyQuota,
       spendWindow,
       limitWindowLabel,
       limitWindowText,
@@ -167,7 +166,6 @@
       formatDuration,
       formatLimitAmount,
       formatMoney,
-      genericCreditWindowNode,
       isCreditsWindow,
       limitAccountDefaultTitle,
       limitAccountEmailsMasked,
@@ -1171,7 +1169,7 @@
     if (deps.history && settings()?.limitsHistoryOpenMode !== 'off' && (provider.windows || []).some(window => (
       !usageItems.isLimitWindowHidden(settings()?.limitProviderHiddenItems, provider.provider, window)
       && (windowOwners[id]?.historyWindowVisible?.(window) ?? true)
-      && (typeof window.usedPercent === 'number' || isAmountOnlyQuota(window) || window.metric === 'credits' && typeof window.remaining === 'number'
+      && (typeof window.usedPercent === 'number' || window.metric === 'credits' && typeof window.remaining === 'number'
       || window.metric === 'spend' && typeof window.used === 'number')
     ))) {
       const key = deps.history.key(provider);

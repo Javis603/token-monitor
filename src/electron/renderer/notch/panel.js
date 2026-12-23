@@ -608,10 +608,7 @@
         const remaining = credits && record.provider === 'codex' && windowValue.showMeter === false
           ? balance.creditsMeterPercent(record, windowValue, { inferBalance: false })
           : trayText.remainingPercent(windowValue, record);
-        const description = windowText.limitWindowText(record, windowValue, {
-          showLimitUsed: appearance().showLimitUsed, formatCompact: formatTokens
-        });
-        return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining), credits, nowMs, description };
+        return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining), credits, nowMs };
       });
     }
 
@@ -678,8 +675,7 @@
             ? (unlimitedCredits ? t('settings.thirdparty.unlimited') : balance.formatCompactMoney(
                 balance.creditsAmount(reading.record, reading.window),
                 balance.creditsCurrency(reading.record, reading.window), appearance().compactTokenUnits, locale()))
-            : (balance.isAmountOnlyQuota(reading.window) && reading.description.value)
-              || percentText(reading.remaining);
+            : percentText(reading.remaining);
           const value = text('notch-fuel-value', readingText);
           const tone = appearance().notchWarnColors === true ? severity(reading.remaining) : '';
           if (tone) value.dataset.tone = tone;
@@ -938,7 +934,7 @@
         label.dataset.key = JSON.stringify(['notch', 'limits', key, 'window', windowPage, readings.indexOf(reading)]);
         overflowText.bind(label);
         const value = el('span', 'notch-limit-value');
-        const description = reading.description;
+        const description = windowText.limitWindowText(reading.record, reading.window, { showLimitUsed: appearance().showLimitUsed, formatCompact: formatTokens });
         const note = String(reading.window.detail || '').toLowerCase() === 'unlimited'
           ? t('settings.thirdparty.unlimited') : description.value || (reading.remaining === null ? reading.window.detail : '');
         // Money leads only where the Limits view leads with it: a balance with

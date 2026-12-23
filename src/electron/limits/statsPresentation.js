@@ -202,22 +202,7 @@ function projectQuotaSources(stats, options) {
 }
 
 function projectLimitStatsForDisplay(stats, options = {}) {
-  const projected = projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
-  const providers = projected?.limits?.providers;
-  // A partial credits reply can refresh sibling windows while retaining the
-  // previous Pass. The wire has one status and timestamp for the whole row.
-  if (!providers?.some(row => row.provider === 'vercel' && row.status === 'unavailable' && row.windows?.length)) {
-    return projected;
-  }
-  return {
-    ...projected,
-    limits: {
-      ...projected.limits,
-      providers: providers.map(row => row.provider === 'vercel' && row.status === 'unavailable' && row.windows?.length
-        ? { ...row, stale: true }
-        : row)
-    }
-  };
+  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
 }
 
 module.exports = {

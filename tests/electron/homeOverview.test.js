@@ -1,7 +1,6 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { vercelLimitsFixture } = require('../fixtures/vercelLimits');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -1596,49 +1595,23 @@ test('Home lists Antigravity disabled grouped lanes without a meter, like the Li
   assert.deepEqual(homeLimitAccounts([{ providerId: 'codex', windows }])[0].windows.map((window) => window.label), ['Gemini 5-hour']);
 });
 
-test('Home invents no percentage for a Vercel wallet or a Token Pass without a denominator', async () => {
-  const provider = await vercelLimitsFixture({
-    balance: '5',
-    token_pass: { remaining: '4.25', resets_at: '2030-02-01T00:00:00.000Z', window: null }
-  });
-  const [row] = homeLimitAccounts([{ providerId: 'vercel', provider: 'vercel', windows: provider.windows }]);
-  assert.ok(row);
-  assert.deepEqual(row.windows.map((window) => window.label), ['Token Pass', 'Gateway balance']);
-  for (const window of row.windows) {
-    assert.equal(window.remainingPercent, null, window.label);
-    assert.equal(window.showMeter, false, window.label);
-    assert.equal(typeof window.remaining, 'number', window.label);
-  }
-  assert.deepEqual(row.windows.map((window) => window.remaining), [4.25, 5]);
-  assert.deepEqual(row.windows.map((window) => window.value), ['$4.25', '']);
-});
-
-test('Home keeps a Vercel Pass with a null remaining visible as unknown without an English wire detail', async () => {
-  const provider = await vercelLimitsFixture({ balance: '5', token_pass: { granted: '5', remaining: null, resets_at: '2030-02-01T00:00:00.000Z' } });
-  const [row] = homeLimitAccounts([{ providerId: 'vercel', provider: 'vercel', windows: provider.windows }]);
-  const pass = row.windows.find((window) => window.limitId === 'vercel-token-pass');
-  assert.ok(pass, 'the unknown Pass must not disappear from Home');
-  assert.equal(pass.remaining, null);
-  assert.equal(pass.remainingPercent, null);
-  assert.equal(pass.value, '');
-  assert.equal(pass.detail, '');
-});
-
-test('compact Home keeps the Vercel wallet when the Pass and 5-hour windows already fill two slots', async () => {
-  const provider = await vercelLimitsFixture({
-    balance: '5',
-    token_pass: {
-      granted: '5', remaining: '4.25', resets_at: '2030-02-01T00:00:00.000Z',
-      window: { limit: '1', used: '0.1', resets_at: '2030-01-15T17:00:00.000Z' }
+test('Vercel shows an unmetered Pass amount without ranking a funded Pass by its empty wallet', () => {
+  const presentation = require('../../src/electron/renderer/limits/providerPresentation');
+  const { buildQuotaAccounts } = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const wallet = { kind: 'billing', metric: 'credits', label: 'Gateway balance', currency: 'USD', remaining: 0, showMeter: false };
+  const pass = { kind: 'billing', limitId: 'vercel-token-pass', label: 'Token Pass', currency: 'USD', remaining: 12.34, showMeter: false };
+  for (const [windows, score] of [
+    [[pass, wallet], null], [[{ ...pass, showMeter: true, remainingPercent: 72 }, wallet], 72],
+    [[{ ...pass, remaining: 0 }, wallet], 0], [[wallet], 0]
+  ]) {
+    const row = { provider: 'vercel', status: 'ok', windows };
+    const shaped = windows.map(w => presentation.limitProviderHomeWindow(row, w, { windows }));
+    const [home] = homeLimitAccountsForProviders({ providers: [{ ...row, windows: shaped }], providerOptions: [{ id: 'vercel' }] });
+    const [dashboard] = buildQuotaAccounts({ limits: { providers: [row] } }, { limitProviders: 'vercel' });
+    for (const account of [home, dashboard]) {
+      if (score !== null) assert.equal(account.lowestRemaining, score);
+      assert.equal(account.windows.at(-1).remainingPercent, score === 0 ? 0 : null);
+      if (windows[0] === pass) assert.equal(account.windows[0].value, '$12.34');
     }
-  });
-  const [row] = homeLimitAccounts([{ providerId: 'vercel', provider: 'vercel', windows: provider.windows }], 3, { compact: true });
-  assert.deepEqual(row.windows.map((window) => window.limitId), [
-    'vercel-token-pass-5h', 'vercel-token-pass', 'vercel-gateway-balance'
-  ]);
-  assert.deepEqual(row.windows.map((window) => window.label), ['5-hour', 'Token Pass', 'Gateway balance']);
-  assert.ok(row.windows.every((window) => window.fullWidth === true));
-  assert.equal(row.windows[1].remaining, 4.25);
-  assert.equal(row.windows[2].remaining, 5);
-  assert.equal(row.windows[2].remainingPercent, null, 'the wallet still has no invented percentage');
+  }
 });

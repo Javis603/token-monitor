@@ -24,11 +24,12 @@
     isNode ? require('../accountIdentity') : win?.TokenMonitorAccountIdentity,
     isNode ? require('../sessionRows') : win?.TokenMonitorSessionRows,
     isNode ? require('../../../shared/providers/reasonix/sessionGuard') : win?.TokenMonitorReasonixSessionGuard,
-    isNode ? require('../../../shared/limits/accountScope') : win?.TokenMonitorLimitAccountScope
+    isNode ? require('../../../shared/limits/accountScope') : win?.TokenMonitorLimitAccountScope,
+    isNode ? require('../limits/presentationPolicies') : win?.TokenMonitorProviderPresentationPolicies
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorDashboardModel = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard @param {typeof import('../../../shared/limits/accountScope')} accountScope */ function createDashboardModelApi(
+})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard @param {typeof import('../../../shared/limits/accountScope')} accountScope @param {Record<string, import('../limits/presentationPolicies').PresentationPolicy>} quotaPolicies */ function createDashboardModelApi(
   dashboardUsage,
   usageCharts,
   vendorPresentation,
@@ -47,7 +48,8 @@
   accountIdentityApi,
   sessionRowsApi,
   reasonixSessionGuard,
-  accountScope
+  accountScope,
+  quotaPolicies
 ) {
   const { summarizeHeroActivity, computeTokenAnatomy } = dashboardUsage;
 
@@ -1033,7 +1035,12 @@
 
     const accounts = homeOverviewApi?.homeLimitAccountsForProviders
       ? homeOverviewApi.homeLimitAccountsForProviders({
-          providers,
+          providers: providers.map(provider => {
+            const project = quotaPolicies?.[provider?.provider]?.dashboardWindow;
+            if (!project) return provider;
+            const windows = provider.windows || [];
+            return { ...provider, windows: windows.map((/** @type {any} */ w) => project(w, { windows })) };
+          }),
           providerOptions,
           colors,
           limit: 24,

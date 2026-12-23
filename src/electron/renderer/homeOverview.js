@@ -92,17 +92,9 @@
     return windows;
   }
 
-  // The classic layouts' compact pick: up to two metered windows first; Ollama
-  // and Vercel can add their meterless wallet as a separate full-width row.
+  // The classic layouts' pick: at most two windows per account, the shortest
+  // cycles first, with Ollama's wallet and spend reshaped onto full-width rows.
   function compactAccountWindows(providerId, windows) {
-    if (providerId === 'vercel') {
-      // The Token Pass and 5-hour rows cannot stand in for the ordinary
-      // Gateway wallet: keep it as its own full-width row in classic layouts.
-      const wallet = windows.find((window) => window.metric === 'credits' && window.showMeter === false);
-      if (!wallet) return windows.slice(0, 2);
-      return [...windows.filter((window) => window !== wallet).slice(0, 2), wallet]
-        .map((window) => ({ ...window, fullWidth: true }));
-    }
     if (providerId !== 'ollama') return windows.slice(0, 2);
     const wallet = windows.find((window) => window.metric === 'credits' && window.showMeter === false);
     const spend = windows.find((window) => window.metric === 'spend' && window.showMeter === false);
@@ -175,13 +167,12 @@
             return {
               kind: String(window.kind || '').trim().toLowerCase(),
               metric: window.metric || '',
-              ...(window.limitId ? { limitId: window.limitId } : {}),
               label: window.label || window.kind || '',
               // Credits windows carry money; their meter percentage is derived
               // here rather than read off the wire.
               remainingPercent: credits
                 ? balanceDisplay.creditsMeterPercent(account, window, {
-                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false
+                  inferBalance: window.inferBalance ?? ((providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false)
                 })
                 : remainingPercent(window),
               remaining: credits
@@ -194,10 +185,7 @@
               ...(window.additional === true ? { additional: true } : {}),
               resetDescription: window.resetDescription || '',
               value: window.value || (window.metric === 'spend' && window.showMeter === false && finiteNumber(window.used) !== null
-                ? balanceDisplay.formatMoney(window.used, window.currency)
-                : balanceDisplay.isAmountOnlyQuota(window)
-                  ? balanceDisplay.formatMoney(window.remaining, window.currency)
-                  : ''),
+                ? balanceDisplay.formatMoney(window.used, window.currency) : ''),
               planStatus: window.planStatus || '',
               showMeter: window.showMeter !== false,
               detail: window.detail || '',
@@ -211,8 +199,7 @@
             || (!compact && providerId === 'antigravity' && !window.showMeter)
             || window.planStatus === 'expired'
             || window.value
-            || (window.metric === 'credits' && (window.remaining != null || window.detail))
-            || (balanceDisplay.isTokenPassWindow(window) && (window.remaining != null || window.showMeter === false)))
+            || (window.metric === 'credits' && (window.remaining != null || window.detail)))
           // A provider's own windows lead; named extras (Codex's additional
           // model quotas) follow them in the same shortest-cycle-first order.
           .sort((a, b) => (compact ? 0 : Number(Boolean(a.additional)) - Number(Boolean(b.additional)))

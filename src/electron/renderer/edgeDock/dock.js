@@ -670,7 +670,6 @@ function createCardWindowsView(cell = () => state.payload?.cell, forecast = () =
     creditsCurrency: balanceDisplay.creditsCurrency,
     creditsMeterPercent: balanceDisplay.creditsMeterPercent,
     isCreditsWindow: balanceDisplay.isCreditsWindow,
-    isAmountOnlyQuota: balanceDisplay.isAmountOnlyQuota,
     spendWindow: balanceDisplay.spendWindow,
     limitWindowLabel: limitWindowLabels.limitWindowLabel,
     mimoAccountGroups,

@@ -12,6 +12,7 @@
  * @property {(windows: any[]) => any[]} [compactWindows]
  * @property {(window: any, windows: any[]) => string} [compactWindowLabel]
  * @property {(window: any, helpers: {formatCompact: (value: number) => string, windows: any[]}) => any} [homeWindow]
+ * @property {(window: any, helpers: {windows: any[]}) => any} [dashboardWindow]
  * @property {(window: any, windows: any[]) => string} [compactWindowPeriodLabel]
  * @property {(row: any, source: string, status: string) => {label: string, tone: string, key?: string} | null} [statusLabel]
  * @property {Record<string, string | ((source: string) => string)>} [statusLabels]
@@ -54,6 +55,7 @@ module.exports = {
   'thirdparty': require('../providers/thirdparty/presentation'),
   'trae': require('../providers/trae/presentation'),
   'typesafe': require('../providers/typesafe/presentation'),
+  'vercel': require('../providers/vercel/presentation'),
   'volcengine': require('../providers/volcengine/presentation'),
   'workbuddy': require('../providers/workbuddy/presentation'),
   'zai': require('../providers/zai/presentation'),

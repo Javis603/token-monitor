@@ -1783,9 +1783,6 @@ function renderVelocity(overview) {
 }
 
 function formatQuotaWindowLabel(win, providerId = '', visibleWindows = []) {
-  if (providerId === 'vercel' && win?.kind === 'session') {
-    return window.TokenMonitorLimitWindowLabels.limitWindowLabel(providerId, win);
-  }
   const label = String(win?.label || '').trim();
   if (providerId === 'antigravity') {
     return label.replace(/\bweekly$/i, 'Weekly');

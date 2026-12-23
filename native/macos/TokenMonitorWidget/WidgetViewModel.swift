@@ -533,13 +533,6 @@ enum WidgetFormat {
         if let remaining = window.remainingPercent, remaining.isFinite {
             return WidgetL10n.format("%lld%% left", Int(remaining.rounded()))
         }
-        // A Token Pass without a usable monthly grant is still a real dollar
-        // remainder: showMeter false means amount-only, never a percentage.
-        if !window.showMeter,
-           let remaining = window.remaining, remaining.isFinite,
-           let currency = window.currency, !currency.isEmpty {
-            return quotaAmount(remaining, currency: currency)
-        }
         return "—"
     }
 

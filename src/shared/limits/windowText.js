@@ -152,21 +152,6 @@
       return result(null, moneyOfRemaining(window, showUsed), window.showMeter !== false);
     }
 
-    if (id === 'vercel') {
-      // The monthly Token Pass allowance (when granted gives it a denominator)
-      // and the 5-hour limit both carry a dollar pair under their percentage.
-      // The ordinary Gateway wallet has no denominator and is drawn as money,
-      // so it gets no percentage line.
-      if (balanceDisplay.isTokenPassWindow(window)) {
-        if (window.showMeter !== false) return result(null, moneyOfRemaining(window, showUsed));
-        const remaining = finite(window.remaining);
-        if (remaining !== null) return result(money(remaining, window.currency), '');
-        return EMPTY;
-      }
-      if (kind === 'session') return result(null, moneyOfRemaining(window, showUsed));
-      return EMPTY;
-    }
-
     if (id === 'mistral') {
       if (!billing || metric === 'credits') return EMPTY;
       // Match the grant detail's used/remaining mode without a text prefix.

@@ -1,14 +1,11 @@
 'use strict';
 
 (function expose(root, factory) {
-  const node = typeof module === 'object' && module.exports;
-  const api = factory(
-    node ? require('../../../shared/limits/windowLabels') : root.TokenMonitorLimitWindowLabels,
-    node ? require('../../../shared/limits/balanceDisplay') : root.TokenMonitorLimitBalanceDisplay
-  );
+  const api = factory(typeof module === 'object' && module.exports
+    ? require('../../../shared/limits/windowLabels') : root.TokenMonitorLimitWindowLabels);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorLimitsHistoryModel = api;
-})(typeof window !== 'undefined' ? window : globalThis, function createApi(windowLabels, balanceDisplay) {
+})(typeof window !== 'undefined' ? window : globalThis, function createApi(windowLabels) {
   function sameCycle(a, b, resetToleranceMs = 1000) {
     if (a.unit !== b.unit || a.balance !== b.balance) return false;
     if ((a.basis || '') !== (b.basis || '')) return false;
@@ -21,16 +18,16 @@
 
   function historyReadings(window) {
     const finite = value => typeof value === 'number' && Number.isFinite(value);
-    const remainingAmount = balanceDisplay.isCreditsWindow(window) || balanceDisplay.isTokenPassWindow(window);
+    const credits = window.metric === 'credits';
     const spend = window.metric === 'spend';
     const basis = finite(window.limit) && window.limit > 0 ? String(window.limit) : '';
-    const rawValue = remainingAmount ? window.remaining : spend ? window.used : null;
-    const raw = finite(rawValue)
-      ? { value: rawValue, unit: window.currency || 'credits', balance: remainingAmount, ...(basis ? { basis } : {}) } : null;
+    const rawValue = credits ? window.remaining : spend ? window.used : null;
+    const raw = (credits || spend) && finite(rawValue)
+      ? { value: rawValue, unit: window.currency || 'credits', balance: credits, ...(basis ? { basis } : {}) } : null;
     let used = finite(window.usedPercent) ? window.usedPercent
       : finite(window.remainingPercent) ? 100 - window.remainingPercent : null;
-    if (used === null && raw && basis) used = (remainingAmount ? 1 - raw.value / window.limit : raw.value / window.limit) * 100;
-    if (used !== null && (!(remainingAmount || spend) || window.showMeter !== false)) {
+    if (used === null && raw && basis) used = (credits ? 1 - raw.value / window.limit : raw.value / window.limit) * 100;
+    if (used !== null && (!(credits || spend) || window.showMeter !== false)) {
       return { primary: { value: Math.max(0, Math.min(100, used)), unit: 'pp', balance: false, ...(basis ? { basis } : {}) }, raw };
     }
     return { primary: raw, raw: null };

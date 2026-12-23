@@ -47,7 +47,7 @@ module.exports = /** @satisfies {import('../../limits/accounts').AccountDeclarat
     emptyKey: 'settings.vercel.statusNotSet',
     failedKey: 'settings.slots.failed',
     noteKey: 'settings.vercel.note',
-    url: 'https://vercel.com/docs/ai-gateway/token-pass'
+    url: 'https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys'
   },
   urlPolicy: [{ hosts: ['vercel.com'], pathPrefixes: ['/docs/ai-gateway/'] }]
 });
