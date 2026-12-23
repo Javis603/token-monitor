@@ -122,10 +122,12 @@ async function refreshCursorStatus({ force = false, discover = false } = {}) {
 function setCursorCheckboxesEnabled(enabled) {
   const row = document.querySelector('#clientDisplayList .tool-preference-row[data-client="cursor"]');
   const input = /** @type {HTMLInputElement | null | undefined} */ (row?.querySelector('input[data-preference="track"]'));
-  row?.classList.toggle('disabled', !enabled);
+  // Login is only needed to turn tracking on. Keep opting out reachable.
+  const locked = !enabled && !input?.checked;
+  row?.classList.toggle('disabled', locked);
   if (input) {
-    input.disabled = !enabled;
-    input.setAttribute('aria-description', enabled ? '' : t('settings.cursor.loginRequired'));
+    input.disabled = locked;
+    input.setAttribute('aria-description', locked ? t('settings.cursor.loginRequired') : '');
   }
 }
 /** @param {boolean | undefined} expanded */
