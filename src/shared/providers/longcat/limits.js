@@ -25,7 +25,12 @@ const LONGCAT_TOKEN_ENV_NAMES = ['TOKEN_MONITOR_LONGCAT_TOKEN', 'LONGCAT_TOKEN']
 // The console only needs `passport_token_key`, but users copy the whole
 // `Cookie:` header more often than a single value, so pull the named cookie out
 // of a fragment or a full header and accept a bare token as well.
-function longcatToken(env = process.env, explicit = '') {
+function longcatToken(env = process.env, input = '') {
+  // The limits registry calls this as `resolver(env, {[key]: value})` while the
+  // fetch path passes the bare token, so accept both shapes.
+  const explicit = typeof input === 'string'
+    ? input
+    : (input && typeof input === 'object' ? input.longcatToken : '');
   const read = (value) => {
     const raw = String(value || '').trim();
     if (!raw) return '';

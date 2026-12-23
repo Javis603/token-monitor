@@ -141,6 +141,9 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
     typesafeAccountSlots: ['providers', 'typesafe', 'accountSlots'],
     typesafeDefaultAccountIdentity: ['providers', 'typesafe', 'defaultAccountIdentity'],
     stepfunToken: ['providers', 'stepfun', 'token'],
+    longcatToken: ['providers', 'longcat', 'token'],
+    longcatAccountSlots: ['providers', 'longcat', 'accountSlots'],
+    longcatDefaultAccountIdentity: ['providers', 'longcat', 'defaultAccountIdentity'],
     notionCookie: ['providers', 'notion', 'cookie'],
     notionAccountSlots: ['providers', 'notion', 'accountSlots'],
     notionDefaultAccountIdentity: ['providers', 'notion', 'defaultAccountIdentity'],
@@ -249,6 +252,7 @@ test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refre
     mistral: ['mistralCookie', 'mistralAccountSlots'],
     typesafe: ['typesafeCookie', 'typesafeAccountSlots'],
     stepfun: ['stepfunToken', 'stepfunAccountSlots'],
+    longcat: ['longcatToken', 'longcatAccountSlots'],
     notion: ['notionCookie', 'notionWorkspaceId', 'notionAccountSlots'],
     opendesign: ['opendesignCookie', 'opendesignAccountSlots'],
     manus: ['manusSessionToken', 'manusAccountSlots'],
@@ -369,7 +373,7 @@ test('settings:update normalizes provider fields and strips separately managed a
     'volcengineAgentSecretAccessKey', 'volcengineAgentRegion', 'qoderCookie', 'qoderSite',
     'devinBearerToken', 'devinOrganization', 'alibabaCookie', 'alibabaVariant',
     'traeCookie', 'traeAccessToken', 'traeDeviceId', 'zedCookie', 'typesafeCookie', 'stepfunToken',
-    'geminiCookie', 'geminiAccountIndex', 'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie'
+    'geminiCookie', 'geminiAccountIndex', 'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie', 'longcatToken'
   ].sort());
   for (const key of normalizedKeys) {
     const value = key === 'claudeWebCookie' ? 'sessionKey=sk-ant-test'

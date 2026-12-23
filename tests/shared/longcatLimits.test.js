@@ -86,6 +86,7 @@ test('longcatToken accepts a bare token, a cookie fragment, or a full header', (
   assert.equal(longcatToken({}, `passport_token_key=${TOKEN}`), TOKEN);
   assert.equal(longcatToken({}, `a=1; passport_token_key=${TOKEN}; b=2`), TOKEN);
   assert.equal(longcatToken({}, `cookie: passport_token_key=${TOKEN}`), TOKEN);
+  assert.equal(longcatToken({}, { longcatToken: TOKEN }), TOKEN);
   assert.equal(longcatToken({ LONGCAT_TOKEN: TOKEN }, ''), TOKEN);
   assert.equal(longcatToken({ TOKEN_MONITOR_LONGCAT_TOKEN: `passport_token_key=${TOKEN}` }, ''), TOKEN);
   assert.equal(longcatToken({}, ''), '');
