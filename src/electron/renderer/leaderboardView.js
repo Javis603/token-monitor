@@ -412,7 +412,10 @@
       else if (boardError) list.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')), button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard({ force: true })));
       else list.append(...Array.from({ length: 9 }, () => h('div', 'leaderboard-row is-pending', h('i'), h('i'), h('i'))));
       els.panel.replaceChildren(h('div', 'leaderboard-tools', scopes, wide ? els.tabs : order), list);
-      if (board?.rows?.length && !board.done) {
+      if (board?.rows?.length && !board.done && boardError) {
+        // Watching again right after a failure would ask the service without pause.
+        list.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')), button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard({ more: true })));
+      } else if (board?.rows?.length && !board.done) {
         const end = h('div', 'leaderboard-more');
         list.append(end);
         moreObserver = new IntersectionObserver(entries => {
@@ -426,7 +429,10 @@
       const pinned = wide && list.querySelector('.is-me');
       if (pinned) {
         // Stuck 14px above the edge (dashboard.css), it reaches one pixel past this root.
-        stuckObserver = new IntersectionObserver(([entry]) => pinned.classList.toggle('is-stuck', entry.isIntersecting && entry.intersectionRatio < 1), { root: scroller, rootMargin: '0px 0px -15px', threshold: [0, 0.9, 1] });
+        stuckObserver = new IntersectionObserver(entries => {
+          const latest = /** @type {IntersectionObserverEntry} */ (entries.at(-1));
+          pinned.classList.toggle('is-stuck', latest.isIntersecting && latest.intersectionRatio < 1);
+        }, { root: scroller, rootMargin: '0px 0px -15px', threshold: [0, 0.9, 1] });
         stuckObserver.observe(pinned);
       }
     }
