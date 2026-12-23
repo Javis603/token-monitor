@@ -35,15 +35,11 @@ struct SystemSurfacesHint: View {
                             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                             : AnyLayout(HStackLayout(spacing: 16))
                         layout {
-                            NavigationLink {
-                                LiveActivityCustomizerView()
-                            } label: {
+                            NavigationLink(value: AppRoute.liveActivity) {
                                 Label("Live Activity", systemImage: "capsule")
                                     .frame(minHeight: DesignTokens.controlHeight)
                             }
-                            NavigationLink {
-                                WidgetSettingsView()
-                            } label: {
+                            NavigationLink(value: AppRoute.widgets) {
                                 Label("Widgets", systemImage: "square.grid.2x2")
                                     .frame(minHeight: DesignTokens.controlHeight)
                             }

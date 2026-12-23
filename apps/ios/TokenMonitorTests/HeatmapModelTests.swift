@@ -6,7 +6,7 @@ struct HeatmapModelTests {
     @Test func trendWindowIncludesExactlyTheRequestedCalendarDays() throws {
         let calendar = Calendar(identifier: .gregorian)
         let today = calendar.startOfDay(for: .now)
-        for range in InsightTrendCard.TrendRange.allCases {
+        for range in TrendRange.allCases {
             let window = range.dateWindow(endingAt: today, calendar: calendar)
             #expect(window.upperBound == today)
             #expect(calendar.dateComponents([.day], from: window.lowerBound, to: today).day == range.dayCount - 1)

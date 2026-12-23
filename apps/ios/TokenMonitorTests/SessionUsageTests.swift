@@ -179,7 +179,7 @@ struct SessionUsageTests {
         aliased.models = ["Custom display name": 99]
         #expect(SessionListEntry.rows(["cursor:room": aliased]).first?.group == .grokBot)
         let now = try #require(Date.hubTimestamp(from: "2026-10-09T00:04:00Z"))
-        #expect(SessionPreviewPresentation.rows(["cursor:room": aliased], now: now).isEmpty)
+        #expect(SessionPreviewPresentation.make(SessionListEntry.rows(["cursor:room": aliased], now: now), now: now).rows.isEmpty)
     }
 
     @Test func previewRunsFirstThenRecentActivityWithStableOrder() throws {
@@ -190,8 +190,8 @@ struct SessionUsageTests {
             "run-new": try decode(#"{"client":"claude","totalTokens":5,"lastUsedAt":"2026-10-08T23:59:50Z","turnEnded":false}"#),
             "done-stale": try decode(#"{"client":"codex","totalTokens":7,"lastUsedAt":"2026-10-08T20:00:00Z","turnEnded":true}"#),
         ]
-        #expect(SessionPreviewPresentation.rows(sessions, now: now).map(\.id) == ["run-new", "run-old", "done-recent"])
-        #expect(SessionPreviewPresentation.runningCount(sessions, at: now) == 2)
+        #expect(SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now).rows.map(\.id) == ["run-new", "run-old", "done-recent"])
+        #expect(SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now).running == 2)
     }
 
     @Test func previewDropsBackgroundReviewsAndKeepsUnknownUsage() throws {
@@ -203,8 +203,8 @@ struct SessionUsageTests {
             "zero": try decode(#"{"client":"codex","totalTokens":0,"lastUsedAt":"2026-10-08T23:59:56Z"}"#),
             "unknown": try decode(#"{"client":"codex","totalTokens":0,"tokenDataUnavailable":true,"lastUsedAt":"2026-10-08T23:59:55Z"}"#),
         ]
-        #expect(SessionPreviewPresentation.rows(sessions, now: now).map(\.id) == ["reasonix-live", "unknown"])
-        #expect(SessionPreviewPresentation.runningCount(sessions, at: now) == 2)
+        #expect(SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now).rows.map(\.id) == ["reasonix-live", "unknown"])
+        #expect(SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now).running == 2)
     }
 
     @Test func previewCapsRowsAndTieBreaksByTokensCostThenKey() throws {
@@ -216,9 +216,9 @@ struct SessionUsageTests {
             "big": try decode(#"{"client":"codex","totalTokens":20,"lastUsedAt":"2026-10-08T20:00:00Z","turnEnded":true}"#),
             "older": try decode(#"{"client":"claude","totalTokens":999,"lastUsedAt":"2026-10-08T19:00:00Z","turnEnded":true}"#),
         ]
-        #expect(SessionPreviewPresentation.rows(sessions, now: now).map(\.id) == ["big", "costly", "a"])
-        #expect(SessionPreviewPresentation.rows(sessions, now: now, limit: 5).map(\.id) == ["big", "costly", "a", "b", "older"])
-        #expect(SessionPreviewPresentation.runningCount(sessions, at: now) == 0)
+        #expect(SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now).rows.map(\.id) == ["big", "costly", "a"])
+        #expect(SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now, limit: 5).rows.map(\.id) == ["big", "costly", "a", "b", "older"])
+        #expect(SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now).running == 0)
     }
 
     @Test func aliasesRespectGroupingManualPrecedenceAndRetainSourcePrices() throws {

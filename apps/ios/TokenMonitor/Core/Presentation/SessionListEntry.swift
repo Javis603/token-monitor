@@ -89,14 +89,12 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
                 || (value.isBackgroundReview && "Codex Auto Review".localizedStandardContains(query))
                 || ((value.isGrokBot(key: key) || (value.client == "cursor" && grokBotIDs.contains(value.identityKey(fallback: key))))
                     && "Grok Bot".localizedStandardContains(query)))
-        }.sorted {
-            let left = $0.value.lastActivity ?? .distantPast, right = $1.value.lastActivity ?? .distantPast
-            if left != right { return left > right }
-            let a = $0.value.measuredTokens ?? 0, b = $1.value.measuredTokens ?? 0
-            if a != b { return a > b }
-            let c = $0.value.costUsd ?? 0, d = $1.value.costUsd ?? 0
-            return c == d ? $0.key < $1.key : c > d
         }
+        .map { key, value in
+            Ranked(id: key, lastActivity: value.lastActivity ?? .distantPast, tokens: value.measuredTokens ?? 0,
+                   cost: value.costUsd ?? 0, element: (key: key, value: value))
+        }
+        .sorted(by: Ranked.precedes).map(\.element)
         var primary: [SessionListEntry] = []
         var reviews: [(key: String, value: SessionUsage)] = []
         var bots: [(key: String, value: SessionUsage)] = []
@@ -125,11 +123,24 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
             primary.append(SessionListEntry(id: "session-group:cursor-grok-bot", session: nil,
                                             reviews: bots, group: .grokBot))
         }
-        return primary.sorted {
-            if $0.lastActivity != $1.lastActivity { return $0.lastActivity > $1.lastActivity }
-            if ($0.tokens ?? 0) != ($1.tokens ?? 0) { return ($0.tokens ?? 0) > ($1.tokens ?? 0) }
-            if ($0.cost ?? 0) != ($1.cost ?? 0) { return ($0.cost ?? 0) > ($1.cost ?? 0) }
-            return $0.id < $1.id
+        return primary
+            .map { Ranked(id: $0.id, lastActivity: $0.lastActivity, tokens: $0.tokens ?? 0, cost: $0.cost ?? 0, element: $0) }
+            .sorted(by: Ranked.precedes).map(\.element)
+    }
+
+    /// A row with its sort keys read once. Timestamps arrive as ISO text, and
+    /// parsing them inside the comparison dominated the list's cost.
+    private struct Ranked<Element> {
+        let id: String
+        let lastActivity: Date
+        let tokens: Double
+        let cost: Double
+        let element: Element
+
+        static func precedes(_ lhs: Self, _ rhs: Self) -> Bool {
+            if lhs.lastActivity != rhs.lastActivity { return lhs.lastActivity > rhs.lastActivity }
+            if lhs.tokens != rhs.tokens { return lhs.tokens > rhs.tokens }
+            return lhs.cost == rhs.cost ? lhs.id < rhs.id : lhs.cost > rhs.cost
         }
     }
 
@@ -146,8 +157,15 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
         struct Row {
             let key: String
             let session: SessionUsage
-            var rowKey: String { "session:\(key)" }
-            var identity: String { session.conversationIdentity(key: key) }
+            let rowKey: String
+            let identity: String
+
+            init(key: String, session: SessionUsage) {
+                self.key = key
+                self.session = session
+                rowKey = "session:\(key)"
+                identity = session.conversationIdentity(key: key)
+            }
         }
         let rows = entries.compactMap { entry -> Row? in
             guard let session = entry.session else { return nil }
@@ -225,15 +243,23 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
         struct Row {
             let key: String
             let session: SessionUsage
-            var identity: String { session.conversationIdentity(key: key) }
+            let identity: String
+            let lastActivity: Date
+
+            init(key: String, session: SessionUsage) {
+                self.key = key
+                self.session = session
+                identity = session.conversationIdentity(key: key)
+                lastActivity = session.lastActivity ?? .distantPast
+            }
         }
         let parentIdentity = session.conversationIdentity(key: key)
         let all = [Row(key: key, session: session)]
             + members.map { Row(key: $0.key, session: $0.session) }
         let mains = all.filter { $0.identity == parentIdentity }
-            .sorted { ($0.session.lastActivity ?? .distantPast) > ($1.session.lastActivity ?? .distantPast) }
+            .sorted { $0.lastActivity > $1.lastActivity }
         let subs = all.filter { $0.identity != parentIdentity }
-            .sorted { ($0.session.lastActivity ?? .distantPast) > ($1.session.lastActivity ?? .distantPast) }
+            .sorted { $0.lastActivity > $1.lastActivity }
         let display = mains[0]
         let identityLabel = parentIdentity.hasPrefix("session:")
             ? String(parentIdentity.dropFirst("session:".count)) : parentIdentity

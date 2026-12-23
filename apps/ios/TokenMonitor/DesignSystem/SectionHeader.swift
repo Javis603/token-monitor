@@ -1,99 +1,70 @@
 import SwiftUI
 
-/// A section title above a SurfaceCard, with an optional trailing accessory.
+/// A section title above its card. With a route or action the title itself is
+/// the way in, marked by a chevron, so sections need no separate "All" button.
 struct SectionHeader<Accessory: View>: View {
-    let title: String
-    let accessory: Accessory
-
-    init(_ title: String, @ViewBuilder accessory: () -> Accessory) {
-        self.title = title
-        self.accessory = accessory()
-    }
-
-    init(_ title: String) where Accessory == EmptyView {
-        self.init(title) { EmptyView() }
-    }
+    let title: LocalizedStringKey
+    var route: AppRoute?
+    var action: (() -> Void)?
+    @ViewBuilder let accessory: Accessory
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(LocalizedStringKey(title))
-                .font(DesignTokens.sectionTitle)
-                .accessibilityAddTraits(.isHeader)
+            Group {
+                if let route {
+                    NavigationLink(value: route) { label(disclosed: true) }
+                } else if let action {
+                    Button(action: action) { label(disclosed: true) }
+                } else {
+                    label(disclosed: false)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             accessory
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 4)
     }
+
+    private func label(disclosed: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(title)
+                .font(.title3.weight(.semibold))
+            if disclosed {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(.rect.inset(by: -10))
+    }
 }
 
-/// A shared compact title inside the system navigation bar for the root tabs.
-struct RootPageHeader<Controls: View, BrandAccessory: View>: ViewModifier {
-    let title: LocalizedStringKey
-    let brandMark: String?
-    let brandAccessory: BrandAccessory
-    let controls: Controls
-    @State private var contentWidth: CGFloat = 0
-
-    init(
-        _ title: LocalizedStringKey,
-        brandMark: String? = nil,
-        @ViewBuilder brandAccessory: () -> BrandAccessory,
-        @ViewBuilder controls: () -> Controls
-    ) {
-        self.title = title
-        self.brandMark = brandMark
-        self.brandAccessory = brandAccessory()
-        self.controls = controls()
+extension SectionHeader where Accessory == EmptyView {
+    init(_ title: LocalizedStringKey, route: AppRoute? = nil, action: (() -> Void)? = nil) {
+        self.init(title: title, route: route, action: action) { EmptyView() }
     }
+}
 
-    init(
-        _ title: LocalizedStringKey,
-        brandMark: String? = nil,
-        @ViewBuilder controls: () -> Controls
-    ) where BrandAccessory == EmptyView {
-        self.init(title, brandMark: brandMark, brandAccessory: { EmptyView() }, controls: controls)
+/// A titled block of a card page.
+struct PageSection<Header: View, Content: View>: View {
+    @ViewBuilder let header: Header
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.headerSpacing) {
+            header
+            content
+        }
     }
+}
 
-    init(_ title: LocalizedStringKey) where Controls == EmptyView, BrandAccessory == EmptyView {
-        self.init(title) { EmptyView() }
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width
-            } action: { width in
-                contentWidth = width
-            }
-            .navigationTitle(Text(title))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarVisibility(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 0) {
-                        Group {
-                            if let brandMark {
-                                Text(verbatim: brandMark)
-                                    .font(.system(.title2, design: .monospaced).weight(.bold))
-                                    .accessibilityLabel(Text(title))
-                            } else {
-                                Text(title)
-                                    .font(.title2.weight(.semibold))
-                            }
-                        }
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .layoutPriority(1)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 8)
-                        brandAccessory
-                        Spacer(minLength: 8)
-                        controls
-                    }
-                    .frame(width: contentWidth > 0
-                        ? max(0, contentWidth - 2 * DesignTokens.screenPadding)
-                        : nil)
-                }
-            }
+extension PageSection where Header == SectionHeader<EmptyView> {
+    init(_ title: LocalizedStringKey, route: AppRoute? = nil, action: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        self.init(header: { SectionHeader(title, route: route, action: action) }, content: content)
     }
 }

@@ -1,47 +1,51 @@
 import SwiftUI
 
-/// The one section container: glass where the system supports it, opaque elsewhere.
+/// The one content container: an opaque grouped surface, like a system list
+/// section. Liquid Glass belongs to bars and controls, never to content.
 struct SurfaceCard<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
+    var padding = DesignTokens.cardPadding
+    @ViewBuilder let content: Content
 
     var body: some View {
-        if #available(iOS 26, *), !reduceTransparency {
-            paddedContent
-                .glassEffect(.regular, in: .rect(cornerRadius: DesignTokens.cardRadius))
-        } else {
-            paddedContent
-                .background(
-                    Color(uiColor: .secondarySystemGroupedBackground),
-                    in: .rect(cornerRadius: DesignTokens.cardRadius)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
-                        .strokeBorder(DesignTokens.border(for: colorScheme), lineWidth: 0.5)
-                }
-        }
-    }
-
-    private var paddedContent: some View {
         content
-            .padding(DesignTokens.cardPadding)
+            .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.surface, in: .rect(cornerRadius: DesignTokens.cardRadius))
     }
 }
 
-struct AppActionStyle: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+/// Rows inside a card with separators inset to the text column.
+struct CardRows<Item: Identifiable, Row: View>: View {
+    let items: [Item]
+    @ViewBuilder let row: (Item) -> Row
+    @ScaledMetric(relativeTo: .subheadline) private var markColumn = UsageRowMetrics.markColumn
 
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *), !reduceTransparency {
-            content.buttonStyle(.glassProminent)
-        } else {
-            content.buttonStyle(.borderedProminent)
+    var body: some View {
+        SurfaceCard(padding: 0) {
+            VStack(spacing: 0) {
+                ForEach(items) { item in
+                    row(item)
+                        .padding(.horizontal, DesignTokens.cardPadding)
+                        .padding(.vertical, DesignTokens.rowPadding)
+                    if item.id != items.last?.id {
+                        Divider().padding(.leading, DesignTokens.cardPadding + markColumn)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A quiet one-line explanation where a card would otherwise be empty.
+struct CardPlaceholder: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+
+    var body: some View {
+        SurfaceCard {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
     }
 }

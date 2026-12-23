@@ -23,18 +23,7 @@ struct LimitWindowRow: View {
             }
 
             if window.showMeter != false, let remainingPercent {
-                let color = ProviderPresentation.color(for: provider.provider)
-                GeometryReader { geometry in
-                    Capsule()
-                        .fill(color.opacity(0.14))
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(color.opacity(window.kind == "session" || window.kind == "daily" ? 0.95 : 0.68))
-                                .frame(width: geometry.size.width * min(100, max(0, remainingPercent)) / 100)
-                        }
-                }
-                .frame(height: 6)
-                .accessibilityHidden(true)
+                UsageMeter(value: remainingPercent, maximum: 100, color: ProviderPresentation.color(for: provider.provider), height: 5)
             }
 
             if Date.hubTimestamp(from: window.resetsAt) != nil
@@ -63,13 +52,13 @@ struct LimitWindowRow: View {
                             .monospacedDigit()
                     }
                 }
-                .font(dynamicTypeSize.isAccessibilitySize ? .footnote : .caption2)
+                .font(dynamicTypeSize.isAccessibilitySize ? .footnote : .caption)
                 .foregroundStyle(.secondary)
             }
 
             if let detail = nonEmpty(window.detail) {
                 Text(detail)
-                    .font(dynamicTypeSize.isAccessibilitySize ? .footnote : .caption2)
+                    .font(dynamicTypeSize.isAccessibilitySize ? .footnote : .caption)
                     .foregroundStyle(.secondary)
             }
         }
@@ -121,16 +110,22 @@ struct LimitWindowRow: View {
 
     private var title: some View {
         Text(verbatim: windowTitle)
-            .font(dynamicTypeSize.isAccessibilitySize ? .body : .caption)
+            .font(dynamicTypeSize.isAccessibilitySize ? .body : .footnote)
             .foregroundStyle(.secondary)
     }
 
     private var value: some View {
         Text(headline ?? "—")
-            .font(dynamicTypeSize.isAccessibilitySize ? .body.weight(.semibold) : .caption.weight(.medium))
+            .font(dynamicTypeSize.isAccessibilitySize ? .body.weight(.semibold) : .footnote.weight(.semibold))
             .monospacedDigit()
-            .foregroundStyle(.primary)
+            .foregroundStyle(valueTone)
             .contentTransition(.numericText())
+    }
+
+    /// A quota that is running out says so; red is kept for one that has.
+    private var valueTone: Color {
+        guard window.showMeter != false, !window.isCredits, let remainingPercent else { return .primary }
+        return remainingPercent <= 0 ? DesignTokens.critical : remainingPercent <= 15 ? DesignTokens.warning : .primary
     }
 
     private func nonEmpty(_ value: String?) -> String? {
@@ -138,53 +133,5 @@ struct LimitWindowRow: View {
             return nil
         }
         return value
-    }
-}
-
-/// Desktop quota windows read across a row; accessibility text gets the full width.
-struct LimitWindowGrid: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    let provider: LimitProvider
-    let windows: [LimitWindow]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ForEach(LimitWindowSection.make(provider: provider, windows: windows)) { section in
-                VStack(alignment: .leading, spacing: 8) {
-                    if let title = section.title {
-                        Text(title)
-                            .font(.subheadline.weight(.medium))
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
-                            if dynamicTypeSize.isAccessibilitySize {
-                                VStack(alignment: .leading, spacing: 16) {
-                                    ForEach(row) { window in
-                                        LimitWindowRow(provider: provider, window: window)
-                                    }
-                                }
-                            } else {
-                                // Fit the pair together, keeping both meters on one baseline.
-                                ViewThatFits(in: .horizontal) {
-                                    windowPair(row, stacksHeadline: false)
-                                    windowPair(row, stacksHeadline: true)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func windowPair(_ row: [LimitWindow], stacksHeadline: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            ForEach(row) { window in
-                LimitWindowRow(provider: provider, window: window, stacksHeadline: stacksHeadline)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-        }
     }
 }

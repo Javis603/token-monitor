@@ -236,6 +236,27 @@ final class TokenMonitorStore {
         return displayPeriods[period.rawValue] ?? stats?.period(period) ?? .unknown
     }
 
+    /// All-time carries no session list; today stands in for it.
+    var sessionsPeriod: UsagePeriodKey { selectedPeriod == .allTime ? .today : selectedPeriod }
+
+    func sessionEntries(in period: UsagePeriodKey, filter: SessionFilter = .init(), query: String = "", now: Date) -> [SessionListEntry] {
+        let usage = displayPeriod(period)
+        var sessions = usage.sessions ?? [:]
+        if let client = filter.client { sessions = sessions.filter { $0.value.client == client } }
+        let entries = SessionListEntry.rows(
+            sessions, activity: usage.sessionActivity, query: query,
+            grokBotIDs: SessionListEntry.grokBotIDs(stats?.periods ?? [:], authoritative: stats?.grokBotSessionIds), now: now
+        )
+        return filter.sortsByTokens ? entries.sorted { ($0.tokens ?? -1) > ($1.tokens ?? -1) } : entries
+    }
+
+    /// A list entry, or a session folded inside one.
+    func sessionEntry(id: String, now: Date) -> SessionListEntry? {
+        if let entry = sessionEntries(in: sessionsPeriod, now: now).first(where: { $0.id == id }) { return entry }
+        let usage = displayPeriod(sessionsPeriod)
+        return usage.sessions?[id].map { SessionListEntry(id: id, session: usage.sessionWithActivity(id, $0, now: now), reviews: []) }
+    }
+
     private var surfacePeriods: [String: UsagePeriod] = [:]
 
     private func surfaceStats(_ original: HubStats) -> HubStats {
@@ -559,14 +580,4 @@ extension TokenMonitorStore {
         store.phase = .live
         return store
     }
-
-    #if DEBUG
-    static var previewLimitLayout: TokenMonitorStore {
-        let store = TokenMonitorStore()
-        store.stats = .sampleLimitLayout
-        store.history = .sample
-        store.phase = .live
-        return store
-    }
-    #endif
 }

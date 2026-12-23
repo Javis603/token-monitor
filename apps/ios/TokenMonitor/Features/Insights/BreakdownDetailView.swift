@@ -7,52 +7,29 @@ struct BreakdownDetailView: View {
 
     var body: some View {
         @Bindable var store = store
-        let entries = entries
-        let maximum = UsageRowPresentation.maximum(entries.map(\.value))
-        ZStack {
-            AppBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: DesignTokens.sectionSpacing) {
-                    PeriodPicker(selection: $store.selectedPeriod)
-                    if kind == .model {
-                        TextField("Search models", text: $query)
-                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                        SurfaceCard { ModelLiveRatesView() }
-                    }
-                    if entries.isEmpty {
-                        ContentUnavailableView(query.isEmpty ? "No breakdown available" : "No matching models",
-                                               systemImage: query.isEmpty ? "chart.bar.xaxis" : "magnifyingglass")
-                            .padding(.vertical, 56)
-                    } else {
-                        SurfaceCard {
-                            LazyVStack(alignment: .leading, spacing: DesignTokens.rowDividerSpacing) {
-                                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                                    if index > 0 { Divider() }
-                                    BreakdownItem(kind: kind, entry: entry,
-                                                  total: store.currentPeriod.totalTokens,
-                                                  barMaximum: maximum, showsCost: true)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, DesignTokens.screenPadding)
-                .padding(.top, 8)
-                .padding(.bottom, DesignTokens.sectionSpacing)
+        let period = store.currentPeriod
+        let all = kind.entries(in: period)
+        let entries = query.isEmpty ? all : all.filter { kind.displayName(for: $0.id).localizedStandardContains(query) }
+        let maximum = UsageRowPresentation.maximum(all.map(\.value))
+        List {
+            Section {
+                ForEach(entries) { BreakdownRow(kind: kind, entry: $0, total: period.totalTokens, maximum: maximum) }
+            } header: {
+                PeriodSectionHeader(store: store)
             }
-            .refreshable { await store.refresh() }
+            if kind == .model, query.isEmpty {
+                Section { ModelLiveRatesView() }
+            }
         }
-        .navigationTitle(Text(LocalizedStringKey(kind.title)))
+        .overlay {
+            if !query.isEmpty, entries.isEmpty { ContentUnavailableView.search(text: query) }
+            else if all.isEmpty { ContentUnavailableView("No breakdown available", systemImage: "chart.bar.xaxis") }
+        }
+        .refreshable { await store.refresh() }
+        .searchable(text: $query)
+        .searchToolbarBehavior(.minimize)
+        .periodBar(selection: $store.selectedPeriod)
+        .navigationTitle(Text(kind.title))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarVisibility(.visible, for: .navigationBar)
     }
-
-    private var entries: [BreakdownEntry] {
-        switch kind {
-        case .tool: store.currentPeriod.clientEntries
-        case .model: store.currentPeriod.modelEntries.filter { query.isEmpty || $0.id.localizedStandardContains(query) }
-        }
-    }
-
 }

@@ -8,6 +8,8 @@ on:
       - 'apps/ios/**'
       - 'src/shared/**'
       - 'src/hub/**'
+      - 'assets/icons/**'
+      - 'scripts/sync-ios-vendors.js'
       - 'worker/src/**'
       - '.github/workflows/ios.yml'
   workflow_dispatch:

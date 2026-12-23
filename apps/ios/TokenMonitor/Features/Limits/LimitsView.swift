@@ -3,149 +3,71 @@ import SwiftUI
 struct LimitsView: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
-
-    @State private var showsOrderEditor = false
+    @State private var showsEditor = LaunchOptions.has("sample-limits-editor")
 
     var body: some View {
         Group {
             if let stats = store.stats {
-                let providers = stats.orderedLimits(
-                    order: preferences.limitProviderOrder,
-                    hidden: preferences.hiddenLimitProviders
+                let groups = LimitProviderGroup.grouped(
+                    stats.orderedLimits(order: preferences.limitProviderOrder, hidden: preferences.hiddenLimitProviders)
                 )
-                let groups = LimitProviderGroup.grouped(providers)
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: DesignTokens.sectionSpacing) {
-                            ConnectionStatusNotice(phase: store.connectionNoticePhase, retry: refresh)
-
-                            if providers.isEmpty {
-                                ContentUnavailableView(
-                                    !(stats.limits?.providers ?? []).isEmpty ? "All AI Limits Hidden" : "No AI Limits",
-                                    systemImage: "gauge.open.with.lines.needle.33percent",
-                                    description: Text(
-                                        !(stats.limits?.providers ?? []).isEmpty
-                                            ? "Use Customize AI Limits below to show a provider."
-                                            : "Enable AI Tool Limits on a reporting device. Provider credentials never need to be stored on this iPhone."
-                                    )
-                                )
-                                .padding(.vertical, 50)
-                            } else {
-                                ForEach(groups) { group in
-                                    SurfaceCard {
-                                        ProviderLimitCard(providers: group.accounts)
-                                    }
-                                    .id(group.id)
-                                }
+                CardPage {
+                    ConnectionStatusNotice(phase: store.connectionNoticePhase, retry: refresh)
+                    if groups.isEmpty {
+                        emptyState(allHidden: !(stats.limits?.providers ?? []).isEmpty)
+                    } else {
+                        VStack(spacing: 12) {
+                            ForEach(groups) { group in
+                                SurfaceCard { ProviderLimitCard(providers: group.accounts) }.id(group.id)
                             }
-
-                            ViewThatFits(in: .horizontal) {
-                                HStack {
-                                    customizationButton
-                                    Spacer()
-                                    refreshButton
-                                }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    customizationButton
-                                    refreshButton
-                                }
-                            }
-                            .font(.footnote)
-                            .labelStyle(.titleAndIcon)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, DesignTokens.screenPadding)
-                        .padding(.top, 8)
-                        .padding(.bottom, DesignTokens.sectionSpacing)
-                    }
-                    .refreshable {
-                        await store.refresh()
-                    }
-                    .task {
-                        #if DEBUG
-                        let arguments = ProcessInfo.processInfo.arguments
-                        if arguments.contains("--sample-limits-editor") {
-                            showsOrderEditor = true
-                        }
-                        let prefix = "--sample-scroll="
-                        if let anchor = arguments
-                            .first(where: { $0.hasPrefix(prefix) })
-                            .map({ String($0.dropFirst(prefix.count)) }) {
-                            await Task.yield()
-                            proxy.scrollTo(anchor, anchor: .top)
-                        }
-                        #endif
                     }
                 }
-            } else if case let .failed(message) = store.phase {
-                ContentUnavailableView {
-                    Label("Offline", systemImage: "wifi.slash")
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button("Refresh", action: refresh)
-                        .modifier(AppActionStyle())
-                }
-                .padding(DesignTokens.screenPadding)
+                .refreshable { await store.refresh() }
             } else {
-                ContentUnavailableView(
-                    "Connect Your Hub",
-                    systemImage: "link.badge.plus",
-                    description: Text(
-                        "Configure a Hub in Settings to see provider quotas."
-                    )
-                )
-                .padding(DesignTokens.screenPadding)
+                HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
-        .modifier(RootPageHeader("AI Limits"))
-        .background {
-            AppBackground()
+        .background(DesignTokens.canvas)
+        .navigationTitle("AI Limits")
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .toolbar {
+            ToolbarItem {
+                Button("Customize AI Limits", systemImage: "slider.horizontal.3") { showsEditor = true }
+            }
         }
-        .sheet(isPresented: $showsOrderEditor) {
+        .sheet(isPresented: $showsEditor) {
             NavigationStack {
                 LimitProviderOrderEditor()
                     .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Done") { showsOrderEditor = false }
-                                .fontWeight(.semibold)
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showsEditor = false }
                         }
                     }
             }
         }
     }
 
-    private var customizationButton: some View {
-        Button {
-            showsOrderEditor = true
-        } label: {
-            Label("Customize AI Limits", systemImage: "slider.horizontal.3")
-                .frame(minHeight: DesignTokens.controlHeight)
-                .contentShape(.rect)
+    private func emptyState(allHidden: Bool) -> some View {
+        ContentUnavailableView {
+            Label(allHidden ? "All AI Limits Hidden" : "No AI Limits", systemImage: "gauge.open.with.lines.needle.33percent")
+        } description: {
+            Text(allHidden
+                ? "Choose which providers to show."
+                : "Enable AI Tool Limits on a reporting device. Provider credentials never need to be stored on this iPhone.")
+        } actions: {
+            if allHidden { Button("Customize AI Limits") { showsEditor = true } }
         }
-    }
-
-    private var refreshButton: some View {
-        Button(action: refresh) {
-            Label("Refresh", systemImage: "arrow.clockwise")
-                .frame(minHeight: DesignTokens.controlHeight)
-                .contentShape(.rect)
-        }
-        .disabled(store.isRefreshing)
+        .padding(.vertical, 48)
     }
 
     private func refresh() {
-        Task {
-            await store.refresh()
-        }
+        Task { await store.refresh() }
     }
 }
 
 #Preview {
-    NavigationStack {
-        LimitsView()
-            .environment(TokenMonitorStore.preview)
-            .environment(AppPreferences.preview)
-    }
+    NavigationStack { LimitsView() }
+        .environment(TokenMonitorStore.preview)
+        .environment(AppPreferences.preview)
 }

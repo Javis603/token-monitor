@@ -152,11 +152,8 @@ final class LiveActivityController {
     }
 
     private var canPublish: Bool {
-        #if DEBUG
         // Explicit developer fixture only; no normal Settings path can opt in.
-        if ProcessInfo.processInfo.arguments.contains("--sample-live-activity") { return true }
-        #endif
-        return configuration != nil
+        LaunchOptions.has("sample-live-activity") || configuration != nil
     }
 
     private func endAll() async {

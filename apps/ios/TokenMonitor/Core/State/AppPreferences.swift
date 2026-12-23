@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Observation
 import WidgetKit
 
@@ -12,27 +12,7 @@ final class AppPreferences {
 
         var id: String { rawValue }
 
-        var title: String {
-            switch self {
-            case .overview:
-                "Usage overview"
-            case .limits:
-                "AI limits"
-            case .activity:
-                "Activity heatmap"
-            }
-        }
-
-        var systemImage: String {
-            switch self {
-            case .overview: "chart.bar.xaxis"
-            case .limits: "gauge"
-            case .activity: "chart.line.uptrend.xyaxis"
-            }
-        }
-
-        /// Segmented-control titles for Settings → Widgets.
-        var shortTitle: String {
+        var title: LocalizedStringKey {
             switch self {
             case .overview: "Usage"
             case .limits: "Limits"

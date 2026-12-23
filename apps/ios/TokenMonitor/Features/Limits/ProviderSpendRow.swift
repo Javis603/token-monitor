@@ -19,10 +19,10 @@ struct ProviderSpendRow: View {
                         Image(systemName: "info.circle")
                             .frame(minWidth: 44, minHeight: 44)
                     }
-                    .accessibilityLabel(String(localized: "Spending details", table: "AppAlignment"))
+                    .accessibilityLabel("Spending details")
                     .popover(isPresented: $showsDetails) {
                         VStack(alignment: .leading, spacing: 12) {
-                            PopoverHeader(LocalizedStringKey(String(localized: "Spending details", table: "AppAlignment")))
+                            PopoverHeader("Spending details")
                             ForEach(entries, id: \.label) { entry in
                                 LabeledContent(LocalizedStringKey(entry.label)) {
                                     Text(verbatim: money(entry.amount)).monospacedDigit()

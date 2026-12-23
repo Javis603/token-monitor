@@ -29,10 +29,10 @@ struct ModelLiveRatesView: View {
                         }
                     }
                 } else {
-                    Text(String(localized: "No live model timing available", table: "AppAlignment"))
+                    Text("No live model timing available")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
-                Text(String(localized: "Live speed uses consecutive timed output samples. It is separate from the selected period’s average.", table: "AppAlignment"))
+                Text("Live speed uses consecutive timed output samples. It is separate from the selected period’s average.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

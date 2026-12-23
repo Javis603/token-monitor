@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 nonisolated enum UsagePeriodKey: String, CaseIterable, Identifiable, Sendable {
     case today
@@ -21,25 +21,28 @@ nonisolated enum UsagePeriodKey: String, CaseIterable, Identifiable, Sendable {
         default: 29
         }
         guard let start = calendar.date(byAdding: .day, value: -days, to: today) else { return nil }
-        return (SharedSubscription.dayString(start, calendar: calendar),
-                SharedSubscription.dayString(self == .yesterday ? start : today, calendar: calendar))
+        return (BillingDay.string(from: start, in: calendar.timeZone),
+                BillingDay.string(from: self == .yesterday ? start : today, in: calendar.timeZone))
+    }
+
+    /// "Dec 24", or "Dec 21 – 24" for a range. All time has no fixed dates.
+    func dateLabel(now: Date, zone: TimeZone = .autoupdatingCurrent, locale: Locale) -> String? {
+        guard let window = window(now: now, zone: zone),
+              let start = Date.hubDay(from: window.start),
+              let end = Date.hubDay(from: window.end) else { return nil }
+        if start == end {
+            var style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day().locale(locale)
+            style.timeZone = .gmt
+            return start.formatted(style)
+        }
+        var style = Date.IntervalFormatStyle.interval.month(.abbreviated).day().locale(locale)
+        style.timeZone = .gmt
+        return (start..<end).formatted(style)
     }
 
     var id: Self { self }
 
-    var shortLabel: String {
-        switch self {
-        case .today: "Day"
-        case .yesterday: "Yesterday"
-        case .week: "This week"
-        case .last7: "Last 7 days"
-        case .last30: "Last 30 days"
-        case .month: "Month"
-        case .allTime: "Total"
-        }
-    }
-
-    var title: String {
+    var title: LocalizedStringKey {
         switch self {
         case .today: "Today"
         case .yesterday: "Yesterday"

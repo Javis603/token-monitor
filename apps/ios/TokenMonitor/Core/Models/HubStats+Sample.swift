@@ -218,7 +218,7 @@ extension HubStats {
                 sourceDeviceId: "macbook-m5",
                 stale: false
             ),
-            sampleCodexAccount(key: "codex-sample", email: "javis@icloud.com", name: "Javis", weekly: 88),
+            sampleCodexAccount(key: "codex-sample", email: "javis@example.com", name: "Javis", weekly: 88),
             sampleCodexAccount(key: "codex-secondary", email: "sample@example.com", name: "Sample", weekly: 55),
             sampleCodexAccount(key: "codex-third", email: "demo@example.com", name: "Demo", weekly: 51),
             LimitProvider(

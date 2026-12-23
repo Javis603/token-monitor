@@ -158,11 +158,7 @@ struct WidgetLayoutRenderTests {
             for dark in [false, true] {
                 let content = VStack(alignment: .leading, spacing: 20) {
                     ForEach(entries) { entry in
-                        if entry.isSessionGroup {
-                            SessionGroupRow(entry: entry, maximum: 500, now: now)
-                        } else if let session = entry.session {
-                            SessionRow(session: session, sessionKey: entry.id, maximum: 500, now: now)
-                        }
+                        SessionRow(entry: entry, maximum: 500, now: now)
                     }
                 }
                 .padding(20).frame(width: 350).background(.background)
@@ -191,7 +187,7 @@ struct WidgetLayoutRenderTests {
         let preferences = AppPreferences(defaults: defaults, snapshotStore: .init(fileURL: nil))
         var heights: [CGFloat] = []
         for width in [350.0, 900.0] {
-            let content = SessionGroupRow(entry: entry, maximum: 500, now: now)
+            let content = SessionRow(entry: entry, maximum: 500, now: now)
                 .padding(20).frame(width: width).background(.background)
                 .environment(preferences)
                 .environment(\.dynamicTypeSize, .accessibility2)

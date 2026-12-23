@@ -102,7 +102,7 @@ struct MainAlignmentTests {
     @Test func activeAndWaitingSessionsSurvivePreviewCount() throws {
         let now = Date(timeIntervalSince1970: 1_000)
         let sessions = try decode([String: SessionUsage].self, #"{"quiet":{"client":"codex","totalTokens":5,"lastUsedAt":"1970-01-01T00:16:39Z","turnEnded":true},"waiting":{"client":"codex","totalTokens":5,"lastUsedAt":"1970-01-01T00:16:38Z","waitingForInput":true},"running":{"client":"claude","totalTokens":5,"lastUsedAt":"1970-01-01T00:16:37Z"},"old":{"client":"codex","totalTokens":5,"lastUsedAt":"1970-01-01T00:00:00Z"}}"#)
-        let rows = SessionPreviewPresentation.rows(sessions, now: now, limit: 1)
+        let rows = SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now, limit: 1).rows
         #expect(Set(rows.map(\.id)) == ["running", "waiting"])
     }
 
@@ -168,7 +168,7 @@ struct MainAlignmentTests {
         for identifier in [Calendar.Identifier.gregorian, .buddhist, .japanese, .islamic] {
             var calendar = Calendar(identifier: identifier)
             calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
-            let today = SharedSubscription.dayString(date, calendar: calendar)
+            let today = BillingDay.string(from: date, in: calendar.timeZone)
             #expect(today == "2026-10-21")
             let record = try decode(SharedSubscription.self, #"{"id":"topup","provider":"codex","kind":"topup","currency":"USD","topUps":[{"id":"1","date":"2026-10-01","amountMinor":5000}]}"#)
             #expect(record.monthlyAmountUSD(today: today) == 50)
@@ -199,8 +199,8 @@ struct MainAlignmentTests {
         #expect(cancelled.nextRenewal(today: "2026-02-01") == nil)
         let ledger = try decode(SharedSubscription.self, #"{"id":"b","provider":"newapi","kind":"topup","currency":"HKD","topUps":[{"id":"1","date":"2026-10-01","amountMinor":7800},{"id":"2","date":"2026-09-30","amountMinor":7800}]}"#)
         #expect(ledger.monthlyAmountUSD(today: "2026-10-22") == 10)
-        #expect(SharedSubscription.validDay("2026-02-30") == nil)
-        #expect(SharedSubscription.validDay("2026-2-3") == nil)
+        #expect(BillingDay.valid("2026-02-30") == nil)
+        #expect(BillingDay.valid("2026-2-3") == nil)
     }
 
     @Test func sharedSubscriptionsRejectLateDestinationAndRefreshOnVersion() async throws {
@@ -406,7 +406,7 @@ extension MainAlignmentTests {
         #expect(project.tokens == 7)
         #expect(project.clients == ["claude":3, "codex":4])
         #expect(project.models == ["a":4])
-        #expect(ClientPresentation.assetName(for: "junie") == "VendorJunie")
+        #expect(ClientPresentation.assetName(for: "junie") == "vendor-junie")
         #expect(ClientPresentation.displayName(for: "opencodereview") == "OpenCodeReview")
     }
 }

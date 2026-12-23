@@ -36,7 +36,7 @@ nonisolated extension Date {
         return "Stale"
     }
 
-    private func ageText(relativeTo referenceDate: Date, locale: Locale) -> String {
+    func ageText(relativeTo referenceDate: Date, locale: Locale) -> String {
         let seconds = max(0, referenceDate.timeIntervalSince(self))
         let identifier = locale.identifier.lowercased()
         if identifier.hasPrefix("zh") {

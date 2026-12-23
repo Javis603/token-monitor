@@ -90,7 +90,7 @@ struct TokenMonitorStoreTests {
         let store = TokenMonitorStore(client: client, systemSurfaces: surfaces)
         let now = Date.now
         let at = now.ISO8601Format()
-        let day = SharedSubscription.dayString(now)
+        let day = BillingDay.string(from: now)
         let raw = """
         {"periods":{"today":{"totalTokens":70,"projects":{"app":{"label":"App","tokens":40,"clients":{"codex":40}}}}},
          "periodProjectsOmitted":{"today":1},"sessionDetailsOmitted":{"today":1},"fixedRangeRevisions":{"b":"r"},
@@ -132,7 +132,7 @@ struct TokenMonitorStoreTests {
     @Test func projectOnlyOmissionLoadsPagesWithoutReplacingInlineSessions() async throws {
         let client = ControlledHubClient()
         let store = TokenMonitorStore(client: client, systemSurfaces: RecordingSurfaces())
-        let day = SharedSubscription.dayString(.now)
+        let day = BillingDay.string(from: .now)
         let data = """
         {"periods":{"today":{"totalTokens":70,"sessions":{"codex:s":{"client":"codex","totalTokens":70}}}},
          "periodProjectsOmitted":{"today":1},"fixedRangeRevisions":{"a":"r"},

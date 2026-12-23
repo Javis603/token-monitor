@@ -4,15 +4,8 @@ import Foundation
 /// order wins, unseen catalog ids fill in behind it, and ids the catalog has
 /// never heard of sort alphabetically at the end.
 nonisolated enum LimitProviderOrder {
-    /// Default provider order, mirroring LIMIT_PROVIDER_CATALOG in
-    /// src/shared/limits/providers.js.
-    static let defaultOrder: [String] = [
-        "claude", "codex", "opencode", "cursor", "antigravity", "cline",
-        "factory", "kimi", "grok", "copilot", "zed", "commandcode", "mimo", "muse",
-        "zai", "zaiteam", "kiro", "workbuddy", "qoder", "deepseek", "devin",
-        "minimax", "mistral", "typesafe", "openrouter", "volcengine", "ollama", "trae",
-        "alibaba", "stepfun", "notion", "manus", "hark", "opendesign", "thirdparty"
-    ]
+    /// The order a fresh desktop install gets.
+    static let defaultOrder = VendorCatalog.limitProviderOrder
 
     static func normalizedID(_ raw: String?) -> String {
         raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""

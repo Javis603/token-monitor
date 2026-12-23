@@ -4,7 +4,7 @@ enum BreakdownKind: Hashable {
     case tool
     case model
 
-    var title: String {
+    var title: LocalizedStringKey {
         switch self {
         case .tool: "Tools"
         case .model: "Models"
@@ -25,9 +25,7 @@ enum BreakdownKind: Hashable {
         case .tool:
             ClientPresentation.assetName(for: id)
         case .model:
-            ProviderPresentation.assetName(
-                for: ProviderPresentation.modelVendor(for: id)
-            )
+            ProviderPresentation.modelAssetName(for: id)
         }
     }
 
@@ -39,6 +37,13 @@ enum BreakdownKind: Hashable {
             ProviderPresentation.color(
                 for: ProviderPresentation.modelVendor(for: id)
             )
+        }
+    }
+
+    func entries(in period: UsagePeriod) -> [BreakdownEntry] {
+        switch self {
+        case .tool: period.clientEntries
+        case .model: period.modelEntries
         }
     }
 }

@@ -53,8 +53,8 @@ struct LimitProviderOrderTests {
         #expect(LimitProviderOrder.ordered([provider("zai"), provider("muse"), provider("mimo")], order: []).map(\.normalizedProviderID) == ["mimo", "muse", "zai"])
         #expect(LimitProviderOrder.ordered([provider("muse"), provider("claude")], order: ["muse"]).first?.provider == "muse")
         #expect(ClientPresentation.displayName(for: "senpi") == "OmO Native")
-        #expect(ClientPresentation.assetName(for: "senpi") == "VendorSenpi")
-        #expect(WidgetPresentation.displayName(for: "muse") == "Muse")
+        #expect(ClientPresentation.assetName(for: "senpi") == "vendor-senpi")
+        #expect(ProviderPresentation.displayName(for: "muse") == "Muse")
     }
 
     @Test func savedOrderWinsThenCatalogFillsIn() {

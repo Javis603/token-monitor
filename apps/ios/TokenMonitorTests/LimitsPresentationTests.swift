@@ -10,7 +10,7 @@ struct LimitsPresentationTests {
         #expect(ClientPresentation.displayName(for: "mistral") == "Mistral Vibe")
         for (id, name) in [("prime-agent", "Prime Agent"), ("jcode", "Jcode"), ("opendesign", "OpenDesign")] {
             #expect(ProviderPresentation.displayName(for: id) == name)
-            #expect(WidgetPresentation.displayName(for: id) == name)
+            #expect(ClientPresentation.displayName(for: id) == name)
         }
         #expect(LimitProviderOrder.sortedIDs(["typesafe", "mistral", "minimax", "thirdparty", "opendesign", "manus"], order: []) ==
             ["minimax", "mistral", "typesafe", "manus", "opendesign", "thirdparty"])
@@ -28,24 +28,30 @@ struct LimitsPresentationTests {
     @Test func geminiClientAndModelUseDistinctBundledMarks() throws {
         #expect(ClientPresentation.displayName(for: "gemini") == "Gemini CLI")
         #expect(ProviderPresentation.displayName(for: "gemini") == "Gemini")
-        #expect(ClientPresentation.assetName(for: "gemini") == "VendorGeminiCLI")
-        #expect(WidgetPresentation.assetName(for: "gemini") == "VendorGeminiCLI")
-        #expect(WidgetPresentation.modelAssetName(for: "gemini-3-pro") == "VendorGemini")
+        #expect(ClientPresentation.assetName(for: "gemini") == "vendor-gemini-cli")
+        #expect(ProviderPresentation.modelAssetName(for: "gemini-3-pro") == "vendor-gemini")
         #expect(ProviderPresentation.modelVendor(for: "inkling-1") == "thinkingmachines")
-        #expect(WidgetPresentation.modelAssetName(for: "inkling-1") == "VendorThinkingMachines")
-        _ = try #require(UIImage(named: "VendorGeminiCLI"))
+        #expect(ProviderPresentation.modelAssetName(for: "inkling-1") == "vendor-thinkingmachines")
+        _ = try #require(UIImage(named: "vendor-gemini-cli"))
         #expect(LimitProviderOrder.sortedIDs(["opendesign", "hark", "manus"], order: []) == ["manus", "hark", "opendesign"])
         let qoder = try provider(#"{"provider":"qoder","windows":[{"kind":"billing","label":"Personal credits","remainingPercent":80},{"kind":"billing","label":"Team credits","remainingPercent":20}]}"#)
         #expect(LimitWindowSection.make(provider: qoder, windows: qoder.displayWindows)[0].rows.map(\.count) == [1, 1])
     }
 
-    // Desktop mark catalog: verify the actual compiled resources, including widgets' mapping.
-    @Test(arguments: ["hark","thinkingmachines","opendesign","prime-agent","jcode","goose","catpaw","notion","claude","codex","opencode","hermes","openclaw","cursor","antigravity","cline","amp","droid","kimi","qwen","grok","copilot","pi","omp","zed","kilo","commandcode","mimo","muse","zcode","kiro","codebuddy","workbuddy","proma","qodercn","reasonix","dsh","cherrystudio","lmstudio","unsloth","devin","fx","mcode","openrouter","gemini","qoder","deepseek","xai","meta","mistral","moonshot","zai","zaiteam","cohere","xiaomi","minimax","doubao","hunyuan","volcengine","ollama","trae","alibaba","stepfun","nvidia","typesafe","thirdparty","factory","newapi","sub2api"])
+    /// Every mark in the generated catalog must resolve to a compiled resource.
+    @Test(arguments: VendorCatalog.marks.keys.sorted())
     func desktopProviderArtworkLoads(providerID: String) throws {
         let asset = ProviderPresentation.assetName(for: providerID)
-        #expect(asset != "VendorTokenMonitor")
-        if providerID != "gemini" { #expect(asset == WidgetPresentation.assetName(for: providerID)) }
+        #expect(asset != ProviderPresentation.fallbackAssetName)
         _ = try #require(UIImage(named: asset))
+        _ = try #require(UIImage(named: ClientPresentation.assetName(for: providerID)))
+    }
+
+    /// A pattern ICU rejects would otherwise drop its vendor silently.
+    @Test(arguments: VendorCatalog.modelRules)
+    func modelRulesCompile(pattern: String, vendor: String) throws {
+        _ = try NSRegularExpression(pattern: pattern)
+        #expect(VendorCatalog.marks[vendor] != nil)
     }
 
     @Test func unknownProvidersUseAppArtworkAndAliasesKeepTheirBrand() throws {
@@ -65,7 +71,7 @@ struct LimitsPresentationTests {
 
     @Test func newCatalogNamesAndEncryptedWorkBuddyHintMatchDesktop() throws {
         #expect(ProviderPresentation.displayName(for: "notion") == "Notion AI")
-        #expect(WidgetPresentation.displayName(for: "catpaw") == "CatPaw")
+        #expect(ProviderPresentation.displayName(for: "catpaw") == "CatPaw")
         let encrypted = try provider(#"{"provider":"workbuddy","status":"unauthorized","actionRequired":"appSessionEncrypted"}"#)
         #expect(encrypted.statusLabelKey == "Encrypted by app")
         #expect(encrypted.planCell == .status("Encrypted by app"))

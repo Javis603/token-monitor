@@ -1,25 +1,18 @@
 import SwiftUI
-import UIKit
 
 /// The activity card body: a readout line, a width-filling weekday × week grid
-/// you can scrub, and a Less → More legend. The model comes from the caller so
-/// the section header can report the same active-day count.
+/// you can press and scrub, and a Less → More legend.
 struct ActivityHeatmap: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let model: HeatmapModel
-    let metric: TrendMetric
+    let metric: UsageMetric
     let currency: AppCurrency
 
     @State private var selectedDay: Date?
-    /// The selection when the current gesture began; a tap on the already
-    /// selected cell clears it.
-    @State private var dragStartSelection: Date?
-    @State private var isDragging = false
     @State private var gridWidth = 0.0
-    @State private var selectionFeedback = UISelectionFeedbackGenerator()
 
     private let cellGap = 3.0
 
@@ -41,14 +34,6 @@ struct ActivityHeatmap: View {
             legend
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selectedDay)
-        .task {
-            #if DEBUG
-            guard ProcessInfo.processInfo.arguments.contains("--sample-heatmap-select") else { return }
-            selectedDay = model.weeks.flatMap(\.cells)
-                .filter(\.hasData)
-                .max { $0.tokens < $1.tokens }?.date
-            #endif
-        }
     }
 
     // MARK: - Readout
@@ -88,9 +73,9 @@ struct ActivityHeatmap: View {
     private var rangeLabel: String {
         let weekCount = model.weeks.count
         if weekCount >= 50 {
-            return String(localized: "Past year")
+            return String(localized: "Past year", locale: locale)
         }
-        return String(localized: "Past \(weekCount) weeks")
+        return String(localized: "Past \(weekCount) weeks", locale: locale)
     }
 
     private var selectedCell: HeatmapModel.Cell? {
@@ -105,7 +90,7 @@ struct ActivityHeatmap: View {
             )
         ]
         if cell.tokens.isFinite {
-            parts.append(String(localized: "\(MetricFormatter.tokens(cell.tokens)) tokens"))
+            parts.append(String(localized: "\(MetricFormatter.tokens(cell.tokens)) tokens", locale: locale))
         }
         if cell.cost.isFinite {
             parts.append(
@@ -154,7 +139,8 @@ struct ActivityHeatmap: View {
             }
         }
         .contentShape(.rect)
-        .gesture(scrub)
+        .gesture(pick)
+        .sensoryFeedback(.selection, trigger: selectedDay) { _, day in day != nil }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Activity heatmap"))
         .accessibilityValue(Text(verbatim: accessibilityReadout))
@@ -180,32 +166,18 @@ struct ActivityHeatmap: View {
             .frame(width: cellWidth, height: cellWidth)
     }
 
-    private var scrub: some Gesture {
-        DragGesture(minimumDistance: 0)
+    /// Tap a day, or press and slide. A plain drag stays with the page's scroll.
+    private var pick: some Gesture {
+        let tap = SpatialTapGesture().onEnded { value in
+            guard let date = cell(at: value.location)?.date else { return }
+            selectedDay = selectedDay == date ? nil : date
+        }
+        let scrub = LongPressGesture(minimumDuration: 0.15)
+            .sequenced(before: DragGesture(minimumDistance: 0))
             .onChanged { value in
-                if !isDragging {
-                    isDragging = true
-                    dragStartSelection = selectedDay
-                    selectionFeedback.prepare()
-                }
-                if let cell = cell(at: value.location) {
-                    select(cell.date)
-                }
+                if case let .second(true, drag?) = value, let cell = cell(at: drag.location) { selectedDay = cell.date }
             }
-            .onEnded { value in
-                isDragging = false
-                let start = dragStartSelection
-                dragStartSelection = nil
-                let moved = abs(value.translation.width) > 4
-                    || abs(value.translation.height) > 4
-                guard !moved,
-                      let cell = cell(at: value.location),
-                      let start,
-                      Calendar.current.isDate(cell.date, inSameDayAs: start) else {
-                    return
-                }
-                selectedDay = nil
-            }
+        return tap.exclusively(before: scrub)
     }
 
     private func cell(at point: CGPoint) -> HeatmapModel.Cell? {
@@ -226,26 +198,19 @@ struct ActivityHeatmap: View {
         }
         switch direction {
         case .increment:
-            select(days[min(days.count - 1, (index ?? days.count - 1) + 1)].date)
+            selectedDay = days[min(days.count - 1, (index ?? days.count - 1) + 1)].date
         case .decrement:
-            select(days[max(0, (index ?? days.count) - 1)].date)
+            selectedDay = days[max(0, (index ?? days.count) - 1)].date
         @unknown default:
             break
         }
-    }
-
-    private func select(_ date: Date) {
-        guard selectedDay != date else { return }
-        selectedDay = date
-        selectionFeedback.selectionChanged()
-        selectionFeedback.prepare()
     }
 
     private var accessibilityReadout: String {
         if let cell = selectedCell {
             return selectedReadout(for: cell)
         }
-        return String(localized: "\(model.activeDays) active days")
+        return String(localized: "\(model.activeDays) active days", locale: locale)
     }
 
     // MARK: - Legend + colours
@@ -295,8 +260,7 @@ struct ActivityHeatmap: View {
             return Color(uiColor: .quaternarySystemFill)
         }
         if colorScheme == .light {
-            return Color.blue
-                .opacity([0.0, 0.12, 0.24, 0.38, 0.56][min(4, intensity)])
+            return DesignTokens.usage.opacity([0, 0.18, 0.4, 0.68, 1][min(4, intensity)])
         }
         return switch intensity {
         case 1:

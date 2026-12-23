@@ -24,12 +24,6 @@ struct HeatmapModel: Equatable {
     let activeDays: Int
     let peakValue: Double
 
-    /// Weekday rows are Sunday-first (`firstWeekday = 1`), so today may sit
-    /// mid-row in the last column.
-    var lastDayDate: Date? {
-        weeks.last?.cells.last?.date
-    }
-
     func cell(on date: Date) -> Cell? {
         weeks.flatMap(\.cells).first {
             Calendar.current.isDate($0.date, inSameDayAs: date)
@@ -63,7 +57,7 @@ struct HeatmapModel: Equatable {
 
     static func make(
         days: [HistoryDay],
-        metric: TrendMetric,
+        metric: UsageMetric,
         weekCount: Int = 52,
         referenceDate: Date = .now
     ) -> HeatmapModel {
@@ -135,7 +129,7 @@ struct HeatmapModel: Equatable {
 
     private static func value(
         for day: HistoryDay,
-        metric: TrendMetric
+        metric: UsageMetric
     ) -> Double {
         metric == .tokens ? day.tokens ?? .nan : day.cost ?? .nan
     }

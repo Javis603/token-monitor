@@ -5,20 +5,13 @@ struct SystemSurfacesSection: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(LiveActivityController.self) private var liveActivity
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var surfaces = SystemSurfaceStatus()
 
     var body: some View {
         Section("Live Activity & Widgets") {
-            NavigationLink {
-                LiveActivityCustomizerView()
-            } label: {
-                featureRow(
-                    "Live Activity",
-                    detail: "Dynamic Island & Lock Screen",
-                    icon: "platter.filled.bottom.and.arrow.down.iphone",
-                    tint: Color(red: 0.28, green: 0.7, blue: 0.4)
-                ) {
+            NavigationLink(value: AppRoute.liveActivity) {
+                SettingsLabel(title: "Live Activity", detail: Text("Dynamic Island & Lock Screen"),
+                              systemImage: "platter.filled.bottom.and.arrow.down.iphone", tint: Color(red: 0.28, green: 0.7, blue: 0.4)) {
                     Text(liveStatus)
                         .foregroundStyle(hasLiveError ? DesignTokens.critical : Color.secondary)
                 }
@@ -34,15 +27,9 @@ struct SystemSurfacesSection: View {
                 }
             }
 
-            NavigationLink {
-                WidgetSettingsView()
-            } label: {
-                featureRow(
-                    "Widgets",
-                    detail: "Home Screen & Lock Screen",
-                    icon: "widget.small.badge.plus",
-                    tint: Color(red: 0.62, green: 0.4, blue: 0.92)
-                ) {
+            NavigationLink(value: AppRoute.widgets) {
+                SettingsLabel(title: "Widgets", detail: Text("Home Screen & Lock Screen"),
+                              systemImage: "widget.small.badge.plus", tint: Color(red: 0.62, green: 0.4, blue: 0.92)) {
                     widgetCountValue
                 }
             }
@@ -63,37 +50,12 @@ struct SystemSurfacesSection: View {
     private var widgetCountValue: some View {
         if let count = surfaces.widgetCount {
             if count == 0 {
-                Text("None added")
+                Text("None")
             } else {
                 Text("\(count) widgets")
             }
         } else {
             Text(verbatim: "—").accessibilityLabel(Text("Unknown"))
         }
-    }
-
-    private func featureRow<Status: View>(
-        _ title: LocalizedStringKey,
-        detail: LocalizedStringKey,
-        icon: String,
-        tint: Color,
-        @ViewBuilder status: () -> Status
-    ) -> some View {
-        HStack(spacing: 12) {
-            SettingsIcon(systemImage: icon, tint: tint)
-            let layout = dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.primary)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
-                .layoutPriority(1)
-                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                status().font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, 4)
     }
 }

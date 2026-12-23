@@ -49,7 +49,7 @@ Do not put certificates, `.p8` keys, provisioning profiles, Hub secrets or App S
 
 ## Privacy and export compliance
 
-`Config/PrivacyInfo.xcprivacy` declares this app's own preferences access to UserDefaults using `CA92.1`. Shared widget preferences are read from an App Group JSON file, not shared UserDefaults, so `1C8F.1` is not declared without an actual use. The extension has its own manifest because it is a separate bundle; its current source uses no required-reason UserDefaults API. Both manifests declare no tracking and no developer-collected data for the reviewed, self-hosted-Hub implementation. Re-audit if SDKs, analytics, managed hosting or networking destinations change. Required-reason declarations do not replace App Store Connect's privacy answers.
+`TokenMonitor/PrivacyInfo.xcprivacy` declares this app's own preferences access to UserDefaults using `CA92.1`. Shared widget preferences are read from an App Group JSON file, not shared UserDefaults, so `1C8F.1` is not declared without an actual use. The extension has its own manifest because it is a separate bundle; its current source uses no required-reason UserDefaults API. Both manifests declare no tracking and no developer-collected data for the reviewed, self-hosted-Hub implementation. Re-audit if SDKs, analytics, managed hosting or networking destinations change. Required-reason declarations do not replace App Store Connect's privacy answers.
 
 Data flow to review with the owner before publishing the privacy policy:
 

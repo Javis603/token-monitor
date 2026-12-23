@@ -20,6 +20,11 @@ final class SubscriptionStore {
     init(client: any HubDataClient) { self.client = client }
     deinit { task?.cancel() }
 
+    #if DEBUG
+    /// Fixture entry point; see `SampleEnvironment`.
+    func show(_ sample: SubscriptionDocument) { document = sample }
+    #endif
+
     func configure(_ configuration: HubConfiguration?) {
         task?.cancel(); task = nil
         generation = UUID(); self.configuration = configuration
@@ -70,7 +75,7 @@ final class SubscriptionStore {
                 }
                 guard let self, !Task.isCancelled, self.generation == generation else { return }
                 if let loaded {
-                    guard loaded.version == 1 else { throw LoadError.unsupportedVersion }
+                    guard (1...2).contains(loaded.version) else { throw LoadError.unsupportedVersion }
                     guard revision.map({ loaded.updatedAt >= $0 }) ?? true else { throw LoadError.outdatedRevision }
                     self.document = loaded; self.isStale = false; self.isUnsupported = false
                 } else {
@@ -93,9 +98,9 @@ final class SubscriptionStore {
         var errorDescription: String? {
             switch self {
             case .unsupportedVersion:
-                String(localized: "This subscription format is not supported. Update the app and try again.", table: "AppAlignment")
+                String(localized: "This subscription format is not supported. Update the app and try again.")
             case .outdatedRevision:
-                String(localized: "The Hub returned an older subscription list. Retry to load the latest records.", table: "AppAlignment")
+                String(localized: "The Hub returned an older subscription list. Retry to load the latest records.")
             }
         }
     }

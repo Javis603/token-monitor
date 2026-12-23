@@ -10,9 +10,9 @@ nonisolated enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var displayName: String {
+    var nativeName: String? {
         switch self {
-        case .system: "Auto (System)"
+        case .system: nil
         case .english: "English"
         case .traditionalChinese: "繁體中文"
         case .simplifiedChinese: "简体中文"

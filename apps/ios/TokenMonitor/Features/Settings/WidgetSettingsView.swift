@@ -12,30 +12,14 @@ struct WidgetSettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var previewFamily: PreviewFamily
+    @State private var previewFamily = LaunchOptions.value("sample-widget-preview")
+        .flatMap(PreviewFamily.init(rawValue:)) ?? .small
     @State private var rowWidth: CGFloat = 0
 
     /// Loaded once rather than on every body evaluation.
     @State private var storedSnapshot = Self.loadStoredSnapshot()
 
-    init() {
-        var initial = PreviewFamily.small
-        #if DEBUG
-        let prefix = "--sample-widget-preview="
-        if let value = ProcessInfo.processInfo.arguments
-            .first(where: { $0.hasPrefix(prefix) })
-            .map({ String($0.dropFirst(prefix.count)) }) {
-            initial = switch value {
-            case "medium": .medium
-            case "large": .large
-            default: .small
-            }
-        }
-        #endif
-        _previewFamily = State(initialValue: initial)
-    }
-
-    enum PreviewFamily: CaseIterable, Identifiable {
+    enum PreviewFamily: String, CaseIterable, Identifiable {
         case small, medium, large
 
         var id: Self { self }
@@ -75,13 +59,8 @@ struct WidgetSettingsView: View {
             addSection
         }
         .formStyle(.grouped)
-        .listSectionSpacing(DesignTokens.sectionSpacing)
-        .scrollContentBackground(.hidden)
-        .background { AppBackground() }
         .navigationTitle("Widgets")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarVisibility(.visible, for: .navigationBar)
-        .tint(DesignTokens.accent)
         .task { storedSnapshot = Self.loadStoredSnapshot() }
         .onChange(of: store.phase) { _, _ in
             storedSnapshot = Self.loadStoredSnapshot()
@@ -115,10 +94,7 @@ struct WidgetSettingsView: View {
     }
 
     private var hasHubData: Bool {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--sample-data") { return false }
-        #endif
-        return storedSnapshot != nil
+        !LaunchOptions.usesSampleData && storedSnapshot != nil
     }
 
     private var previewSection: some View {
@@ -159,7 +135,7 @@ struct WidgetSettingsView: View {
         .background(previewBackground, in: .rect(cornerRadius: 24, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(DesignTokens.border(for: colorScheme), lineWidth: 1)
+                .stroke(Color(uiColor: .separator), lineWidth: 1)
         }
         .clipShape(.rect(cornerRadius: 24, style: .continuous))
         .scaleEffect(scale)
@@ -186,7 +162,7 @@ struct WidgetSettingsView: View {
         Section {
             Picker("Content", selection: preferences.widgetContent) {
                 ForEach(AppPreferences.WidgetContent.allCases) { content in
-                    Text(LocalizedStringKey(content.shortTitle)).tag(content)
+                    Text(content.title).tag(content)
                 }
             }
             .pickerStyle(.segmented)
@@ -195,7 +171,7 @@ struct WidgetSettingsView: View {
             if preferences.wrappedValue.widgetContent == .overview {
                 Picker("Period", selection: preferences.widgetPeriod) {
                     ForEach([UsagePeriodKey.today, .month, .allTime]) { period in
-                        Text(LocalizedStringKey(period.title)).tag(period)
+                        Text(period.title).tag(period)
                     }
                 }
                 .pickerStyle(.menu)

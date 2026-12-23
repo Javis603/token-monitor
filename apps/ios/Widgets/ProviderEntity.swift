@@ -18,7 +18,7 @@ struct ProviderEntity: AppEntity {
 struct ProviderEntityQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [ProviderEntity] {
         identifiers.map { id in
-            id == "all" ? allProviders : ProviderEntity(id: id, name: WidgetPresentation.displayName(for: id))
+            id == "all" ? allProviders : ProviderEntity(id: id, name: ProviderPresentation.displayName(for: id))
         }
     }
 
@@ -39,7 +39,7 @@ struct ProviderEntityQuery: EntityQuery {
             .reduce(into: [String: ProviderEntity]()) { result, limit in
                 result[limit.providerID] = ProviderEntity(
                     id: limit.providerID,
-                    name: WidgetPresentation.displayName(for: limit.providerID)
+                    name: ProviderPresentation.displayName(for: limit.providerID)
                 )
             }
             .values

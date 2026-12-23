@@ -1,11 +1,25 @@
-import Foundation
+import SwiftUI
 
-enum AppTab: Hashable {
+enum AppTab: String, CaseIterable, Identifiable {
     case overview
     case limits
-    case insights
     case sessions
+    case insights
     case settings
+
+    var id: Self { self }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .overview: "Overview"
+        case .limits: "Limits"
+        case .sessions: "Sessions"
+        case .insights: "Insights"
+        case .settings: "Settings"
+        }
+    }
+
+    var image: String { "Desktop\(rawValue.capitalized)" }
 
     init?(url: URL) {
         guard url.scheme?.lowercased() == "tokenmonitor" else {

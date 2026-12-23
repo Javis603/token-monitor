@@ -5,61 +5,62 @@ struct SubscriptionsView: View {
     @Environment(AppPreferences.self) private var preferences
 
     var body: some View {
+        let state = store.subscriptions
         List {
-            let state = store.subscriptions
-            if state.isLoading { ProgressView(String(localized: "Loading subscriptions", table: "AppAlignment")) }
             if let error = state.errorMessage {
                 Section {
-                    Label(String(localized: "Subscriptions unavailable", table: "AppAlignment"), systemImage: "wifi.exclamationmark")
-                    Text(error).font(.caption).foregroundStyle(.secondary)
+                    Label("Subscriptions unavailable", systemImage: "wifi.exclamationmark")
+                    Text(error).font(.footnote).foregroundStyle(.secondary)
                     Button("Retry") { Task { await state.refresh() } }
+                } footer: {
+                    if state.isStale { Text("Showing the last loaded subscription records.") }
                 }
             }
-            if state.isStale {
-                Text(String(localized: "Showing the last loaded subscription records.", table: "AppAlignment"))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let document = state.document {
-                if document.subscriptions.isEmpty {
-                    ContentUnavailableView(String(localized: "No subscriptions", table: "AppAlignment"), systemImage: "creditcard",
-                        description: Text(String(localized: "Record subscriptions in the Desktop app connected to this Hub.", table: "AppAlignment")))
-                } else {
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        let today = SharedSubscription.dayString(context.date)
-                        LabeledContent(String(localized: "Monthly equivalent", table: "AppAlignment")) {
-                            Text(document.monthlyTotalUSD(today: today).map {
-                                MetricFormatter.currencyFromUSD($0, currency: preferences.currency)
-                            } ?? "—").monospacedDigit()
-                        }
+            if let document = state.document, !document.subscriptions.isEmpty {
+                let today = BillingDay.string(from: .now)
+                Section {
+                    LabeledContent("Monthly equivalent") {
+                        Text(document.monthlyTotalUSD(today: today).map {
+                            MetricFormatter.currencyFromUSD($0, currency: preferences.currency)
+                        } ?? "—").monospacedDigit()
                     }
-                    Section(String(localized: "Subscriptions", table: "AppAlignment")) {
-                        ForEach(document.subscriptions) { record in
-                            NavigationLink {
-                                SubscriptionDetailView(record: record)
-                            } label: {
-                                SubscriptionRow(record: record)
-                            }
-                        }
-                    }
-                    Section {
-                        Text(String(localized: "Recurring plans are normalized by their billing interval; top-ups include this calendar month’s payments. Expired plans are excluded.", table: "AppAlignment"))
-                        Text(String(localized: "Manage these shared records in the Desktop app connected to this Hub.", table: "AppAlignment"))
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
+                } footer: {
+                    Text("Recurring plans are normalized by their billing interval; top-ups include this calendar month’s payments. Expired plans are excluded.")
                 }
-            } else if state.isUnsupported {
-                ContentUnavailableView(String(localized: "Subscriptions unavailable", table: "AppAlignment"), systemImage: "creditcard",
-                    description: Text(String(localized: "This Hub does not support shared subscription records.", table: "AppAlignment")))
-            } else if !state.isLoading && state.errorMessage == nil {
-                ContentUnavailableView("Connect to a Hub", systemImage: "network",
-                    description: Text(String(localized: "Connect a Hub to view shared subscription records.", table: "AppAlignment")))
+                Section {
+                    ForEach(document.subscriptions) { record in
+                        NavigationLink(value: AppRoute.subscription(id: record.id)) {
+                            SubscriptionRow(record: record, today: today)
+                        }
+                        .navigationLinkIndicatorVisibility(.hidden)
+                    }
+                } footer: {
+                    Text("Manage these shared records in the Desktop app connected to this Hub.")
+                }
             }
         }
-        .navigationTitle(String(localized: "Subscriptions", table: "AppAlignment"))
+        .background(DesignTokens.canvas)
+        .overlay { if state.errorMessage == nil { placeholder(state) } }
+        .navigationTitle("Subscriptions")
         .navigationBarTitleDisplayMode(.inline)
-        .scrollContentBackground(.hidden)
-        .background { AppBackground() }
-        .task { store.subscriptions.observe(revision: store.stats?.subscriptionsUpdatedAt) }
-        .refreshable { await store.subscriptions.refresh() }
+        .task { state.observe(revision: store.stats?.subscriptionsUpdatedAt) }
+        .refreshable { await state.refresh() }
+    }
+
+    @ViewBuilder private func placeholder(_ state: SubscriptionStore) -> some View {
+        if let document = state.document {
+            if document.subscriptions.isEmpty {
+                ContentUnavailableView("No subscriptions", systemImage: "creditcard",
+                                       description: Text("Record subscriptions in the Desktop app connected to this Hub."))
+            }
+        } else if state.isLoading {
+            ProgressView("Loading subscriptions")
+        } else if state.isUnsupported {
+            ContentUnavailableView("Subscriptions unavailable", systemImage: "creditcard",
+                                   description: Text("This Hub does not support shared subscription records."))
+        } else {
+            ContentUnavailableView("Connect to a Hub", systemImage: "network",
+                                   description: Text("Connect a Hub to view shared subscription records."))
+        }
     }
 }

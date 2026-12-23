@@ -44,7 +44,7 @@ struct AppPreferencesTests {
             defaults: defaults,
             snapshotStore: SharedSnapshotStore(fileURL: nil)
         )
-        preferences.overviewSectionOrder = ["models", "summary", "limits", "trend", "tools", "devices"]
+        preferences.overviewSectionOrder = ["models", "summary", "limits", "tools", "devices"]
         preferences.hiddenOverviewSections = ["trend", "devices"]
 
         let reloaded = AppPreferences(
@@ -52,7 +52,7 @@ struct AppPreferencesTests {
             snapshotStore: SharedSnapshotStore(fileURL: nil)
         )
         #expect(OverviewSection.ordered(by: reloaded.overviewSectionOrder).map(\.id) ==
-            ["models", "summary", "limits", "trend", "tools", "devices", "sessions"])
+            ["models", "summary", "limits", "tools", "devices", "sessions"])
         #expect(reloaded.hiddenOverviewSections == ["trend", "devices"])
     }
 

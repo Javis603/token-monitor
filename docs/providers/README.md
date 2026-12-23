@@ -135,6 +135,7 @@ Providers migrating a named credential map must import every record with a usabl
 
 - Add or reuse `VENDOR_PRESENTATION` in `src/shared/vendorPresentation.js`. Use catalog order and brand color, `widgetColor` or `widgetInk` for contrast, and label/color for the appearance picker. Mark-only entries can use just the id. Reuse vendor artwork or provide `assets/icons/<id>.svg` and `.github/assets/tools-icon/<id>.png`. Set `icon` or `mask` for alternate files and `trayIcon` for menu-bar artwork.
 - A missing mask can render a solid square. For different limits artwork use `.limit-icon.row-icon-<id>` in `styles.css`. The macOS widget, tray picker and subscriptions retain the shared mark.
+- Run `npm run sync:ios` after changing a client, limits provider, model vendor rule or icon. It copies names, order, colors and marks into the iOS app; `tests/shared/iosVendorCatalog.test.js` fails on drift.
 - For quotas add `settings.<id>.*` or automatic `settings.limits.connection.<id>` keys in every locale. Window rows get `limitUsageItemId` automatically. Call `tagUsageItem` for custom rows. Map folded or renamed windows in `src/shared/limits/usageItems.js` so Home and Dock agree. Check `tests/electron/edgeDockLimitCard.test.js`.
 - Update the supported-tools table, counts and logo wall in every README, plus `.env.example` for credentials. Check `tests/docs/readmeConsistency.test.js`. Add a note only for [non-obvious contracts](#writing-a-note).
 

@@ -32,13 +32,21 @@ Debug sample data on an iPhone Simulator; the readings are illustrative. These a
 
 ## Architecture
 
-- `Core/Models`: defensive decoders for the Hub wire contract
-- `Core/Networking`: authenticated REST and Server-Sent Events client
-- `Core/Security`: Keychain-backed Hub secret storage
-- `Core/State`: app-level connection and data state
-- `DesignSystem`: semantic tokens and reusable native surfaces
-- `Features`: Overview, Limits, Sessions, Insights, and Settings
-- `Widgets`: configurable Home Screen widgets, Lock Screen accessory, Live Activity, and Dynamic Island
+The Xcode project uses synchronized folders: a file added to a folder below joins that folder's target without a project edit.
+
+| Folder | Contents |
+| --- | --- |
+| `TokenMonitor/App` | Entry point, tabs, `AppRoute` navigation, Debug launch options and sample data |
+| `TokenMonitor/Core` | `Models` (defensive decoders for the Hub wire contract), `Networking` (REST and Server-Sent Events), `Security` (Keychain), `State`, `Formatting`, and `Presentation` (view-independent rules such as session grouping and chart bars) |
+| `TokenMonitor/DesignSystem` | Shared components described in [DESIGN.md](DESIGN.md) |
+| `TokenMonitor/Features` | One folder per tab |
+| `Shared` | Code, strings and artwork compiled into both the app and the widget extension |
+| `Shared/Vendors`, `Shared/VendorMarks.xcassets` | Tool and provider names, order, colors, model rules and marks |
+| `Widgets` | Home Screen and Lock Screen widgets, Live Activity and Dynamic Island |
+
+The vendor catalog is generated from the desktop catalogs. After adding a tool, provider or icon on desktop, run `npm run sync:ios` from the repository root; a repository test fails while the generated files are out of date. Never edit `VendorCatalog.generated.swift` or `VendorMarks.xcassets` by hand.
+
+All text is in `Shared/Localizable.xcstrings`. Give titles the type `LocalizedStringKey` rather than `String` so that the compiler can extract them and Xcode can flag a missing translation.
 
 The app reads:
 
@@ -57,11 +65,11 @@ When the Hub has APNs ActivityKit credentials configured, the app registers its 
 
 The display language can follow the system or be set to English, Traditional Chinese, Simplified Chinese, Japanese, or Korean. The display currency and subscription conversion use the desktop currency catalogue and its built-in rates; USD uses the compact `$` symbol.
 
-Insights lists projects by token usage. Open a project for its tool and model breakdown, or open Models to search by name. Partial project or model attribution stays visible when a device cannot supply the complete rollup.
+Insights leads to Projects, Tools, Models, Devices and Subscriptions. Open a project for its tool and model breakdown, or open Models to search by name. Partial project or model attribution stays visible when a device cannot supply the complete rollup.
 
 ## Quota presentation
 
-The Limits screen preserves the existing Liquid Glass card for each provider group, and Overview keeps its shared quota card. Account dividers remain inside the cards. Quota readings use compact system text with monospaced digits; paired headers adapt together when space is limited, keeping the meters aligned. Fixed quota labels (Session, Weekly, Monthly, Reset), percentages, countdown units and freshness follow the desktop English presentation; navigation, settings and explanatory details remain localized. It preserves the desktop window relationships: primary Session/Weekly lanes sit side by side, lone lanes and Monthly/additional pools use a full row, Cursor windows each use a full row, and Antigravity groups pair their own rolling and weekly windows. Accessibility text sizes stack paired lanes. Supplied windows with unknown usage remain visible rather than disappearing.
+Each provider group has one card, on Limits and on Overview, with dividers between accounts. Fixed quota labels (Session, Weekly, Monthly, Reset), percentages, countdown units and freshness follow the desktop English presentation; navigation, settings and explanations are localized. Window relationships follow desktop too: primary Session and Weekly lanes sit side by side, lone lanes and Monthly or additional pools use a full row, Cursor windows each use a full row, and Antigravity groups pair their own rolling and weekly windows. Accessibility text sizes stack paired lanes. Supplied windows with unknown usage remain visible.
 
 Authenticated `resetCredits` data adds the available reset count and sorted expiry countdowns beneath each account. An anchored popover shows exact dates and Claude grant coverage/restrictions without opening a full-page sheet. Missing or zero available counts do not create a reset row. Quota countdowns retain days/hours or hours/minutes and refresh every minute.
 
@@ -73,15 +81,15 @@ The Home Screen gallery offers Liquid Glass, Transparent and Solid widgets with 
 
 Widgets read the latest App Group snapshot. The app publishes while connected, and iOS may run a background refresh; WidgetKit and Background Tasks choose their own update budgets. A widget timeline is not a continuous Hub connection. Remote Live Activity updates require a Hub/Worker built from this iOS branch, APNs configuration and a successful push-token registration. Older Hub builds without `/api/live-activities/register` retain foreground updates but cannot enable remote pushes. Use a Hub/Worker built from the integrated source for remote updates. A simulator build or local Activity update does not verify remote delivery.
 
-The icon-only native tab bar provides Overview, Limits, Sessions, Insights and Settings with Desktop vector artwork and localized accessibility names. Overview defaults to three recent interactive sessions, prioritizing running sessions, and its Sections editor can reorder or hide that block. Sessions deep links open the root tab. Settings keeps Hub first, followed by compact Live Activity and Widgets rows showing their purpose and status. Full previews and controls live in their customizer pages; Widget counts reflect WidgetKit’s current configurations, with unavailable results kept distinct from zero. A dismissible Overview invitation appears when both surfaces are unused.
+The tab bar provides Overview, Limits, Sessions, Insights and Settings. Overview, Sessions and the breakdown pages share one period control with day, week, month and total. The date line beneath it switches a scope between its two variants: Today or Yesterday, This week or Last 7 days, This month or Last 30 days. Overview sections can be reordered or hidden from its toolbar or from Settings. Sessions deep links open the Sessions tab. A dismissible Overview invitation appears when neither widgets nor Live Activity are in use, and unavailable widget counts stay distinct from zero.
 
-Sessions supports Today, Yesterday, This week, Last 7 days, Last 30 days and This month. Filter by tool, sort by recent activity or token usage, and search by tool, model or project. The tool subtotal and share use the selected period’s accounting totals, including usage without visible session details. It does not fetch conversation transcripts. Canonical titles appear only if the sending device and Hub have enabled title sync. Omitted session detail is disclosed while aggregate totals remain complete.
+Sessions covers every period except total. Filter by tool, sort by recent activity or token usage, and search by tool, model or project. Open a session for its context, cache, models and subagents. The total above the list uses the selected period’s accounting totals, including usage without visible session details. It does not fetch conversation transcripts. Canonical titles appear only if the sending device and Hub have enabled title sync. Omitted session detail is disclosed while aggregate totals remain complete.
 
 Codex and Claude rows show the recorded reasoning effort beside the model, including grouped conversations, without tying that setting to context/cache expiry. Senpi uses the Desktop artwork, and Muse Code follows the shared provider order. New provider accounts and quota windows remain driven by Hub data; configure their credentials in Desktop or the collector.
 
 The app requests SSE stream v3 and applies session observation clocks to existing aggregate and device sessions without replacing their state, usage or transcript timestamps. Older Hubs retain their full-snapshot fallback. Ollama wallet balances stay monetary without an inferred quota meter, while included credits retain their reported percentage.
 
-Untitled session rows put the tool and model on the same first line, matching the desktop fallback. The optional live speed beside the Overview brand mark uses differences in each device's timed output and timed duration between Hub frames. It is separate from the period's average speed: without consecutive timed samples it shows a dash, and an idle reading dims before clearing.
+Untitled session rows put the tool and model on the same first line, matching the desktop fallback. The optional live speed in the Overview toolbar uses differences in each device's timed output and timed duration between Hub frames. It is separate from the period's average speed: without consecutive timed samples it shows a dash, and an idle reading dims before clearing.
 
 ## Distribution preparation
 
@@ -103,15 +111,15 @@ npm ci
 npm run verify
 ```
 
-[The iOS workflow](../../.github/workflows/ios.yml) runs native tests and an unsigned Release device archive for iOS or Hub/shared source changes on pull requests and pushes to `main`. It selects an available iPhone Simulator rather than requiring a particular model, checks that both privacy manifests are bundled, and retains logs and the `.xcresult` for seven days. It needs no repository secrets or Apple account. It can also be started with **Actions → iOS → Run workflow** after the workflow reaches the default branch. The existing Node CI continues to validate Hub and Worker behavior.
+[The iOS workflow](../../.github/workflows/ios.yml) runs native tests and an unsigned Release device archive for iOS, icon or Hub/shared source changes on pull requests and pushes to `main`. It selects an available iPhone Simulator rather than requiring a particular model, checks that both privacy manifests are bundled, and retains logs and the `.xcresult` for seven days. It needs no repository secrets or Apple account. It can also be started with **Actions → iOS → Run workflow** after the workflow reaches the default branch. The existing Node CI continues to validate Hub and Worker behavior.
 
 This workflow is a source-integration check. It does not sign, export, upload, run the distribution verifier, or establish App Store eligibility. The current private Widget host bridge is deliberately retained; the separate [distribution check](RELEASING.md#local-archive-checks) continues to reject it. No iOS upload is attached to the desktop `v*` tag workflow.
 
-Debug builds accept `--sample-data` and `--sample-tab=overview|limits|sessions|insights|settings` for reproducible UI inspection without Hub credentials. `--sample-empty-sessions` gives a connected Hub with empty today/month session lists. `--sample-live-activity` also renders a local demonstration Activity. These options are compiled out of Release builds.
+Debug builds accept launch arguments for reproducible UI checks without a Hub, starting with `--sample-data`. [`LaunchOptions.swift`](TokenMonitor/App/LaunchOptions.swift) lists them all. They are compiled out of Release builds.
 
 ### Shared model presentation
 
-The app reads authenticated `/api/sync/settings/modelAliases` and refreshes its cached map when `syncSettingsRevisions.modelAliases` changes. It follows desktop manual aliases and `off` / `duplicates` / `prefix` grouping for model and session lists. Grouping folds the Hub's model tokens and model costs together without changing source records or repricing them. Custom pricing stays with the collecting device and Tokscale; iOS displays the resulting Hub USD costs. Session cache estimates use the optional `promptCache` observation, expire locally, and never infer an estimate from cache-hit percentages. Source-tagged background reviews and Cursor Grok Bot activity form separate expandable groups ordered with interactive sessions by latest activity. Grok Bot identity survives model display aliases and mixed-model periods. Sessions and expanded groups scroll continuously without manual paging.
+The app reads authenticated `/api/sync/settings/modelAliases` and refreshes its cached map when `syncSettingsRevisions.modelAliases` changes. It follows desktop manual aliases and `off` / `duplicates` / `prefix` grouping for model and session lists. Grouping folds the Hub's model tokens and model costs together without changing source records or repricing them. Custom pricing stays with the collecting device and Tokscale; iOS displays the resulting Hub USD costs. Session cache estimates use the optional `promptCache` observation, expire locally, and never infer an estimate from cache-hit percentages. Source-tagged background reviews and Cursor Grok Bot activity form separate groups ordered with interactive sessions by latest activity. Grok Bot identity survives model display aliases and mixed-model periods.
 
 
 ### Presentation contract checks
@@ -122,13 +130,13 @@ Live Activity preview samples are isolated from operational snapshots. Starting 
 
 ### Desktop feature alignment
 
-Settings → Customize → Overview controls the number of Tools, Models, Sessions and Devices independently (1–50), retaining the native defaults of 3/3/3/4. Running and waiting sessions remain visible beyond the configured preview count. These are local display preferences.
+Settings → Customize → Overview controls how many Tools, Models, Sessions and Devices appear (1–50 each, 3/3/3/4 by default). Running and waiting sessions remain visible beyond the configured preview count. These are local display preferences.
 
 AI Limits shows source-currency Today/Month spending beneath account windows when the Hub supplies balance spend metadata. The details popover includes the other reported periods; unknown periods stay absent and zero stays visible.
 
-Tap the live-speed reading beside the Overview brand, or open Models, to inspect model timing grouped by device. Each device retains concurrent model samples for eight seconds, uses their matched duration for its headline, and falls back to the device delta when attribution is missing or inconsistent. Device rates add across the fleet; model aliases combine matching counters for display. Missing timing has an explicit empty state.
+Tap the live-speed reading in the Overview toolbar, or open Models, to inspect model timing grouped by device. Each device retains concurrent model samples for eight seconds, uses their matched duration for its headline, and falls back to the device delta when attribution is missing or inconsistent. Device rates add across the fleet; model aliases combine matching counters for display. Missing timing has an explicit empty state.
 
-Settings → Subscriptions reads the selected Hub's shared subscription document. Records retain their original currency and billing cadence, account email masking, anchored renewal dates, cancellation boundaries and top-up history. The monthly equivalent uses the Desktop display rates and billing rules, including this calendar month's top-ups. Edit records in Desktop. The app refreshes after authenticated subscription-version changes, keeps failures distinct from an empty list, and clears records on Hub changes. No subscription write endpoint is exposed by iOS.
+Insights → Subscriptions reads the selected Hub's shared subscription document, versions 1 and 2. Records retain their original currency and billing cadence, account email masking, plan history, anchored and moved renewal dates, cancellation boundaries and top-up history. The monthly equivalent uses the Desktop display rates and billing rules, including this calendar month's top-ups. Edit records in Desktop. The app refreshes after authenticated subscription-version changes, keeps failures distinct from an empty list, and clears records on Hub changes. No subscription write endpoint is exposed by iOS.
 
 ### Automatic Live Activity
 

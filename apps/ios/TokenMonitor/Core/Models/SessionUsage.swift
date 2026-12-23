@@ -108,7 +108,7 @@ nonisolated struct SessionUsage: Decodable, Sendable {
     }
 
     /// Latest recorded main-session model, independent of usage share and liveness.
-    static func modelSummary(latest: String?, entries: [BreakdownEntry]) -> String? {
+    static func modelSummary(latest: String?, entries: [BreakdownEntry], locale: Locale = .current) -> String? {
         if let latest, !latest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let others = entries.filter { $0.id != latest }.count
             return latest + (others > 0 ? " +\(others)" : "")
@@ -116,7 +116,7 @@ nonisolated struct SessionUsage: Decodable, Sendable {
         switch entries.count {
         case 0: return nil
         case 1: return entries[0].id
-        default: return String(localized: "\(entries.count) models")
+        default: return String(localized: "\(entries.count) models", locale: locale)
         }
     }
 
@@ -268,9 +268,7 @@ nonisolated struct SessionUsage: Decodable, Sendable {
     }
 
     var modelEntries: [BreakdownEntry] {
-        (models ?? [:]).filter { !$0.key.isEmpty && $0.value.isFinite && $0.value > 0 }
-            .map { BreakdownEntry(id: $0.key, value: $0.value, cost: 0) }
-            .sorted { $0.value == $1.value ? $0.id < $1.id : $0.value > $1.value }
+        BreakdownEntry.ranked(models ?? [:])
     }
 
     var cacheHitPercent: Double? {
