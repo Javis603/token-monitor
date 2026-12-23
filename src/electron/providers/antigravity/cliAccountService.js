@@ -6,8 +6,6 @@ const { accountKey } = require('../../../shared/providers/antigravity/oauth');
 const { hashKey } = require('../../../shared/hashKey');
 const { credentialError, createCliCredentialStore, parseCliCredential } = require('./cliCredentials');
 
-const MAX_ACCOUNTS = 21;
-
 /** @typedef {NonNullable<ReturnType<typeof parseCliCredential>>} CliCredential */
 /** @typedef {ReturnType<typeof createCliCredentialStore>} CliCredentialStore */
 /** @typedef {InstanceType<typeof import('../../../shared/credentialStore').CredentialStore>} CredentialStore */
@@ -67,7 +65,6 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
     const index = accounts.findIndex(account => account.email === credential.email);
     if (index >= 0) accounts[index] = credential;
     else accounts.push(credential);
-    if (accounts.length > MAX_ACCOUNTS) throw credentialError('cliAccountCapacity');
     writeAccounts(accounts);
   }
 
@@ -104,7 +101,7 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
       } catch (error) {
         const code = /** @type {NodeJS.ErrnoException} */ (error).code;
         const known = ['cliNoLogin', 'cliStoreUnavailable', 'cliLoginChanged', 'cliAccountMissing',
-          'cliAccountCapacity', 'credentialStorageUnavailable', 'cancelled'];
+          'credentialStorageUnavailable', 'cancelled'];
         return { ok: false, errorCode: code && known.includes(code) ? code : 'cliStoreUnavailable' };
       }
     });
@@ -140,8 +137,9 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
         const credential = await login(controller.signal);
         return await run(async () => {
           // An unreadable login may be an older one for this same account.
-          const live = await loginStore.read();
-          if (controller.signal.aborted) throw credentialError('cancelled');
+          const live = await loginStore.read().finally(() => {
+            if (controller.signal.aborted) throw credentialError('cancelled');
+          });
           const accounts = readAccounts();
           const current = parseCliCredential(live.contents);
           // Signing in again renews the active login too. Otherwise the next

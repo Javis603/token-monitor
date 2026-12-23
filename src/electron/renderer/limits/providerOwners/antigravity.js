@@ -52,7 +52,6 @@ async function cliAction(pending, action) {
       cliNoLogin: 'settings.antigravity.cliNoLogin',
       cliStoreUnavailable: 'settings.antigravity.cliStoreUnavailable',
       cliLoginChanged: 'settings.antigravity.cliLoginChanged',
-      cliAccountCapacity: 'settings.antigravity.cliAccountCapacity',
       credentialStorageUnavailable: 'settings.antigravity.credentialStorageUnavailable'
     }[result?.errorCode];
     cliError = t(errorKey || 'settings.slots.failed');
@@ -184,7 +183,6 @@ async function startAntigravityLogin() {
   if (!result?.ok && result?.errorCode !== 'cancelled') {
     const errorKeys = {
       cliMissing: 'settings.antigravity.cliMissing',
-      cliAccountCapacity: 'settings.antigravity.cliAccountCapacity',
       cliStoreUnavailable: 'settings.antigravity.cliStoreUnavailable',
       cliLoginChanged: 'settings.antigravity.cliLoginChanged',
       OAUTH_CLIENT_NOT_FOUND: 'settings.antigravity.oauthClientMissing',

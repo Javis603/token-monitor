@@ -248,6 +248,21 @@ test('does not save a sign-in while the active login cannot be read', async t =>
   assert.equal(fs.existsSync(credentialStore.filePath), false);
 });
 
+test('cancelling while the active login is being read reports cancelled even if the read fails', async t => {
+  let service;
+  const keyring = {
+    read: () => { service.cancelLogin(); throw credentialError('cliStoreUnavailable'); },
+    write: () => assert.fail('unexpected write')
+  };
+  const setup = fixture(t, {
+    env: {}, platform: 'darwin', keyring,
+    login: async () => parseCliCredential(JSON.stringify(login('alice@example.test')))
+  });
+  service = setup.service;
+  assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'cancelled' });
+  assert.equal(fs.existsSync(setup.credentialStore.filePath), false);
+});
+
 test('cancelling an isolated login rejects a duplicate and discards even a late success', async t => {
   let finish;
   const { service, credentialStore } = fixture(t, {
