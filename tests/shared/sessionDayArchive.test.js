@@ -156,7 +156,8 @@ test('watch ticks without past days leave the retained days alone', () => {
   assert.equal(watched.sessions['claude:s'].days[dayKey(1)].session.totalTokens, 30);
 });
 
-test('the SQLite store keeps the days and the transform publishes no past-day input', () => {
+test('the SQLite store keeps the days and the transform publishes no past-day input', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-session-days-'));
   try {
     const store = createSessionUsageArchiveStore({ databasePath: path.join(dir, 'archive.sqlite'), path: path.join(dir, 'archive.json') });

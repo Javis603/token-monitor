@@ -7365,6 +7365,8 @@ function homeLimitRows() {
         const product = mimoProductLabel(provider);
         if (product) return showProviderTitle ? `${providerTitle} · ${product}` : product;
       }
+      const soleTitle = limitWindowsView.soleAccountTitle(provider);
+      if (soleTitle) return showProviderTitle ? `${providerTitle} · ${soleTitle}` : soleTitle;
       return providerTitle;
     }
   });

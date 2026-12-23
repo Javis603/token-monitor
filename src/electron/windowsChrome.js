@@ -13,11 +13,14 @@
 //      window rounds fine on its own, but applying ROUND to it too is harmless.
 //   2. DWMWA_BORDER_COLOR = NONE — clear the 1px system border DWM draws around
 //      every frameless window; on a dark widget it reads as a pale hairline.
+//   3. DWMWA_TRANSITIONS_FORCEDISABLED — show the tray popover at full size
+//      on its first frame when using a standard host.
 //
 // macOS / Linux: every entry point no-ops. koffi and dwmapi.dll are loaded
 // lazily and guarded, so a missing binary or any DWM failure never breaks
 // window creation — this is purely cosmetic.
 
+const DWMWA_TRANSITIONS_FORCEDISABLED = 3;
 const DWMWA_WINDOW_CORNER_PREFERENCE = 33; // dwmapi.h, Windows 11 Build 22000+
 const DWMWCP_ROUND = 2; // round the corners natively (anti-aliased by the OS)
 const DWMWA_BORDER_COLOR = 34; // dwmapi.h, Windows 11 Build 22000+
@@ -55,13 +58,14 @@ function setUintAttribute(api, hwnd, attribute, value) {
 
 // The collapsed floating bubble can be dragged anywhere, so it keeps the same
 // anti-aliased DWM rounding as the expanded widget.
-function applyWindowsChrome(win, { round = false } = {}) {
+function applyWindowsChrome(win, { round = false, disableTransitions = false } = {}) {
   if (process.platform !== 'win32') return;
   if (!win || win.isDestroyed?.()) return;
   const api = loadDwm();
   if (!api) return;
   try {
     const hwnd = hwndOf(win);
+    if (disableTransitions) setUintAttribute(api, hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1);
     if (round) setUintAttribute(api, hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
     setUintAttribute(api, hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
   } catch {
