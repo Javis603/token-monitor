@@ -12977,7 +12977,11 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-figures b { color: var(--text); font-size: 0.78125rem; font-weight: 500; }
 .leaderboard-row.is-pending i { height: 9px; border-radius: 4px; background: rgba(var(--overlay-rgb), 0.06); }
 .leaderboard-row.is-pending i:nth-child(2) { width: 24px; height: 24px; border-radius: 50%; }
-.leaderboard-row.is-pending i:nth-child(3) { width: 60%; }
+.leaderboard-row.is-pending i:nth-child(3) { width: min(60%, 160px); }
+.leaderboard-row.is-pending i:nth-child(5) { justify-self: end; width: 42px; }
+.leaderboard-row.is-pending .leaderboard-rank { opacity: 0.55; }
+.leaderboard-panel .leaderboard-row.is-pending:hover { background: transparent; }
+.leaderboard-panel .leaderboard-row.is-open { grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) 12px; margin-inline: -8px; width: calc(100% + 16px); padding-inline: 8px; border-radius: 9px; background: rgba(var(--overlay-rgb), 0.075); }
 .leaderboard-more { height: 1px; }
 .leaderboard-empty { margin: 28px 0 12px; color: var(--muted); font-size: 0.75rem; line-height: 1.55; text-align: center; }
 .leaderboard-list .leaderboard-retry { display: block; margin: 0 auto; }
@@ -13026,8 +13030,8 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-marks.is-kept { color: var(--readable-muted); }
 .leaderboard-marks.is-kept li::before { width: 9px; height: 9px; margin: 4px 0 0 1px; border: 0; background: linear-gradient(currentColor 0 0) center / 100% 1.5px no-repeat, linear-gradient(currentColor 0 0) center / 1.5px 100% no-repeat; opacity: 0.75; }
 .leaderboard-panel .leaderboard-more { width: 100%; border-top: 1px solid var(--row-divider); text-align: left; }
-.leaderboard-more .cursor-disclosure-icon { transform: rotate(-90deg); }
-.leaderboard-more:hover .cursor-disclosure-icon { color: var(--text); }
+:is(.leaderboard-more, .leaderboard-row.is-open) .cursor-disclosure-icon { transform: rotate(-90deg); }
+:is(.leaderboard-more, .leaderboard-row.is-open):hover .cursor-disclosure-icon { color: var(--text); }
 .leaderboard-json { margin: 0; color: var(--readable-muted); font: 0.6875rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .leaderboard-json + .leaderboard-line { margin-bottom: 14px; font-size: 0.6875rem; }
 .leaderboard-section hr { width: 100%; height: 1px; margin: 6px 0; border: 0; background: var(--row-divider); }

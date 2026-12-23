@@ -3728,6 +3728,7 @@ body.flat .dash-drawer {
   padding-inline: 10px;
   border-radius: 0;
 }
+.dash-leaderboard .leaderboard-row:is(.is-open, .is-pending) { margin: 0; width: 100%; min-height: 52px; padding-inline: 10px; }
 .dash-leaderboard .leaderboard-row.is-head { min-height: 32px; border-bottom: 1px solid var(--row-divider); color: var(--muted); font-size: calc(11px * var(--ui-text-scale, 1)); }
 .dash-leaderboard .leaderboard-row.is-head:hover { background: transparent; }
 .dash-leaderboard .leaderboard-column { padding: 4px 0; color: inherit; font-size: inherit; text-align: right; }

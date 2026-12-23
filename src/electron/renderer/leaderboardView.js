@@ -295,7 +295,7 @@
         h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString(getLocale()) : '—'),
           status.phase === 'joining' ? button('leaderboard-join', t('leaderboard.waiting'), () => open('join'))
             : button('leaderboard-join', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.joinShort'), () => open('join'))),
-        message() || h('p', 'leaderboard-line', board?.rows ? t('leaderboard.total', { tokens: formatTokens(board.tokens), cost: formatCost(board.cost) }) : ' '));
+        message() || h('p', 'leaderboard-line', !board?.rows ? ' ' : board.people ? t('leaderboard.total', { tokens: formatTokens(board.tokens), cost: formatCost(board.cost) }) : t('leaderboard.empty')));
     }
 
     /** @param {any} board */
@@ -395,6 +395,21 @@
         }));
     }
 
+    /** The places of a list that is loading or has nobody yet. @param {boolean} offered whether first place is offered to a visitor */
+    function places(offered) {
+      return Array.from({ length: 9 }, (_, index) => {
+        const rank = h('span', `leaderboard-rank${index < 3 ? ` is-top-${index + 1}` : ''}`, String(index + 1));
+        if (offered && !index) {
+          return button('leaderboard-row is-open', t('leaderboard.joinTitle'), () => open('join'), rank,
+            h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'));
+        }
+        const row = h('div', 'leaderboard-row is-pending', rank, h('i'), h('i'), h('span'), h('i'));
+        row.style.opacity = String(1 - index / 10);
+        row.setAttribute('aria-hidden', 'true');
+        return row;
+      });
+    }
+
     function paintBoard() {
       headline();
       const board = boards.get(boardKey());
@@ -413,9 +428,10 @@
       const row = wide ? wideRow : boardRow;
       if (wide && board?.rows?.length) list.append(columnHeads());
       if (board?.rows?.length) list.append(...board.rows.map(row));
-      else if (board?.rows) list.append(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : scope === 'near' ? 'leaderboard.notRanked' : 'leaderboard.empty')));
+      else if (board?.rows && scope === 'all') list.append(...places(status.phase !== 'joined'));
+      else if (board?.rows) list.append(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : 'leaderboard.notRanked')));
       else if (boardError) list.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')), button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard({ force: true })));
-      else list.append(...Array.from({ length: 9 }, () => h('div', 'leaderboard-row is-pending', h('i'), h('i'), h('i'))));
+      else list.append(...places(false));
       els.panel.replaceChildren(h('div', 'leaderboard-tools', scopes, wide ? els.tabs : order), list);
       if (board?.rows?.length && !board.done && boardError) {
         // Watching again right after a failure would ask the service without pause.
