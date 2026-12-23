@@ -20,6 +20,7 @@
   const WIDE_HEATMAP_DAYS = 369;
   const RISE = { width: 200, height: 48 };
   const FOLLOWING_KEY = 'token-monitor:leaderboard-following';
+  const STATS = ['dashboard.stat.totalTokens', 'dashboard.stat.totalCost', 'trends.activeDays', 'trends.currentStreak', 'trends.longestStreak', 'trends.peakDay', 'dashboard.stat.favoriteModel', 'dashboard.stat.messages'];
 
   /**
    * @typedef {{ name: string, tokens: number, cost: number }} Share
@@ -292,10 +293,10 @@
       if (status.phase === 'joined') return ownHeadline(board);
       closeHeadline();
       els.headline.replaceChildren(label('DEVELOPERS'),
-        h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString(getLocale()) : '—'),
+        h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString(getLocale()) : boardError ? '—' : ghost('is-total')),
           status.phase === 'joining' ? button('leaderboard-join', t('leaderboard.waiting'), () => open('join'))
             : button('leaderboard-join', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.joinShort'), () => open('join'))),
-        message() || h('p', 'leaderboard-line', !board?.rows ? ' ' : board.people ? t('leaderboard.total', { tokens: formatTokens(board.tokens), cost: formatCost(board.cost) }) : t('leaderboard.empty')));
+        message() || h('p', 'leaderboard-line', !board?.rows ? '\u00a0' : board.people ? t('leaderboard.total', { tokens: formatTokens(board.tokens), cost: formatCost(board.cost) }) : t('leaderboard.empty')));
     }
 
     /** @param {any} board */
@@ -322,7 +323,7 @@
 
       const above = mine && nearRows().find((/** @type {any} */ row) => row.rank === mine.rank - 1);
       const value = /** @type {'tokens' | 'cost' | 'output'} */ (sort);
-      const gap = !mine ? (board?.rows ? t('leaderboard.notRanked') : ' ')
+      const gap = !mine ? (board?.rows ? t('leaderboard.notRanked') : '\u00a0')
         : above ? t('leaderboard.gap', { value: (sort === 'cost' ? formatCost : formatTokens)(above[value] - mine[value]), name: nameOf(above) }) : t('leaderboard.first');
       parts.foot.replaceChildren(message() || h('p', 'leaderboard-line', gap), mine ? h('span', '', figures(mine).join(' · ')) : '');
     }
@@ -395,17 +396,29 @@
         }));
     }
 
+    /** A bar where text or a figure will be. @param {string} [kind] @param {string} [width] */
+    function ghost(kind = '', width = '') {
+      const bar = h('i', `leaderboard-ghost ${kind}`);
+      bar.style.width = width;
+      return bar;
+    }
+
+    /** Share rows that are still on their way. */
+    const ghostBars = () => h('div', 'leaderboard-ghosts', ...['34%', '26%', '30%', '20%'].map(width => h('div', '', ghost('', width), ghost('', '42px'))));
+
     /** The places of a list that is loading or has nobody yet. @param {boolean} offered whether first place is offered to a visitor */
     function places(offered) {
       return Array.from({ length: 9 }, (_, index) => {
         const rank = h('span', `leaderboard-rank${index < 3 ? ` is-top-${index + 1}` : ''}`, String(index + 1));
+        const shape = `leaderboard-row${wide ? ' is-wide' : ''}`;
+        const lead = wide ? [rank, h('span')] : [rank];
         if (offered && !index) {
-          return button('leaderboard-row is-open', t('leaderboard.joinTitle'), () => open('join'), rank,
+          return button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead,
             h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'));
         }
-        const row = h('div', 'leaderboard-row is-pending', rank, h('i'), h('i'), h('span'), h('i'));
-        row.style.opacity = String(1 - index / 10);
+        const row = h('div', `${shape} is-pending`, ...lead, ghost('is-face'), ghost('', '60%'), ...(wide ? [ghost('', '80%'), ghost('', '100%'), ...SORTS.map(() => ghost('is-end'))] : [h('span'), ghost('is-end')]));
         row.setAttribute('aria-hidden', 'true');
+        row.style.opacity = String(1 - index / 10);
         return row;
       });
     }
@@ -426,7 +439,7 @@
       order.dataset.focus = 'sort';
       const list = h('div', 'leaderboard-list');
       const row = wide ? wideRow : boardRow;
-      if (wide && board?.rows?.length) list.append(columnHeads());
+      if (wide && (board?.rows ? board.rows.length || scope === 'all' : !boardError)) list.append(columnHeads());
       if (board?.rows?.length) list.append(...board.rows.map(row));
       else if (board?.rows && scope === 'all') list.append(...places(status.phase !== 'joined'));
       else if (board?.rows) list.append(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : 'leaderboard.notRanked')));
@@ -546,16 +559,22 @@
         content.push(h('p', 'leaderboard-line', t(gap >= 0 ? 'leaderboard.more' : 'leaderboard.less', { value: formatTokens(Math.abs(gap)) })));
       }
       if (failed) content.push(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
-      if (detail) {
+      else if (!detail) {
+        content.push(section(t('leaderboard.rankTrend'), '', ghost('is-chart')), section(t('leaderboard.halfYear'), '', heatmap(unread(), HEATMAP_DAYS)),
+          section(t('leaderboard.tools'), t('leaderboard.allTime'), ghostBars()), section(t('leaderboard.models'), t('leaderboard.allTime'), ghostBars()));
+      } else {
         const ranks = detail.trend[period === 'all' ? 'all' : 'month'].map((/** @type {any} */ entry) => entry[1]);
         if (ranks.length > 1) content.push(section(t('leaderboard.rankTrend'), t('leaderboard.best', { rank: Math.min(...ranks) }), rankChart(310, 46, ranks)));
         content.push(section(t('leaderboard.halfYear'), t('leaderboard.streak', { days: detail.streak.current }), heatmap(detail, HEATMAP_DAYS)));
         content.push(section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)])));
         content.push(section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [null, modelName(name), 'var(--muted)'])));
-      } else if (!failed) content.push(h('div', 'leaderboard-pending'));
+      }
       content.push(button('leaderboard-link leaderboard-github', 'GitHub', () => void api.leaderboard('openProfile', row.login), h('span', 'about-settings-github-mark'), `github.com/${row.login}`));
       els.panel.replaceChildren(...content);
     }
+
+    /** A person whose days are still on their way: the calendar is drawn empty. */
+    const unread = () => ({ days: [], today: new Date(now()).toISOString().slice(0, 10) });
 
     /** @param {any} detail @param {number} back @param {number} [cell] @param {number} [gap] */
     function heatmap(detail, back, cell = 9, gap = 3) {
@@ -602,13 +621,16 @@
       wide?.onPaint(tabs);
       if (focusKey) /** @type {HTMLElement | null} */ (body.querySelector(`[data-focus="${focusKey}"]`))?.focus({ preventScroll: true });
       if (failed) return body.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
-      if (!detail) return body.append(h('div', 'leaderboard-pending'));
+      const legend = h('span', 'dash-heat-legend', h('span', 'dash-heat-legend-label', t('home.less')), ...[0, 1, 2, 3, 4].map(level => h('span', `dash-heat-legend-swatch lvl-${level}`)), h('span', 'dash-heat-legend-label', t('home.more')));
+      const statCards = (/** @type {[string, string | Node][]} */ entries) => h('div', 'dash-cards', ...entries.map(([label, value]) => h('div', 'dash-card', h('span', 'dash-card-v', value), h('span', 'dash-card-k', t(label)))));
+      const calendar = (/** @type {any} */ days) => card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('dashboard.heatmap.title')), legend), heatmap(days, WIDE_HEATMAP_DAYS, Math.max(8, (body.clientWidth - 92) / 54 - 4), 4));
+      if (!detail) {
+        return body.append(statCards(STATS.map(label => [label, ghost('is-figure')])), calendar(unread()),
+          h('div', 'leaderboard-shares', ...['leaderboard.tools', 'leaderboard.models', 'dashboard.anatomy.title'].map(label => card('', section(t(label), t('leaderboard.allTime'), ghostBars())))));
+      }
 
       const { totals, streak, peak, activeDays } = detail;
-      const stats = [['dashboard.stat.totalTokens', formatTokens(totals.tokens)], ['dashboard.stat.totalCost', formatCost(totals.cost)], ['trends.activeDays', activeDays],
-        ['trends.currentStreak', streak.current], ['trends.longestStreak', streak.longest], ['trends.peakDay', formatTokens(peak.tokens)],
-        ['dashboard.stat.favoriteModel', modelName(detail.models[0]?.name || '—')], ['dashboard.stat.messages', formatTokens(totals.messages)]];
-      const legend = h('span', 'dash-heat-legend', h('span', 'dash-heat-legend-label', t('home.less')), ...[0, 1, 2, 3, 4].map(level => h('span', `dash-heat-legend-swatch lvl-${level}`)), h('span', 'dash-heat-legend-label', t('home.more')));
+      const stats = [formatTokens(totals.tokens), formatCost(totals.cost), activeDays, streak.current, streak.longest, formatTokens(peak.tokens), modelName(detail.models[0]?.name || '—'), formatTokens(totals.messages)];
       const parts = [['input', 'dashboard.anatomy.input'], ['cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'leaderboard.sort.output'], ['unclassified', 'dashboard.tooltip.unclassified']]
         .map(([key, label]) => ({ name: t(label), tokens: totals[key], cost: 0 })).filter(part => part.tokens > 0).sort((a, b) => b.tokens - a.tokens);
       const share = (/** @type {number} */ tokens) => new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(tokens / (totals.tokens || 1));
@@ -616,8 +638,7 @@
         const vendor = charts.modelVendorFor(name);
         return vendor && options.hasToolIcon(vendor) ? h('span', `row-icon row-icon-${vendor}`) : h('span');
       };
-      body.append(h('div', 'dash-cards', ...stats.map(([label, value]) => h('div', 'dash-card', h('span', 'dash-card-v', String(value)), h('span', 'dash-card-k', t(String(label)))))),
-        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('dashboard.heatmap.title')), legend), heatmap(detail, WIDE_HEATMAP_DAYS, Math.max(8, (body.clientWidth - 92) / 54 - 4), 4)),
+      body.append(statCards(STATS.map((label, index) => [label, String(stats[index])])), calendar(detail),
         h('div', 'leaderboard-shares',
           card('', section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)], 8))),
           card('', section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [modelIcon(name), modelName(name), 'var(--muted)'], 8))),
@@ -689,7 +710,8 @@
 
     /** The devices, with a switch for each one this computer only relays. @param {boolean} plain */
     function deviceRows(plain) {
-      return (devices || []).map(device => {
+      if (!devices) return failure ? [] : [h('div', 'leaderboard-option is-pending', h('span', '', ghost('', '96px'), ghost('', '132px')), ghost('', '42px'))];
+      return devices.map(device => {
         const text = h('span', '', device.name, h('small', '', plain && !choices.includePast
           ? `${t('trayComposer.period.today')} · ${formatTokens(device.today.tokens)}`
           : t('leaderboard.deviceDays', { days: device.days, tokens: formatTokens(device.tokens) })));
@@ -755,9 +777,9 @@
       join.disabled = busy;
       els.panel.replaceChildren(head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
         h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', t(choices.includePast ? 'leaderboard.allTime' : 'trayComposer.period.today'))),
-          h('span', 'leaderboard-figures', h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—'))),
+          h('span', 'leaderboard-figures', ...(devices || failure ? [h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—')] : [ghost('is-end'), ghost('is-end')]))),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
-        ...(devices && devices.length > 1 ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : []),
+        ...(devices ? devices.length : !failure) ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : [],
         toggle('includePast', choices.includePast, checked => { choices.includePast = checked; paint(); }), join);
     }
 

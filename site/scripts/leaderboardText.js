@@ -14,7 +14,7 @@ export const TEXT = {
     lede: "{people} 位開發者，一共用了 {tokens} Token，預估成本 {cost}",
     description: "Token Monitor 用戶的 AI 編程 Token 用量和成本公開排名。",
     developers: "開發者", people: "使用人數", users: "{count} 人使用", mix: "工具比例", share: "分享", save: "儲存圖片", copy: "複製連結", copied: "已複製", close: "關閉",
-    search: "找人", noMatch: "找不到這個名字。", me: "這是我", notMe: "不是我", invite: "想上榜？在 App 的「排行榜」加入。", get: "下載 App",
+    search: "找人", noMatch: "找不到這個名字。", me: "這是我", notMe: "不是我", invite: "想上榜？在 App 的「排行」加入。", get: "下載 App",
     privacy: "隱私權說明", daily: "最近 30 天", note: "名次每 5 分鐘更新。用量來自各人自己的電腦，成本按公開標價計算。", live: "正在使用", notFound: "這個人不在排行榜上。", hitRate: "快取命中率"
   },
   "zh-CN": {
@@ -22,7 +22,7 @@ export const TEXT = {
     lede: "{people} 位开发者，一共用了 {tokens} Token，预估成本 {cost}",
     description: "Token Monitor 用户的 AI 编程 Token 用量和成本公开排名。",
     developers: "开发者", people: "使用人数", users: "{count} 人使用", mix: "工具比例", share: "分享", save: "保存图片", copy: "复制链接", copied: "已复制", close: "关闭",
-    search: "找人", noMatch: "找不到这个名字。", me: "这是我", notMe: "不是我", invite: "想上榜？在 App 的“排行榜”加入。", get: "下载 App",
+    search: "找人", noMatch: "找不到这个名字。", me: "这是我", notMe: "不是我", invite: "想上榜？在 App 的“排行”加入。", get: "下载 App",
     privacy: "隐私说明", daily: "最近 30 天", note: "名次每 5 分钟更新。用量来自各人自己的电脑，成本按公开标价计算。", live: "正在使用", notFound: "这个人不在排行榜上。", hitRate: "缓存命中率"
   },
   ko: {
@@ -30,7 +30,7 @@ export const TEXT = {
     lede: "개발자 {people}명이 {tokens} 토큰을 사용했습니다. 예상 비용은 {cost}입니다.",
     description: "Token Monitor 사용자의 AI 코딩 토큰 사용량과 비용 공개 순위입니다.",
     developers: "개발자", people: "사용자 수", users: "{count}명 사용", mix: "도구 비율", share: "공유", save: "이미지 저장", copy: "링크 복사", copied: "복사됨", close: "닫기",
-    search: "사람 찾기", noMatch: "해당 이름이 없습니다.", me: "나예요", notMe: "내가 아님", invite: "순위에 오르고 싶으신가요? 앱의 순위표에서 참여하세요.", get: "앱 받기",
+    search: "사람 찾기", noMatch: "해당 이름이 없습니다.", me: "나예요", notMe: "내가 아님", invite: "순위에 오르고 싶으신가요? 앱의 ‘순위’에서 참여하세요.", get: "앱 받기",
     privacy: "개인정보", daily: "최근 30일", note: "순위는 5분마다 갱신됩니다. 사용량은 각자의 컴퓨터에서 오며 비용은 공개 정가로 계산합니다.", live: "사용 중", notFound: "순위표에 없는 사람입니다.", hitRate: "캐시 적중률"
   },
   ja: {

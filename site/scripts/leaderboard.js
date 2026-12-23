@@ -258,6 +258,17 @@ function mixRow(row, index, most) {
     h("span", { class: "lb-mix is-share" }, h("i", { style: { width: `${row.people / most * 100}%` } })), figure(row, "tokens"), figure(row, "cost"));
 }
 
+const ghost = (kind = "", width = null) => h("i", { class: `lb-ghost ${kind}`, style: width ? { width } : {} });
+
+/** The places of a list that is loading or has nobody yet. */
+function ghostRows() {
+  const isPeople = state.view === "people";
+  return Array.from({ length: 12 }, (_, index) => h("div", { class: `lb-row is-pending${isPeople ? "" : " is-mix"}`, "aria-hidden": "true", style: { opacity: 1 - index / 13 } },
+    h("span", { class: `lb-rank${index < 3 ? ` is-top-${index + 1}` : ""}` }, String(index + 1)), isPeople ? move(0) : null,
+    h("span", { class: "lb-who" }, ghost("is-face"), ghost("", "46%")), isPeople ? h("span", { class: "lb-trend" }, ghost()) : null, h("span", { class: "lb-mix" }, ghost()),
+    ...(isPeople ? SORTS : ["tokens", "cost"]).map(id => h("span", { class: figureClass(id) }, ghost("is-end")))));
+}
+
 const unavailable = (retry) => h("div", { class: "lb-empty" }, h("p", {}, app("leaderboard.errorUnavailable")), button("lb-button", app("leaderboard.retry"), retry));
 
 let moreObserver;
@@ -271,12 +282,12 @@ function paintRows() {
   moreObserver?.disconnect();
   ownObserver?.disconnect();
   paintHead();
-  if (state.view === "people" && state.scope === "all" && list?.rows) byId("lbLede").textContent = say("lede", { people: count(list.people), tokens: tokens(list.tokens), cost: cost(list.cost) });
+  if (state.view === "people" && state.scope === "all" && list?.rows) byId("lbLede").textContent = list.people ? say("lede", { people: count(list.people), tokens: tokens(list.tokens), cost: cost(list.cost) }) : app("leaderboard.empty");
   const signature = `${listKey()}|${locale()}|${me()}`;
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
   if (!list?.rows) {
     if (list?.failed) holder.replaceChildren(unavailable(() => void loadList()));
-    else if (!holder.childElementCount) holder.replaceChildren(...Array.from({ length: 12 }, () => h("div", { class: "lb-row is-pending" }, h("i"), h("i"), h("i"))));
+    else if (!holder.childElementCount) holder.replaceChildren(...ghostRows());
     painted = { key: "", rows: 0, at: 0 };
   } else {
     const appending = painted.key === signature && painted.at === list.at;
@@ -285,14 +296,15 @@ function paintRows() {
     if (!appending) holder.replaceChildren();
     holder.querySelector(".lb-empty")?.remove();
     holder.append(...fresh);
-    if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
+    if (!list.rows.length && state.view === "people" && state.scope === "all") holder.replaceChildren(...ghostRows());
+    else if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
     painted = { key: signature, rows: list.rows.length, at: list.at };
     // Watching again right after a failure would ask the service without pause.
     if (list.failed && !list.done) holder.append(unavailable(() => void loadList({ more: true })));
     else if (!list.done) {
       // One callback can carry both "out of view" and "in view".
       moreObserver = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadList({ more: true }); }, { rootMargin: "1200px" });
-      if (holder.lastElementChild) moreObserver.observe(holder.lastElementChild);
+      if (list.rows.length) moreObserver.observe(holder.lastElementChild);
     }
   }
   paintPin();
@@ -391,6 +403,25 @@ function shareRow(mark, name, value, note, width, color) {
 
 const section = (heading, note, ...content) => h("section", {}, h("h3", {}, heading, h("small", {}, note)), ...content);
 
+const STATS = ["dashboard.stat.totalTokens", "dashboard.stat.totalCost", "trends.activeDays", "trends.currentStreak", "trends.longestStreak", "trends.peakDay", "dashboard.stat.favoriteModel", "dashboard.stat.messages"];
+const statList = (values) => h("dl", { class: "lb-stats" }, STATS.map((label, index) => h("div", {}, h("dd", {}, values[index]), h("dt", {}, app(label)))));
+
+/** The panel while its numbers are on the way: the same parts in the same places. */
+function pendingPerson() {
+  const row = [...lists.values()].flatMap(list => list.rows || []).find(other => other.login && sameLogin(other.login, state.user));
+  const face = row ? avatar(row, 76) : ghost("is-face");
+  if (row) face.dataset.of = row.id;
+  const canvas = h("div", { class: "lb-heat" });
+  canvas.innerHTML = charts.heatmapSvg(heatmap({ days: [], today: new Date().toISOString().slice(0, 10) }, 16, 4), { radius: 3.5, monthLabel });
+  const shares = () => Array.from({ length: 4 }, () => h("div", { class: "lb-share-row" }, null, ghost("", "60%"), h("b", {}, ghost("", "38px")), h("small", {}, ghost("is-end")), h("u")));
+  return [h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, row ? nameOf(row) : state.user), h("a", { href: `https://github.com/${state.user}`, rel: "noopener" }, `github.com/${state.user}`)), h("div", { class: "lb-actions" }, ghost("is-action"))),
+    h("div", { class: "lb-standing" }, h("div", {}, h("span", {}, title()), h("strong", {}, ghost("is-figure"))), SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, ghost("is-figure")))), h("div", { class: "lb-periods", "data-group": "person-period" })),
+    h("div", { class: "lb-pair" }, section(app("leaderboard.rankTrend"), "", ghost("is-chart")), section(say("daily"), "", ghost("is-chart"))),
+    statList(STATS.map(() => ghost("is-figure"))),
+    h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title")), canvas),
+    h("div", { class: "lb-shares" }, ["leaderboard.tools", "leaderboard.models", "dashboard.anatomy.title"].map(label => section(app(label), "", shares())))];
+}
+
 function paintPerson() {
   const holder = byId("lbPerson").firstElementChild;
   const { detail, missing, failed } = people.get(state.user.toLowerCase()) || {};
@@ -398,7 +429,14 @@ function paintPerson() {
   if (!detail) {
     document.title = `@${state.user} · Token Monitor`;
     const text = missing ? say("notFound") : app("leaderboard.errorUnavailable");
-    holder.replaceChildren(close, failed ? h("div", { class: "lb-empty" }, h("p", {}, text), missing ? null : button("lb-button", app("leaderboard.retry"), () => void loadPerson(state.user))) : h("div", { class: "lb-pending" }));
+    if (!failed) {
+      const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.id : "";
+      put(holder, close, pendingPerson());
+      periodChoices("person-period");
+      if (focused) holder.querySelector(`[data-id="${focused}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    holder.replaceChildren(close, h("div", { class: "lb-empty" }, h("p", {}, text), missing ? null : button("lb-button", app("leaderboard.retry"), () => void loadPerson(state.user))));
     return;
   }
   const { totals, periods, streak, peak, activeDays, login } = detail;
@@ -427,8 +465,7 @@ function paintPerson() {
     }, { "data-focus": "me" }),
     button("lb-button is-primary", say("share"), () => void openShare(detail), { "data-focus": "share" }));
 
-  const stats = [["dashboard.stat.totalTokens", tokens(totals.tokens)], ["dashboard.stat.totalCost", cost(totals.cost)], ["trends.activeDays", count(activeDays)], ["trends.currentStreak", count(streak.current)],
-    ["trends.longestStreak", count(streak.longest)], ["trends.peakDay", tokens(peak.tokens)], ["dashboard.stat.favoriteModel", modelName(detail.models[0]?.name || "—")], ["dashboard.stat.messages", tokens(totals.messages)]];
+  const stats = [tokens(totals.tokens), cost(totals.cost), count(activeDays), count(streak.current), count(streak.longest), tokens(peak.tokens), modelName(detail.models[0]?.name || "—"), tokens(totals.messages)];
   const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
   const parts = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.sort.output"], ["unclassified", "dashboard.tooltip.unclassified"]].filter(([key]) => totals[key] > 0);
   const largest = (rows) => rows[0]?.tokens || 1;
@@ -455,7 +492,7 @@ function paintPerson() {
       h("div", { class: "lb-periods", "data-group": "person-period" })),
     difference ? h("p", { class: "lb-gap" }, app(difference > 0 ? "leaderboard.more" : "leaderboard.less", { value: tokens(Math.abs(difference)) })) : null,
     h("div", { class: "lb-pair" }, section(app("leaderboard.rankTrend"), ranks.length > 1 ? app("leaderboard.best", { rank: Math.min(...ranks) }) : "", trend), section(say("daily"), "", dailyBars(detail))),
-    h("dl", { class: "lb-stats" }, stats.map(([label, value]) => h("div", {}, h("dd", {}, value), h("dt", {}, app(label))))),
+    statList(stats),
     h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title"), metric), canvas, legend),
     h("div", { class: "lb-shares" },
       section(app("leaderboard.tools"), app("leaderboard.allTime"), detail.tools.slice(0, 8).map(row => shareRow(icon(row.name), catalog.CLIENT_LABELS[row.name] || row.name, tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),

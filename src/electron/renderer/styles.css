@@ -12975,10 +12975,15 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-trend circle { fill: currentColor; }
 .leaderboard-figures { display: grid; color: var(--muted); font-size: 0.71875rem; font-variant-numeric: tabular-nums; line-height: 1.4; text-align: right; white-space: nowrap; }
 .leaderboard-figures b { color: var(--text); font-size: 0.78125rem; font-weight: 500; }
-.leaderboard-row.is-pending i { height: 9px; border-radius: 4px; background: rgba(var(--overlay-rgb), 0.06); }
-.leaderboard-row.is-pending i:nth-child(2) { width: 24px; height: 24px; border-radius: 50%; }
-.leaderboard-row.is-pending i:nth-child(3) { width: min(60%, 160px); }
-.leaderboard-row.is-pending i:nth-child(5) { justify-self: end; width: 42px; }
+.leaderboard-ghost { display: block; max-width: 160px; height: 9px; border-radius: 4px; background: rgba(var(--overlay-rgb), 0.06); }
+.leaderboard-ghost.is-face { width: 24px; height: 24px; border-radius: 50%; }
+.leaderboard-ghost.is-end { justify-self: end; width: 42px; }
+.leaderboard-ghost.is-figure { width: 52px; height: 1em; }
+.leaderboard-ghost.is-chart { max-width: none; height: auto; aspect-ratio: 310 / 46; border-radius: 8px; }
+.leaderboard-ghost.is-total { width: 72px; height: 0.72em; margin-block: 0.14em; border-radius: 8px; }
+.leaderboard-ghosts > div { display: flex; align-items: center; justify-content: space-between; height: 24px; }
+.leaderboard-option.is-pending > span { display: grid; gap: 7px; padding: 4px 0; }
+.is-sample .leaderboard-ghost + .leaderboard-ghost { margin-top: 7px; }
 .leaderboard-row.is-pending .leaderboard-rank { opacity: 0.55; }
 .leaderboard-panel .leaderboard-row.is-pending:hover { background: transparent; }
 .leaderboard-panel .leaderboard-row.is-open { grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) 12px; margin-inline: -8px; width: calc(100% + 16px); padding-inline: 8px; border-radius: 9px; background: rgba(var(--overlay-rgb), 0.075); }
@@ -13011,7 +13016,6 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-sent-row .row-icon { width: 13px; height: 13px; }
 .leaderboard-bar u { height: 5px; overflow: hidden; border-radius: 3px; background: rgba(var(--overlay-rgb), 0.08); }
 .leaderboard-bar u i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
-.leaderboard-pending { height: 210px; margin-top: 16px; border-radius: 10px; background: rgba(var(--overlay-rgb), 0.04); }
 .leaderboard-panel .leaderboard-github { display: inline-flex; align-self: flex-start; align-items: center; gap: 7px; margin: 14px 0 6px; }
 .leaderboard-option { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-top: 1px solid var(--row-divider); color: var(--text); font-size: 0.75rem; }
 .leaderboard-option > span { min-width: 0; overflow-wrap: anywhere; }

@@ -3728,7 +3728,8 @@ body.flat .dash-drawer {
   padding-inline: 10px;
   border-radius: 0;
 }
-.dash-leaderboard .leaderboard-row:is(.is-open, .is-pending) { margin: 0; width: 100%; min-height: 52px; padding-inline: 10px; }
+.dash-leaderboard .leaderboard-row.is-open { margin: 0; width: 100%; border-radius: 10px; }
+.dash-leaderboard .leaderboard-row.is-open > .cursor-disclosure-icon { grid-column: -2; justify-self: end; }
 .dash-leaderboard .leaderboard-row.is-head { min-height: 32px; border-bottom: 1px solid var(--row-divider); color: var(--muted); font-size: calc(11px * var(--ui-text-scale, 1)); }
 .dash-leaderboard .leaderboard-row.is-head:hover { background: transparent; }
 .dash-leaderboard .leaderboard-column { padding: 4px 0; color: inherit; font-size: inherit; text-align: right; }
@@ -3737,7 +3738,7 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-row.is-wide.is-me { position: sticky; z-index: 1; bottom: 14px; margin: 0; width: 100%; border-radius: 10px; background: rgba(var(--overlay-rgb), 0.085); }
 /* Solid while rows pass beneath: the window is transparent, so a blur leaves their text readable. */
 .dash-leaderboard .leaderboard-row.is-wide.is-me.is-stuck { background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
-.dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
+.dash-leaderboard .is-wide :is(.leaderboard-avatar, .leaderboard-ghost.is-face) { width: 32px; height: 32px; }
 .dash-leaderboard .leaderboard-row .leaderboard-move { font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
 .dash-leaderboard .leaderboard-row .leaderboard-who { font-size: 0.6875rem; line-height: 1.4; }
 .dash-leaderboard .leaderboard-row .leaderboard-who b { font-size: 0.8125rem; }
