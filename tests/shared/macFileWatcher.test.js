@@ -225,6 +225,73 @@ test('a removed directory releases links below it whose target is missing', macO
   assert.equal(watcher.trees.size, 1);
 });
 
+for (const change of ['retargeted', 'recreated']) {
+  test(`a ${change} link releases the links its old target contained`, macOnly, async (t) => {
+    const root = tempDir(t);
+    const outside = tempDir(t);
+    const link = path.join(root, 'link');
+    const [one, two, deep] = ['one', 'two', 'deep'].map((name) => path.join(outside, name));
+    for (const dir of [one, two, deep]) fs.mkdirSync(dir);
+    fs.symlinkSync(deep, path.join(one, 'nested'));
+    fs.symlinkSync(one, link);
+    const { watcher, saw } = await live(t, () => fileWatcher.watch(root, watcherOptions(false)),
+      [root, link, path.join(link, 'nested')]);
+    assert.equal(watcher.trees.size, 3);
+    fs.writeFileSync(path.join(two, 'b.jsonl'), 'x');
+    if (change === 'retargeted') {
+      fs.unlinkSync(link);
+      fs.symlinkSync(two, link);
+    } else {
+      fs.rmSync(one, { recursive: true });
+      await saw('unlinkDir', link);
+      fs.renameSync(two, one);
+    }
+    await saw('add', path.join(link, 'b.jsonl'));
+    assert.deepEqual([...watcher.trees.keys()], [root, link]);
+  });
+}
+
+for (const isRoot of [false, true]) {
+  test(`a linked ${isRoot ? 'root' : 'directory'} retargeted to a missing directory finds it later`, macOnly, async (t) => {
+    const root = tempDir(t);
+    const outside = tempDir(t);
+    const link = path.join(root, 'link');
+    const old = path.join(outside, 'old');
+    const retarget = (/** @type {string} */ name) => {
+      fs.unlinkSync(link);
+      fs.symlinkSync(path.join(outside, name), link);
+    };
+    fs.mkdirSync(old);
+    fs.symlinkSync(old, link);
+    const { watcher, events, saw } = await live(t,
+      () => fileWatcher.watch(isRoot ? [root, link] : root, watcherOptions(false)), [root, link]);
+    retarget('later');
+    await saw('unlinkDir', link);
+    assert.deepEqual([...watcher.trees.keys()], [root], 'the old target is released');
+    // Still missing after a retry, then retargeted to another missing directory.
+    await delay(1200);
+    retarget('latest');
+    await delay(1200);
+    fs.mkdirSync(path.join(outside, 'latest'));
+    fs.writeFileSync(path.join(outside, 'latest', 'a.jsonl'), 'x');
+    await saw('add', path.join(link, 'a.jsonl'));
+    assert.deepEqual([...watcher.trees.keys()], [root, link]);
+    assert.equal(watcher.missing.size, 0);
+
+    // Waiting ends with the link itself, or with the watcher.
+    events.length = 0;
+    retarget('later');
+    await saw('unlinkDir', link);
+    assert.equal(watcher.missing.size, 1);
+    if (!isRoot) {
+      fs.unlinkSync(link);
+      await until(() => watcher.missing.size === 0, 'the end of the wait');
+    }
+    await watcher.close();
+    assert.equal(watcher.missing.size, 0);
+  });
+}
+
 test('a directory replaced by an excluded link is dropped', macOnly, async (t) => {
   const root = tempDir(t);
   const outside = tempDir(t);
