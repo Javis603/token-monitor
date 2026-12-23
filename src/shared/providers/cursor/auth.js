@@ -123,7 +123,7 @@ function userIdFromAccessToken(token) {
  */
 function cursorSessionClaims(token) {
   if (typeof token !== 'string') return null;
-  const accessToken = token.replace('%3A%3A', '::').split('::').pop() || '';
+  const accessToken = token.split(/::|%3A%3A/i).pop() || '';
   const userId = userIdFromAccessToken(accessToken);
   if (!userId) return null;
   const payload = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString('utf8'));
