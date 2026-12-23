@@ -44,7 +44,10 @@ test('browser sign-in waits for approval with a matching PKCE verifier', async (
   assert.equal(opened.origin + opened.pathname, 'https://cursor.com/loginDeepControl');
 });
 
-test('browser sign-in reports fixed codes without exposing the poll URL', async () => {
+test('browser sign-in reports fixed codes without exposing the poll URL', async t => {
+  // Deadline timers are unref'd, and a browser launch that never settles leaves nothing else to wait on.
+  const keepAlive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(keepAlive));
   const pending = fetchWith(() => reply(404));
   const open = () => {};
   const cancelled = new AbortController();
