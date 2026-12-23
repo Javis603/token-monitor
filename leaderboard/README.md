@@ -82,4 +82,4 @@ An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `
 - **Unchanged uploads write nothing.** The free D1 plan allows 100,000 written rows a day. `chooseInterval()` stretches the upload interval as that limit gets close.
 - **Leaving edits closed boards too.** They store account ids. A maintainer-hidden account leaves only its numeric id, so it cannot rejoin to reset the decision.
 
-The Workers free plan allows 10 ms of CPU per request. A year of history from two devices takes about 15–25 ms, so clients must send history in pieces of 60 days or fewer, split at month boundaries and at least 60 seconds apart, unless the service runs on the paid plan.
+The Workers free plan allows 10 ms of CPU per request. A year of history from two devices takes about 30 ms, so the App sends a long history in whole months of about 120 device days at a time (about 5 ms), at least 60 seconds apart (`MAX_DAYS_PER_UPLOAD`).
