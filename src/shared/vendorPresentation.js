@@ -116,10 +116,10 @@
     { id: 'sub2api' }
   ].map((entry) => Object.freeze(entry)));
 
-  // A client can use different artwork and ink from the model vendor sharing
-  // its accounting id. These defaults do not rename either identity.
+  // A client can use different artwork from the model vendor sharing its
+  // accounting id. The colour stays shared, and neither identity is renamed.
   const CLIENT_PRESENTATION = Object.freeze({
-    gemini: Object.freeze({ icon: 'gemini-cli', color: '#1E1E2E', fullColor: true, widgetInk: true })
+    gemini: Object.freeze({ icon: 'gemini-cli' })
   });
 
   // What an id with no entry, or an unrecognised model, is painted with.
@@ -212,11 +212,7 @@
       const client = CLIENT_PRESENTATION[entry.id];
       if (client) {
         style.modelIcon = iconFile(entry);
-        style.modelColor = entry.widgetColor || entry.color;
         style.icon = client.icon;
-        if (client.widgetInk) { style.ink = true; delete style.color; }
-        else style.color = client.color;
-        if (client.fullColor) style.fullColor = true;
       }
       if (Object.keys(style).length) palette[entry.id] = style;
     }

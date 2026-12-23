@@ -300,7 +300,7 @@ struct BreakdownRow: View {
                     .foregroundStyle(.tertiary)
                     .frame(width: 30, alignment: .trailing)
             }
-            PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID, model: row.isModel))
+            PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID))
         }
     }
 }
@@ -336,7 +336,7 @@ struct DashboardBreakdownModule: View {
                                         .monospacedDigit()
                                         .foregroundStyle(.secondary)
                                 }
-                                PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID, model: row.isModel))
+                                PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID))
                             }
                         }
                     }
@@ -676,8 +676,8 @@ enum WidgetVendorIdentity {
 }
 
 extension WidgetVendorPalette {
-    func color(for vendorID: String, model: Bool = false) -> Color {
-        switch ink(for: vendorID, model: model) {
+    func color(for vendorID: String) -> Color {
+        switch ink(for: vendorID) {
         case .adaptive: Color.primary.opacity(0.86)
         case .hex(let hex): Color(widgetHex: hex)
         }
@@ -743,7 +743,7 @@ struct WidgetVendorMark: View {
         source = source.replacingOccurrences(of: "currentColor", with: "#000000", options: .caseInsensitive)
 
         guard let normalizedData = source.data(using: .utf8), let image = NSImage(data: normalizedData) else { return nil }
-        image.isTemplate = isModel || vendorPalette.styles[vendorID]?.fullColor != true
+        image.isTemplate = true
         return image
     }
 }

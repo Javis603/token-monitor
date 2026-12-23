@@ -76,11 +76,13 @@ test('the widget palette omits entries that restate the defaults', () => {
   assert.deepEqual(palette.hermes, { color: '#d4af37', icon: 'hermes-agent' });
 });
 
-test('each mark has one rule plus model and ink overrides for distinct client artwork', () => {
+test('each mark is a mask, with a model override for distinct client artwork', () => {
   const rules = rowIconMaskRules('../../../assets/icons/').split('\n');
-  assert.equal(rules.length, MARK_IDS.length + 2 * Object.values(CLIENT_PRESENTATION).filter(style => style.fullColor).length);
-  // Monochrome lists paint Gemini CLI's own artwork in the text colour.
-  assert.ok(rules.includes('.row-icon-gemini.ink-icon { background: currentColor; -webkit-mask-image: url("../../../assets/icons/gemini-cli.svg"); mask-image: url("../../../assets/icons/gemini-cli.svg"); }'));
+  assert.equal(rules.length, MARK_IDS.length + Object.keys(CLIENT_PRESENTATION).length);
+  // Lists paint every mark in the text colour, Gemini CLI's gradient artwork included.
+  assert.ok(rules.includes('.row-icon-gemini { -webkit-mask-image: url("../../../assets/icons/gemini-cli.svg"); mask-image: url("../../../assets/icons/gemini-cli.svg"); }'));
+  assert.ok(rules.includes('.row-icon-gemini.model-icon { -webkit-mask-image: url("../../../assets/icons/gemini.svg"); mask-image: url("../../../assets/icons/gemini.svg"); }'));
+  assert.ok(rules.every((rule) => !rule.includes('background')));
   assert.ok(rules.includes('.row-icon-grok { -webkit-mask-image: url("../../../assets/icons/xai.svg"); mask-image: url("../../../assets/icons/xai.svg"); }'));
 });
 
@@ -91,7 +93,7 @@ test('a mask url survives an install path with parentheses', () => {
   // invalid CSS and every vendor mark degrades to a solid currentColor square.
   const base = 'file:///C:/Program%20Files%20(x86)/Token%20Monitor/resources/app.asar/assets/icons/';
   const rules = rowIconMaskRules(base).split('\n');
-  assert.equal(rules.length, MARK_IDS.length + 2 * Object.values(CLIENT_PRESENTATION).filter(style => style.fullColor).length);
+  assert.equal(rules.length, MARK_IDS.length + Object.keys(CLIENT_PRESENTATION).length);
   assert.ok(
     rules.includes(`.row-icon-grok { -webkit-mask-image: url("${base}xai.svg"); mask-image: url("${base}xai.svg"); }`)
   );
@@ -146,21 +148,21 @@ test('ERNIE models use the Wenxin mark and brand colour', () => {
 });
 
 
-test('Gemini CLI overrides leave model branding, identity and stored vendor colours independent', () => {
+test('Gemini CLI keeps its own artwork and shares the Gemini vendor colour', () => {
   const charts = require('../../src/electron/renderer/usageCharts');
   const clients = charts.clientColors;
   const models = charts.modelColors;
   const original = { ...models };
   try {
     assert.equal(charts.modelVendorFor('gemini-3.1-pro-preview'), 'gemini');
-    assert.equal(clients.gemini, '#1E1E2E');
+    assert.equal(clients.gemini, '#4285f4');
     assert.equal(charts.modelColor('gemini-3.1-pro-preview'), '#4285f4');
     assert.equal(VENDOR_LABELS.gemini, 'Gemini');
     assert.equal(trayIconFile('gemini'), 'gemini-cli');
     assert.equal(VENDOR_IDS.includes('gemini-cli'), false);
     charts.applyVendorColors({ ...original, gemini: '#123456', codex: '#654321' });
     assert.equal(charts.modelColor('gemini-3.1-pro-preview'), '#123456');
-    assert.equal(clients.gemini, '#1E1E2E');
+    assert.equal(clients.gemini, '#123456');
     assert.equal(clients.codex, '#654321');
     assert.equal(charts.modelColor('gpt-5'), '#654321');
     assert.equal(charts.clientColors, clients, 'existing client readers retain the same map');
@@ -168,11 +170,7 @@ test('Gemini CLI overrides leave model branding, identity and stored vendor colo
   } finally {
     charts.applyVendorColors(original);
   }
-  const rules = rowIconMaskRules('../../../assets/icons/');
-  assert.ok(rules.includes('.row-icon-gemini { -webkit-mask-image: none;'));
-  assert.ok(rules.includes('background: url("../../../assets/icons/gemini-cli.svg")'));
-  assert.ok(rules.includes('.row-icon-gemini.model-icon { background: currentColor;'));
   assert.deepEqual(widgetVendorPalette().gemini, {
-    icon: 'gemini-cli', ink: true, fullColor: true, modelIcon: 'gemini', modelColor: '#4285f4'
+    color: '#4285f4', icon: 'gemini-cli', modelIcon: 'gemini'
   });
 });

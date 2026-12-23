@@ -106,6 +106,6 @@ test('settings limit list leads plugin rows with their manifest mark, not an ini
  const bare=c.settingsListIcon('plugin:bare:plan','Bare',new Set(['codex']),'limit-icon');
  assert.equal(bare.className,'settings-list-icon settings-list-icon-fallback');
  assert.equal(bare.textContent,'B');
- assert.equal(c.settingsListIcon('codex','Codex',new Set(['codex']),'limit-icon').className,'settings-list-icon ink-icon row-icon-codex limit-icon');
+ assert.equal(c.settingsListIcon('codex','Codex',new Set(['codex']),'limit-icon').className,'settings-list-icon row-icon-codex limit-icon');
  assert.equal(marks.length,1);
 });

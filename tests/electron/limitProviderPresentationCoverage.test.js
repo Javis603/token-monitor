@@ -172,12 +172,11 @@ test('sharing one mask table keeps Grok the mark that differs between the two', 
 
 test('Gemini limits show the Gemini app mark while Gemini CLI rows keep their artwork', () => {
   // The limits provider reads Gemini app quotas, not Gemini CLI's. Its mark must
-  // override the full-colour client artwork the shared .row-icon-gemini paints.
+  // override the client artwork the shared .row-icon-gemini masks with.
   const styles = rendererStyles();
   const override = styles.match(/\.limit-icon\.row-icon-gemini(?=\s*[,{])[^{}]*\{([^}]*)\}/);
   assert.ok(override, 'the Limits list needs a .limit-icon.row-icon-gemini override');
   assert.match(override[1], /mask-image:\s*url\([^)]*icons\/gemini\.svg/, 'the Limits mark should be the Gemini mark');
-  assert.match(override[1], /background:\s*currentColor/, 'the mask must paint, not show the client background image');
   const shared = styles.match(/^\.row-icon-gemini(?=\s*[,{])[^{}]*\{([^}]*)\}/m);
   assert.ok(shared, 'the vendor table needs a .row-icon-gemini rule');
   assert.match(shared[1], /icons\/gemini-cli\.svg/, 'tracked-client rows should keep the Gemini CLI artwork');
