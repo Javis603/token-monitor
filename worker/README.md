@@ -65,8 +65,8 @@ above always works: same code, without CF's flaky import step.
 npm run dev   # cf dev — local Worker with a real Durable Object
 ```
 
-Endpoints work the same as in production. Use a separate dev secret with
-`wrangler secret put TOKEN_MONITOR_SECRET --env dev` if needed.
+Endpoints work the same as in production. Put a local dev secret in
+`.dev.vars` (copy `.dev.vars.example`).
 
 ## Configure the widget
 
@@ -312,6 +312,6 @@ Streams Worker + Durable Object logs in real time.
 
 ## Optional shared content
 
-`TOKEN_MONITOR_SYNC_SESSION_TITLES` is the server's title permission and defaults to off when absent. Manage it in the Cloudflare dashboard; `keep_vars = true` preserves dashboard variables across deployments. Variables explicitly declared in `wrangler.toml` still override dashboard values. Set this variable to `"true"` only to permit devices that separately opt in, discover `/api/sync/content` with authentication and negotiate `/api/sync/titles/:deviceId`. Disabling it purges saved titles for offline devices and invalidates enabled generation tokens. Public stats never include titles, shared settings or their version markers.
+`TOKEN_MONITOR_SYNC_SESSION_TITLES` is the server's title permission and defaults to off when absent. Manage it in the Cloudflare dashboard. Variables declared in `cloudflare.config.ts` override dashboard values. `cf` has no `keep_vars` setting, so after `cf deploy` check in the dashboard that this variable is still set. Set this variable to `"true"` only to permit devices that separately opt in, discover `/api/sync/content` with authentication and negotiate `/api/sync/titles/:deviceId`. Disabling it purges saved titles for offline devices and invalidates enabled generation tokens. Public stats never include titles, shared settings or their version markers.
 
 Authenticated `/api/sync/settings/modelAliases`, `/api/sync/settings/customPricing` and `/api/sync/settings/limitAccountPresentation` store only the bounded shared groups, with integer `baseRevision` CAS. Never-initialized values are `null`; intentionally empty groups have a positive revision. Stale writes return `409` with the current group and require client reconciliation. Private stats/SSE announce changes through `syncSettingsRevisions`. Settings and title policies use separate storage prefixes outside `dev:`; deletion retains a disabled policy tombstone so old uploads cannot restore titles. The main project’s `docs/API.md` documents the complete request shapes. See [automatic account presentation](../docs/API.md#automatic-account-presentation) for Hub client/host caching and synchronization, local-only behavior, shared-label precedence and destination-bound retries.

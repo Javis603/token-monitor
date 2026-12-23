@@ -399,7 +399,7 @@ After saving, run `tm` to start the Hub.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Javis603/token-monitor/tree/main/worker)
 
-One-click deploy — Cloudflare will prompt for the `TOKEN_MONITOR_SECRET` during setup. Or deploy manually:
+One-click deploy, then add `TOKEN_MONITOR_SECRET` in the Worker's Settings → Variables and Secrets. Or deploy manually:
 
 ```bash
 cd worker
