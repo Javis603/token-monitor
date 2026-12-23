@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 
 function createOwner(checked) {
@@ -36,4 +38,40 @@ test('an untracked Cursor client needs a usable login before it can be turned on
   owner.setCursorCheckboxesEnabled(true);
   assert.equal(input.disabled, false);
   assert.equal(classes.has('disabled'), false);
+});
+
+test('the lock follows the Cursor switch while the save is still in flight', async () => {
+  const { owner, input } = createOwner(true);
+  owner.setCursorCheckboxesEnabled(false);
+  input.checked = false;
+  let finish;
+  const toggled = owner.onTrackToggle(input, () => new Promise(resolve => { finish = resolve; }));
+  assert.equal(input.disabled, true);
+  finish();
+  await toggled;
+});
+
+test('a rejected opt-out restores the Cursor switch and keeps it usable', async () => {
+  const { owner, input, classes } = createOwner(true);
+  owner.setCursorCheckboxesEnabled(false);
+  input.checked = false;
+  await assert.rejects(owner.onTrackToggle(input, async () => { throw new Error('save failed'); }), /save failed/);
+  assert.equal(input.checked, true);
+  assert.equal(input.disabled, false);
+  assert.equal(classes.has('disabled'), false);
+});
+
+test('a usable login leaves the Cursor switch available in both directions', async () => {
+  const { owner, input } = createOwner(true);
+  owner.setCursorCheckboxesEnabled(true);
+  for (const checked of [false, true]) {
+    input.checked = checked;
+    await owner.onTrackToggle(input, async () => {});
+    assert.equal(input.disabled, false);
+  }
+});
+
+test('the Cursor tool row routes its switch through the account owner', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  assert.match(app, /legacyAccountOwners\.cursor\.onTrackToggle\(trackInput, onToolTrackingToggle\)/);
 });

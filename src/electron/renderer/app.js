@@ -14025,7 +14025,9 @@ function renderToolPreferencesNow() {
     trackInput.indeterminate = id === 'qoder' && qoderTracking.mixed;
     trackInput.setAttribute('aria-label', t('settings.tools.trackClient', { name: label }));
     trackInput.addEventListener('change', () => { state.settingsListMotion = { kind: 'client', id, enabled: trackInput.checked }; });
-    trackInput.addEventListener('change', id === 'qoder' ? () => onQoderTrackingToggle(trackInput.checked) : onToolTrackingToggle);
+    trackInput.addEventListener('change', id === 'qoder' ? () => onQoderTrackingToggle(trackInput.checked)
+      : id === 'cursor' ? () => legacyAccountOwners.cursor.onTrackToggle(trackInput, onToolTrackingToggle)
+        : onToolTrackingToggle);
     // The drag handle is gone, so the switch carries the keyboard reorder
     // shortcuts. A checkbox has no native arrow-key behaviour, so the existing
     // key bindings transfer unchanged. Only the tracked group is ordered.

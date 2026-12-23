@@ -20,6 +20,8 @@
  let statusRevision = 0;
  let keychainBusy = false;
  let initialKeychainEnabled = false;
+ /** @type {boolean | undefined} Unknown until an account status settles. */
+ let loginUsable;
  // Host exposes named capabilities, never the application state object.
  const { document, window, setAccountGroupExpanded, isSettingsSurfaceVisible, accountShellApi, t, accountShellErrors, setCursorStatusText, setSettingsSectionExpanded, renderSettingsSummaries, refreshStats, setAccountShellError, accountProfileSaves } = host;
  const state = {cursorAccount: host.initial.cursorAccount, cursorAccountExpanded: host.initial.cursorAccountExpanded};
@@ -120,6 +122,7 @@ async function refreshCursorStatus({ force = false, discover = false } = {}) {
 
 /** @param {boolean} enabled */
 function setCursorCheckboxesEnabled(enabled) {
+  loginUsable = enabled;
   const row = document.querySelector('#clientDisplayList .tool-preference-row[data-client="cursor"]');
   const input = /** @type {HTMLInputElement | null | undefined} */ (row?.querySelector('input[data-preference="track"]'));
   // Login is only needed to turn tracking on. Keep opting out reachable.
@@ -128,6 +131,27 @@ function setCursorCheckboxesEnabled(enabled) {
   if (input) {
     input.disabled = locked;
     input.setAttribute('aria-description', locked ? t('settings.cursor.loginRequired') : '');
+  }
+}
+function refreshTrackLock() {
+  if (loginUsable !== undefined) setCursorCheckboxesEnabled(loginUsable);
+}
+/**
+ * The row is repainted only once the save settles, so the lock follows the
+ * switch here, and a rejected save puts the switch back.
+ * @param {HTMLInputElement} input
+ * @param {() => Promise<unknown>} save
+ */
+async function onTrackToggle(input, save) {
+  const checked = input.checked;
+  const saved = save();
+  refreshTrackLock();
+  try {
+    await saved;
+  } catch (error) {
+    input.checked = !checked;
+    refreshTrackLock();
+    throw error;
   }
 }
 /** @param {boolean | undefined} expanded */
@@ -205,5 +229,5 @@ function setup() {
 
 
 }
- return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, setup };
+ return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, onTrackToggle, setup };
 });
