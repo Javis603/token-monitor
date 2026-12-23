@@ -195,6 +195,7 @@ const LIMIT_PROVIDER_ACCOUNTS = Object.freeze([
   registerProvider(require('../providers/trae/account'), () => require('../providers/trae/limits')),
   registerProvider(require('../providers/alibaba/account'), () => require('../providers/alibaba/limits')),
   registerProvider(require('../providers/stepfun/account'), () => require('../providers/stepfun/limits')),
+  registerProvider(require('../providers/longcat/account'), () => require('../providers/longcat/limits')),
   registerProvider(require('../providers/notion/account'), () => require('../providers/notion/limits')),
   registerProvider(require('../providers/manus/account'), () => require('../providers/manus/limits')),
   registerProvider(require('../providers/hark/account'), () => require('../providers/hark/limits')),
