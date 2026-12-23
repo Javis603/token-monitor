@@ -176,3 +176,18 @@ test('Gemini CLI overrides leave model branding, identity and stored vendor colo
     icon: 'gemini-cli', ink: true, fullColor: true, modelIcon: 'gemini', modelColor: '#4285f4'
   });
 });
+
+test('LongCat models use the LongCat mark and brand colour', () => {
+  const { modelColor, modelVendorFor } = require('../../src/electron/renderer/usageCharts');
+  for (const model of [
+    'LongCat-2.6-Flash-Preview',
+    'longcat-2.5',
+    'LongCat-Flash-Chat',
+    'meituan/longcat-2.6'
+  ]) {
+    assert.equal(modelVendorFor(model), 'longcat', model);
+    assert.equal(modelColor(model), '#29E154', model);
+  }
+  assert.equal(ROW_ICON_MASKS.longcat, 'longcat');
+  assert.deepEqual(widgetVendorPalette().longcat, { color: '#29E154' });
+});

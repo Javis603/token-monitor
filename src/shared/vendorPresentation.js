@@ -85,6 +85,7 @@
     { id: 'openrouter', label: 'OpenRouter', color: '#6566F1' },
     { id: 'deepseek', label: 'DeepSeek', color: '#4d6bfe' },
     { id: 'ernie', label: 'ERNIE', color: '#167ADF' },
+    { id: 'longcat', label: 'LongCat', color: '#29E154' },
     { id: 'xai', label: 'xAI', color: '#000000', mask: 'grok', widgetInk: true },
     { id: 'meta', label: 'Meta', color: '#1d65c1', widgetColor: '#4385DB' },
     { id: 'moonshot', label: 'Moonshot', color: '#16191e', widgetInk: true },
@@ -183,6 +184,7 @@
     if (/mimo|xiaomi/.test(name)) return 'xiaomi';
     if (/minimax|\babab/.test(name)) return 'minimax';
     if (/doubao|\bseed(?:-|$)/.test(name)) return 'doubao';
+    if (/longcat/.test(name)) return 'longcat';
     if (/stepfun|step-/.test(name)) return 'stepfun';
     if (/hy\d|hunyuan/.test(name)) return 'hunyuan';
     if (/^swe[-_]|devin|cognition/.test(name)) return 'devin';
