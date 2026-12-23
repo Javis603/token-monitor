@@ -63,9 +63,13 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     async invalidate(options) { cacheCalls.push(['invalidate', options]); }
   } };
   let gitHubUser = null;
-  t.mock.method(globalThis, 'fetch', async (url) => Response.json(
-    String(url).includes('access_token') ? { access_token: 'gh' } : gitHubUser
-  ));
+  let gitHubChallenge = '';
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (!String(url).includes('access_token')) return Response.json(gitHubUser);
+    const { code_verifier: verifier } = JSON.parse(init.body);
+    const fits = crypto.createHash('sha256').update(verifier).digest('base64url') === gitHubChallenge;
+    return Response.json(fits ? { access_token: 'gh' } : { error: 'bad_verification_code' });
+  });
 
   async function call(method, pathname, { key, body, headers = {} } = {}) {
     const response = await worker.fetch(new Request(ORIGIN + pathname, {
@@ -85,7 +89,9 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   async function signIn(pathname, user) {
     gitHubUser = user;
     const start = await call('GET', pathname);
-    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    const asked = new URL(start.headers.get('location')).searchParams;
+    const state = asked.get('state');
+    if (asked.get('code_challenge_method') === 'S256') gitHubChallenge = asked.get('code_challenge');
     const stateCookie = start.headers.get('set-cookie').split(';')[0];
     const back = await call('GET', `/auth/callback?code=x&state=${encodeURIComponent(state)}`, { headers: { cookie: stateCookie } });
     return { back, cookie: back.headers.getSetCookie().find(value => value.startsWith('tm_session=')).split(';')[0] };

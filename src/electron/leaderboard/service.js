@@ -43,6 +43,7 @@ const dayTokens = (day) => Object.values(day.tools).reduce((sum, row) => sum + r
  *   fetch: typeof fetch,
  *   openExternal: (url: string) => Promise<unknown> | void,
  *   pageText: () => { title: string, body: string },
+ *   language: () => string,
  *   credentials: { read: () => string, write: (key: string) => void, remove: () => void },
  *   readState: () => Membership | null,
  *   writeState: (state: Membership | null) => void,
@@ -314,7 +315,7 @@ function createLeaderboardService(options) {
       onChange();
       const source = member?.source || deviceSource(options.localDeviceId());
       try {
-        const next = await signIn({ url, source, fetch: options.fetch, openExternal: options.openExternal, pageText: options.pageText(), signal: joining.signal });
+        const next = await signIn({ url, source, fetch: options.fetch, openExternal: options.openExternal, pageText: options.pageText(), language: options.language(), signal: joining.signal });
         session += 1;
         credentials.write(next);
         key = next;

@@ -5,7 +5,7 @@
 // never sees a GitHub token.
 import { HttpError, hmac, randomToken, readJson, sameSecret, sha256 } from './http.js';
 import { deleteAccount } from './account.js';
-import { page } from './pages.js';
+import { TEXT, page } from './pages.js';
 
 const CODE_MS = 60_000;
 const SESSION_MS = 10 * 60_000;
@@ -41,7 +41,8 @@ function parseLogin(url) {
   const port = Number(value('port'));
   if (!Number.isInteger(port) || port < 1024 || port > 65_535 || !/^[\w-]{16,128}$/.test(value('state'))
     || !/^[\w-]{43}$/.test(value('challenge')) || !/^[a-f0-9]{32}$/.test(value('source'))) return null;
-  const login = { port, state: value('state'), challenge: value('challenge'), source: value('source') };
+  const login = { port, state: value('state'), challenge: value('challenge'), source: value('source'),
+    ...(Object.hasOwn(TEXT, value('lang')) ? { lang: value('lang') } : {}) };
   return { ...login, path: `/login?${new URLSearchParams(login)}` };
 }
 
@@ -67,30 +68,42 @@ async function challengeFor(verifier) {
   return btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+// GitHub's half of PKCE. Only the service can work the verifier out from the nonce,
+// so nothing extra has to be stored or sent to the browser.
+const gitHubVerifier = (env, nonce) => hmac(env.SESSION_SECRET, `pkce:${nonce}`);
+
 async function toGitHub(request, env, next, now, chooseAccount = false) {
   const nonce = randomToken(16);
   const state = await seal(env, 'state', { next, nonce, expires: now + SESSION_MS });
   const target = new URL('https://github.com/login/oauth/authorize');
   target.search = new URLSearchParams({
     client_id: env.GITHUB_CLIENT_ID, redirect_uri: `${new URL(request.url).origin}/auth/callback`, state,
+    code_challenge: await challengeFor(await gitHubVerifier(env, nonce)), code_challenge_method: 'S256',
     ...(chooseAccount ? { prompt: 'select_account' } : {})
   });
   return new Response(null, { status: 302, headers: { location: String(target), 'cache-control': 'no-store', 'set-cookie': cookie(STATE_COOKIE, nonce, SESSION_MS / 1000) } });
 }
 
-async function gitHubUser(env, code, redirect) {
+async function gitHubUser(env, code, verifier, redirect) {
   const token = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code, redirect_uri: redirect })
+    body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code, code_verifier: verifier, redirect_uri: redirect })
   });
-  const { access_token: accessToken } = token.ok ? await token.json() : {};
-  if (!accessToken) return null;
+  // GitHub reports a refused code with status 200 and an `error` name.
+  const { access_token: accessToken, error } = token.ok ? await token.json() : {};
+  if (!accessToken) {
+    console.error('GitHub token exchange failed:', token.status, error);
+    return null;
+  }
   const response = await fetch('https://api.github.com/user', {
     headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${accessToken}`, 'user-agent': 'token-monitor-leaderboard' }
   });
   const user = response.ok ? await response.json() : {};
-  if (!Number.isSafeInteger(user.id) || typeof user.login !== 'string') return null;
+  if (!Number.isSafeInteger(user.id) || typeof user.login !== 'string') {
+    console.error('GitHub profile request failed:', response.status);
+    return null;
+  }
   return { id: user.id, login: user.login, name: String(user.name || '').slice(0, 80) };
 }
 
@@ -99,7 +112,7 @@ export async function gitHubCallback(request, env, now) {
   const state = await unseal(env, 'state', url.searchParams.get('state'), now);
   if (!state || !await sameSecret(state.nonce, readCookie(request, STATE_COOKIE))) return expired(request);
   const code = url.searchParams.get('code');
-  const user = code && await gitHubUser(env, code, `${url.origin}/auth/callback`);
+  const user = code && await gitHubUser(env, code, await gitHubVerifier(env, state.nonce), `${url.origin}/auth/callback`);
   if (!user) return page(request, text => ({ title: text.failed, body: [text.expiredBody] }), { status: 400 });
   const session = await seal(env, 'session', { ...user, expires: now + SESSION_MS });
   const headers = new Headers({ location: state.next, 'cache-control': 'no-store' });

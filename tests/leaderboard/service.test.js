@@ -316,12 +316,29 @@ test('sign-in returns to the App on this computer, and the code is useless to an
   assert.equal((await exchange(late.searchParams.get('code'), verifier)).status, 400);
 });
 
+test('a GitHub code from another sign-in is refused and reported without the code', async (t) => {
+  const service = await createService(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  await service.signIn('/account', { id: 1, login: 'ann', name: '' });
+  // GitHub still holds the first challenge, as it would for a code from that sign-in.
+  const other = await service.call('GET', '/account');
+  const state = new URL(other.headers.get('location')).searchParams.get('state');
+  const back = await service.call('GET', `/auth/callback?code=stolen&state=${encodeURIComponent(state)}`,
+    { headers: { cookie: other.headers.get('set-cookie').split(';')[0] } });
+  assert.equal(back.status, 400);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [['GitHub token exchange failed:', 200, 'bad_verification_code']]);
+});
+
 test('a malformed sign-in link cannot redirect elsewhere', async (t) => {
   const service = await createService(t);
   const { path } = service.startLogin(A);
   for (const [from, to] of [['port=51004', 'port=80'], ['port=51004', 'port=51004@evil.example'], [A, 'my-laptop'], ['challenge=', 'x=']]) {
     assert.equal((await service.call('GET', path.replace(from, to))).status, 410, to);
   }
+  const { cookie } = await service.signIn(`${path}&lang=%22%3E`, { id: 1, login: 'ann', name: '' });
+  const unknown = await service.call('GET', `${path}&lang=%22%3E`, { headers: { cookie } });
+  assert.match(unknown.text, /<html lang="en">/);
+  assert.ok(!unknown.text.includes('lang=%22'), 'an unknown language is dropped');
 });
 
 test('public answers are cached at the edge, refreshed by a rebuild and cleared when someone leaves', async (t) => {

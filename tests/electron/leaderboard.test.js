@@ -24,6 +24,7 @@ async function createApp(t, { devices, browser } = {}) {
   async function finishInBrowser(url) {
     const path = url.slice(ORIGIN.length);
     const { cookie } = await server.signIn(path, { id: 1, login: 'ann', name: 'Ann' });
+    store.confirm = (await server.call('GET', path, { headers: { cookie, 'accept-language': 'en' } })).text;
     const done = await server.call('POST', path, { headers: { cookie, origin: ORIGIN } });
     store.callback = done.headers.get('location');
     store.page = await get(store.callback);
@@ -37,6 +38,7 @@ async function createApp(t, { devices, browser } = {}) {
     },
     openExternal: browser ? (url) => browser(url, store) : finishInBrowser,
     pageText: () => ({ title: 'Done', body: 'Back to the App' }),
+    language: () => 'ja',
     credentials: { read: () => store.key, write: (key) => { store.key = key; }, remove: () => { store.key = ''; } },
     readState: () => store.state,
     writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
@@ -84,6 +86,7 @@ test('joining signs in through the browser and uploads exactly what the preview 
   assert.deepEqual(preview.map(row => row.today.tokens), [200, 300], 'what counts when past usage is left out');
   const status = await app.join();
   assert.deepEqual([status.phase, status.login, store.page.status], ['joined', 'ann', 200]);
+  assert.match(store.confirm, /<html lang="ja">/, 'the browser page speaks the language of the App');
   assert.match(store.key, /^[a-f0-9]{64}$/);
   assert.equal(JSON.stringify([store.state, status]).includes(store.key), false, 'the key stays in the credential store');
   await runTimer();

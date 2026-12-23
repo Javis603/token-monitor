@@ -53,14 +53,14 @@ function readState(file) {
  * @param {{
  *   url: string, userData: string, fetch: typeof fetch, ipcMain: import('electron').IpcMain,
  *   openExternal: (url: string) => Promise<void>, getCredentialStore: () => any,
- *   pageText: () => { title: string, body: string }, localDeviceId: () => string,
+ *   pageText: () => { title: string, body: string }, language: () => string, localDeviceId: () => string,
  *   loadDevices: () => Promise<any[]>, push: (status: object) => void
  * }} options
  */
-function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, pageText, localDeviceId, loadDevices, push }) {
+function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, pageText, language, localDeviceId, loadDevices, push }) {
   const file = path.join(userData, STATE_FILE);
   const service = url ? createLeaderboardService({
-    url, fetch: request, openExternal, pageText, localDeviceId, loadDevices,
+    url, fetch: request, openExternal, pageText, language, localDeviceId, loadDevices,
     credentials: {
       read: () => {
         // A damaged store is reported by its owner; here it only means signing in again.

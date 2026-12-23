@@ -24,12 +24,12 @@ const callbackPage = ({ title, body }) => `<!doctype html><html><meta charset="u
  * @param {{
  *   url: string, source: string, fetch: typeof fetch,
  *   openExternal: (url: string) => Promise<unknown> | void,
- *   pageText: { title: string, body: string },
+ *   pageText: { title: string, body: string }, language: string,
  *   signal: AbortSignal, timeoutMs?: number
  * }} options
  * @returns {Promise<string>} the upload key
  */
-async function signIn({ url, source, fetch: request, openExternal, pageText, signal, timeoutMs = TIMEOUT_MS }) {
+async function signIn({ url, source, fetch: request, openExternal, pageText, language, signal, timeoutMs = TIMEOUT_MS }) {
   const state = crypto.randomBytes(24).toString('base64url');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const stop = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -60,7 +60,7 @@ async function signIn({ url, source, fetch: request, openExternal, pageText, sig
     });
     received.catch(() => {});
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
-    await openExternal(`${url}/login?${new URLSearchParams({ port: String(port), state, challenge, source })}`);
+    await openExternal(`${url}/login?${new URLSearchParams({ port: String(port), state, challenge, source, lang: language })}`);
     const code = await received;
     const response = await request(`${url}/v1/token`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',

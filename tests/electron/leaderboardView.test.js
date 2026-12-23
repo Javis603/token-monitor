@@ -25,7 +25,7 @@ function connect(t, url) {
     fetch: async (target) => { requests.push(target); throw new TypeError('fetch failed'); },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
-    pageText: () => ({ title: '', body: '' }), localDeviceId: () => 'laptop', loadDevices: async () => []
+    pageText: () => ({ title: '', body: '' }), language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => []
   });
   t.after(() => connection.stop());
   return { call: (...args) => handler({}, ...args), connection, requests };

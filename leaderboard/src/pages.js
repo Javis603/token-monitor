@@ -65,7 +65,10 @@ export const TEXT = {
   }
 };
 
+// The App adds its own language to the sign-in link; a browser may use another one.
 function pickLanguage(request) {
+  const chosen = new URL(request.url).searchParams.get('lang');
+  if (chosen && Object.hasOwn(TEXT, chosen)) return chosen;
   for (const part of (request.headers.get('accept-language') || '').split(',')) {
     const tag = part.split(';')[0].trim().toLowerCase();
     if (/^zh-(?:tw|hk|mo|hant)/.test(tag)) return 'zh-TW';
