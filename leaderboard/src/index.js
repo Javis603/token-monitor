@@ -2,6 +2,7 @@ import { handleAdmin, handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, loginPage } from './auth.js';
 import { PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { HttpError, errorResponse, json } from './http.js';
+import { MODEL_NAMES } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
 import { handleUpload } from './upload.js';
 
@@ -22,6 +23,8 @@ async function publicRoute(url, path, env, now) {
   else if (path === '/people') payload = await getPeople(url, db, now);
   else if (path === '/search') payload = await search(url, db);
   else if (path === '/tools' || path === '/models') payload = await getMix(url, db, path.slice(1));
+  // Names the App may send as they are; it replaces every other model name first.
+  else if (path === '/model-names') payload = { names: MODEL_NAMES };
   else if (person) payload = await getPerson(person, db, now);
   else throw new HttpError(404, 'not_found');
   return json(200, payload, PUBLIC_CACHE);

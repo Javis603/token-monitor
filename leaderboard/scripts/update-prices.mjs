@@ -2,8 +2,9 @@
 // the model's own publisher charges over resellers.
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { modelKey } from '../src/prices.js';
+import leaderboardModel from '../../src/shared/leaderboardModel.js';
 
+const { modelKey } = leaderboardModel;
 const SOURCE = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 const PUBLISHERS = ['openai', 'anthropic', 'gemini', 'vertex_ai-language-models', 'xai', 'deepseek', 'zai',
   'moonshot', 'minimax', 'mistral', 'dashscope', 'xiaomi_mimo', 'meta', 'cohere_chat', 'openrouter'];

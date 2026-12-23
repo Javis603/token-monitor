@@ -1,38 +1,25 @@
+import leaderboardModel from '../../src/shared/leaderboardModel.js';
 import table from './prices.json' with { type: 'json' };
 
-export const PRICE_REV = table.rev;
+const { resolveModelKey } = leaderboardModel;
 
-// Routing names no price list carries, estimated at the model they stand for. The
-// App shows an estimate for them as well, so leaving them out would look like a bug.
-const STANDS_FOR = new Map([
-  ['codex-auto-review', 'gpt-5-3-codex'],
-  ['gemini-pro-default', 'gemini-3-1-pro']
+// Routing names no price list carries, priced as the model tokscale picks for them so
+// the board agrees with the App. When tokscale changes its choice, change it here too:
+// `tokscale pricing explain --json` shows the model it matched.
+const STANDS_FOR = {
+  'codex-auto-review': 'gpt-5-1-codex-mini',
+  'gemini-pro-default': 'gemini-3-1-pro'
+};
+const PRICES = new Map([
+  ...Object.entries(table.models),
+  ...Object.entries(STANDS_FOR).map(([key, model]) => [key, [key, ...(table.models[model] || []).slice(1)]])
 ]);
 
-const EFFORT_SUFFIX = /-(?:none|minimal|low|medium|high|xhigh|max|thinking|preview|latest|default)$/;
-
-// One spelling per model: provider paths, dots, dates and version tags vary by tool.
-export function modelKey(name) {
-  return String(name).toLowerCase()
-    .replace(/^.*\//, '')
-    .replace(/[@:].*$/, '')
-    .replace(/^(?:[a-z]+\.)+(?=[a-z])/, '')
-    .replace(/[._\s]+/g, '-')
-    .replace(/-v\d+$/, '')
-    .replace(/-(?:20\d{6}|20\d{2}-\d{2}-\d{2})$/, '')
-    .replace(/^([a-z]+)-\1-/, '$1-')
-    .replace(/^deepseek-(?=\d)/, 'deepseek-v');
-}
+export const PRICE_REV = `${table.rev}.1`;
+export const MODEL_NAMES = Object.fromEntries([...PRICES].map(([key, [name]]) => [key, name]));
 
 // Returns [display name, input, output, cache read, cache write] with prices in
 // micro-USD per million tokens, or null when no public price is known.
 export function priceFor(name) {
-  let key = modelKey(name);
-  if (STANDS_FOR.has(key)) return [key, ...table.models[STANDS_FOR.get(key)].slice(1)];
-  for (;;) {
-    if (Object.hasOwn(table.models, key)) return table.models[key];
-    const shorter = key.replace(EFFORT_SUFFIX, '');
-    if (shorter === key) return null;
-    key = shorter;
-  }
+  return PRICES.get(resolveModelKey(name, key => PRICES.has(key))) || null;
 }

@@ -13,7 +13,9 @@ npm run dev
 curl "http://localhost:8787/__scheduled"   # rebuild the boards now
 ```
 
-Tests are in `tests/leaderboard/` and run with the repository's `npm test`. They use an in-memory SQLite database and a fake GitHub.
+To try the App against it, start the App with `TOKEN_MONITOR_LEADERBOARD_URL=http://localhost:8787`. Without that variable the App shows nothing and sends nothing. Signing in needs a real GitHub OAuth App in `.dev.vars`.
+
+Tests are in `tests/leaderboard/` and `tests/electron/leaderboard*.test.js` and run with the repository's `npm test`. They use an in-memory SQLite database and a fake GitHub.
 
 `npm run update:prices` refreshes `src/prices.json` from LiteLLM's public list. After a deploy the five-minute job re-prices existing accounts a few at a time.
 
@@ -29,9 +31,14 @@ Tests are in `tests/leaderboard/` and run with the repository's `npm test`. They
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month`, `all` or `YYYY-MM` |
 | `GET /v1/people/:login`, `GET /v1/people?logins=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
+| `GET /v1/model-names` | App | Model names with a public price. The App replaces every other name before it uploads |
 | `GET /v1/admin/review`, `POST /v1/admin/accounts/:id` | Maintainer, `ADMIN_TOKEN` | Review queue; `approve` or `hide` |
 
 An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
+
+## App side
+
+`src/electron/leaderboard/` signs in, decides when to upload and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned.
 
 ## Rules worth keeping
 
@@ -39,7 +46,7 @@ An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `
 - **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
 - **Cost is always the public list price.** The App allows custom prices. The reported cost only splits a day's cost between tools.
-- **Model names without a public price are never published.** They appear as `other`, their tokens count and their cost is marked as missing. `STANDS_FOR` in `src/prices.js` estimates routing names such as `codex-auto-review`.
+- **Model names without a public price are never published.** They appear as `other`, their tokens count and their cost is marked as missing. `STANDS_FOR` in `src/prices.js` prices routing names such as `codex-auto-review` as the model tokscale picks for them, so the board agrees with the App.
 - **`accounts.rev` guards every usage write.** A concurrent upload makes the batch fail and retry from fresh data.
 - **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. Each rebuild invalidates the `public` tag and leaving purges it. Its key ignores headers, so a public answer must never depend on who asks.
 - **Unchanged uploads write nothing.** The free D1 plan allows 100,000 written rows a day. `chooseInterval()` stretches the upload interval as that limit gets close.
