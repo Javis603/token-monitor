@@ -1835,3 +1835,204 @@ test('Antigravity ends an uncatalogued conversation only when every copied store
   delete periods.today.sessions[cli.key].turnEnded;
   assert.equal(read(busy), undefined, 'an unreadable copy cannot vouch for a finished turn');
 });
+
+function encodeVarint(value) {
+  const bytes = [];
+  let n = BigInt(value);
+  while (n >= 0x80n) {
+    bytes.push(Number((n & 0x7fn) | 0x80n));
+    n >>= 7n;
+  }
+  bytes.push(Number(n));
+  return Buffer.from(bytes);
+}
+
+function encodeFieldBytes(fieldNumber, payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8');
+  return Buffer.concat([encodeVarint((fieldNumber << 3) | 2), encodeVarint(buf.length), buf]);
+}
+
+// Encodes a minimal synthetic CascadeTrajectorySummary: field #15 embeds the
+// parent annotation carrying repeated field #18 `{ 1: id, 2: title }` map
+// entries. Sibling varint (0), fixed64 (1) and fixed32 (5) fields are included
+// to exercise wire-type skipping in readProtoFields().
+function encodeParentRawSummary(parentTitle, sideQuestionTitles) {
+  const annotationParts = [
+    encodeFieldBytes(1, parentTitle),
+    Buffer.from([2 << 3, 1]),
+    Buffer.concat([Buffer.from([(3 << 3) | 1]), Buffer.alloc(8)]),
+    Buffer.concat([Buffer.from([(4 << 3) | 5]), Buffer.alloc(4)]),
+    ...Object.entries(sideQuestionTitles).map(([id, title]) => encodeFieldBytes(18, Buffer.concat([
+      encodeFieldBytes(1, id),
+      encodeFieldBytes(2, title)
+    ])))
+  ];
+  return Buffer.concat([
+    encodeFieldBytes(1, parentTitle),
+    Buffer.from([2 << 3, 10]),
+    encodeFieldBytes(15, Buffer.concat(annotationParts))
+  ]);
+}
+
+function addParentSummaryColumns(db) {
+  db.exec(`
+    ALTER TABLE conversation_summaries ADD COLUMN parent_conversation_id TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN agent_name TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN status TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN not_fully_idle INTEGER;
+    ALTER TABLE conversation_summaries ADD COLUMN last_user_input_time TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN raw_summary BLOB;
+    CREATE TABLE conversation_parents (
+      conversation_id TEXT PRIMARY KEY,
+      parent_id TEXT NOT NULL
+    ) WITHOUT ROWID;
+  `);
+  return {
+    putSummary: db.prepare(`
+      INSERT INTO conversation_summaries
+      (conversation_id, title, preview, workspace_uris, last_modified_time, parent_conversation_id, agent_name, status, not_fully_idle, last_user_input_time, raw_summary)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    putParent: db.prepare('INSERT INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)')
+  };
+}
+
+test('Antigravity resolves multiple side question titles and projects from parent raw_summary without parentSessionId', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const { putSummary, putParent } = addParentSummaryColumns(store.db);
+  const parentId = '11111111-1111-4111-8111-111111111111';
+  const sideA = '22222222-2222-4222-8222-222222222222';
+  const sideB = '33333333-3333-4333-8333-333333333333';
+  const workspaceDir = path.join(store.home, 'side-project');
+  const expectedProject = projectIdentity(workspaceDir);
+  const workspaceUris = JSON.stringify([pathToFileURL(workspaceDir).href]);
+  const rawSummary = encodeParentRawSummary('Main Task', {
+    [sideA]: '  Side   Question A  ',
+    [sideB]: 'Side Question B - Debug'
+  });
+
+  putSummary.run(parentId, 'Main Task', 'Main preview', workspaceUris, '2026-10-10T10:00:00Z', '', '', 'CASCADE_RUN_STATUS_IDLE', 0, '2026-10-10T10:00:00Z', rawSummary);
+  putParent.run(sideA, parentId);
+  putParent.run(sideB, parentId);
+
+  const context = { home: store.home, deps: store.deps, resolveProjects: true, projectIdentity };
+  const resolved = resolveSessionMetadata(new Set([sideA, sideB]), context);
+
+  assert.equal(resolved.get(sideA)?.title, 'Side Question A');
+  assert.equal(resolved.get(sideA)?.catalogTitle, 'Side Question A');
+  assert.equal(resolved.get(sideA)?.parentSessionId, undefined);
+  assert.equal(resolved.get(sideA)?.projectId, expectedProject.projectId);
+  assert.equal(resolved.get(sideA)?.projectLabel, 'side-project');
+  assert.equal(resolved.get(sideA)?.catalogTitleSource, store.dbPath);
+
+  assert.equal(resolved.get(sideB)?.title, 'Side Question B - Debug');
+  assert.equal(resolved.get(sideB)?.catalogTitle, 'Side Question B - Debug');
+  assert.equal(resolved.get(sideB)?.parentSessionId, undefined);
+  assert.equal(resolved.get(sideB)?.projectId, expectedProject.projectId);
+  assert.equal(resolved.get(sideB)?.projectLabel, 'side-project');
+  assert.equal(resolved.get(sideB)?.catalogTitleSource, store.dbPath);
+
+  // Renaming a side question updates the parent's raw_summary blob; reusing the cache must pick it up.
+  const renamedRawSummary = encodeParentRawSummary('Main Task', {
+    [sideA]: 'Renamed Side Question A',
+    [sideB]: 'Side Question B - Debug'
+  });
+  store.db.prepare('UPDATE conversation_summaries SET raw_summary = ? WHERE conversation_id = ?').run(renamedRawSummary, parentId);
+  const updated = resolveSessionMetadata(new Set([sideA, sideB]), context);
+  assert.equal(updated.get(sideA)?.title, 'Renamed Side Question A');
+  assert.equal(updated.get(sideB)?.title, 'Side Question B - Debug');
+});
+
+test('Antigravity side question does not inherit parent IDLE state and still reads its own conversation DB', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const { putSummary, putParent } = addParentSummaryColumns(store.db);
+  const parentId = '44444444-4444-4444-8444-444444444444';
+  const side = uncataloguedConversation(store, '55555555-5555-4555-8555-555555555555');
+  const now = Date.now();
+  const recent = new Date(now - 5_000).toISOString();
+  const rawSummary = encodeParentRawSummary('Main Task', { [side.id]: 'Active Side Question' });
+
+  // Keep the parent IDLE with a recent prompt while the side question's own DB
+  // moves from an in-progress planner step (15, 2) to a completed planner response (15, 3).
+  putSummary.run(parentId, 'Main Task', '', null, recent, '', '', 'CASCADE_RUN_STATUS_IDLE', 0, recent, rawSummary);
+  putParent.run(side.id, parentId);
+
+  side.step.run(0, 14, 3);
+  side.step.run(1, 15, 2);
+
+  const periods = sideQuestionPeriods(side.key, side.id, recent);
+  const deps = { ...store.deps, now, antigravityConversationTurnCache: new Map() };
+  const unfinished = resolveSessionMetadata(new Set([side.id]), { home: store.home, deps, now, periods });
+  assert.equal(unfinished.get(side.id)?.title, 'Active Side Question');
+  assert.equal(unfinished.get(side.id)?.parentSessionId, undefined);
+  assert.equal(unfinished.get(side.id)?.turnEnded, null, 'unfinished side question must not inherit parent IDLE');
+  assert.equal(unfinished.get(side.id)?.lastUsedAt, undefined, 'side question must not inherit parent last_user_input_time');
+
+  side.step.run(1, 15, 3);
+  const finished = resolveSessionMetadata(new Set([side.id]), { home: store.home, deps, now, periods });
+  assert.equal(finished.get(side.id)?.title, 'Active Side Question');
+  assert.equal(finished.get(side.id)?.turnEnded, true, 'completed side question ends via its own conversation DB');
+});
+
+test('Antigravity side question edge cases and legacy schemas fail gracefully', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const { putSummary, putParent } = addParentSummaryColumns(store.db);
+  const parentNoEntry = '66666666-6666-4666-8666-666666666666';
+  const parentNullRaw = '77777777-7777-4777-8777-777777777777';
+  const parentMalformed = '88888888-8888-4888-8888-888888888888';
+  const deletedParent = '99999999-9999-4999-8999-999999999999';
+  const sideNoEntry = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const sideNullRaw = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const sideMalformed = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const sideOrphan = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const sideSelf = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const workspaceDir = path.join(store.home, 'edge-project');
+  const workspaceUris = JSON.stringify([pathToFileURL(workspaceDir).href]);
+
+  // Empty side_question_titles map, NULL raw_summary, and truncated/malformed protobuf bytes.
+  putSummary.run(parentNoEntry, 'Parent No Entry', '', workspaceUris, null, '', '', null, 0, null, encodeParentRawSummary('Parent No Entry', {}));
+  putSummary.run(parentNullRaw, 'Parent Null Raw', '', workspaceUris, null, '', '', null, 0, null, null);
+  putSummary.run(parentMalformed, 'Parent Malformed', '', workspaceUris, null, '', '', null, 0, null, Buffer.from([0x7a, 0xff, 0xff]));
+
+  putParent.run(sideNoEntry, parentNoEntry);
+  putParent.run(sideNullRaw, parentNullRaw);
+  putParent.run(sideMalformed, parentMalformed);
+  // Deleted parent row (orphan) and self-parent cycle.
+  putParent.run(sideOrphan, deletedParent);
+  putParent.run(sideSelf, sideSelf);
+
+  const resolved = resolveSessionMetadata(
+    new Set([sideNoEntry, sideNullRaw, sideMalformed, sideOrphan, sideSelf]),
+    { home: store.home, deps: store.deps, resolveProjects: true, projectIdentity }
+  );
+
+  for (const id of [sideNoEntry, sideNullRaw, sideMalformed]) {
+    assert.equal(resolved.get(id)?.parentSessionId, undefined);
+    assert.equal(resolved.get(id)?.projectLabel, 'edge-project');
+    assert.equal(resolved.get(id)?.catalogTitle, null);
+    assert.equal(resolved.get(id)?.title, undefined);
+  }
+  assert.equal(resolved.has(sideOrphan), false, 'orphan side question without parent summary is a miss');
+  assert.equal(resolved.has(sideSelf), false, 'self-parent link is ignored');
+
+  // Legacy store without raw_summary column but with conversation_parents table.
+  const noRawStore = summaryStore(t);
+  noRawStore.db.exec('CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID');
+  noRawStore.put.run(parentNoEntry, 'Legacy Parent', '', workspaceUris, null);
+  noRawStore.db.prepare('INSERT INTO conversation_parents VALUES (?, ?)').run(sideNoEntry, parentNoEntry);
+  const noRawResolved = resolveSessionMetadata(new Set([sideNoEntry]), {
+    home: noRawStore.home, deps: noRawStore.deps, resolveProjects: true, projectIdentity
+  });
+  assert.equal(noRawResolved.get(sideNoEntry)?.parentSessionId, undefined);
+  assert.equal(noRawResolved.get(sideNoEntry)?.projectLabel, 'edge-project');
+  assert.equal(noRawResolved.get(sideNoEntry)?.catalogTitle, null);
+
+  // Legacy store without conversation_parents table still resolves main rows and ignores missing side rows.
+  const noParentsStore = summaryStore(t);
+  noParentsStore.put.run(parentNoEntry, 'Oldest Parent', '', workspaceUris, null);
+  const noParentsResolved = resolveSessionMetadata(new Set([parentNoEntry, sideNoEntry]), {
+    home: noParentsStore.home, deps: noParentsStore.deps, resolveProjects: true, projectIdentity
+  });
+  assert.equal(noParentsResolved.get(parentNoEntry)?.title, 'Oldest Parent');
+  assert.equal(noParentsResolved.has(sideNoEntry), false);
+});

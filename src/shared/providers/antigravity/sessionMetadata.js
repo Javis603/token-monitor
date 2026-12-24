@@ -45,11 +45,97 @@ function databaseStamp(dbPath) {
 }
 
 const TITLE_MAX_CODE_POINTS = 96;
+// Antigravity stores side-question titles in the parent conversation's
+// `conversation_summaries.raw_summary` blob (`CascadeTrajectorySummary`):
+// field #15 embeds the parent annotation (`ConversationAnnotation`), which
+// holds repeated field #18 entries for `map<string, string> side_question_titles`
+// (entry field #1 = side-question conversation id, field #2 = title).
+// Cap blob decoding at 16 MiB to guard against oversized or corrupt rows.
+const MAX_RAW_SUMMARY_BYTES = 16 * 1024 * 1024;
+const ANNOTATION_FIELD = 15;
+const SIDE_QUESTION_TITLE_FIELD = 18;
+const MAP_ENTRY_KEY_FIELD = 1;
+const MAP_ENTRY_VALUE_FIELD = 2;
 
 function cleanTitle(value) {
   return typeof value === 'string'
     ? [...value.replace(/\s+/g, ' ').trim()].slice(0, TITLE_MAX_CODE_POINTS).join('')
     : '';
+}
+
+function readProtoVarint(bytes, offset) {
+  let value = 0n;
+  for (let shift = 0n; offset < bytes.length && shift <= 63n; shift += 7n) {
+    const byte = bytes[offset++];
+    if (shift === 63n && byte > 1) return null;
+    value |= BigInt(byte & 127) << shift;
+    if (byte < 128) return { value, offset };
+  }
+  return null;
+}
+
+// Preserve repeated length-delimited fields in order instead of collapsing into
+// a first-wins Map: protobuf encodes each `map<string, string>` entry as a
+// repeated #18 submessage and allows repeated #15 annotation submessages to
+// merge. Any truncated, >64-bit, or unsupported wire type fails closed with []
+// so malformed blobs never yield partial garbage.
+function readProtoFields(bytes) {
+  const fields = [];
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return fields;
+  let offset = 0;
+  while (offset < bytes.length) {
+    const key = readProtoVarint(bytes, offset);
+    if (!key) return [];
+    const number = Number(key.value >> 3n);
+    const wire = Number(key.value & 7n);
+    offset = key.offset;
+    if (number < 1 || number > 0x1fffffff) return [];
+    if (wire === 0) {
+      const value = readProtoVarint(bytes, offset);
+      if (!value) return [];
+      offset = value.offset;
+    } else if (wire === 2) {
+      const size = readProtoVarint(bytes, offset);
+      if (!size || size.value > BigInt(bytes.length - size.offset)) return [];
+      const length = Number(size.value);
+      offset = size.offset;
+      fields.push({ number, value: bytes.subarray(offset, offset + length) });
+      offset += length;
+    } else if (wire === 1 || wire === 5) {
+      const width = wire === 1 ? 8 : 4;
+      if (width > bytes.length - offset) return [];
+      offset += width;
+    } else {
+      return [];
+    }
+  }
+  return fields;
+}
+
+// Return Map<sideConversationId, title> from a parent row's `raw_summary`.
+// Titles are read via primary-key lookups (`conversation_parents` -> parent
+// `conversation_summaries`) rather than `conversations_fts`, because querying
+// FTS5 by unindexed `conversation_id` forces a full virtual-table scan while
+// `raw_summary` stays in sync on UI renames.
+function extractSideQuestionTitles(rawSummary) {
+  const titles = new Map();
+  if (!(rawSummary instanceof Uint8Array) || rawSummary.length === 0 || rawSummary.length > MAX_RAW_SUMMARY_BYTES) {
+    return titles;
+  }
+  for (const topField of readProtoFields(rawSummary)) {
+    if (topField.number !== ANNOTATION_FIELD) continue;
+    for (const annotationField of readProtoFields(topField.value)) {
+      if (annotationField.number !== SIDE_QUESTION_TITLE_FIELD) continue;
+      let key = '';
+      let title = '';
+      for (const entryField of readProtoFields(annotationField.value)) {
+        if (entryField.number === MAP_ENTRY_KEY_FIELD) key = Buffer.from(entryField.value).toString('utf8').trim();
+        else if (entryField.number === MAP_ENTRY_VALUE_FIELD) title = Buffer.from(entryField.value).toString('utf8');
+      }
+      if (key) titles.set(key, title);
+    }
+  }
+  return titles;
 }
 
 function antigravityConversationSummaryCandidates({ home = os.homedir(), env = process.env, useEnvRoot = true, antigravityAcpPaths } = {}) {
@@ -200,25 +286,87 @@ function readSummaries(dbPath, sqlite, wantedIds) {
     }
     if (!hasTable) return null;
 
-    // Older schemas may lack subagent or turn data. Detect the columns up
-    // front so a transient prepare failure is never read as an older schema.
-    const optional = [
-      'parent_conversation_id', 'agent_name', 'status', 'not_fully_idle', 'last_user_input_time'
-    ].filter((name) => columns.has(name));
-    let stmt = null;
+    // Older schemas may lack subagent, turn or side-question parent data. Detect
+    // the tables and columns up front so a transient prepare failure is never
+    // read as an older schema.
+    let hasParentColumns = false;
     try {
-      stmt = db.prepare(
-        `SELECT ${['title', 'preview', 'workspace_uris', ...optional].join(', ')} FROM conversation_summaries WHERE conversation_id = ?`
+      const hasParentsTable = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_parents'").get()
       );
+      if (hasParentsTable) {
+        const parentColumns = new Set(
+          db.prepare('PRAGMA table_info(conversation_parents)').all().map((column) => String(column.name))
+        );
+        hasParentColumns = parentColumns.has('conversation_id') && parentColumns.has('parent_id');
+      }
     } catch (_) {
       return null;
     }
 
+    const optional = [
+      'parent_conversation_id', 'agent_name', 'status', 'not_fully_idle', 'last_user_input_time'
+    ].filter((name) => columns.has(name));
+    let stmt = null;
+    let parentLinkStmt = null;
+    let parentSummaryStmt = null;
+    try {
+      stmt = db.prepare(
+        `SELECT ${['title', 'preview', 'workspace_uris', ...optional].join(', ')} FROM conversation_summaries WHERE conversation_id = ?`
+      );
+      if (hasParentColumns) {
+        const parentSelect = columns.has('raw_summary')
+          ? `workspace_uris, CASE WHEN length(raw_summary) <= ${MAX_RAW_SUMMARY_BYTES} THEN raw_summary END AS raw_summary`
+          : 'workspace_uris';
+        parentLinkStmt = db.prepare('SELECT parent_id FROM conversation_parents WHERE conversation_id = ?');
+        parentSummaryStmt = db.prepare(`SELECT ${parentSelect} FROM conversation_summaries WHERE conversation_id = ?`);
+      }
+    } catch (_) {
+      return null;
+    }
+
+    // Cache decoded parent rows for this read so multiple side questions under
+    // one parent share a single SQLite lookup and protobuf decode.
+    // `parentSummaryStmt` selects only `workspace_uris` and bounded
+    // `raw_summary`, never parent title, preview, status or turn timestamps.
+    const parentCache = new Map();
     for (const id of wantedIds) {
       try {
         const row = stmt.get(id);
         if (!row) {
-          misses.add(id);
+          const parentRow = parentLinkStmt?.get(id);
+          const parentId = typeof parentRow?.parent_id === 'string' ? parentRow.parent_id.trim() : '';
+          if (!parentId || parentId === id) {
+            misses.add(id);
+            continue;
+          }
+          let parent = parentCache.get(parentId);
+          if (parent === undefined) {
+            const summary = parentSummaryStmt.get(parentId);
+            parent = summary
+              ? {
+                workspace_uris: summary.workspace_uris || '',
+                sideQuestionTitles: extractSideQuestionTitles(summary.raw_summary)
+              }
+              : null;
+            parentCache.set(parentId, parent);
+          }
+          if (!parent) {
+            misses.add(id);
+            continue;
+          }
+          // Side questions (`/btw`) have no conversation_summaries row of their
+          // own; attach only their title from the parent annotation and the
+          // parent workspace. Leave `parent_conversation_id` unset so side
+          // questions stay standalone (like human forks) instead of being
+          // grouped under the parent as AI subagents. `fromParentCatalog` keeps
+          // resolveSessionMetadata() checking their own conversation DB for turn state.
+          summaries.set(id, {
+            title: parent.sideQuestionTitles.get(id) || '',
+            preview: '',
+            workspace_uris: parent.workspace_uris,
+            fromParentCatalog: true
+          });
           continue;
         }
         // Cache source fields, not a projection tied to this tick's Projects
@@ -299,6 +447,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   const unresolvedNativeSources = new Set();
   const priorities = new Map();
   const turns = new Map();
+  // Track rows backed directly by `conversation_summaries` separately from
+  // `result`: parent-synthesized side-question rows populate `result` for
+  // title/project, yet still need `readUncataloguedTurns()` for turn state.
+  const directCatalogIds = new Set();
   const sourceFor = key => context.metadata?.get(key)?.catalogTitleSource || context.deps?.catalogTitleSources?.[key];
   const nativeSourceFor = key => {
     const source = sourceFor(key);
@@ -353,9 +505,11 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       if (cached.misses.has(sessionId)) continue;
       if (!row) continue;
       const validated = stamp && cached.validatedIds.has(sessionId);
+      const directRow = row.fromParentCatalog !== true;
+      if (directRow) directCatalogIds.add(sessionId);
       // Pick activity independently of the title. A richer title, backup, or
       // last-known row from an unreadable database never vouches for a turn.
-      if (validated && canReadTurn) {
+      if (validated && canReadTurn && directRow) {
         rememberTurn(turns, sessionId, readTurn(row));
       }
       const title = cleanTitle(row?.title) || cleanTitle(row?.preview) || cleanTitle(row?.agent_name);
@@ -383,10 +537,12 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     }
   }
 
-  // Only sessions without any catalog row reach the conversation database.
+  // Only sessions without a direct catalog row reach the conversation database;
+  // parent-synthesized side-question rows are intentionally excluded from
+  // `directCatalogIds` so their own DB remains the source of turn completion.
   // A later step revokes an earlier completion on rows decorated again in the
   // same scan, so a readable unfinished step is an explicit unknown (null).
-  for (const [sessionId, ended] of readUncataloguedTurns([...sessionIds].filter(id => !result.has(id)), context, sqlite, home, env)) {
+  for (const [sessionId, ended] of readUncataloguedTurns([...sessionIds].filter(id => !directCatalogIds.has(id)), context, sqlite, home, env)) {
     turns.set(sessionId, { turnEnded: ended || null, inputAt: 0 });
   }
 
