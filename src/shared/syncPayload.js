@@ -338,8 +338,9 @@ function serializeSyncPayload(summary, options = {}) {
     body = JSON.stringify(payload);
   }
   // Paging Hubs recover omitted sessions, but nothing resends the components, so
-  // they yield only when trimming Month sessions cannot make room. The project
-  // rollup still goes only when dropping the components would not have saved it.
+  // they yield only when trimming Month sessions cannot make room without also
+  // losing the Month project rollup. The all-time rollup still goes only when
+  // dropping the components would not have saved it.
   const componentBytes = !buildOptions.omitHistoryTokenComponents
     && Buffer.byteLength(body, 'utf8') > maxBytes && Array.isArray(payload.history?.daily)
     ? jsonBytes(payload.history) - jsonBytes(historyWithoutTokenComponents(payload.history))
