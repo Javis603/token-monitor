@@ -7656,7 +7656,7 @@ app.whenReady().then(() => {
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
     language: trayMenuLocale,
     localDeviceId: () => settings.deviceId,
-    loadDevices: async () => (await resolveCompleteHistoryWithDevices(historyResolverOptions())).deviceHistories,
+    loadDevices: async () => (await resolveCompleteHistoryWithDevices({ ...historyResolverOptions(), sessions: false })).deviceHistories,
     lookupPrice: lookupModelPricing,
     push: (status) => {
       sendMainWindowEvent('leaderboard:push', status);
