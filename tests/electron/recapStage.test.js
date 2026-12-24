@@ -591,7 +591,7 @@ for (const [why, gpu] of /** @type {Array<[string, any]>} */ ([
   const sticky = () => {
     let first = '';
     return {
-      width: 0, height: 0, addEventListener() {}, cloneNode: sticky, replaceWith(/** @type {any} */ next) { shown = next; },
+      width: 0, height: 0, on: {}, addEventListener(/** @type {string} */ name, /** @type {any} */ run) { this.on[name] = run; }, cloneNode: sticky, replaceWith(/** @type {any} */ next) { shown = next; },
       getContext(/** @type {string} */ kind) { first ||= kind; return first !== kind ? null : kind === '2d' ? pen : gpu; }
     };
   };
@@ -607,6 +607,11 @@ for (const [why, gpu] of /** @type {Array<[string, any]>} */ ([
   run(3);
   assert.notEqual(shown, first);
   assert.deepEqual([frames, shown.width, shown.height], [3, 1280, 820]);
+
+  // The GPU going away later is no concern of the 2D picture.
+  first.on.webglcontextlost({ preventDefault() {} });
+  run(3);
+  assert.equal(frames, 6);
 });
 
 test('a cleared stage asks for no more frames until it has something to show', (context) => {

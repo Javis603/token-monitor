@@ -165,7 +165,13 @@
       engine = engineApi.createEngine(canvas);
       if (field) engine?.deal(field);
     }
-    canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); engine = null; lost = true; });
+    canvas.addEventListener('webglcontextlost', (event) => {
+      // The 2D picture has a canvas of its own, which this leaves alone.
+      if (engine && engine.canvas !== canvas) return;
+      event.preventDefault();
+      engine = null;
+      lost = true;
+    });
     canvas.addEventListener('webglcontextrestored', () => {
       lost = false;
       boot();
