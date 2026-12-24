@@ -45,8 +45,4 @@ enum AppTab: String, CaseIterable, Identifiable {
             return nil
         }
     }
-
-    static func opensSessions(_ url: URL) -> Bool {
-        AppTab(url: url) == .sessions
-    }
 }

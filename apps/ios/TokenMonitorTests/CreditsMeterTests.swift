@@ -53,14 +53,7 @@ struct CreditsMeterTests {
                 todaySpend: 2,
                 weekSpend: 8,
                 monthSpend: 20,
-                allTimeSpend: 120,
-                expiresAt: nil,
-                giftBalance: nil,
-                cashBalance: nil,
-                planUsed: nil,
-                planLimit: nil,
-                planPercent: nil,
-                planStatus: nil
+                allTimeSpend: 120
             ),
             sourceDeviceId: "macbook",
             stale: false

@@ -79,23 +79,6 @@ nonisolated struct HubStats: Decodable, Sendable {
             hidden: hidden
         )
     }
-
-    /// Lowest-remaining-first; kept only for the "Auto — most constrained"
-    /// Live Activity/widget selection.
-    var sortedLimits: [LimitProvider] {
-        (limits?.providers ?? []).sorted { lhs, rhs in
-            switch (lhs.lowestRemainingPercent, rhs.lowestRemainingPercent) {
-            case let (left?, right?) where left != right:
-                return left < right
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            default:
-                return lhs.accountTitle.localizedStandardCompare(rhs.accountTitle) == .orderedAscending
-            }
-        }
-    }
 }
 
 extension HubStats {
@@ -159,10 +142,9 @@ extension HubStats {
                         owners[id, default: []].append(device.id)
                         if let prior = usage.sessions?[id] {
                             // A local pending overlay is not measured accounting.
-                            var combined = prior.combiningUsage(with: row)
+                            var combined = prior.combiningUsage(with: row, now: now)
                             if prior.native == true, prior.liveActivity?.expiryAt(now: now) != nil {
                                 combined.native = true
-                                combined.liveActivity = prior.liveActivity
                                 combined.archived = false
                                 combined.deleted = false
                                 combined.sourceDeleted = false

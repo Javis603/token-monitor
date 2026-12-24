@@ -281,10 +281,6 @@ final class TokenMonitorStore {
         return liveRateTracker.reading(at: date)
     }
 
-    func liveModelOutputRate(at date: Date = .now) -> LiveTokenRateTracker.Reading? {
-        liveOutputRate(at: date)
-    }
-
     private func projectModelNames() {
         guard let stats else { displayPeriods = [:]; return }
         var periods = stats.periods ?? [:]
@@ -487,8 +483,6 @@ final class TokenMonitorStore {
         }
     }
 
-    func resume() async { await refresh() }
-
     private func isCurrent(_ generation: UUID) -> Bool {
         self.generation == generation && !Task.isCancelled
     }
@@ -497,7 +491,9 @@ final class TokenMonitorStore {
         var retrySeconds = 1.0
         while isCurrent(generation) {
             do {
-                phase = .connecting
+                // Before the first reading, a retry leaves the failure on screen
+                // instead of swapping the page for its loading state and back.
+                if stats != nil { phase = .connecting }
                 let publication = publication
                 let incoming = try await client.fetchStats(configuration: configuration)
                 guard isCurrent(generation) else { return }

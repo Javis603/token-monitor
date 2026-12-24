@@ -110,7 +110,6 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
         guard !session.isArchived,
               SessionUsage.activityClients.contains(session.client ?? ""),
               let observation = sessionActivity?[key],
-              let state = observation.state, LiveSessionActivity.validStates.contains(state),
               observation.canReplace(session.liveActivity, now: now) else { return session }
         var result = session
         result.liveActivity = observation

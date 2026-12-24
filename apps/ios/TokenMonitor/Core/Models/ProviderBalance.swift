@@ -7,13 +7,6 @@ nonisolated struct ProviderBalance: Decodable, Sendable {
     let weekSpend: Double?
     let monthSpend: Double?
     let allTimeSpend: Double?
-    let expiresAt: String?
-    let giftBalance: Double?
-    let cashBalance: Double?
-    let planUsed: Double?
-    let planLimit: Double?
-    let planPercent: Double?
-    let planStatus: String?
 
     struct Spend {
         let label: String

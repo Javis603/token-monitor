@@ -101,7 +101,6 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
         for (key, value) in ordered {
             var session = value
             if let observation = activity?[key],
-               let state = observation.state, LiveSessionActivity.validStates.contains(state),
                !session.isArchived, SessionUsage.activityClients.contains(session.client ?? ""),
                observation.canReplace(session.liveActivity, now: now) {
                 session.liveActivity = observation

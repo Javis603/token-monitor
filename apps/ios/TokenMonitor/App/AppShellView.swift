@@ -39,7 +39,7 @@ struct AppShellView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
-                Task { await store.resume() }
+                Task { await store.refresh() }
             case .background:
                 refreshBeforeSuspension()
             default:
@@ -63,11 +63,13 @@ struct AppShellView: View {
     }
 
     /// One last fetch and Live Activity update while the system still grants
-    /// time; remote pushes take over afterwards.
+    /// time; remote pushes take over afterwards. An unreachable Hub outlasts
+    /// that time, and the system ends an app whose task has not finished.
     private func refreshBeforeSuspension() {
-        let taskID = UIApplication.shared.beginBackgroundTask()
+        let refresh = Task { await store.refresh() }
+        let taskID = UIApplication.shared.beginBackgroundTask { refresh.cancel() }
         Task {
-            await store.refresh()
+            await refresh.value
             UIApplication.shared.endBackgroundTask(taskID)
         }
     }

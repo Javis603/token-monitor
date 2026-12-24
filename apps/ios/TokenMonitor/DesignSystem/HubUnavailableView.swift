@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Shown instead of a page while there is nothing from a Hub to read.
+/// Shown instead of a page while there is nothing from a Hub to read: its
+/// skeleton during the first connection, then what stands in the way.
 struct HubUnavailableView: View {
     let page: LoadingSkeleton.Page
     let phase: ConnectionPhase
@@ -36,15 +37,15 @@ struct HubUnavailableView: View {
             Text(message)
         } actions: {
             VStack(spacing: 12) {
-                if canRefresh {
+                if phase == .idle {
+                    Button("Connect Hub") { showsConnection = true }
+                        .buttonStyle(.borderedProminent)
+                } else {
                     Button("Refresh", action: refresh)
                         .buttonStyle(.borderedProminent)
                         .disabled(isRefreshing)
                     Button("Hub Connection") { showsConnection = true }
                         .buttonStyle(.bordered)
-                } else if phase == .idle {
-                    Button("Connect Hub") { showsConnection = true }
-                        .buttonStyle(.borderedProminent)
                 }
             }
             .controlSize(.large)
@@ -52,18 +53,10 @@ struct HubUnavailableView: View {
         }
     }
 
-    private var canRefresh: Bool {
-        switch phase {
-        case .failed, .live: true
-        case .idle, .connecting: false
-        }
-    }
-
     private var title: LocalizedStringKey {
         switch phase {
         case .idle: "Connect Your Hub"
-        case .connecting: "Connecting"
-        case .live: "No Usage Yet"
+        case .connecting, .live: "No Usage Yet"
         case .failed: "Hub Unavailable"
         }
     }
@@ -71,22 +64,16 @@ struct HubUnavailableView: View {
     private var symbol: String {
         switch phase {
         case .idle: "link.badge.plus"
-        case .connecting: "arrow.trianglehead.2.clockwise.rotate.90"
-        case .live: "chart.bar"
+        case .connecting, .live: "chart.bar"
         case .failed: "exclamationmark.icloud"
         }
     }
 
     private var message: LocalizedStringKey {
         switch phase {
-        case .idle:
-            "Add the Hub URL and shared secret. This app only reads data already collected by your devices."
-        case .connecting:
-            "Establishing a secure live connection to Token Monitor Hub."
-        case .live:
-            "The Hub is connected but has not reported usage."
-        case let .failed(error):
-            "\(error)"
+        case .idle: "Add the Hub URL and shared secret. This app only reads data already collected by your devices."
+        case .connecting, .live: "The Hub is connected but has not reported usage."
+        case let .failed(error): "\(error)"
         }
     }
 }

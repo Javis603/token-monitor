@@ -60,8 +60,8 @@ struct HubStatsDecodingTests {
         #expect(stats.period(.today).totalTokens == 123_456)
         #expect(stats.period(.today).clientEntries.first?.id == "codex")
         #expect(stats.devices?.first?.displayName == "macbook")
-        #expect(stats.sortedLimits.first?.provider == "codex")
-        #expect(stats.sortedLimits.first?.lowestRemainingPercent == 88)
+        let codex = try #require(stats.limits?.providers?.first { $0.provider == "codex" })
+        #expect(codex.displayWindows.compactMap(codex.remainingPercent(for:)).min() == 88)
     }
     @Test func overviewEfficiencyExcludesUnknownTokensAndUntimedOutput() throws {
         let json = #"{"totalTokens":1000,"cacheReadTokens":600,"outputTokens":100,"unclassifiedTokens":100,"timedOutputTokens":20,"timedDurationMs":2000}"#

@@ -243,11 +243,10 @@ struct ActivityContext {
         return localizedReading(value == .used ? "%@ used" : "%@ left", percent)
     }
 
+    /// Quota money stays in the provider's currency, as on every other surface.
     private func moneyText(_ amount: Double, _ window: ActivityState.Window) -> String {
-        WidgetPresentation.currency(
-            amount, sourceCode: window.creditsCurrency ?? currencyCode,
-            displayCode: currencyCode, locale: locale, compact: true
-        )
+        let currency = window.creditsCurrency ?? "USD"
+        return WidgetPresentation.currency(amount, sourceCode: currency, displayCode: currency, locale: locale, compact: true)
     }
 
     func resetText(_ window: ActivityState.Window?) -> String? {

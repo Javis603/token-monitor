@@ -196,7 +196,7 @@ actor HubClient: HubDataClient, LiveActivityClient {
             let day = try await readSlice(slice, name: key, items: items, limit: 64, device: device,
                                           revision: revision, configuration: configuration)
             days[key] = day
-            sessions.merge(day.sessions ?? [:]) { $0.combiningUsage(with: $1) }
+            sessions.merge(day.sessions ?? [:]) { $0.combiningUsage(with: $1, now: now) }
         }
         var result = UsagePeriod.aggregateFixedRange(days)
         result.sessions = sessions
@@ -321,13 +321,11 @@ actor HubClient: HubDataClient, LiveActivityClient {
 /// Only data choices cross to the Hub; presentation stays in the app group.
 nonisolated struct LiveActivityRegistrationPayload: Encodable, Sendable {
     struct Preferences: Encodable, Equatable, Sendable {
-        let liveActivityEnabled: Bool
         let hiddenLimitProviders: [String]
         let providerIDs: [String]
         let accountKeys: [String]
 
         init(_ preferences: TokenMonitorSharedPayload.Preferences) {
-            liveActivityEnabled = preferences.liveActivityEnabled
             hiddenLimitProviders = preferences.hiddenLimitProviders ?? []
             providerIDs = preferences.liveLayout.referencedProviderIDs
             accountKeys = preferences.liveLayout.referencedAccountKeys

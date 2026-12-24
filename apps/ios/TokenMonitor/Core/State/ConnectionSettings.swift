@@ -80,7 +80,7 @@ final class ConnectionSettings {
 
     func save() -> HubConfiguration? {
         guard let next = HubConfiguration.make(urlText: hubURL, secret: secret) else {
-            validationMessage = "Enter a valid HTTP or HTTPS Hub URL."
+            validationMessage = String(localized: "Enter a valid HTTP or HTTPS Hub URL.")
             return nil
         }
         do {

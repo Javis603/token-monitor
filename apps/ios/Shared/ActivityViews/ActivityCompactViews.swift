@@ -38,8 +38,7 @@ struct ActivityCompactItemView: View {
             if reading?.window.creditsAmount != nil {
                 Text(verbatim: context.percentText(reading?.window, source.value))
             } else if let fraction = context.fraction(reading) {
-                (Text(verbatim: "\(Int((fraction * 100).rounded()))")
-                    + Text(verbatim: "%").font(.system(size: 10, weight: .semibold)).foregroundStyle(.white.opacity(0.7)))
+                Text(Self.percentReading(fraction))
                     .contentTransition(.numericText())
                     .accessibilityLabel(Text(verbatim: context.valueText(reading?.window, source.value)))
             } else {
@@ -78,6 +77,14 @@ struct ActivityCompactItemView: View {
         case .none:
             EmptyView()
         }
+    }
+
+    /// "99%" with a quieter sign.
+    private static func percentReading(_ fraction: Double) -> AttributedString {
+        var sign = AttributedString("%")
+        sign.font = .system(size: 10, weight: .semibold)
+        sign.foregroundColor = .white.opacity(0.7)
+        return AttributedString("\(Int((fraction * 100).rounded()))") + sign
     }
 }
 

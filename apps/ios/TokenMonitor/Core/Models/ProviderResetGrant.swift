@@ -4,7 +4,6 @@ nonisolated struct ProviderResetGrant: Decodable, Sendable {
     var id: String? = nil
     var label: String? = nil
     var resetsLeft: Int? = nil
-    var resetsTotal: Int? = nil
     var startsAt: String? = nil
     var endsAt: String? = nil
     var clears: [String]? = nil

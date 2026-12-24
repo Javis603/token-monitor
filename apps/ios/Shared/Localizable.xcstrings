@@ -4019,6 +4019,34 @@
         }
       }
     },
+    "Enter a valid HTTP or HTTPS Hub URL." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有効なHTTPまたはHTTPSのHub URLを入力してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "유효한 HTTP 또는 HTTPS Hub URL을 입력하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入有效的 HTTP 或 HTTPS Hub 网址。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請輸入有效的 HTTP 或 HTTPS Hub 網址。"
+          }
+        }
+      }
+    },
     "Error" : {
       "localizations" : {
         "ja" : {
@@ -4043,34 +4071,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "錯誤"
-          }
-        }
-      }
-    },
-    "Establishing a secure live connection to Token Monitor Hub." : {
-      "localizations" : {
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在與 Token Monitor Hub 建立安全的即時連線。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在与 Token Monitor Hub 建立安全的实时连接。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Token Monitor Hubへの安全なライブ接続を確立しています。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Token Monitor Hub에 안전한 실시간 연결을 설정하는 중입니다."
           }
         }
       }
@@ -10514,6 +10514,62 @@
         }
       }
     },
+    "The Hub rejected the shared secret." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hubが共有シークレットを拒否しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub가 공유 비밀 키를 거부했습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub 不接受此共享密钥。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub 不接受這個共用密鑰。"
+          }
+        }
+      }
+    },
+    "The Hub returned an invalid response." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hubから無効な応答が返されました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub가 잘못된 응답을 반환했습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub 返回的内容无效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub 傳回的內容無效。"
+          }
+        }
+      }
+    },
     "The Hub returned an older subscription list. Retry to load the latest records." : {
       "localizations" : {
         "en" : {
@@ -10548,6 +10604,34 @@
         }
       }
     },
+    "The Hub returned HTTP %lld." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HubがHTTP %lldを返しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub가 HTTP %lld을(를) 반환했습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub 返回 HTTP %lld。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hub 傳回 HTTP %lld。"
+          }
+        }
+      }
+    },
     "The iOS app reads your existing Token Monitor Hub. It never runs local collectors." : {
       "localizations" : {
         "ja" : {
@@ -10572,6 +10656,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS App 會讀取現有的 Token Monitor Hub，不會執行本機收集器。"
+          }
+        }
+      }
+    },
+    "The live connection ended." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ライブ接続が終了しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "실시간 연결이 종료되었습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实时连接已中断。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "即時連線已中斷。"
           }
         }
       }

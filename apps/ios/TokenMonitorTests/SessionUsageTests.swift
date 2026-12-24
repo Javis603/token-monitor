@@ -258,7 +258,18 @@ struct SessionUsageTests {
         let titled = try decode(#"{"title":"  Fix\n  sidebar  ","projectLabel":"Token Monitor","models":{"gpt-6":100,"gpt-5":2}}"#)
         #expect(titled.displayTitle == "Fix sidebar")
         #expect(titled.matches("monitor"))
-        #expect(titled.primaryModel == "gpt-6")
+        #expect(titled.modelEntries.first?.id == "gpt-6")
+    }
+
+    @Test func combinedSessionsTakeTheNewestObservationWhicheverTranscriptIsNewer() throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-10-09T00:00:00Z"))
+        let ended = try decode(#"{"client":"claude","totalTokens":10,"lastUsedAt":"2026-10-08T23:59:00Z","turnEnded":true,"liveActivity":{"state":"idle","observedAt":"2026-10-08T23:59:40Z"}}"#)
+        let running = try decode(#"{"client":"claude","totalTokens":5,"lastUsedAt":"2026-10-08T22:00:00Z","liveActivity":{"state":"running","observedAt":"2026-10-08T23:59:55Z"}}"#)
+        for combined in [ended.combiningUsage(with: running, now: now), running.combiningUsage(with: ended, now: now)] {
+            #expect(combined.totalTokens == 15)
+            #expect(combined.lastUsedAt == ended.lastUsedAt)
+            #expect(combined.activityState(at: now) == .running)
+        }
     }
 
     @Test func derivesThroughputOnlyFromMeasuredDurations() throws {

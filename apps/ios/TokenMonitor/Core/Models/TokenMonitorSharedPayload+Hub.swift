@@ -85,9 +85,7 @@ extension TokenMonitorSharedPayload.Snapshot {
                 let period = stats.period(key)
                 let row = period.sessions?[id]
                 if row?.isArchived == true { continue }
-                if let observation = row?.liveActivity,
-                   let state = observation.state, LiveSessionActivity.validStates.contains(state),
-                   observation.canReplace(selected.liveActivity, now: now) {
+                if let observation = row?.liveActivity, observation.canReplace(selected.liveActivity, now: now) {
                     selected.liveActivity = observation
                 }
                 selected = period.sessionWithActivity(id, selected, now: now)

@@ -25,7 +25,8 @@ nonisolated struct LiveSessionActivity: Decodable, Sendable {
     /// least as new as the previous one (or the previous one is itself
     /// future-dated and therefore untrusted).
     func canReplace(_ previous: LiveSessionActivity?, now: Date) -> Bool {
-        guard let incoming = observedDate, incoming <= now else { return false }
+        guard let state, Self.validStates.contains(state),
+              let incoming = observedDate, incoming <= now else { return false }
         guard let prior = previous?.observedDate else { return true }
         return prior > now || incoming >= prior
     }
@@ -78,7 +79,7 @@ nonisolated struct SessionUsage: Decodable, Sendable {
 
     /// Daily pages split one conversation across calendar days. Accumulate usage
     /// while retaining the freshest transcript metadata and context reading.
-    func combiningUsage(with other: Self) -> Self {
+    func combiningUsage(with other: Self, now: Date) -> Self {
         let newer = (lastUsedAt ?? "") > (other.lastUsedAt ?? "") ? self : other
         let older = (lastUsedAt ?? "") > (other.lastUsedAt ?? "") ? other : self
         var row = newer
@@ -104,6 +105,10 @@ nonisolated struct SessionUsage: Decodable, Sendable {
             row.contextTokens = older.contextTokens
         }
         if (row.totalTokens ?? 0) > 0 { row.tokenDataUnavailable = false }
+        // Observations have their own clock: a session can start waiting without a transcript write.
+        if let observation = older.liveActivity, observation.canReplace(newer.liveActivity, now: now) {
+            row.liveActivity = observation
+        }
         return row
     }
 
@@ -246,12 +251,6 @@ nonisolated struct SessionUsage: Decodable, Sendable {
 
     var lastActivity: Date? {
         Date.hubTimestamp(from: lastUsedAt) ?? Date.hubTimestamp(from: startedAt)
-    }
-
-    var primaryModel: String? {
-        models?.sorted {
-            $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
-        }.first?.key
     }
 
     var measuredTokens: Double? {

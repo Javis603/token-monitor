@@ -8,13 +8,13 @@ nonisolated enum HubClientError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalidResponse:
-            "The Hub returned an invalid response."
+            String(localized: "The Hub returned an invalid response.")
         case let .httpStatus(status):
             status == 401
-                ? "The Hub rejected the shared secret."
-                : "The Hub returned HTTP \(status)."
+                ? String(localized: "The Hub rejected the shared secret.")
+                : String(localized: "The Hub returned HTTP \(status).")
         case .streamEnded:
-            "The live connection ended."
+            String(localized: "The live connection ended.")
         }
     }
 }

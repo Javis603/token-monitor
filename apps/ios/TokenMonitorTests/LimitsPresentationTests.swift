@@ -19,8 +19,7 @@ struct LimitsPresentationTests {
     @Test func mistralWalletHasNoQuotaAndGrantsRemainSeparate() throws {
         let value = try provider(#"{"provider":"mistral","windows":[{"kind":"billing","label":"Included API","used":5,"limit":20,"remainingPercent":75,"currency":"EUR"},{"kind":"billing","label":"Included Vibe Code","remainingPercent":50},{"kind":"billing","metric":"credits","label":"Balance","remaining":30,"currency":"EUR","showMeter":false}]}"#)
         let windows = value.displayWindows
-        #expect(value.remainingPercent(for: windows[2]) == nil)
-        #expect(value.lowestRemainingPercent == 50)
+        #expect(windows.map(value.remainingPercent(for:)) == [75, 50, nil])
         #expect(value.windowDetail(for: windows[0]) == "€15.00 / €20.00")
         #expect(LimitWindowSection.make(provider: value, windows: windows)[0].rows.map(\.count) == [1, 1, 1])
     }

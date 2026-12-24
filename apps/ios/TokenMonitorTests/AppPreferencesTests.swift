@@ -204,8 +204,8 @@ struct AppPreferencesTests {
         #expect(AppTab(url: try #require(URL(string: "tokenmonitor://settings"))) == .settings)
         #expect(AppTab(url: try #require(URL(string: "tokenmonitor://sessions"))) == .sessions)
         #expect(AppTab(url: try #require(URL(string: "tokenmonitor://overview/sessions"))) == .sessions)
-        #expect(AppTab.opensSessions(try #require(URL(string: "tokenmonitor://overview/sessions"))))
-        #expect(!AppTab.opensSessions(try #require(URL(string: "https://example.com/sessions"))))
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://overview/sessions"))) == .sessions)
+        #expect(AppTab(url: try #require(URL(string: "https://example.com/sessions"))) == nil)
         #expect(AppTab(url: try #require(URL(string: "https://example.com"))) == nil)
         #expect(AppTab(url: try #require(URL(string: "tokenmonitor://unknown"))) == nil)
     }

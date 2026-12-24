@@ -8,12 +8,15 @@ struct CardPage<Content: View>: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: DesignTokens.sectionSpacing) { content }
-                    .frame(maxWidth: DesignTokens.readableWidth)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, DesignTokens.screenPadding)
-                    .padding(.top, 8)
-                    .padding(.bottom, DesignTokens.sectionSpacing)
+                // One sampling pass for the page's cards; spacing 0 keeps them apart.
+                GlassEffectContainer(spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: DesignTokens.sectionSpacing) { content }
+                }
+                .frame(maxWidth: DesignTokens.readableWidth)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, DesignTokens.screenPadding)
+                .padding(.top, 8)
+                .padding(.bottom, DesignTokens.sectionSpacing)
             }
             .background(DesignTokens.canvas)
             .task {

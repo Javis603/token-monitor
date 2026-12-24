@@ -278,6 +278,15 @@ extension SourceFreshnessTests {
         #expect(MetricFormatter.historyCostFromUSD(week.cost ?? 0, unpricedTokens: week.unpricedTokens, currency: .usd) == "—")
     }
 
+    @Test func liveActivityQuotaMoneyKeepsTheProviderCurrency() {
+        typealias State = TokenMonitorActivityAttributes.ContentState
+        let wallet = State.Window(label: "Balance", creditsAmount: 20, creditsCurrency: "EUR")
+        let state = State(updatedAt: .now, usage: .init(today: .init(costUSD: 1), month: .init()), quotas: [], agents: .none)
+        let context = ActivityContext(state: state, layout: .init(), currencyCode: "HKD", languageCode: "en", isStale: false)
+        #expect(context.percentText(wallet) == "€20.00")
+        #expect(context.costText(state.usage.today) == "HK$7.80")
+    }
+
     @Test func liveReadingUsesHealthyQuotaAndMarksExplicitStaleOrExpiredSources() {
         typealias State = TokenMonitorActivityAttributes.ContentState
         let now = Date.now

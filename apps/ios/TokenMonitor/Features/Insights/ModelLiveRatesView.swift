@@ -5,7 +5,7 @@ struct ModelLiveRatesView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let reading = store.liveModelOutputRate(at: context.date)
+            let reading = store.liveOutputRate(at: context.date)
             VStack(alignment: .leading, spacing: 12) {
                 Text("Live speed").font(.headline)
                 if let reading, !reading.devices.isEmpty {

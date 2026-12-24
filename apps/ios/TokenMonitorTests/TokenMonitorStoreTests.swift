@@ -52,6 +52,7 @@ private actor ControlledHubClient: HubDataClient {
         return stream.stream
     }
     func complete(_ index: Int, _ stats: HubStats) { requests[index].resume(returning: stats) }
+    func fail(_ index: Int) { requests[index].resume(throwing: HubClientError.invalidResponse) }
     func completeHistory(_ index: Int, _ history: UsageHistory) { historyRequests[index].resume(returning: history) }
     func send(_ stats: HubStats, to configuration: HubConfiguration) {
         streams[configuration.baseURL.absoluteString]?.yield(stats)
@@ -223,6 +224,23 @@ struct TokenMonitorStoreTests {
         try await Task.sleep(for: .milliseconds(60))
         #expect(store.stats == nil)
         #expect(store.connectionNoticePhase == .live)
+    }
+
+    @Test func retriesWithoutReadingsKeepTheFailureOnScreen() async throws {
+        let client = ControlledHubClient()
+        let store = TokenMonitorStore(client: client, systemSurfaces: RecordingSurfaces())
+        store.configure(configuration("a"))
+        try #require(await coreEventually { await client.requestCount == 1 })
+        #expect(store.phase == .connecting)
+        await client.fail(0)
+        let failure = ConnectionPhase.failed(HubClientError.invalidResponse.localizedDescription)
+        try #require(await coreEventually { store.phase == failure })
+        try await Task.sleep(for: .seconds(1))
+        try #require(await coreEventually { await client.requestCount == 2 })
+        #expect(store.phase == failure)
+        await client.complete(1, try stats(10))
+        #expect(await coreEventually { store.phase == .live })
+        store.configure(nil)
     }
 
     @Test func liveRateUsesPerDeviceDeltasAndExpiresWithoutInventingAnAverage() throws {
@@ -436,8 +454,8 @@ extension TokenMonitorStoreTests {
         await client.completeAliases(0, .init(revision: 1, value: .init(modelAliases: ["vendor/a": "Shared", "vendor/b": "Shared"])))
         try #require(await coreEventually { store.currentPeriod.models?["Shared"] == 400 })
         await client.send(try snapshot(2), to: destination)
-        try #require(await coreEventually { store.liveModelOutputRate()?.devices.first?.models.count == 1 })
-        let model = try #require(store.liveModelOutputRate()?.devices.first?.models.first)
+        try #require(await coreEventually { store.liveOutputRate()?.devices.first?.models.count == 1 })
+        let model = try #require(store.liveOutputRate()?.devices.first?.models.first)
         #expect(model.id == "Shared")
         #expect(abs(model.tokensPerSecond - 400.0 / 3) < 0.0001)
         #expect(store.stats?.period(.today).modelThroughput?["vendor/a"]?.timedOutputTokens == 200)

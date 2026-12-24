@@ -132,10 +132,6 @@ nonisolated struct LimitProvider: Decodable, Identifiable, Sendable {
         }
     }
 
-    var lowestRemainingPercent: Double? {
-        displayWindows.compactMap(remainingPercent(for:)).min()
-    }
-
     var displayWindows: [LimitWindow] {
         // A supplied window with unknown usage still has a label/reset to show.
         windows ?? []

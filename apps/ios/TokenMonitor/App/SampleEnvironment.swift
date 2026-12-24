@@ -149,7 +149,7 @@ enum SampleEnvironment {
     private static func overriddenLayout(_ layout: LiveActivityLayout) -> LiveActivityLayout {
         func option<Style: RawRepresentable>(_ name: String, _: Style.Type = Style.self) -> Style?
         where Style.RawValue == String {
-            LaunchOptions.value("sample-live-\(name)").flatMap(Style.init(rawValue:))
+            LaunchOptions.value("sample-live-\(name)").flatMap { Style(rawValue: $0) }
         }
         var layout = layout
         if LaunchOptions.has("sample-live-single") { layout.mode = .automatic }
