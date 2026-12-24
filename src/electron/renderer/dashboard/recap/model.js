@@ -554,7 +554,7 @@
 
     // The subscriptions' return is worked out by calendar year.
     const earned = range.isYear ? options.values?.[range.rangeId] : null;
-    const value = num(earned?.multiple) >= 1 && num(earned?.paidUsd) > 0
+    const value = num(earned?.multiple) >= 1 && num(earned?.paidUsd) > 0 && mostlyPriced(days, totalTokens)
       ? { multiple: num(earned.multiple), paidUsd: num(earned.paidUsd), usageUsd: num(earned.usageUsd) }
       : null;
     const relay = buildRelay(days);

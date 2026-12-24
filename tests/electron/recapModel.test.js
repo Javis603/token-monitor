@@ -225,6 +225,9 @@ test('the subscriptions\' return belongs to its own year and to a gain', () => {
     assert.equal(snap.value, null);
     assert.ok(!snap.chapterIds.includes('value'));
   }
+  // Nine tenths without a price: no cost is shown, so no return on it either.
+  const unpriced = { daily: run('2026-06-01', 10).map((/** @type {any} */ row, /** @type {number} */ i) => (i ? { ...row, unpricedTokens: row.tokens } : { ...row, cost: 5 })) };
+  assert.equal(buildRecapSnapshot(unpriced, { todayKey: '2026-12-06', values: { 2026: value } }).value, null);
 });
 
 test('the relay follows the leading model month by month', () => {
