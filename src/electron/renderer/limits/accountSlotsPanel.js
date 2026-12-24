@@ -837,6 +837,20 @@
       return candidates.find(row => row.accountKey === slot.accountKey)
         || candidates.find(row => readingOwner(owners, row) === slot);
     }
+    function connectionReading(slot, reading) {
+      if (!slot.connectionKeys || slot.credentialFor || connection.isFresh(reading)
+        || (reading && (reading.source !== 'api' || !slot.connectionKeys.includes(reading.accountKey)))) return reading;
+      // Matching products still own their individual readings. Share health only
+      // for local observations with an unambiguous credential owner.
+      const siblings = readings.filter(row => {
+        if (row.provider !== form.id || row.source !== 'api' || row.removed
+          || (row.sourceDeviceId && row.sourceDeviceId !== localDeviceId)
+          || !slot.connectionKeys.includes(row.accountKey)) return false;
+        const owner = readingOwner(slots, row);
+        return (!owner || owner === slot) && !slots.some(other => other !== slot && other.connectionKeys?.includes(row.accountKey));
+      });
+      return siblings.find(connection.isFresh) || siblings.find(row => row.status === 'unauthorized') || reading || siblings[0];
+    }
     function matchingObservation(slot, row) {
       if (slot.credentialFor || row.provider !== form.id || row.removed || !row.accountKey) return false;
       const owners = slot.source === 'remote' ? [slot] : slots;
@@ -965,11 +979,12 @@
       }
       const displayed = active.map(slot => {
         const reading = accountReading(slot);
+        const healthReading = connectionReading(slot, reading);
         // Pick the name from raw fields and mask it once: a chosen name may
         // itself be an email address, and masking is not idempotent.
         const named = accountName(slot, reading, t, presentation);
         const accountDisplayName = accountIdentity.isEmailName(named) ? maskEmail(named) : named;
-        return { id: slot.id, accountKey: selectionKey(form.id, slot), accountDisplayName, reading, slot, status: rowStatus(slot, reading) };
+        return { id: slot.id, accountKey: selectionKey(form.id, slot), accountDisplayName, reading, healthReading, slot, status: rowStatus(slot, healthReading) };
       });
       const statuses = new Map(displayed.map(({ id, status }) => [id, status]));
       const peersByName = new Map();
@@ -980,7 +995,7 @@
       }
       const liveIds = new Set();
       displayed.forEach((account, index) => {
-        const { slot, reading, status } = account;
+        const { slot, reading, healthReading, status } = account;
         const item = rowFor(slot);
         if (item.editing && item.editing.key !== account.accountKey) cancelInlineEdit(item);
         item.renderedKey = account.accountKey;
@@ -1044,18 +1059,18 @@
         item.name.parentElement.classList.toggle('is-editing', Boolean(item.editing));
         item.el.classList.toggle('slot-paused', !slot.enabled);
         item.status.className = sharesStatus ? 'slot-status' : `slot-status slot-${status}`;
-        const lane = rowSource(slot, reading);
+        const lane = rowSource(slot, healthReading);
         const iconKind = slot.sourceIconKind || lane?.kind;
         if (iconKind) item.sourceIcon.dataset.kind = iconKind;
         else delete item.sourceIcon.dataset.kind;
-        const quota = reading ?? slot.observation;
+        const quota = healthReading ?? slot.observation;
         const liveLane = lane && lane.kind === iconKind && status === 'connected'
           && connection.isFresh(quota) ? lane : null;
         item.sourceIcon.classList.toggle('is-live', Boolean(liveLane));
         if (liveLane && slot.source !== 'remote' && (!quota.sourceDeviceId || quota.sourceDeviceId === localDeviceId)) {
           liveIds.add(liveLane.id);
         }
-        const statusText = statusLabel(status, slot, reading);
+        const statusText = statusLabel(status, slot, healthReading);
         item.status.textContent = sharesStatus ? '' : status === 'connected' ? source || statusText : statusText;
         if (sharesStatus) item.status.removeAttribute('aria-label');
         else item.status.setAttribute('aria-label', [statusText, source].filter(Boolean).join(' · '));
@@ -1080,7 +1095,7 @@
           item.discoveredNote = localized(make('div', 'settings-note'), 'settings.slots.discovered', { source: slot.sourceName });
           item.el.querySelector('.plugin-menu')?.append(item.discoveredNote);
         }
-        renderDevices(item, slot, reading, status, source, permission);
+        renderDevices(item, slot, healthReading, status, source, permission);
         const parent = list;
         const before = [...parent.children].filter(node => node !== editorReveal)[index];
         if (before !== item.el) {
@@ -1119,7 +1134,7 @@
       preserveScroll(render);
     }, summary() {
       const accounts = activeAccounts();
-      const linked = new Set(accounts.filter(slot => rowStatus(slot, accountReading(slot)) === 'connected')
+      const linked = new Set(accounts.filter(slot => rowStatus(slot, connectionReading(slot, accountReading(slot))) === 'connected')
         .map(slot => slot.credentialFor || slot.id)).size;
       return { total: accounts.filter(slot => !slot.credentialFor).length, linked };
     }, openEditor };

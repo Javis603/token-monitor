@@ -10,6 +10,7 @@ const { isProviderStale } = require('../../src/shared/limits/core');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { maskEmailAddress } = require('../../src/electron/renderer/accountIdentity');
 const t = (key, params) => translate('en', key, params);
+
 class Node {
   constructor(tag, document) {
     this.style = { setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; } }; this.rect = { top: 360, bottom: 380, right: 300, width: 160, height: 210 }; this.tagName = tag; this.document = document; this.children = []; this.dataset = {}; this.listeners = {}; this.attributes = {}; this.value = ''; this.className = '';
@@ -73,6 +74,68 @@ function harness(translateMessage = t, providerId = 'qoder', loginAction, maskEm
   const click = (node, text) => buttons(node).find(n => n.textContent === text).click();
   return { panel, slots, service, slotSettings, document, calls, ipc, defaultPanel, row, update, click, set verdict(v) { verdict = v; } };
 }
+test('Volcengine slot health uses fresh quota from the same AK/SK', () => {
+  const h = harness(t, 'volcengine');
+  const { accountSlotKeys } = require('../../src/shared/providers/volcengine/limits');
+  const values = { volcengineAccessKeyId: 'AKLT-fixture', volcengineSecretAccessKey: 'fixture-secret', volcengineApiKey: 'ark-fixture' };
+  const [codingKey, agentKey, arkKey] = accountSlotKeys(values);
+  const separate = { ...values, volcengineAgentAccessKeyId: 'AKLT-separate', volcengineAgentSecretAccessKey: 'other-secret' };
+  const [, separateAgentKey] = accountSlotKeys(separate);
+  const account = { id: 'saved', accountKey: codingKey, label: 'Saved Volcengine', enabled: true, values };
+  const settings = { volcengineAccountSlots: [account] };
+  const service = createAccountSlotService({ getSettings: () => settings, env: {} });
+  const reading = (accountKey, status, extras) => ({ provider: 'volcengine', source: 'api', accountKey, status, ...extras });
+  const agent = reading(agentKey, 'ok', { accountLabel: 'Agent Plan Medium',
+    windows: [{ kind: 'session', productId: 'agent-plan', remainingPercent: 75 }] });
+  const coding = status => reading(codingKey, status, { planLabel: 'Coding Plan' });
+  const scenarios = [
+    ['healthy Agent', [coding('unavailable'), agent], 'connected'],
+    ['healthy Coding', [{ ...agent, status: 'unavailable' }, coding('ok')], 'connected'],
+    ['Coding rejected shared AK/SK', [coding('unauthorized'), agent], 'connected'],
+    ['both unavailable', [coding('unavailable'), { ...agent, status: 'unavailable' }], 'unavailable'],
+    ['shared authorization failure', [coding('unavailable'), { ...agent, status: 'unauthorized' }], 'invalid'],
+    ['Coding rate limit', [coding('rateLimited'), { ...agent, status: 'unavailable' }], 'limited'],
+    ['only Agent has quota', [agent], 'connected'],
+    ['stale Agent', [coding('unavailable'), { ...agent, stale: true }], 'unavailable'],
+    ['remote Agent', [coding('unavailable'), { ...agent, sourceDeviceId: 'peer' }], 'unavailable'],
+    ['other source', [coding('unavailable'), { ...agent, source: 'cli' }], 'unavailable'],
+    ['other account', [coding('unavailable'), { ...agent, accountKey: separateAgentKey }], 'unavailable']
+  ];
+  for (const [scenario, records, status] of scenarios) {
+    h.panel.update(service.list('volcengine').accounts, records, { localDeviceId: 'local' });
+    const row = h.row('saved');
+    assert.ok(row.querySelector(`.slot-${status}`), scenario);
+    assert.equal(row.querySelector('.slot-fix').classList.contains('hidden'), status !== 'invalid', scenario);
+    assert.deepEqual(h.panel.summary(), { total: 1, linked: Number(status === 'connected') }, scenario);
+    if (records[0].accountKey === codingKey) assert.match(row.querySelector('.slot-detail').textContent, /^Coding Plan(?: · API)?$/, scenario);
+  }
+
+  const peer = { deviceId: 'peer', limits: { providers: [coding('rateLimited')] } };
+  h.panel.update(service.list('volcengine').accounts, [coding('unavailable'), agent], { localDeviceId: 'local', devices: [peer] });
+  h.row('saved').querySelector('.slot-device-toggle').click();
+  const disclosure = h.row('saved').querySelector('.slot-device-list');
+  assert.ok(disclosure.querySelector('.slot-connected'));
+  assert.ok(disclosure.querySelector('.slot-limited'));
+
+  const ark = { ...account, accountKey: arkKey };
+  settings.volcengineAccountSlots = [ark];
+  h.panel.update(service.list('volcengine').accounts, [reading(arkKey, 'unauthorized'), agent]);
+  assert.ok(h.row('saved').querySelector('.slot-invalid'));
+
+  const other = { ...account, id: 'other', accountKey: agentKey,
+    values: { ...values, volcengineAccessKeyId: 'AKLT-other' } };
+  settings.volcengineAccountSlots = [account, other];
+  h.panel.update(service.list('volcengine').accounts, [coding('unavailable'), agent]);
+  assert.ok(h.row('saved').querySelector('.slot-unavailable'));
+  assert.ok(h.row('other').querySelector('.slot-connected'));
+
+  settings.volcengineAccountSlots = [account];
+  account.values = separate;
+  h.panel.update(service.list('volcengine').accounts, [coding('unauthorized'), { ...agent, accountKey: separateAgentKey }]);
+  assert.ok(h.row('saved').querySelector('.slot-invalid'));
+  assert.equal(h.row('saved').querySelector('.slot-fix').classList.contains('hidden'), false);
+});
+
 test('Volcengine adds one credential set and keeps the existing credential editor', async () => {
   const h = harness(t, 'volcengine');
   const prefix = 'volcengineSlotDraft';
