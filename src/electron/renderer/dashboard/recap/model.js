@@ -75,10 +75,22 @@
     if (amount > 0) map.set(key, (map.get(key) || 0) + amount);
   }
 
+  /** @param {Map<string, number>} map */
+  const sumOf = (map) => [...map.values()].reduce((sum, v) => sum + v, 0);
+
   /** Splits an amount the way another period was split. @param {Map<string, number>} out @param {Map<string, number>} shares @param {number} amount */
   function spread(out, shares, amount) {
-    const total = [...shares.values()].reduce((sum, v) => sum + v, 0);
+    const total = sumOf(shares);
     for (const [id, share] of shares) bump(out, id, (share / total) * amount);
+  }
+
+  /** What a period's split has left once some of its parts are taken out. @param {Map<string, number>} whole @param {Array<Map<string, number>>} parts */
+  function beyond(whole, parts) {
+    /** @type {Map<string, number>} */
+    const left = new Map();
+    for (const [id, amount] of whole) bump(left, id, amount - parts.reduce((sum, part) => sum + (part.get(id) || 0), 0));
+    // Parts that already hold everything say nothing about the rest; the whole still does.
+    return left.size ? left : whole;
   }
 
   /** @param {Map<string, number>} map @returns {Array<[string, number]>} */
@@ -102,7 +114,7 @@
 
   /**
    * One row per day. Days outside the detailed window arrive as compact totals,
-   * so their tool and model mix follows that month's rollup.
+   * so they share what their month's rollup has beyond its detailed days.
    * @param {any} history
    */
   function readDays(history) {
@@ -112,8 +124,8 @@
       const date = String(row?.date || '').slice(0, 10);
       if (dayMs(date) === null) continue;
       byDate.set(date, {
-        date, tokens: num(row.tokens), cost: num(row.cost), unpriced: num(row.unpricedTokens), activeTimeMs: num(row.activeTimeMs),
-        read: 0, write: 0, output: 0, unclassified: num(row.tokens), ...mixes(null)
+        date, tokens: num(row.tokens), cost: num(row.cost), unpriced: null, activeTimeMs: num(row.activeTimeMs),
+        read: 0, write: 0, output: 0, unclassified: num(row.tokens), ...mixes(null), split: { clients: false, models: false }
       });
     }
     for (const row of Array.isArray(history?.daily) ? history.daily : []) {
@@ -131,20 +143,34 @@
         unclassified: row.unclassifiedTokens === undefined || row.unclassifiedTokens === null
           ? (measured ? 0 : tokens)
           : Math.min(tokens, num(row.unclassifiedTokens)),
-        ...mixes(row)
+        // A day that only used something without a name has still been split.
+        ...mixes(row), split: { clients: Object.keys(row.perClient || {}).length > 0, models: Object.keys(row.perModel || {}).length > 0 }
       });
     }
-    /** @type {Map<string, ReturnType<typeof mixes>>} */
-    const months = new Map();
-    for (const row of Array.isArray(history?.monthly) ? history.monthly : []) months.set(String(row?.month || '').slice(0, 7), mixes(row));
+    /** @type {Map<string, any[]>} */
+    const byMonth = new Map();
     for (const day of byDate.values()) {
-      const month = months.get(day.date.slice(0, 7));
-      if (!month) continue;
+      const month = day.date.slice(0, 7);
+      if (!byMonth.has(month)) byMonth.set(month, []);
+      byMonth.get(month)?.push(day);
+    }
+    const rollups = new Map((Array.isArray(history?.monthly) ? history.monthly : []).map((/** @type {any} */ row) => [String(row?.month || '').slice(0, 7), row]));
+    for (const [month, days] of byMonth) {
+      const row = rollups.get(month);
+      const whole = mixes(row);
       for (const [axis, costs] of /** @type {const} */ ([['clients', 'clientCosts'], ['models', 'modelCosts']])) {
-        if (day[axis].size) continue;
-        spread(day[axis], month[axis], day.tokens);
-        spread(day[costs], month[costs], day.cost);
+        const detailed = days.filter((day) => day.split[axis]);
+        for (const [of, amount] of /** @type {const} */ ([[axis, 'tokens'], [costs, 'cost']])) {
+          const left = beyond(whole[of], detailed.map((day) => day[of]));
+          const named = sumOf(left);
+          const all = Math.max(named, num(row?.[amount]) - detailed.reduce((sum, day) => sum + day[amount], 0));
+          for (const day of days) if (!day.split[axis]) spread(day[of], left, (day[amount] * named) / all);
+        }
       }
+      const compact = days.filter((day) => day.unpriced === null);
+      const known = days.reduce((sum, day) => sum + (day.unpriced || 0), 0);
+      const share = Math.min(1, Math.max(0, num(row?.unpricedTokens) - known) / (compact.reduce((sum, day) => sum + day.tokens, 0) || 1));
+      for (const day of compact) day.unpriced = day.tokens * share;
     }
     return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
   }
@@ -157,18 +183,20 @@
     const years = [...perYear.keys()].sort().reverse();
     const thisYear = todayKey.slice(0, 4);
     const availableRanges = years.map((year) => ({ id: year, kind: 'year' }));
+    const yearAgo = addDays(todayKey, -364);
     // Twelve months only tell a different story once they reach into last year.
-    if (years.some((year) => year !== thisYear)) availableRanges.push({ id: 'rolling365', kind: 'rolling365' });
+    const rolling = years.some((year) => year !== thisYear) && days.some((day) => day.tokens > 0 && day.date >= yearAgo && day.date <= todayKey);
+    if (rolling) availableRanges.push({ id: 'rolling365', kind: 'rolling365' });
     let rangeId = String(requested || '');
     if (!availableRanges.some((range) => range.id === rangeId)) {
       // January looks back on the year that just ended.
       const lastYear = String(Number(thisYear) - 1);
       if (todayKey.slice(5, 7) === '01' && (perYear.get(lastYear) || 0) >= 7) rangeId = lastYear;
       else if (years.length === 1 || (perYear.get(thisYear) || 0) >= 7) rangeId = years.includes(thisYear) ? thisYear : years[0];
-      else rangeId = years.length ? 'rolling365' : thisYear;
+      else rangeId = rolling ? 'rolling365' : years[0] || thisYear;
     }
     const isYear = rangeId !== 'rolling365';
-    const startDate = isYear ? `${rangeId}-01-01` : addDays(todayKey, -364);
+    const startDate = isYear ? `${rangeId}-01-01` : yearAgo;
     const endDate = isYear && rangeId < thisYear ? `${rangeId}-12-31` : todayKey;
     return { rangeId, isYear, availableRanges, startDate, endDate };
   }
@@ -441,9 +469,10 @@
       for (const [id, tokens] of day.models) bump(modelTokens, id, tokens);
       for (const [id, cost] of day.modelCosts) bump(modelCosts, id, cost);
     }
-    const attributed = [...clientTokens.values()].reduce((sum, v) => sum + v, 0) || 1;
+    // Shares are of all usage, so what nobody can be named for stays in the whole.
+    const attributed = Math.max(totalTokens, sumOf(clientTokens));
     const tools = ranked(clientTokens).map(([id, tokens]) => ({ id, label: label(id), tokens, cost: clientCosts.get(id) || 0, pct: (tokens / attributed) * 100 }));
-    const modelled = [...modelTokens.values()].reduce((sum, v) => sum + v, 0) || 1;
+    const modelled = Math.max(totalTokens, sumOf(modelTokens));
     const models = ranked(modelTokens).map(([id, tokens]) => ({ id, tokens, cost: modelCosts.get(id) || 0, pct: (tokens / modelled) * 100 }));
 
     const peak = days.reduce((best, day) => (day.tokens > best.tokens ? day : best), days[0]);

@@ -166,7 +166,8 @@
     ui.root = el('div', 'dash-recap-shell');
     ui.root.append(canvas, ui.marks, ui.core, ui.hand, ui.caption, ui.bar, ui.empty, ui.probe);
     container.replaceChildren(ui.root);
-    const stage = stageApi.createStage({ canvas, reduceMotion, onFrame, onDrawn });
+    // Playback counts its seconds in frames, so a picture at rest keeps drawing for it.
+    const stage = stageApi.createStage({ canvas, reduceMotion, onFrame, onDrawn, busy: () => st.playing });
 
     const chapter = () => st.snap?.chapterIds[st.index] || 'open';
     const beats = () => beatsOf(chapter(), st.snap);
@@ -245,6 +246,7 @@
       if (on && st.index === st.snap.chapterIds.length - 1) { st.index = 0; st.seen.clear(); st.guess = null; show(); }
       st.playing = on;
       st.dwell = 0;
+      stage.wake();
       // Without motion no frames arrive to count the seconds.
       clearInterval(ui.ticker);
       if (on && reduceMotion()) {
@@ -276,7 +278,9 @@
       /** @param {string} name @param {number} i */
       project: (name, i) => (st.hideNames ? t('dashboard.recap.maskedProject', { letter: String.fromCharCode(65 + i) }) : name),
       /** @param {string} title @param {number} i */
-      session: (title, i) => (st.hideNames ? t('dashboard.recap.maskedSession', { letter: String.fromCharCode(65 + i) }) : title || t('dashboard.recap.untitledSession'))
+      session: (title, i) => (st.hideNames ? t('dashboard.recap.maskedSession', { letter: String.fromCharCode(65 + i) }) : title || t('dashboard.recap.untitledSession')),
+      /** @param {string} name */
+      device: (name) => (st.hideNames ? t('dashboard.recap.maskedDevice', { letter: 'A' }) : name)
     };
 
     /** @param {string} label @param {() => void} act @param {string} [className] */
@@ -665,7 +669,7 @@
           rebuild();
         }));
       }
-      if (snap.hasData && NAMED.has(chapter())) {
+      if (snap.hasData && (NAMED.has(chapter()) || (chapter() === 'year' && snap.devices.length > 1))) {
         const seg = el('div', 'seg');
         const hide = /** @type {HTMLButtonElement} */ (el('button', `seg-btn${st.hideNames ? ' active' : ''}`, t('dashboard.recap.hideNames')));
         hide.type = 'button';

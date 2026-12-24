@@ -66,6 +66,33 @@ test('days kept only as totals take their mix from the month', () => {
   assert.deepEqual(snap.models.map((/** @type {any} */ m) => [m.id, Math.round(m.tokens)]), [['claude-x', 600], ['gpt-6', 400]]);
 });
 
+test('totals beside detailed days share only what those days leave of the month', () => {
+  const snap = buildRecapSnapshot({
+    dailyTotals: [{ date: '2026-02-01', tokens: 100 }, { date: '2026-02-20', tokens: 200 }],
+    monthly: [{ month: '2026-02', tokens: 300, perClient: { claude: { tokens: 100 }, codex: { tokens: 200 } }, perModel: { opus: { tokens: 100 }, 'gpt-6': { tokens: 150 }, unknown: { tokens: 50 } } }],
+    daily: [{ date: '2026-02-01', tokens: 100, perClient: { claude: { tokens: 100 } }, perModel: { opus: { tokens: 100 } } }]
+  }, { todayKey: '2026-12-06' });
+  assert.deepEqual(snap.tools.map((/** @type {any} */ tool) => [tool.id, tool.tokens]), [['codex', 200], ['claude', 100]]);
+  // What the month could not name stays unnamed.
+  assert.deepEqual(snap.models.map((/** @type {any} */ m) => [m.id, m.tokens]), [['gpt-6', 150], ['opus', 100]]);
+});
+
+test('shares are of all usage, named or not', () => {
+  const mix = { codex: { tokens: 90 }, claude: { tokens: 10 }, unknown: { tokens: 900 } };
+  const snap = buildRecapSnapshot({
+    monthly: [{ month: '2026-02', tokens: 2000, perClient: { codex: { tokens: 2000 } }, perModel: { 'gpt-6': { tokens: 2000 } } }],
+    daily: [{ date: '2026-02-01', tokens: 1000, perClient: mix, perModel: { 'gpt-6': { tokens: 300 }, unknown: { tokens: 700 } } }, { date: '2026-02-02', tokens: 1000, perClient: mix, perModel: { unknown: { tokens: 1000 } } }]
+  }, { todayKey: '2026-12-06' });
+  assert.deepEqual(snap.tools.map((/** @type {any} */ tool) => [tool.id, tool.pct]), [['codex', 9], ['claude', 1]]);
+  assert.deepEqual(snap.models.map((/** @type {any} */ m) => [m.id, m.pct]), [['gpt-6', 15]]);
+});
+
+test('a range with nothing in it is never the one offered', () => {
+  const snap = buildRecapSnapshot({ daily: [...run('2024-06-01', 9), ...run('2025-06-01', 9)] }, { todayKey: '2026-12-06' });
+  assert.deepEqual([snap.hasData, snap.rangeId], [true, '2025']);
+  assert.deepEqual(snap.availableRanges.map((/** @type {any} */ r) => r.id), ['2025', '2024']);
+});
+
 test('streak and peak come from the days themselves', () => {
   const daily = [
     ...run('2026-02-01', 12, (i) => (i === 9 ? 50 * MILLION : 5 * MILLION)), day('2026-02-20', 2 * MILLION),
@@ -266,6 +293,14 @@ test('usage without a price is never counted as free', () => {
   assert.equal(cost(30, 70), null, 'too much is missing for a total');
   assert.equal(cost(10, 0), null);
   assert.equal(cost(0, 0.001), null, 'less than a cent');
+
+  // Days kept only as totals do not say what had no price, but their month does.
+  const kept = (/** @type {number} */ unpricedTokens) => buildRecapSnapshot({
+    dailyTotals: [{ date: '2026-02-01', tokens: 60 * MILLION, cost: 12 }, { date: '2026-02-02', tokens: 40 * MILLION, cost: 8 }],
+    monthly: [{ month: '2026-02', tokens: 100 * MILLION, cost: 20, unpricedTokens, perClient: { codex: { tokens: 100 * MILLION, cost: 20 } } }]
+  }, { todayKey: '2026-12-06' }).cost;
+  assert.equal(kept(90 * MILLION), null);
+  close(kept(10 * MILLION).unpricedPct, 10);
 });
 
 test('projects and hours never add up to more than the year', () => {

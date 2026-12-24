@@ -94,6 +94,16 @@ test('particles carry the year\'s own proportions', () => {
   assert.deepEqual(dealParticles(snap), field);
 });
 
+test('usage nobody can be named for keeps its own particles', () => {
+  const tokens = 1_000_000;
+  const mix = { codex: { tokens: tokens * 0.09 }, claude: { tokens: tokens * 0.01 }, unknown: { tokens: tokens * 0.9 } };
+  const dealt = dealParticles(buildRecapSnapshot({ daily: Array.from({ length: 20 }, (_, i) => ({ date: addDays('2026-06-01', i), tokens, perClient: mix, perModel: { 'gpt-6': { tokens: tokens * 0.4 } } })) }, { todayKey: TODAY }));
+  const held = (/** @type {Uint8Array} */ slots, /** @type {number} */ slot) => slots.reduce((s, v) => s + (v === slot ? 1 : 0), 0) / dealt.n;
+  assert.ok(Math.abs(held(dealt.tool, NONE) - 0.9) < 2 / dealt.n);
+  assert.ok(Math.abs(held(dealt.tool, 0) - 0.09) < 2 / dealt.n);
+  assert.ok(Math.abs(held(dealt.model, NONE) - 0.6) < 2 / dealt.n);
+});
+
 test('every formation places every particle and keeps the picture in frame', () => {
   for (const [width, height] of [[1280, 820], [760, 560], [620, 780], [2200, 900]]) {
     for (const id of snap.chapterIds) {
@@ -176,7 +186,7 @@ test('any amount of usage has something true to say', () => {
   for (const { name, of } of OTHERS) {
     const dealt = dealParticles(of);
     for (const id of of.chapterIds) {
-      const told = tell(id, { t, fmt, snap: of, field: dealt, revealed: true, guess: null, names: { project: String, session: String } });
+      const told = tell(id, { t, fmt, snap: of, field: dealt, revealed: true, guess: null, names: { project: String, session: String, device: String } });
       const words = JSON.stringify(told);
       assert.doesNotMatch(words, /[{]\w+[}]|undefined|NaN|Infinity|dashboard\.recap|\$0\.00/, `${name} ${id}: ${words}`);
       assert.doesNotMatch(words, /\b1 (?:active days|tools|sessions|projects|times)\b/, `${name} ${id}: ${words}`);
@@ -401,6 +411,28 @@ test('the stage races out of the tunnel first, and a second request cuts the rac
   assert.equal(stage.show(river), 0, 'going back does not race ahead');
 });
 
+test('a chapter asked for while still landing takes over from where the shot is', (context) => {
+  const run = handCrank(context);
+  /** @type {any} */
+  let view = null;
+  const stage = createStage({ canvas: plainCanvas(), reduceMotion: () => false, onFrame: (/** @type {any} */ next) => { view = next; return []; }, onDrawn() {} });
+  const [lanes] = beatsOf('agent', snap).map((/** @type {any} */ beat) => beat(field, env(1280, 820)));
+  const [river] = BEATS.tools.map((/** @type {any} */ beat) => beat(field, env(1280, 820)));
+  stage.resize(1280, 820);
+  stage.setField(field);
+  stage.setActive(true);
+  stage.show(lanes);
+  run(50);
+  stage.show(river, false, true);
+  run(45);
+  assert.ok(stage.time > 0.2 && stage.time < 1, 'out of the tunnel, not there yet');
+  const at = () => { const p = view.project([0.6, 0.3, 0]); return [p.x, p.y]; };
+  const before = at();
+  stage.show(BEATS.peak.at(-1)(field, env(1280, 820)));
+  run(1);
+  at().forEach((v, i) => assert.ok(Math.abs(v - before[i]) < 12, `jumped from ${before} to ${at()}`));
+});
+
 test('the lanes become the next picture without the screen going dark', () => {
   const [lanes] = beatsOf('agent', snap).map((/** @type {any} */ beat) => beat(field, env(320, 200)));
   const [river] = BEATS.tools.map((/** @type {any} */ beat) => beat(field, env(320, 200)));
@@ -537,6 +569,28 @@ test('a cleared stage asks for no more frames until it has something to show', (
   assert.ok(frames > 3);
 });
 
+test('a picture at rest keeps drawing for as long as the story plays', (context) => {
+  const run = handCrank(context);
+  let frames = 0;
+  let playing = false;
+  const stage = createStage({ canvas: plainCanvas(), reduceMotion: () => false, onFrame: () => { frames += 1; return []; }, onDrawn() {}, busy: () => playing });
+  stage.resize(1280, 820);
+  stage.setField(field);
+  stage.setActive(true);
+  stage.show(BEATS.tools.at(-1)(field, env(1280, 820)));
+  run(1000);
+  const settled = frames;
+  run(10);
+  assert.equal(frames, settled, 'nothing moves, nothing is drawn');
+  playing = true;
+  stage.wake();
+  run(300);
+  assert.equal(frames, settled + 300);
+  playing = false;
+  run(10);
+  assert.ok(frames <= settled + 301);
+});
+
 test('a GPU that comes back shows the chapter the story has moved on to', (context) => {
   const run = handCrank(context);
   const canvas = plainCanvas();
@@ -566,7 +620,7 @@ test('every chapter speaks in every language with nothing left unfilled', () => 
     const fmt = createFormat({
       locale, formatTokens: (/** @type {number} */ v) => `${Math.round(v / 1e6)}M`, formatDuration: (/** @type {number} */ ms) => `${ms}ms`, formatMoney: (/** @type {number} */ v) => `$${v}`, clientLabel: String
     });
-    const names = { project: String, session: String };
+    const names = { project: String, session: String, device: String };
     const others = [
       snap, { ...snap, isYear: false, rangeId: 'rolling365' },
       { ...snap, activeDays: 1, streak: { ...snap.streak, length: 1 }, tools: snap.tools.slice(0, 1), relay: { ...snap.relay, switches: 1 }, devices: [{ name: 'A', pct: 60 }, { name: 'B', pct: 40 }], peak: { ...snap.peak, beatenMonth: null, sessionCount: 1 } },
@@ -586,11 +640,24 @@ test('every chapter speaks in every language with nothing left unfilled', () => 
   }
 });
 
+test('a hidden name is hidden wherever it is told', () => {
+  const t = (/** @type {string} */ key, /** @type {any} */ vars) => translate('en', key, vars);
+  const fmt = createFormat({ locale: 'en', formatTokens: String, formatDuration: String, formatMoney: String, formatMoneyInFull: String, clientLabel: String });
+  const shared = { ...snap, devices: [{ name: 'Real name', pct: 60 }, { name: 'Other', pct: 40 }] };
+  const masked = { project: () => 'P', session: () => 'S', device: () => 'D' };
+  const named = [...snap.projects.top.map((/** @type {any} */ p) => p.name), ...snap.peak.sessions.map((/** @type {any} */ s) => s.title), 'Real name'];
+  for (const id of snap.chapterIds) {
+    const told = tell(id, { t, fmt, snap: shared, field, revealed: true, guess: null, names: masked });
+    const said = JSON.stringify([told.headline, told.notes, told.list, id === 'projects' ? told.labels : null]);
+    for (const name of named) assert.ok(!said.includes(`"${name}`) && !said.includes(`${name} accounts`), `${id} says ${name}`);
+  }
+});
+
 test('labels are named for places the pictures have', () => {
   const t = (/** @type {string} */ key) => key;
   const fmt = createFormat({ locale: 'en', formatTokens: String, formatDuration: String, formatMoney: String, clientLabel: String });
   for (const id of snap.chapterIds) {
-    const { labels } = tell(id, { t, fmt, snap, field, revealed: true, guess: null, names: { project: String, session: String } });
+    const { labels } = tell(id, { t, fmt, snap, field, revealed: true, guess: null, names: { project: String, session: String, device: String } });
     const shape = /** @type {any} */ (BEATS)[id].at(-1)(field, env(1280, 820));
     for (const anchor of shape.anchors) assert.ok(labels[anchor.id], `${id} has no words for ${anchor.id}`);
   }
@@ -603,7 +670,7 @@ test('a wrong guess is measured the short way around the clock', () => {
   const fmt = createFormat({ locale: 'en', formatTokens: String, formatDuration: String, formatMoney: String, clientLabel: String });
   const at = (/** @type {number} */ peakHour, /** @type {number} */ guess) => {
     said.length = 0;
-    tell('clock', { t, fmt, snap: { ...snap, clock: { ...snap.clock, peakHour } }, field, revealed: true, guess, names: { project: String, session: String } });
+    tell('clock', { t, fmt, snap: { ...snap, clock: { ...snap.clock, peakHour } }, field, revealed: true, guess, names: { project: String, session: String, device: String } });
     return said.find(([key]) => ['off', 'offOne', 'exact'].includes(key));
   };
   assert.deepEqual(at(23, 1), ['off', 2]);
@@ -624,7 +691,7 @@ test('the running total walks from the first day to the whole year', () => {
 test('the card\'s own words carry no project, session or money, and its boxes stay on it', () => {
   const t = (/** @type {string} */ key, /** @type {any} */ vars) => translate('en', key, vars || {});
   const fmt = createFormat({ locale: 'en', formatTokens: String, formatDuration: String, formatMoney: (/** @type {number} */ v) => `$${v}`, clientLabel: String });
-  const told = tell('finale', { t, fmt, snap, field, revealed: true, guess: null, names: { project: String, session: String } });
+  const told = tell('finale', { t, fmt, snap, field, revealed: true, guess: null, names: { project: String, session: String, device: String } });
   const words = JSON.stringify(told);
   for (const priv of [...snap.projects.top.map((/** @type {any} */ p) => p.name), 'Session ', '$']) assert.ok(!words.includes(`"${priv}`), priv);
   assert.equal(told.cardTitle, 'My 2026');

@@ -126,12 +126,13 @@
     const mixOf = (ids, axis) => (d) => {
       /** @type {Array<[number, number]>} */
       const shares = [];
-      let other = 0;
+      let other = snap.days[d].tokens;
       for (const [id, tokens] of snap.days[d][axis]) {
         const slot = ids.indexOf(id);
-        if (slot >= 0) shares.push([slot, tokens]); else other += tokens;
+        if (slot >= 0) { shares.push([slot, tokens]); other -= tokens; }
       }
-      if (other > 0 || !shares.length) shares.push([ids.length, other || 1]);
+      // Less than a token is only rounding.
+      if (other >= 1 || !shares.length) shares.push([ids.length, Math.max(1, other)]);
       return shares;
     };
     dealAxis(tool, counts, toolIds.length, mixOf(toolIds, 'clients'));

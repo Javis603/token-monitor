@@ -93,7 +93,7 @@ test('dashboard.js feeds the recap controller all-time sessions, device names an
   assert.match(body, /effectiveDeviceId === 'all' \? getDashboardSubscriptions\(\)\?\.getYearValues\(\)/);
   // Noted whenever history arrives, not only when the recap is opened.
   assert.match(dash, /state\.history = history;\n\s*if \(typeof noteRecapYears === 'function'\) noteRecapYears\(history\);/);
-  assert.match(body, /yearNotes: storedRecapYearNotes\(\)\[effectiveDeviceId\]/);
+  assert.match(body, /yearNotes: storedRecapYearNotes\(\)\[recapNotesKey\(effectiveDeviceId\)\]/);
   assert.match(body, /recapController\.update\(\{[\s\S]*sessions: recapSessions[\s\S]*titlesKey:[\s\S]*sessionTitlesEnabled/);
   assert.match(body, /reduceMotion: prefersReducedMotion\n/, 'the preference is read when it is needed, not once');
 });
@@ -108,11 +108,12 @@ test('each year sets its own payments against its own usage', () => {
   };
   vm.runInContext(read('src', 'electron', 'renderer', 'dashboard', 'subscriptionsView.js'), vm.createContext({ window }));
   const month = (/** @type {string} */ id, /** @type {number} */ cost) => ({ month: id, perClient: { codex: { cost } } });
+  let startDate = '2026-11-01';
   /** @type {any} */
   let history = { monthly: [month('2026-10', 100), month('2026-11', 300), month('2026-12', 500), month('2027-01', 40)] };
   const currencyApi = require('../../src/shared/currency');
   const controller = window.TokenMonitorDashboardSubscriptions.createDashboardSubscriptionsController({
-    getSettings: () => ({ subscriptions: [{ id: 'a', provider: 'codex', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate: '2026-11-01' }] }),
+    getSettings: () => ({ subscriptions: [{ id: 'a', provider: 'codex', amountMinor: 2000, currency: 'USD', interval: 'month', intervalCount: 1, startDate }] }),
     getStats: () => ({ periods: { month: { clientCosts: { codex: 70 } } } }),
     getHistory: () => history,
     currencyApi
@@ -123,8 +124,42 @@ test('each year sets its own payments against its own usage', () => {
     2026: { multiple: 20, usageUsd: 800, paidUsd: 40 },
     2027: { multiple: 3.5, usageUsd: 70, paidUsd: 20 }
   });
+
+  // November's first payment can only leave out the days before it that are known one by one.
+  history = { ...history, dailyTotals: [{ date: '2026-11-04', tokens: 9 }, { date: '2026-11-20', tokens: 9 }], daily: [] };
+  startDate = '2026-11-15';
+  assert.equal(controller.getYearValues()['2026'], null);
+  history.daily = [{ date: '2026-11-04', tokens: 9, perClient: { codex: { cost: 90 } } }];
+  assert.equal(controller.getYearValues()['2026'].usageUsd, 710);
   history = null;
   assert.deepEqual(JSON.parse(JSON.stringify(controller.getYearValues())), { 2027: null }, 'no return until the history has arrived');
+});
+
+test('what a year noted stays with the place it came from', () => {
+  const vm = require('node:vm');
+  const dash = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const { noteYear } = require('../../src/electron/renderer/dashboard/recap/model');
+  /** @type {Map<string, string>} */
+  const kept = new Map();
+  const context = vm.createContext({
+    state: { settings: { hubMode: 'local' } }, window: { TokenMonitorRecapModel: { noteYear } },
+    localStorage: { getItem: (/** @type {string} */ key) => kept.get(key) ?? null, setItem: (/** @type {string} */ key, /** @type {string} */ value) => kept.set(key, value) }
+  });
+  vm.runInContext(dash.slice(dash.indexOf('const RECAP_YEAR_NOTES_KEY'), dash.indexOf('function renderRecap()')), context);
+  const year = (/** @type {number} */ maxConcurrentSessions) => ({ daily: [{ date: '2026-12-31', tokens: 5 }], summary: { timeMetrics: { maxConcurrentSessions, longestContinuousMs: 1 } } });
+  /** @param {any} settings @param {any} [history] */
+  const read2026 = (settings, history) => {
+    context.state.settings = settings;
+    context.history = history;
+    return vm.runInContext("if (history) noteRecapYears(history); storedRecapYearNotes()[recapNotesKey('all')]?.['2026']?.maxConcurrent", context);
+  };
+  assert.equal(read2026({ hubMode: 'local' }, { ...year(4), deviceHistories: [{ deviceId: 'mac', history: year(4) }] }), 4);
+  assert.equal(read2026({ hubMode: 'client', hubUrl: 'https://a.example' }), undefined);
+  assert.equal(read2026({ hubMode: 'client', hubUrl: 'https://a.example' }, year(9)), 9);
+  assert.equal(read2026({ hubMode: 'client', hubUrl: 'https://b.example' }), undefined);
+  assert.equal(read2026({ hubMode: 'local' }), 4);
+  // One device is the same device from anywhere.
+  assert.equal(vm.runInContext("storedRecapYearNotes()[recapNotesKey('mac')]['2026'].maxConcurrent", context), 4);
 });
 
 test('recap text follows the text size setting; only the window and the disc size the rest', () => {

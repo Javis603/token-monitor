@@ -56,21 +56,21 @@
     };
   }
 
-  /** @param {(key: string, vars?: any) => string} t @param {any} fmt @param {any} snap */
-  function yearNotes(t, fmt, snap) {
+  /** @param {(key: string, vars?: any) => string} t @param {any} fmt @param {any} snap @param {any} names */
+  function yearNotes(t, fmt, snap, names) {
     const { streak, devices } = snap;
     const days = fmt.int(snap.activeDays);
     const date = fmt.day(snap.firstActiveDate);
     const notes = [snap.activeDays === 1 ? t('dashboard.recap.year.since', { date })
       : streak.length >= STREAK_MIN ? t('dashboard.recap.year.streak', { days, streak: fmt.int(streak.length) })
         : t('dashboard.recap.year.days', { days, date })];
-    if (devices.length > 1) notes.push(t('dashboard.recap.year.devices', { count: devices.length, name: devices[0].name, pct: fmt.pct(devices[0].pct) }));
+    if (devices.length > 1) notes.push(t('dashboard.recap.year.devices', { count: devices.length, name: names.device(devices[0].name), pct: fmt.pct(devices[0].pct) }));
     return notes;
   }
 
   /**
    * @param {string} id
-   * @param {{ t: (key: string, vars?: any) => string, fmt: any, snap: any, field: any, revealed: boolean, guess: number | null, names: { project: (name: string, i: number) => string, session: (title: string, i: number) => string } }} ctx
+   * @param {{ t: (key: string, vars?: any) => string, fmt: any, snap: any, field: any, revealed: boolean, guess: number | null, names: { project: (name: string, i: number) => string, session: (title: string, i: number) => string, device: (name: string) => string } }} ctx
    */
   function tell(id, { t, fmt, snap, field, revealed, guess, names }) {
     const year = snap.rangeId;
@@ -88,7 +88,7 @@
     } else if (id === 'year') {
       out.headline = t(snap.activeDays === 1 ? 'dashboard.recap.year.titleOne' : 'dashboard.recap.year.title', { tokens: fmt.tokens(snap.totalTokens) });
       out.cost = money(cost?.total);
-      out.notes = yearNotes(t, fmt, snap);
+      out.notes = yearNotes(t, fmt, snap, names);
       if (cost && priced(cost.perMillion)) out.notes.push(t('dashboard.recap.year.average', { cost: fmt.money(cost.perMillion) }));
       if (cost?.unpricedPct >= 1) out.notes.push(t('dashboard.recap.year.unpriced', { pct: fmt.pct(cost.unpricedPct) }));
       out.labels = {

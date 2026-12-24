@@ -1154,6 +1154,31 @@
       view.chartMotion = false;
     }
 
+    /**
+     * A first payment mid-month leaves out that month's days before it, and only
+     * the detailed days can be left out. Without them the usage would be too high.
+     * @param {string} from
+     */
+    function canStartOn(from) {
+      const { daily, dailyTotals } = deps.getHistory?.() || {};
+      const detailed = new Set((daily || []).map((row) => row.date));
+      return !(dailyTotals || []).some((row) => row.tokens > 0 && row.date >= `${from.slice(0, 7)}-01` && row.date < from && !detailed.has(row.date));
+    }
+
+    /** @param {any[]} list @param {number} year */
+    function finishedYearValue(list, year) {
+      let known = true;
+      const value = subscriptionApi.subscriptionValue(list, {
+        scope: 'year', today: `${year}-12-31`, currencyApi: deps.currencyApi,
+        usageUsd: (id, from) => {
+          const usage = providerUsageUsd(id, from, year);
+          if (usage) known &&= canStartOn(from);
+          return usage;
+        }
+      });
+      return known ? value : null;
+    }
+
     /** Each year's subscriptions against the usage they covered. A year without a return is null. */
     function getYearValues() {
       const today = subscriptionApi.todayString();
@@ -1162,9 +1187,7 @@
       const years = new Set([thisYear, ...(deps.getHistory?.()?.monthly || []).map((bucket) => Number(String(bucket?.month).slice(0, 4)))]);
       return Object.fromEntries([...years].filter((year) => year <= thisYear).map((year) => [year, year === thisYear
         ? subscriptionValue(list, today, 'year')
-        : subscriptionApi.subscriptionValue(list, {
-            scope: 'year', today: `${year}-12-31`, currencyApi: deps.currencyApi, usageUsd: (id, from) => providerUsageUsd(id, from, year)
-          })]));
+        : finishedYearValue(list, year)]));
     }
 
     return { render, saveList, getAccounts, getAccountChoices, getList, getYearValues, refreshTooltip };

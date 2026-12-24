@@ -92,9 +92,9 @@
   /**
    * `onFrame` places the words and returns the room they need; `onDrawn` runs
    * once the frame is out and may change the formation.
-   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void }} options
+   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean }} options
    */
-  function createStage({ canvas, reduceMotion, onFrame, onDrawn }) {
+  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false }) {
     /** @type {any} */
     let engine = null;
     // The GPU has dropped the picture and may yet give it back.
@@ -208,7 +208,7 @@
         if (sorted[Math.floor(sorted.length * 0.6)] > 0.027 && !engine.thin?.() && quality > (engine.kind === 'gpu' ? 0.5 : 0.8)) quality *= 0.8;
         costs = [];
       }
-      const moving = calm > 0 || rush !== null || quiet.some((v, i) => Math.abs(v - quietTo[i]) > 0.004) || spin.held || Math.abs(spin.vy) + Math.abs(spin.vp) > 0.004
+      const moving = busy() || calm > 0 || rush !== null || quiet.some((v, i) => Math.abs(v - quietTo[i]) > 0.004) || spin.held || Math.abs(spin.vy) + Math.abs(spin.vp) > 0.004
         || Math.abs(pointer.want - pointer.on) > 0.01 || Math.abs(pointer.x - pointer.sx) + Math.abs(pointer.y - pointer.sy) > 0.002;
       if (moving && !reduceMotion()) raf = requestAnimationFrame(tick);
       else last = 0;
@@ -254,6 +254,7 @@
       },
       /** Nothing to show, until the next field. */
       clear() { formation = null; rush = null; },
+      wake,
       /** @param {any} next */
       setLook(next) { look = next; wake(); },
       /** Where the copy sits, in stage pixels. @param {{ left: number, top: number, right: number, bottom: number } | null} box */
@@ -290,15 +291,12 @@
           wake();
           return RUSH_SECONDS;
         }
+        // Taken while the shot is still what it was: it may be coming out of a tunnel.
+        const leaving = formation && !still && !hold ? { camera: cameraNow(), frame: frameState() } : null;
         rush = null;
         landed = true;
-        if (formation && !still && !hold) {
-          fromCamera = cameraNow();
-          engine.aim(next, frameState());
-        } else {
-          fromCamera = null;
-          engine.aim(next, still || hold ? undefined : null);
-        }
+        fromCamera = leaving?.camera || null;
+        engine.aim(next, leaving ? leaving.frame : still || hold ? undefined : null);
         if (!hold) {
           if (!next.cast || next.cast !== formation?.cast) lineT = 0;
           settle();

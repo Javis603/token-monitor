@@ -4679,16 +4679,24 @@ function storedRecapYearNotes() {
   }
 }
 
+// "All devices" are only the same devices while they come from the same place.
+function recapNotesKey(deviceId) {
+  if (deviceId !== 'all') return deviceId;
+  const { hubMode, hubUrl } = state.settings || {};
+  return `all:${hubMode === 'client' ? hubUrl : hubMode}`;
+}
+
 function noteRecapYears(history) {
   const noteYear = window.TokenMonitorRecapModel?.noteYear;
   if (!noteYear) return;
   const notes = storedRecapYearNotes();
   let changed = false;
   for (const { deviceId, history: own } of [{ deviceId: 'all', history }, ...(history?.deviceHistories || [])]) {
-    const kept = notes[deviceId];
+    const key = recapNotesKey(deviceId);
+    const kept = notes[key];
     const next = noteYear(own, kept);
     if (!next || next === kept) continue;
-    notes[deviceId] = next;
+    notes[key] = next;
     changed = true;
   }
   if (!changed) return;
@@ -4750,7 +4758,7 @@ function renderRecap() {
     sourceKey: state.stats?.snapshot?.source ?? null,
     deviceId: effectiveDeviceId,
     values,
-    yearNotes: storedRecapYearNotes()[effectiveDeviceId],
+    yearNotes: storedRecapYearNotes()[recapNotesKey(effectiveDeviceId)],
     locale: state.locale,
     formatKey: `${state.currency}:${effectiveCompactTokenUnits()}`,
     lookKey: JSON.stringify([themePresetsApi.themePalette(state.settings, paletteKey), state.settings?.vendorColors, state.settings?.textSize, document.documentElement.style.getPropertyValue('--display-font')])
