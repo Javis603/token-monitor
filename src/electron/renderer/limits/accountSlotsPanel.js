@@ -838,16 +838,17 @@
         || candidates.find(row => readingOwner(owners, row) === slot);
     }
     function connectionReading(slot, reading) {
-      if (!slot.connectionKeys || slot.credentialFor || connection.isFresh(reading)
+      if (!slot.connectionKeys || slot.enabled === false || slot.credentialFor || connection.isFresh(reading)
         || (reading && (reading.source !== 'api' || !slot.connectionKeys.includes(reading.accountKey)))) return reading;
       // Matching products still own their individual readings. Share health only
       // for local observations with an unambiguous credential owner.
+      const enabledSlots = slots.filter(other => other.enabled !== false);
       const siblings = readings.filter(row => {
         if (row.provider !== form.id || row.source !== 'api' || row.removed
           || (row.sourceDeviceId && row.sourceDeviceId !== localDeviceId)
           || !slot.connectionKeys.includes(row.accountKey)) return false;
-        const owner = readingOwner(slots, row);
-        return (!owner || owner === slot) && !slots.some(other => other !== slot && other.connectionKeys?.includes(row.accountKey));
+        const owner = readingOwner(enabledSlots, row);
+        return (!owner || owner === slot) && !enabledSlots.some(other => other !== slot && other.productKeys?.includes(row.accountKey));
       });
       return siblings.find(connection.isFresh) || siblings.find(row => row.status === 'unauthorized') || reading || siblings[0];
     }

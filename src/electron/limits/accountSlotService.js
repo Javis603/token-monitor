@@ -101,11 +101,14 @@ function createAccountSlotService({ getSettings, write, onChanged, onPresentatio
     return accountRows(entry).rows.map(({ id, label, enabled, accountKey, accountKeyAliases = [], values, fingerprint, source, sourceName, accountName, accountEmail, createdAt, updatedAt, credentialFor }) => {
     const key = accountKey || hashKey(entry.id, 'account-slot', source ? 'default' : `slot:${id}`);
     const formValues = Object.fromEntries(accountForm(entry).fields.filter(field => !field.secret).map(field => [field.key, values[field.key]]));
-    // Connection keys group products for the Settings badge without merging quota histories.
-    const connectionKeys = entry.limits?.accountSlotConnectionKeys?.(values, source === 'environment' ? env : {});
+    // A slot can own products that use separate credentials and do not share connection health.
+    const credentialEnv = source === 'environment' ? env : {};
+    const productKeys = entry.limits?.accountSlotKeys?.(values, credentialEnv);
+    const connectionKeys = entry.limits?.accountSlotConnectionKeys?.(values, credentialEnv);
     if (entry.id === 'alibaba' && source === 'environment') formValues.alibabaVariant = accountVariant(entry, { values, source });
     return { id, label, enabled, accountKey: key, accountKeyAliases, ...(source ? { source } : {}),
       ...(credentialFor ? { credentialFor } : {}),
+      ...(productKeys?.length ? { productKeys } : {}),
       ...(connectionKeys?.length ? { connectionKeys } : {}),
       ...(accountName ? { accountName } : {}),
       ...(source === 'discovered' ? { sourceName, accountName, accountEmail } : {}),

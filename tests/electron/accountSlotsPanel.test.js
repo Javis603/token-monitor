@@ -136,6 +136,31 @@ test('Volcengine slot health uses fresh quota from the same AK/SK', () => {
   assert.equal(h.row('saved').querySelector('.slot-fix').classList.contains('hidden'), false);
 });
 
+for (const separateOverride of [true, false]) {
+  test(`Volcengine Agent health ${separateOverride ? 'respects a competing override' : 'ignores a paused owner'}`, () => {
+    const h = harness(t, 'volcengine');
+    const { accountSlotKeys } = require('../../src/shared/providers/volcengine/limits');
+    const values = { volcengineAccessKeyId: 'AKLT-shared', volcengineSecretAccessKey: 'fixture-secret' };
+    const [codingKey, agentKey] = accountSlotKeys(values);
+    const otherValues = separateOverride ? {
+      volcengineAccessKeyId: 'AKLT-other', volcengineSecretAccessKey: 'other-secret',
+      volcengineAgentAccessKeyId: 'AKLT-shared', volcengineAgentSecretAccessKey: 'valid-agent-secret'
+    } : values;
+    const [otherCodingKey] = accountSlotKeys(otherValues);
+    const settings = { volcengineAccountSlots: [
+      { id: 'saved', accountKey: codingKey, enabled: true, values },
+      { id: 'other', accountKey: separateOverride ? otherCodingKey : agentKey, enabled: separateOverride, values: otherValues }
+    ] };
+    const service = createAccountSlotService({ getSettings: () => settings, env: {} });
+    const row = (accountKey, status) => ({ provider: 'volcengine', source: 'api', accountKey, status });
+    h.panel.update(service.list('volcengine').accounts, [row(codingKey, 'unauthorized'), row(agentKey, 'ok')]);
+    assert.ok(h.row('saved').querySelector(separateOverride ? '.slot-invalid' : '.slot-connected'));
+    assert.equal(h.row('saved').querySelector('.slot-fix').classList.contains('hidden'), !separateOverride);
+    if (!separateOverride) assert.ok(h.row('other').querySelector('.slot-paused'));
+    assert.deepEqual(h.panel.summary(), { total: 2, linked: separateOverride ? 0 : 1 });
+  });
+}
+
 test('Volcengine adds one credential set and keeps the existing credential editor', async () => {
   const h = harness(t, 'volcengine');
   const prefix = 'volcengineSlotDraft';
