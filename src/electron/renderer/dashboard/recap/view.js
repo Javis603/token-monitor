@@ -83,12 +83,12 @@
   }
 
   /** How much there is to tell, cheaply. @param {any} props @returns {number[]} */
-  function weigh({ history, sessions, values }) {
+  function weigh({ history, sessionWeight, values }) {
     /** @param {any[]} rows @param {(row: any) => unknown} pick */
     const sum = (rows, pick) => (rows || []).reduce((acc, row) => acc + (Number(pick(row)) || 0), 0);
     return [
       sum(history?.daily, (row) => row.tokens) + sum(history?.dailyTotals, (row) => row.tokens), sum(history?.daily, (row) => row.cost) + sum(history?.dailyTotals, (row) => row.cost), history?.deviceHistories?.length || 0,
-      sessions?.length || 0, sum(sessions, (row) => row.totalTokens), sum(Object.values(values || {}), (row) => row?.multiple)
+      ...(sessionWeight || [0, 0]), sum(Object.values(values || {}), (row) => row?.multiple)
     ];
   }
 
@@ -783,7 +783,7 @@
       const props = st.props;
       st.fmt = story.createFormat({ locale: props.locale, formatTokens: deps.formatTokens, formatDuration: deps.formatDuration, formatMoney: deps.formatCost, formatMoneyInFull: deps.formatCostInFull, clientLabel: deps.clientLabel });
       const snap = model.buildRecapSnapshot(props.history, {
-        todayKey: deps.getTodayKey(), rangeId: st.rangeId, sessions: props.sessions, deviceNames: props.deviceNames, values: props.values, yearNotes: props.yearNotes, clientLabel: deps.clientLabel
+        todayKey: deps.getTodayKey(), rangeId: st.rangeId, sessions: props.sessions(), deviceNames: props.deviceNames, values: props.values, yearNotes: props.yearNotes, clientLabel: deps.clientLabel
       });
       const at = st.snap?.hasData && snap.hasData && st.snap.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
       const same = at >= 0;

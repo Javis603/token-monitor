@@ -286,6 +286,24 @@
   }
 
   /**
+   * How many sessions a device has and what they add up to. Building a row for
+   * each takes far longer than a frame, and usage arrives every few seconds.
+   * @param {any} stats @param {string} deviceId @returns {[number, number]}
+   */
+  function weighSessions(stats, deviceId) {
+    let count = 0;
+    let tokens = 0;
+    for (const sessions of [stats?.periods?.allTime?.sessions, stats?.nativeSessions?.allTime]) {
+      for (const session of Object.values(sessions || {})) {
+        if (deviceId !== 'all' && (session?.sourceDevice?.deviceId || stats.localDeviceId) !== deviceId) continue;
+        count += 1;
+        tokens += num(session?.totalTokens);
+      }
+    }
+    return [count, tokens];
+  }
+
+  /**
    * Sessions keep their own books, and forked ones count their shared start
    * twice. Parts are drawn in until together they fit the range's own total.
    * @param {number} parts @param {number} whole
@@ -583,5 +601,5 @@
     };
   }
 
-  return { CLOCK_BINS, LEAST_MONEY, shortModelLabel, addDays, daysBetween, weekdayOf, noteYear, buildRecapSnapshot };
+  return { CLOCK_BINS, LEAST_MONEY, shortModelLabel, addDays, daysBetween, weekdayOf, noteYear, weighSessions, buildRecapSnapshot };
 });

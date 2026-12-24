@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { addDays, buildRecapSnapshot, noteYear, shortModelLabel } = require('../../src/electron/renderer/dashboard/recap/model');
+const { addDays, buildRecapSnapshot, noteYear, shortModelLabel, weighSessions } = require('../../src/electron/renderer/dashboard/recap/model');
 
 const MILLION = 1_000_000;
 /** @param {number} actual @param {number} expected */
@@ -345,4 +345,17 @@ test('projects and hours never add up to more than the year', () => {
   close(partial.projects.totalTokens, 240);
   close(partial.projects.top[0].pct, 100 * (160 / totalTokens));
   close(partial.clock.peakCost, 2.4);
+});
+
+test('sessions are weighed for the device on show without building their rows', () => {
+  const own = (/** @type {string} */ deviceId, /** @type {number} */ totalTokens) => ({ totalTokens, sourceDevice: { deviceId } });
+  const stats = {
+    localDeviceId: 'mac',
+    periods: { allTime: { sessions: { a: { totalTokens: 10 }, b: own('mac', 20), c: own('pc', 400) } } },
+    nativeSessions: { allTime: { d: { totalTokens: 1 } } }
+  };
+  assert.deepEqual(weighSessions(stats, 'all'), [4, 431]);
+  assert.deepEqual(weighSessions(stats, 'mac'), [3, 31], 'one without a device was made here');
+  assert.deepEqual(weighSessions(stats, 'pc'), [1, 400]);
+  assert.deepEqual(weighSessions(null, 'all'), [0, 0]);
 });

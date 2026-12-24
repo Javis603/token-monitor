@@ -804,7 +804,7 @@ test('money is on the card only while its owner leaves it there', () => {
 });
 
 test('a story on screen holds its figures until they would read differently', () => {
-  const props = (/** @type {number} */ tokens, /** @type {number} */ sessions = 100) => ({ history: { daily: [{ tokens }] }, sessions: Array.from({ length: sessions }, () => ({ totalTokens: 10 })), value: null });
+  const props = (/** @type {number} */ tokens, /** @type {number} */ sessions = 100) => ({ history: { daily: [{ tokens }] }, sessionWeight: [sessions, sessions * 10] });
   const last = weigh(props(1000));
   assert.equal(outgrown(weigh(props(1000)), last), false);
   assert.equal(outgrown(weigh(props(1010)), last), false, 'live usage does not interrupt');

@@ -4729,7 +4729,9 @@ function renderRecap() {
     ? readAllTimeProjects(state.stats, state.settings)
     : state.stats;
   const periodData = recapStats?.periods?.allTime;
-  const recapSessions = periodData
+  // Asked for only when the story is told anew: a row for every session there
+  // has ever been would hold up the picture each time usage arrives.
+  const recapSessions = () => (periodData
     ? modelApi.buildSessionList({
         stats: recapStats,
         periodData,
@@ -4738,7 +4740,7 @@ function renderRecap() {
         settings: state.settings,
         statsMode: state.statsMode
       })
-    : [];
+    : []);
   /** @type {Record<string, string>} */
   const deviceNames = {};
   for (const dev of [...(state.stats?.devices || []), ...(state.overview?.fleet?.devices || [])]) {
@@ -4752,6 +4754,7 @@ function renderRecap() {
   recapController.update({
     history,
     sessions: recapSessions,
+    sessionWeight: window.TokenMonitorRecapModel.weighSessions(recapStats, effectiveDeviceId),
     titlesKey: String(state.settings?.sessionTitlesEnabled !== false),
     deviceNames,
     namesKey: JSON.stringify(deviceNames),
