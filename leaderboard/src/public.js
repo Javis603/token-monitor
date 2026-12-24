@@ -1,7 +1,7 @@
 // Everything a visitor can read without signing in. Rows are built field by field:
 // never spread an account row into a response.
 import { HttpError } from './http.js';
-import { PERIODS, SORTS } from './boards.js';
+import { PERIODS, SORTS, trendColumn } from './boards.js';
 import { parseRows } from './upload.js';
 import { OTHER, addDays, addSummaries, localDay, mergeRows, streaks, summarize } from './usage.js';
 
@@ -44,13 +44,12 @@ function summaryFor(account, period, now) {
 }
 
 const figures = (board, index) => ({
-  rank: index + 1, tokens: board.t[index], cost: dollars(board.c[index]), output: board.o[index],
-  unpricedTokens: board.u[index],
+  rank: index + 1, tokens: board.t[index], cost: dollars(board.c[index]), unpricedTokens: board.u[index],
   ...(board.prev[index] ? { move: board.prev[index] - index - 1 } : {})
 });
 
 // positions: where on the board the wanted people are, best first.
-async function hydrate(db, board, positions, period, now) {
+async function hydrate(db, board, positions, { period, sort }, now) {
   if (!positions.length) return [];
   const ids = positions.map(position => board.ids[position]);
   const { results } = await db.prepare(`SELECT ${PERSON}, trend FROM accounts WHERE status = 'ok' AND id IN (${ids.map(() => '?').join(',')})`)
@@ -64,16 +63,17 @@ async function hydrate(db, board, positions, period, now) {
       ...identity(account, now), ...figures(board, position),
       tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
       model: byTokens(mix.m)[0]?.[0] || OTHER,
-      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, period).slice(-14).map(([, rank]) => rank) } : {})
+      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period).slice(-14).map(([, rank]) => rank) } : {})
     }];
   });
 }
 
-function trendOf(text, period) {
-  const position = period === 'all' ? 2 : 1;
+// The oldest entry may be cut short. A closed month shows how its people do by the month.
+function trendOf(text, sort, period) {
+  const column = trendColumn(sort, period === 'all' ? 'all' : 'month');
   return text.split(';').map(entry => entry.split(','))
-    .filter(entry => entry.length === 3 && entry[0].length === 10 && Number(entry[position]) > 0)
-    .map(entry => [entry[0], Number(entry[position])]);
+    .filter(entry => entry[0].length === 10 && Number(entry[column]) > 0)
+    .map(entry => [entry[0], Number(entry[column])]);
 }
 
 const accountByLogin = (db, login, columns) => db.prepare(`SELECT ${columns} FROM accounts
@@ -97,8 +97,8 @@ export async function getBoard(url, db, now) {
   const sum = (column) => column.reduce((total, value) => total + value, 0);
   return {
     period, sort, builtAt: board.builtAt, people: board.ids.length,
-    tokens: sum(board.t), cost: dollars(sum(board.c)), output: sum(board.o),
-    rows: await hydrate(db, board, board.ids.slice(from, to).map((_, index) => from + index), period, now)
+    tokens: sum(board.t), cost: dollars(sum(board.c)),
+    rows: await hydrate(db, board, board.ids.slice(from, to).map((_, index) => from + index), { period, sort }, now)
   };
 }
 
@@ -113,7 +113,7 @@ export async function getPeople(url, db, now) {
     .bind(...logins).all();
   const wanted = new Set(results.map(row => row.id));
   const pick = board.ids.flatMap((id, index) => wanted.has(id) ? [index] : []);
-  return { period, sort, rows: await hydrate(db, board, pick, period, now) };
+  return { period, sort, rows: await hydrate(db, board, pick, { period, sort }, now) };
 }
 
 export async function search(url, db) {
@@ -138,7 +138,7 @@ export async function getPerson(login, db, now) {
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
   const [usage, ...boards] = await db.batch([
     db.prepare('SELECT source, month, data FROM usage WHERE account_id = ?').bind(account.id),
-    ...PERIODS.map(period => db.prepare("SELECT built_at, data FROM boards WHERE key = ? AND sort = 'tokens'").bind(period))
+    ...SORTS.flatMap(sort => PERIODS.map(period => db.prepare('SELECT data FROM boards WHERE key = ? AND sort = ?').bind(period, sort)))
   ]);
   const today = localDay(now, account.utc_offset);
   const merged = mergeRows(parseRows(usage.results));
@@ -146,8 +146,9 @@ export async function getPerson(login, db, now) {
   const all = summaryFor(account, 'all', now);
   const [tokens, cost, output, unpricedTokens, cacheRead, cacheWrite, unclassified, messages] = all.t;
   const peak = days.reduce((best, [date, [value]]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
-  const periods = Object.fromEntries(PERIODS.flatMap((period, index) => {
-    const row = boards[index].results[0];
+  const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
+  const periods = bySort(sort => PERIODS.flatMap((period, index) => {
+    const row = boards[SORTS.indexOf(sort) * PERIODS.length + index].results[0];
     const board = row && JSON.parse(row.data);
     const position = board ? board.ids.indexOf(account.id) : -1;
     return position < 0 ? [] : [[period, { ...figures(board, position), people: board.ids.length }]];
@@ -160,7 +161,7 @@ export async function getPerson(login, db, now) {
       input: tokens - output - cacheRead - cacheWrite - unclassified, messages },
     activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
     tools: list(all.c), models: list(all.m),
-    days: days.filter(([date]) => date > since).map(([date, t]) => [date, t[0], dollars(t[1]), t[2]]),
-    trend: { month: trendOf(account.trend, 'month'), all: trendOf(account.trend, 'all') }
+    days: days.filter(([date]) => date > since).map(([date, t]) => [date, t[0], dollars(t[1])]),
+    trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, sort, period)]))
   };
 }

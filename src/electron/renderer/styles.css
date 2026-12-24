@@ -12993,7 +12993,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-identity { display: flex; align-items: center; gap: 11px; padding: 14px 0 13px; border-bottom: 1px solid var(--row-divider); }
 .leaderboard-who { display: grid; min-width: 0; gap: 1px; color: var(--muted); font-size: 0.75rem; }
 .leaderboard-who b { overflow: hidden; color: var(--text); font-size: 0.875rem; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.leaderboard-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 11px 0; border-bottom: 1px solid var(--row-divider); color: var(--muted); font-size: 0.71875rem; }
+.leaderboard-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 11px 0; border-bottom: 1px solid var(--row-divider); color: var(--muted); font-size: 0.71875rem; }
 .leaderboard-facts span { display: grid; }
 .leaderboard-facts b { color: var(--number); font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif); font-size: 1.0625rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .leaderboard-section { margin-top: 16px; }

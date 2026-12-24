@@ -14,7 +14,7 @@ import { TEXT } from "./leaderboardText.js";
 const PERIODS = ["day", "week", "month", "all"];
 const VIEWS = ["people", "tools", "models"];
 const SCOPES = ["all", "near", "following"];
-const SORTS = ["tokens", "cost", "output"];
+const SORTS = ["tokens", "cost"];
 const PAGE_SIZE = 50;
 const PRIVACY_URL = "https://github.com/Javis603/token-monitor/blob/main/docs/privacy.md#community-leaderboard";
 // The service rebuilds its boards every minute.
@@ -211,6 +211,8 @@ function title() {
   return say(state.period, { month });
 }
 
+const sortedTitle = (title) => `${title} · ${app(`leaderboard.sort.${state.sort}`)}`;
+
 function paintBoard() {
   byId("lbTitle").textContent = title();
   document.title = `${title()} · Token Monitor`;
@@ -233,7 +235,7 @@ function paintHead() {
   head.className = `lb-row lb-head${isPeople ? "" : " is-mix"}`;
   put(head, h("span"), isPeople ? h("span") : null, h("span", {}, isPeople ? say("developers") : app(`leaderboard.${state.view}`)),
     isPeople ? h("span", { class: "lb-trend" }, app("leaderboard.rankTrend")) : null, h("span", { class: "lb-mix" }, say(isPeople ? "mix" : "people")),
-    ...(isPeople ? SORTS : ["tokens", "cost"]).map(id => (isPeople
+    ...SORTS.map(id => (isPeople
       ? button(figureClass(id), app(`leaderboard.sort.${id}`), () => { if (state.sort !== id) go({ sort: id }); }, { "data-id": id, "aria-label": `${app("leaderboard.sort")}: ${app(`leaderboard.sort.${id}`)}`, "aria-pressed": String(state.sort === id) })
       : h("span", { class: figureClass(id) }, app(`leaderboard.sort.${id}`)))));
   if (focused) head.querySelector(`[data-id="${focused}"]`)?.focus({ preventScroll: true });
@@ -266,7 +268,7 @@ function ghostRows() {
   return Array.from({ length: 12 }, (_, index) => h("div", { class: `lb-row is-pending${isPeople ? "" : " is-mix"}`, "aria-hidden": "true", style: { opacity: 1 - index / 13 } },
     h("span", { class: `lb-rank${index < 3 ? ` is-top-${index + 1}` : ""}` }, String(index + 1)), isPeople ? move(0) : null,
     h("span", { class: "lb-who" }, ghost("is-face"), ghost("", "46%")), isPeople ? h("span", { class: "lb-trend" }, ghost()) : null, h("span", { class: "lb-mix" }, ghost()),
-    ...(isPeople ? SORTS : ["tokens", "cost"]).map(id => h("span", { class: figureClass(id) }, ghost("is-end")))));
+    ...SORTS.map(id => h("span", { class: figureClass(id) }, ghost("is-end")))));
 }
 
 const unavailable = (retry) => h("div", { class: "lb-empty" }, h("p", {}, app("leaderboard.errorUnavailable")), button("lb-button", app("leaderboard.retry"), retry));
@@ -392,8 +394,9 @@ function dailyBars(detail) {
     const date = at.toISOString().slice(0, 10);
     return [date, ...(byDate.get(date) || [0, 0])];
   });
-  const most = Math.max(1, ...days.map(day => day[1]));
-  return h("div", { class: "lb-daily" }, h("div", {}, days.map(([date, value, spent]) => h("span", { "data-tip": `${dayLabel(date)}\n${app("leaderboard.sort.tokens")}\t${tokens(value)}\n${app("leaderboard.sort.cost")}\t${cost(spent)}` }, h("i", { style: { height: `${value / most * 100}%` } })))),
+  const column = state.sort === "cost" ? 2 : 1;
+  const most = Math.max(...days.map(day => day[column])) || 1;
+  return h("div", { class: "lb-daily" }, h("div", {}, days.map((day) => h("span", { "data-tip": `${dayLabel(day[0])}\n${app("leaderboard.sort.tokens")}\t${tokens(day[1])}\n${app("leaderboard.sort.cost")}\t${cost(day[2])}` }, h("i", { style: { height: `${day[column] / most * 100}%` } })))),
     h("p", {}, h("span", {}, dayLabel(days[0][0])), h("span", {}, dayLabel(days.at(-1)[0]))));
 }
 
@@ -416,7 +419,7 @@ function pendingPerson() {
   const shares = () => Array.from({ length: 4 }, () => h("div", { class: "lb-share-row" }, null, ghost("", "60%"), h("b", {}, ghost("", "38px")), h("small", {}, ghost("is-end")), h("u")));
   return [h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, row ? nameOf(row) : state.user), h("a", { href: `https://github.com/${state.user}`, rel: "noopener" }, `github.com/${state.user}`)), h("div", { class: "lb-actions" }, ghost("is-action"))),
     h("div", { class: "lb-standing" }, h("div", {}, h("span", {}, title()), h("strong", {}, ghost("is-figure"))), SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, ghost("is-figure")))), h("div", { class: "lb-periods", "data-group": "person-period" })),
-    h("div", { class: "lb-pair" }, section(app("leaderboard.rankTrend"), "", ghost("is-chart")), section(say("daily"), "", ghost("is-chart"))),
+    h("div", { class: "lb-pair" }, section(sortedTitle(app("leaderboard.rankTrend")), "", ghost("is-chart")), section(sortedTitle(say("daily")), "", ghost("is-chart"))),
     statList(STATS.map(() => ghost("is-figure"))),
     h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title")), canvas),
     h("div", { class: "lb-shares" }, ["leaderboard.tools", "leaderboard.models", "dashboard.anatomy.title"].map(label => section(app(label), "", shares())))];
@@ -440,10 +443,10 @@ function paintPerson() {
     return;
   }
   const { totals, periods, streak, peak, activeDays, login } = detail;
-  const standing = periods[state.period];
+  const standing = periods[state.sort][state.period];
   const mine = isMe(detail);
   const followed = following().some(other => sameLogin(other, login));
-  const ranks = detail.trend[state.period === "all" ? "all" : "month"].map(entry => entry[1]);
+  const ranks = detail.trend[state.sort][state.period === "all" ? "all" : "month"].map(entry => entry[1]);
   document.title = `${nameOf(detail)} · Token Monitor`;
 
   // Kept across repaints, so the picture does not blink.
@@ -467,7 +470,7 @@ function paintPerson() {
 
   const stats = [tokens(totals.tokens), cost(totals.cost), count(activeDays), count(streak.current), count(streak.longest), tokens(peak.tokens), modelName(detail.models[0]?.name || "—"), tokens(totals.messages)];
   const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
-  const parts = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.sort.output"], ["unclassified", "dashboard.tooltip.unclassified"]].filter(([key]) => totals[key] > 0);
+  const parts = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.output"], ["unclassified", "dashboard.tooltip.unclassified"]].filter(([key]) => totals[key] > 0);
   const largest = (rows) => rows[0]?.tokens || 1;
   const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
 
@@ -478,11 +481,11 @@ function paintPerson() {
 
   const canvas = h("div", { class: "lb-heat" });
   canvas.innerHTML = charts.heatmapSvg(heatmap(detail, 16, 4), { radius: 3.5, monthLabel });
-  const metric = h("div", { class: "lb-tabs" }, ["tokens", "cost"].map(id => button("", app(`leaderboard.sort.${id}`), () => { heatMetric = id; paintPerson(); }, { "aria-pressed": String(heatMetric === id), "data-focus": `heat-${id}` })));
+  const metric = h("div", { class: "lb-tabs" }, SORTS.map(id => button("", app(`leaderboard.sort.${id}`), () => { heatMetric = id; paintPerson(); }, { "aria-pressed": String(heatMetric === id), "data-focus": `heat-${id}` })));
   const legend = h("div", { class: "lb-legend" }, app("home.less"), [0, 1, 2, 3, 4].map(level => h("i", { class: `lvl-${level}` })), app("home.more"));
 
   const own = nearby.get(placeKey())?.rows.find(isMe);
-  const difference = own && standing && !mine ? standing.tokens - own.tokens : 0;
+  const difference = own && standing && !mine ? standing[state.sort] - own[state.sort] : 0;
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
     h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail)), h("a", { href: `https://github.com/${login}`, rel: "noopener" }, `github.com/${login}`)), actions),
@@ -490,8 +493,8 @@ function paintPerson() {
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
       h("div", { class: "lb-periods", "data-group": "person-period" })),
-    difference ? h("p", { class: "lb-gap" }, app(difference > 0 ? "leaderboard.more" : "leaderboard.less", { value: tokens(Math.abs(difference)) })) : null,
-    h("div", { class: "lb-pair" }, section(app("leaderboard.rankTrend"), ranks.length > 1 ? app("leaderboard.best", { rank: Math.min(...ranks) }) : "", trend), section(say("daily"), "", dailyBars(detail))),
+    difference ? h("p", { class: "lb-gap" }, app(difference > 0 ? "leaderboard.more" : "leaderboard.less", { value: amount({ [state.sort]: Math.abs(difference) }, state.sort) })) : null,
+    h("div", { class: "lb-pair" }, section(sortedTitle(app("leaderboard.rankTrend")), ranks.length > 1 ? app("leaderboard.best", { rank: Math.min(...ranks) }) : "", trend), section(sortedTitle(say("daily")), "", dailyBars(detail))),
     statList(stats),
     h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title"), metric), canvas, legend),
     h("div", { class: "lb-shares" },
@@ -519,7 +522,9 @@ function asDataUrl(blob) {
 
 /** A 1200 × 630 picture of this period. An image inside an SVG cannot load anything, so the avatar goes in as data. */
 async function shareCard(detail) {
-  const standing = detail.periods[state.period];
+  const standing = detail.periods[state.sort][state.period];
+  const second = SORTS.find(id => id !== state.sort);
+  const figure = (id) => (standing ? amount(standing, id) : "—");
   const face = await fetch(avatarUrl(detail.id, 160)).then(response => (response.ok ? response.blob() : Promise.reject())).then(asDataUrl).catch(() => "");
   const map = heatmap(detail, 16, 4.6);
   const levels = ["#ffffff0d", "#5aaaff2e", "#78beff73", "#96d2ffcc", "#b4e6ff"];
@@ -533,8 +538,8 @@ async function shareCard(detail) {
 <rect width="1200" height="630" fill="url(#g)"/><circle cx="112" cy="104" r="40" fill="#ffffff14"/>${face ? `<image href="${face}" x="72" y="64" width="80" height="80" clip-path="url(#c)"/>` : ""}
 ${text(174, 100, 34, "#f7faff", name, 'font-weight="600"')}${text(174, 133, 21, "#9aa7b8", `@${detail.login}`)}${text(1128, 112, 23, "#b4c0cf", `Token Monitor · ${title()}`, end)}
 ${text(68, 338, 148, "#f7faff", standing ? count(standing.rank) : "—", 'font-weight="600" letter-spacing="-5" id="rank"')}${text(72, 386, 24, "#9aa7b8", standing ? `/ ${count(standing.people)}` : "")}
-${text(1128, 274, 56, "#f7faff", standing ? tokens(standing.tokens) : "—", `${end} font-weight="600"`)}${text(1128, 306, 21, "#9aa7b8", app("leaderboard.sort.tokens"), end)}
-${text(1128, 364, 38, "#c3d6f2", standing ? cost(standing.cost) : "—", `${end} font-weight="600"`)}${text(1128, 393, 21, "#9aa7b8", app("leaderboard.sort.cost"), end)}
+${text(1128, 274, 56, "#f7faff", figure(state.sort), `${end} font-weight="600"`)}${text(1128, 306, 21, "#9aa7b8", app(`leaderboard.sort.${state.sort}`), end)}
+${text(1128, 364, 38, "#c3d6f2", figure(second), `${end} font-weight="600"`)}${text(1128, 393, 21, "#9aa7b8", app(`leaderboard.sort.${second}`), end)}
 <g transform="translate(72 438) scale(${scale})">${cells}</g></svg>`;
 }
 

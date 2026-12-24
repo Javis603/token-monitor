@@ -18,7 +18,7 @@ const MAX_DAYS = 1000;
 const MAX_ENTRIES = 60;
 const DAY_MS = 86_400_000;
 
-export const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
+const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 export const localDay = (now, offsetMinutes) => dayKey(now + offsetMinutes * 60_000);
 export const addDays = (key, days) => dayKey(Date.parse(key) + days * DAY_MS);
 
@@ -88,7 +88,7 @@ export function parseUpload(body, now) {
 const isEmpty = (rows) => Object.keys(rows).length === 0;
 
 // Combines every device's version of one day into the day that is ranked.
-export function mergeDay(versions) {
+function mergeDay(versions) {
   const tools = Object.create(null);
   const models = Object.create(null);
   // A renamed device uploads the same day under a new id; count it once.
@@ -123,7 +123,7 @@ export function mergeDay(versions) {
 
 // Price is always the public list price: the reported cost can come from a price
 // the user typed in. Returns [micro-USD, tokens left out because no price applies].
-export function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified]) {
+function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified]) {
   const price = priceFor(name);
   if (!price) return [0, tokens];
   const input = tokens - output - cacheRead - cacheWrite - unclassified;

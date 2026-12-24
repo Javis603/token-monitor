@@ -69,7 +69,7 @@
 .lb-row {
   position: relative;
   display: grid;
-  grid-template-columns: 44px 34px minmax(190px, 1.25fr) 130px minmax(110px, 1fr) repeat(3, 92px);
+  grid-template-columns: 44px 34px minmax(190px, 1.25fr) 130px minmax(110px, 1fr) repeat(2, 92px);
   align-items: center;
   column-gap: 18px;
   min-height: 62px;
@@ -186,7 +186,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .lb-profile h2 + a { color: var(--ink-mute); font-size: 14.5px; }
 .lb-profile h2 + a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .lb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
-.lb-standing { display: grid; grid-template-columns: repeat(4, auto) 1fr; align-items: end; gap: 18px 52px; padding: 24px 0; border-top: 1px solid var(--hair); font-variant-numeric: tabular-nums; }
+.lb-standing { display: grid; grid-template-columns: repeat(3, auto) 1fr; align-items: end; gap: 18px 52px; padding: 24px 0; border-top: 1px solid var(--hair); font-variant-numeric: tabular-nums; }
 .lb-standing > div > span { display: block; color: var(--ink-mute); font-size: 13.5px; }
 .lb-standing :is(strong, b) { display: block; font-size: 27px; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
 .lb-standing strong { font-size: 52px; line-height: 1.12; }
@@ -253,9 +253,9 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 
 @media (max-width: 1080px) {
   .lb-row { grid-template-columns: 38px 32px minmax(130px, 1fr) 120px repeat(2, 84px); column-gap: 14px; }
-  .lb-row:not(.is-mix) .lb-mix, .lb-row:not(.is-mix):not(:has(.is-output.is-sorted)) .is-output, .lb-row:not(.is-mix):has(.is-output.is-sorted) .is-tokens { display: none; }
+  .lb-row:not(.is-mix) .lb-mix { display: none; }
   .lb-row.is-mix { grid-template-columns: 38px minmax(130px, 1fr) minmax(80px, 1fr) repeat(2, 84px); }
-  .lb-standing { grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 20px 24px; }
+  .lb-standing { grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 20px 24px; }
   .lb-standing .lb-periods { grid-row: 1; grid-column: 1 / -1; justify-self: start; }
   .lb-shares { grid-template-columns: 1fr 1fr; }
 }
@@ -283,7 +283,6 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .lb-row > .lb-move, .lb-row.is-mix .lb-mix, .lb-head > span:nth-child(2):empty { display: none; }
   .lb-row > .lb-figure { grid-column: -2; grid-row: 2; align-self: start; font-size: 12.5px; line-height: 1.35; }
   .lb-row > .lb-figure.is-sorted { grid-row: 1; align-self: end; font-size: 14.5px; line-height: 1.35; }
-  .lb-row:has(.is-cost.is-sorted) .is-output { display: none; }
   .lb-head .lb-trend, .lb-head > .lb-figure, .lb-head > .lb-figure.is-sorted { font-size: 12px; }
   .lb-rank { font-size: 14.5px; text-align: center; }
   .lb-who { gap: 10px; }
@@ -300,7 +299,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .lb-profile > div:nth-child(2) { max-width: calc(100% - 140px); }
   .lb-actions { width: 100%; margin: 0; }
   .ranking .lb-actions .lb-button { flex: 1; min-height: 40px; }
-  .lb-standing { grid-template-columns: repeat(3, auto); padding: 20px 0; }
+  .lb-standing { grid-template-columns: repeat(2, auto); padding: 20px 0; }
   .lb-standing .lb-periods { justify-self: stretch; }
   .lb-standing > div:nth-child(1) { grid-column: 1 / -1; }
   .lb-standing b { font-size: 21px; }

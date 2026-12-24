@@ -275,8 +275,30 @@ test('a personal page has streaks, a daily series and rank history', async (t) =
   assert.deepEqual(body.peak, { date: '2026-12-22', tokens: 700 });
   assert.deepEqual([body.activeDays, body.totals.tokens, body.totals.messages], [3, 1000, 9]);
   assert.deepEqual(body.days.map(([date, tokens]) => [date, tokens]), [['2026-12-10', 100], ['2026-12-22', 700], ['2026-12-23', 200]]);
-  assert.deepEqual(body.trend.all, [['2026-12-23', 1], ['2026-12-24', 2]]);
-  assert.equal(body.periods.all.rank, 2);
+  assert.deepEqual(body.trend.tokens.all, [['2026-12-23', 1], ['2026-12-24', 2]]);
+  assert.equal(body.periods.tokens.all.rank, 2);
+});
+
+test('tokens and cost each have their own ranks, moves and history', async (t) => {
+  const service = await createService(t);
+  const priced = (date, tokens, model) => day(date, { claude: tokens }, { [model]: tokens });
+  // Ann uses more tokens, Bob dearer ones.
+  const ann = await service.join(1, 'ann', A);
+  const bob = await service.join(2, 'bob', B);
+  await service.upload(ann, [source(A, priced(TODAY, 2e6, 'claude-haiku-4-5'))]);
+  await service.upload(bob, [source(B, priced(TODAY, 1e6, 'claude-opus-4-5'))]);
+  await service.rebuild();
+  service.advance(86_400);
+  await service.rebuild();
+  await service.upload(bob, [source(B, priced('2026-12-24', 2e6, 'claude-haiku-4-5'))]);
+
+  const ranking = async (sort) => (await board(service, `sort=${sort}`)).rows.map(row => [row.login, row.move, row.trend]);
+  assert.deepEqual(await ranking('tokens'), [['bob', 1, [2, 2]], ['ann', -1, [1, 1]]]);
+  assert.deepEqual(await ranking('cost'), [['bob', 0, [1, 1]], ['ann', 0, [2, 2]]]);
+  const { body } = await service.call('GET', '/v1/people/bob');
+  assert.deepEqual([body.trend.tokens.month, body.trend.cost.month], [[['2026-12-23', 2], ['2026-12-24', 2]], [['2026-12-23', 1], ['2026-12-24', 1]]]);
+  assert.deepEqual([body.periods.tokens.month.rank, body.periods.cost.month.rank, body.periods.cost.month.people], [1, 1, 2]);
+  assert.equal((await service.call('GET', '/v1/board?sort=output')).status, 400);
 });
 
 test('suspicious usage waits for review, and approval brings it back', async (t) => {

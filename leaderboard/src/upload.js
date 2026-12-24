@@ -58,7 +58,7 @@ export function accountFigures(byMonth, merged, months, today) {
   const figures = { by_month: JSON.stringify(next), recent: JSON.stringify({ day, week }), price_rev: PRICE_REV };
   for (const [prefix, key, { t }] of [['day', today, day], ['week', monday, week], ['month', month, current], ['all', null, all]]) {
     if (key) figures[`${prefix}_key`] = key;
-    [figures[`${prefix}_t`], figures[`${prefix}_c`], figures[`${prefix}_o`], figures[`${prefix}_u`]] = t;
+    [figures[`${prefix}_t`], figures[`${prefix}_c`], , figures[`${prefix}_u`]] = t;
   }
   return figures;
 }

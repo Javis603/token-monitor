@@ -6,7 +6,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) /** @type {any} */ (root).TokenMonitorLeaderboardView = api;
 })(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi() {
-  const SORTS = ['tokens', 'cost', 'output'];
+  const SORTS = ['tokens', 'cost'];
   /** @type {[number, string][]} */
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
@@ -247,8 +247,10 @@
     /** @param {any} row */
     const nameOf = row => row.name || row.login;
     /** @param {any} row Two figures: the one being ranked, then its companion. */
-    const figures = row => (sort === 'cost' ? [formatCost(row.cost), formatTokens(row.tokens)]
-      : sort === 'output' ? [formatTokens(row.output), formatCost(row.cost)] : [formatTokens(row.tokens), formatCost(row.cost)]);
+    const figures = row => (sort === 'cost' ? [formatCost(row.cost), formatTokens(row.tokens)] : [formatTokens(row.tokens), formatCost(row.cost)]);
+    /** @param {number} value In the unit people are ranked by. */
+    const ranked = value => (sort === 'cost' ? formatCost : formatTokens)(value);
+    const trendTitle = () => `${t('leaderboard.rankTrend')} · ${t(`leaderboard.sort.${sort}`)}`;
 
     function message() {
       const key = failure || noticeKey(status);
@@ -334,9 +336,9 @@
       standing.line = line;
 
       const above = mine && nearRows().find((/** @type {any} */ row) => row.rank === mine.rank - 1);
-      const value = /** @type {'tokens' | 'cost' | 'output'} */ (sort);
+      const value = /** @type {'tokens' | 'cost'} */ (sort);
       const gap = !mine ? (board?.rows ? t('leaderboard.notRanked') : '\u00a0')
-        : above ? t('leaderboard.gap', { value: (sort === 'cost' ? formatCost : formatTokens)(above[value] - mine[value]), name: nameOf(above) }) : t('leaderboard.first');
+        : above ? t('leaderboard.gap', { value: ranked(above[value] - mine[value]), name: nameOf(above) }) : t('leaderboard.first');
       parts.foot.replaceChildren(message() || h('p', 'leaderboard-line', gap), mine ? h('span', '', figures(mine).join(' · ')) : '');
     }
 
@@ -552,22 +554,23 @@
           paint();
         });
       if (wide) return paintWidePerson(action);
-      const now_ = detail?.periods?.[period] || row;
+      const now_ = detail?.periods[sort][period] || row;
       const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail, rank: now_.rank }, row.login),
-        h('div', 'leaderboard-facts', ...[[formatTokens(now_.tokens), 'tokens'], [formatCost(now_.cost), 'cost'], [formatTokens(now_.output), 'output']]
+        h('div', 'leaderboard-facts', ...[[formatTokens(now_.tokens), 'tokens'], [formatCost(now_.cost), 'cost']]
           .map(([value, id]) => h('span', '', h('b', '', value), t(`leaderboard.sort.${id}`))))];
       const me = ownRow();
       if (me && !mine) {
-        const gap = row.tokens - me.tokens;
-        content.push(h('p', 'leaderboard-line', t(gap >= 0 ? 'leaderboard.more' : 'leaderboard.less', { value: formatTokens(Math.abs(gap)) })));
+        const value = /** @type {'tokens' | 'cost'} */ (sort);
+        const gap = row[value] - me[value];
+        content.push(h('p', 'leaderboard-line', t(gap >= 0 ? 'leaderboard.more' : 'leaderboard.less', { value: ranked(Math.abs(gap)) })));
       }
       if (failed) content.push(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
       else if (!detail) {
-        content.push(section(t('leaderboard.rankTrend'), '', h('div', 'home-ghost-plot leaderboard-ghost-plot')), section(t('leaderboard.halfYear'), '', heatmap(unread(), HEATMAP_DAYS)),
+        content.push(section(trendTitle(), '', h('div', 'home-ghost-plot leaderboard-ghost-plot')), section(t('leaderboard.halfYear'), '', heatmap(unread(), HEATMAP_DAYS)),
           section(t('leaderboard.tools'), t('leaderboard.allTime'), ghostBars()), section(t('leaderboard.models'), t('leaderboard.allTime'), ghostBars()));
       } else {
-        const ranks = detail.trend[period === 'all' ? 'all' : 'month'].map((/** @type {any} */ entry) => entry[1]);
-        if (ranks.length > 1) content.push(section(t('leaderboard.rankTrend'), t('leaderboard.best', { rank: Math.min(...ranks) }), rankChart(310, 46, ranks)));
+        const ranks = detail.trend[sort][period === 'all' ? 'all' : 'month'].map((/** @type {any} */ entry) => entry[1]);
+        if (ranks.length > 1) content.push(section(trendTitle(), t('leaderboard.best', { rank: Math.min(...ranks) }), rankChart(310, 46, ranks)));
         content.push(section(t('leaderboard.halfYear'), t('leaderboard.streak', { days: detail.streak.current }), heatmap(detail, HEATMAP_DAYS)));
         content.push(section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)])));
         content.push(section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [null, modelName(name), 'var(--muted)'])));
@@ -597,7 +600,7 @@
       const dialog = /** @type {HTMLDialogElement} */ (float);
       const body = /** @type {HTMLElement} */ (dialog.firstElementChild);
       /** @type {any} The row is from the period the ranking shows. */
-      const standing_ = detail?.periods?.[floatPeriod] || (floatPeriod === period ? row : {});
+      const standing_ = detail?.periods[sort][floatPeriod] || (floatPeriod === period ? row : {});
       const active = /** @type {HTMLElement | null} */ (document.activeElement);
       const focusKey = body.contains(active) ? active?.dataset.focus : '';
       const close = button('leaderboard-close', t('settings.appUpdate.close'), () => dialog.close(), h('span'));
@@ -614,13 +617,13 @@
       const card = (/** @type {string} */ className, /** @type {Node[]} */ ...content) => h('section', `dash-glass-card ${className}`, ...content);
       const who = identity({ ...row, ...detail, rank: 0 }, row.login);
       who.append(action);
-      const ranks = (detail?.trend[floatPeriod === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
+      const ranks = (detail?.trend[sort][floatPeriod === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
       const line = rankLine(ranks, RISE.width, RISE.height);
       const place = h('div', 'leaderboard-mine', h('strong', 'total-number', standing_.rank ? Number(standing_.rank).toLocaleString('en-US') : '—'),
         h('span', 'leaderboard-people', standing_.people ? `/ ${Number(standing_.people).toLocaleString('en-US')}` : ''), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
       const facts = h('div', 'leaderboard-facts', ...SORTS.map(id => h('span', '', h('b', '', amount(id)), t(`leaderboard.sort.${id}`))));
       body.replaceChildren(h('div', 'leaderboard-close-row', close), h('div', 'leaderboard-float-head', who, tabs), h('div', 'leaderboard-profile', card('', facts),
-        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('leaderboard.rankTrend')), h('span', 'dash-surface-sub', ranks.length ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '')), place)));
+        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', trendTitle()), h('span', 'dash-surface-sub', ranks.length ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '')), place)));
       wide?.onPaint(tabs);
       if (focusKey) /** @type {HTMLElement | null} */ (body.querySelector(`[data-focus="${focusKey}"]`))?.focus({ preventScroll: true });
       if (failed) return body.append(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
@@ -634,7 +637,7 @@
 
       const { totals, streak, peak, activeDays } = detail;
       const stats = [formatTokens(totals.tokens), formatCost(totals.cost), activeDays, streak.current, streak.longest, formatTokens(peak.tokens), modelName(detail.models[0]?.name || '—'), formatTokens(totals.messages)];
-      const parts = [['input', 'dashboard.anatomy.input'], ['cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'leaderboard.sort.output'], ['unclassified', 'dashboard.tooltip.unclassified']]
+      const parts = [['input', 'dashboard.anatomy.input'], ['cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'leaderboard.output'], ['unclassified', 'dashboard.tooltip.unclassified']]
         .map(([key, label]) => ({ name: t(label), tokens: totals[key], cost: 0 })).filter(part => part.tokens > 0).sort((a, b) => b.tokens - a.tokens);
       const share = (/** @type {number} */ tokens) => new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(tokens / (totals.tokens || 1));
       const modelIcon = (/** @type {string} */ name) => {
@@ -755,7 +758,7 @@
         (device.included && device.latest?.date === day.date ? [{ id: device.source, days: [device.latest.exact] }] : [])) };
       const json = JSON.stringify(body, null, 2).replace(/\[[\d,\s]+\]/g, numbers => numbers.replace(/\s+/g, '').replaceAll(',', ', '));
       // The order of the numbers in each row (leaderboard/src/usage.js).
-      const fields = ['leaderboard.sort.tokens', 'leaderboard.sort.output', 'dashboard.anatomy.cacheRead', 'dashboard.anatomy.cacheWrite', 'dashboard.tooltip.unclassified', 'dashboard.stat.messages'].map(key => t(key));
+      const fields = ['leaderboard.sort.tokens', 'leaderboard.output', 'dashboard.anatomy.cacheRead', 'dashboard.anatomy.cacheWrite', 'dashboard.tooltip.unclassified', 'dashboard.stat.messages'].map(key => t(key));
       fields.push(`${t('leaderboard.sort.cost')} (US$ / 1,000,000)`);
       els.panel.append(
         section(t('leaderboard.sent', { date: shortDate(day.date) }), `${t('leaderboard.sort.tokens')} / ${t('leaderboard.sort.cost')}`,

@@ -7,7 +7,7 @@ import { addDays, addSummaries, localDay, mergeRows, weekStart } from './usage.j
 // Cache tag on every public answer.
 export const PUBLIC_TAG = 'public';
 export const PERIODS = ['day', 'week', 'month', 'all'];
-export const SORTS = ['tokens', 'cost', 'output'];
+export const SORTS = ['tokens', 'cost'];
 const SCAN_PAGE = 5000;
 const MIX_PAGE = 500;
 const REPRICE_PER_RUN = 100;
@@ -25,21 +25,27 @@ function figuresFor(row, period, now) {
   if (period !== 'all') {
     const today = localDay(now, row.utc_offset);
     const current = { day: today, week: weekStart(today), month: today.slice(0, 7) }[period];
-    if (row[`${period}_key`] !== current) return [0, 0, 0, 0];
+    if (row[`${period}_key`] !== current) return [0, 0, 0];
   }
-  return ['t', 'c', 'o', 'u'].map(suffix => row[`${period}_${suffix}`]);
+  return ['t', 'c', 'u'].map(suffix => row[`${period}_${suffix}`]);
 }
 
-const VALUE = { tokens: 0, cost: 1, output: 2 };
+// Trends exist for the month and for all time, by each figure people are ranked by.
+const RANKED = SORTS.flatMap(sort => ['month', 'all'].map(period => [sort, period]));
+export const trendColumn = (sort, period) => RANKED.findIndex(([a, b]) => a === sort && b === period) + 1;
+// Long enough for the newest entry of `trend`, which holds the ranks of the last day.
+const NEWEST_CHARS = 48;
+const lastRanks = (text) => text.split(';').at(-2)?.split(',') || [];
 
-// entries: [{ id, prev, figures }]. Columns are parallel arrays to keep the row small.
-function buildBoard(entries, sort) {
-  const index = VALUE[sort];
+// entries: [{ id, ranks, figures }], with the ranks of the last day. Columns are parallel arrays to keep the row small.
+function buildBoard(entries, sort, period) {
+  const index = SORTS.indexOf(sort);
+  const before = trendColumn(sort, period);
   const ranked = entries.filter(entry => entry.figures[index] > 0)
     .sort((a, b) => b.figures[index] - a.figures[index] || b.figures[0] - a.figures[0] || a.id - b.id);
   const column = (position) => ranked.map(entry => entry.figures[position]);
-  return { ids: ranked.map(entry => entry.id), t: column(0), c: column(1), o: column(2), u: column(3),
-    prev: ranked.map(entry => entry.prev) };
+  return { ids: ranked.map(entry => entry.id), t: column(0), c: column(1), u: column(2),
+    prev: ranked.map(entry => Number(entry.ranks[before]) || 0) };
 }
 
 const putBoard = (db, key, sort, now, data) => db.prepare(`INSERT INTO boards (key, sort, built_at, data) VALUES (?, ?, ?, ?)
@@ -129,19 +135,21 @@ export async function rebuildBoards(env, ctx, now) {
   const outdated = [];
   let uploadsToday = 0;
   const closingColumn = closing ? `, json_extract(by_month, '$."${previousMonth}".t') AS closing` : '';
-  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, uploads_day, uploads_n, prev_month_rank, prev_all_rank,
-    ${PERIODS.flatMap(period => ['t', 'c', 'o', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}${closingColumn}`,
+  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, uploads_day, uploads_n, substr(trend, -${NEWEST_CHARS}) AS newest,
+    ${PERIODS.flatMap(period => ['t', 'c', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}${closingColumn}`,
   SCAN_PAGE, (row) => {
     if (row.uploads_day === utcDay) uploadsToday += row.uploads_n;
     if (row.price_rev !== PRICE_REV && row.all_t && outdated.length < REPRICE_PER_RUN) outdated.push(row.id);
     if (row.status !== 'ok') return;
-    for (const period of PERIODS) {
-      entries[period].push({ id: row.id, prev: row[`prev_${period}_rank`] || 0, figures: figuresFor(row, period, now) });
+    const ranks = lastRanks(row.newest);
+    for (const period of PERIODS) entries[period].push({ id: row.id, ranks, figures: figuresFor(row, period, now) });
+    if (row.closing) {
+      const [tokens, cost, , unpriced] = JSON.parse(row.closing);
+      entries.closing.push({ id: row.id, ranks: [], figures: [tokens, cost, unpriced] });
     }
-    if (row.closing) entries.closing.push({ id: row.id, prev: 0, figures: JSON.parse(row.closing).slice(0, 4) });
   });
 
-  const boards = Object.fromEntries(PERIODS.map(period => [period, SORTS.map(sort => buildBoard(entries[period], sort))]));
+  const boards = Object.fromEntries(PERIODS.map(period => [period, SORTS.map(sort => buildBoard(entries[period], sort, period))]));
   const writes = PERIODS.flatMap(period => SORTS.map((sort, index) => putBoard(db, period, sort, now, boards[period][index])));
   if (closing) writes.push(...SORTS.map(sort => putBoard(db, previousMonth, sort, now, buildBoard(entries.closing, sort))));
 
@@ -153,12 +161,12 @@ export async function rebuildBoards(env, ctx, now) {
 
   if (meta.trend_day !== utcDay) {
     const ranks = {};
-    boards.month[0].ids.forEach((id, index) => { ranks[id] = [index + 1, 0]; });
-    boards.all[0].ids.forEach((id, index) => { (ranks[id] ||= [0, 0])[1] = index + 1; });
-    writes.push(db.prepare(`UPDATE accounts SET prev_month_rank = json_extract(j.value, '$[0]'),
-        prev_all_rank = json_extract(j.value, '$[1]'),
-        trend = substr(trend || ?1 || ',' || json_extract(j.value, '$[0]') || ',' || json_extract(j.value, '$[1]') || ';', -${TREND_CHARS})
-      FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(utcDay, JSON.stringify(ranks)),
+    RANKED.forEach(([sort, period], column) => boards[period][SORTS.indexOf(sort)].ids.forEach((id, index) => {
+      (ranks[id] ||= RANKED.map(() => 0))[column] = index + 1;
+    }));
+    const lines = Object.fromEntries(Object.entries(ranks).map(([id, list]) => [id, list.join()]));
+    writes.push(db.prepare(`UPDATE accounts SET trend = substr(trend || ?1 || ',' || j.value || ';', -${TREND_CHARS})
+      FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(utcDay, JSON.stringify(lines)),
     putMeta(db, 'trend_day', utcDay),
     db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now));
   }
@@ -171,7 +179,7 @@ export async function rebuildBoards(env, ctx, now) {
 // Boards keep account ids, including months that are closed for good, so leaving
 // has to edit them as well.
 export async function removeFromBoards(db, id) {
-  const { results } = await db.prepare(`SELECT key, sort, data FROM boards WHERE sort IN ('tokens', 'cost', 'output')`).all();
+  const { results } = await db.prepare("SELECT key, sort, data FROM boards WHERE sort IN ('tokens', 'cost')").all();
   const writes = [];
   for (const { key, sort, data } of results) {
     const board = JSON.parse(data);
