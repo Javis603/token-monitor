@@ -20,7 +20,7 @@ const loginError = (code) => Object.assign(new Error(`Leaderboard sign-in: ${cod
  *   language: string,
  *   signal: AbortSignal, timeoutMs?: number
  * }} options
- * @returns {Promise<string>} the upload key
+ * @returns {Promise<{ key: string, account: string }>} the upload key, and the membership it is for
  */
 async function signIn({ url, source, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }) {
   const state = crypto.randomBytes(24).toString('base64url');
@@ -58,10 +58,10 @@ async function signIn({ url, source, fetch: request, openExternal, language, sig
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
         body: JSON.stringify({ code, verifier }), signal: stop
       });
-      const key = response.ok ? (await response.json()).key : '';
+      const { key = '', account = '' } = response.ok ? await response.json() : {};
       joined = /^[a-f0-9]{64}$/.test(key);
       if (!joined) throw loginError('rejected');
-      return key;
+      return { key, account: String(account) };
     } finally {
       // Without its parameters /login says to start again from the App.
       const location = `${url}/${joined ? 'joined' : 'login'}?${new URLSearchParams({ lang: language })}`;

@@ -53,6 +53,7 @@ test('the preview adds up the newest day of the devices that count', () => {
   const day = latestDay([device(true, '2026-12-23', 5), device(true, '2026-12-23', 7), device(true, '2026-12-20', 100), device(false, '2026-12-23', 1000)]);
   assert.deepEqual(day, { date: '2026-12-23', tools: [{ name: 'codex', tokens: 12, cost: 1.2 }], models: [{ name: 'other', tokens: 12, cost: 0 }] });
   assert.equal(latestDay([device(false, '2026-12-23', 5)]), null);
+  assert.equal(latestDay([device(true, '2026-12-23', 5)], '2026-12-24'), null, 'from before joining');
 });
 
 test('each standing has one message, and every message exists', () => {

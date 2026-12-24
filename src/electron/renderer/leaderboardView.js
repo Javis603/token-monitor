@@ -35,8 +35,8 @@
    * The newest day across the devices that count, added up the way the board shows it.
    * @param {Device[]} devices
    */
-  function latestDay(devices) {
-    const days = devices.flatMap(device => (device.included && device.latest ? [device.latest] : []));
+  function latestDay(devices, from = '') {
+    const days = devices.flatMap(device => (device.included && device.latest && device.latest.date >= from ? [device.latest] : []));
     const date = days.map(day => day.date).sort().at(-1);
     if (!date) return null;
     /** @param {'tools' | 'models'} kind */
@@ -292,6 +292,7 @@
     /** @param {{ more?: boolean, force?: boolean }} [request] */
     async function loadBoard({ more = false, force = false } = {}) {
       const key = boardKey();
+      const paged = scope === 'all';
       const held = boards.get(key);
       if (held?.loading || (!more && !force && held && now() - held.at < STALE_MS)) return;
       const place = `${period}|${sort}`;
@@ -302,7 +303,7 @@
         const next = await api.leaderboard('board', { period, sort, scope, offset, logins: following() });
         // Counted in places, because someone who just left the ranking is missing from the rows.
         const end = offset + PAGE_SIZE;
-        const done = scope !== 'all' || end >= next.people;
+        const done = !paged || end >= next.people;
         const rows = more ? [...held.rows, ...next.rows.filter((/** @type {any} */ row) => !held.rows.some((/** @type {any} */ old) => old.id === row.id))] : next.rows;
         boards.set(key, more ? { ...held, rows, end, loading: false, done } : { ...next, end, at: now(), loading: false, done });
         if (!more) {
@@ -819,8 +820,9 @@
 
     /** Everything an upload holds: in words, as the latest day reads, and as the request carries it. */
     function paintSent() {
-      const day = latestDay(devices || []);
-      const past = sentFrom === 'join' ? choices.includePast : status.includesPast;
+      const past = sentFrom === 'join' ? choices.includePast : !status.since;
+      // Without past usage, a day from before joining is not sent and so not shown.
+      const day = latestDay(devices || [], past ? '' : status.since || charts.localDayKey(new Date(now())));
       const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact')),
         h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', past ? 'UsagePast' : 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')))];
       if (!day) return fill(els.panel, ...content);
@@ -958,7 +960,7 @@
       const joined = next.phase === 'joined';
       const changed = next.phase !== status.phase;
       if (changed) failure = '';
-      if (changed && next.phase === 'signed_out') choices.includePast = next.includesPast;
+      if (changed && next.phase === 'signed_out') choices.includePast = !next.since;
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
       status = next;
       onStatus(status);

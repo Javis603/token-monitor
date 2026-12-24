@@ -158,6 +158,9 @@ function planUpload({ devices, sent, publicModel, since = '' }) {
   return { sources, batch, remaining: changes.length - batch.length };
 }
 
+/** A day the service may hold with these figures, with others or not at all. */
+const UNSURE = '?';
+
 /** @param {Record<string, Record<string, string>>} sent @param {Array<{ source: string, day: any, hash: string }>} batch */
 function markSent(sent, batch) {
   const next = Object.fromEntries(Object.entries(sent).map(([source, days]) => [source, { ...days }]));
@@ -169,4 +172,13 @@ function markSent(sent, batch) {
   return next;
 }
 
-module.exports = { allTimeTypes, buildDay, deviceSource, markSent, modelUsage, planUpload };
+/**
+ * Sends all these days again, or withdraws those that are no longer shared.
+ * @param {Record<string, Record<string, string>>} sent
+ */
+function markUnsure(sent) {
+  return Object.fromEntries(Object.entries(sent).map(([source, days]) =>
+    [source, Object.fromEntries(Object.keys(days).map(date => [date, UNSURE]))]));
+}
+
+module.exports = { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload };

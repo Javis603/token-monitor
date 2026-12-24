@@ -3,7 +3,7 @@
 
 const { resolveModelKey } = require('../../shared/leaderboardModel');
 const { signIn } = require('./login');
-const { allTimeTypes, buildDay, deviceSource, markSent, modelUsage, planUpload } = require('./payload');
+const { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } = require('./payload');
 
 const DEFAULT_INTERVAL_S = 300;
 const MIN_SPACING_MS = 61_000;
@@ -19,8 +19,10 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const PRICE_TOLERANCE = 0.25;
 
 /**
+ * `account` changes when someone leaves and joins again, `sent` holds a hash of each day by
+ * source and date.
  * @typedef {{
- *   source: string, login: string, name: string, since: string,
+ *   source: string, account?: string, login: string, name: string, since: string,
  *   excluded: string[], paused: boolean, sent: Record<string, Record<string, string>>, lastUploadAt: number, every?: number
  * }} Membership
  * @typedef {{ deviceId: string, displayName: string, historyAvailable: boolean, history: { daily?: any[] } | null, periods?: { allTime?: any } }} DeviceHistory
@@ -53,7 +55,7 @@ const dayTokens = (day) => Object.values(day.tools).reduce((sum, row) => sum + r
  *   lookupPrice: (model: string) => Promise<any>,
  *   onChange?: () => void,
  *   now?: () => number, random?: () => number,
- *   setTimer?: (run: () => void, ms: number) => any, clearTimer?: (timer: any) => void
+ *   setTimer?: (run: () => Promise<void>, ms: number) => any, clearTimer?: (timer: any) => void
  * }} options
  */
 function createLeaderboardService(options) {
@@ -74,6 +76,8 @@ function createLeaderboardService(options) {
   let nextAt = 0;
   // The rest of a long history and a change of devices do not wait for the chosen pace.
   let pressing = false;
+  // The service is busy and asks for longer pauses than usual.
+  let stretched = false;
   /** @type {any} */
   let timer = null;
   /** @type {Promise<void> | null} */
@@ -168,13 +172,15 @@ function createLeaderboardService(options) {
     clearTimer(timer);
     timer = null;
     if (stopped || !key || !member || member.paused || !dirty) return;
-    timer = setTimer(() => { void upload(); }, Math.max(0, nextAt - now(), paceAt() - now()));
+    timer = setTimer(upload, Math.max(0, nextAt - now(), paceAt() - now()));
   }
 
   async function uploadOnce() {
     const current = /** @type {Membership} */ (member);
     const startedIn = session;
+    const wasPressing = pressing;
     dirty = false;
+    pressing = false;
     try {
       const rows = await devices();
       const publicModel = await publicModels(rows);
@@ -187,21 +193,32 @@ function createLeaderboardService(options) {
         ],
         sent: current.sent, since: current.since, publicModel
       });
+      if (member !== current) {
+        // The person paused, left out a device or signed in again since: start over.
+        dirty = true;
+        pressing ||= wasPressing;
+        return;
+      }
       let waitMs = DEFAULT_INTERVAL_S * 1000;
       if (plan.sources.length) {
+        // The answer can get lost after the service stored the days. They can still be withdrawn then.
+        member = { ...current, sent: markSent(current.sent, plan.batch.map(change => ({ ...change, hash: UNSURE }))) };
+        options.writeState(member);
         const result = await call('/v1/usage', { method: 'POST', body: { offset: -new Date(now()).getTimezoneOffset(), sources: plan.sources } });
         if (session !== startedIn || !member) return;
         member = { ...member, sent: markSent(member.sent, plan.batch), lastUploadAt: now() };
         options.writeState(member);
-        waitMs = Math.max(MIN_SPACING_MS, (Number(result.nextUploadAfter) || DEFAULT_INTERVAL_S) * 1000);
+        const interval = Number(result.nextUploadAfter) || DEFAULT_INTERVAL_S;
+        stretched = interval > DEFAULT_INTERVAL_S;
+        waitMs = Math.max(MIN_SPACING_MS, interval * 1000);
         if (account) account = { ...account, status: result.status };
         // The service takes a long history in several requests.
         if (plan.remaining) {
           dirty = true;
+          pressing = true;
           waitMs = MIN_SPACING_MS;
         }
       }
-      pressing = Boolean(plan.remaining);
       failures = 0;
       error = '';
       nextAt = now() + waitMs * (1 + random() * JITTER);
@@ -209,6 +226,7 @@ function createLeaderboardService(options) {
       const failure = /** @type {any} */ (cause);
       if (session !== startedIn) return;
       dirty = true;
+      pressing ||= wasPressing;
       if (failure.status === 401) {
         forget();
         error = 'signed_out';
@@ -235,7 +253,7 @@ function createLeaderboardService(options) {
   function status() {
     return {
       phase: joining ? 'joining' : !member ? 'out' : key ? 'joined' : 'signed_out',
-      error, login: member?.login || '', name: member?.name || '', includesPast: member ? !member.since : true, every: member?.every || 0,
+      error, login: member?.login || '', name: member?.name || '', since: member?.since || '', every: member?.every || 0,
       lastUploadAt: member?.lastUploadAt || 0, status: account?.status || 'ok', reasons: account?.reasons || [],
       showLive: Boolean(account?.showLive), paused: Boolean(member?.paused)
     };
@@ -243,8 +261,12 @@ function createLeaderboardService(options) {
 
   async function refreshAccount() {
     if (!key || !member) return status();
+    const startedIn = session;
     try {
       const me = await call('/v1/me');
+      if (session !== startedIn) return status();
+      // An upload that failed keeps its message until one works.
+      if (!failures) error = '';
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
       if (member && (me.login !== member.login || me.name !== member.name)) {
         member = { ...member, login: me.login, name: me.name };
@@ -252,6 +274,7 @@ function createLeaderboardService(options) {
       }
     } catch (cause) {
       const failure = /** @type {any} */ (cause);
+      if (session !== startedIn) return status();
       if (failure.status === 401) {
         forget();
         error = 'signed_out';
@@ -274,7 +297,7 @@ function createLeaderboardService(options) {
 
     /** The person is about to look at the board, so do not make them wait. */
     async uploadSoon() {
-      if (!member || member.paused || member.every || failures) return;
+      if (!member || member.paused || member.every || failures || stretched) return;
       nextAt = Math.min(nextAt, member.lastUploadAt + MIN_SPACING_MS);
       dirty = true;
       if (nextAt <= now()) await upload();
@@ -347,20 +370,21 @@ function createLeaderboardService(options) {
       });
     },
 
-    /** @param {{ includePast?: boolean, showLive?: boolean, excluded?: string[] }} choice */
-    async join({ includePast = true, showLive = false, excluded = [] } = {}) {
+    /** @param {{ includePast?: boolean, excluded?: string[] }} choice */
+    async join({ includePast = true, excluded = [] } = {}) {
       if (joining || (key && member)) return status();
       joining = new AbortController();
       error = '';
       onChange();
       const source = member?.source || deviceSource(options.localDeviceId());
       try {
-        const next = await signIn({ url, source, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
+        const { key: next, account: joined } = await signIn({ url, source, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         session += 1;
         credentials.write(next);
         key = next;
-        // A different GitHub account starts from nothing, so forget what was sent.
-        member = { source, login: '', name: '', since: includePast ? '' : member?.since || localDate(now()), excluded, paused: false, sent: {}, lastUploadAt: 0, every: member?.every || 0 };
+        // Another GitHub account, or one joined anew, holds nothing from this App.
+        const known = member?.account === joined ? member : null;
+        member = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded, paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         options.writeState(member);
         failures = 0;
         nextAt = 0;
@@ -372,8 +396,6 @@ function createLeaderboardService(options) {
         joining = null;
       }
       if (key) await refreshAccount();
-      // The account keeps this choice, so an earlier device may have set it already.
-      if (account && showLive && !account.showLive) await this.setShowLive(true).catch(() => {});
       onChange();
       schedule();
       return status();

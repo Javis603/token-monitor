@@ -17208,6 +17208,7 @@ els.refreshButton.addEventListener('click', () => {
       reasonixSessionList = null;
       loadReasonixSessionList();
     }
+    if (state.breakdown === 'leaderboard') void leaderboardView?.refresh();
     refreshStats({ force: true, feedback: true });
   }
 });

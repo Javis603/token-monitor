@@ -19,12 +19,12 @@ const deviceHistory = (deviceId, ...daily) => ({ deviceId, displayName: `${devic
 async function createApp(t, { devices, browser, prices = {} } = {}) {
   // Noon on this computer, so 23 December is today in every time zone.
   const server = await createService(t, { now: new Date(2026, 11, 23, 12).toISOString() });
-  const store = { key: '', state: null, devices, requests: [], reads: [], lookups: [] };
+  const store = { key: '', state: null, devices, requests: [], reads: [], lookups: [], finish: finishInBrowser };
   const timers = new Map();
   let nextTimer = 1;
-  async function finishInBrowser(url) {
+  async function finishInBrowser(url, user = { id: 1, login: 'ann', name: 'Ann' }) {
     const path = url.slice(ORIGIN.length);
-    const { cookie } = await server.signIn(path, { id: 1, login: 'ann', name: 'Ann' });
+    const { cookie } = await server.signIn(path, user);
     store.confirm = (await server.call('GET', path, { headers: { cookie, 'accept-language': 'en' } })).text;
     const done = await server.call('POST', path, { headers: { cookie, origin: ORIGIN } });
     store.callback = done.headers.get('location');
@@ -36,7 +36,9 @@ async function createApp(t, { devices, browser, prices = {} } = {}) {
       if (store.offline) throw new TypeError('fetch failed');
       if (init.body) store.requests.push({ path: url.slice(ORIGIN.length), body: JSON.parse(init.body) });
       if (init.method === 'GET') store.reads.push(url.slice(ORIGIN.length));
-      return store.answer?.(url) || server.appFetch(url, { ...init, signal: undefined });
+      const answer = store.answer?.(url) || await server.appFetch(url, { ...init, signal: undefined });
+      if (store.lost && init.body) throw new TypeError('fetch failed');
+      return answer;
     },
     openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
@@ -44,7 +46,7 @@ async function createApp(t, { devices, browser, prices = {} } = {}) {
     readState: () => store.state,
     writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
     localDeviceId: () => 'laptop',
-    loadDevices: async () => store.devices,
+    loadDevices: async () => { await store.reading?.(); return store.devices; },
     lookupPrice: async (model) => {
       store.lookups.push(model);
       if (!prices[model]) throw new Error('tokscale exited with code 1: Model not found');
@@ -63,9 +65,7 @@ async function createApp(t, { devices, browser, prices = {} } = {}) {
       const [[id, timer]] = timers;
       timers.delete(id);
       server.advance(timer.ms / 1000);
-      timer.run();
-      await new Promise(resolve => setImmediate(resolve));
-      for (let i = 0; i < 50; i += 1) await new Promise(resolve => setImmediate(resolve));
+      await timer.run();
     },
     async board() {
       await server.rebuild();
@@ -246,6 +246,16 @@ test('opening the board uploads early, but never within a minute of the last upl
   server.advance(61);
   await app.uploadSoon();
   assert.equal(store.requests.filter(request => request.path === '/v1/usage').length, 2);
+
+  // The service is busy and asks everyone for longer pauses.
+  server.db.sqlite.exec("INSERT INTO meta VALUES ('interval', '4800')");
+  store.devices = [deviceHistory('laptop', historyDay('2026-12-23', 600))];
+  server.advance(300);
+  await app.uploadSoon();
+  store.devices = [deviceHistory('laptop', historyDay('2026-12-23', 700))];
+  server.advance(300);
+  await app.uploadSoon();
+  assert.equal(store.requests.filter(request => request.path === '/v1/usage').length, 3);
 });
 
 test('a long history goes out in several requests, newest first', async (t) => {
@@ -272,6 +282,48 @@ test('leaving a device out withdraws its days and keeps the rest', async (t) => 
   assert.equal((await board())[0].tokens, 500);
   store.devices = store.devices.slice(0, 1);
   app.setDeviceIncluded(deviceSource('desktop'), false);
+  await runTimer();
+  assert.equal((await board())[0].tokens, 200);
+});
+
+test('a choice made while an upload is prepared or sent counts for it', async (t) => {
+  const laptop = (tokens) => deviceHistory('laptop', historyDay('2026-12-23', tokens));
+  const desktop = deviceHistory('desktop', historyDay('2026-12-23', 300));
+  const { app, store, waits, runTimer, board } = await createApp(t, { devices: [laptop(200), desktop] });
+  await app.join();
+  store.reading = async () => { store.reading = null; app.setPaused(true); };
+  await runTimer();
+  assert.equal((await board()).length, 0, 'paused');
+  assert.deepEqual(waits(), []);
+
+  store.reading = async () => { store.reading = null; app.setDeviceIncluded(deviceSource('desktop'), false); };
+  app.setPaused(false);
+  await runTimer();
+  await runTimer();
+  assert.equal((await board())[0].tokens, 200, 'left out while the history was read');
+
+  app.setPace(86_400);
+  app.setDeviceIncluded(deviceSource('desktop'), true);
+  store.answer = () => { store.answer = null; app.setDeviceIncluded(deviceSource('desktop'), false); };
+  await runTimer();
+  assert.equal((await board())[0].tokens, 500);
+  assert.deepEqual(waits(), [300_000], 'left out while it was sent, which does not wait a day');
+  await runTimer();
+  assert.equal((await board())[0].tokens, 200);
+});
+
+test('a device left out after an upload whose answer got lost is still withdrawn', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
+  ] });
+  await app.join();
+  store.lost = true;
+  await runTimer();
+  assert.equal(app.status().error, 'unavailable');
+  assert.equal((await board())[0].tokens, 500);
+  store.lost = false;
+  app.setDeviceIncluded(deviceSource('desktop'), false);
+  server.advance(60);
   await runTimer();
   assert.equal((await board())[0].tokens, 200);
 });
@@ -315,6 +367,26 @@ test('failures back off without losing usage, and a revoked key asks for a new s
   await runTimer();
   assert.deepEqual([app.status().phase, store.key, waits()], ['signed_out', '', []]);
   assert.equal((await app.join()).phase, 'joined');
+});
+
+test('reading the account again clears its own error, and an answer from before signing in again is dropped', async (t) => {
+  const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  await runTimer();
+  store.offline = true;
+  assert.equal((await app.refreshAccount()).error, 'unavailable');
+  store.offline = false;
+  assert.equal((await app.refreshAccount()).error, '');
+
+  server.db.sqlite.exec('DELETE FROM keys');
+  let answerLate;
+  store.answer = () => { store.answer = null; return new Promise(resolve => { answerLate = () => resolve(new Response('{}', { status: 401 })); }); };
+  const late = app.refreshAccount();
+  await app.refreshAccount();
+  await app.join();
+  answerLate();
+  await late;
+  assert.deepEqual([app.status().phase, Boolean(store.key)], ['joined', true]);
 });
 
 test('leaving deletes the account, and a failed request keeps the App signed in', async (t) => {
@@ -410,14 +482,58 @@ test('pausing stops uploads and resuming sends what changed meanwhile', async (t
   assert.equal(store.requests.length, before + 1);
 });
 
+test('signing in again sends everything again and withdraws what is no longer shared', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-11-02', 40), historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
+  ] });
+  const signedOut = async (sql) => { server.advance(300); server.db.sqlite.exec(sql); await app.refreshAccount(); };
+  const total = async () => { await board(); return (await server.call('GET', '/v1/board?period=all')).body.rows[0]?.tokens; };
+  await app.join();
+  await runTimer();
+  assert.equal(await total(), 540);
+
+  await signedOut('DELETE FROM keys');
+  await app.join({ excluded: [deviceSource('desktop')] });
+  await runTimer();
+  assert.equal(await total(), 240, 'the device left out');
+
+  await signedOut('DELETE FROM keys');
+  await app.join({ includePast: false, excluded: [deviceSource('desktop')] });
+  await runTimer();
+  assert.equal(await total(), 200, 'the past left out');
+
+  await signedOut('DELETE FROM usage; DELETE FROM accounts; DELETE FROM keys');
+  await app.join();
+  await runTimer();
+  assert.equal(await total(), 540, 'an account that starts from nothing');
+  assert.equal(store.requests.filter(request => request.path === '/v1/usage').length, 4);
+});
+
+test('another GitHub account does not get the days since the first one joined', async (t) => {
+  const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 100))],
+    browser: (url, state) => { state.page = state.signIn(url); } });
+  store.signIn = (url) => store.finish(url, { id: 1, login: 'ann', name: '' });
+  await app.join({ includePast: false });
+  await runTimer();
+  server.advance(10 * 86_400);
+  store.devices = [deviceHistory('laptop', historyDay('2026-12-23', 100), historyDay('2027-01-02', 5))];
+  server.db.sqlite.exec('DELETE FROM keys');
+  await app.refreshAccount();
+  store.signIn = (url) => store.finish(url, { id: 2, login: 'bob', name: '' });
+  await app.join({ includePast: false });
+  await runTimer();
+  assert.equal(app.status().login, 'bob');
+  assert.deepEqual(store.requests.at(-1).body.sources[0].days.map(day => day.date), ['2027-01-02']);
+});
+
 test('signing in again after the key stops working keeps the first start date', async (t) => {
   const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
   await app.join({ includePast: false });
   const { since } = store.state;
-  server.db.sqlite.exec('DELETE FROM accounts');
+  server.db.sqlite.exec('DELETE FROM keys');
   await runTimer();
   assert.equal(app.status().phase, 'signed_out');
-  assert.equal(app.status().includesPast, false);
+  assert.equal(app.status().since, since);
   server.advance(3 * 86_400);
   await app.join({ includePast: false });
   assert.equal(app.status().phase, 'joined');
