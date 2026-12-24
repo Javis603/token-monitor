@@ -77,12 +77,12 @@ function buildModels(catalog) {
   return models;
 }
 
-const isJump = (before, after) => FIELDS.some((_, index) =>
-  Math.max(before[index + 1], after[index + 1]) > JUMP * Math.min(before[index + 1], after[index + 1]));
+const isJump = ([, ...before], [, ...after]) => before.some((price, index) =>
+  Math.max(price, after[index]) > JUMP * Math.min(price, after[index]));
 
 // The list that follows `current`. Nobody reads it before it counts, so a model that left
 // LiteLLM's list keeps its last price, and a price that jumped waits in `held` until
-// `lists` lists in a row have it.
+// `lists` lists in a row have it, give or take less than another jump.
 export async function nextList(current, catalog, now, lists = LISTS_TO_CONFIRM) {
   const fresh = buildModels(catalog);
   const known = Object.entries(current.models);
@@ -90,9 +90,10 @@ export async function nextList(current, catalog, now, lists = LISTS_TO_CONFIRM) 
   const held = {};
   for (const [key, row] of known) {
     if (fresh[key] && isJump(row, fresh[key])) {
-      const seen = (current.held?.[key] || 0) + 1;
-      if (seen >= lists) continue;
-      held[key] = seen;
+      const last = current.held?.[key];
+      const next = last?.row && !isJump(last.row, fresh[key]) ? { ...last, seen: last.seen + 1 } : { row: fresh[key], seen: 1 };
+      if (next.seen >= lists) continue;
+      held[key] = next;
     } else if (fresh[key]) continue;
     fresh[key] = row;
   }

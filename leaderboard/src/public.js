@@ -7,6 +7,7 @@ import { parseRows } from './upload.js';
 import { OTHER, addDays, addSummaries, allTimeTypes, localDay, mergeRows, streaks, summarize } from './usage.js';
 
 const PAGE = 50;
+const MOST_FOLLOWED = 200;
 const NEAR = 3;
 const LIVE_MS = 30 * 60_000;
 const HEATMAP_DAYS = 370;
@@ -53,8 +54,8 @@ const figures = (board, index) => ({
 async function hydrate(db, board, positions, { period, sort }, now) {
   if (!positions.length) return [];
   const ids = positions.map(position => board.ids[position]);
-  const { results } = await db.prepare(`SELECT ${PERSON}, trend FROM accounts WHERE status = 'ok' AND id IN (${ids.map(() => '?').join(',')})`)
-    .bind(...ids).all();
+  const { results } = await db.prepare(`SELECT ${PERSON}, trend FROM accounts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(ids)).all();
   const people = new Map(results.map(row => [row.id, row]));
   return positions.flatMap((position) => {
     const account = people.get(board.ids[position]);
@@ -79,8 +80,7 @@ function trendOf(text, sort, period, rank, now) {
   return rank ? [...ended, [localDay(now, 0), rank]] : ended;
 }
 
-const accountByLogin = (db, login, columns) => db.prepare(`SELECT ${columns} FROM accounts
-  WHERE login_key = ? AND status = 'ok' ORDER BY signed_in_at DESC LIMIT 1`).bind(login.toLowerCase()).first();
+const BY_LOGIN = "FROM accounts WHERE login_key = ? AND status = 'ok' ORDER BY signed_in_at DESC LIMIT 1";
 
 export async function getBoard(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
@@ -92,7 +92,7 @@ export async function getBoard(url, db, now) {
   let to = from + PAGE;
   const near = url.searchParams.get('near');
   if (near) {
-    const account = await accountByLogin(db, near, 'id');
+    const account = await db.prepare(`SELECT id ${BY_LOGIN}`).bind(near.toLowerCase()).first();
     const index = account ? board.ids.indexOf(account.id) : -1;
     if (index < 0) throw new HttpError(404, 'not_ranked');
     [from, to] = [Math.max(0, index - NEAR), index + NEAR + 1];
@@ -109,11 +109,11 @@ export async function getBoard(url, db, now) {
 export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
-  const logins = [...new Set((url.searchParams.get('logins') || '').toLowerCase().split(',').filter(Boolean))].slice(0, PAGE);
+  const logins = [...new Set((url.searchParams.get('logins') || '').toLowerCase().split(',').filter(Boolean))].slice(0, MOST_FOLLOWED);
   const board = await readBoard(db, period, sort);
   if (!board || !logins.length) return { period, sort, rows: [] };
-  const { results } = await db.prepare(`SELECT id FROM accounts WHERE status = 'ok' AND login_key IN (${logins.map(() => '?').join(',')})`)
-    .bind(...logins).all();
+  const { results } = await db.prepare(`SELECT id FROM accounts WHERE status = 'ok' AND login_key IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(logins)).all();
   const wanted = new Set(results.map(row => row.id));
   const pick = board.ids.flatMap((id, index) => wanted.has(id) ? [index] : []);
   return { period, sort, rows: await hydrate(db, board, pick, { period, sort }, now) };
@@ -137,12 +137,13 @@ export async function getMix(url, db, kind) {
 }
 
 export async function getPerson(login, db, now) {
-  const account = await accountByLogin(db, login, `${PERSON}, trend, all_time`);
+  // Together, so usage that is held back meanwhile does not show.
+  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, trend, all_time ${BY_LOGIN}`,
+    `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_LOGIN})`]
+    .map(query => db.prepare(`SELECT ${query}`).bind(login.toLowerCase())));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
-  const [usage, ...boards] = await db.batch([
-    db.prepare('SELECT source, month, data FROM usage WHERE account_id = ?').bind(account.id),
-    ...SORTS.flatMap(sort => PERIODS.map(period => db.prepare('SELECT data FROM boards WHERE key = ? AND sort = ?').bind(period, sort)))
-  ]);
+  const boards = await db.batch(SORTS.flatMap(sort => PERIODS.map(period =>
+    db.prepare('SELECT data FROM boards WHERE key = ? AND sort = ?').bind(period, sort))));
   await loadPrices(db);
   const today = localDay(now, account.utc_offset);
   const rows = parseRows(usage.results);

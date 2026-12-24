@@ -18,7 +18,7 @@ const TYPE_FIELDS = 5;
 // Far above real use, for one upload and for an account.
 export const MAX_SOURCES = 30;
 const MAX_DAYS = 1000;
-const MAX_ENTRIES = 60;
+const MAX_ENTRIES = 200;
 const DAY_MS = 86_400_000;
 
 const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -107,11 +107,15 @@ function mergeDay(versions) {
   // A renamed device uploads the same day under a new id; count its fullest copy once.
   const distinct = [...new Map([...versions].sort((a, b) => unclassifiedIn(b) - unclassifiedIn(a))
     .map(day => [sameUsage(day), day])).values()];
+  // Past days tie. Then the copy next to the most other usage stays, because skipping one
+  // also costs that device's other models a share, see below.
   const winner = {};
   distinct.forEach(([dayTools], index) => {
+    const all = sumTokens(dayTools);
     for (const tool of ACCOUNT_WIDE_TOOLS) {
       const tokens = dayTools[tool]?.[0] || 0;
-      if (tokens > (winner[tool]?.tokens || 0)) winner[tool] = { index, tokens };
+      const best = winner[tool] || { tokens: 0, all: 0 };
+      if (tokens > best.tokens || tokens && tokens === best.tokens && all > best.all) winner[tool] = { index, tokens, all };
     }
   });
   distinct.forEach(([dayTools, dayModels], index) => {
@@ -125,9 +129,12 @@ function mergeDay(versions) {
     const total = sumTokens(dayTools);
     const keep = total ? (total - dropped) / total : 1;
     if (keep === 0) return;
-    for (const [model, row] of Object.entries(dayModels)) {
-      addInto(models, model, keep === 1 ? row : row.map(value => Math.round(value * keep)));
-    }
+    // Rounded down, so the parts of a row never exceed it. The first model takes what that leaves over.
+    let left = total - dropped;
+    const kept = Object.entries(dayModels).map(([model, row]) => [model, keep === 1 ? row : row.map(value => Math.floor(value * keep))]);
+    for (const [, row] of kept) left -= row[0];
+    if (left) kept[0][1][0] += left;
+    for (const [model, row] of kept) addInto(models, model, row);
   });
   return [tools, models];
 }

@@ -54,19 +54,24 @@ export async function exchangeCode(request, env, now) {
   const { code, verifier } = await readJson(request, 1024);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
   const db = env.LEADERBOARD;
-  // Deleting first makes the code single-use, whether or not the verifier fits.
-  const { results: [login] } = await db.prepare('DELETE FROM logins WHERE code_hash = ? RETURNING account_id, source, challenge, expires_at')
-    .bind(await sha256(code)).all();
-  if (!login || login.expires_at < now || login.challenge !== await challengeFor(verifier)) throw new HttpError(400, 'invalid_code');
   const key = randomToken();
-  await db.batch([
-    db.prepare('DELETE FROM keys WHERE account_id = ? AND source = ?').bind(login.account_id, login.source),
-    db.prepare('INSERT INTO keys (hash, account_id, source, created_at) SELECT ?, id, ?, ? FROM accounts WHERE id = ?')
-      .bind(await sha256(key), login.source, now, login.account_id),
-    db.prepare('DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE account_id = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?)')
-      .bind(login.account_id, MAX_KEYS)
+  const [codeHash, hash] = [await sha256(code), await sha256(key)];
+  const fitting = 'FROM logins WHERE code_hash = ?1 AND challenge = ?2 AND expires_at >= ?3';
+  const fits = [codeHash, await challengeFor(verifier), now];
+  // One batch, so signing out everywhere cannot fall between the code and its key. The code
+  // goes whether or not the verifier fits.
+  const done = await db.batch([
+    db.prepare(`DELETE FROM keys WHERE (account_id, source) = (SELECT account_id, source ${fitting})`).bind(...fits),
+    db.prepare(`INSERT INTO keys (hash, account_id, source, created_at) SELECT ?4, account_id, source, ?3 ${fitting}`).bind(...fits, hash),
+    db.prepare('DELETE FROM logins WHERE code_hash = ?').bind(codeHash),
+    db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE account_id = (SELECT account_id FROM keys WHERE hash = ?)
+      ORDER BY created_at DESC LIMIT -1 OFFSET ?)`).bind(hash, MAX_KEYS),
+    db.prepare('SELECT id, created_at FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
   ]);
-  return { key };
+  const [account] = done.at(-1).results;
+  if (!account) throw new HttpError(400, 'invalid_code');
+  // Tells the App whether this is the membership it knew: joining again after leaving is a new one.
+  return { key, account: `${account.id}-${account.created_at}` };
 }
 
 async function challengeFor(verifier) {
@@ -188,7 +193,7 @@ export async function accountPage(request, env, ctx, action, now) {
       return page(request, text => ({ title: text.deleted }), { headers: { 'set-cookie': cookie(SESSION_COOKIE, '', 0) } });
     }
     if (action === 'sign-out') {
-      await db.prepare('DELETE FROM keys WHERE account_id = ?').bind(user.id).run();
+      await db.batch(['keys', 'logins'].map(table => db.prepare(`DELETE FROM ${table} WHERE account_id = ?`).bind(user.id)));
       return page(request, text => ({ title: text.signedOut }));
     }
     throw new HttpError(404, 'not_found');

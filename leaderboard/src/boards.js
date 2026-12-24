@@ -172,21 +172,22 @@ export async function rebuildBoards(env, now) {
     putMeta(db, 'trend_day', utcDay),
     db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now));
   }
-  await db.batch(writes);
+  const written = await db.batch([...writes, db.prepare("SELECT value FROM meta WHERE key = 'removals'")]);
+  // Someone removed since the scan is on these boards again.
+  if (written.at(-1).results[0]?.value !== meta.removals) return rebuildBoards(env, now);
   await reprice(db, outdated, now);
 }
 
 // Boards keep account ids, including months that are closed for good, so leaving
-// has to edit them as well.
-export async function removeFromBoards(db, id) {
-  const { results } = await db.prepare("SELECT key, sort, data FROM boards WHERE sort IN ('tokens', 'cost')").all();
-  const writes = [];
-  for (const { key, sort, data } of results) {
-    const board = JSON.parse(data);
-    const index = board.ids.indexOf(id);
-    if (index < 0) continue;
-    for (const column of Object.values(board)) column.splice(index, 1);
-    writes.push(db.prepare('UPDATE boards SET data = ? WHERE key = ? AND sort = ?').bind(JSON.stringify(board), key, sort));
-  }
-  if (writes.length) await db.batch(writes);
+// has to edit them as well. In SQL, so that two people leaving at once both go. Returns
+// statements for the batch that takes the account off the ranking, so neither happens alone.
+export function removeFromBoards(db, id) {
+  const columns = ['ids', 't', 'c', 'u', 'prev'].map(name => `'$.${name}[' || found.place || ']'`).join(', ');
+  return [
+    db.prepare("INSERT INTO meta (key, value) VALUES ('removals', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1"),
+    db.prepare(`UPDATE boards SET data = json_remove(data, ${columns})
+      FROM (SELECT boards.key AS period, boards.sort AS kind, ids.key AS place FROM boards, json_each(boards.data, '$.ids') AS ids
+        WHERE boards.sort IN ('tokens', 'cost') AND ids.value = ?) AS found
+      WHERE boards.key = found.period AND boards.sort = found.kind`).bind(id)
+  ];
 }

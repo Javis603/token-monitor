@@ -39,6 +39,7 @@ export async function reportHeld(env) {
     console.error('Discord did not take the review message:', response.status);
     return;
   }
-  await db.prepare('UPDATE accounts SET reported = 1 WHERE id IN (SELECT value FROM json_each(?))')
+  // Someone approved meanwhile is reported again when something new holds them back.
+  await db.prepare("UPDATE accounts SET reported = 1 WHERE status = 'review' AND id IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify(held.map(row => row.id))).run();
 }

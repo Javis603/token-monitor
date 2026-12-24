@@ -1,8 +1,9 @@
 // The maintainer's review desk: who is held back, why, and the two decisions. Plain
 // pages without scripts, behind the same GitHub sign-in as everyone's account page.
 import catalog from '../../src/shared/clientCatalog.js';
-import { unpublish } from './account.js';
+import { purgePublic } from './account.js';
 import { requireSameOrigin, signedInUser, toGitHub } from './auth.js';
+import { removeFromBoards } from './boards.js';
 import { HttpError } from './http.js';
 import { BASE_STYLE, MARK, escape, htmlResponse } from './pages.js';
 import { loadPrices } from './prices.js';
@@ -154,18 +155,21 @@ ${account.status === 'ok' ? '' : button('approve', account.status === 'hidden' ?
 }
 
 // Approving clears only the reasons that were on the page, so one that arrived in the
-// meantime is not waved through unseen. Returns whether the decision was taken.
+// meantime is not waved through unseen. A new `rev` makes an upload that is under way
+// start over, or it would write the old status back. Returns whether the decision was taken.
 async function decide(db, ctx, form) {
   const id = Number(form.get('id'));
   const action = form.get('action');
   if (!Number.isSafeInteger(id) || !['approve', 'hide'].includes(action)) throw new HttpError(400, 'invalid_action');
   if (action === 'hide') {
-    await db.prepare("UPDATE accounts SET status = 'hidden' WHERE id = ?").bind(id).run();
-    await unpublish(db, ctx, id);
+    await db.batch([
+      db.prepare("UPDATE accounts SET rev = rev + 1, status = 'hidden' WHERE id = ?").bind(id), ...removeFromBoards(db, id)
+    ]);
+    await purgePublic(ctx);
     return true;
   }
   const [result] = await db.batch([
-    db.prepare(`UPDATE accounts SET status = 'ok', reported = 0, cleared = (SELECT json_group_array(value) FROM
+    db.prepare(`UPDATE accounts SET rev = rev + 1, status = 'ok', reported = 0, cleared = (SELECT json_group_array(value) FROM
       (SELECT value FROM json_each(cleared) UNION SELECT value FROM json_each(reasons))), reasons = '[]' WHERE id = ? AND reasons = ?`)
       .bind(id, String(form.get('reasons'))),
     db.prepare("DELETE FROM bans WHERE id = ?1 AND EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND status = 'ok')").bind(id)

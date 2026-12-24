@@ -23,7 +23,10 @@ const withDearest = (entry, dearest) => ({ ...entry,
 // LiteLLM's list as it would look with the deployed prices.
 const catalog = () => Object.fromEntries(Object.values(deployed.models).map(([name, ...prices]) =>
   [name, withDearest(listing(...prices), prices.slice(4))]));
-const times = (factor) => listing(...deployed.models[SOL].slice(1, 5).map(price => price * factor));
+const times = (factor) => {
+  const prices = deployed.models[SOL].slice(1).map(price => price * factor);
+  return withDearest(listing(...prices), prices.slice(4));
+};
 
 async function start(t) {
   const service = await createService(t, { now: START });
@@ -158,6 +161,31 @@ test('a price that jumps counts once three lists in a row have it', async (t) =>
     seen.push(await price());
   }
   assert.deepEqual(seen, [1, 1, 1, 1, 1, 0.1, 0.1]);
+});
+
+test('losing the dearer prices of a model waits like any other jump', async (t) => {
+  const { service, nextDay } = await start(t);
+  const { loadPrices, priceFor } = await load('prices.js');
+  const dearest = async () => { await loadPrices(service.db); return priceFor(SOL)[5]; };
+  const before = await dearest();
+  service.prices.catalog['gpt-6.1-sol'] = listing(...deployed.models[SOL].slice(1, 5));
+  assert.ok(before > 3 * deployed.models[SOL][1]);
+  await nextDay();
+  assert.equal(await dearest(), before);
+  await nextDay();
+  await nextDay();
+  assert.equal(await dearest(), deployed.models[SOL][1]);
+});
+
+test('a price that keeps jumping is never confirmed by the days before it', async (t) => {
+  const { service, price, nextDay } = await start(t);
+  const seen = [];
+  for (const factor of [10, 0.1, 20, 21, 20]) {
+    service.prices.catalog['gpt-6.1-sol'] = times(factor);
+    await nextDay();
+    seen.push(await price());
+  }
+  assert.deepEqual(seen, [1, 1, 1, 1, 20]);
 });
 
 test('values that cannot be a price are left out', async (t) => {

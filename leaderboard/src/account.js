@@ -3,8 +3,7 @@ import { HttpError, readJson } from './http.js';
 import { PUBLIC_TAG, removeFromBoards } from './boards.js';
 import { requireKey } from './upload.js';
 
-export async function unpublish(db, ctx, id) {
-  await removeFromBoards(db, id);
+export async function purgePublic(ctx) {
   const cleared = await ctx.cache?.purge({ tags: [PUBLIC_TAG] });
   if (cleared && !cleared.success) console.error('Clearing public answers failed:', JSON.stringify(cleared.errors));
 }
@@ -15,9 +14,10 @@ export async function deleteAccount(db, ctx, id) {
     db.prepare('DELETE FROM keys WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM logins WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM usage WHERE account_id = ?').bind(id),
-    db.prepare('DELETE FROM accounts WHERE id = ?').bind(id)
+    db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
+    ...removeFromBoards(db, id)
   ]);
-  await unpublish(db, ctx, id);
+  await purgePublic(ctx);
 }
 
 export async function handleMe(request, env, ctx, path) {

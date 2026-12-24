@@ -71,6 +71,9 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url === env.DISCORD_WEBHOOK_URL) {
       discord.sent.push(JSON.parse(init.body));
+      const { during } = discord;
+      delete discord.during;
+      await during?.();
       return new Response(null, { status: discord.status });
     }
     if (String(url).includes('model_prices')) return Response.json(prices.catalog, { status: prices.status });
@@ -132,8 +135,20 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     return { cookie, opened, press, ...(button ? { answer: await press(button) } : {}) };
   }
 
+  // Runs `work` right 'before' or 'after' the next batch, as if it arrived during another request.
+  function interrupt(when, work) {
+    const { batch } = db;
+    db.batch = async (statements) => {
+      db.batch = batch;
+      if (when === 'before') await work();
+      const results = await batch(statements);
+      if (when === 'after') await work();
+      return results;
+    };
+  }
+
   return {
-    db, env, cacheCalls, discord, prices, review, appFetch, call, signIn, startLogin, join,
+    db, env, cacheCalls, discord, prices, review, appFetch, call, signIn, startLogin, join, interrupt,
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
     // One run of a scheduled job, as Cloudflare starts it: every minute, or the given schedule.
     async tick(cron = '* * * * *') { worker.scheduled({ cron }, env, ctx); await Promise.all(background.splice(0)); },

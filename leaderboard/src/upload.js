@@ -51,7 +51,9 @@ export function accountFigures(byMonth, merged, months, today) {
   const monday = weekStart(today);
   const month = today.slice(0, 7);
   const day = summarize(merged.has(today) ? [merged.get(today)] : []);
-  const week = summarize([...merged].filter(([date]) => date >= monday && date <= today).map(([, value]) => value));
+  // Tomorrow counts already, like in the month: a synced device may be further east.
+  const nextMonday = addDays(monday, 7);
+  const week = summarize([...merged].filter(([date]) => date >= monday && date < nextMonday).map(([, value]) => value));
   const all = addSummaries(Object.values(next));
   const current = next[month] || summarize([]);
   const figures = { by_month: JSON.stringify(next), recent: JSON.stringify({ day, week }), price_rev: priceRev() };
@@ -62,13 +64,14 @@ export function accountFigures(byMonth, merged, months, today) {
   return figures;
 }
 
-// `rev` turns NULL when another upload got in first. The NOT NULL column then fails
-// the statement, and D1 rolls the whole batch back.
-export function updateAccount(db, account, columns) {
+// `rev` turns NULL when another upload or a review decision got in first, or when the
+// upload `key` was signed out meanwhile. The NOT NULL column then fails the statement, and
+// D1 rolls the whole batch back.
+export function updateAccount(db, account, columns, key = null) {
   const names = Object.keys(columns);
-  return db.prepare(`UPDATE accounts SET rev = CASE WHEN rev = ? THEN rev + 1 END, ${
+  return db.prepare(`UPDATE accounts SET rev = CASE WHEN rev = ? AND (? IS NULL OR EXISTS (SELECT 1 FROM keys WHERE hash = ?)) THEN rev + 1 END, ${
     names.map(name => `${name} = ?`).join(', ')} WHERE id = ?`)
-    .bind(account.rev, ...Object.values(columns), account.id);
+    .bind(account.rev, key, key, ...Object.values(columns), account.id);
 }
 
 const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum + row[0], 0) : 0;
@@ -77,10 +80,10 @@ async function store(db, key, upload, now) {
   const [accounts, keys] = await db.batch([
     db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live
       FROM accounts WHERE id = ?`).bind(key.account_id),
-    db.prepare('SELECT source FROM keys WHERE account_id = ?').bind(key.account_id)
+    db.prepare('SELECT hash, source FROM keys WHERE account_id = ?').bind(key.account_id)
   ]);
   const account = accounts.results[0];
-  if (!account) throw new HttpError(401, 'signed_out');
+  if (!account || !keys.results.some(row => row.hash === key.hash)) throw new HttpError(401, 'signed_out');
 
   // A device that uploads for itself is the authority on its own usage.
   const signedIn = new Set(keys.results.map(row => row.source));
@@ -88,7 +91,9 @@ async function store(db, key, upload, now) {
 
   const today = localDay(now, upload.offset);
   const touched = new Set(sources.flatMap(([, days]) => [...days.keys()].map(date => date.slice(0, 7))));
-  const months = [...new Set([...touched, today.slice(0, 7), weekStart(today).slice(0, 7)])];
+  // The month before gives a sudden jump early in a month something to be compared with.
+  const lastMonth = addDays(`${today.slice(0, 7)}-01`, -1).slice(0, 7);
+  const months = [...new Set([...touched, today.slice(0, 7), weekStart(today).slice(0, 7), lastMonth])];
   const [{ results }, { results: devices }] = await db.batch([
     db.prepare(`SELECT source, month, data FROM usage
       WHERE account_id = ? AND month IN (${months.map(() => '?').join(',')})`).bind(account.id, ...months),
@@ -166,9 +171,11 @@ async function store(db, key, upload, now) {
       ...(account.show_live && usedToday ? { live_at: now, live_tool: topTool } : {}),
       upload_log: JSON.stringify(log.slice(-LOG_ENTRIES)),
       uploads_day: utcDay, uploads_n: account.uploads_day === utcDay ? account.uploads_n + 1 : 1
-    }),
+    }, key.hash),
     // The account may have been deleted since it was read; leave nothing behind.
-    ...written.map(({ source, month, text }) => db.prepare(`INSERT INTO usage (account_id, source, month, data)
+    ...written.map(({ source, month, text }) => text === '{}'
+      ? db.prepare('DELETE FROM usage WHERE account_id = ? AND source = ? AND month = ?').bind(account.id, source, month)
+      : db.prepare(`INSERT INTO usage (account_id, source, month, data)
       SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?1)
       ON CONFLICT (account_id, month, source) DO UPDATE SET data = excluded.data`)
       .bind(account.id, source, month, text))
