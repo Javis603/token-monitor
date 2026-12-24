@@ -191,16 +191,20 @@ test('the output share only speaks when most of the year is classified', () => {
 });
 
 test('lifetime records are only quoted for the whole history', () => {
-  const summary = { timeMetrics: { maxConcurrentSessions: 47, longestContinuousMs: 7_200_000 } };
+  const summary = { activeDaysComplete: true, timeMetrics: { maxConcurrentSessions: 47, longestContinuousMs: 7_200_000 } };
   const daily = run('2026-06-01', 10).map((row) => ({ ...row, activeTimeMs: 3_600_000 }));
   const whole = buildRecapSnapshot({ daily, summary }, { todayKey: '2026-12-06' });
   assert.deepEqual(whole.agent, { hours: 10, maxConcurrent: 47, longestMs: 7_200_000 });
   const partial = buildRecapSnapshot({ daily: [...daily, day('2025-06-01', 5)], summary }, { todayKey: '2026-12-06', rangeId: '2026' });
   assert.deepEqual(partial.agent, { hours: 10, maxConcurrent: 0, longestMs: 0 });
+  // A hub without every device's calendar cannot say which year its records fell in.
+  const gaps = { daily, summary: { ...summary, activeDaysComplete: false } };
+  assert.deepEqual(buildRecapSnapshot(gaps, { todayKey: '2026-12-06' }).agent, { hours: 10, maxConcurrent: 0, longestMs: 0 });
+  assert.deepEqual(noteYear(gaps), {});
 });
 
 test('a finished year keeps the records noted while it was all there was', () => {
-  const metrics = (/** @type {number} */ most, /** @type {number} */ longest) => ({ timeMetrics: { maxConcurrentSessions: most, longestContinuousMs: longest } });
+  const metrics = (/** @type {number} */ most, /** @type {number} */ longest) => ({ activeDaysComplete: true, timeMetrics: { maxConcurrentSessions: most, longestContinuousMs: longest } });
   const daily = run('2026-12-22', 10).map((row) => ({ ...row, activeTimeMs: 3_600_000 }));
   const january = [...daily, ...run('2027-01-01', 5)];
   const notes = noteYear({ daily, summary: metrics(47, 7_200_000) });

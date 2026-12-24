@@ -35,7 +35,7 @@ function richYear(days = 180) {
     title: `Session ${i}`, totalTokens: 1000 + i, costUsd: 0.4, client: 'codex', projectLabel: ['app', 'site', 'api', 'docs'][i % 7 % 4], subagentCount: i % 3,
     startedAt: new Date(`${addDays('2026-05-20', i % days)}T${String((9 + (i % 11)) % 24).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00`).toISOString()
   }));
-  return buildRecapSnapshot({ daily, summary: { timeMetrics: { maxConcurrentSessions: 12, longestContinuousMs: 9e6 } } }, {
+  return buildRecapSnapshot({ daily, summary: { activeDaysComplete: true, timeMetrics: { maxConcurrentSessions: 12, longestContinuousMs: 9e6 } } }, {
     todayKey: TODAY, sessions, values: { 2026: { multiple: 32.2, paidUsd: 744, usageUsd: 23_950 } }, clientLabel: (/** @type {string} */ id) => id.toUpperCase()
   });
 }

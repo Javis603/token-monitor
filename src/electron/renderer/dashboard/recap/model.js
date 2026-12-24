@@ -200,6 +200,9 @@
     return { rangeId, isYear, availableRanges, startDate, endDate };
   }
 
+  /** Without its full calendar, a history still carries lifetime figures but may be missing whole years. @param {any} history */
+  const knowsEveryDay = (history) => history?.summary?.activeDaysComplete === true;
+
   /**
    * Concurrency and the longest run are lifetime figures that cannot be split
    * by year afterwards, so a year's are noted while it is still all there is.
@@ -208,7 +211,7 @@
    */
   function noteYear(history, kept = {}) {
     const metrics = history?.summary?.timeMetrics;
-    if (!metrics) return kept;
+    if (!metrics || !knowsEveryDay(history)) return kept;
     const active = readDays(history).filter((day) => day.tokens > 0);
     const year = active[0]?.date.slice(0, 4);
     const lastDay = active[active.length - 1]?.date;
@@ -542,7 +545,7 @@
     // as long as nothing later in that year could have outdone it.
     const metrics = history?.summary?.timeMetrics;
     const note = range.isYear ? options.yearNotes?.[range.rangeId] : null;
-    const wholeHistory = !allDays.some((day) => day.tokens > 0 && (day.date < range.startDate || day.date > range.endDate));
+    const wholeHistory = knowsEveryDay(history) && !allDays.some((day) => day.tokens > 0 && (day.date < range.startDate || day.date > range.endDate));
     /** @param {number} lifetime @param {unknown} noted */
     const inRange = (lifetime, noted) => (wholeHistory || (note && num(noted) === lifetime) ? lifetime
       : note && note.lastDay >= lastActiveDate ? num(noted) : 0);

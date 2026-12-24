@@ -149,7 +149,7 @@ test('what a year noted stays with the place it came from', () => {
     localStorage: { getItem: (/** @type {string} */ key) => kept.get(key) ?? null, setItem: (/** @type {string} */ key, /** @type {string} */ value) => kept.set(key, value) }
   });
   vm.runInContext(dash.slice(dash.indexOf('const RECAP_YEAR_NOTES_KEY'), dash.indexOf('function renderRecap()')), context);
-  const year = (/** @type {number} */ maxConcurrentSessions) => ({ daily: [{ date: '2026-12-31', tokens: 5 }], summary: { timeMetrics: { maxConcurrentSessions, longestContinuousMs: 1 } } });
+  const year = (/** @type {number} */ maxConcurrentSessions) => ({ daily: [{ date: '2026-12-31', tokens: 5 }], summary: { activeDaysComplete: true, timeMetrics: { maxConcurrentSessions, longestContinuousMs: 1 } } });
   /** @param {any} settings @param {any} [history] */
   const read2026 = (settings, history) => {
     context.state.settings = settings;
