@@ -13,8 +13,8 @@ enum DesignTokens {
     /// Minimum hit target.
     static let controlHeight = 44.0
 
-    /// Flat graphite, or a cool near-white. Cards sit one step above it.
-    static let canvas = adaptive(light: UIColor(red: 0.95, green: 0.975, blue: 0.99, alpha: 1),
+    /// System grouped background in light mode, flat graphite in dark mode.
+    static let canvas = adaptive(light: .systemGroupedBackground,
                                  dark: UIColor(red: 0.070, green: 0.086, blue: 0.098, alpha: 1))
     static let surface = adaptive(light: .white, dark: UIColor(red: 0.106, green: 0.122, blue: 0.133, alpha: 1))
     static let hairline = adaptive(light: UIColor(white: 0, alpha: 0.06), dark: UIColor(white: 1, alpha: 0.10))

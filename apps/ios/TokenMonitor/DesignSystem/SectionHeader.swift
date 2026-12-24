@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// A section title above its card. With a route or action the title itself is
-/// the way in, marked by a chevron, so sections need no separate "All" button.
+/// A preview's entire heading opens the full collection.
 struct SectionHeader<Accessory: View>: View {
     let title: LocalizedStringKey
     var route: AppRoute?
@@ -9,38 +8,40 @@ struct SectionHeader<Accessory: View>: View {
     @ViewBuilder let accessory: Accessory
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Group {
-                if let route {
-                    NavigationLink(value: route) { label(disclosed: true) }
-                } else if let action {
-                    Button(action: action) { label(disclosed: true) }
-                } else {
-                    label(disclosed: false)
+        Group {
+            if let route {
+                NavigationLink(value: route) { linkLabel }
+            } else if let action {
+                Button(action: action) { linkLabel }
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title).font(.headline)
+                    Spacer(minLength: 8)
+                    accessory.font(.footnote).foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, 4)
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 8)
-            accessory
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 4)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isHeader)
     }
 
-    private func label(disclosed: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Text(title)
-                .font(.headline)
-            if disclosed {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
+    private var linkLabel: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(title).font(.headline)
+                Image(systemName: "chevron.forward")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
+            Spacer(minLength: 0)
+            accessory.font(.footnote).foregroundStyle(.secondary)
         }
-        .contentShape(.rect.inset(by: -10))
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.controlHeight, alignment: .leading)
+        .contentShape(.rect)
+        .padding(.vertical, -DesignTokens.headerSpacing)
     }
 }
 

@@ -31,7 +31,7 @@ struct OverviewView: View {
                 }
                 .refreshable { await store.refresh() }
             } else {
-                HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
+                HubUnavailableView(page: .overview, phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
         .background(DesignTokens.canvas)
@@ -57,10 +57,7 @@ struct OverviewView: View {
         }
     }
 
-    private var sections: [OverviewSection] {
-        OverviewSection.ordered(by: preferences.overviewSectionOrder)
-            .filter { !preferences.hiddenOverviewSections.contains($0.id) }
-    }
+    private var sections: [OverviewSection] { preferences.visibleOverviewSections }
 
     @ViewBuilder private func view(for section: OverviewSection) -> some View {
         switch section {

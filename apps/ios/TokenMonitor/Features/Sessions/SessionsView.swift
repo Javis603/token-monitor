@@ -15,7 +15,7 @@ struct SessionsView: View {
                 .refreshable { await store.refresh() }
                 .searchable(text: $query, prompt: "Search sessions")
             } else {
-                HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing) { Task { await store.refresh() } }
+                HubUnavailableView(page: .sessions, phase: store.phase, isRefreshing: store.isRefreshing) { Task { await store.refresh() } }
             }
         }
         .background(DesignTokens.canvas)

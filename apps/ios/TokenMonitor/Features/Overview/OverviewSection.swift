@@ -48,3 +48,9 @@ enum OverviewSection: String, CaseIterable, Identifiable {
         return order
     }
 }
+
+extension AppPreferences {
+    var visibleOverviewSections: [OverviewSection] {
+        OverviewSection.ordered(by: overviewSectionOrder).filter { !hiddenOverviewSections.contains($0.id) }
+    }
+}

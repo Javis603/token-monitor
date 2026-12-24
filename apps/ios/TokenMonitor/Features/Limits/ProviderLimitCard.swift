@@ -5,7 +5,7 @@ import SwiftUI
 struct ProviderLimitCard: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(\.locale) private var locale
-    @ScaledMetric(relativeTo: .headline) private var markSize = UsageRowMetrics.markSize
+    @ScaledMetric(relativeTo: .subheadline) private var markSize = 18.0
     let providers: [LimitProvider]
 
     var body: some View {
@@ -48,7 +48,7 @@ struct ProviderLimitCard: View {
     private func name(of provider: LimitProvider) -> some View {
         HStack(spacing: 8) {
             ProviderMark(provider: provider.provider, size: markSize)
-            Text(ProviderPresentation.displayName(for: provider.provider)).font(.headline)
+            Text(ProviderPresentation.displayName(for: provider.provider)).font(DesignTokens.rowTitle)
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)

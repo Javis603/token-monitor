@@ -4,6 +4,7 @@ import Foundation
 /// read the command line, so every flag is absent there.
 ///
 ///     --sample-data                 bundled fixtures instead of a Hub
+///     --sample-loading              hold the initial Hub loading state
 ///     --sample-tab=<tab>            overview, limits, sessions, insights, settings
 ///     --sample-route=<route>        push a page: tools, models, devices, projects,
 ///                                   hub, live-activity, widgets

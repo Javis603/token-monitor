@@ -11,6 +11,11 @@ enum SampleEnvironment {
 
     static func makeStore() -> TokenMonitorStore {
         let store = TokenMonitorStore.preview
+        if LaunchOptions.has("sample-loading") {
+            store.stats = nil
+            store.phase = .connecting
+            return store
+        }
         var stats = stats
         if LaunchOptions.has("sample-empty-sessions") {
             replaceSessions(in: &stats) { _ in [:] }

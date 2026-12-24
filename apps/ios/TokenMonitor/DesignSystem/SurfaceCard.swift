@@ -1,19 +1,23 @@
 import SwiftUI
 
-/// The one content container: an opaque grouped surface, like a system list
-/// section. Liquid Glass belongs to bars and controls, never to content.
+/// One glass surface per group. Controls and rows inside share its background.
 struct SurfaceCard<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var padding = DesignTokens.cardPadding
     @ViewBuilder let content: Content
 
     var body: some View {
-        content
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
+        let padded = content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DesignTokens.surface, in: .rect(cornerRadius: DesignTokens.cardRadius))
-            .overlay {
-                RoundedRectangle(cornerRadius: DesignTokens.cardRadius).strokeBorder(DesignTokens.hairline, lineWidth: 0.75)
-            }
+        if reduceTransparency {
+            padded
+                .background(DesignTokens.surface, in: shape)
+                .overlay { shape.strokeBorder(DesignTokens.hairline, lineWidth: 0.75) }
+        } else {
+            padded.glassEffect(.regular, in: shape)
+        }
     }
 }
 

@@ -25,7 +25,7 @@ struct LimitsView: View {
                 }
                 .refreshable { await store.refresh() }
             } else {
-                HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
+                HubUnavailableView(page: .limits, phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
         .background(DesignTokens.canvas)

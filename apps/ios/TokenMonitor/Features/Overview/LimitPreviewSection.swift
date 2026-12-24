@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The first quota providers in the user's order, read as on the Limits tab.
+/// The first quota providers in the user's order, one row per account.
 struct LimitPreviewSection: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
@@ -14,11 +14,22 @@ struct LimitPreviewSection: View {
             if groups.isEmpty {
                 CardPlaceholder(title: "No visible limits", systemImage: "gauge.open.with.lines.needle.33percent")
             } else {
-                SurfaceCard {
-                    VStack(alignment: .leading, spacing: 14) {
-                        ForEach(groups) { group in
-                            ProviderLimitCard(providers: group.accounts)
-                            if group.id != groups.last?.id { Divider() }
+                TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                    SurfaceCard {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(groups) { group in
+                                if group.accounts.count > 1, preferences.workbuddyQuotaTotalEnabled,
+                                   let first = group.accounts.first, let total = WorkBuddyQuotaTotal.window(for: group.accounts) {
+                                    Text("Combined quota").font(DesignTokens.rowTitle)
+                                    LimitWindowRow(provider: first, window: total, now: timeline.date)
+                                    Divider()
+                                }
+                                ForEach(group.accounts) { account in
+                                    LimitSummaryRow(provider: account, namesAccount: group.accounts.count > 1, now: timeline.date)
+                                    if account.id != group.accounts.last?.id { Divider() }
+                                }
+                                if group.id != groups.last?.id { Divider() }
+                            }
                         }
                     }
                 }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The page's headline card: the period's total, what it cost and its rates.
+/// The page's headline: the period's total, what it cost and its rates.
 struct OverviewSummary: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
@@ -15,7 +15,7 @@ struct OverviewSummary: View {
     var body: some View {
         @Bindable var store = store
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 6) {
                     PeriodVariantMenu(selection: $store.selectedPeriod)
                         .font(.caption.weight(.medium))

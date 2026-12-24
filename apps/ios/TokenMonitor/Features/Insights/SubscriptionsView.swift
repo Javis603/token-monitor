@@ -54,7 +54,7 @@ struct SubscriptionsView: View {
                                        description: Text("Record subscriptions in the Desktop app connected to this Hub."))
             }
         } else if state.isLoading {
-            ProgressView("Loading subscriptions")
+            LoadingSkeleton(page: .subscriptions)
         } else if state.isUnsupported {
             ContentUnavailableView("Subscriptions unavailable", systemImage: "creditcard",
                                    description: Text("This Hub does not support shared subscription records."))

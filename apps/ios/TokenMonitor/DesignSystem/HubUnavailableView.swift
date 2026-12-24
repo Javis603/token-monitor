@@ -2,12 +2,34 @@ import SwiftUI
 
 /// Shown instead of a page while there is nothing from a Hub to read.
 struct HubUnavailableView: View {
+    let page: LoadingSkeleton.Page
     let phase: ConnectionPhase
     let isRefreshing: Bool
     let refresh: () -> Void
     @State private var showsConnection = false
 
     var body: some View {
+        Group {
+            if phase == .connecting {
+                LoadingSkeleton(page: page)
+            } else {
+                unavailable
+            }
+        }
+        // Readings replace this view, and the sheet with it, once a Hub answers.
+        .sheet(isPresented: $showsConnection) {
+            NavigationStack {
+                HubConnectionView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close", systemImage: "xmark", role: .close) { showsConnection = false }
+                        }
+                    }
+            }
+        }
+    }
+
+    private var unavailable: some View {
         ContentUnavailableView {
             Label(title, systemImage: symbol)
         } description: {
@@ -27,17 +49,6 @@ struct HubUnavailableView: View {
             }
             .controlSize(.large)
             .buttonBorderShape(.capsule)
-        }
-        // Readings replace this view, and the sheet with it, once a Hub answers.
-        .sheet(isPresented: $showsConnection) {
-            NavigationStack {
-                HubConnectionView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark", role: .close) { showsConnection = false }
-                        }
-                    }
-            }
         }
     }
 
