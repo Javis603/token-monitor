@@ -64,16 +64,21 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
     const day = deviceDayState(device, options);
     const range = day && rangeForSelection(selection, { ...options, todayKey: day.currentKey });
     if (!range) return { device };
+    // A snapshot can only cover dates through its own day. Accounting queries
+    // still require the whole range.
+    const readRange = options.accountingOnly || day.snapshotKey >= range.end
+      ? range : { start: range.start, end: day.snapshotKey };
+    if (readRange.end < readRange.start) return { device, range, period: emptyPeriod() };
     const local = options.localDevice;
     const localWindow = local?.nativeRangeWindows?.[selection];
     const localPeriod = local?.nativeRanges?.[selection];
     if (localPeriod && local.deviceId === device.deviceId && local.updatedAt === device.updatedAt
-      && localWindow?.start === range.start && localWindow.end === range.end) {
+      && localWindow?.start === readRange.start && localWindow.end === readRange.end) {
       return { device, range, period: normalizePeriod(localPeriod, { projectsEnabled: local.projectsEnabled !== false }) };
     }
     if (!revision) return { device };
     let period;
-    try { period = await options.read(device.deviceId, selection, range, revision); }
+    try { period = await options.read(device.deviceId, selection, readRange, revision); }
     catch (_) { /* the existing History fallback handles an unavailable transport */ }
     if (!period) options.onRangeReadMiss?.();
     return { device, range, period };
