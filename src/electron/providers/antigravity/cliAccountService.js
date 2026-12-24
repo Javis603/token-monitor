@@ -23,8 +23,8 @@ function accountId(email) {
 
 /** @typedef {Pick<typeof import('electron').safeStorage, 'encryptStringAsync' | 'decryptStringAsync' | 'isAsyncEncryptionAvailable' | 'getSelectedStorageBackend'>} SecretStorage */
 
-/** @param {{storage: SecretStorage, cliHomePrefix?: string, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: (signal: AbortSignal) => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
-function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
+/** @param {{storage: SecretStorage, platform?: NodeJS.Platform, cliHomePrefix?: string, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: (signal: AbortSignal) => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
+function createAntigravityCliAccountService({ storage, platform = process.platform, cliHomePrefix, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
   let lane = Promise.resolve();
   /** @type {Map<AbortController, Promise<unknown>>} */
   const liveProbes = new Map();
@@ -34,21 +34,24 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
   let signingIn;
 
   async function checkStorage() {
-    if (!await storage.isAsyncEncryptionAvailable().catch(() => false) || (process.platform === 'linux' && storage.getSelectedStorageBackend() === 'basic_text')) {
+    if (!await storage.isAsyncEncryptionAvailable().catch(() => false) || (platform === 'linux' && storage.getSelectedStorageBackend() === 'basic_text')) {
       throw credentialError('credentialStorageUnavailable');
     }
   }
 
   function savedEntries() {
-    let saved;
-    try { saved = getCredentialStore().readDocument().credentials.providers?.antigravity?.cliAccounts; }
+    let provider;
+    try { provider = getCredentialStore().readDocument().credentials.providers?.antigravity; }
     catch { throw credentialError('credentialStorageUnavailable'); }
-    if (saved !== undefined && !Array.isArray(saved)) throw credentialError('credentialStorageUnavailable');
-    return saved;
+    const { cliAccounts: saved, removedCliAccountIds = [] } = provider ?? {};
+    if ((saved !== undefined && !Array.isArray(saved)) || !Array.isArray(removedCliAccountIds)) {
+      throw credentialError('credentialStorageUnavailable');
+    }
+    return { saved, removedIds: new Set(removedCliAccountIds) };
   }
 
   async function readAccounts() {
-    const saved = savedEntries();
+    const { saved, removedIds } = savedEntries();
     if (saved?.length) await checkStorage();
     /** @type {Map<string, CliCredential & { encrypted: string }>} */
     const accounts = new Map();
@@ -61,27 +64,32 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
         const account = parseCliCredential(data?.renewalSeed ? data.contents : result);
         if (account) {
           // A sign-in saved while an older entry was locked wins on recovery.
-          accounts.set(accountId(account.email), { ...account, encrypted });
+          const id = accountId(account.email);
+          if (!removedIds.has(id)) accounts.set(id, { ...account, encrypted });
           continue;
         }
       } catch { /* Preserve opaque entries even if only one key is unavailable. */ }
       unreadable.push(encrypted);
     }
-    return { accounts, unreadable, configured: saved !== undefined };
+    return { accounts, unreadable, removedIds, configured: saved !== undefined };
   }
 
   /** @typedef {Awaited<ReturnType<typeof readAccounts>>} Inventory */
 
   /** @param {Inventory} inventory */
-  function writeAccounts({ accounts, unreadable }) {
+  function writeAccounts({ accounts, unreadable, removedIds }) {
     try {
       // Other providers may write during async encryption. Read and commit
-      // the shared document synchronously, changing only this provider's field.
+      // the shared document synchronously, changing only this provider's fields.
       const store = getCredentialStore();
       const document = store.readDocument();
       const providers = document.credentials.providers ??= {};
       const antigravity = providers.antigravity ??= {};
       antigravity.cliAccounts = [...unreadable, ...Array.from(accounts.values(), account => account.encrypted)];
+      // A locked record could be an older copy of a removed login. Once all
+      // records are readable, the write above has discarded those copies.
+      if (unreadable.length && removedIds.size) antigravity.removedCliAccountIds = [...removedIds];
+      else delete antigravity.removedCliAccountIds;
       store.writeDocument(document);
     } catch {
       throw credentialError('credentialStorageUnavailable');
@@ -91,12 +99,19 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
   /** @param {CliCredential} credential */
   async function encrypt(credential) {
     const bytes = await storage.encryptStringAsync(credential.contents).catch(() => { throw credentialError('credentialStorageUnavailable'); });
+    // Electron 45's async Linux providers select their own key. Accept only
+    // Secret Service (v11) and Secret Portal (v12), never the POSIX fallback.
+    if (platform === 'linux' && !['v11', 'v12'].includes(bytes.toString('latin1', 0, 3))) {
+      throw credentialError('credentialStorageUnavailable');
+    }
     return { ...credential, encrypted: bytes.toString('base64') };
   }
 
   /** @param {Inventory} inventory @param {Awaited<ReturnType<typeof encrypt>>} account */
   function save(inventory, account) {
-    inventory.accounts.set(accountId(account.email), account);
+    const id = accountId(account.email);
+    inventory.removedIds.delete(id);
+    inventory.accounts.set(id, account);
     writeAccounts(inventory);
   }
 
@@ -277,7 +292,7 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
     // The live login may not be among the encrypted copies. Count without
     // decrypting credentials or opening the keyring for deadline calculation.
     quotaBatchCount: () => {
-      try { return Math.ceil(((savedEntries()?.length ?? 0) + 1) / CLI_BATCH_SIZE); }
+      try { return Math.ceil(((savedEntries().saved?.length ?? 0) + 1) / CLI_BATCH_SIZE); }
       catch { return 1; } // Only the live CLI can be queried without the saved inventory.
     },
     // Probes scheduled during a credential replacement must wait for it to settle.
@@ -352,11 +367,14 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
     remove: (/** @type {string} */ id) => run(async () => {
       const inventory = await readAccounts();
       const removed = inventory.accounts.get(id);
-      if (inventory.accounts.delete(id)) writeAccounts(inventory);
+      if (inventory.accounts.delete(id)) {
+        inventory.removedIds.add(id);
+        writeAccounts(inventory);
+      }
       const live = await loginStore.read().catch(() => null);
       const current = parseCliCredential(live?.contents);
       return { ...stateFor(inventory, current),
-        removedAccountKey: removed && live && (live.contents === null || current) && removed.email !== current?.email ? accountKey(removed.email) : null };
+        removedAccountKey: removed && removed.email !== current?.email ? accountKey(removed.email) : null };
     }),
     async switchTo(/** @type {string} */ id) {
       // Let a target probe commit its renewal before the switch cancels

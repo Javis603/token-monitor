@@ -28,7 +28,8 @@ function fixture(t, options = {}) {
     encryptStringAsync: async value => Buffer.from(value).reverse(),
     decryptStringAsync: async bytes => ({ result: bytes.reverse().toString() })
   };
-  const restart = () => createAntigravityCliAccountService({ storage, readEmail: options.readEmail, getCredentialStore: () => credentialStore, loginStore,
+  const restart = () => createAntigravityCliAccountService({ storage, platform: options.storagePlatform ?? 'darwin',
+    readEmail: options.readEmail, getCredentialStore: () => credentialStore, loginStore,
     login: options.login || (async () => {
       const credential = parseCliCredential((await loginStore.read()).contents);
       if (!credential) throw credentialError('cliNoLogin');
@@ -69,6 +70,7 @@ test('saves CLI accounts, restores a selected login, and preserves the departing
   assert.deepEqual(credentialStore.readAntigravityCredential('linked-google'), { refreshToken: 'fixture-linked' });
 
   const removed = await service.remove(savedSecond.activeId);
+  assert.equal(removed.removedAccountKey, null);
   assert.deepEqual(removed.accounts.map(row => row.accountEmail), [first.id_token_email]);
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewedSecond);
 });
@@ -163,6 +165,19 @@ test('an unavailable encryption backend never replaces the CLI login or stores a
   storage.isAsyncEncryptionAvailable = async () => false;
   assert.deepEqual(await service.switchTo(saved.activeId), { ok: false, errorCode: 'credentialStorageUnavailable' });
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), second);
+});
+
+test('Linux checks the actual async encryption provider before saving a CLI sign-in', async t => {
+  for (const tag of ['v10', 'unknown', 'v11', 'v12']) {
+    const { service, tokenFile, storage, credentialStore } = fixture(t, { storagePlatform: 'linux' });
+    writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+    storage.encryptStringAsync = async () => Buffer.from(tag + '-fixture');
+    const result = await service.addAccount();
+    const supported = tag === 'v11' || tag === 'v12';
+    assert.equal(result.ok, supported, tag);
+    if (!supported) assert.equal(result.errorCode, 'credentialStorageUnavailable');
+    assert.equal(fs.existsSync(credentialStore.filePath), supported);
+  }
 });
 
 test('the switcher keeps an externally signed-in account when leaving it and verifies the next login', async t => {
@@ -710,6 +725,26 @@ test('removing the last inactive CLI copy retires only its quota even if the nex
   assert.ok(!rows().some(row => row.accountKey === key));
 });
 
+test('explicit CLI removal clears only the removed quota when live identity is unavailable', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { service, deps, tokenFile, add } = quotaFixture(t);
+  const b = await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    ...deps, autoStart: false, autoRetry: false, antigravityCliQuota: service.readQuota
+  });
+  t.after(() => runtime.stop());
+  const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'credential-change');
+  const rows = () => runtime.getSnapshot().providers.map(row => row.accountEmail).sort();
+  await refresh();
+  assert.deepEqual(rows(), ['a@example.test', 'b@example.test']);
+  writePrivateJsonAtomic(tokenFile, { auth_method: 'unsupported' });
+  const { invoke } = cliIpc(service, { clearLimits: runtime.clear, refreshLimits: async () => {} });
+  assert.ok((await invoke('removeCliAccount', b)).ok);
+  await refresh();
+  assert.deepEqual(rows(), ['a@example.test']);
+});
+
 test('an incomplete CLI inventory refreshes saved B and retains unsaved A until confirmed logout', async t => {
   const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
   const { service, deps, tokenFile, add } = quotaFixture(t);
@@ -1044,6 +1079,32 @@ test('startup reclaims abandoned quota homes only for the locked app profile', t
   assert.equal(fs.existsSync(abandoned), false);
   assert.ok(fs.existsSync(other));
   assert.ok(fs.existsSync(prefix + 'unrelated'));
+});
+
+test('an older locked copy cannot restore a removed account when storage recovers', async t => {
+  const { service, restart, storage, credentialStore, tokenFile, add } = quotaFixture(t);
+  const a = await add('a@example.test');
+  const c = await add('c@example.test');
+  const locked = credentialStore.readDocument().credentials.providers.antigravity.cliAccounts;
+  const decrypt = storage.decryptStringAsync;
+  storage.decryptStringAsync = async bytes => {
+    if (locked.includes(bytes.toString('base64'))) throw new Error('locked');
+    return decrypt(bytes);
+  };
+  writePrivateJsonAtomic(tokenFile, login('a@example.test', 'new-access'));
+  assert.equal((await service.addAccount()).activeId, a);
+  writePrivateJsonAtomic(tokenFile, login('b@example.test'));
+  const removed = await service.remove(a);
+  assert.ok(removed.ok && removed.hasUnreadable);
+  storage.decryptStringAsync = decrypt;
+  const recovered = restart();
+  assert.deepEqual((await recovered.state()).accounts.map(row => row.id), [c]);
+  assert.equal((await recovered.switchTo(a)).errorCode, 'cliAccountMissing');
+  assert.equal(await add('a@example.test'), a);
+  assert.deepEqual((await restart().state()).accounts.map(row => row.id), [c, a]);
+  const provider = credentialStore.readDocument().credentials.providers.antigravity;
+  assert.equal(provider.cliAccounts.length, 2);
+  assert.equal(provider.removedCliAccountIds, undefined);
 });
 
 test('a corrupt saved login stays encrypted while healthy CLI accounts remain usable', async t => {
