@@ -158,8 +158,10 @@ test('what a year noted stays with the place it came from', () => {
   assert.equal(read2026({ hubMode: 'client', hubUrl: 'https://a.example' }, year(9)), 9);
   assert.equal(read2026({ hubMode: 'client', hubUrl: 'https://b.example' }), undefined);
   assert.equal(read2026({ hubMode: 'local' }), 4);
-  // One device is the same device from anywhere.
-  assert.equal(vm.runInContext("storedRecapYearNotes()[recapNotesKey('mac')]['2026'].maxConcurrent", context), 4);
+  const mac = "storedRecapYearNotes()[recapNotesKey('mac')]?.['2026']?.maxConcurrent";
+  assert.equal(vm.runInContext(mac, context), 4);
+  context.state.settings = { hubMode: 'client', hubUrl: 'https://a.example' };
+  assert.equal(vm.runInContext(mac, context), undefined, 'another hub may know another device by that id');
 });
 
 test('recap text follows the text size setting; only the window and the disc size the rest', () => {
@@ -184,6 +186,12 @@ test('a running cost is written out in full beside the running token count', () 
   assert.equal(format('USD')(3.2, 42), '$3.20');
   const view = read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js');
   assert.match(view, /ui\.liveCost\.textContent = st\.fmt\.moneyInFull\(/);
+});
+
+test('playback keeps time when motion is turned off or on along the way', () => {
+  const view = read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js');
+  assert.match(view, /if \(st\.still === reduceMotion\(\)\) return;[\s\S]*?if \(st\.still\) st\.beat = beats\(\)\.length - 1;[\s\S]*?keepTime\(\);/);
+  assert.match(view, /stage\.wake\(\);\s*keepTime\(\);/);
 });
 
 test('another source of usage starts the story over', () => {

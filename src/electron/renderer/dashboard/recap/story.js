@@ -107,7 +107,9 @@
       if (cost && priced(cost.total / agent.hours)) out.notes.push(t('dashboard.recap.agent.cost', { cost: fmt.money(cost.total / agent.hours) }));
     } else if (id === 'tools') {
       const [first, second] = snap.tools;
-      out.headline = second ? t('dashboard.recap.tools.title', { tool: first.label, pct: fmt.pct(first.pct) }) : t('dashboard.recap.tools.solo', { tool: first.label });
+      const pct = fmt.pct(first.pct);
+      // The only tool with a name is not always the only one there was.
+      out.headline = second || pct !== fmt.pct(100) ? t('dashboard.recap.tools.title', { tool: first.label, pct }) : t('dashboard.recap.tools.solo', { tool: first.label });
       if (second) out.notes = [t('dashboard.recap.tools.note', { count: fmt.int(snap.tools.length), second: second.label, pct: fmt.pct(second.pct) })];
       snap.tools.forEach((/** @type {any} */ tool, /** @type {number} */ i) => {
         out.labels[`tool:${i}`] = { name: tool.label, value: `${fmt.pct(tool.pct)}%`, cost: money(tool.cost), tool: i, strong: i === 0 };

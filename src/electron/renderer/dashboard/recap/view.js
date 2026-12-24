@@ -145,7 +145,7 @@
     /** @type {any} */
     const st = {
       snap: null, field: null, fmt: null, key: '', rangeId: '', index: 0, beat: 0, seen: new Set(), guess: null, hideNames: false, playing: false,
-      dwell: 0, wait: 0, light: false, palette: null, glyph: null, shape: null, told: null, ratio: '4:5', cardLight: null, cardCost: true, active: false, last: null, lastTime: 0
+      dwell: 0, wait: 0, light: false, palette: null, glyph: null, shape: null, told: null, ratio: '4:5', cardLight: null, cardCost: true, active: false, last: null, lastTime: 0, still: reduceMotion()
     };
     /** @type {any} */
     const ui = {};
@@ -247,15 +247,18 @@
       st.playing = on;
       st.dwell = 0;
       stage.wake();
-      // Without motion no frames arrive to count the seconds.
-      clearInterval(ui.ticker);
-      if (on && reduceMotion()) {
-        ui.ticker = setInterval(() => {
-          if (!st.playing) clearInterval(ui.ticker);
-          else if (st.active && !document.hidden) clockwork(0.25);
-        }, 250);
-      }
+      keepTime();
       drawBar();
+    }
+
+    /** Without motion no frames arrive to count playback's seconds. */
+    function keepTime() {
+      clearInterval(ui.ticker);
+      if (!st.playing || !st.still) return;
+      ui.ticker = setInterval(() => {
+        if (!st.playing) clearInterval(ui.ticker);
+        else if (st.active && !document.hidden) clockwork(0.25);
+      }, 250);
     }
 
     /** @param {number} dt */
@@ -876,6 +879,13 @@
         const scope = !was || ['sourceKey', 'deviceId', 'locale', 'formatKey', 'namesKey', 'titlesKey'].some((k) => was[k] !== props[k]);
         if (scope || !st.snap.hasData || outgrown(weigh(props), st.weight, st.active)) rebuild();
         else if (props.lookKey !== was.lookKey) { readPalette(); show({ hold: true }); }
+        if (st.still === reduceMotion()) return;
+        // Motion can be turned off, or back on, while the story plays.
+        st.still = !st.still;
+        if (!st.shape) return;
+        if (st.still) st.beat = beats().length - 1;
+        show({ hold: true });
+        keepTime();
       },
       /** @param {boolean} on */
       setActive(on) {

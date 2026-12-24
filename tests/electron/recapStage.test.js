@@ -653,6 +653,14 @@ test('a hidden name is hidden wherever it is told', () => {
   }
 });
 
+test('one tool ran everything only when nothing else did', () => {
+  const t = (/** @type {string} */ key) => key;
+  const fmt = createFormat({ locale: 'en', formatTokens: String, formatDuration: String, formatMoney: String, formatMoneyInFull: String, clientLabel: String });
+  const headline = (/** @type {number} */ pct) => tell('tools', { t, fmt, snap: { ...snap, tools: [{ ...snap.tools[0], pct }] }, field, revealed: true, guess: null, names: { project: String, session: String, device: String } }).headline;
+  assert.equal(headline(100), 'dashboard.recap.tools.solo');
+  assert.equal(headline(10), 'dashboard.recap.tools.title');
+});
+
 test('labels are named for places the pictures have', () => {
   const t = (/** @type {string} */ key) => key;
   const fmt = createFormat({ locale: 'en', formatTokens: String, formatDuration: String, formatMoney: String, clientLabel: String });

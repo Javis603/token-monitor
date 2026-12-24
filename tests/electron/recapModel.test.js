@@ -77,6 +77,17 @@ test('totals beside detailed days share only what those days leave of the month'
   assert.deepEqual(snap.models.map((/** @type {any} */ m) => [m.id, m.tokens]), [['gpt-6', 150], ['opus', 100]]);
 });
 
+test('a month whose names are all spoken for lends none to its other days', () => {
+  const mix = { tokens: 100, cost: 1 };
+  const snap = buildRecapSnapshot({
+    dailyTotals: [{ date: '2026-02-01', tokens: 100 }, { date: '2026-02-20', tokens: 900 }],
+    monthly: [{ month: '2026-02', tokens: 1000, cost: 1, perClient: { codex: mix, unknown: { tokens: 900 } }, perModel: { 'gpt-6': mix, unknown: { tokens: 900 } } }],
+    daily: [{ date: '2026-02-01', tokens: 100, cost: 1, perClient: { codex: mix }, perModel: { 'gpt-6': mix } }]
+  }, { todayKey: '2026-12-06' });
+  assert.deepEqual([snap.tools[0].tokens, snap.tools[0].pct], [100, 10]);
+  assert.deepEqual([snap.models[0].tokens, snap.models[0].pct], [100, 10]);
+});
+
 test('shares are of all usage, named or not', () => {
   const mix = { codex: { tokens: 90 }, claude: { tokens: 10 }, unknown: { tokens: 900 } };
   const snap = buildRecapSnapshot({

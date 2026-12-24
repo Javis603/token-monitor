@@ -89,8 +89,7 @@
     /** @type {Map<string, number>} */
     const left = new Map();
     for (const [id, amount] of whole) bump(left, id, amount - parts.reduce((sum, part) => sum + (part.get(id) || 0), 0));
-    // Parts that already hold everything say nothing about the rest; the whole still does.
-    return left.size ? left : whole;
+    return left;
   }
 
   /** @param {Map<string, number>} map @returns {Array<[string, number]>} */

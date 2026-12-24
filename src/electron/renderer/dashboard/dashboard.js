@@ -4679,11 +4679,10 @@ function storedRecapYearNotes() {
   }
 }
 
-// "All devices" are only the same devices while they come from the same place.
+// Two hubs can each know a device by the same id, usually its host name.
 function recapNotesKey(deviceId) {
-  if (deviceId !== 'all') return deviceId;
   const { hubMode, hubUrl } = state.settings || {};
-  return `all:${hubMode === 'client' ? hubUrl : hubMode}`;
+  return `${hubMode === 'client' ? hubUrl : hubMode}:${deviceId}`;
 }
 
 function noteRecapYears(history) {
