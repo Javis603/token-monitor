@@ -180,9 +180,13 @@ test('CLI-only switch fences late probes but keeps each identified quota if the 
   const c = 'c@example.test';
   const started = Promise.withResolvers();
   const late = Promise.withResolvers();
+  const finished = Promise.withResolvers();
   let batch = [profile(a, 0.3), profile(b, 0.6), profile(c, 0.8)];
   const runtime = createLimitsRuntime({ limitProviders: [provider], antigravityQuotaSource: 'cli' }, {
     autoStart: false, autoRetry: false,
+    onEvent(event) {
+      if (event.type === 'probe-finish' && !batch) finished.resolve();
+    },
     antigravityCliQuota: async ({ signal }) => {
       if (batch) return batch;
       started.resolve(signal);
@@ -201,6 +205,7 @@ test('CLI-only switch fences late probes but keeps each identified quota if the 
   assert.ok(signal.aborted);
   assert.equal((await inflight).superseded, true);
   late.resolve([profile(a, 0.01)]);
+  await finished.promise;
   assert.deepEqual(rows(), before);
   // Both a successful replacement and a refused one trigger a new probe.
   for (const order of [[b, a, c], [a, b, c]]) {

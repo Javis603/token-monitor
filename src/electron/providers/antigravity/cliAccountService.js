@@ -187,6 +187,12 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
     const uncertain = !live || (live.contents !== null && !current);
     const fallback = uncertain ? await readAntigravityCliQuota(resolved).catch(() => null) : null;
     const email = current?.email ?? (fallback && 'accountEmail' in fallback ? fallback.accountEmail : null);
+    // An anonymous fallback may already have used any saved login. Avoid
+    // probing (and potentially renewing) that credential a second time.
+    if (fallback && !email) {
+      deps.signal?.throwIfAborted();
+      return { partialReadings: [fallback] };
+    }
     const profiles = accounts.filter(item => item.email !== email);
     if (current) profiles.unshift(current);
     // Limit concurrent CLI processes regardless of the number of saved logins.

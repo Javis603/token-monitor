@@ -516,6 +516,42 @@ test('anonymous live usage stays on this device alongside verified saved account
   assert.equal(rows[1].windows[0].remainingPercent, 80);
 });
 
+test('anonymous live fallback skips potentially duplicate saved probes until identity recovers', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { service, deps, add, homes, tokenFile } = quotaFixture(t);
+  await add('b@example.test');
+  await add('a@example.test');
+  const execFile = deps.execFile;
+  let anonymous = false;
+  deps.execFile = (file, args, options, callback) => {
+    if (anonymous && options.env.HOME === deps.env.HOME && args[0] === 'login') {
+      queueMicrotask(() => callback(new Error('status unavailable')));
+      return { kill() {} };
+    }
+    return execFile(file, args, options, callback);
+  };
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], deviceId: 'desktop-A' }, {
+    ...deps, autoStart: false, autoRetry: false, antigravityCliQuota: service.readQuota
+  });
+  t.after(() => runtime.stop());
+  const refresh = async () => {
+    await runtime.refresh({ provider: 'antigravity' }, 'credential-change');
+    return runtime.getSnapshot().providers.map(row => [row.accountEmail || '', row.status, row.windows[0]?.remainingPercent]).sort();
+  };
+  const identified = [['a@example.test', 'ok', 30], ['b@example.test', 'ok', 80]];
+  assert.deepEqual(await refresh(), identified);
+  homes.clear();
+  // agy understands this live login, but the desktop credential adapter cannot parse it.
+  writePrivateJsonAtomic(tokenFile, { id_token_email: 'a@example.test', auth_method: 'unsupported' });
+  anonymous = true;
+  const rows = await refresh();
+  assert.equal(homes.size, 0);
+  assert.deepEqual(rows, [['', 'ok', 30], ['a@example.test', 'unavailable', 30], ['b@example.test', 'unavailable', 80]]);
+  anonymous = false;
+  assert.deepEqual(await refresh(), identified);
+  assert.equal(homes.size, 1);
+});
+
 test('the CLI deadline counts saved batches and reserves space for an unsaved live login', async t => {
   const { providerPhysicalBoundMs } = require('../../src/shared/limits/collector');
   const { service, add } = quotaFixture(t);
