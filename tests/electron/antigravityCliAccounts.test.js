@@ -650,7 +650,7 @@ test('switch waits for its target renewal without blocking the credential commit
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed-before-switch');
 });
 
-test('a CLI removal during runtime replacement clears only the removed key before the refresh', () => {
+test('runtime replacement clears only CLI accounts still removed after re-adding and switching', () => {
   const main = fs.readFileSync(path.resolve(__dirname, '../../src/electron/main.js'), 'utf8');
   const source = main.slice(main.indexOf('function refreshCliProfiles('), main.indexOf('function antigravityAccountService('))
     + main.slice(main.indexOf('function limitInvalidationKey('), main.indexOf('function refreshUsageClient('));
@@ -662,9 +662,14 @@ test('a CLI removal during runtime replacement clears only the removed key befor
     }
   };
   require('node:vm').runInNewContext(source, context);
-  context.refreshCliProfiles({ ok: true, removedAccountKey: 'b' });
+  context.refreshCliProfiles({ ok: true, removedAccountKey: 'b', accounts: [{ accountKey: 'c' }] });
+  context.refreshCliProfiles({ ok: true, removedAccountKey: 'c', accounts: [] });
+  context.refreshCliProfiles({ ok: true, accounts: [{ accountKey: 'c' }], activeAccountKey: 'a' });
+  assert.equal(context.pendingLimitInvalidations.has('antigravity:c'), false);
+  context.queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch');
+  context.reconcileCliRemovals({ ok: true, accounts: [{ accountKey: 'c' }, { accountKey: 'a' }], activeAccountKey: 'c' });
   context.drainPendingLimitInvalidations({});
-  assert.deepEqual(events, [['b', 'cli-account-removed', true, false], [undefined, 'credential-change', false, true]]);
+  assert.deepEqual(events, [['b', 'cli-account-removed', true, false], [undefined, 'system-account-switch', false, true]]);
 });
 
 test('startup reclaims abandoned quota homes only for the locked app profile', t => {

@@ -681,6 +681,7 @@ function antigravityCliAccountService() {
   });
 }
 function refreshCliProfiles(result) {
+  reconcileCliRemovals(result);
   if (result.ok && normalizeAntigravityQuotaSource(settings?.antigravityQuotaSource) === 'cli') {
     if (result.removedAccountKey) {
       const scope = { provider: 'antigravity', accountKey: result.removedAccountKey };
@@ -688,6 +689,19 @@ function refreshCliProfiles(result) {
       else rememberPendingLimitInvalidation(scope, 'cli-account-removed', { clear: true, refresh: false });
     }
     void queueLimitInvalidation({ provider: 'antigravity' }, 'credential-change').catch(() => {});
+  }
+  return result;
+}
+
+// A saved or active account can return before the replacement runtime starts.
+function reconcileCliRemovals(result) {
+  if (result.ok && !deviceRuntimeHandle && pendingLimitInvalidations.size) {
+    for (const [key, { scope, reason }] of pendingLimitInvalidations) {
+      if (reason !== 'cli-account-removed') continue;
+      if (scope.accountKey === result.activeAccountKey || result.accounts.some(account => account.accountKey === scope.accountKey)) {
+        pendingLimitInvalidations.delete(key);
+      }
+    }
   }
   return result;
 }
@@ -8536,7 +8550,7 @@ app.whenReady().then(() => {
   ipcMain.handle('antigravity:cliAccounts', (_event, savedOnly) => antigravityCliAccountService().state(savedOnly === true));
   ipcMain.handle('antigravity:addCliAccount', () => antigravityCliAccountService().addAccount().then(refreshCliProfiles));
   ipcMain.handle('antigravity:cancelCliLogin', () => antigravityCliAccountsOwner?.cancelLogin());
-  ipcMain.handle('antigravity:switchCliAccount', (_event, id) => antigravityCliAccountService().switchTo(id));
+  ipcMain.handle('antigravity:switchCliAccount', (_event, id) => antigravityCliAccountService().switchTo(id).then(reconcileCliRemovals));
   ipcMain.handle('antigravity:removeCliAccount', (_event, id) => antigravityCliAccountService().remove(id).then(refreshCliProfiles));
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
