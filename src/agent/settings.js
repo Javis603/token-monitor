@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { defaultDeviceId, sharedDataDir } = require('../shared/config');
+const { replaceFileSync } = require('../shared/replaceFile');
 const { validPreferences, switches } = require('./preferences');
 
 const DEFAULT_HUB = 'http://127.0.0.1:17321';
@@ -44,7 +45,7 @@ function saveSettings(file, settings) {
   const temp = file + '.' + randomUUID();
   try {
     fs.writeFileSync(temp, JSON.stringify({ version: 1, ...settings }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    fs.renameSync(temp, file);
+    replaceFileSync(temp, file);
   } finally {
     fs.rmSync(temp, { force: true });
   }
