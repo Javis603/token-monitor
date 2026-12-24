@@ -33,7 +33,6 @@ test('Hub registers a Live Activity and pushes the latest state after ingest', a
       token: 'b'.repeat(64),
       locale: 'en-US',
       preferences: {
-        liveActivityEnabled: true,
         livePeriod: 'today'
       }
     });

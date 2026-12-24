@@ -705,7 +705,7 @@ export class HubDO {
     }).then(async () => {
       this.liveActivityPushPending = false;
       this.lastLiveActivityPushAt = Date.now();
-      const registrations = (await this.listLiveActivities()).filter(row => row.preferences?.liveActivityEnabled !== false);
+      const registrations = await this.listLiveActivities();
       if (!registrations.length) return;
       const now = Date.now();
       const devices = await this.listDevices();
@@ -746,9 +746,6 @@ export class HubDO {
     registrations ??= await this.listLiveActivities();
     if (!registrations.length || !this.apns.enabled) return;
     const results = await Promise.allSettled(registrations.map(async (registration) => {
-      if (registration.preferences?.liveActivityEnabled === false) {
-        return { registration, result: null };
-      }
       const state = buildLiveActivityContentState(stats, registration);
       const result = await this.apns.send(registration.token, state);
       return { registration, result };
@@ -759,15 +756,11 @@ export class HubDO {
         continue;
       }
       const { registration, result } = outcome.value;
-      if (!result?.invalid) continue;
+      if (!result.invalid) continue;
       await this.mutate(async () => {
         const key = `activity:${registration.activityID}`;
         const current = await this.state.storage.get(key);
-        if (current?.token === registration.token
-          && current?.registeredAt === registration.registeredAt
-          && current?.registrationID === registration.registrationID) {
-          await this.state.storage.delete(key);
-        }
+        if (current?.registrationID === registration.registrationID) await this.state.storage.delete(key);
       });
     }
   }

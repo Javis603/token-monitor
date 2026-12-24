@@ -75,7 +75,6 @@ function normalizeLiveActivityRegistration(input) {
     token,
     registeredAt: new Date().toISOString(),
     preferences: {
-      liveActivityEnabled: raw.liveActivityEnabled !== false,
       hiddenLimitProviders: ids(raw.hiddenLimitProviders, MAX_HIDDEN_PROVIDERS, normalizedProvider),
       // Providers and accounts the device layout names explicitly; the Hub
       // includes them beside the ranked records so every slot can resolve.
@@ -540,6 +539,7 @@ function buildLiveActivityContentState(stats, registration, nowMs = Date.now()) 
 
 module.exports = {
   MAX_CONTENT_STATE_BYTES,
+  STALE_AGE_SECONDS,
   fitLiveActivityContentState,
   recoverActivityDevice,
   liveActivityPushBody,

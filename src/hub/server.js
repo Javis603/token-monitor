@@ -430,9 +430,6 @@ function createHub({
     const registrations = Object.values(store.liveActivities);
     if (!registrations.length || !apns?.enabled) return;
     const results = await Promise.allSettled(registrations.map(async (registration) => {
-      if (registration.preferences?.liveActivityEnabled === false) {
-        return { registration, sent: false };
-      }
       const state = buildLiveActivityContentState(stats, registration);
       const result = await apns.send(registration.token, state);
       return { registration, result };
@@ -444,7 +441,7 @@ function createHub({
         continue;
       }
       const { registration, result } = outcome.value;
-      if (!result?.invalid) continue;
+      if (!result.invalid) continue;
       // A late rejection of the old token must not delete its replacement.
       if (!stopped && store.liveActivities[registration.activityID] === registration) {
         delete store.liveActivities[registration.activityID];

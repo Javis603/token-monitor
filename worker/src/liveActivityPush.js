@@ -1,4 +1,4 @@
-import { liveActivityPushBody } from './shared/liveActivity.js';
+import { STALE_AGE_SECONDS, liveActivityPushBody } from './shared/liveActivity.js';
 
 const DEFAULT_BUNDLE_ID = 'com.javis.tokenmonitor.ios';
 
@@ -23,24 +23,6 @@ function pemBytes(value) {
     .replace(/\s/g, '');
   const binary = atob(base64);
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-}
-
-function derToJose(signature) {
-  if (signature.length === 64) return signature;
-  if (signature[0] !== 0x30) return signature;
-  let offset = 2;
-  if ((signature[1] & 0x80) !== 0) offset += signature[1] & 0x7f;
-  if (signature[offset++] !== 0x02) return signature;
-  const rLength = signature[offset++];
-  const r = signature.slice(offset, offset + rLength);
-  offset += rLength;
-  if (signature[offset++] !== 0x02) return signature;
-  const sLength = signature[offset++];
-  const s = signature.slice(offset, offset + sLength);
-  const output = new Uint8Array(64);
-  output.set(r.slice(-32), 32 - Math.min(32, r.length));
-  output.set(s.slice(-32), 64 - Math.min(32, s.length));
-  return output;
 }
 
 function createLiveActivityPushClient({
@@ -84,12 +66,13 @@ function createLiveActivityPushClient({
     const header = base64urlJSON({ alg: 'ES256', kid: keyID });
     const payload = base64urlJSON({ iss: teamID, iat: issuedAt });
     const unsigned = `${header}.${payload}`;
+    // Web Crypto already returns the raw r||s pair that ES256 expects.
     const signature = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },
       await signingKey(),
       new TextEncoder().encode(unsigned)
     );
-    const value = `${unsigned}.${base64urlBytes(derToJose(new Uint8Array(signature)))}`;
+    const value = `${unsigned}.${base64urlBytes(new Uint8Array(signature))}`;
     cachedToken = { issuedAt, value };
     return value;
   }
@@ -101,8 +84,13 @@ function createLiveActivityPushClient({
     return `https://${host}/3/device/${encodeURIComponent(activityToken)}`;
   }
 
+  // ActivityKit budgets priority 10 and throttles an app that overspends it.
+  // Keep it for a change in running work; new totals can wait for priority 5.
+  const sentAgents = new Map();
+
   async function send(activityToken, contentState) {
     if (!enabled) return { sent: false, skipped: true };
+    const agents = JSON.stringify(contentState.agents);
     const timestamp = Math.floor(now() / 1000);
     const response = await fetchImpl(endpoint(activityToken), {
       method: 'POST',
@@ -112,19 +100,25 @@ function createLiveActivityPushClient({
         'content-type': 'application/json',
         'apns-topic': `${bundleID}.push-type.liveactivity`,
         'apns-push-type': 'liveactivity',
-        'apns-priority': '10',
-        'apns-expiration': '0'
+        'apns-priority': sentAgents.has(activityToken) && sentAgents.get(activityToken) === agents ? '5' : '10',
+        // APNs holds a reading for a sleeping device until it would be stale.
+        'apns-expiration': String(timestamp + STALE_AGE_SECONDS)
       },
       body: liveActivityPushBody(contentState, timestamp)
     });
     let body = null;
     try { body = await response.json(); } catch (_) { /* APNs may return an empty body. */ }
-    if (response.ok) return { sent: true };
+    if (response.ok) {
+      sentAgents.set(activityToken, agents);
+      return { sent: true };
+    }
     const reason = String(body?.reason || '').trim();
     const invalid = response.status === 410
       || reason === 'BadDeviceToken'
       || reason === 'Unregistered';
-    if (!invalid) {
+    if (invalid) {
+      sentAgents.delete(activityToken);
+    } else {
       logger.warn?.(`ActivityKit push failed with HTTP ${response.status}${reason ? ` (${reason})` : ''}.`);
     }
     return { sent: false, invalid, status: response.status, reason };

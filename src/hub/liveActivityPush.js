@@ -3,18 +3,12 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const http2 = require('node:http2');
-const { liveActivityPushBody } = require('../shared/liveActivity');
+const { STALE_AGE_SECONDS, liveActivityPushBody } = require('../shared/liveActivity');
 
 const DEFAULT_BUNDLE_ID = 'com.javis.tokenmonitor.ios';
 const DEFAULT_MIN_INTERVAL_MS = 15_000;
 
-function base64url(value) {
-  return Buffer.from(value)
-    .toString('base64')
-    .replace(/=/g, '')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_');
-}
+const base64url = (value) => Buffer.from(value).toString('base64url');
 
 function normalizePrivateKey(value) {
   return String(value || '').replace(/\\n/g, '\n').trim();
@@ -109,7 +103,6 @@ function createLiveActivityPushClient({
   bundleID = DEFAULT_BUNDLE_ID,
   environment = 'production',
   minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
-  fetchImpl,
   requestTimeoutMs = 10_000,
   requestImpl = sendHttp2,
   now = () => Date.now(),
@@ -125,12 +118,7 @@ function createLiveActivityPushClient({
   const normalizedMinIntervalMs = Number.isFinite(Number(minIntervalMs))
     ? Math.max(0, Number(minIntervalMs))
     : DEFAULT_MIN_INTERVAL_MS;
-  const enabled = Boolean(
-    normalizedKeyID
-      && normalizedTeamID
-      && normalizedPrivateKey
-      && (typeof fetchImpl === 'function' || typeof requestImpl === 'function')
-  );
+  const enabled = Boolean(normalizedKeyID && normalizedTeamID && normalizedPrivateKey);
   const token = enabled
     ? createProviderToken({
         keyID: normalizedKeyID,
@@ -147,11 +135,15 @@ function createLiveActivityPushClient({
     return `https://${host}/3/device/${encodeURIComponent(activityToken)}`;
   }
 
+  // ActivityKit budgets priority 10 and throttles an app that overspends it.
+  // Keep it for a change in running work; new totals can wait for priority 5.
+  const sentAgents = new Map();
+
   async function send(activityToken, contentState) {
     if (!enabled) return { sent: false, skipped: true };
-    const transport = typeof fetchImpl === 'function' ? fetchImpl : requestImpl;
+    const agents = JSON.stringify(contentState.agents);
     const timestamp = Math.floor(now() / 1000);
-    const response = await transport(endpoint(activityToken), {
+    const response = await requestImpl(endpoint(activityToken), {
       method: 'POST',
       signal: AbortSignal.timeout(requestTimeoutMs),
       headers: {
@@ -159,19 +151,25 @@ function createLiveActivityPushClient({
         'content-type': 'application/json',
         'apns-topic': `${normalizedBundleID}.push-type.liveactivity`,
         'apns-push-type': 'liveactivity',
-        'apns-priority': '10',
-        'apns-expiration': '0'
+        'apns-priority': sentAgents.has(activityToken) && sentAgents.get(activityToken) === agents ? '5' : '10',
+        // APNs holds a reading for a sleeping device until it would be stale.
+        'apns-expiration': String(timestamp + STALE_AGE_SECONDS)
       },
       body: liveActivityPushBody(contentState, timestamp)
     });
     let body = null;
     try { body = await response.json(); } catch (_) { /* APNs may return an empty body. */ }
-    if (response.ok) return { sent: true };
+    if (response.ok) {
+      sentAgents.set(activityToken, agents);
+      return { sent: true };
+    }
     const reason = String(body?.reason || '').trim();
     const invalid = response.status === 410
       || reason === 'BadDeviceToken'
       || reason === 'Unregistered';
-    if (!invalid) {
+    if (invalid) {
+      sentAgents.delete(activityToken);
+    } else {
       logger.warn?.(`ActivityKit push failed with HTTP ${response.status}${reason ? ` (${reason})` : ''}.`);
     }
     return { sent: false, invalid, status: response.status, reason };
@@ -184,13 +182,7 @@ function createLiveActivityPushClient({
   };
 }
 
-function createLiveActivityPushClientFromEnv({
-  env = process.env,
-  fetchImpl,
-  requestImpl,
-  now,
-  logger
-} = {}) {
+function createLiveActivityPushClientFromEnv({ env = process.env, logger } = {}) {
   return createLiveActivityPushClient({
     keyID: env.TOKEN_MONITOR_APNS_KEY_ID,
     teamID: env.TOKEN_MONITOR_APNS_TEAM_ID,
@@ -199,9 +191,6 @@ function createLiveActivityPushClientFromEnv({
     bundleID: env.TOKEN_MONITOR_APNS_BUNDLE_ID || DEFAULT_BUNDLE_ID,
     environment: env.TOKEN_MONITOR_APNS_ENVIRONMENT || 'production',
     minIntervalMs: env.TOKEN_MONITOR_APNS_MIN_INTERVAL_MS || DEFAULT_MIN_INTERVAL_MS,
-    fetchImpl,
-    requestImpl,
-    now,
     logger
   });
 }

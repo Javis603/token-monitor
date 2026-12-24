@@ -16,7 +16,7 @@ test('ActivityKit push client sends an authenticated update payload', async () =
     bundleID: 'com.example.app',
     environment: 'sandbox',
     now: () => 1_700_000_000_000,
-    fetchImpl: async (url, options) => {
+    requestImpl: async (url, options) => {
       requests.push({ url, options });
       return { ok: true, status: 200, async json() { return {}; } };
     }
@@ -28,10 +28,17 @@ test('ActivityKit push client sends an authenticated update payload', async () =
   assert.match(requests[0].url, /^https:\/\/api\.sandbox\.push\.apple\.com\/3\/device\//);
   assert.equal(requests[0].options.headers['apns-push-type'], 'liveactivity');
   assert.equal(requests[0].options.headers['apns-topic'], 'com.example.app.push-type.liveactivity');
+  assert.equal(requests[0].options.headers['apns-expiration'], '1700000900', 'a sleeping device still receives the reading');
   assert.match(requests[0].options.headers.authorization, /^bearer [^.]+\.[^.]+\.[^.]+$/);
   const payload = JSON.parse(requests[0].options.body);
   assert.equal(payload.aps.event, 'update');
   assert.deepEqual(payload.aps['content-state'], { tokens: 1200 });
+  const priorities = [];
+  for (const agents of [{ running: 1 }, { running: 1 }, { running: 2 }]) {
+    await client.send('b'.repeat(64), { agents });
+    priorities.push(requests.at(-1).options.headers['apns-priority']);
+  }
+  assert.deepEqual(priorities, ['10', '5', '10'], 'only a change in running work spends the priority 10 budget');
 });
 
 test('APNs HTTP/2 timeout destroys a stalled connection instead of hanging the push lane', async (t) => {
@@ -62,7 +69,7 @@ test('provider JWT stays verifiable across cache reuse and a backwards clock', a
   const tokens = [];
   const client = createLiveActivityPushClient({
     keyID: 'KEY', teamID: 'TEAM', privateKey: privateKey.export({ format: 'pem', type: 'pkcs8' }), now: () => now,
-    fetchImpl: async (_url, options) => {
+    requestImpl: async (_url, options) => {
       tokens.push(options.headers.authorization.slice(7));
       return { ok: true, async json() { return {}; } };
     }
@@ -101,13 +108,13 @@ test('Node APNs stale-date follows source age and status while timestamp stays c
   const timestamp = now / 1000;
   const reference = 978307200;
   const requests = [];
-  const fetchImpl = async (_url, options) => {
+  const requestImpl = async (_url, options) => {
     requests.push(JSON.parse(options.body).aps);
     return { ok: true, async json() { return {}; } };
   };
   const client = createLiveActivityPushClient({
     keyID: 'KEY', teamID: 'TEAM', privateKey: pem, now: () => now,
-    fetchImpl
+    requestImpl
   });
   const registration = { preferences: { livePeriod: 'today' } };
   const staleSource = buildLiveActivityContentState({

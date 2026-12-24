@@ -40,7 +40,6 @@ Example payload:
   "activityID": "7C4D9D4A-0A57-4E7A-AF7B-4A2D5C3A0D8F",
   "token": "<hex ActivityKit push token>",
   "preferences": {
-    "liveActivityEnabled": true,
     "hiddenLimitProviders": ["cursor"],
     "providerIDs": ["codex"],
     "accountKeys": ["<accountKey>"]
@@ -66,7 +65,7 @@ All dates are seconds since the 2001-01-01 Cocoa reference date (`aps` epoch min
 
 A successful registration returns `{ "ok": true, "activityID": "…", "pushEnabled": true }`. `pushEnabled` reports whether the Hub has APNs configuration; it does not confirm delivery. Registering the same activity ID replaces its token and data preferences. Activity IDs must contain 1–128 ASCII letters, digits, underscores or hyphens; tokens must be even-length hexadecimal strings of 32–4096 characters. Malformed registrations return `400`. Node applies the same request-body limit as ingest and returns `413` when exceeded.
 
-Both backends coalesce remote updates independently of SSE connections, send the latest snapshot at dispatch and serialize batches. Invalid APNs tokens are removed only if that registration has not been replaced. Network failures leave registrations available for the next data update.
+Both backends coalesce remote updates independently of SSE connections, send the latest snapshot at dispatch and serialize batches. A push that changes `agents` uses APNs priority 10; other updates use priority 5, which does not count against ActivityKit’s high-priority budget. APNs holds an undelivered update for 15 minutes. Invalid APNs tokens are removed only if that registration has not been replaced. Network failures leave registrations available for the next data update.
 
 ## `DELETE /api/live-activities/{activityID}`
 

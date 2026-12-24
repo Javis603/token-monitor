@@ -21,7 +21,7 @@ test('Worker stores and removes authenticated ActivityKit registrations', async 
     activityID: 'activity-1',
     token: 'c'.repeat(64),
     locale: 'en-US',
-    preferences: { liveActivityEnabled: true }
+    preferences: {}
   };
   const headers = {
     authorization: 'Bearer secret',

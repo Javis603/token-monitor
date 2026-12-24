@@ -10,7 +10,6 @@ const {
 } = require('../../src/shared/liveActivity');
 
 const basePreferences = {
-  liveActivityEnabled: true,
   hiddenLimitProviders: [],
   providerIDs: [],
   accountKeys: []

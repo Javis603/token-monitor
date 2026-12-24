@@ -27,11 +27,18 @@ test('Worker APNs signs valid ES256 JWTs and distinguishes invalid tokens from t
   assert.ok(options.signal instanceof AbortSignal);
   assert.match(url, /^https:\/\/api\.sandbox\.push\.apple\.com\//);
   assert.equal(options.headers['apns-topic'], 'example.app.push-type.liveactivity');
+  assert.equal(options.headers['apns-expiration'], '1700000900', 'a sleeping device still receives the reading');
   const [header, payload, signature] = options.headers.authorization.slice(7).split('.');
   assert.ok(crypto.verify('sha256', Buffer.from(`${header}.${payload}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
   const body = JSON.parse(options.body);
   assert.equal(body.aps.timestamp, 1_700_000_000);
   assert.deepEqual(body.aps['content-state'], { tokens: 123 });
+  const priorities = [];
+  for (const agents of [{ running: 1 }, { running: 1 }, { running: 2 }]) {
+    await client.send('b'.repeat(64), { agents });
+    priorities.push(requests.at(-1).options.headers['apns-priority']);
+  }
+  assert.deepEqual(priorities, ['10', '5', '10'], 'only a change in running work spends the priority 10 budget');
   status = 410;
   assert.equal((await client.send('a'.repeat(64), {})).invalid, true);
   status = 503;
