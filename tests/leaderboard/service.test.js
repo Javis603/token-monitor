@@ -46,6 +46,29 @@ test('devices add up, and a signed-in device outranks a relayed copy of itself',
   assert.equal(rows[0].tokens, 1800);
 });
 
+test('a device that signs in is not overwritten by a relayed copy already on its way', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  await service.upload(relay, [source(A, usage(1000)), source(B, usage(500))]);
+  service.advance(900);
+  service.interrupt('after', () => service.join(1, 'ann', B));
+  await service.upload(relay, [source(A, usage(1100)), source(B, usage(900))]);
+  assert.equal((await board(service)).rows[0].tokens, 1600);
+});
+
+test('joining again after leaving never repeats a revision that a running job may still hold', async (t) => {
+  const service = await createService(t);
+  const revision = () => service.db.sqlite.prepare('SELECT rev FROM accounts WHERE id = 1').get().rev;
+  const first = await service.join(1, 'ann', A);
+  await service.upload(first, [source(A, usage(1000))]);
+  const before = revision();
+  await service.call('DELETE', '/v1/me', { key: first });
+  service.advance(60);
+  const second = await service.join(1, 'ann', A);
+  await service.upload(second, [source(A, usage(10))]);
+  assert.ok(revision() > before);
+});
+
 test('a renamed device with identical numbers is counted once', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);

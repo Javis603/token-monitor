@@ -64,7 +64,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 |---|---|---|
 | `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code |
 | `GET /joined` | Browser | Where the App sends the browser once it holds its key |
-| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key |
+| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `fresh` drops what is stored for this device |
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
@@ -88,7 +88,7 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 - **Cost is what the App reported.** Only the App sees each request, and long requests, faster service and longer caches are dearer. Priced from a day's totals instead, the same usage would change its cost when its token types arrive by sync. The model's dearest public prices are the limit, see `modelCost()`, because the App allows custom prices. Without a reported cost the plain public price applies.
 - **Old days of a synced device lose their token types.** Device sync carries them for 30 days. Such a day never replaces a fuller copy of the same usage. Its upload then carries `allTime`, the types of its whole history, for the personal page. Signing in on that device sends the full days.
 - **Model names without a public price never leave the computer.** Tools log internal names such as `gemini-4-neon-control`. The App asks its tokscale which model that is and uploads the public name, so nobody keeps a list of such names here. Tokscale can guess wrong from a name alone, so the App keeps a match only when its price gives the cost the App already shows. Otherwise the model is sent as `other` with the App's cost, which also covers a new model until the daily price list has it.
-- **`accounts.rev` guards every usage write.** A concurrent upload or review decision makes the batch fail and retry from fresh data. So does signing out, which then refuses the upload.
+- **`accounts.rev` guards every usage write.** A concurrent upload, sign-in or review decision makes the batch fail and retry from fresh data. So does signing out, which then refuses the upload.
 - **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. An answer lives for 60 seconds, as long as a ranking, and leaving purges the `public` tag. Its key ignores headers, so a public answer must never depend on who asks.
 - **Every minute, everyone.** The job rebuilds all boards each minute, so nothing has to track who is new. For 10,000 people that is about a fifth of the CPU time the plan includes.
 - **Unchanged uploads write nothing.** `chooseInterval()` stretches the upload interval as `DAILY_WRITE_BUDGET` gets close. That budget is set by requests, not rows: the plan's 10 million a month are shared by every Worker in the account, so this one slows down early.

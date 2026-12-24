@@ -108,9 +108,9 @@ async function buildMixes(db, now) {
       .map(([name, [tokens, cost, people]]) => ({ name, tokens, cost, people })))));
 }
 
-// Works out the figures of accounts again without an upload: after a new price list, or once a
-// day that a device further east already sent begins.
-async function refresh(db, ids, now) {
+// Works out the figures of accounts again without an upload: after a new price list, once a day
+// that a device further east already sent begins, or when a device starts over.
+export async function refresh(db, ids, now) {
   for (const id of ids) {
     const account = await db.prepare('SELECT id, rev, utc_offset FROM accounts WHERE id = ?').bind(id).first();
     if (!account) continue;

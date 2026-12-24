@@ -42,7 +42,7 @@ async function createApp(t, { devices, browser, prices = {} } = {}) {
     },
     openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
-    credentials: { read: () => store.key, write: (key) => { store.key = key; }, remove: () => { store.key = ''; } },
+    credentials: { read: () => store.key, write: (key) => { store.savedFirst = store.state; store.key = key; }, remove: () => { store.key = ''; } },
     readState: () => store.state,
     writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
     localDeviceId: () => 'laptop',
@@ -345,6 +345,22 @@ test('without past history, only days from joining onwards are sent', async (t) 
   const { body } = store.requests.find(request => request.path === '/v1/usage');
   assert.equal(body.sources[0].days.some(day => day.date < store.state.since), false);
   assert.equal(body.sources[0].days.some(day => day.date === store.state.since), true);
+});
+
+test('joining without past usage also drops what another device shared for this one', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-22', 1000), historyDay('2026-12-23', 200))
+  ] });
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  const shared = (deviceId, ...days) => ({ source: deviceSource(deviceId), included: true, days });
+  await server.upload(desktop, planUpload({ sent: {}, publicModel: () => 'gpt-6-1-sol',
+    devices: [shared('laptop', historyDay('2026-12-22', 1000)), shared('desktop', historyDay('2026-12-22', 30))] }).sources);
+  assert.equal((await board())[0].tokens, 1030);
+  await app.join({ includePast: false });
+  assert.equal((await board())[0].tokens, 30, 'at once, not only with the next upload');
+  await runTimer();
+  assert.equal((await board())[0].tokens, 230);
+  assert.equal(store.savedFirst.since, '2026-12-23', 'the key is never saved before the choices it goes with');
 });
 
 test('failures back off without losing usage, and a revoked key asks for a new sign-in', async (t) => {

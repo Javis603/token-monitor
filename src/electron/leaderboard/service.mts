@@ -397,14 +397,16 @@ export function createLeaderboardService(options: ServiceOptions) {
       onChange();
       const source = member?.source || deviceSource(options.localDeviceId());
       try {
-        const { key: next, account: joined } = await signIn({ url, source, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
-        session += 1;
-        credentials.write(next);
-        key = next;
+        const { key: next, account: joined } = await signIn({ url, source, fresh: !includePast, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
-        member = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded, paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
-        options.writeState(member);
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded, paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        // First, so a key can never be found next to someone else's choices.
+        options.writeState(joinedAs);
+        credentials.write(next);
+        session += 1;
+        key = next;
+        member = joinedAs;
         failures = 0;
         nextAt = 0;
         dirty = true;

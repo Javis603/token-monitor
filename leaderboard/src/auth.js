@@ -5,7 +5,9 @@
 // never sees a GitHub token.
 import { HttpError, hmac, randomToken, readJson, sameSecret, sha256 } from './http.js';
 import { deleteAccount } from './account.js';
+import { refresh } from './boards.js';
 import { TEXT, page } from './pages.js';
+import { loadPrices } from './prices.js';
 
 const CODE_MS = 60_000;
 // Signing in again replaces the oldest device beyond these.
@@ -51,7 +53,7 @@ function parseLogin(url) {
 }
 
 export async function exchangeCode(request, env, now) {
-  const { code, verifier } = await readJson(request, 1024);
+  const { code, verifier, fresh } = await readJson(request, 1024);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
   const db = env.LEADERBOARD;
   const key = randomToken();
@@ -66,10 +68,22 @@ export async function exchangeCode(request, env, now) {
     db.prepare('DELETE FROM logins WHERE code_hash = ?').bind(codeHash),
     db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE account_id = (SELECT account_id FROM keys WHERE hash = ?)
       ORDER BY created_at DESC LIMIT -1 OFFSET ?)`).bind(hash, MAX_KEYS),
+    // Without past usage, what another device relayed for this one goes as well.
+    ...(fresh === true ? [
+      db.prepare('DELETE FROM usage WHERE (account_id, source) = (SELECT account_id, source FROM keys WHERE hash = ?)').bind(hash),
+      db.prepare(`UPDATE accounts SET price_rev = '', all_time = json_remove(all_time, '$."' || (SELECT source FROM keys WHERE hash = ?1) || '"')
+        WHERE id = (SELECT account_id FROM keys WHERE hash = ?1)`).bind(hash)
+    ] : []),
+    // A relayed copy already on its way has to notice that this device now speaks for itself.
+    db.prepare('UPDATE accounts SET rev = rev + 1 WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash),
     db.prepare('SELECT id, created_at FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
   ]);
   const [account] = done.at(-1).results;
   if (!account) throw new HttpError(400, 'invalid_code');
+  if (fresh === true) {
+    await loadPrices(db);
+    await refresh(db, [account.id], now);
+  }
   // Tells the App whether this is the membership it knew: joining again after leaving is a new one.
   return { key, account: `${account.id}-${account.created_at}` };
 }
@@ -158,8 +172,9 @@ export async function loginPage(request, env, now) {
   const code = randomToken();
   const db = env.LEADERBOARD;
   await db.batch([
-    db.prepare(`INSERT INTO accounts (id, login, login_key, name, name_key, created_at, signed_in_at, status)
-      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, CASE WHEN EXISTS (SELECT 1 FROM bans WHERE id = ?1) THEN 'hidden' ELSE 'ok' END
+    // `rev` starts at the time, so a job still working for a deleted account cannot match the new one.
+    db.prepare(`INSERT INTO accounts (id, login, login_key, name, name_key, created_at, signed_in_at, rev, status)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6, CASE WHEN EXISTS (SELECT 1 FROM bans WHERE id = ?1) THEN 'hidden' ELSE 'ok' END
       WHERE true
       ON CONFLICT (id) DO UPDATE SET login = excluded.login, login_key = excluded.login_key,
         name = excluded.name, name_key = excluded.name_key, signed_in_at = excluded.signed_in_at`)
