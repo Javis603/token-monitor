@@ -13,6 +13,8 @@
   if (win) win.TokenMonitorRecapCard = api;
 })(typeof window !== 'undefined' ? window : null, /** @param {any} formations */ function createRecapCardApi(formations) {
   const SIZES = { '4:5': { w: 1600, h: 2000 }, '1:1': { w: 1800, h: 1800 }, '16:9': { w: 2400, h: 1350 } };
+  const BRAND = 'Token Monitor';
+  const MARK = 'Σ';
   const FINISH = {
     dark: { ground: '#0e1013', ink: [0.93, 0.95, 0.98], accent: [0.45, 0.74, 0.96], quiet: 0.62, line: 0.16 },
     light: { ground: '#f7f7f5', ink: [0.12, 0.12, 0.11], accent: [0.12, 0.46, 0.78], quiet: 0.66, line: 0.16 }
@@ -73,6 +75,30 @@
     return natural.map((n) => { const w = Math.min(n, most) + Math.max(0, left) / natural.length; x += w; return { x: x - w, w }; });
   }
 
+  /**
+   * The product's mark and name on one baseline. The two come from different
+   * typefaces, so the mark is sized by its own ink to stand as tall as a capital.
+   * @param {CanvasRenderingContext2D} ctx @param {{ font: string, size: number, color: string, x: number, y: number, toLeft: boolean }} o
+   */
+  function drawBrand(ctx, { font, size, color, x, y, toLeft }) {
+    const text = `500 ${size}px ${font}`;
+    const mark = (/** @type {number} */ px) => `700 ${px}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = color;
+    ctx.font = text;
+    const capital = ctx.measureText('T').actualBoundingBoxAscent;
+    const name = ctx.measureText(BRAND).width;
+    ctx.font = mark(size);
+    const drawn = ctx.measureText(MARK);
+    ctx.font = mark((size * capital) / (drawn.actualBoundingBoxAscent + drawn.actualBoundingBoxDescent));
+    const ink = ctx.measureText(MARK);
+    const width = ink.actualBoundingBoxLeft + ink.actualBoundingBoxRight;
+    const start = toLeft ? x - name - size * 0.36 - width : x;
+    ctx.fillText(MARK, start + ink.actualBoundingBoxLeft, y - ink.actualBoundingBoxDescent);
+    ctx.font = text;
+    ctx.fillText(BRAND, start + width + size * 0.36, y);
+  }
+
   /** @param {any} o @returns {HTMLCanvasElement} */
   function renderCard(o) {
     const layout = cardLayout(o.ratio);
@@ -96,9 +122,7 @@
     const value = body * 1.75;
     const lines = Math.ceil(o.told.stats.length / stats.columns);
     const rowH = body * 5;
-    const poles = o.told.axes.map((/** @type {any} */ axis) => axis.pole);
-    const polesH = poles.length ? body * 3.4 : 0;
-    const top = stats.y - lines * rowH - polesH + body * 0.8;
+    const top = stats.y - lines * rowH + body * 0.8;
 
     const art = layout.wide ? layout.art : placeArt(layout.art, shape.pos, layout.h * 0.04, top - body);
     const pixels = Math.round(art.size * k);
@@ -141,19 +165,18 @@
     ctx.fillStyle = ink(1);
     ctx.font = `600 ${headSize}px ${o.font}`;
     ctx.fillText(o.told.cardTitle, pad, pad + headSize * 0.8);
-    if (!layout.wide) {
-      ctx.textAlign = 'right';
-      ctx.fillStyle = ink(finish.quiet);
-      ctx.font = `500 ${headSize * 0.8}px ${o.font}`;
-      ctx.fillText('Token Monitor', layout.w - pad, pad + headSize * 0.8);
-    }
+    drawBrand(ctx, { font: o.font, size: headSize * 0.8, color: ink(finish.quiet), x: layout.wide ? pad : layout.w - pad, y: pad + headSize * (layout.wide ? 2.1 : 0.8), toLeft: !layout.wide });
 
-    // Figures along the foot, then how the year leaned.
+    // Figures along the foot.
     ctx.textAlign = 'left';
     /** @param {string} font @param {string} text */
     const widthOf = (font, text) => { ctx.font = font; return ctx.measureText(text).width; };
-    const columns = shareColumns(layout.wide ? Array(stats.columns).fill(stats.w / stats.columns) : o.told.stats.map((/** @type {any} */ stat) => (
-      Math.max(widthOf(`500 ${body}px ${o.font}`, stat.name), Math.min(stats.w * 0.36, widthOf(`600 ${value}px ${o.font}`, stat.value))) + body)), stats.w);
+    const natural = Array(stats.columns).fill(0);
+    if (!layout.wide) o.told.stats.forEach((/** @type {any} */ stat, /** @type {number} */ i) => {
+      const own = Math.max(widthOf(`500 ${body}px ${o.font}`, stat.name), Math.min(stats.w * 0.36, widthOf(`600 ${value}px ${o.font}`, stat.value))) + body;
+      natural[i % stats.columns] = Math.max(natural[i % stats.columns], own);
+    });
+    const columns = shareColumns(natural, stats.w);
     ctx.lineWidth = 2;
     o.told.stats.forEach((/** @type {any} */ stat, /** @type {number} */ i) => {
       const { x: at, w: colW } = columns[i % stats.columns];
@@ -170,24 +193,8 @@
       if (wide > colW - body) ctx.font = `600 ${Math.max(body * 0.95, value * 0.98 * ((colW - body) / wide))}px ${o.font}`;
       ctx.fillText(fitText(ctx, stat.value, colW - body), x, y + body * 3.9);
     });
-    if (poles.length) {
-      const y = stats.y - polesH + body * 0.8;
-      ctx.strokeStyle = ink(finish.line);
-      ctx.beginPath(); ctx.moveTo(stats.x, y); ctx.lineTo(stats.x + stats.w, y); ctx.stroke();
-      ctx.font = `600 ${body * 1.15}px ${o.font}`;
-      const cells = poles.length === columns.length ? columns : shareColumns(poles.map(() => stats.w / poles.length), stats.w);
-      o.told.axes.forEach((/** @type {any} */ axis, /** @type {number} */ i) => {
-        ctx.fillStyle = ink(1);
-        ctx.fillText(fitText(ctx, axis.pole, cells[i].w - body), stats.x + cells[i].x, y + body * 2.35);
-      });
-    }
-    if (layout.wide) {
-      ctx.fillStyle = ink(finish.quiet);
-      ctx.font = `500 ${headSize * 0.8}px ${o.font}`;
-      ctx.fillText('Token Monitor', pad, pad + headSize * 2.1);
-    }
     return canvas;
   }
 
-  return { SIZES, cardLayout, placeArt, shareColumns, renderCard };
+  return { SIZES, cardLayout, placeArt, shareColumns, drawBrand, renderCard };
 });

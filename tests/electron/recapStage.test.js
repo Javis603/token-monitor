@@ -11,7 +11,7 @@ const { BEATS, KIND, NONE, beatsOf, dealParticles, particleUnit } = require(`${r
 const { cameraMatrix, createFlatEngine, outline, project, runOn } = require(`${recap}/engine`);
 const { RUSH_SPEED, SWING_SECONDS, createStage, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
 const { CHAPTER_NAMES, createFormat, tell, yearSoFar } = require(`${recap}/story`);
-const { SIZES, cardLayout, placeArt, shareColumns } = require(`${recap}/card`);
+const { SIZES, cardLayout, drawBrand, placeArt, shareColumns } = require(`${recap}/card`);
 const { legible, outgrown, weigh } = require(`${recap}/view`);
 
 const TODAY = '2026-12-06';
@@ -796,6 +796,41 @@ test('the card\'s columns fit their words and the widest gives way', () => {
   assert.deepEqual(widths([100, 200, 900], 600), [100, 200, 300]);
   assert.deepEqual(widths([100, 500, 500], 600), [100, 250, 250]);
   assert.deepEqual(shareColumns([100, 200, 900], 600).map((/** @type {any} */ column) => column.x), [0, 100, 300]);
+});
+
+test('the card tells only what its history can', () => {
+  const t = (/** @type {string} */ key, /** @type {any} */ vars) => translate('en', key, vars || {});
+  const fmt = createFormat({ locale: 'en', formatTokens: String, formatDuration: String, formatMoney: String, clientLabel: String });
+  const names = (/** @type {any} */ of) => tell('finale', { t, fmt, snap: of, field, revealed: true, guess: null, names: { project: String, session: String, device: String } }).stats.map((/** @type {any} */ stat) => stat.name);
+  const always = ['Active days', 'Longest streak', 'Top tool', 'Top model'];
+  assert.deepEqual(names(snap), [...always, 'Sessions', 'Busiest hour', 'Busiest day', 'Tokens that day']);
+  assert.deepEqual(names({ ...snap, clock: null }), [...always, 'Busiest day', 'Tokens that day'], 'too few sessions to say when');
+  assert.deepEqual(names({ ...snap, clock: null, activeDays: 1 }), always, 'one day is no busiest day');
+});
+
+test('the mark stands exactly as tall as the name beside it', () => {
+  let px = 0;
+  let own = false;
+  /** @type {any[]} */
+  const drawn = [];
+  // A mark drawn 0.8 em tall and a little below its baseline, beside capitals of 0.7 em.
+  const measure = (/** @type {string} */ text) => (own
+    ? { width: px * 0.6, actualBoundingBoxAscent: px * 0.75, actualBoundingBoxDescent: px * 0.05, actualBoundingBoxLeft: -px * 0.04, actualBoundingBoxRight: px * 0.56 }
+    : { width: px * 0.5 * text.length, actualBoundingBoxAscent: px * 0.7, actualBoundingBoxDescent: 0, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 0 });
+  const ctx = {
+    set font(/** @type {string} */ value) { px = Number(/([\d.]+)px/.exec(value)?.[1]); own = value.includes('monospace'); },
+    measureText: measure,
+    fillText: (/** @type {string} */ text, /** @type {number} */ x, /** @type {number} */ y) => drawn.push({ x, y, ...measure(text) })
+  };
+  for (const toLeft of [false, true]) {
+    drawn.length = 0;
+    drawBrand(/** @type {any} */ (ctx), { font: 'Inter', size: 40, color: '#fff', x: 1000, y: 100, toLeft });
+    const [mark, name] = drawn;
+    const near = (/** @type {number} */ a, /** @type {number} */ b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} ${b}`);
+    near(mark.y + mark.actualBoundingBoxDescent, name.y);
+    near(mark.y - mark.actualBoundingBoxAscent, name.y - name.actualBoundingBoxAscent);
+    near(toLeft ? name.x + name.width : mark.x - mark.actualBoundingBoxLeft, 1000);
+  }
 });
 
 test('money is on the card only while its owner leaves it there', () => {
