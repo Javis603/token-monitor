@@ -329,29 +329,23 @@ struct WidgetVendorStyle: Decodable, Equatable {
     let color: String?
     let ink: Bool
     let icon: String?
-    let fullColor: Bool
     let modelIcon: String?
-    let modelColor: String?
 
-    init(color: String? = nil, ink: Bool = false, icon: String? = nil, fullColor: Bool = false, modelIcon: String? = nil, modelColor: String? = nil) {
+    init(color: String? = nil, ink: Bool = false, icon: String? = nil, modelIcon: String? = nil) {
         self.color = color
         self.ink = ink
         self.icon = icon
-        self.fullColor = fullColor
         self.modelIcon = modelIcon
-        self.modelColor = modelColor
     }
 
-    private enum CodingKeys: String, CodingKey { case color, ink, icon, fullColor, modelIcon, modelColor }
+    private enum CodingKeys: String, CodingKey { case color, ink, icon, modelIcon }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         color = c.optionalString(.color)
         ink = (try? c.decodeIfPresent(Bool.self, forKey: .ink)) ?? false
         icon = c.optionalString(.icon)
-        fullColor = (try? c.decodeIfPresent(Bool.self, forKey: .fullColor)) ?? false
         modelIcon = c.optionalString(.modelIcon)
-        modelColor = c.optionalString(.modelColor)
     }
 }
 
@@ -367,9 +361,8 @@ struct WidgetVendorPalette: Equatable {
 
     let styles: [String: WidgetVendorStyle]
 
-    func ink(for vendorID: String, model: Bool = false) -> Ink {
+    func ink(for vendorID: String) -> Ink {
         let style = styles[vendorID.lowercased()]
-        if model, let color = style?.modelColor { return .hex(color) }
         if style?.ink == true { return .adaptive }
         return .hex(style?.color ?? styles["default"]?.color ?? "#6AB4F0")
     }
