@@ -16,16 +16,15 @@
 })(typeof window !== 'undefined' ? window : null, /** @param {any} engineApi @param {any} formationsApi */ function createRecapStageApi(engineApi, formationsApi) {
   const { ease, lerp, clamp } = formationsApi;
   const CAMERA_SECONDS = 2.5;
-  // A tunnel is left by racing out of its far end. The camera comes out this
-  // far short of its next place and brakes into it, so it never backs up.
+  // A tunnel is left by racing ahead, then out through its side and round to face
+  // it: seen from there the lanes are a stream, which settles into the next picture.
   const RUSH_SECONDS = 1.35;
   // By then every particle has reached its lane, and lanes can change colour.
   const LANES_SETTLED = 3.6;
-  const RUN_UP = 14;
-  const LANDING_SECONDS = 3.2;
-  const RUSH_SPEED = (RUN_UP * 3) / LANDING_SECONDS;
-  // How far around its place each particle comes in after a tunnel.
-  const GATHER = 1.8;
+  const RUSH_SPEED = 13;
+  const SWING_SECONDS = 2.4;
+  // What names the next picture waits this much longer for it to take shape.
+  const NAMED_LATE = 1.4;
   // How long one frame stays exposed at speed.
   const SHUTTER = 0.035;
   const SMEAR_FROM = 4;
@@ -63,19 +62,47 @@
   /** Speed through a tunnel, `x` of the way into the rush. @param {number} from @param {number} x */
   const rushSpeed = (from, x) => lerp(from, RUSH_SPEED, (Math.exp(3.2 * clamp(x)) - 1) / (Math.exp(3.2) - 1));
 
-  /** Braking from the end of a rush into the next place, with a long tail. @param {number} t */
-  function landing(t) {
-    const left = 1 - clamp(t / LANDING_SECONDS);
-    return 1 - (left ** 4 + left ** 2) / 2;
+  /** Which way a camera faces and how far off it looks. @param {any} cam */
+  function facing(cam) {
+    const [x, y, z] = [0, 1, 2].map((i) => cam.look[i] - cam.eye[i]);
+    const far = Math.hypot(x, y, z);
+    return { yaw: Math.atan2(-x, -z), pitch: Math.asin(y / far), far };
   }
 
   /**
-   * Where a tunnel's camera comes out, and how far its particles move with it.
-   * @param {any} cam @param {any} goal
+   * Where a tunnel lies once it is turned to run along x behind the next picture,
+   * with its near end out of sight, and the camera turned with it.
+   * @param {any} cam @param {any} next @param {any} flow @param {number} aspect
    */
-  function comeOut(cam, goal) {
-    const shift = goal.eye[2] + RUN_UP - cam.eye[2];
-    return { shift, camera: engineApi.back(cam, shift) };
+  function turnOut(cam, next, flow, aspect) {
+    const goal = next.camera(0);
+    // Far enough ahead that the way there is forwards, with the far end still out of the picture.
+    const { far } = facing(goal);
+    const left = goal.eye[0] - goal.look[0] + far * Math.tan(goal.fov / 2) * aspect * (1 + goal.shift[0]);
+    const ahead = Math.min(far * 1.6, flow.length - 1.5 - left);
+    const at = [goal.eye[0] + ahead - cam.eye[2], goal.look[1], goal.look[2]];
+    /** @param {number[]} p */
+    const turned = (p) => [p[2] + at[0], p[1] + at[1], at[2] - p[0]];
+    return { at, shape: engineApi.outline(next), loop: [flow.near + at[0], flow.length, RUSH_SPEED], camera: { ...cam, eye: turned(cam.eye), look: turned(cam.look) } };
+  }
+
+  /**
+   * Out through the side first and round last, so the camera never backs away.
+   * @param {any} a @param {any} b @param {number} t
+   */
+  function swing(a, b, t) {
+    const u = clamp(t / SWING_SECONDS);
+    if (u >= 1) return b;
+    const [from, to] = [facing(a), facing(b)];
+    const round = ease((u - 0.03) / 0.91);
+    const yaw = lerp(from.yaw, to.yaw, round);
+    const pitch = lerp(from.pitch, to.pitch, round);
+    const far = lerp(from.far, to.far, round);
+    const eye = [lerp(a.eye[0], b.eye[0], ease(u / 0.85)), lerp(a.eye[1], b.eye[1], ease(u)), lerp(a.eye[2], b.eye[2], ease(u / 0.6))];
+    return {
+      ...mixCamera(a, b, round), eye,
+      look: [eye[0] - Math.sin(yaw) * Math.cos(pitch) * far, eye[1] + Math.sin(pitch) * far, eye[2] - Math.cos(yaw) * Math.cos(pitch) * far]
+    };
   }
 
   /** Circles a camera around what it looks at. @param {any} cam @param {number} yaw @param {number} pitch */
@@ -108,7 +135,9 @@
     // Set while racing out of a tunnel: what comes after it, and how far along.
     /** @type {{ next: any, x: number, from: number, tinted: boolean } | null} */
     let rush = null;
-    let landed = true;
+    // The lanes just left, until something else is on.
+    /** @type {any} */
+    let out = null;
     let speed = 0;
     let t = 0;
     let flowT = 0;
@@ -144,7 +173,7 @@
 
     function cameraNow() {
       const goal = formation.camera(reduceMotion() ? 3 : drift(t), rush ? ease(rush.x) : 0);
-      const cam = mixCamera(fromCamera, goal, landed ? ease(1 - (1 - clamp(t / CAMERA_SECONDS)) ** 1.6) : landing(t));
+      const cam = out ? swing(fromCamera, goal, t) : mixCamera(fromCamera, goal, ease(1 - (1 - clamp(t / CAMERA_SECONDS)) ** 1.6));
       const free = formation.flow || formation.progress ? 0.35 : 1;
       return turn(cam, (spin.yaw + pointer.sx * -0.07) * free, (spin.pitch + pointer.sy * 0.045) * free);
     }
@@ -154,16 +183,14 @@
       const gpu = engine.kind === 'gpu';
       const flare = rush ? 0 : formation.flare?.(t) || 0;
       return {
-        t, flowT, swirl: 0.34, gather: landed ? 0 : GATHER,
-        // Where the shot itself is, whichever way the picture has been turned.
-        passed: landed ? 0 : lerp(fromCamera.eye[2], formation.camera(drift(t)).eye[2], landing(t)),
+        t, flowT, swirl: 0.34, out,
         tint: rush?.tinted ? ease(rush.x / 0.85) : 0,
         width: Math.max(2, Math.round(width * dpr)), height: Math.max(2, Math.round(height * dpr)),
         camera: cameraNow(), pointer: [pointer.sx, pointer.sy, pointer.on],
         light: look.light, ink: look.ink, quiet, edge: [(HEADER * 2) / height, (BAR * 2) / height],
         gain: (gpu ? (look.light ? 1.45 : 1.15) : 1) * (1 + flare * 0.9), glow: (look.light ? 0.05 : 0.16) * (1 + flare), minPx: 1.15 * Math.max(1, dpr * 0.8),
         // Several draws a frame, so only where frames have been easy so far.
-        smear: speed > SMEAR_FROM && quality === 1 ? (speed - SMEAR_FROM) * SHUTTER : 0,
+        smear: speed > SMEAR_FROM && quality === 1 ? (1 - SMEAR_FROM / speed) * SHUTTER : 0, flowRate: formation.flow ? speed / formation.flow.speed : 0,
         lineFade: ease((lineT - 0.7) / 1.4), mirrorFade: ease((t - 0.8) / 1.6)
       };
     }
@@ -188,7 +215,7 @@
       } else if (formation.flow) {
         speed = formation.flow.speed * formation.flow.pace(t) * calm;
         flowT += (dt * speed) / formation.flow.speed;
-      } else speed = landed ? 0 : (RUN_UP * (landing(t + 0.01) - landing(t))) / 0.01;
+      } else speed = out ? RUSH_SPEED * (1 - clamp(t / SWING_SECONDS) ** 2) : 0;
       pointer.on += (pointer.want - pointer.on) * Math.min(1, dt * 7);
       pointer.sx += (pointer.x - pointer.sx) * Math.min(1, dt * 5);
       pointer.sy += (pointer.y - pointer.sy) * Math.min(1, dt * 5);
@@ -217,20 +244,20 @@
     function draw() {
       const frame = frameState();
       const matrix = engineApi.cameraMatrix(frame.camera, width / height);
-      const plates = onFrame({ t: rush ? 0 : t, width, height, project: (/** @type {number[]} */ p) => engineApi.project(matrix, p, width, height) });
+      const plates = onFrame({ t: rush ? 0 : t, late: out ? NAMED_LATE : 0, width, height, project: (/** @type {number[]} */ p) => engineApi.project(matrix, p, width, height) });
       engine.render({ ...frame, plates: plates.map((p) => ({ x: p.x / width, y: p.y / height, w: p.w / width, h: p.h / height, on: p.on })) });
       onDrawn();
     }
 
     /** Out of the tunnel and on to what comes after it. @param {any} next */
     function arrive(next) {
-      const out = comeOut(cameraNow(), next.camera(0));
-      engine.aim(next, frameState(), out.shift);
-      fromCamera = out.camera;
+      const left = turnOut(cameraNow(), next, formation.flow, width / height);
+      engine.aim(next, frameState(), left.at);
+      out = left;
+      fromCamera = left.camera;
       formation = next;
       rush = null;
-      landed = false;
-      lineT = 0;
+      lineT = -NAMED_LATE;
       settle();
     }
 
@@ -294,7 +321,7 @@
         // Taken while the shot is still what it was: it may be coming out of a tunnel.
         const leaving = formation && !still && !hold ? { camera: cameraNow(), frame: frameState() } : null;
         rush = null;
-        landed = true;
+        out = null;
         fromCamera = leaving?.camera || null;
         engine.aim(next, leaving ? leaving.frame : still || hold ? undefined : null);
         if (!hold) {
@@ -355,7 +382,7 @@
         maker.deal(field);
         maker.aim(shape, undefined);
         maker.render({
-          t: SETTLED, flowT: 0, swirl: 0, gather: 0, width: o.width, height: o.height, camera: shape.camera(0), pointer: [0, 0, 0], quiet: [0, 0, -9, -9], edge: [-1, -1],
+          t: SETTLED, flowT: 0, swirl: 0, width: o.width, height: o.height, camera: shape.camera(0), pointer: [0, 0, 0], quiet: [0, 0, -9, -9], edge: [-1, -1],
           light: o.light, ink: o.ink, gain: maker.kind === 'gpu' ? (o.light ? 1.45 : 1.15) : 1, glow: o.light ? 0.05 : 0.16, minPx: 1.3, lineFade: 1, mirrorFade: 1
         });
         const copy = document.createElement('canvas');
@@ -370,5 +397,5 @@
     };
   }
 
-  return { createStage, drift, mixCamera, turn, comeOut, landing, rushSpeed, RUSH_SPEED, RUN_UP };
+  return { createStage, drift, mixCamera, turn, facing, swing, turnOut, rushSpeed, RUSH_SPEED, SWING_SECONDS };
 });

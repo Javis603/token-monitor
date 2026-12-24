@@ -267,7 +267,7 @@
       st.dwell += dt;
       const lastBeat = st.beat >= beats().length - 1;
       if (!lastBeat) {
-        if (stage.time >= (st.shape.seconds || 5)) { st.beat += 1; show({ keepBeat: true }); }
+        if (stage.time - (st.last?.late || 0) >= (st.shape.seconds || 5)) { st.beat += 1; show({ keepBeat: true }); }
         return;
       }
       if (id === 'output' && !revealed() && st.dwell > ASK_SECONDS.output) { reveal(); return; }
@@ -426,7 +426,7 @@
         const p = view.project(pin.at);
         pin.x = p.x;
         pin.y = p.y;
-        pin.on = view.t > pin.after && p.depth > 0.1
+        pin.on = view.t - view.late > pin.after && p.depth > 0.1
           && !(pin.tick && copy && p.x > copy.left - room && p.x < copy.right + room && p.y > copy.top - room && p.y < copy.bottom + room);
         if (pin.to) pin.seat = view.project(pin.to);
       }
@@ -476,7 +476,7 @@
         pin.rise = view.t - (pin.placedAt ?? -9) < 0.2 && pin.rise ? pin.rise + (y - pin.y - pin.rise) * 0.2 : y - pin.y;
         pin.placedAt = view.t;
         y = pin.y + pin.rise;
-        placed.push({ pin, x, y, w, h, on: pin.on ? clamp((view.t - pin.after) / 0.42) : 0 });
+        placed.push({ pin, x, y, w, h, on: pin.on ? clamp((view.t - view.late - pin.after) / 0.42) : 0 });
         pin.text.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
         if (side === 'right') lead(pin.x + 4, pin.y, x - 11 - pin.x, y + h / 2 - pin.y);
         else {
@@ -575,11 +575,11 @@
         if (ui.total.textContent !== text) ui.total.textContent = text;
         return;
       }
-      ui.core.classList.toggle('is-on', view.t > 0.9);
+      ui.core.classList.toggle('is-on', view.t - view.late > 0.9);
       if (!revealed()) {
         ui.hand.style.transform = `translate(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px) rotate(${((st.guess ?? 12) / 24) * 360}deg)`;
         ui.hand.style.setProperty('--r', `${r.toFixed(1)}px`);
-        ui.hand.classList.toggle('is-on', view.t > 0.9);
+        ui.hand.classList.toggle('is-on', view.t - view.late > 0.9);
       }
     }
 

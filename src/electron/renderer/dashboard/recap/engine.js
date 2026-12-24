@@ -14,10 +14,20 @@
 })(typeof window !== 'undefined' ? window : null, function createRecapEngineApi() {
   const FLIGHT_SECONDS = 1.9;
   const STAGGER_SECONDS = 0.95;
-  // Out of a tunnel: how far behind the camera a particle is by the time it
-  // shines in its next place, and when the ones still ahead change over.
-  const BORN_OVER = 3;
-  const LATE = [1.4, 2.4];
+  // Out of a tunnel: the shortest way a particle runs on for and the longest it takes
+  // to stop. Half of them go around once more, so the stream thins out over its places
+  // and never tears.
+  const RUN_ON = 8;
+  const RUN_SECONDS = 3.2;
+  // A picture that runs along x is a stream from the start: this is when it fills the
+  // outline. Into any other the lanes bend over the last stretch of their way.
+  const SHAPED = [0.6, 1.9];
+  const BEND = 5;
+  // Its own light comes last.
+  const LIT = [1.3, 3];
+  const OUTLINE = 48;
+  // Half the height of the thinnest stream, or its light burns out.
+  const THIN = 0.035;
   const BLOOM_LEVELS = 6;
   const SMEAR_PARTS = 6;
   // Labels the picture makes room for, at most.
@@ -63,9 +73,6 @@
     ]);
   }
 
-  /** The same camera further back along z. @param {any} cam @param {number} z */
-  const back = (cam, z) => ({ ...cam, eye: [cam.eye[0], cam.eye[1], cam.eye[2] + z], look: [cam.look[0], cam.look[1], cam.look[2] + z] });
-
   /** @param {Float32Array} m @param {number[]} p @param {number} width @param {number} height */
   function project(m, p, width, height) {
     const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
@@ -74,30 +81,98 @@
     return { x: (x * 0.5 + 0.5) * width, y: (0.5 - y * 0.5) * height, depth: w };
   }
 
+  /** Lanes run at their own speed. @param {number} x @param {number} y */
+  const pace = (x, y) => { const v = x * 7.3 + y * 3.1; return 0.75 + 0.5 * (v - Math.floor(v)); };
+
+  /**
+   * How far along its lane a particle is, `t` seconds after its tunnel was left:
+   * it keeps its speed, runs around the loop as before, and brakes into its place.
+   * Returns where it is and how far it still has to go. The shader below does the same.
+   * @param {number} x @param {number} place @param {number} speed @param {number} seed @param {number[]} loop Its near end and length. @param {number} t
+   */
+  function runOn(x, place, speed, seed, [near, length], t) {
+    let way = place - x;
+    way += (Math.ceil(Math.max(0, RUN_ON - way) / length) + (seed * 57 % 1 < 0.5 ? 0 : 1)) * length;
+    const took = Math.min(RUN_SECONDS, (3 * way) / speed);
+    const u = Math.min(1, t / took);
+    const left = way * (1 - u * u * (3 - 2 * u)) - speed * took * u * (1 - u) * (1 - u);
+    const behind = near - place + left;
+    return [near - (behind - Math.floor(behind / length) * length), left];
+  }
+
+  /**
+   * How low and how high a picture reaches along x, for a stream to run within.
+   * Only one that runs along x itself has such an outline.
+   * @param {any} formation
+   */
+  function outline({ pos, col, stream }) {
+    if (!stream) return null;
+    const step = Math.max(4, Math.floor(pos.length / 4 / 24_000) * 4);
+    let [from, to] = [Infinity, -Infinity];
+    for (let j = 0; j < pos.length; j += step) if (col[j + 3] > 0.02) { from = Math.min(from, pos[j]); to = Math.max(to, pos[j]); }
+    const width = Math.max(1e-3, to - from);
+    const edges = new Float32Array(OUTLINE * 2);
+    for (let k = 0; k < OUTLINE; k += 1) { edges[k * 2] = Infinity; edges[k * 2 + 1] = -Infinity; }
+    for (let j = 0; j < pos.length; j += step) {
+      if (col[j + 3] <= 0.02) continue;
+      const k = Math.round(((pos[j] - from) / width) * (OUTLINE - 1)) * 2;
+      edges[k] = Math.min(edges[k], pos[j + 1]);
+      edges[k + 1] = Math.max(edges[k + 1], pos[j + 1]);
+    }
+    // Where the picture is empty it is as it was just before.
+    for (let k = 0; k < OUTLINE * 2; k += 2) if (edges[k] > edges[k + 1]) { edges[k] = k ? edges[k - 2] : 0; edges[k + 1] = k ? edges[k - 1] : 0; }
+    return { edges, from, width };
+  }
+
+  /** The outline's middle and half its height at x. @param {any} shape @param {number} x */
+  function within({ edges, from, width }, x) {
+    const at = Math.min(OUTLINE - 1, Math.max(0, ((x - from) / width) * (OUTLINE - 1)));
+    const k = Math.min(OUTLINE - 2, Math.floor(at));
+    const low = edges[k * 2] + (edges[k * 2 + 2] - edges[k * 2]) * (at - k);
+    const high = edges[k * 2 + 1] + (edges[k * 2 + 3] - edges[k * 2 + 1]) * (at - k);
+    return [(low + high) / 2, Math.max(THIN, (high - low) / 2)];
+  }
+
   const FLIGHT = `
     layout(location=0) in vec4 aFrom; layout(location=1) in vec4 aFromCol;
     layout(location=2) in vec4 aTo; layout(location=3) in vec4 aToCol;
     layout(location=4) in float aDelay; layout(location=5) in vec4 aSeed;
-    uniform float uT, uSwirl, uGather, uPassed, uTint; uniform vec3 uFlow; uniform float uFlowT;
+    uniform float uT, uSwirl, uTint, uFlowT; uniform vec3 uFlow, uOut, uAt; uniform vec2 uEdges[${OUTLINE}], uSpan;
+    float pace(vec2 lane) { return .75 + .5 * fract(lane.x * 7.3 + lane.y * 3.1); }
+    vec2 within(float x) {
+      float at = clamp((x - uSpan.x) / uSpan.y, 0., 1.) * ${(OUTLINE - 1).toFixed(1)};
+      int k = min(int(at), ${OUTLINE - 2});
+      vec2 edge = mix(uEdges[k], uEdges[k + 1], at - float(k));
+      return vec2(edge.x + edge.y, max(${(THIN * 2).toFixed(2)}, edge.y - edge.x)) * .5;
+    }
     void flight(out vec4 p, out vec4 c) {
       float life = clamp((uT - aDelay * ${STAGGER_SECONDS.toFixed(2)}) / (${FLIGHT_SECONDS.toFixed(2)} * (.82 + .36 * aSeed.x)), 0., 1.);
       // Leaves promptly, lands softly.
       life = 1. - pow(1. - life, 1.8);
       float e = life * life * life * (life * (life * 6. - 15.) + 10.);
       vec4 to = aTo;
-      if (uFlow.y > 0.) to.z = uFlow.x - uFlow.y + mod(aTo.z + uFlowT * uFlow.z * (.75 + .5 * fract(aTo.x * 7.3 + aTo.y * 3.1)) - uFlow.x, uFlow.y);
+      if (uFlow.y > 0.) to.z = uFlow.x - uFlow.y + mod(aTo.z + uFlowT * uFlow.z * pace(aTo.xy) - uFlow.x, uFlow.y);
       float mid = 4. * e * (1. - e);
       c = mix(aFromCol, aToCol, e);
-      if (uGather > 0.) {
-        // Leaving a tunnel, nothing may overtake the camera. A particle streaks on
-        // until the camera has passed it and is then already ahead, in its next
-        // place. The few that are never passed give up their light in time.
-        float behind = aFrom.z - uPassed;
-        float late = smoothstep(${LATE.map((v) => v.toFixed(2)).join(', ')}, uT + aSeed.y * .4);
-        bool there = behind > 0. || late >= .5;
-        p = there ? to + vec4((aSeed.yzw - .5) * uGather * (1. - e), 0.) : aFrom;
-        c = there ? aToCol : aFromCol;
-        c.a *= there ? max(smoothstep(0., ${BORN_OVER.toFixed(1)}, behind), late * 2. - 1.) : 1. - late * 2.;
+      if (uOut.y > 0.) {
+        // Out of a tunnel the lanes stream on, now along x and within the outline of
+        // the next picture, and settle in their places as they slow.
+        float speed = uOut.z * pace(vec2(uAt.z - aFrom.z, aFrom.y - uAt.y));
+        float way = to.x - aFrom.x;
+        way += (ceil(max(0., ${RUN_ON.toFixed(1)} - way) / uOut.y) + step(.5, fract(aSeed.z * 57.))) * uOut.y;
+        float took = min(${RUN_SECONDS.toFixed(1)}, 3. * way / speed);
+        float u = min(uT / took, 1.);
+        float left = way * (1. - u * u * (3. - 2. * u)) - speed * took * u * (1. - u) * (1. - u);
+        float x = uOut.x - mod(uOut.x - to.x + left, uOut.y);
+        float shaped = 1. - smoothstep(0., ${BEND.toFixed(1)}, left);
+        if (uSpan.y > 0.) {
+          vec2 there = within(to.x), here = within(x);
+          to.y = here.x + (to.y - there.x) / there.y * here.y;
+          shaped = smoothstep(${SHAPED.map((v) => v.toFixed(1)).join(', ')}, uT);
+        }
+        p = mix(aFrom, to, shaped);
+        p.x = x;
+        c = mix(aFromCol, aToCol, smoothstep(${LIT.map((v) => v.toFixed(1)).join(', ')}, uT));
         return;
       }
       // Racing out, the lanes take on the colours of what comes next.
@@ -112,8 +187,8 @@
     }`;
   const CAPTURE_VS = `#version 300 es
     precision highp float; ${FLIGHT}
-    uniform float uShift; out vec4 vPos; out vec4 vCol;
-    void main() { flight(vPos, vCol); vPos.z += uShift; }`;
+    uniform vec4 uTurn; out vec4 vPos; out vec4 vCol;
+    void main() { flight(vPos, vCol); if (uTurn.w > 0.) vPos.xyz = vec3(vPos.z, vPos.y, -vPos.x) + uTurn.xyz; }`;
   const DRAW_VS = `#version 300 es
     precision highp float; ${FLIGHT}
     uniform mat4 uCam; uniform vec2 uView; uniform vec4 uLens, uPointer, uQuiet; uniform vec2 uEdge; uniform float uMirror, uMinPx, uPart;
@@ -303,8 +378,13 @@
     function flightUniforms(at, frame) {
       gl?.uniform1f(at.uT, frame.t);
       gl?.uniform1f(at.uSwirl, frame.swirl);
-      gl?.uniform1f(at.uGather, frame.gather);
-      gl?.uniform1f(at.uPassed, frame.passed);
+      gl?.uniform3fv(at.uOut, frame.out?.loop || [0, 0, 0]);
+      if (frame.out) {
+        gl?.uniform3fv(at.uAt, frame.out.at);
+        const { shape } = frame.out;
+        if (shape) gl?.uniform2fv(at['uEdges[0]'], shape.edges);
+        gl?.uniform2f(at.uSpan, shape?.from || 0, shape?.width || 0);
+      }
       gl?.uniform1f(at.uTint, frame.tint);
       gl?.uniform1f(at.uFlowT, frame.flowT);
       const flow = aimed?.flow;
@@ -314,15 +394,15 @@
     /**
      * Sets off for a new formation from wherever every particle is right now.
      * @param {any} formation @param {any} frame The moment being left, or null to start there.
-     * @param {number} [shift] Moves what is being left this far along z, to meet a camera moved with it.
+     * @param {number[]} [at] Turns a tunnel being left to run along x through here, to meet a camera turned with it.
      */
-    function aim(formation, frame, shift = 0) {
+    function aim(formation, frame, at) {
       const g = /** @type {WebGL2RenderingContext} */ (gl);
       if (aimed && frame) {
         const other = field.from[1 - field.side];
         g.useProgram(capture.p);
         flightUniforms(capture.at, frame);
-        g.uniform1f(capture.at.uShift, shift);
+        g.uniform4f(capture.at.uTurn, at?.[0] || 0, at?.[1] || 0, at?.[2] || 0, at ? 1 : 0);
         g.bindVertexArray(field.vaos[field.side]);
         g.bindTransformFeedback(g.TRANSFORM_FEEDBACK, feedback);
         g.bindBuffer(g.ARRAY_BUFFER, null);
@@ -428,10 +508,12 @@
       gl.bindVertexArray(field.vaos[field.side]);
       gl.uniform1f(draw.at.uMirror, 0);
       // At speed, a frame also shows where everything was a moment ago.
-      const parts = frame.smear > 0.02 ? SMEAR_PARTS : 1;
+      const parts = frame.smear > 0.002 ? SMEAR_PARTS : 1;
       gl.uniform1f(draw.at.uPart, parts > 1 ? 1.5 / parts : 1);
       for (let i = parts - 1; i >= 0; i -= 1) {
-        if (parts > 1) gl.uniformMatrix4fv(draw.at.uCam, false, cameraMatrix(back(cam, (frame.smear * i) / (parts - 1)), width / height));
+        const ago = parts > 1 ? (frame.smear * i) / (parts - 1) : 0;
+        gl.uniform1f(draw.at.uT, frame.t - ago);
+        gl.uniform1f(draw.at.uFlowT, frame.flowT - ago * frame.flowRate);
         gl.drawArrays(gl.POINTS, 0, count);
       }
       if (aimed.mirror * frame.mirrorFade > 0.01) {
@@ -521,35 +603,42 @@
       const j = i * 4;
       const life = 1 - (1 - Math.min(1, Math.max(0, (frame.t - to.delay[i] * STAGGER_SECONDS) / (FLIGHT_SECONDS * (0.82 + 0.36 * seed[j]))))) ** 1.8;
       const e = life * life * life * (life * (life * 6 - 15) + 10);
-      for (let k = 0; k < 4; k += 1) out[k] = from.pos[j + k] + (to.pos[j + k] - from.pos[j + k]) * e;
+      for (let k = 0; k < 4; k += 1) {
+        out[k] = from.pos[j + k] + (to.pos[j + k] - from.pos[j + k]) * e;
+        out[4 + k] = from.col[j + k] + (to.col[j + k] - from.col[j + k]) * e;
+      }
       if (to.flow) {
-        const { near, length, speed } = to.flow;
-        const z = to.pos[j + 2] + frame.flowT * speed - near;
-        const wrapped = near - length + (((z % length) + length) % length);
+        const lanes = to.flow;
+        const z = to.pos[j + 2] + frame.flowT * lanes.speed * pace(to.pos[j], to.pos[j + 1]) - lanes.near;
+        const wrapped = lanes.near - lanes.length + (((z % lanes.length) + lanes.length) % lanes.length);
         out[2] = from.pos[j + 2] + (wrapped - from.pos[j + 2]) * e;
       }
-      for (let k = 0; k < 4; k += 1) out[4 + k] = from.col[j + k] + (to.col[j + k] - from.col[j + k]) * e;
-      if (frame.gather > 0) {
-        const behind = from.pos[j + 2] - frame.passed;
-        const late = smooth(LATE[0], LATE[1], frame.t + seed[j + 1] * 0.4);
-        const there = behind > 0 || late >= 0.5;
+      if (frame.out) {
+        const { loop, at, shape } = frame.out;
+        const [x, left] = runOn(from.pos[j], to.pos[j], loop[2] * pace(at[2] - from.pos[j + 2], from.pos[j + 1] - at[1]), seed[j + 2], loop, frame.t);
+        const share = shape ? smooth(SHAPED[0], SHAPED[1], frame.t) : 1 - smooth(0, BEND, left);
+        const lit = smooth(LIT[0], LIT[1], frame.t);
         for (let k = 0; k < 4; k += 1) {
-          out[k] = there ? to.pos[j + k] + (k < 3 ? (seed[j + 1 + k] - 0.5) * frame.gather * (1 - e) : 0) : from.pos[j + k];
-          out[4 + k] = there ? to.col[j + k] : from.col[j + k];
+          out[k] = from.pos[j + k] + (to.pos[j + k] - from.pos[j + k]) * share;
+          out[4 + k] = from.col[j + k] + (to.col[j + k] - from.col[j + k]) * lit;
         }
-        out[7] *= there ? Math.max(smooth(0, BORN_OVER, behind), late * 2 - 1) : 1 - late * 2;
+        out[0] = x;
+        if (shape) {
+          const [there, here] = [within(shape, to.pos[j]), within(shape, x)];
+          out[1] += (here[0] + ((to.pos[j + 1] - there[0]) / there[1]) * here[1] - to.pos[j + 1]) * share;
+        }
       } else if (frame.tint > 0) for (let k = 0; k < 3; k += 1) out[4 + k] = to.col[j + k] + (from.col[j + k] - to.col[j + k]) * frame.tint;
     }
 
-    /** @param {any} formation @param {any} frame @param {number} [shift] */
-    function aim(formation, frame, shift = 0) {
+    /** @param {any} formation @param {any} frame @param {number[]} [at] */
+    function aim(formation, frame, at) {
       if (to && frame) {
         const pos = new Float32Array(count * 4);
         const col = new Float32Array(count * 4);
         const out = new Float32Array(8);
         for (let i = 0; i < count; i += 1) {
           flight(i, frame, out);
-          out[2] += shift;
+          if (at) out.set([out[2] + at[0], out[1] + at[1], at[2] - out[0]]);
           pos.set(out.subarray(0, 4), i * 4);
           col.set(out.subarray(4, 8), i * 4);
         }
@@ -693,5 +782,5 @@
     return createFlatEngine(fresh);
   }
 
-  return { cameraMatrix, project, back, createEngine, createFlatEngine };
+  return { cameraMatrix, project, outline, runOn, createEngine, createFlatEngine };
 });

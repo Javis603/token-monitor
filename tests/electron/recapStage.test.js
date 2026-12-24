@@ -8,8 +8,8 @@ const recap = '../../src/electron/renderer/dashboard/recap';
 const { MESSAGES, translate } = require('../../src/electron/renderer/i18n');
 const { addDays, buildRecapSnapshot } = require(`${recap}/model`);
 const { BEATS, KIND, NONE, beatsOf, dealParticles, particleUnit } = require(`${recap}/formations`);
-const { cameraMatrix, createFlatEngine, project } = require(`${recap}/engine`);
-const { RUN_UP, RUSH_SPEED, comeOut, createStage, drift, landing, mixCamera, rushSpeed, turn } = require(`${recap}/stage`);
+const { cameraMatrix, createFlatEngine, outline, project, runOn } = require(`${recap}/engine`);
+const { RUSH_SPEED, SWING_SECONDS, createStage, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
 const { CHAPTER_NAMES, createFormat, tell, yearSoFar } = require(`${recap}/story`);
 const { SIZES, cardLayout, placeArt, shareColumns } = require(`${recap}/card`);
 const { legible, outgrown, weigh } = require(`${recap}/view`);
@@ -352,25 +352,80 @@ test('the camera drifts, slows and comes to rest', () => {
   assert.equal(drift(40), drift(400));
 });
 
-test('a tunnel is left forwards, faster and faster, and braked out of without a jolt', () => {
+test('a tunnel is left forwards, faster and faster, and out through its side', () => {
   const [tunnel] = beatsOf('agent', snap);
-  const lanes = tunnel(field, env(1280, 820));
-  let last = lanes.flow.speed * lanes.flow.pace(0);
-  for (let t = 0; t <= 9; t += 0.5) { const speed = lanes.flow.speed * lanes.flow.pace(t); assert.ok(speed >= last); last = speed; }
-  for (let x = 0.05; x <= 1; x += 0.05) { const speed = rushSpeed(last, x); assert.ok(speed > last); last = speed; }
-  assert.ok(Math.abs(rushSpeed(2, 1) - RUSH_SPEED) < 1e-9);
-  assert.ok(Math.abs((landing(0.001) * RUN_UP) / 0.001 / RUSH_SPEED - 1) < 0.01, 'the landing begins as fast as the rush ended');
-  for (const id of snap.chapterIds.slice(snap.chapterIds.indexOf('agent') + 1)) {
-    for (const [width, height] of [[1280, 820], [720, 620], [620, 900]]) {
-      const goal = BEATS[id][0](field, env(width, height)).camera(0);
-      const leaving = lanes.camera(6, 1);
-      const { camera, shift } = comeOut(leaving, goal);
-      assert.ok(Math.abs(camera.eye[2] - leaving.eye[2] - shift) < 1e-9, 'the lanes move with the camera');
-      let z = Infinity;
-      for (let t = 0; t <= 3.2; t += 0.1) { const now = mixCamera(camera, goal, landing(t)).eye[2]; assert.ok(now < z, `${id} backs up at ${t.toFixed(1)}s`); z = now; }
-      assert.ok(Math.abs(z - goal.eye[2]) < 0.05, `${id} arrives`);
+  for (const [width, height] of [[1280, 820], [720, 620], [620, 900], [2200, 900]]) {
+    const lanes = tunnel(field, env(width, height));
+    let last = lanes.flow.speed * lanes.flow.pace(0);
+    for (let t = 0; t <= 9; t += 0.5) { const speed = lanes.flow.speed * lanes.flow.pace(t); assert.ok(speed >= last); last = speed; }
+    for (let x = 0.05; x <= 1; x += 0.05) { const speed = rushSpeed(last, x); assert.ok(speed > last); last = speed; }
+    assert.ok(Math.abs(rushSpeed(2, 1) - RUSH_SPEED) < 1e-9);
+    const leaving = lanes.camera(6, 1);
+    const see = (/** @type {any} */ cam, /** @type {number[]} */ p) => project(cameraMatrix(cam, width / height), p, width, height);
+    for (const id of snap.chapterIds.slice(snap.chapterIds.indexOf('agent') + 1)) {
+      const next = BEATS[id][0](field, env(width, height));
+      const goal = next.camera(0);
+      const { at, loop, camera } = turnOut(leaving, next, lanes.flow, width / height);
+      const which = `${id} at ${width}x${height}`;
+      for (const p of [[1, 0.2, -3], [-0.4, 0.9, 0], [0.7, -0.7, -12]]) {
+        const [before, after] = [see(leaving, p), see(camera, [p[2] + at[0], p[1] + at[1], at[2] - p[0]])];
+        assert.ok(Math.hypot(before.x - after.x, before.y - after.y) < 0.5, `${which}: turning the tunnel shows`);
+      }
+      let was = swing(camera, goal, 0);
+      let back = 0;
+      for (let t = 0.05; t <= SWING_SECONDS + 0.01; t += 0.05) {
+        const now = swing(camera, goal, t);
+        const { far } = facing(was);
+        const ahead = [0, 1, 2].reduce((sum, i) => sum + (now.eye[i] - was.eye[i]) * (was.look[i] - was.eye[i]), 0) / far;
+        back -= Math.min(0, ahead) / far;
+        was = now;
+      }
+      assert.ok(back < 0.06, `${which} backs away by ${back}`);
+      was.eye.forEach((/** @type {number} */ v, /** @type {number} */ i) => assert.ok(Math.abs(v - goal.eye[i]) < 1e-9, `${which} arrives`));
+      // Where the loop closes, both of its ends are out of the picture.
+      const line = [goal.look[1], goal.look[2]];
+      for (const x of [loop[0], loop[0] - loop[1]]) {
+        const end = see(goal, [x, ...line]);
+        assert.ok(end.depth < 0 || end.x < 0 || end.x > width, `${which}: the loop shows an end`);
+      }
     }
   }
+});
+
+test('out of a tunnel every particle runs on and slows into its own place', () => {
+  const loop = [8.9, 17];
+  for (let from = loop[0] - loop[1] + 0.01; from < loop[0]; from += 0.37) {
+    for (const place of [-2.5, 0, 2.5]) {
+      for (const speed of [9.75, 13, 16.25]) {
+        for (const seed of [0.001, 0.01]) {
+          const at = (/** @type {number} */ t) => runOn(from, place, speed, seed, loop, t);
+          const which = `from ${from.toFixed(2)} to ${place} at ${speed}`;
+          assert.ok(Math.abs(at(0)[0] - from) < 1e-6, `${which} starts where it was`);
+          assert.ok(Math.abs((at(0)[1] - at(0.001)[1]) / 0.001 / speed - 1) < 0.02, `${which} starts as fast as it was`);
+          let last = at(0);
+          for (let t = 0.02; t <= 3.3; t += 0.02) {
+            const now = at(t);
+            assert.ok(now[1] <= last[1] + 1e-9, `${which} turns back at ${t.toFixed(2)}s`);
+            assert.ok(now[0] >= last[0] - 1e-9 || last[0] > loop[0] - 1, `${which} jumps at ${last[0]}`);
+            last = now;
+          }
+          assert.ok(Math.abs(last[0] - place) < 1e-6 && Math.abs(last[1]) < 1e-9, `${which} arrives`);
+        }
+      }
+    }
+  }
+});
+
+test('only a picture that runs along x lends its outline to the stream', () => {
+  const streams = snap.chapterIds.filter((/** @type {string} */ id) => outline(BEATS[id].at(-1)(field, env(1280, 820))));
+  assert.deepEqual(streams, ['tools', 'models']);
+  const river = BEATS.tools[0](field, env(1280, 820));
+  const { edges, from, width } = outline(river);
+  const slot = (/** @type {number} */ i) => Math.round(((river.pos[i * 4] - from) / width) * (edges.length / 2 - 1)) * 2;
+  assert.ok(edges.every(Number.isFinite));
+  let outside = 0;
+  for (let i = 0; i < field.n; i += 1) if (river.pos[i * 4 + 1] < edges[slot(i)] - 0.02 || river.pos[i * 4 + 1] > edges[slot(i) + 1] + 0.02) outside += 1;
+  assert.ok(outside < field.n * 0.01, `${outside} of ${field.n} lie outside`);
 });
 
 test('the stage races out of the tunnel first, and a second request cuts the race short', (context) => {
@@ -457,8 +512,8 @@ test('the lanes become the next picture without the screen going dark', () => {
   const engine = createFlatEngine(canvas);
   const goal = river.camera(0);
   const leaving = lanes.camera(6, 1);
-  const out = comeOut(leaving, goal);
-  const still = { swirl: 0, gather: 0, passed: 0, tint: 0, width: 320, height: 200, pointer: [0, 0, 0], quiet: [0, 0, -9, -9], light: false, ink: [1, 1, 1], lineFade: 0, plates: [] };
+  const out = turnOut(leaving, river, lanes.flow, 1.6);
+  const still = { swirl: 0, out: null, tint: 0, width: 320, height: 200, pointer: [0, 0, 0], quiet: [0, 0, -9, -9], light: false, ink: [1, 1, 1], lineFade: 0, plates: [] };
   /** The light on screen. @param {any} frame */
   const lit = (frame) => { engine.render({ ...still, ...frame }); let sum = 0; for (let i = 3; i < page.data.length; i += 4) sum += page.data[i]; return sum; };
   engine.deal(field);
@@ -466,11 +521,12 @@ test('the lanes become the next picture without the screen going dark', () => {
   const before = lit({ t: 1e6, flowT: 6, camera: leaving });
   engine.tint(river);
   assert.ok(lit({ t: 1e6, flowT: 6, camera: leaving, tint: 1 }) > before * 0.9);
-  engine.aim(river, { ...still, t: 1e6, flowT: 6, tint: 1 }, out.shift);
-  const after = lit({ t: 1e6, flowT: 0, camera: goal, gather: 1.8, passed: goal.eye[2] });
+  engine.aim(river, { ...still, t: 1e6, flowT: 6, tint: 1 }, out.at);
+  const after = lit({ t: 1e6, flowT: 0, camera: goal });
   for (let t = 0; t <= 3.2; t += 0.2) {
-    const camera = mixCamera(out.camera, goal, landing(t));
-    assert.ok(lit({ t, flowT: 0, camera, gather: 1.8, passed: camera.eye[2] }) > Math.min(before, after) * 0.9, `dark at ${t.toFixed(1)}s`);
+    const camera = swing(out.camera, goal, t);
+    // Part of the light is still on its way in from the side.
+    assert.ok(lit({ t, flowT: 0, camera, out }) > Math.min(before, after) * 0.55, `dark at ${t.toFixed(1)}s`);
   }
 });
 

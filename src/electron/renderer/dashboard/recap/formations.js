@@ -501,7 +501,7 @@
     for (const { cal } of months) lines.push([[place(cal), floor, 0], [place(cal), floor + 0.035, 0], 0.4]);
     const { dist, shiftX } = fitLabelled(env, width / 2 + 0.12, width / 2 + 0.12, 1.2, env.gutter);
     return {
-      ...f, anchors, ticks, lines: hairlines(lines),
+      ...f, anchors, ticks, stream: true, lines: hairlines(lines),
       camera: (/** @type {number} */ t) => orbit({ yaw: 0.15 * Math.cos(t * 0.17), pitch: 0.08, dist, aperture: 0.01, shift: [shiftX, narrow ? 0.24 : 0.2] })
     };
   }
@@ -549,7 +549,7 @@
     for (const { cal } of months) lines.push([[place(cal), 0, depth(0)], [place(cal), 0, front], 0.1]);
     const dist = fitDistance(width / 2 + 0.3, 1.31, env.aspect);
     return {
-      ...f, anchors, ticks, lines: hairlines(lines),
+      ...f, anchors, ticks, stream: true, lines: hairlines(lines),
       camera: (/** @type {number} */ t) => orbit({ yaw: 0.34 + 0.12 * Math.sin(t * 0.16), pitch: 0.4, dist: dist * 1.12, look: [0, 0.2, 0], aperture: 0.007, shift: narrow ? [0, 0.16] : [0.1, 0.13] })
     };
   }
