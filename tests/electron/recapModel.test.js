@@ -150,6 +150,18 @@ test('sessions count once, by local start time, without subagents or automated r
   assert.equal(buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions: sessions.slice(0, 19) }).clock, null, 'too few sessions to describe a habit');
 });
 
+test('automated runs sharing one row count in their own project and year', () => {
+  /** @param {string} date @param {string} projectLabel @param {number} totalTokens */
+  const review = (date, projectLabel, totalTokens) => session(date, 9, { backgroundReview: true, projectLabel, totalTokens, costUsd: totalTokens / 1000 });
+  const groupRows = [review('2026-06-01', 'App', 600), review('2026-06-02', 'Site', 400), review('2025-11-05', 'Old', 5000)];
+  // As the session list builds it: the first run's start, and no project once they differ.
+  const group = { ...groupRows[0], groupKind: 'background-review', projectLabel: '', totalTokens: 6000, costUsd: 6, groupRows };
+  const history = { daily: [...run('2025-11-01', 10), ...run('2026-06-01', 10)] };
+  const projects = (/** @type {string} */ rangeId) => buildRecapSnapshot(history, { todayKey: '2026-12-06', rangeId, sessions: [group] }).projects;
+  assert.deepEqual(projects('2026').top.map((/** @type {any} */ p) => [p.name, p.tokens]), [['App', 600], ['Site', 400]]);
+  assert.deepEqual(projects('2025').top.map((/** @type {any} */ p) => [p.name, p.tokens]), [['Old', 5000]]);
+});
+
 test('projects merge by name and never show an id as one', () => {
   const sessions = [
     session('2026-06-01', 9, { projectLabel: 'App', totalTokens: 500 }), session('2026-06-01', 9, { projectLabel: 'app', totalTokens: 100 }),

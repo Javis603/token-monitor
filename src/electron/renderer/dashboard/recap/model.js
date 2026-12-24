@@ -252,31 +252,35 @@
   }
 
   /**
-   * Top-level work sessions that began inside the range. A row that stands for
-   * many automated runs counts toward usage, never as a session.
+   * Top-level work sessions that began inside the range. Automated runs share
+   * one row: each counts toward usage on its own day and project, never as a
+   * session.
    * @param {any[]} rows @param {string} startDate @param {string} endDate
    */
   function readSessions(rows, startDate, endDate) {
     const sessions = [];
-    for (const row of Array.isArray(rows) ? rows : []) {
-      if (!row || row.isSubagent === true) continue;
-      const tokens = num(row.totalTokens ?? row.tokens);
-      if (tokens <= 0) continue;
-      const started = localTime(row.raw?.startedAt || row.startedAt);
-      const when = started || localTime(row.lastUsedAt || row.updatedAt);
-      if (!when || when.day < startDate || when.day > endDate) continue;
-      sessions.push({
-        automated: row.backgroundReview === true || row.grokBot === true
-          || row.groupKind === 'background-review' || row.groupKind === 'grok-bot',
-        title: row.titled === false ? '' : String(row.title || '').trim(),
-        tokens,
-        cost: num(row.costUsd),
-        day: when.day,
-        minute: started ? started.minute : null,
-        client: canonicalClient(row.client),
-        project: String(row.projectLabel || '').trim(),
-        subagents: num(row.subagentCount)
-      });
+    for (const entry of Array.isArray(rows) ? rows : []) {
+      if (!entry || entry.isSubagent === true) continue;
+      const automated = entry.backgroundReview === true || entry.grokBot === true
+        || entry.groupKind === 'background-review' || entry.groupKind === 'grok-bot';
+      for (const row of automated && entry.groupRows?.length ? entry.groupRows : [entry]) {
+        const tokens = num(row.totalTokens ?? row.tokens);
+        if (tokens <= 0) continue;
+        const started = localTime(row.raw?.startedAt || row.startedAt);
+        const when = started || localTime(row.lastUsedAt || row.updatedAt);
+        if (!when || when.day < startDate || when.day > endDate) continue;
+        sessions.push({
+          automated,
+          title: row.titled === false ? '' : String(row.title || '').trim(),
+          tokens,
+          cost: num(row.costUsd),
+          day: when.day,
+          minute: started ? started.minute : null,
+          client: canonicalClient(row.client),
+          project: String(row.projectLabel || '').trim(),
+          subagents: num(row.subagentCount)
+        });
+      }
     }
     return sessions;
   }
