@@ -208,7 +208,7 @@ test('another source of usage starts the story over', () => {
 });
 
 test('each visit tells the latest, also when only names have changed', () => {
-  assert.match(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js'), /if \(scope \|\| !st\.snap\.hasData \|\| !st\.active \|\| outgrown\(/);
+  assert.match(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js'), /if \(scope \|\| st\.fromStart \|\| !st\.snap\.hasData \|\| !st\.active \|\| outgrown\(/);
 });
 
 test('a source without usage takes the last picture off the stage', () => {

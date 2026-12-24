@@ -143,7 +143,7 @@
     const { container, t, reduceMotion } = deps;
     /** @type {any} */
     const st = {
-      snap: null, field: null, fmt: null, key: '', rangeId: '', index: 0, beat: 0, seen: new Set(), guess: null, hideNames: false, playing: false,
+      snap: null, field: null, fmt: null, key: '', rangeId: '', index: 0, beat: 0, seen: new Set(), guess: null, hideNames: false, playing: false, fromStart: false,
       dwell: 0, wait: 0, light: false, palette: null, glyph: null, shape: null, told: null, ratio: '4:5', cardLight: null, cardCost: true, active: false, last: null, lastTime: 0, still: reduceMotion()
     };
     /** @type {any} */
@@ -809,7 +809,7 @@
         todayKey: deps.getTodayKey(), rangeId: st.rangeId, sessions: props.sessions(), deviceNames: props.deviceNames, values: props.values, yearNotes: props.yearNotes, clientLabel: deps.clientLabel
       });
       const at = st.snap?.hasData && snap.hasData && st.snap.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
-      const same = at >= 0;
+      const same = at >= 0 && !st.fromStart;
       st.snap = snap;
       st.weight = weigh(props);
       ui.root.classList.toggle('is-blank', !snap.hasData);
@@ -827,13 +827,14 @@
         return;
       }
       if (!same) { st.seen.clear(); st.guess = null; }
-      st.index = Math.max(0, at);
+      st.index = same ? at : 0;
       st.field = formations.dealParticles(snap);
       const { fontFamily } = getComputedStyle(ui.root);
       st.glyph = glyphPoints(snap.isYear ? snap.rangeId : '365', fontFamily);
       readPalette();
       stage.setField(st.field);
       show({ hold: same });
+      if (st.fromStart) { st.fromStart = false; play(true); }
     }
 
     // ---- input
@@ -901,7 +902,7 @@
         stage.resize(window.innerWidth, window.innerHeight);
         const scope = !was || ['sourceKey', 'deviceId', 'locale', 'formatKey', 'namesKey', 'titlesKey'].some((k) => was[k] !== props[k]);
         // Every visit starts from the latest, names included.
-        if (scope || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight)) rebuild();
+        if (scope || st.fromStart || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight)) rebuild();
         else if (props.lookKey !== was.lookKey) { readPalette(); show({ hold: true }); }
         if (st.still === reduceMotion()) return;
         // Motion can be turned off, or back on, while the story plays.
@@ -910,6 +911,11 @@
         if (st.still) st.beat = beats().length - 1;
         show({ hold: true });
         keepTime();
+      },
+      /** Plays the default year from its opening, once there is something to tell. */
+      playFromStart() {
+        st.rangeId = '';
+        st.fromStart = true;
       },
       /** @param {boolean} on */
       setActive(on) {

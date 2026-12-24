@@ -234,6 +234,7 @@ let skylineController = null;
 let skylineResizeObserver = null;
 let skylineHintDismissed = false;
 let recapController = null;
+let recapPlayWanted = false;
 let lastRenderedTab = state.tab;
 let activeHover = null;
 let spotlightFrame = 0;
@@ -4751,6 +4752,10 @@ function renderRecap() {
   // Subscriptions are bought for every device, so one device has no return of its own.
   const values = effectiveDeviceId === 'all' ? getDashboardSubscriptions()?.getYearValues() || {} : {};
   const paletteKey = themePresetsApi.themePaletteKey(state.settings, nativeMaterialState.colorScheme);
+  if (recapPlayWanted) {
+    recapPlayWanted = false;
+    recapController.playFromStart();
+  }
   recapController.update({
     history,
     sessions: recapSessions,
@@ -5525,7 +5530,8 @@ async function boot() {
     const streamStatus = await window.tokenMonitor.getStreamStatus?.();
     if (streamSourceGeneration === statsSourceGeneration && streamStatus?.mode) state.statsMode = streamStatus.mode;
   } catch (_) {}
-  render();
+  if (new URLSearchParams(window.location.search).get('recap') === 'play') playRecap();
+  else render();
   document.fonts?.ready?.then?.(() => syncAllSegIndicators({ animate: false })).catch(() => {});
   await refresh();
   dashboardReady = true;
@@ -5817,13 +5823,25 @@ els.tabsContainer.addEventListener('click', event => {
   const tab = event.target.closest('.dash-tab[data-tab]');
   if (!tab) return;
   if (state.tab === tab.dataset.tab) return;
+  openTab(tab.dataset.tab);
+  // Found without the widget's invitation, which then has nothing left to say.
+  if (state.tab === 'recap') window.tokenMonitor.recap?.seen();
+});
+
+function openTab(id) {
   hideTooltip();
-  state.tab = tab.dataset.tab;
+  state.tab = id;
   state.motion = 'entry';
   syncSegmentSelection(els.tabsContainer.querySelectorAll('[data-tab]'), 'tab', state.tab);
   syncSegIndicator(els.tabsContainer);
   render();
-});
+}
+
+function playRecap() {
+  recapPlayWanted = true;
+  openTab('recap');
+}
+window.tokenMonitor.recap?.onPlay(playRecap);
 
 function updateTrendSelection() {
   hideTooltip();
