@@ -18,16 +18,18 @@ function modelKey(name) {
 }
 
 const EFFORT_SUFFIX = /-(?:none|minimal|low|medium|high|xhigh|max|thinking|preview|latest|default)$/;
+// Google's tools write internal builds as a letter: gemini-3.8-flash-n.
+const GEMINI_BUILD = /^(gemini-.+)-[a-z]$/;
 
 /**
- * The listed key a model name resolves to, ignoring effort suffixes, or ''.
+ * The listed key a model name resolves to, ignoring effort and build suffixes, or ''.
  * @param {unknown} name
  * @param {(key: string) => boolean} isListed
  */
 function resolveModelKey(name, isListed) {
   for (let key = modelKey(name); ;) {
     if (isListed(key)) return key;
-    const shorter = key.replace(EFFORT_SUFFIX, '');
+    const shorter = key.replace(EFFORT_SUFFIX, '').replace(GEMINI_BUILD, '$1');
     if (shorter === key) return '';
     key = shorter;
   }

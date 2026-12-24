@@ -45,7 +45,7 @@ for (const key of [...candidates.keys()].sort()) {
   const { name, entry } = pool[Math.floor((pool.length - 1) / 2)];
   const input = entry.input_cost_per_token;
   models[key] = [
-    name.replace(/^.*\//, '').replace(/-preview$/, key.endsWith('-preview') ? '-preview' : '').replace(/[@:].*$/, '').replace(/-20\d{2}-?\d{2}-?\d{2}(?:-v\d+)?$/, '').toLowerCase(),
+    name.replace(/^.*\//, '').replace(/^(?:[a-z]+\.)+(?=[a-z]{2})/, '').replace(/-preview$/, key.endsWith('-preview') ? '-preview' : '').replace(/[@:].*$/, '').replace(/-20\d{2}-?\d{2}-?\d{2}(?:-v\d+)?$/, '').toLowerCase(),
     micro(input), micro(entry.output_cost_per_token),
     micro(entry.cache_read_input_token_cost ?? input), micro(entry.cache_creation_input_token_cost ?? input)
   ];

@@ -99,9 +99,10 @@ test('model names resolve across provider paths, dates and effort suffixes', asy
     ['gpt-oss-120b-medium', 'gpt-oss-120b'],
     ['Claude-Opus-5-5', 'claude-opus-5-5'],
     ['deepseek-3.2', 'deepseek-v3.2'],
+    ['gemini-3.8-flash-n', 'gemini-3.8-flash'],
     ['codex-auto-review', 'codex-auto-review']
   ]) assert.equal(priceFor(name)?.[0], expected, name);
-  assert.equal(priceFor('constructor'), null);
+  for (const name of ['constructor', 'acme-gemini-3.8-flash', 'gemini-3.8-flash-acme']) assert.equal(priceFor(name), null, name);
 });
 
 test('impossible usage is refused', async (t) => {
