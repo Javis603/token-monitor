@@ -1,21 +1,29 @@
+// @ts-check
 'use strict';
 
-(function exposeAccountControl(root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.TokenMonitorAccountControl = api;
-})(typeof window !== 'undefined' ? window : null, function createAccountControlApi() {
+/** @typedef {{ok: boolean, error?: string, message?: string}} SwitchResult */
+/** @typedef {{id: string}} SwitchTarget */
+
+(function exposeAccountControl() {
   // Each provider owns its switch state.
   // Keep its DOM, hover lifetime, global in-flight lock and failure state here;
   // each surface only supplies the switch transport and its post-switch update.
-  function createAccountControl(options = {}) {
+  /**
+   * @template {SwitchResult} T
+   * @param {{providerLabel: string, document: Document,
+   *   switchAccount: (id: string) => Promise<T>,
+   *   translate?: (key: string, params?: Record<string, string>) => string,
+   *   requestRender?: () => void, requestAnimationFrame?: (callback: () => void) => void,
+   *   onSwitchSuccess?: (result: T, id: string) => void | Promise<void>,
+   *   onSwitchFailure?: (message: string, id: string) => void,
+   *   onPostSwitchError?: (error: unknown, id: string) => void}} options
+   */
+  function createAccountControl(options) {
     const provider = options.providerLabel;
     const documentRef = options.document;
-    const translate = typeof options.translate === 'function' ? options.translate : (key) => key;
+    const translate = options.translate ?? ((/** @type {string} */ key) => key);
     const requestRender = typeof options.requestRender === 'function' ? options.requestRender : () => {};
-    const requestFrame = typeof options.requestAnimationFrame === 'function'
-      ? options.requestAnimationFrame
-      : (callback) => callback();
+    const requestFrame = options.requestAnimationFrame ?? ((/** @type {() => void} */ callback) => callback());
     const controlState = {
       switchingAccountId: '',
       errorAccountId: '',
@@ -37,6 +45,7 @@
       requestRender();
     }
 
+    /** @param {HTMLElement} zone */
     function releasePopover(zone) {
       requestFrame(() => {
         if (zone.matches(':hover, :focus-within')) return;
@@ -45,6 +54,7 @@
       });
     }
 
+    /** @param {HTMLElement} zone @param {{rememberOpened?: boolean}} [options] */
     function wirePopoverLifetime(zone, options = {}) {
       const markOpened = () => {
         controlState.popoverActive = true;
@@ -60,6 +70,7 @@
       zone.addEventListener('focusout', release);
     }
 
+    /** @param {HTMLElement} titleNode */
     function activeControl(titleNode) {
       const zone = documentRef.createElement('span');
       const badge = documentRef.createElement('span');
@@ -77,10 +88,16 @@
       return zone;
     }
 
+    /** @param {unknown} resultOrError */
     function failureMessage(resultOrError) {
-      return resultOrError?.error || resultOrError?.message || translate('limits.account.switchFailed', { provider });
+      if (resultOrError && typeof resultOrError === 'object') {
+        if ('error' in resultOrError && typeof resultOrError.error === 'string' && resultOrError.error) return resultOrError.error;
+        if ('message' in resultOrError && typeof resultOrError.message === 'string' && resultOrError.message) return resultOrError.message;
+      }
+      return translate('limits.account.switchFailed', { provider });
     }
 
+    /** @param {string} accountId */
     async function switchTo(accountId) {
       if (controlState.switchingAccountId) return;
       if (!accountId) return;
@@ -91,14 +108,15 @@
       requestRender();
 
       let result;
+      let failure;
       try {
         result = await options.switchAccount(accountId);
       } catch (error) {
-        result = { ok: false, error: failureMessage(error) };
+        failure = error;
       }
 
       if (!result?.ok) {
-        const message = failureMessage(result);
+        const message = failureMessage(failure ?? result);
         controlState.errorAccountId = accountId;
         controlState.error = message;
         options.onSwitchFailure?.(message, accountId);
@@ -113,6 +131,7 @@
       requestRender();
     }
 
+    /** @param {HTMLElement} titleNode @param {SwitchTarget | null} switchAccount @param {string} accountLabel */
     function switchControl(titleNode, switchAccount, accountLabel) {
       const accountId = String(switchAccount?.id || '').trim();
       if (!accountId || typeof options.switchAccount !== 'function') return titleNode;
@@ -147,12 +166,14 @@
       return zone;
     }
 
+    /** @param {{titleNode?: HTMLElement, active?: boolean, switchAccount?: SwitchTarget | null, accountLabel?: string}} [options] */
     function render({ titleNode, active = false, switchAccount = null, accountLabel = '' } = {}) {
       if (!titleNode) return null;
       if (active) return activeControl(titleNode);
       return switchControl(titleNode, switchAccount, accountLabel);
     }
 
+    /** @param {ParentNode | null} container */
     function deferRender(container) {
       if (!controlState.popoverActive || !container?.querySelector) return false;
       if (!container.querySelector(hoverSelector)) {
@@ -174,5 +195,7 @@
     return { deferRender, render, stateSignature, switchTo };
   }
 
-  return { createAccountControl };
-});
+  const api = { createAccountControl };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (typeof window !== 'undefined') Object.assign(window, { TokenMonitorAccountControl: api });
+})();

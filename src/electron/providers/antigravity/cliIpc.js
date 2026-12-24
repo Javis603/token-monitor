@@ -22,36 +22,27 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, l
     return getService();
   }
 
-  /** @param {Awaited<ReturnType<Service['remove']>>} result */
-  function reconcile(result) {
-    if ('accounts' in result) {
-      // A saved or active login can return before the replacement runtime starts.
-      const keys = new Set(result.accounts.map(account => account.accountKey));
-      if (result.activeAccountKey) keys.add(result.activeAccountKey);
-      for (const accountKey of keys) {
-        limitInvalidations.cancelPending({ provider: 'antigravity', accountKey }, 'cli-account-removed');
-      }
-    }
-    return result;
-  }
+  const cliOnly = () => normalizeAntigravityQuotaSource(getQuotaSource()) === 'cli';
 
   /** @param {Awaited<ReturnType<Service['remove']>>} result */
   function refresh(result) {
-    if (result.ok && normalizeAntigravityQuotaSource(getQuotaSource()) === 'cli') {
+    if (result.ok && cliOnly()) {
       const { queueLimitInvalidation } = limitInvalidations;
       if ('removedAccountKey' in result && result.removedAccountKey) {
         const scope = { provider: 'antigravity', accountKey: result.removedAccountKey };
-        void queueLimitInvalidation(scope, 'cli-account-removed', { clear: true, refresh: false }).catch(() => {});
+        // A successor in Auto or OAuth mode may own a linked row with the same key.
+        const shouldReplay = async () => cliOnly() && await getService().isRetired(scope.accountKey) && cliOnly();
+        void queueLimitInvalidation(scope, 'cli-account-removed', { clear: true, refresh: false, shouldReplay }).catch(() => {});
       }
       void queueLimitInvalidation({ provider: 'antigravity' }, 'credential-change').catch(() => {});
     }
-    return reconcile(result);
+    return result;
   }
 
   ipcMain.handle('antigravity:cliAccounts', (event, savedOnly) => service(event).state(savedOnly === true));
   ipcMain.handle('antigravity:addCliAccount', event => service(event).addAccount().then(refresh));
   ipcMain.handle('antigravity:cancelCliLogin', event => service(event).cancelLogin());
-  ipcMain.handle('antigravity:switchCliAccount', (event, id) => service(event).switchTo(id).then(reconcile));
+  ipcMain.handle('antigravity:switchCliAccount', (event, id) => service(event).switchTo(id));
   ipcMain.handle('antigravity:removeCliAccount', (event, id) => service(event).remove(id).then(refresh));
 }
 

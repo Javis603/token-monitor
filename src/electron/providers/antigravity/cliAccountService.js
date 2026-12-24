@@ -213,6 +213,17 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
   }
 
   return {
+    // An external agy login is invisible to IPC. Recheck deferred removals
+    // against both stores, preserving quota if a mutation overlaps the read.
+    async isRetired(/** @type {string} */ key) {
+      const pending = lane;
+      await pending;
+      const live = await loginStore.read();
+      const current = parseCliCredential(live.contents);
+      if (pending !== lane || (live.contents !== null && !current)) return false;
+      return (!current || accountKey(current.email) !== key)
+        && !readAccounts().some(account => accountKey(account.email) === key);
+    },
     // The live login may not be among the encrypted copies. Count without
     // decrypting credentials or opening the keyring for deadline calculation.
     quotaBatchCount: () => {
@@ -283,7 +294,7 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
       const live = await loginStore.read().catch(() => null);
       const current = parseCliCredential(live?.contents);
       return { ...stateFor(remaining, current),
-        removedAccountKey: removed && live && removed.email !== current?.email ? accountKey(removed.email) : null };
+        removedAccountKey: removed && live && (live.contents === null || current) && removed.email !== current?.email ? accountKey(removed.email) : null };
     }),
     async switchTo(/** @type {string} */ id) {
       // Let a target probe commit its renewal before the switch cancels

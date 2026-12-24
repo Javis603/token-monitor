@@ -528,7 +528,7 @@ test('the CLI deadline counts saved batches and reserves space for an unsaved li
   assert.equal(bound('oauth'), base);
 });
 
-function cliIpc(service, runtime = null) {
+function cliIpc(service, runtime = null, getQuotaSource = () => 'cli') {
   const { registerCliAccounts } = require('../../src/electron/providers/antigravity/cliIpc');
   const { createLimitInvalidationQueue } = require('../../src/electron/deviceRuntimeCoordinator');
   const limitInvalidations = createLimitInvalidationQueue(() => runtime);
@@ -538,10 +538,13 @@ function cliIpc(service, runtime = null) {
   const win = { webContents: sender, isDestroyed: () => false };
   registerCliAccounts({
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
-    getWindow: () => win, getService: () => service, getQuotaSource: () => 'cli', limitInvalidations
+    getWindow: () => win, getService: () => service, getQuotaSource, limitInvalidations
   });
   const invoke = (name, ...args) => handlers.get('antigravity:' + name)(event, ...args);
-  return { handlers, event, win, invoke, limitInvalidations };
+  return { handlers, event, win, invoke, limitInvalidations, activate(next) {
+    runtime = next;
+    return limitInvalidations.drainPendingLimitInvalidations(next);
+  } };
 }
 
 test('only the main window top frame can access any CLI account handler', async () => {
@@ -681,25 +684,45 @@ test('switch waits for its target renewal without blocking the credential commit
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed-before-switch');
 });
 
-test('runtime replacement clears only CLI accounts still removed after re-adding and switching', async () => {
-  const events = [];
-  const { invoke, limitInvalidations } = cliIpc({
-    remove: async key => ({ ok: true, removedAccountKey: key, accounts: [] }),
-    addAccount: async () => ({ ok: true, accounts: [{ accountKey: 'c' }], activeAccountKey: 'a' }),
-    switchTo: async () => {
-      await limitInvalidations.queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch');
-      return { ok: true, accounts: [{ accountKey: 'c' }, { accountKey: 'a' }], activeAccountKey: 'c' };
-    }
+test('runtime replacement rechecks saved and external logins before retiring CLI quota', async t => {
+  const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
+  const { service, add, tokenFile } = quotaFixture(t);
+  const b = await add('b@example.test');
+  const c = await add('c@example.test');
+  const d = await add('d@example.test');
+  await add('a@example.test');
+  const { invoke, activate } = cliIpc(service);
+  for (const id of [b, c, d]) await invoke('removeCliAccount', id);
+  writePrivateJsonAtomic(tokenFile, login('c@example.test'));
+  assert.ok((await invoke('addCliAccount')).ok);
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  assert.ok((await invoke('switchCliAccount', c)).ok);
+  // A separate agy process signs in without sending a mutation through IPC.
+  writePrivateJsonAtomic(tokenFile, login('d@example.test'));
+  const cleared = [];
+  let refreshed = false;
+  await activate({
+    clearLimits: (scope, reason) => cleared.push([scope.accountKey, reason]),
+    refreshLimits: () => { refreshed = true; }
   });
-  await invoke('removeCliAccount', 'b');
-  await invoke('removeCliAccount', 'c');
-  await invoke('addCliAccount');
-  await invoke('switchCliAccount', 'c');
-  limitInvalidations.drainPendingLimitInvalidations({
-    clearLimits: (scope, reason) => events.push(['clear', scope.accountKey, reason]),
-    refreshLimits: (scope, reason) => events.push(['refresh', scope.provider, reason])
-  });
-  assert.deepEqual(events, [['clear', 'b', 'cli-account-removed'], ['refresh', 'antigravity', 'system-account-switch']]);
+  assert.deepEqual(cleared, [[accountKey('b@example.test'), 'cli-account-removed']]);
+  assert.equal(refreshed, true);
+});
+
+test('deferred CLI removal preserves an unknown login or a successor using OAuth', async t => {
+  for (const mode of ['cli', 'auto', 'oauth']) {
+    const { service, add, tokenFile } = quotaFixture(t);
+    const b = await add('b@example.test');
+    await add('a@example.test');
+    let source = 'cli';
+    const { invoke, activate } = cliIpc(service, null, () => source);
+    await invoke('removeCliAccount', b);
+    source = mode;
+    if (mode === 'cli') writePrivateJsonAtomic(tokenFile, { unsupported: true });
+    const cleared = [];
+    await activate({ clearLimits: scope => cleared.push(scope), refreshLimits() {} });
+    assert.deepEqual(cleared, []);
+  }
 });
 
 test('startup reclaims abandoned quota homes only for the locked app profile', t => {

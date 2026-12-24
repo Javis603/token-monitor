@@ -83,11 +83,6 @@ function limitInvalidationKey(scope) {
 function createLimitInvalidationQueue(getRuntime) {
   const pendingLimitInvalidations = new Map();
 
-  function cancelPending(scope, reason) {
-    const key = limitInvalidationKey(scope);
-    if (pendingLimitInvalidations.get(key)?.reason === reason) pendingLimitInvalidations.delete(key);
-  }
-
   function rememberPendingLimitInvalidation(scope, reason, options = {}) {
     const refresh = options.refresh !== false;
     const normalized = { ...scope, provider: String(scope?.provider || '').trim().toLowerCase() };
@@ -109,7 +104,7 @@ function createLimitInvalidationQueue(getRuntime) {
         }
       }
     }
-    pendingLimitInvalidations.set(key, { scope: normalized, reason, clear, refresh });
+    pendingLimitInvalidations.set(key, { scope: normalized, reason, clear, refresh, shouldReplay: options.shouldReplay });
   }
 
   function queueLimitInvalidation(scope, reason = 'credential-change', options = {}) {
@@ -117,7 +112,7 @@ function createLimitInvalidationQueue(getRuntime) {
     const refresh = options.refresh !== false;
     const deviceRuntimeHandle = getRuntime();
     if (!deviceRuntimeHandle) {
-      rememberPendingLimitInvalidation(scope, reason, { clear, refresh });
+      rememberPendingLimitInvalidation(scope, reason, options);
       return Promise.resolve({ queued: true });
     }
     return runLimitInvalidation(deviceRuntimeHandle, scope, reason, { clear, refresh });
@@ -126,14 +121,17 @@ function createLimitInvalidationQueue(getRuntime) {
   function drainPendingLimitInvalidations(runtime) {
     const pending = [...pendingLimitInvalidations.values()];
     pendingLimitInvalidations.clear();
-    for (const entry of pending) {
-      void runLimitInvalidation(runtime, entry.scope, entry.reason, entry).catch((error) => {
+    return Promise.all(pending.map(async entry => {
+      try {
+        if (entry.shouldReplay && (!await entry.shouldReplay() || getRuntime() !== runtime)) return;
+        await runLimitInvalidation(runtime, entry.scope, entry.reason, entry);
+      } catch (error) {
         console.log(`[limits-runtime] pending refresh failed: ${error.message}`);
-      });
-    }
+      }
+    }));
   }
 
-  return { queueLimitInvalidation, rememberPendingLimitInvalidation, drainPendingLimitInvalidations, cancelPending };
+  return { queueLimitInvalidation, rememberPendingLimitInvalidation, drainPendingLimitInvalidations };
 }
 
 module.exports = {
