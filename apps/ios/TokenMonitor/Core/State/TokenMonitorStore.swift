@@ -594,6 +594,10 @@ extension TokenMonitorStore {
     /// Two readings a moment apart, as devices generating output would send.
     func showSampleSpeed() {
         guard var stats else { return }
+        // Devices that time their output also give the day an average.
+        stats.periods?["today"]?.timedOutputTokens = 842_000
+        stats.periods?["today"]?.timedDurationMs = 10_000_000
+        showSample(stats)
         for (elapsed, output) in [(-1.0, 0.0), (0, 1_440)] {
             stats.devices = stats.devices?.enumerated().map { index, device in
                 let speed = [0.123, 0.066, 0.062][index % 3]

@@ -91,22 +91,46 @@ struct HubStatsDecodingTests {
         #expect(!unavailable.cacheHitUsesPartialData)
     }
 
+    @Test func activeTimeAddsUpThePeriodsDays() throws {
+        let json = #"{"daily":[{"date":"2026-10-01","activeTimeMs":60000},{"date":"2026-10-08","activeTimeMs":3600000},{"date":"2026-10-09","activeTimeMs":1800000}],"summary":{"activeTimeMs":63360000}}"#
+        let history = try JSONDecoder().decode(UsageHistory.self, from: Data(json.utf8))
+        let date = try #require(Date.hubTimestamp(from: "2026-10-09T01:00:00Z"))
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        func time(_ period: UsagePeriodKey, now: Date = date) -> Double? {
+            history.activity(for: period, usedToday: true, now: now, timeZone: utc).activeTimeMs
+        }
+        #expect(time(.today) == 1_800_000)
+        #expect(time(.yesterday) == 3_600_000)
+        #expect(time(.last7) == 5_400_000)
+        #expect(time(.month) == 5_460_000)
+        #expect(time(.allTime) == 63_360_000)
+        // History has not caught up with today yet: a partial sum would read as the total.
+        let tomorrow = date.addingTimeInterval(86_400)
+        #expect(time(.last7, now: tomorrow) == nil)
+        #expect(time(.yesterday, now: tomorrow) == 1_800_000)
+        #expect(MetricFormatter.hoursAndMinutes(milliseconds: 63_360_000) == "17h 36m")
+        #expect(MetricFormatter.hoursAndMinutes(milliseconds: 90_000) == "2m")
+        #expect(MetricFormatter.hoursAndMinutes(milliseconds: 0) == "0m")
+    }
+
     @Test func overviewMessagesUseSelectedHistoryBucketAndPreserveMissing() throws {
         let json = #"{"daily":[{"date":"2026-10-09","messages":12},{"date":"2026-10-08","messages":7}],"monthly":[{"month":"2026-10","perClient":{"codex":{"messages":19},"claude":{"messages":4}}}],"summary":{"messages":200}}"#
         let history = try JSONDecoder().decode(UsageHistory.self, from: Data(json.utf8))
         let date = try #require(Date.hubTimestamp(from: "2026-10-09T01:00:00Z"))
         let utc = try #require(TimeZone(secondsFromGMT: 0))
-        #expect(history.messageCount(for: .today, now: date, timeZone: utc) == 12)
-        #expect(history.messageCount(for: .month, now: date, timeZone: utc) == 23)
-        #expect(history.messageCount(for: .allTime, now: date, timeZone: utc) == 200)
+        #expect(history.activity(for: .today, now: date, timeZone: utc).messages == 12)
+        #expect(history.activity(for: .month, now: date, timeZone: utc).messages == 23)
+        #expect(history.activity(for: .allTime, now: date, timeZone: utc).messages == 200)
         let beforeUTCMidnight = try #require(Date.hubTimestamp(from: "2026-10-08T17:00:00Z"))
         let hongKong = try #require(TimeZone(identifier: "Asia/Hong_Kong"))
-        #expect(history.messageCount(for: .today, now: beforeUTCMidnight, timeZone: hongKong) == 12)
-        #expect(history.messageCount(for: .today, now: beforeUTCMidnight, timeZone: utc) == 7)
+        #expect(history.activity(for: .today, now: beforeUTCMidnight, timeZone: hongKong).messages == 12)
+        #expect(history.activity(for: .today, now: beforeUTCMidnight, timeZone: utc).messages == 7)
         let preview = try JSONDecoder().decode(UsageHistory.self, from: Data(#"{"daily":[{"date":"2026-10-09","tokens":100}],"monthly":[{"month":"2026-10","tokens":100}],"summary":{"messages":0}}"#.utf8))
-        #expect(preview.messageCount(for: .today, now: date, timeZone: utc) == nil)
-        #expect(preview.messageCount(for: .month, now: date, timeZone: utc) == nil)
-        #expect(preview.messageCount(for: .allTime, now: date, timeZone: utc) == 0)
+        #expect(preview.activity(for: .today, now: date, timeZone: utc).messages == nil)
+        #expect(preview.activity(for: .month, now: date, timeZone: utc).messages == nil)
+        #expect(preview.activity(for: .allTime, now: date, timeZone: utc).messages == 0)
+        #expect(history.activity(for: .last7, now: date, timeZone: utc).messages == 19)
+        #expect(history.activity(for: .yesterday, now: date, timeZone: utc).messages == 7)
         let partial = try JSONDecoder().decode(HistoryMonth.self, from: Data(#"{"month":"2026-10","perClient":{"codex":{"messages":4},"claude":{}}}"#.utf8))
         #expect(partial.messageCount == nil)
     }

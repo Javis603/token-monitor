@@ -47,29 +47,39 @@ nonisolated struct UsageHistory: Decodable, Sendable {
         }
     }
 
-    /// History supplies user-message totals; session calls may be bounded or omitted.
-    func messageCount(
+    /// Messages sent and time spent in a period. History owns both; session
+    /// calls may be bounded or omitted.
+    struct Activity: Equatable, Sendable {
+        var messages: Double?
+        var activeTimeMs: Double?
+    }
+
+    /// Sums the period's days, as desktop's dashboard does. A value any day
+    /// lacks is unknown, and so is a period missing today's row while
+    /// `usedToday` says there is something to count.
+    func activity(
         for period: UsagePeriodKey,
+        usedToday: Bool = false,
         now: Date = .now,
         timeZone: TimeZone = .autoupdatingCurrent
-    ) -> Double? {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let components = calendar.dateComponents([.year, .month, .day], from: now)
-        guard let year = components.year, let month = components.month, let day = components.day else { return nil }
-        let monthKey = String(format: "%04d-%02d", year, month)
-        let value: Double?
-        switch period {
-        case .today:
-            let dayKey = monthKey + String(format: "-%02d", day)
-            value = daily?.first { $0.date == dayKey }?.messages
-        case .month:
-            value = monthly?.first { $0.month == monthKey }?.messageCount
-        case .yesterday, .week, .last7, .last30: return nil
-        case .allTime:
-            value = summary?.messages
+    ) -> Activity {
+        guard let window = period.window(now: now, zone: timeZone) else {
+            return Activity(messages: Self.total([summary?.messages]), activeTimeMs: Self.total([summary?.activeTimeMs]))
         }
-        guard let value, value.isFinite, value >= 0 else { return nil }
-        return value
+        let days = (daily ?? []).filter { day in day.date.map { $0 >= window.start && $0 <= window.end } ?? false }
+        var activity = Activity(messages: Self.total(days.map(\.messages)), activeTimeMs: Self.total(days.map(\.activeTimeMs)))
+        if period == .month {
+            // The preview's days carry no messages, but its months may.
+            let month = monthly?.first { $0.month == String(window.start.prefix(7)) }
+            activity.messages = month?.messageCount ?? activity.messages
+        }
+        let today = UsagePeriodKey.today.window(now: now, zone: timeZone)?.start
+        if usedToday, window.end == today, !days.contains(where: { $0.date == today }) { return Activity() }
+        return activity
+    }
+
+    private static func total(_ values: [Double?]) -> Double? {
+        let known = values.compactMap { $0 }.filter { $0.isFinite && $0 >= 0 }
+        return known.isEmpty || known.count != values.count ? nil : known.reduce(0, +)
     }
 }

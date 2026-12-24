@@ -105,6 +105,12 @@ nonisolated enum MetricFormatter {
         }
     }
 
+    /// "17h 36m", English in every language like desktop's dashboard.
+    static func hoursAndMinutes(milliseconds: Double) -> String {
+        let minutes = Int((max(0, milliseconds) / 60_000).rounded())
+        return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+
     static func duration(
         milliseconds: Double,
         locale: Locale = .autoupdatingCurrent

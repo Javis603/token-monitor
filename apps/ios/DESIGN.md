@@ -83,7 +83,7 @@ Order-and-visibility editors are a list of toggles that reorders by touch and ho
 - Quota money keeps the provider's currency. The display currency applies to converted usage costs only.
 - During a brief reconnect the page keeps its last readings. An offline notice appears after three seconds and stays until new data arrives. Changing Hub clears the previous Hub's readings.
 - Never imply that a source is fresh because the Hub connection is, and never promise immediate Widget or Activity updates.
-- **Some text is English in every language on purpose**, as on desktop: quota window names and readings (`Session`, `36% left`, `Reset 2d 2h`, `3 resets`, `Updated 5m ago`), session `calls` and `Cache 12m`, and `tok/s`. Build these with `MetricFormatter` and `Text(verbatim:)`, and do not add them to the string catalog.
+- **Some text is English in every language on purpose**, as on desktop: quota window names and readings (`Session`, `36% left`, `Reset 2d 2h`, `3 resets`, `Updated 5m ago`), session `calls` and `Cache 12m`, Overview's active time (`17h 36m`), and `tok/s`. Build these with `MetricFormatter` and `Text(verbatim:)`, and do not add them to the string catalog.
 
 ## Widgets and Live Activity
 
