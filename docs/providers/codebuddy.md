@@ -122,7 +122,8 @@ the same reason — a second pass per tick for a field in the same file is waste
 - The cache keeps a tick at one `stat` per session: it is keyed on file
   identity, size and mtime, and a transcript that changed is re-read in full
   rather than resumed from an offset (one file per tick, the session being
-  written right now).
+  written right now). If a changed transcript cannot be read, its title is kept
+  but its turn state is not, since the new records may have reopened the turn.
 - Records over 64 KiB are dropped rather than retained. In one sample, 313 of
   53248 records exceeded the bound, including 3 `message` records. Skipping an
   oversized user prompt, assistant response or `function_call` can leave the

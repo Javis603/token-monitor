@@ -176,6 +176,50 @@ test('old transcripts are not opened and a located one is not searched for again
   assert.deepEqual([opened, walks()], [['agent-a1.jsonl'], firstWalks]);
 });
 
+test('a sub-agent located in the second root does not walk the first one again', (t) => {
+  const home = tmpDir(t);
+  writeSubagent(home, '.workbuddy', [prompt()], { agent: 'agent-other', sessionId: 'other' });
+  const file = writeSubagent(home, '.workbuddy-ai', [prompt(), call]);
+  const { tick, walks } = harness(home);
+  assert.equal(tick().row.turnEnded, false);
+  const firstWalks = walks();
+  assert.ok(firstWalks > 0);
+
+  fs.appendFileSync(file, jsonl([callResult, assistant()]));
+  assert.equal(tick().row.turnEnded, true);
+  assert.equal(walks(), firstWalks);
+});
+
+test('a located transcript that has gone quiet still states its turn', (t) => {
+  const home = tmpDir(t);
+  const file = writeSubagent(home, '.workbuddy', [prompt(), assistant()]);
+  const { tick } = harness(home);
+  assert.equal(tick().state, 'ended');
+  const old = new Date(Date.now() - RUNNING_WINDOW_MS - 1000);
+  fs.utimesSync(file, old, old);
+  assert.equal(tick().state, 'ended');
+});
+
+test('a changed transcript that cannot be read keeps its title but not its completion', (t) => {
+  const file = path.join(tmpDir(t), 'session.jsonl');
+  fs.writeFileSync(file, jsonl([{ type: 'ai-title', aiTitle: 'named' }, prompt(), assistant()]));
+  const cache = new Map();
+  let blocked = false;
+  const read = () => readSessionMetadata(file, {
+    cache,
+    fs: { ...fs, openSync: (...args) => { if (blocked) throw new Error('EBUSY'); return fs.openSync(...args); } }
+  });
+  assert.deepEqual(read(), { title: 'named', turnEnded: true });
+
+  blocked = true;
+  assert.deepEqual(read(), { title: 'named', turnEnded: true }, 'an unchanged file needs no read');
+  fs.appendFileSync(file, jsonl([prompt('again')]));
+  assert.deepEqual(read(), { title: 'named', turnEnded: undefined });
+
+  blocked = false;
+  assert.deepEqual(read(), { title: 'named', turnEnded: false });
+});
+
 test('another recent sub-agent is read once however long a session stays unresolved', (t) => {
   const home = tmpDir(t);
   writeSubagent(home, '.workbuddy', [prompt()], { agent: 'agent-other', sessionId: 'other' });

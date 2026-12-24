@@ -163,8 +163,9 @@ function readSessionMetadata(filePath, deps = {}) {
   const fsApi = deps.fs || fs;
   const cached = cache.get(file);
   let fd;
+  let stat;
   try {
-    const stat = fsApi.statSync(file);
+    stat = fsApi.statSync(file);
     const identity = `${String(stat.dev ?? '')}:${String(stat.ino ?? '')}`;
     if (
       cached
@@ -181,7 +182,9 @@ function readSessionMetadata(filePath, deps = {}) {
     cache.set(file, { ...metadata, identity, size: stat.size, mtimeMs: stat.mtimeMs });
     return metadata;
   } catch (_) {
-    return { title: cached?.title || '', turnEnded: cached?.turnEnded };
+    // A successful stat means the file is not the one the cache describes, and
+    // what was written since may have reopened the turn. Its title still stands.
+    return { title: cached?.title || '', turnEnded: stat ? undefined : cached?.turnEnded };
   } finally {
     if (fd !== undefined) {
       try { fsApi.closeSync(fd); } catch (_) {}
@@ -197,16 +200,13 @@ function applySubagentTurns(roots, sessionIds, context, result) {
   const { deps, now, periods, client = 'codebuddy' } = context;
   const today = periods?.today?.sessions;
   const since = now - RUNNING_WINDOW_MS;
-  let wanted = [...sessionIds].filter((sessionId) => (
+  const wanted = [...sessionIds].filter((sessionId) => (
     !result.has(sessionId) && Date.parse(today?.[`${client}:${sessionId}`]?.lastUsedAt) >= since
   ));
-  for (const root of roots) {
-    const files = findRecentSubagentSessionFiles(root, wanted, { since, ...deps.codebuddySubagentDeps });
-    for (const [sessionId, filePath] of files) {
-      const { turnEnded } = readSessionMetadata(filePath, deps.codebuddyMetadataDeps);
-      result.set(sessionId, turnEnded === undefined ? {} : { turnEnded });
-    }
-    wanted = wanted.filter((sessionId) => !files.has(sessionId));
+  const files = findRecentSubagentSessionFiles(roots, wanted, { since, ...deps.codebuddySubagentDeps });
+  for (const [sessionId, filePath] of files) {
+    const { turnEnded } = readSessionMetadata(filePath, deps.codebuddyMetadataDeps);
+    result.set(sessionId, turnEnded === undefined ? {} : { turnEnded });
   }
 }
 

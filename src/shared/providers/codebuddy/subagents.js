@@ -135,41 +135,48 @@ function fileStat(filePath, fsApi) {
   }
 }
 
-// The transcripts of `sessionIds` among those written at or after `since`, as
-// sessionId -> path. Ids already located cost one stat each; only an id not seen
-// before walks the tree, and older transcripts are never opened.
-function findRecentSubagentSessionFiles(root, sessionIds, { since, fs: fsApi = fs, cache = recentFileCache }) {
+// The transcripts of `sessionIds` in any of `roots`, as sessionId -> path. Ids
+// already located cost one stat each. Only when one is still missing are the
+// roots walked, in order, and a walk opens only transcripts written at or after
+// `since`. The cutoff bounds that search, not the answer: a located transcript
+// that has since gone quiet still states its session's turn.
+function findRecentSubagentSessionFiles(roots, sessionIds, { since, fs: fsApi = fs, cache = recentFileCache }) {
   const wanted = new Set(sessionIds);
   const found = new Map();
   if (wanted.size === 0) return found;
-  if (!cache.has(root)) cache.set(root, new Map());
-  const known = cache.get(root);
 
-  for (const [file, entry] of known) {
-    if (!wanted.has(entry.sessionId)) continue;
-    if (fileStat(file, fsApi)?.identity !== entry.identity) {
-      known.delete(file);
-      continue;
+  for (const root of roots) {
+    const known = cache.get(root) || new Map();
+    cache.set(root, known);
+    for (const [file, entry] of known) {
+      if (!wanted.has(entry.sessionId)) continue;
+      if (fileStat(file, fsApi)?.identity !== entry.identity) {
+        known.delete(file);
+        continue;
+      }
+      found.set(entry.sessionId, file);
+      wanted.delete(entry.sessionId);
     }
-    found.set(entry.sessionId, file);
-    wanted.delete(entry.sessionId);
   }
-  if (wanted.size === 0) return found;
 
-  visitSubagentFiles(root, fsApi, (file) => {
-    const stat = fileStat(file, fsApi);
-    if (!stat || stat.mtimeMs < since) return false;
-    let entry = known.get(file);
-    if (entry?.identity !== stat.identity) {
-      const sessionId = sessionIdOfFile(file, fsApi);
-      // Nothing stated yet: the writer may still be on the first record.
-      if (!sessionId) return false;
-      entry = { identity: stat.identity, sessionId };
-      known.set(file, entry);
-    }
-    if (wanted.delete(entry.sessionId)) found.set(entry.sessionId, file);
-    return wanted.size === 0;
-  });
+  for (const root of roots) {
+    if (wanted.size === 0) break;
+    const known = cache.get(root);
+    visitSubagentFiles(root, fsApi, (file) => {
+      const stat = fileStat(file, fsApi);
+      if (!stat || stat.mtimeMs < since) return false;
+      let entry = known.get(file);
+      if (entry?.identity !== stat.identity) {
+        const sessionId = sessionIdOfFile(file, fsApi);
+        // Nothing stated yet: the writer may still be on the first record.
+        if (!sessionId) return false;
+        entry = { identity: stat.identity, sessionId };
+        known.set(file, entry);
+      }
+      if (wanted.delete(entry.sessionId)) found.set(entry.sessionId, file);
+      return wanted.size === 0;
+    });
+  }
   return found;
 }
 
