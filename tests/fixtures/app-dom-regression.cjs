@@ -1,4 +1,4 @@
-/* global rowNumberAnimations, settleRowNumberAnimations, setBreakdown, KeyboardEvent, render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
+/* global rowNumberAnimations, settleRowNumberAnimations, renderBreakdownChange, KeyboardEvent, render, renderSubscriptionsPanel, renderHomeSubscriptionsModule, state, els, renderLimits, renderTrends, renderSessionDetail, renderRows, updateRow, sessionRowsForPeriod, setRendererSettings, renderSessionGroupDetail, sessionRowsApi, rendererDom, document, getComputedStyle, PointerEvent, requestAnimationFrame */
 /* global deliverTrayProviderIcons, trayProviderImages, trayLayoutApi, providerImageToPngDataUrl, trayDataUrlForMode */
 'use strict';
 (async () => {
@@ -106,13 +106,33 @@
   mimoRow.dispatchEvent(new PointerEvent('pointerleave'));
 
   const initialStats = state.stats;
+  const rect = node => node.getBoundingClientRect();
+  const assertListActions = ({ backVisible, sortVisible }) => {
+    const back = rect(els.backHomeButton);
+    const sort = rect(els.sessionSortToggle);
+    const search = rect(els.sessionSearchToggle);
+    assert(Boolean(back.width) === backVisible && Boolean(sort.width) === sortVisible && search.width,
+      'list actions keep their own visibility when the return button is hidden');
+    assert(rect(els.cost).bottom < search.top, 'list actions sit below the total cost');
+    assert(search.right <= rect(els.breakdown).right, 'list actions fit inside the list width');
+    if (backVisible) {
+      assert(back.right < search.left && back.top < search.bottom && search.top < back.bottom,
+        'list actions share the return row');
+    }
+    if (sortVisible) assert(sort.right < search.left, 'sorting sits to the left of search');
+  };
   function setModels(models) {
     const today = { ...initialStats.periods.today, models, modelCosts: {}, sessions: {}, totalTokens: 100 };
     state.stats = { ...initialStats, periods: { ...initialStats.periods, today } };
   }
   setModels({ 'demo-alpha': 60, 'demo-beta': 40 });
-  setBreakdown('model');
-  render();
+  renderBreakdownChange('home');
+  renderBreakdownChange('model', { fromHome: true });
+  assertListActions({ backVisible: true, sortVisible: false });
+  els.backHomeButton.click();
+  assert(state.breakdown === 'home' && !rect(els.sessionSearchToggle).width, 'returning Home hides list actions');
+  renderBreakdownChange('model');
+  assertListActions({ backVisible: false, sortVisible: false });
   els.sessionSearchToggle.click();
   const search = els.sessionSearchInput;
   const searchModels = query => {
@@ -150,8 +170,12 @@
   }
   const listPeriod = { ...initialStats.periods.today, sessions, clients: { claude: 102, codex: 102 }, totalTokens: 204 };
   state.stats = { ...initialStats, periods: { ...initialStats.periods, today: listPeriod } };
-  setBreakdown('session');
-  render();
+  renderBreakdownChange('home');
+  renderBreakdownChange('session', { fromHome: true });
+  assertListActions({ backVisible: true, sortVisible: true });
+  els.backHomeButton.click();
+  renderBreakdownChange('session');
+  assertListActions({ backVisible: false, sortVisible: true });
   const labels = els.breakdown.querySelectorAll('.row-title > .overflow-text-content');
   assert(labels.length === 100 && [...labels].every(label => !label.style.transform),
     'resting session titles have no per-label transform');

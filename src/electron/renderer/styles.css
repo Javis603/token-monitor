@@ -4733,50 +4733,32 @@ input.tm-ui-input:focus,
 }
 .cost { margin-top: var(--total-cost-gap); color: var(--readable-muted); font-size: 0.75rem; }
 .cost { display: flex; align-items: center; gap: 3px; }
-.total-cost-row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: var(--total-cost-gap);
-}
-.total-cost-row .cost {
-  min-width: 0;
-  margin-top: 0;
-}
 .session-sort-toggle,
 .session-search-toggle {
   height: 28px;
-  margin-block: -7px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
   transition: color 120ms ease, background-color 120ms ease;
+  -webkit-app-region: no-drag;
 }
 .session-sort-toggle {
   display: flex;
   align-items: center;
   gap: 4px;
   flex: 0 0 auto;
-  margin-inline-start: auto;
   padding: 0 7px;
   font-size: 0.6875rem;
   white-space: nowrap;
-  -webkit-app-region: no-drag;
 }
 .session-search-toggle {
   display: grid;
   place-items: center;
   flex: 0 0 28px;
   width: 28px;
-  margin-inline-end: -4px;
   padding: 0;
-}
-.session-sort-toggle:not(.hidden) + .session-search-toggle {
-  margin-inline-start: -4px;
 }
 .session-sort-toggle:hover,
 .session-sort-toggle:active,
@@ -4827,11 +4809,24 @@ input.tm-ui-input:focus,
   position: relative;
   z-index: 1;
   display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
   min-height: 26px;
   align-items: center;
+  column-gap: 4px;
   margin-top: -6px;
   margin-bottom: -2px;
   padding: 0;
+}
+.view-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+.view-back-row:not(:has(button:not(.hidden))),
+.view-list-actions:not(:has(button:not(.hidden))) {
+  display: none;
 }
 .back-home-button {
   display: inline-flex;
@@ -8928,7 +8923,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   .footer { display: none; }
 }
 @media (max-height: 240px) {
-  .view-back-row,
+  .view-back-row:not(:has(.view-list-actions button:not(.hidden))),
+  .back-home-button,
   .limits-panel,
   .home-panel,
   .service-status-panel,
@@ -8942,6 +8938,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   .total-number { font-size: clamp(22px, 13vw, 60px); }
   .total-compact { font-size: calc(clamp(11px, 3vw, 16px) * var(--ui-text-scale)); }
   .cost { font-size: calc(clamp(12px, 2.8vw, 18px) * var(--ui-text-scale)); }
+  .view-back-row,
+  .session-search-host,
   .breakdown,
   .home-panel,
   .service-status-panel { display: none; }

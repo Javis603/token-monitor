@@ -325,7 +325,7 @@ test('Home-launched secondary views expose an accessible return action', () => {
   const homeModuleShellBody = functionBody(app, 'homeModuleShell', 'renderHomeLimitModule');
   const setBreakdownBody = functionBody(app, 'setBreakdown', 'renderBreakdownChange');
 
-  assert.match(html, /id="viewBackRow" class="view-back-row hidden"/);
+  assert.match(html, /id="viewBackRow" class="view-back-row"/);
   assert.match(html, /id="backHomeButton"[^>]*data-i18n-aria-label="views\.backHome"/);
   assert.match(html, /class="back-home-icon" aria-hidden="true"><\/span>/);
   assert.doesNotMatch(html, /class="back-home-icon"[^>]*>←<\/span>/);
@@ -333,7 +333,7 @@ test('Home-launched secondary views expose an accessible return action', () => {
   assert.match(homeModuleShellBody, /renderBreakdownChange\(viewId, \{ fromHome: true \}\)/);
   assert.equal((homeModuleShellBody.match(/\{ fromHome: true \}/g) || []).length, 2);
   assert.match(setBreakdownBody, /state\.homeReturnVisible = options\.fromHome === true && state\.breakdown === 'home' && next !== 'home'/);
-  assert.match(app, /els\.viewBackRow\?\.classList\.toggle\('hidden', state\.breakdown === 'home' \|\| !state\.homeReturnVisible\)/);
+  assert.match(app, /els\.backHomeButton\?\.classList\.toggle\('hidden', state\.breakdown === 'home' \|\| !state\.homeReturnVisible\)/);
   assert.match(app, /els\.backHomeButton\?\.addEventListener\('click',[\s\S]*?renderBreakdownChange\('home'\)/);
   const backRowRule = cssRule(css, '.view-back-row');
   const backButtonRule = cssRule(css, '.back-home-button');
