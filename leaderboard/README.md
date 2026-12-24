@@ -36,7 +36,7 @@ The website shows the ranking once the repository itself, not only that environm
 
 ### Private trial
 
-Testers run a build that contains the leaderboard with the address in its environment, for example `open --env TOKEN_MONITOR_LEADERBOARD_URL=<address> -a "Token Monitor"` on macOS, or `setx TOKEN_MONITOR_LEADERBOARD_URL <address>` and a restart on Windows. Everyone else sees nothing. Anyone who knows the address can still read the ranking and sign in, so do not post it.
+Testers run a build that contains the leaderboard with the address in its environment, for example `open --env TOKEN_MONITOR_LEADERBOARD_URL=<address> -a "Token Monitor"` on macOS, or `setx TOKEN_MONITOR_LEADERBOARD_URL <address>` and a restart on Windows. Everyone else sees nothing. Anyone who finds the address, which is also in `wrangler.toml`, can read the ranking and sign in.
 
 ## Review
 
@@ -64,7 +64,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /joined` | Browser | Where the App sends the browser once it holds its key |
 | `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key |
 | `POST /v1/usage` | App, upload key | Send changed days |
-| `GET, PATCH, DELETE /v1/me`, `DELETE /v1/me/devices/:id` | App, upload key | Status, live setting, leave, sign a device out |
+| `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
 | `GET /review`, `GET, POST /review/:login` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month`, `all` or `YYYY-MM` |

@@ -15,7 +15,8 @@ const ACCOUNT_WIDE_TOOLS = new Set(['cursor']);
 const TOOL_FIELDS = 7;
 const MODEL_FIELDS = 6;
 const TYPE_FIELDS = 5;
-const MAX_SOURCES = 20;
+// Far above real use, for one upload and for an account.
+export const MAX_SOURCES = 30;
 const MAX_DAYS = 1000;
 const MAX_ENTRIES = 60;
 const DAY_MS = 86_400_000;

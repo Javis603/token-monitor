@@ -604,14 +604,15 @@ test('a rename keeps the account, and a lost computer can be signed out or erase
   await service.upload(old, [source(A, usage(100))]);
   const current = await service.join(1, 'ann-new', B);
   const me = (await service.call('GET', '/v1/me', { key: current })).body;
-  assert.deepEqual([me.login, me.devices.length], ['ann-new', 2]);
-  const lost = me.devices.find(item => !item.current);
-  await service.call('DELETE', `/v1/me/devices/${lost.id}`, { key: current });
-  assert.equal((await service.upload(old, [source(A, usage(200))])).status, 401);
+  assert.equal(me.login, 'ann-new');
 
   const { cookie } = await service.signIn('/account', { id: 1, login: 'ann-new', name: '' });
+  await service.call('POST', '/account/sign-out', { headers: { cookie, origin: ORIGIN } });
+  for (const [key, id] of [[old, A], [current, B]]) assert.equal((await service.upload(key, [source(id, usage(200))])).status, 401);
+  await service.rebuild();
+  assert.equal((await service.call('GET', '/v1/people/ann-new')).status, 200);
   await service.call('POST', '/account/delete', { headers: { cookie, origin: ORIGIN } });
-  assert.equal((await service.call('GET', '/v1/me', { key: current })).status, 401);
+  assert.equal((await service.call('GET', '/v1/people/ann-new')).status, 404);
 });
 
 test('live status is off until the person turns it on', async (t) => {

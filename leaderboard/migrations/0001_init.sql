@@ -18,25 +18,24 @@ CREATE TABLE accounts (
   live_at INTEGER NOT NULL DEFAULT 0,
   live_tool TEXT NOT NULL DEFAULT '',
   day_key TEXT NOT NULL DEFAULT '',
-  day_t INTEGER NOT NULL DEFAULT 0, day_c INTEGER NOT NULL DEFAULT 0,
-  day_o INTEGER NOT NULL DEFAULT 0, day_u INTEGER NOT NULL DEFAULT 0,
+  day_t INTEGER NOT NULL DEFAULT 0, day_c INTEGER NOT NULL DEFAULT 0, day_u INTEGER NOT NULL DEFAULT 0,
   week_key TEXT NOT NULL DEFAULT '',
-  week_t INTEGER NOT NULL DEFAULT 0, week_c INTEGER NOT NULL DEFAULT 0,
-  week_o INTEGER NOT NULL DEFAULT 0, week_u INTEGER NOT NULL DEFAULT 0,
+  week_t INTEGER NOT NULL DEFAULT 0, week_c INTEGER NOT NULL DEFAULT 0, week_u INTEGER NOT NULL DEFAULT 0,
   month_key TEXT NOT NULL DEFAULT '',
-  month_t INTEGER NOT NULL DEFAULT 0, month_c INTEGER NOT NULL DEFAULT 0,
-  month_o INTEGER NOT NULL DEFAULT 0, month_u INTEGER NOT NULL DEFAULT 0,
-  all_t INTEGER NOT NULL DEFAULT 0, all_c INTEGER NOT NULL DEFAULT 0,
-  all_o INTEGER NOT NULL DEFAULT 0, all_u INTEGER NOT NULL DEFAULT 0,
+  month_t INTEGER NOT NULL DEFAULT 0, month_c INTEGER NOT NULL DEFAULT 0, month_u INTEGER NOT NULL DEFAULT 0,
+  all_t INTEGER NOT NULL DEFAULT 0, all_c INTEGER NOT NULL DEFAULT 0, all_u INTEGER NOT NULL DEFAULT 0,
   by_month TEXT NOT NULL DEFAULT '{}',
   recent TEXT NOT NULL DEFAULT '{}',
   price_rev TEXT NOT NULL DEFAULT '',
   upload_log TEXT NOT NULL DEFAULT '[]',
   uploads_day TEXT NOT NULL DEFAULT '',
   uploads_n INTEGER NOT NULL DEFAULT 0,
-  prev_month_rank INTEGER NOT NULL DEFAULT 0,
-  prev_all_rank INTEGER NOT NULL DEFAULT 0,
-  trend TEXT NOT NULL DEFAULT ''
+  -- How each day ended: 'date,month by tokens,all by tokens,month by cost,all by cost;'
+  trend TEXT NOT NULL DEFAULT '',
+  -- All-time tokens by type of devices whose days lost them, as JSON: { source: [tokens,
+  -- output, cache read, cache write, unclassified] }. Only the personal page reads it.
+  all_time TEXT NOT NULL DEFAULT '{}',
+  reported INTEGER NOT NULL DEFAULT 0  -- 1 once the maintainer was told that it waits for review
 );
 CREATE INDEX accounts_login ON accounts (login_key);
 CREATE INDEX accounts_name ON accounts (name_key);
@@ -80,3 +79,11 @@ CREATE TABLE boards (
 -- Accounts the maintainer hid stay hidden after deleting and rejoining.
 CREATE TABLE bans (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+
+-- One row: the price list from the last daily update, in the shape of src/prices.json
+-- plus `held`. Deleting it goes back to the deployed list.
+CREATE TABLE prices (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  updated TEXT NOT NULL,
+  data TEXT NOT NULL
+);

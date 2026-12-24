@@ -1,12 +1,11 @@
 import { HttpError, bearer, readJson, sha256 } from './http.js';
 import { loadPrices, priceRev } from './prices.js';
 import { reviewReasons } from './review.js';
-import { addDays, addSummaries, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
+import { MAX_SOURCES, addDays, addSummaries, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
 
 export const DEFAULT_INTERVAL = 300;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 // Far above real use (a year of one device is about 150 KB), so nobody can fill the database alone.
-const MAX_DEVICES = 30;
 const MAX_STORED_CHARS = 20_000_000;
 const MIN_SPACING_SECONDS = 60;
 const MAX_PER_HOUR = 12;
@@ -133,7 +132,7 @@ async function store(db, key, upload, now) {
   const written = [...changedRows].map(({ source, month, data }) => ({ source, month, text: JSON.stringify(data) }));
   const stored = devices.reduce((sum, device) => sum + device.chars, 0) + written.reduce((sum, row) => sum + row.text.length, 0)
     - results.reduce((sum, row) => sum + (written.some(next => next.source === row.source && next.month === row.month) ? row.data.length : 0), 0);
-  if (stored > MAX_STORED_CHARS || new Set([...devices, ...written].map(row => row.source)).size > MAX_DEVICES) {
+  if (stored > MAX_STORED_CHARS || new Set([...devices, ...written].map(row => row.source)).size > MAX_SOURCES) {
     throw new HttpError(413, 'account_full');
   }
 
