@@ -168,3 +168,57 @@ test('switching in Token Monitor cancels a late CLI result before publishing the
   await fresh;
   assert.deepEqual(runtime.getSnapshot().providers.map(row => row.accountEmail), [email]);
 });
+
+test('CLI-only switch fences late probes but keeps each identified quota if the next probe fails', async t => {
+  const provider = 'antigravity';
+  const scope = { provider };
+  const profile = (accountEmail, remainingFraction) => ({
+    accountEmail, windows: remainingFraction == null ? [] : [{ name: 'Gemini', kind: 'weekly', remainingFraction }]
+  });
+  const a = 'a@example.test';
+  const b = 'b@example.test';
+  const c = 'c@example.test';
+  const started = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  let batch = [profile(a, 0.3), profile(b, 0.6), profile(c, 0.8)];
+  const runtime = createLimitsRuntime({ limitProviders: [provider], antigravityQuotaSource: 'cli' }, {
+    autoStart: false, autoRetry: false,
+    antigravityCliQuota: async ({ signal }) => {
+      if (batch) return batch;
+      started.resolve(signal);
+      return late.promise;
+    }
+  });
+  t.after(() => runtime.stop());
+  const rows = () => runtime.getSnapshot().providers.map(row =>
+    [row.accountEmail, row.windows[0]?.remainingPercent, row.status]).sort();
+  await runtime.refresh(scope, 'manual');
+  const before = rows();
+  batch = null;
+  const inflight = runtime.refresh(scope, 'manual');
+  const signal = await started.promise;
+  runtime.clear({ provider, source: 'cli' }, 'system-account-switch');
+  assert.ok(signal.aborted);
+  assert.equal((await inflight).superseded, true);
+  late.resolve([profile(a, 0.01)]);
+  assert.deepEqual(rows(), before);
+  // Both a successful replacement and a refused one trigger a new probe.
+  for (const order of [[b, a, c], [a, b, c]]) {
+    batch = order.map(email => profile(email));
+    await runtime.refresh(scope, 'system-account-switch');
+    assert.deepEqual(rows(), [[a, 30, 'unavailable'], [b, 60, 'unavailable'], [c, 80, 'unavailable']]);
+  }
+});
+
+test('an anonymous CLI quota cannot follow a switch to a different login', async t => {
+  const provider = 'antigravity';
+  const runtime = createLimitsRuntime({ limitProviders: [provider], antigravityQuotaSource: 'cli' }, {
+    autoStart: false, autoRetry: false,
+    antigravityCliQuota: async () => ({ windows: [{ name: 'Gemini', kind: 'weekly', remainingFraction: 0.6 }] })
+  });
+  t.after(() => runtime.stop());
+  await runtime.refresh({ provider }, 'manual');
+  assert.equal(runtime.getSnapshot().providers.length, 1);
+  runtime.clear({ provider, source: 'cli' }, 'system-account-switch');
+  assert.deepEqual(runtime.getSnapshot().providers, []);
+});

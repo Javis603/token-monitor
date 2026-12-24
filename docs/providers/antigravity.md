@@ -137,7 +137,7 @@ On Linux, switching checks that the Secret Service collection still matches the 
 
 **Switch** saves the departing login, restores the selected login and checks the stored identity. Reopen running CLI sessions to use the new account. Saved sign-ins are encrypted with Electron’s system-backed safe storage in the local credential store. Removing a saved copy leaves the active CLI login intact.
 
-When the CLI supplies quota (**CLI only**, or **Auto** without enabled linked accounts), switching in Token Monitor cancels outstanding quota probes before replacing the login. New CLI probes wait for the switch to finish. A fresh probe then repopulates CLI quota for the selected mode. Otherwise switching leaves linked-account refreshes alone. Standalone OAuth account settings and saved sign-ins are independent of the CLI switcher.
+When the CLI supplies quota (**CLI only**, or **Auto** without enabled linked accounts), switching in Token Monitor cancels outstanding quota probes before replacing the login. New CLI probes wait for the switch to finish. A fresh probe then updates CLI quota for the selected mode. In **CLI only**, a failed refresh retains the last known quota for each identified account and marks it unavailable. Anonymous device readings are discarded on switch. Otherwise switching leaves linked-account refreshes alone. Standalone OAuth account settings and saved sign-ins are independent of the CLI switcher.
 
 ### Local RPC
 

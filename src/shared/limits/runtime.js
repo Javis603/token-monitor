@@ -1109,7 +1109,13 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
           }
         } else if ((provider === 'muse' && scope.source === 'web')
           || (provider === 'antigravity' && scope.source === 'cli')) {
+          // CLI-only refreshes reconcile all profiles. Fence the old probe above,
+          // but keep identified readings for offline fallback. A device-only
+          // reading cannot be attributed after switching the live login.
+          const keepProfiles = provider === 'antigravity' && reason === 'system-account-switch'
+            && normalizeAntigravityQuotaSource(config.antigravityQuotaSource) === 'cli';
           for (const [key, state] of lane.identities) {
+            if (keepProfiles && state.lastGood?.source === 'cli' && state.lastGood.accountEmail) continue;
             if ((state.lastAttempt?.row?.source || state.lastGood?.source) === scope.source) lane.identities.delete(key);
           }
           lane.accountRevisions.clear();
