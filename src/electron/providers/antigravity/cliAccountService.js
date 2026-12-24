@@ -16,6 +16,8 @@ const { credentialError, createCliCredentialStore, parseCliCredential } = requir
 /** @typedef {ReturnType<typeof createCliCredentialStore>} CliCredentialStore */
 /** @typedef {InstanceType<typeof import('../../../shared/credentialStore').CredentialStore>} CredentialStore */
 
+const CLI_BATCH_SIZE = 3;
+
 /** @param {string} email */
 function accountId(email) {
   return hashKey('antigravity', 'agy-login', email);
@@ -35,9 +37,14 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
     }
   }
 
-  function readAccounts() {
+  function savedEntries() {
     const saved = getCredentialStore().readDocument().credentials.providers?.antigravity?.cliAccounts ?? [];
     if (!Array.isArray(saved)) throw credentialError('credentialStorageUnavailable');
+    return saved;
+  }
+
+  function readAccounts() {
+    const saved = savedEntries();
     if (saved.length) checkStorage();
     return saved.map((entry) => {
       let credential;
@@ -156,23 +163,25 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
 
   /** @param {QuotaDeps} deps @param {CliCredential[]} accounts */
   async function readProfiles(deps, accounts) {
-    const live = await loginStore.read();
-    const current = parseCliCredential(live.contents);
-    if (live.contents !== null && !current) throw credentialError('cliNoLogin');
+    // The isolated copies do not depend on access to the live keyring.
+    const live = await loginStore.read().catch(() => null);
+    const current = parseCliCredential(live?.contents);
     const profiles = accounts.filter(item => item.email !== current?.email);
     if (current) profiles.unshift(current);
     const env = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(deps.env || process.env, deps.signal) : deps.env;
     const resolved = { ...deps, env, resolveLimitsCliEnv: undefined };
     // Limit concurrent CLI processes regardless of the number of saved logins.
     const readings = [];
-    for (let i = 0; i < profiles.length; i += 3) {
+    for (let i = 0; i < profiles.length; i += CLI_BATCH_SIZE) {
       deps.signal?.throwIfAborted();
-      readings.push(...await Promise.all(profiles.slice(i, i + 3).map(async account => {
+      readings.push(...await Promise.all(profiles.slice(i, i + CLI_BATCH_SIZE).map(async account => {
         try {
           const reading = account === current
             ? await readAntigravityCliQuota(resolved)
             : await probeSaved(account, resolved);
           if (reading && 'accountEmail' in reading && reading.accountEmail === account.email) return reading;
+          // Only live usage may fall back to an anonymous device reading.
+          if (account === current && reading && !('accountEmail' in reading)) return reading;
         } catch {
           deps.signal?.throwIfAborted();
         }
@@ -184,6 +193,9 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
   }
 
   return {
+    // The live login may not be among the encrypted copies. Count without
+    // decrypting credentials or opening the keyring for deadline calculation.
+    quotaBatchCount: () => Math.ceil((savedEntries().length + 1) / CLI_BATCH_SIZE),
     // Probes scheduled during a credential replacement must wait for it to settle.
     readQuota: async (/** @type {QuotaDeps} */ deps, includeSaved = false) => {
       await lane;

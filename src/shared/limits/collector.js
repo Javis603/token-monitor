@@ -86,6 +86,7 @@ const {
   runCodexLogin
 } = codexLimits;
 
+const { normalizeAntigravityQuotaSource } = require('../providers/antigravity/quotaSource');
 const { fetchAntigravityLimits } = require('../providers/antigravity/limits');
 const { fetchOpenCodeLimits, fetchOpenCodeProfile } = require('../providers/opencode/limits');
 const { deepseekToken, fetchDeepSeekLimits, selectFundedRow } = require('../providers/deepseek/limits');
@@ -164,6 +165,9 @@ function providerPhysicalBoundMs(provider, options = {}, deps = {}) {
   }
   const entry = limitProviderEntry(provider);
   if (entry?.accountSlots && provider !== 'claude') jobs = accountSlotJobs(entry, options, deps);
+  if (provider === 'antigravity' && normalizeAntigravityQuotaSource(options.antigravityQuotaSource) === 'cli') {
+    jobs = Math.max(jobs, deps.antigravityCliBatchCount?.() ?? 1);
+  }
   return base * jobs;
 }
 

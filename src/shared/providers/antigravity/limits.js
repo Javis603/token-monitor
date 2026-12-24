@@ -198,7 +198,7 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
       if (Array.isArray(cli)) {
         // A complete desktop profile inventory includes failed accounts too.
         // Only retire identities absent from that inventory.
-        const rows = cli.map(snapshot => mapAntigravitySnapshot(snapshot, { nowMs, source: 'cli' }));
+        const rows = cli.map(snapshot => mapAntigravitySnapshot(snapshot, { nowMs, source: 'cli', deviceId: options.deviceId }));
         const keys = new Set(rows.map(row => row.accountKey));
         return rows.concat(previousRows.filter(old => old.provider === 'antigravity'
           && old.source === 'cli' && old.accountKey && !keys.has(old.accountKey))

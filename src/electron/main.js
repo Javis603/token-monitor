@@ -681,7 +681,7 @@ function antigravityCliAccountService() {
 function refreshCliProfiles(result) {
   if (result.ok && normalizeAntigravityQuotaSource(settings?.antigravityQuotaSource) === 'cli') {
     if (result.removedAccountKey) {
-      deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', accountKey: result.removedAccountKey }, 'account-removed');
+      deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', accountKey: result.removedAccountKey }, 'cli-account-removed');
     }
     void queueLimitInvalidation({ provider: 'antigravity' }, 'credential-change').catch(() => {});
   }
@@ -899,6 +899,7 @@ function electronLimitsDeps() {
   return {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
+    antigravityCliBatchCount: () => antigravityCliAccountService().quotaBatchCount(),
     antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),

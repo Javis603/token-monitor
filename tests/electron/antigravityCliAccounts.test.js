@@ -469,3 +469,85 @@ test('a new login wins over an older CLI quota renewal still in flight', async t
   await service.switchTo(b);
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'new-login');
 });
+
+test('an unreadable or unsupported live login does not block saved CLI quota', async t => {
+  const { service, tokenFile, deps, add } = quotaFixture(t);
+  await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, { auth_method: 'unsupported' });
+  const read = async () => (await service.readQuota(deps, true)).map(row =>
+    [row.accountEmail, row.windows[0]?.remainingFraction]);
+  assert.deepEqual(await read(), [['b@example.test', 0.8]]);
+  fs.unlinkSync(tokenFile);
+  fs.mkdirSync(tokenFile);
+  assert.deepEqual(await read(), [['b@example.test', 0.8]]);
+});
+
+test('anonymous live usage stays on this device alongside verified saved accounts', async t => {
+  const { fetchAntigravityLimits } = require('../../src/shared/limits/collector');
+  const { cliDeviceKey } = require('../../src/shared/providers/antigravity/cliDeviceKey');
+  const { service, deps, add } = quotaFixture(t);
+  await add('b@example.test');
+  await add('a@example.test');
+  const execFile = deps.execFile;
+  deps.execFile = (file, args, options, callback) => {
+    if (options.env.HOME === deps.env.HOME && args[0] === 'login') {
+      queueMicrotask(() => callback(new Error('status unavailable')));
+      return { kill() {} };
+    }
+    return execFile(file, args, options, callback);
+  };
+  const rows = await fetchAntigravityLimits({ deviceId: 'desktop-A' }, {
+    ...deps, antigravityCliQuota: service.readQuota
+  });
+  assert.equal(rows[0].accountKey, cliDeviceKey('desktop-A'));
+  assert.ok(!rows[0].accountEmail);
+  assert.equal(rows[0].windows[0].remainingPercent, 30);
+  assert.equal(rows[1].accountEmail, 'b@example.test');
+  assert.equal(rows[1].windows[0].remainingPercent, 80);
+});
+
+test('the CLI deadline counts saved batches and reserves space for an unsaved live login', async t => {
+  const { providerPhysicalBoundMs } = require('../../src/shared/limits/collector');
+  const { service, add } = quotaFixture(t);
+  const bound = mode => providerPhysicalBoundMs('antigravity', { antigravityQuotaSource: mode },
+    { antigravityCliBatchCount: () => service.quotaBatchCount() });
+  const base = bound('cli');
+  for (let i = 0; i < 6; i++) await add('member' + i + '@example.test');
+  assert.equal(bound('cli'), 3 * base);
+  assert.equal(bound('auto'), base);
+  assert.equal(bound('oauth'), base);
+});
+
+test('removing the last inactive CLI copy retires only its quota even if the next probe fails', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { normalizeAntigravityQuotaSource } = require('../../src/shared/providers/antigravity/quotaSource');
+  const { service, deps, add } = quotaFixture(t);
+  const b = await add('b@example.test');
+  const settings = { limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' };
+  let offline = false;
+  const runtime = createLimitsRuntime(settings, { ...deps, autoStart: false, autoRetry: false,
+    antigravityCliQuota: (...args) => offline ? null : service.readQuota(...args) });
+  t.after(() => runtime.stop());
+  const scope = { provider: 'antigravity' };
+  await runtime.refresh(scope, 'manual');
+  const rows = () => runtime.getSnapshot().providers;
+  assert.equal(rows().length, 1);
+  const key = rows()[0].accountKey;
+  runtime.clear({ ...scope, accountKey: key }, 'account-removed');
+  assert.equal(rows()[0].accountKey, key);
+  const source = fs.readFileSync(path.resolve(__dirname, '../../src/electron/main.js'), 'utf8');
+  const fn = source.slice(source.indexOf('function refreshCliProfiles('), source.indexOf('function antigravityAccountService('));
+  const refresh = require('node:vm').runInNewContext(fn + '\nrefreshCliProfiles', {
+    settings, normalizeAntigravityQuotaSource, deviceRuntimeHandle: { clearLimits: runtime.clear },
+    queueLimitInvalidation: async () => {}
+  });
+  const home = deps.env.HOME;
+  writePrivateJsonAtomic(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), login('a@example.test'));
+  await runtime.refresh(scope, 'credential-change');
+  assert.equal(rows().length, 2);
+  refresh(await service.remove(b));
+  assert.deepEqual(rows().map(row => row.accountEmail), ['a@example.test']);
+  offline = true;
+  await runtime.refresh(scope, 'credential-change');
+  assert.ok(!rows().some(row => row.accountKey === key));
+});
