@@ -23,11 +23,12 @@ const path = require('node:path');
 // Sub-agent usage is the scan's own per-session accounting; nothing here
 // merges it into the parent, which would double-count against tokscale.
 //
-// This is an on-demand lookup for Session Detail only — never the per-tick
-// collector path — so it reads at most the first records of each candidate and
-// caches nothing: a handful of small files, milliseconds per open. The client
-// nests sub-agents up to a fixed depth, so the walk is depth-agnostic rather
-// than tied to the observed layout.
+// Two lookups share the walk and the bounded read of each candidate's first
+// records. Session Detail opens on demand, considers every transcript and caches
+// nothing. The collector asks per tick, so its lookup opens only transcripts
+// written since a cutoff and remembers what each one states. The client nests
+// sub-agents up to a fixed depth, so the walk is depth-agnostic rather than tied
+// to the observed layout.
 
 const FIRST_READ_BYTES = 256 * 1024;
 const MAX_SCAN_LINES = 16;
@@ -83,11 +84,29 @@ function sessionIdOfFile(filePath, fsApi) {
   }
 }
 
+// Visits sub-agent transcripts until `visit` returns true. Candidates are the
+// `.jsonl` files under any `subagents` directory, plus any `agent-*.jsonl`
+// elsewhere in the tree, so a layout the client has not been observed to emit
+// still resolves; a file that states no session id simply never matches.
+function visitSubagentFiles(dir, fsApi, visit, underSubagents = false) {
+  let entries;
+  try { entries = fsApi.readdirSync(dir, { withFileTypes: true }); } catch (_) { return false; }
+  for (const entry of entries) {
+    const nextPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (visitSubagentFiles(nextPath, fsApi, visit, underSubagents || entry.name === 'subagents')) return true;
+    } else if (
+      entry.isFile()
+      && entry.name.endsWith('.jsonl')
+      && (underSubagents || /^agent-.+\.jsonl$/.test(entry.name))
+      && visit(nextPath)
+    ) return true;
+  }
+  return false;
+}
+
 // The sub-agent transcript reported under `sessionId`, or '' when the projects
-// root holds none. Candidates are the `.jsonl` files under any `subagents`
-// directory, plus any `agent-*.jsonl` elsewhere in the tree, so a layout the
-// client has not been observed to emit still resolves; a file that states no
-// session id simply never matches.
+// root holds none.
 function findSubagentSessionFile(root, sessionId, options = {}) {
   if (!isSingleSegmentId(sessionId)) return '';
   const rootDir = String(root || '');
@@ -95,29 +114,63 @@ function findSubagentSessionFile(root, sessionId, options = {}) {
   const fsApi = options.fs || fs;
 
   let found = '';
-  function walk(dir, underSubagents) {
-    if (found) return;
-    let entries;
-    try { entries = fsApi.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
-    for (const entry of entries) {
-      if (found) return;
-      const nextPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(nextPath, underSubagents || entry.name === 'subagents');
-      } else if (
-        entry.isFile()
-        && entry.name.endsWith('.jsonl')
-        && (underSubagents || /^agent-.+\.jsonl$/.test(entry.name))
-        && sessionIdOfFile(nextPath, fsApi) === sessionId
-      ) {
-        found = nextPath;
-        return;
-      }
-    }
-  }
-
-  walk(rootDir, false);
+  visitSubagentFiles(rootDir, fsApi, (file) => {
+    if (sessionIdOfFile(file, fsApi) !== sessionId) return false;
+    found = file;
+    return true;
+  });
   return found;
 }
 
-module.exports = { findSubagentSessionFile };
+// root -> transcript path -> { identity, sessionId }. A transcript never changes
+// the session it belongs to, so an entry holds until the file is replaced.
+const recentFileCache = new Map();
+
+function fileStat(filePath, fsApi) {
+  try {
+    const stat = fsApi.statSync(filePath);
+    return { identity: `${stat.dev}:${stat.ino}`, mtimeMs: stat.mtimeMs };
+  } catch (_) {
+    return null;
+  }
+}
+
+// The transcripts of `sessionIds` among those written at or after `since`, as
+// sessionId -> path. Ids already located cost one stat each; only an id not seen
+// before walks the tree, and older transcripts are never opened.
+function findRecentSubagentSessionFiles(root, sessionIds, { since, fs: fsApi = fs, cache = recentFileCache }) {
+  const wanted = new Set(sessionIds);
+  const found = new Map();
+  if (wanted.size === 0) return found;
+  if (!cache.has(root)) cache.set(root, new Map());
+  const known = cache.get(root);
+
+  for (const [file, entry] of known) {
+    if (!wanted.has(entry.sessionId)) continue;
+    if (fileStat(file, fsApi)?.identity !== entry.identity) {
+      known.delete(file);
+      continue;
+    }
+    found.set(entry.sessionId, file);
+    wanted.delete(entry.sessionId);
+  }
+  if (wanted.size === 0) return found;
+
+  visitSubagentFiles(root, fsApi, (file) => {
+    const stat = fileStat(file, fsApi);
+    if (!stat || stat.mtimeMs < since) return false;
+    let entry = known.get(file);
+    if (entry?.identity !== stat.identity) {
+      const sessionId = sessionIdOfFile(file, fsApi);
+      // Nothing stated yet: the writer may still be on the first record.
+      if (!sessionId) return false;
+      entry = { identity: stat.identity, sessionId };
+      known.set(file, entry);
+    }
+    if (wanted.delete(entry.sessionId)) found.set(entry.sessionId, file);
+    return wanted.size === 0;
+  });
+  return found;
+}
+
+module.exports = { findRecentSubagentSessionFiles, findSubagentSessionFile };
