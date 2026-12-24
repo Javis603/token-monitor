@@ -29,7 +29,7 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, l
     if (result.ok && cliOnly()) {
       const { queueLimitInvalidation } = limitInvalidations;
       if ('removedAccountKey' in result && result.removedAccountKey) {
-        const scope = { provider: 'antigravity', accountKey: result.removedAccountKey };
+        const scope = { provider: 'antigravity', source: 'cli', accountKey: result.removedAccountKey };
         // A successor in Auto or OAuth mode may own a linked row with the same key.
         const shouldReplay = async () => cliOnly() && await getService().isRetired(scope.accountKey) && cliOnly();
         void queueLimitInvalidation(scope, 'cli-account-removed', { clear: true, refresh: false, shouldReplay }).catch(() => {});

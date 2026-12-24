@@ -76,7 +76,8 @@ function limitInvalidationKey(scope) {
     || scope?.accountLabel
     || ''
   ).trim();
-  if (account) return `${provider}:${account}`;
+  // Different sources may own independent credentials for the same account.
+  if (account) return JSON.stringify([provider, scope.source || '', account]);
   return provider === 'minimax' && scope?.source === 'api' ? `${provider}:source:api` : `${provider}:*`;
 }
 
@@ -87,21 +88,21 @@ function createLimitInvalidationQueue(getRuntime) {
     const refresh = options.refresh !== false;
     const normalized = { ...scope, provider: String(scope?.provider || '').trim().toLowerCase() };
     const key = limitInvalidationKey(normalized);
-    const broad = pendingLimitInvalidations.get(`${normalized.provider}:*`);
+    const broadKey = `${normalized.provider}:*`;
+    const broad = pendingLimitInvalidations.get(broadKey);
     if (normalized.provider === 'minimax' && normalized.source === 'api' && broad?.clear) {
       broad.refresh ||= refresh;
       return;
     }
     let clear = options.clear === true || pendingLimitInvalidations.get(key)?.clear === true;
-    if (key.endsWith(':*')) {
-      for (const pendingKey of pendingLimitInvalidations.keys()) {
-        if (pendingKey.startsWith(`${normalized.provider}:`)) {
-          // A provider refresh must not turn this targeted removal into a
-          // provider-wide clear or lose its distinct CLI retirement reason.
-          if (pendingLimitInvalidations.get(pendingKey).reason === 'cli-account-removed') continue;
-          clear = clear || pendingLimitInvalidations.get(pendingKey).clear;
-          pendingLimitInvalidations.delete(pendingKey);
-        }
+    if (key === broadKey) {
+      for (const [pendingKey, pending] of pendingLimitInvalidations) {
+        if (pending.scope.provider !== normalized.provider) continue;
+        // A broad refresh can replace narrower refreshes. A standalone
+        // clear must keep its original scope, reason and replay check.
+        if (pendingKey !== broadKey && pending.clear && !pending.refresh) continue;
+        clear ||= pending.clear;
+        pendingLimitInvalidations.delete(pendingKey);
       }
     }
     pendingLimitInvalidations.set(key, { scope: normalized, reason, clear, refresh, shouldReplay: options.shouldReplay });

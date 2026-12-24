@@ -720,6 +720,57 @@ test('switch waits for its target renewal without blocking the credential commit
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed-before-switch');
 });
 
+// A replacement runtime inherits the last snapshot. Force its first refresh
+// offline so a fresh quota cannot hide a lost or over-broad clear.
+for (const oauthAction of ['remove', 'disable']) {
+  for (const cliAction of ['switch', 'add', 'remove', 'remove shared']) {
+    test(`runtime replacement: OAuth ${oauthAction} and CLI ${cliAction} preserve unrelated quota`, async t => {
+      const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+      const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
+      const { createAntigravityAccountService } = require('../../src/electron/providers/antigravity/accountService');
+      const provider = 'antigravity';
+      const shared = cliAction === 'remove shared';
+      const a = 'a@example.test';
+      const b = 'b@example.test';
+      const { invoke, activate, limitInvalidations } = cliIpc({
+        addAccount: async () => ({ ok: true }),
+        remove: async () => ({ ok: true, removedAccountKey: accountKey(b) }),
+        isRetired: async key => key === accountKey(b)
+      });
+      let linked = [{ id: 'linked', accountEmail: shared ? b : 'linked@example.test' }];
+      const oauth = createAntigravityAccountService({
+        slotPersistence: { accounts: () => linked, commit: async rows => { linked = rows; } },
+        pushSettingsToRenderer() {}, sendAntigravityAccountsPush() {},
+        queueLimitInvalidation: limitInvalidations.queueLimitInvalidation
+      });
+
+      // Removing the CLI copy first exposes the linked copy on a shared row.
+      if (shared) await invoke('removeCliAccount', 'saved-b');
+      const result = oauthAction === 'remove' ? await oauth.removeAntigravityManagedAccount('linked')
+        : await oauth.setAntigravityManagedAccountEnabled('linked', false);
+      assert.ok(result.ok);
+      if (cliAction === 'switch') await limitInvalidations.queueLimitInvalidation({ provider }, 'system-account-switch');
+      if (cliAction === 'add') await invoke('addCliAccount');
+      if (cliAction === 'remove') await invoke('removeCliAccount', 'saved-b');
+
+      const previousLimits = { providers: [a, b].map((accountEmail, i) => ({
+        provider, source: 'cli', status: 'ok', accountEmail, accountKey: accountKey(accountEmail),
+        windows: [{ kind: 'weekly', label: 'Gemini', usedPercent: i ? 20 : 70 }]
+      })) };
+      const runtime = createLimitsRuntime({ limitProviders: [provider], antigravityQuotaSource: 'cli', previousLimits }, {
+        autoStart: false, autoRetry: false, antigravityCliQuota: async () => null
+      });
+      t.after(() => runtime.stop());
+      assert.deepEqual(runtime.getSnapshot().providers.map(row => row.windows[0].remainingPercent).sort(), [30, 80]);
+      await activate({ clearLimits: runtime.clear, refreshLimits: runtime.refresh });
+      const rows = runtime.getSnapshot().providers.map(row => [row.accountEmail, row.status, row.windows[0]?.remainingPercent]).sort();
+      const expected = [[a, 'unavailable', 30]];
+      if (cliAction === 'switch' || cliAction === 'add') expected.push([b, 'unavailable', 80]);
+      assert.deepEqual(rows, expected);
+    });
+  }
+}
+
 test('runtime replacement rechecks saved and external logins before retiring CLI quota', async t => {
   const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
   const { service, add, tokenFile } = quotaFixture(t);

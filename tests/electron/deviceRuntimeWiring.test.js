@@ -6,6 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
+  createLimitInvalidationQueue,
   drainPendingUsageClientRefreshes,
   runLimitInvalidation,
   runManualDeviceRefresh,
@@ -341,7 +342,6 @@ test('Claude credential changes still clear readings when fallback also changes'
 });
 
 test('a pending Claude fallback refresh cannot discard an earlier credential clear', () => {
-  const { createLimitInvalidationQueue } = require('../../src/electron/deviceRuntimeCoordinator');
   for (const priorScope of [{ provider: 'claude' }, { provider: 'claude', accountKey: 'old-account' }]) {
     const queue = createLimitInvalidationQueue(() => null);
     queue.rememberPendingLimitInvalidation(priorScope, 'credential-change', { clear: true });
@@ -352,6 +352,28 @@ test('a pending Claude fallback refresh cannot discard an earlier credential cle
       refreshLimits: scope => events.push(['refresh', scope])
     });
     assert.deepEqual(events, [['clear', { provider: 'claude' }], ['refresh', { provider: 'claude' }]]);
+  }
+});
+
+test('a replay check can veto one source without suppressing a clear for the same account on another source', async () => {
+  for (const order of [['cli', 'oauth'], ['oauth', 'cli']]) {
+    const cleared = [];
+    const refreshed = [];
+    const runtime = {
+      clearLimits: scope => cleared.push(scope),
+      refreshLimits: scope => refreshed.push(scope)
+    };
+    const queue = createLimitInvalidationQueue(() => runtime);
+    const account = { provider: 'example', accountKey: 'shared' };
+    for (const source of order) {
+      queue.rememberPendingLimitInvalidation({ ...account, source }, 'account-removed', {
+        clear: true, refresh: false, shouldReplay: async () => source === 'oauth'
+      });
+    }
+    queue.rememberPendingLimitInvalidation({ provider: 'example' }, 'credential-change');
+    await queue.drainPendingLimitInvalidations(runtime);
+    assert.deepEqual(cleared, [{ ...account, source: 'oauth' }]);
+    assert.deepEqual(refreshed, [{ provider: 'example' }]);
   }
 });
 
