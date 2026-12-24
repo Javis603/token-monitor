@@ -337,3 +337,104 @@ test('remembered view renders untimed weekly-blocked session as unverified-ready
   assert.equal(sessionNode.querySelector('.limit-detail-tooltip')?.text, 'Last seen 0% left before reset');
   assert.equal(weeklyNode.classList.contains('is-unverified-reset'), true);
 });
+
+test('remembered age and Home unverified-reset text localize cleanly across non-English locales', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const tZh = (key, params) => translate('zh-CN', key, params);
+  const nowMs = Date.parse('2026-12-24T05:00:00.000Z');
+  const twoHoursAgo = new Date(nowMs - 2 * 3_600_000).toISOString();
+  const justNow = new Date(nowMs - 10_000).toISOString();
+
+  // formatRememberedAge returns localized relative age strings, never English "ago" / "just now".
+  assert.equal(
+    limitPresentationApi.formatRememberedAge({ rememberedAt: twoHoursAgo }, tZh, { nowMs }),
+    '2 小时前'
+  );
+  assert.equal(
+    limitPresentationApi.formatRememberedAge({ rememberedAt: justNow }, tZh, { nowMs }),
+    '刚刚'
+  );
+
+  // windowsView uses localized age inside limits.remembered.lastSeen.
+  const dom = createDom();
+  const view = createLimitWindowsView({
+    document: dom.document,
+    t: tZh,
+    settings: () => ({ showLimitUsed: false, showLimitSource: false }),
+    currentLocale: () => 'zh-CN',
+    presentation: limitPresentationApi,
+    provenanceContext: () => ({ syncActive: false, localDeviceId: 'dev-1', devices: [] }),
+    motion: limitResetMotion,
+    tooltip: { hasOpened: () => false, markOpened() {}, release() {} },
+    formatCompact: (v) => String(v),
+    compactTokenThreshold: () => 1000,
+    formatMoney: balanceDisplay.formatMoney,
+    formatCompactMoney: balanceDisplay.formatCompactMoney,
+    formatPercent: (v) => Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '--',
+    formatDuration: limitPresentationApi.limitDurationText,
+    formatLimitBoundary: limitPresentationApi.limitBoundaryText,
+    limitFillPercent: limitDisplayMode.limitFillPercent,
+    limitModeSuffix: limitDisplayMode.limitModeSuffix,
+    optionalFiniteNumber: (value) => (value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null)),
+    colorWithAlpha: (color, alpha) => `rgba(0,0,0,${alpha})${color}`,
+    applyBarScale: (fill, scale) => fill.style.setProperty('--bar-scale', String(scale)),
+    creditsAmount: balanceDisplay.creditsAmount,
+    creditsCurrency: balanceDisplay.creditsCurrency,
+    creditsMeterPercent: balanceDisplay.creditsMeterPercent,
+    isCreditsWindow: balanceDisplay.isCreditsWindow,
+    spendWindow: balanceDisplay.spendWindow,
+    limitWindowLabel: limitWindowLabels.limitWindowLabel,
+    limitWindowText: limitWindowTextApi.limitWindowText,
+    mimoAccountGroups: limitWindowLabels.mimoAccountGroups,
+    mimoProductLabel: limitWindowLabels.mimoProductLabel,
+    accountIdentity: accountIdentityApi,
+    accountControl: createCodexAccountControl({ document: dom.document, translate: tZh }),
+    codexAccounts: { matchesActive: () => false, switchTarget: () => null, canSwitchSystemAccount: () => false },
+    hasMark: () => true,
+    formatAgo: (ms) => `${Math.round(ms / 60000)}m ago`,
+    openExternal: () => {},
+    subscriptionApi,
+    subscriptionText,
+    currencyApi,
+    formatCost: (v) => `$${Number(v).toFixed(2)}`,
+    subscriptions: () => [],
+    subscriptionAccounts: () => [],
+    monthClientCosts: () => ({})
+  });
+  const meta = view.limitProviderMeta({
+    provider: 'antigravity',
+    status: 'ok',
+    rememberedLocal: true,
+    rememberedAt: new Date(Date.now() - 2 * 3_600_000).toISOString()
+  });
+  assert.equal(meta, '上次查看于 2 小时前');
+  assert.doesNotMatch(meta, /ago|just now/);
+
+  // Both Home reset label call sites in app.js pass translated unverifiedResetText.
+  const appSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const fnStart = appSource.indexOf('function homeLimitResetText(');
+  const fnEnd = appSource.indexOf('\nfunction renderHomeLimitModule()', fnStart);
+  const fnSource = appSource.slice(fnStart, fnEnd);
+  const ctx = {
+    formatLimitBoundary: limitPresentationApi.limitBoundaryText,
+    limitProviderPresentationApi: limitPresentationApi,
+    t: tZh
+  };
+  vm.runInNewContext(`${fnSource}\nthis.homeLimitResetText = homeLimitResetText;`, ctx);
+  const expected = tZh('limits.remembered.resetPassedReady');
+  assert.deepEqual({ ...ctx.homeLimitResetText({ unverifiedReset: true, resetsAt: null }, nowMs) }, {
+    text: expected,
+    full: expected
+  });
+  assert.deepEqual({ ...ctx.homeLimitResetText({ unverifiedReset: true, resetsAt: '2026-12-24T00:00:00.000Z' }, nowMs) }, {
+    text: expected,
+    full: expected
+  });
+
+  const classicStart = appSource.indexOf('function renderClassicHomeLimits(');
+  const classicEnd = appSource.indexOf('\nfunction homeNearBlackColor(', classicStart);
+  const classicSource = appSource.slice(classicStart, classicEnd);
+  assert.match(classicSource, /formatLimitBoundary\(window,\s*\{\s*unverifiedResetText:\s*t\('limits\.remembered\.resetPassedReady'\)\s*\}\)/);
+});

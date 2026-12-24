@@ -125,6 +125,12 @@ test('Antigravity account copy is complete in every locale', () => {
     ]) {
       assert.ok(String(MESSAGES[locale][key] || '').trim(), `${locale} missing ${key}`);
     }
+    const desc = String(MESSAGES[locale]['settings.limits.antigravityRememberSignedOutDesc'] || '');
+    assert.ok(
+      desc.includes(MESSAGES[locale]['settings.limits.antigravityQuotaSource.cli'])
+      && desc.includes(MESSAGES[locale]['settings.limits.antigravityQuotaSource.auto']),
+      `${locale} description must name CLI and Auto modes: ${desc}`
+    );
   }
 });
 
@@ -243,6 +249,10 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
     descKey: 'settings.limits.antigravityRememberSignedOutDesc',
     defaultValue: false
   }]);
+  assert.equal(context.LIMIT_PROVIDER_SETTINGS.antigravity[0].isAvailable?.({}), true);
+  assert.equal(context.LIMIT_PROVIDER_SETTINGS.antigravity[0].isAvailable?.({ antigravityQuotaSource: 'cli' }), true);
+  assert.equal(context.LIMIT_PROVIDER_SETTINGS.antigravity[0].isAvailable?.({ antigravityQuotaSource: 'auto' }), true);
+  assert.equal(context.LIMIT_PROVIDER_SETTINGS.antigravity[0].isAvailable?.({ antigravityQuotaSource: 'oauth' }), false);
 
   // Initial unset card defaults to CLI only inside the Connection card with no duplicate description.
   renderCurrent();

@@ -7406,10 +7406,10 @@ function homeLimitWindowLabel(window, providerId = '', visibleWindows = []) {
 // 23d 1h") remains the accessible name and the Limits page keeps the wording.
 // A provider's own description has no time to count down, so it stays as is.
 function homeLimitResetText(window, nowMs = Date.now()) {
-  const full = window?.resetsAt
-    ? formatLimitBoundary(window) || ''
+  const full = (window?.unverifiedReset === true || window?.resetsAt)
+    ? formatLimitBoundary(window, { unverifiedResetText: t('limits.remembered.resetPassedReady') }) || ''
     : window?.resetDescription ? t('home.reset', { value: window.resetDescription }) : '';
-  const remainingMs = full && window.resetsAt
+  const remainingMs = full && window?.unverifiedReset !== true && window.resetsAt
     ? limitProviderPresentationApi.limitResetRemainingMs(window.resetsAt, nowMs)
     : null;
   return { text: remainingMs ? limitProviderPresentationApi.limitDurationText(remainingMs) : full, full };
@@ -7688,8 +7688,8 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
         meter.setAttribute('aria-hidden', 'true');
         metric.append(meter);
       }
-      const resetLabel = window.resetsAt
-        ? formatLimitBoundary(window) || ''
+      const resetLabel = (window.unverifiedReset === true || window.resetsAt)
+        ? formatLimitBoundary(window, { unverifiedResetText: t('limits.remembered.resetPassedReady') }) || ''
         : window.resetDescription ? t('home.reset', { value: window.resetDescription }) : '';
       if (resetLabel) {
         const resetText = document.createElement('span');
@@ -14914,7 +14914,8 @@ const LIMIT_PROVIDER_SETTINGS = {
     key: 'antigravityRememberSignedOutAccounts',
     titleKey: 'settings.limits.antigravityRememberSignedOut',
     descKey: 'settings.limits.antigravityRememberSignedOutDesc',
-    defaultValue: false
+    defaultValue: false,
+    isAvailable: (settings) => (settings?.antigravityQuotaSource || 'cli') !== 'oauth'
   }]
 };
 
@@ -14943,7 +14944,8 @@ function limitProviderSettingsRenderSignature(readingDevices) {
   const settingValues = Object.values(LIMIT_PROVIDER_SETTINGS).flatMap((entries) => entries.map((setting) => [
     setting.key,
     settings[setting.key],
-    setting.requiresConfiguredKey ? Boolean(settings[setting.requiresConfiguredKey]) : true
+    setting.requiresConfiguredKey ? Boolean(settings[setting.requiresConfiguredKey]) : true,
+    setting.isAvailable ? Boolean(setting.isAvailable(settings)) : true
   ]));
   return JSON.stringify({
     locale: currentLocale(),
@@ -14991,7 +14993,8 @@ function limitProviderSettingsList(providerId, settings, reusableInputs = null) 
     const existingInput = reusableInputs?.get(inputKey);
     const input = existingInput || document.createElement('input');
     input.type = 'checkbox';
-    const available = !setting.requiresConfiguredKey || Boolean(state.settings?.[setting.requiresConfiguredKey]);
+    const available = (!setting.requiresConfiguredKey || Boolean(state.settings?.[setting.requiresConfiguredKey]))
+      && (!setting.isAvailable || Boolean(setting.isAvailable(state.settings)));
     const storedValue = state.settings?.[setting.key];
     const defaultValue = setting.defaultValue !== false;
     input.checked = available && (storedValue === undefined ? defaultValue : storedValue !== false);

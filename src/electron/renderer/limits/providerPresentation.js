@@ -353,13 +353,31 @@
   // separate warning line, which read like two different conditions.
   //
   // `tone` is what a surface decorates with; the words do not change with it.
-  function formatRelativeAge(at, nowMs) {
+  function relativeAgeParts(at, nowMs) {
     const diffMs = Math.max(0, nowMs - at);
-    if (diffMs < 45_000) return 'just now';
+    if (diffMs < 45_000) return { unit: 'now', count: 0 };
     const minutes = Math.round(diffMs / 60000);
-    if (minutes < 60) return `${minutes}m ago`;
+    if (minutes < 60) return { unit: 'minutes', count: minutes };
     const hours = Math.round(minutes / 60);
-    return hours < 24 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+    return hours < 24 ? { unit: 'hours', count: hours } : { unit: 'days', count: Math.round(hours / 24) };
+  }
+
+  function formatRelativeAge(at, nowMs) {
+    const { unit, count } = relativeAgeParts(at, nowMs);
+    if (unit === 'now') return 'just now';
+    if (unit === 'minutes') return `${count}m ago`;
+    return unit === 'hours' ? `${count}h ago` : `${count}d ago`;
+  }
+
+  function formatRememberedAge(provider, translate, options = {}) {
+    const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+    const rememberedAt = Date.parse(provider?.rememberedAt || provider?.updatedAt || '');
+    if (!Number.isFinite(rememberedAt)) return '';
+    if (typeof translate !== 'function') return formatRelativeAge(rememberedAt, nowMs);
+    const { unit, count } = relativeAgeParts(rememberedAt, nowMs);
+    if (unit === 'now') return translate('edgeDock.agoNow');
+    if (unit === 'minutes') return translate('edgeDock.agoMinutes', { count });
+    return translate(unit === 'hours' ? 'edgeDock.agoHours' : 'edgeDock.agoDays', { count });
   }
 
   function limitProviderFreshness(provider, options = {}) {
@@ -624,6 +642,7 @@
     limitProviderHomeWindow,
     limitProviderHomeWindows,
     limitProviderFreshness,
+    formatRememberedAge,
     limitProviderDisplayLabel,
     limitProviderPlanDisplayLabel,
     limitProviderPlanValue,

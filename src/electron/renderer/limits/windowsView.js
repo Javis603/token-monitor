@@ -889,8 +889,11 @@
     // stale on one surface and merely old on the other.
     const freshness = presentationApi.limitProviderFreshness(provider);
     if (provider?.rememberedLocal === true) {
-      const parts = [freshness.age
-        ? t('limits.remembered.lastSeen', { age: freshness.age })
+      const age = presentationApi.formatRememberedAge
+        ? presentationApi.formatRememberedAge(provider, t)
+        : freshness.age;
+      const parts = [age
+        ? t('limits.remembered.lastSeen', { age })
         : t('limits.remembered.signedOutBadge')];
       if (settings()?.showLimitSource) {
         const sourceLabel = presentationApi.limitProviderSourceLabel(provider) || LIMIT_SOURCE_LABELS[provider.source];

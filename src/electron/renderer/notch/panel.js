@@ -907,13 +907,19 @@
       // Stale rather than passing for a fresh one.
       const freshness = record ? limitPresentation.limitProviderFreshness(record, { nowMs }) : null;
       if (freshness?.tone === 'stale') column.dataset.tone = 'stale';
+      const rememberedText = freshness?.tone === 'cached'
+        ? (() => {
+            const age = limitPresentation.formatRememberedAge?.(record, t, { nowMs });
+            return age ? t('limits.remembered.lastSeen', { age }) : t('limits.remembered.signedOutBadge');
+          })()
+        : '';
       if (records.length > 1) {
         // The Limits view's own word: its freshness line is English on every
         // locale, and the translated status tag belongs to Settings.
         if (freshness?.tone === 'stale') sub.append(text('notch-limit-stale', 'Stale', freshness.text));
-        else if (freshness?.tone === 'cached') sub.append(text('notch-limit-stale', t('limits.remembered.signedOutBadge'), freshness.text));
+        else if (freshness?.tone === 'cached') sub.append(text('notch-limit-stale', t('limits.remembered.signedOutBadge'), rememberedText));
       } else if (freshness) {
-        sub.append(text('notch-limit-updated', freshness.text));
+        sub.append(text('notch-limit-updated', freshness.tone === 'cached' ? rememberedText : freshness.text));
       }
       column.append(head, sub);
       // The column fits up to four windows, drawing them tighter as there are
