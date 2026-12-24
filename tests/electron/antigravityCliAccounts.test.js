@@ -33,7 +33,7 @@ function fixture(t, options = {}) {
       if (!credential) throw credentialError('cliNoLogin');
       return credential;
     }),
-    onSwitched: () => { refreshes++; } });
+    onSwitching: options.onSwitching, onSwitched: () => { refreshes++; } });
   return { tokenFile, credentialStore, storage, service: restart(), restart, refreshes: () => refreshes };
 }
 
@@ -358,7 +358,7 @@ test('agy cancellation removes the temporary home before the child closes', asyn
 });
 
 function quotaFixture(t, onUsage = () => {}, options = {}) {
-  const { service, tokenFile, restart, storage } = fixture(t, options);
+  const { service, tokenFile, restart, storage, credentialStore, refreshes } = fixture(t, options);
   const home = path.resolve(tokenFile, '../../..');
   fs.writeFileSync(path.join(home, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
   const homes = new Set();
@@ -394,7 +394,7 @@ function quotaFixture(t, onUsage = () => {}, options = {}) {
     writePrivateJsonAtomic(tokenFile, login(email));
     return (await service.addAccount()).activeId;
   };
-  return { service, tokenFile, homes, deps, add, restart, storage };
+  return { service, tokenFile, homes, deps, add, restart, storage, credentialStore, refreshes };
 }
 
 test('CLI only reads the live account once, isolates saved profiles and retains renewed logins', async t => {
@@ -780,21 +780,108 @@ test('Linux replacement checks the physical collection and hands the checked pat
   assert.deepEqual(writes, ['/login']);
 });
 
-test('switch waits for a Settings login check and saves the departing login after renewal', async t => {
+test('Auto keeps live CLI quota when saving the departing login prevents a switch', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { service, tokenFile, deps, add, credentialStore, refreshes } = quotaFixture(t, undefined, {
+    onSwitching: () => runtime.clear({ provider: 'antigravity', source: 'cli' }, 'system-account-switch')
+  });
+  const b = await add('b@example.test');
+  const a = login('a@example.test');
+  writePrivateJsonAtomic(tokenFile, a);
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'auto' },
+    { ...deps, autoStart: false, autoRetry: false, antigravityCliQuota: service.readQuota });
+  t.after(() => runtime.stop());
+  await runtime.refresh({ provider: 'antigravity' }, 'manual');
+  const before = runtime.getSnapshot().providers;
+  assert.equal(before[0].accountEmail, a.id_token_email);
+  assert.ok(before[0].windows.length);
+  t.mock.method(credentialStore, 'writeDocument', () => { throw new Error('read only'); });
+  assert.deepEqual(await service.switchTo(b), { ok: false, errorCode: 'credentialStorageUnavailable' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), a);
+  assert.deepEqual(runtime.getSnapshot().providers, before);
+  assert.equal(refreshes(), 0);
+});
+
+for (const phase of ['initial read', 'recheck after a live probe']) {
+  test(`cancelling a re-login does not wait for the keyring ${phase}`, async t => {
+    const a = 'a@example.test';
+    const status = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    let reads = 0;
+    const { service, credentialStore } = fixture(t, {
+      env: {}, platform: 'darwin',
+      keyring: {
+        read() {
+          if (++reads === 1 && phase !== 'initial read') return JSON.stringify(login(a));
+          started.resolve();
+          return pending.promise;
+        },
+        write: () => assert.fail('unexpected write')
+      },
+      readEmail: () => status.promise,
+      login: async () => parseCliCredential(JSON.stringify(login(a, 'browser')))
+    });
+    const checking = phase !== 'initial read' && service.state();
+    const adding = service.addAccount();
+    await new Promise(resolve => setImmediate(resolve));
+    status.resolve(a);
+    await checking;
+    await started.promise;
+    service.cancelLogin();
+    const result = await Promise.race([adding, new Promise(resolve => setImmediate(resolve))]);
+    pending.reject(credentialError('cliStoreUnavailable'));
+    await adding;
+    assert.deepEqual(result, { ok: false, errorCode: 'cancelled' });
+    assert.equal(fs.existsSync(credentialStore.filePath), false);
+  });
+}
+
+test('switch stops the live usage command and waits for exit before clearing quota', async t => {
+  const started = Promise.withResolvers();
+  let killed = false;
+  let cleared = false;
+  const { service, tokenFile, deps, add } = quotaFixture(t, undefined, {
+    onSwitching: () => { cleared = true; }
+  });
+  const b = await add('b@example.test');
+  const a = login('a@example.test');
+  writePrivateJsonAtomic(tokenFile, a);
+  const execFile = deps.execFile;
+  deps.execFile = (command, args, options, callback) => {
+    if (args[0] !== 'usage') return execFile(command, args, options, callback);
+    started.resolve(() => callback(new Error('killed')));
+    return { kill: () => { killed = true; } };
+  };
+  const quota = assert.rejects(service.readQuota({ ...deps, signal: new AbortController().signal }), { name: 'AbortError' });
+  const exit = await started.promise;
+  const switching = service.switchTo(b);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(killed, true);
+  assert.equal(cleared, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), a);
+  exit();
+  await quota;
+  assert.ok((await switching).ok);
+  assert.equal(cleared, true);
+});
+
+test('switch cancels a Settings login check and saves the departing login after it exits', async t => {
   const started = Promise.withResolvers();
   const status = Promise.withResolvers();
   const a = 'a@example.test';
   const b = 'b@example.test';
   const { service, tokenFile } = fixture(t, {
-    readEmail: () => { started.resolve(); return status.promise; },
+    readEmail: signal => { started.resolve(signal); return status.promise; },
     login: async () => parseCliCredential(JSON.stringify(login(b)))
   });
   writePrivateJsonAtomic(tokenFile, login(a));
   const reading = service.state();
-  await started.promise;
+  const signal = await started.promise;
   const saved = await service.addAccount();
   const switching = service.switchTo(saved.accounts[0].id);
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(signal?.aborted, true);
   // The status process started before the first saved account. It can
   // renew A even after the quota runtime has cancelled its own probes.
   const renewed = login(a, 'renewed-during-status');

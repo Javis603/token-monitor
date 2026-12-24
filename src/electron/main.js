@@ -672,7 +672,7 @@ function antigravityCliAccountService() {
       cliHomePrefix,
       env: await resolveLimitsCliEnv(process.env, signal)
     }),
-    readEmail: () => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv }),
+    readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal }),
     onSwitching: () => {
       if (!readsCli()) return;
       deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', source: 'cli' }, 'system-account-switch');

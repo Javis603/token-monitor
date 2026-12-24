@@ -23,11 +23,11 @@ function accountId(email) {
 
 /** @typedef {Pick<typeof import('electron').safeStorage, 'encryptString' | 'decryptString' | 'isEncryptionAvailable' | 'getSelectedStorageBackend'>} SecretStorage */
 
-/** @param {{storage: SecretStorage, cliHomePrefix?: string, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: () => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
+/** @param {{storage: SecretStorage, cliHomePrefix?: string, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: (signal: AbortSignal) => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
 function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
   let lane = Promise.resolve();
-  /** @type {Set<Promise<unknown>>} */
-  const liveProbes = new Set();
+  /** @type {Map<AbortController, Promise<unknown>>} */
+  const liveProbes = new Map();
   /** @type {Map<string, Promise<unknown>>} */
   const probing = new Map();
   /** @type {AbortController | undefined} */
@@ -107,14 +107,22 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
   // Even read-only agy commands can renew the live credential. Register
   // only commands that have passed the mutation lane to avoid waiting on
   // commands queued behind the very sign-in that is draining them.
-  /** @template T @param {() => Promise<T>} read */
+  /** @template T @param {(signal: AbortSignal) => Promise<T>} read */
   function probeLive(read) {
     return lane.then(async () => {
-      const pending = read();
-      liveProbes.add(pending);
+      const controller = new AbortController();
+      const pending = read(controller.signal);
+      liveProbes.set(controller, pending);
       try { return await pending; }
-      finally { liveProbes.delete(pending); }
+      finally { liveProbes.delete(controller); }
     });
+  }
+
+  /** @param {QuotaDeps} deps */
+  function probeLiveQuota(deps) {
+    return probeLive(signal => readAntigravityCliQuota({
+      ...deps, signal: deps.signal ? AbortSignal.any([deps.signal, signal]) : signal
+    }));
   }
 
   // The mutation lane prevents new commands from starting. A running
@@ -126,8 +134,7 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
    * @param {AbortSignal} [signal]
    */
   async function recheckAfterProbes(live, running, signal) {
-    const settled = Promise.allSettled(running);
-    await (signal ? Promise.race([settled, aborted(signal, live)]) : settled);
+    await Promise.allSettled(running);
     signal?.throwIfAborted();
     const latest = await loginStore.read();
     const current = parseCliCredential(live.contents);
@@ -222,7 +229,7 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
     // The CLI may still read a fallback file while the native store is locked.
     // Only a successful store read can confirm an actual logout.
     const uncertain = !live || (live.contents !== null && !current);
-    const fallback = uncertain ? await probeLive(() => readAntigravityCliQuota(resolved)).catch(() => null) : null;
+    const fallback = uncertain ? await probeLiveQuota(resolved).catch(() => null) : null;
     const email = current?.email ?? (fallback && 'accountEmail' in fallback ? fallback.accountEmail : null);
     // An anonymous fallback may already have used any saved login. Avoid
     // probing (and potentially renewing) that credential a second time.
@@ -240,7 +247,7 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
       readings.push(...await Promise.all(profiles.slice(i, i + CLI_BATCH_SIZE).map(async account => {
         try {
           const reading = account === current
-            ? await probeLive(() => readAntigravityCliQuota(resolved))
+            ? await probeLiveQuota(resolved)
             : await trackProbe(account, resolved);
           if (reading && 'accountEmail' in reading && reading.accountEmail === account.email) return reading;
           // Only live usage may fall back to an anonymous device reading.
@@ -283,12 +290,12 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
         let accounts;
         try { accounts = readAccounts(); }
         catch {
-          const live = await probeLive(() => readAntigravityCliQuota(deps));
+          const live = await probeLiveQuota(deps);
           return live ? { partialReadings: [live] } : null;
         }
         if (accounts.length) return readProfiles(deps, accounts);
       }
-      return probeLive(() => readAntigravityCliQuota(deps));
+      return probeLiveQuota(deps);
     },
     // The renderer discards observations superseded by a mutation.
     state: async (savedOnly = false) => {
@@ -314,11 +321,14 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
           const checkCancelled = () => {
             if (controller.signal.aborted) throw credentialError('cancelled');
           };
-          const running = [...liveProbes];
-          let live = await loginStore.read().finally(checkCancelled);
+          const running = [...liveProbes.values()];
+          // Native keyring reads cannot be interrupted. Only race the read-only
+          // work so a late result can never resume a cancelled write.
+          const cancelled = aborted(controller.signal, controller).then(() => { throw credentialError('cancelled'); });
+          let live = await Promise.race([loginStore.read(), cancelled]).finally(checkCancelled);
           const current = parseCliCredential(live.contents);
           if (current?.email === credential.email && running.length) {
-            live = await recheckAfterProbes(live, running, controller.signal).finally(checkCancelled);
+            live = await Promise.race([recheckAfterProbes(live, running, controller.signal), cancelled]).finally(checkCancelled);
           }
           const accounts = readAccounts();
           // Signing in again renews the active login too. Otherwise the next
@@ -354,19 +364,22 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
         const accounts = readAccounts();
         const selected = accounts.find(account => accountId(account.email) === id);
         if (!selected) throw credentialError('cliAccountMissing');
-        const running = [...liveProbes];
+        const running = [...liveProbes.values()];
         const initial = await loginStore.read();
         const current = parseCliCredential(initial.contents);
         if (initial.contents !== null && !current) throw credentialError('cliNoLogin');
         if (current && current.email === selected.email) return stateFor(accounts, current);
+        // Stop live commands now, but keep the cached quota until the
+        // departing login has been saved and replacement can actually start.
+        for (const controller of liveProbes.keys()) controller.abort();
+        const live = running.length ? await recheckAfterProbes(initial, running) : initial;
+        const departing = live === initial ? current : parseCliCredential(live.contents);
+        // Preserve an isolated renewal while the departing login is still its seed.
+        if (departing && accounts.find(item => item.email === departing.email)?.renewalSeed !== hashKey(departing.contents)) {
+          save(accounts, departing);
+        }
         try {
           onSwitching?.();
-          const live = running.length ? await recheckAfterProbes(initial, running) : initial;
-          const departing = live === initial ? current : parseCliCredential(live.contents);
-          // Preserve an isolated renewal while the departing login is still its seed.
-          if (departing && accounts.find(item => item.email === departing.email)?.renewalSeed !== hashKey(departing.contents)) {
-            save(accounts, departing);
-          }
           await loginStore.replace(live, selected.contents);
           const verified = await loginStore.read();
           if (verified.backend !== live.backend || verified.collection !== live.collection) throw credentialError('cliLoginChanged');
