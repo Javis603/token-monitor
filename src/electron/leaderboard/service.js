@@ -144,11 +144,14 @@ function createLeaderboardService(options) {
   async function devices() {
     const localId = options.localDeviceId();
     const rows = await options.loadDevices();
+    // The service refuses a whole upload over one day that has not begun anywhere on
+    // Earth, which a device with a wrong clock can sync.
+    const latest = new Date(now() + 14 * 60 * 60_000).toISOString().slice(0, 10);
     return rows.filter(row => row.historyAvailable).map(row => {
       const local = row.deviceId === localId;
       // The key belongs to the id this computer signed in with, even if it is renamed.
       const source = local && member ? member.source : deviceSource(row.deviceId);
-      return { source, local, name: row.displayName || row.deviceId, days: row.history?.daily || [], period: row.periods?.allTime };
+      return { source, local, name: row.displayName || row.deviceId, days: (row.history?.daily || []).filter(day => day.date <= latest), period: row.periods?.allTime };
     });
   }
 
@@ -423,6 +426,12 @@ function createLeaderboardService(options) {
         await call('/v1/me', { method: 'DELETE' });
       } catch (cause) {
         if (/** @type {any} */ (cause).status !== 401) throw cause;
+        // The key stopped working, so nothing was deleted. Signing in again makes that possible.
+        session += 1;
+        forget();
+        error = 'signed_out';
+        onChange();
+        return status();
       }
       session += 1;
       forget();

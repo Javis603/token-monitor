@@ -17,7 +17,8 @@ const deviceHistory = (deviceId, ...daily) => ({ deviceId, displayName: `${devic
 
 // The App's service talking to the real leaderboard code, with a scripted browser.
 async function createApp(t, { devices, browser, prices = {} } = {}) {
-  const server = await createService(t);
+  // Noon on this computer, so 23 December is today in every time zone.
+  const server = await createService(t, { now: new Date(2026, 11, 23, 12).toISOString() });
   const store = { key: '', state: null, devices, requests: [], reads: [], lookups: [] };
   const timers = new Map();
   let nextTimer = 1;
@@ -328,16 +329,36 @@ test('leaving deletes the account, and a failed request keeps the App signed in'
   assert.deepEqual([store.key, store.state, await board()], ['', null, []]);
 });
 
+test('leaving with a key that stopped working does not claim the data is gone', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 100))] });
+  await app.join();
+  await runTimer();
+  const { cookie } = await server.signIn('/account', { id: 1, login: 'ann', name: 'Ann' });
+  await server.call('POST', '/account/sign-out', { headers: { cookie, origin: ORIGIN } });
+  const status = await app.leave();
+  assert.deepEqual([status.phase, status.error, store.key], ['signed_out', 'signed_out', '']);
+  assert.equal((await board()).length, 1);
+});
+
+test('a device whose clock is ahead does not stop the other days', async (t) => {
+  const { app, runTimer, board } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 20), historyDay('2031-01-01', 3))
+  ] });
+  await app.join();
+  await runTimer();
+  assert.deepEqual([app.status().error, (await board())[0].tokens], ['', 120]);
+});
+
 test('sign-in ignores callbacks with another state and can be cancelled', async (t) => {
   const answers = [];
   const { app, store } = await createApp(t, { devices: [], browser: async (url, state) => {
     const { searchParams } = new URL(url);
     state.port = searchParams.get('port');
-    answers.push((await get(`http://127.0.0.1:${state.port}/callback?code=stolen&state=guess`)).status);
+    for (const path of ['//', '/callback?code=stolen&state=guess']) answers.push((await get(`http://127.0.0.1:${state.port}${path}`)).status);
     app.cancelJoin();
   } });
   const status = await app.join();
-  assert.deepEqual([answers, status.phase, status.error, store.key], [[404], 'out', '', '']);
+  assert.deepEqual([answers, status.phase, status.error, store.key], [[404, 404], 'out', '', '']);
   await assert.rejects(get(`http://127.0.0.1:${store.port}/callback`), 'the port is closed again');
 });
 

@@ -36,10 +36,11 @@ async function signIn({ url, source, fetch: request, openExternal, language, sig
     /** @type {Promise<{ code: string, answer: http.ServerResponse }>} */
     const received = new Promise((resolve, reject) => {
       server.on('request', (incoming, response) => {
-        const target = new URL(incoming.url || '/', 'http://127.0.0.1');
-        const code = target.searchParams.get('code');
-        const accepted = incoming.method === 'GET' && target.pathname === '/callback'
-          && target.searchParams.get('state') === state && Boolean(code);
+        // Not new URL(): it throws on some paths, and any page can send this port a request.
+        const [path, query] = String(incoming.url).split('?');
+        const answers = new URLSearchParams(query);
+        const code = answers.get('code');
+        const accepted = incoming.method === 'GET' && path === '/callback' && answers.get('state') === state && Boolean(code);
         if (accepted) resolve({ code: /** @type {string} */ (code), answer: response });
         else response.writeHead(404, { connection: 'close' }).end();
       });

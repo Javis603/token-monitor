@@ -85,7 +85,7 @@ function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExtern
     board: (query) => service?.board(query || {}),
     person: (login) => service?.person(String(login)),
     avatar: (id) => avatar(request, id),
-    openProfile: (login) => (/^[a-z\d-]{1,39}$/i.test(login) ? openExternal(`https://github.com/${login}`) : undefined),
+    openProfile: (login) => (/^[\w-]{1,50}$/.test(login) ? openExternal(`https://github.com/${login}`) : undefined),
     join: async (choice) => { await service?.join(choice); return currentStatus(); },
     cancelJoin: () => service?.cancelJoin(),
     setDeviceIncluded: (source, included) => { service?.setDeviceIncluded(String(source), included === true); return currentStatus(); },
