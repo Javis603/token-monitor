@@ -354,6 +354,7 @@ function setupSearch() {
   const found = box.querySelector("div");
   let timer;
   let asked = 0;
+  let shown = "";
   const close = () => { asked += 1; found.hidden = true; };
   const run = async () => {
     const query = input.value.trim();
@@ -361,12 +362,17 @@ function setupSearch() {
     const own = asked += 1;
     const rows = await get(`/v1/search?q=${encodeURIComponent(query)}`).then(answer => answer.rows, () => null);
     if (own !== asked || query !== input.value.trim()) return;
+    shown = query;
     found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.login }), "data-person": row.login }, avatar(row, 26), h("b", {}, nameOf(row)), h("small", {}, `@${row.login}`)))
       : [h("p", {}, rows ? say("noMatch") : app("leaderboard.errorUnavailable"))]));
     found.hidden = false;
   };
   input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 200); });
-  input.addEventListener("focus", () => { if (input.value.trim()) found.hidden = false; });
+  input.addEventListener("focus", () => {
+    const query = input.value.trim();
+    if (query && query === shown) found.hidden = false;
+    else if (query) void run();
+  });
   box.addEventListener("keydown", event => {
     const links = [...found.querySelectorAll("a")];
     const at = links.indexOf(document.activeElement);
