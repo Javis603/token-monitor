@@ -841,7 +841,7 @@ test('the mark reaches past the name as far above as below', () => {
     const below = mark.y + mark.actualBoundingBoxDescent - name.y;
     const above = name.y - name.actualBoundingBoxAscent - (mark.y - mark.actualBoundingBoxAscent);
     near(above, below);
-    near((above + below) / name.actualBoundingBoxAscent, 0.25);
+    near((above + below) / name.actualBoundingBoxAscent, 0.2);
     near(toLeft ? name.x + name.width : mark.x - mark.actualBoundingBoxLeft, 1000);
   }
 });

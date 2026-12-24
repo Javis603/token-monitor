@@ -16,7 +16,7 @@
   const BRAND = 'Token Monitor';
   const MARK = 'Σ';
   // Its height, in capitals of the name.
-  const MARK_RISE = 1.25;
+  const MARK_RISE = 1.2;
   const FINISH = {
     dark: { ground: '#0e1013', ink: [0.93, 0.95, 0.98], accent: [0.45, 0.74, 0.96], quiet: 0.62, line: 0.16 },
     light: { ground: '#f7f7f5', ink: [0.12, 0.12, 0.11], accent: [0.12, 0.46, 0.78], quiet: 0.66, line: 0.16 }
