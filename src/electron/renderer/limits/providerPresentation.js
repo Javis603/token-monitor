@@ -212,7 +212,66 @@
   // page and the edge dock render the same meters, and a window that says
   // "Expires" on one and "Reset" on the other is describing two different
   // products.
-  function limitBoundaryText(window) {
+  function isRememberedLocalAccount(provider) {
+    return Boolean(provider?.rememberedLocal === true);
+  }
+
+  function evaluateRememberedWindow(window, allWindows = [], nowMs = Date.now()) {
+    if (!window || typeof window !== 'object') return window;
+    const resetMs = Date.parse(window.resetsAt || '');
+    if (!Number.isFinite(resetMs) || resetMs > nowMs) return window;
+    const quota = antigravityQuotaWindow(window);
+    if (normalizeId(window.kind) === 'session' && quota?.groupLabel) {
+      const weekly = (Array.isArray(allWindows) ? allWindows : []).find((candidate) => (
+        normalizeId(candidate?.kind) === 'weekly'
+        && candidate?.showMeter !== false
+        && antigravityQuotaWindow(candidate)?.groupLabel === quota.groupLabel
+        && (candidate?.usedPercent === 100 || candidate?.remainingPercent === 0)
+        && Date.parse(candidate?.resetsAt || '') > nowMs
+      ));
+      if (weekly) {
+        return {
+          ...window,
+          showMeter: true,
+          usedPercent: 100,
+          remainingPercent: 0,
+          resetsAt: weekly.resetsAt,
+          resetDescription: '',
+          unverifiedReset: false,
+          weeklyBlocked: true
+        };
+      }
+    }
+    return {
+      ...window,
+      showMeter: true,
+      lastObservedUsedPercent: window.usedPercent,
+      lastObservedRemainingPercent: window.remainingPercent,
+      usedPercent: 0,
+      remainingPercent: 100,
+      unverifiedReset: true,
+      resetPassed: true
+    };
+  }
+
+  function nextRememberedResetBoundaryMs(providers = [], nowMs = Date.now()) {
+    let earliest = null;
+    for (const provider of Array.isArray(providers) ? providers : []) {
+      if (provider?.rememberedLocal !== true) continue;
+      for (const window of Array.isArray(provider.windows) ? provider.windows : []) {
+        const resetMs = Date.parse(window?.resetsAt || '');
+        if (Number.isFinite(resetMs) && resetMs > nowMs && (earliest === null || resetMs < earliest)) {
+          earliest = resetMs;
+        }
+      }
+    }
+    return earliest;
+  }
+
+  function limitBoundaryText(window, options = {}) {
+    if (window?.unverifiedReset === true) {
+      return options.unverifiedResetText || 'Reset passed · Ready (unverified)';
+    }
     const diffMs = limitResetRemainingMs(window?.resetsAt);
     if (diffMs === null) return '';
     const mixed = window?.boundaryKind === 'mixed';
@@ -251,31 +310,37 @@
   // separate warning line, which read like two different conditions.
   //
   // `tone` is what a surface decorates with; the words do not change with it.
+  function formatRelativeAge(at, nowMs) {
+    const diffMs = Math.max(0, nowMs - at);
+    if (diffMs < 45_000) return 'just now';
+    const minutes = Math.round(diffMs / 60000);
+    if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.round(minutes / 60);
+    return hours < 24 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+  }
+
   function limitProviderFreshness(provider, options = {}) {
     const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+    if (provider?.rememberedLocal === true) {
+      const rememberedAt = Date.parse(provider?.rememberedAt || provider?.updatedAt || '');
+      if (!Number.isFinite(rememberedAt)) {
+        return { text: 'Signed out · Cached', age: '', tone: 'cached' };
+      }
+      const age = formatRelativeAge(rememberedAt, nowMs);
+      return { text: age ? `Last seen ${age}` : 'Signed out · Cached', age, tone: 'cached' };
+    }
     const at = Date.parse(provider?.updatedAt || provider?.checkedAt || '');
     if (!Number.isFinite(at)) {
       return { text: provider?.stale ? 'Stale' : 'Update unknown', age: '', tone: provider?.stale ? 'stale' : 'unknown' };
     }
-    const diffMs = Math.max(0, nowMs - at);
-    let age;
-    if (diffMs < 45_000) {
-      age = 'just now';
-    } else {
-      const minutes = Math.round(diffMs / 60000);
-      if (minutes < 60) {
-        age = `${minutes}m ago`;
-      } else {
-        const hours = Math.round(minutes / 60);
-        age = hours < 24 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
-      }
-    }
+    const age = formatRelativeAge(at, nowMs);
     return provider?.stale
       ? { text: `Stale · ${age}`, age, tone: 'stale' }
       : { text: `Updated ${age}`, age, tone: 'ok' };
   }
 
   function limitProviderStatusLabel(provider = {}) {
+    if (provider?.rememberedLocal === true) return { label: 'Signed out · Cached', tone: 'muted' };
     const status = statusId(provider);
     if (provider.stale) return { label: 'Stale', tone: 'stale' };
     const policy = policies[providerId(provider)];
@@ -505,6 +570,9 @@
     apiKeyAccountStatus,
     codexAdditionalQuotaDisplayName,
     isCodexLiveAccount,
+    isRememberedLocalAccount,
+    evaluateRememberedWindow,
+    nextRememberedResetBoundaryMs,
     limitProviderCapabilityTags,
     limitProviderCompactWindowLabel,
     limitProviderCompactWindowPeriodLabel,
