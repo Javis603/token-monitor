@@ -28,7 +28,8 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
   let lane = Promise.resolve();
   /** @type {Map<AbortController, Promise<unknown>>} */
   const liveProbes = new Map();
-  /** @type {Map<string, Promise<unknown>>} */
+  let switchVersion = 0;
+  /** @type {Map<Promise<unknown>, string>} */
   const probing = new Map();
   /** @type {AbortController | undefined} */
   let signingIn;
@@ -215,7 +216,9 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       const store = createCliCredentialStore({ home, env });
       await store.replace(await store.read(), account.contents);
       const seeded = await store.read();
-      const reading = await readAntigravityCliQuota({ ...deps, env, resolveLimitsCliEnv: undefined }, account.email);
+      // Status can rotate the grant even if the subsequent usage command fails.
+      const reading = await readAntigravityCliQuota({ ...deps, env, resolveLimitsCliEnv: undefined }, account.email).catch(() => null);
+      deps.signal?.throwIfAborted();
       const renewed = parseCliCredential((await store.read()).contents);
       if (!renewed || renewed.email !== account.email) return null;
       if (renewed.contents !== seeded.contents) {
@@ -246,13 +249,13 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
   async function trackProbe(account, deps, mayBeLive) {
     const id = accountId(account.email);
     const pending = probeSaved(account, deps, mayBeLive);
-    probing.set(id, pending);
+    probing.set(pending, id);
     try { return await pending; }
-    finally { if (probing.get(id) === pending) probing.delete(id); }
+    finally { probing.delete(pending); }
   }
 
-  /** @param {QuotaDeps} deps @param {Inventory} inventory */
-  async function readProfiles(deps, { accounts, unreadable }) {
+  /** @param {QuotaDeps} deps @param {Inventory} inventory @param {number} version */
+  async function readProfiles(deps, { accounts, unreadable }, version) {
     // The isolated copies do not depend on access to the live keyring.
     const live = await loginStore.read().catch(() => null);
     const current = parseCliCredential(live?.contents);
@@ -277,6 +280,9 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     if (fallback) readings.push(fallback);
     for (let i = 0; i < profiles.length; i += CLI_BATCH_SIZE) {
       deps.signal?.throwIfAborted();
+      // A switch may have started during decryption, environment resolution
+      // or a previous batch. Never launch probes from that old inventory.
+      if (version !== switchVersion) return null;
       readings.push(...await Promise.all(profiles.slice(i, i + CLI_BATCH_SIZE).map(async account => {
         try {
           const reading = account === current
@@ -304,6 +310,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     },
     // Probes scheduled during a credential replacement must wait for it to settle.
     readQuota: async (/** @type {QuotaDeps} */ deps, includeSaved = false) => {
+      const version = switchVersion;
       await lane;
       if (includeSaved) {
         let inventory;
@@ -314,7 +321,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
         }
         // Even an empty saved list must retire the last removed row after a
         // runtime restart. Never open the keyring before the first opt-in.
-        if (inventory.configured) return readProfiles(deps, inventory);
+        if (inventory.configured) return readProfiles(deps, inventory, version);
       }
       return probeLiveQuota(deps);
     },
@@ -388,9 +395,13 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
         removedAccountKey: email && email !== current?.email ? accountKey(email) : null };
     }),
     async switchTo(/** @type {string} */ id) {
-      // Let a target probe commit its renewal before the switch cancels
-      // quota collection. Wait outside the lane that commits the renewal.
-      await probing.get(id)?.catch(() => {});
+      // Wait outside the lane so renewals can commit. Map iteration also
+      // visits probes registered while waiting. Fence the next batch before
+      // yielding again, then read the latest credential inside the lane.
+      for (const [pending, target] of probing) {
+        if (target === id) await pending.catch(() => {});
+      }
+      switchVersion++;
       return run(async () => {
         const inventory = await readAccounts();
         const { accounts } = inventory;

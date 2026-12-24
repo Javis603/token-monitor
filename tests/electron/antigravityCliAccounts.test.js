@@ -433,6 +433,32 @@ test('CLI only reads the live account once, isolates saved profiles and retains 
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed');
 });
 
+test('a failed isolated usage command still saves the grant rotated by login status', async t => {
+  const { service, restart, deps, add, tokenFile, homes } = quotaFixture(t);
+  const b = await add('b@example.test');
+  await add('a@example.test');
+  const rotated = login('b@example.test', 'new-access');
+  rotated.token.refresh_token = 'new-grant';
+  const execFile = deps.execFile;
+  deps.execFile = (command, args, options, callback) => {
+    const home = options.env.HOME;
+    if (home !== deps.env.HOME) {
+      if (args[0] === 'login') writePrivateJsonAtomic(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), rotated);
+      if (args[0] === 'usage') {
+        queueMicrotask(() => callback(new Error('quota unavailable')));
+        return { kill() {} };
+      }
+    }
+    return execFile(command, args, options, callback);
+  };
+  const rows = await service.readQuota(deps, true);
+  assert.deepEqual(rows[1], { accountEmail: 'b@example.test', windows: [] });
+  assert.equal(homes.size, 1);
+  assert.ok([...homes].every(home => !fs.existsSync(home)));
+  assert.ok((await restart().switchTo(b)).ok);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), rotated);
+});
+
 test('a changed identity discards the isolated reading and never replaces the saved login', async t => {
   const { service, tokenFile, deps, add } = quotaFixture(t, (email, file) => {
     if (email.startsWith('b')) writePrivateJsonAtomic(file, login('a@example.test'));
@@ -959,10 +985,34 @@ test('switch cancels a Settings login check and saves the departing login after 
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
 });
 
-test('switch waits for its target renewal without blocking the credential commit', async t => {
+test('switch prevents a refresh preparing its CLI environment from launching a late target probe', async t => {
+  const { service, deps, homes, add, tokenFile } = quotaFixture(t);
+  const b = await add('b@example.test');
+  await add('a@example.test');
+  const preparing = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const quota = service.readQuota({ ...deps, resolveLimitsCliEnv: async env => {
+    preparing.resolve();
+    await resume.promise;
+    return env;
+  } }, true);
+  await preparing.promise;
+  const switching = service.switchTo(b);
+  resume.resolve();
+  await quota;
+  assert.ok((await switching).ok);
+  assert.equal(homes.size, 0);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).id_token_email, 'b@example.test');
+  const next = await service.readQuota(deps, true);
+  assert.equal(next[0].accountEmail, 'b@example.test');
+  assert.equal(homes.size, 1);
+});
+
+test('switch waits for its target renewal even when an overlapping check finishes first', async t => {
   const started = Promise.withResolvers();
+  let probes = 0;
   const { service, tokenFile, deps, add } = quotaFixture(t, (email, file, answer) => {
-    if (!email.startsWith('b')) return false;
+    if (!email.startsWith('b') || ++probes > 1) return false;
     writePrivateJsonAtomic(file, login(email, 'renewed-before-switch'));
     started.resolve(answer);
     return true;
@@ -971,6 +1021,8 @@ test('switch waits for its target renewal without blocking the credential commit
   await add('a@example.test');
   const pending = service.readQuota(deps, true);
   const finish = await started.promise;
+  await service.readQuota(deps, true);
+  assert.equal(probes, 2);
   const switched = service.switchTo(b);
   await new Promise(resolve => setImmediate(resolve));
   finish();
