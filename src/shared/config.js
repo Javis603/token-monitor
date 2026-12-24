@@ -4,7 +4,6 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { replaceFileSync } = require('./replaceFile');
 
 function projectRoot() {
   return path.resolve(__dirname, '..', '..');
@@ -60,11 +59,11 @@ function readJson(filePath, fallback = null) {
   }
 }
 
-function writeJsonAtomic(filePath, value, space = 2) {
+function writeJsonAtomic(filePath, value, space = 2, rename = fs.renameSync) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.tmp`;
   fs.writeFileSync(tempPath, `${JSON.stringify(value, null, space)}\n`, 'utf8');
-  replaceFileSync(tempPath, filePath);
+  rename(tempPath, filePath);
 }
 
 function loadDotEnv() {

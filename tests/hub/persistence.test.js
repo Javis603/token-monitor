@@ -81,6 +81,62 @@ test('default persistence stays synchronous and uses compact JSON', (t) => {
   assert.equal(fs.existsSync(`${dataFile}.tmp`), false);
 });
 
+test('Windows Hub JSON startup cleanup retries a transient replacement error', { skip: process.platform !== 'win32' }, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-startup-persistence-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dataFile = path.join(dir, 'devices.json');
+  const before = { version: 1, devices: {}, syncTitlePolicies: { offline: { enabled: true, generation: 1 } } };
+  fs.writeFileSync(dataFile, JSON.stringify(before));
+  const rename = fs.renameSync;
+  let attempts = 0;
+  t.mock.method(fs, 'renameSync', (staged, target) => {
+    if (target === dataFile) {
+      assert.deepEqual(readStore(dataFile), before);
+      assert.equal(readStore(staged).syncTitlePolicies.offline.enabled, false);
+      if (++attempts === 1) throw Object.assign(new Error('temporarily denied'), { code: 'EPERM' });
+    }
+    rename(staged, target);
+  });
+
+  createHub({ dataFile });
+  assert.ok(attempts >= 2);
+  assert.equal(readStore(dataFile).syncTitlePolicies.offline.enabled, false);
+  assert.equal(fs.existsSync(`${dataFile}.tmp`), false);
+});
+
+test('Windows Hub JSON saves retry transient EPERM and roll back on exhaustion', { skip: process.platform !== 'win32' }, t => {
+  const { hub, dataFile } = fixture(t, 0);
+  const subscription = id => ({ id, provider: 'codex', startDate: '2026-05-31', currency: 'USD' });
+  hub.setSubscriptions([subscription('old')], '');
+  const denied = Object.assign(new Error('replacement denied'), { code: 'EPERM' });
+  const rename = fs.renameSync;
+  let before = readStore(dataFile);
+  let attempts = 0;
+  let persistent = false;
+  t.mock.method(fs, 'renameSync', (staged, target) => {
+    if (target === dataFile) {
+      assert.deepEqual(readStore(dataFile), before);
+      if (++attempts === 1 || persistent) throw denied;
+    }
+    rename(staged, target);
+  });
+
+  hub.setSubscriptions([subscription('committed')], hub.getSubscriptions().updatedAt);
+  assert.ok(attempts >= 2);
+  assert.equal(fs.existsSync(`${dataFile}.tmp`), false);
+  before = readStore(dataFile);
+  const committed = hub.getSubscriptions();
+  assert.deepEqual(before.subscriptions, committed);
+  assert.deepEqual(committed.subscriptions.map(entry => entry.id), ['committed']);
+
+  attempts = 0;
+  persistent = true;
+  assert.throws(() => hub.setSubscriptions([subscription('rejected')], committed.updatedAt), error => error === denied);
+  assert.equal(attempts, 4);
+  assert.deepEqual(hub.getSubscriptions(), committed);
+  assert.deepEqual(readStore(dataFile), before);
+});
+
 for (const recovery of ['next upload', 'shutdown']) {
   test(`a failed timer save keeps pending records for ${recovery}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });

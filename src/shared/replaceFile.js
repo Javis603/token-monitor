@@ -7,6 +7,7 @@ const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
 
 /**
  * Atomically replace a file with a staged file in the same directory.
+ * The caller must own the staged file through all rename attempts.
  * @param {string} staged
  * @param {string} target
  * @param {Pick<typeof fs, 'renameSync'>} [fsApi]

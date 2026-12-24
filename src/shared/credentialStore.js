@@ -171,7 +171,8 @@ function writePrivateJsonAtomic(filePath, value, options = {}) {
     fsApi.fsyncSync(descriptor);
     fsApi.closeSync(descriptor);
     descriptor = null;
-    replaceFileSync(temporary, filePath, fsApi);
+    if (options.replace) options.replace(temporary, filePath, fsApi);
+    else fsApi.renameSync(temporary, filePath);
     renamed = true;
     if (process.platform !== 'win32') {
       directoryDescriptor = fsApi.openSync(directory, constants.O_RDONLY);
@@ -281,7 +282,7 @@ class CredentialStore {
 
   writeDocument(document) {
     const normalized = normalizeDocument(document);
-    writePrivateJsonAtomic(this.filePath, normalized, { fs: this.fs });
+    writePrivateJsonAtomic(this.filePath, normalized, { fs: this.fs, replace: replaceFileSync });
     return normalized;
   }
 

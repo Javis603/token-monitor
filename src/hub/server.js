@@ -46,6 +46,7 @@ const {
 } = require('../shared/hubProtocol');
 const { isAuthorized, readJsonBody, sendJson, sendText } = require('../shared/http');
 const { loadDotEnv, parseArgs, projectRoot, readJson, writeJsonAtomic } = require('../shared/config');
+const { replaceFileSync } = require('../shared/replaceFile');
 const { openHubDatabase } = require('./sqliteStore');
 
 const DEFAULT_DATABASE = path.join(projectRoot(), 'data', 'devices.sqlite');
@@ -90,7 +91,7 @@ function createHub({
     if (prepareStore(snapshot)) {
       snapshot.version = 1;
       snapshot.savedAt = new Date().toISOString();
-      writeJsonAtomic(dataFile, snapshot, 0);
+      writeJsonAtomic(dataFile, snapshot, 0, replaceFileSync);
     }
     return snapshot;
   }
@@ -220,7 +221,7 @@ function createHub({
     store.version = 1;
     store.savedAt = new Date().toISOString();
     if (sqlite) database.write(store);
-    else writeJsonAtomic(dataFile, store, 0);
+    else writeJsonAtomic(dataFile, store, 0, replaceFileSync);
     clearTimeout(persistTimer);
     persistTimer = null;
     persistPending = false;

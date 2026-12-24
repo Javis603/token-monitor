@@ -1,11 +1,34 @@
 ﻿'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { pidFilePath, sharedDataDir } = require('../../src/shared/config');
+const { pidFilePath, sharedDataDir, writeJsonAtomic } = require('../../src/shared/config');
+
+test('ordinary atomic JSON writes report EPERM when a second writer replaces the staged bytes', { skip: process.platform !== 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-config-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'cache.json');
+  fs.writeFileSync(file, '{"writer":"old"}');
+  const denied = Object.assign(new Error('temporarily denied'), { code: 'EPERM' });
+  const rename = fs.renameSync;
+  let attempts = 0;
+  t.mock.method(fs, 'renameSync', (staged, target) => {
+    if (target === file && ++attempts === 1) {
+      assert.deepEqual(JSON.parse(fs.readFileSync(staged, 'utf8')), { writer: 'first' });
+      fs.writeFileSync(staged, '{"writer":"second"}');
+      throw denied;
+    }
+    rename(staged, target);
+  });
+
+  assert.throws(() => writeJsonAtomic(file, { writer: 'first' }), error => error === denied);
+  assert.equal(attempts, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { writer: 'old' });
+});
 
 test('sharedDataDir uses TOKEN_MONITOR_SHARED_DIR override', () => {
   const previous = process.env.TOKEN_MONITOR_SHARED_DIR;
