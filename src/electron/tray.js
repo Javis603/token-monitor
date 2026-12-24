@@ -399,6 +399,7 @@ function buildTrayMenuTemplate(options = {}) {
       label: t('dashboard.menuLabel'),
       click: callback('onOpenDashboard')
     },
+    ...(state.recapYear ? [{ label: t('trayMenu.recap', { year: state.recapYear }), click: callback('onOpenRecap') }] : []),
     ...(codexItem ? [codexItem] : []),
     { type: 'separator' },
     {
@@ -466,6 +467,7 @@ function createTray({
   onPluginMenu,
   onOpenView,
   onOpenDashboard,
+  onOpenRecap,
   onQuit,
   onRefresh,
   onSetTrayContent,
@@ -493,6 +495,7 @@ function createTray({
     onPluginMenu,
     onOpenView,
     onOpenDashboard,
+    onOpenRecap,
     onQuit,
     onRefresh,
     onSetTrayContent,
