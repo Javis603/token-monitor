@@ -157,7 +157,8 @@
     // The room kept clear for the copy, and the room it is on its way to.
     let quiet = NO_ROOM;
     let quietTo = NO_ROOM;
-    const pointer = { x: 0, y: 0, on: 0, want: 0, sx: 0, sy: 0 };
+    // The camera leans after the pointer; the light stays right under it.
+    const pointer = { x: 0, y: 0, on: 0, want: 0, sx: 0, sy: 0, at: [0, 0] };
     const spin = { yaw: 0, pitch: 0, vy: 0, vp: 0, held: false };
 
     function boot() {
@@ -186,7 +187,7 @@
         t, flowT, swirl: 0.34, out,
         tint: rush?.tinted ? ease(rush.x / 0.85) : 0,
         width: Math.max(2, Math.round(width * dpr)), height: Math.max(2, Math.round(height * dpr)),
-        camera: cameraNow(), pointer: [pointer.sx, pointer.sy, pointer.on],
+        camera: cameraNow(), pointer: [...pointer.at, pointer.on],
         light: look.light, ink: look.ink, quiet, edge: [(HEADER * 2) / height, (BAR * 2) / height],
         gain: (gpu ? (look.light ? 1.45 : 1.15) : 1) * (1 + flare * 0.9), glow: (look.light ? 0.05 : 0.16) * (1 + flare), minPx: 1.15 * Math.max(1, dpr * 0.8),
         // Several draws a frame, so only where frames have been easy so far.
@@ -355,6 +356,7 @@
       point(x, y) {
         pointer.x = (x / width) * 2 - 1;
         pointer.y = 1 - (y / height) * 2;
+        pointer.at = [pointer.x, pointer.y];
         pointer.want = 1;
         wake();
       },

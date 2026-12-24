@@ -207,7 +207,8 @@
       vec2 ndc = clip.xy / w;
       vec2 away = (ndc - uPointer.xy) * vec2(uView.x / uView.y, 1.);
       float near = exp(-dot(away, away) * 26.) * uPointer.z;
-      clip.xy += normalize(away + 1e-5) * near * .005 * w / vec2(uView.x / uView.y, 1.);
+      // Parted in proportion, so nothing is torn open right under the pointer.
+      clip.xy += away * near * .06 * w / vec2(uView.x / uView.y, 1.);
       c.a *= 1. + near * .9;
       // The field thins out behind the words, so copy never fights the picture.
       vec2 past = max(abs(ndc - uQuiet.xy) - uQuiet.zw, 0.) * vec2(uView.x / uView.y, 1.);
