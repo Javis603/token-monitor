@@ -369,4 +369,22 @@ test('readCodexSessionState backward cold scan preserves input order, unicode es
   assert.equal(mid.reasoningEffort, 'high');
   assert.equal(mid.waitingForInput, false);
   assert.equal(mid.turnEnded, false);
+
+  // A turn boundary with >128 spaces between `"type"` and `"task_complete"` still
+  // stops cold tail widening at the initial 1 MiB read budget.
+  const spacedFile = path.join(dir, 'spaced.jsonl');
+  const spacedBoundary = `{"type":"event_msg","payload":{"type"${' '.repeat(200)}:${' '.repeat(200)}"task_complete"}}`;
+  fs.writeFileSync(spacedFile, `${Array(320).fill(filler).join('\n')}\n${spacedBoundary}\n`);
+  let bytesRead = 0;
+  const countedFs = {
+    ...fs,
+    readSync(...args) {
+      const count = fs.readSync(...args);
+      bytesRead += count;
+      return count;
+    }
+  };
+  const spaced = readCodexSessionState(spacedFile, { cache: new Map(), fs: countedFs });
+  assert.equal(spaced.turnEnded, true);
+  assert.equal(bytesRead, TAIL_READ_BUDGETS[1]);
 });

@@ -67,6 +67,28 @@ function mightAffectState(line, state, inContextWindow) {
   return line.includes(UNICODE_ESCAPE_MARKER);
 }
 
+function isJsonWhitespace(byte) {
+  return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
+}
+
+function matchesTypeKeyBeforeMarker(bytes, pos, markerLength) {
+  if (pos < 8 || bytes[pos - 1] !== 0x22 || pos + markerLength >= bytes.length || bytes[pos + markerLength] !== 0x22) {
+    return false;
+  }
+  let i = pos - 2;
+  while (i >= 0 && isJsonWhitespace(bytes[i])) i -= 1;
+  if (i < 6 || bytes[i] !== 0x3a) return false; // ':'
+  i -= 1;
+  while (i >= 0 && isJsonWhitespace(bytes[i])) i -= 1;
+  return i >= 5
+    && bytes[i] === 0x22
+    && bytes[i - 1] === 0x65 // 'e'
+    && bytes[i - 2] === 0x70 // 'p'
+    && bytes[i - 3] === 0x79 // 'y'
+    && bytes[i - 4] === 0x74 // 't'
+    && bytes[i - 5] === 0x22;
+}
+
 function hasTurnBoundaryInBuffer(bytes, nextHead) {
   if (nextHead && nextHead.length > 0) {
     const seam = Buffer.concat([bytes.subarray(Math.max(0, bytes.length - 128)), nextHead]);
@@ -75,9 +97,7 @@ function hasTurnBoundaryInBuffer(bytes, nextHead) {
   for (const marker of TURN_BOUNDARY_MARKERS) {
     let pos = bytes.lastIndexOf(marker);
     while (pos !== -1) {
-      const winStart = Math.max(0, pos - 128);
-      const winEnd = Math.min(bytes.length, pos + marker.length + 4);
-      if (TURN_BOUNDARY_RE.test(bytes.toString('utf8', winStart, winEnd))) return true;
+      if (matchesTypeKeyBeforeMarker(bytes, pos, marker.length)) return true;
       pos = pos > 0 ? bytes.lastIndexOf(marker, pos - 1) : -1;
     }
   }
