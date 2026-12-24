@@ -21,6 +21,7 @@ const { filterReasonixSyntheticSessions, isReasonixSyntheticSession } = require(
 const { isForkEraPromaSession } = require('../providers/proma/sessionGuard');
 const { CLIENT_IDENTITY_GENERATION, isPreSplitEntry, splitClientIdFor } = require('../clientIdentitySplits');
 const { resolveOmpForkParents } = require('../providers/omp/archiveReconciliation');
+const { resolveAntigravityForkParents } = require('../providers/antigravity/archiveReconciliation');
 const {
   isLegacyCursorEntry,
   legacyCursorLookup,
@@ -191,6 +192,11 @@ function normalizeSessionUsageArchive(value) {
       const parent = sessionKey('omp', rawEntry.supersededBy.slice(4));
       if (parent) entry.supersededBy = parent;
     }
+    if (entry.client === 'antigravity' && typeof rawEntry.supersededBy === 'string'
+      && rawEntry.supersededBy.startsWith('antigravity:')) {
+      const fork = sessionKey('antigravity', rawEntry.supersededBy.slice('antigravity:'.length));
+      if (fork) entry.supersededBy = fork;
+    }
     const key = `${entry.client}:${entry.sessionId}`;
     const previous = normalized.sessions[key];
     if (!previous) normalized.sessions[key] = entry;
@@ -299,6 +305,18 @@ function legacyPiForkParents(archive, deviceRecord, options) {
   return resolveOmpForkParents(candidates.map(entry => entry.sessionId), live, options);
 }
 
+function antigravityForkParents(archive, deviceRecord, options) {
+  const fullScan = isFullSessionScan(deviceRecord);
+  const periodName = fullScan ? 'allTime' : 'today';
+  const live = (deviceRecord.periods?.[periodName] || deviceRecord[periodName])?.sessions || {};
+  const candidates = Object.values(archive.sessions).filter(entry => entry.client === 'antigravity'
+    && (fullScan || entry.periods?.today)
+    && !live[`antigravity:${entry.sessionId}`] && !live[entry.supersededBy]);
+  const liveIds = Object.values(live).filter(session => session.client === 'antigravity').map(session => session.sessionId);
+  if (!candidates.length || !liveIds.length) return new Map();
+  return resolveAntigravityForkParents(candidates.map(entry => entry.sessionId), liveIds, options);
+}
+
 function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = new Date(), options = {}) {
   const archive = canonicalSessionUsageArchive(existingArchive);
   const changedKeys = new Set();
@@ -372,6 +390,10 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
         if (entry.supersededBy?.startsWith('omp:')) delete entry.supersededBy;
         changedKeys.add(archiveKey);
       }
+      if (hasUsage && entry.client === 'antigravity' && entry.supersededBy && (fullScan || periodName === 'today')) {
+        delete entry.supersededBy;
+        changedKeys.add(archiveKey);
+      }
       const sameWindow = periodName === 'today'
         ? window.day === day
         : periodName === 'month'
@@ -418,6 +440,13 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
   for (const [id, parent] of legacyPiForkParents(archive, deviceRecord, { ...options, now: captureDate })) {
     const key = sessionKey('pi', id);
     archive.sessions[key].supersededBy = parent;
+    changedKeys.add(key);
+  }
+  for (const [id, fork] of antigravityForkParents(archive, deviceRecord, options)) {
+    const key = sessionKey('antigravity', id);
+    const supersededBy = sessionKey('antigravity', fork);
+    if (archive.sessions[key].supersededBy === supersededBy) continue;
+    archive.sessions[key].supersededBy = supersededBy;
     changedKeys.add(key);
   }
   return { archive, changedKeys, confirmedZeroKeys };
@@ -667,7 +696,7 @@ function applySessionUsageArchive(summary, archive, options = {}) {
       selectRetainedRow(retainedRows, { periodName, period, key, entry, session, observedAt, archiveKey });
     }
   }
-  replayRetainedRows(retainedRows, forkParents, options.shareSessions === true);
+  replayRetainedRows(retainedRows, forkParents, normalizedArchive.sessions, options.shareSessions === true);
   return next;
 }
 
@@ -682,7 +711,16 @@ function selectRetainedRow(retainedRows, row) {
   retainedRows.set(selectionKey, row);
 }
 
-function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
+function isCoveredByReplacement(period, waiting, archivedSessions, archiveKey, supersededBy) {
+  const seen = new Set([archiveKey]);
+  for (let key = supersededBy; key && !seen.has(key); key = archivedSessions[key]?.supersededBy) {
+    if (period.sessions[key] || waiting.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+function replayRetainedRows(retainedRows, forkParents, archivedSessions, shareSessions = false) {
   const supersededRows = [];
   const mergedRows = [];
   for (const { period, key: archiveKey, entry, session } of retainedRows.values()) {
@@ -722,8 +760,17 @@ function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
 
   // Legacy Cursor events and inherited Pi fork copies are judged after every
   // other row has replayed. Without the replacement, retain the only record.
+  const waitingByPeriod = new Map();
+  for (const [period, archiveKey] of supersededRows) {
+    if (!waitingByPeriod.has(period)) waitingByPeriod.set(period, new Set());
+    waitingByPeriod.get(period).add(archiveKey);
+  }
   for (const [period, archiveKey, session, supersededBy] of supersededRows) {
-    if (!period.sessions[supersededBy]) addArchivedSession(period, session, archiveKey, shareSessions);
+    const waiting = waitingByPeriod.get(period);
+    waiting.delete(archiveKey);
+    if (!isCoveredByReplacement(period, waiting, archivedSessions, archiveKey, supersededBy)) {
+      addArchivedSession(period, session, archiveKey, shareSessions);
+    }
   }
 }
 
@@ -832,7 +879,7 @@ function applySessionDayArchive(summary, archive, options = {}) {
     }
   }
   if (!targets.size) return summary;
-  replayRetainedRows(retainedRows, legacyPiForkParents(normalizedArchive, summary, options), true);
+  replayRetainedRows(retainedRows, legacyPiForkParents(normalizedArchive, summary, options), normalizedArchive.sessions, true);
   const nextRanges = { ...ranges };
   for (const [name, target] of targets) nextRanges[name] = target;
   return { ...summary, nativeRanges: nextRanges };
