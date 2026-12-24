@@ -15,6 +15,8 @@
   const SIZES = { '4:5': { w: 1600, h: 2000 }, '1:1': { w: 1800, h: 1800 }, '16:9': { w: 2400, h: 1350 } };
   const BRAND = 'Token Monitor';
   const MARK = 'Σ';
+  // Its height, in capitals of the name.
+  const MARK_RISE = 1.25;
   const FINISH = {
     dark: { ground: '#0e1013', ink: [0.93, 0.95, 0.98], accent: [0.45, 0.74, 0.96], quiet: 0.62, line: 0.16 },
     light: { ground: '#f7f7f5', ink: [0.12, 0.12, 0.11], accent: [0.12, 0.46, 0.78], quiet: 0.66, line: 0.16 }
@@ -76,13 +78,16 @@
   }
 
   /**
-   * The product's mark and name on one baseline. The two come from different
-   * typefaces, so the mark is sized by its own ink to stand as tall as a capital.
+   * The product's mark beside its name. As tall as the capitals it would read as
+   * one more letter, so it stands a little taller and reaches past them equally
+   * above and below. The two come from different typefaces: only the mark's own
+   * ink says how large it is.
    * @param {CanvasRenderingContext2D} ctx @param {{ font: string, size: number, color: string, x: number, y: number, toLeft: boolean }} o
    */
   function drawBrand(ctx, { font, size, color, x, y, toLeft }) {
     const text = `500 ${size}px ${font}`;
     const mark = (/** @type {number} */ px) => `700 ${px}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+    const gap = size * 0.4;
     ctx.textAlign = 'left';
     ctx.fillStyle = color;
     ctx.font = text;
@@ -90,13 +95,14 @@
     const name = ctx.measureText(BRAND).width;
     ctx.font = mark(size);
     const drawn = ctx.measureText(MARK);
-    ctx.font = mark((size * capital) / (drawn.actualBoundingBoxAscent + drawn.actualBoundingBoxDescent));
+    const tall = capital * MARK_RISE;
+    ctx.font = mark((size * tall) / (drawn.actualBoundingBoxAscent + drawn.actualBoundingBoxDescent));
     const ink = ctx.measureText(MARK);
     const width = ink.actualBoundingBoxLeft + ink.actualBoundingBoxRight;
-    const start = toLeft ? x - name - size * 0.36 - width : x;
-    ctx.fillText(MARK, start + ink.actualBoundingBoxLeft, y - ink.actualBoundingBoxDescent);
+    const start = toLeft ? x - name - gap - width : x;
+    ctx.fillText(MARK, start + ink.actualBoundingBoxLeft, y + (tall - capital) / 2 - ink.actualBoundingBoxDescent);
     ctx.font = text;
-    ctx.fillText(BRAND, start + width + size * 0.36, y);
+    ctx.fillText(BRAND, start + width + gap, y);
   }
 
   /** @param {any} o @returns {HTMLCanvasElement} */

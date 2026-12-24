@@ -814,7 +814,7 @@ test('the card tells only what its history can', () => {
   assert.deepEqual(names({ ...snap, clock: null, activeDays: 1 }), always, 'one day is no busiest day');
 });
 
-test('the mark stands exactly as tall as the name beside it', () => {
+test('the mark reaches past the name as far above as below', () => {
   let px = 0;
   let own = false;
   /** @type {any[]} */
@@ -833,8 +833,10 @@ test('the mark stands exactly as tall as the name beside it', () => {
     drawBrand(/** @type {any} */ (ctx), { font: 'Inter', size: 40, color: '#fff', x: 1000, y: 100, toLeft });
     const [mark, name] = drawn;
     const near = (/** @type {number} */ a, /** @type {number} */ b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} ${b}`);
-    near(mark.y + mark.actualBoundingBoxDescent, name.y);
-    near(mark.y - mark.actualBoundingBoxAscent, name.y - name.actualBoundingBoxAscent);
+    const below = mark.y + mark.actualBoundingBoxDescent - name.y;
+    const above = name.y - name.actualBoundingBoxAscent - (mark.y - mark.actualBoundingBoxAscent);
+    near(above, below);
+    near((above + below) / name.actualBoundingBoxAscent, 0.25);
     near(toLeft ? name.x + name.width : mark.x - mark.actualBoundingBoxLeft, 1000);
   }
 });
