@@ -19,6 +19,7 @@
  * @property {(window: any) => any} [antigravityQuotaWindow]
  * @property {(window: any) => boolean} [antigravityQuotaWindowVisible]
  * @property {(window: any, windows?: any[]) => any} [antigravityWeeklyBlockedWindow]
+ * @property {(window: any) => boolean} [isAntigravityWeeklyBlockedSession]
  * @property {(value: any) => string} [codexAdditionalQuotaDisplayName]
  * @property {(rows: any[]) => any} [workbuddyCreditTotals]
  * @property {(provider: any, color: any) => any} [thirdPartyAdapterVisual]

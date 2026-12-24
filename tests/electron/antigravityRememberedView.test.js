@@ -294,3 +294,46 @@ test('resetMotion never animates refill flash for unverified-reset windows', () 
   assert.equal(limitResetMotion.shouldAnimateReset(previous, unverified), false);
   assert.equal(limitResetMotion.shouldAnimateReset(previous, unverifiedAdvanced), false);
 });
+
+test('remembered view renders untimed weekly-blocked session as unverified-ready after weekly reset', () => {
+  const pastWeekly = new Date(Date.now() - 60 * 60_000).toISOString();
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  const provider = {
+    provider: 'antigravity',
+    source: 'cli',
+    accountKey: 'untimed-blocked',
+    accountEmail: 'blocked@gmail.com',
+    status: 'ok',
+    stale: false,
+    rememberedLocal: true,
+    rememberedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+    windows: [
+      {
+        kind: 'session',
+        label: 'Gemini 5-hour',
+        usedPercent: null,
+        remainingPercent: null,
+        resetsAt: null,
+        showMeter: false,
+        resetDescription: note
+      },
+      {
+        kind: 'weekly',
+        label: 'Gemini weekly',
+        usedPercent: 100,
+        remainingPercent: 0,
+        resetsAt: pastWeekly,
+        showMeter: true
+      }
+    ]
+  };
+  const dom = createDom();
+  const view = createView(dom);
+  const rendered = view.renderProviderWindows(provider, '#4285F4');
+  const [sessionNode, weeklyNode] = rendered.querySelectorAll('.limit-window');
+  assert.equal(sessionNode.classList.contains('is-unverified-reset'), true);
+  assert.equal(sessionNode.classList.contains('limit-window-note'), false);
+  assert.equal(sessionNode.querySelector('.limit-reset')?.textContent, 'Reset passed · Ready (unverified)');
+  assert.equal(sessionNode.querySelector('.limit-detail-tooltip')?.text, 'Last seen 0% left before reset');
+  assert.equal(weeklyNode.classList.contains('is-unverified-reset'), true);
+});

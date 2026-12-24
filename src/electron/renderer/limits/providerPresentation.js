@@ -131,6 +131,7 @@
 
   const antigravityQuotaWindowVisible = policies.antigravity.antigravityQuotaWindowVisible;
   const antigravityWeeklyBlockedWindow = policies.antigravity.antigravityWeeklyBlockedWindow;
+  const isAntigravityWeeklyBlockedSession = policies.antigravity.isAntigravityWeeklyBlockedSession;
 
   function antigravityVisibleWindows(windows) {
     return windows.every(antigravityQuotaWindowVisible)
@@ -219,9 +220,45 @@
   function evaluateRememberedWindow(window, allWindows = [], nowMs = Date.now()) {
     if (!window || typeof window !== 'object') return window;
     if (window.unverifiedReset === true) return window;
-    const resetMs = Date.parse(window.resetsAt || '');
-    if (!Number.isFinite(resetMs) || resetMs > nowMs) return window;
     const quota = antigravityQuotaWindow(window);
+    const resetMs = Date.parse(window.resetsAt || '');
+    const weeklyBlockedNote = isAntigravityWeeklyBlockedSession(window);
+    if (!Number.isFinite(resetMs) && weeklyBlockedNote && quota?.groupLabel) {
+      const weekly = (Array.isArray(allWindows) ? allWindows : []).find((candidate) => (
+        normalizeId(candidate?.kind) === 'weekly'
+        && candidate?.showMeter !== false
+        && antigravityQuotaWindow(candidate)?.groupLabel === quota.groupLabel
+        && (candidate?.usedPercent === 100 || candidate?.remainingPercent === 0)
+      ));
+      const weeklyResetMs = Date.parse(weekly?.resetsAt || '');
+      if (weekly && Number.isFinite(weeklyResetMs)) {
+        if (weeklyResetMs > nowMs) {
+          return {
+            ...window,
+            showMeter: true,
+            usedPercent: 100,
+            remainingPercent: 0,
+            resetsAt: weekly.resetsAt,
+            resetDescription: '',
+            unverifiedReset: false,
+            weeklyBlocked: true
+          };
+        }
+        return {
+          ...window,
+          showMeter: true,
+          lastObservedUsedPercent: typeof window.usedPercent === 'number' ? window.usedPercent : 100,
+          lastObservedRemainingPercent: typeof window.remainingPercent === 'number' ? window.remainingPercent : 0,
+          usedPercent: 0,
+          remainingPercent: 100,
+          resetsAt: weekly.resetsAt,
+          resetDescription: '',
+          unverifiedReset: true,
+          resetPassed: true
+        };
+      }
+    }
+    if (!Number.isFinite(resetMs) || resetMs > nowMs) return window;
     if (normalizeId(window.kind) === 'session' && quota?.groupLabel) {
       const weekly = (Array.isArray(allWindows) ? allWindows : []).find((candidate) => (
         normalizeId(candidate?.kind) === 'weekly'
@@ -246,10 +283,15 @@
     return {
       ...window,
       showMeter: true,
-      lastObservedUsedPercent: window.usedPercent,
-      lastObservedRemainingPercent: window.remainingPercent,
+      lastObservedUsedPercent: typeof window.usedPercent === 'number'
+        ? window.usedPercent
+        : (weeklyBlockedNote ? 100 : window.usedPercent),
+      lastObservedRemainingPercent: typeof window.remainingPercent === 'number'
+        ? window.remainingPercent
+        : (weeklyBlockedNote ? 0 : window.remainingPercent),
       usedPercent: 0,
       remainingPercent: 100,
+      resetDescription: '',
       unverifiedReset: true,
       resetPassed: true
     };

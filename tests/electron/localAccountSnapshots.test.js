@@ -457,3 +457,70 @@ test('projectStats replaces retained unavailable local CLI/RPC rows with reset-e
   assert.equal(projected.limits.providers.some((/** @type {any} */ r) => r.sourceDeviceId === 'dev-remote' && r.status === 'unavailable' && !r.rememberedLocal), true);
   assert.equal(projected.limits.providers.some((/** @type {any} */ r) => r.source === 'oauth' && r.status === 'unavailable' && !r.rememberedLocal), true);
 });
+
+test('untimed weekly-blocked 5-hour session follows sibling weekly reset and preserves unrelated untimed windows', () => {
+  const { evaluateRememberedWindow } = require('../../src/electron/renderer/limits/providerPresentation');
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  const weeklyReset = '2026-12-28T00:00:00.000Z';
+  const untimedBlocked = {
+    label: 'Gemini 5-hour',
+    kind: 'session',
+    usedPercent: null,
+    remainingPercent: null,
+    resetsAt: null,
+    showMeter: false,
+    resetDescription: note
+  };
+  const weeklyExhausted = {
+    label: 'Gemini Weekly',
+    kind: 'weekly',
+    usedPercent: 100,
+    remainingPercent: 0,
+    resetsAt: weeklyReset,
+    showMeter: true
+  };
+
+  // Before weekly reset: stays blocked with weekly's resetsAt and cleared note.
+  const beforeMs = Date.parse('2026-12-24T05:00:00.000Z');
+  const blockedBefore = evaluateRememberedWindow(untimedBlocked, [untimedBlocked, weeklyExhausted], beforeMs);
+  assert.equal(blockedBefore.showMeter, true);
+  assert.equal(blockedBefore.usedPercent, 100);
+  assert.equal(blockedBefore.remainingPercent, 0);
+  assert.equal(blockedBefore.resetsAt, weeklyReset);
+  assert.equal(blockedBefore.resetDescription, '');
+  assert.equal(blockedBefore.unverifiedReset, false);
+  assert.equal(blockedBefore.weeklyBlocked, true);
+
+  // After weekly reset: transitions directly from raw untimed window to unverifiedReset ready.
+  const afterMs = Date.parse('2026-12-28T00:00:00.000Z');
+  const clearedAfter = evaluateRememberedWindow(untimedBlocked, [untimedBlocked, weeklyExhausted], afterMs);
+  assert.equal(clearedAfter.showMeter, true);
+  assert.equal(clearedAfter.usedPercent, 0);
+  assert.equal(clearedAfter.remainingPercent, 100);
+  assert.equal(clearedAfter.resetsAt, weeklyReset);
+  assert.equal(clearedAfter.resetDescription, '');
+  assert.equal(clearedAfter.unverifiedReset, true);
+  assert.equal(clearedAfter.resetPassed, true);
+  assert.equal(clearedAfter.lastObservedUsedPercent, 100);
+  assert.equal(clearedAfter.lastObservedRemainingPercent, 0);
+
+  // Re-evaluating the before-reset projected window after the weekly reset transitions cleanly too.
+  const transitioned = evaluateRememberedWindow(blockedBefore, [blockedBefore, weeklyExhausted], afterMs);
+  assert.equal(transitioned.unverifiedReset, true);
+  assert.equal(transitioned.usedPercent, 0);
+  assert.equal(transitioned.remainingPercent, 100);
+  assert.equal(transitioned.lastObservedUsedPercent, 100);
+  assert.equal(transitioned.lastObservedRemainingPercent, 0);
+
+  // Unrelated untimed window stays untouched.
+  const unrelated = {
+    label: 'Gemini 5-hour',
+    kind: 'session',
+    usedPercent: null,
+    remainingPercent: null,
+    resetsAt: null,
+    showMeter: false,
+    resetDescription: 'Custom note'
+  };
+  assert.strictEqual(evaluateRememberedWindow(unrelated, [unrelated, weeklyExhausted], afterMs), unrelated);
+});
