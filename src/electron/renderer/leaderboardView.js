@@ -70,12 +70,13 @@
   }
 
   /**
-   * Board amounts sit in narrow columns, so larger ones drop the fraction.
+   * Costs are estimates in narrow columns, so from 100 up they drop the fraction.
    * @param {any} currencyApi @param {() => string} getCurrency
    */
   const costFormatter = (currencyApi, getCurrency) => (/** @type {number} */ usd) => {
     const currency = currencyApi.normalizeCurrency(getCurrency());
-    return currencyApi.formatCurrencyAmount(currencyApi.convertUsd(usd, currency), currency, usd >= 100 ? 0 : undefined);
+    const amount = currencyApi.convertUsd(usd, currency);
+    return currencyApi.formatCurrencyAmount(amount, currency, amount >= 100 ? 0 : undefined);
   };
 
   /**
@@ -107,12 +108,13 @@
    *   translate: (key: string, params?: object) => string, getLocale: () => string,
    *   counters: { animate: (el: HTMLElement, from: number, to: number) => void, cancel: (el: HTMLElement) => void },
    *   formatTokens: (value: number) => string, formatCost: (value: number) => string,
+   *   formatFullTokens: (value: number) => string,
    *   toolLabel: (id: string) => string, toolColor: (id: string) => string, hasToolIcon: (id: string) => boolean,
    *   monthLabel: (label: string) => string, wide?: { onPaint: (tabs: HTMLElement) => void }, onStatus?: (status: any) => void, now?: () => number
    * }} options
    */
   function createLeaderboardView(options) {
-    const { document, api, storage, charts, domApi, els, translate: t, getLocale, formatTokens, formatCost, wide, onStatus = () => {}, now = Date.now } = options;
+    const { document, api, storage, charts, domApi, els, translate: t, getLocale, formatTokens, formatFullTokens, formatCost, wide, onStatus = () => {}, now = Date.now } = options;
     // The App's shared reconciler: a repaint changes only what differs, so pictures, focus
     // and running transitions stay. Listeners read what they need from data().
     const dom = domApi.create();
@@ -270,8 +272,8 @@
     /** @param {any} row */
     const nameOf = row => row.name || row.login;
     /** @param {any} row Two figures: the one being ranked, then its companion. */
-    const figures = row => (sort === 'cost' ? [formatCost(row.cost), formatTokens(row.tokens)] : [formatTokens(row.tokens), formatCost(row.cost)]);
-    /** @param {number} value In the unit people are ranked by. */
+    const figures = row => (sort === 'cost' ? [formatCost(row.cost), formatFullTokens(row.tokens)] : [formatFullTokens(row.tokens), formatCost(row.cost)]);
+    /** @param {number} value A distance, short, in the unit people are ranked by. */
     const ranked = value => (sort === 'cost' ? formatCost : formatTokens)(value);
     const trendTitle = () => `${t('leaderboard.rankTrend')} · ${t(`leaderboard.sort.${sort}`)}`;
 
@@ -365,11 +367,13 @@
       if (line !== standing.line) parts.chart.replaceChildren(...(line ? riseChart(line) : []));
       standing.line = line;
 
-      const above = mine && nearRows().find((/** @type {any} */ row) => row.rank === mine.rank - 1);
+      // First place has nobody to pass.
+      const rival = mine && nearRows().find((/** @type {any} */ row) => row.rank === mine.rank - 1);
       const value = /** @type {'tokens' | 'cost'} */ (sort);
-      const gap = !mine ? (board?.rows ? t('leaderboard.notRanked') : '\u00a0')
-        : above ? t('leaderboard.gap', { value: ranked(above[value] - mine[value]), name: nameOf(above) }) : t('leaderboard.first');
-      dom.reconcileChildren(parts.foot, [message() || h('p', 'leaderboard-line', gap), ...(mine ? [h('span', '', figures(mine).join(' · '))] : [])]);
+      const distance = !mine ? (board?.rows ? t('leaderboard.notRanked') : '\u00a0')
+        : rival && t('leaderboard.gap', { value: ranked(rival[value] - mine[value]), rank: rival.rank });
+      dom.reconcileChildren(parts.foot, [message() || (distance ? h('p', 'leaderboard-line', distance) : null),
+        mine ? h('span', '', figures(mine).join(' · ')) : null].filter(node => node !== null));
     }
 
     function closeHeadline() {
@@ -414,7 +418,7 @@
       const node = button(`leaderboard-row is-wide${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${figures(row).join(', ')}`, () => openPerson(row),
         h('span', `leaderboard-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ''}`, String(row.rank)), move(row.move) || h('span'), avatar(row),
         h('span', 'leaderboard-who', h('b', '', nameOf(row)), h('span', '', `@${row.login}`)), rankChart(120, 22, row.trend || []), toolMix(row.tools),
-        ...SORTS.map(id => h('span', `leaderboard-figure${id === sort ? ' is-sorted' : ''}`, id === 'cost' ? formatCost(row.cost) : formatTokens(row[id]))));
+        ...SORTS.map(id => h('span', `leaderboard-figure${id === sort ? ' is-sorted' : ''}`, id === 'cost' ? formatCost(row.cost) : formatFullTokens(row.tokens))));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
       node.dataset.key = row.login;
       return node;
@@ -610,7 +614,7 @@
       if (wide) return paintWidePerson(action);
       const now_ = detail?.periods[sort][period] || row;
       const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail, rank: now_.rank }, row.login),
-        h('div', 'leaderboard-facts', ...[[formatTokens(now_.tokens), 'tokens'], [formatCost(now_.cost), 'cost']]
+        h('div', 'leaderboard-facts', ...[[formatFullTokens(now_.tokens), 'tokens'], [formatCost(now_.cost), 'cost']]
           .map(([value, id]) => h('span', '', h('b', '', value), t(`leaderboard.sort.${id}`))))];
       const me = ownRow();
       if (me && !mine) {
@@ -663,7 +667,7 @@
         tab.dataset.key = id;
         return tab;
       }));
-      const amount = (/** @type {string} */ id) => (standing_.tokens === undefined ? '—' : id === 'cost' ? formatCost(standing_.cost) : formatTokens(standing_[id]));
+      const amount = (/** @type {string} */ id) => (standing_.tokens === undefined ? '—' : id === 'cost' ? formatCost(standing_.cost) : formatFullTokens(standing_.tokens));
       const card = (/** @type {string} */ className, /** @type {Node[]} */ ...content) => h('section', `dash-glass-card ${className}`, ...content);
       const who = identity({ ...row, ...detail, rank: 0 }, row.login);
       who.append(action);

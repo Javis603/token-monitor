@@ -72,9 +72,12 @@ test('each standing has one message, and every message exists', () => {
   }
 });
 
-test('board costs keep cents only while they are small', () => {
-  const format = costFormatter(require('../../src/shared/currency'), () => 'USD');
+test('costs keep cents only while they are small in the currency shown', () => {
+  let currency = 'USD';
+  const format = costFormatter(require('../../src/shared/currency'), () => currency);
   assert.deepEqual([3171.54, 100, 64.877, 0].map(format), ['$3,172', '$100', '$64.88', '$0.00']);
+  currency = 'HKD';
+  assert.match(format(64.877), /^HK\$\d{3}$/);
 });
 
 test('the rank line puts the best rank on top and needs two points', () => {
@@ -83,8 +86,8 @@ test('the rank line puts the best rank on top and needs two points', () => {
   assert.match(rankLine([3, 3], 44, 16), /^M2,8C.* 41,8$/);
 });
 
-/** The page over a ranking of `people` places; those in `gone` left since it was built. */
-async function openBoard(t, { people = 120, gone = [] } = {}) {
+/** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
+async function openBoard(t, { people = 120, gone = [], me = 0, trend = [] } = {}) {
   const document = { activeElement: null, hidden: false };
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
@@ -107,23 +110,23 @@ async function openBoard(t, { people = 120, gone = [] } = {}) {
   };
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
-  const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend: [], tools: [] });
-  const page = { offsets: [], time: 1e6, language: 'en', panel, settle,
+  const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
+  const page = { offsets: [], time: 1e6, language: 'en', panel, headline, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
-    status: async () => ({ available: true, phase: 'out', error: '', status: 'ok' }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => [],
+    status: async () => ({ available: true, phase: me ? 'joined' : 'out', login: `dev-${me}`, error: '', status: 'ok' }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => [],
     async board({ offset }) {
       page.offsets.push(offset);
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
-      return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: [] };
+      return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
     }
   };
   page.view = createLeaderboardView({
-    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush() {} }, storage: { getItem: () => null }, charts: {}, domApi,
-    els: { panel, headline, tabs, shell }, translate: key => `${page.language}:${key}`, getLocale: () => page.language,
-    formatTokens: String, formatCost: String, toolColor: () => '', now: () => page.time
+    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush() {} }, storage: { getItem: () => null }, charts: {}, counters: { animate() {}, cancel() {} }, domApi,
+    els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
+    formatTokens: () => 'short', formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', now: () => page.time
   });
   page.view.show();
   await settle();
@@ -168,6 +171,21 @@ test('a pressed switch stays in place while the page around it changes', async (
   assert.equal(page.panel.querySelector('.settings-switch'), past);
   assert.equal(past.checked, false);
   assert.match(page.panel.querySelector('.is-sample').textContent, /trayComposer\.period\.today/);
+});
+
+test('places give every token, and a line once there are two ranks to join', async (t) => {
+  for (const [trend, lines] of [[[4], 0], [[4, 1], 1]]) {
+    const [first] = (await openBoard(t, { trend })).rows();
+    assert.equal(first.querySelector('.leaderboard-figures').textContent, '1000 tokens$1');
+    assert.equal(first.querySelector('.leaderboard-trend').children.length, lines * 2);
+  }
+});
+
+test('the headline gives the distance to the place above, which first place does not have', async (t) => {
+  for (const [me, people, line] of [[1, 3, ''], [3, 3, 'en:leaderboard.gap short 2']]) {
+    const { headline } = await openBoard(t, { me, people });
+    assert.deepEqual(headline.querySelector('.leaderboard-foot').children.map(node => node.textContent), [...(line ? [line] : []), `${1001 - me} tokens · $1`]);
+  }
 });
 
 test('another language or currency repaints an open page', async (t) => {

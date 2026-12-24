@@ -862,7 +862,7 @@ const diagnosticsPanel = window.TokenMonitorDiagnosticsPanel?.createDiagnosticsP
 const leaderboardView = window.TokenMonitorLeaderboardView?.createLeaderboardView({
   document, api: window.tokenMonitor, storage: localStorage, charts: window.TokenMonitorUsageCharts, domApi: window.TokenMonitorDomReconcile,
   els: { panel: els.leaderboardPanel, headline: els.leaderboardTotalPanel, tabs: els.leaderboardScopeTabs, shell: els.shell },
-  translate: t, getLocale: currentLocale, formatTokens: value => formatCompact(value),
+  translate: t, getLocale: currentLocale, formatTokens: value => formatCompact(value), formatFullTokens: formatNumber,
   formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, currentCurrency),
   toolLabel: id => clientLabels[id] || id, toolColor: id => clientColors[id] || clientColors.default,
   hasToolIcon: id => clientsWithIcon.has(id), monthLabel: compactMonthLabel,

@@ -4647,7 +4647,7 @@ function connectDashboardLeaderboard() {
   dashboardLeaderboard = window.TokenMonitorLeaderboardView.createLeaderboardView({
     document, api: window.tokenMonitor, storage: localStorage, charts, domApi: window.TokenMonitorDomReconcile,
     els: { panel: document.getElementById('leaderboardBody'), headline: document.getElementById('leaderboardHeadline'), tabs, shell: els.leaderboardPane, scroller: els.stage },
-    translate: t, getLocale: () => state.locale, formatTokens: formatCompact, formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, () => state.currency),
+    translate: t, getLocale: () => state.locale, formatTokens: formatCompact, formatFullTokens: formatExactTokens, formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, () => state.currency),
     toolLabel: id => window.TokenMonitorClientCatalog.CLIENT_LABELS[id] || id, toolColor: id => charts.clientColors[id] || charts.clientColors.default,
     hasToolIcon: id => window.TokenMonitorVendorPresentation.VENDOR_IDS.includes(id), monthLabel,
     counters: window.TokenMonitorRowNumberMotion.create({

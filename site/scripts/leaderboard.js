@@ -32,8 +32,11 @@ const say = (key, params = {}) => fill(TEXT[locale()][key], params);
 const app = (key, params = {}) => fill(APP_MESSAGES[locale()][key], params);
 const tokens = (value) => compactTokens.formatCompactTokens(value);
 const cost = view.costFormatter(currency, () => "USD");
-const amount = (row, id) => (id === "cost" ? cost(row.cost) : tokens(row[id]));
 const count = (value) => Number(value).toLocaleString("en-US");
+/** A distance, in the unit people are ranked by. */
+const short = (value) => (state.sort === "cost" ? cost : tokens)(value);
+/** What someone is ranked by, with every token. Everything else is short. */
+const amount = (row, id) => (id === "cost" ? cost(row.cost) : count(row.tokens));
 const nameOf = (person) => person.name || person.login;
 const avatarUrl = (id, size) => `https://avatars.githubusercontent.com/u/${id}?s=${size}&v=4`;
 const toolColor = (id) => charts.clientColors[id] || charts.clientColors.default;
@@ -328,10 +331,11 @@ function paintPin() {
     pin.replaceChildren(h("span", {}, say("invite")), h("a", { class: "lb-button is-primary", href: "../#download" }, say("get")));
     return;
   }
-  const above = rows.find(row => row.rank === mine.rank - 1);
-  const gap = above ? app("leaderboard.gap", { value: amount({ ...mine, [state.sort]: above[state.sort] - mine[state.sort] }, state.sort), name: nameOf(above) }) : app("leaderboard.first");
+  // First place has nobody to pass.
+  const rival = rows.find(row => row.rank === mine.rank - 1);
+  const distance = rival && app("leaderboard.gap", { value: short(rival[state.sort] - mine[state.sort]), rank: rival.rank });
   pin.className = "lb-glass";
-  pin.replaceChildren(personRow(mine, gap));
+  pin.replaceChildren(personRow(mine, distance));
   const inList = byId("lbRows").querySelector(".is-me");
   if (!inList) return;
   ownObserver?.disconnect();
@@ -497,7 +501,7 @@ function paintPerson() {
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
       h("div", { class: "lb-periods", "data-group": "person-period" })),
-    difference ? h("p", { class: "lb-gap" }, app(difference > 0 ? "leaderboard.more" : "leaderboard.less", { value: amount({ [state.sort]: Math.abs(difference) }, state.sort) })) : null,
+    difference ? h("p", { class: "lb-gap" }, app(difference > 0 ? "leaderboard.more" : "leaderboard.less", { value: short(Math.abs(difference)) })) : null,
     h("div", { class: "lb-pair" }, section(sortedTitle(app("leaderboard.rankTrend")), ranks.length > 1 ? app("leaderboard.best", { rank: Math.min(...ranks) }) : "", trend), section(sortedTitle(say("daily")), "", dailyBars(detail))),
     statList(stats),
     h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title"), metric), canvas, legend),
