@@ -77,36 +77,37 @@ function readProtoVarint(bytes, offset) {
 // Preserve repeated length-delimited fields in order instead of collapsing into
 // a first-wins Map: protobuf encodes each `map<string, string>` entry as a
 // repeated #18 submessage and allows repeated #15 annotation submessages to
-// merge. Any truncated, >64-bit, or unsupported wire type fails closed with []
-// so malformed blobs never yield partial garbage.
+// merge. Any truncated, >64-bit, or unsupported wire type fails closed with
+// null so malformed blobs never yield partial garbage.
 function readProtoFields(bytes) {
+  if (!(bytes instanceof Uint8Array)) return null;
   const fields = [];
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return fields;
+  if (bytes.length === 0) return fields;
   let offset = 0;
   while (offset < bytes.length) {
     const key = readProtoVarint(bytes, offset);
-    if (!key) return [];
+    if (!key) return null;
     const number = Number(key.value >> 3n);
     const wire = Number(key.value & 7n);
     offset = key.offset;
-    if (number < 1 || number > 0x1fffffff) return [];
+    if (number < 1 || number > 0x1fffffff) return null;
     if (wire === 0) {
       const value = readProtoVarint(bytes, offset);
-      if (!value) return [];
+      if (!value) return null;
       offset = value.offset;
     } else if (wire === 2) {
       const size = readProtoVarint(bytes, offset);
-      if (!size || size.value > BigInt(bytes.length - size.offset)) return [];
+      if (!size || size.value > BigInt(bytes.length - size.offset)) return null;
       const length = Number(size.value);
       offset = size.offset;
       fields.push({ number, value: bytes.subarray(offset, offset + length) });
       offset += length;
     } else if (wire === 1 || wire === 5) {
       const width = wire === 1 ? 8 : 4;
-      if (width > bytes.length - offset) return [];
+      if (width > bytes.length - offset) return null;
       offset += width;
     } else {
-      return [];
+      return null;
     }
   }
   return fields;
@@ -122,13 +123,19 @@ function extractSideQuestionTitles(rawSummary) {
   if (!(rawSummary instanceof Uint8Array) || rawSummary.length === 0 || rawSummary.length > MAX_RAW_SUMMARY_BYTES) {
     return titles;
   }
-  for (const topField of readProtoFields(rawSummary)) {
+  const topFields = readProtoFields(rawSummary);
+  if (!topFields) return new Map();
+  for (const topField of topFields) {
     if (topField.number !== ANNOTATION_FIELD) continue;
-    for (const annotationField of readProtoFields(topField.value)) {
+    const annotationFields = readProtoFields(topField.value);
+    if (!annotationFields) return new Map();
+    for (const annotationField of annotationFields) {
       if (annotationField.number !== SIDE_QUESTION_TITLE_FIELD) continue;
+      const entryFields = readProtoFields(annotationField.value);
+      if (!entryFields) return new Map();
       let key = '';
       let title = '';
-      for (const entryField of readProtoFields(annotationField.value)) {
+      for (const entryField of entryFields) {
         if (entryField.number === MAP_ENTRY_KEY_FIELD) key = Buffer.from(entryField.value).toString('utf8').trim();
         else if (entryField.number === MAP_ENTRY_VALUE_FIELD) title = Buffer.from(entryField.value).toString('utf8');
       }
@@ -506,7 +513,6 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       if (!row) continue;
       const validated = stamp && cached.validatedIds.has(sessionId);
       const directRow = row.fromParentCatalog !== true;
-      if (directRow) directCatalogIds.add(sessionId);
       // Pick activity independently of the title. A richer title, backup, or
       // last-known row from an unreadable database never vouches for a turn.
       if (validated && canReadTurn && directRow) {
@@ -521,6 +527,8 @@ function resolveSessionMetadata(sessionIds, context = {}) {
         + (!validated && selectedSource === dbPath ? 1 : 0);
       if (priorities.has(sessionId) && priorities.get(sessionId) >= priority) continue;
       priorities.set(sessionId, priority);
+      if (directRow) directCatalogIds.add(sessionId);
+      else directCatalogIds.delete(sessionId);
       const identity = projectFromWorkspaceUris(row?.workspace_uris, context);
       const parentSessionId = typeof row?.parent_conversation_id === 'string'
         ? row.parent_conversation_id.trim()
@@ -537,12 +545,16 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     }
   }
 
-  // Only sessions without a direct catalog row reach the conversation database;
-  // parent-synthesized side-question rows are intentionally excluded from
-  // `directCatalogIds` so their own DB remains the source of turn completion.
+  // Only sessions whose winning row is not backed directly by
+  // `conversation_summaries` (and that have no validated direct turn from
+  // another store) reach the conversation database. Checking `!turns.has(id)`
+  // keeps a validated direct turn from being overwritten by the fallback read.
   // A later step revokes an earlier completion on rows decorated again in the
   // same scan, so a readable unfinished step is an explicit unknown (null).
-  for (const [sessionId, ended] of readUncataloguedTurns([...sessionIds].filter(id => !directCatalogIds.has(id)), context, sqlite, home, env)) {
+  for (const [sessionId, ended] of readUncataloguedTurns(
+    [...sessionIds].filter(id => !directCatalogIds.has(id) && !turns.has(id)),
+    context, sqlite, home, env
+  )) {
     turns.set(sessionId, { turnEnded: ended || null, inputAt: 0 });
   }
 

@@ -1989,29 +1989,80 @@ test('Antigravity side question edge cases and legacy schemas fail gracefully', 
   const workspaceDir = path.join(store.home, 'edge-project');
   const workspaceUris = JSON.stringify([pathToFileURL(workspaceDir).href]);
 
-  // Empty side_question_titles map, NULL raw_summary, and truncated/malformed protobuf bytes.
+  // Empty side_question_titles map, NULL raw_summary, truncated top-level bytes,
+  // valid annotation followed by a truncated annotation, valid entry followed by
+  // a truncated entry, and valid repeated #15 annotations.
+  const parentBadSecondAnnotation = '12121212-1212-4212-8212-121212121212';
+  const parentBadEntry = '34343434-3434-4434-8434-343434343434';
+  const parentRepeated = '56565656-5656-4656-8656-565656565656';
+  const sideBadSecondAnnotation = '13131313-1313-4313-8313-131313131313';
+  const sideBadEntry = '35353535-3535-4535-8535-353535353535';
+  const sideRepeatA = '57575757-5757-4757-8757-575757575757';
+  const sideRepeatB = '58585858-5858-4858-8858-585858585858';
+
+  const badSecondRaw = Buffer.concat([
+    encodeParentRawSummary('Parent Bad Second', { [sideBadSecondAnnotation]: 'Valid First Title' }),
+    Buffer.from([0x7a, 0x01, 0x80])
+  ]);
+  const badEntryRaw = encodeFieldBytes(15, Buffer.concat([
+    encodeFieldBytes(18, Buffer.concat([
+      encodeFieldBytes(1, sideBadEntry),
+      encodeFieldBytes(2, 'Valid First Entry')
+    ])),
+    encodeFieldBytes(18, Buffer.from([0x0a, 0x05]))
+  ]));
+  const repeatedRaw = Buffer.concat([
+    encodeFieldBytes(15, encodeFieldBytes(18, Buffer.concat([
+      encodeFieldBytes(1, sideRepeatA),
+      encodeFieldBytes(2, 'Repeated A')
+    ]))),
+    encodeFieldBytes(15, encodeFieldBytes(18, Buffer.concat([
+      encodeFieldBytes(1, sideRepeatB),
+      encodeFieldBytes(2, 'Repeated B')
+    ])))
+  ]);
+
   putSummary.run(parentNoEntry, 'Parent No Entry', '', workspaceUris, null, '', '', null, 0, null, encodeParentRawSummary('Parent No Entry', {}));
   putSummary.run(parentNullRaw, 'Parent Null Raw', '', workspaceUris, null, '', '', null, 0, null, null);
   putSummary.run(parentMalformed, 'Parent Malformed', '', workspaceUris, null, '', '', null, 0, null, Buffer.from([0x7a, 0xff, 0xff]));
+  putSummary.run(parentBadSecondAnnotation, 'Parent Bad Second', '', workspaceUris, null, '', '', null, 0, null, badSecondRaw);
+  putSummary.run(parentBadEntry, 'Parent Bad Entry', '', workspaceUris, null, '', '', null, 0, null, badEntryRaw);
+  putSummary.run(parentRepeated, 'Parent Repeated', '', workspaceUris, null, '', '', null, 0, null, repeatedRaw);
 
   putParent.run(sideNoEntry, parentNoEntry);
   putParent.run(sideNullRaw, parentNullRaw);
   putParent.run(sideMalformed, parentMalformed);
+  putParent.run(sideBadSecondAnnotation, parentBadSecondAnnotation);
+  putParent.run(sideBadEntry, parentBadEntry);
+  putParent.run(sideRepeatA, parentRepeated);
+  putParent.run(sideRepeatB, parentRepeated);
   // Deleted parent row (orphan) and self-parent cycle.
   putParent.run(sideOrphan, deletedParent);
   putParent.run(sideSelf, sideSelf);
 
   const resolved = resolveSessionMetadata(
-    new Set([sideNoEntry, sideNullRaw, sideMalformed, sideOrphan, sideSelf]),
+    new Set([
+      sideNoEntry,
+      sideNullRaw,
+      sideMalformed,
+      sideBadSecondAnnotation,
+      sideBadEntry,
+      sideRepeatA,
+      sideRepeatB,
+      sideOrphan,
+      sideSelf
+    ]),
     { home: store.home, deps: store.deps, resolveProjects: true, projectIdentity }
   );
 
-  for (const id of [sideNoEntry, sideNullRaw, sideMalformed]) {
+  for (const id of [sideNoEntry, sideNullRaw, sideMalformed, sideBadSecondAnnotation, sideBadEntry]) {
     assert.equal(resolved.get(id)?.parentSessionId, undefined);
     assert.equal(resolved.get(id)?.projectLabel, 'edge-project');
     assert.equal(resolved.get(id)?.catalogTitle, null);
     assert.equal(resolved.get(id)?.title, undefined);
   }
+  assert.equal(resolved.get(sideRepeatA)?.title, 'Repeated A');
+  assert.equal(resolved.get(sideRepeatB)?.title, 'Repeated B');
   assert.equal(resolved.has(sideOrphan), false, 'orphan side question without parent summary is a miss');
   assert.equal(resolved.has(sideSelf), false, 'self-parent link is ignored');
 
@@ -2035,4 +2086,78 @@ test('Antigravity side question edge cases and legacy schemas fail gracefully', 
   });
   assert.equal(noParentsResolved.get(parentNoEntry)?.title, 'Oldest Parent');
   assert.equal(noParentsResolved.has(sideNoEntry), false);
+});
+
+function createIdeSummaryStore(store) {
+  const ideDir = path.join(store.home, '.gemini', 'antigravity-ide');
+  fs.mkdirSync(ideDir, { recursive: true });
+  const idePath = path.join(ideDir, 'conversation_summaries.db');
+  const ideDb = new sqlite.DatabaseSync(idePath);
+  store.handles.push(ideDb);
+  ideDb.exec('PRAGMA journal_mode = WAL');
+  ideDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT
+  )`);
+  return addParentSummaryColumns(ideDb);
+}
+
+test('Antigravity multi-store side question aligns direct catalog turn precedence with winning row', { skip: !sqlite }, (t) => {
+  const now = Date.now();
+  const recent = new Date(now - 5_000).toISOString();
+
+  // Case A: a stale unvalidated direct row in store A (priority 4) loses to a
+  // validated synthesized side-question row in store B (priority 6). Because
+  // store B wins, readUncataloguedTurns() must still inspect conversations/<id>.db.
+  const staleStore = summaryStore(t);
+  const sideA = uncataloguedConversation(staleStore, '71717171-7171-4717-8717-717171717171');
+  sideA.step.run(0, 14, 3);
+  sideA.step.run(1, 15, 3);
+  const ideA = createIdeSummaryStore(staleStore);
+  const parentA = '70707070-7070-4707-8707-707070707070';
+  ideA.putSummary.run(parentA, 'Main A', '', null, recent, '', '', 'CASCADE_RUN_STATUS_IDLE', 0, recent, encodeParentRawSummary('Main A', { [sideA.id]: 'Fresh Side Title' }));
+  ideA.putParent.run(sideA.id, parentA);
+
+  staleStore.close();
+  fs.rmSync(staleStore.dbPath, { force: true });
+  fs.rmSync(`${staleStore.dbPath}-wal`, { force: true });
+  fs.rmSync(`${staleStore.dbPath}-shm`, { force: true });
+  staleStore.deps.antigravityTitleCache.set(staleStore.dbPath, {
+    stamp: 'old',
+    summaries: new Map([[sideA.id, { title: 'Stale Direct Title', preview: '', workspace_uris: null }]]),
+    validatedIds: new Set(),
+    misses: new Set()
+  });
+
+  const resolvedA = resolveSessionMetadata(new Set([sideA.id]), {
+    home: staleStore.home,
+    deps: { ...staleStore.deps, now, antigravityConversationTurnCache: new Map() },
+    now,
+    periods: sideQuestionPeriods(sideA.key, sideA.id, recent)
+  });
+  assert.equal(resolvedA.get(sideA.id)?.title, 'Fresh Side Title');
+  assert.equal(resolvedA.get(sideA.id)?.turnEnded, true, 'winning synthesized row reads turn completion from its own conversation DB');
+
+  // Case B: a validated untitled direct row in store A (priority 2) supplies
+  // turnEnded = false, while a validated synthesized row in store B (priority 6)
+  // wins the title. The fallback conversation-DB read must not overwrite store A's turn.
+  const directTurnStore = summaryStore(t);
+  const { putSummary: putDirectA } = addParentSummaryColumns(directTurnStore.db);
+  const sideB = uncataloguedConversation(directTurnStore, '81818181-8181-4818-8818-818181818181');
+  sideB.step.run(0, 14, 3);
+  sideB.step.run(1, 15, 3);
+  putDirectA.run(sideB.id, '', '', null, recent, '', '', 'CASCADE_RUN_STATUS_RUNNING', 1, recent, null);
+  const ideB = createIdeSummaryStore(directTurnStore);
+  const parentB = '80808080-8080-4808-8808-808080808080';
+  ideB.putSummary.run(parentB, 'Main B', '', null, recent, '', '', 'CASCADE_RUN_STATUS_IDLE', 0, recent, encodeParentRawSummary('Main B', { [sideB.id]: 'Winning Side Title' }));
+  ideB.putParent.run(sideB.id, parentB);
+
+  const resolvedB = resolveSessionMetadata(new Set([sideB.id]), {
+    home: directTurnStore.home,
+    deps: { ...directTurnStore.deps, now, antigravityConversationTurnCache: new Map() },
+    now,
+    periods: sideQuestionPeriods(sideB.key, sideB.id, recent)
+  });
+  assert.equal(resolvedB.get(sideB.id)?.title, 'Winning Side Title');
+  assert.equal(resolvedB.get(sideB.id)?.turnEnded, false, 'validated direct turn must not be overwritten by fallback conversation DB');
 });
