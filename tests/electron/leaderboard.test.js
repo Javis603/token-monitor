@@ -3,8 +3,8 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
-const { deviceSource, planUpload } = require('../../src/electron/leaderboard/payload');
-const { createLeaderboardService } = require('../../src/electron/leaderboard/service');
+const { deviceSource, planUpload } = require('../../src/electron/leaderboard/payload.mts');
+const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const { ORIGIN, createService, load } = require('../helpers/leaderboard');
 
 const PARTS = { outputTokens: 10, cacheReadTokens: 50, unclassifiedTokens: 0 };

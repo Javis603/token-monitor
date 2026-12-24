@@ -1,9 +1,9 @@
-// @ts-check
-'use strict';
+import leaderboardModel from '../../shared/leaderboardModel.js';
+import { signIn } from './login.mts';
+import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
+import type { AllTime, Day, HistoryDay, PublicModel, Sent } from './payload.mts';
 
-const { resolveModelKey } = require('../../shared/leaderboardModel');
-const { signIn } = require('./login');
-const { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } = require('./payload');
+const { resolveModelKey } = leaderboardModel;
 
 const DEFAULT_INTERVAL_S = 300;
 const MIN_SPACING_MS = 61_000;
@@ -18,58 +18,85 @@ const REQUEST_TIMEOUT_MS = 30_000;
 /** How far a matched model's price may be from what the App charged. */
 const PRICE_TOLERANCE = 0.25;
 
-/**
- * `account` changes when someone leaves and joins again, `sent` holds a hash of each day by
- * source and date.
- * @typedef {{
- *   source: string, account?: string, login: string, name: string, since: string,
- *   excluded: string[], paused: boolean, sent: Record<string, Record<string, string>>, lastUploadAt: number, every?: number
- * }} Membership
- * @typedef {{ deviceId: string, displayName: string, historyAvailable: boolean, history: { daily?: any[] } | null, periods?: { allTime?: any } }} DeviceHistory
- */
+/** `account` changes when someone leaves and joins again. */
+export type Membership = {
+  source: string;
+  account?: string;
+  login: string;
+  name: string;
+  since: string;
+  excluded: string[];
+  paused: boolean;
+  sent: Sent;
+  lastUploadAt: number;
+  every?: number;
+};
 
-/** @param {number} time */
-function localDate(time) {
+type DeviceHistory = {
+  deviceId: string;
+  displayName: string;
+  historyAvailable: boolean;
+  history: { daily?: HistoryDay[] } | null;
+  periods?: { allTime?: AllTime };
+};
+
+/** What tokscale finds for a model name, with US dollars per token. */
+type PriceMatch = {
+  matchedKey?: string;
+  pricing?: {
+    inputCostPerToken?: number;
+    outputCostPerToken?: number;
+    cacheReadInputTokenCost?: number;
+    cacheCreationInputTokenCost?: number;
+  };
+};
+
+export type ServiceOptions = {
+  url: string;
+  fetch: typeof fetch;
+  openExternal: (url: string) => Promise<unknown> | void;
+  language: () => string;
+  credentials: { read: () => string; write: (key: string) => void; remove: () => void };
+  readState: () => Membership | null;
+  writeState: (state: Membership | null) => void;
+  localDeviceId: () => string;
+  loadDevices: () => Promise<DeviceHistory[]>;
+  lookupPrice: (model: string) => Promise<PriceMatch | null>;
+  onChange?: () => void;
+  now?: () => number;
+  random?: () => number;
+  setTimer?: (run: () => Promise<void>, ms: number) => any;
+  clearTimer?: (timer: any) => void;
+};
+
+export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; logins?: string[] };
+export type JoinChoice = { includePast?: boolean; excluded?: string[] };
+
+type Account = { status: string; reasons: string[]; showLive: boolean };
+/** A request that failed: `status` is missing when the service gave no answer. */
+type Failure = { code?: string; status?: number; retryAfter?: number };
+
+function localDate(time: number): string {
   const date = new Date(time);
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');
 }
 
-/** @param {{ tools: Record<string, number[]> }} day */
-const dayTokens = (day) => Object.values(day.tools).reduce((sum, row) => sum + row[0], 0);
+const dayTokens = (day: Pick<Day, 'tools'>) => Object.values(day.tools).reduce((sum, row) => sum + row[0], 0);
 
 /**
  * Owns this computer's place on the community leaderboard: signing in, deciding when
  * to upload, and leaving. The upload key stays in the credential store; everything
  * else it remembers is in its own state file.
- *
- * @param {{
- *   url: string,
- *   fetch: typeof fetch,
- *   openExternal: (url: string) => Promise<unknown> | void,
- *   language: () => string,
- *   credentials: { read: () => string, write: (key: string) => void, remove: () => void },
- *   readState: () => Membership | null,
- *   writeState: (state: Membership | null) => void,
- *   localDeviceId: () => string,
- *   loadDevices: () => Promise<DeviceHistory[]>,
- *   lookupPrice: (model: string) => Promise<any>,
- *   onChange?: () => void,
- *   now?: () => number, random?: () => number,
- *   setTimer?: (run: () => Promise<void>, ms: number) => any, clearTimer?: (timer: any) => void
- * }} options
  */
-function createLeaderboardService(options) {
+export function createLeaderboardService(options: ServiceOptions) {
   const { url, credentials, onChange = () => {}, now = Date.now, random = Math.random } = options;
   const setTimer = options.setTimer || ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer; });
   const clearTimer = options.clearTimer || clearTimeout;
 
-  /** @type {Membership | null} */
-  let member = options.readState();
+  let member: Membership | null = options.readState();
   let key = credentials.read();
-  /** @type {AbortController | null} */
-  let joining = null;
-  /** @type {{ status: string, reasons: string[], showLive: boolean } | null} */
-  let account = null;
+  let joining: AbortController | null = null;
+  let account: Account | null = null;
   let error = '';
   let dirty = true;
   let failures = 0;
@@ -78,18 +105,14 @@ function createLeaderboardService(options) {
   let pressing = false;
   // The service is busy and asks for longer pauses than usual.
   let stretched = false;
-  /** @type {any} */
-  let timer = null;
-  /** @type {Promise<void> | null} */
-  let running = null;
+  let timer: any = null;
+  let running: Promise<void> | null = null;
   let stopped = false;
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
-  /** @type {{ at: number, names: Map<string, string>, keys: Map<string, string> }} */
-  let models = { at: 0, names: new Map(), keys: new Map() };
+  let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  /** @param {string} path @param {{ method?: string, body?: object, authorized?: boolean }} [request] */
-  async function call(path, { method = 'GET', body, authorized = true } = {}) {
+  async function call(path: string, { method = 'GET', body, authorized = true }: { method?: string; body?: object; authorized?: boolean } = {}): Promise<any> {
     const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
       method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -99,7 +122,6 @@ function createLeaderboardService(options) {
       },
       ...(body ? { body: JSON.stringify(body) } : {})
     });
-    /** @type {any} */
     const payload = await response.json().catch(() => ({}));
     if (response.ok) return payload;
     throw Object.assign(new Error(`Leaderboard ${response.status}`), {
@@ -109,7 +131,7 @@ function createLeaderboardService(options) {
 
   async function modelNames() {
     if (now() - models.at > MODEL_NAMES_MS || !models.names.size) {
-      const names = new Map(Object.entries((await call('/v1/model-names', { authorized: false })).names || {}));
+      const names = new Map<string, string>(Object.entries((await call('/v1/model-names', { authorized: false })).names || {}));
       if (!names.size) throw Object.assign(new Error('Leaderboard model list'), { code: 'unavailable' });
       models = { at: now(), names, keys: new Map() };
     }
@@ -121,28 +143,28 @@ function createLeaderboardService(options) {
    * names no list has, such as gemini-4-neon-control. Those go out as the public model
    * tokscale matches them to. It only sees the name here and can guess wrong, so the
    * match counts when its price gives the cost the App already shows.
-   * @param {Array<{ days: any[] }>} rows
    */
-  async function publicModels(rows) {
+  async function publicModels(rows: Array<{ days: HistoryDay[] }>): Promise<PublicModel> {
     const names = await modelNames();
     const { keys } = models;
-    const isListed = (/** @type {string} */ key) => names.has(key);
+    const isListed = (key: string) => names.has(key);
     for (const [model, [input, output, cacheRead, cacheWrite, cost]] of Object.entries(modelUsage(rows))) {
       if (keys.has(model)) continue;
       let key = resolveModelKey(model, isListed);
       if (!key && cost > 0) {
         // Rejects when tokscale knows no such model.
         const match = await options.lookupPrice(model).catch(() => null);
-        const price = match?.pricing || {};
-        const expected = input * price.inputCostPerToken + output * price.outputCostPerToken
-          + cacheRead * (price.cacheReadInputTokenCost ?? price.inputCostPerToken)
-          + cacheWrite * (price.cacheCreationInputTokenCost ?? price.inputCostPerToken);
-        if (Math.abs(expected / cost - 1) <= PRICE_TOLERANCE) key = resolveModelKey(match.matchedKey, isListed);
+        // Without a price for input or output the sum is NaN, which is no match.
+        const { inputCostPerToken = NaN, outputCostPerToken = NaN, cacheReadInputTokenCost, cacheCreationInputTokenCost } = match?.pricing || {};
+        const expected = input * inputCostPerToken + output * outputCostPerToken
+          + cacheRead * (cacheReadInputTokenCost ?? inputCostPerToken)
+          + cacheWrite * (cacheCreationInputTokenCost ?? inputCostPerToken);
+        if (match && Math.abs(expected / cost - 1) <= PRICE_TOLERANCE) key = resolveModelKey(match.matchedKey, isListed);
       }
       // Without one it is sent as "other" with the App's cost, and checked again with the next list.
       keys.set(model, key);
     }
-    return (/** @type {string} */ model) => keys.get(model) || '';
+    return (model) => keys.get(model) || '';
   }
 
   async function devices() {
@@ -176,7 +198,7 @@ function createLeaderboardService(options) {
   }
 
   async function uploadOnce() {
-    const current = /** @type {Membership} */ (member);
+    const current = member as Membership;
     const startedIn = session;
     const wasPressing = pressing;
     dirty = false;
@@ -223,7 +245,7 @@ function createLeaderboardService(options) {
       error = '';
       nextAt = now() + waitMs * (1 + random() * JITTER);
     } catch (cause) {
-      const failure = /** @type {any} */ (cause);
+      const failure = cause as Failure;
       if (session !== startedIn) return;
       dirty = true;
       pressing ||= wasPressing;
@@ -273,7 +295,7 @@ function createLeaderboardService(options) {
         options.writeState(member);
       }
     } catch (cause) {
-      const failure = /** @type {any} */ (cause);
+      const failure = cause as Failure;
       if (session !== startedIn) return status();
       if (failure.status === 401) {
         forget();
@@ -318,15 +340,14 @@ function createLeaderboardService(options) {
     /**
      * One page of the public board. The first page also carries this person's own
      * row with its neighbours, once they are ranked.
-     * @param {{ period: string, sort: string, scope?: string, offset?: number, logins?: string[] }} query
      */
-    async board({ period, sort, scope = 'all', offset = 0, logins = [] }) {
+    async board({ period, sort, scope = 'all', offset = 0, logins = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort) };
-      const read = (/** @type {string} */ path, /** @type {Record<string, string>} */ query) =>
+      const read = (path: string, query: Record<string, string>) =>
         call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
       const login = key && member?.login;
-      const list = (/** @type {object} */ query = {}) => read('/v1/board', { offset: String(offset), ...query });
-      const place = (/** @type {object} */ query = {}) => read('/v1/board', { near: login || '', ...query })
+      const list = (query: Record<string, string> = {}) => read('/v1/board', { offset: String(offset), ...query });
+      const place = (query: Record<string, string> = {}) => read('/v1/board', { near: login || '', ...query })
         .catch(error => { if (error.status === 404) return null; throw error; });
       const near = login && !offset ? place() : null;
       let [page, mine] = await Promise.all([
@@ -343,8 +364,7 @@ function createLeaderboardService(options) {
       return { builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
     },
 
-    /** @param {string} login */
-    person: (login) => call(`/v1/people/${encodeURIComponent(login)}`, { authorized: false }),
+    person: (login: string) => call(`/v1/people/${encodeURIComponent(login)}`, { authorized: false }),
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
@@ -356,7 +376,7 @@ function createLeaderboardService(options) {
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
         const latest = built.at(-1);
         // The App's own figures. The board prices the same tokens from the public list.
-        const cost = (/** @type {any} */ day) => Object.values(day?.perClient || {}).reduce((sum, row) => sum + (Number(/** @type {any} */ (row).cost) || 0), 0);
+        const cost = (day?: HistoryDay) => Object.values(day?.perClient || {}).reduce((sum, row) => sum + (Number(row.cost) || 0), 0);
         return {
           source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
           days: built.length, firstDate: built[0]?.date || '',
@@ -370,8 +390,7 @@ function createLeaderboardService(options) {
       });
     },
 
-    /** @param {{ includePast?: boolean, excluded?: string[] }} choice */
-    async join({ includePast = true, excluded = [] } = {}) {
+    async join({ includePast = true, excluded = [] }: JoinChoice = {}) {
       if (joining || (key && member)) return status();
       joining = new AbortController();
       error = '';
@@ -390,7 +409,7 @@ function createLeaderboardService(options) {
         nextAt = 0;
         dirty = true;
       } catch (cause) {
-        const code = /** @type {any} */ (cause).code;
+        const { code = '' } = cause as Failure;
         if (code !== 'cancelled') error = ['timeout', 'rejected'].includes(code) ? code : 'unavailable';
       } finally {
         joining = null;
@@ -403,8 +422,7 @@ function createLeaderboardService(options) {
 
     cancelJoin() { joining?.abort(); },
 
-    /** @param {string} source @param {boolean} included */
-    setDeviceIncluded(source, included) {
+    setDeviceIncluded(source: string, included: boolean) {
       if (!member) return status();
       const excluded = member.excluded.filter(id => id !== source);
       member = { ...member, excluded: included ? excluded : [...excluded, source] };
@@ -415,8 +433,7 @@ function createLeaderboardService(options) {
       return status();
     },
 
-    /** @param {boolean} paused */
-    setPaused(paused) {
+    setPaused(paused: boolean) {
       if (!member) return status();
       member = { ...member, paused };
       options.writeState(member);
@@ -425,8 +442,8 @@ function createLeaderboardService(options) {
       return status();
     },
 
-    /** @param {number} every One of PACES. */
-    setPace(every) {
+    /** `every` is one of PACES. */
+    setPace(every: number) {
       if (!member || !PACES.includes(every)) return status();
       member = { ...member, every };
       options.writeState(member);
@@ -434,8 +451,7 @@ function createLeaderboardService(options) {
       return status();
     },
 
-    /** @param {boolean} showLive */
-    async setShowLive(showLive) {
+    async setShowLive(showLive: boolean) {
       await call('/v1/me', { method: 'PATCH', body: { showLive } });
       if (account) account = { ...account, showLive };
       onChange();
@@ -447,7 +463,7 @@ function createLeaderboardService(options) {
       try {
         await call('/v1/me', { method: 'DELETE' });
       } catch (cause) {
-        if (/** @type {any} */ (cause).status !== 401) throw cause;
+        if ((cause as Failure).status !== 401) throw cause;
         // The key stopped working, so nothing was deleted. Signing in again makes that possible.
         session += 1;
         forget();
@@ -466,5 +482,3 @@ function createLeaderboardService(options) {
     }
   };
 }
-
-module.exports = { createLeaderboardService };

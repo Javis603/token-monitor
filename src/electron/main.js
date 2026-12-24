@@ -304,7 +304,7 @@ const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWit
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
-const { connectLeaderboard, leaderboardUrl } = require('./leaderboard');
+const { connectLeaderboard, leaderboardUrl } = require('./leaderboard/index.mts');
 const {
   commitMacWidgetSnapshot,
   discardMacWidgetSnapshot,
