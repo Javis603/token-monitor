@@ -11,7 +11,7 @@ read_when:
 # Antigravity provider
 
 - [Usage roots and self-sync](#source-roots-and-self-sync) · [watching](#watch-behavior) · [session metadata](#session-titles-projects-and-turn-state) · [T3 activity](#live-activity-in-t3-code) · [context](#context-window-in-standalone-cli)
-- [Quota source order](#source-order) · [RPC](#local-rpc) · [OAuth](#standalone-oauth) · [account identity](#identity-and-aggregation) · [verification](#verification-checklist)
+- [Quota source order](#source-order) · [RPC](#local-rpc) · [OAuth](#standalone-oauth) · [remembered accounts](#remember-signed-out-accounts) · [account identity](#identity-and-aggregation) · [verification](#verification-checklist)
 
 An OAuth account is not a token-history source. Likewise, finding local Antigravity sessions does not identify the Google account that owns a quota row.
 
@@ -132,6 +132,15 @@ Local quota comes from the grouped quota summary. If a source cannot provide a u
 Identity lookup may fail while quota lookup succeeds. Such a row is valid but anonymous; it must remain device-scoped during hub aggregation. Do not give anonymous RPC rows a cross-device-stable fallback key, because two unrelated Google accounts could otherwise collapse into one row. An anonymous local row also cannot be safely matched to a managed OAuth account, so both rows may be visible until local identity becomes available.
 
 In **Auto** mode, the Subscriptions account picker can select the last local RPC sign-in after a restart, including while the language server is closed or its quota reading has no account email. The desktop remembers the email on this device, combines it with matching linked accounts, and updates it when a different local sign-in is confirmed. Remembering the email does not publish a quota reading to Limits or the Hub. A subscription with a saved account identity keeps that identity if the account is unavailable and can be rebound explicitly in the editor.
+
+### Remember signed-out accounts
+
+`antigravityRememberSignedOutAccounts` (default `false`) is an opt-in desktop preference under **Settings → AI Tool Limits → Antigravity**. When enabled outside **Linked accounts only** mode (`oauth`), the desktop persists the last identified `cli` or `rpc` quota snapshot per account in `local-account-snapshots.json` under `app.getPath('userData')` (managed by `src/electron/limits/localAccountSnapshots.js`).
+
+- **Local-only boundary.** The file stores only safe quota metadata (account key, email, plan label, source, timestamps, windows, and reset credits) — no tokens, cookies, or other credentials. It refuses symlink paths, fails closed on corrupt JSON, coalesces `lastSeenAt` writes within 60 seconds, and evicts the oldest non-active entry past 21 accounts. Remembered rows are projected only into Electron renderer presentation stats; they are never pushed to the Hub, written to `historyStore` SQLite, or counted as live accounts.
+- **Auth-state watcher.** While the setting is active, `src/electron/providers/antigravity/authWatch.js` watches `antigravity-unified-session`, `google_accounts.json`, and `oauth_creds.json` under `${GEMINI_CLI_HOME || ~/.gemini}`, `antigravity_state.pbtxt` and `daemon/hub_*.json` under `${ANTIGRAVITY_HOME || ANTIGRAVITY_DATA_DIR || ~/.gemini/antigravity}`, and `jetski_state.pbtxt` under `${GEMINI_CLI_HOME || ~/.gemini}/antigravity-cli`, debounced at 2.5 seconds with a 15-second cooldown. Changes trigger an Antigravity-scoped `identity-switch` limits refresh.
+- **Post-reset display.** Parked accounts show a `Signed out · Cached` badge, a `Last seen` timestamp, no refresh button, and live countdowns while `resetsAt` is in the future. Once a window's `resetsAt` passes, it transitions to `Reset passed · Ready (unverified)` (`unverifiedReset: true`) with the last observed percentage preserved on hover/assistive description and without triggering reset-refill flash animation. For a five-hour window whose sibling weekly bucket is still exhausted with a future `resetsAt`, the five-hour lane remains weekly-blocked at 0% remaining until the weekly reset passes.
+- **Removal.** Forgetting a remembered account in Settings removes only that entry from `local-account-snapshots.json` via `limits:forgetRememberedAccount` without modifying `antigravityManagedAccounts`.
 
 ### Standalone OAuth
 
