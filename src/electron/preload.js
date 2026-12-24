@@ -64,7 +64,9 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ready: () => ipcRenderer.send('dashboard:ready'),
     openAppSettings: () => ipcRenderer.send('dashboard:openAppSettings'),
     minimize: () => ipcRenderer.send('dashboard:minimize'),
-    close: () => ipcRenderer.send('dashboard:close')
+    close: () => ipcRenderer.send('dashboard:close'),
+    copyImage: (dataUrl) => ipcRenderer.invoke('dashboard:copyImage', dataUrl),
+    saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload)
   },
   getSyncContentStatus: (refresh = true) => ipcRenderer.invoke('syncContent:status', refresh),
   previewSyncContent: (kind) => ipcRenderer.invoke('syncContent:preview', kind),
