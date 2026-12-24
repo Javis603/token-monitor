@@ -58,6 +58,13 @@ function createFixedRangeReadCache(maxEntries = 16) {
   } };
 }
 
+// Retained History can be newer than the usage snapshot after a limits-only
+// ingest or a westward time zone change.
+async function hasHistoryAfterSnapshot(device, snapshotKey, history) {
+  const [source] = await history([device]) || [];
+  return Boolean(source?.daily.some(row => row.date > snapshotKey && (row.tokens > 0 || row.cost > 0)));
+}
+
 async function resolveSyncedFixedPeriod(selection, devices, revisions, options) {
   const entries = await Promise.all(devices.map(async (device) => {
     const revision = Object.hasOwn(revisions, device.deviceId) && revisions[device.deviceId];
@@ -68,19 +75,23 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
     // still require the whole range.
     const readRange = options.accountingOnly || day.snapshotKey >= range.end
       ? range : { start: range.start, end: day.snapshotKey };
-    if (readRange.end < readRange.start) return { device, range, period: emptyPeriod() };
     const local = options.localDevice;
     const localWindow = local?.nativeRangeWindows?.[selection];
     const localPeriod = local?.nativeRanges?.[selection];
-    if (localPeriod && local.deviceId === device.deviceId && local.updatedAt === device.updatedAt
-      && localWindow?.start === readRange.start && localWindow.end === readRange.end) {
-      return { device, range, period: normalizePeriod(localPeriod, { projectsEnabled: local.projectsEnabled !== false }) };
-    }
-    if (!revision) return { device };
     let period;
-    try { period = await options.read(device.deviceId, selection, readRange, revision); }
-    catch (_) { /* the existing History fallback handles an unavailable transport */ }
-    if (!period) options.onRangeReadMiss?.();
+    if (readRange.end < readRange.start) {
+      period = emptyPeriod();
+    } else if (localPeriod && local.deviceId === device.deviceId && local.updatedAt === device.updatedAt
+      && localWindow?.start === readRange.start && localWindow.end === readRange.end) {
+      period = normalizePeriod(localPeriod, { projectsEnabled: local.projectsEnabled !== false });
+    } else {
+      if (!revision) return { device };
+      try { period = await options.read(device.deviceId, selection, readRange, revision); }
+      catch (_) { /* the existing History fallback handles an unavailable transport */ }
+      if (!period) options.onRangeReadMiss?.();
+    }
+    if (period && readRange.end < range.end
+      && await hasHistoryAfterSnapshot(device, day.snapshotKey, options.history)) return { device };
     return { device, range, period };
   }));
   const scanned = entries.filter(entry => entry.period);

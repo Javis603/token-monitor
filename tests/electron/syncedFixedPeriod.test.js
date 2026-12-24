@@ -6,7 +6,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { fetchFixedRange } = require('../../src/shared/fixedRangeClient');
 const { encodeFixedRangeSnapshot } = require('../../src/shared/fixedRangeSync');
-const { normalizePeriod } = require('../../src/shared/usage');
+const { mergeSyncDeviceRecord, normalizePeriod } = require('../../src/shared/usage');
 const { createDesktopHubFetch } = require('../../src/electron/networkProxy');
 const fixedPeriodRangesApi = require('../../src/electron/renderer/fixedPeriodRanges');
 const { createFixedRangeReadCache, historyFallbackForDevices, resolveSyncedFixedPeriod } = require('../../src/electron/syncedFixedPeriod');
@@ -495,4 +495,58 @@ test('the first upload of the new day replaces the clamped read with the full ra
     ['asleep', windows.week.start, day, 'asleep:' + day]
   ]);
   assert.deepEqual([before, after].map(({ result }) => [result.detailsAvailable, result.period.totalTokens]), [[true, 50], [true, 60]]);
+});
+
+test('History newer than the snapshot supplies totals and makes details unavailable', async () => {
+  const awake = publishedDevice('awake', day);
+  const withLaterUsage = (source, usage) => {
+    // Both Hubs keep the snapshot calendar and replace History on this ingest.
+    const history = { daily: [...source.device.history.daily, { date: day, ...usage }], monthly: [], summary: {} };
+    const stored = mergeSyncDeviceRecord(source.device, { deviceId: source.device.deviceId, limitsOnly: true, history });
+    return { ...source, device: { ...source.device, updatedAt: stored.updatedAt, periodWindows: stored.periodWindows, history: stored.history } };
+  };
+  // [snapshot day, tokens through that day by selection]
+  for (const [key, expected] of [[lastDay, { week: 20, last7: 60, last30: 290 }], ['2026-10-01', { week: 0, last7: 0, last30: 0 }]]) {
+    for (const [selection, tokens] of Object.entries(expected)) {
+      const { result, misses } = await resolvePublished(selection, [awake, withLaterUsage(publishedDevice('asleep', key), { tokens: 7 })]);
+      assert.equal(result.detailsAvailable, false, selection);
+      assert.equal(result.devices[1].period.totalTokens, tokens + 7);
+      assert.equal(misses, 0, 'a successful read is not retried');
+    }
+    const priced = await resolvePublished('week', [awake, withLaterUsage(publishedDevice('asleep', key), { tokens: 0, cost: 1 })]);
+    assert.equal(priced.result.detailsAvailable, false);
+    assert.equal(priced.result.period.costUsd, 1);
+  }
+
+  const local = withLaterUsage(publishedDevice('local', lastDay), { tokens: 7 });
+  const { result } = await resolvePublished('week', [local, awake], {
+    localDevice: { ...local.device, nativeRanges: local.nativeRanges, nativeRangeWindows: local.nativeRangeWindows }
+  });
+  assert.equal(result.detailsAvailable, false);
+  assert.equal(result.devices[0].period.totalTokens, 27);
+});
+
+test('unavailable History does not discard sessions read through the snapshot day', async () => {
+  const { result } = await resolvePublished('week', [publishedDevice('awake', day), publishedDevice('asleep', lastDay)], {
+    history: async () => null
+  });
+  assert.equal(result.detailsAvailable, true);
+  assert.equal(result.period.totalTokens, 50);
+});
+
+test('one range resolution reads Device History once for several sleeping devices', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const start = source.indexOf('async function resolveSyncedPeriodForStats(');
+  const devices = ['a', 'b'].map(id => publishedDevice(id, '2026-10-01').device);
+  let loads = 0;
+  const resolve = vm.runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 3) + '\nresolveSyncedPeriodForStats;', {
+    Date: { now: () => afterMidnight }, mode: 'sync', hubModeGeneration: 1, SYNC_WEEK_STARTS_ON: 1, settings: {},
+    historyResolverOptions: () => ({ hubMode: 'client', historyEnabled: true }),
+    resolveCompleteHistoryWithDevices: async () => { loads++; return { deviceHistories: devices }; },
+    currentHubStatsCache: () => null, fixedPeriodRangesApi, resolveSyncedFixedPeriod, historyFallbackForDevices,
+    projectModelAliasStats: stats => stats
+  });
+  const result = await resolve({ devices, fixedRangeRevisions: { a: 'a', b: 'b' } }, 1, 'week');
+  assert.equal(result.detailsAvailable, true);
+  assert.equal(loads, 1);
 });
