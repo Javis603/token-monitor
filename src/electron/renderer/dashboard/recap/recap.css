@@ -264,12 +264,18 @@
 .recap-export-side { min-width: 0; }
 .recap-export-picks { display: flex; flex-wrap: wrap; gap: 8px; }
 .recap-export .recap-actions { margin-top: 12px; }
+.recap-card-cost { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; font-size: calc(12px * var(--ui-text-scale, 1)); cursor: pointer; }
 /* One width for every format, so the controls beside it stay put. */
 .recap-preview { flex: none; width: 118px; height: 148px; border-radius: 6px; opacity: 0; box-shadow: 0 0 0 1px rgba(var(--line-rgb), 0.14); transition: opacity 400ms ease; }
 .recap-preview.is-on { opacity: 1; }
 .recap-preview[data-ratio="1:1"] { height: 118px; }
 .recap-preview[data-ratio="16:9"] { height: 66px; }
+.recap-sender { display: inline-grid; justify-items: center; align-items: center; }
+.recap-sender > span { grid-area: 1 / 1; transition: opacity 140ms ease; }
+.recap-sent { display: inline-flex; align-items: center; gap: 5px; }
+.recap-sender:not(.is-done) > .recap-sent, .recap-sender.is-done > :not(.recap-sent) { visibility: hidden; opacity: 0; transition: none; }
 .recap-status { color: var(--recap-quiet); font-size: calc(12px * var(--ui-text-scale, 1)); }
+.recap-status.is-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* ---- bar */
 .recap-bar {
@@ -309,7 +315,7 @@
 .recap-stop.is-past::before { background: rgba(var(--line-rgb), 0.5); }
 .recap-stop.is-on::before { background: var(--text); }
 .recap-stop:hover::before { background: color-mix(in srgb, var(--text) 70%, transparent); }
-.recap-stop span {
+:is(.recap-stop, .recap-tool) span {
   position: absolute;
   left: 50%;
   bottom: 21px;
@@ -323,8 +329,9 @@
 }
 .recap-stop.is-on span { opacity: 1; color: var(--text); }
 .recap-track:has(.recap-stop:is(:hover, :focus-visible)) .is-on:not(:hover, :focus-visible) span { opacity: 0; }
-.recap-stop:is(:hover, :focus-visible) span { opacity: 1; }
-.recap-tool { display: grid; place-items: center; width: 34px; padding: 3px 0; }
+:is(.recap-stop, .recap-tool:not(:disabled)):is(:hover, :focus-visible) span { opacity: 1; }
+.recap-tool span { bottom: calc(100% + 9px); color: var(--text); }
+.recap-tool { position: relative; display: grid; place-items: center; width: 34px; padding: 3px 0; }
 .recap-tool:disabled { opacity: 0.25; cursor: default; }
 .recap-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 

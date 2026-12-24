@@ -30,7 +30,7 @@
   const CORE_PX = 200;
   const SVG = 'http://www.w3.org/2000/svg';
   const ICONS = {
-    prev: ['M10 3.5 5.5 8l4.5 4.5'], next: ['M6 3.5 10.5 8 6 12.5'], play: ['M5.5 3.8v8.4L12 8z'], pause: ['M6 4v8', 'M10 4v8'], replay: ['M12.5 8a4.5 4.5 0 1 1-1.6-3.4', 'M11.2 2.2v2.6H8.6']
+    prev: ['M10 3.5 5.5 8l4.5 4.5'], next: ['M6 3.5 10.5 8 6 12.5'], play: ['M5.5 3.8v8.4L12 8z'], pause: ['M6 4v8', 'M10 4v8'], replay: ['M12.5 8a4.5 4.5 0 1 1-1.6-3.4', 'M11.2 2.2v2.6H8.6'], check: ['M3.4 8.4l3 3 6.2-6.6']
   };
 
   /** @param {string} tag @param {string} [className] @param {string} [text] */
@@ -640,8 +640,7 @@
       const node = /** @type {HTMLButtonElement} */ (el('button', 'seg-btn recap-tool'));
       node.type = 'button';
       node.disabled = off;
-      node.setAttribute('aria-label', label);
-      node.append(icon(name));
+      node.append(icon(name), el('span', '', label));
       node.addEventListener('click', act);
       return node;
     }
@@ -727,42 +726,66 @@
       );
       if (st.snap.cost) {
         // Money is the one figure here some would rather not post.
-        const seg = el('div', 'seg');
-        const shown = /** @type {HTMLButtonElement} */ (el('button', `seg-btn${st.cardCost ? ' active' : ''}`, t('dashboard.recap.card.cost')));
-        shown.type = 'button';
-        shown.setAttribute('aria-pressed', String(st.cardCost));
-        shown.addEventListener('click', () => { st.cardCost = !st.cardCost; redraw(); });
-        seg.append(shown);
-        picks.append(seg);
+        const label = el('label', 'recap-card-cost', t('dashboard.recap.card.cost'));
+        const shown = /** @type {HTMLInputElement} */ (el('input', 'tm-ui-checkbox settings-switch'));
+        shown.type = 'checkbox';
+        shown.checked = st.cardCost;
+        shown.addEventListener('change', () => { st.cardCost = shown.checked; status.textContent = ''; paint(); });
+        label.append(shown);
+        picks.append(label);
       }
-      /** @param {(dataUrl: string) => Promise<any>} send @param {string} done */
-      const run = async (send, done) => {
-        try {
-          const result = await send(makeCard(1).toDataURL('image/png'));
-          status.textContent = result?.canceled ? '' : t(done);
-        } catch {
-          status.textContent = t('dashboard.recap.exportFailed');
-        }
+      /**
+       * A button that answers in its own place. Both words are laid out from the
+       * start, so it is as wide as the longer one and nothing moves.
+       * @param {string} label @param {string} done @param {(dataUrl: string) => Promise<any>} send @param {string} [className]
+       */
+      const sender = (label, done, send, className) => {
+        let timer = 0;
+        const node = button('', async () => {
+          clearTimeout(timer);
+          node.classList.remove('is-done');
+          let answer = '';
+          let failed = false;
+          try {
+            const result = await send(makeCard(1).toDataURL('image/png'));
+            if (!result?.canceled) answer = t(done);
+          } catch {
+            answer = t('dashboard.recap.exportFailed');
+            failed = true;
+          }
+          // Success shows in the button; the line beside it then only speaks to a screen reader.
+          status.classList.toggle('is-spoken', !failed);
+          status.textContent = answer;
+          if (failed || !answer) return;
+          node.classList.add('is-done');
+          timer = window.setTimeout(() => node.classList.remove('is-done'), 2000);
+        }, `recap-sender ${className || ''}`);
+        const after = el('span', 'recap-sent');
+        after.append(icon('check'), t(done));
+        node.append(el('span', '', t(label)), after);
+        return node;
       };
       const row = actions(
-        button(t('dashboard.recap.exportPng'), () => run((dataUrl) => deps.saveImage({ dataUrl, defaultName: `token-monitor-${st.snap.rangeId}-${st.ratio.replace(':', 'x')}.png` }), 'dashboard.recap.saved'), 'is-primary'),
-        button(t('dashboard.recap.copyPng'), () => run((dataUrl) => deps.copyImage(dataUrl), 'dashboard.recap.copied')),
+        sender('dashboard.recap.exportPng', 'dashboard.recap.saved', (dataUrl) => deps.saveImage({ dataUrl, defaultName: `token-monitor-${st.snap.rangeId}-${st.ratio.replace(':', 'x')}.png` }), 'is-primary'),
+        sender('dashboard.recap.copyPng', 'dashboard.recap.copied', (dataUrl) => deps.copyImage(dataUrl)),
         status
       );
       const side = el('div', 'recap-export-side');
       side.append(picks, row);
       box.append(preview, side);
-      // The preview is the export itself, smaller; draw it once the flight in is over.
+      // The preview is the export itself, smaller.
       // It goes from canvas to canvas: encoding a PNG only to show it would hold up a frame.
-      clearTimeout(ui.previewTimer);
-      ui.previewTimer = setTimeout(() => {
+      const paint = () => {
         if (!preview.isConnected) return;
         const made = makeCard(0.35);
         preview.width = made.width;
         preview.height = made.height;
         preview.getContext('2d')?.drawImage(made, 0, 0);
         preview.classList.add('is-on');
-      }, stage.time > 2 ? 0 : 1900 + st.wait * 1000);
+      };
+      // Drawn once the flight in is over.
+      clearTimeout(ui.previewTimer);
+      ui.previewTimer = setTimeout(paint, stage.time > 2 ? 0 : 1900 + st.wait * 1000);
       return box;
     }
 
