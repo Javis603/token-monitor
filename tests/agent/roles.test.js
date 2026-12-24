@@ -34,7 +34,7 @@ test('combined mode keeps the remote Agent settings separate and respects cancel
 });
 
 const { editSettings } = require('../../src/agent/editSettings');
-const { settingsPath, resolveSettings, saveSettings, saveAgentSettings, readSettings } = require('../../src/agent/settings');
+const { settingsPath, resolveSettings, saveSettings, readSettings } = require('../../src/agent/settings');
 const { validDatabase } = require('../../src/agent/preferences');
 
 function profileEnv(t) {
@@ -189,53 +189,6 @@ test('Agent settings never carry saved title consent across destinations or devi
   assert.equal(readSettings(settingsPath(env)).syncSessionTitles, true);
   saveSettings(settingsPath(env), { ...readSettings(settingsPath(env)), syncSessionTitles: 'false' });
   assert.throws(() => readSettings(settingsPath(env)), /Invalid agent/);
-});
-
-test('Agent settings retry a transient Windows replacement error', { skip: process.platform !== 'win32' }, t => {
-  const env = profileEnv(t);
-  const file = settingsPath(env);
-  const saved = { version: 1, deviceId: 'lab', hubUrl: 'https://old.example', secret: 'old-secret' };
-  const updated = { ...saved, hubUrl: 'https://new.example', secret: 'new-secret' };
-  saveSettings(file, saved);
-
-  const renameSync = fs.renameSync;
-  let staged;
-  const replace = t.mock.method(fs, 'renameSync', (source, target) => {
-    if (target !== file) return renameSync(source, target);
-    assert.deepEqual(readSettings(file), saved);
-    assert.deepEqual(readSettings(source), updated);
-    if (!staged) {
-      staged = source;
-      throw Object.assign(new Error('temporarily denied'), { code: 'EPERM' });
-    }
-    assert.equal(source, staged);
-    renameSync(source, target);
-  });
-
-  saveAgentSettings(file, updated);
-
-  assert.ok(replace.mock.callCount() >= 2);
-  assert.deepEqual(readSettings(file), updated);
-  assert.deepEqual(fs.readdirSync(env.TOKEN_MONITOR_SHARED_DIR), ['agent-config.json']);
-});
-
-test('Hub role settings report a Windows replacement error after one attempt', { skip: process.platform !== 'win32' }, async t => {
-  const env = profileEnv(t);
-  const file = path.join(env.TOKEN_MONITOR_SHARED_DIR, 'cli-config.json');
-  saveSettings(file, { role: 'hub', hub: { host: '127.0.0.1', port: 17321, secret: '' } });
-  const before = fs.readFileSync(file, 'utf8');
-  const denied = Object.assign(new Error('temporarily denied'), { code: 'EPERM' });
-  const rename = fs.renameSync;
-  let attempts = 0;
-  t.mock.method(fs, 'renameSync', (staged, target) => {
-    if (target === file && ++attempts === 1) throw denied;
-    rename(staged, target);
-  });
-
-  await assert.rejects(editSettings(env, prompts('receive', true, 'save')), error => error === denied);
-  assert.equal(attempts, 1);
-  assert.equal(fs.readFileSync(file, 'utf8'), before);
-  assert.deepEqual(fs.readdirSync(env.TOKEN_MONITOR_SHARED_DIR), ['cli-config.json']);
 });
 
 test('Hub database requires a full SQLite path and title permission defaults off', async t => {

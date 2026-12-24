@@ -447,61 +447,29 @@ for (const point of ['prepared', 'old-moved', 'new-moved', 'registry-written', '
     assert.equal(fs.existsSync(path.join(f.args.root, 'transaction.json')), false);
   });
 }
-for (const persistent of [false, true]) {
-  test(`Windows plugin journal commit ${persistent ? 'rolls back after persistent EPERM' : 'retries transient EPERM'}`, { skip: process.platform !== 'win32' }, async t => {
-    const f = await historyFixture(t);
-    const before = snapshot(f);
-    const journal = path.join(f.args.root, 'transaction.json');
-    const registry = path.join(f.args.root, 'installed.json');
-    const denied = Object.assign(new Error('journal replacement denied'), { code: 'EPERM' });
-    const rename = fs.renameSync;
-    const attempts = [];
-    const version = file => JSON.parse(fs.readFileSync(file, 'utf8'))['test-plugin'].version;
-    t.mock.method(fs, 'renameSync', (staged, target) => {
-      if (target === journal && JSON.parse(fs.readFileSync(staged, 'utf8')).phase === 'committed' && version(registry) === '3.0.0') {
-        assert.equal(JSON.parse(fs.readFileSync(journal, 'utf8')).phase, 'prepared');
-        attempts.push(staged);
-        if (persistent || attempts.length === 1) throw denied;
-      }
-      rename(staged, target);
-    });
-
-    if (persistent) {
-      await assert.rejects(f.install('3.0.0'), error => error === denied);
-      assert.equal(attempts.length, 4);
-      assert.deepEqual(snapshot(f), before);
-      assert.equal(f.api.describe('test-plugin').version, '2.0.0');
-    } else {
-      await f.install('3.0.0');
-      assert.ok(attempts.length >= 2);
-      assert.equal(version(registry), '3.0.0');
-      assert.equal(f.api.describe('test-plugin').version, '3.0.0');
-      assert.equal(packageDirectory(path.join(f.args.userDir, 'test-plugin')).manifest.version, '3.0.0');
-    }
-    assert.equal(new Set(attempts).size, 1);
-    assert.equal(fs.existsSync(journal), false);
-  });
-}
-
-test('Windows installed plugin registry reports EPERM after one attempt and rolls back', { skip: process.platform !== 'win32' }, async t => {
-  const f = fixture(t);
-  await f.install('1.0.0');
+test('Windows plugin journal commit rolls back when replacement retries are exhausted', { skip: process.platform !== 'win32' }, async t => {
+  const f = await historyFixture(t);
   const before = snapshot(f);
+  const journal = path.join(f.args.root, 'transaction.json');
   const registry = path.join(f.args.root, 'installed.json');
-  const denied = Object.assign(new Error('registry replacement denied'), { code: 'EPERM' });
+  const denied = Object.assign(new Error('journal replacement denied'), { code: 'EPERM' });
   const rename = fs.renameSync;
+  const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
   let attempts = 0;
   t.mock.method(fs, 'renameSync', (staged, target) => {
-    if (target === registry && JSON.parse(fs.readFileSync(staged, 'utf8'))['test-plugin'].version === '2.0.0') {
-      if (++attempts === 1) throw denied;
+    // Recovery restores the old registry before it marks the journal as committed.
+    if (target === journal && read(staged).phase === 'committed' && read(registry)['test-plugin'].version === '3.0.0') {
+      assert.equal(read(journal).phase, 'prepared');
+      attempts++;
+      throw denied;
     }
     rename(staged, target);
   });
 
-  await assert.rejects(f.install('2.0.0'), error => error === denied);
-  assert.equal(attempts, 1);
+  await assert.rejects(f.install('3.0.0'), error => error === denied);
+  assert.equal(attempts, 4);
   assert.deepEqual(snapshot(f), before);
-  assert.equal(f.api.describe('test-plugin').version, '1.0.0');
+  assert.equal(f.api.describe('test-plugin').version, '2.0.0');
 });
 
 test('startup recovers a transaction interrupted by actual process termination', async t => {

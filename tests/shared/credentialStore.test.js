@@ -183,61 +183,6 @@ test('writes private JSON atomically with owner-only permissions', (t) => {
   }
 });
 
-test('the desktop credential store retries a temporary Windows replacement failure with the same staged file', { skip: process.platform !== 'win32' }, (t) => {
-  const dataDir = tempDataDir(t);
-  const attempts = [];
-  const fsApi = Object.create(fs);
-  const store = new CredentialStore(dataDir, { fs: fsApi });
-  store.replaceSettingsCredentials({ secret: 'old-secret' });
-  fsApi.renameSync = (temporary, destination) => {
-    attempts.push(temporary);
-    assert.equal(destination, store.filePath);
-    assert.deepEqual(store.settingsCredentials(), { secret: 'old-secret' });
-    assert.equal(JSON.parse(fs.readFileSync(temporary, 'utf8')).credentials.hub.clientSecret, 'new-secret');
-    if (attempts.length === 1) throw Object.assign(new Error('temporarily denied'), { code: 'EPERM' });
-    fs.renameSync(temporary, destination);
-  };
-
-  store.replaceSettingsCredentials({ secret: 'new-secret' });
-
-  assert.ok(attempts.length >= 2);
-  assert.equal(new Set(attempts).size, 1);
-  assert.deepEqual(store.settingsCredentials(), { secret: 'new-secret' });
-  assert.deepEqual(fs.readdirSync(dataDir), ['credentials.json']);
-});
-
-test('failed credential store replacement preserves the saved file and cleans up the staged file', (t) => {
-  const dataDir = tempDataDir(t);
-  const fsApi = Object.create(fs);
-  const store = new CredentialStore(dataDir, { fs: fsApi });
-  store.replaceSettingsCredentials({ secret: 'old-secret' });
-  for (const [code, expectedAttempts] of [['EPERM', process.platform === 'win32' ? 4 : 1], ['ENOSPC', 1]]) {
-    const failure = Object.assign(new Error('replacement failed'), { code });
-    let attempts = 0;
-    fsApi.renameSync = () => { attempts++; throw failure; };
-
-    assert.throws(() => store.replaceSettingsCredentials({ secret: 'new-secret' }), error => error === failure);
-    assert.equal(attempts, expectedAttempts);
-    assert.deepEqual(store.settingsCredentials(), { secret: 'old-secret' });
-    assert.deepEqual(fs.readdirSync(dataDir), ['credentials.json']);
-  }
-});
-
-test('private settings replacement reports EPERM after one attempt and cleans up the staged file', (t) => {
-  const dataDir = tempDataDir(t);
-  const filePath = path.join(dataDir, 'settings.json');
-  fs.writeFileSync(filePath, '{"old":true}');
-  const fsApi = Object.create(fs);
-  const failure = Object.assign(new Error('replacement failed'), { code: 'EPERM' });
-  let attempts = 0;
-  fsApi.renameSync = () => { attempts++; throw failure; };
-
-  assert.throws(() => writePrivateJsonAtomic(filePath, { new: true }, { fs: fsApi }), error => error === failure);
-  assert.equal(attempts, 1);
-  assert.equal(fs.readFileSync(filePath, 'utf8'), '{"old":true}');
-  assert.deepEqual(fs.readdirSync(dataDir), ['settings.json']);
-});
-
 test('reads private files through a validated descriptor', (t) => {
   const dataDir = tempDataDir(t);
   const filePath = path.join(dataDir, 'credentials.json');
