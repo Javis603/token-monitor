@@ -218,6 +218,7 @@
 
   function evaluateRememberedWindow(window, allWindows = [], nowMs = Date.now()) {
     if (!window || typeof window !== 'object') return window;
+    if (window.unverifiedReset === true) return window;
     const resetMs = Date.parse(window.resetsAt || '');
     if (!Number.isFinite(resetMs) || resetMs > nowMs) return window;
     const quota = antigravityQuotaWindow(window);

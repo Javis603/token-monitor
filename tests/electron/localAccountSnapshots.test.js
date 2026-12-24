@@ -366,3 +366,37 @@ test('never persists extra secret-like fields from provider rows', (t) => {
   const raw = fs.readFileSync(filePath, 'utf8');
   assert.doesNotMatch(raw, /secret-token|secret-refresh|secret-cookie/);
 });
+
+test('evaluateRememberedWindow is idempotent and preserves lastObserved percentages', () => {
+  const { evaluateRememberedWindow } = require('../../src/electron/renderer/limits/providerPresentation');
+  const past = '2026-12-23T00:00:00.000Z';
+  const nowMs = Date.parse('2026-12-24T00:00:00.000Z');
+  const first = evaluateRememberedWindow(
+    { kind: 'session', label: 'Gemini 5-hour', usedPercent: 70, remainingPercent: 30, resetsAt: past },
+    [],
+    nowMs
+  );
+  const second = evaluateRememberedWindow(first, [first], nowMs);
+  assert.equal(second.unverifiedReset, true);
+  assert.equal(second.usedPercent, 0);
+  assert.equal(second.remainingPercent, 100);
+  assert.equal(second.lastObservedUsedPercent, 70);
+  assert.equal(second.lastObservedRemainingPercent, 30);
+});
+
+test('coalesces identical multi-row live writes within 60s without flapping activeAccountKey', (t) => {
+  const dir = makeTempDir(t);
+  const filePath = path.join(dir, 'local-account-snapshots.json');
+  let nowMs = Date.parse('2026-12-24T00:00:00.000Z');
+  const store = createLocalAccountSnapshotsStore({ filePath, now: () => nowMs });
+  const rowA = antigravityRow({ accountKey: 'agy-a', accountEmail: 'a@example.com', source: 'cli' });
+  const rowB = antigravityRow({ accountKey: 'agy-b', accountEmail: 'b@example.com', source: 'rpc' });
+
+  assert.equal(store.recordLiveLimits({ providers: [rowA, rowB] }, enabledCliSettings), true);
+  const rev1 = store.getRevision();
+  assert.equal(store.list('antigravity', enabledCliSettings).find((e) => e.active)?.accountKey, 'agy-b');
+
+  nowMs += 30_000;
+  assert.equal(store.recordLiveLimits({ providers: [rowA, rowB] }, enabledCliSettings), false);
+  assert.equal(store.getRevision(), rev1);
+});

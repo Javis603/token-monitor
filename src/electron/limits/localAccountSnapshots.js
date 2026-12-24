@@ -211,6 +211,8 @@ function createLocalAccountSnapshotsStore({ filePath, now = Date.now }) {
       const savePrevious = (/** @type {string} */ key) => {
         if (!previousEntries.has(key)) previousEntries.set(key, bucket.accounts[key]);
       };
+      const finalActiveKey = matches[matches.length - 1].accountKey.trim();
+      const activeChanged = previousActive !== finalActiveKey;
       let bucketChanged = false;
       for (const row of matches) {
         const accountKey = row.accountKey.trim();
@@ -228,16 +230,18 @@ function createLocalAccountSnapshotsStore({ filePath, now = Date.now }) {
           resetCredits: row.resetCredits ? structuredClone(row.resetCredits) : null
         };
         const previous = bucket.accounts[accountKey];
-        const activeChanged = bucket.activeAccountKey !== accountKey;
         const previousSeenMs = previous ? (Date.parse(previous.lastSeenAt || '') || 0) : 0;
         const shouldUpdate = !previous
-          || activeChanged
+          || (activeChanged && accountKey === finalActiveKey)
           || snapshotDataChanged(previous, nextEntry)
           || (nowMs - previousSeenMs) >= LAST_SEEN_WRITE_COALESCE_MS;
         if (!shouldUpdate) continue;
         savePrevious(accountKey);
         bucket.accounts[accountKey] = nextEntry;
-        bucket.activeAccountKey = accountKey;
+        bucketChanged = true;
+      }
+      if (activeChanged) {
+        bucket.activeAccountKey = finalActiveKey;
         bucketChanged = true;
       }
 
