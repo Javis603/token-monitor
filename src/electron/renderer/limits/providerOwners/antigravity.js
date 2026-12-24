@@ -46,8 +46,28 @@ function renderAntigravityStatus() {
         if (account.source === 'remembered-local') {
           return t(account.rememberedSource === 'rpc' ? 'settings.limits.sources.desktop' : 'settings.limits.sources.cli');
         }
-        return t(account.source === 'local-cli' ? 'settings.limits.sources.cli' : 'settings.limits.sources.oauth');
+        if (account.source === 'local-cli') return t('settings.limits.sources.cli');
+        if (account.source === 'local-rpc') return t('settings.limits.sources.desktop');
+        return t('settings.limits.sources.oauth');
       },
+      detailText: account => (
+        account.hasRememberedSnapshot && account.managedEnabled === false
+          ? t('settings.slots.paused')
+          : ''
+      ),
+      actions: () => [{
+        labelKey: 'settings.antigravity.forgetCachedSnapshot',
+        label: t('settings.antigravity.forgetCachedSnapshot'),
+        visible: account => Boolean(account?.hasRememberedSnapshot && account?.source !== 'remembered-local'),
+        run: async account => {
+          const result = await window.tokenMonitor.antigravity.forgetRememberedAccount(account.accountKey);
+          if (result?.ok !== false) {
+            if (Array.isArray(result?.accounts)) state.settings.antigravityRememberedAccounts = result.accounts;
+            refreshStats?.({ force: false }).catch(() => {});
+          }
+          renderAntigravityStatus();
+        }
+      }],
       editor: { retryAvailable: () => Boolean(state.antigravityAccountError), isOpen: () => state.antigravitySignInBusy || Boolean(state.antigravityAccountError), allowBusyCancel: true, nodes: ['antigravityLoginStatus', 'antigravityAccountErrorMessage', 'antigravityCancelLoginButton'], cancel: () => { if (state.antigravitySignInBusy) document.getElementById('antigravityCancelLoginButton')?.click(); else { state.antigravityAccountError = ''; renderAntigravityStatus(); } } },
     document, provider: 'antigravity', label: host.providerLabel || 'Antigravity', add: startAntigravityLogin, hideAdd: isCliOnly, container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
@@ -64,14 +84,18 @@ function renderAntigravityStatus() {
       return window.tokenMonitor.antigravity.removeAccount(account.id);
     },
     changed: result => { if (!result?.rememberedLocal && result?.accounts) state.settings.antigravityManagedAccounts = result.accounts; }, refresh: renderAntigravityStatus, busy: () => state.antigravitySignInBusy,
-    statusReading: (account, reading) => (
-      account.source === 'remembered-local'
-        ? (reading?.rememberedLocal === true ? reading : { ...(reading || {}), status: 'ok', rememberedLocal: true })
-        : account.source !== 'local-cli' && account.source !== 'remote'
-          && isCliOnly()
-          ? { status: 'disabled' }
-          : reading
-    ),
+    statusReading: (account, reading) => {
+      if (account.source === 'remembered-local') {
+        return reading?.rememberedLocal === true ? reading : { ...(reading || {}), status: 'ok', rememberedLocal: true };
+      }
+      if (account.hasRememberedSnapshot && (account.managedEnabled === false || isCliOnly())) {
+        return reading?.rememberedLocal === true ? reading : { ...(reading || {}), status: 'ok', rememberedLocal: true };
+      }
+      if (account.source !== 'local-cli' && account.source !== 'local-rpc' && account.source !== 'remote' && isCliOnly()) {
+        return { status: 'disabled' };
+      }
+      return reading;
+    },
     status: { element: () => document.getElementById('antigravityAccountStatus'), empty: () => t('settings.antigravity.notConfigured') }
   });
   refreshReadings();
@@ -81,8 +105,10 @@ function renderAntigravityStatus() {
 function refreshReadings() {
   if (!accountList) return;
   const accounts = [...(state.settings?.antigravityManagedAccounts || [])];
-  const cli = state.settings?.antigravityQuotaSource !== 'oauth'
-    && host.strictLocalProviderStatuses('antigravity').find(row => row.source === 'cli' && row.accountKey);
+  const localRows = state.settings?.antigravityQuotaSource !== 'oauth'
+    ? host.strictLocalProviderStatuses('antigravity').filter(row => !row?.rememberedLocal)
+    : [];
+  const cli = localRows.find(row => row.source === 'cli' && row.accountKey);
   if (cli) {
     const index = accounts.findIndex(account => account.accountKey === cli.accountKey);
     if (index >= 0) {
@@ -96,12 +122,46 @@ function refreshReadings() {
       });
     }
   }
+  const liveLocalRpc = localRows.filter(row => row.source === 'rpc' && row.accountKey && row.status === 'ok' && !row.stale);
+  for (const rpc of liveLocalRpc) {
+    const index = accounts.findIndex(account => account.accountKey === rpc.accountKey);
+    if (index >= 0) {
+      const saved = accounts[index];
+      if (saved.source === 'local-cli') continue;
+      if (saved.enabled === false) {
+        accounts[index] = { ...saved, source: 'local-rpc', enabled: true, managedEnabled: false };
+      }
+    } else {
+      accounts.push({
+        id: accounts.some(account => account.id === 'local-rpc') ? `local-rpc:${rpc.accountKey}` : 'local-rpc',
+        source: 'local-rpc',
+        accountKey: rpc.accountKey,
+        accountEmail: rpc.accountEmail,
+        accountLabel: rpc.accountLabel,
+        enabled: true,
+        accountName: t('settings.sync.panel.thisDevice'),
+        canPause: false,
+        removable: false
+      });
+    }
+  }
   if (state.settings?.antigravityQuotaSource !== 'oauth' && state.settings?.antigravityRememberSignedOutAccounts === true) {
     for (const item of state.settings?.antigravityRememberedAccounts || []) {
       if (!item?.accountKey) continue;
-      const exists = accounts.some(account => account.accountKey === item.accountKey
-        && (account.source === 'local-cli' || account.enabled !== false));
-      if (exists) continue;
+      const existingIndex = accounts.findIndex(account => account.accountKey === item.accountKey);
+      if (existingIndex >= 0) {
+        const existing = accounts[existingIndex];
+        if (existing.source === 'local-cli' || existing.source === 'local-rpc') continue;
+        const managedEnabled = existing.managedEnabled ?? (existing.enabled !== false);
+        accounts[existingIndex] = {
+          ...existing,
+          enabled: (!managedEnabled || isCliOnly()) ? true : existing.enabled,
+          managedEnabled,
+          hasRememberedSnapshot: true,
+          rememberedSource: item.source
+        };
+        continue;
+      }
       accounts.push({
         id: `remembered:${item.accountKey}`,
         source: 'remembered-local',

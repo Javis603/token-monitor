@@ -295,7 +295,7 @@
       }
       // A local CLI row can change owners before a queued rename runs.
       const presentationSlot = remoteAccounts().find(row => row.id === args[0])
-        || (operation === 'rename' && ['environment', 'local-cli'].includes(slot?.source) && slot);
+        || (operation === 'rename' && ['environment', 'local-cli', 'local-rpc'].includes(slot?.source) && slot);
       const renameKey = presentationSlot && selectionKey(form.id, presentationSlot);
       operationsPending++;
       preserveScroll(render);
@@ -727,10 +727,15 @@
         remove.dataset.slotAction = 'remove';
         const separator = () => { const node = make('hr', 'action-menu-separator'); node.setAttribute('role', 'separator'); return node; };
         const replace = action(`replace${credentialWord}`, () => openEditor(item.slot));
+        item.extraActionItems = [];
         const additionalActions = extraActions(() => item.slot);
-        item.hasExtraActions = additionalActions.length > 0;
         for (const entry of additionalActions) {
-          shared.appendItems(button(entry.label, () => { closeMenu(); return entry.run(item.slot); }));
+          const node = entry.labelKey
+            ? localized(button(entry.label || t(entry.labelKey), () => { closeMenu(); return entry.run(item.slot); }), entry.labelKey)
+            : button(entry.label, () => { closeMenu(); return entry.run(item.slot); });
+          if (entry.className) node.className = entry.className;
+          shared.appendItems(node);
+          item.extraActionItems.push({ node, entry });
         }
         if (source === 'remote') {
           shared.appendItems(action('rename', rename), up, down);
@@ -1037,8 +1042,14 @@
           }
         }
         const permission = permissions(slot);
+        let hasVisibleExtraActions = false;
+        for (const { node, entry } of item.extraActionItems) {
+          const visible = !entry.visible || Boolean(entry.visible(slot));
+          node.classList.toggle('hidden', !visible);
+          if (visible) hasVisibleExtraActions = true;
+        }
         item.planLabelAction?.classList.toggle('hidden', !canEditPlan);
-        item.menuTrigger.classList.toggle('hidden', !item.hasExtraActions && !canEditPlan
+        item.menuTrigger.classList.toggle('hidden', !hasVisibleExtraActions && !canEditPlan
           && ['rename', 'move', 'replace', 'setEnabled', 'remove'].every(operation => permission[operation] === false));
         item.renameButton.disabled = isBusy();
         item.renameAction?.classList.toggle('hidden', permission.rename === false);

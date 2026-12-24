@@ -114,6 +114,7 @@ test('Antigravity account copy is complete in every locale', () => {
       assert.ok(String(MESSAGES[locale][key] || '').trim(), `${locale} missing ${key}`);
     }
     for (const key of [
+      'settings.antigravity.forgetCachedSnapshot',
       'settings.limits.antigravityRememberSignedOut',
       'settings.limits.antigravityRememberSignedOutDesc',
       'limits.antigravity.activeAccountHint',
@@ -592,4 +593,99 @@ test('Antigravity settings list, deduplicate, label, and forget remembered signe
   assert.equal(refreshed, 1);
   assert.deepEqual(settings.antigravityManagedAccounts, managedInitial);
   assert.deepEqual(settings.antigravityRememberedAccounts.map(item => item.accountKey), ['cli-key', 'oauth-active-key', 'parked-rpc']);
+});
+
+test('Antigravity settings recognize live RPC as connected, skip remembered rows as live, and merge paused managed accounts', async () => {
+  const { create } = require('../../src/electron/renderer/limits/providerOwners/antigravity');
+  const { accountStatus } = require('../../src/electron/renderer/limits/accountSlotsPanel');
+  const node = { classList: { add() {}, toggle() {} } };
+  const forgotten = [];
+  let refreshed = 0;
+  const managedPaused = { id: 'oauth-paused', accountKey: 'paused-key', accountEmail: 'paused@gmail.com', enabled: false };
+  const settings = {
+    antigravityQuotaSource: 'auto',
+    antigravityRememberSignedOutAccounts: true,
+    antigravityManagedAccounts: [managedPaused],
+    antigravityRememberedAccounts: [
+      { id: 'rpc-live-key', accountKey: 'rpc-live-key', accountEmail: 'live-rpc@gmail.com', source: 'rpc' },
+      { id: 'paused-key', accountKey: 'paused-key', accountEmail: 'paused@gmail.com', source: 'cli' },
+      { id: 'rem-only', accountKey: 'rem-only', accountEmail: 'rem@gmail.com', source: 'cli' }
+    ]
+  };
+  let localRows = [
+    { source: 'rpc', accountKey: 'rpc-live-key', accountEmail: 'live-rpc@gmail.com', status: 'ok', stale: false },
+    { source: 'cli', accountKey: 'rem-only', accountEmail: 'rem@gmail.com', status: 'ok', rememberedLocal: true }
+  ];
+  let list, rows;
+  const owner = create({
+    initial: {},
+    document: { getElementById: () => node },
+    window: {
+      tokenMonitor: {
+        antigravity: {
+          forgetRememberedAccount: async (accountKey) => {
+            forgotten.push(accountKey);
+            return {
+              ok: true,
+              removed: true,
+              accounts: settings.antigravityRememberedAccounts.filter(item => item.accountKey !== accountKey)
+            };
+          },
+          removeAccount: async () => { throw new Error('should not remove managed account'); }
+        }
+      },
+      TokenMonitorLegacyAccountList: {
+        create(options) {
+          list = options;
+          return { update(accounts) { rows = accounts; } };
+        }
+      }
+    },
+    getSettings: () => settings,
+    isSettingsSurfaceVisible: () => true,
+    getAccountContext: () => ({}),
+    accountShellApi: { render() {} },
+    renderSettingsSummaries() {},
+    refreshStats: async () => { refreshed += 1; },
+    localProviderStatuses: () => localRows,
+    strictLocalProviderStatuses: () => localRows,
+    t: key => key
+  });
+
+  owner.renderAntigravityStatus();
+
+  // Live RPC row appears as connected local-rpc, never as remembered-local.
+  const rpcRows = rows.filter(r => r.accountKey === 'rpc-live-key');
+  assert.equal(rpcRows.length, 1);
+  assert.equal(rpcRows[0].source, 'local-rpc');
+  assert.equal(list.sourceLabel(rpcRows[0]), 'settings.limits.sources.desktop');
+  assert.equal(accountStatus(rpcRows[0], list.statusReading(rpcRows[0], localRows[0]), true, false), 'connected');
+
+  // Remembered row in strictLocalProviderStatuses must never be promoted to live local-cli.
+  const remOnlyRows = rows.filter(r => r.accountKey === 'rem-only');
+  assert.equal(remOnlyRows.length, 1);
+  assert.equal(remOnlyRows[0].source, 'remembered-local');
+
+  // Paused managed OAuth account merges into a single row with preserved controls + separate forget action.
+  const pausedRows = rows.filter(r => r.accountKey === 'paused-key');
+  assert.equal(pausedRows.length, 1);
+  assert.equal(pausedRows[0].id, 'oauth-paused');
+  assert.equal(pausedRows[0].managedEnabled, false);
+  assert.equal(pausedRows[0].hasRememberedSnapshot, true);
+  assert.equal(list.detailText(pausedRows[0]), 'settings.slots.paused');
+  assert.equal(accountStatus(pausedRows[0], list.statusReading(pausedRows[0], undefined), true, false), 'cached');
+
+  const actions = list.actions();
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].labelKey, 'settings.antigravity.forgetCachedSnapshot');
+  assert.equal(actions[0].visible(pausedRows[0]), true);
+  assert.equal(actions[0].visible(remOnlyRows[0]), false);
+  assert.equal(actions[0].visible(rpcRows[0]), false);
+
+  await actions[0].run(pausedRows[0]);
+  assert.deepEqual(forgotten, ['paused-key']);
+  assert.equal(refreshed, 1);
+  assert.deepEqual(settings.antigravityManagedAccounts, [managedPaused]);
+  assert.equal(rows.filter(r => r.accountKey === 'paused-key').length, 1);
+  assert.equal(rows.find(r => r.accountKey === 'paused-key').hasRememberedSnapshot, undefined);
 });
