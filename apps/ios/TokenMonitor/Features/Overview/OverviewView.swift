@@ -34,7 +34,7 @@ struct OverviewView: View {
                 HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
-        .background(PageBackdrop())
+        .background(DesignTokens.canvas)
         .rootHeader("Overview", mark: "Σ.") {
             if store.stats != nil {
                 ToolbarItem { PeriodPicker(selection: $store.selectedPeriod) }

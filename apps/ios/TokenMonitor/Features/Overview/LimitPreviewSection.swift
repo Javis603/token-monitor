@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The first quota providers in the user's order, every account on one card.
+/// The first quota providers in the user's order, read as on the Limits tab.
 struct LimitPreviewSection: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
@@ -14,10 +14,12 @@ struct LimitPreviewSection: View {
             if groups.isEmpty {
                 CardPlaceholder(title: "No visible limits", systemImage: "gauge.open.with.lines.needle.33percent")
             } else {
-                let shared = Set(groups.filter { $0.accounts.count > 1 }.map(\.id))
-                TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                    CardRows(items: groups.flatMap(\.accounts)) { account in
-                        LimitSummaryRow(provider: account, namesAccount: shared.contains(account.normalizedProviderID), now: timeline.date)
+                SurfaceCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(groups) { group in
+                            ProviderLimitCard(providers: group.accounts)
+                            if group.id != groups.last?.id { Divider() }
+                        }
                     }
                 }
             }

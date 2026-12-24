@@ -9,11 +9,13 @@ struct AppShellView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             ForEach(AppTab.allCases) { tab in
-                Tab(tab.title, image: tab.image, value: tab) {
+                Tab(value: tab) {
                     NavigationStack(path: path(for: tab)) {
                         root(of: tab)
                             .navigationDestination(for: AppRoute.self) { $0.destination }
                     }
+                } label: {
+                    Label(tab.title, image: tab.image).labelStyle(.iconOnly)
                 }
             }
         }

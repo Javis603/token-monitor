@@ -15,7 +15,7 @@ struct CardPage<Content: View>: View {
                     .padding(.top, 8)
                     .padding(.bottom, DesignTokens.sectionSpacing)
             }
-            .background(PageBackdrop())
+            .background(DesignTokens.canvas)
             .task {
                 guard let section = LaunchOptions.value("sample-scroll") else { return }
                 try? await Task.sleep(for: .milliseconds(300))

@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Shared metrics and semantic colours. See apps/ios/DESIGN.md for the rules.
 enum DesignTokens {
-    static let screenPadding = 16.0
-    static let sectionSpacing = 28.0
+    static let screenPadding = 20.0
+    static let sectionSpacing = 24.0
     static let headerSpacing = 10.0
     static let cardPadding = 16.0
     static let cardRadius = 24.0
@@ -13,16 +13,13 @@ enum DesignTokens {
     /// Minimum hit target.
     static let controlHeight = 44.0
 
-    static let canvas = adaptive(light: UIColor(red: 0.949, green: 0.953, blue: 0.965, alpha: 1),
-                                 dark: UIColor(red: 0.027, green: 0.031, blue: 0.039, alpha: 1))
-    static let surface = adaptive(light: .white, dark: UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1))
-    /// The edge that separates a dark card from a dark canvas.
-    static let hairline = adaptive(light: UIColor(white: 0, alpha: 0.05), dark: UIColor(white: 1, alpha: 0.09))
+    /// Flat graphite, or a cool near-white. Cards sit one step above it.
+    static let canvas = adaptive(light: UIColor(red: 0.95, green: 0.975, blue: 0.99, alpha: 1),
+                                 dark: UIColor(red: 0.070, green: 0.086, blue: 0.098, alpha: 1))
+    static let surface = adaptive(light: .white, dark: UIColor(red: 0.106, green: 0.122, blue: 0.133, alpha: 1))
+    static let hairline = adaptive(light: UIColor(white: 0, alpha: 0.06), dark: UIColor(white: 1, alpha: 0.10))
     /// The unlit side of a drawn solid.
     static let shade = adaptive(light: UIColor(red: 0.07, green: 0.24, blue: 0.45, alpha: 1), dark: .black)
-    /// Light falling on the top of a page, from the app icon's blue.
-    static let glow = adaptive(light: UIColor(red: 0.36, green: 0.58, blue: 0.98, alpha: 0.16),
-                               dark: UIColor(red: 0.20, green: 0.40, blue: 0.86, alpha: 0.34))
     static let accent = Color.blue
     static let running = Color.mint
     static let warning = Color.orange

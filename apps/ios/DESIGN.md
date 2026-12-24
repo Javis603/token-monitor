@@ -27,8 +27,8 @@ Numbers carry the screen. Everything around them stays quiet.
 
 **Glass belongs to bars and controls; content is opaque.** This follows Apple's guidance for Liquid Glass and avoids blending a blur behind every scrolling card. Tab bar, navigation bar, toolbar buttons and the bar-hosted period control get system glass by using system components. Never apply `glassEffect` or a material to content.
 
-- Every page sits on `PageBackdrop`: a near-black or near-white canvas with a still wash of the app's blue at the top. Cards are `SurfaceCard` on `DesignTokens.surface` with a hairline and no shadow. `PageList` and `PageForm` put the system's inset grouped list on the same canvas and surface; use them instead of a bare `List` or `Form`.
-- The Overview headline and a session's heading sit on the canvas with no card. One element per page may do this.
+- The canvas is one flat color, `DesignTokens.canvas`: no gradient, glow or texture behind content. Cards are `SurfaceCard` on `DesignTokens.surface`, one step above the canvas, with a hairline and no shadow. `PageList` and `PageForm` put the system's inset grouped list on the same canvas and surface; use them instead of a bare `List` or `Form`.
+- A session's heading sits on the canvas with no card. One element per page may do this.
 - The Live Activity customizer is the exception: its phone preview imitates the system host's glass because that is what it depicts.
 - The Lock Screen Live Activity exposes ActivityKit's own host material. Do not paint over it.
 
@@ -54,7 +54,7 @@ Two kinds of page, and no third:
 - **`CardPage`** for pages composed of different blocks (Overview, Limits, Insights, the Live Activity customizer). Sections are a `PageSection`: a title above one or more cards. A section title that leads somewhere is itself the link and shows a chevron.
 - **`List` / `Form`** with the system's inset grouped style for uniform rows and settings (Sessions, breakdowns, Projects, Devices, Subscriptions, Settings).
 
-Content is capped at `readableWidth`. Root tabs use `rootHeader`: one row with a compact title, or desktop's `Σ.` on Overview, and the page's controls beside it. Do not give a root tab a large title or a second row of chrome. Pushed pages use inline titles, with the period control under them.
+Content is capped at `readableWidth`. Root tabs use `rootHeader`: one row with a compact title, or desktop's `Σ.` on Overview, and the page's controls beside it. The tab bar shows icons only; each keeps its title for VoiceOver. Do not give a root tab a large title or a second row of chrome. Pushed pages use inline titles, with the period control under them.
 
 ### Choosing a period
 
@@ -64,11 +64,11 @@ Seven periods do not fit one control, so `PeriodBar` shows four scopes — day, 
 
 - **`UsageRow`** is the row for every usage list: mark, title, quiet detail, value and a meter ranked against the largest row. Tools, models, sessions, devices, projects and months all use it. Extend it rather than writing a new row.
 - **`UsageMeter`** draws every bar. An unknown value draws a track without a fill; a nonzero value is always visible.
-- **`CompositionBar`** splits one total by tool: the ribbon under the Overview total and on Live Flow's projects.
+- **`CompositionBar`** splits a Live Flow project by tool.
 - **`LiveFlowView`** links devices, projects and sessions, with desktop's timing and pulse shape in `FlowPulse`. Only links with a running or waiting session carry light. It holds the most active few, falls back to tools when no session names a project, and stands still under Reduce Motion. One `Canvas` draws all of the light, and it stops when the block leaves the screen; keep per-frame work out of the cards.
 - **`ActivitySkyline`** is the activity grid in three dimensions, using desktop's height curve. The card switches between it and the flat grid.
 - **`UsageBarChart`** draws every calendar chart, stacked by tool with a dashed average of the finished days. `UsageComposition` decides which tools it names and `UsageLegend` reads their values; four fit, so a longer list folds into Other. Bars outside the selected period recede, a missing day stays empty, and scrubbing replaces the caption and legend readings until the finger lifts.
-- **`ProviderLimitCard`** groups a provider's accounts. Keep the supplied account and window order: primary Session and Weekly windows sit side by side, and Monthly or additional pools take a full row. Each window reads as it does on desktop: name and what is left on one line, the meter, then `Reset 2d 2h`, with freshness under the account's name. Overview uses `LimitSummaryRow`, the row of the desktop dashboard's Limits panel.
+- **`ProviderLimitCard`** groups a provider's accounts. Keep the supplied account and window order: primary Session and Weekly windows sit side by side, and Monthly or additional pools take a full row. Each window reads as it does on desktop: name and what is left on one line, the meter, then `Reset 2d 2h`, with freshness under the account's name. Overview shows the same cards for the first few providers rather than a summary of its own.
 - **`LimitMeter`** draws a quota. Windows longer than a day recede slightly behind the session.
 - **`SettingsLabel`** is the only place for a colored icon tile. Elsewhere symbols are monochrome.
 - **`AgeText`** shows how old a reading is and changes by the minute. Do not use a ticking relative date.

@@ -8,17 +8,12 @@ struct CompositionBar: View {
     }
 
     let segments: [Segment]
-    var height = 8.0
-    var gap = 2.0
+    var height: Double
+    private let gap = 1.0
 
     init(values: [String: Double], height: Double) {
         segments = BreakdownEntry.ranked(values).map { Segment(value: $0.value, color: ClientPresentation.color(for: $0.id)) }
         self.height = height
-        gap = 1
-    }
-
-    init(_ shares: [UsageComposition.Share], of composition: UsageComposition) {
-        segments = shares.map { Segment(value: $0.value, color: composition.color(for: $0.client)) }
     }
 
     var body: some View {

@@ -19,23 +19,6 @@ nonisolated extension LimitProvider {
         window.showMeter == false ? nil : remainingPercent(for: window)
     }
 
-    /// Windows for a summary, in card order: every one, or the tightest few.
-    func summaryWindows(limit: Int) -> [LimitWindow] {
-        let windows = LimitWindowSection.make(provider: self, windows: displayWindows).flatMap { section in
-            section.rows.joined().map { window -> LimitWindow in
-                guard let title = section.title else { return window }
-                var named = window
-                named.label = "\(title) \(window.displayLabel(providerID: provider))"
-                return named
-            }
-        }
-        guard windows.count > limit else { return windows }
-        let tightest = windows.indices
-            .sorted { (meterPercent(for: windows[$0]) ?? 101, $0) < (meterPercent(for: windows[$1]) ?? 101, $1) }
-            .prefix(limit)
-        return tightest.sorted().map { windows[$0] }
-    }
-
     /// The line under an account's name, or nil when the Hub sent no timestamp.
     func freshness(now: Date) -> String? {
         guard showsFreshnessLine else { return nil }

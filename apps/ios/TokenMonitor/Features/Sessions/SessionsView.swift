@@ -18,7 +18,7 @@ struct SessionsView: View {
                 HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing) { Task { await store.refresh() } }
             }
         }
-        .background(PageBackdrop())
+        .background(DesignTokens.canvas)
         .rootHeader("Sessions") {
             if store.stats != nil {
                 ToolbarItem { PeriodPicker(selection: sessionsPeriod, scopes: [.day, .week, .month]) }

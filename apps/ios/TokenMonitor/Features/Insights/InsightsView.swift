@@ -24,7 +24,7 @@ struct InsightsView: View {
                 HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
-        .background(PageBackdrop())
+        .background(DesignTokens.canvas)
         .rootHeader("Insights")
     }
 

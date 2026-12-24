@@ -26,7 +26,7 @@ The app does not collect usage by itself: run Token Monitor Desktop or the headl
 Debug sample data on an iPhone Simulator; the readings are illustrative. These are repository previews, not App Store screenshots or physical-device acceptance evidence.
 
 <p>
-  <img src="docs/screenshots/overview.png" width="280" alt="Overview with sample token usage by tool and AI Limits">
+  <img src="docs/screenshots/overview.png" width="280" alt="Overview with the sample token total, cost and AI Limits">
   <img src="docs/screenshots/limits.png" width="280" alt="AI Limits showing sample provider quota windows and plan labels">
   <img src="docs/screenshots/insights.png" width="280" alt="Insights with Live Flow linking sample devices, projects and sessions">
 </p>
@@ -70,7 +70,7 @@ Insights leads to Projects, Tools, Models, Devices and Subscriptions. Open a pro
 
 ## Quota presentation
 
-Limits gives each provider group one card with dividers between accounts. Overview summarizes the same accounts with a line per window, up to four per account, choosing the tightest when there are more. Window names (Session, Weekly, Monthly) and their readings (`36% left`, `Reset 2d 2h`, `Updated 5m ago`) stay in English in every language, as on desktop; explanations are localized. Window relationships follow desktop too: primary Session and Weekly lanes sit side by side, lone lanes and Monthly or additional pools use a full row, Cursor windows each use a full row, and Antigravity groups pair their own rolling and weekly windows. Accessibility text sizes stack paired lanes. Supplied windows with unknown usage remain visible.
+Limits gives each provider group one card with dividers between accounts. Overview shows the first few providers the same way. Window names (Session, Weekly, Monthly) and their readings (`36% left`, `Reset 2d 2h`, `Updated 5m ago`) stay in English in every language, as on desktop; explanations are localized. Window relationships follow desktop too: primary Session and Weekly lanes sit side by side, lone lanes and Monthly or additional pools use a full row, Cursor windows each use a full row, and Antigravity groups pair their own rolling and weekly windows. Accessibility text sizes stack paired lanes. Supplied windows with unknown usage remain visible.
 
 Authenticated `resetCredits` data adds the available reset count and sorted expiry countdowns beneath each account. An anchored popover shows exact dates and Claude grant coverage/restrictions without opening a full-page sheet. Missing or zero available counts do not create a reset row. Quota countdowns retain days/hours or hours/minutes and refresh every minute.
 

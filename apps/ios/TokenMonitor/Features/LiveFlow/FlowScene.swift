@@ -148,7 +148,6 @@ struct FlowScene {
             .linearGradient(Gradient(colors: [color.opacity(0), color.opacity(0.55 * opacity), bright.opacity(opacity), color.opacity(0.55 * opacity), color.opacity(0)]),
                             startPoint: CGPoint(x: center - reach, y: frame.minY), endPoint: CGPoint(x: center + reach, y: frame.maxY))
         }
-        context.fill(shape, with: gradient(0.10 * strength))
         context.stroke(shape, with: gradient(strength), lineWidth: 1.25)
     }
 

@@ -22,6 +22,9 @@ struct PageForm<Content: View>: View {
 
 private struct PageListStyle: ViewModifier {
     func body(content: Content) -> some View {
-        content.scrollContentBackground(.hidden).background(PageBackdrop())
+        content
+            .scrollContentBackground(.hidden)
+            .contentMargins(.horizontal, DesignTokens.screenPadding, for: .scrollContent)
+            .background(DesignTokens.canvas)
     }
 }

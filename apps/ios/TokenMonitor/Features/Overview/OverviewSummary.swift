@@ -1,43 +1,42 @@
 import SwiftUI
 
-/// The page's one headline: the period's total, what it cost and which tools it
-/// came from. It sits on the canvas so the number, not a box, carries the weight.
+/// The page's headline card: the period's total, what it cost and its rates.
 struct OverviewSummary: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
-    @ScaledMetric(relativeTo: .largeTitle) private var totalSize = 46.0
+    @ScaledMetric(relativeTo: .largeTitle) private var totalSize = 40.0
     @State private var showsCacheNote = false
 
     private var period: UsagePeriod { store.currentPeriod }
 
     var body: some View {
         @Bindable var store = store
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 2) {
-                PeriodVariantMenu(selection: $store.selectedPeriod)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                total
-                HStack(spacing: 8) {
-                    cost
-                    if preferences.showsLiveTokenRate {
-                        Spacer(minLength: 0)
-                        LiveSpeedLabel()
-                    }
-                    if store.stats?.allSourcesStale == true {
-                        Label("Usage data is stale", systemImage: "clock.badge.exclamationmark")
-                            .font(.caption)
-                            .foregroundStyle(DesignTokens.warning)
+        SurfaceCard {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    PeriodVariantMenu(selection: $store.selectedPeriod)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    total
+                    HStack(spacing: 8) {
+                        cost
+                        if preferences.showsLiveTokenRate {
+                            Spacer(minLength: 0)
+                            LiveSpeedLabel()
+                        }
+                        if store.stats?.allSourcesStale == true {
+                            Label("Usage data is stale", systemImage: "clock.badge.exclamationmark")
+                                .font(.caption)
+                                .foregroundStyle(DesignTokens.warning)
+                        }
                     }
                 }
+                metrics
             }
-            composition
-            metrics
         }
-        .padding(.horizontal, 4)
         .onChange(of: store.selectedPeriod) {
             showsCacheNote = false
         }
@@ -69,20 +68,6 @@ struct OverviewSummary: View {
             .accessibilityValue(period.costUsd.map {
                 MetricFormatter.currencyFromUSD($0, currency: preferences.currency)
             } ?? String(localized: "No data", locale: locale))
-    }
-
-    /// Which tools the total came from.
-    @ViewBuilder private var composition: some View {
-        if let clients = period.clients, period.totalTokens != nil {
-            let composition = UsageComposition.make(bars: [], metric: .tokens, period: clients)
-            let shares = composition.shares(of: clients, total: period.totalTokens)
-            if !composition.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    CompositionBar(shares, of: composition)
-                    UsageLegend(composition: composition, shares: shares, format: MetricFormatter.tokens)
-                }
-            }
-        }
     }
 
     /// Rates the period does not have are left out rather than dashed.

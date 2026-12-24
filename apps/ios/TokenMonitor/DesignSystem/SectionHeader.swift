@@ -32,10 +32,10 @@ struct SectionHeader<Accessory: View>: View {
     private func label(disclosed: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(title)
-                .font(.title3.weight(.semibold))
+                .font(.headline)
             if disclosed {
                 Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.bold))
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }

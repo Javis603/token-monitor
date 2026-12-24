@@ -168,13 +168,6 @@ struct LimitsPresentationTests {
         #expect(try provider(#"{"updatedAt":"2026-10-08T00:30:00Z","status":"unauthorized"}"#).freshness(now: now) == nil)
     }
 
-    @Test func summaryKeepsTheTightestWindowsInOrder() throws {
-        let windows = [90, 5, 70, 40, 60].enumerated().map { #"{"kind":"weekly","label":"w\#($0.offset)","remainingPercent":\#($0.element)}"# }
-        let account = try provider(#"{"provider":"cursor","windows":[\#(windows.joined(separator: ","))]}"#)
-        #expect(account.summaryWindows(limit: 5).count == 5)
-        #expect(account.summaryWindows(limit: 3).map(\.label) == ["w1", "w3", "w4"])
-    }
-
     @Test func widgetQuotaCopyStaysEnglish() throws {
         let now = try #require(Date.hubTimestamp(from: "2026-10-08T00:00:00Z"))
         #expect(WidgetPresentation.remaining(82, locale: WidgetPresentation.desktopQuotaLocale) == "82% left")

@@ -39,7 +39,7 @@ struct SubscriptionsView: View {
                 }
             }
         }
-        .background(PageBackdrop())
+        .background(DesignTokens.canvas)
         .overlay { if state.errorMessage == nil { placeholder(state) } }
         .navigationTitle("Subscriptions")
         .navigationBarTitleDisplayMode(.inline)
